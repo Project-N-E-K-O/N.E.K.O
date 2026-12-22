@@ -270,8 +270,12 @@ def test_avatar_drop_image_and_memory_override_are_routed_as_text_session_inputs
     offline_source = _read_package(OMNI_OFFLINE_PATH)
     websocket_source = _read(WEBSOCKET_ROUTER_PATH)
 
-    assert '_TEXT_SESSION_INPUT_TYPES = frozenset({"text", "avatar_drop_image", "user_image"})' in core_source
-    assert '_IMAGE_INPUT_TYPES = frozenset({"screen", "camera", "avatar_drop_image", "user_image"})' in core_source
+    from main_logic import input_frames
+
+    assert input_frames.TEXT_SESSION_INPUT_TYPES == {"text", "avatar_drop_image", "user_image"}
+    assert input_frames.IMAGE_INPUT_TYPES == {"screen", "camera", "avatar_drop_image", "user_image"}
+    assert "_TEXT_SESSION_INPUT_TYPES = input_frames.TEXT_SESSION_INPUT_TYPES" in core_source
+    assert "_IMAGE_INPUT_TYPES = input_frames.IMAGE_INPUT_TYPES" in core_source
     assert "memory_text = self._clean_frontend_memory_text(message.get(\"memory_text\"))" in core_source
     assert "record_data = memory_text or data" in core_source
     # The OpenClaw text-command handoff is gone with the OpenClaw channel.

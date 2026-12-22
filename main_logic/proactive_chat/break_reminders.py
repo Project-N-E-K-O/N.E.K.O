@@ -27,9 +27,10 @@ from config import (
     PROACTIVE_PHASE2_OUTPUT_MAX_TOKENS as PHASE2_OUTPUT_MAX_TOKENS,
 )
 from config.prompts.prompts_activity import BREAK_REMINDER_REGEN_INSTRUCTION
-from config.prompts.prompts_proactive import BEGIN_GENERATE
+from config.prompts.prompts_proactive import BEGIN_GENERATE, PROACTIVE_PHASE2_NO_TOOLS_REMINDER
 from config.prompts.prompts_sys import _loc
 from main_logic.proactive_chat.attention import DispatchSkipped, FirstOutputGuard, ProactiveDispatch
+from main_logic.proactive_chat.generation import _writes_out_tool_call
 from main_logic.proactive_chat.state import (
     _proactive_feed_rejected_for_takeover,
     _release_proactive_turn,
@@ -162,10 +163,7 @@ def _render_work_break_prompt(
         WORK_BREAK_SEED_HINTS,
     )
 
-    template = WORK_BREAK_REMINDER_PROMPT.get(
-        lang,
-        WORK_BREAK_REMINDER_PROMPT.get("en", WORK_BREAK_REMINDER_PROMPT["zh"]),
-    )
+    template = _loc(WORK_BREAK_REMINDER_PROMPT, lang)
     seeds = WORK_BREAK_SEED_HINTS.get(
         lang,
         WORK_BREAK_SEED_HINTS.get("en", WORK_BREAK_SEED_HINTS["zh"]),
@@ -359,10 +357,9 @@ async def _deliver_break_reminder_via_llm(
     if _round_retired():
         return BreakReminderDeliveryResult()
 
-    # Minimal HumanMessage — just ask the model to begin. The localized
-    # ``BEGIN_GENERATE`` matches what normal Phase 2 uses, so the model
-    # interprets the cue identically.
-    begin_text = _loc(BEGIN_GENERATE, lang)
+    # Minimal HumanMessage — no tools this round, begin. Both lines match what
+    # normal Phase 2 uses, so the model interprets the cue identically.
+    begin_text = f"{_loc(PROACTIVE_PHASE2_NO_TOOLS_REMINDER, lang)}\n\n{_loc(BEGIN_GENERATE, lang)}"
     messages = [
         SystemMessage(content=system_prompt),
         HumanMessage(content=begin_text),
@@ -443,7 +440,7 @@ async def _deliver_break_reminder_via_llm(
 
     if _round_retired():
         return BreakReminderDeliveryResult()
-    if aborted or not full_text.strip():
+    if aborted or not full_text.strip() or _writes_out_tool_call(full_text):
         await _release_proactive_turn(mgr, proactive_sid)
         return BreakReminderDeliveryResult()
 
@@ -567,7 +564,7 @@ async def _deliver_break_reminder_via_llm(
             record_break_repeat_effect("break_reminder_suppressed")
             await _release_proactive_turn(mgr, proactive_sid)
             return BreakReminderDeliveryResult(repeat_suppressed=True)
-        if not cleaned or count_tokens(cleaned) > PHASE2_OUTPUT_MAX_TOKENS:
+        if not cleaned or count_tokens(cleaned) > PHASE2_OUTPUT_MAX_TOKENS or _writes_out_tool_call(cleaned):
             record_break_repeat_effect("regen_failed")
             await _release_proactive_turn(mgr, proactive_sid)
             return BreakReminderDeliveryResult()

@@ -39,6 +39,8 @@ class LiveResult:
     content: str = field(repr=False)
     announce: bool = False
     valid: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
+    # Called when the lookup ends and this result never reached the socket.
+    unsent: Callable[[], None] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(slots=True)
@@ -64,10 +66,11 @@ class LiveDialogue:
     QUIET_S = 0.8
     MAX_AUDIO_EXTENSION_S = 2.0
 
-    def __init__(self, client, current, *, output_caption, on_admitted=None, clock=time.monotonic):
+    def __init__(self, client, current, *, output_caption, on_admitted=None, on_reply_end=None, clock=time.monotonic):
         self.client = client
         self.output_caption = output_caption
         self.on_admitted = on_admitted
+        self.on_reply_end = on_reply_end
         self.output_floor = 0
         self.current = current
         self.clock = clock
@@ -76,6 +79,7 @@ class LiveDialogue:
         self.assistant = _Transcript()
         self.recent = _Transcript()
         self.input_ready = asyncio.Event()
+        self.admitting_input = False
         self.input_epoch = 0
         self.input_sequence = None
         self.committed_sequence = 0
@@ -182,12 +186,15 @@ class LiveDialogue:
         voiced_ms = self.input_voiced_ms
         text = user.text()
         if not text:
+            if user.parts:
+                self.recent = _Transcript()
+                self.input_ready.set()
             return
         # A transcript may arrive before the final loud packet. Bind only
         # already-sent audio within this utterance's quiet window, and take
         # the snapshot before the host callback can admit newer speech.
         start_ms = min(start for start, _, _ in user.parts)
-        end_ms = max(end for _, end, _ in user.parts)
+        end_ms = caption_end_ms = max(end for _, end, _ in user.parts)
         span = self.timeline.at(start_ms, end_ms)
         if span is not None and span is not self.timeline.spans[-1]:
             # Delayed older captions cannot close a newer microphone burst.
@@ -210,14 +217,18 @@ class LiveDialogue:
                 sequence, voiced_ms = sent, self.timeline.voiced_ms
                 end_ms = max(end_ms, audio_end_ms)
         readers = []
+        self.admitting_input = True
         client._scoped_transcript_task = asyncio.current_task()
         try:
             accepted = await client._deliver_input_transcript(
                 text, on_role_advice=readers.append,
-                claim_route=lambda captured: self.timeline.claim_route(span, captured, start_ms=start_ms),
+                claim_route=lambda captured: self.timeline.claim_route(
+                    span, captured, start_ms=start_ms, end_ms=caption_end_ms,
+                ),
             )
         finally:
             client._scoped_transcript_task = None
+            self.admitting_input = False
         if not self.current() or revision != self.revision:
             return
         client._note_voice_handoff_input_boundary(expected_sequence=sequence)
@@ -289,6 +300,11 @@ class LiveDialogue:
             self.client._close_realtime_conversation_observation(status)
 
     async def audio(self, pcm: bytes) -> bool:
+        self.observe_audio(pcm)
+        return await self.play_audio(pcm)
+
+    def observe_audio(self, pcm: bytes) -> None:
+        """Advance the receive clock before any playback filtering or buffering."""
         if pcm and not len(pcm) % 2:
             self.timeline.output_samples += len(pcm) // 2
             if self.input_deadline is not None:
@@ -299,6 +315,8 @@ class LiveDialogue:
                     self.input_limit + self.MAX_AUDIO_EXTENSION_S,
                     max(self.media_limit, self.clock() + self.MAX_AUDIO_EXTENSION_S),
                 )
+
+    async def play_audio(self, pcm: bytes) -> bool:
         if self.muted or not pcm or len(pcm) % 2 or not self.current():
             return False
         if not any(pcm):
@@ -398,8 +416,25 @@ class LiveDialogue:
             return ""
         return self.recent.text()
 
-    def interrupt(self):
+    def _end_reply(self, *, interrupted: bool):
+        # Notify the transport before a host callback can yield to a pending
+        # write. A quiet gap alone does not cancel a lookup still in progress.
+        self.speaking = False
+        if self.on_reply_end is not None:
+            self.on_reply_end(interrupted=interrupted)
+
+    def discard_output(self):
+        """A server interruption ends output only. Keep the incoming utterance."""
+        self._end_reply(interrupted=True)
         self.close_observation("cancelled")
+        self.assistant = _Transcript()
+        self.play_until = 0.0
+        self.has_audio = self.has_text = False
+        self.deadline = self.input_deadline
+        self.client._clear_turn_response_state()
+
+    def interrupt(self):
+        self.discard_output()
         self.input_sequence = None
         self.input_epoch += 1
         self.notify_input_change()
@@ -408,18 +443,15 @@ class LiveDialogue:
         self.client._live_result_grace = None
         self.muted = True
         self.revision += 1
-        self.assistant = _Transcript()
         self.user = _Transcript()
         self.recent = _Transcript()
         self.input_ready.clear()
         self.input_deadline = self.advice = None
         self.delegation_offset = None
-        self.play_until = 0.0
-        self.has_audio = self.has_text = self.speaking = False
         self.deadline = None
-        self.client._clear_turn_response_state()
 
-    async def settle(self):
+    def input_due(self) -> bool:
+        """Apply the shared quiet and media-clock limits before admitting input."""
         if (
             self.input_deadline is not None
             and self.clock() >= self.input_deadline
@@ -433,7 +465,7 @@ class LiveDialogue:
             if 0 <= age < self.QUIET_S and now < self.input_limit:
                 self.input_deadline = min(self.input_limit, now + self.QUIET_S - age)
                 self.deadline = max(self.deadline or 0.0, self.input_deadline)
-                return
+                return False
             # Local PCM may already be several seconds ahead of the provider.
             # Bound the wait even when no more captions or audio arrive.
             if (
@@ -442,17 +474,25 @@ class LiveDialogue:
             ):
                 self.input_deadline = min(self.media_limit, now + self.QUIET_S)
                 self.deadline = max(self.deadline or 0.0, self.input_deadline)
-                return
+                return False
+            return True
+        return False
+
+    async def settle(self, *, playback_pending=False):
+        if self.input_due():
             await self.commit_input()
+        await self.settle_output(playback_pending=playback_pending)
+
+    async def settle_output(self, *, playback_pending=False):
         await self.flush_captions()
-        if self.deadline is None or self.clock() < self.deadline or not self.current():
+        if playback_pending or self.deadline is None or self.clock() < self.deadline or not self.current():
             return
         client = self.client
         revision = self.revision
         self.deadline = None
         if not self.current() or revision != self.revision or not self.speaking:
             return
-        self.speaking = False
+        self._end_reply(interrupted=False)
         if self.has_audio and not self.muted and client.on_audio_done:
             await client.on_audio_done()
         self.has_audio = self.has_text = False

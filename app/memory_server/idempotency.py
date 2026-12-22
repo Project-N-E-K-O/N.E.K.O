@@ -366,7 +366,7 @@ async def read_staging(character_name: str, key: str) -> dict | None:
 async def write_staging(character_name: str, key: str, document: dict) -> None:
     """Atomically (re)write the staging document of ``key``.
 
-    Callers hold ``key_lock(lanlan_name, key)``: one writer per key. A
+    Callers hold ``key_lock(character_name, key)``: one writer per key. A
     cancelled caller returns only after the write finished, so the key lock
     is never released while its write is still running in the thread.
     """

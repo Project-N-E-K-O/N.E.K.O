@@ -750,6 +750,7 @@
     "dialogs": {
         "confirmLeave": "Confirmar saída",
         "unsavedChanges": "Você tem configurações não salvas. Tem certeza de que deseja sair?",
+        "confirmUnavailable": "Não foi possível exibir a caixa de confirmação. As configurações não foram descartadas.",
         "clearScreenshots": "Limpar capturas de tela",
         "clearScreenshotsConfirm": "Tem certeza de que deseja limpar todas as capturas de tela pendentes?"
     },
@@ -788,6 +789,9 @@
         "ERROR_1007_ARREARS": "Nota: Erro 1007 detectado. Isto é provavelmente causado por equilíbrio insuficiente.",
         "IMAGE_BLOCKED": "Conteúdo de imagem bloqueado pelo sistema de revisão. Tente uma imagem ou conteúdo diferente.",
         "TURN_IMAGES_TRIMMED": "Imagens demais nesta mensagem: algumas foram reduzidas ou omitidas ({{original_count}} → {{final_count}} enviadas).",
+        "GEMINI_DUPLEX_TOOLS_DEFERRED": "As novas ferramentas do NekoPower estarão disponíveis quando você me acordar de novo ou reiniciar a conversa por voz.",
+        "GEMINI_DUPLEX_SCREEN_RESUME_FAILED": "Não foi possível retomar o compartilhamento de tela. O microfone continua ligado.",
+        "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED": "O Gemini Live Duplex requer entrada de voz nativa. Desative o reconhecimento de voz independente e limpe o campo de reconhecimento de voz ou escolha outro modelo de voz.",
         "LIVE_PLAINTEXT_CONNECTION": "O GPT-Live usa ws:// sem criptografia. Sua chave de API, seu áudio e os resultados das consultas podem ficar expostos. Recomendamos usar wss://.",
         "SERVER_BUSY_THROTTLE": "Servidor ocupado, ajustando automaticamente a taxa de envio...",
         "ASR_INGRESS_BACKPRESSURE": "O processamento de voz está ocupado. Diga novamente.",
@@ -2380,7 +2384,17 @@
             "deleteWarning": "Abaixo estão todos os modelos MMD de usuário importados. Selecione os modelos a serem excluídos (a pasta do modelo e as texturas serão excluídas juntas).",
             "noUserModels": "Nenhum modelo MMD de usuário para excluir",
             "noModels": "Nenhum modelo MMD encontrado",
-            "deleteSelected": "Excluir selecionado"
+            "deleteSelected": "Excluir selecionado",
+            "deleteSelectedCount": "Excluir selecionado ({{count}})",
+            "deleteConfirmTitle": "Excluir modelos MMD",
+            "deleteConfirmMessage": "Excluir os modelos MMD selecionados ({{count}})? As pastas dos modelos, incluindo as texturas, também serão excluídas. Esta ação não pode ser desfeita.",
+            "deleteSuccess": "Modelos MMD excluídos: {{count}}",
+            "deletePartialSuccess": "Modelos MMD excluídos: {{count}}; com falha: {{failed}}",
+            "deleteFailed": "Falha ao excluir modelos: {{count}}",
+            "selectFile": "Selecione um arquivo .pmx, .pmd ou .zip",
+            "uploading": "Enviando modelo MMD...",
+            "uploadingZip": "Enviando pacote de modelo MMD (ZIP)...",
+            "uploadSuccess": "Modelo MMD {{name}} enviado com sucesso"
         },
         "mmdAnimation": {
             "selectAnimation": "Animação VMD",
@@ -2537,6 +2551,14 @@
         "pngtuberImportProjectFile": "Importar arquivo de projeto",
         "pngtuberImportFolder": "Importar pasta",
         "pngtuberImportSuccess": "O modelo PNGTuber foi importado com sucesso.",
+        "pngtuberStateNumber": "Estado {{number}}",
+        "pngtuberLoaded": "Modelo PNGTuber carregado: {{name}}",
+        "pngtuberCharacterLoaded": "Modelo PNGTuber do personagem {{name}} carregado",
+        "pngtuberLoadFailed": "Falha ao carregar o modelo PNGTuber: {{error}}",
+        "pngtuberNotLoaded": "O modelo PNGTuber ainda não foi carregado",
+        "pngtuberNoModels": "Nenhum modelo PNGTuber encontrado",
+        "pngtuberUploading": "Enviando modelo PNGTuber...",
+        "pngtuberConfigInvalid": "A configuração do modelo PNGTuber é inválida e não pode ser salva. Importe o modelo novamente ou selecione outro.",
         "pngtuberDownload": {
             "builtinVariant": "{{name}} (versão integrada)",
             "saveBlocked": "Baixe e selecione um modelo e aguarde o carregamento terminar antes de salvar as configurações.",
@@ -3968,6 +3990,7 @@
         "useRecommended": "Usar caminho recomendado"
     },
     "character": {
+        "pinnedRoleUnavailable": "Não foi possível confirmar o personagem original desta janela. Selecione novamente nos cartões de personagem.",
         "openInNewWindow": "Abrir em nova janela",
         "moliliMasterTitle":  "A sua identidade",
         "moliliMasterDetected": "Você no Molili: {{fields}}",
@@ -8872,7 +8895,6 @@
             "communityUnavailable": "Falha ao conectar ao Universo Miau",
             "declined": "{{name}} não pode vir visitar desta vez",
             "otherParty": "O outro lado",
-            "readFailed": "Falha ao carregar amigos",
             "presenceOnline": "Online",
             "presenceAway": "Ausente",
             "presenceInvisible": "Invisível",

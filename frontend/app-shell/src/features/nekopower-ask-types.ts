@@ -20,6 +20,7 @@ interface SettingDiffInput {
 type SettingInput = {
     setting_key?: string;
     target_name?: string;
+    target_gender?: string;
     risk?: string;
     via?: string;
     action_kind?: string;

@@ -48,6 +48,7 @@ from . import familiar_counts, toolbar_plugins
 from .shared_state import get_session_manager, get_config_manager
 from .system_router._shared import _validate_local_mutation_request
 from config import TOOL_SERVER_PORT, USER_PLUGIN_BASE
+from config.prompts._gender import prompt_character
 from main_logic import nekopower_enable
 from main_logic.role_runtime import action_confirm, actions
 from main_logic.activity.system_signals import is_remote_backend_deployment
@@ -1517,13 +1518,14 @@ async def _answer_self_settings_card(task_id: str, payload: dict):
     except ImportError:
         return JSONResponse({"success": False, "detail": {"code": "not_found"}}, status_code=404)
     text = str(payload.get("text") or payload.get("note") or "")
-    result = await self_settings_cards.answer_card(
-        task_id,
-        question_id=str(payload.get("question_id") or ""),
-        choice=str(payload.get("choice") or ""),
-        text=text,
-        session_manager=get_session_manager(),
-    )
+    with prompt_character(self_settings_cards.character_of(task_id)):
+        result = await self_settings_cards.answer_card(
+            task_id,
+            question_id=str(payload.get("question_id") or ""),
+            choice=str(payload.get("choice") or ""),
+            text=text,
+            session_manager=get_session_manager(),
+        )
     if not isinstance(result, dict):
         return not_taken
     status_code = result.get("status_code")
@@ -1573,6 +1575,10 @@ async def proxy_commission_answer(
         result = await action_confirm.answer(
             commission_id, payload, _confirmation_managers(), action_scope=action_scope,
         )
+        if result == "pending":
+            # The user's answer is final. Only the task service can confirm
+            # acceptance later, so the window must not offer a resubmission.
+            return JSONResponse({"success": True, "applied": False, "pending": True}, status_code=202)
         if result in ("applied", "declined"):
             return {"success": True, "applied": result == "applied"}
         return JSONResponse(

@@ -6,7 +6,7 @@ import asyncio
 import logging
 from collections.abc import Callable
 from contextlib import suppress
-from typing import TypeVar
+from typing import Literal, TypeVar
 from weakref import ref
 
 from . import composition, settings
@@ -34,20 +34,9 @@ def unavailable(manager) -> bool:
 def _identity(manager) -> str | None:
     if not settings.enabled() or _retired(manager):
         return None
-    profiles = getattr(manager, "character_basic_config", None)
-    name = getattr(manager, "lanlan_name", None)
-    if not isinstance(profiles, dict) or not isinstance(name, str) or not name:
-        return None
-    from utils.config_manager.reserved_schema import get_character_uid
+    from .window import unique_uid
 
-    profile = profiles.get(name)
-    uid = get_character_uid(profile) if isinstance(profile, dict) else None
-    if not uid or any(
-        other_name != name and isinstance(other, dict) and get_character_uid(other) == uid
-        for other_name, other in profiles.items()
-    ):
-        return None
-    return uid
+    return unique_uid(getattr(manager, "character_basic_config", None), getattr(manager, "lanlan_name", None))
 
 
 class SessionScope:
@@ -76,8 +65,9 @@ class SessionScope:
         if (self._session is self._EXPIRED or not owner.current()
                 or owner.reload_generation != reload_generation):
             return False
-        # Only a read-only query with a separately verified transport owner can
-        # outlive a transcript. An intervening unscoped input is never undone.
+        # A read-only query or a failed action's status may follow a scoped
+        # transcript with proof of the original voice owner. Never revive
+        # work after an intervening unscoped input.
         if voice_tool is not None:
             if owner._last_unscoped_input > revision or voice_tool() is not True:
                 return False
@@ -109,12 +99,18 @@ class RoleRuntime:
         self.root = self.kernel.create("expression", permissions=_ROOT, priority=100, max_bytes=8192)
         self._input_revision = 0
         self._last_unscoped_input = 0
+        self._direct_input_revision = 0
         self._components: dict[str, object] = {}
         self._closing: asyncio.Task | None = None
 
     @property
     def input_revision(self) -> int:
         return self._input_revision
+
+    @property
+    def direct_input_revision(self) -> int:
+        """Last input claimed directly by a route, independent of native transcripts."""
+        return self._direct_input_revision
 
     @property
     def reload_generation(self) -> int:
@@ -231,12 +227,17 @@ def get_runtime(manager) -> RoleRuntime | None:
         raise
     return owner
 
-def interrupt(manager, *, scoped_transcript: bool = False) -> None:
+
+def interrupt(
+    manager, *, source: Literal["direct", "synthetic", "transcript", "scoped_transcript"] = "direct",
+) -> None:
     """Cancel stale role work without allocating a runtime or waiting for cleanup."""
     owner = getattr(manager, "_role_runtime", None)
     if isinstance(owner, RoleRuntime) and owner.current():
         owner._input_revision += 1
-        if not scoped_transcript:
+        if source == "direct":
+            owner._direct_input_revision = owner._input_revision
+        if source != "scoped_transcript":
             owner._last_unscoped_input = owner._input_revision
         owner._notify("interrupt")
 

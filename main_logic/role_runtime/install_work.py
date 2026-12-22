@@ -11,7 +11,7 @@ import time
 from main_logic import desk_intent
 from main_logic.work_session import WorkSession
 
-from . import actions, work_note
+from . import actions, settings, work_note
 from .runtime import unavailable
 from .work_feedback import Feedback, correction
 from .work_music import listening
@@ -19,6 +19,11 @@ from .work_music import listening
 
 # Minimum spacing of *optional* leisure candidates, never a timer or a target.
 _OPENING_GAP = {"steady": 45.0, "active": 15.0}
+
+_DESK_REQUESTS = frozenset({
+    *desk_intent.MODE_INTENTS, *desk_intent.TIMER_INTENTS, *desk_intent.LENGTH_INTENTS,
+    *desk_intent.PREFERENCE_CONTROLS, "read", "pause_proactive", "resume_proactive", "quiet_off",
+})
 
 
 async def selected(feature: str) -> bool | None:
@@ -88,6 +93,7 @@ class WorkDesk:
         self.owner = owner
         self.clock = clock
         self.timer = WorkSession(clock=clock)
+        self._ambient_context = settings.full_enabled()
         self.revision = 0
         self.mode = None
         self.quiet = self.invited = False
@@ -249,10 +255,8 @@ class WorkDesk:
     async def _alert(self, phase, current, reminder, ticket):
         message = await asyncio.to_thread(_notice, self.owner.manager, phase)
         if reminder is not None:
-            item, reserved = reminder
             extra = await asyncio.to_thread(work_note._reply, self.owner.manager, "return")
-            if item.reminder == reserved and self.timer.bookmark is item and item.current(self):
-                item.reminder = None
+            if work_note.take_reminder(self, reminder):
                 message += "\n" + extra
         if not self._closed and current() and not self.quiet and ticket.claim():
             delivered = False
@@ -339,6 +343,7 @@ class WorkDesk:
         if not turn.current() or self._closed:
             return None
         intent = desk_intent.parse(turn.text)
+        feedback_applied = False
         if turn.source == "text" and turn.revision != self._last_command:
             self._last_command = turn.revision
             if intent in desk_intent.MODE_INTENTS:
@@ -360,7 +365,11 @@ class WorkDesk:
             elif intent == "quiet_off":
                 self.control("quiet", False)
             elif self.mode == "leisure" and (change := correction(turn.text)):
-                self.control("feedback", change)
+                feedback_applied = self.control("feedback", change)
+        # Always keep the local mode, timer and preferences. Only explicit
+        # opt-in includes them as background on unrelated turns.
+        if not self._ambient_context and intent not in _DESK_REQUESTS and not feedback_applied:
+            return None
         if (self.mode is None and self.length == "default" and intent not in desk_intent.TIMER_INTENTS
                 and intent not in ("pause_proactive", "resume_proactive", "quiet_off")):
             return None
@@ -410,12 +419,14 @@ class WorkDesk:
         self.timer.sit()
 
 
-async def try_local_read(owner, text: str, *, on_dispatch_attempted=None) -> bool:
+async def try_local_read(owner, text: str, *, controller=None, on_dispatch_attempted=None) -> bool:
     """Dispatch a whole local instruction once, before a model turn begins."""
     work = owner.component("work")
     if work is None or not isinstance(text, str):
         return False
-    if await work_note.consume(work, text, selected, on_dispatch_attempted=on_dispatch_attempted):
+    if await work_note.consume(
+        work, text, selected, controller=controller, on_dispatch_attempted=on_dispatch_attempted,
+    ):
         return True
     read = getattr(owner.component("life"), "try_local_read", None)
     handled = bool(read and await read(text))

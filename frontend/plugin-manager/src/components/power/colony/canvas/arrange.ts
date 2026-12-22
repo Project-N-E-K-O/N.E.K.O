@@ -878,9 +878,20 @@ export function placeBubble(L: Layout, size: { w: number; h: number }, tags: Map
   }
   let best = cands[0]!
   let bestCost = Infinity
-  cands.forEach((b, i) => {
-    const cost = overlap(b) + Math.hypot(b.x + bw / 2 - cat.x, b.y + bh / 2 - cat.y) + (i === 0 && reserved ? -40 : 0)
+  const pick = (b: { x: number; y: number; side: number }, off = 0) => {
+    const cost = overlap(b) + Math.hypot(b.x + bw / 2 - cat.x, b.y + bh / 2 - cat.y) + off
     if (cost < bestCost) { bestCost = cost; best = b }
-  })
+  }
+  cands.forEach((b, i) => pick(b, i === 0 && reserved ? -40 : 0))
+  // Every one of those covers something: a tag wider than its familiars (long words) reaches under all of them.
+  // Then beside the tag's end, a little farther from the familiar.
+  const tag = tags.get(cat.group)
+  if (tagged && tag && overlap(best) > 0) {
+    for (const fy of [-0.62, -0.95, -0.3, -1.3, 0]) {
+      const y = cat.y + bh * fy
+      pick(inside({ x: Math.max(cat.x + gap, tagged.tagAt.x + tag.w / 2 + 8), y, side: 1 }))
+      pick(inside({ x: Math.min(cat.x - gap, tagged.tagAt.x - tag.w / 2 - 8) - bw, y, side: -1 }))
+    }
+  }
   return best
 }

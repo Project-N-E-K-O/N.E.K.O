@@ -15,7 +15,8 @@
 
     <el-select
       v-model="userPref.channel"
-      class="market-head__channel"
+      class="market-head__channel select-fit"
+      :style="channelFit"
       :aria-label="w('market.channel')"
       :title="t('settings.channelHint')"
       data-testid="market-channel"
@@ -82,7 +83,7 @@
 </template>
 
 <script setup lang="ts">
-import { watch } from 'vue'
+import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { iconExternal, iconSearch, iconUser } from 'virtual:neko-icons'
@@ -90,6 +91,7 @@ import NekoIcon from '@/components/common/NekoIcon.vue'
 import { useMarketAuth } from '@/composables/useMarketAuth'
 import { useUserPreferenceStore } from '@/stores/userPreference'
 import { openExternalUrl } from '@/utils/openExternal'
+import { selectFit } from '@/utils/selectFit'
 import { loadMarketWebUrl, marketView } from './marketView'
 import { usePluginConsoleWords } from './words'
 
@@ -109,6 +111,8 @@ const {
   logoutMarketAccount,
   startMarketLogin,
 } = useMarketAuth()
+
+const channelFit = computed(() => selectFit([t('settings.channelStable'), t('settings.channelBeta')]))
 
 async function confirmLogout() {
   try {
@@ -141,7 +145,7 @@ watch(() => marketView.available, (available) => {
 .market-head__search { flex: 0 1 220px; min-width: 150px; }
 .market-head__search-icon { width: 16px; height: 16px; color: var(--nk-ink-3); }
 /* A quiet select, like the Installed tab's filter. */
-.market-head__channel { width: 150px; flex: none; }
+.market-head__channel { min-width: 150px; flex: none; }
 .market-head__channel :deep(.el-select__wrapper) { box-shadow: none; background: transparent; }
 .market-head__channel :deep(.el-select__wrapper:hover),
 .market-head__channel :deep(.el-select__wrapper.is-focused) { box-shadow: 0 0 0 var(--nk-stroke, 1px) var(--nk-primary) inset; background: var(--nk-surface-solid); }

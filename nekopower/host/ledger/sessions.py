@@ -964,6 +964,14 @@ class SessionsMixin:
             (head, tree.id, tree.commission_id, tree.pr_url, tree.pr_last_auto_repair_head),
         ))
 
+    async def record_pr_reason(self, tree: Tree, reason: str) -> bool:
+        """Note why a tracked pull request needs work, or that it no longer does; False when its row was written since ``tree`` was read."""
+        return await self.run(lambda conn: conn.execute(
+            "UPDATE worktrees SET reason = ?, updated_at = ? "
+            "WHERE id = ? AND state = ? AND pr_url = ? AND reason = ? AND updated_at = ?",
+            (reason, self._clock(), tree.id, TREE_WAITING_FOR_PR, tree.pr_url, tree.reason, tree.updated_at),
+        ).rowcount > 0)
+
     async def record_project_pr(self, tree: Tree, pr_url: str, *, interrupted_start: bool = False) -> None:
         """Track a delivered project PR and park its interrupted task in the same transaction."""
         only_from = frozenset({"failed", "queued", "working"} if interrupted_start else {"failed", "queued"})

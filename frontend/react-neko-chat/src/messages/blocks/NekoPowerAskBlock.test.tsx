@@ -40,6 +40,14 @@ function show(message: ChatMessage, presentation: 'card' | 'bubble' = 'card') {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('what a NekoPower commission asks, as a card of the chat', () => {
+  it.each(['card', 'bubble'] as const)('shows the complete role action in a scrollable %s', presentation => {
+    const question = 'plugin:notes / save\n' + JSON.stringify({ title: '海'.repeat(1600) + '-END' });
+    const view = show(ask({ id: 'long', kind: 'confirmation', category: 'tool_arguments', question }, {}, 'role-action:long'), presentation);
+    const details = view.at('.nekopower-ask-whole');
+    expect(details.textContent).toBe(question);
+    expect(details.tabIndex).toBe(0);
+  });
+
   it('renders structured permission wording with cutMark, role, and content_to from UI locale without consuming legacy lines', () => {
     const dict: Record<string, string> = {
       'agent.ask.permissions.cutMark': ' …[中间省略，未完整显示]… ',
@@ -922,8 +930,12 @@ describe('the question above the composer of the compact chat', () => {
       'agent.ask.settings.settingKeys.character.language_preference': '角色语言偏好',
       'agent.ask.settings.settingKeys.character.persona_preset': '人设预设',
       'memory.characterSelection.frail_younger_sister.name': '病弱妹妹',
+      'memory.characterSelection.frail_younger_sister.name_male': '病弱弟弟',
     };
     vi.stubGlobal('t', (key: string, arg?: unknown) => {
+      // i18next's `context`: `name` + `male` -> `name_male`.
+      const inContext = `${key}_${(arg as { context?: string } | undefined)?.context}`;
+      if (Object.prototype.hasOwnProperty.call(dict, inContext)) return dict[inContext];
       if (Object.prototype.hasOwnProperty.call(dict, key)) return dict[key];
       if (typeof arg === 'string') return arg;
       if (arg && typeof arg === 'object' && typeof (arg as Record<string, unknown>).defaultValue === 'string') {
@@ -981,7 +993,7 @@ describe('the question above the composer of the compact chat', () => {
     });
     expect(inheritedView.line).toBe('角色语言偏好 · Lan: 默认 (zh-CN) → zh-CN');
 
-    const presetView = askView({
+    const presetView = (target_gender?: string) => askView({
       kind: 'permission',
       id: 'q-preset-zh',
       category: 'self_persona',
@@ -992,16 +1004,18 @@ describe('the question above the composer of the compact chat', () => {
           setting_key: 'character.persona_preset',
           risk: 'persona',
           target_name: 'Lan',
+          target_gender,
           diffs: [{ field: 'character.persona_preset', before: null, after: 'frail_younger_sister' }],
         },
       },
     });
-    expect(presetView.settingChange?.diffs[0]).toEqual({
+    expect(presetView().settingChange?.diffs[0]).toEqual({
       field: 'character.persona_preset',
       before: '默认',
       after: '病弱妹妹',
     });
-    expect(presetView.line).toBe('人设预设 · Lan: 默认 → 病弱妹妹');
+    expect(presetView('female').line).toBe('人设预设 · Lan: 默认 → 病弱妹妹');
+    expect(presetView('male').line).toBe('人设预设 · Lan: 默认 → 病弱弟弟');
   });
 
   it('fills default conflict locations, falls back to backend message when location is missing, and scopes questionText precedence to self-settings', () => {

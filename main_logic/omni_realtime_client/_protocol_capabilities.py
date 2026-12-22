@@ -9,7 +9,7 @@ must be explicitly verified before content events can stand in for a missing
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any
 
@@ -96,6 +96,7 @@ class RealtimeProtocolCapabilities:
     responds_to_conversation_items: bool = False
     function_call_ids_match_terminal: bool = True
     item_ack_event_types: frozenset[str] = LEGACY_ITEM_ACK_EVENT_TYPES
+    supports_silent_tool_receipts: bool = False
 
     @property
     def accepts_id_bearing_content_start(self) -> bool:
@@ -153,8 +154,21 @@ def resolve_realtime_protocol_capabilities(
     if is_free_lanlan_tech_route(api_type, realtime_base_url):
         return LANLAN_TECH_REALTIME_PROTOCOL_CAPABILITIES
     provider_key = str(api_type or "").strip().lower()
-    if provider_key in {"openai", "gpt"}:
-        return OPENAI_REALTIME_PROTOCOL_CAPABILITIES
     if provider_key == "gemini":
         return GEMINI_REALTIME_PROTOCOL_CAPABILITIES
-    return STRICT_REALTIME_PROTOCOL_CAPABILITIES
+    if provider_key in {"openai", "gpt"}:
+        provider_key = "openai"
+        capabilities = OPENAI_REALTIME_PROTOCOL_CAPABILITIES
+    elif provider_key in {"qwen", "qwen_intl"}:
+        capabilities = STRICT_REALTIME_PROTOCOL_CAPABILITIES
+    else:
+        return STRICT_REALTIME_PROTOCOL_CAPABILITIES
+
+    # Only the selected provider's own Realtime endpoint is verified to wait
+    # for response.create after function_call_output. A compatible proxy may
+    # start a reply on the item itself.
+    from config.api_profiles import DEFAULT_CORE_API_PROFILES
+
+    if not livestream_mode and realtime_base_url == DEFAULT_CORE_API_PROFILES[provider_key]["CORE_URL"]:
+        return replace(capabilities, supports_silent_tool_receipts=True)
+    return capabilities

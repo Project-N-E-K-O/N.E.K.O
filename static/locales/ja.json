@@ -750,6 +750,7 @@
     "dialogs": {
         "confirmLeave": "退出の確認",
         "unsavedChanges": "保存されていない設定があります。本当に退出しますか？",
+        "confirmUnavailable": "確認ダイアログを表示できませんでした。設定は破棄されていません。",
         "clearScreenshots": "スクリーンショットをクリア",
         "clearScreenshotsConfirm": "保留中のすべてのスクリーンショットをクリアしてもよろしいですか？"
     },
@@ -788,6 +789,9 @@
         "ERROR_1007_ARREARS": "注意：1007エラーを検出しました。残高不足が原因である可能性が高いです。",
         "IMAGE_BLOCKED": "画像が審査システムにブロックされました。別の画像またはコンテンツをお試しください。",
         "TURN_IMAGES_TRIMMED": "今回の送信に画像が多すぎたため、一部を縮小または省略しました（{{original_count}} 枚 → {{final_count}} 枚）。",
+        "GEMINI_DUPLEX_TOOLS_DEFERRED": "新しく有効にしたニャン能力は、次に呼びかけるか音声チャットを再開すると使えます。",
+        "GEMINI_DUPLEX_SCREEN_RESUME_FAILED": "画面共有を再開できませんでした。マイクはオンのままです。",
+        "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED": "Gemini Live Duplex にはネイティブ音声入力が必要です。独立音声認識をオフにして音声認識スロットを空にするか、別の音声モデルに切り替えてください。",
         "LIVE_PLAINTEXT_CONNECTION": "GPT-Live は暗号化されていない ws:// を使用しています。API キーや音声、検索結果が第三者に漏れるおそれがあります。wss:// を推奨します。",
         "SERVER_BUSY_THROTTLE": "サーバーが混雑しています。送信レートを自動調整中...",
         "ASR_INGRESS_BACKPRESSURE": "音声処理が混雑しています。もう一度話してください。",
@@ -2380,7 +2384,17 @@
             "deleteWarning": "以下はすべてのインポート済みユーザーMMDモデルです。削除するモデルを選択してください（モデルフォルダとテクスチャも削除されます）。",
             "noUserModels": "削除可能なユーザーMMDモデルはありません",
             "noModels": "MMDモデルが見つかりません",
-            "deleteSelected": "選択を削除"
+            "deleteSelected": "選択を削除",
+            "deleteSelectedCount": "選択を削除 ({{count}})",
+            "deleteConfirmTitle": "MMDモデルを削除",
+            "deleteConfirmMessage": "選択した{{count}}個のMMDモデルを削除しますか？モデルフォルダ（テクスチャを含む）も一緒に削除され、元に戻せません。",
+            "deleteSuccess": "{{count}}個のMMDモデルを削除しました",
+            "deletePartialSuccess": "{{count}}個のMMDモデルを削除、{{failed}}個失敗",
+            "deleteFailed": "削除に失敗しました: {{count}}個のモデル",
+            "selectFile": ".pmx、.pmd、.zip のいずれかのファイルを選択してください",
+            "uploading": "MMDモデルをアップロード中...",
+            "uploadingZip": "MMDモデルパッケージ（ZIP）をアップロード中...",
+            "uploadSuccess": "MMDモデル {{name}} のアップロードに成功しました"
         },
         "mmdAnimation": {
             "selectAnimation": "VMD選択",
@@ -2537,6 +2551,14 @@
         "pngtuberImportProjectFile": "プロジェクトファイルをインポート",
         "pngtuberImportFolder": "フォルダーをインポート",
         "pngtuberImportSuccess": "PNGTuber モデルをインポートしました。",
+        "pngtuberStateNumber": "状態 {{number}}",
+        "pngtuberLoaded": "PNGTuberモデルを読み込みました: {{name}}",
+        "pngtuberCharacterLoaded": "キャラクター {{name}} のPNGTuberモデルを読み込みました",
+        "pngtuberLoadFailed": "PNGTuberモデルの読み込みに失敗しました: {{error}}",
+        "pngtuberNotLoaded": "PNGTuberモデルがまだ読み込まれていません",
+        "pngtuberNoModels": "PNGTuberモデルが見つかりません",
+        "pngtuberUploading": "PNGTuberモデルをアップロード中...",
+        "pngtuberConfigInvalid": "PNGTuberモデルの設定が無効なため保存できません。もう一度インポートするか、モデルを選び直してください。",
         "pngtuberDownload": {
             "builtinVariant": "{{name}}（組み込み版）",
             "saveBlocked": "モデルをダウンロードして選択し、読み込みが完了してから設定を保存してください。",
@@ -3968,6 +3990,7 @@
         "useRecommended": "おすすめのパスを使う"
     },
     "character": {
+        "pinnedRoleUnavailable": "このウィンドウに設定されていたキャラクターを確認できません。キャラクターカードから選び直してください。",
         "openInNewWindow": "新しいウィンドウで開く",
         "moliliMasterTitle":  "あなたの情報",
         "moliliMasterDetected": "Molili でのあなた：{{fields}}",
@@ -8872,7 +8895,6 @@
             "communityUnavailable": "ミャオ宇宙に接続できませんでした",
             "declined": "{{name}}は今回は遊びに来られません",
             "otherParty": "相手",
-            "readFailed": "友達を読み込めませんでした",
             "presenceOnline": "オンライン",
             "presenceAway": "離席中",
             "presenceInvisible": "非表示",

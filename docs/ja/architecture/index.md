@@ -24,7 +24,7 @@ Live モデルが支えるのは、今この瞬間の会話です。二人の関
 四つの役割をプログラムやモデルが分担します。実装は三つの Python サービスで構成されます。ここでの Live はリアルタイム音声・映像モデルの総称です。割り込み、ツール、コンテキストの更新方法はプロバイダーによって異なります。
 
 ::: tip ソース版で試す
-新しいキャラクターランタイムは初期状態では無効です。`NEKO_ROLE_RUNTIME=1` を設定して再起動します。独立した推論には `NEKO_DELIBERATION=1` と推論先の設定も必要です。モデルの呼び出しには別途料金がかかる場合があります。[試用と切り戻し](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/design/role-runtime-preview.zh-CN.md) · [独立した推論](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/design/role-deliberation.zh-CN.md)（中国語）
+キャラクターランタイムは初期状態で有効です。無効にするには `NEKO_ROLE_RUNTIME=0` を設定して再起動します。独立した推論には `NEKO_ROLE_RUNTIME=1` と `NEKO_DELIBERATION=1` の明示的な設定、および推論先の設定が必要です。モデルの呼び出しには別途料金がかかる場合があります。[試用と切り戻し](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/design/role-runtime-preview.zh-CN.md) · [独立した推論](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/design/role-deliberation.zh-CN.md)（中国語）
 :::
 
 [N.E.K.O. について](/ja/about)

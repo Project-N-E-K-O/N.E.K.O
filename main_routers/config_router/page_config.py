@@ -32,6 +32,7 @@ from ..characters_router.crud import (
     wait_for_current_catgirl_snapshot_settlement,
 )
 from utils.cloudsave_runtime import MaintenanceModeError
+from main_logic.role_runtime.window import unique_uid
 from utils.config_manager import get_reserved
 from utils.config_manager.characters import InvalidPageCurrentCharacter
 from config import (
@@ -387,6 +388,7 @@ async def get_page_config(response: Response, lanlan_name: str = "", model_boot:
         result = {
             "success": True,
             "lanlan_name": target_name,
+            "character_uid": unique_uid(character_basic_config, target_name),
             "switch_revision": target_switch_revision,
             "master_name": master_name or "",
             "master_profile_name": str(master_basic_config.get('档案名', '') or '') if isinstance(master_basic_config, dict) else "",
@@ -399,6 +401,16 @@ async def get_page_config(response: Response, lanlan_name: str = "", model_boot:
         }
         if model_type == 'live3d':
             result["live3d_sub_type"] = live3d_sub_type
+            if live3d_sub_type == 'mmd' and lanlan_name:
+                # Keep the preview motion and model on the same named character snapshot.
+                idle = get_reserved(
+                    catgirl_config, 'avatar', 'mmd', 'idle_animation',
+                    legacy_keys=('mmd_idle_animations', 'mmd_idle_animation'),
+                )
+                paths = idle if isinstance(idle, list) else [idle]
+                result["mmd_idle_animation"] = next(
+                    (path for path in paths if isinstance(path, str) and path.strip()), "",
+                )
         if model_type == 'pngtuber':
             result["pngtuber"] = pngtuber_config or {}
         return result

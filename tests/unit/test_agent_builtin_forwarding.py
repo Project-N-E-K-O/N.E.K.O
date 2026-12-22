@@ -317,7 +317,7 @@ def test_the_page_retains_remaining_concurrent_browser_occupant_when_latest_ends
 def test_websocket_lifecycle_clears_cached_builtin_activities_to_avoid_resurrection():
     source = read_websocket_source()
     onopen_idx = source.index("S.socket.onopen = function () {")
-    onclose_idx = source.index("S.socket.onclose = function () {")
+    onclose_idx = source.index("S.socket.onclose = function (")
     onopen_head = source[onopen_idx : onopen_idx + 1800]
     onclose_head = source[onclose_idx : onclose_idx + 800]
     for snippet in (onopen_head, onclose_head):

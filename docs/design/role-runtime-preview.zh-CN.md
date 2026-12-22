@@ -1,6 +1,16 @@
-# 在源码版试用角色运行时
+# 角色运行时的启动、验证与回退
 
-**默认关闭。** 只想试用时，在当前终端设置 `NEKO_ROLE_RUNTIME` 并重启即可。建议先用单独的测试角色。若使用已有资料，先停止服务，备份整个资料目录，并记录当前可用的代码版本。
+服务端、应用壳和静态脚本应使用同一版本。更新应用壳源码后请运行 `npm run build --workspace=frontend/app-shell`，重启服务并重新加载已打开的窗口。
+
+## 默认行为
+
+- 不设置 `NEKO_ROLE_RUNTIME` 时，角色内核随主服务启动。已有角色仍使用原来的档案、聊天和创作选择。无需先启动独立判断服务。
+- 显式设置 `0` 后完整重启，可退回原入口。空串及未识别的值也关闭。删除终端里的变量后，启动器可能再次读取项目 `.env`，回退时请明确填 `0`。
+- 以前设置的 `1`、`true`、`on`、`yes` 继续有效。独立判断、研究、网页共看和 GPT-Live 插件仍需显式开启角色运行时及各自开关。普通聊天和原先启用的服务仍可能计费。
+
+默认配置只在工作台相关请求中携带工作状态或回复长度。无关话题不会持续收到工作信息。羽毛球长时间瞄准时不再自动附加新教程，仍尊重禁提示选择。原生语音查进度和调用插件沿用原客户端的打断处理。插件推送沿用原有等待规则。请她陪玩或陪看不会让她停止主动搭话。显式 `1` 保留原先的持续工作背景、自动教程与语音分区。详见[语音查询](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/role-execution-turns.zh-CN.md)。
+
+主服务和记忆服务应使用相同配置并一起重启。建议先用独立测试角色。升级前请停服并备份资料目录。
 
 ## 构建与启动
 
@@ -11,7 +21,6 @@ uv sync --frozen --no-install-project
 if ($LASTEXITCODE) { throw '依赖未装齐' }
 .\build_frontend.bat
 if ($LASTEXITCODE) { throw '模型资源或前端构建失败' }
-$env:NEKO_ROLE_RUNTIME = '1'
 uv run --no-sync python launcher.py
 ```
 
@@ -21,14 +30,14 @@ uv run --no-sync python launcher.py
 
 ## 按顺序试一遍
 
-1. **确认聊天能接续。** 如果是旧档，先打开以前的对话，检查原句，再发一条新消息。要做新旧对照，可以在第一次启动前将开关设为 `'0'`，发一条测试消息并退出，然后设为 `'1'` 重启，选择同一角色。
-2. **让两个角色分别聊天。** 在普通浏览器中打开 `/character_card_manager`，在两张角色卡上分别点“在新窗口打开”，向每页发不同的消息。切换默认角色，两页的回复和历史应各自保留。角色改名后请从新角色卡重新打开。桌面版窗口不显示这个按钮。浏览器中若没有按钮，请确认已开启角色运行时并重启服务。若点击后没打开窗口，请允许本站弹窗。详见[角色与窗口绑定](role-runtime-host.zh-CN.md)。
+1. **确认聊天能接续。** 如果是旧档，先打开以前的对话，检查原句，再发一条新消息。要做新旧对照，可以在第一次启动前将开关设为 `'0'`，发一条测试消息并退出，确认项目 `.env` 未设置该项后，清除终端里的该变量并重启，选择同一角色。
+2. **让两个角色分别聊天。** 在普通浏览器中打开 `/character_card_manager`，在两张角色卡上分别点“在新窗口打开”，向每页发不同的消息。切换默认角色，两页的回复和历史应各自保留。角色改名后可用含角色编号的地址重开。只保存了旧名字时，请按提示重新选择角色。桌面版窗口不显示这个按钮。浏览器中若没有按钮，请确认已开启角色运行时并重启服务。若点击后没打开窗口，请允许本站弹窗。详见[角色与窗口绑定](role-runtime-host.zh-CN.md)。
 3. **一起工作。** 在普通文字框输入“一起工作吧”。她会进入安静共事状态，番茄钟要另发 `/neko focus` 才开始。用 `/neko desk` 看进度，`/neko show` 看当前稿，`/neko show book` 看兴趣册。发送 `/neko leisure` 离开工作，正常退出并重启，再次工作时检查能否接着原稿做。
-4. **在同一角色下切换话题。** 用 `/neko length brief` 选择简短回复。在进行中的羽毛球对局里恢复聊天框，问“这局比分多少？”，播放内置一起看视频后问“我们看到哪了？”。主聊会优先读当前问题相关的近期事实。切回工作时，旧比分不应挤掉新话题。用 `/neko length default` 恢复默认。
+4. **在同一角色下切换话题。** 用 `/neko length brief` 选择简短回复。在进行中的羽毛球对局里恢复聊天框，问“这局比分多少？”，播放内置一起看视频后问“我们看到哪了？”。这两问只看比分和进度是否对应当前话题，不要求回答简短。切回工作台，发送 `/neko desk` 查进度，旧比分不应挤掉工作信息。切换话题后，同一角色在本次运行中仍保留简短回复偏好。默认配置下，只有处理工作台请求或采纳休闲反馈时，才会在上下文空间允许时把这项偏好交给主聊。用 `/neko length default` 恢复默认。
 
 全新源码安装首次启动时，如果没有旧资料或预置配置，且已开启运行时、允许创作并成功初始化默认角色，首次工作就会用本地素材开稿。先关闭再开启、旧档没有创作偏好时，默认只陪伴。想试创作，可在启动前设 `$env:NEKO_HOBBIES = '1'`。已有的明确关闭选择仍优先。详见[创作与计时设置](role-work-life.zh-CN.md)。
 
-## 试用动作调度
+## 验证动作调度
 
 - 在休闲模式下收到点歌推荐时，在倒计时结束前发一条消息或输入 `/neko work`。原推荐不应再自动播放。之后回到休闲模式，也不会恢复那次倒计时。
 - 在已有书签时提出清除请求。在确认卡上点拒绝，再用 `/neko bookmark read` 核对原文。书签和计时器的操作见[工作台说明](role-work-feedback.zh-CN.md)。
@@ -47,7 +56,7 @@ $env:NEKO_ROLE_RUNTIME = '0'
 uv run --no-sync python launcher.py
 ```
 
-重新选择同一角色，检查试用前后的聊天原文。关闭开关不会删除新作品，也不会撤销已完成的资料迁移。要重新试用，改回 `'1'` 并重启。
+重新选择同一角色，检查试用前后的聊天原文。关闭开关不会删除新作品，也不会撤销已完成的资料迁移。要恢复默认行为，请同时移除终端和项目 `.env` 中的设置，再完整重启。
 
 若需要回退**代码版本**，先保留当前资料和新增作品的副本，再使用匹配的旧源码、依赖和前端。涉及作品迁移时，只使用包含作品恢复兼容补丁（主线提交 `576a480d29`）且已核实可恢复的版本。若迁移中断，请先完成恢复并检查新旧目录。不要删除未核对的暂存稿件。遇到 `companion/hobbies.neko-kept-*` 这类单独留存的作品目录时，请另行备份。Docker 的常规备份不包含它们。如果还有待确认的作品副本，请先在包含主线提交 `5d79dcd10a` 的版本中核对位置、完成交接。升级或回退前先暂停 Docker 的定时备份，核对宿主机备份脚本与容器版本。包含上述交接保护的脚本会在交接未完成时中止本次备份并保留旧归档。不要直接用旧备份覆盖现有资料。
 
@@ -73,7 +82,7 @@ uv run --no-sync python launcher.py
 
 ### 独立判断与研究
 
-在同一个 PowerShell 终端保留 `NEKO_ROLE_RUNTIME=1`。要允许后台判断，在启动前设置 `$env:NEKO_DELIBERATION = '1'`，还需按[独立判断](role-deliberation.zh-CN.md)配置可用的判断服务。选择复用文字会话时，`NEKO_DELIBERATION_SESSION_MODEL` 需与当前实例的模型名一致。可问“我还有5分钟就得走，一局要12分钟，还来得及吗？”，再问“刚才的建议呢？”。未就绪时主聊照常继续。
+以下可选服务均需在启动前额外设置 `$env:NEKO_ROLE_RUNTIME = '1'`。要允许后台判断，在启动前设置 `$env:NEKO_DELIBERATION = '1'`，还需按[独立判断](role-deliberation.zh-CN.md)配置可用的判断服务。选择复用文字会话时，`NEKO_DELIBERATION_SESSION_MODEL` 需与当前实例的模型名一致。可问“我还有5分钟就得走，一局要12分钟，还来得及吗？”，再问“刚才的建议呢？”。未就绪时主聊照常继续。
 
 另设 `NEKO_DELIBERATION_PROPOSALS=1`，有已采纳的作品阶段目标且剩余额度不足时，普通文字回复可选择提议比较。用户表达担忧不会自动改计划。每个主服务进程默认在滚动一小时内最多发起 12 次独立判断，游戏与共看短评另计。额外模型调用可能产生费用。
 
@@ -83,7 +92,7 @@ uv run --no-sync python launcher.py
 
 - [表达](role-expression.zh-CN.md)优先保留[已有记忆原文和召回](role-runtime-memory.md)。独立语音转写进入支持本轮上下文的文字会话时，可以取已准备好的事实。原生实时语音只观察转写，不等待判断、插入假消息或额外发起一轮回复。
 - [游戏](role-game-companion.zh-CN.md)读取当前角色、当前局已上报的事实。[内置共看](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/watch_together.md)的播放进度只能说明最近看到哪里。
-- 网页共看默认关闭。请按[浏览器扩展说明](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/adapters/media/extension/README.md)（仓库内 `adapters/media/extension/README.md`）在 Chromium 浏览器中安装扩展。保持本机服务端口为 `48911`，另设 `NEKO_BROWSER_VIEWING=1` 和 `NEKO_BROWSER_COMPANION_EXTENSION_ID`，然后重启服务。首次在聊天窗口输入 `/neko pair` 完成配对。每次观看另发 `/neko watch`，在扩展中确认角色和视频后才会分享当前显示的原生字幕。启用分析可能产生模型费用。
+- 网页共看默认关闭。启用时也要先设置 `NEKO_ROLE_RUNTIME=1`。请按[浏览器扩展说明](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/adapters/media/extension/README.md)（仓库内 `adapters/media/extension/README.md`）在 Chromium 浏览器中安装扩展。保持本机服务端口为 `48911`，另设 `NEKO_BROWSER_VIEWING=1` 和 `NEKO_BROWSER_COMPANION_EXTENSION_ID`，然后重启服务。首次在聊天窗口输入 `/neko pair` 完成配对。每次观看另发 `/neko watch`，在扩展中确认角色和视频后才会分享当前显示的原生字幕。启用分析可能产生模型费用。
 - [角色会话](role-sessions.zh-CN.md)按角色隔离，[注意力调度](role-attention.zh-CN.md)会在用户接话后撤销过时的普通开场。[插件工具](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/role-plugin-turn.zh-CN.md)与[使魔和信使](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/role-execution-turns.zh-CN.md)继续使用各自的执行入口。
 
 ## 本地定向验证
@@ -93,5 +102,5 @@ uv run --no-sync python launcher.py
 ```powershell
 $trial = (New-Item -ItemType Directory -Force -Path (Join-Path 'D:\neko-temp' ('preview-' + [guid]::NewGuid().ToString('N')))).FullName
 $env:TMPDIR = $env:TEMP = $env:TMP = $trial
-uv run --offline --no-sync --no-env-file python -B -m pytest -q -o addopts= -p no:cacheprovider --basetemp "$trial\pytest" tests/unit/test_role_expression_topics.py tests/unit/test_stage_proposal.py tests/unit/test_watch_together_usage.py tests/unit/test_role_runtime_rollback.py
+uv run --offline --no-sync --no-env-file python -B -m pytest -q -o addopts= -p no:cacheprovider --basetemp "$trial\pytest" tests/unit/test_default_role_runtime.py tests/unit/test_role_expression_topics.py tests/unit/test_stage_proposal.py tests/unit/test_watch_together_usage.py tests/unit/test_role_runtime_rollback.py
 ```

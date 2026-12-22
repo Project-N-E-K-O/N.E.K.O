@@ -297,6 +297,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         )
         self._response_arbiter = RealtimeResponseArbiter(
             self.send_event,
+            guarded_send_event=self.send_event,
             abort_transport=self._abort_failed_transport,
             fail_open=response_arbiter_fail_open_enabled(),
             on_stuck_release=self._on_arbiter_stuck_release,
@@ -501,6 +502,10 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
 
         # Gemini Live API specific attributes
         self._is_gemini = self._api_type.strip().lower() == 'gemini'
+        self._is_gemini_duplex = (
+            self._is_gemini and not livestream_mode
+            and self._model_lower.removeprefix("models/") == "gemini-live-duplex-1"
+        )
         self._is_openai_live = (
             self._api_type.strip().lower() == "openai"
             and self._model_lower == "gpt-live-1.2" and not livestream_mode
@@ -508,11 +513,12 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # Realtime serializes whole callback media+text transactions. For
         # continuous Live, the host lock only serializes notices. Its local
         # lock covers the actual writes, never the wait for speech evidence.
+        self._continuous_voice = self._is_openai_live or self._is_gemini_duplex
         self._turn_admission_lock = (
-            asyncio.Lock() if self._is_openai_live else turn_admission_lock or asyncio.Lock()
+            asyncio.Lock() if self._continuous_voice else turn_admission_lock or asyncio.Lock()
         )
         gemini_live_one = self._is_gemini and self._gemini_live_one_model and not livestream_mode
-        self.supports_activation_standby = self._is_openai_live or gemini_live_one
+        self.supports_activation_standby = self._continuous_voice or gemini_live_one
         # SDKs without context updates can still hand off a complete snapshot.
         self.seed_swap_ready_in_setup = gemini_live_one
         # Live can submit silent context only once the socket exists. Gemini
@@ -529,7 +535,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         self.pending_wake_summary = None
         self.pending_passive_wake = False
         self.last_wake_summary_id = None
-        self.supports_callback_media = not self._is_openai_live
+        self.supports_callback_media = not self._continuous_voice
         # Only this opt-in permits translating a passive image into a caption.
         # Native media and active notifications retain their existing contracts.
         self.requires_passive_image_description = self._is_openai_live
@@ -569,7 +575,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # qwen/glm/gpt/gemini and every Lanlan free route have native vision.
         # Standard StepFun is the sole realtime provider that still needs the
         # external VISION_MODEL description path.
-        self._supports_native_image = not self._is_openai_live and (
+        self._supports_native_image = not self._continuous_voice and (
             self._realtime_dialect in ("qwen", "glm", "gpt")
             or self._is_gemini
             or self._is_free_provider
@@ -660,6 +666,8 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # Keep a distinct token because the submit coroutine itself may already
         # be finished when the next external-ASR utterance starts.
         self._gemini_external_outcome_token: Optional[object] = None
+        self._gemini_reply_scope: int | None = None
+        self._gemini_reply_overlap = False
         self._gemini_cancelled_terminal_pending = False
         self._gemini_cancelled_terminal_deadline: Optional[float] = None
         self._gemini_cancelled_terminal_awaiting_delivery = False

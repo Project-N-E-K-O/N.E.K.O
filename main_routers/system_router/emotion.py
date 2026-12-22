@@ -42,6 +42,7 @@ from config import (
     MESSAGE_REACTION_EMOJIS_BY_EMOTION,
 )
 from config.prompts.prompts_emotion import (
+    EMOTION_WHOLE_WORD_KEYWORDS,
     get_outward_emotion_analysis_prompt,
     get_emotion_keywords_flat,
     get_angry_attack_patterns_flat,
@@ -822,6 +823,14 @@ def _has_heuristic_negation_after(text_value, position):
     )
 
 
+_CYRILLIC_LETTER_RE = re.compile("[\u0400-\u04ff]")
+
+
+def _is_part_of_cyrillic_word(text_value, start, end):
+    return bool(_CYRILLIC_LETTER_RE.match(text_value[max(0, start - 1):start])
+                or _CYRILLIC_LETTER_RE.match(text_value[end:end + 1]))
+
+
 def _count_keyword_hits(text_value, keyword):
     if not keyword or not text_value:
         return 0
@@ -841,11 +850,14 @@ def _count_keyword_hits(text_value, keyword):
         pos = text_value.find(keyword, search_start)
         if pos < 0:
             break
-        if not _has_heuristic_negation_before(text_value, pos) and not (
-            _has_heuristic_negation_after(text_value, pos + len(keyword))
+        end = pos + len(keyword)
+        if not (
+            (keyword in EMOTION_WHOLE_WORD_KEYWORDS and _is_part_of_cyrillic_word(text_value, pos, end))
+            or _has_heuristic_negation_before(text_value, pos)
+            or _has_heuristic_negation_after(text_value, end)
         ):
             hits += 1
-        search_start = pos + len(keyword)
+        search_start = end
     return hits
 
 

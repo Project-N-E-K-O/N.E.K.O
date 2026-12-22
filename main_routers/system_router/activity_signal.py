@@ -29,7 +29,7 @@ from main_logic.activity.tracker import _EXTERNAL_SIGNAL_MIN_INTERVAL
 
 # ── Frontend-pushed activity signals (cross-platform OS signal channel) ──
 #
-# Per-lanlan throttle for ``/api/activity_signal``. Keyed by lanlan_name,
+# Per-character throttle for ``/api/activity_signal``. Keyed by character_name,
 # value is the timestamp of the last accepted push. Bounded — see
 # ``_ACTIVITY_SIGNAL_THROTTLE_MAX_ENTRIES`` — to defend against an
 # attacker spraying character_names; in practice the dict has 1-3 entries.
@@ -135,7 +135,7 @@ async def push_activity_signal(request: Request):
       threat model). The guard already rejects ``Origin: null`` /
       opaque origins because ``_normalize_origin_value`` returns
       ``""`` for them, which then fails the membership check.
-    * Per-lanlan 5s rate limit below + the tracker's per-character
+    * Per-character 5s rate limit below + the tracker's per-character
       lookup raise spam cost and bound the impact even if the guard
       somehow passes.
 
@@ -253,7 +253,7 @@ async def push_activity_signal(request: Request):
             status_code=400,
         )
 
-    # Per-lanlan throttle — matches the frontend's 5s heartbeat. TTL
+    # Per-character throttle — matches the frontend's 5s heartbeat. TTL
     # is 15s (3× this interval) so even if 2 of every 3 pushes get
     # rate-limited the tracker stays inside its freshness window. Spam
     # control, not auth — the character lookup below is the real

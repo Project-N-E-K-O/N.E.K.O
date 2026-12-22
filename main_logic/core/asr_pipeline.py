@@ -40,6 +40,70 @@ if TYPE_CHECKING:
     from .multimodal_turn import _CoreMultimodalTurnRecord
 
 
+def _independent_asr_required(slot_active, supports_independent, handshake, settings):
+    # The ASR slot takes priority even if the panel toggle is off.
+    if slot_active:
+        return True
+    if not supports_independent:
+        return False
+    if handshake is not None:
+        return handshake
+    return bool(settings.get("independentAsrEnabled", False))
+
+
+async def reject_duplicate_voice_start(websocket, request_id, *, incompatible):
+    """A losing start must not reset another window's microphone UI."""
+    failed = WsEventType.SESSION_FAILED.frame(input_mode="audio")
+    if request_id:
+        failed["request_id"] = request_id
+    await websocket.send_text(json.dumps(failed))
+    if incompatible:
+        await websocket.send_text(json.dumps(WsEventType.STATUS.frame(
+            message=json.dumps({"code": "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED"}),
+        )))
+
+
+async def notify_duplex_asr_conflict(host, *, still_current):
+    """Explain the rejection on both surfaces, never to a successor lease."""
+    operation = getattr(host, "_start_operation", None)
+    connection_id = host._voice_lease_connection_id
+    generation = host._voice_lease_generation
+
+    def same_lease():
+        return (
+            still_current() and getattr(host, "_start_operation", None) is operation
+            and (operation is None or operation.valid)
+            and host._voice_lease_connection_id == connection_id
+            and host._voice_lease_generation == generation
+        )
+
+    if same_lease():
+        await host._send_voice_control_status(
+            json.dumps({"code": "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED"}), still_current=same_lease,
+        )
+
+
+async def duplex_asr_conflict(host, handshake, settings=None):
+    """Use the same slot, handshake and persisted choice before connect or handoff."""
+    from . import asr_runtime as bridge
+
+    try:
+        config = await asyncio.to_thread(host._read_asr_config)
+    except Exception:
+        config = bridge.AsrConfigRead(config=None)
+    core = str(getattr(host, "core_api_type", "") or "").strip().lower()
+    capabilities = bridge.get_asr_core_capabilities(core)
+    supported = capabilities is None or capabilities.supports_independent_asr
+    if settings is None and not config.slot_may_override and supported and handshake is None:
+        # Older windows need the persisted choice. An unreadable choice must
+        # not displace a working recorder by assuming native audio.
+        try:
+            settings = await _core_facade.aload_global_conversation_settings(strict=True)
+        except Exception:
+            return True
+    return _independent_asr_required(config.slot_may_override, supported, handshake, settings or {})
+
+
 class AsrPipelineCoordinator(SessionCollaborator):
     """Voice input routing, shared turn state and ASR recovery."""
 
@@ -70,7 +134,7 @@ class AsrPipelineCoordinator(SessionCollaborator):
         resource_optimization_override=...,
         provider_preference_override=...,
         connect_budget_seconds: float | None = None,
-    ) -> None:
+    ) -> bool | None:
         """Resolve the microphone route for one session start.
 
         ``handshake_override`` carries the start_session handshake belonging to
@@ -270,23 +334,9 @@ class AsrPipelineCoordinator(SessionCollaborator):
             if handshake_override is ...
             else handshake_override
         )
-        if asr_slot_active:
-            # An active slot requires independent ASR regardless of the Core
-            # capability and the handshake; it never falls back to native.
-            enabled = True
-        elif not supports_independent_asr:
-            # Some Core routes own speech recognition natively. Their route
-            # capability takes precedence over both the persisted preference
-            # and the per-session handshake, so a stale enabled toggle cannot
-            # turn a healthy native voice session into a blocked one.
-            enabled = False
-        elif handshake_enabled is not None:
-            # The start_session handshake carries the frontend's authoritative
-            # toggle; it overrides the persisted read, which is stale when the
-            # settings POST failed or was still in flight at session start.
-            enabled = handshake_enabled
-        else:
-            enabled = bool(settings.get("independentAsrEnabled", False))
+        enabled = _independent_asr_required(
+            asr_slot_active, supports_independent_asr, handshake_enabled, settings,
+        )
         optimization_handshake = resource_optimization_override
         if resource_optimization_override is ...:
             optimization_handshake = getattr(
@@ -351,6 +401,11 @@ class AsrPipelineCoordinator(SessionCollaborator):
             host._independent_asr_provider_preference_session_value = (
                 provider_preference
             )
+        if enabled and getattr(start_session_ref, "_is_gemini_duplex", False) is True:
+            # A configuration mismatch is an explicit rejection. Keep the
+            # microphone closed; neither native fallback nor a retry can fix it.
+            await notify_duplex_asr_conflict(host, still_current=core_start_is_current)
+            return False
         if not enabled:
             host._set_microphone_route("native")
             await host._send_core_asr_status(
@@ -464,7 +519,7 @@ class AsrPipelineCoordinator(SessionCollaborator):
         handshake_override=...,
         resource_optimization_override=...,
         provider_preference_override=...,
-    ) -> None:
+    ) -> bool | None:
         """Re-decide the microphone route for a deduplicated same-mode start.
 
         A same-mode start that collides with an in-flight one starts nothing of
@@ -486,9 +541,9 @@ class AsrPipelineCoordinator(SessionCollaborator):
         this request's own snapshot rather than whatever the shared field holds
         by now.
 
-        Blocked routes only. A settled native/independent verdict is valid for
-        whoever ends up holding the microphone, and re-running would tear down
-        a healthy provider mid-session for nothing.
+        Only reconfigure blocked routes. A settled provider stays up even
+        when a duplicate requests independent ASR on native-only Duplex.
+        Reject that request without acknowledging an incompatible route.
 
         ``lease_connection_id`` is the caller's pre-wait snapshot: the wait is
         seconds long, and a THIRD audio start claiming the microphone during it
@@ -526,7 +581,7 @@ class AsrPipelineCoordinator(SessionCollaborator):
             return
         if host._asr_route_mode != "blocked":
             return
-        await host._start_independent_asr_if_enabled(
+        return await host._start_independent_asr_if_enabled(
             input_mode,
             handshake_override=handshake_override,
             resource_optimization_override=resource_optimization_override,

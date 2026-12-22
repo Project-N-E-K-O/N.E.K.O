@@ -750,6 +750,7 @@
     "dialogs": {
         "confirmLeave": "Confirm Leave",
         "unsavedChanges": "You have unsaved settings, are you sure you want to leave?",
+        "confirmUnavailable": "The confirmation dialog could not be shown. Your settings have not been discarded.",
         "clearScreenshots": "Clear Screenshots",
         "clearScreenshotsConfirm": "Are you sure you want to clear all pending screenshots?"
     },
@@ -788,6 +789,9 @@
         "ERROR_1007_ARREARS": "Note: Error 1007 detected. This is most likely caused by insufficient balance.",
         "IMAGE_BLOCKED": "Image content blocked by review system. Please try a different image or content.",
         "TURN_IMAGES_TRIMMED": "Too many images in this message, so some were shrunk or left out ({{original_count}} → {{final_count}} sent).",
+        "GEMINI_DUPLEX_TOOLS_DEFERRED": "New NekoPower tools will be available the next time you wake me or restart voice chat.",
+        "GEMINI_DUPLEX_SCREEN_RESUME_FAILED": "Screen sharing could not resume. Your microphone is still on.",
+        "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED": "Gemini Live Duplex needs native voice input. Turn off independent ASR and clear the speech recognition slot, or switch to another voice model.",
         "LIVE_PLAINTEXT_CONNECTION": "GPT-Live is using unencrypted ws://. Your API key, audio and query results may be exposed. Use wss:// when possible.",
         "SERVER_BUSY_THROTTLE": "Server busy, automatically adjusting send rate...",
         "ASR_INGRESS_BACKPRESSURE": "Voice processing is busy. Please say that again.",
@@ -2380,7 +2384,17 @@
             "deleteWarning": "Below are all imported user MMD models. Select models to delete (model folder and textures will be deleted together).",
             "noUserModels": "No user MMD models to delete",
             "noModels": "No MMD models found",
-            "deleteSelected": "Delete Selected"
+            "deleteSelected": "Delete Selected",
+            "deleteSelectedCount": "Delete Selected ({{count}})",
+            "deleteConfirmTitle": "Delete MMD Models",
+            "deleteConfirmMessage": "Delete the selected MMD models ({{count}})? Their folders, including textures, will be deleted too. This action cannot be undone.",
+            "deleteSuccess": "MMD models deleted: {{count}}",
+            "deletePartialSuccess": "MMD models deleted: {{count}}, failed: {{failed}}",
+            "deleteFailed": "Failed to delete models: {{count}}",
+            "selectFile": "Please select a .pmx, .pmd or .zip file",
+            "uploading": "Uploading MMD model...",
+            "uploadingZip": "Uploading MMD model package (ZIP)...",
+            "uploadSuccess": "MMD model {{name}} uploaded successfully"
         },
         "mmdAnimation": {
             "selectAnimation": "VMD Animation",
@@ -2537,6 +2551,14 @@
         "pngtuberImportProjectFile": "Import Project File",
         "pngtuberImportFolder": "Import Folder",
         "pngtuberImportSuccess": "PNGTuber model imported successfully.",
+        "pngtuberStateNumber": "State {{number}}",
+        "pngtuberLoaded": "PNGTuber model loaded: {{name}}",
+        "pngtuberCharacterLoaded": "Loaded {{name}}'s PNGTuber model",
+        "pngtuberLoadFailed": "Failed to load PNGTuber model: {{error}}",
+        "pngtuberNotLoaded": "No PNGTuber model is loaded yet",
+        "pngtuberNoModels": "No PNGTuber models found",
+        "pngtuberUploading": "Uploading PNGTuber model...",
+        "pngtuberConfigInvalid": "The PNGTuber model configuration is invalid, so it cannot be saved. Import the model again or select another one.",
         "pngtuberDownload": {
             "builtinVariant": "{{name}} (built-in)",
             "saveBlocked": "Download and select a model, then wait for it to finish loading before saving settings.",
@@ -3968,6 +3990,7 @@
         "useRecommended": "Use recommended path"
     },
     "character": {
+        "pinnedRoleUnavailable": "This window’s original character could not be verified. Please choose a character again from the character cards.",
         "openInNewWindow": "Open in a new window",
         "moliliMasterTitle":  "Your identity",
         "moliliMasterDetected": "You in Molili: {{fields}}",
@@ -8872,7 +8895,6 @@
             "communityUnavailable": "Couldn't reach nekoverse. Try again later",
             "declined": "{{name}} can't visit this time",
             "otherParty": "They",
-            "readFailed": "Couldn't load friends",
             "presenceOnline": "Online",
             "presenceAway": "Away",
             "presenceInvisible": "Invisible",

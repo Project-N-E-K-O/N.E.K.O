@@ -2,7 +2,7 @@
 
 ## Role-local playback context
 
-With `NEKO_ROLE_RUNTIME=1` the role composition root installs viewing after
+The role host installs viewing by default after
 the expression registry. With the switch off the built-in scene still writes
 its usual history and skips the role lookup.
 
@@ -18,7 +18,12 @@ cannot look up either fact or trigger a playback action.
   current watch. The sample expires 7.5 seconds after observation, even if
   the write took time. Selecting a video alone supplies no position. Changing
   videos, exiting or reaching the end clears the previous sample. The reader
-  rechecks the sample and its age when used. It provides no plot or captions.
+  rechecks the sample, its age and the active player instance when used.
+  If a scene becomes inactive without sending an exit event, the previous
+  position is unavailable immediately. A late history write cannot replace
+  the new scene's selection. These facts contain no plot or captions.
+  An unbound player waits for the existing character lookup before starting
+  playback so its heartbeat stays with the selected role.
 - A local adapter with *already displayed* subtitles starts a timeline with
   `owner.component("viewing").captions()`. Send the returned playback handle
   to the component's `media.progress`, `cue`, `end` and `prepare` methods in

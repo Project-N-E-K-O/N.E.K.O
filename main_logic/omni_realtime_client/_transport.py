@@ -67,6 +67,7 @@ from main_logic.provider_failure_signals import (
     extract_safety_violation_error_code,
 )
 from utils.tts.providers.openai import normalize_openai_tts_voice
+from ._arbiter_types import _EventExpiredBeforeWrite, _RealtimeEventOwnerRetired
 from ._protocol_capabilities import (
     ID_BEARING_RESPONSE_CONTENT_EVENT_TYPES,
     _response_id_text,
@@ -92,10 +93,6 @@ _VOICE_AUDIO_DELTAS = frozenset({"response.audio.delta", "response.output_audio.
 _VOICE_TRANSCRIPT_DELTAS = frozenset({
     "response.audio_transcript.delta", "response.output_audio_transcript.delta",
 })
-
-
-class _RealtimeEventOwnerRetired(ConnectionError):
-    """The explicit send guard rejected this event before transport I/O."""
 
 # Input transcription model for OpenAI Realtime sessions. gpt-4o-mini-transcribe
 # shuts down 2027-02-26; gpt-transcribe is the replacement OpenAI documents for
@@ -579,7 +576,9 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
         pre_send: Callable[[dict], None] | None = None,
     ) -> bool:
         if send_guard is not None and not send_guard():
-            raise ConnectionError("realtime event owner is no longer current")
+            raise _RealtimeEventOwnerRetired(
+                "realtime event owner is no longer current"
+            )
         # Skip sending immediately after fatal errors.
         if self._fatal_error_occurred:
             return False
@@ -729,7 +728,7 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                         size=len(payload),
                     )
                 return True
-            except _RealtimeEventOwnerRetired:
+            except (_RealtimeEventOwnerRetired, _EventExpiredBeforeWrite):
                 raise
             except Exception as e:
                 if send_guard is not None and not send_guard():
@@ -913,7 +912,7 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
         """Handle user interruption of the current response."""
         if connection_still_ours is not None and not connection_still_ours():
             return
-        if getattr(self, "_is_openai_live", False) is True:
+        if getattr(self, "_continuous_voice", False) is True:
             await self.cancel_response(send_guard=connection_still_ours)
             return
         if not self._is_responding:
@@ -1351,6 +1350,8 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                                 ),
                                 call_id=call_id,
                                 raw_arguments=raw_args,
+                                # A locally synthesized ID cannot pair a late receipt.
+                                provider_meta={"wire_call_id": event.get("call_id")},
                             ),
                             owner,
                             # Groups this call with the parallel siblings the
@@ -1380,20 +1381,20 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                     # Ahead of the finalize branches below on purpose: several
                     # of them `continue`, and a stale or non-finalizing
                     # terminal still proves the response is over.
-                    self.close_raw_tool_batch(
-                        _response_id_text(event.get("response_id"))
-                        or _response_id_text(
-                            (event.get("response") or {}).get("id")
-                            if isinstance(event.get("response"), dict)
-                            else None
-                        )
-                    )
                     response = event.get("response")
                     response_status = (
                         str(response.get("status") or "").strip().lower()
                         if isinstance(response, dict)
                         else ""
                     )
+                    cancelled_before_first_item = False
+                    if (
+                        response_status in {"canceled", "cancelled"}
+                        and event_response_id is not None
+                        and _response_id_text(response.get("id")) in (None, event_response_id)
+                    ):
+                        cancelled_before_first_item = self._cancel_voice_query_reply(event_response_id)
+                    self.close_raw_tool_batch(event_response_id)
                     terminal_event = event
                     if self._recovered_voice_response:
                         # Release the registration even if the terminal omits
@@ -1410,7 +1411,10 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                     self._last_response_done_time = time.time()
                     # Parse realtime API token usage.
                     self._record_response_usage(event.get("response"))
-                    if finalize_response is False:
+                    # Item-driven dispatch reserves the lane before the socket
+                    # write. Its cancelled, unwritten item cannot own this
+                    # terminal. Finish the matching parent on the host only.
+                    if finalize_response is False and not cancelled_before_first_item:
                         continue
                     pending_sid = self._cancelled_voice_successor_sid
                     if pending_sid is not None:

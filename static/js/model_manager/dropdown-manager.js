@@ -71,29 +71,6 @@ class DropdownManager {
         return option;
     }
 
-    static getVisualWidth(str) {
-        let width = 0;
-        for (const char of str) {
-            width += char.charCodeAt(0) > 127 ? 2 : 1;
-        }
-        return width;
-    }
-
-    static truncateText(text, maxVisualWidth) {
-        if (!text || DropdownManager.getVisualWidth(text) <= maxVisualWidth) {
-            return text;
-        }
-        let truncated = '';
-        let currentWidth = 0;
-        for (const char of text) {
-            const charWidth = char.charCodeAt(0) > 127 ? 2 : 1;
-            if (currentWidth + charWidth > maxVisualWidth - 3) break;
-            truncated += char;
-            currentWidth += charWidth;
-        }
-        return truncated + '...';
-    }
-
     constructor(config) {
         this.config = {
             buttonId: config.buttonId,
@@ -212,13 +189,12 @@ class DropdownManager {
             }
         }
 
-        const maxVisualWidth = this.config.maxVisualWidth || 13;
-        const displayText = DropdownManager.truncateText(text, maxVisualWidth);
         const hasFullTextLabel = !!(fullText && fullText !== defaultText);
         const accessibleLabel = hasFullTextLabel ? fullText : this.getIconAltText();
 
-        this.textSpan.textContent = displayText;
-        this.textSpan.setAttribute('data-text', displayText);
+        // 放整句，放不下时由 .round-stroke-text 按按钮的实际宽度省略；按字数截会把俄文、韩文这些窄字多截掉一半
+        this.textSpan.textContent = text;
+        this.textSpan.setAttribute('data-text', text);
 
         if (this.button) {
             this.button.title = accessibleLabel;
@@ -265,29 +241,37 @@ class DropdownManager {
         return target;
     }
 
+    getItemText(option) {
+        const text = this.config.getText(option);
+        // 有些选项的文字本身就是 i18n 键（包含点号，如 "live2d.addMotion"）
+        if (typeof text === 'string' && text.includes('.') && !text.includes(' ')) {
+            try {
+                if (window.t && typeof window.t === 'function') {
+                    return window.t(text) || text;
+                }
+            } catch (e) {
+                // 翻译失败，继续使用原文本
+            }
+        }
+        return text;
+    }
+
+    // 菜单开着时切语言：就地换字，不重建，键盘焦点和滚动位置都不动
+    updateItemText() {
+        if (!this.select) return;
+        this.getOptionItems().forEach((item) => {
+            const option = this.select.options[Number(item.dataset.optionIndex)];
+            const textSpan = item.querySelector('.dropdown-item-text');
+            if (!option || option.value !== item.dataset.value || !textSpan) return;
+            const text = this.getItemText(option);
+            textSpan.textContent = text;
+            textSpan.setAttribute('data-text', text);
+        });
+    }
+
     updateDropdown() {
         if (!this.dropdown || !this.select) return;
         this.dropdown.innerHTML = '';
-
-        // 辅助函数：尝试翻译 i18n 键
-        const translateText = (text) => {
-            if (!text) return text;
-            // 如果文本看起来像 i18n 键（包含点号，如 "live2d.addMotion"）
-            if (typeof text === 'string' && text.includes('.') && !text.includes(' ')) {
-                try {
-                    if (window.t && typeof window.t === 'function') {
-                        const translated = window.t(text);
-                        // 如果翻译成功（返回的不是键本身），使用翻译结果
-                        if (translated && translated !== text) {
-                            return translated;
-                        }
-                    }
-                } catch (e) {
-                    // 翻译失败，继续使用原文本
-                }
-            }
-            return text;
-        };
 
         const selectedOption = this.select.options[this.select.selectedIndex] || null;
         let hasFocusableOption = false;
@@ -308,9 +292,7 @@ class DropdownManager {
                 item.dataset.itemId = option.dataset.itemId;
             }
 
-            let text = this.config.getText(option);
-            // 尝试翻译文本（如果是 i18n 键）
-            text = translateText(text);
+            const text = this.getItemText(option);
 
             // Steam 徽章放在最前面
             if (option.dataset.itemId) {
@@ -384,7 +366,10 @@ class DropdownManager {
     }
 
     static updateAllButtonText() {
-        DropdownManager.instances.forEach(instance => { instance.updateButtonText(); });
+        DropdownManager.instances.forEach(instance => {
+            instance.updateButtonText();
+            instance.updateItemText();
+        });
     }
 
     async showDropdown(options = {}) {
@@ -408,8 +393,11 @@ class DropdownManager {
         this.button?.parentElement?.classList.add('is-open');
         this.button?.setAttribute('aria-expanded', 'true');
         // 侧栏会裁切、会滚：菜单画到最上层，按按钮上下剩的高度封顶
+        // 宽度跟着选项走，最窄和按钮一样
+        this.dropdown.style.minWidth = `${this.button?.getBoundingClientRect().width || 0}px`;
         this._stopFloat = window.NekoUI?.floatMenu?.(this.dropdown, this.button, {
             maxHeight: 228,
+            width: 'own',
             onLost: () => this.hideDropdown()
         }) || null;
 
@@ -452,6 +440,7 @@ class DropdownManager {
         this._stopFloat = null;
         if (this.dropdown) {
             this.dropdown.style.display = 'none';
+            this.dropdown.style.minWidth = '';
             this.dropdown.classList.remove('has-scrollbar');
         }
         this.button?.parentElement?.classList.remove('is-open');

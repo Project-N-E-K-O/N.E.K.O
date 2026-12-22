@@ -1015,16 +1015,7 @@ class ChatOpenAI:
                     or not self._can_retry_without_cache_control(params, exc)
                 ):
                     raise
-                # The retry resends the request built before the first attempt;
-                # a caller whose request carries consent-bound content (screen
-                # captures) may veto it, and then the original error stands.
-                if before_cache_retry is not None and not await before_cache_retry():
-                    raise
-                params = {
-                    **params,
-                    "messages": _strip_openai_cache_control(params["messages"]),
-                }
-                downgraded = True
+                retry_error = exc
             finally:
                 if stream is not None:
                     close_fn = getattr(stream, "aclose", None)
@@ -1038,6 +1029,17 @@ class ChatOpenAI:
                         except Exception:
                             # Best-effort stream cleanup on exit.
                             pass
+
+            # Closing a rejected stream can suspend. Revalidate the exact
+            # payload after that wait, with no more awaits before resending.
+            if before_cache_retry is not None and not await before_cache_retry():
+                raise retry_error
+            del retry_error
+            params = {
+                **params,
+                "messages": _strip_openai_cache_control(params["messages"]),
+            }
+            downgraded = True
 
     @staticmethod
     def collect_tool_calls(deltas_per_chunk: list[list[dict] | None]) -> list[ToolCallAggregate]:

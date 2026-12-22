@@ -910,6 +910,16 @@ body.model-manager-page .mm-page-header:has(
   right: 0;
 }
 
+/* 画到最上层以后跟着选项的字变宽（最窄和按钮一样，见 dropdown-manager.js），右边就是空着的舞台；再长就折行 */
+.mm-select-wrapper > .mm-dropdown:popover-open {
+  max-width: min(360px, calc(100vw - 16px));
+}
+
+.mm-select-wrapper > .mm-dropdown:popover-open .dropdown-item-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .dropdown-item {
   position: relative;
   display: flex;

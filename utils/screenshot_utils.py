@@ -580,7 +580,7 @@ def overlay_avatar_annotation(
     Parameters:
         image_b64:       plain base64-encoded JPEG (without the data:image/... prefix)
         avatar_position: normalized coordinates from the frontend {centerX, centerY, width, height}, range 0-1
-        lanlan_name:     character name, used to fill the text template
+        character_name:  character name, used to fill the text template
         language:        language code ('zh', 'zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru')
 
     Returns:

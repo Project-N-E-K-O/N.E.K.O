@@ -60,6 +60,11 @@ WHOLE_PROMPT_BUILDERS = {
     ("persona_presets.py", "persona_override_for_gender"),
     ("legacy_persona_presets.py", "_build_persona_prompt"),
 }
+# Functions that only look at which keys a marked table has.
+KEY_READERS = {
+    ("mini_game_invite.py", "_pick_mini_game_type"),
+    ("mini_game_invite.py", "_attempt_mini_game_invite_delivery"),
+}
 # Tables that are matched against text instead of being shown to a model.
 DATA_TABLES = {
     "prompts_directives.py": ("_SEMANTICALLY_EMPTY_TERMS_BY_LOCALE", "_ZH_CUE_FIXED", "_ZH_TW_CUE_FIXED"),
@@ -224,6 +229,8 @@ def unresolved_reads(
     """Reads of a marked table that no resolver call encloses, and cached functions that read one.
 
     ``own`` are the marked tables this file defines; other files reach ``names`` by importing them.
+    A cached function may keep both wordings, never the one of whoever called first. Hand a table to the
+    resolver where it is named, as in ``_loc(A if guest else B, lang)``: local names are not followed.
     """
     problems = []
     local = own | {
@@ -232,26 +239,27 @@ def unresolved_reads(
         for alias in node.names if alias.name in names
     }
 
-    def visit(node: ast.AST, function: str, resolved: bool, cached: bool) -> None:
+    def visit(node: ast.AST, function: str, resolver: str, cached: bool) -> None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             function = function or node.name
             cached = cached or any("cache" in ast.unparse(item).lower() for item in node.decorator_list)
         if isinstance(node, ast.Call):
             callee = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", "")
-            resolved = resolved or callee in resolvers
+            resolver = callee if callee in resolvers else resolver
         name = getattr(node, "id", None) or getattr(node, "attr", None)
         if name in (local if isinstance(node, ast.Name) else names) and not isinstance(node.ctx, ast.Store):
-            if cached:
+            if cached and resolver != "gender_variants":
                 problems.append(f"{filename}:{node.lineno}: cached function reads {name}")
-            elif not resolved and (filename, function) not in WHOLE_PROMPT_BUILDERS:
+            elif not resolver and (filename, function) not in WHOLE_PROMPT_BUILDERS | KEY_READERS:
                 problems.append(f"{filename}:{node.lineno}: {name} read without a resolver")
         for child in ast.iter_child_nodes(node):
-            visit(child, function, resolved, cached)
+            visit(child, function, resolver, cached)
 
     for node in tree.body:
         targets = node.targets if isinstance(node, ast.Assign) else [getattr(node, "target", None)]
         # A table put together from marked ones is itself in ``own``, so its reads are checked instead.
-        visit(node, "", all(isinstance(target, ast.Name) and target.id in own for target in targets), False)
+        composed = all(isinstance(target, ast.Name) and target.id in own for target in targets)
+        visit(node, "", "composed" if composed else "", False)
     return problems
 
 
@@ -279,6 +287,13 @@ def test_marked_text_is_read_through_a_resolver():
     ("ALIAS = gendered(TABLE) + TABLE", False),
     ("@lru_cache\ndef f(lang): return _loc(TABLE, lang)", False),
     ("@functools.cache\ndef f(): return gendered(TABLE)", False),
+    ("@cache\ndef f(): return max(map(len, gender_variants(TABLE)))", True),
+    ("@cache\ndef f(): return gender_variants(gendered(TABLE))", False),
+    ("def f(guest, lang): return _loc(TABLE if guest else OTHER, lang)", True),
+    ("def f(lang):\n    text = TABLE[lang]\n    return _loc(text, lang)", False),
+    ("def f(out, lang): out.text = TABLE[lang]", False),
+    ("def f(out, lang): out['text'] = TABLE[lang]", False),
+    ("def f(key): return key in TABLE", False),
 ])
 def test_unresolved_reads_are_reported(source, ok):
     assert (unresolved_reads(ast.parse(source), "x.py", {"TABLE"}, RESOLVERS, {"TABLE"}) == []) is ok

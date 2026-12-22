@@ -130,9 +130,10 @@ def test_auto_restart_unwinds_a_cancelled_microphone_start():
     # common teardown without showing a generic failure toast or continuing to
     # the floating-control/restartComplete success path.
     websocket_source = read_websocket_source()
-    restart = websocket_source.split("await sessionStartPromise;", 1)[1].split(
-        "} catch (error) {", 1
-    )[0]
+    # A nested catch for screen sharing can occur between starting the
+    # microphone and lighting the successful restart controls.
+    accepted = "await sessionStartPromise;"
+    restart = _block_after(websocket_source, accepted)
     restart_code = _code_only(restart)
     await_marker = "microphoneStarted = await window.startMicCapture();"
     cancellation_marker = "if (microphoneStarted !== true) {"
@@ -144,13 +145,15 @@ def test_auto_restart_unwinds_a_cancelled_microphone_start():
     assert "microphoneStartCancelled.microphoneStartCancelled = true;" in restart_code
     assert "throw microphoneStartCancelled;" in restart_code
 
-    catch = websocket_source.split("} catch (error) {", 1)[1].split(
-        "}, 7500);", 1
-    )[0]
+    # Match the outer restart handler, not the screen picker's handler.
+    remainder = websocket_source.split(accepted, 1)[1][len(restart):]
+    assert remainder.startswith("} catch (error) {")
+    catch = _block_after(remainder, "} catch (error) {")
     catch_code = _code_only(catch)
     assert "error && error.microphoneStartCancelled" in catch_code
     assert "if (!isMicrophoneStartCancelled" in catch_code
-    assert "S.socket.send(JSON.stringify({ action: 'end_session' }));" in catch_code
+    assert "action: 'end_session'" in catch_code
+    assert "failed_start_request_id: window.sessionStartRequestId(restartStartOwner)" in catch_code
     assert "window.syncFloatingMicButtonState(false)" in catch_code
 
 

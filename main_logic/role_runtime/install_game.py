@@ -12,7 +12,7 @@ from utils.game_observation import valid_fact, valid_id
 from utils.game_route_state import _get_active_game_route_state, _route_heartbeat_expired, _route_liveness_at
 from utils.language_utils import normalize_language_code
 
-from . import action_confirm, actions, expression, game_handbook, game_hint, game_library
+from . import action_confirm, actions, expression, game_handbook, game_hint, game_library, settings
 from .partitions import Partition
 from .runtime import interrupt
 from .sessions import SessionError
@@ -167,8 +167,8 @@ async def aim_options(manager, state, event) -> tuple[dict, Callable[[], bool] |
                 and games.choice is choice and choice.disabled is False)
 
     # A delayed frame can emit both events after ten seconds. Guard both
-    # responses, but only the first window can add a tutorial.
-    tutorial = kind == "long_aim" and elapsed < 10
+    # responses. Only an explicit opt-in adds a tutorial in the first window.
+    tutorial = kind == "long_aim" and elapsed < 10 and settings.full_enabled()
     if not tutorial and hints_allowed():
         return {}, current
 
@@ -188,7 +188,7 @@ async def aim_options(manager, state, event) -> tuple[dict, Callable[[], bool] |
 
 
 def install(owner) -> None:
-    """The composition root calls this only for an opted-in role."""
+    """Install game readers once per active role."""
     if owner.component("games") is None:
         owner.attach("games", _Games(owner))
         game_handbook.prime(_language(owner.manager))
@@ -199,10 +199,11 @@ async def try_routed_text(owner, state, message: dict) -> bool:
     from services.chat_sync.source import is_chat_input_source
 
     manager = owner.manager
-    interrupt(manager)
     text = message.get("data")
+    chat_input = isinstance(text, str) and bool(text.strip()) and is_chat_input_source(message.get("source"))
+    interrupt(manager, source="direct" if chat_input else "synthetic")
     session = getattr(manager, "session", None)
-    if (not isinstance(text, str) or not is_chat_input_source(message.get("source"))
+    if (not chat_input
             or message.get("input_kind") not in (None, "", "text")
             or message.get("memory_text") not in (None, "", text)
             or message.get("sticker_items") or message.get("attachments")

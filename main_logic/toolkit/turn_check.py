@@ -395,6 +395,7 @@ def deliver_builtin_followup(
 
     ``created_at`` is when the check started (wall clock, as ``clock``).
     """
+    from config.prompts.prompts_sys import _loc
     from config.prompts.prompts_toolkit import (
         TOOLKIT_FOLLOWUP_TEXTS,
         TOOLKIT_SOURCE_NAME,
@@ -429,7 +430,7 @@ def deliver_builtin_followup(
     if reason is None:
         return "nothing_to_do"
     locale = toolkit_prompt_locale(lang)
-    text = TOOLKIT_FOLLOWUP_TEXTS[locale][reason]
+    text = _loc(TOOLKIT_FOLLOWUP_TEXTS, locale)[reason]
     coalesce_key = f"toolkit:turn_check:{user_turn_serial}"
     callback = {
         "event": "agent_task_callback",

@@ -719,12 +719,33 @@ def test_watch_brief(tmp_path):
     assert library.watch_brief("opened")["played"] is False
     brief = library.watch_brief("played")
     assert brief["played"] is True and brief["progress"] == 600.0
+    assert brief["progress_sequence"] is None  # Unnumbered legacy events.
     # Reaching the end once is remembered across a later partial rewatch; times span every session.
     assert brief["completed"] is True
     assert (brief["first_played"], brief["last_played"]) == ("2026-11-20T09:00:00+00:00", "2026-12-02T12:10:00+00:00")
     # Another character's viewing of the same video is a different story.
     other = library.watch_brief("someone-else")
     assert other["completed"] is False and other["first_played"] == "2026-12-02T13:00:00+00:00"
+
+
+def test_partial_rewatch_keeps_the_version_that_reached_the_end(tmp_path):
+    library = _library(tmp_path)
+    with library.connect() as db:
+        db.execute("INSERT INTO versions(job,version,source,manifest) VALUES('job-1','v2','src','{}')")
+    first = library.start_watch("job-1", "v1", NAME)
+    library.record_watch(first, 19, {"type": "ended"})
+    second = library.start_watch("job-1", "v2", NAME)
+    library.record_watch(second, 1, {"type": "play"})
+    other = library.start_watch("job-1", "v2", "Other")
+    library.record_watch(other, 30, {"type": "ended"})
+
+    brief = library.watch_brief(second)
+    assert brief["completed"] and brief["completed_version"] == "v1"
+    assert brief["version"] == "v2" and brief["progress"] == 1
+    library.record_watch(second, 7, {"type": "pause"})
+    assert library.watch_brief(second)["completed_version"] == "v1"
+    library.record_watch(second, 30, {"type": "ended"})
+    assert library.watch_brief(first)["completed_version"] == "v2"
 
 
 async def _record_watch(monkeypatch, brief, *, title="Dune", duration=2700.0):
@@ -777,6 +798,178 @@ async def test_a_video_that_was_only_opened_writes_nothing(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["same_watch", "replay", "ended", "both_ended", "unplayed", "failed"])
+async def test_watch_card_reaches_store_before_an_earlier_save_finishes(tmp_path, monkeypatch, case):
+    import asyncio
+    from threading import Event
+
+    from app.memory_server import experience_routes as routes, runtime
+    from main_routers import watch_together_router as router
+    from utils import internal_http_client
+
+    library = _library(tmp_path)
+    with library.connect() as db:
+        db.execute("INSERT INTO versions(job,version,source,manifest) VALUES('job-1','v2','src','{}')")
+        db.execute("INSERT INTO versions(job,version,source,manifest) VALUES('job-1','v3','src','{}')")
+    store = ExperienceStore(SimpleNamespace(memory_dir=str(tmp_path)))
+    monkeypatch.setattr(runtime, "experience_store", store)
+    monkeypatch.setattr(router, "application_library", lambda: library)
+    monkeypatch.setattr(library, "title", lambda job, version: version)
+    monkeypatch.setattr("main_routers.shared_state.get_session_manager", lambda: {})
+    monkeypatch.setattr("main_logic.watch_together.preparation.session_language", lambda *args: "en")
+    monkeypatch.setattr(router, "_watch_card_tail", [])
+    state = {"_route_activation_id": "first"}
+    monkeypatch.setattr(router, "_active_scene_state", lambda _: state)
+
+    class Client:
+        async def post(self, url, *, json, timeout):
+            if case == "failed" and json["title"] == "v2":
+                return _Response({"ok": False})
+            body = routes.ExperienceUpsertRequest(**json)
+            return _Response(await routes.upsert_experience(_request(), NAME, body))
+
+    monkeypatch.setattr(internal_http_client, "get_internal_http_client", Client)
+
+    async def watch(**fields):
+        data = {"lanlan_name": NAME, **fields}
+        return await router.watch(SimpleNamespace(headers={}, json=AsyncMock(return_value=data)))
+
+    old = (await watch(action="start", job="job-1", version="v1"))["id"]
+    await watch(id=old, position=8, event={"type": "progress"})
+    loop, entered, release = asyncio.get_running_loop(), asyncio.Event(), Event()
+    record = library.record_watch
+
+    def save(identifier, *args):
+        if identifier == old and args[0] == 19:
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(10)
+        record(identifier, *args)
+
+    monkeypatch.setattr(library, "record_watch", save)
+    event = "ended" if case in {"ended", "both_ended"} else "exit"
+    if case == "same_watch":
+        event = "pause"
+    late = asyncio.create_task(watch(id=old, position=19, event={"type": event}))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        new = old
+        if case != "same_watch":
+            state = {"_route_activation_id": "second"}
+            new = (await watch(action="start", job="job-1", version="v2"))["id"]
+        if case != "unplayed":
+            await watch(id=new, position=7, event={"type": "progress"})
+        new_event = "ended" if case == "both_ended" else "pause"
+        assert await watch(id=new, position=7, event={"type": new_event}) == {"ok": True}
+        if router._watch_card_tail:
+            await router._watch_card_tail[-1]
+        early = store.load_cards(NAME)
+        if case == "ended":
+            # A still newer selection without any playback must not change the title.
+            library.start_watch("job-1", "v3", NAME)
+    finally:
+        release.set()
+        await late
+        if router._watch_card_tail:
+            await router._watch_card_tail[-1]
+    if case == "same_watch":
+        # A later switch projects the same history again with a fresh write
+        # number. Its position must still agree with the early card.
+        assert "0:07" in early[0]["progress"]
+        await watch(action="start", job="job-1", version="v2")
+        await router._watch_card_tail[-1]
+        [reloaded] = store.load_cards(NAME)
+        assert "0:07" in reloaded["progress"]
+        return
+    [final] = store.load_cards(NAME)
+    if case in {"failed", "unplayed"}:
+        assert not early and final["title"] == "v1" and "0:19" in final["progress"]
+    elif case == "both_ended":
+        # A late end for v1 cannot replace the more recent completed v2.
+        assert early[0]["title"] == final["title"] == "v2"
+        assert early[0]["status"] == final["status"] == "completed"
+    else:
+        assert len(early) == 1 and early[0]["title"] == "v2" and "0:07" in early[0]["progress"]
+        if case == "ended":
+            assert final["title"] == "v1" and final["status"] == "completed" and not final["progress"]
+            brief = library.watch_brief(new)
+            assert brief["version"] == "v2" and brief["progress"] == 7 and brief["completed_version"] == "v1"
+        else:
+            assert final["title"] == "v2" and "0:07" in final["progress"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("position", [58, 7])
+async def test_late_card_timeout_cannot_replace_a_newer_progress_snapshot(tmp_path, monkeypatch, position):
+    import asyncio
+    from threading import Event
+
+    from app.memory_server import experience_routes as routes, runtime
+    from main_routers import watch_together_router as router
+    from utils import internal_http_client
+
+    library = _library(tmp_path)
+    store = ExperienceStore(SimpleNamespace(memory_dir=str(tmp_path)))
+    monkeypatch.setattr(runtime, "experience_store", store)
+    monkeypatch.setattr(router, "application_library", lambda: library)
+    monkeypatch.setattr("main_routers.shared_state.get_session_manager", lambda: {})
+    monkeypatch.setattr("main_logic.watch_together.preparation.session_language", lambda *args: "en")
+    monkeypatch.setattr(router, "_watch_card_tail", [])
+    state = {"_route_activation_id": "scene"}
+    monkeypatch.setattr(router, "_active_scene_state", lambda _: state)
+    sent, release_first, requests = asyncio.Event(), asyncio.Event(), []
+
+    class Client:
+        async def post(self, url, *, json, timeout):
+            body = routes.ExperienceUpsertRequest(**json)
+            requests.append(body)
+            if len(requests) == 1:
+                sent.set()
+                await release_first.wait()
+                raise TimeoutError
+            return _Response(await routes.upsert_experience(_request(), NAME, body))
+
+    monkeypatch.setattr(internal_http_client, "get_internal_http_client", Client)
+
+    async def watch(**fields):
+        data = {"lanlan_name": NAME, **fields}
+        return await router.watch(SimpleNamespace(headers={}, json=AsyncMock(return_value=data)))
+
+    identifier = (await watch(action="start", job="job-1", version="v1"))["id"]
+    await watch(id=identifier, position=8, event={"type": "play"})
+    loop, entered, release_save = asyncio.get_running_loop(), asyncio.Event(), Event()
+    record = library.record_watch
+
+    def save(watch_id, seconds, event):
+        if seconds == 19:
+            loop.call_soon_threadsafe(entered.set)
+            assert release_save.wait(10)
+        record(watch_id, seconds, event)
+
+    monkeypatch.setattr(library, "record_watch", save)
+    late = asyncio.create_task(watch(id=identifier, position=19, event={"type": "pause"}))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        await watch(id=identifier, position=44, event={"type": "pause"})
+        await asyncio.wait_for(sent.wait(), 5)
+        await watch(id=identifier, position=position, event={"type": "progress"})
+    finally:
+        release_save.set()
+        await late
+        release_first.set()
+        if router._watch_card_tail:
+            await router._watch_card_tail[-1]
+    first, refreshed = requests
+    assert "0:44" in first.progress and f"0:{position:02d}" in refreshed.progress
+    # The first write timed out in Main but can still reach memory after the second.
+    result = await routes.upsert_experience(_request(), NAME, first)
+    [final] = store.load_cards(NAME)
+    assert result["result"] == "stale" and final["progress"] == refreshed.progress
+    with library.connect() as db:
+        row = db.execute("SELECT events FROM watches WHERE id=?", (identifier,)).fetchone()
+    assert first.sequence < refreshed.sequence == json.loads(row["events"])[-1]["_order"]
+
+
+@pytest.mark.asyncio
 async def test_the_watch_request_does_not_wait_for_the_card(monkeypatch):
     """The page is waiting for this answer; memory_server may take seconds."""
     import asyncio
@@ -806,6 +999,23 @@ async def test_the_watch_request_does_not_wait_for_the_card(monkeypatch):
     await asyncio.wait_for(task, timeout=5)
     assert passes == [("watch-1", {"event": 1}), ("watch-1", {"event": 3})]
     assert "watch-1" not in router._watch_card_tasks and "watch-1" not in router._watch_card_dirty
+
+
+@pytest.mark.asyncio
+async def test_older_save_finishing_last_cannot_replace_a_pending_newer_order(monkeypatch):
+    from main_routers import watch_together_router as router
+
+    seen = []
+
+    async def record(identifier, data):
+        seen.append(data)
+
+    monkeypatch.setattr(router, "_record_watch_experience", record)
+    first, middle, last = [router._card_fields({"render_language": lang}) for lang in ("en", "ja", "ko")]
+    for fields in (first, last, middle):
+        router._schedule_watch_experience("one", fields)
+    await router._watch_card_tasks["one"]
+    assert seen == [last]
 
 
 @pytest.mark.asyncio
@@ -990,6 +1200,30 @@ async def test_main_numbers_its_writes_in_the_order_they_were_asked_for(monkeypa
     from app.memory_server.experience_routes import ExperienceUpsertRequest
 
     assert ExperienceUpsertRequest(**bodies[0]).writer == bodies[0]["writer"]
+
+
+@pytest.mark.asyncio
+async def test_only_internal_reservations_can_supply_an_earlier_write_number(monkeypatch):
+    from utils import shared_experience_client as client
+
+    sent = []
+
+    async def post(name, action, body):
+        sent.append(body)
+        return {"ok": True}
+
+    monkeypatch.setattr(client, "_post", post)
+    before = client.ExperienceWriteOrder()
+    await client.upsert_shared_experience(NAME, key="watch:j", writer="fake", sequence=1,
+                                          _order=1, _snapshot_sequence=before.sequence)
+    await client.upsert_shared_experience(NAME, key="watch:j", _order=before)
+    first, later = sent
+    assert first["writer"] == later["writer"] != "fake"
+    assert first["sequence"] > later["sequence"] == before.sequence
+    for invalid in (before.sequence - 1, True, 2**62, str(first["sequence"])):
+        await client.upsert_shared_experience(NAME, key="watch:j", _order=before, _snapshot_sequence=invalid)
+        assert sent[-1]["sequence"] == before.sequence
+    assert all("_order" not in body and "_snapshot_sequence" not in body for body in sent)
 
 
 @pytest.mark.asyncio

@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import Literal
 
 from config.nekopower_settings import TASK_TOOL_TIMEOUT_SECONDS
 from main_logic.tool_calling import ToolResult
@@ -27,8 +29,18 @@ _MESSENGER = Partition("messenger", priority=40, ttl=35, max_bytes=8192)
 tool_action: ContextVar[tuple[actions.Ticket, str | None] | None] = ContextVar("tool_action", default=None)
 
 
-def capture_tool_action(manager, call, capability):
-    ticket = actions.capture(manager, capability)
+@dataclass
+class DispatchReceipt:
+    """Host-only verdict for one confirmation. The provider still receives the localized text."""
+
+    outcome: Literal["not_taken", "pending", "applied", "unknown"] = "not_taken"
+
+
+dispatch_receipt: ContextVar[DispatchReceipt | None] = ContextVar("dispatch_receipt", default=None)
+
+
+def capture_tool_action(manager, call, capability, *, scope="turn"):
+    ticket = actions.capture(manager, capability, scope=scope)
     call_id = call.call_id
     # Offline clients synthesize call_0, call_1, ... afresh in every round.
     # Those positions cannot distinguish two real actions in the same turn.
@@ -50,7 +62,11 @@ async def dispatch_task(manager, body):
     if not ticket.claim(key):
         # A replay may arrive while the original POST is in flight. Preserve
         # the existing "do not re-dispatch, query later" response in that case.
-        return None, ticket.current()
+        pending = ticket.current()
+        receipt = dispatch_receipt.get()
+        if receipt is not None and pending:
+            receipt.outcome = "unknown"
+        return None, pending
     outcome = "failed"
     try:
         data, sent = await manager._post_to_task_system("/nekopower/dispatch", body)
@@ -63,6 +79,21 @@ async def dispatch_task(manager, body):
             # The task may already be running. Keep the call ID briefly, but
             # return the original uncertain response so the caller can query it.
             outcome = "unknown"
+        receipt = dispatch_receipt.get()
+        if receipt is not None:
+            # A duplicate keeps the replay guard but handed over no new work.
+            # A failed stop can be partial. Never infer success from HTTP 200.
+            if (data is None and not sent) or kind in (
+                "duplicate", "no_capability", "ambiguous", "nothing_active", "unclear_answer",
+            ):
+                receipt.outcome = "not_taken"
+            elif (outcome in ("accepted", "done") and data.get("success", True) is True
+                  and isinstance(data.get("text"), str) and data["text"].strip()):
+                # The task service owns the still-running first round. Its
+                # interim receipt suppresses replay but cannot promise a job.
+                receipt.outcome = "pending" if kind == "received" else "applied"
+            else:
+                receipt.outcome = "unknown"
         return data, sent
     except asyncio.CancelledError:
         # Once the POST starts, cancellation gives us no delivery verdict.
@@ -124,17 +155,54 @@ def _query_view(result):
     return {"text": text} if len(text) <= 1024 else {"length": len(text)}
 
 
-def capture_query(manager, session, call):
+def _query_unavailable(call, *, delivery_check=None):
+    return ToolResult(
+        call_id=call.call_id, name=call.name, is_error=True,
+        output={"error": "task_query_unavailable", "retry": False},
+        delivery_check=delivery_check,
+    )
+
+
+def _query_input_check(owner, call):
+    """Even a refusal can trigger speech. A new direct input retires it too."""
+    revision = owner.direct_input_revision if owner is not None else None
+
+    def check():
+        if owner is not None and owner.direct_input_revision != revision:
+            # A fresh replacement preserves mixed-batch pairing and lets
+            # the transport recognize an entirely expired batch.
+            return _query_unavailable(call)
+        return None
+
+    return check
+
+
+def guard_native_query(manager, session, call):
+    """Fence a legacy native lookup across the wait bubble and its one registry call."""
+    scope = actions.capture(manager, call.name, scope="session")
+    # A routed input can supersede the tool without a new speech start.
+    # A late transcript alone cannot establish a new turn.
+    check_input = _query_input_check(scope.owner, call)
+    tool = manager.tool_registry.get(call.name)
+
+    def check():
+        if (getattr(manager, "session", None) is session
+                and manager.tool_registry.get(call.name) is tool and scope.current()
+                and check_input() is None):
+            return None
+        return _query_unavailable(call, delivery_check=check_input)
+
+    return check
+
+
+def capture_query(manager, session, call, *, native=False):
     """Pin the existing built-in lookup before lighting the wait bubble."""
     tool = manager.tool_registry.get(call.name)
     if tool is None or tool.handler is None:
         return None
 
     async def decline():
-        return ToolResult(
-            call_id=call.call_id, name=call.name, is_error=True,
-            output={"error": "task_query_unavailable", "retry": False},
-        )
+        return _query_unavailable(call)
 
     try:
         host = get_runtime(manager)
@@ -152,6 +220,7 @@ def capture_query(manager, session, call):
     capture = getattr(type(session), "capture_voice_tool", None)
     voice_tool = capture(session, call) if callable(capture) else None
     live = _capture_current(host, current, voice_tool=voice_tool)
+    check_input = _query_input_check(host, call) if native else None
 
     async def invoke():
         result = await _read_turn(
@@ -159,7 +228,11 @@ def capture_query(manager, session, call):
             live=live,
             pending={"detail": isinstance(call.arguments, dict) and "id" in call.arguments},
         )
-        return await decline() if result is None else result
+        if result is None:
+            return _query_unavailable(call, delivery_check=check_input)
+        if native:
+            result.delivery_check = lambda: None if live() else _query_unavailable(call)
+        return result
 
     return invoke
 

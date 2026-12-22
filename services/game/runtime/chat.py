@@ -430,7 +430,7 @@ async def _run_game_chat(
         log.error("🎮 创建游戏 session 失败: %s", type(e).__name__)
         return {"error": f"创建 session 失败: {e}"}
 
-    # Re-resolve canonical lanlan_name for state lookups.
+    # Re-resolve canonical character_name for state lookups.
     character_name = str(entry.get("lanlan_name") or character_name or "").strip()
 
     # Why: caller's ``finally`` (``_deliver_postgame_text_bubble``) needs
