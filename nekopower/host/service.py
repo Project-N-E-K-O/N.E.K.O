@@ -397,6 +397,7 @@ class NekoPowerHost:
             release_session=self.task_agents.release_session,
             hold_files=self.task_agents.hold_files,
             release_files=self.task_agents.release_files,
+            written_out=self.task_agents.journal_texts.written_out,
             forget_runtime_session=self._forget_in_runtimes,
             reap_work_dirs=self.storage.reap_work_dirs,
             reap_worktrees=self.storage.reap_worktrees,

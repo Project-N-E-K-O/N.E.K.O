@@ -72,6 +72,10 @@ def _held_in(session_dir: str) -> int:
     return total
 
 
+def _nothing() -> None:
+    """Done in turn on the writing thread, after what was handed to it before."""
+
+
 class FullTexts:
     """Writes and reads what is kept whole, for every session, on a thread of its own."""
 
@@ -206,6 +210,16 @@ class FullTexts:
         start = max(0, int(offset))
         end = start + CHUNK_CHARS
         return {"text": whole[start:end], "next": end if end < len(whole) else None, "size": units(whole)}
+
+    async def written_out(self) -> None:
+        """Wait until what was handed over (``put``) before this is written: the writing thread takes it in turn."""
+        if self._executor is None:
+            return
+        try:
+            await asyncio.get_running_loop().run_in_executor(self._executor, _nothing)
+        except RuntimeError:
+            # Shut down: nothing more is written.
+            return
 
     def close(self) -> None:
         if self._executor is not None:

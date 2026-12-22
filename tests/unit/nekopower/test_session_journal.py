@@ -784,3 +784,27 @@ async def test_a_sentence_said_seeing_a_question_answers_that_one_where_its_sess
     # No session of it is open (it waited, and its runtime went idle): what is said is the answer to q1 and no other.
     assert await host.task_agents.tell(commission.id, "go on", seen_question="q1")
     assert given and given[0]["question_id"] == "q1"
+
+
+async def test_a_session_cleared_now_has_what_was_handed_to_be_written_into_its_journal_written_before(hosts, tmp_path, monkeypatch):
+    import time as _time
+
+    from nekopower.host.journal import fulltext
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    session = await host.ledger.get_session(sid)
+    directory = Path(host.task_agents.session_dir_of(session))
+    real_open = open
+
+    def slow(*args: Any, **kwargs: Any) -> Any:
+        # The writing thread is behind (a slow disk).
+        _time.sleep(0.3)
+        return real_open(*args, **kwargs)
+
+    monkeypatch.setattr(fulltext, "open", slow, raising=False)
+    host.task_agents.journal_texts.put(directory, "c0ffee0000000009", 3, "result", "a long result")
+    assert await host.space_keeper.clear_session(sid)
+    await host.task_agents.journal_texts.written_out()
+    # Written before it was cleared, and cleared with the rest: not brought back after.
+    assert not (directory / fulltext.JOURNAL_DIR_NAME).exists()

@@ -1949,7 +1949,7 @@ class SchemaLifecycleMixin:
             try:
                 self._rows_listeners.remove(held)
             except ValueError:
-                pass
+                pass  # Unsubscribed already: nothing to do.
 
         return unsubscribe
 

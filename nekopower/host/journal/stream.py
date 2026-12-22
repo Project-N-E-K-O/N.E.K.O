@@ -181,8 +181,10 @@ class Hub:
             task.cancel()
             try:
                 await task
-            except BaseException:  # noqa: BLE001 - closing
-                pass
+            except asyncio.CancelledError:
+                pass  # As it was told to: closing.
+            except Exception:  # noqa: BLE001 - closing: what went wrong is of no use any more
+                logger.debug("the journal's hub ended with an error as it was closed", exc_info=True)
 
     @property
     def last(self) -> int:

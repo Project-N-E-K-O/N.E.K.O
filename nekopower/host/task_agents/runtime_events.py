@@ -125,7 +125,7 @@ class RuntimeEventsMixin:
         if rows:
             try:
                 await self._ledger.append_events(session.commission_id, rows)
-            except BaseException:
+            except (Exception, asyncio.CancelledError):
                 self._forgo_wholes(session, [text for _call_id, text, _opens in outputs])
                 raise
         for call_id, text, opens in outputs:
@@ -691,7 +691,7 @@ class RuntimeEventsMixin:
             wholes = await self._journal_wholes(session, str(kind), event, payload)
             try:
                 written = await self._ledger.append_event(session.commission_id, str(kind), payload)
-            except BaseException:
+            except (Exception, asyncio.CancelledError):
                 self._forgo_wholes(session, [text for _field, text in wholes])
                 raise
             call_id = str(event.get("tool_call_id") or "")

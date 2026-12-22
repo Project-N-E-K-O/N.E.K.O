@@ -58,7 +58,7 @@ import re
 import shutil
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -686,6 +686,7 @@ class SpaceKeeper:
         release_session: Callable[[str], None] | None = None,
         hold_files: Callable[[str], bool] | None = None,
         release_files: Callable[[str], None] | None = None,
+        written_out: Callable[[], Awaitable[None]] | None = None,
         forget_runtime_session: Callable[[Path], bool] | None = None,
         reap_work_dirs: Callable[[float, dict[str, Any]], Any] | None = None,
         reap_worktrees: Callable[[float, dict[str, Any]], Any] | None = None,
@@ -705,6 +706,9 @@ class SpaceKeeper:
         self._release_session = release_session
         self._hold_files = hold_files
         self._release_files = release_files
+        # Waits for what was handed to be written into sessions' directories (the whole of
+        # long texts of their journals) to be written: nothing comes after the cleaning.
+        self._written_out = written_out
         self._forget_runtime_session = forget_runtime_session
         self._reap_work_dirs = reap_work_dirs
         self._reap_worktrees = reap_worktrees
@@ -2708,6 +2712,10 @@ class SpaceKeeper:
             return _NOT_REMOVED, 0
         copies_freed = 0
         try:
+            if self._written_out is not None:
+                # Held: nothing more is handed over for it. What was handed over before is
+                # written first, and does not bring back what is removed below.
+                await self._written_out()
             current = await self._ledger.get_session(session_id)
             if current is None or current.status == "cleared" or current.last_active_at > until:
                 return _NOTHING, 0
