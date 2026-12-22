@@ -413,3 +413,25 @@ async def test_what_a_runtime_of_another_kind_says_of_itself_is_heard_out(tmp_pa
     finally:
         for each in made:
             await each.shutdown()
+
+
+async def test_work_handed_in_the_agency_is_among_what_she_is_told_is_under_way_as_a_new_session_begins(hosts, tmp_path):
+    """03 section 12: counted in, one line each, so that she says nothing that does not fit what is going on.
+
+    The owner decides whether it is (see the description of the pull request); were it not,
+    ``TaskBrain.brief`` would leave out the source ``console``, and this would say so.
+    """
+    gate = asyncio.Event()
+
+    async def held() -> None:
+        await gate.wait()
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([[held, say("ok"), finish()]]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    cid = await host.commission_in_session(sid, "sort the list by weight")
+    await wait_status(host, cid, "working")
+    try:
+        lines = await host.brief(lanlan_name="Lan", lang="en")
+        assert lines == ["- [in progress] sort the list by weight"]
+    finally:
+        gate.set()
