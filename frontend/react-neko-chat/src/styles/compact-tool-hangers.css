@@ -710,7 +710,8 @@
 /* 日文去掉字距：五个假名（じゃんけん）正好一行，不会把最后一个字挤到下一行 */
 .compact-tool-tray-label:lang(ja) { letter-spacing: 0; word-break: auto-phrase; }
 .compact-tool-tray-label:lang(ko) { word-break: keep-all; }
-/* 触屏没有悬停，滚不起来：多给一行，词太长就从中间断，名字尽量直接显示全 */
+/* 触屏没有悬停，滚不起来：多给一行，词太长就从中间断，名字尽量直接显示全。
+   三行时一格比 96 高，靠格子上的 data-nk-hover-row 才算「一行」，接了键盘聚焦到它时照样滚 */
 @media (hover: none) {
   .compact-tool-tray-label { -webkit-line-clamp: 3; line-clamp: 3; overflow-wrap: anywhere; }
 }

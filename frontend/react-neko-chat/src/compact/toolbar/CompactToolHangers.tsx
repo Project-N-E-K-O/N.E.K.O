@@ -953,6 +953,7 @@ export default function CompactToolHangers({
         type="button"
         aria-label={label}
         data-tray-id={id}
+        data-nk-hover-row=""
         tabIndex={trayOpen ? 0 : -1}
         onMouseDown={event => event.preventDefault()}
         onClick={event => addItem(id, event.currentTarget, event.detail === 0)}
