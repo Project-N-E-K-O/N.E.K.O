@@ -301,6 +301,11 @@ def test_day4_round_wrap_returns_to_capsule_input_like_day2_wrap():
     assert "cursorAction: 'move'" in wrap_block
     assert "operation: 'cleanup'" in wrap_block
     assert "petalTransition: true" in wrap_block
+    wrap_scene = wrap_block.split("petalTransition: true", 1)[0]
+    assert "cursorTarget: 'chat-capsule-input'" in wrap_scene
+    assert "petalCueMode" not in wrap_scene
+    assert "command: 'petal.play'" not in wrap_scene
+    assert "spotlightVariant: 'plain-capsule'" not in wrap_scene
 
 
 def test_day5_round_wrap_returns_to_capsule_input_like_day2_wrap():

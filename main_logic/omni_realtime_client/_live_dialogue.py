@@ -66,8 +66,14 @@ class LiveDialogue:
     QUIET_S = 0.8
     MAX_AUDIO_EXTENSION_S = 2.0
 
-    def __init__(self, client, current, *, output_caption, on_admitted=None, on_reply_end=None, clock=time.monotonic):
+    def __init__(
+        self, client, current, *, output_caption, on_admitted=None, on_reply_end=None, clock=time.monotonic,
+        blank_ends_input=False,
+    ):
         self.client = client
+        # Whether a blank caption may close an utterance. A GPT-Live request
+        # waiting for its words must keep waiting for the real caption.
+        self.blank_ends_input = blank_ends_input
         self.output_caption = output_caption
         self.on_admitted = on_admitted
         self.on_reply_end = on_reply_end
@@ -101,6 +107,8 @@ class LiveDialogue:
         self.speaking = False
         self.muted = False
         self.revision = 0
+        # The newest revision that carried words, not just a blank caption.
+        self.worded_revision = 0
 
     def _touch(self):
         self.deadline = max(self.clock(), self.play_until) + self.QUIET_S
@@ -124,6 +132,8 @@ class LiveDialogue:
             # Every correction invalidates the earlier task's projection, even
             # if both fragments still belong to the same conversation bubble.
             self.revision += 1
+            if text.strip():
+                self.worded_revision = self.revision
             self.client._live_result_grace = None
             # Keep the sequence from the last fragment, not the most recent
             # PCM by the time the quiet timer or the callback finally runs.
@@ -186,7 +196,7 @@ class LiveDialogue:
         voiced_ms = self.input_voiced_ms
         text = user.text()
         if not text:
-            if user.parts:
+            if user.parts and self.blank_ends_input:
                 self.recent = _Transcript()
                 self.input_ready.set()
             return
@@ -443,6 +453,7 @@ class LiveDialogue:
         self.client._live_result_grace = None
         self.muted = True
         self.revision += 1
+        self.worded_revision = self.revision
         self.user = _Transcript()
         self.recent = _Transcript()
         self.input_ready.clear()

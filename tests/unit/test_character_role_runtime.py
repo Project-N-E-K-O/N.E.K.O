@@ -27,14 +27,28 @@ def enable(monkeypatch):
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
 
 
-def test_default_and_unrecognized_switches_do_not_install(monkeypatch):
+def test_default_installs_one_role_without_enabling_optional_models(monkeypatch):
+    monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+    monkeypatch.delenv("NEKO_OFFLINE_REVIEW", raising=False)
+    monkeypatch.setenv("NEKO_DELIBERATION", "1")
+    monkeypatch.setenv("NEKO_DELIBERATION_PROPOSALS", "1")
+    monkeypatch.setattr(settings, "_reasoner_factory", lambda: pytest.fail("unexpected model"))
+    installed = []
+    monkeypatch.setattr(composition, "install", installed.append)
+    role = manager()
+    runtime.interrupt(role)
+    assert not installed
+    owner = runtime.get_runtime(role)
+    assert owner is not None and owner.current()
+    assert runtime.get_runtime(role) is owner and installed == [owner]
+    assert not settings.proposals_enabled() and settings.configured_reasoner() is None
+
+
+def test_disabled_and_unrecognized_switches_do_not_install(monkeypatch):
     role = manager()
     monkeypatch.setattr(composition, "install", lambda _: pytest.fail("unexpected installation"))
-    for value in (None, "", "0", "false", "unknown", "2"):
-        if value is None:
-            monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
-        else:
-            monkeypatch.setenv("NEKO_ROLE_RUNTIME", value)
+    for value in ("", "0", "false", "unknown", "2"):
+        monkeypatch.setenv("NEKO_ROLE_RUNTIME", value)
         runtime.interrupt(role)
         assert runtime.get_runtime(role) is None
         assert not hasattr(role, "_role_runtime")
@@ -236,6 +250,8 @@ def test_window_binding_requires_server_opt_in(monkeypatch, page):
     marker = 'data-neko-role-runtime="1"'
     assert marker not in template.render()
     monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
+    assert template.render(role_runtime_enabled=settings.enabled).count(marker) == 1
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
     assert marker not in template.render(role_runtime_enabled=settings.enabled)
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "yes")
     assert template.render(role_runtime_enabled=settings.enabled).count(marker) == 1

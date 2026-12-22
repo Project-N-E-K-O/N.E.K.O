@@ -2949,11 +2949,27 @@ class TreeWork:
             self._decided_for.pop(tree_id, None)
 
     async def set_pr_auto_repair(self, tree_id: str, enabled: bool) -> None:
-        """Change permission to resume the familiar for this tracked pull request."""
-        async with self._tree_in_hand(tree_id, (TREE_WAITING_FOR_PR,)) as row:
-            if not row.pr_url or not row.pr_repository:
-                raise ValueError("pr_repair_unavailable")
-            await self._ledger.update_tree(row.id, was=(TREE_WAITING_FOR_PR,), pr_auto_repair=int(enabled))
+        """Change permission to resume the familiar for this tracked pull request.
+
+        Not taken in hand for this: a repair GitHub set off has the
+        worktree in hand while it asks GitHub what is wrong, and has to
+        find the permission gone once it knows (``repair_pr``). Raises
+        ``LookupError`` for one that is not on record, and
+        ``ValueError("at_work")`` for one that is not under review, a
+        repair that has begun included.
+        """
+        row = await self._ledger.get_tree(tree_id)
+        if row is None:
+            raise LookupError(tree_id)
+        if row.state != TREE_WAITING_FOR_PR:
+            raise ValueError("at_work")
+        if not row.pr_url or not row.pr_repository:
+            raise ValueError("pr_repair_unavailable")
+        # (For the pull request it was asked about: not for another one the worktree is under review for by now.)
+        if await self._ledger.update_tree(
+            row.id, was=(TREE_WAITING_FOR_PR,), still={"pr_url": row.pr_url}, pr_auto_repair=int(enabled),
+        ) is None:
+            raise ValueError("at_work")
 
     async def repair_pr(
         self, tree_id: str, *, guard: PRRepairGuard, automatic_head: str = "",
@@ -3014,7 +3030,12 @@ class TreeWork:
                     + f"Continue the work on pull request commit {head}.", *findings,
                     "Run the relevant tests and report when ready for the user's confirmation to push to the existing pull request.",
                 ]))
-                active = await self._ledger.update_tree(row.id, was=(TREE_WAITING_FOR_PR,), state="active", reason="")
+                # The user can take the permission back while GitHub is asked (``set_pr_auto_repair``):
+                # looked at again in the transaction that takes the worktree up.
+                active = await self._ledger.update_tree(
+                    row.id, was=(TREE_WAITING_FOR_PR,), still={"pr_auto_repair": 1} if automatic_head else None,
+                    state="active", reason="",
+                )
                 if active is None:
                     raise ValueError("busy")
                 repair = _PRRepairStart(active, automatic_head, guard)
@@ -4078,13 +4099,17 @@ class TreeWork:
                             wake = False
                 if not terminal and reason == row.reason and not wake:
                     continue
-                async with self._tree_in_hand(row.id, (TREE_WAITING_FOR_PR,)) as current:
-                    if current.pr_url != row.pr_url or current.updated_at != row.updated_at:
-                        continue
-                    if terminal:
+                if terminal:
+                    async with self._tree_in_hand(row.id, (TREE_WAITING_FOR_PR,)) as current:
+                        if current.pr_url != row.pr_url or current.updated_at != row.updated_at:
+                            continue
                         await self._finish_reviewed_pr(current, merged=status["state"] == "merged")
-                    elif reason != current.reason:
-                        await self._ledger.update_tree(row.id, reason=reason)
+                elif reason != row.reason:
+                    # Not taken in hand for this: what the user asks for at that moment would be
+                    # refused as busy over a note about the pull request. The ledger does one thing
+                    # after another, so a decision that starts from here on reads the row as this leaves it.
+                    if row.id in self._trees_in_hand or not await self._ledger.record_pr_reason(row, reason):
+                        continue
                 if wake and guard is not None:
                     await self.repair_pr(row.id, guard=guard, automatic_head=head)
             except (LookupError, ValueError):

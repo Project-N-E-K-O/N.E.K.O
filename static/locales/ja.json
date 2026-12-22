@@ -750,6 +750,7 @@
     "dialogs": {
         "confirmLeave": "退出の確認",
         "unsavedChanges": "保存されていない設定があります。本当に退出しますか？",
+        "confirmUnavailable": "確認ダイアログを表示できませんでした。設定は破棄されていません。",
         "clearScreenshots": "スクリーンショットをクリア",
         "clearScreenshotsConfirm": "保留中のすべてのスクリーンショットをクリアしてもよろしいですか？"
     },
@@ -2320,7 +2321,7 @@
         "modelSavedPositionFailed": "モデル設定は保存しましたが、位置の保存に失敗しました！",
         "positionSaveFailedSuffix": "位置の保存に失敗しました",
         "saveFailedGeneral": "保存に失敗しました！",
-        "uploadSuccess": "成功: {{message}}",
+        "modelUploaded": "モデル {{name}} のアップロードに成功しました",
         "uploadFailed": "エラー: {{error}}",
         "uploadError": "アップロード失敗: {{error}}",
         "uploadingMotion": "モーションファイルをアップロード中...",
@@ -2351,7 +2352,6 @@
         "vrmModelLoaded": "VRMモデル {{model}} 読み込み成功",
         "vrmModelLoadFailed": "VRMモデル読み込み失敗: {{error}} (設定保存は可能)",
         "uploadingVRMModel": "VRMモデルをアップロード中...",
-        "uploadVRMSuccess": "成功: {{message}}",
         "uploadVRMFailed": "エラー: {{error}}",
         "uploadVRMError": "アップロード失敗: {{error}}",
         "waitingVRMLoader": "VRMマネージャー初期化中...",
@@ -2383,7 +2383,17 @@
             "deleteWarning": "以下はすべてのインポート済みユーザーMMDモデルです。削除するモデルを選択してください（モデルフォルダとテクスチャも削除されます）。",
             "noUserModels": "削除可能なユーザーMMDモデルはありません",
             "noModels": "MMDモデルが見つかりません",
-            "deleteSelected": "選択を削除"
+            "deleteSelected": "選択を削除",
+            "deleteSelectedCount": "選択を削除 ({{count}})",
+            "deleteConfirmTitle": "MMDモデルを削除",
+            "deleteConfirmMessage": "選択した{{count}}個のMMDモデルを削除しますか？モデルフォルダ（テクスチャを含む）も一緒に削除され、元に戻せません。",
+            "deleteSuccess": "{{count}}個のMMDモデルを削除しました",
+            "deletePartialSuccess": "{{count}}個のMMDモデルを削除、{{failed}}個失敗",
+            "deleteFailed": "削除に失敗しました: {{count}}個のモデル",
+            "selectFile": ".pmx、.pmd、.zip のいずれかのファイルを選択してください",
+            "uploading": "MMDモデルをアップロード中...",
+            "uploadingZip": "MMDモデルパッケージ（ZIP）をアップロード中...",
+            "uploadSuccess": "MMDモデル {{name}} のアップロードに成功しました"
         },
         "mmdAnimation": {
             "selectAnimation": "VMD選択",
@@ -2540,6 +2550,14 @@
         "pngtuberImportProjectFile": "プロジェクトファイルをインポート",
         "pngtuberImportFolder": "フォルダーをインポート",
         "pngtuberImportSuccess": "PNGTuber モデルをインポートしました。",
+        "pngtuberStateNumber": "状態 {{number}}",
+        "pngtuberLoaded": "PNGTuberモデルを読み込みました: {{name}}",
+        "pngtuberCharacterLoaded": "キャラクター {{name}} のPNGTuberモデルを読み込みました",
+        "pngtuberLoadFailed": "PNGTuberモデルの読み込みに失敗しました: {{error}}",
+        "pngtuberNotLoaded": "PNGTuberモデルがまだ読み込まれていません",
+        "pngtuberNoModels": "PNGTuberモデルが見つかりません",
+        "pngtuberUploading": "PNGTuberモデルをアップロード中...",
+        "pngtuberConfigInvalid": "PNGTuberモデルの設定が無効なため保存できません。もう一度インポートするか、モデルを選び直してください。",
         "pngtuberDownload": {
             "builtinVariant": "{{name}}（組み込み版）",
             "saveBlocked": "モデルをダウンロードして選択し、読み込みが完了してから設定を保存してください。",
@@ -6075,6 +6093,50 @@
         }
     },
     "modelManager": {
+        "initErrorStatus": "初期化エラー: {{error}}",
+        "asyncErrorStatus": "非同期エラー: {{error}}",
+        "initFailedStatus": "初期化に失敗しました: {{error}}",
+        "live2dManagerMissing": "Live2D マネージャーを読み込めませんでした。ページを再読み込みしてください",
+        "sceneIncomplete": "3D シーンの準備ができていません。ページを再読み込みしてください",
+        "requestFailed": "リクエストに失敗しました (HTTP {{status}})",
+        "requestTimedOut": "リクエストがタイムアウトしました。バックエンドサービスを確認してください",
+        "fileError": {
+            "no_file": "ファイルが選択されていません",
+            "invalid_name": "「{{name}}」はファイル名またはモデル名として使えません",
+            "invalid_path": "ファイルのパスが無効です",
+            "invalid_upload_path": "アップロードしたファイルのパスが無効です: {{file}}",
+            "wrong_format": "ファイルは {{formats}} 形式にしてください",
+            "already_exists": "{{name}} は既に存在します。先に削除するか名前を変更してください",
+            "unreachable_name_taken": "{{name}} は、VRM フォルダー内の開けない項目 {{entry}} と同じ名前です（権限のない場所やフォルダー外へのリンクの可能性があります）。フォルダーでその項目を削除してから、もう一度アップロードしてください",
+            "too_large": "ファイルが大きすぎます。上限は {{max_mb}} MB です",
+            "package_too_large": "モデルパッケージが大きすぎます。上限は {{max_mb}} MB です",
+            "folder_unavailable": "モデル用のフォルダーを作成または開けませんでした",
+            "save_failed": "ファイルを保存できませんでした: {{detail}}",
+            "invalid_json": "ファイルの内容が有効な JSON ではありません",
+            "model_missing": "モデルが見つかりません",
+            "config_missing": "{{formats}} ファイルが見つかりません",
+            "multiple_models": "アップロードに {{formats}} ファイルが複数あります。1 つだけにしてください",
+            "needs_folder": "モデルのファイルは専用のフォルダーに入れてください",
+            "invalid_zip": "ZIP ファイルが無効か、壊れています",
+            "zip_too_many_files": "ZIP 内のファイル数は {{files}} 個で、上限の {{max_files}} 個を超えています",
+            "zip_too_large": "ZIP の展開後のサイズは {{size_mb}} MB で、上限の {{max_mb}} MB を超えています",
+            "no_model_in_zip": "ZIP 内に .pmx または .pmd のモデルが見つかりません",
+            "reserved_name": "「{{name}}」は予約された名前のため、モデルのフォルダー名には使えません",
+            "builtin_protected": "削除できるのは自分で取り込んだモデルだけです。内蔵モデルは削除できません",
+            "folder_has_model": "このフォルダーにはモデルファイルが入っているため、まとめて削除できません。一覧からモデルを選んで削除してください",
+            "protected_folder": "{{name}} は Windows のセキュリティで保護されたフォルダーにあるため、自動では削除できません。エクスプローラーで削除してください: {{folder}}",
+            "delete_failed": "削除できませんでした。フォルダーが残っています: {{folder}}",
+            "pngtuber_wrong_type": "model.json の model_type は pngtuber にしてください",
+            "pngtuber_idle_missing": "PNGTuber モデルに待機画像（idle_image）がありません",
+            "pngtuber_image_path_invalid": "{{field}} のパスが無効です: {{file}}",
+            "pngtuber_image_format": "{{field}} の画像形式には対応していません: {{file}}",
+            "pngtuber_image_missing": "{{field}} が参照するファイルが見つかりません: {{file}}",
+            "pngtuber_multiple_saves": "PNGTuber Plus の .save ファイルが複数あり、どれを取り込むか判断できません。1 つだけ残すか、取り込むファイルを最上位のフォルダーに置いて {{expected}} という名前にしてください。見つかったファイル: {{files}}",
+            "pngtuber_remix_failed": "PNGTubeRemix のモデルを認識しましたが、変換できませんでした: {{detail}}",
+            "pngtuber_veadotube_unsupported": "veadotube のモデルを認識しましたが、このバージョンの形式にはまだ対応していません",
+            "pngtuber_images_only": "画像だけで、model.json も PNGTuber のプロジェクトファイルもありません。画像 2 枚での取り込みを使うか、待機と会話の設定を追加してください",
+            "pngtuber_project_missing": "フォルダーの最上位に model.json がなく、.save、.pngRemix、.veadomini、.veado のプロジェクトファイルもありません"
+        },
         "vrmLoadingDependencies": "[VRM] 依存モジュールの読み込みを開始しています",
         "broadcastChannelInitialized": "[CrossPageComm] model_manager BroadcastChannel が初期化されました",
         "broadcastChannelUnavailable": "[CrossPageComm] BroadcastChannel が利用できません。localStorage フォールバックを使用します",
@@ -7491,6 +7553,7 @@
         "unlocked": "実績解除: {{description}}"
     },
     "cardExport": {
+        "defaultCardFaceUploadTimeout": "既定のカードフェイスのアップロードがタイムアウトしました。しばらくしてからもう一度お試しください",
         "title": "カードフェイスメーカー",
         "loadingModel": "モデルを読み込み中です。読み込み完了後に保存または閉じることができます。",
         "selectCharacter": "キャラクターを選択",
@@ -8825,6 +8888,10 @@
         }
     },
     "visit": {
+        "catWorld": {
+            "questionBlock": "共有のハテナブロック",
+            "yarnBall": "共有の毛糸玉"
+        },
         "catScene": {
             "title": "ねこのおでかけ",
             "active": "おでかけ中",
@@ -8876,7 +8943,6 @@
             "communityUnavailable": "ミャオ宇宙に接続できませんでした",
             "declined": "{{name}}は今回は遊びに来られません",
             "otherParty": "相手",
-            "readFailed": "友達を読み込めませんでした",
             "presenceOnline": "オンライン",
             "presenceAway": "離席中",
             "presenceInvisible": "非表示",
@@ -9662,6 +9728,18 @@
             },
             "petAway": "いま彼女はデスクトップにいません。戻ってきたらこれらの設定を変更できます",
             "petAwaySome": "いま彼女はデスクトップにいません。ほかの設定は戻ってきたら変更できます"
+        }
+    },
+    "forgeDrop": {
+        "ticketLabel": "{{rarity}} 鋳造チケット。{{reason}}。所持数 {{count}} 枚",
+        "reason": {
+            "careerFirst": "はじめての鋳造チケット",
+            "emotion_combo": "今とってもご機嫌",
+            "5rounds": "しばらくおしゃべりしてくれた",
+            "idle": "ずっと帰りを待っていた",
+            "minigame": "一緒にミニゲームで遊んだ",
+            "like_daily": "毎日のいいね報酬",
+            "other": "ちょっとした奇遇"
         }
     }
 }

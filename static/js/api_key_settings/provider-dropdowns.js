@@ -8,7 +8,8 @@
         let providerDropdownHandlersBound = false;
 
         function getProviderDropdownPlaceholder(select) {
-            const fallbackText = window.t ? window.t('api.providerSelectPlaceholder') : '请选择服务商';
+            const defaultText = '请选择服务商';
+            const fallbackText = window.t ? window.t('api.providerSelectPlaceholder', defaultText) : defaultText;
             if (!select) return fallbackText;
 
             const label = select.id ? document.querySelector(`label[for="${select.id}"]`) : null;
@@ -96,13 +97,15 @@
             const menuScroll = menu ? menu.querySelector('.api-provider-dropdown-menu-scroll') : null;
             if (!wrapper || !menu || !menuScroll) return;
 
+            // 菜单开着时切语言也会重建，焦点放回原来那一行
+            const focusedIndex = Array.from(menuScroll.children || []).indexOf(document.activeElement);
             menuScroll.innerHTML = '';
 
             const options = Array.from(select.options);
             if (options.length === 0) {
                 const emptyState = document.createElement('div');
                 emptyState.className = 'api-provider-dropdown-empty';
-                emptyState.textContent = window.t ? window.t('api.noOptionsAvailable') : '暂无可选项';
+                emptyState.textContent = window.t ? window.t('api.noOptionsAvailable', '暂无可选项') : '暂无可选项';
                 menuScroll.appendChild(emptyState);
                 return;
             }
@@ -137,6 +140,7 @@
 
                 menuScroll.appendChild(item);
             });
+            if (focusedIndex >= 0) menuScroll.children[focusedIndex]?.focus({ preventScroll: true });
         }
 
         function syncProviderSelectDropdowns(targetSelect = null, { rebuild = false } = {}) {
@@ -167,6 +171,8 @@
 
                 current.textContent = selectedOption ? selectedOption.textContent : placeholder;
                 current.classList.toggle('placeholder', !selectedOption);
+                // 没有标签文字的下拉用占位文字当读屏名称，跟着语言走
+                if (trigger.hasAttribute('aria-label')) trigger.setAttribute('aria-label', placeholder);
 
                 trigger.disabled = !!select.disabled;
                 wrapper.classList.toggle('disabled', !!select.disabled);
@@ -195,6 +201,8 @@
                     closeAllProviderSelectDropdowns();
                 }
             });
+
+            window.addEventListener('localechange', () => syncProviderSelectDropdowns(null, { rebuild: true }));
 
             window.addEventListener('resize', () => {
                 const focusedPicker = document.activeElement?.closest('.model-id-picker');

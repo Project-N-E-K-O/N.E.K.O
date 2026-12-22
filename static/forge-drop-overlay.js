@@ -48,7 +48,11 @@
       rarityColor: function () { return '#9aa6bd'; },
       rarityGlow: function () { return 'rgba(154,166,189,.5)'; },
       ticketPath: function () { return '/static/assets/forge-tickets/forge-ticket-n.png?v=20260717-hd'; },
-      reasonText: function () { return '一个小小的奇遇'; },
+      // 券卡只有图，词表没加载时读屏也要念全：什么券、为什么得到、持有几张
+      ticketLabel: function (rarity, payload, count) {
+        var why = payload && payload.is_career_first ? '生涯第一张锻造券' : '一个小小的奇遇';
+        return rarity + ' 锻造券，' + why + '，持有 ' + count + ' 张';
+      },
       SOUND_PATHS: {},
     };
   }
@@ -497,9 +501,6 @@
         var t = tokens();
         var rarity = t.normalizeRarity(payload && payload.rarity);
         playDropSound(rarity);
-        var why = (payload && payload.is_career_first)
-          ? '生涯第一张锻造券'
-          : t.reasonText(payload && payload.reason);
         var active = typeof (payload && payload.active_count) === 'number'
           ? payload.active_count
           : (cachedCredits > 0 ? cachedCredits + 1 : 1);
@@ -525,7 +526,7 @@
         card.style.width = CARD_W + 'px';
         card.style.height = CARD_H + 'px';
         card.setAttribute('role', 'img');
-        card.setAttribute('aria-label', rarity + ' 锻造券，' + why + '，持有 ' + active);
+        card.setAttribute('aria-label', t.ticketLabel(rarity, payload, active));
         var ticketSrc = typeof t.ticketPath === 'function'
           ? t.ticketPath(rarity)
           : '/static/assets/forge-tickets/forge-ticket-n.png?v=20260717-hd';

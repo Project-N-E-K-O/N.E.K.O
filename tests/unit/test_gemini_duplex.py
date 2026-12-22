@@ -993,6 +993,75 @@ async def test_duplex_receipt_at_handoff(monkeypatch, case):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("plugin", [False, True], ids=["query", "plugin"])
+@pytest.mark.parametrize("changed", [False, True], ids=["current", "game_input"])
+async def test_duplex_rechecks_role_result_after_waiting_for_socket(monkeypatch, plugin, changed):
+    from config.prompts.prompts_task_tools import QUERY_TOOL_NAME
+    from main_logic.role_runtime import action_confirm
+    from main_logic.role_runtime.runtime import get_runtime
+    from tests.unit.test_role_native_query_input import _game_message
+    from tests.unit.test_role_query_voice_order import _voice_query_manager
+
+    socket = Socket()
+    client, _ = setup(monkeypatch, socket)
+    manager = _voice_query_manager(monkeypatch, asyncio.Event(), asyncio.Event(), "1" if plugin else None)
+    manager.session = client
+    owner = get_runtime(manager)
+    if plugin:
+        monkeypatch.setattr(action_confirm, "is_remote_backend_deployment", lambda: False)
+        manager.websocket = AsyncMock(_neko_action_scope="scope")
+        name, args, result = "weather", {}, {"weather": "SUNNY"}
+        execute = AsyncMock(return_value=result)
+        manager.tool_registry.register(ToolDefinition(
+            name, "Weather", handler=execute, metadata={"source": "plugin:fixture"},
+        ))
+    else:
+        name, args, result = QUERY_TOOL_NAME, {"question": "task status", "id": "B"}, {"value": "progress"}
+        execute = manager._post_to_task_system = AsyncMock(return_value=({"text": "progress"}, True))
+    client.set_tools([manager.tool_registry.get(name)])
+    client.on_tool_call = manager._make_tool_call_handler(client)
+    await client.connect("test")
+    conn = client.ws
+    writable = conn._writable
+
+    async def wait_for_socket():
+        # The tool is done, but direct game input can still supersede its result
+        # without changing the voice connection or starting another voice turn.
+        execute.assert_awaited_once()
+        await _game_message(monkeypatch, manager, {"data": "Let's play!"} if changed else None)
+        return await writable()
+
+    monkeypatch.setattr(conn, "_writable", wait_for_socket)
+    try:
+        conn.dialogue.transcript({"delta": "check", "start_ms": 0, "end_ms": 10}, user=True)
+        await conn.dialogue.commit_input()
+        event = SimpleNamespace(name=name, call_id="original", arguments=args)
+        conn._function_call(event)
+        tasks = tuple(client._tool_tasks)
+        if plugin:
+            await until(lambda: manager.websocket.send_json.await_count or not client._tool_tasks)
+            execute.assert_not_called()
+            card = manager.websocket.send_json.await_args.args[0]
+            assert await action_confirm.answer(
+                card["task_id"], {"question_id": card["question_id"], "choice": "yes"},
+                {"Lan": manager}, action_scope="scope",
+            ) == "applied"
+        await asyncio.wait_for(asyncio.gather(*tasks), 2)
+        conn._function_call(event)
+        await asyncio.sleep(0)
+        execute.assert_awaited_once()
+        if changed:
+            result = {"error": "plugin_outcome_unknown" if plugin else "task_query_unavailable", "retry": False}
+        assert socket.sent == [{
+            "event_type": "function_result", "name": name, "call_id": "original",
+            "result": result, "is_error": changed,
+        }]
+    finally:
+        await client.close()
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stage", ["admission", "dispatch"])
 async def test_duplex_handoff_before_execution_blocks_action(monkeypatch, stage):
     from main_logic.tool_calling import ToolRegistry
@@ -1915,3 +1984,18 @@ async def test_duplex_duplicate_checks_own_asr_choice_without_restarting(
     assert manager.session is session and manager.is_active
     assert manager._asr_route_mode == "native"
     manager._start_independent_asr_if_enabled.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_blank_caption_still_closes_a_duplex_utterance(monkeypatch):
+    """A tool call waits for the utterance, so a blank one may not leave it open."""
+    client, _ = setup(monkeypatch, Socket())
+    await client.connect(client.instructions)
+    dialogue = client.ws.dialogue
+    try:
+        dialogue.transcript({"delta": " ", "start_ms": 0, "end_ms": 100}, user=True)
+        assert not dialogue.input_ready.is_set()
+        await dialogue.commit_input()
+        assert dialogue.input_ready.is_set() and not dialogue.recent.text()
+    finally:
+        await client.close()

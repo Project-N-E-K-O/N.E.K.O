@@ -32,7 +32,10 @@ def ask(chat, **call):
 
 
 @pytest.mark.parametrize("error", [False, True])
-async def test_plugin_turn_publishes_only_the_outcome(chat, monkeypatch, error):
+@pytest.mark.parametrize("use_default", [False, True])
+async def test_plugin_turn_publishes_only_the_outcome(chat, monkeypatch, error, use_default):
+    if use_default:
+        monkeypatch.delenv("NEKO_ROLE_RUNTIME")
     host = get_runtime(chat)
     result = ToolResult("c1", "score", {"score": 3}, is_error=error)
     reads = []
@@ -58,7 +61,7 @@ async def test_plugin_turn_publishes_only_the_outcome(chat, monkeypatch, error):
 
 
 async def test_disabled_or_builtin_keeps_normal_dispatch(chat, monkeypatch):
-    monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
     expected = ToolResult("c1", "score", {"score": 3})
     chat.tool_registry.execute = AsyncMock(return_value=expected)
     assert await ask(chat) is expected
@@ -421,7 +424,7 @@ async def test_inflight_local_plugin_leaves_no_replay_after_stop(chat, stop):
 
 
 async def test_disabled_partition_preserves_local_callback_and_result(chat, monkeypatch):
-    monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
     handler = AsyncMock(return_value={"score": 8})
     _register_local(chat, handler)
     assert (await ask(chat)).output == {"score": 8}
@@ -482,7 +485,7 @@ async def test_plugin_dispatch_distinguishes_absent_and_unavailable_hosts(chat, 
     if state in {"reload", "disabled"}:
         chat._reload_pending = True
         if state == "disabled":
-            monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+            monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
     elif state == "retired":
         runtime.retire(chat)
     elif state == "install_error":

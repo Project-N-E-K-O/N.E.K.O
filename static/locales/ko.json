@@ -750,6 +750,7 @@
     "dialogs": {
         "confirmLeave": "나가기 확인",
         "unsavedChanges": "저장되지 않은 설정이 있습니다. 나가시겠습니까?",
+        "confirmUnavailable": "확인 대화 상자를 표시할 수 없습니다. 설정은 그대로 유지됩니다.",
         "clearScreenshots": "스크린샷 지우기",
         "clearScreenshotsConfirm": "보류 중인 스크린샷을 모두 지우시겠습니까?"
     },
@@ -2320,7 +2321,7 @@
         "modelSavedPositionFailed": "모델 설정이 성공적으로 저장되었지만 위치 저장에 실패했습니다.",
         "positionSaveFailedSuffix": "위치 저장에 실패했습니다",
         "saveFailedGeneral": "저장에 실패했습니다!",
-        "uploadSuccess": "성공: {{message}}",
+        "modelUploaded": "모델 {{name}} 업로드 성공",
         "uploadFailed": "오류: {{error}}",
         "uploadError": "업로드 실패: {{error}}",
         "uploadingMotion": "모션 파일 업로드 중...",
@@ -2351,7 +2352,6 @@
         "vrmModelLoaded": "VRM 모델 {{model}}이(가) 성공적으로 로드되었습니다.",
         "vrmModelLoadFailed": "VRM 모델을 로드하지 못했습니다: {{error}}. 모델 설정을 계속 저장할 수 있습니다.",
         "uploadingVRMModel": "VRM 모델 업로드 중...",
-        "uploadVRMSuccess": "성공: {{message}}",
         "uploadVRMFailed": "오류: {{error}}",
         "uploadVRMError": "업로드 실패: {{error}}",
         "waitingVRMLoader": "VRM 관리자 초기화 중...",
@@ -2383,7 +2383,17 @@
             "deleteWarning": "아래는 가져온 모든 사용자 MMD 모델입니다. 삭제할 모델을 선택하세요(모델 폴더와 텍스처가 함께 삭제됩니다).",
             "noUserModels": "삭제할 사용자 MMD 모델이 없습니다",
             "noModels": "MMD 모델을 찾을 수 없습니다",
-            "deleteSelected": "선택 삭제"
+            "deleteSelected": "선택 삭제",
+            "deleteSelectedCount": "선택 삭제 ({{count}})",
+            "deleteConfirmTitle": "MMD 모델 삭제",
+            "deleteConfirmMessage": "선택한 MMD 모델 {{count}}개를 삭제하시겠습니까? 모델 폴더(텍스처 포함)도 함께 삭제되며, 이 작업은 취소할 수 없습니다.",
+            "deleteSuccess": "MMD 모델 {{count}}개를 삭제했습니다",
+            "deletePartialSuccess": "MMD 모델 {{count}}개 삭제 성공, {{failed}}개 실패",
+            "deleteFailed": "삭제 실패: 모델 {{count}}개",
+            "selectFile": ".pmx, .pmd 또는 .zip 파일을 선택하세요",
+            "uploading": "MMD 모델 업로드 중...",
+            "uploadingZip": "MMD 모델 패키지(ZIP) 업로드 중...",
+            "uploadSuccess": "MMD 모델 {{name}} 업로드 성공"
         },
         "mmdAnimation": {
             "selectAnimation": "VMD 선택",
@@ -2540,6 +2550,14 @@
         "pngtuberImportProjectFile": "프로젝트 파일 가져오기",
         "pngtuberImportFolder": "폴더 가져오기",
         "pngtuberImportSuccess": "PNGTuber 모델을 가져왔습니다.",
+        "pngtuberStateNumber": "상태 {{number}}",
+        "pngtuberLoaded": "PNGTuber 모델을 로드했습니다: {{name}}",
+        "pngtuberCharacterLoaded": "{{name}} 캐릭터의 PNGTuber 모델을 로드했습니다",
+        "pngtuberLoadFailed": "PNGTuber 모델 로드 실패: {{error}}",
+        "pngtuberNotLoaded": "PNGTuber 모델이 아직 로드되지 않았습니다",
+        "pngtuberNoModels": "PNGTuber 모델을 찾을 수 없습니다",
+        "pngtuberUploading": "PNGTuber 모델 업로드 중...",
+        "pngtuberConfigInvalid": "PNGTuber 모델 설정이 올바르지 않아 저장할 수 없습니다. 모델을 다시 가져오거나 선택하세요.",
         "pngtuberDownload": {
             "builtinVariant": "{{name}} (내장 버전)",
             "saveBlocked": "모델을 다운로드하고 선택한 다음, 로딩이 완료되면 설정을 저장하세요.",
@@ -6075,6 +6093,50 @@
         }
     },
     "modelManager": {
+        "initErrorStatus": "초기화 오류: {{error}}",
+        "asyncErrorStatus": "비동기 오류: {{error}}",
+        "initFailedStatus": "초기화 실패: {{error}}",
+        "live2dManagerMissing": "Live2D 관리자를 불러오지 못했습니다. 페이지를 새로고침해 주세요",
+        "sceneIncomplete": "3D 장면이 준비되지 않았습니다. 페이지를 새로고침해 주세요",
+        "requestFailed": "요청에 실패했습니다 (HTTP {{status}})",
+        "requestTimedOut": "요청 시간이 초과되었습니다. 백엔드 서비스를 확인해 주세요",
+        "fileError": {
+            "no_file": "선택한 파일이 없습니다",
+            "invalid_name": "“{{name}}”은(는) 파일 이름이나 모델 이름으로 쓸 수 없습니다",
+            "invalid_path": "파일 경로가 올바르지 않습니다",
+            "invalid_upload_path": "업로드한 파일의 경로가 올바르지 않습니다: {{file}}",
+            "wrong_format": "파일은 {{formats}} 형식이어야 합니다",
+            "already_exists": "{{name}}이(가) 이미 있습니다. 먼저 삭제하거나 이름을 바꿔 주세요",
+            "unreachable_name_taken": "{{name}}은(는) VRM 폴더에서 열 수 없는 항목 {{entry}}과(와) 이름이 같습니다(권한이 없는 위치나 폴더 밖을 가리키는 링크일 수 있습니다). 폴더에서 그 항목을 직접 삭제한 뒤 다시 업로드해 주세요",
+            "too_large": "파일이 너무 큽니다. 최대 {{max_mb}}MB까지 가능합니다",
+            "package_too_large": "모델 패키지가 너무 큽니다. 최대 {{max_mb}}MB까지 가능합니다",
+            "folder_unavailable": "모델을 저장할 폴더를 만들거나 열 수 없습니다",
+            "save_failed": "파일을 저장하지 못했습니다: {{detail}}",
+            "invalid_json": "파일 내용이 올바른 JSON이 아닙니다",
+            "model_missing": "모델을 찾을 수 없습니다",
+            "config_missing": "{{formats}} 파일을 찾을 수 없습니다",
+            "multiple_models": "업로드한 파일에 {{formats}} 파일이 여러 개 있습니다. 하나만 남겨 주세요",
+            "needs_folder": "모델 파일은 모델 전용 폴더 안에 있어야 합니다",
+            "invalid_zip": "ZIP 파일이 올바르지 않거나 손상되었습니다",
+            "zip_too_many_files": "ZIP 안의 파일이 {{files}}개로 최대 {{max_files}}개를 넘었습니다",
+            "zip_too_large": "ZIP 압축을 풀면 {{size_mb}}MB로 최대 {{max_mb}}MB를 넘습니다",
+            "no_model_in_zip": "ZIP에서 .pmx 또는 .pmd 모델 파일을 찾을 수 없습니다",
+            "reserved_name": "“{{name}}”은(는) 예약된 이름이라 모델 폴더로 쓸 수 없습니다",
+            "builtin_protected": "직접 가져온 모델만 삭제할 수 있습니다. 기본 모델은 삭제할 수 없습니다",
+            "folder_has_model": "이 폴더에는 모델 파일이 있어 통째로 삭제할 수 없습니다. 목록에서 해당 모델을 선택해 삭제해 주세요",
+            "protected_folder": "{{name}} 모델은 Windows 보안으로 보호된 폴더에 있어 자동으로 삭제할 수 없습니다. 파일 탐색기에서 직접 삭제해 주세요: {{folder}}",
+            "delete_failed": "삭제하지 못했습니다. 폴더가 아직 남아 있습니다: {{folder}}",
+            "pngtuber_wrong_type": "model.json의 model_type은 pngtuber여야 합니다",
+            "pngtuber_idle_missing": "PNGTuber 모델에 대기 이미지(idle_image)가 없습니다",
+            "pngtuber_image_path_invalid": "{{field}}의 경로가 올바르지 않습니다: {{file}}",
+            "pngtuber_image_format": "{{field}}의 이미지 형식은 지원하지 않습니다: {{file}}",
+            "pngtuber_image_missing": "{{field}}이(가) 가리키는 파일이 없습니다: {{file}}",
+            "pngtuber_multiple_saves": "PNGTuber Plus .save 파일이 여러 개라 어느 것을 가져올지 알 수 없습니다. 하나만 남기거나, 가져올 파일을 최상위 폴더에 두고 이름을 {{expected}}(으)로 바꿔 주세요. 찾은 파일: {{files}}",
+            "pngtuber_remix_failed": "PNGTubeRemix 모델을 인식했지만 변환하지 못했습니다: {{detail}}",
+            "pngtuber_veadotube_unsupported": "veadotube 모델을 인식했지만 이 버전의 형식은 아직 지원하지 않습니다",
+            "pngtuber_images_only": "이미지만 있고 model.json이나 PNGTuber 프로젝트 파일이 없습니다. 이미지 두 장으로 가져오거나 대기와 말하기 설정을 추가해 주세요",
+            "pngtuber_project_missing": "폴더 최상위에 model.json이 없고 .save, .pngRemix, .veadomini, .veado 프로젝트 파일도 없습니다"
+        },
         "vrmLoadingDependencies": "[VRM] 종속성 모듈 로드 시작 중",
         "broadcastChannelInitialized": "[CrossPageComm] model_manager BroadcastChannel이 초기화되었습니다.",
         "broadcastChannelUnavailable": "[CrossPageComm] BroadcastChannel을 사용할 수 없습니다. localStorage 대체를 사용합니다.",
@@ -7491,6 +7553,7 @@
         "unlocked": "업적 달성: {{description}}"
     },
     "cardExport": {
+        "defaultCardFaceUploadTimeout": "기본 카드 이미지 업로드 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요",
         "title": "카드 이미지 메이커",
         "loadingModel": "모델을 불러오는 중입니다. 로드가 끝난 뒤 저장하거나 닫을 수 있습니다.",
         "selectCharacter": "캐릭터 선택",
@@ -8825,6 +8888,10 @@
         }
     },
     "visit": {
+        "catWorld": {
+            "questionBlock": "함께 쓰는 물음표 블록",
+            "yarnBall": "함께 쓰는 털실 공"
+        },
         "catScene": {
             "title": "고양이 방문",
             "active": "방문 중",
@@ -8876,7 +8943,6 @@
             "communityUnavailable": "먀오 우주에 연결하지 못했어요",
             "declined": "{{name}}은(는) 이번에는 놀러 올 수 없어요",
             "otherParty": "상대",
-            "readFailed": "친구 목록을 불러오지 못했어요",
             "presenceOnline": "온라인",
             "presenceAway": "자리 비움",
             "presenceInvisible": "숨김",
@@ -9662,6 +9728,18 @@
             },
             "petAway": "지금 그녀는 바탕화면에 없어요. 돌아오면 이 설정을 바꿀 수 있어요",
             "petAwaySome": "지금 그녀는 바탕화면에 없어요. 나머지 설정은 돌아오면 바꿀 수 있어요"
+        }
+    },
+    "forgeDrop": {
+        "ticketLabel": "{{rarity}} 주조 티켓. {{reason}}. 보유 {{count}}장",
+        "reason": {
+            "careerFirst": "생애 첫 주조 티켓",
+            "emotion_combo": "지금 아주 신났어요",
+            "5rounds": "한참 동안 이야기를 나눴어요",
+            "idle": "계속 돌아오기를 기다렸어요",
+            "minigame": "함께 미니게임을 했어요",
+            "like_daily": "매일 좋아요 보상",
+            "other": "작은 행운"
         }
     }
 }

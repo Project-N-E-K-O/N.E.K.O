@@ -750,6 +750,7 @@
     "dialogs": {
         "confirmLeave": "Confirm Leave",
         "unsavedChanges": "You have unsaved settings, are you sure you want to leave?",
+        "confirmUnavailable": "The confirmation dialog could not be shown. Your settings have not been discarded.",
         "clearScreenshots": "Clear Screenshots",
         "clearScreenshotsConfirm": "Are you sure you want to clear all pending screenshots?"
     },
@@ -2320,7 +2321,7 @@
         "modelSavedPositionFailed": "Model settings saved successfully, but position save failed!",
         "positionSaveFailedSuffix": "position save failed",
         "saveFailedGeneral": "Save failed!",
-        "uploadSuccess": "Success: {{message}}",
+        "modelUploaded": "Model {{name}} uploaded successfully",
         "uploadFailed": "Error: {{error}}",
         "uploadError": "Upload failed: {{error}}",
         "uploadingMotion": "Uploading motion file...",
@@ -2351,7 +2352,6 @@
         "vrmModelLoaded": "VRM model {{model}} loaded successfully",
         "vrmModelLoadFailed": "Failed to load VRM model: {{error}}. You can still save model settings.",
         "uploadingVRMModel": "Uploading VRM model...",
-        "uploadVRMSuccess": "Success: {{message}}",
         "uploadVRMFailed": "Error: {{error}}",
         "uploadVRMError": "Upload failed: {{error}}",
         "waitingVRMLoader": "Initializing VRM manager...",
@@ -2383,7 +2383,17 @@
             "deleteWarning": "Below are all imported user MMD models. Select models to delete (model folder and textures will be deleted together).",
             "noUserModels": "No user MMD models to delete",
             "noModels": "No MMD models found",
-            "deleteSelected": "Delete Selected"
+            "deleteSelected": "Delete Selected",
+            "deleteSelectedCount": "Delete Selected ({{count}})",
+            "deleteConfirmTitle": "Delete MMD Models",
+            "deleteConfirmMessage": "Delete the selected MMD models ({{count}})? Their folders, including textures, will be deleted too. This action cannot be undone.",
+            "deleteSuccess": "MMD models deleted: {{count}}",
+            "deletePartialSuccess": "MMD models deleted: {{count}}, failed: {{failed}}",
+            "deleteFailed": "Failed to delete models: {{count}}",
+            "selectFile": "Please select a .pmx, .pmd or .zip file",
+            "uploading": "Uploading MMD model...",
+            "uploadingZip": "Uploading MMD model package (ZIP)...",
+            "uploadSuccess": "MMD model {{name}} uploaded successfully"
         },
         "mmdAnimation": {
             "selectAnimation": "VMD Animation",
@@ -2540,6 +2550,14 @@
         "pngtuberImportProjectFile": "Import Project File",
         "pngtuberImportFolder": "Import Folder",
         "pngtuberImportSuccess": "PNGTuber model imported successfully.",
+        "pngtuberStateNumber": "State {{number}}",
+        "pngtuberLoaded": "PNGTuber model loaded: {{name}}",
+        "pngtuberCharacterLoaded": "Loaded {{name}}'s PNGTuber model",
+        "pngtuberLoadFailed": "Failed to load PNGTuber model: {{error}}",
+        "pngtuberNotLoaded": "No PNGTuber model is loaded yet",
+        "pngtuberNoModels": "No PNGTuber models found",
+        "pngtuberUploading": "Uploading PNGTuber model...",
+        "pngtuberConfigInvalid": "The PNGTuber model configuration is invalid, so it cannot be saved. Import the model again or select another one.",
         "pngtuberDownload": {
             "builtinVariant": "{{name}} (built-in)",
             "saveBlocked": "Download and select a model, then wait for it to finish loading before saving settings.",
@@ -6075,6 +6093,50 @@
         }
     },
     "modelManager": {
+        "initErrorStatus": "Setup error: {{error}}",
+        "asyncErrorStatus": "Background error: {{error}}",
+        "initFailedStatus": "Setup failed: {{error}}",
+        "live2dManagerMissing": "The Live2D manager did not load. Refresh the page and try again",
+        "sceneIncomplete": "The 3D scene is not ready. Refresh the page and try again",
+        "requestFailed": "The request failed (HTTP {{status}})",
+        "requestTimedOut": "The request timed out. Check that the backend service is running",
+        "fileError": {
+            "no_file": "No file was selected",
+            "invalid_name": "\"{{name}}\" is not a valid file or model name",
+            "invalid_path": "The file path is not valid",
+            "invalid_upload_path": "The path of an uploaded file is not valid: {{file}}",
+            "wrong_format": "The file must be in {{formats}} format",
+            "already_exists": "{{name}} already exists. Delete or rename it first",
+            "unreachable_name_taken": "{{name}} has the same name as {{entry}}, an entry in your VRM folder that cannot be opened (it may be a link to a protected location or outside the folder). Delete that entry from the folder, then upload again",
+            "too_large": "The file is too large. The limit is {{max_mb}} MB",
+            "package_too_large": "The model package is too large. The limit is {{max_mb}} MB",
+            "folder_unavailable": "The folder for models could not be created or opened",
+            "save_failed": "The file could not be saved: {{detail}}",
+            "invalid_json": "The file does not contain valid JSON",
+            "model_missing": "The model was not found",
+            "config_missing": "No {{formats}} file was found",
+            "multiple_models": "The upload contains more than one {{formats}} file. Keep only one",
+            "needs_folder": "The model files must be inside their own folder",
+            "invalid_zip": "The ZIP file is not valid or is damaged",
+            "zip_too_many_files": "The ZIP contains {{files}} files. The limit is {{max_files}}",
+            "zip_too_large": "The ZIP is {{size_mb}} MB when extracted. The limit is {{max_mb}} MB",
+            "no_model_in_zip": "No .pmx or .pmd model was found in the ZIP",
+            "reserved_name": "\"{{name}}\" is a reserved name and cannot be used for a model folder",
+            "builtin_protected": "Only models you imported can be deleted. Built-in models cannot",
+            "folder_has_model": "This folder contains model files, so it cannot be deleted as a whole. Select the model itself in the list to delete it",
+            "protected_folder": "{{name}} is in a folder protected by Windows security and cannot be deleted automatically. Delete it in File Explorer: {{folder}}",
+            "delete_failed": "The model could not be deleted. The folder is still there: {{folder}}",
+            "pngtuber_wrong_type": "model_type in model.json must be pngtuber",
+            "pngtuber_idle_missing": "The PNGTuber model has no idle image (idle_image)",
+            "pngtuber_image_path_invalid": "The path in {{field}} is not valid: {{file}}",
+            "pngtuber_image_format": "The image format in {{field}} is not supported: {{file}}",
+            "pngtuber_image_missing": "The file in {{field}} was not found: {{file}}",
+            "pngtuber_multiple_saves": "There is more than one PNGTuber Plus .save file, so it is unclear which to import. Keep only one, or put the right one in the top folder and name it {{expected}}. Files found: {{files}}",
+            "pngtuber_remix_failed": "A PNGTubeRemix model was found, but it could not be converted: {{detail}}",
+            "pngtuber_veadotube_unsupported": "A veadotube model was found, but this version of the format is not supported yet",
+            "pngtuber_images_only": "Only images were found, with no model.json or PNGTuber project file. Import from two images instead, or add the idle and talking settings",
+            "pngtuber_project_missing": "The folder has no model.json at the top level and no .save, .pngRemix, .veadomini or .veado project file"
+        },
         "vrmLoadingDependencies": "[VRM] Starting to load dependency modules",
         "broadcastChannelInitialized": "[CrossPageComm] model_manager BroadcastChannel initialized",
         "broadcastChannelUnavailable": "[CrossPageComm] BroadcastChannel unavailable, will use localStorage fallback",
@@ -7491,6 +7553,7 @@
         "unlocked": "Achievement unlocked: {{description}}"
     },
     "cardExport": {
+        "defaultCardFaceUploadTimeout": "Uploading the default card face timed out. Try again later",
         "title": "Card Face Maker",
         "loadingModel": "Loading model. You can save or close after loading finishes.",
         "selectCharacter": "Select Character",
@@ -8825,6 +8888,10 @@
         }
     },
     "visit": {
+        "catWorld": {
+            "questionBlock": "Shared question block",
+            "yarnBall": "Shared yarn ball"
+        },
         "catScene": {
             "title": "Cat visit",
             "active": "Visiting",
@@ -8876,7 +8943,6 @@
             "communityUnavailable": "Couldn't reach nekoverse. Try again later",
             "declined": "{{name}} can't visit this time",
             "otherParty": "They",
-            "readFailed": "Couldn't load friends",
             "presenceOnline": "Online",
             "presenceAway": "Away",
             "presenceInvisible": "Invisible",
@@ -9662,6 +9728,18 @@
             },
             "petAway": "She isn't on the desktop right now; these settings can be changed when she's back",
             "petAwaySome": "She isn't on the desktop right now; the other settings can be changed when she's back"
+        }
+    },
+    "forgeDrop": {
+        "ticketLabel": "{{rarity}} forge ticket. {{reason}}. Tickets owned: {{count}}",
+        "reason": {
+            "careerFirst": "Your very first forge ticket",
+            "emotion_combo": "She is so happy right now",
+            "5rounds": "You chatted with her for a good while",
+            "idle": "She was waiting for you to come back",
+            "minigame": "You played a mini-game with her",
+            "like_daily": "Daily like reward",
+            "other": "A little surprise"
         }
     }
 }
