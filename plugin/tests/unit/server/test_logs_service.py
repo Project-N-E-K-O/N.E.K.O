@@ -443,7 +443,6 @@ def test_historical_text_remains_readable(service, tmp_path, line):
 
 # Test log-export route security
 
-import pytest
 from fastapi import HTTPException
 
 from plugin.server.routes.logs import export_plugin_log_endpoint
@@ -477,7 +476,6 @@ async def test_export_rejects_newline_in_plugin_id():
 # Merged from test_logs_filter.py
 # ---------------------------------------------------------------------------
 
-import pytest
 
 from plugin.server.application.logs.text import filter_logs
 

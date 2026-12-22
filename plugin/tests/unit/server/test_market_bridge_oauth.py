@@ -1054,7 +1054,6 @@ async def test_ensure_valid_oauth_token_exits_and_releases_lock_when_revoke_task
 
 # Bridge tokens remain restricted to native local calls across proxy layers.
 
-import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
@@ -1090,9 +1089,6 @@ def test_loopback_proxy_cannot_use_forged_local_host_to_read_bridge_token(forwar
 
 # Verify all migrated Market bridge endpoints accept Authorization: Bearer without ?token=.
 
-from fastapi import FastAPI
-import httpx2 as httpx
-import pytest
 
 
 @pytest.mark.asyncio

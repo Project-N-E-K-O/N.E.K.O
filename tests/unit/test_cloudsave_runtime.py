@@ -6286,9 +6286,7 @@ def test_cloud_apply_fence_boot2_does_not_reimport_legacy_root_after_user_delete
 
 
 import re
-from pathlib import Path
 
-import pytest
 
 from utils.cloudsave_runtime._shared import MANAGED_MEMORY_FILENAMES
 
@@ -6324,7 +6322,6 @@ def test_cloudsave_docs_allowlist_matches_managed_memory_filenames(doc_path: Pat
 
 # Conversation settings completeness predates optional companion preferences.
 
-import pytest
 
 from utils.cloudsave_runtime import bindings
 from utils.conversation_settings_constants import (

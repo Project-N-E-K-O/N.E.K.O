@@ -2775,7 +2775,6 @@ def test_runtime_entries_select_only_the_existing_hobby_directory(tmp_path):
 
 import importlib
 
-import pytest
 
 
 @pytest.mark.parametrize(

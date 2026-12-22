@@ -338,8 +338,6 @@ def test_register_failed_plugin_refreshes_error_metadata_when_same_plugin_failed
 # Merged from test_registry_adapter_entries_preview.py
 # ---------------------------------------------------------------------------
 
-from pathlib import Path
-from types import SimpleNamespace
 
 from plugin.core.registry import _extract_entries_preview
 from plugin.plugins.mcp_adapter import MCPAdapterPlugin

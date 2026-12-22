@@ -9,7 +9,6 @@ pytestmark = [pytest.mark.plugin_integration, pytest.mark.asyncio]
 # Merged from test_health_routes.py
 # ---------------------------------------------------------------------------
 
-import pytest
 from httpx2 import AsyncClient
 
 
@@ -28,8 +27,6 @@ async def test_health_ok(plugin_async_client: AsyncClient) -> None:
 # Merged from test_metrics_routes.py
 # ---------------------------------------------------------------------------
 
-import pytest
-from httpx2 import AsyncClient
 
 
 @pytest.mark.plugin_integration
@@ -49,8 +46,6 @@ async def test_metrics_history_invalid_start_time_returns_400(plugin_async_clien
 # Merged from test_runs_upload_route.py
 # ---------------------------------------------------------------------------
 
-import pytest
-from httpx2 import AsyncClient
 
 from plugin.server.routes import runs as runs_route_module
 

@@ -329,9 +329,7 @@ def test_config_routes_and_config_paths_accept_compact_generation_layout(
 # Merged from test_plugin_layout.py
 # ---------------------------------------------------------------------------
 
-from pathlib import Path
 
-import pytest
 
 from plugin.core.plugin_layout import resolve_plugin_layout
 

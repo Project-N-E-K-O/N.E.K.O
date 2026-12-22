@@ -1138,9 +1138,7 @@ async def test_live_malformed_prime_frame_is_a_connection_failure(monkeypatch):
 # Merged from test_openai_live_close.py
 # ---------------------------------------------------------------------------
 
-import asyncio
 
-import pytest
 
 
 @pytest.mark.asyncio

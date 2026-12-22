@@ -201,11 +201,8 @@ def test_fabricated_or_missing_public_quote_cannot_authorize(quote, caplog):
 
 # The advertised review JSON must include the fields needed by its enabled tasks.
 
-import json
 
-import pytest
 
-from services.theater.numeric_v2_evaluator import _build_transition_judge_messages
 
 
 @pytest.mark.parametrize("recover,narration", [(False, ""), (True, ""), (True, "灯光微暗。")])
@@ -232,13 +229,7 @@ def test_review_example_declares_flat_recovery_fields(recover, narration):
 # ---------------------------------------------------------------------------
 
 # Pass public quotations through evaluation and review without replacing player-intent checks or persisting them in archives.
-import json
-from tests.utils.theater_prompt import prompt_payload
-import pytest
 from services.theater import numeric_v2_evaluator as ev, numeric_v2_workflow as workflow
-from services.theater.numeric_v2_runtime import NumericV2Runtime, TurnRequestV2
-from tests.unit.test_theater_numeric_v2_runtime import _binding
-from tests.unit.test_theater_numeric_v2_transition_history import _candidate
 
 QUOTE = '左侧走廊通往阅览室，通道已经开放。'
 

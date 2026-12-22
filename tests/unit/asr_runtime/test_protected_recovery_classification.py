@@ -300,12 +300,9 @@ async def test_activation_to_recovery_to_fresh_audio(monkeypatch):
 
 # Provider registration changes fault semantics without shared vendor branches.
 
-from dataclasses import replace
 
-import pytest
 
 from main_logic.asr_client._registry_meta import ASR_PROVIDER_REGISTRY, AsrFailureRule
-from main_logic.asr_client.recovery import FailureSource, RecoveryDisposition, decide_failure
 
 
 @pytest.mark.parametrize("source", list(FailureSource))

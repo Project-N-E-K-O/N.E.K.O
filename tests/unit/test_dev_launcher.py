@@ -3708,7 +3708,6 @@ def test_fallback_skips_known_and_retired_default_ports(monkeypatch):
 # you may not use this file except in compliance with the License.
 
 
-from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]

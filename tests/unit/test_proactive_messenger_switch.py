@@ -2245,9 +2245,7 @@ async def test_messenger_empty_after_tag_strip_falls_back_to_legacy_while_pass_s
 # Phase 2's do-not-disturb and stick-to-the-material reminder is the last thing in the user turn.
 # -*- coding: utf-8 -*-
 
-from pathlib import Path
 
-import pytest
 
 from config.prompts import prompts_proactive as P
 

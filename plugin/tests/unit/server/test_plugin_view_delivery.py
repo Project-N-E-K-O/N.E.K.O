@@ -261,9 +261,7 @@ def test_failed_replacement_and_close_preserve_the_previous_route_for_retry():
 # Merged from test_chat_card_delivery.py
 # ---------------------------------------------------------------------------
 
-import asyncio
 
-from main_logic.plugin_cards import _targets, deliver_plugin_card
 
 
 class _ChatCardManager:

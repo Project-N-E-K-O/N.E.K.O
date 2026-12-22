@@ -3449,9 +3449,7 @@ async def test_pruned_scene_events_replay_identically(tmp_path, monkeypatch):
 
 # An expressed intention is present evidence of willingness, not of its future result.
 
-import pytest
 
-from services.theater.numeric_v2_runtime import NumericV2RuntimeError, validate_fact_candidates
 
 
 @pytest.mark.parametrize("description,quote,accepted", [
@@ -3486,7 +3484,6 @@ def test_intention_evidence_does_not_turn_future_actions_into_completed_results(
 
 # Departure metadata reflects the same hard gates used in Runtime settlement.
 
-from services.theater.numeric_v2_runtime import NumericV2Engine, TurnRequestV2
 
 
 def test_automatic_departure_exposes_the_first_unmet_gate_without_persisting_it():

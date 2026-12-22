@@ -136,15 +136,9 @@ def test_author_plan_labels_do_not_restore_restricted_identity_or_secrets(phase)
 
 # Delivered evidence retains its source without becoming an omniscient account.
 
-from copy import deepcopy
-from dataclasses import replace
-import json
 
-import pytest
 
-from services.theater import numeric_v2_actor as actor, numeric_v2_context as context
-from services.theater.numeric_v2_runtime import TurnRequestV2
-from tests.utils.theater_prompt import prompt_payload
+from services.theater import numeric_v2_context as context
 
 
 def _evidence_scope_payload(messages):

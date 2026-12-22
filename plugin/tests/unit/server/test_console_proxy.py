@@ -638,11 +638,7 @@ async def test_read_console_questions_fetches_concurrently_with_short_agent_time
 
 
 
-import httpx2 as httpx
-import pytest
-from fastapi import FastAPI
 
-from plugin.server.routes import console_proxy
 
 
 def _build_proxy_app() -> FastAPI:

@@ -309,7 +309,6 @@ async def test_unbound_plugin_request_keeps_its_http_route_during_launcher_resta
 # Merged from test_internal_http_client.py
 # ---------------------------------------------------------------------------
 
-import asyncio
 
 
 def test_internal_http_client_is_reused_per_event_loop():

@@ -203,7 +203,6 @@ async def test_entry_executor_logs_failure_when_persist_rejects_err_result(
 # Merged from test_host_persist_mode.py
 # ---------------------------------------------------------------------------
 
-import pytest
 
 from plugin.core.host import _resolve_persist_mode
 from plugin.sdk.shared.core.base import NekoPluginBase

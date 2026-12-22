@@ -105,10 +105,7 @@ def test_expanded_fact_contract_is_counted_before_quality_provider_call(monkeypa
 # A factual format correction receives complete input and precise constraints, never clipped JSON.
 
 from tests.utils.theater_prompt import prompt_payload
-from copy import deepcopy
-import json
-from services.theater_workshop.sdk.generation.quality import NumericV2QualityAssessor
-from .test_numeric_v2_generation import _quality_story_context,_generation_setup,_quality_reply,_quality_payload,_fact_review_payload
+from .test_numeric_v2_generation import _quality_reply, _quality_payload
 
 
 def test_fact_correction_omits_clipped_assistant_and_locates_the_bad_subject():
@@ -145,14 +142,9 @@ def test_fact_correction_omits_clipped_assistant_and_locates_the_bad_subject():
 
 # A bad location neither erases factual evidence nor authorizes guessed edits.
 
-from tests.utils.theater_prompt import prompt_payload
-from copy import deepcopy
-import json
 
-import pytest
 
-from services.theater_workshop.sdk.generation.quality import NumericV2QualityAssessor, QualityAssessmentError
-from .test_numeric_v2_generation import _quality_story_context, _generation_setup, _quality_reply, _quality_payload, _fact_review_payload
+from services.theater_workshop.sdk.generation.quality import QualityAssessmentError
 from .test_numeric_v2_evidence import review_payload
 
 
@@ -215,13 +207,9 @@ def test_invalid_fact_location_gets_one_reselection_without_losing_the_issue(rep
 
 # Old or incomplete contract coverage must be reassessed before applying repairs.
 
-from copy import deepcopy
-import json
 
-import pytest
 
-from services.theater_workshop.sdk.generation.quality import NumericV2QualityAssessor, QualityAssessmentError
-from .test_numeric_v2_generation import _generation_setup, _quality_payload, _quality_story_context, _reviewed_fixture
+from .test_numeric_v2_generation import _reviewed_fixture
 
 
 def _fixture():

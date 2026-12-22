@@ -154,9 +154,7 @@ def test_apply_user_config_profiles_rejects_path_escape(tmp_path: Path) -> None:
 # Merged from test_config_profiles_security.py
 # ---------------------------------------------------------------------------
 
-from pathlib import Path
 
-import pytest
 
 from plugin.server.infrastructure.config_profiles import resolve_profile_path
 

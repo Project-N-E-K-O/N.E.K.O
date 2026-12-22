@@ -239,9 +239,7 @@ async def test_misclassified_choice_is_hidden_only_on_actual_display_turn(
 
 # Supplemental choices see the same ordered fixed text that the player sees.
 
-import json
 
-import pytest
 
 from tests.utils.theater_prompt import prompt_payload
 
@@ -277,9 +275,7 @@ def test_fixed_text_reaches_choices_without_private_metadata_or_old_scene(text, 
 
 # A format label is not a player action, even in an otherwise valid response.
 
-import json
 
-import pytest
 
 from services.theater.numeric_v2_actor import NumericV2Actor
 from services.theater.numeric_v2_actor_output import _parse_actor_suggestions, _parse_output
@@ -321,11 +317,8 @@ async def test_bad_label_keeps_body_and_one_good_choice_without_refill(monkeypat
 # Newly displayed authored text invalidates the turn's pregenerated choices.
 
 from copy import deepcopy
-from dataclasses import replace
 
-import pytest
 
-from services.theater import numeric_v2_workflow as workflow
 
 
 @pytest.mark.parametrize('text', ['家书原文：愿你平安。', '航行记录：所有人员生还。'])

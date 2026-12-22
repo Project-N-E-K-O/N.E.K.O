@@ -179,10 +179,6 @@ async def test_explicit_stale_provider_end_preserves_live_connection_and_input()
 # Merged from test_session_handoff_failure_terminal.py
 # ---------------------------------------------------------------------------
 
-import asyncio
-from unittest.mock import AsyncMock
-import pytest
-from main_logic.core import LLMSessionManager
 
 
 @pytest.mark.unit
@@ -224,9 +220,7 @@ async def test_unsafe_retirement_reports_failure_to_all_waiters(monkeypatch):
 
 # Repeated end requests share the retirement accepted for their target.
 
-import asyncio
 
-import pytest
 
 from main_logic import cross_server
 
@@ -282,10 +276,7 @@ async def test_duplicate_memory_end_during_input_lock_wait_runs_callback_once():
 
 # Duplicate cleanup must still accept a user's cancellation of a waiting start.
 
-import asyncio
-from types import SimpleNamespace
 
-import pytest
 
 from tests.unit.session_handoff_harness import drain_manager, make_full_manager
 

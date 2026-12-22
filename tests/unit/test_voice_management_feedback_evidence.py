@@ -585,12 +585,10 @@ async def test_cancelled_recovery_commit_still_fences_old_submitter(client, monk
 
 # Parallel providers preserve diagnostics without inferring safe resubmission.
 
-import httpx2 as httpx
-import pytest
 
 from utils.voice_management.providers._shared import request_json
 from utils.voice_management.providers.cosyvoice import CosyVoiceAdapter
-from utils.voice_management.types import VoiceManagementError, VoiceRuntime
+from utils.voice_management.types import VoiceRuntime
 
 
 @pytest.mark.asyncio

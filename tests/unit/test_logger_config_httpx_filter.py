@@ -332,13 +332,10 @@ def test_httpx_filter_redacts_preformatted_record_with_single_quote_in_path():
 # Agent and Memory install the httpx log filter in their own processes.
 
 import importlib
-import logging
 import sys
 
-import pytest
 
 import utils.logger_config as logger_config
-from utils.logger_config import RateLimitedEndpointFilter
 
 
 @pytest.mark.unit

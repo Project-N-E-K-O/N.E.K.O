@@ -1739,12 +1739,10 @@ async def test_a_tool_registered_again_reuses_its_kept_suffixed_name(monkeypatch
 
 
 
-import asyncio
 from types import SimpleNamespace
 
-import pytest
 
-from plugin.plugins.mcp_adapter import MCPAdapterPlugin, MCPClient, MCPServerConfig, MCPTool, Ok
+from plugin.plugins.mcp_adapter import Ok
 
 
 def test_mcp_client_captures_and_bounds_initialize_instructions():

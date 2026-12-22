@@ -170,11 +170,8 @@ async def test_failed_capture_stops_the_recorder_before_retirement(change):
 
 # An in-flight worker notification is a producer owned by its runtime.
 
-import asyncio
 from queue import Queue
-from types import SimpleNamespace
 
-import pytest
 
 from main_logic.core import LLMSessionManager
 

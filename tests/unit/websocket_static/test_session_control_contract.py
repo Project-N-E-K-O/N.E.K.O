@@ -436,7 +436,6 @@ def test_session_started_ack_never_uses_anonymous_id_when_a_start_is_pending():
 import json
 import shutil
 
-import pytest
 
 from tests.node_harness import run_node_script
 from tests.support.websocket_source_harness import read_websocket_js

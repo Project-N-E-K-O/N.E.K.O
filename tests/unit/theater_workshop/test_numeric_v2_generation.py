@@ -3649,11 +3649,8 @@ def test_mainline_drops_unused_silent_choices_on_spoken_and_ending_routes():
 # ---------------------------------------------------------------------------
 
 # A destination state stays at its own phase instead of becoming a source invariant.
-from copy import deepcopy
 
-import pytest
 
-from services.theater_workshop.sdk.generation.numeric_v2 import NumericV2Generator
 
 
 @pytest.mark.parametrize("target_index", [1, 4])
@@ -3683,11 +3680,8 @@ def test_target_continuity_is_not_copied_into_source_preservation(target_index, 
 # ---------------------------------------------------------------------------
 
 # Author entry points retain the same formal goal contract when projection is shared.
-from copy import deepcopy
 
-import pytest
 
-from services.theater_workshop.sdk.generation.numeric_v2 import NumericV2Generator
 from services.theater_workshop.sdk.numeric_v2_branch import NumericV2BranchError, NumericV2BranchService
 
 

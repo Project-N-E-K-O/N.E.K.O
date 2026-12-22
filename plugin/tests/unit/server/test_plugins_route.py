@@ -311,7 +311,6 @@ async def test_plugins_refresh_returns_409_when_operation_lock_busy(
 # Merged from test_plugin_routes.py
 # ---------------------------------------------------------------------------
 
-import pytest
 
 from plugin.server.routes import plugins as module
 
@@ -344,10 +343,8 @@ async def test_start_plugin_endpoint_ensures_messaging_before_start(
 # Merged from test_error_mapping.py
 # ---------------------------------------------------------------------------
 
-import pytest
 from fastapi import HTTPException
 
-from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.error_mapping import raise_http_from_domain
 
 

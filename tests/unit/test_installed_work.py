@@ -184,10 +184,8 @@ async def test_explicit_off_keeps_seated_work_available(monkeypatch):
 
 # Local desk controls and saved proactive preferences have separate lifetimes.
 
-import pytest
 
 from main_logic.proactive_chat.attention import Opportunity
-from main_logic.role_runtime import runtime
 from main_logic.self_settings import service
 from main_logic.self_settings.registry import SETTING_SPECS
 from tests.unit.test_self_settings import isolated_env

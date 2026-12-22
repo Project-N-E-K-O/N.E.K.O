@@ -316,13 +316,10 @@ def test_cleanup_skips_workshop_lookup_when_no_config_exists(tmp_path, monkeypat
 # ---------------------------------------------------------------------------
 
 import ast
-import json
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 from fastapi.responses import JSONResponse
-import pytest
 
 from utils.url_utils import is_utf8_text
 

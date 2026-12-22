@@ -485,7 +485,6 @@ def test_plugin_dependencies_schema_matches_runtime_dependency_parser() -> None:
 # Merged from test_dependency_simple_dependencies.py
 # ---------------------------------------------------------------------------
 
-import pytest
 
 from plugin.core.dependency import _parse_plugin_dependencies
 

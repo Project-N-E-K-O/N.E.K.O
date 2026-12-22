@@ -964,11 +964,8 @@ async def test_phase2_cache_retry_rechecks_vision_consent(monkeypatch, change, c
 
 # The first text attempt can be superseded before it yields a chunk.
 
-from types import SimpleNamespace
 
-import pytest
 
-from main_logic.proactive_chat import contracts, generation
 from main_logic.proactive_chat.attention import Opportunity, ProactiveDispatch
 from main_logic.role_runtime import composition, runtime
 from main_logic.session_state import SessionStateMachine

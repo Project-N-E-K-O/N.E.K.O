@@ -169,20 +169,14 @@ async def test_location_output_room_does_not_add_calls_or_change_deadline(monkey
 
 # Keep narration identifiers local to a review request and restore authored IDs.
 
-from dataclasses import replace
-import json
 from tests.utils.theater_prompt import prompt_payload
 
-import pytest
 
 from services.theater.numeric_v2_evaluator import (
     NumericV2EvaluatorOutputError,
     _build_transition_judge_messages,
     _parse_transition_judge_output,
 )
-from services.theater.numeric_v2_runtime import NumericV2Engine
-from tests.unit.test_theater_numeric_v2_contract import numeric_v2_story
-from tests.unit.test_theater_numeric_v2_runtime import _binding
 
 
 def test_review_uses_short_refs_for_pending_pieces_and_their_dependencies():
@@ -234,13 +228,10 @@ def test_review_restores_only_unique_refs_from_the_sent_table(refs):
 
 # Mandatory review-template edits fail closed; optional edits may be absent.
 
-import pytest
 
 from services.theater import numeric_v2_actor as actor
 from services.theater import numeric_v2_evaluator as ev
-from services.theater.numeric_v2_runtime import NumericV2Engine
-from tests.unit.test_theater_numeric_v2_contract import numeric_v2_story
-from tests.unit.test_theater_numeric_v2_runtime import _binding, _opening
+from tests.unit.test_theater_numeric_v2_runtime import _opening
 
 
 def _frame():
@@ -299,16 +290,9 @@ def test_tail_ownership_required_edit_rejects_template_drift(monkeypatch, copies
 # Evidence scope reaches every judge without changing sources or approval authority.
 
 from copy import deepcopy
-from dataclasses import replace
-import json
 
-import pytest
 
-from services.theater import numeric_v2_evaluator as evaluator
-from services.theater.numeric_v2_runtime import NumericV2Engine
-from tests.utils.theater_prompt import prompt_payload
 from tests.unit.test_theater_numeric_v2_natural_ending import _engine
-from tests.unit.test_theater_numeric_v2_runtime import _binding
 
 
 OBSERVATION = "仪表指针停在零位，尚未接通检测设备，原因未查明。"

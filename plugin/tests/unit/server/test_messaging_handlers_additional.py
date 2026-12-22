@@ -419,7 +419,6 @@ async def test_plugin_config_profile_handlers_cancel_on_deadline_and_return_pers
 
 import math
 
-import pytest
 
 from plugin.server.messaging.handlers.common import (
     DEFAULT_TIMEOUT_SECONDS,
