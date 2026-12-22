@@ -2767,13 +2767,24 @@ async def _validated_receipt(
     receipt = await store.aload(str(payload.get("end_receipt_id") or "").strip())
     if receipt is None:
         raise NumericV2ArchiveError("numeric_end_receipt_not_found")
+    # The client holds the version the receipt was written for. Order it the way publication
+    # does: a readable range is authoritative, and ``revision`` is the fallback for receipts that
+    # never carried one, so a damaged sibling field does not reject an honest retry.
+    through_revision = receipt.get("archive_through_revision")
+    if isinstance(through_revision, int) and not isinstance(through_revision, bool):
+        expected_revision = through_revision
+    else:
+        # An unreadable range proves nothing about the order, so the version field is the only
+        # value the client can legitimately hold.
+        expected_revision = receipt.get("revision")
     for field, value in (
         ("story_id", str(payload.get("story_id") or "").strip()),
         ("session_id", str(payload.get("session_id") or "").strip()),
-        ("revision", payload.get("revision")),
     ):
         if receipt.get(field) != value:
             raise NumericV2ArchiveError("numeric_end_receipt_mismatch")
+    if payload.get("revision") != expected_revision:
+        raise NumericV2ArchiveError("numeric_end_receipt_mismatch")
     return receipt
 
 

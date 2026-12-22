@@ -12536,6 +12536,107 @@ def test_repair_rebuilds_a_damaged_revision_from_the_readable_range(tmp_path):
     assert stored["archive_through_revision"] == 2
 
 
+def test_archive_retry_rejects_a_version_the_receipt_never_confirmed(tmp_path, monkeypatch):
+    """Ordering by the readable range must still refuse a version the client made up."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    original_commit = NumericV2ArchiveStore.commit_staged_public_archive
+    fail_commit = {"value": True}
+
+    def flaky_commit(self, receipt, **kwargs):
+        if fail_commit["value"]:
+            raise PermissionError("cold archive storage is busy")
+        return original_commit(self, receipt, **kwargs)
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    monkeypatch.setattr(NumericV2ArchiveStore, "commit_staged_public_archive", flaky_commit)
+    with _client(tmp_path, monkeypatch) as client:
+        payload = _ended_archive_payload(client)
+        first = client.post("/api/theater-numeric/session/archive", json=payload)
+        assert first.status_code == 502, first.text
+        receipt_id = payload["end_receipt_id"]
+        damaged = store.load(receipt_id)
+        damaged["revision"] = "?"
+        store._write(store._receipt_path(receipt_id), damaged)
+
+        fail_commit["value"] = False
+        rejected = client.post("/api/theater-numeric/session/archive", json={**payload, "revision": 5})
+
+    assert rejected.status_code == 409, rejected.text
+    assert rejected.json()["reason"] == "numeric_end_receipt_mismatch"
+    assert store.has_staged_public_archive(receipt_id)
+
+
+def test_pending_public_archive_clears_when_a_newer_archive_covers_the_receipt(tmp_path):
+    """A stale staged copy must not hide an archive that already holds the confirmed version."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    receipt_id = "theater_end_" + hashlib.sha1(b"stale-stage-covered").hexdigest()
+    store._write(store._receipt_path(receipt_id), {
+        "schema": "neko.theater.numeric.v2.receipt",
+        "receipt_id": receipt_id,
+        "session_id": "covered_after_resume",
+        "story_id": "story_covered",
+        "character_id": "char_covered",
+        "catgirl_name": "小禾",
+        "revision": 2,
+        "archive_through_revision": 2,
+        "status": "written",
+        "opening_performed_at": "",
+    })
+    # Leftover of the same performance at an older version.
+    store._write(store._staged_archive_path(receipt_id), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": "story_covered",
+        "session_id": "covered_after_resume",
+        "character_id": "char_covered",
+        "catgirl_name": "小禾",
+        "revision": 1,
+        "opening": {},
+        "turns": [],
+    })
+    store._write(store._public_archive_path("covered_after_resume"), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": "story_covered",
+        "session_id": "covered_after_resume",
+        "character_id": "char_covered",
+        "catgirl_name": "小禾",
+        "revision": 2,
+        "confirmed_revision": 2,
+        "opening": {},
+        "turns": [],
+    })
+
+    assert store.has_pending_public_archive(store.load(receipt_id)) is False
+
+
+def test_newest_written_receipt_orders_by_its_readable_range(tmp_path):
+    """A damaged ``revision`` beside a readable range must still select the newest receipt."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    receipt_id = _damaged_revision_receipt(
+        store,
+        session_id="newest_range_session",
+        story_id="story_newest_range",
+        character_id="char_newest_range",
+        name="newest-range",
+        staged_revision=3,
+    )
+
+    newest = store.newest_written_receipt_for_session("newest_range_session")
+
+    assert newest is not None
+    assert newest["receipt_id"] == receipt_id
+
+
 def test_repair_refuses_a_staged_copy_below_the_readable_range(tmp_path):
     """The staged copy must equal the range it would be written into, not merely describe the owner."""
 
@@ -12592,7 +12693,7 @@ def test_archive_retry_publishes_when_only_the_receipt_revision_is_damaged(tmp_p
         store._write(store._receipt_path(receipt_id), damaged)
 
         fail_commit["value"] = False
-        retried = client.post("/api/theater-numeric/session/archive", json={**payload, "revision": "?"})
+        retried = client.post("/api/theater-numeric/session/archive", json=payload)
 
     assert retried.status_code == 200, retried.text
     body = retried.json()

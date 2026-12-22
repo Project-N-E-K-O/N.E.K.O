@@ -1299,7 +1299,7 @@ class NumericV2ArchiveStore:
                 continue
             if receipt.get("status") != "written":
                 continue
-            revision = receipt.get("revision")
+            revision = receipt.get("archive_through_revision", receipt.get("revision"))
             if not isinstance(revision, int) or isinstance(revision, bool):
                 continue
             if revision > newest_revision:
@@ -1802,6 +1802,13 @@ class NumericV2ArchiveStore:
         if str(staged.get("session_id") or "") != str(receipt.get("session_id") or "") or not (
             self._receipt_matches_staged(receipt, staged)
         ):
+            # The staged copy is a leftover of this receipt's own Session but not of the version it
+            # confirms. Ask the visible archive with the receipt's own identity: a copy that covers
+            # the confirmed version has nothing left to publish, and keeping the stale copy pending
+            # would make the takeover branch publish it, get refused and hand the player the old
+            # receipt forever.
+            if self._receipt_covered_by_its_own_archive(receipt, through_revision):
+                return False
             # Querying the visible archive with the staged body's own story, character and opening
             # can find a copy of another performance that reused this id and report this receipt as
             # published, while the only copy of its version is still the staged file.
@@ -1826,6 +1833,31 @@ class NumericV2ArchiveStore:
         # A newer copy of a reused Session id that belongs to another performance holds none of
         # these turns, so it covers nothing here; the staged copy is still the only cold copy.
         return not covered
+
+    def _receipt_covered_by_its_own_archive(
+        self,
+        receipt: Mapping[str, Any],
+        through_revision: int,
+    ) -> bool:
+        """Whether the visible archive already holds this receipt's own confirmed version.
+
+        A stale staged copy is not proof of publication, but the archive can still cover the
+        version this receipt confirmed: ask it with the receipt's story, character and opening
+        clock rather than the staged body's. Unreadable or unverifiable archives stay pending.
+        """
+
+        try:
+            return self.has_valid_public_archive(
+                session_id=str(receipt.get("session_id") or ""),
+                story_id=str(receipt.get("story_id") or ""),
+                revision=int(through_revision),
+                character_id=str(receipt.get("character_id") or ""),
+                catgirl_name=str(receipt.get("catgirl_name") or ""),
+                opening_performed_at=str(receipt.get("opening_performed_at") or ""),
+                require_confirmed_revision=True,
+            )
+        except NumericV2ArchiveError:
+            return False
 
     def _bounds_a_backfilled_archive(
         self,
