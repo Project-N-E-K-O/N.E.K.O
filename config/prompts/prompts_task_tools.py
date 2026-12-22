@@ -421,11 +421,11 @@ ASK_TOOL_SESSION_KINDS = {
 # may describe a session in.
 ASK_ROUTE_CUES = {
     'group': (
-        '群', 'グループ', '그룹', '단톡', '단체', r'(?<![a-z0-9])groups?(?![a-z0-9])', r'групп', r'\bgrupos?\b', r'\bgrupal\b', r'\bgroupchats?\b', r'\bguild\b',
+        '群', 'グループ', '그룹', '단톡', '단체', r'(?<![a-z0-9_])groups?(?![a-z0-9_])', r'групп', r'\bgrupos?\b', r'\bgrupal\b', r'\bgroupchats?\b', r'\bguild\b',
         r'\bchannel\b', '频道', '頻道',
     ),
     'dm': (
-        '私聊', '私信', '私訊', '私人', '個別', '個チャ', 'ダイレクト', '개인', '갠톡', r'(?<![a-z0-9])dms?(?![a-z0-9])', r'\bprivate\b',
+        '私聊', '私信', '私訊', '私人', '個別', '個チャ', 'ダイレクト', '개인', '갠톡', r'(?<![a-z0-9_])dms?(?![a-z0-9_])', r'\bprivate\b',
         r'\bdirect\b', r'личн', r'\bличк', r'\bprivad[oa]s?\b', r'\bdirect[oa]\b', r'\bdiret[oa]\b',
     ),
     'task': (
@@ -450,8 +450,9 @@ ASK_ROUTE_NEUTRAL_WORDS = (
 )
 
 # Function words in Japanese hiragana, for telling a name written in hiragana from them in a
-# description (nekopower/host/main_ask.py:_kana_words). One missing here costs a list of
-# candidates, never a wrong session; one that is also a name would lose that name.
+# description (nekopower/host/main_ask.py:_kana_words). One missing here is taken for
+# a name: that costs a list of candidates, unless a session's name or titles have that very word.
+# One that is also a name would lose that name.
 ASK_ROUTE_KANA_DEMONSTRATIVES = ('あの', 'その', 'この', 'どの')
 ASK_ROUTE_KANA_WORDS = (
     'うち', 'わたし', 'いま', 'いつも',
@@ -468,6 +469,8 @@ ASK_ROUTE_KANA_ENDINGS = (
 # Of those, the ones a name hardly ends in: taken off a name without a form of address too.
 ASK_ROUTE_KANA_LONG_ENDINGS = ('についての', 'について', 'からの', 'までの', 'から', 'まで')
 ASK_ROUTE_KANA_TITLES = ('さん', 'ちゃん', 'くん', 'さま')
+# Right after a name in hiragana these show that its last character is no particle.
+ASK_ROUTE_KANJI_TITLES = ('様', '先生', '先輩', '君', '氏', '殿')
 
 # Other names of chat platforms users call them by, by the platform's own key. Plain Latin
 # ones are matched as whole words (nekopower/host/main_ask.py:_platform_patterns).

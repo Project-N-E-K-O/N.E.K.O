@@ -1042,29 +1042,38 @@ async def test_the_only_group_on_a_platform_is_asked_however_it_is_put(host, mon
         ("回收站群", {"回收", "收站"}),
         ("telegramのDM", set()),
         # Names in hiragana, also those that begin or end like a particle.
-        ("さくらちゃんとの個別チャット", {"さく", "くら"}),
+        ("さくらちゃんとの個別チャット", {"さくら"}),
         ("はなのグループ", {"はな"}),
         ("QQのはなさんのDM", {"はな"}),
         ("telegramのもも", {"もも"}),
-        ("telegram はるか", {"はる", "るか"}),
+        ("telegram はるか", {"はるか"}),
         ("のあのグループ", {"のあ"}),
         ("にこのグループ", {"にこ"}),
-        ("このみの個別チャット", {"この", "のみ"}),
-        ("このはグループ", {"この"}),
+        ("このみの個別チャット", {"このみ"}),
+        ("このはグループ", {"このは"}),
         ("QQのあのグループ", set()),
-        ("ゆきともの作業", {"ゆき", "きと", "とも", "の作", "作業"}),
-        ("さくらさんからのDM", {"さく", "くら"}),
-        ("さくらについてのDM", {"さく", "くら"}),
+        ("ゆきともの作業", {"ゆきとも", "作業"}),
+        ("さくらさんからのDM", {"さくら"}),
+        ("さくらについてのDM", {"さくら"}),
         ("あのグループのこと", set()),
         ("グループのことで", set()),
         ("ことのDM", {"こと"}),
         ("グループのことについて", set()),
-        ("QQのことりのDM", {"とり"}),
-        ("ももとのDM", {"もも", "もと"}),
+        ("QQのことりのDM", {"ことり"}),
+        ("ももとのDM", {"ももと"}),
         ("あのグループ", set()),
         ("さっきのグループ", set()),
         ("いまやってるタスク", set()),
         ("QQのグループのやつ", set()),
+        # Hiragana after a word in another script is its ending, not a name.
+        ("田中さんのDM", {"田中"}),
+        ("サクラちゃんのDM", {"サク", "クラ"}),
+        ("Bobさんのチャット", {"bob"}),
+        ("サーバーのこと", {"サー", "ーバ", "バー"}),
+        ("使魔さんのDM", set()),
+        ("会社のさくら", {"会社", "さくら"}),
+        ("「さくら」のDM", {"さくら"}),
+        ("お店のグループ", {"お店", "店の"}),
     ],
 )
 def test_the_own_words_of_a_description_are_those_past_kinds_and_platforms(description, own):
@@ -1122,6 +1131,125 @@ async def test_a_phrase_about_a_group_is_not_the_name_of_one(host, monkeypatch, 
 
     assert answer.status == (main_ask.ANSWERED if asked else main_ask.CANDIDATES), answer
     assert [call["session_id"] for call in copy.calls] == ([chats[0].id] if asked else [])
+
+
+def _settled(description: str, kind: str, names: tuple[str, ...]) -> str | None:
+    """Which of these sessions a description settles on, as the router sees them."""
+    from types import SimpleNamespace
+
+    pool = []
+    for name in names:
+        title, chat, platform = (name, "", "") if kind == "task" else ("", name, "telegram")
+        card = SimpleNamespace(name="", title=title, duty="", summary="", project="", lanlan_name="Lan", last_active_at=1.0)
+        pool.append(main_ask.Candidate(session=card, kind=kind, platform=platform, chat=chat, lately=()))
+    chosen = main_ask.settle(main_ask.rank(description, pool))
+    return None if chosen is None else chosen.chat or chosen.session.title
+
+
+@pytest.mark.parametrize(
+    ("description", "kind", "names", "asked"),
+    [
+        ("田中さんのDM", "dm", ("鈴木さん", "Alex"), None),
+        ("Bobさんのチャット", "dm", ("Aliceさん", "田中"), None),
+        ("サクラちゃんのDM", "dm", ("モモちゃん", "Alex"), None),
+        ("田中さんのDM", "dm", ("田中", "鈴木さん"), "田中"),
+        ("さくらのDM", "dm", ("さくま", "Alex"), None),
+        ("報告書をまとめているタスク", "task", ("議事録をまとめている", "翻訳"), None),
+        ("翻訳をおねがいしたタスク", "task", ("英語の翻訳", "資料をおねがいした"), "英語の翻訳"),
+        ("グループでやってるやつ", "group", ("推しを語ってる会", "Alex"), None),
+        ("サーバーのこと", "task", ("旅行のこと", "翻訳"), None),
+        # The same, one step further.
+        ("サーバーのこと", "task", ("ギターのこと", "翻訳"), None),
+        ("木村さんのDM", "dm", ("中村さん", "Alex"), None),
+        ("タスクをまとめている使魔", "task", ("議事録をまとめている", "翻訳"), None),
+        ("使魔さんのタスク", "task", ("鈴木さん", "翻訳"), None),
+        ("さくらのDM", "dm", ("さくらこ", "Alex"), None),
+        ("「さくら」のDM", "dm", ("Alex",), None),
+        ("「さくら」のDM", "dm", ("さくら", "Alex"), "さくら"),
+        ("さくらのDM", "dm", ("田中さくら", "Alex"), "田中さくら"),
+        ("田中さくらのDM", "dm", ("田中さくら", "田中はな"), "田中さくら"),
+        ("さくらのグループ", "group", ("はなとさくらの会", "Alex"), None),
+        ("さくら さんのDM", "dm", ("佐藤さん", "Alex"), None),
+        ("お花様のDM", "dm", ("花子", "お花"), "お花"),
+        ("さくらのDM", "dm", ("さくらちゃん", "Alex"), "さくらちゃん"),
+        # "with Sakura", or someone called "Sakurato": she is shown the list.
+        ("さくらとのDM", "dm", ("さくら", "Alex"), None),
+    ],
+)
+def test_an_ending_in_hiragana_is_not_taken_for_a_name(description, kind, names, asked):
+    assert _settled(description, kind, names) == asked
+
+
+@pytest.mark.parametrize("title", ["さん", "ちゃん", "くん", "さま"])
+@pytest.mark.parametrize("wanted", ["田中", "サクラ", "Bob", "ひまり"])
+@pytest.mark.parametrize("other", ["鈴木", "モモ", "Alice", "ゆきお"])
+def test_a_form_of_address_two_people_share_tells_nothing(wanted, other, title):
+    description = f"{wanted}{title}のDM"
+    assert _settled(description, "dm", (other + title, "Dave")) is None
+    assert _settled(description, "dm", (other + title, wanted)) == wanted
+    assert _settled(description, "dm", (other + title, wanted + title)) == wanted + title
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "「田中」さんの", "田中 さんの", "田中\u3000さんからの", "“田中”さんとの", "田中（営業）さんの", "田中🌸さんの", "田中・さんの",
+        "田中〜さん ", "@田中_さんについての",
+    ],
+)
+def test_a_form_of_address_apart_from_the_name_tells_nothing_either(said):
+    assert _settled(said + "DM", "dm", ("鈴木さん", "Alex")) is None
+    assert _settled(said + "DM", "dm", ("鈴木さん", "田中")) == "田中"
+
+
+@pytest.mark.parametrize("title", ["", "ちゃん"])
+@pytest.mark.parametrize(
+    ("wanted", "other"),
+    [
+        ("ひろ", "ひろと"), ("まさ", "まさと"), ("はる", "はるの"), ("ゆき", "ゆきの"), ("あや", "あやの"), ("まり", "まりも"),
+        ("こと", "ことは"), ("かな", "かなで"), ("しの", "しのぶ"), ("りこ", "のりこ"), ("りか", "鈴木のりか"),
+        ("もえ", "ともえ"), ("もみ", "ともみ"), ("なこ", "はなこ"),
+    ],
+)
+def test_a_name_within_a_longer_one_is_not_that_name(wanted, other, title):
+    description = f"{wanted}{title}のDM"
+    assert _settled(description, "dm", (other, "Alex")) is None
+    assert _settled(description, "dm", (other + "ちゃん", "Alex")) is None
+    assert _settled(description, "dm", (other, wanted)) == wanted
+
+
+@pytest.mark.parametrize("title", ["refactor_dm_handler", "user_groups migration"])
+def test_a_kind_inside_an_identifier_is_not_named(title):
+    assert _settled(title, "task", (title, "翻訳")) == title
+
+
+@pytest.mark.parametrize(
+    ("description", "names"),
+    [("qq_group の田中", ("田中", "鈴木")), ("alice's qq_group", ("alice", "bob")), ("QQ_群里的小明", ("小明", "小红"))],
+)
+def test_a_platform_next_to_an_underscore_is_still_named(description, names):
+    assert _settled(description, "group", names) is None  # these are on Telegram
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["「{}」のDM", "telegram {}", "{}様のDM", "{}先生のDM", "{}のDM", "{}の DM", "{} のDM", "{}さんのDM", "{}についてのDM", "DM、{}"],
+)
+@pytest.mark.parametrize(
+    ("shorter", "wanted"), [("はる", "はると"), ("まこ", "まこと"), ("ゆき", "ゆきの"), ("まり", "まりも"), ("かな", "かなで")]
+)
+def test_a_name_that_ends_like_a_particle_is_not_cut_to_another(said, shorter, wanted):
+    description = said.format(wanted)
+    assert _settled(description, "dm", (shorter, "Alex")) is None
+    assert _settled(description, "dm", (shorter, wanted)) == wanted
+
+
+def test_a_name_and_the_particle_after_it_are_no_shorter_name():
+    # "DMs with Haru", or "Haruto's DM": the list is shown.
+    assert _settled("はるとDM", "dm", ("はる", "はると")) in (None, "はると")
+    assert _settled("はるとDM", "dm", ("はる", "Alex")) is None
+    assert _settled("まりもDM", "dm", ("まり", "Alex")) is None
+    assert _settled("さくらが言ってたDM", "dm", ("さくら", "Alex")) == "さくら"
 
 
 async def test_names_in_hiragana_that_begin_alike_are_told_apart(host, monkeypatch):

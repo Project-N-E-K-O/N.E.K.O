@@ -221,22 +221,26 @@ def description_tokens(description: str, platforms: set[str]) -> frozenset[str]:
 
 
 def _kana_words(text: str) -> frozenset[str]:
-    """Return the words of a text written in hiragana alone that are more than function words.
+    """Return the names a text has in hiragana, each of them whole.
 
     ``content_tokens`` drops every pair of hiragana as a particle, and with it
-    a name written so. A run of hiragana is dropped here only when all of it
-    is a known function word, with at most a particle on either side. Any
-    other is taken for a name, without what follows it (``_kana_name``). What
-    is taken for one by mistake costs a list of candidates.
+    a name written so. A run of hiragana right after a word in another script
+    is the ending of that word (a form of address, a particle, a verb's
+    ending) and no name, unless "no" joins the two. Nor is a form of address
+    on its own, wherever it stands: a quotation mark, a space or an emoji may
+    part it from the name. Of the others, one that is all a known function
+    word, with at most a particle on either side, says nothing. What is left
+    is taken for a name, without what follows it (``_kana_name``). ``text``
+    has "|" for each character of a word taken out.
     """
     from config.prompts.prompts_task_tools import (
         ASK_ROUTE_KANA_BOUND_NOUNS,
         ASK_ROUTE_KANA_DEMONSTRATIVES,
         ASK_ROUTE_KANA_ENDINGS,
         ASK_ROUTE_KANA_PARTICLES,
+        ASK_ROUTE_KANA_TITLES,
         ASK_ROUTE_KANA_WORDS,
     )
-    from nekopower.host.selection import token_set
 
     def says_nothing(run: str, known: tuple[str, ...]) -> bool:
         # A demonstrative goes before a noun, so with a particle after it it is no demonstrative.
@@ -247,11 +251,21 @@ def _kana_words(text: str) -> frozenset[str]:
             or (run[-1] in ASK_ROUTE_KANA_PARTICLES and run[:-1] in known)
         )
 
+    def only_a_title(run: str) -> bool:
+        ends = ("", *ASK_ROUTE_KANA_ENDINGS, *ASK_ROUTE_KANA_PARTICLES)
+        return any(run.startswith(title) and run[len(title) :] in ends for title in ASK_ROUTE_KANA_TITLES)
+
     words: set[str] = set()
-    for match in re.finditer("[ぁ-ゖー]{2,}", text):
+    for match in re.finditer("[ぁ-ゖ][ぁ-ゖー]+", text):
         run = match.group()
-        attached = match.start() > 0 and not text[match.start() - 1].isspace()
-        known = ASK_ROUTE_KANA_WORDS + (ASK_ROUTE_KANA_BOUND_NOUNS if attached else ())
+        before = text[match.start() - 1] if match.start() else " "
+        # A quotation mark or a comma before it is no word it could belong to.
+        if (before.isalnum() and run[0] != "の") or only_a_title(run):
+            continue
+        attached = before == "|" or before.isalnum()
+        known = ASK_ROUTE_KANA_WORDS
+        if attached:
+            known += ASK_ROUTE_KANA_BOUND_NOUNS
         if says_nothing(run, known) or (
             attached and run[0] in ASK_ROUTE_KANA_PARTICLES and says_nothing(run[1:], known)
         ):
@@ -262,36 +276,84 @@ def _kana_words(text: str) -> frozenset[str]:
             if run.startswith(demonstrative) and run[len(demonstrative) :].startswith(ASK_ROUTE_KANA_BOUND_NOUNS):
                 run, attached = run[len(demonstrative) :], True
                 break
-        found = token_set(_kana_name(run))
-        noun = next((item for item in ASK_ROUTE_KANA_BOUND_NOUNS if attached and run.startswith(item)), "")
-        # Whatever follows it, such a noun is no evidence of a name that begins like it.
-        words |= found - token_set(noun)
+        name = _kana_name(run, text[match.end() :])
+        if not (attached and name in ASK_ROUTE_KANA_BOUND_NOUNS):
+            words.add(name)
     return frozenset(words)
 
 
-def _kana_name(run: str) -> str:
+def _has_kana_name(name: str, text: str) -> bool:
+    """Whether a text has a name in hiragana as a run of its own, with or without a form of address.
+
+    Within a longer run it may be another name: "Haru" is in "Haruto" and
+    "Riko" in "Noriko", and the character too many looks like a particle
+    there. What begins with the object particle is the end of a sentence and
+    no name.
+    """
+    from config.prompts.prompts_task_tools import ASK_ROUTE_KANA_TITLES
+
+    pattern = rf"(?<![ぁ-ゖ]){re.escape(name)}(?:{'|'.join(ASK_ROUTE_KANA_TITLES)}|(?![ぁ-ゖー]))"
+    return name[0] != "を" and re.search(pattern, text) is not None
+
+
+def _joints(text: str) -> frozenset[str]:
+    """Return the pairs of a word's last character and the hiragana after it, or its first and the hiragana before.
+
+    They are among ``content_tokens``, but two names that end alike share
+    them before the same form of address. A word of one character has no
+    other pairs, so its own are left out here, and so are those of a word
+    that has nothing among ``content_tokens``, and an honorific prefix, which
+    is part of the word.
+    """
+    from nekopower.host.orchestrator import content_tokens
+
+    content = content_tokens(text)
+    found: set[str] = set()
+    for match in re.finditer("[゠-ヿ㐀-䶿一-鿿々]{2,}", text):
+        start, end = match.span()
+        if not content & content_tokens(match.group()):
+            continue
+        pairs = (text[max(start - 1, 0) : start + 1], text[end - 1 : end + 1])
+        found.update(pair for pair in pairs if re.search("[ぁ-ゖ]", pair) and pair[0] not in "おご")
+    return frozenset(found)
+
+
+def _kana_name(run: str, after: str) -> str:
     """Return a run of hiragana without the form of address and the particles that end it.
 
     A form of address shows where the name ends, whatever particles follow.
-    Without one a name may itself end like a particle, so only one that is
-    hardly part of a name, or else a single character, is taken off: cut
-    further, two names that begin alike would no longer be told apart. At
-    least two characters are left.
+    Without one a name may itself end like a particle ("Haruto", "Yukino"),
+    and cut short it is someone else's. So a particle of several characters
+    that a name hardly ends in is taken off, and a single one only where
+    what comes ``after`` the run shows it to be one: "no" before a word, any
+    other before a word that is no kind of session or platform ("|"), "to"
+    never. A quotation mark, a form of address in kanji or the end of the
+    text shows nothing, except that a "no" at the end of the text after four
+    characters is one: names that long hardly end in it. At least two
+    characters are left.
     """
     from config.prompts.prompts_task_tools import (
         ASK_ROUTE_KANA_ENDINGS,
         ASK_ROUTE_KANA_LONG_ENDINGS,
         ASK_ROUTE_KANA_PARTICLES,
         ASK_ROUTE_KANA_TITLES,
+        ASK_ROUTE_KANJI_TITLES,
     )
 
     for title in ASK_ROUTE_KANA_TITLES:
         name, found, rest = run.rpartition(title)
         if found and len(name) >= 2 and (not rest or rest in ASK_ROUTE_KANA_ENDINGS + ASK_ROUTE_KANA_PARTICLES):
             return name
-    for ending in ASK_ROUTE_KANA_LONG_ENDINGS + ASK_ROUTE_KANA_PARTICLES:
+    for ending in ASK_ROUTE_KANA_LONG_ENDINGS:
         if run.endswith(ending) and len(run) - len(ending) >= 2:
             return run[: -len(ending)]
+    after = after.lstrip()
+    # Hiragana after a space is the particle itself: the name was whole.
+    before_word = after[:1].isalnum() and not re.match("[ぁ-ゖ]", after) and not after.startswith(ASK_ROUTE_KANJI_TITLES)
+    particle = run[-1] in ASK_ROUTE_KANA_PARTICLES and run[-1] != "と"
+    joins = run[-1] == "の" and (after[:1] == "|" or (not after and len(run) > 4))
+    if len(run) > 2 and particle and (before_word or joins):
+        return run[:-1]
     return run
 
 
@@ -340,7 +402,7 @@ def own_words(description: str, platforms: set[str]) -> frozenset[str]:
     left = "".join(" " if out else char for char, out in zip(description, gone, strict=True))
     # Marked and not blank there: what follows a word taken out is still attached to it.
     marked = "".join("|" if out else char for char, out in zip(description, gone, strict=True))
-    return content_tokens(left) | _kana_words(marked)
+    return (content_tokens(left) - _joints(left)) | _kana_words(marked)
 
 
 def candidate_tokens(candidate: Candidate) -> frozenset[str]:
@@ -384,10 +446,18 @@ def rank(description: str, candidates: list[Candidate]) -> list[Ranked]:
     words = description_tokens(description, platforms)
     required = cue_tokens(description, platforms)
     own = own_words(description, platforms)
-    words |= own  # a name in hiragana is no content token
+    # A name in hiragana is no content token: it is looked for as a whole, never by its pairs
+    # (one of two characters is itself a pair, found in any longer name).
+    kana = {word for word in own if re.fullmatch("[ぁ-ゖ][ぁ-ゖー]+", word)}
+    documents = [
+        (tokens - kana) | {name for name in kana if _has_kana_name(name, candidate.text())}
+        for candidate, tokens in zip(candidates, documents, strict=True)
+    ]
+    words |= own
     # A character's name is in what is known of all her sessions: "YUI's chat with Bob" is
     # not matched by YUI alone. Where it is all the description says, it does tell them apart.
-    own = own - token_set("\n".join(candidate.session.lanlan_name for candidate in candidates)) or own
+    called = "\n".join(candidate.session.lanlan_name for candidate in candidates)
+    own = own - (token_set(called) - kana) - {name for name in kana if _has_kana_name(name, called)} or own
     count = len(documents)
     weights: dict[str, float] = {}
     for token in words:
