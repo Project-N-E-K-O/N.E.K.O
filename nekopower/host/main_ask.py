@@ -295,13 +295,16 @@ def _has_kana_name(name: str, text: str) -> bool:
     a particle follows; in "Sakurachanko" it is part of a longer one. "No"
     ends it right before a word in another script ("Sakura no kai"). What
     begins with the object particle is the end of a sentence and no name.
+    ``name`` may have a word in another script before the hiragana, a family
+    name, which is then a whole word too.
     """
     from config.prompts.prompts_task_tools import ASK_ROUTE_KANA_ENDINGS, ASK_ROUTE_KANA_PARTICLES, ASK_ROUTE_KANA_TITLES
 
     titles = "|".join(ASK_ROUTE_KANA_TITLES)
     particles = "|".join(ASK_ROUTE_KANA_ENDINGS + ASK_ROUTE_KANA_PARTICLES)
     end = "(?![ぁ-ゖー])"
-    pattern = rf"(?<![ぁ-ゖ]){re.escape(name)}(?:{end}|の(?=[^\Wぁ-ゖー])|(?:{titles})(?:{end}|{particles}))"
+    start = "(?<![ぁ-ゖ])" if re.match("[ぁ-ゖ]", name) else r"(?<![^\Wぁ-ゖ])"
+    pattern = rf"{start}{re.escape(name)}(?:{end}|の(?=[^\Wぁ-ゖー])|(?:{titles})(?:{end}|{particles}))"
     return name[0] != "を" and re.search(pattern, text) is not None
 
 
@@ -460,14 +463,19 @@ def rank(description: str, candidates: list[Candidate]) -> list[Ranked]:
     # A name in hiragana is no content token: it is looked for as a whole, never by its pairs
     # (one of two characters is itself a pair, found in any longer name).
     kana = {word for word in own if re.fullmatch("[ぁ-ゖ][ぁ-ゖー]+", word)}
-    # The "to" before one may be its first character ("Sato Tomomi", not "Sato and Momi"): it is
-    # there too where a session has all of that, the character before the "to" included.
-    spelled = {name: {name, *re.findall(rf"[^\Wぁ-ゖ]と{re.escape(name)}", description)} for name in kana}
-    documents = [
-        (tokens - kana)
-        | {name for name in kana if any(_has_kana_name(item, candidate.text()) for item in spelled[name])}
-        for candidate, tokens in zip(candidates, documents, strict=True)
-    ]
+    having = [{name for name in kana if _has_kana_name(name, candidate.text())} for candidate in candidates]
+    for name in kana:
+        # The "to" before one may be its first character ("Sato Tomomi", not "Sato and Momi").
+        whole = re.findall(rf"[^\Wぁ-ゖ]+と{re.escape(name)}", description)
+        either = whole and any(name in found for found in having)
+        for candidate, found in zip(candidates, having, strict=True):
+            text = candidate.text()
+            # A session has the name too where it has all of that, the whole word before the "to"
+            # included ("Ito Tomomi" is someone else). With a "Momi" there as well as a "Tomomi",
+            # both have it: it does not tell which is meant.
+            if any(_has_kana_name(item, text) for item in whole) or (either and _has_kana_name("と" + name, text)):
+                found.add(name)
+    documents = [(tokens - kana) | found for tokens, found in zip(documents, having, strict=True)]
     words |= own
     # A character's name is in what is known of all her sessions: "YUI's chat with Bob" is
     # not matched by YUI alone. Where it is all the description says, it does tell them apart.
