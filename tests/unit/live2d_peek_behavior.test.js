@@ -1219,7 +1219,7 @@ function createPositionSaveHarness(fetch, timers) {
     manager.pixi_app = { renderer: { screen: { width: 1000, height: 800 } } };
     manager._lastLoadedModelPath = 'peek.model3.json';
     window.nekoDesktopLive2dDefaultPosition = () => ({ x: 500, y: 400 });
-    return { manager, window: interaction.window };
+    return { manager, window: interaction.window, coreWindow: window };
 }
 
 test('preference writes for a model finish in order even if the first request fails', async () => {
@@ -1376,6 +1376,88 @@ test('parameter replacement waits for a slow success without the position timeou
     for (const expire of timers) expire();
     finish();
     assert.equal(await saving, true);
+});
+
+function createLayoutWindows({ editorSuccess = true, delayEditor = false } = {}) {
+    const data = new Map();
+    const storage = {
+        getItem: key => data.get(key) ?? null,
+        setItem: (key, value) => data.set(key, String(value)),
+        removeItem: key => data.delete(key)
+    };
+    const writes = [];
+    let resumeHome, resumeEditor;
+    const home = createPositionSaveHarness(async (_, request) => {
+        writes.push(JSON.parse(request.body).position.x);
+        if (writes.length === 1) await new Promise(resolve => { resumeHome = resolve; });
+        return { json: async () => ({ success: true }) };
+    });
+    const editor = createPositionSaveHarness(async (_, request) => {
+        writes.push(JSON.parse(request.body).position.x);
+        if (delayEditor) await new Promise(resolve => { resumeEditor = resolve; });
+        return { json: async () => ({ success: editorSuccess }) };
+    });
+    home.coreWindow.localStorage = editor.coreWindow.localStorage = storage;
+    const path = home.manager._lastLoadedModelPath;
+    const saveEditor = (modelPath = path) => editor.manager.saveUserPreferences(
+        modelPath, { x: 800, y: 400 }, { x: 1, y: 1 }, {}, null, null, 'replace'
+    );
+    return { ...home, saveEditor, writes, finishHome: () => resumeHome(), finishEditor: () => resumeEditor() };
+}
+
+for (const scenario of ['success', 'failure', 'other model', 'older editor']) {
+    test(`a queued position respects confirmed layout writes across windows: ${scenario}`, async () => {
+        const h = createLayoutWindows({ editorSuccess: scenario !== 'failure', delayEditor: scenario === 'older editor' });
+        await h.manager._savePositionAfterInteraction();
+        const earlier = scenario === 'older editor' ? h.saveEditor() : null;
+        h.manager.currentModel.x = 900;
+        await h.manager._savePositionAfterInteraction();
+        if (earlier) h.finishEditor();
+        assert.equal(await (earlier || h.saveEditor(scenario === 'other model' ? 'other.model3.json' : undefined)),
+            scenario !== 'failure');
+        h.finishHome();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(h.writes, scenario === 'success' ? [1556, 800] : [1556, 800, 900]);
+        h.manager.currentModel.x = 700;
+        await h.manager._savePositionAfterInteraction();
+        assert.equal(h.writes.at(-1), 700);
+    });
+}
+
+test('a newer editor layout supersedes a position still awaiting its display lookup', async () => {
+    const h = createLayoutWindows();
+    let finishLookup;
+    h.window.electronScreen = { getCurrentDisplay: () => new Promise(resolve => { finishLookup = resolve; }) };
+    const pending = h.manager._savePositionAfterInteraction();
+    assert.equal(await h.saveEditor(), true);
+    finishLookup(null);
+    await pending;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(h.writes, [800]);
+});
+
+test('blocked browser storage still allows the same window to supersede queued positions', async () => {
+    const h = createLayoutWindows();
+    Object.defineProperty(h.coreWindow, 'localStorage', { get() { throw new Error('blocked'); } });
+    await h.manager._savePositionAfterInteraction();
+    h.manager.currentModel.x = 900;
+    await h.manager._savePositionAfterInteraction();
+    const success = await h.manager.saveUserPreferences(h.manager._lastLoadedModelPath,
+        { x: 800, y: 400 }, { x: 1, y: 1 }, {}, null, null, 'replace');
+    h.finishHome();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(success, true);
+    assert.deepEqual(h.writes, [1556, 800]);
+});
+
+test('viewer mode does not reserve a layout write in shared storage', async () => {
+    const h = createLayoutWindows();
+    h.window.isViewerMode = h.coreWindow.isViewerMode = true;
+    let updates = 0;
+    h.coreWindow.localStorage.setItem = () => { updates++; };
+    await h.manager._savePositionAfterInteraction();
+    assert.equal(updates, 0);
+    assert.deepEqual(h.writes, []);
 });
 
 test('reset retires a wheel snapshot before a cancelled drag can flush it', async () => {

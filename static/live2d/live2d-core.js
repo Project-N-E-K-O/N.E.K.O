@@ -1321,8 +1321,35 @@ class Live2DManager {
         return [];
     }
 
+    // 参数编辑器和主页都保存布局。给请求按产生顺序编号，只有保存成功才能淘汰旧位置。
+    _beginLive2DLayoutWrite(modelPath) {
+        const sequenceKey = 'neko.live2d.layoutSequence';
+        const savedKey = 'neko.live2d.savedLayout:' + modelPath;
+        const local = this._live2DLayoutVersions ??= new Map();
+        const read = key => {
+            const current = local.get(key) || 0;
+            try {
+                const shared = Number(window.localStorage?.getItem(key));
+                if (Number.isSafeInteger(shared) && shared > current) return shared;
+            } catch (_) { /* 存储不可用时仍在当前窗口内排序。 */ }
+            return current;
+        };
+        const write = (key, value) => {
+            local.set(key, value);
+            try { window.localStorage?.setItem(key, String(value)); } catch (_) {}
+        };
+        const id = Math.max(Date.now() * 1000, read(sequenceKey) + 1, read(savedKey) + 1);
+        write(sequenceKey, id);
+        return {
+            superseded: () => read(savedKey) > id,
+            confirm: () => {
+                if (read(savedKey) < id) write(savedKey, id);
+            }
+        };
+    }
+
     // 保存用户偏好
-    async saveUserPreferences(modelPath, position, scale, parameters, display, viewport, parametersMode) {
+    async saveUserPreferences(modelPath, position, scale, parameters, display, viewport, parametersMode, layoutWrite) {
         try {
             // 观看模式只读：viewer 不应把本地拖动覆盖到全局模型布局（也避免向 monitor 的只读端点 POST 触发 405）
             if (window.isViewerMode) {
@@ -1367,6 +1394,7 @@ class Live2DManager {
 
             // 参数编辑器需要直接提交并等待服务端确认，再通知主页重载。
             const body = JSON.stringify(preferences);
+            const layout = layoutWrite || this._beginLive2DLayoutWrite(modelPath);
             const post = async (signal) => {
                 const response = await fetch('/api/config/preferences', {
                     method: 'POST',
@@ -1375,6 +1403,7 @@ class Live2DManager {
                     signal
                 });
                 const result = await response.json();
+                if (result.success) layout.confirm();
                 return result.success;
             };
             if (preferences.parameters) return await post();
@@ -1382,7 +1411,7 @@ class Live2DManager {
             // 只有位置保存（拖动、复位、手动保存）按模型路径排队。
             const writes = this._live2DPositionWrites ??= new Map();
             const send = async () => {
-                if (window.isViewerMode) return false;
+                if (window.isViewerMode || layout.superseded()) return false;
                 // 从实际发送开始计时，超时也覆盖响应体读取，避免阻塞后续复位或保存。
                 const controller = new AbortController();
                 const timeoutId = setTimeout(() => controller.abort(), 5000);

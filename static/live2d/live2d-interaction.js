@@ -3847,7 +3847,7 @@ Live2DManager.prototype._savePositionAfterInteraction = async function (options 
     const isCurrentSettlement = typeof options.isCurrentSettlement === 'function'
         ? options.isCurrentSettlement
         : () => true;
-    if (!isCurrentSettlement()) return false;
+    if (window.isViewerMode || !isCurrentSettlement()) return false;
     if (!this.currentModel || !this._lastLoadedModelPath) {
         console.debug('无法保存位置：模型或路径未设置');
         return false;
@@ -3885,6 +3885,7 @@ Live2DManager.prototype._savePositionAfterInteraction = async function (options 
     // 显示器查询可能逆序返回。只有更新的快照实际入队后，才丢弃迟到的旧快照。
     const saveSequence = (this._live2DPositionSaveSequence || 0) + 1;
     this._live2DPositionSaveSequence = saveSequence;
+    const layoutWrite = this._beginLive2DLayoutWrite?.(modelPath);
     // 获取当前窗口所在显示器的信息（用于多屏幕位置恢复）
     let displayInfo = null;
     if (window.electronScreen && window.electronScreen.getCurrentDisplay) {
@@ -3939,11 +3940,11 @@ Live2DManager.prototype._savePositionAfterInteraction = async function (options 
     if (this._live2DPendingWheelSave === pendingWheel) this._live2DPendingWheelSave = null;
 
     // 保存队列由 saveUserPreferences 统一管理，交互无需等待网络响应。
-    this.saveUserPreferences(modelPath, position, scale, null, displayInfo, viewportInfo)
+    this.saveUserPreferences(modelPath, position, scale, null, displayInfo, viewportInfo, undefined, layoutWrite)
         .then(success => {
             if (success) {
                 console.debug('模型位置和缩放已自动保存');
-            } else {
+            } else if (!layoutWrite?.superseded()) {
                 console.warn('自动保存位置失败');
             }
         })
