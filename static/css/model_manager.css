@@ -957,6 +957,14 @@ body.model-manager-page .mm-page-header:has(
   white-space: nowrap;
 }
 
+/* 触屏没有悬停，滚不起来，点一下又直接选中并关掉菜单：名字放不下就折行显示全 */
+@media (hover: none) {
+  .mm-select-wrapper > .mm-dropdown .dropdown-item-text {
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+}
+
 .steam-badge,
 .vrm-badge,
 .mmd-badge {
