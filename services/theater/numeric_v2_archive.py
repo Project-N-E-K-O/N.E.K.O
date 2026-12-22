@@ -1655,14 +1655,7 @@ class NumericV2ArchiveStore:
                     str(staged.get("character_id") or ""),
                     str(staged.get("catgirl_name") or ""),
                 )
-                or not self._same_performance(
-                    receipt,
-                    str(
-                        (staged.get("opening") or {}).get("performed_at")
-                        if isinstance(staged.get("opening"), Mapping)
-                        else ""
-                    ),
-                )
+                or not self._same_performance(staged, str(receipt.get("opening_performed_at") or ""))
             ):
                 # Guessing a boundary from another performance's copy would publish turns this
                 # receipt never confirmed; keep it unordered and let a manual repair decide.

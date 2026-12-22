@@ -1540,7 +1540,11 @@ async def _start_numeric_session(request: Request):
                 # the same version and is accepted only for this Session's story, character and
                 # opening. Receipts whose staged copy cannot prove the boundary stay untouched.
                 try:
-                    repaired, unrepairable = await asyncio.to_thread(
+                    # Rewriting receipts goes through the store mutation guard, exactly like every other
+                    # receipt write: a cloud-restore starting right after the writability check must not
+                    # see this thread write into files it is replacing, and cancelling the request must
+                    # wait for this write instead of releasing the role/story locks under it.
+                    repaired, unrepairable = await archive_store.mutate(
                         archive_store.repair_unordered_written_receipts,
                         existing.session.session_id,
                         session=existing.session,

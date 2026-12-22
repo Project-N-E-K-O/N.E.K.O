@@ -11237,6 +11237,31 @@ def test_repair_unordered_written_receipts_ignores_another_performances_staged_c
     assert store.has_staged_public_archive(receipt_id) is True
 
 
+def test_repair_unordered_written_receipts_ignores_another_performances_opening(tmp_path):
+    """Same story and character but another opening clock: the staged version belongs elsewhere."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    receipt_id = _write_unordered_receipt(
+        store,
+        session_id="repair_opening",
+        story_id="story_repair",
+        character_id="char_repair",
+        receipt_seed="repair-opening",
+        opening_performed_at="2026-12-20T10:00:00+00:00",
+    )
+    staged = store._read(store._staged_archive_path(receipt_id))
+    staged["opening"]["performed_at"] = "2026-12-21T10:00:00+00:00"
+    store._write(store._staged_archive_path(receipt_id), staged)
+
+    repaired, unrepairable = store.repair_unordered_written_receipts("repair_opening")
+
+    assert repaired == []
+    assert unrepairable == [receipt_id]
+    stored = store.load(receipt_id)
+    assert stored["revision"] == "?"
+    assert stored["archive_through_revision"] == "?"
+
+
 def test_restart_publishes_a_receipt_whose_version_was_rebuilt_from_its_staged_copy(tmp_path, monkeypatch):
     """A repairable pending copy is published by the restart instead of being kept forever."""
 
