@@ -2003,6 +2003,9 @@ class NumericV2ArchiveStore:
         copy is a projection of the same confirmed version and carries the Session's revision at
         staging time, and it is accepted only when it describes this receipt's own Session, story,
         character and opening, so adopting its number restores the lost boundary instead of guessing.
+        A receipt that still proves its version through one readable field is never widened: the
+        staged copy must sit at that version, or the receipt stays unordered, because promoting a
+        later copy would mark turns the player never confirmed as saved.
 
         Returns the repaired receipts and the ids that stayed unordered: their staged copy is gone,
         unreadable, or belongs to another performance, and only a manual repair can resolve those.
@@ -2027,10 +2030,7 @@ class NumericV2ArchiveStore:
                 or (session is not None and not self._same_receipt_owner(receipt, session, normalized_session_id))
             ):
                 continue
-            through_revision = receipt.get(
-                "archive_through_revision",
-                receipt.get("revision"),
-            )
+            through_revision = receipt.get("archive_through_revision")
             through_ordered = isinstance(through_revision, int) and not isinstance(
                 through_revision, bool
             )
@@ -2038,6 +2038,17 @@ class NumericV2ArchiveStore:
             revision_ordered = isinstance(revision, int) and not isinstance(revision, bool)
             if through_ordered and revision_ordered:
                 continue
+            # Both fields were written from the same Session revision, so whichever one survived is
+            # the boundary the player confirmed. The staged copy may fill in the damaged sibling
+            # only at that same version: adopting a later copy would promote turns this receipt
+            # never confirmed into ``confirmed_revision``.
+            confirmed_revision = (
+                int(through_revision)
+                if through_ordered
+                else int(revision)
+                if revision_ordered
+                else None
+            )
             receipt_id = str(receipt.get("receipt_id") or "")
             if not receipt_id:
                 continue
@@ -2064,7 +2075,10 @@ class NumericV2ArchiveStore:
                 )
                 or str(staged.get("session_id") or "") != normalized_session_id
                 or str(staged.get("story_id") or "") != str(receipt.get("story_id") or "")
-                or (through_ordered and int(staged_revision) != int(through_revision))
+                or (
+                    confirmed_revision is not None
+                    and int(staged_revision) != confirmed_revision
+                )
                 or not self._matches_character(
                     receipt,
                     str(staged.get("character_id") or ""),

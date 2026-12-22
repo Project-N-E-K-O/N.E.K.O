@@ -12657,6 +12657,71 @@ def test_repair_rebuilds_a_damaged_revision_from_the_readable_range(tmp_path):
     assert stored["archive_through_revision"] == 2
 
 
+def _damaged_range_receipt(store, *, session_id, story_id, character_id, name, revision, staged_revision):
+    """A written receipt whose readable ``revision`` sits beside a damaged range."""
+
+    receipt_id = "theater_end_" + hashlib.sha1(name.encode()).hexdigest()
+    store._write(store._receipt_path(receipt_id), {
+        "schema": "neko.theater.numeric.v2.receipt",
+        "receipt_id": receipt_id,
+        "session_id": session_id,
+        "story_id": story_id,
+        "character_id": character_id,
+        "catgirl_name": "小禾",
+        "revision": revision,
+        "archive_through_revision": "?",
+        "status": "written",
+        "opening_performed_at": "",
+    })
+    store._write(store._staged_archive_path(receipt_id), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": story_id,
+        "session_id": session_id,
+        "character_id": character_id,
+        "catgirl_name": "小禾",
+        "revision": staged_revision,
+        "opening": {},
+        "turns": [],
+    })
+    return receipt_id
+
+
+def test_repair_refuses_to_widen_the_boundary_a_readable_revision_proves(tmp_path):
+    """A surviving ``revision`` is the confirmed boundary; a later staged copy must not replace it."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    widened = _damaged_range_receipt(
+        store,
+        session_id="repair_range_widen",
+        story_id="story_repair_range",
+        character_id="char_repair_range",
+        name="repair-range-widen",
+        revision=1,
+        staged_revision=2,
+    )
+    restored = _damaged_range_receipt(
+        store,
+        session_id="repair_range_widen",
+        story_id="story_repair_range",
+        character_id="char_repair_range",
+        name="repair-range-restored",
+        revision=1,
+        staged_revision=1,
+    )
+
+    repaired, unrepairable = store.repair_unordered_written_receipts("repair_range_widen")
+
+    assert [item["receipt_id"] for item in repaired] == [restored]
+    assert unrepairable == [widened]
+    untouched = store.load(widened)
+    assert untouched["revision"] == 1
+    assert untouched["archive_through_revision"] == "?"
+    assert store.has_staged_public_archive(widened)
+    fixed = store.load(restored)
+    assert fixed["revision"] == 1
+    assert fixed["archive_through_revision"] == 1
+
+
 def test_archive_retry_rejects_a_version_the_receipt_never_confirmed(tmp_path, monkeypatch):
     """Ordering by the readable range must still refuse a version the client made up."""
 
