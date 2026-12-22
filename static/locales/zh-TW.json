@@ -5840,6 +5840,8 @@
                     "managed_delivery_value": "交付給程式的結果 {{detail}}",
                     "managed_delivery_content": "交付給模型看的內容 {{detail}}",
                     "usage_limit": "再用約 {{more}} token 接著辦，用到了會再問一次（這件事已經用了 {{used}} token，到了一件事的用量上限）",
+                    "work_time_limit": "再辦約 {{more}} 小時接著做，到了會再問一次（這件事已經辦了 {{used}} 小時，到了一件事的時長上限）",
+                    "work_message_limit": "再收約 {{more}} 則訊息接著辦，到了會再問一次（這件事已經收了 {{used}} 則訊息，到了一件事的訊息數上限）",
                     "mcp_server": "使用 MCP 服務 {{detail}}",
                     "staffing_leader": "給專案「{{detail}}」配一隻貓老大，之後這個專案的事由它分派",
                     "open_session": "「{{by}}」想召喚一隻{{role}}來辦這件事：{{detail}}",

@@ -430,3 +430,41 @@ async def test_the_built_in_runtime_that_takes_over_from_one_without_the_gateway
     finally:
         for made in hosts:
             await made.shutdown()
+
+
+async def test_work_in_a_runtime_on_the_users_own_account_is_not_counted_against_the_free_quota(tmp_path, monkeypatch):
+    import dataclasses
+
+    from nekopower import runtime_drivers
+    from tests.unit.nekopower import test_host_dsh_wiring
+
+    async def free_model() -> dict[str, Any]:
+        # Task agents are given the built-in free key, whose requests the meter counts.
+        return {"model": "fake-model", "api_key": "free-access", "base_url": "http://127.0.0.1:9/v1"}
+
+    monkeypatch.setattr(test_host_dsh_wiring, "model_with_an_address", free_model)
+    shipped = runtime_drivers.shipped_drivers
+    llm = ScriptedLLM([_report("ready", "done")])
+    third = Third(lambda spec: llm)
+    third.capabilities = dataclasses.replace(Third.capabilities, model_route="own")
+    monkeypatch.setattr(runtime_drivers, "shipped_drivers", lambda *args, **more: (*shipped(*args, **more), third))
+    counted: list[str] = []
+
+    async def meter(key: str) -> bool:
+        # The free daily quota is used up.
+        counted.append(key)
+        return False
+
+    hosts: list[Any] = []
+    host = _host(hosts, tmp_path, lambda spec: llm, Installation(), default=RUNTIME_BUILTIN, task_agent_meter=meter)
+    try:
+        await host.open_session("Lan", "Shop site", runtime="third")
+        done = await wait_status(host, await _dispatch(host, "fix the header of the shop site"), "done", "failed")
+        assert (done.status, done.runtime) == ("done", "third") and counted == []
+        # Woken again later, once its session is no longer open: not counted ahead either.
+        kept = await host.ledger.get_session(done.session_id)
+        assert await host.task_agents._goes_free(kept) is False
+    finally:
+        for made in hosts:
+            await made.shutdown()
+

@@ -5840,6 +5840,8 @@
                     "managed_delivery_value": "deliver a result to the program {{detail}}",
                     "managed_delivery_content": "deliver content to the model {{detail}}",
                     "usage_limit": "go on with about {{more}} more tokens, after which it asks again (it has used {{used}} tokens, the limit set for one task)",
+                    "work_time_limit": "go on working for about {{more}} more hours, after which it asks again (it has worked {{used}} hours, the limit set for one task)",
+                    "work_message_limit": "go on for about {{more}} more messages, after which it asks again (it has been sent {{used}} messages, the limit set for one task)",
                     "mcp_server": "use the MCP server {{detail}}",
                     "staffing_leader": "give the project {{detail}} a boss cat, which hands out its tasks from then on",
                     "open_session": "let {{by}} summon a {{role}} for this task: {{detail}}",

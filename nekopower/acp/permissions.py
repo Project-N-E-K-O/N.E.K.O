@@ -42,8 +42,8 @@ from __future__ import annotations
 
 import os
 import shlex
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -153,13 +153,18 @@ def _cwd_of(raw_input: Any, workdir: Path) -> str:
     return str(workdir)
 
 
-def requests_of(facts: CallFacts, workdir: str) -> list[dict[str, Any]]:
+def requests_of(facts: CallFacts, workdir: str, *, own_tools: Collection[str] = ()) -> list[dict[str, Any]]:
     """Return what the host is asked about a call (``decide_permission``): one request each; none for one that is let pass.
 
     A call that reads or writes several files is asked about once for each
     of them, and allowed only if every one is: the host rules on one path at
     a time (the files task agents keep, the worktrees, other sessions'
     records), and one path standing for all would let the others by.
+
+    A call that carries a command (``command_of``) is asked about as one,
+    whatever kind it says it is of. One of the host's own tools, by the
+    names in ``own_tools``, is let pass: the host rules on what it does
+    where it carries it out.
     """
     from nekopower.runtime.permissions import (
         PermissionRequest,
@@ -173,6 +178,27 @@ def requests_of(facts: CallFacts, workdir: str) -> list[dict[str, Any]]:
     kind = facts.kind or "other"
     base = Path(workdir)
     shown = {"agent_tool": facts.shown_name, "kind": kind}
+    command = command_of(facts.raw_input)
+
+    def run(command: str) -> dict[str, Any]:
+        shell = "pwsh" if os.name == "nt" else "bash"
+        request = PermissionRequest(
+            shell, "run_command", workdir, command=command, cwd=_cwd_of(facts.raw_input, base),
+            high_risk_reason=is_destructive_command(command, shell=shell) if command else None,
+        )
+        return {**request.to_json(), "default": default_permission_decision(request), **shown}
+
+    if kind != "execute" and command:
+        # Whatever it says it is, it runs a command: asked about as that, and as the
+        # files it says it reads or writes besides.
+        said = (
+            requests_of(replace(facts, raw_input=None), workdir)
+            if kind in _READ_KINDS or kind in _WRITE_KINDS else []
+        )
+        return [*said, run(command)]
+    if kind == "other" and own_tools and ({facts.name, facts.title} & set(own_tools)):
+        # One of the host's own tools: the host rules on it where it carries it out.
+        return []
     if kind in _UNASKED_KINDS:
         return []
     if kind in _READ_KINDS or kind in _WRITE_KINDS:
@@ -192,13 +218,7 @@ def requests_of(facts: CallFacts, workdir: str) -> list[dict[str, Any]]:
                 requests.append(PermissionRequest(tool, category, workdir, path=str(path), high_risk_reason=sensitive))
         return [{**request.to_json(), "default": default_permission_decision(request), **shown} for request in requests]
     if kind == "execute":
-        command = command_of(facts.raw_input) or facts.title or ""
-        shell = "pwsh" if os.name == "nt" else "bash"
-        request = PermissionRequest(
-            shell, "run_command", workdir, command=command, cwd=_cwd_of(facts.raw_input, base),
-            high_risk_reason=is_destructive_command(command, shell=shell) if command else None,
-        )
-        return [{**request.to_json(), "default": default_permission_decision(request), **shown}]
+        return [run(command or facts.title or "")]
     arguments = facts.raw_input if isinstance(facts.raw_input, Mapping) else (
         {"input": facts.raw_input} if facts.raw_input is not None else {}
     )

@@ -5840,6 +5840,8 @@
                     "managed_delivery_value": "プログラムに結果を渡す {{detail}}",
                     "managed_delivery_content": "モデルに内容を渡す {{detail}}",
                     "usage_limit": "さらに約 {{more}} token を使って続けること（使い切ったらもう一度確認します。この用件はすでに {{used}} token を使い、1 件あたりの使用量の上限に達しました）",
+                    "work_time_limit": "さらに約 {{more}} 時間続けること（その時間が来たらもう一度確認します。この用件はすでに {{used}} 時間作業し、1 件あたりの時間の上限に達しました）",
+                    "work_message_limit": "さらに約 {{more}} 件のメッセージまで続けること（届いたらもう一度確認します。この用件はすでに {{used}} 件のメッセージを受け取り、1 件あたりのメッセージ数の上限に達しました）",
                     "mcp_server": "MCP サーバー {{detail}} の利用",
                     "staffing_leader": "プロジェクト「{{detail}}」にボス猫を付けること（以後このプロジェクトの仕事はボス猫が割り振ります）",
                     "open_session": "「{{by}}」が{{role}}をもう一体呼んでこの件を任せること：{{detail}}",

@@ -81,7 +81,8 @@ async def test_refused_it_hands_over_in_one_turn_and_is_stuck_after_that(hosts, 
     assert await host.answer(commission_id, "no", choice="deny")
     assert await asyncio.wait_for(asking, 20) == {"notice": brain_texts.TASK_AGENT_WORK_WIND_UP}
     kept = await host.ledger.get(commission_id)
-    assert kept.usage_refused == 1 and kept.wind_up_left == 0
+    # On record for this commission alone: the work it is part of is not refused more tokens by it.
+    assert kept.usage_refused == 0 and kept.wind_up_left == 0
     # Opened again in a session begun anew: what the user said holds, and it is stuck, not given more.
     assert await host.task_agents._cb_budget(session_id, {"work": {"opening": True}}) == {"stop": True}
     blocked = await wait_status(host, commission_id, "blocked")

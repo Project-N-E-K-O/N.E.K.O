@@ -267,6 +267,11 @@ class AcpSession:
     # Up to which turn the session was stopped (``abort``): what the driver would send of itself
     # to go on from one of those (a result that came in late) is not sent.
     stopped_upto: int = 0
+    # The calls whose end was told in the turn under way: what they say after that is not heard.
+    ended_calls: set[str] = field(default_factory=set)
+    # Set while the session waits between turns for results it was told come later (``_await_late``):
+    # stopping or closing it ends the wait.
+    waking: asyncio.Future[None] | None = None
     # The steps of each plan of the session, by its id.
     plans: dict[str, list[dict[str, str]]] = field(default_factory=dict)
     # Calls the host refused.
@@ -689,6 +694,17 @@ class AcpRuntime:
             ),
         )
 
+    def _own_tool_names(self) -> frozenset[str]:
+        """The names an agent may give a call of the host's own tools (each kind spells an MCP tool its way)."""
+        from config.prompts.prompts_nekopower_dsh import HOST_SERVICE
+
+        return frozenset(
+            name
+            for tool in OFFERED_TOOLS
+            for name in (f"mcp__{HOST_SERVICE}__{tool}", f"{HOST_SERVICE}.{tool}", f"{HOST_SERVICE}_{tool}",
+                         f"{HOST_SERVICE}/{tool}", f"{HOST_SERVICE}__{tool}")
+        )
+
     def _turn_of(self, session_id: str) -> int:
         session = self._sessions.get(session_id)
         return session.turn if session is not None else 0
@@ -938,7 +954,8 @@ class AcpRuntime:
         from nekopower.acp import updates
 
         call_id = str(update.get("toolCallId") or "")
-        if not call_id:
+        if not call_id or call_id in session.ended_calls:
+            # (What an ended call says after its end was told is not another call.)
             return
         session.reply_open = False
         facts = session.calls.get(call_id)
@@ -973,6 +990,7 @@ class AcpRuntime:
             whole = {"content": facts.content or [], "rawOutput": facts.raw_output}
             text = updates.tool_text(whole)
             session.prompt_calls.discard(call_id)
+            session.ended_calls.add(call_id)
             session.calls.pop(call_id, None)
             session.tool_calls.pop(call_id, None)
             session.shown.pop(call_id, None)
@@ -1040,7 +1058,7 @@ class AcpRuntime:
                 return dict(CANCELLED)
             # Allowed only if every one of them is: a call that touches several files is asked about for each.
             allowed = True
-            for request in requests_of(facts, session.spec.workdir):
+            for request in requests_of(facts, session.spec.workdir, own_tools=self._own_tool_names()):
                 if "decide_permission" not in self._host.capabilities:
                     allowed = request.get("default") == "allow"
                 else:
@@ -1251,16 +1269,29 @@ class AcpRuntime:
         return True
 
     async def _opening_allowed(self, session: AcpSession) -> bool:
-        """Ask the host whether a commission that is opened may be worked on: one the user allowed no more is not."""
+        """Ask the host whether a commission that is opened may be worked on; only its plain yes lets it.
+
+        One the user allowed no more is stopped (``stop``), or, with a turn
+        left to hand over in, told so in the turn it is opened in
+        (``notice``). Where the host could not say (it failed, or said
+        nothing), it is not sent either: what the user said may be on
+        record where it could not be read, and the opening would give a
+        fresh allowance.
+        """
         try:
             reply = await self._host.call(session.id, "budget", {"work": {"opening": True}})
-        except Exception:  # noqa: BLE001 - nothing said against it: the limits hold as ever
-            logger.warning("asking about a %s commission's standing failed", self._name, exc_info=True)
-            return True
-        if isinstance(reply, Mapping) and reply.get("stop") is True:
-            await self.abort(session.id)
-            return False
-        return True
+        except Exception:  # noqa: BLE001 - not known to be allowed: not sent
+            logger.warning("asking about a %s commission's standing failed; it is not sent", self._name, exc_info=True)
+            reply = None
+        if isinstance(reply, Mapping) and reply.get("stop") is not True:
+            if reply.get("allow") is True:
+                return True
+            notice = reply.get("notice")
+            if isinstance(notice, str) and notice:
+                self._wind_up(session, notice)
+                return True
+        await self.abort(session.id)
+        return False
 
     # -- sessions ---------------------------------------------------------
 
@@ -1554,6 +1585,27 @@ class AcpRuntime:
             session.aborting = False
             session.run = asyncio.ensure_future(self._run(session))
 
+    async def _await_late(self, session: AcpSession) -> None:
+        """Wait for one of the calls of the host's tools the agent was told go on, or for the session to be stopped or closed.
+
+        Its result comes in queued (``_on_late_result``): the run goes on
+        with it. Not counted as work: the agent is not at it.
+        """
+        late = self._tools.late(session.id)
+        if not late or session.aborting or session.closing is not None:
+            return
+        session.waking = asyncio.get_running_loop().create_future()
+        try:
+            await asyncio.wait([*late, session.waking], return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            session.waking = None
+
+    @staticmethod
+    def _wake(session: AcpSession) -> None:
+        """End a wait for late results (``_await_late``)."""
+        if session.waking is not None and not session.waking.done():
+            session.waking.set_result(None)
+
     def _not_sent(self, session: AcpSession, what: str) -> None:
         """Tell that the late result of the host's tool ``what`` is not sent: the session was stopped first.
 
@@ -1616,6 +1668,11 @@ class AcpRuntime:
                     work = self._first_message(session, work)
                 try:
                     session.human_in_turn = any(isinstance(text, _Given) and text.human for text in texts)
+                    # Each turn's reply is its own: an agent that does not number its messages
+                    # would have this one's run on from the last one's.
+                    session.last_message_id = ""
+                    session.reply_open = False
+                    session.ended_calls.clear()
                     session.turn += 1
                     session.in_turn = True
                     session.cut = False
@@ -1635,8 +1692,14 @@ class AcpRuntime:
                     # The process is gone; that is announced where it was noticed.
                     return
                 except AcpError as exc:
-                    reason, error = "error", exc.detail
-                    break
+                    if not (
+                        session.cut and not session.aborting and session.closing is None and process.connection.alive
+                    ):
+                        reason, error = "error", exc.detail
+                        break
+                    # Stopped by the driver at a limit, and it answered the stop with
+                    # an error, not ``cancelled``: as if it had said that.
+                    answer = {"stopReason": "cancelled"}
                 # The agent took them: said only now, and not when they were
                 # sent. A process that went before it had them, or a request it
                 # refused, leaves them untold, so that whoever sent them knows
@@ -1665,6 +1728,9 @@ class AcpRuntime:
                 if session.aborting or stop_reason == "cancelled":
                     reason = "aborted"
                     break
+                if not session.queue:
+                    # Told that what it called goes on and comes later: the turn it comes in is still to be.
+                    await self._await_late(session)
         finally:
             try:
                 await self._run_finishing(session)
@@ -1748,6 +1814,7 @@ class AcpRuntime:
         if session.run is None or session.process is None:
             return
         session.aborting = True
+        self._wake(session)
         for task in list(session.asks):
             task.cancel()
         session.process.connection.notify("session/cancel", {"sessionId": session.agent_id})
@@ -1828,6 +1895,7 @@ class AcpRuntime:
         try:
             self._drop_queue(session, told=False)
             session.aborting = True
+            self._wake(session)
             for task in list(session.asks):
                 task.cancel()
             process = session.process

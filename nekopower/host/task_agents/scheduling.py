@@ -1265,6 +1265,11 @@ class SchedulingMixin:
             # Uninstall/replace must see this commission before pre-compaction or gateway setup yields.
             session.runtime, session.runtime_name = runtime, runtime_name
             driver = self._runtimes.driver_for(runtime_name)
+            if self._on_own_account(runtime_name):
+                # It works on the user's own account there, and not with the model above:
+                # nothing it does goes against the free daily quota.
+                session.free = False
+                session.fallback_free = False
             # COMPACT-16: before resuming a long transcript of the host's on a new
             # model with a smaller context window, pre-compact once using the
             # previous larger-window model (best-effort, fail-open).

@@ -565,6 +565,9 @@ class BillingUsageMixin:
         last ran. None (a new one), by what it would be settled on. Not
         known: as if it did, so it is counted as before there were settings.
         """
+        if kept is not None and kept.wanted_runtime and self._on_own_account(kept.wanted_runtime):
+            # Asked for in a runtime that works on the user's own account there.
+            return False
         try:
             choice = await (self.session_model(kept, record=False) if kept is not None else self._new_session_model())
         except asyncio.CancelledError:
@@ -573,6 +576,13 @@ class BillingUsageMixin:
             logger.warning("whether a session goes with the free key could not be told; it is counted")
             return True
         return bool(choice.free)
+
+    def _on_own_account(self, runtime_name: str) -> bool:
+        """Whether a runtime, there to work in, works on the user's own account with its maker (``model_route`` own)."""
+        return (
+            self._runtimes.driver_for(runtime_name) is not None
+            and self._runtimes.capabilities(runtime_name).model_route == "own"
+        )
 
     async def _charge(self, free: bool, key: str) -> bool:
         """Count a model request against the free daily quota, for a session whose requests go with the free key.
@@ -1918,9 +1928,11 @@ class BillingUsageMixin:
         except Exception:  # noqa: BLE001 - the note is for the record; the task agent is told all the same
             logger.warning("noting that more work was refused failed", exc_info=True)
         # The turn it is given to hand over in is the last: asked again, it is stopped.
+        # Of this commission alone: what the user refused is more time or messages for
+        # it, not more tokens for the work it is part of (``usage_refused`` is that).
         session.wind_up_left = 0
         self._winding_up[commission_id] = 0
-        await self._persist_usage_refusal(commission_id, wind_up_left=0)
+        await self._persist_usage_wind_up(commission_id, 0)
         if not self._is_live_session(commission_id, session):
             return {"stop": True}
         return {"notice": TASK_AGENT_WORK_WIND_UP}

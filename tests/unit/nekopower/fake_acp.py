@@ -23,6 +23,7 @@ the shapes the agents of the catalog take (design ``02``, section 12):
 * ``FAKE_ACP_AUTH=required``: every ``session/new`` fails as not signed in.
 * ``FAKE_ACP_ECHO_SECONDS``: how long a prompt without steps takes.
 * ``FAKE_ACP_IGNORE_CANCEL=1``: it does not stop a turn when told to.
+* ``FAKE_ACP_CANCEL_ERROR=1``: a turn it is told to stop ends in an error, not ``cancelled``.
 
 What a prompt does is scripted by the prompt itself. Each line that starts
 with ``!`` is a step, carried out in order::
@@ -34,8 +35,9 @@ with ``!`` is a step, carried out in order::
     !call <json>             a tool call: ``{"kind", "title", "name",
                              "locations": [paths], "rawInput", "ask": bool,
                              "rawOutput", "diff": [path, old, new],
-                             "progress": [texts], "end_bare": bool}``; announced, asked about
-                             where ``ask`` (default true), then carried out
+                             "progress": [texts], "end_bare": bool, "after_end": text}``;
+                             announced, asked about where ``ask`` (default true), then
+                             carried out; ``after_end`` is shown in an update after its end
     !host <tool> <json>      a call of a tool of the MCP server named "host"
     !plan <json entries>     a plan
     !mode <id>               it changed its mode by itself
@@ -286,6 +288,9 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
                 update(session_id, {key: value for key, value in done.items() if key != "status"} | {"status": "in_progress"})
                 done = {"sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": done["status"]}
             update(session_id, done)
+            if spec.get("after_end"):
+                update(session_id, {"sessionUpdate": "tool_call_update", "toolCallId": call_id,
+                                    "content": [{"type": "content", "content": {"type": "text", "text": spec["after_end"]}}]})
         elif verb == "host":
             tool, _, raw = rest.partition(" ")
             arguments = json.loads(raw or "{}")
@@ -322,6 +327,8 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
         elif verb == "crash":
             os._exit(3)
     remember(session_id, session["cwd"], said)
+    if cancel.is_set() and os.environ.get("FAKE_ACP_CANCEL_ERROR") == "1":
+        raise RpcError(-32603, "aborted")
     return {"stopReason": "cancelled" if cancel.is_set() or session["closed"] else "end_turn"}
 
 
