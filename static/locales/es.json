@@ -2321,7 +2321,7 @@
         "modelSavedPositionFailed": "La configuración del modelo se guardó correctamente, ¡pero falló al guardar la posición!",
         "positionSaveFailedSuffix": "no se pudo guardar la posición",
         "saveFailedGeneral": "¡Error al guardar!",
-        "uploadSuccess": "Éxito: {{message}}",
+        "modelUploaded": "Modelo {{name}} subido correctamente",
         "uploadFailed": "Error: {{error}}",
         "uploadError": "Error al cargar: {{error}}",
         "uploadingMotion": "Subiendo archivo de movimiento...",
@@ -2352,7 +2352,6 @@
         "vrmModelLoaded": "El modelo VRM {{model}} se cargó correctamente",
         "vrmModelLoadFailed": "No se pudo cargar el modelo VRM: {{error}}. Aún puedes guardar la configuración del modelo.",
         "uploadingVRMModel": "Subiendo modelo VRM...",
-        "uploadVRMSuccess": "Éxito: {{message}}",
         "uploadVRMFailed": "Error: {{error}}",
         "uploadVRMError": "Error al cargar: {{error}}",
         "waitingVRMLoader": "Inicializando el administrador de VRM...",
@@ -6095,6 +6094,50 @@
         }
     },
     "modelManager": {
+        "initErrorStatus": "Error de inicialización: {{error}}",
+        "asyncErrorStatus": "Error en segundo plano: {{error}}",
+        "initFailedStatus": "Error al inicializar: {{error}}",
+        "live2dManagerMissing": "No se cargó el gestor de Live2D. Actualiza la página e inténtalo de nuevo",
+        "sceneIncomplete": "La escena 3D no está lista. Actualiza la página e inténtalo de nuevo",
+        "requestFailed": "La solicitud falló (HTTP {{status}})",
+        "requestTimedOut": "La solicitud tardó demasiado. Comprueba el servicio backend",
+        "fileError": {
+            "no_file": "No se seleccionó ningún archivo",
+            "invalid_name": "«{{name}}» no es un nombre válido de archivo o modelo",
+            "invalid_path": "La ruta del archivo no es válida",
+            "invalid_upload_path": "La ruta de un archivo subido no es válida: {{file}}",
+            "wrong_format": "El archivo debe tener el formato {{formats}}",
+            "already_exists": "{{name}} ya existe. Elimínalo o cámbiale el nombre primero",
+            "unreachable_name_taken": "{{name}} tiene el mismo nombre que {{entry}}, un elemento de tu carpeta VRM que no se puede abrir (puede ser un enlace a un lugar sin permiso o fuera de la carpeta). Elimínalo de la carpeta y vuelve a subir el archivo",
+            "too_large": "El archivo es demasiado grande. El máximo es {{max_mb}} MB",
+            "package_too_large": "El paquete del modelo es demasiado grande. El máximo es {{max_mb}} MB",
+            "folder_unavailable": "No se pudo crear ni abrir la carpeta de los modelos",
+            "save_failed": "No se pudo guardar el archivo: {{detail}}",
+            "invalid_json": "El archivo no contiene un JSON válido",
+            "model_missing": "No se encontró el modelo",
+            "config_missing": "No se encontró ningún archivo {{formats}}",
+            "multiple_models": "La subida contiene varios archivos {{formats}}. Deja solo uno",
+            "needs_folder": "Los archivos del modelo deben estar en su propia carpeta",
+            "invalid_zip": "El archivo ZIP no es válido o está dañado",
+            "zip_too_many_files": "El ZIP contiene {{files}} archivos. El máximo es {{max_files}}",
+            "zip_too_large": "El ZIP ocupa {{size_mb}} MB al descomprimirlo. El máximo es {{max_mb}} MB",
+            "no_model_in_zip": "No se encontró ningún modelo .pmx o .pmd en el ZIP",
+            "reserved_name": "«{{name}}» es un nombre reservado y no se puede usar para la carpeta de un modelo",
+            "builtin_protected": "Solo puedes eliminar los modelos que importaste. Los integrados no se pueden eliminar",
+            "folder_has_model": "Esta carpeta contiene archivos de modelo y no se puede eliminar entera. Selecciona el modelo en la lista para eliminarlo",
+            "protected_folder": "{{name}} está en una carpeta protegida por la seguridad de Windows y no se puede eliminar automáticamente. Elimínalo en el Explorador de archivos: {{folder}}",
+            "delete_failed": "No se pudo eliminar. La carpeta sigue ahí: {{folder}}",
+            "pngtuber_wrong_type": "El campo model_type de model.json debe ser pngtuber",
+            "pngtuber_idle_missing": "Al modelo PNGTuber le falta la imagen de reposo (idle_image)",
+            "pngtuber_image_path_invalid": "La ruta de {{field}} no es válida: {{file}}",
+            "pngtuber_image_format": "El formato de imagen de {{field}} no es compatible: {{file}}",
+            "pngtuber_image_missing": "No se encontró el archivo indicado en {{field}}: {{file}}",
+            "pngtuber_multiple_saves": "Hay varios archivos .save de PNGTuber Plus y no está claro cuál importar. Deja solo uno, o pon el correcto en la carpeta principal con el nombre {{expected}}. Archivos encontrados: {{files}}",
+            "pngtuber_remix_failed": "Se reconoció un modelo de PNGTubeRemix, pero no se pudo convertir: {{detail}}",
+            "pngtuber_veadotube_unsupported": "Se reconoció un modelo de veadotube, pero esta versión del formato aún no es compatible",
+            "pngtuber_images_only": "Solo hay imágenes, sin model.json ni un proyecto de PNGTuber. Usa la importación con dos imágenes o añade la configuración de reposo y habla",
+            "pngtuber_project_missing": "La carpeta no tiene model.json en el nivel principal ni un proyecto .save, .pngRemix, .veadomini o .veado"
+        },
         "vrmLoadingDependencies": "[VRM] Comenzando a cargar módulos de dependencia",
         "broadcastChannelInitialized": "[CrossPageComm] model_manager BroadcastChannel inicializado",
         "broadcastChannelUnavailable": "[CrossPageComm] BroadcastChannel no está disponible, utilizará el respaldo de almacenamiento local",
@@ -7511,6 +7554,7 @@
         "unlocked": "Logro desbloqueado: {{description}}"
     },
     "cardExport": {
+        "defaultCardFaceUploadTimeout": "La subida de la cara predeterminada tardó demasiado. Inténtalo más tarde",
         "title": "Exportación de tarjetas de personaje",
         "loadingModel": "Cargando modelo. Podrás guardar o cerrar cuando termine la carga.",
         "selectCharacter": "Seleccionar personaje",
@@ -8845,6 +8889,10 @@
         }
     },
     "visit": {
+        "catWorld": {
+            "questionBlock": "Bloque de interrogación compartido",
+            "yarnBall": "Ovillo compartido"
+        },
         "catScene": {
             "title": "Visita gatuna",
             "active": "De visita",
@@ -9681,6 +9729,18 @@
             },
             "petAway": "Ahora no está en el escritorio; podrás cambiar estos ajustes cuando vuelva",
             "petAwaySome": "Ahora no está en el escritorio; los demás ajustes podrás cambiarlos cuando vuelva"
+        }
+    },
+    "forgeDrop": {
+        "ticketLabel": "Cupón de forja {{rarity}}. {{reason}}. Cupones: {{count}}",
+        "reason": {
+            "careerFirst": "Tu primer cupón de forja",
+            "emotion_combo": "Ahora mismo está muy contenta",
+            "5rounds": "Charlaste con ella un buen rato",
+            "idle": "Te estuvo esperando todo este rato",
+            "minigame": "Jugaste un minijuego con ella",
+            "like_daily": "Recompensa diaria por me gusta",
+            "other": "Una pequeña sorpresa"
         }
     }
 }

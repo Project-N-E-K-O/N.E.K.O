@@ -1631,11 +1631,12 @@ for (const switchAt of ['position', 'character', 'restore', 'failed position', '
             clearPendingParameterEditorSaveState() { cleared = true; },
             async offerCardFaceAfterModelSave() { offered = true; }
         };
-        let deadline;
+        let deadline, timeoutKey;
         if (switchAt === 'stalled role body') {
             const helper = fs.readFileSync(path.join(projectRoot, 'static/js/model_manager/path-request-fullscreen.js'), 'utf8');
             Object.assign(context, {
                 AbortController,
+                modelManagerText(key) { timeoutKey = key; return key; },
                 setTimeout(fn, ms) { deadline = { fn, ms }; return deadline; },
                 clearTimeout() { deadline = null; },
                 async fetch(url, { signal }) {
@@ -1656,6 +1657,10 @@ for (const switchAt of ['position', 'character', 'restore', 'failed position', '
             deadline.fn();
         }
         await saving;
+        if (switchAt === 'stalled role body') {
+            assert.equal(timeoutKey, 'modelManager.requestTimedOut');
+            assert.equal(deadline, null);
+        }
         const saved = !missingRole && !switched;
         const target = switchAt === 'role changed before click' ? 'another' : 'original';
         assert.deepEqual(writes, saved ? [[`/api/characters/catgirl/l2d/${target}`, preview('A')]] : []);

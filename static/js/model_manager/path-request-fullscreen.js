@@ -226,6 +226,16 @@ const ModelPathHelper = {
     }
 };
 /**
+ * 模型文件接口（导入、删除）的报错文字：后端给稳定的 error_code 和 error_params，
+ * 这里按代码取译文；没有代码或没有译文时用后端原文。
+ */
+const describeModelFileError = (data) => {
+    const code = data?.error_code;
+    const message = data?.error || '';
+    if (typeof code !== 'string' || !code.startsWith('model_file_')) return message;
+    return modelManagerText(`modelManager.fileError.${code.slice('model_file_'.length)}`, message, data.error_params || {});
+};
+/**
  * ===== 代码质量改进：API 请求标准化 =====
  *
  * RequestHelper: 统一处理所有网络请求，确保一致的错误处理和超时机制
@@ -278,11 +288,12 @@ const RequestHelper = {
             // 检查 HTTP 状态码
             if (!response.ok) {
                 // 尝试读取错误响应体以获取详细错误信息
-                let errorMessage = `网络请求失败 (HTTP ${response.status})`;
+                let errorMessage = modelManagerText('modelManager.requestFailed',
+                    `网络请求失败 (HTTP ${response.status})`, { status: response.status });
                 try {
                     const errorData = await response.json();
                     if (errorData.error) {
-                        errorMessage = errorData.error;
+                        errorMessage = describeModelFileError(errorData);
                         // 如果有错误类型和堆栈跟踪，也记录到控制台
                         if (errorData.error_type) {
                             console.error(`错误类型: ${errorData.error_type}`);
@@ -301,13 +312,15 @@ const RequestHelper = {
             // 检查内容类型，确保是 JSON
             const contentType = response.headers.get("content-type");
             if (!contentType || !contentType.includes("application/json")) {
-                throw new Error("服务器未返回有效的 JSON 数据");
+                throw new Error(modelManagerText('modelManager.serverNotReturnedValidJSON', '服务器未返回有效的 JSON 数据'));
             }
 
             const data = await response.json();
             return data;
         } catch (error) {
-            if (error.name === 'AbortError') throw new Error("请求超时，请检查后端服务");
+            if (error.name === 'AbortError') {
+                throw new Error(modelManagerText('modelManager.requestTimedOut', '请求超时，请检查后端服务'));
+            }
             throw error;
         } finally {
             // 收到响应头后，读取 JSON 响应体仍可能超时。

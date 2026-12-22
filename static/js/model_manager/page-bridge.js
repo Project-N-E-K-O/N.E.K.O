@@ -416,24 +416,37 @@ async function suppressModelManagerChange(fn) {
 }
 
 function modelManagerText(key, fallback, params = {}) {
+    let text = fallback;
     try {
         if (window.t && typeof window.t === 'function') {
             const translated = window.t(key, params);
-            if (translated && translated !== key) return translated;
+            // i18next 在缺失 key 时通常会直接返回 key 本身，这里统一回退到 fallback
+            if (translated && translated !== key) text = translated;
         }
     } catch (e) {
         console.error(`[i18n] Translation failed for key "${key}":`, e);
     }
-    return fallback;
+    // 状态栏写字时按文字找回键，见 writeModelManagerStatusText。译文常常先存进变量或
+    // 错误对象，中间又翻译了别的，才轮到它显示，所以不能只记最近一次。
+    const sources = window._nekoModelManagerTranslations || (window._nekoModelManagerTranslations = new Map());
+    sources.delete(text);
+    sources.set(text, { key, params });
+    if (sources.size > 500) sources.delete(sources.keys().next().value);
+    return text;
+}
+
+// 写字时把键一起写上：语言包晚到或中途切语言，由 updatePageTexts 重译
+function setModelManagerLocalizedText(element, key, fallback, params) {
+    element.textContent = modelManagerText(key, fallback, params);
+    element.setAttribute('data-i18n', key);
+    element.setAttribute('data-i18n-plain', '');
+    if (params) element.setAttribute('data-i18n-params', JSON.stringify(params));
+    else element.removeAttribute('data-i18n-params');
 }
 
 function setModelManagerStatusText(message) {
     window._nekoModelManagerStatusSeq = (window._nekoModelManagerStatusSeq || 0) + 1;
-    const statusSpan = document.getElementById('status-text');
-    if (statusSpan) {
-        statusSpan.textContent = message;
-        statusSpan.title = String(message ?? '');
-    }
+    window.writeModelManagerStatusText(document.getElementById('status-text'), message);
 }
 
 const MODEL_MANAGER_SETTINGS_WAITING_EVENT = 'neko-model-manager-settings-waiting-change';
