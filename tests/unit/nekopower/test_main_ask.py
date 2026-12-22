@@ -1178,6 +1178,23 @@ def _settled(description: str, kind: str, names: tuple[str, ...]) -> str | None:
         ("さくらのDM", "dm", ("さくらちゃんとあそぶ会", "Alex"), "さくらちゃんとあそぶ会"),
         # "with Sakura", or someone called "Sakurato": she is shown the list.
         ("さくらとのDM", "dm", ("さくら", "Alex"), None),
+        # Whoever is named in hiragana has to be there, whatever else a session shares with it.
+        ("LanとさくらのDM", "dm", ("はな",), None),
+        ("田中とさくらのグループ", "group", ("田中の会", "さくら"), None),
+        ("さくらの誕生日のグループ", "group", ("さくらの会", "太郎の誕生日"), None),
+        ("さくらのお店のグループ", "group", ("さくら", "はなのお店"), None),
+        ("えりさんがいる旅行のグループ", "group", ("えりさん", "旅行"), None),
+        ("Telegramでさくらと話したDM", "dm", ("さくら", "話し方教室"), None),
+        ("かなで 旅行のDM", "dm", ("かな", "かなで"), "かなで"),
+        ("LanとさくらのDM", "dm", ("はな", "さくら"), "さくら"),
+        ("旅行というグループ", "group", ("旅行", "Alex"), "旅行"),
+        ("田中とのDM", "dm", ("田中", "Alex"), "田中"),
+        ("さくらのグループ", "group", ("さくらの会", "Alex"), "さくらの会"),
+        ("はなのグループ", "group", ("はなの部屋", "Alex"), "はなの部屋"),
+        ("ゆきのグループ", "group", ("ゆきの", "Alex"), None),
+        ("さくらのグループ", "group", ("さくらのはなの会", "Alex"), None),
+        ("かなで部長のDM", "dm", ("かな", "Alex"), None),
+        ("かなで部長のDM", "dm", ("かな", "かなで"), "かなで"),
     ],
 )
 def test_an_ending_in_hiragana_is_not_taken_for_a_name(description, kind, names, asked):
@@ -1233,6 +1250,12 @@ def test_a_kind_inside_an_identifier_is_not_named(title):
 )
 def test_a_platform_next_to_an_underscore_is_still_named(description, names):
     assert _settled(description, "group", names) is None  # these are on Telegram
+
+
+@pytest.mark.parametrize("said", ["telegram_dm Bob", "tg_dm Bob", "Telegram_DMs Bob"])
+def test_a_kind_after_a_platform_and_an_underscore_is_still_named(said):
+    assert _settled(said, "group", ("Bob", "Alex")) is None
+    assert _settled(said, "dm", ("Bob", "Alex")) == "Bob"
 
 
 @pytest.mark.parametrize(

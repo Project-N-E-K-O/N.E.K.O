@@ -226,7 +226,7 @@ def _kana_words(text: str) -> frozenset[str]:
     ``content_tokens`` drops every pair of hiragana as a particle, and with it
     a name written so. A run of hiragana right after a word in another script
     is the ending of that word (a form of address, a particle, a verb's
-    ending) and no name, unless "no" joins the two. Nor is a form of address
+    ending) and no name, unless "no" or "to" joins the two. Nor is a form of address
     on its own, wherever it stands: a quotation mark, a space or an emoji may
     part it from the name. Of the others, one that is all a known function
     word, with at most a particle on either side, says nothing. What is left
@@ -260,7 +260,11 @@ def _kana_words(text: str) -> frozenset[str]:
         run = match.group()
         before = text[match.start() - 1] if match.start() else " "
         # A quotation mark or a comma before it is no word it could belong to.
-        if (before.isalnum() and run[0] != "の") or only_a_title(run):
+        if before.isalnum() and run[0] == "と" and len(run) > 2:
+            run = run[1:]
+        elif before.isalnum() and run[0] != "の":
+            continue
+        if only_a_title(run):
             continue
         attached = before == "|" or before.isalnum()
         known = ASK_ROUTE_KANA_WORDS
@@ -288,7 +292,8 @@ def _has_kana_name(name: str, text: str) -> bool:
     Within a longer run it may be another name: "Haru" is in "Haruto" and
     "Riko" in "Noriko", and the character too many looks like a particle
     there. A form of address ends the name only where the run ends with it or
-    a particle follows; in "Sakurachanko" it is part of a longer one. What
+    a particle follows; in "Sakurachanko" it is part of a longer one. "No"
+    ends it right before a word in another script ("Sakura no kai"). What
     begins with the object particle is the end of a sentence and no name.
     """
     from config.prompts.prompts_task_tools import ASK_ROUTE_KANA_ENDINGS, ASK_ROUTE_KANA_PARTICLES, ASK_ROUTE_KANA_TITLES
@@ -296,7 +301,7 @@ def _has_kana_name(name: str, text: str) -> bool:
     titles = "|".join(ASK_ROUTE_KANA_TITLES)
     particles = "|".join(ASK_ROUTE_KANA_ENDINGS + ASK_ROUTE_KANA_PARTICLES)
     end = "(?![ぁ-ゖー])"
-    pattern = rf"(?<![ぁ-ゖ]){re.escape(name)}(?:{end}|(?:{titles})(?:{end}|{particles}))"
+    pattern = rf"(?<![ぁ-ゖ]){re.escape(name)}(?:{end}|の(?=[^\Wぁ-ゖー])|(?:{titles})(?:{end}|{particles}))"
     return name[0] != "を" and re.search(pattern, text) is not None
 
 
@@ -330,8 +335,8 @@ def _kana_name(run: str, after: str) -> str:
     and cut short it is someone else's. So a particle of several characters
     that a name hardly ends in is taken off, and a single one only where
     what comes ``after`` the run shows it to be one: "no" before a word, any
-    other before a word that is no kind of session or platform ("|"), "to"
-    never. A quotation mark, a form of address in kanji or the end of the
+    other right before a word that is no kind of session or platform ("|"),
+    "to" never. A space, a quotation mark, a form of address in kanji or the end of the
     text shows nothing, except that a "no" at the end of the text after four
     characters is one: names that long hardly end in it. At least two
     characters are left.
@@ -351,9 +356,9 @@ def _kana_name(run: str, after: str) -> str:
     for ending in ASK_ROUTE_KANA_LONG_ENDINGS:
         if run.endswith(ending) and len(run) - len(ending) >= 2:
             return run[: -len(ending)]
+    spaced = after[:1].isspace()
     after = after.lstrip()
-    # Hiragana after a space is the particle itself: the name was whole.
-    before_word = after[:1].isalnum() and not re.match("[ぁ-ゖ]", after) and not after.startswith(ASK_ROUTE_KANJI_TITLES)
+    before_word = not spaced and after[:1].isalnum() and not after.startswith(ASK_ROUTE_KANJI_TITLES)
     particle = run[-1] in ASK_ROUTE_KANA_PARTICLES and run[-1] != "と"
     joins = run[-1] == "の" and (after[:1] == "|" or (not after and len(run) > 4))
     if len(run) > 2 and particle and (before_word or joins):
@@ -428,7 +433,9 @@ def rank(description: str, candidates: list[Candidate]) -> list[Ranked]:
     (as BM25 weighs them; see ``orchestrator.rank``). Words no candidate has
     are left out of the share: they tell no candidate from another. They
     still count in ``named``: a candidate that has none of the description's
-    own words (``own_words``) is not who or what it names. Ties go to the
+    own words (``own_words``) is not who or what it names, and neither is
+    one that lacks any of the names in hiragana, whatever else it shares
+    with it. Ties go to the
     session last in use.
 
     A kind of session or a chat platform the description names is more
@@ -488,7 +495,7 @@ def rank(description: str, candidates: list[Candidate]) -> list[Ranked]:
                 score=score,
                 hits=len(shared),
                 meets=meets(required, tokens),
-                named=not own or bool(own & tokens),
+                named=(not own or bool(own & tokens)) and (own & kana) <= tokens,
                 shares=bool(own & tokens),
             )
         )
