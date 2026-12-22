@@ -85,6 +85,7 @@ from .registry import (
     KnowledgeRegistryError,
     PackRecord,
     Registry,
+    backup_guide_state,
     load_registry,
     pack_file_name,
     save_registry,
@@ -460,6 +461,8 @@ class KnowledgeService(
         (self.root / PACKS_DIR).mkdir(parents=True, exist_ok=True)
         self._exports.recover_export_deletions_blocking()
         registry = load_registry(self.root)
+        # Backfill installations that predate the downgrade marker.
+        backup_guide_state(self.root, registry)
         try:
             self._store.initialize()
         except KnowledgeStoreError as exc:

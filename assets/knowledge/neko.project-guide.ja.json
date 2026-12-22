@@ -698,6 +698,7 @@
         "translation:guide-042:ja",
         "match:whole-name",
         "match:choice:screen-view:禁止したい",
+        "match:unless-preceded-by:自分で",
         "match:choice:screen-view:止めたい",
         "match:unless-followed-by:わけではない",
         "match:unless-followed-by:わけじゃない",
@@ -738,6 +739,10 @@
         "translation:guide-043:ja",
         "match:choice:screen-view:許可したい",
         "match:choice:screen-view:有効にしたい",
+        "match:unless-followed-by:わけではない",
+        "match:unless-followed-by:わけじゃない",
+        "match:unless-followed-by:わけではありません",
+        "match:unless-followed-by:わけじゃありません",
         "match:action:デスクトップを見るのを",
         "match:action:画面を見るのを",
         "match:action:自分で画面を見るのを"

@@ -41,8 +41,14 @@ def _retained_opt_outs(
     disabled = set(previous.disabled_titles)
     # A repair may lack a verified old catalogue. In that case only matching
     # titles can identify a disabled topic in the replacement.
-    old = {entry.key: edition for entry in old_entries or pack.entries
-           if (edition := translation(entry.tags))}
+    current = {entry.key: edition for entry in pack.entries if (edition := translation(entry.tags))}
+    old = {entry.key: edition for entry in old_entries if (edition := translation(entry.tags))}
+    # A formerly untagged card can gain its first translations. A known
+    # edition keeps its identity even if a different card takes its title.
+    tagged = set(old.values())
+    for entry in old_entries or pack.entries:
+        if entry.key not in old and (edition := current.get(entry.key)) and edition not in tagged:
+            old[entry.key] = edition
     disabled_editions = {edition for key, edition in old.items() if key in disabled}
     disabled_topics = {topic for topic, _ in disabled_editions}
     if old_entries:
@@ -51,7 +57,7 @@ def _retained_opt_outs(
 
     retained = set()
     for entry in pack.entries:
-        edition = translation(entry.tags)
+        edition = current.get(entry.key)
         if edition and (edition in disabled_editions or edition[0] in disabled_topics):
             retained.add(entry.key)
         elif entry.key in disabled and (not edition or entry.key not in old):

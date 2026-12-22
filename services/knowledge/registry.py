@@ -27,6 +27,7 @@ background. The global switch defaults to on.
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,6 +41,7 @@ from .subscriptions import KnowledgeSubscription, SubscriptionError, parse_subsc
 
 REGISTRY_SCHEMA_VERSION = 1
 REGISTRY_FILE = "registry.json"
+_GUIDE_STATE = "project_guide.state"
 PACKS_DIR = "packs"
 # Covers the largest registry the capacity limits allow (20,000 one-entry
 # packs, or 20,000 disabled maximum-length titles); a write that would exceed
@@ -234,6 +236,36 @@ def _parse_record(pack_id: str, raw: object) -> PackRecord:
     )
 
 
+def _guide_state(root: Path) -> str | None:
+    """An existing marker means initialized, even if installation never completed."""
+    try:
+        with (root / _GUIDE_STATE).open("rb") as handle:
+            raw = handle.read(65)
+    except FileNotFoundError:
+        return None
+    if raw == b"initialized":
+        return ""
+    if len(raw) == 64 and all(byte in b"0123456789abcdef" for byte in raw):
+        return raw.decode("ascii")
+    raise ValueError("invalid guide state")
+
+
+def backup_guide_state(root: Path, registry: Registry) -> None:
+    """Mirror committed installer state for schema-v1 writers that discard unknown fields."""
+    if not registry.project_guide_initialized:
+        return
+    try:
+        try:
+            if _guide_state(root) == registry.project_guide_sha256:
+                return
+        except ValueError:
+            pass
+        atomic_write_text(root / _GUIDE_STATE, registry.project_guide_sha256 or "initialized")
+    except OSError as exc:
+        # A backup failure must not roll back an already committed registry.
+        logging.getLogger(__name__).warning("Guide state backup failed (%s)", type(exc).__name__)
+
+
 def load_registry(root: Path) -> Registry:
     """Read ``registry.json``; a missing file is an empty registry."""
     path = Path(root) / REGISTRY_FILE
@@ -257,12 +289,22 @@ def load_registry(root: Path) -> Registry:
     packs = payload.get("packs")
     if not isinstance(packs, dict):
         raise KnowledgeRegistryError("invalid_packs")
+    initialized = _bool(payload.get("project_guide_initialized", False))
     guide_sha = _str(payload.get("project_guide_sha256", ""))
+    if "project_guide_initialized" not in payload and "project_guide_sha256" not in payload:
+        try:
+            saved = _guide_state(Path(root))
+        except (OSError, ValueError) as exc:
+            # Do not reinstall a potentially removed guide or assume ownership.
+            logging.getLogger(__name__).warning("Guide state unavailable (%s)", type(exc).__name__)
+            saved = ""
+        if saved is not None:
+            initialized, guide_sha = True, saved
     if guide_sha and (len(guide_sha) != 64 or not set(guide_sha) <= _SHA_HEX):
         raise KnowledgeRegistryError("invalid_field")
     return Registry(
         enabled=_bool(payload.get("enabled", True)),
-        project_guide_initialized=_bool(payload.get("project_guide_initialized", False)),
+        project_guide_initialized=initialized,
         project_guide_sha256=guide_sha,
         packs={pack_id: _parse_record(pack_id, raw) for pack_id, raw in packs.items()},
     )
@@ -273,3 +315,4 @@ def save_registry(root: Path, registry: Registry) -> None:
     if len(content.encode("utf-8")) > MAX_REGISTRY_BYTES:
         raise KnowledgeRegistryError("registry_too_large")
     atomic_write_text(Path(root) / REGISTRY_FILE, content)
+    backup_guide_state(Path(root), registry)

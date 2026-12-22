@@ -59,6 +59,7 @@ logger = logging.getLogger("N.E.K.O.Knowledge")
 
 
 SCHEMA_VERSION = 4
+_SURFACE_VERSION = "1"
 MAX_CHUNKS_PER_PACK = 10_000
 MAX_TOTAL_CHUNKS = 20_000
 MAX_EMBED_ATTEMPTS = 3
@@ -421,6 +422,9 @@ class KnowledgeStore:
                     # database missing any part is rebuilt rather than trusted.
                     if not _REQUIRED_TABLES <= tables:
                         raise KnowledgeStoreError("schema_incomplete")
+                    version = conn.execute("SELECT value FROM meta WHERE key='surface_version'").fetchone()
+                    if version is None or version[0] != _SURFACE_VERSION:
+                        self._upgrade_surfaces()
                     return
                 if tables:
                     raise KnowledgeStoreError("unknown_database")
@@ -428,11 +432,34 @@ class KnowledgeStore:
                 for statement in _SCHEMA:
                     conn.execute(statement)
                 conn.execute(
-                    "INSERT INTO meta (key, value) VALUES ('schema_version', ?)",
-                    (str(SCHEMA_VERSION),),
+                    "INSERT INTO meta (key, value) VALUES ('schema_version', ?), ('surface_version', ?)",
+                    (str(SCHEMA_VERSION), _SURFACE_VERSION),
                 )
         except sqlite3.DatabaseError as exc:
             raise KnowledgeStoreError(type(exc).__name__) from exc
+
+    def _upgrade_surfaces(self) -> None:
+        """Backfill loose names for inverted punctuation without replacing entries or vectors."""
+        with self._write(names=True) as conn:
+            added = Counter()
+            rows = conn.execute(
+                "SELECT e.pack_id, s.entry_id, substr(s.surface, 3) FROM surfaces s"
+                " JOIN entries e ON e.id=s.entry_id WHERE s.surface GLOB 's:*[¿¡]*'"
+            ).fetchall()
+            for pack_id, entry_id, name in rows:
+                if not (loose := loose_surface(name)):
+                    continue
+                # A different alias on the same card may already supply this key.
+                inserted = conn.execute(
+                    "INSERT INTO surfaces (surface, entry_id) SELECT ?1, ?2 WHERE NOT EXISTS"
+                    " (SELECT 1 FROM surfaces WHERE entry_id=?2 AND surface=?1)",
+                    (f"l:{loose}", entry_id),
+                )
+                added[pack_id] += inserted.rowcount
+            conn.executemany("UPDATE packs SET surfaces=surfaces+? WHERE pack_id=?",
+                             [(count, pack_id) for pack_id, count in added.items()])
+            conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('surface_version', ?)",
+                         (_SURFACE_VERSION,))
 
     def remove_files(self) -> None:
         """Delete the database and its WAL side files so it can be rebuilt."""

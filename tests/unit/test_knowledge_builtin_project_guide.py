@@ -337,6 +337,9 @@ def test_korean_proactive_chat_instructions_use_the_popup_label():
     ("en", "I want her to see my screen.", "Allowing automatic screen viewing"),
     ("en", "That's settled. How do I allow her to watch my desktop?", "Allowing automatic screen viewing"),
     ("ja", "画面の自動認識について、画面を見るのを止めたいわけではないです。", None),
+    ("ja", "画面の自動認識について、画面を見るのを有効にしたいわけではないです。", None),
+    ("ja", "画面の自動認識について、画面を見るのを有効にしたいわけじゃありません。", None),
+    ("ja", "画面の自動認識について、画面を見るのを有効にしたい", "自動で画面を見せる条件"),
     ("ja", "自分で画面を見るのを許可したいわけではない", None),
     ("ja", "画面の自動認識について、画面を見るのを止めたい", "プライバシーモードの働き"),
     ("ko", "자동으로 내 화면을 보게 하고 싶지 않은데", "프라이버시 모드의 효과"),
@@ -401,6 +404,38 @@ async def test_existing_pack_with_same_id_keeps_its_content_and_policy(tmp_path,
         assert not registry.enabled
     finally:
         await routes.stop_knowledge_runtime()
+
+
+@pytest.mark.parametrize("choice", ["installed", "removed", "replaced"])
+async def test_guide_survives_a_registry_rewrite_by_an_older_version(tmp_path, choice):
+    path = GUIDES / f"{PACK_ID}.json"
+    service = knowledge_service.KnowledgeService(tmp_path, project_guide=path)
+    try:
+        await service.start()
+        if choice == "removed":
+            await service.remove_pack(PACK_ID)
+        elif choice == "replaced":
+            await _import(service, _pack(PACK_ID))
+        else:
+            await service.set_entry_disabled(PACK_ID, "开启主动搭话", True)
+    finally:
+        await service.stop()
+
+    prior = load_registry(tmp_path)
+    # The old schema-v1 writer keeps existing packs but only knows these fields.
+    payload = prior.to_json()
+    legacy = {"schema_version": 1, "enabled": False, "packs": payload["packs"]}
+    (tmp_path / "registry.json").write_text(json.dumps(legacy), encoding="utf-8")
+    service = knowledge_service.KnowledgeService(tmp_path, project_guide=path)
+    try:
+        await service.start()
+        current = load_registry(tmp_path)
+        assert not current.enabled
+        assert current.packs == prior.packs
+        assert current.project_guide_initialized
+        assert current.project_guide_sha256 == prior.project_guide_sha256
+    finally:
+        await service.stop()
 
 
 async def test_user_replacement_after_default_install_survives_restart(tmp_path):
