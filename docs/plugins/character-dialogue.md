@@ -14,7 +14,7 @@ self.push_message(
 
 `self.character` is her name, saved from an earlier call. See [Who receives it](./push-message#who-receives-it).
 
-- Write facts, a scene, a feeling, or a line she could say. She may use your line as it is or change it; for a push marked `speech_only`, she retells it in her own words instead of reading it out.
+- Write facts, a scene, a feeling, or a line she could say. She may use your line as it is or change it; when every push in a turn is marked `speech_only` (outside live voice), she retells it in her own words instead of reading it out.
 - Keep it short. Leave out IDs, logs, JSON and instructions about your plugin.
 - Do not send private data that she does not need.
 - Use the names from [Names in your text](#names-in-your-text).
