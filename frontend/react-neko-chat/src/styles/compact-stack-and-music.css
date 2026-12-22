@@ -1,0 +1,291 @@
+#music-player-mount.compact-music-player-mount {
+  --compact-music-player-surface-width: var(--compact-surface-resize-width, var(--desktop-compact-surface-width, var(--compact-surface-width, 430px)));
+  position: fixed;
+  left: calc(var(--desktop-compact-surface-left, var(--compact-surface-left, 50vw)) + (var(--compact-music-player-surface-width) / 2));
+  bottom: calc(100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + var(--compact-music-player-offset-y, 12px) + var(--compact-speech-ticker-lift, 0px) + var(--compact-choice-above-reserve, 0px) + var(--compact-tool-hang-reserve, 0px));
+  box-sizing: border-box;
+  display: block;
+  width: min(calc(var(--compact-music-player-surface-width) - 16px), 360px, calc(100vw - 24px));
+  max-width: min(calc(var(--compact-music-player-surface-width) - 16px), calc(100vw - 24px));
+  min-width: 0;
+  margin: 0;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateX(-50%);
+  transition: opacity 0.2s ease, transform 0.2s ease, visibility 0s linear 0s;
+  z-index: 8;
+  -webkit-app-region: no-drag;
+}
+
+/* 音量弹层展开时滑块会向上伸进 history 区域：播放器常驻 z-index:8 低于
+   history-anchor(100001)，重叠处 history 会盖住滑块上半部并抢走点击。展开态
+   把播放器整体提到 history 之上，但仍低于工具轮盘展开态的 surface-shell(100003)，
+   不影响工具轮盘对表情按钮的让位。 */
+#music-player-mount.compact-music-player-mount:has(.music-bar-volume-container.expanded) {
+  z-index: 100002;
+}
+
+#music-player-mount.compact-music-player-mount:empty {
+  display: none;
+}
+
+#music-player-mount.compact-music-player-mount[data-compact-music-player-visibility="closing"],
+#music-player-mount.compact-music-player-mount[data-compact-music-player-visibility="closed"] {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(-50%) translateY(8px);
+}
+
+#music-player-mount.compact-music-player-mount[data-compact-music-player-visibility="closed"] {
+  visibility: hidden;
+  transition: opacity 0.2s ease, transform 0.2s ease, visibility 0s linear 0.2s;
+}
+
+#music-player-mount.compact-music-player-mount[data-compact-music-player-visibility="closing"] *,
+#music-player-mount.compact-music-player-mount[data-compact-music-player-visibility="closed"] * {
+  pointer-events: none;
+}
+
+.app-shell:has(> .compact-music-player-mount:not(:empty)) .compact-export-history-anchor {
+  bottom: calc(
+    100vh
+    - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh))
+    + var(--compact-music-player-offset-y, 12px)
+    + var(--compact-music-player-reserved-block-size, 88px)
+    + var(--compact-music-player-history-gap, 14px) + var(--compact-speech-ticker-lift, 0px) + var(--compact-choice-above-reserve, 0px)
+    + var(--compact-tool-hang-reserve, 0px)
+  );
+  --compact-stack-offset: calc(
+    var(--compact-music-player-offset-y, 12px) + var(--compact-music-player-reserved-block-size, 88px)
+    + var(--compact-music-player-history-gap, 14px) + var(--compact-speech-ticker-lift, 0px) + var(--compact-choice-above-reserve, 0px)
+    + var(--compact-tool-hang-reserve, 0px)
+  );
+}
+
+/* ---------- 条停得太靠上时，条上方的东西一起到条下方 ----------
+   只在网页版：useCompactStackPlacement 量过以后在根节点上写 data-compact-stack-side。
+   按钮往下挂着、选项也在条下方时，排在它们下面。 */
+:root[data-compact-stack-side="below"] .app-shell .compact-export-history-anchor.compact-export-history-anchor,
+:root[data-compact-stack-side="below"] .compact-music-recommendation-prompt {
+  --compact-stack-offset: calc(var(--compact-tool-hang-below-reserve, 0px) + var(--compact-choice-below-reserve, 0px));
+  top: calc(
+    var(--compact-surface-top, 0px) + var(--compact-surface-height, 58px) + var(--compact-stack-glass-extra, 0px) + 12px
+      + var(--compact-stack-offset)
+  );
+  bottom: auto;
+}
+
+/* 音乐条矮，上面放得下就不动；条贴到最顶上、连它也放不下时才到下方，聊天记录和询问卡再排在它下面 */
+:root[data-compact-music-side="below"] #music-player-mount.compact-music-player-mount {
+  --compact-music-top: calc(
+    var(--compact-surface-top, 0px) + var(--compact-surface-height, 58px) + var(--compact-stack-glass-extra, 0px) + 12px
+      + var(--compact-tool-hang-below-reserve, 0px) + var(--compact-choice-below-reserve, 0px)
+  );
+  top: var(--compact-music-top);
+  bottom: auto;
+}
+
+:root[data-compact-music-side="below"] .app-shell:has(> .compact-music-player-mount:not(:empty)) .compact-export-history-anchor.compact-export-history-anchor,
+:root[data-compact-music-side="below"] .app-shell:has(> .compact-music-player-mount:not(:empty)) .compact-music-recommendation-prompt {
+  --compact-stack-offset: calc(
+    var(--compact-tool-hang-below-reserve, 0px) + var(--compact-choice-below-reserve, 0px)
+      + var(--compact-music-player-reserved-block-size, 88px) + var(--compact-music-player-history-gap, 14px)
+  );
+}
+
+/* 音量滑块平时往上弹；音乐条在下方时改成往下弹，不然压住聊天条。窗口矮、下面不够 100px 时跟着缩短，不伸出底边
+   （74px：滑块上沿离音乐条顶边最多 66px，再留 8px 边） */
+:root[data-compact-music-side="below"] #music-player-mount.compact-music-player-mount .music-bar-volume-slider-wrapper {
+  top: 36px;
+  bottom: auto;
+  height: clamp(44px, calc(100vh - var(--compact-music-top) - 74px), 100px);
+}
+
+:root[data-compact-music-side="below"] #music-player-mount.compact-music-player-mount .music-bar-volume-container:not(.expanded) .music-bar-volume-slider-wrapper {
+  transform: translateX(-50%) translateY(-8px);
+}
+
+/* 上沿贴着条：第一条消息从上面排起，不再压到最底下；拖上沿改高度在这里是反的，先收起 */
+:root[data-compact-stack-side="below"] .compact-export-history-scroll-content > .compact-export-history-message:first-child {
+  margin-top: 0;
+}
+
+:root[data-compact-stack-side="below"] .compact-export-history-resize-bar {
+  display: none;
+}
+
+/* 尖角跟着换到上面，指着条 */
+:root:root[data-compact-stack-side="below"] .compact-music-recommendation-prompt.compact-music-recommendation-prompt {
+  border-radius: var(--nk-r-mark) var(--nk-r-card) var(--nk-r-card) var(--nk-r-card);
+}
+
+/* 剧场记录比普通记录多一行标题和「结束」 */
+:root[data-compact-stack-side] .compact-export-history-anchor.is-theater-history {
+  --compact-export-history-region-height: min(
+    var(--compact-history-slot-height, calc(var(--compact-export-surface-width) * 1.18)),
+    max(0px, calc(var(--compact-stack-cap) - 84px))
+  );
+}
+
+/* 紧凑独立播放器：覆盖独立播放器的深色样式，贴合聊天记录的玻璃质感。 */
+#music-player-mount.compact-music-player-mount > .music-player-bar {
+  flex: 0 1 auto;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  max-inline-size: 100%;
+  margin: 0;
+  padding: 7px 8px;
+  gap: 8px;
+  border: 1px solid rgba(100, 184, 255, 0.2);
+  border-radius: 8px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.9), rgba(237, 248, 255, 0.74));
+  color: #273042;
+  box-shadow: 0 8px 18px rgba(22, 48, 84, 0.1);
+  backdrop-filter: blur(10px) saturate(1.08);
+  -webkit-backdrop-filter: blur(10px) saturate(1.08);
+}
+
+#music-player-mount.compact-music-player-mount .music-bar-cover {
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  border-radius: 8px;
+  box-shadow: 0 4px 10px rgba(52, 100, 148, 0.18);
+}
+
+#music-player-mount.compact-music-player-mount .music-bar-cover img {
+  border-radius: 8px;
+}
+
+#music-player-mount.compact-music-player-mount .music-bar-info {
+  flex: 1 1 0;
+  align-items: stretch;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-align: left;
+}
+
+#music-player-mount.compact-music-player-mount .music-bar-title-wrap {
+  min-width: 0;
+  max-width: 100%;
+  margin-bottom: 1px;
+}
+
+#music-player-mount.compact-music-player-mount .music-bar-title-seg {
+  color: #273042;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+#music-player-mount.compact-music-player-mount .music-bar-artist,
+#music-player-mount.compact-music-player-mount .music-bar-time {
+  min-width: 0;
+  max-width: 100%;
+  color: #5d7797;
+}
+
+#music-player-mount.compact-music-player-mount .music-bar-artist {
+  font-size: 0.68rem;
+}
+
+#music-player-mount.compact-music-player-mount .music-bar-time {
+  font-size: 0.64rem;
+}
+
+#music-player-mount.compact-music-player-mount .music-bar-progress-container {
+  min-width: 0;
+  max-width: 100%;
+  height: 4px;
+  margin: 4px 0 2px;
+  background: rgba(101, 136, 176, 0.16);
+}
+
+#music-player-mount.compact-music-player-mount .music-bar-progress-fill {
+  background: linear-gradient(90deg, rgba(76, 176, 255, 0.88), rgba(112, 205, 239, 0.76));
+}
+
+#music-player-mount.compact-music-player-mount .music-bar-play,
+#music-player-mount.compact-music-player-mount .music-bar-volume-btn {
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  color: #eaf7ff;
+  background: linear-gradient(135deg, #2f8fcd, #56c5e8);
+  box-shadow: 0 5px 12px rgba(44, 122, 184, 0.2);
+}
+
+#music-player-mount.compact-music-player-mount .music-bar-volume-container {
+  flex: 0 0 28px;
+  min-width: 28px;
+}
+
+#music-player-mount.compact-music-player-mount .music-bar-volume-btn {
+  color: #2f6f9f;
+  background: rgba(255, 255, 255, 0.72);
+  box-shadow: inset 0 0 0 1px rgba(100, 184, 255, 0.16);
+}
+
+#music-player-mount.compact-music-player-mount .music-bar-close {
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  color: rgba(93, 119, 151, 0.76);
+  background: rgba(255, 255, 255, 0.58);
+}
+
+#music-player-mount.compact-music-player-mount .music-bar-close:hover {
+  color: #2f6f9f;
+  background: rgba(220, 242, 255, 0.94);
+}
+
+#music-player-mount.compact-music-player-mount .music-bar-volume-slider-wrapper {
+  bottom: 36px;
+  border: 1px solid rgba(100, 184, 255, 0.18);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: 0 10px 22px rgba(22, 48, 84, 0.14);
+}
+
+#music-player-mount.compact-music-player-mount .music-bar-volume-slider {
+  background: rgba(101, 136, 176, 0.18);
+}
+
+#music-player-mount.compact-music-player-mount .music-bar-volume-slider-fill {
+  background: linear-gradient(to top, rgba(76, 176, 255, 0.9), rgba(112, 205, 239, 0.8));
+}
+
+#music-player-mount.compact-music-player-mount .music-bar-volume-slider-handle {
+  background: #f8fcff;
+  box-shadow: 0 0 0 1px rgba(72, 152, 220, 0.2), 0 3px 8px rgba(22, 48, 84, 0.16);
+}
+
+.compact-export-history-controls {
+  box-sizing: border-box;
+  padding: var(--compact-export-controls-padding-y) 6px;
+  border-width: var(--compact-export-controls-border-width);
+  overflow: hidden;
+  transition:
+    background 0.16s ease,
+    border-color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+
+.compact-export-history-controls-content {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}

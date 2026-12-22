@@ -10,13 +10,13 @@
       @select="goToStep"
     >
       <template #actions>
-        <el-button :icon="Refresh" :loading="loading" @click="refresh">
+        <el-button :icon="RefreshIcon" :loading="loading" @click="refresh">
           {{ t('authoring.publishRefresh') }}
         </el-button>
       </template>
     </AuthoringPublishStepper>
     <div v-else class="authoring-precheck-actions">
-      <el-button :icon="Refresh" :loading="loading" @click="refresh">
+      <el-button :icon="RefreshIcon" :loading="loading" @click="refresh">
         {{ t('authoring.publishRefresh') }}
       </el-button>
     </div>
@@ -185,7 +185,7 @@
       </section>
 
       <footer class="authoring-publish-pager">
-        <el-button v-if="previousStep" :icon="ArrowLeft" @click="goToStep(previousStep)">
+        <el-button v-if="previousStep" :icon="ChevLeftIcon" @click="goToStep(previousStep)">
           {{ t('authoring.publishPreviousStep', stepRef(previousStep)) }}
         </el-button>
         <span class="authoring-publish-pager__count authoring-muted authoring-small">
@@ -193,7 +193,7 @@
         </span>
         <el-button v-if="nextStep" @click="goToStep(nextStep)">
           {{ t('authoring.publishNextStep', stepRef(nextStep)) }}
-          <el-icon class="el-icon--right"><ArrowRight /></el-icon>
+          <el-icon class="el-icon--right"><ChevRightIcon /></el-icon>
         </el-button>
       </footer>
     </div>
@@ -205,7 +205,8 @@ import { computed, h, nextTick, onMounted, onUnmounted, ref, watch, type Compone
 import { useI18n } from 'vue-i18n'
 import { useLocalizedError } from '@/composables/useLocalizedError'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ArrowLeft, ArrowRight, Refresh } from '@element-plus/icons-vue'
+import { iconChevLeft, iconChevRight, iconRefresh } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import AuthoringProjectPrecheck from '@/components/authoring/AuthoringProjectPrecheck.vue'
 import AuthoringProjectSubmission from '@/components/authoring/AuthoringProjectSubmission.vue'
 import AuthoringPublishGuide from '@/components/authoring/AuthoringPublishGuide.vue'
@@ -249,6 +250,9 @@ import {
 } from '@/api/marketSubmissions'
 import { fetchMarketPluginVersions } from '@/api/market'
 import { useProjectErrorMessage } from '@/composables/useAuthoringProjects'
+const ChevLeftIcon = nekoElIcon(iconChevLeft)
+const ChevRightIcon = nekoElIcon(iconChevRight)
+const RefreshIcon = nekoElIcon(iconRefresh)
 
 const TAG_TYPES: Record<PublishStepState, 'success' | 'warning' | 'info' | 'danger'> = {
   done: 'success',

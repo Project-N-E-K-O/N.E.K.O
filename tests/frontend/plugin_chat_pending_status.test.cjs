@@ -9,7 +9,8 @@ const vm = require('node:vm');
 const fileRoot = path.resolve(__dirname, '..', '..');
 const PROJECT_ROOT = fs.existsSync(path.join(fileRoot, 'static')) ? fileRoot : process.cwd();
 const SOURCE_PATH = path.join(PROJECT_ROOT, 'static', 'app', 'app-chat-adapter.js');
-const source = fs.readFileSync(SOURCE_PATH, 'utf8');
+const { flatDomainScript } = require(path.join(PROJECT_ROOT, 'tests/helpers/flat-domain-source.cjs'));
+const source = flatDomainScript(SOURCE_PATH, { preserveSource: true });
 
 function sourceBetween(startMarker, endMarker) {
     const start = source.indexOf(startMarker);

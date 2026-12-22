@@ -141,8 +141,8 @@ def routes(store: Path, monkeypatch: pytest.MonkeyPatch):
     told: list[str | None] = []
     bumped: list[int] = []
 
-    async def _emit(lanlan_name=None):
-        told.append(lanlan_name)
+    async def _emit(character_name=None):
+        told.append(character_name)
 
     monkeypatch.setattr(srv, "_emit_agent_status_update", _emit)
     monkeypatch.setattr(srv, "_bump_state_revision", lambda: bumped.append(1))

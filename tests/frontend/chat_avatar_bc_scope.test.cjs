@@ -1,9 +1,11 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 const root = path.resolve(__dirname, '../..');
+const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
 const portraitA = 'data:image/png;base64,b3duZXI=';
 const injectedA = 'data:image/png;base64,cHJpb3I=';
 const wrong = 'data:image/png;base64,d3Jvbmc=';
@@ -116,8 +118,13 @@ function fixture(route, type, options = {}) {
         },
     });
     const load = name => vm.runInContext(readFileSync(path.join(root, name), 'utf8'), ctx, {filename: name});
-    load('static/app/app-interpage/bootstrap-resources-and-model-reload.js');
-    const i = window.__appInterpageParts;
+    const bootstrapMod = runMigratedPartInContext(
+        'static/app/app-interpage/bootstrap-resources-and-model-reload.js',
+        ctx,
+        { repoRoot: root }
+    );
+    const i = bootstrapMod.createInterpageRuntime();
+    bootstrapMod.initBootstrapResourcesAndModelReload(i);
     Object.assign(i, {
         isIcebreakerBridgeAction: () => false,
         isYuiGuideLifecycleStartAction: () => false,
@@ -128,14 +135,36 @@ function fixture(route, type, options = {}) {
         postYuiGuideMessageToChat(action, detail) { queue.push({from: route, to: '/chat', action, ...detail}); },
     });
     if (route === '/' || options.fromStorage) store.set('neko_avatar:A', JSON.stringify({dataUrl: portraitA, modelType: type, cacheKey: modelKey}));
-    load('static/app/app-chat-avatar.js');
+    vm.runInContext(flatDomainScript('static/app/app-chat-avatar.js'), ctx);
     if (options.realAvatarRelay) {
-        load('static/app/app-interpage/cross-window-broadcast-and-bridge.js');
-        load('static/app/app-interpage/composer-voice-sync.js');
+        const broadcastMod = runMigratedPartInContext(
+            'static/app/app-interpage/cross-window-broadcast-and-bridge.js',
+            ctx,
+            { repoRoot: root }
+        );
+        broadcastMod.initCrossWindowBroadcastAndBridge(i);
+        const composerMod = runMigratedPartInContext(
+            'static/app/app-interpage/composer-voice-sync.js',
+            ctx,
+            { repoRoot: root }
+        );
+        composerMod.initComposerVoiceSync(i);
     }
-    load('static/app/app-interpage/guide-message-relay.js');
-    load('static/app/app-character.js');
-    if (options.realAvatarRelay) load('static/app/app-interpage/listeners-and-api.js');
+    const relayMod = runMigratedPartInContext(
+        'static/app/app-interpage/guide-message-relay.js',
+        ctx,
+        { repoRoot: root }
+    );
+    relayMod.initGuideMessageRelay(i);
+    vm.runInContext(flatDomainScript('static/app/app-character.js'), ctx, { filename: 'app-character.js' });
+    if (options.realAvatarRelay) {
+        const listenersMod = runMigratedPartInContext(
+            'static/app/app-interpage/listeners-and-api.js',
+            ctx,
+            { repoRoot: root }
+        );
+        listenersMod.initListenersAndApi(i);
+    }
     window.appChatAvatar.init();
     const dataUrl = () => window.appChatAvatar.getModelAvatarDataUrl();
     const event = (data) => i.handleNekoBroadcastMessage({data});

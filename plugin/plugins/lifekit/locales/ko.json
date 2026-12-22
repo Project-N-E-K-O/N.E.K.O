@@ -32,16 +32,16 @@
     "99": "심한 우박을 동반한 뇌우"
   },
   "advice": {
-    "cold": "🧥 매우 춥습니다. 두꺼운 코트나 다운 재킷을 입으세요.",
-    "cool": "🧣 조금 쌀쌀합니다. 재킷을 가져오세요",
-    "mild": "👕 편안합니다. 가벼운 옷이나 긴 소매가 좋습니다.",
-    "hot": "☀️ 더워요 - 반바지와 티셔츠를 입고 가세요",
-    "rain": "🌂 비가 올 것으로 예상됩니다. 우산을 가져오세요",
-    "snow": "❄️ 눈이 올 것으로 예상됩니다. 미끄러운 도로를 조심하고 따뜻하게 지내세요",
-    "uv_extreme": "🧴 극한 UV — 자외선 차단제는 필수입니다",
-    "uv_high": "🕶️ 높은 자외선 — 자외선 차단제 권장",
-    "wind_strong": "💨 강한 바람 — 야외에서는 조심하세요",
-    "rain_forecast": "📅 비 예상 날짜: {dates}",
+    "cold": "매우 춥습니다. 두꺼운 코트나 다운 재킷을 입으세요.",
+    "cool": "조금 쌀쌀합니다. 재킷을 가져오세요",
+    "mild": "편안합니다. 가벼운 옷이나 긴 소매가 좋습니다.",
+    "hot": "더워요 - 반바지와 티셔츠를 입고 가세요",
+    "rain": "비가 올 것으로 예상됩니다. 우산을 가져오세요",
+    "snow": "눈이 올 것으로 예상됩니다. 미끄러운 도로를 조심하고 따뜻하게 지내세요",
+    "uv_extreme": "극한 UV — 자외선 차단제는 필수입니다",
+    "uv_high": "높은 자외선 — 자외선 차단제 권장",
+    "wind_strong": "강한 바람 — 야외에서는 조심하세요",
+    "rain_forecast": "비 예상 날짜: {dates}",
     "bring_umbrella": "우산을 챙기세요",
     "bring_sunscreen": "자외선 차단제를 바르세요"
   },
@@ -80,8 +80,8 @@
     "recommended": "추천",
     "no_destination": "목적지를 지정해주세요",
     "invalid_mode": "여행 모드 '{mode}'이(가) 잘못되었습니다. 허용됨: {valid}",
-    "mode_transit": "🚇 대중교통", "mode_walking": "🚶 도보", "mode_bicycling": "🚲 자전거", "mode_driving": "🚗 자동차",
-    "near_walk": "🚶 매우 가까우므로 도보를 권장합니다", "rain_transit": "🚇 비가 예상되므로 대중교통을 이용하세요", "good_bike": "🚲 거리와 날씨가 자전거 이동에 적합합니다", "transit_advice": "🚇 대중교통을 권장합니다", "step_take": "{line} 탑승", "step_walk": "{distance} 걷기", "route_unavailable": "현재 경로를 가져올 수 없습니다. 잠시 후 다시 시도해 주세요."
+    "mode_transit": "대중교통", "mode_walking": "도보", "mode_bicycling": "자전거", "mode_driving": "자동차",
+    "near_walk": "매우 가까우므로 도보를 권장합니다", "rain_transit": "비가 예상되므로 대중교통을 이용하세요", "good_bike": "거리와 날씨가 자전거 이동에 적합합니다", "transit_advice": "대중교통을 권장합니다", "step_take": "{line} 탑승", "step_walk": "{distance} 걷기", "route_unavailable": "현재 경로를 가져올 수 없습니다. 잠시 후 다시 시도해 주세요."
   },
   "nearby": {
     "no_query": "검색어를 입력해주세요. (예: 레스토랑, 카페, 공원)",
@@ -93,7 +93,7 @@
     "group_summary": "- {location}: {detail}",
     "ambiguity_suggestion": "결과는 후보 위치별로 그룹화되었습니다. 도시, 지역 또는 국가를 추가하면 정확도가 높아집니다.",
     "summary": "{location} 근처에서 {count} '{query}'을(를) 찾았습니다. {top}",
-    "rain_tip": "🌂 비가 내립니다. 실내 옵션을 고려하세요.",
+    "rain_tip": "비가 내립니다. 실내 옵션을 고려하세요.",
     "provider_unavailable": "지도 서비스를 일시적으로 사용할 수 없거나 응답 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요."
   },
   "tz_city": {
@@ -128,8 +128,8 @@
     "random_fail": "무작위 레시피를 가져오지 못했습니다. 나중에 다시 시도해 주세요.",
     "provider_unavailable": "레시피 서비스를 일시적으로 사용할 수 없습니다.",
     "found": "{count}개의 레시피를 찾았습니다: {names}",
-    "random_summary": "🎲 무작위 추천: {recipe}",
-    "entry_search_name": "레시피 검색", "entry_search_description": "요리를 일반 재료로 바꾸지 않고 요청한 요리나 재료를 검색합니다.", "entry_random_name": "무작위 레시피", "entry_random_description": "무작위 레시피를 추천합니다.", "ingredients": "재료", "instructions": "조리법", "today_try": "🎲 오늘의 추천: {recipe}", "action_food": "food_recommend cuisine={query} — find similar restaurants nearby", "action_market": "search_nearby request=nearby supermarket for ingredients place_intent=shopping preference_hints=[supermarket] — find a supermarket"
+    "random_summary": "무작위 추천: {recipe}",
+    "entry_search_name": "레시피 검색", "entry_search_description": "요리를 일반 재료로 바꾸지 않고 요청한 요리나 재료를 검색합니다.", "entry_random_name": "무작위 레시피", "entry_random_description": "무작위 레시피를 추천합니다.", "ingredients": "재료", "instructions": "조리법", "today_try": "오늘의 추천: {recipe}", "action_food": "food_recommend cuisine={query} — find similar restaurants nearby", "action_market": "search_nearby request=nearby supermarket for ingredients place_intent=shopping preference_hints=[supermarket] — find a supermarket"
   },
   "air_quality": {
     "fetch_failed": "{city}의 공기질 데이터를 가져오지 못했습니다.",
@@ -144,7 +144,7 @@
   },
   "locations": {"label_required": "위치 라벨을 입력하세요", "city_required": "도시를 입력하세요", "confirm_add": "{label} ({city}) 위치를 추가할까요?", "confirm_remove": "{label} 위치를 삭제할까요?", "confirm_default": "{label}을 기본 위치로 설정할까요?", "confirm": "확인", "cancel": "취소", "duplicate": "위치 라벨이 이미 있습니다: {label}", "not_found": "위치를 찾을 수 없습니다: {label}", "save_failed": "저장에 실패했습니다. 플러그인 저장소를 확인하세요.", "load_failed": "저장된 위치를 불러오지 못했습니다. 기존 데이터는 그대로 유지되었습니다.", "removed": "위치를 삭제했습니다: {label}", "default_set": "기본 위치를 설정했습니다: {label}"},
   "unit": {"unsupported": "지원하지 않는 단위: {unit}", "invalid_value": "잘못된 값", "same": "{value} {source} = {value} {target} (동일 단위)", "unsupported_pair": "지원하지 않는 변환: {source} → {target}"},
-  "date": {"target_required": "목표 날짜를 지정하세요", "invalid": "날짜를 해석할 수 없습니다: {value}", "future": "{event}까지 {days}일 남았습니다 ({date})", "today": "🎉 오늘은 {event}입니다!", "past": "{event}은(는) {days}일 전에 지났습니다 ({date})", "weeks": "약 {weeks}주 | {weekday}", "invalid_start": "시작 날짜를 해석할 수 없습니다: {value}", "invalid_end": "종료 날짜를 해석할 수 없습니다: {value}", "between": "{start} → {end}: {days}일", "years": "{value}년", "months": "{value}개월", "days": "{value}일", "holiday_alternatives": "{event} ({country} 기준, 다른 가능성: {alternatives})", "weekdays": ["월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일"]},
+  "date": {"target_required": "목표 날짜를 지정하세요", "invalid": "날짜를 해석할 수 없습니다: {value}", "future": "{event}까지 {days}일 남았습니다 ({date})", "today": "오늘은 {event}입니다!", "past": "{event}은(는) {days}일 전에 지났습니다 ({date})", "weeks": "약 {weeks}주 | {weekday}", "invalid_start": "시작 날짜를 해석할 수 없습니다: {value}", "invalid_end": "종료 날짜를 해석할 수 없습니다: {value}", "between": "{start} → {end}: {days}일", "years": "{value}년", "months": "{value}개월", "days": "{value}일", "holiday_alternatives": "{event} ({country} 기준, 다른 가능성: {alternatives})", "weekdays": ["월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일"]},
   "panel.title": "LifeKit",
   "panel.subtitle": "날씨, 경로, 주변 검색 및 기타 도구를 계속 사용하면서 기본 설정과 저장된 위치를 관리하세요.",
   "panel.config.title": "구성",
@@ -318,5 +318,5 @@
   "entries.daysBetween.description": "두 날짜 사이의 일수를 계산합니다.",
   "entries.unitConvert.name": "단위 변환",
   "entries.unitConvert.description": "길이, 무게, 온도, 부피, 면적 및 속도의 일반 단위를 변환합니다.",
-  "runtime": {"weather_details": "체감 {feels}°C | 습도 {humidity}% | 바람 {wind} km/h", "hourly_title": "시간별 예보", "more_hours": "시간", "currency_rate_suffix": " (환율 {rate}, {date})", "currency_rate_card": "환율: 1 {from_currency} = {rate} {to_currency} ({date})", "food_title": "{query} 추천", "food_scene": "🎯 {scene} 상황", "food_rain": "🌧️ 비 오는 날에는 따뜻한 음식이 좋습니다", "food_hot": "🌡️ {temp}°C로 덥습니다. 시원한 음식을 드셔 보세요", "food_cold": "🌡️ {temp}°C로 춥습니다. 따뜻한 음식을 드셔 보세요", "travel_title": "외출 조언"}
+  "runtime": {"weather_details": "체감 {feels}°C | 습도 {humidity}% | 바람 {wind} km/h", "hourly_title": "시간별 예보", "rain_chance": "강수 {percent}%", "more_hours": "시간", "currency_rate_suffix": " (환율 {rate}, {date})", "currency_rate_card": "환율: 1 {from_currency} = {rate} {to_currency} ({date})", "food_title": "{query} 추천", "food_scene": "{scene} 상황", "food_rain": "비 오는 날에는 따뜻한 음식이 좋습니다", "food_hot": "{temp}°C로 덥습니다. 시원한 음식을 드셔 보세요", "food_cold": "{temp}°C로 춥습니다. 따뜻한 음식을 드셔 보세요", "travel_title": "외출 조언"}
 }

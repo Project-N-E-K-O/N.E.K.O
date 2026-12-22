@@ -3,7 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const source = fs.readFileSync(path.resolve(__dirname, '../../static/app/app-ui/return-transitions.js'), 'utf8');
+const repoRoot = path.resolve(__dirname, '../..');
+const { readMigratedPartSource, runMigratedPartInContext } = require(path.join(repoRoot, 'static/app-part-test-utils.cjs'));
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 function harness(enabled = true) {
@@ -12,18 +13,19 @@ function harness(enabled = true) {
     const ready = new Promise(resolve => { prepare = resolve; });
     const targets = [];
     const window = Object.assign(new EventTarget(), {
-        appUi: {}, __appUiParts: { nekoModelCatTransitionToken: 0 },
+        appUi: {},
         innerWidth: 1920, innerHeight: 1080,
         nekoPetPowerSave: { isEnabled: () => enabled, prepareFormChange(target) { targets.push(target); return ready; } },
     });
-    const context = {
+    const context = vm.createContext({
         window, CustomEvent, document: { getElementById: id => elements.get(id) || null,
             querySelectorAll: () => [], createElement() { assert.fail('power-save form changes must not allocate a GIF overlay'); } },
         console, setTimeout, clearTimeout, requestAnimationFrame() { assert.fail('no entrance animation RAF'); },
         Image: class { constructor() { assert.fail('power-save mode must not decode the transition GIF'); } },
-    };
-    vm.runInNewContext(source, context);
-    const I = window.__appUiParts;
+    });
+    const rt = { nekoModelCatTransitionToken: 0, mod: {}, S: {} };
+    runMigratedPartInContext('static/app/app-ui/return-transitions.js', context, { repoRoot }).initReturnTransitions(rt);
+    const I = rt;
     I.getPendingModelViewportRestoreBounds = () => null;
     I.isNativeReturnBallViewportSize = () => false;
     function element(type) {
@@ -241,12 +243,15 @@ for (const throws of [true, false]) {
             if (throws) throw new Error('character config unavailable');
         };
         h.I.showLive2d = options => { fallbackOptions = options; };
-        const surface = fs.readFileSync(path.resolve(__dirname, '../../static/app/app-ui/surface-floating-controls.js'), 'utf8');
-        const from = surface.indexOf('// 使用 showCurrentModel() 做最终裁决');
-        const to = surface.indexOf('await I.settleReturnedModelBounds(', from);
+        const surface = readMigratedPartSource('static/app/app-ui/surface-floating-controls.js', {
+            repoRoot,
+            transpile: true,
+        });
+        const from = surface.indexOf('const returnEnterSequence = rt.modelReturnEnterSequence;');
+        const to = surface.indexOf('await rt.settleReturnedModelBounds(', from);
         assert.ok(from >= 0 && to > from);
         const display = vm.runInNewContext('(async () => {' + surface.slice(from, to) + '})', {
-            I: h.I, window: h.window, isCurrentReturn: () => true, console: { error() {} },
+            rt: h.I, window: h.window, isCurrentReturn: () => true, console: { error() {} },
         });
         const ready = display();
         await flush();

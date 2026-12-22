@@ -206,6 +206,10 @@ jobs:
         if: ${{ !cancelled() && steps.setup-python.outcome == 'success' }}
         run: python scripts/check_frontend_api_trailing_slash.py
 
+      - name: Verify WebSocket events and shared TypeScript types
+        if: ${{ !cancelled() && steps.setup-uv.outcome == 'success' && steps.setup-python.outcome == 'success' }}
+        run: uv run --no-project python scripts/check_ws_events.py
+
       - name: Enforce top-level module layering (no inversions, no cycles)
         # Top-level packages have a strict ordering — only higher layers may
         # depend on lower ones (config/steamworks → utils →

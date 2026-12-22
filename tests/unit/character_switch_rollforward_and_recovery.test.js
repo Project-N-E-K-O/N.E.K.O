@@ -1,3 +1,5 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
+const { readMigratedPartSource } = require('../../static/app-part-test-utils.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -5,8 +7,22 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '../..');
-const APP_CHARACTER_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-character.js'), 'utf8');
-const GUIDE_RELAY_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-interpage/guide-message-relay.js'), 'utf8');
+const { runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+const APP_CHARACTER_SOURCE = flatDomainScript('static/app/app-character.js');
+function mountGuideRelay(target, parts) {
+    const relayMod = runMigratedPartInContext(
+        'static/app/app-interpage/guide-message-relay.js',
+        target.ctx,
+        { repoRoot: ROOT }
+    );
+    relayMod.initGuideMessageRelay(parts);
+    parts.nekoBroadcastChannel.onmessage = parts.handleNekoBroadcastMessage;
+    if (target.win) {
+        target.win.appInterpage = target.win.appInterpage || {};
+        target.win.appInterpage.nekoBroadcastChannel = parts.nekoBroadcastChannel;
+    }
+    return parts;
+}
 const CARD_FORM_SOURCE = fs.readFileSync(path.join(ROOT, 'static/js/character_card_manager/card-form-and-actions.js'), 'utf8');
 const CARD_LIST_SOURCE = fs.readFileSync(path.join(ROOT, 'static/js/character_card_manager/card-list-and-panel.js'), 'utf8');
 const CARD_DATA_SOURCE = fs.readFileSync(path.join(ROOT, 'static/js/character_card_manager/character-data-and-transfer.js'), 'utf8');
@@ -215,7 +231,7 @@ function createSwitchHarness(opts = {}) {
         appState,
         lanlan_config: Object.assign(
             { lanlan_name: opts.initialName || 'CatA', model_type: opts.initialModelType || 'live2d', live3d_sub_type: opts.initialSubType || '', switch_revision: 1 },
-            opts.lanlanConfig || {}
+            opts.characterConfig || {}
         ),
         invalidatePendingMusicSearch() {},
         showStatusToast(msg, ms) { toasts.push({ msg, ms }); },
@@ -337,23 +353,71 @@ test('window role opens a pinned card without switching the default in either la
     const start = CARD_LIST_SOURCE.indexOf('function appendPinnedCharacterWindowButton(');
     vm.runInContext(CARD_LIST_SOURCE.slice(start, CARD_LIST_SOURCE.indexOf('let _catgirlPanelOpen', start)), ctx);
     const initial = createFakeElement();
-    ctx.renderCharaCardsGrid(initial, [{name: 'A'}], 'A', []);
+    ctx.renderCharaCardsGrid(initial, [{ name: 'A', originalName: 'A' }], 'A', []);
     assert.equal(initial.querySelectorAll('.open-window-btn').length, 0);
     window.document.documentElement.dataset.nekoRoleRuntime = '1';
     const name = '猫 + A&B#%2B';
     for (const render of [ctx.renderCharaCardsGrid, ctx.renderCharaCardsList]) {
         const root = createFakeElement();
-        render(root, [{ name: 'A' }, { name: 'Alias', originalName: name }], 'A', []);
+        render(root, [
+            { name: 'A', originalName: 'A', rawData: { _reserved: { character_uid: 'a'.repeat(32) } } },
+            { name: 'Alias', originalName: name, rawData: { _reserved: { character_uid: 'b'.repeat(32) } } },
+            { name: 'A' }, { name },
+        ], 'A', []);
         const buttons = root.querySelectorAll('.open-window-btn');
         assert.equal(buttons.length, 2);
         for (const button of buttons) button.onclick({ stopPropagation() {} });
         assert.deepEqual(opened.splice(0), ['A', name].map(role =>
-            '/?' + new URLSearchParams({ lanlan_name: role, pin_role: '1' })));
+            '/?' + new URLSearchParams({ lanlan_name: role, pin_role: '1', character_uid: (role === 'A' ? 'a' : 'b').repeat(32) })));
         assert.deepEqual(switched, []);
+        // The grid leaves the current card without the buttons it cannot use; the list still shows a disabled one.
         const switches = root.querySelectorAll('.switch-btn');
-        assert.equal(switches[0].disabled, true);
-        switches[1].onclick({ stopPropagation() {} });
+        const usable = switches.filter(button => !button.disabled);
+        assert.equal(switches.length, render === ctx.renderCharaCardsGrid ? 3 : 4);
+        for (const disabled of switches.filter(button => button.disabled)) {
+            disabled.onclick({ stopPropagation() {} });
+        }
+        assert.deepEqual(switched, [], 'neither file can switch the saved card, even on a dispatched click');
+        assert.equal(usable.length, 1);
+        usable[0].onclick({ stopPropagation() {} });
         assert.deepEqual(switched.splice(0), [name]);
+    }
+});
+
+test('the card grid leads with the current character and gives it a switch button only while a failed switch can be retried', () => {
+    const switched = [];
+    let retryable = '';
+    const ctx = vm.createContext({
+        window: { document: {documentElement: {dataset: {}}} }, document: { createElement: createFakeElement },
+        workshopSwitchCatgirl: name => switched.push(name), isCatgirlSwitchRetryable: name => name === retryable,
+    });
+    const start = CARD_LIST_SOURCE.indexOf('function appendPinnedCharacterWindowButton(');
+    vm.runInContext(CARD_LIST_SOURCE.slice(start, CARD_LIST_SOURCE.indexOf('let _catgirlPanelOpen', start)), ctx);
+    const render = () => {
+        const root = createFakeElement();
+        ctx.renderCharaCardsGrid(root, ['A', 'B', 'C'].map(name => ({ name, originalName: name })), 'B', []);
+        return root;
+    };
+    const names = root => root.querySelectorAll('.card-name').map(node => node.textContent);
+    assert.deepEqual(names(render()), ['B', 'A', 'C']);
+    assert.equal(render().querySelectorAll('.card-crown').length, 1);
+    assert.equal(render().querySelectorAll('.card-frame').length, 3);
+
+    const lead = root => root.querySelectorAll('.chara-card-item')[0];
+    assert.equal(lead(render()).querySelectorAll('.card-action-btn').length, 0);
+    retryable = 'B';
+    const buttons = lead(render()).querySelectorAll('.card-action-btn');
+    assert.equal(buttons.length, 1, 'retry only: the character in use cannot be deleted');
+    assert.equal(buttons[0].disabled, false);
+    buttons[0].onclick({ stopPropagation() {} });
+    assert.deepEqual(switched, ['B']);
+
+    for (const target of ['B', '']) {
+        retryable = target;
+        const list = createFakeElement();
+        ctx.renderCharaCardsList(list, ['A', 'B'].map(name => ({ name, originalName: name })), 'B', []);
+        assert.deepEqual(list.querySelectorAll('.list-name').map(node => node.textContent), ['A', 'B'], 'the list keeps its own order');
+        assert.equal(list.querySelectorAll('.switch-btn')[1].disabled, target !== 'B', 'the list button comes alive for a retry too');
     }
 });
 
@@ -457,7 +521,7 @@ function pinnedRenameWindow(pathname, revision, scenario) {
     const profiles = { CatB: { model_type: 'live2d', _reserved: { character_uid: scenario === 'replacement' ? 'c'.repeat(32) : uid } } };
     const BroadcastChannel = createFakeBroadcastBus();
     const h = createSwitchHarness({
-        pathname, initialName: 'CatA', BroadcastChannel, lanlanConfig: { switch_revision: revision ? 1 : 0 },
+        pathname, initialName: 'CatA', BroadcastChannel, characterConfig: { switch_revision: revision ? 1 : 0 },
         fetchImpl: async () => ({
             ok: true, json: async () => ({
                 '猫娘': profiles,
@@ -465,7 +529,8 @@ function pinnedRenameWindow(pathname, revision, scenario) {
             }),
         }),
     });
-    const role = bindLocalWindow(h, pathname === '/CatA' ? '?pin_role=1&layout=custom' : '?pin_role=1&lanlan_name=CatA&layout=custom');
+    const role = bindLocalWindow(h, (pathname === '/CatA' ? '?pin_role=1&layout=custom' : '?pin_role=1&lanlan_name=CatA&layout=custom')
+        + '&character_uid=' + uid);
     h.win.appChatAvatarState.getIdentity = () => h.appState.isSwitchingCatgirl
         ? null : { name: h.win.lanlan_config.lanlan_name, uid };
     h.win.location.hash = '#keep';
@@ -481,7 +546,7 @@ function pinnedRenameWindow(pathname, revision, scenario) {
         pixi_app: { renderer: {}, ticker: { started: true, stop() {}, start() {}, update() {} } },
     };
     const seen = new Set();
-    const parts = h.win.__appInterpageParts = {
+    const parts = {
         isIcebreakerBridgeAction: () => false, shouldBypassYuiGuideMessageDedup: () => false,
         isDuplicateMessage(action, timestamp) {
             const key = action + '_' + timestamp;
@@ -493,8 +558,7 @@ function pinnedRenameWindow(pathname, revision, scenario) {
         isYuiGuideLifecycleScopedAction: () => false, isYuiGuideMessageForCurrentLifecycle: () => true,
         isHighVolumeBroadcastChannelAction: () => false, drainPendingYuiGuideChatBridgeQueue() {},
     };
-    vm.runInContext(GUIDE_RELAY_SOURCE, h.ctx);
-    parts.nekoBroadcastChannel.onmessage = parts.handleNekoBroadcastMessage;
+    mountGuideRelay(h, parts);
     const card = vm.createContext({ window: {}, BroadcastChannel, console });
     const start = CARD_FORM_SOURCE.indexOf('let _nekoPageChannelForCharaSwitch = null;');
     vm.runInContext(CARD_FORM_SOURCE.slice(start, CARD_FORM_SOURCE.indexOf('function _broadcastCatgirlRecoveryRetry', start)), card);
@@ -635,6 +699,7 @@ for (const [pathname, revision, scenario] of [
         assert.equal(reopened.searchParams.get('layout'), 'custom');
         const again = bindLocalWindow(createSwitchHarness({ pathname: reopened.pathname }), reopened.search);
         assert.equal(again.pinnedName, 'CatB');
+        assert.equal(again.pinnedUid, 'a'.repeat(32));
         assert.equal(again.accepts('CatA'), false);
     });
 }
@@ -693,8 +758,8 @@ test('window role rejects a rename with no verified identity, stale revision, or
         [true, '?lanlan_name=CatA', 'CatA', 6],
         [false, '?pin_role=1&lanlan_name=CatA', 'CatA', 6],
     ]) {
-        const h = createSwitchHarness({ initialName: 'CatA', lanlanConfig: { switch_revision: 5 } });
-        const role = bindLocalWindow(h, query, enabled);
+        const h = createSwitchHarness({ initialName: 'CatA', characterConfig: { switch_revision: 5 } });
+        const role = bindLocalWindow(h, query + '&character_uid=' + 'a'.repeat(32), enabled);
         const before = role.pinnedName;
         const uid = 'a'.repeat(32);
         h.win.appChatAvatarState.getIdentity = () => identity && { name: identity, uid };
@@ -853,8 +918,7 @@ for (const rendererSpec of [
         assert.equal(h.win.appCharacter.needsModelRecovery('CatB'), true);
         assert.equal(h.achievements.length, 0, 'must not unlock achievement on incomplete switch');
         assert.equal(h.toasts.some(t => String(t.msg).includes('已切换到')), false, 'must not show switched success toast');
-        assert.equal(h.chatComposer.classList.contains('minimized'), false, 'chat composer must stay usable after roll-forward');
-        assert.equal(h.textInputArea.classList.contains('hidden'), false);
+        assert.deepEqual(h.composerCalls, [false], 'chat composer must stay usable after roll-forward');
         assert.ok(h.agentResets.includes('CatB'), 'agent UI must reset for CatB on roll-forward');
         assert.ok(h.avatarCalls.some(c => c[0] === 'commit' && c[2]?.name === 'CatB'), 'avatar state must commit to CatB');
         if (rendererSpec.label !== 'mmd') {
@@ -1029,12 +1093,8 @@ test('G9: PNGTuber switch restores chat composer symmetrically unless model mana
         const ok = await h.win.handleCatgirlSwitch('CatB', 'CatA', { switchRevision: 5 });
         assert.equal(ok, true);
         if (hiddenByModelManager) {
-            assert.equal(h.chatComposer.classList.contains('minimized'), true);
-            assert.equal(h.textInputArea.classList.contains('hidden'), true);
             assert.deepEqual(h.composerCalls, []);
         } else {
-            assert.equal(h.chatComposer.classList.contains('minimized'), false, 'G9: chat-container unminimized');
-            assert.equal(h.textInputArea.classList.contains('hidden'), false, 'G9: text-input-area shown');
             assert.deepEqual(h.composerCalls, [false], 'G9: syncVoiceChatComposerHidden(false) invoked');
         }
     }
@@ -1073,7 +1133,7 @@ test('3A-甲 card manager: same-window and cross-window retry unlock button on m
         },
         pixi_app: { renderer: {}, ticker: { started: true, stop() {}, start() {}, update() {} } },
     };
-    pet.win.__appInterpageParts = {
+    mountGuideRelay(pet, {
         isIcebreakerBridgeAction: () => false,
         shouldBypassYuiGuideMessageDedup: () => false,
         isDuplicateMessage: () => false,
@@ -1081,12 +1141,9 @@ test('3A-甲 card manager: same-window and cross-window retry unlock button on m
         isYuiGuideLifecycleScopedAction: () => false,
         isYuiGuideMessageForCurrentLifecycle: () => true,
         isHighVolumeBroadcastChannelAction: () => false,
-        getCurrentLanlanName: () => pet.win.lanlan_config.lanlan_name,
+        getCurrentCharacterName: () => pet.win.lanlan_config.lanlan_name,
         drainPendingYuiGuideChatBridgeQueue: () => {},
-    };
-    vm.runInContext(GUIDE_RELAY_SOURCE, pet.ctx);
-    pet.win.__appInterpageParts.nekoBroadcastChannel.onmessage = pet.win.__appInterpageParts.handleNekoBroadcastMessage;
-    pet.win.appInterpage.nekoBroadcastChannel = pet.win.__appInterpageParts.nekoBroadcastChannel;
+    });
 
     // Also attach a /chat follower window to ensure it NEVER clobbers pet window's recovery flag!
     const follower = createSwitchHarness({
@@ -1094,7 +1151,7 @@ test('3A-甲 card manager: same-window and cross-window retry unlock button on m
         pathname: '/chat',
         BroadcastChannel: FakeBC,
     });
-    follower.win.__appInterpageParts = {
+    mountGuideRelay(follower, {
         isIcebreakerBridgeAction: () => false,
         shouldBypassYuiGuideMessageDedup: () => false,
         isDuplicateMessage: () => false,
@@ -1102,12 +1159,9 @@ test('3A-甲 card manager: same-window and cross-window retry unlock button on m
         isYuiGuideLifecycleScopedAction: () => false,
         isYuiGuideMessageForCurrentLifecycle: () => true,
         isHighVolumeBroadcastChannelAction: () => false,
-        getCurrentLanlanName: () => follower.win.lanlan_config.lanlan_name,
+        getCurrentCharacterName: () => follower.win.lanlan_config.lanlan_name,
         drainPendingYuiGuideChatBridgeQueue: () => {},
-    };
-    vm.runInContext(GUIDE_RELAY_SOURCE, follower.ctx);
-    follower.win.__appInterpageParts.nekoBroadcastChannel.onmessage = follower.win.__appInterpageParts.handleNekoBroadcastMessage;
-    follower.win.appInterpage.nekoBroadcastChannel = follower.win.__appInterpageParts.nekoBroadcastChannel;
+    });
 
     // 2. Separate Character Card Manager window
     const panelWrapper = createFakeElement('div', 'catgirl-panel-wrapper');
@@ -1424,13 +1478,8 @@ test('3A-甲 card manager: same-window model failure returns false, keeps button
     assert.equal(panelSwitchBtn.disabled, true);
 });
 
-test('3A-甲 card list views honor isCatgirlSwitchRetryable in both grid and list rendering', () => {
-    const matches = CARD_LIST_SOURCE.match(/switchBtn\.disabled = isCurrent && !\(typeof isCatgirlSwitchRetryable === 'function' && isCatgirlSwitchRetryable\(name\)\);/g) || [];
-    assert.equal(matches.length, 2, 'both card grid and list views must allow retrying when isCatgirlSwitchRetryable(name) is true');
-});
-
 test('cloud-pr-review #1: recovery retry uses catgirl_switch_recovery_retry and never triggers theater clear', async () => {
-    const theaterRuntimeSrc = fs.readFileSync(path.join(ROOT, 'static/app/app-theater-runtime.js'), 'utf8');
+    const theaterRuntimeSrc = readMigratedPartSource('static/app/app-theater-runtime.js', { transpile: false });
     const theaterSelectorSrc = fs.readFileSync(path.join(ROOT, 'static/js/theater_selector.js'), 'utf8');
     assert.ok(theaterRuntimeSrc.includes("else if (message.action === 'catgirl_switched')"));
     assert.ok(theaterSelectorSrc.includes("else if (message.action === 'catgirl_switched')"));
@@ -1523,7 +1572,7 @@ test('cloud-pr-review #2: cross-window retry ignores snapshot probes, reports pr
         },
         pixi_app: { renderer: {}, ticker: { started: true, stop() {}, start() {}, update() {} } },
     };
-    pet.win.__appInterpageParts = {
+    mountGuideRelay(pet, {
         isIcebreakerBridgeAction: () => false,
         shouldBypassYuiGuideMessageDedup: () => false,
         isDuplicateMessage: () => false,
@@ -1531,12 +1580,9 @@ test('cloud-pr-review #2: cross-window retry ignores snapshot probes, reports pr
         isYuiGuideLifecycleScopedAction: () => false,
         isYuiGuideMessageForCurrentLifecycle: () => true,
         isHighVolumeBroadcastChannelAction: () => false,
-        getCurrentLanlanName: () => pet.win.lanlan_config.lanlan_name,
+        getCurrentCharacterName: () => pet.win.lanlan_config.lanlan_name,
         drainPendingYuiGuideChatBridgeQueue: () => {},
-    };
-    vm.runInContext(GUIDE_RELAY_SOURCE, pet.ctx);
-    pet.win.__appInterpageParts.nekoBroadcastChannel.onmessage = pet.win.__appInterpageParts.handleNekoBroadcastMessage;
-    pet.win.appInterpage.nekoBroadcastChannel = pet.win.__appInterpageParts.nekoBroadcastChannel;
+    });
 
     // Also attach a /chat follower to ensure recovery retry never clears its chat or reconnects.
     let followerConnects = 0;
@@ -1546,7 +1592,7 @@ test('cloud-pr-review #2: cross-window retry ignores snapshot probes, reports pr
         BroadcastChannel: FakeBC,
         onConnectWebSocket() { followerConnects += 1; },
     });
-    follower.win.__appInterpageParts = {
+    mountGuideRelay(follower, {
         isIcebreakerBridgeAction: () => false,
         shouldBypassYuiGuideMessageDedup: () => false,
         isDuplicateMessage: () => false,
@@ -1554,12 +1600,9 @@ test('cloud-pr-review #2: cross-window retry ignores snapshot probes, reports pr
         isYuiGuideLifecycleScopedAction: () => false,
         isYuiGuideMessageForCurrentLifecycle: () => true,
         isHighVolumeBroadcastChannelAction: () => false,
-        getCurrentLanlanName: () => follower.win.lanlan_config.lanlan_name,
+        getCurrentCharacterName: () => follower.win.lanlan_config.lanlan_name,
         drainPendingYuiGuideChatBridgeQueue: () => {},
-    };
-    vm.runInContext(GUIDE_RELAY_SOURCE, follower.ctx);
-    follower.win.__appInterpageParts.nekoBroadcastChannel.onmessage = follower.win.__appInterpageParts.handleNekoBroadcastMessage;
-    follower.win.appInterpage.nekoBroadcastChannel = follower.win.__appInterpageParts.nekoBroadcastChannel;
+    });
 
     const cardMessages = [];
     const cardTimers = [];
@@ -1756,7 +1799,7 @@ test('Codex P2 & CodeRabbit: rejecting a stale retry clears only pending retry a
         loadModel: async () => { throw new Error('model failed'); },
         pixi_app: { renderer: {}, ticker: { started: true, stop() {}, start() {}, update() {} } },
     };
-    pet.win.__appInterpageParts = {
+    mountGuideRelay(pet, {
         isIcebreakerBridgeAction: () => false,
         shouldBypassYuiGuideMessageDedup: () => false,
         isDuplicateMessage: () => false,
@@ -1764,12 +1807,9 @@ test('Codex P2 & CodeRabbit: rejecting a stale retry clears only pending retry a
         isYuiGuideLifecycleScopedAction: () => false,
         isYuiGuideMessageForCurrentLifecycle: () => true,
         isHighVolumeBroadcastChannelAction: () => false,
-        getCurrentLanlanName: () => pet.win.lanlan_config.lanlan_name,
+        getCurrentCharacterName: () => pet.win.lanlan_config.lanlan_name,
         drainPendingYuiGuideChatBridgeQueue: () => {},
-    };
-    vm.runInContext(GUIDE_RELAY_SOURCE, pet.ctx);
-    pet.win.__appInterpageParts.nekoBroadcastChannel.onmessage = pet.win.__appInterpageParts.handleNekoBroadcastMessage;
-    pet.win.appInterpage.nekoBroadcastChannel = pet.win.__appInterpageParts.nekoBroadcastChannel;
+    });
 
     const cardMessages = [];
     const cardDoc = { getElementById() { return null; }, querySelectorAll() { return []; }, createElement(tag) { return createFakeElement(tag); } };

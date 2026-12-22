@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-from pathlib import Path
 from queue import Queue
 from threading import Thread
 from unittest.mock import AsyncMock, Mock
@@ -10,10 +9,11 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from tests.support.frontend_harness import run_settings_node_harness
+from tests.support.websocket_source_harness import read_websocket_js
 
 
 def test_lifecycle_sender_records_only_code_sites_and_preserves_handshake():
-    source = Path("static/app/app-websocket.js").read_text(encoding="utf-8")
+    source = read_websocket_js()
     start = source.index("function attachStartSessionHandshake(ws)")
     end = source.index("function connectWebSocket()", start)
     script = r"""
@@ -25,7 +25,7 @@ const context = vm.createContext({ ws, S: {
     settingsHydrated: true, independentAsrAuthoritative: true,
     independentAsrEnabled: true
 } });
-vm.runInContext(SOURCE, context, {filename: 'http://localhost/static/app/app-websocket.js'});
+vm.runInContext(SOURCE, context, {filename: 'http://localhost/static/dist/app-shell/neko-chat-shell.iife.js?v=123'});
 vm.runInContext('attachStartSessionHandshake(ws)', context);
 for (const action of ['start_session', 'pause_session', 'end_session']) {
     context.payload = JSON.stringify({action, input_type: 'audio'});
@@ -34,6 +34,7 @@ for (const action of ['start_session', 'pause_session', 'end_session']) {
     const sent = JSON.parse(frames.at(-1));
     assert.equal(sent.action, action);
     assert.equal(sent.input_type, 'audio');
+    assert.match(sent.lifecycle_trace, /app-chat-shell\.js:\d+:\d+/);
     assert.match(sent.lifecycle_trace, /app-buttons\.js:\d+:\d+/);
     assert.match(sent.lifecycle_trace, /^app-[a-z-]+\.js:\d+:\d+(;app-[a-z-]+\.js:\d+:\d+){0,3}$/);
     assert.equal(sent.lifecycle_trace.includes('localhost'), false);

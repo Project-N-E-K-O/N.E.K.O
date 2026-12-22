@@ -149,7 +149,7 @@ class _FakeDialogueRuntime:
                 self.on_event({"type": "tool_start", "session_id": session_id, "tool_name": tool_name})
                 gw = self._gateway_by_session.get(session_id)
                 if gw is not None:
-                    import httpx
+                    import httpx2 as httpx
 
                     async with httpx.AsyncClient(trust_env=False, proxy=None) as client:
                         resp = await client.post(
@@ -378,7 +378,7 @@ async def test_channel_bindings_1_to_1_crud_and_sync_mirrors(tmp_path: Path) -> 
         # Schema version bumped to 20 and UNIQUE constraint enforced at SQLite level.
         conn = sqlite3.connect(tmp_path / "ledger.db")
         try:
-            assert conn.execute("PRAGMA user_version").fetchone()[0] == 20
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 21
             with pytest.raises(sqlite3.IntegrityError):
                 conn.execute(
                     "INSERT INTO channel_bindings "
@@ -928,7 +928,7 @@ async def test_end_to_end_messenger_real_runtime_gateway_and_proactive_payload(
             output_format_section="",
         )
         payload1 = build_messenger_turn_payload(
-            lanlan_name="Xiao8",
+            character_name="Xiao8",
             master_name="User",
             proactive_lang="en",
             full_locale="en-US",

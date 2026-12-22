@@ -591,9 +591,15 @@ async def test_delete_rollback_at_launch_keeps_an_older_tombstone_of_the_same_na
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_delete_killed_after_roster_write_is_completed_at_launch(stage):
+    from utils.config_manager.reserved_schema import ensure_character_uids, get_character_uid
+
     cm, crud = stage.cm, stage.crud
     _add_character(cm, "Keep")
     _add_character(cm, "Gone")
+    roster = cm.load_characters()
+    ensure_character_uids(roster["猫娘"])
+    uid = get_character_uid(roster["猫娘"]["Gone"])
+    cm.save_characters(roster, bypass_write_fence=True)
 
     async def killed(_name):
         raise _ProcessKilled
@@ -603,7 +609,13 @@ async def test_delete_killed_after_roster_write_is_completed_at_launch(stage):
     assert "Gone" not in _roster_on_disk(cm)["猫娘"]
     assert _journal(cm)["step"] == "config_saved"
 
-    reports = recover_pending_character_operations(cm)
+    sync_dir = Path(cm.app_docs_dir) / "chat_sync"
+    sync_dir.mkdir(exist_ok=True)
+    (sync_dir / "state.sqlite3").touch()
+    assert _journal(cm)["character_uid"] == uid
+    with patch("services.chat_sync.runtime.notify_local_character_deleted") as notify:
+        reports = recover_pending_character_operations(cm)
+        notify.assert_awaited_once_with(cm, uid)
 
     assert [report["outcome"] for report in reports] == ["completed"]
     assert "Gone" not in _roster_on_disk(cm)["猫娘"]

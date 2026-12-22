@@ -5,12 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit.test_visit_chat_assembly_node import (
-    CHAT_PATH,
-    HARNESS,
-    PACER_PATH,
-    RELAY_SAMPLES,
-)
+from tests.helpers.flat_domain_source import flat_domain_source
+from tests.unit.test_visit_chat_assembly_node import CHAT_PRELUDE
 from tests.unit.test_visit_peer_crop_node import _BRIDGE_JS
 from tests.unit.test_voice_start_failure_static import _js_function_block, _mic_button_start_flow
 from tests.visit_js_harness import BRIDGE_FILES, run_visit_js
@@ -22,15 +18,9 @@ CAPTURE = ROOT / "static/app/app-audio-capture.js"
 
 
 def _prelude():
-    chat = (
-        HARNESS.split("const report = {};", 1)[0]
-        .replace("__CHAT_PATH__", json.dumps(str(CHAT_PATH)))
-        .replace("__PACER_PATH__", json.dumps(str(PACER_PATH)))
-        .replace("__RELAY_SAMPLES__", json.dumps(RELAY_SAMPLES))
-    )
-    click = _mic_button_start_flow(BUTTONS.read_text(encoding="utf-8"))
-    capture = "async " + _js_function_block(CAPTURE.read_text(encoding="utf-8"), "startMicCapture")
-    return _BRIDGE_JS + "\nfunction makeChatHarness() {\n" + chat + "\nreturn createHarness();\n}\n" + f"""
+    click = _mic_button_start_flow(flat_domain_source(BUTTONS))
+    capture = "async " + _js_function_block(flat_domain_source(CAPTURE), "startMicCapture")
+    return _BRIDGE_JS + "\nfunction makeChatHarness() {\n" + CHAT_PRELUDE + "\nreturn createHarness();\n}\n" + f"""
 const MIC_CLICK = {json.dumps(click)};
 const MIC_CAPTURE = {json.dumps(capture)};
 const DISPLAY_RELAY = {json.dumps(str(DISPLAY_RELAY))};
@@ -38,9 +28,14 @@ function installMic(ctx) {{
   const toasts = [];
   ctx.S = {{ isRecording: false, isTextSessionActive: true, voiceStartPending: false }};
   ctx.mod = {{}};
-  ctx.micButton = {{
-    disabled: false,
-    classList: {{ contains: () => false, add() {{ throw Error('ordinary voice start reached'); }} }},
+  let micDisabled = false;
+  ctx.nekoSessionControl = {{
+    isMicDisabled: () => micDisabled,
+    isMicActive: () => false,
+    setMicState(patch) {{
+      if (patch && typeof patch.disabled === 'boolean') micDisabled = patch.disabled;
+      if (patch && patch.active) throw Error('ordinary voice start reached');
+    }},
   }};
   ctx.showStatusToast = text => toasts.push(text);
   ctx.t = key => key;
@@ -74,7 +69,7 @@ def test_single_window_invitation_blocks_click_and_capture_until_input_is_return
           }}
         }}
         const intact = ctx.S.isTextSessionActive && !ctx.S.voiceStartPending && !ctx.isMicStarting
-          && !ctx.micButton.disabled && chat.sent.length === 0;
+          && !ctx.nekoSessionControl.isMicDisabled() && chat.sent.length === 0;
         chat.state('ending');
         const ending = await clickMic(ctx);
         chat.state('ended');

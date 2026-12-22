@@ -175,6 +175,10 @@ class RuntimeCore:
     def session_ids(self) -> list[str]:
         return list(self._sessions)
 
+    def opened(self, session_id: str) -> TaskAgentSession | None:
+        """Return a session that is open here, None for any other."""
+        return self._sessions.get(session_id)
+
     @property
     def idle(self) -> bool:
         """True when no session is being created or closed, runs, or has a running job."""
@@ -609,6 +613,26 @@ class RuntimeCore:
             self._shutdowns -= 1
 
 
+class LiveView:
+    """What a host in the same process may look up of a session that is open; it changes nothing."""
+
+    def __init__(self, session: TaskAgentSession) -> None:
+        self._session = session
+
+    def background_activity(self) -> bool:
+        """Whether a job or a monitor of it is at work, or about to wake it."""
+        jobs, monitors = self._session.jobs, self._session.monitors
+        return bool(jobs.running() or jobs.waking() or monitors.active_monitors() or monitors.waking())
+
+    def answers_aside(self) -> bool:
+        """Whether a question beside its conversation is being answered (``ask_ephemeral``)."""
+        return bool(self._session._ephemeral_tasks)
+
+    async def context_breakdown(self) -> dict[str, Any]:
+        """Return what its context holds now, by part, as its next request would send it."""
+        return await self._session.context_breakdown()
+
+
 class InProcessRuntime:
     """``AgentRuntime`` running in the caller's process, on the caller's loop."""
 
@@ -624,6 +648,11 @@ class InProcessRuntime:
     @property
     def core(self) -> RuntimeCore:
         return self._core
+
+    def live_view(self, session_id: str) -> LiveView | None:
+        """Return a read-only look into a session that is open here, None for any other."""
+        session = self._core.opened(session_id)
+        return LiveView(session) if session is not None else None
 
     async def start(self, spec: protocol.TaskAgentSpec) -> None:
         await self._core.handle(protocol.StartCommand(spec=spec))

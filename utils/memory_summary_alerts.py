@@ -633,7 +633,7 @@ def classify_summary_exception(exc: BaseException) -> str:
         if isinstance(exc, (TimeoutError, asyncio.TimeoutError, ConnectionError)):
             return REASON_RATE_LIMIT_OR_NETWORK
         try:
-            import httpx
+            import httpx2 as httpx
 
             if isinstance(exc, (httpx.InvalidURL, httpx.UnsupportedProtocol)):
                 return REASON_MODEL_OR_ENDPOINT
@@ -1434,7 +1434,7 @@ def reconcile_config_signature(
 
 
 def record_summary_failure(
-    lanlan_name: str,
+    character_name: str,
     reason: str,
     *,
     entered_dead_letter: bool = False,
@@ -1477,7 +1477,7 @@ def record_summary_failure(
                 if not _state.config_signature and req_sig:
                     _set_config_signature_locked(req_sig)
                 emit_payload = _record_summary_failure_body_locked(
-                    lanlan_name,
+                    character_name,
                     normalized,
                     entered_dead_letter=entered_dead_letter,
                     now_iso=now_iso,
@@ -1500,7 +1500,7 @@ def record_summary_failure(
                 if not _state.config_signature and req_sig:
                     _set_config_signature_locked(req_sig)
                 emit_payload = _record_summary_failure_body_locked(
-                    lanlan_name,
+                    character_name,
                     normalized,
                     entered_dead_letter=entered_dead_letter,
                     now_iso=now_iso,
@@ -1511,7 +1511,7 @@ def record_summary_failure(
             if not _state.config_signature and req_sig:
                 _set_config_signature_locked(req_sig)
             emit_payload = _record_summary_failure_body_locked(
-                lanlan_name,
+                character_name,
                 normalized,
                 entered_dead_letter=entered_dead_letter,
                 now_iso=now_iso,
@@ -1527,7 +1527,7 @@ def record_summary_failure(
 
 
 def _record_summary_failure_body_locked(
-    lanlan_name: str,
+    character_name: str,
     normalized: str,
     *,
     entered_dead_letter: bool,
@@ -1539,10 +1539,10 @@ def _record_summary_failure_body_locked(
     if _state.first_error_at is None:
         _state.first_error_at = now_iso
     _state.last_error_at = now_iso
-    if lanlan_name:
-        _state.affected_characters.add(str(lanlan_name))
-    if entered_dead_letter and lanlan_name:
-        _state.dead_letter_characters.add(str(lanlan_name))
+    if character_name:
+        _state.affected_characters.add(str(character_name))
+    if entered_dead_letter and character_name:
+        _state.dead_letter_characters.add(str(character_name))
 
     alert_code: Optional[str] = None
     if normalized in NON_RETRYABLE_REASONS:
@@ -1565,7 +1565,7 @@ def _record_summary_failure_body_locked(
 
 
 def record_hard_cap_trimmed(
-    lanlan_name: str,
+    character_name: str,
     *,
     dropped_count: int = 0,
     config_signature: str = "",
@@ -1585,8 +1585,8 @@ def record_hard_cap_trimmed(
         is_stale_sig = bool(sig and _state.config_signature and sig != _state.config_signature)
         historical_only = is_stale_sig or bool(source_unknown)
         _state.hard_cap_trimmed_at = now_iso
-        if lanlan_name and not historical_only:
-            _state.affected_characters.add(str(lanlan_name))
+        if character_name and not historical_only:
+            _state.affected_characters.add(str(character_name))
         reason_key = "" if historical_only else (_state.reason or "")
         details: dict[str, Any] = {}
         if reason_key:

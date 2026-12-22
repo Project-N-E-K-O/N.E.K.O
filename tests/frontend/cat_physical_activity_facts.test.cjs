@@ -5,14 +5,23 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const projectRoot = path.resolve(__dirname, '..', '..');
+const { readMigratedPartSource } = require(path.join(projectRoot, 'static/app-part-test-utils.cjs'));
+const { readAvatarPartSource } = require('./_avatar_base_vm_helper.cjs');
 const nativeDragPath = path.join(projectRoot, 'static/app/app-ui/return-window-drag.js');
-const manualDragPath = path.join(projectRoot, 'static/avatar/avatar-ui-buttons/methods-return.js');
-const journeyPath = path.join(projectRoot, 'static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js');
+const manualDragPath = 'methods-return.js';
+const journeyPath = 'idle-journey-and-presentation.js';
 const vrmDragPath = path.join(projectRoot, 'static/vrm/vrm-ui-buttons.js');
-const playgroundPath = path.join(projectRoot, 'static/avatar/avatar-ui-buttons/idle-playground.js');
+const playgroundPath = 'idle-playground.js';
 
 function sourceBetween(filePath, startMarker, endMarker) {
-  const source = fs.readFileSync(filePath, 'utf8');
+  let source;
+  if (filePath === nativeDragPath) {
+    source = readMigratedPartSource('static/app/app-ui/return-window-drag.js', { repoRoot: projectRoot, transpile: true });
+  } else if (filePath === vrmDragPath) {
+    source = fs.readFileSync(filePath, 'utf8');
+  } else {
+    source = readAvatarPartSource(filePath);
+  }
   const start = source.indexOf(startMarker);
   const end = source.indexOf(endMarker, start);
   assert.ok(start >= 0 && end > start, `${path.basename(filePath)} helper slice not found`);
@@ -232,10 +241,10 @@ test('cat walk producer aggregates actual step path once', () => {
 
 test('cat1 small move keeps identity but never charges a plan without measured steps', () => {
   const finishSource = sourceBetween(journeyPath,
-    'function _pauseNekoIdleCat1JourneyForGravity', 'function _getNekoIdleCurrentLanlanName'
+    'function _pauseNekoIdleCat1JourneyForGravity', 'function _getNekoIdleCurrentCharacterName'
   ) + sourceBetween(
     journeyPath,
-    'function _finishNekoIdleCat1PairMove(button)',
+    'function _finishNekoIdleCat1PairMove(',
     'function _stepNekoIdleCat1PairMove'
   );
   let reported = null;

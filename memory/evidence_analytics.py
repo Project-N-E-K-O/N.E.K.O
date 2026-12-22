@@ -86,7 +86,7 @@ _STATE_TO_BUCKET: dict[str, str] = {
 }
 
 
-def _events_path(lanlan_name: str) -> str:
+def _events_path(character_name: str) -> str:
     """Return the absolute path of `events.ndjson` for a character.
 
     Duplicates the path computation of `EventLog._events_path` but does **not**
@@ -100,7 +100,7 @@ def _events_path(lanlan_name: str) -> str:
     from memory import ensure_character_dir
     cm = get_config_manager()
     return os.path.join(
-        ensure_character_dir(cm.memory_dir, lanlan_name),
+        ensure_character_dir(cm.memory_dir, character_name),
         "events.ndjson",
     )
 
@@ -154,11 +154,11 @@ def _parse_ts(ts: object) -> Optional[datetime]:
 
 
 def funnel_counts(
-    lanlan_name: str,
+    character_name: str,
     since: datetime,
     until: datetime,
 ) -> dict:
-    """Linear-scan `events.ndjson` for `lanlan_name`, aggregate per-stage
+    """Linear-scan `events.ndjson` for `character_name`, aggregate per-stage
     counts within the [since, until] inclusive window.
 
     Returns a dict with all 10 buckets defined in RFC §3.10.2:
@@ -197,7 +197,7 @@ def funnel_counts(
     journal at roughly 512 KiB, a few milliseconds to scan.
     """
     counts: dict = {bucket: 0 for bucket in _FUNNEL_BUCKETS}
-    path = _events_path(lanlan_name)
+    path = _events_path(character_name)
     if not os.path.exists(path):
         return counts
 
@@ -214,7 +214,7 @@ def funnel_counts(
         fh = open(path, encoding="utf-8")
     except OSError as e:
         logger.warning(
-            f"[FunnelAnalytics] {lanlan_name}: 打开 events.ndjson 失败: {e}; "
+            f"[FunnelAnalytics] {character_name}: 打开 events.ndjson 失败: {e}; "
             f"返回全零计数"
         )
         return counts
@@ -229,7 +229,7 @@ def funnel_counts(
             except json.JSONDecodeError:
                 if not warned_malformed:
                     logger.warning(
-                        f"[FunnelAnalytics] {lanlan_name}: events.ndjson 含损坏行，"
+                        f"[FunnelAnalytics] {character_name}: events.ndjson 含损坏行，"
                         f"已跳过（后续损坏行不再重复告警）"
                     )
                     warned_malformed = True

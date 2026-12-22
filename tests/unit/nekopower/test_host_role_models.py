@@ -39,6 +39,7 @@ from tests.unit.nekopower.host_fakes import (
     FakeDecisionLLM,
     let_go,
     make_host,
+    new_work_goes_to,
     scripted_runtime,
     wait_status,
     wait_until,
@@ -362,12 +363,13 @@ async def test_a_session_of_a_preset_set_to_a_slot_runs_in_the_built_in_runtime(
     manager = _manager(tmp_path, _default_slots())
     llm = ScriptedLLM([_report()])
     host = _host(hosts, tmp_path, lambda spec: llm, manager)
-    chosen: list[bool] = []
+    new_work_goes_to(host, "dsh")
+    chosen: list[str] = []
     choose = host.task_agents._choose_runtime
 
-    async def choosing(commission: Any, model: Any, begun_in: Any, *, builtin_only: bool = False) -> Any:
-        chosen.append(builtin_only)
-        return await choose(commission, model, begun_in, builtin_only=builtin_only)
+    async def choosing(model: Any, where: Any) -> Any:
+        chosen.append(where.name)
+        return await choose(model, where)
 
     host.task_agents._choose_runtime = choosing
     await wait_status(host, (await _dispatch(host, "sort the photos")).commission_id, "done")
@@ -375,8 +377,8 @@ async def test_a_session_of_a_preset_set_to_a_slot_runs_in_the_built_in_runtime(
     llm.add(*_report())
     await wait_status(host, (await _dispatch(host, "sort the music")).commission_id, "done")
 
-    # The task agent model may go to dsh as before; a model set for the preset is for the built-in runtime only.
-    assert chosen == [False, True]
+    # The task agent model may go to dsh, where new work goes; a model set for the preset is for the built-in runtime only.
+    assert chosen == ["dsh", "builtin"]
 
 
 async def test_a_session_begun_in_dsh_goes_on_there_with_the_task_agent_model(hosts, tmp_path, monkeypatch):
@@ -386,17 +388,17 @@ async def test_a_session_begun_in_dsh_goes_on_there_with_the_task_agent_model(ho
     llm = ScriptedLLM([_report()])
     host = _host(hosts, tmp_path, lambda spec: llm, manager)
     await host.set_role_model("general", OWN_SLOT)
-    seen: list[tuple[Any, bool]] = []
+    seen: list[tuple[Any, str]] = []
 
-    async def choosing(commission: Any, model: Any, begun_in: Any, *, builtin_only: bool = False) -> Any:
-        seen.append((model.model, builtin_only))
+    async def choosing(model: Any, where: Any) -> Any:
+        seen.append((model.model, where.name))
         raise RuntimeError("stop here")
 
     monkeypatch.setattr(task_agents_module, "_begun_in", lambda place, session_dir: task_agents_module.RUNTIME_DSH)
     host.task_agents._choose_runtime = choosing
     failed = await wait_status(host, (await _dispatch(host, "sort the photos")).commission_id, "failed")
 
-    assert seen == [("agent-model", False)]
+    assert seen == [("agent-model", "dsh")]
     # And on record as what it is sent to: the board and the wake read the same.
     row = await _session_of(host, failed.id)
     assert (row.model_slot, row.model_name) == ("", "agent-model")
@@ -2778,17 +2780,17 @@ async def test_a_session_begun_in_dsh_goes_on_there_also_as_a_preset_that_withho
     # since, say): with what was said in it, and with the model dsh was started by. It is held to
     # its preset there by what it is told and by the host's own tools it is opened without.
     await host.open_session("Lan", "Shop site", preset="scout")
-    seen: list[tuple[Any, bool]] = []
+    seen: list[tuple[Any, str]] = []
 
-    async def choosing(commission: Any, model: Any, begun_in: Any, *, builtin_only: bool = False) -> Any:
-        seen.append((model.model, builtin_only))
+    async def choosing(model: Any, where: Any) -> Any:
+        seen.append((model.model, where.name))
         raise RuntimeError("stop here")
 
     monkeypatch.setattr(task_agents_module, "_begun_in", lambda place, session_dir: task_agents_module.RUNTIME_DSH)
     host.task_agents._choose_runtime = choosing
     await wait_status(host, (await _dispatch(host, "look at the header of the shop site")).commission_id, "failed")
 
-    assert seen == [("agent-model", False)]
+    assert seen == [("agent-model", "dsh")]
 
 
 async def test_a_session_whose_new_preset_has_no_model_configured_just_now_stays_where_it_was(hosts, tmp_path, monkeypatch):
@@ -2855,12 +2857,13 @@ async def test_which_new_sessions_are_opened_in_the_built_in_runtime_whatever_el
     templates.mkdir(parents=True, exist_ok=True)
     (templates / "capped.md").write_text(CAPPED_TEMPLATE, encoding="utf-8")
     await host.open_session("Lan", "Shop site", preset=preset)
-    chosen: list[bool] = []
+    new_work_goes_to(host, "dsh")
+    chosen: list[str] = []
     choose = host.task_agents._choose_runtime
 
-    async def choosing(commission: Any, model: Any, begun_in: Any, *, builtin_only: bool = False) -> Any:
-        chosen.append(builtin_only)
-        return await choose(commission, model, begun_in, builtin_only=builtin_only)
+    async def choosing(model: Any, where: Any) -> Any:
+        chosen.append(where.name)
+        return await choose(model, where)
 
     host.task_agents._choose_runtime = choosing
     await wait_status(host, (await _dispatch(host, "look at the header of the shop site")).commission_id, "done")
@@ -2868,4 +2871,4 @@ async def test_which_new_sessions_are_opened_in_the_built_in_runtime_whatever_el
     # A preset that withholds tools is held to in dsh by what its session is told, and is opened
     # wherever another would be, the leader of a project too. Not one whose requests are capped:
     # the host cannot count them in dsh.
-    assert chosen and chosen[0] is only_built_in
+    assert chosen and chosen[0] == ("builtin" if only_built_in else "dsh")

@@ -61,7 +61,7 @@ from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
-from httpx import ASGITransport, AsyncClient
+from httpx2 import ASGITransport, AsyncClient
 
 from plugin.server.infrastructure.auth import verify_admin_code
 from plugin.server.infrastructure.exceptions import register_exception_handlers
@@ -79,25 +79,6 @@ def pytest_configure(config: pytest.Config) -> None:
     from tests import real_data_write_guard
 
     real_data_write_guard.register(config)
-
-
-def pytest_addoption(parser: pytest.Parser) -> None:
-    parser.addoption(
-        "--run-plugin-e2e",
-        action="store_true",
-        default=False,
-        help="run plugin e2e tests (requires browser + running UI server)",
-    )
-
-
-def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    if config.getoption("--run-plugin-e2e"):
-        return
-
-    skip_marker = pytest.mark.skip(reason="needs --run-plugin-e2e to run")
-    for item in items:
-        if "plugin_e2e" in item.keywords:
-            item.add_marker(skip_marker)
 
 
 @pytest.fixture(autouse=True)

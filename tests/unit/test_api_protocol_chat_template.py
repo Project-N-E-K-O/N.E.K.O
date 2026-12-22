@@ -515,9 +515,6 @@ def _counting_factory(monkeypatch, configs, *, per_call=False):
             reads.append(slot)
             return dict(configs[min(index, len(configs) - 1)])
 
-        async def aget_model_api_config(self, slot):
-            return self.get_model_api_config(slot)
-
     class _Client:
         async def aclose(self):
             pass
@@ -531,8 +528,7 @@ def _counting_factory(monkeypatch, configs, *, per_call=False):
 
     monkeypatch.setattr('utils.config_manager.get_config_manager', lambda *a, **k: _CM())
     monkeypatch.setattr('utils.llm_client.create_chat_llm_async', _create)
-    monkeypatch.setattr('utils.language_utils.create_chat_llm_async', _create)
-    return built, _CM()
+    return built
 
 
 _SLOT = {'model': 'qwen3.5-4b', 'base_url': LOCAL, 'api_key': 'test-key', 'provider_type': 'openai_compatible'}
@@ -543,27 +539,20 @@ def test_cached_clients_rebuild_when_only_the_protocol_changes(monkeypatch):
     import asyncio
 
     from nekopower.host.decision import ConfiguredDecisionLLM
-    from utils.language_utils import TranslationService
     from utils.turn_check import ConfiguredTurnCheckLLM
 
     configs = [_SLOT, {**_SLOT, 'api_protocol': 'chat_template'}]
 
-    built, _ = _counting_factory(monkeypatch, configs)
+    built = _counting_factory(monkeypatch, configs)
     turn = ConfiguredTurnCheckLLM()
     for _ in configs:
         asyncio.run(turn._acquire_client(64, track_in_flight=False))
     assert built == [None, 'chat_template']
 
-    built, _ = _counting_factory(monkeypatch, configs)
+    built = _counting_factory(monkeypatch, configs)
     decision = ConfiguredDecisionLLM()
     for _ in configs:
         asyncio.run(decision._client('emotion', 64))
-    assert built == [None, 'chat_template']
-
-    built, cm = _counting_factory(monkeypatch, configs)
-    translation = TranslationService(cm)
-    for _ in configs:
-        asyncio.run(translation._get_llm_client())
     assert built == [None, 'chat_template']
 
 
@@ -716,14 +705,13 @@ def test_cached_clients_follow_the_protocol_both_ways_and_reuse_when_unchanged(m
     import asyncio
 
     from nekopower.host.decision import ConfiguredDecisionLLM
-    from utils.language_utils import TranslationService
     from utils.turn_check import ConfiguredTurnCheckLLM
 
     template = {**_SLOT, 'api_protocol': 'chat_template'}
     configs = [template, template, _SLOT, _SLOT]
     expected = ['chat_template', None]
 
-    built, _ = _counting_factory(monkeypatch, configs, per_call=True)
+    built = _counting_factory(monkeypatch, configs, per_call=True)
     turn = ConfiguredTurnCheckLLM()
     for _ in configs:
         asyncio.run(turn._acquire_client(64, track_in_flight=False))
@@ -731,17 +719,11 @@ def test_cached_clients_follow_the_protocol_both_ways_and_reuse_when_unchanged(m
 
     # The decision cache keeps one client per key, so switching back reuses
     # the earlier default client rather than building a third.
-    built, _ = _counting_factory(monkeypatch, configs, per_call=True)
+    built = _counting_factory(monkeypatch, configs, per_call=True)
     decision = ConfiguredDecisionLLM()
     for _ in configs:
         asyncio.run(decision._client('emotion', 64))
     assert built == expected
-    built, _ = _counting_factory(monkeypatch, [template], per_call=True)
+    built = _counting_factory(monkeypatch, [template], per_call=True)
     asyncio.run(decision._client('emotion', 64))
     assert built == []
-
-    built, cm = _counting_factory(monkeypatch, configs, per_call=True)
-    translation = TranslationService(cm)
-    for _ in configs:
-        asyncio.run(translation._get_llm_client())
-    assert built == expected

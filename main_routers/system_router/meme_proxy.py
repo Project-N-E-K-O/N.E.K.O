@@ -22,7 +22,7 @@ from ._shared import logger, router
 from urllib.parse import unquote
 from fastapi.responses import JSONResponse, Response
 import ssl
-import httpx
+import httpx2 as httpx
 from cachetools import TTLCache
 from utils.meme_fetcher import MEME_ALLOWED_HOSTS
 

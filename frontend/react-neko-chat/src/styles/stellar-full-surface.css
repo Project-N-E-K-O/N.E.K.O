@@ -1,0 +1,1022 @@
+/* =====================================================================
+   ===== full 聊天窗主体与功能卡：晴窗 / 星辉（开始） =====
+   承接上方 full 形态输入区（#4680）的统一写法：
+   - 不改上方遗留规则，避免破坏 Theme Studio 旧路径与既有正则单测；不碰任何 avatar-tool-*。
+   - 颜色、圆角、字号七档（--nk-fs-*）、字重（<=500）、描边、阴影与时长全部走 --nk-* 变量，
+     绝不写 [data-theme="dark"] 与硬编码色值，晴窗 / 星辉 / 黑金三套配色自动生效。
+   - 保留 Theme Studio 的 --nts-* / --chat-theme-* 优先覆盖与 --neko-chat-opacity-factor 乘数。
+   - 选择器前置 :root（必要处 :root:root）压过上方旧夜间规则及 index.html 晚加载的 dark-mode.css。
+   ===================================================================== */
+
+/* ---------- 1. full 聊天窗外壳与宿主顶栏按钮 ---------- */
+/* 桌面端完整聊天收成球后，透明外壳只负责命中，发光效果留给球图标。 */
+:root #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding):where(:not(html[data-neko-surface-mode="full"] .neko-e-collapsed)) {
+  border-radius: var(--nts-shell-radius, var(--nk-r-card));
+  border: var(--nk-stroke) solid var(--nts-panel-border-color, var(--nk-line-strong));
+}
+
+:root #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding):not(.is-dragging):where(:not(html[data-neko-surface-mode="full"] .neko-e-collapsed)) {
+  box-shadow: var(--nts-shadow, var(--nk-shadow-2));
+}
+
+:root #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-header-actions {
+  top: 11px;
+  right: 12px;
+  gap: var(--nk-s-1);
+}
+
+:root #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-header-actions > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: var(--nk-stroke) solid transparent;
+  border-radius: var(--nk-r-row);
+  background: transparent;
+  color: var(--nts-topbar-text, var(--nk-ink-sky));
+  font: var(--nk-fw-text) var(--nk-fs-lg)/1 var(--nk-font);
+  box-shadow: none;
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+:root #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-header-actions > button img {
+  filter: none;
+}
+
+:root #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-header-actions > button:hover:not(:disabled) {
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink);
+}
+
+:root #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-header-actions > #reactChatWindowCloseButton:hover:not(:disabled) {
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+}
+
+:root #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-header-actions > button:active:not(:disabled) {
+  transform: scale(var(--nk-press-sm));
+}
+
+:root #react-chat-window-shell[data-chat-surface-mode="full"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-header-actions > button:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+/* ---------- 2. full 聊天窗主体、顶栏与消息流容器 ---------- */
+:root .chat-window.chat-surface-mode-full {
+  /* 这一列的宽度只跟窗口走。不写的话网格列最窄也有内容的最小宽度那么宽：代码行不折行，一条带长代码行的消息
+     会把顶栏、消息列表、输入区一起撑出窗口，右边被裁掉。写了以后长代码行只在代码块自己里面横向滚动 */
+  grid-template-columns: minmax(0, 1fr);
+  /* 窗口矮时消息区至少留一条，看得到她刚说的话；让出来的高度由灵感选项那一块收（full-composer.css） */
+  grid-template-rows: auto minmax(48px, 1fr) auto;
+  color: var(--nk-ink);
+  font-family: var(--nk-font);
+  font-weight: var(--nk-fw-text);
+  border-radius: var(--nts-shell-radius, var(--nk-r-card));
+}
+
+:root .chat-window.chat-surface-mode-full ::selection {
+  background-color: var(--nts-highlight, var(--nk-primary-soft));
+  color: var(--nk-ink);
+}
+
+/* 顶栏：晴空 / 夜空玻璃，渐变两端按界面不透明度缩放，主题包优先 */
+:root .chat-window.chat-surface-mode-full .window-topbar {
+  min-height: 54px;
+  padding: var(--nk-s-2) var(--nk-s-4);
+  gap: var(--nk-s-3);
+  border-bottom: var(--nk-stroke) solid var(--nk-line);
+  background: var(
+    --chat-theme-topbar-fill,
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--nk-sky-a) calc(94% * var(--neko-chat-opacity-factor, 1)), transparent) 0%,
+      color-mix(in srgb, var(--nk-sky-b) calc(94% * var(--neko-chat-opacity-factor, 1)), transparent) 100%
+    )
+  );
+  color: var(--nts-topbar-text, var(--nk-ink-sky));
+  box-shadow: var(--nk-shadow-1);
+  --nk-ink: var(--nk-ink-sky);
+  --nk-ink-2: var(--nk-ink-sky-2);
+  --nk-ink-3: var(--nk-ink-sky-2);
+}
+
+:root .chat-window.chat-surface-mode-full .window-title-group {
+  gap: var(--nk-s-2);
+  padding-inline-end: 136px;
+}
+
+:root .chat-window.chat-surface-mode-full .window-title-group::after {
+  content: "";
+  flex: none;
+  width: 10px;
+  height: 10px;
+  background: var(--nk-star-corner);
+  scale: var(--nk-star-scale);
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+  mask: var(--nk-star-mask) center / contain no-repeat;
+  opacity: 0.85;
+  pointer-events: none;
+}
+
+:root .chat-window.chat-surface-mode-full .window-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-glass-raise);
+  border: var(--nk-stroke) solid var(--nk-orb-edge);
+  box-shadow: var(--nk-shadow-1);
+  color: var(--nk-ink-sky);
+  font: 500 var(--nk-fs-sm)/1 var(--nk-font);
+}
+
+:root .chat-window.chat-surface-mode-full .window-avatar-image {
+  width: 22px;
+  height: 22px;
+  filter: none;
+}
+
+:root .chat-window.chat-surface-mode-full .window-title {
+  color: var(--nts-topbar-text, var(--nk-ink-sky));
+  font: var(--nk-fw-title-strong) var(--nk-fs-lg)/1.25 var(--nk-font-display);
+  letter-spacing: var(--nk-type-page-title-track);
+}
+
+:root .chat-window.chat-surface-mode-full .topbar-action-btn {
+  height: 30px;
+  padding: 0 var(--nk-s-3);
+  border: var(--nk-stroke) solid var(--nk-edge);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+:root .chat-window.chat-surface-mode-full .topbar-action-btn:hover:not(:disabled) {
+  background: var(--nk-surface-2);
+  border-color: var(--nk-primary);
+  color: var(--nk-primary-ink-base);
+  filter: var(--nk-hover);
+  transform: none;
+  box-shadow: var(--nk-hover-ring);
+}
+
+:root .chat-window.chat-surface-mode-full .topbar-action-btn.is-active {
+  background: var(--nk-primary-soft);
+  border-color: var(--nk-primary);
+  color: var(--nk-primary-ink-base);
+}
+
+:root .chat-window.chat-surface-mode-full .topbar-action-btn:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+/* 聊天主体：冰晶 / 暗玻璃，与底部 full 输入区（#4680）无缝衔接，保留主题包图/色与不透明度乘数 */
+:root .chat-window.chat-surface-mode-full .chat-body {
+  --chat-body-native-background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--nk-bg) 42%, var(--nk-surface-solid)) calc(96% * var(--neko-chat-opacity-factor, 1)),
+    transparent
+  );
+  background-color: var(--chat-theme-body-fill, var(--chat-body-native-background));
+  background-image:
+    var(--chat-theme-tint, none),
+    var(--chat-theme-image-shade, none),
+    var(--nts-chat-bg-image, none),
+    var(
+      --nts-chat-gradient,
+      linear-gradient(
+        180deg,
+        color-mix(in srgb, var(--nk-surface-solid) calc(46% * var(--neko-chat-opacity-factor, 1)), transparent) 0%,
+        color-mix(in srgb, var(--nk-bg) calc(32% * var(--neko-chat-opacity-factor, 1)), transparent) 100%
+      )
+    );
+  color: var(--nk-ink);
+}
+
+:root .chat-window.chat-surface-mode-full .message-list {
+  padding: 46px var(--nk-s-5) var(--nk-s-4) var(--nk-s-4);
+  gap: var(--nk-s-3);
+}
+
+:root .chat-window.chat-surface-mode-full .message-list-scroll-thumb {
+  background: var(--nts-scrollbar-thumb, var(--nk-line-strong));
+  transition: opacity var(--nk-t-fast) var(--nk-ease);
+}
+
+:root .chat-window.chat-surface-mode-full .message-empty-state {
+  padding: var(--nk-s-2) var(--nk-s-4);
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid var(--nk-card-edge);
+  background: var(--nk-card);
+  color: var(--nk-ink-3);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+/* ---------- 3. 消息行、头像与气泡（含 .nk-voice 她说的话字体规则） ---------- */
+:root .chat-window.chat-surface-mode-full .message-row {
+  gap: var(--nk-s-2);
+}
+
+:root .chat-window.chat-surface-mode-full .message-row-assistant {
+  animation: slideFromLeft var(--nk-t-base) var(--nk-ease) both;
+}
+
+:root .chat-window.chat-surface-mode-full .message-row-user {
+  animation: slideFromRight var(--nk-t-fast) var(--nk-ease) both;
+}
+
+:root .chat-window.chat-surface-mode-full .avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--nk-r-pill);
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font);
+  letter-spacing: 0;
+}
+
+:root .chat-window.chat-surface-mode-full .avatar-assistant {
+  color: var(--nk-on-lit);
+  background: var(--nk-lit);
+  box-shadow: var(--nk-shadow-1);
+}
+
+:root .chat-window.chat-surface-mode-full .avatar-user {
+  color: var(--nk-ink-2);
+  background: var(--nk-surface-2);
+  border: var(--nk-stroke) solid var(--nk-line);
+}
+
+:root :is(#react-chat-window-root, .app-shell) .chat-window.chat-surface-mode-full .avatar-tool {
+  color: var(--nk-ink-sky);
+  background: var(--nk-glass-sky);
+  border: var(--nk-stroke) solid var(--nk-orb-edge);
+}
+
+:root .chat-window.chat-surface-mode-full .message-stack {
+  max-width: min(84%, 520px);
+  gap: var(--nk-s-1);
+}
+
+:root .chat-window.chat-surface-mode-full .message-meta {
+  align-items: baseline;
+  gap: var(--nk-s-2);
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+:root .chat-window.chat-surface-mode-full .message-author {
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  color: var(--nk-ink-2);
+}
+
+:root .chat-window.chat-surface-mode-full .message-time {
+  font: var(--nk-fw-text) var(--nk-fs-xs)/1.3 var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  color: var(--nk-ink-3);
+}
+
+:root .chat-window.chat-surface-mode-full .message-delivery {
+  padding: 2px var(--nk-s-2);
+  border-radius: var(--nk-r-pill);
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font);
+  color: var(--nk-primary-ink-base);
+  background: var(--nk-primary-soft);
+}
+
+:root .chat-window.chat-surface-mode-full .message-delivery-failed {
+  color: var(--nk-danger);
+  background: var(--nk-danger-soft);
+}
+
+:root .chat-window.chat-surface-mode-full .message-bubble {
+  padding: var(--nk-s-3) var(--nk-s-4);
+  gap: var(--nk-s-2);
+  border-radius: var(--nts-bubble-radius, var(--nk-r-card) var(--nk-r-card) var(--nk-r-card) var(--nk-r-mark));
+  border: var(--chat-theme-bubble-border-width, var(--nk-stroke)) solid var(--nk-line);
+  box-shadow: var(--nk-shadow-1);
+  font-size: var(--nk-fs-md);
+  line-height: 1.6;
+}
+
+/* 她说的话：纸面气泡（对齐 .nk-bubble），边框走 --nk-line-strong，字体走 .nk-voice 手写体 / 圆体 */
+:root .chat-window.chat-surface-mode-full .message-bubble-assistant {
+  --chat-theme-bubble-border: var(--nts-ai-bubble-border, var(--nts-glass-rim));
+  --chat-theme-bubble-border-width: var(--nts-ai-bubble-border-width);
+  --chat-theme-markdown-text: var(--nts-ai-bubble-text);
+  border-color: var(--nts-ai-bubble-border, var(--nts-glass-rim, var(--nk-line-strong)));
+  background: var(
+    --chat-theme-bubble-veil,
+    var(--chat-theme-bubble-tint, none),
+    var(--nts-ai-bubble-gradient, none),
+    var(--nts-ai-bubble-bg, var(--nk-surface-solid))
+  );
+  color: var(--nts-ai-bubble-text, var(--nk-ink));
+}
+
+:root .chat-window.chat-surface-mode-full .message-bubble-assistant > :is(.message-block-text, .message-block-markdown) {
+  font-family: var(--nts-font-family, var(--nk-font-voice-hand));
+  font-weight: var(--nk-fw-text);
+  font-size: var(--nts-font-size, var(--nk-fs-md));
+  line-height: var(--nts-line-height, 1.65);
+  letter-spacing: var(--nk-track);
+}
+
+:root[data-nk-avatar="pngtuber"] .chat-window.chat-surface-mode-full .message-bubble-assistant > :is(.message-block-text, .message-block-markdown),
+:root [data-nk-avatar="pngtuber"] .chat-window.chat-surface-mode-full .message-bubble-assistant > :is(.message-block-text, .message-block-markdown) {
+  font-family: var(--nts-font-family, var(--nk-font-voice-round));
+}
+
+:root[data-neko-chat-font-preset="system"] .chat-window.chat-surface-mode-full .message-bubble-assistant > :is(.message-block-text, .message-block-markdown) {
+  font-family: var(--nts-font-family, var(--nk-font));
+}
+
+/* 用户气泡：晴空 / 夜空轻玻璃底，界面的正文黑体，清晰区分双方 */
+:root .chat-window.chat-surface-mode-full .message-bubble-user {
+  --chat-theme-bubble-border: var(--nts-user-bubble-border, var(--nts-glass-rim));
+  --chat-theme-bubble-border-width: var(--nts-user-bubble-border-width);
+  --chat-theme-markdown-text: var(--nts-user-bubble-text);
+  border-radius: var(--nts-bubble-radius, var(--nk-r-card) var(--nk-r-card) var(--nk-r-mark) var(--nk-r-card));
+  border-color: var(--nts-user-bubble-border, var(--nts-glass-rim, var(--nk-line-strong)));
+  background: var(
+    --chat-theme-bubble-veil,
+    var(--chat-theme-bubble-tint, none),
+    var(--nts-user-bubble-gradient, none),
+    var(
+      --nts-user-bubble-bg,
+      linear-gradient(
+        135deg,
+        color-mix(in srgb, var(--nk-sky-a) 72%, var(--nk-surface-solid)) 0%,
+        color-mix(in srgb, var(--nk-sky-b) 76%, var(--nk-line-strong)) 100%
+      )
+    )
+  );
+  color: var(--nts-user-bubble-text, var(--nk-ink));
+}
+
+:root .chat-window.chat-surface-mode-full .message-bubble-user > :is(.message-block-text, .message-block-markdown) {
+  font-family: var(--nts-font-family, var(--nk-font));
+  font-weight: var(--nk-fw-text);
+  font-size: var(--nts-font-size, var(--nk-fs-md));
+  line-height: var(--nts-line-height, 1.58);
+  letter-spacing: var(--nk-track);
+}
+
+/* 串门访客 / 工具气泡：次级柔面与清晰描边区分，压过 index.css 的 #react-chat-window-root .message-bubble-tool */
+:root :is(#react-chat-window-root, .app-shell) .chat-window.chat-surface-mode-full .message-bubble-tool {
+  --chat-theme-markdown-text: var(--nts-tool-bubble-text);
+  border-color: var(--nk-line-strong);
+  background: var(--nts-tool-bubble-bg, var(--nk-surface-2));
+  color: var(--nts-tool-bubble-text, var(--nk-ink));
+  box-shadow: var(--nk-shadow-1);
+}
+
+:root :is(#react-chat-window-root, .app-shell) .chat-window.chat-surface-mode-full .message-bubble-tool > :is(.message-block-text, .message-block-markdown) {
+  font-family: var(--nts-font-family, var(--nk-font-voice-hand));
+  font-weight: var(--nk-fw-text);
+  font-size: var(--nts-font-size, var(--nk-fs-md));
+  line-height: var(--nts-line-height, 1.62);
+}
+
+:root[data-nk-avatar="pngtuber"] :is(#react-chat-window-root, .app-shell) .chat-window.chat-surface-mode-full .message-bubble-tool > :is(.message-block-text, .message-block-markdown),
+:root [data-nk-avatar="pngtuber"] :is(#react-chat-window-root, .app-shell) .chat-window.chat-surface-mode-full .message-bubble-tool > :is(.message-block-text, .message-block-markdown) {
+  font-family: var(--nts-font-family, var(--nk-font-voice-round));
+}
+
+:root[data-neko-chat-font-preset="system"] :is(#react-chat-window-root, .app-shell) .chat-window.chat-surface-mode-full .message-bubble-tool > :is(.message-block-text, .message-block-markdown) {
+  font-family: var(--nts-font-family, var(--nk-font));
+}
+
+:root .chat-window.chat-surface-mode-full .message-bubble-system {
+  border-color: var(--nk-card-edge);
+  background: var(--nk-card);
+  color: var(--nk-ink-2);
+}
+
+/* 独立功能卡独占气泡时去掉双层边框（反平铺） */
+:root .chat-window.chat-surface-mode-full .message-bubble-assistant:has(> :is(.proactive-recommendation-card, .music-recommendation-card, .task-outcome, .nekopower-ask):only-child) {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* ---------- 4. Markdown、代码块、图片、语音、链接、状态、系统条、预告气泡与反应 ---------- */
+:root .chat-window.chat-surface-mode-full .message-block-markdown :is(h1, h2, h3, h4, h5, h6) {
+  font-family: var(--nk-font-display);
+  font-weight: var(--nk-fw-title-strong);
+  color: var(--chat-theme-markdown-text, var(--nk-ink));
+  letter-spacing: var(--nk-type-row-track);
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-markdown h1 {
+  font-size: var(--nk-fs-lg);
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-markdown :is(h2, h3, h4, h5, h6) {
+  font-size: var(--nk-fs-md);
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-markdown blockquote {
+  border-left: var(--nk-lit-stroke) solid var(--nk-primary);
+  color: var(--chat-theme-markdown-text, var(--nk-ink-2));
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-markdown a {
+  color: var(--nts-link, var(--nk-primary-ink-base));
+  text-underline-offset: 3px;
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-markdown a:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+:root .chat-window.chat-surface-mode-full .message-markdown-inline-code,
+:root .chat-window.chat-surface-mode-full .message-block-markdown :not(pre) > code {
+  border-radius: var(--nk-r-mark);
+  background: var(--nts-code-bg, var(--nk-surface-sunken));
+  color: var(--nts-code-text, var(--nk-ink));
+  font-family: var(--nk-font-mono);
+  font-size: var(--nk-fs-sm);
+  font-weight: var(--nk-fw-text);
+  letter-spacing: 0;
+}
+
+:root .chat-window.chat-surface-mode-full .message-code-block,
+:root .compact-export-history-anchor .message-code-block {
+  border-radius: var(--nk-r-ctl);
+  border: var(--nk-stroke) solid var(--nk-line);
+  background: var(--nts-code-bg, var(--nk-surface-sunken));
+}
+
+:root .chat-window.chat-surface-mode-full .message-code-header,
+:root .compact-export-history-anchor .message-code-header {
+  padding: var(--nk-s-1) var(--nk-s-2) var(--nk-s-1) var(--nk-s-3);
+  border-bottom: 1px solid var(--nk-line);
+}
+
+:root .chat-window.chat-surface-mode-full .message-code-language,
+:root .compact-export-history-anchor .message-code-language {
+  color: var(--nts-code-text, var(--nk-ink-3));
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font-mono);
+  letter-spacing: 0;
+}
+
+:root .chat-window.chat-surface-mode-full .message-code-copy-button,
+:root .compact-export-history-anchor .message-code-copy-button {
+  min-height: 24px;
+  padding: 2px var(--nk-s-2);
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid var(--nk-edge);
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1.2 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-fast) var(--nk-ease);
+}
+
+:root .chat-window.chat-surface-mode-full .message-code-copy-button:hover,
+:root .compact-export-history-anchor .message-code-copy-button:hover {
+  border-color: var(--nk-primary);
+  color: var(--nk-primary-ink-base);
+  filter: var(--nk-hover);
+}
+
+:root .chat-window.chat-surface-mode-full .message-code-copy-button.is-copied,
+:root .compact-export-history-anchor .message-code-copy-button.is-copied {
+  border-color: transparent;
+  background: var(--nk-ok-soft);
+  color: var(--nk-ok);
+}
+
+:root .chat-window.chat-surface-mode-full .message-code-copy-button:focus-visible,
+:root .compact-export-history-anchor .message-code-copy-button:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+:root .chat-window.chat-surface-mode-full .message-markdown-pre,
+:root .compact-export-history-anchor .message-markdown-pre {
+  padding: var(--nk-s-3);
+  color: var(--nts-code-text, var(--nk-ink));
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.55 var(--nk-font-mono);
+  letter-spacing: 0;
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-markdown :is(th, td) {
+  border: 1px solid var(--nk-line);
+  font-family: var(--nk-font);
+  font-size: var(--nk-fs-sm);
+  font-weight: var(--nk-fw-text);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-markdown th {
+  color: var(--nk-ink);
+  font-weight: 500;
+  background: var(--nk-surface-2);
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-markdown hr {
+  border-top: 1px solid var(--nk-line);
+}
+
+/* 表情反应胶囊 */
+:root:root .message-reactions {
+  padding: 2px var(--nk-s-2);
+  border: var(--nk-stroke) solid var(--nk-line);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  box-shadow: var(--nk-shadow-1);
+  font-size: var(--nk-fs-md);
+}
+
+/* 图片块 */
+:root .chat-window.chat-surface-mode-full .message-block-image,
+:root .compact-export-history-anchor .message-block-image {
+  border-radius: var(--nts-card-radius, var(--nk-r-ctl));
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-image img[data-neko-image-load-failed-sticker="true"],
+:root .compact-export-history-anchor .message-block-image img[data-neko-image-load-failed-sticker="true"] {
+  background: var(--nk-surface-solid);
+}
+
+:root .chat-window.chat-surface-mode-full .message-image-save,
+:root .compact-export-history-anchor .message-image-save {
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-solid);
+  color: var(--nk-icon);
+  box-shadow: var(--nk-shadow-1);
+  transition:
+    opacity var(--nk-t-fast) var(--nk-ease),
+    background-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease);
+}
+
+:root .chat-window.chat-surface-mode-full .message-image-save:hover:not([aria-disabled="true"]),
+:root .compact-export-history-anchor .message-image-save:hover:not([aria-disabled="true"]) {
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+}
+
+:root .chat-window.chat-surface-mode-full .message-image-save:focus-visible,
+:root .compact-export-history-anchor .message-image-save:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+:root:root .message-image-save-error {
+  color: var(--nk-danger);
+  font: var(--nk-type-note);
+}
+
+/* 语音消息块 */
+:root:root .message-audio-block {
+  --audio-ink: var(--nk-ink);
+  --audio-muted: var(--nk-ink-3);
+  --audio-outline: var(--nk-line);
+  --audio-surface: var(--nk-surface-sunken);
+  --audio-hover: var(--nk-primary-soft);
+  --audio-action: var(--nk-lit);
+  --audio-action-hover: var(--nk-lit);
+  --audio-progress: var(--nk-primary-ink);
+  --audio-recording: var(--nk-danger);
+  font-family: var(--nk-font);
+  font-size: var(--nk-fs-sm);
+}
+
+:root:root .message-audio-block .message-audio-play,
+:root:root .message-audio-block .message-audio-more {
+  color: var(--nk-ink);
+}
+
+:root:root .message-audio-block .message-audio-more {
+  font-size: var(--nk-fs-lg);
+}
+
+:root:root .message-audio-block .message-audio-play:focus-visible,
+:root:root .message-audio-block .message-audio-more:focus-visible,
+:root:root .message-audio-block .message-audio-menu button:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+:root:root .message-audio-block .message-audio-play-disc {
+  background: var(--nk-lit);
+  color: var(--nk-on-lit);
+  box-shadow: var(--nk-shadow-1);
+}
+
+:root:root .message-audio-block .audio-message-track {
+  background: var(--nk-groove);
+}
+
+:root:root .message-audio-block .audio-message-track > span {
+  background: var(--nk-lit);
+}
+
+:root:root .message-audio-block .message-audio-duration {
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  color: var(--nk-ink-2);
+}
+
+:root:root .message-audio-block .message-audio-menu {
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-solid);
+  box-shadow: var(--nk-shadow-2);
+}
+
+:root:root .message-audio-block .message-audio-menu button {
+  color: var(--nk-ink);
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font);
+  border-radius: var(--nk-r-row);
+}
+
+:root:root .message-audio-block .message-audio-menu button:hover {
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+}
+
+:root:root .message-audio-block .message-audio-transcript {
+  margin: var(--nk-s-2) 0 0;
+  padding-top: var(--nk-s-2);
+  border-top: 1px solid var(--nk-line);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+:root:root .message-audio-block [role="alert"] {
+  color: var(--nk-danger);
+  font: var(--nk-type-note);
+}
+
+/* 链接卡、状态条、消息动作按钮 */
+:root .chat-window.chat-surface-mode-full .message-block-link,
+:root .compact-export-history-anchor .message-block-link {
+  padding: var(--nk-s-3);
+  gap: var(--nk-s-2);
+  border-radius: var(--nts-card-radius, var(--nk-r-ctl));
+  border: var(--nk-stroke) solid var(--nk-card-edge);
+  background: var(--nk-card);
+  color: var(--nk-ink);
+  transition: border-color var(--nk-t-fast) var(--nk-ease), filter var(--nk-t-fast) var(--nk-ease);
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-link:hover,
+:root .compact-export-history-anchor .message-block-link:hover {
+  border-color: var(--nk-primary);
+  filter: var(--nk-hover);
+}
+
+:root .chat-window.chat-surface-mode-full .message-link-thumb,
+:root .compact-export-history-anchor .message-link-thumb {
+  border-radius: var(--nk-r-row);
+  background: var(--nk-surface-sunken);
+}
+
+:root .chat-window.chat-surface-mode-full .message-link-title,
+:root .compact-export-history-anchor .message-link-title {
+  font: 500 var(--nk-fs-sm)/1.4 var(--nk-font);
+  letter-spacing: var(--nk-type-hint-track);
+  color: var(--nk-ink);
+}
+
+:root .chat-window.chat-surface-mode-full .message-link-description,
+:root .compact-export-history-anchor .message-link-description {
+  font: var(--nk-type-note);
+  color: var(--nk-ink-2);
+}
+
+:root .chat-window.chat-surface-mode-full .message-link-url,
+:root .compact-export-history-anchor .message-link-url {
+  font: var(--nk-type-note);
+  color: var(--nts-link, var(--nk-primary-ink-base));
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-status,
+:root .compact-export-history-anchor .message-block-status {
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border-radius: var(--nk-r-ctl);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-status.tone-info,
+:root .compact-export-history-anchor .message-block-status.tone-info {
+  color: var(--nts-status-text, var(--nk-primary-ink-base));
+  background: var(--nts-status-bg, var(--nk-primary-soft));
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-status.tone-success,
+:root .compact-export-history-anchor .message-block-status.tone-success {
+  color: var(--nts-status-text, var(--nk-ok));
+  background: var(--nts-status-bg, var(--nk-ok-soft));
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-status.tone-warning,
+:root .compact-export-history-anchor .message-block-status.tone-warning {
+  color: var(--nts-status-text, var(--nk-warn));
+  background: var(--nts-status-bg, var(--nk-warn-soft));
+}
+
+:root .chat-window.chat-surface-mode-full .message-block-status.tone-error,
+:root .compact-export-history-anchor .message-block-status.tone-error {
+  color: var(--nts-status-text, var(--nk-danger));
+  background: var(--nts-status-bg, var(--nk-danger-soft));
+}
+
+/* 消息内动作按钮：对齐 .nk-btn 角色 */
+:root:root .message-action-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 var(--nk-s-3);
+  border: var(--nk-stroke) solid transparent;
+  border-radius: var(--nk-r-pill);
+  font: 500 var(--nk-fs-xs)/1.25 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-fast) var(--nk-ease),
+    box-shadow var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+:root:root .message-action-button:active:not(:disabled) {
+  transform: scale(var(--nk-press));
+}
+
+:root:root .message-action-button:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+:root:root .message-action-button.variant-primary {
+  background: var(--nk-lit);
+  border-color: transparent;
+  color: var(--nk-on-lit);
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+:root:root .message-action-button.variant-primary:hover:not(:disabled) {
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+:root:root .message-action-button.variant-secondary,
+:root:root .system-chip .message-action-button.variant-secondary,
+:root:root .compact-export-history-message.is-system .message-action-button.variant-secondary {
+  background: var(--nk-surface-2);
+  border-color: var(--nk-edge);
+  color: var(--nk-primary-ink-base);
+}
+
+:root:root .message-action-button.variant-secondary:hover:not(:disabled),
+:root:root .system-chip .message-action-button.variant-secondary:hover:not(:disabled),
+:root:root .compact-export-history-message.is-system .message-action-button.variant-secondary:hover:not(:disabled) {
+  border-color: var(--nk-primary);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
+}
+
+:root:root .message-action-button.variant-danger,
+:root:root .system-chip .message-action-button.variant-danger,
+:root:root .compact-export-history-message.is-system .message-action-button.variant-danger {
+  background: var(--nk-danger-soft);
+  border-color: transparent;
+  color: var(--nk-danger);
+}
+
+:root:root .message-action-button.variant-danger:hover:not(:disabled),
+:root:root .system-chip .message-action-button.variant-danger:hover:not(:disabled),
+:root:root .compact-export-history-message.is-system .message-action-button.variant-danger:hover:not(:disabled) {
+  background: var(--nk-danger-hover-bg);
+  color: var(--nk-danger-hover-ink, var(--nk-danger));
+  filter: var(--nk-danger-hover-filter, var(--nk-hover));
+  box-shadow: var(--nk-hover-ring);
+}
+
+/* 系统提示条与话题预告气泡 */
+:root .chat-window.chat-surface-mode-full .system-chip {
+  gap: var(--nk-s-2);
+  padding: 6px var(--nk-s-3);
+  border: var(--nk-stroke) solid var(--nk-line);
+  /* 只有一行时高度不到两个圆角，看着就是胶囊；内容多几行时是普通卡片，不会撑成椭圆 */
+  border-radius: var(--nk-r-card);
+  background: var(--nts-chip-bg, var(--nk-surface-solid));
+  color: var(--nts-chip-text, var(--nk-ink-2));
+  box-shadow: var(--nk-shadow-1);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+/* 带按钮的、有好几段的：四周多留一点，按钮不贴着圆角 */
+:root .chat-window.chat-surface-mode-full .system-chip:not(.system-chip-card):has(.message-block-buttons, .message-block + .message-block) {
+  padding: 10px 14px 12px;
+}
+
+:root .chat-window.chat-surface-mode-full .system-chip.system-chip-card {
+  width: min(100%, 560px);
+  padding: 0;
+  gap: var(--nk-s-1) var(--nk-s-2);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+:root .chat-window.chat-surface-mode-full .system-chip-time {
+  color: var(--nk-ink-3);
+  font: var(--nk-fw-text) var(--nk-fs-xs)/1.3 var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+
+:root .chat-window.chat-surface-mode-full .system-chip-source {
+  padding: 1px var(--nk-s-2);
+  border-radius: var(--nk-r-pill);
+  border: 1px solid var(--nk-line);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink-2);
+  opacity: 1;
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+:root .chat-window.chat-surface-mode-full .topic-hint-chip {
+  padding: 6px var(--nk-s-4);
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid var(--nk-line);
+  background: var(--nk-surface-2);
+  color: var(--nk-ink-2);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.5 var(--nk-font-voice-hand);
+  font-style: normal;
+  letter-spacing: var(--nk-track);
+  box-shadow: var(--nk-shadow-1);
+}
+
+:root[data-nk-avatar="pngtuber"] .chat-window.chat-surface-mode-full .topic-hint-chip,
+:root [data-nk-avatar="pngtuber"] .chat-window.chat-surface-mode-full .topic-hint-chip {
+  font-family: var(--nk-font-voice-round);
+}
+
+:root[data-neko-chat-font-preset="system"] .chat-window.chat-surface-mode-full .topic-hint-chip {
+  font-family: var(--nk-font);
+}
+
+/* 清屏轻工具按钮 */
+:root:root .chat-clear-screen-button {
+  --clear-ink: var(--nk-icon);
+  border: var(--nk-stroke) solid transparent;
+  border-radius: var(--nk-r-pill);
+  color: var(--nk-icon);
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    color var(--nk-t-fast) var(--nk-ease),
+    box-shadow var(--nk-t-fast) var(--nk-ease),
+    opacity var(--nk-t-fast) var(--nk-ease);
+}
+
+:root:root .chat-clear-screen-button:hover:not(:disabled),
+:root:root .chat-clear-screen-button:focus-visible {
+  background: color-mix(in srgb, var(--nk-surface-solid) calc(94% * var(--neko-chat-opacity-factor, 1)), transparent);
+  border-color: var(--nk-line-strong);
+  color: var(--nk-primary-ink-base);
+  box-shadow: var(--nk-shadow-1);
+}
+
+:root:root .chat-clear-screen-button:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+}
+
+:root:root .chat-clear-screen-button[data-cleared="true"] {
+  background: var(--nk-ok-soft);
+  border-color: transparent;
+  color: var(--nk-ok);
+}
+
+/* 凝神思考点 */
+:root:root .focus-thinking-dot {
+  background: var(--nk-primary);
+}
+
+/* full 串门工具条 */
+:root .chat-window.chat-surface-mode-full .full-visit-bar {
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border-radius: var(--nk-r-ctl);
+  border: var(--nk-stroke) solid var(--nk-card-edge);
+  background: var(--nk-card);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+}
+
+:root .chat-window.chat-surface-mode-full .full-visit-bar-badge {
+  padding: 2px var(--nk-s-2);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1.3 var(--nk-font);
+}
+
+:root .chat-window.chat-surface-mode-full .full-visit-bar:is(.is-waiting, .is-warning) .full-visit-bar-badge {
+  background: var(--nk-warn-soft);
+  color: var(--nk-warn);
+}
+
+:root .chat-window.chat-surface-mode-full .full-visit-bar-detail {
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+}
+
+:root .chat-window.chat-surface-mode-full .full-visit-bar-action {
+  min-height: 30px;
+  padding: 0 var(--nk-s-3);
+  border-radius: var(--nk-r-pill);
+  border: var(--nk-stroke) solid var(--nk-edge);
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink-base);
+  font: 500 var(--nk-fs-xs)/1.2 var(--nk-font);
+  transition:
+    background-color var(--nk-t-fast) var(--nk-ease),
+    border-color var(--nk-t-fast) var(--nk-ease),
+    filter var(--nk-t-fast) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+:root .chat-window.chat-surface-mode-full .full-visit-bar-action:hover:not(:disabled) {
+  border-color: var(--nk-primary);
+  filter: var(--nk-hover);
+  box-shadow: var(--nk-hover-ring);
+}
+
+:root .chat-window.chat-surface-mode-full .full-visit-bar-action[aria-pressed="true"] {
+  background: var(--nk-primary-soft);
+  border-color: var(--nk-primary);
+  color: var(--nk-primary-ink-base);
+}
+
+:root .chat-window.chat-surface-mode-full .full-visit-bar-action.is-danger {
+  margin-inline-start: auto;
+  border-color: transparent;
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+}
+
+:root .chat-window.chat-surface-mode-full .full-visit-bar-action.is-danger:hover:not(:disabled) {
+  background: var(--nk-danger-hover-bg);
+  color: var(--nk-danger-hover-ink, var(--nk-danger));
+}
+
+:root .chat-window.chat-surface-mode-full .full-visit-bar-action:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+/* 灵感选项上下还有没露出来的，那一边渐隐（用在 full-composer.css 的 .composer-galgame-slot 上） */
+@property --fc-choice-above { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --fc-choice-below { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@keyframes fc-choice-more {
+  from { --fc-choice-above: 0px; --fc-choice-below: 20px; }
+  20%, 80% { --fc-choice-above: 20px; --fc-choice-below: 20px; }
+  to { --fc-choice-above: 20px; --fc-choice-below: 0px; }
+}

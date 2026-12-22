@@ -9,7 +9,7 @@
 // 一步里写 "printLimit": 数字，可以放宽这一步打印结果的长度（默认 4000 个字符，行很多的面板会被截断）。
 const path = require('path');
 const fs = require('fs');
-const { chromium } = require(require("path").join(__dirname, "..", "..", "..", "..", "frontend", "plugin-manager", "node_modules", "playwright"));
+const { chromium } = require('./playwright.cjs');
 
 // 开发后端的地址；后端跑在别的端口（或是给工作区单独起的）时用 NEKO_UI_BASE 指过去
 const BASE = process.env.NEKO_UI_BASE || 'http://127.0.0.1:48911';

@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 import pytest
 from fastapi import FastAPI
 
@@ -30,7 +30,6 @@ class Installation:
 
     def __init__(self) -> None:
         self.is_installed = False
-        self.preference_now = "auto"
         self.removed_with: list[bool] = []
         self.fail_with: str | None = None
         self.hold: asyncio.Event | None = None
@@ -41,22 +40,11 @@ class Installation:
     def installed(self) -> bool:
         return self.is_installed
 
-    def wanted(self) -> bool:
-        return self.is_installed and self.preference_now == "auto"
-
-    def preference(self) -> str:
-        return self.preference_now
-
     def status(self) -> dict[str, Any]:
         return {
             "version": "0.2.1rc2", "supported": True, "installed": self.is_installed,
-            "downloading": self.downloading, "last_error": self.last_error, "preference": self.preference_now,
+            "downloading": self.downloading, "last_error": self.last_error,
         }
-
-    def set_preference(self, value: str) -> None:
-        if value not in ("auto", "builtin"):
-            raise ValueError(value)
-        self.preference_now = value
 
     def forget_session(self, session_dir: Path) -> bool:
         return True
@@ -151,15 +139,79 @@ async def test_a_launch_without_a_token_answers_nobody(tmp_path):
 async def test_the_runtime_page_reads_dsh_and_its_plugins_and_sets_the_preference(console):
     client, host, _ = console
     seen = (await client.get("/console/runtime", headers=HEADERS)).json()
-    assert seen["success"] is True and seen["dsh"]["installed"] is False and seen["dsh"]["preference"] == "auto"
+    assert seen["success"] is True and seen["dsh"]["installed"] is False and seen["dsh"]["preference"] == "builtin"
     assert seen["dsh"]["sessions"] == 0 and seen["dsh"]["last_error_code"] is None
     assert seen["plugins"] == [{"name": "a-plugin", "version": "1.0.0", "enabled": True}]
 
-    changed = await client.post("/console/runtime/preference", headers=HEADERS, json={"preference": "builtin"})
-    assert changed.json()["dsh"]["preference"] == "builtin" and host.installation.preference_now == "builtin"
-    refused = await client.post("/console/runtime/preference", headers=HEADERS, json={"preference": "dsh"})
-    assert refused.status_code == 400 and refused.json()["detail"]["code"] == "bad_preference"
-    assert host.installation.preference_now == "builtin"
+    # By the name of a runtime. What an earlier build called "auto" is the built-in one.
+    for preference, default in (("dsh", "dsh"), ("auto", "builtin"), ("dsh", "dsh"), ("builtin", "builtin")):
+        changed = await client.post("/console/runtime/preference", headers=HEADERS, json={"preference": preference})
+        assert changed.json()["dsh"]["preference"] == default == await host.default_runtime()
+    for preference in ("codex", "", " ", None):
+        refused = await client.post("/console/runtime/preference", headers=HEADERS, json={"preference": preference})
+        assert refused.status_code == 400 and refused.json()["detail"]["code"] == "bad_preference"
+    assert await host.default_runtime() == "builtin"
+
+
+async def test_every_runtime_is_listed_with_what_it_can_do_and_the_default_is_set_by_name(console):
+    client, host, _ = console
+    assert (await client.get("/console/runtimes")).status_code == 403
+    seen = (await client.get("/console/runtimes", headers=HEADERS)).json()
+    assert seen["success"] is True and seen["default"] == "builtin"
+    builtin, dsh = seen["runtimes"]
+    assert (builtin["name"], builtin["installed"], builtin["default"]) == ("builtin", True, True)
+    assert (dsh["name"], dsh["installed"], dsh["default"], dsh["sessions"], dsh["last_error"]) == ("dsh", False, False, 0, None)
+    # What a page goes by instead of the name: flags and codes, and none of the host's hooks.
+    assert builtin["capabilities"]["redirect"] is True and dsh["capabilities"]["redirect"] is False
+    assert (builtin["capabilities"]["per_session_model"], dsh["capabilities"]["per_session_model"]) == (True, False)
+    assert set(builtin["capabilities"]) == set(dsh["capabilities"])
+    assert not {"native_actions", "has_transcript"} & set(dsh["capabilities"])
+
+    # One that is not installed may be set; new work goes to the built-in one until it is.
+    changed = (await client.post("/console/runtimes/default", headers=HEADERS, json={"runtime": "dsh"})).json()
+    assert changed["default"] == "dsh" and [item["default"] for item in changed["runtimes"]] == [False, True]
+    for runtime in ("codex", "", "auto", None):
+        refused = await client.post("/console/runtimes/default", headers=HEADERS, json={"runtime": runtime})
+        assert refused.status_code == 400 and refused.json()["detail"]["code"] == "bad_preference"
+    assert await host.default_runtime() == "dsh"
+
+
+async def test_a_runtime_is_installed_and_removed_by_its_name(console):
+    client, host, _ = console
+    for name in ("builtin", "codex"):
+        for path in ("", "/install", "/uninstall"):
+            ask = client.get if not path else client.post
+            assert (await ask(f"/console/runtimes/{name}{path}", headers=HEADERS)).status_code == 404
+    host.installation.fail_with = "dsh: no host delivered the file"
+    await client.post("/console/runtimes/dsh/install", headers=HEADERS)
+
+    async def listed(wanted: Any) -> dict[str, Any]:
+        for _ in range(200):
+            item = (await client.get("/console/runtimes", headers=HEADERS)).json()["runtimes"][1]
+            if wanted(item):
+                return item
+            await asyncio.sleep(0.01)
+        raise AssertionError(item)
+
+    failed = await listed(lambda item: not item["installing"])
+    assert failed["installed"] is False and "no host delivered" in failed["install_error"]
+
+    host.installation.fail_with, host.installation.hold = None, asyncio.Event()
+    under_way = (await client.post("/console/runtimes/dsh/install", headers=HEADERS)).json()["runtimes"][1]
+    assert under_way["installing"] is True and under_way["install_error"] is None
+    refused = await client.post("/console/runtimes/dsh/uninstall", headers=HEADERS)
+    assert refused.status_code == 409
+    host.installation.hold.set()
+    await listed(lambda item: item["installed"] and not item["installing"])
+    one = (await client.get("/console/runtimes/dsh", headers=HEADERS)).json()["runtime"]
+    assert one["installed"] is True and one["installation"]["version"] == "0.2.1rc2"
+    assert (one["installing"], one["install_error"]) == (False, None)
+
+    # The default stays as it was set when the runtime goes.
+    await host.set_default_runtime("dsh")
+    removed = (await client.post("/console/runtimes/dsh/uninstall", headers=HEADERS, json={"purge": True})).json()
+    assert removed["runtimes"][1]["installed"] is False and host.installation.removed_with == [True]
+    assert removed["default"] == "dsh"
 
 
 async def test_installing_dsh_runs_behind_the_request_and_the_status_says_how_it_went(console):

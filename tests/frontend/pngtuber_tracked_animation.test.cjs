@@ -1,3 +1,4 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -237,7 +238,7 @@ test('PNGTuber model reload and load cancellation retire only simulated speech',
     manager.setState = state => { manager.state = state; };
     manager.setupLayeredAdapter = async () => {};
     const driver = '../../static/app/app-muted-lipsync.js';
-    runScript(fs.readFileSync(path.join(__dirname, driver), 'utf8'), driver);
+    runScript(flatDomainScript(path.join(__dirname, driver)), driver);
 
     window.appMutedLipSync.appendText('静音时的旧回复', 'old-turn', true);
     assert.ok(manager.speakingMouthTimer);
@@ -753,7 +754,7 @@ function viewportRecoveryFixture({ electron = false, imageLoaded = true } = {}) 
         innerWidth: 1920,
         innerHeight: 1080,
         electronScreen: electron ? {} : undefined,
-        __LANLAN_IS_ELECTRON_PET__: electron,
+        __NEKO_IS_ELECTRON_PET__: electron,
         lanlan_config: { model_type: 'pngtuber' },
     });
     const timers = new Map();
@@ -906,26 +907,25 @@ for (const phase of ['away', 'cat transition', 'model entrance']) {
 test('model transition release retries viewport recovery after an earlier cat return completion', () => {
     const fixture = viewportRecoveryFixture({ electron: true });
     const { context, window } = fixture;
-    window.__appUiParts = { nekoModelCatTransitionToken: 0 };
-    const returnTransitionsSource = fs.readFileSync(
-        path.join(__dirname, '../../static/app/app-ui/return-transitions.js'), 'utf8'
-    );
-    vm.runInContext(returnTransitionsSource, context);
-    window.__appUiParts.scheduleIdleReturnBallDesktopBridge = () => {};
+    const repoRoot = path.resolve(__dirname, '../..');
+    const { runMigratedPartInContext } = require(path.join(repoRoot, 'static/app-part-test-utils.cjs'));
+    const rt = { nekoModelCatTransitionToken: 0, mod: {}, S: {} };
+    runMigratedPartInContext('static/app/app-ui/return-transitions.js', context, { repoRoot }).initReturnTransitions(rt);
+    rt.scheduleIdleReturnBallDesktopBridge = () => {};
     fixture.settle();
 
-    const transition = window.__appUiParts.reserveNekoModelCatTransition('cat-to-model');
+    const transition = rt.reserveNekoModelCatTransition('cat-to-model');
     window.dispatchEvent(new Event('neko:cat-return-complete'));
     fixture.displayChanged({ displayId: 1, scaleFactor: 1.5 });
     fixture.resize(1280, 720);
     fixture.settle();
     assert.deepEqual(fixture.offsets(), [800, 350]);
 
-    window.__appUiParts.releaseNekoModelCatTransition(transition + 1);
+    rt.releaseNekoModelCatTransition(transition + 1);
     fixture.settle();
     assert.deepEqual(fixture.offsets(), [800, 350]);
 
-    window.__appUiParts.releaseNekoModelCatTransition(transition);
+    rt.releaseNekoModelCatTransition(transition);
     fixture.settle();
     assert.deepEqual(fixture.offsets(), [570, 320]);
 });

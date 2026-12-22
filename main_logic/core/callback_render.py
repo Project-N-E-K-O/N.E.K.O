@@ -31,6 +31,11 @@ from config.prompts.prompts_sys import (
     SYSTEM_NOTIFICATION_TASK_PASSIVE,
     SYSTEM_NOTIFICATION_EVENT_ACTIVE,
     SYSTEM_NOTIFICATION_EVENT_PASSIVE,
+    SYSTEM_NOTIFICATION_PLUGIN_NO_TOOLS_ACTIVE,
+    SYSTEM_NOTIFICATION_PLUGIN_OWN_TOOLS_ACTIVE,
+    SYSTEM_NOTIFICATION_PLUGIN_PUSH_ACTIVE,
+    SYSTEM_NOTIFICATION_PLUGIN_SPEECH_ONLY_ACTIVE,
+    SYSTEM_NOTIFICATION_PLUGIN_SPEECH_ONLY_TAIL,
     SOURCE_DESCRIPTORS,
     TASK_STATUS_PHRASES,
     TASK_ACTION_PHRASES,
@@ -40,6 +45,7 @@ from config.prompts.prompts_sys import (
     normalize_sys_prompt_locale,
 )
 
+from . import push_scope
 from ._shared import logger
 
 
@@ -73,18 +79,21 @@ def _format_callback_source(cb: dict, lang: str) -> str:
 def apply_role_placeholders(
     text: str,
     *,
-    lanlan_name: str = "",
+    character_name: str = "",
     master_name: str = "",
 ) -> str:
     """Substitute ``{MASTER_NAME}`` / ``{LANLAN_NAME}`` placeholders in
     plugin-supplied text at the LLM-injection boundary.
 
     Plugin authors don't know which ``LLMSessionManager`` (and therefore which
-    ``master_name`` / ``lanlan_name`` pair) the text will route to — that's a
+    ``master_name`` / ``character_name`` pair) the text will route to — that's a
     host-side visibility decision. So the canonical contract is:
 
         plugin writes ``"Report to {MASTER_NAME}…"`` →
         host expands at the injection site, per session.
+
+    ``{LANLAN_NAME}`` is a legacy name for the character name. Plugins and
+    users' saved character cards already contain it, so it stays.
 
     Uses ``str.replace`` rather than ``str.format`` so that other braces in
     the text (JSON fragments, code snippets, user content containing stray
@@ -99,8 +108,8 @@ def apply_role_placeholders(
         return text
     if isinstance(master_name, str) and master_name:
         text = text.replace("{MASTER_NAME}", master_name)
-    if isinstance(lanlan_name, str) and lanlan_name:
-        text = text.replace("{LANLAN_NAME}", lanlan_name)
+    if isinstance(character_name, str) and character_name:
+        text = text.replace("{LANLAN_NAME}", character_name)
     return text
 
 
@@ -253,7 +262,7 @@ def _render_callback_inner_item(
     cb: dict,
     lang: str,
     *,
-    lanlan_name: str = "",
+    character_name: str = "",
     master_name: str = "",
     spoken: bool = False,
 ) -> str:
@@ -274,15 +283,15 @@ def _render_callback_inner_item(
     """
     raw_spoken_brief = apply_role_placeholders(
         (cb.get("spoken_brief") or "").strip(),
-        lanlan_name=lanlan_name, master_name=master_name,
+        character_name=character_name, master_name=master_name,
     )
     raw_summary = apply_role_placeholders(
         (cb.get("summary") or "").strip(),
-        lanlan_name=lanlan_name, master_name=master_name,
+        character_name=character_name, master_name=master_name,
     )
     raw_detail = apply_role_placeholders(
         (cb.get("detail") or "").strip(),
-        lanlan_name=lanlan_name, master_name=master_name,
+        character_name=character_name, master_name=master_name,
     )
     single_brief_mode = bool(raw_spoken_brief) or (
         cb.get("channel") == "task_agent" or cb.get("source_kind") == "task_agent"
@@ -355,15 +364,25 @@ def _plugin_callback_guidance(callbacks: list, lang: str) -> str:
     return ""
 
 
+# How a push turn is told about its tools (``push_scope.push_scope``).
+_PUSH_HEADERS = {
+    push_scope.OPEN: SYSTEM_NOTIFICATION_PLUGIN_PUSH_ACTIVE,
+    push_scope.OWN_TOOLS: SYSTEM_NOTIFICATION_PLUGIN_OWN_TOOLS_ACTIVE,
+    push_scope.NO_TOOLS: SYSTEM_NOTIFICATION_PLUGIN_NO_TOOLS_ACTIVE,
+    push_scope.SPEECH_ONLY: SYSTEM_NOTIFICATION_PLUGIN_SPEECH_ONLY_ACTIVE,
+}
+
+
 def _build_callback_instruction(
     callbacks,
     *,
     lang: str,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
     passive: bool = False,
     spoken: bool = False,
     include_plugin_guidance: bool = True,
+    tool_scope: str | None = None,
 ) -> str:
     """Render a list of agent_task_callbacks into the LLM injection string.
 
@@ -394,6 +413,14 @@ def _build_callback_instruction(
     |              | ("new msg, respond") | ("message")                 |
     +--------------+----------------------+-----------------------------+
 
+    ``tool_scope`` is the ``PushScope.kind`` of a turn that answers nothing but
+    these callbacks, None for any other. An active event a plugin pushed on its
+    own (``plugin_push``) then gets the header of that scope, and a speech-only
+    turn a closing line too. They steer tool use, so a
+    batch that rides along with the user's message must not set it: the limit
+    would hold back what the user asked for. Neither does a voice inject, which
+    stays in the provider's conversation and would limit later turns too.
+
     Unknown origin defaults to ``"event"`` + warning. Rationale: rather
     have the AI naturally react than fabricate "I completed a task".
 
@@ -415,6 +442,8 @@ def _build_callback_instruction(
 
     lang = normalize_sys_prompt_locale(lang)
 
+    speech_only = tool_scope == push_scope.SPEECH_ONLY and not passive
+
     grouped: "OrderedDict[tuple, list]" = OrderedDict()
     for cb in callbacks:
         # passive=True call = drain path; treat all as passive regardless
@@ -435,11 +464,12 @@ def _build_callback_instruction(
             cb.get("status") or "completed",
             cb.get("source_kind") or "unknown",
             (cb.get("source_name") or ""),
+            tool_scope is not None and cb.get("plugin_push") is True,
         )
         grouped.setdefault(key, []).append(cb)
 
     parts: list[str] = []
-    for (cb_passive, origin, status, _src_kind, _src_name), cbs in grouped.items():
+    for (cb_passive, origin, status, _src_kind, _src_name, plugin_push), cbs in grouped.items():
         source_text = _format_callback_source(cbs[0], lang)
         if origin == "task_result":
             if cb_passive:
@@ -457,21 +487,24 @@ def _build_callback_instruction(
                     source=source_text,
                     status_phrase=status_phrase,
                     action_phrase=action_phrase,
-                    name=lanlan_name,
+                    name=character_name,
                     master=master_name,
                 )
         else:  # origin == "event"
             if cb_passive:
                 header = _loc(SYSTEM_NOTIFICATION_EVENT_PASSIVE, lang).format(source=source_text)
             else:
-                header = _loc(SYSTEM_NOTIFICATION_EVENT_ACTIVE, lang).format(
+                template = SYSTEM_NOTIFICATION_EVENT_ACTIVE
+                if plugin_push:
+                    template = _PUSH_HEADERS[tool_scope]
+                header = _loc(template, lang).format(
                     source=source_text,
-                    name=lanlan_name,
+                    name=character_name,
                     master=master_name,
                 )
         items = [
             _render_callback_inner_item(
-                cb, lang, lanlan_name=lanlan_name, master_name=master_name, spoken=spoken,
+                cb, lang, character_name=character_name, master_name=master_name, spoken=spoken,
             )
             for cb in cbs
         ]
@@ -487,8 +520,13 @@ def _build_callback_instruction(
     if include_plugin_guidance:
         rendered = _plugin_callback_guidance(callbacks, lang) + rendered
     # Total input budget: many callbacks accumulating must not blow up the turn.
-    from utils.tokenize import truncate_to_tokens
+    from utils.tokenize import count_tokens, truncate_to_tokens
     from config import AGENT_CALLBACK_TOTAL_MAX_TOKENS
+    if speech_only:
+        # Last line of the request, so a long message cannot truncate it away.
+        tail = "\n" + _loc(SYSTEM_NOTIFICATION_PLUGIN_SPEECH_ONLY_TAIL, lang)
+        budget = max(0, AGENT_CALLBACK_TOTAL_MAX_TOKENS - count_tokens(tail))
+        return truncate_to_tokens(rendered, budget) + tail
     return truncate_to_tokens(rendered, AGENT_CALLBACK_TOTAL_MAX_TOKENS)
 
 
@@ -496,7 +534,7 @@ def _format_voice_swap_item(
     entry: dict,
     lang: str,
     *,
-    lanlan_name: str = "",
+    character_name: str = "",
     master_name: str = "",
     spoken: bool = True,
 ) -> str:
@@ -520,15 +558,15 @@ def _format_voice_swap_item(
     """
     spoken_brief = apply_role_placeholders(
         (entry.get("spoken_brief") or "").strip(),
-        lanlan_name=lanlan_name, master_name=master_name,
+        character_name=character_name, master_name=master_name,
     )
     summary = apply_role_placeholders(
         (entry.get("summary") or "").strip(),
-        lanlan_name=lanlan_name, master_name=master_name,
+        character_name=character_name, master_name=master_name,
     )
     detail = apply_role_placeholders(
         (entry.get("detail") or "").strip(),
-        lanlan_name=lanlan_name, master_name=master_name,
+        character_name=character_name, master_name=master_name,
     )
     single_brief_mode = bool(spoken_brief) or (
         entry.get("channel") == "task_agent" or entry.get("source_kind") == "task_agent"
@@ -575,7 +613,7 @@ def _render_pending_extra_replies_by_origin(
     entries,
     *,
     lang: str,
-    lanlan_name: str,
+    character_name: str,
     master_name: str,
     spoken: bool = True,
 ) -> str:
@@ -631,7 +669,7 @@ def _render_pending_extra_replies_by_origin(
             _format_voice_swap_item(
                 e,
                 lang,
-                lanlan_name=lanlan_name,
+                character_name=character_name,
                 master_name=master_name,
                 spoken=spoken,
             )
@@ -640,7 +678,7 @@ def _render_pending_extra_replies_by_origin(
         items = [s for s in items if s]
         if items:
             blocks.append(
-                _loc(CONTEXT_SUMMARY_TASK_HEADER, lang).format(name=lanlan_name, master=master_name)
+                _loc(CONTEXT_SUMMARY_TASK_HEADER, lang).format(name=character_name, master=master_name)
                 + "\n".join(items)
                 + _loc(CONTEXT_SUMMARY_TASK_FOOTER, lang)
             )
@@ -649,7 +687,7 @@ def _render_pending_extra_replies_by_origin(
             _format_voice_swap_item(
                 e,
                 lang,
-                lanlan_name=lanlan_name,
+                character_name=character_name,
                 master_name=master_name,
                 spoken=spoken,
             )
@@ -658,7 +696,7 @@ def _render_pending_extra_replies_by_origin(
         items = [s for s in items if s]
         if items:
             blocks.append(
-                _loc(CONTEXT_SUMMARY_EVENT_HEADER, lang).format(name=lanlan_name, master=master_name)
+                _loc(CONTEXT_SUMMARY_EVENT_HEADER, lang).format(name=character_name, master=master_name)
                 + "\n".join(items)
                 + _loc(CONTEXT_SUMMARY_EVENT_FOOTER, lang)
             )
@@ -678,7 +716,7 @@ def _select_callbacks_within_token_budget(
     callbacks,
     total_budget,
     *,
-    lanlan_name: str = "",
+    character_name: str = "",
     master_name: str = "",
     plugin_guidance_split_at: int | None = None,
 ):
@@ -697,11 +735,11 @@ def _select_callbacks_within_token_budget(
     from utils.tokenize import count_tokens
 
     def _expand(raw: str) -> str:
-        if not raw or (not lanlan_name and not master_name):
+        if not raw or (not character_name and not master_name):
             return raw
         return apply_role_placeholders(
             raw,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             master_name=master_name,
         )
 
@@ -763,12 +801,12 @@ def call_select_callbacks_within_token_budget(
     callbacks,
     total_budget,
     *,
-    lanlan_name: str = "",
+    character_name: str = "",
     master_name: str = "",
     plugin_guidance_split_at: int | None = None,
 ):
     """Forward budget parameters while supporting older two-argument test stubs."""
-    kwargs = {"lanlan_name": lanlan_name, "master_name": master_name}
+    kwargs = {"character_name": character_name, "master_name": master_name}
     if plugin_guidance_split_at is not None:
         kwargs["plugin_guidance_split_at"] = plugin_guidance_split_at
     if selector is _select_callbacks_within_token_budget:

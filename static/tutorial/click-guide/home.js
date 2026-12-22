@@ -11,6 +11,7 @@
     let active = false;
     let runId = null;
     let currentRunner = null;
+    let chatController = null;
     let remoteResolve = null;
     let lastRemoteRun = null;
     let remoteStopped = false;
@@ -44,21 +45,46 @@
         });
     }
     async function runChat(onReady, resume) {
-        let restore;
+        let restore, result;
+        const controller = chatController = new AbortController();
+        const chat = { runId, signal: controller.signal };
+        currentRunner = null;
+        function onLeaseLost() {
+            if (chatController !== controller || chat.runId !== runId) return;
+            controller.abort();
+            void currentRunner?.stop('failed');
+        }
         try {
-            restore = await api.prepareChat();
-            if (pageHidden || (isChat && remoteStopped)) return { reason: 'failed' };
-            const steps = api.chatSteps();
+            restore = await api.prepareChat(chat);
+            const lost = chat.lease?.lost;
+            if (lost?.aborted || pageHidden || (isChat && remoteStopped)) return { reason: 'failed' };
+            lost?.addEventListener('abort', onLeaseLost, { once: true });
+            const steps = api.chatSteps(chat);
             if (steps[resume?.startIndex]?.id === 'restore') {
-                root.reactChatWindowHost.setChatSurfaceMode('minimized');
+                if (chat.lease) {
+                    // The native reply may never arrive after the owner disappears.
+                    const cancelled = new Promise(resolve => {
+                        chat.signal.addEventListener('abort', () => resolve(false), { once: true });
+                    });
+                    if (!await Promise.race([chat.lease.setPresentation('minimized'), cancelled])) {
+                        return { reason: 'failed' };
+                    }
+                } else root.reactChatWindowHost.setChatSurfaceMode('minimized');
                 await api.waitUntil(() => root.reactChatWindowHost.getChatSurfaceMode() === 'minimized',
-                    new AbortController().signal, 3000);
+                    chat.signal, 3000);
             }
+            if (chat.signal.aborted) return { reason: 'failed' };
             onReady?.();
-            return await run(steps, t('sections.chat'), resume);
+            if (chat.signal.aborted) return { reason: 'failed' };
+            result = await run(steps, t('sections.chat'), { ...resume, greets: true });
         } finally {
+            chat.lease?.lost?.removeEventListener('abort', onLeaseLost);
+            if (chatController === controller) chatController = null;
             await restore?.();
         }
+        // The runner may already have begun finishing before loss interrupted
+        // native close or restoration. Never persist that completion or skip.
+        return chat.lease?.lost?.aborted ? { reason: 'failed' } : result;
     }
     async function receive(message) {
         if (!message || message.action !== 'click_guide' || typeof message.runId !== 'string') return;
@@ -71,6 +97,7 @@
             const lease = setInterval(() => {
                 if (Date.now() - lastPing > 6000) {
                     remoteStopped = true;
+                    chatController?.abort();
                     void currentRunner?.stop('failed');
                 }
                 send('heartbeat', runId);
@@ -88,6 +115,7 @@
             if (isChat && message.type === 'heartbeat') lastPing = Date.now();
             if (message.type === 'stop' && isChat) {
                 remoteStopped = true;
+                chatController?.abort();
                 await currentRunner?.stop(message.reason === 'failed' ? 'failed' : 'skipped');
             }
             if (!isChat) remoteResolve?.(message);
@@ -103,6 +131,7 @@
     });
     root.addEventListener('pagehide', () => {
         pageHidden = true;
+        chatController?.abort();
         if (runId) send(isChat ? 'done' : 'stop', runId, 'failed');
         remoteResolve?.({ type: 'done', reason: 'failed' });
         void currentRunner?.stop('failed');

@@ -15,14 +15,19 @@ app.commandLine.appendSwitch('use-fake-device-for-media-stream');
 app.commandLine.appendSwitch('use-fake-ui-for-media-stream');
 let server, win;
 const watchdog = setTimeout(() => { console.error('MIC_CAPTURE_ELECTRON_TIMEOUT'); app.exit(2); }, 40000);
-const html = `<!doctype html><html><body>
-<script src="/static/app/app-state.js"></script>
+const html = `<!doctype html><html><head><meta charset="utf-8"></head><body>
+<script src="/static/dist/app-shell/neko-pet-shell.iife.js"></script>
+<script src="/static/dist/app-shell/init.js" data-init-domain="app-state"></script>
 <script src="/static/js/microphone-input.js"></script>
 <script>
 window.appUtils = { isMobile: () => window.captureMobile, dbToLinear: db => Math.pow(10, db / 20) };
 window.t = key => key;
 window.showStatusToast = () => {};
 window.captureCalls = []; window.captureStreams = []; window.captureFrames = [];
+// Keep the startup permission probe out of the capture transaction, even on slow workers.
+window.capturePermissionReady = new Promise(resolve => {
+    window.addEventListener('mic-permission-ready', resolve, { once: true });
+});
 const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
 navigator.mediaDevices.getUserMedia = async options => {
     window.captureCalls.push(options);
@@ -39,14 +44,21 @@ window.appState.socket = { readyState: 1, send(data) {
     }
 } };
 </script>
-<script src="/static/app/app-audio-capture.js"></script>
+<script src="/static/dist/app-shell/init.js" data-init-domain="app-audio-capture"></script>
 </body></html>`;
 
 async function runCaptureCase(origin, mobile, fallback = false, flip = false) {
     await win.loadURL(origin);
     const result = await win.webContents.executeJavaScript(`(async () => {
+        await window.capturePermissionReady;
+        const permissionCalls = captureCalls.slice();
+        const permissionReleased = captureStreams.length === 1
+            && captureStreams[0].getTracks().every(track => track.readyState === 'ended');
         captureMobile = ${mobile}; flipPlatformDuringPermission = ${flip};
         appState.selectedMicrophoneId = ${fallback ? "'nonexistent-controlled-device'" : 'null'};
+        if (!window.__NEKO_APP_SHELL__?.isDomainInitialized('app-audio-capture')) {
+            throw new Error('app-audio-capture did not initialize');
+        }
         setMicMuted(false);
         if (!await startMicCapture()) throw new Error('capture did not start');
         await new Promise((resolve, reject) => {
@@ -55,13 +67,16 @@ async function runCaptureCase(origin, mobile, fallback = false, flip = false) {
             } }, 10);
             const deadline = setTimeout(() => { clearInterval(timer); reject(new Error('no real Worklet PCM')); }, 5000);
         });
-        const result = { calls: captureCalls, frames: captureFrames.slice(0, 3),
+        const result = { permissionCalls, permissionReleased,
+            calls: captureCalls.slice(permissionCalls.length), frames: captureFrames.slice(0, 3),
             contextRate: appState.audioContext.sampleRate,
             effectiveAgc: captureStreams.at(-1).getAudioTracks()[0].getSettings().autoGainControl };
         await stopRecording();
         result.tracksReleased = captureStreams.every(stream => stream.getTracks().every(track => track.readyState === 'ended'));
         return result;
     })()`, true);
+    assert.deepEqual(result.permissionCalls, [{ audio: true }]);
+    assert.equal(result.permissionReleased, true);
     assert.equal(result.calls.length, fallback ? 2 : 1);
     assert.ok(result.calls.every(call => call.audio.autoGainControl === mobile));
     assert.equal(result.effectiveAgc, mobile);
@@ -76,6 +91,11 @@ async function runCaptureCase(origin, mobile, fallback = false, flip = false) {
 }
 
 app.whenReady().then(async () => {
+    // Without the bundle the page never reports its permission probe, and the run only ends at a timeout.
+    for (const name of ['neko-pet-shell.iife.js', 'init.js']) {
+        assert.ok(fs.existsSync(path.join(root, 'static/dist/app-shell', name)),
+            `Missing static/dist/app-shell/${name}: run npm ci and npm run build in frontend/app-shell first`);
+    }
     server = http.createServer((request, response) => {
         const url = new URL(request.url, 'http://localhost');
         if (url.pathname === '/') {

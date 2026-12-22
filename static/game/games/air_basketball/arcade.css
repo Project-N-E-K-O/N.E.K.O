@@ -655,6 +655,10 @@ body::after {
   text-shadow: none;
 }
 
+/* These titles are too long for one line at full size; a second line would push the main button below a 680px window. */
+html:is([lang^="es"], [lang^="pt"]) .start-card h1 { font-size: clamp(32px,6vw,40px); }
+html[lang^="ru"] .start-card h1 { font-size: clamp(24px,6vw,30px); }
+
 .start-card > p:not(.eyebrow) {
   position: relative;
   z-index: 1;

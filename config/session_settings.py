@@ -15,6 +15,14 @@
 
 """Session lifecycle, anti-repeat, avatar, omni, and proactive search limits."""
 
+import os
+
+
+def role_runtime_enabled() -> bool:
+    """Read the shared, opt-in role switch without importing the application."""
+    return os.getenv("NEKO_ROLE_RUNTIME", "").strip().lower() in {"1", "true", "on", "yes"}
+
+
 # ---- Main: session / avatar / omni ----
 SESSION_ARCHIVE_TRIGGER_TOKENS = 5000
 """Cumulative token threshold triggering session-history archiving.

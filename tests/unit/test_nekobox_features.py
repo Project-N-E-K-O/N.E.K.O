@@ -13,7 +13,7 @@ import json
 import re
 from urllib.parse import unquote
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from tests.nekobox.frontend import features as ft
@@ -891,9 +891,9 @@ def test_a_countdown_the_store_cannot_take_is_said_and_not_tried_on_every_tick()
 
 def test_a_spoken_line_ending_while_a_reply_comes_in_does_not_end_the_reply():
     page = HeadlessFrontend("http://127.0.0.1:1", CHARACTER)
-    page._on_message({"type": "gemini_response", "text": "我在", "isNewMessage": True, "request_id": "req-1"})
+    page._on_message({"type": "assistant_response", "text": "我在", "isNewMessage": True, "request_id": "req-1"})
     page._on_message({"type": "system", "data": "turn end", "request_id": "icebreaker-tts-9-xyz"})
-    page._on_message({"type": "gemini_response", "text": "这里", "isNewMessage": False, "request_id": "req-1"})
+    page._on_message({"type": "assistant_response", "text": "这里", "isNewMessage": False, "request_id": "req-1"})
     page._on_message({"type": "system", "data": "turn end", "request_id": "req-1"})
     (turn,) = page.take_unsolicited()
     assert turn.text == "我在这里" and turn.request_id == "req-1"

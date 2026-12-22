@@ -8,7 +8,7 @@ import sys
 import time
 
 from fastapi import FastAPI
-import httpx
+import httpx2 as httpx
 import pytest
 
 from plugin.server.infrastructure import package_sources as sources

@@ -173,7 +173,7 @@ function backupClearHarness() {
     },
     recentState: 'ready',
     recentReloading: false,
-    memoryRowExitInProgress: false,
+    rowTransitions: { isExiting: () => false },
     memoryUnsavedSwitchBusy: false,
     recentClearSelection: context.memoryFileRequestId,
     chatData: [{ role: 'system', text: 'memo' }, { role: 'system', text: 'story', theater: true }],

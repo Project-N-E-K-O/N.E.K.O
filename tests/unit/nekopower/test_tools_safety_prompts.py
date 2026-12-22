@@ -784,7 +784,7 @@ async def test_moderate_safety_baseline_commands_sensitive_paths_and_desktop_gua
 
 
 # ---------------------------------------------------------------------------
-# Batch 4: prompts, tool schemas, budgets, watermarks, exclusions
+# Batch 4: prompts, tool schemas, budgets, openings, exclusions
 # ---------------------------------------------------------------------------
 
 
@@ -812,7 +812,7 @@ def test_batch4_prompts_and_tool_schemas_invariants() -> None:
     for param in ("output_mode", "case_insensitive", "context", "multiline", "offset"):
         assert param in grep_props
 
-    # 4) Free-tier watermarks preserved untouched in space prompts.
+    # 4) The openings of the space prompts are unchanged.
     for const in (
         space_texts.TASK_AGENT_REVIEW_SYSTEM_PROMPT,
         space_texts.SPACE_ARCHIVE_SYSTEM_PROMPT,
@@ -834,8 +834,8 @@ def test_batch4_prompts_and_tool_schemas_invariants() -> None:
 async def test_round1_security_desktop_fs_schema_and_image_regressions(tmp_path: Path) -> None:
     from types import SimpleNamespace
 
+    from nekopower.host.runtimes import RUNTIME_BUILTIN, Runtimes
     from nekopower.host.task_agents.callbacks import CallbacksMixin
-    from nekopower.host.task_agents.types import RUNTIME_BUILTIN
     from nekopower.runtime.tools.base import FileStateTracker, SpillStore, coerce_arguments
     from nekopower.runtime.tools.fs import edit_file, read_file, write_file
     from nekopower.runtime.tools.gateway import connect_gateway
@@ -863,7 +863,7 @@ async def test_round1_security_desktop_fs_schema_and_image_regressions(tmp_path:
         def __init__(self) -> None:
             self._permissions = gate
             self._space = None
-            self._confirm_plugins = None
+            self._runtimes = Runtimes(on_event=print, callbacks=dict, builtin_factory=lambda *_: None)
             self._sessions: dict[str, Any] = {"c-risk": SimpleNamespace(runtime_name=RUNTIME_BUILTIN)}
 
         def _at_work_in(self, sid: str) -> str:
@@ -1273,7 +1273,7 @@ async def test_round4_regressions_union_intersection_stream_gbk_permissions_and_
 async def test_round5_regressions_gateway_refcount_partial_write_parent_spill_and_schema_refs(
     tmp_path: Path,
 ) -> None:
-    import httpx
+    import httpx2 as httpx
 
     from nekopower.host.capabilities import _schema
     from nekopower.runtime.permissions import classify

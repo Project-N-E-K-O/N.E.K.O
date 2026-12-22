@@ -8,14 +8,15 @@ const vm = require('node:vm');
 // __dirname is not the repo. Same fallback the other wrapped frontend tests use.
 const fileRoot = path.resolve(__dirname, '..', '..');
 const PROJECT_ROOT = fs.existsSync(path.join(fileRoot, 'static')) ? fileRoot : process.cwd();
-const stateSource = fs.readFileSync(path.join(PROJECT_ROOT, 'static', 'app', 'app-state.js'), 'utf8');
-const websocketSource = fs.readFileSync(path.join(PROJECT_ROOT, 'static', 'app', 'app-websocket.js'), 'utf8');
+const { foundationScript } = require(path.join(PROJECT_ROOT, 'tests/frontend/foundation-source.cjs'));
+const stateSource = foundationScript('app-state');
+const { initWebSocketInContext } = require(path.join(PROJECT_ROOT, 'tests/support/websocket-source.cjs'));
 
 const DISCARD_LOG = '[App] discard assistant chunk after session ended by server';
 
 // Loads the real app-state.js + app-websocket.js in a vm and drives the socket
 // handlers directly. Only the suppression latch is under test: assertions look
-// at whether a gemini_response reached the discard guard or got past it to
+// at whether an assistant_response reached the discard guard or got past it to
 // appendMessage, not at the rendering further down.
 function loadWebsocket() {
     const listeners = new Map();
@@ -73,7 +74,7 @@ function loadWebsocket() {
         clearInterval() {},
     };
     vm.runInNewContext(stateSource, context);
-    vm.runInNewContext(websocketSource, context);
+    initWebSocketInContext(context);
     const S = window.appState;
 
     function open(socket) {
@@ -97,7 +98,7 @@ function loadWebsocket() {
     };
 }
 
-const chunk = text => ({ type: 'gemini_response', text, isNewMessage: true });
+const chunk = text => ({ type: 'assistant_response', text, isNewMessage: true });
 
 test('session_ended_by_server keeps dropping late chunks on the same socket', () => {
     const env = loadWebsocket();

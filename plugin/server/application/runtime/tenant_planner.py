@@ -9,9 +9,12 @@ admission policy:
   native loaders (``ctypes`` / ``cffi``), managed local services
   (``[plugin.service] enabled = true``), process-global state mutation
   (``sys.path`` / ``sys.modules`` / ``os.environ`` writes, ``os.chdir``,
-  ``signal.signal``, etc.), and dynamic execution blind spots (``exec`` /
-  ``eval`` / ``compile`` / ``__import__``).  Plugins failing any hard gate
-  always run in a dedicated subprocess.
+  ``signal.signal``, etc.), dynamic execution blind spots (``exec`` /
+  ``eval`` / ``compile`` / ``__import__``), and asyncio child processes
+  (``asyncio.create_subprocess_exec`` / ``create_subprocess_shell`` and the event
+  loop's own ``subprocess_exec`` / ``subprocess_shell``: a shared worker runs the
+  selector event loop on Windows, where all of them raise ``NotImplementedError``).  Plugins failing any hard gate always run in a
+  dedicated subprocess.
 - **Trust & reputation gate**: only ``builtin`` plugins and ``market`` plugins
   (whose optional marketplace reputation metadata passes threshold / is not
   restricted) enter shared pools automatically (``builtin_shared`` /
@@ -71,6 +74,15 @@ _GLOBAL_MUTATING_CALLS = frozenset(
         "logging.disable",
     }
 )
+_ASYNCIO_SUBPROCESS_FUNCS = frozenset({"create_subprocess_exec", "create_subprocess_shell"})
+_ASYNCIO_SUBPROCESS_TARGETS = frozenset(
+    f"{module}.{func}"
+    for module in ("asyncio", "asyncio.subprocess")
+    for func in _ASYNCIO_SUBPROCESS_FUNCS
+)
+# The same two on an event loop object. The receiver is a run-time value, so the
+# method name alone decides; a false match only costs a process of its own.
+_LOOP_SUBPROCESS_METHODS = frozenset({"subprocess_exec", "subprocess_shell"})
 _MAX_AST_FILES = 200
 _MAX_AST_FILE_BYTES = 1024 * 1024
 _MAX_FINDINGS = 40
@@ -100,7 +112,12 @@ _BLOCKED_DYNAMIC_CALL_TARGETS = frozenset(
 
 def _compute_relevant_alias_targets() -> frozenset[str]:
     targets: set[str] = set()
-    for sym in _GLOBAL_MUTATING_CALLS | _BLOCKED_OBJECT_TARGETS | _BLOCKED_DYNAMIC_CALL_TARGETS:
+    for sym in (
+        _GLOBAL_MUTATING_CALLS
+        | _BLOCKED_OBJECT_TARGETS
+        | _BLOCKED_DYNAMIC_CALL_TARGETS
+        | _ASYNCIO_SUBPROCESS_TARGETS
+    ):
         parts = sym.split(".")
         for idx in range(1, len(parts) + 1):
             targets.add(".".join(parts[:idx]))
@@ -108,7 +125,7 @@ def _compute_relevant_alias_targets() -> frozenset[str]:
 
 
 # Exact import target prefixes that can match a 1B blocking rule. Keeping only
-# these targets bounds per-identifier candidate cardinality to O(1) (<= 31)
+# these targets bounds per-identifier candidate cardinality to O(1) (<= 37)
 # while preserving multi-alias union protection against local shadowing.
 _RELEVANT_ALIAS_TARGETS = _compute_relevant_alias_targets()
 
@@ -278,7 +295,7 @@ def _extract_literal_module_name(node: ast.Call) -> str | None:
 
 
 def _scan_python_ast_1b(plugin_dir: Path) -> tuple[set[str], list[dict[str, Any]]]:
-    """Bounded AST scan for native loaders, process-global mutations, and dynamic exec.
+    """Bounded AST scan for native loaders, global mutations, dynamic exec, and asyncio subprocesses.
 
     Fail-closed on incomplete scan coverage (exceeding file count or per-file
     size caps, or unreadable/unparseable source files) so unscanned code can
@@ -351,6 +368,9 @@ def _scan_python_ast_1b(plugin_dir: Path) -> tuple[set[str], list[dict[str, Any]
                         _add("native_loader", rel_posix, node.lineno, mod)
                 for alias in node.names:
                     if alias.name == "*":
+                        if level == 0 and mod in {"asyncio", "asyncio.subprocess"}:
+                            # Brings both functions in, for this file and any that imports from it.
+                            _add("asyncio_subprocess", rel_posix, node.lineno, f"{mod}.*")
                         continue
                     bound = alias.asname or alias.name
                     if level == 0 and mod:
@@ -359,6 +379,9 @@ def _scan_python_ast_1b(plugin_dir: Path) -> tuple[set[str], list[dict[str, Any]
                             raw_candidates.setdefault(bound, set()).add(target)
                         if target.split(".", 1)[0] in _NATIVE_LOADER_MODULES:
                             _add("native_loader", rel_posix, node.lineno, target)
+                        if target in _ASYNCIO_SUBPROCESS_TARGETS:
+                            # The import is enough: another file may call it through this one.
+                            _add("asyncio_subprocess", rel_posix, node.lineno, target)
 
         alias_candidates: dict[str, tuple[str, ...]] = {
             bound: tuple(sorted(targets)) for bound, targets in raw_candidates.items()
@@ -399,6 +422,14 @@ def _scan_python_ast_1b(plugin_dir: Path) -> tuple[set[str], list[dict[str, Any]
                         for chain in _bounded_chains(target.value):
                             if chain in {"os.environ", "sys.modules", "sys.path"}:
                                 _add("global_state_mutation", rel_posix, node.lineno, f"del {chain}[]")
+            elif isinstance(node, ast.Attribute) and node.attr in _ASYNCIO_SUBPROCESS_FUNCS:
+                # Any reference counts, not only a call: the function may be
+                # passed to a helper that calls it.
+                for chain in _bounded_chains(node):
+                    if chain in _ASYNCIO_SUBPROCESS_TARGETS:
+                        _add("asyncio_subprocess", rel_posix, node.lineno, chain)
+            elif isinstance(node, ast.Attribute) and node.attr in _LOOP_SUBPROCESS_METHODS:
+                _add("asyncio_subprocess", rel_posix, node.lineno, f"loop.{node.attr}")
             elif isinstance(node, ast.Call):
                 chains = _bounded_chains(node.func)
                 if chains:

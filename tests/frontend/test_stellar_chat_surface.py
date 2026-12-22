@@ -17,10 +17,11 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import pytest
-from playwright.sync_api import Page
+from playwright.sync_api import Page, expect
+
+from tests.chat_styles import read_chat_styles
 
 ROOT = Path(__file__).resolve().parents[2]
-STYLES_PATH = ROOT / "frontend/react-neko-chat/src/styles.css"
 BUNDLE_JS = ROOT / "static/react/neko-chat/neko-chat-window.iife.js"
 BUNDLE_CSS = ROOT / "static/react/neko-chat/neko-chat-window.css"
 ORIGIN = "http://stellar-chat.test"
@@ -39,7 +40,7 @@ SHORTHAND_BOLD_RE = re.compile(r"font\s*:\s*(?:600|700|800|900|bold)\b", re.IGNO
 
 
 def _extract_stellar_block() -> str:
-    text = STYLES_PATH.read_text(encoding="utf-8")
+    text = read_chat_styles()
     start_marker = text.index(STELLAR_START)
     banner_end = text.index("*/", start_marker) + 2
     end = text.index(STELLAR_END, banner_end)
@@ -80,9 +81,12 @@ def test_stellar_chat_surface_css_static_guards():
     # Section 3.2: motion durations must use --nk-t-* tokens instead of hardcoded ms literals.
     raw_ms = re.findall(r"\b\d+ms\b", block)
     assert not raw_ms, f"Hardcoded ms duration found in Stellar block: {raw_ms}"
-    # Section 2.4: solid tooltip inside transparent desktop chat window disables backdrop-filter.
+    # Section 2.4: the shared tooltip lives outside the Stellar overrides.
     assert "backdrop-filter: blur(" not in block
-    assert "backdrop-filter: none;" in block
+    tooltip = re.search(r"(?m)^\.neko-chat-tooltip\s*\{([^{}]*)\}", _strip_css_comments(read_chat_styles()))
+    assert tooltip, "Missing the shared chat tooltip rule"
+    assert "background: var(--nk-surface-solid);" in tooltip[1]
+    assert not re.search(r"backdrop-filter\s*:\s*(?!none\s*;)[^;\s]", tooltip[1])
     # Tool bubbles follow system font preset and compact history preserves --nts-font-size / --nts-line-height.
     assert (
         ':root[data-neko-chat-font-preset="system"] :is(#react-chat-window-root, .app-shell) '
@@ -103,9 +107,7 @@ def _route_local_assets(page: Page) -> None:
             if BUNDLE_CSS.exists():
                 route.fulfill(path=BUNDLE_CSS, content_type="text/css; charset=utf-8")
             else:
-                raw = STYLES_PATH.read_text(encoding="utf-8")
-                raw = re.sub(r"^@import[^;]*;\s*", "", raw, flags=re.MULTILINE)
-                route.fulfill(body=raw, content_type="text/css; charset=utf-8")
+                route.fulfill(body=read_chat_styles(), content_type="text/css; charset=utf-8")
             return
         if path.startswith("/static/"):
             rel = path.lstrip("/")
@@ -657,6 +659,38 @@ def _mount_compact_export_surface(
     bubbles.nth(1).click()
     bubbles.nth(3).click()
     page.wait_for_timeout(200)
+
+
+@pytest.mark.skipif(not BUNDLE_JS.exists(), reason="Built react-neko-chat bundle not present")
+def test_full_chat_tooltip_uses_solid_paper_in_each_palette(page: Page):
+    _mount_full_surface(page, viewport={"width": 1280, "height": 820})
+    anchor = page.locator(".chat-surface-mode-full button[data-neko-tooltip]:enabled:visible").first
+    tip = page.locator('.neko-chat-tooltip[role="tooltip"]')
+    for palette in ("qingchuang", "xinghui", "blackgold"):
+        assert page.evaluate("id => window.nekoTheme.palettes.set(id)", palette)
+        expect(page.locator("html")).to_have_attribute("data-nk-palette", palette)
+        anchor.focus()
+        expect(tip).to_have_css("opacity", "1")
+        expect(tip).to_have_css("backdrop-filter", "none")
+        expect(tip).to_have_css("background-image", "none")
+        colors = tip.evaluate(
+            """el => {
+                const css = getComputedStyle(el);
+                const ctx = document.createElement('canvas').getContext('2d');
+                function rgba(value) {
+                    ctx.clearRect(0, 0, 1, 1);
+                    ctx.fillStyle = value;
+                    ctx.fillRect(0, 0, 1, 1);
+                    return Array.from(ctx.getImageData(0, 0, 1, 1).data);
+                }
+                const token = css.getPropertyValue('--nk-surface-solid').trim();
+                if (!CSS.supports('color', token)) throw new Error('Invalid solid surface token');
+                return { fill: rgba(css.backgroundColor), paper: rgba(token) };
+            }"""
+        )
+        assert colors["fill"] == colors["paper"] and colors["fill"][3] == 255, (palette, colors)
+        anchor.blur()
+        expect(tip).to_have_count(0)
 
 
 @pytest.mark.skipif(not BUNDLE_JS.exists(), reason="Built react-neko-chat bundle not present")

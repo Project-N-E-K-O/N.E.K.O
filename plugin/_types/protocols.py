@@ -444,7 +444,7 @@ class PluginContextProtocol(Protocol):
         metadata: Optional[Dict[str, Any]] = None,
         priority: int = 0,
         coalesce_key: Optional[str] = None,
-        # v1 legacy (deprecated, removed in v0.9)：
+        # v1 legacy (deprecated, to be removed)：
         message_type: Optional[str] = None,
         description: Optional[str] = None,
         content: Optional[str] = None,
@@ -468,7 +468,7 @@ class PluginContextProtocol(Protocol):
         """Query memory data with automatic execution-environment detection.
         
         Args:
-            lanlan_name: Lanlan name.
+            lanlan_name: Character name.
             query: Query string.
             timeout: Timeout in seconds.
         

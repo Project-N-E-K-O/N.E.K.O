@@ -20,6 +20,7 @@ from typing import Annotated
 from fastapi import HTTPException, Query
 from pydantic import BaseModel, Field
 from utils.cloudsave_runtime import MaintenanceModeError
+from .lifecycle_gate import CharacterWriteMode, character_write_policy
 from .runtime import app
 
 from . import routes as _routes
@@ -52,6 +53,7 @@ _FORGET_TARGET_EPOCHS_MAX = 64
 
 
 @app.post("/internal/memory/{lanlan_name}/scoped_forget")
+@character_write_policy(CharacterWriteMode.PATH)
 async def forget_scoped_subject(lanlan_name: str, req: ScopedForgetRequest):
     """Erase one subject domain; epoch-tagged forgets of a subject run one at a time.
 
@@ -75,7 +77,7 @@ async def forget_scoped_subject(lanlan_name: str, req: ScopedForgetRequest):
 
     try:
         subject = req.subject.to_domain()
-        fence_name = _routes.validate_lanlan_name(lanlan_name)
+        fence_name = _routes.validate_character_name_param(lanlan_name)
     except Exception:  # noqa: BLE001 - Let implementation below report invalid requests normally.
         return await _run_forget(lanlan_name, req)
     for _attempt in range(_FORGET_FENCE_ATTEMPTS):
@@ -112,7 +114,7 @@ def _forget_fence_keys(subject) -> list[str]:
     return sorted({subject.key} | {target.key for target in _routes._forget_fanout_targets(subject)})
 
 
-async def _forget_scoped_subject(lanlan_name: str, req: ScopedForgetRequest, *, fenced_keys=None):
+async def _forget_scoped_subject(character_name: str, req: ScopedForgetRequest, *, fenced_keys=None):
     """Delete every stored memory of one exact (subject, scope) domain.
 
     Retraction entry: after removing a friend/leaving a group, clear this subject's facts
@@ -123,7 +125,7 @@ async def _forget_scoped_subject(lanlan_name: str, req: ScopedForgetRequest, *, 
     safe to retry, with deleted data never revived. Reflection/persona archive shards remain as event-sourcing
     records; persistent forget watermarks prevent restoration even after event replay rebuilds them.
     """  # noqa: DOCSTRING_CJK
-    lanlan_name = _routes.validate_lanlan_name(lanlan_name)
+    character_name = _routes.validate_character_name_param(character_name)
     if (
         _routes.runtime.fact_store is None
         or _routes.runtime.fact_dedup_resolver is None
@@ -142,7 +144,7 @@ async def _forget_scoped_subject(lanlan_name: str, req: ScopedForgetRequest, *, 
     from memory.long_term_sync import LongTermMemoryRecoveryRequired, require_consistent_views
     from .long_term_sync import recover_pending_snapshot
     try:
-        await recover_pending_snapshot(lanlan_name)
+        await recover_pending_snapshot(character_name)
     except LongTermMemoryRecoveryRequired as error:
         raise HTTPException(status_code=503, detail="long_term_memory_recovery_required") from error
     from memory import trust_store as _trust_store
@@ -192,7 +194,7 @@ async def _forget_scoped_subject(lanlan_name: str, req: ScopedForgetRequest, *, 
             # their client-supplied generations, never the request subject's (which would permanently block smaller target generations).
             # Without target_epochs, omit fanout tombstones; fact-store forget generation alone protects in-flight writes.
             recorded = await idempotency.record_tombstone_epochs(
-                lanlan_name, {**effective_fanout_fences, subject.key: req.forget_epoch},
+                character_name, {**effective_fanout_fences, subject.key: req.forget_epoch},
             )
             # Fence present before erasure (a newer clear may have raised it then failed before erasing): this erasure
             # follows it, so completion also covers that generation.
@@ -215,9 +217,9 @@ async def _forget_scoped_subject(lanlan_name: str, req: ScopedForgetRequest, *, 
         except idempotency.IdempotencyStateError as exc:
             # Entire tombstone file unreadable: corrupt auxiliary data must not block privacy erasure; erase normally. All keyed
             # writes also fail closed (503) reading it, so old requests cannot restore content; no completion marker until repaired.
-            _routes.logger.warning(f"[scoped_forget] {lanlan_name}: 墓碑文件不可读，跳过墓碑照常擦除: {exc}")
+            _routes.logger.warning(f"[scoped_forget] {character_name}: 墓碑文件不可读，跳过墓碑照常擦除: {exc}")
         except Exception as exc:
-            _routes.logger.error(f"[scoped_forget] {lanlan_name}: 墓碑落盘失败: {exc}")
+            _routes.logger.error(f"[scoped_forget] {character_name}: 墓碑落盘失败: {exc}")
             raise HTTPException(
                 status_code=500,
                 detail="scoped forget failed; retry is safe and idempotent",
@@ -226,11 +228,11 @@ async def _forget_scoped_subject(lanlan_name: str, req: ScopedForgetRequest, *, 
         # which would delete subsequent valid new-generation memory. Still erase newly linked fanout targets
         # carrying generations not yet erased; erase only those. Recheck after acquiring erasure transaction lock.
         erase_targets = await _routes._targets_still_to_erase(
-            lanlan_name, subject, targets, req.forget_epoch, fanout_epochs,
+            character_name, subject, targets, req.forget_epoch, fanout_epochs,
         )
         if not erase_targets:
             return await _forget_duplicate_after_cancel(
-                lanlan_name, subject, targets, effective_fence, effective_fanout_fences,
+                character_name, subject, targets, effective_fence, effective_fanout_fences,
             )
     erase_keys = _erase_subject_keys(
         subject, targets, erase_targets, forgotten_subject_keys, effective_fanout_fences,
@@ -242,7 +244,7 @@ async def _forget_scoped_subject(lanlan_name: str, req: ScopedForgetRequest, *, 
         if default_scope:
             # Keyed writes support default scope only; clears of other scopes must not wrongly cancel by kind:id.
             await _routes._cancel_staged_writes_for_subjects(
-                lanlan_name, erase_keys,
+                character_name, erase_keys,
                 request_subject_key=subject.key, forget_epoch=effective_fence,
                 fanout_fences=effective_fanout_fences, best_effort=True,
             )
@@ -252,7 +254,7 @@ async def _forget_scoped_subject(lanlan_name: str, req: ScopedForgetRequest, *, 
         # Pre-erasure pass is best effort (per-file/key tolerance; skip only failures): one unreadable/unwritable staging file cannot block unrelated privacy clear
         # (including legacy callers never using keyed writes). Post-erasure cancellation and tombstone/generation provide the real fallback;
         # only that pass's failure returns an error for caller retry.
-        _routes.logger.warning(f"[scoped_forget] {lanlan_name}: 擦除前取消带键暂存未完成（擦除后再取消一遍）: {exc}")
+        _routes.logger.warning(f"[scoped_forget] {character_name}: 擦除前取消带键暂存未完成（擦除后再取消一遍）: {exc}")
     stats: dict = {}
     fact_forget_started: list = []
     reflection_forget_started: list = []
@@ -273,11 +275,11 @@ async def _forget_scoped_subject(lanlan_name: str, req: ScopedForgetRequest, *, 
     try:
         await _routes.asyncio.to_thread(
             require_consistent_views,
-            os.path.join(_routes.runtime._config_manager.memory_dir, lanlan_name),
+            os.path.join(_routes.runtime._config_manager.memory_dir, character_name),
         )
         for target in erase_targets:
             lock = _routes.runtime.fact_store._get_subject_forget_transaction_lock(
-                lanlan_name, target,
+                character_name, target,
             )
             await lock.acquire()
             acquired_locks.append(lock)
@@ -286,14 +288,14 @@ async def _forget_scoped_subject(lanlan_name: str, req: ScopedForgetRequest, *, 
         if req.forget_epoch is not None:
             # Erased markers only increase: targets still requiring erasure under lock are a subset calculated outside it.
             still = await _routes._targets_still_to_erase(
-                lanlan_name, subject, targets, req.forget_epoch, fanout_epochs,
+                character_name, subject, targets, req.forget_epoch, fanout_epochs,
             )
             locked = {(target.key, target.scope) for target in erase_targets}
             still = [target for target in still if (target.key, target.scope) in locked]
             if not still:
                 # After releasing lock, run the outer cancellation pass too, cancelling pre-clear staging written while waiting for lock.
                 raise _ForgetAlreadyErased(
-                    lanlan_name, subject, targets, effective_fence, effective_fanout_fences,
+                    character_name, subject, targets, effective_fence, effective_fanout_fences,
                 )
             if len(still) != len(erase_targets):
                 erase_targets = still
@@ -305,7 +307,7 @@ async def _forget_scoped_subject(lanlan_name: str, req: ScopedForgetRequest, *, 
             # protected by this request's forget_fence). This erasure follows it; completion/cancellation use the last fence
             # present before erasure, increasing only.
             try:
-                fences_now = await idempotency.read_tombstones(lanlan_name)
+                fences_now = await idempotency.read_tombstones(character_name)
             except idempotency.IdempotencyStateError:
                 fences_now = None
             if fences_now is not None:
@@ -316,11 +318,11 @@ async def _forget_scoped_subject(lanlan_name: str, req: ScopedForgetRequest, *, 
                 _raise_fanout_fences(fences_now, effective_fanout_fences, fanout_fence_at_start)
         # ALL tombstones open before ANY erase.
         for target in erase_targets:
-            await _routes.runtime.fact_store.abegin_subject_forget(lanlan_name, target)
+            await _routes.runtime.fact_store.abegin_subject_forget(character_name, target)
             fact_forget_started.append(target)
         for target in erase_targets:
             await _routes.runtime.reflection_engine.abegin_subject_forget(
-                lanlan_name, target,
+                character_name, target,
             )
             reflection_forget_started.append(target)
         for target in erase_targets:
@@ -332,29 +334,29 @@ async def _forget_scoped_subject(lanlan_name: str, req: ScopedForgetRequest, *, 
             _merge_forget_stats(
                 stats,
                 await _routes.runtime.fact_dedup_resolver.aforget_subject(
-                    lanlan_name, target,
+                    character_name, target,
                 ),
             )
             _merge_forget_stats(
                 stats,
-                await _routes.runtime.fact_store.aforget_subject(lanlan_name, target),
+                await _routes.runtime.fact_store.aforget_subject(character_name, target),
             )
             _merge_forget_stats(
                 stats,
                 await _routes.runtime.reflection_engine.aforget_subject(
-                    lanlan_name, target,
+                    character_name, target,
                 ),
             )
             _merge_forget_stats(
                 stats,
                 await _routes.runtime.persona_manager.aforget_subject(
-                    lanlan_name, target,
+                    character_name, target,
                 ),
             )
             _merge_forget_stats(stats, {
                 "prompt_locale": await _routes.asyncio.to_thread(
                     _routes.locale_state.forget_subject_prompt_locale,
-                    lanlan_name,
+                    character_name,
                     target,
                 ),
             })
@@ -371,7 +373,7 @@ async def _forget_scoped_subject(lanlan_name: str, req: ScopedForgetRequest, *, 
         # keeps a copy.
         for target in erase_targets:
             await _routes.runtime.fact_store.afinalize_subject_forget(
-                lanlan_name, target,
+                character_name, target,
             )
         # A visit kept as a diary left a shared-experience card tagged with the
         # pair's subject; forgetting that person takes it along, cold copy
@@ -379,7 +381,7 @@ async def _forget_scoped_subject(lanlan_name: str, req: ScopedForgetRequest, *, 
         # (safe to retry) instead of reporting an erase that left the card.
         _merge_forget_stats(stats, {
             "experiences": await _routes.experience_routes.forget_subject_experiences(
-                lanlan_name, erase_targets,
+                character_name, erase_targets,
             ),
         })
     except _ForgetAlreadyErased:
@@ -387,7 +389,7 @@ async def _forget_scoped_subject(lanlan_name: str, req: ScopedForgetRequest, *, 
     except LongTermMemoryRecoveryRequired as exc:
         raise HTTPException(status_code=503, detail="long_term_memory_recovery_required") from exc
     except Exception as exc:
-        _routes.logger.error(f"[scoped_forget] {lanlan_name}: 删除失败: {exc}")
+        _routes.logger.error(f"[scoped_forget] {character_name}: 删除失败: {exc}")
         raise HTTPException(
             status_code=500,
             detail="scoped forget failed; retry is safe and idempotent",
@@ -397,14 +399,14 @@ async def _forget_scoped_subject(lanlan_name: str, req: ScopedForgetRequest, *, 
             try:
                 for target in reversed(reflection_forget_started):
                     await _routes.runtime.reflection_engine.aend_subject_forget(
-                        lanlan_name, target,
+                        character_name, target,
                     )
             finally:
                 # Never strand a fact-write tombstone if the independent
                 # reflection close encounters an unexpected failure.
                 for target in reversed(fact_forget_started):
                     await _routes.runtime.fact_store.aend_subject_forget(
-                        lanlan_name, target,
+                        character_name, target,
                     )
         finally:
             for lock in reversed(acquired_locks):
@@ -417,14 +419,14 @@ async def _forget_scoped_subject(lanlan_name: str, req: ScopedForgetRequest, *, 
     try:
         if default_scope:
             await _routes._cancel_staged_writes_for_subjects(
-                lanlan_name, erase_keys,
+                character_name, erase_keys,
                 request_subject_key=subject.key, forget_epoch=effective_fence,
                 fanout_fences=effective_fanout_fences,
             )
     except MaintenanceModeError:
         raise
     except Exception as exc:
-        _routes.logger.error(f"[scoped_forget] {lanlan_name}: 取消带键暂存失败: {exc}")
+        _routes.logger.error(f"[scoped_forget] {character_name}: 取消带键暂存失败: {exc}")
         raise HTTPException(
             status_code=500,
             detail="scoped forget failed; retry is safe and idempotent",
@@ -444,21 +446,21 @@ async def _forget_scoped_subject(lanlan_name: str, req: ScopedForgetRequest, *, 
                 if target_key not in erased_keys:
                     continue
                 await idempotency.mark_tombstone_erased(
-                    lanlan_name, target_key, target_epoch,
+                    character_name, target_key, target_epoch,
                     covered_epoch=fanout_fence_at_start.get(target_key) if full_erase else None,
                 )
             if subject.key in erased_keys:
                 # When only additional fanout targets erased, request subject stayed untouched; existing completion already covers forget_epoch.
                 # Do not use covered_epoch to mark higher fences that failed before erasure, or that erasure can never be retried.
                 await idempotency.mark_tombstone_erased(
-                    lanlan_name, subject.key, req.forget_epoch, covered_epoch=fence_at_start,
+                    character_name, subject.key, req.forget_epoch, covered_epoch=fence_at_start,
                 )
         except MaintenanceModeError:
             raise
         except idempotency.IdempotencyStateError as exc:
             # Unreadable tombstones/corrupt row: erasure finished but generation completion cannot persist. Return 503 for
             # retries until repaired and marked; keyed writes for this subject also return 503 reading tombstones meanwhile.
-            _routes.logger.warning(f"[scoped_forget] {lanlan_name}: 墓碑损坏，未记擦除完成: {exc}")
+            _routes.logger.warning(f"[scoped_forget] {character_name}: 墓碑损坏，未记擦除完成: {exc}")
             raise HTTPException(
                 status_code=503,
                 detail="scoped forget erased but its completion marker could not be recorded; retry",
@@ -466,7 +468,7 @@ async def _forget_scoped_subject(lanlan_name: str, req: ScopedForgetRequest, *, 
         except Exception as exc:
             # Erasure complete but generation-complete marker not persisted: success would stop retries, allowing same/older generation
             # replay to erase subsequent valid memory again. Return error until completion persists.
-            _routes.logger.error(f"[scoped_forget] {lanlan_name}: 记录擦除完成失败: {exc}")
+            _routes.logger.error(f"[scoped_forget] {character_name}: 记录擦除完成失败: {exc}")
             raise HTTPException(
                 status_code=500,
                 detail="scoped forget failed; retry is safe and idempotent",
@@ -523,7 +525,7 @@ def _fanout_target_epochs(req: ScopedForgetRequest, subject, targets) -> dict[st
     return {key: int(req.target_epochs[key]) for key in fanout_keys}
 
 
-async def _targets_still_to_erase(lanlan_name: str, subject, targets, forget_epoch, fanout_epochs) -> list:
+async def _targets_still_to_erase(character_name: str, subject, targets, forget_epoch, fanout_epochs) -> list:
     """The fan-out targets this forget still has to erase (empty: a duplicate).
 
     Each target is judged by its own completion marker: the request subject
@@ -540,13 +542,13 @@ async def _targets_still_to_erase(lanlan_name: str, subject, targets, forget_epo
 
     if forget_epoch is None:
         return list(targets)
-    request_done = await _routes._forget_epoch_already_erased(lanlan_name, subject.key, forget_epoch)
+    request_done = await _routes._forget_epoch_already_erased(character_name, subject.key, forget_epoch)
     if request_done and not fanout_epochs:
         return []
     tombstones: dict = {}
     if fanout_epochs:
         try:
-            tombstones = await idempotency.read_tombstones(lanlan_name)
+            tombstones = await idempotency.read_tombstones(character_name)
         except idempotency.IdempotencyStateError:
             tombstones = {}
     pending = []
@@ -609,12 +611,12 @@ def _recorded_fence(recorded, subject_key: str) -> int | None:
     return None
 
 
-async def _forget_epoch_already_erased(lanlan_name: str, subject_key: str, forget_epoch: int) -> bool:
+async def _forget_epoch_already_erased(character_name: str, subject_key: str, forget_epoch: int) -> bool:
     """Whether the erase of ``forget_epoch`` (or a newer one) already completed; unreadable reads as no."""
     from . import idempotency
 
     try:
-        done = idempotency.erased_epoch(await idempotency.read_tombstones(lanlan_name), subject_key)
+        done = idempotency.erased_epoch(await idempotency.read_tombstones(character_name), subject_key)
     except idempotency.IdempotencyStateError:
         # On unreadability erase normally (favor extra deletion).
         return False
@@ -624,13 +626,13 @@ async def _forget_epoch_already_erased(lanlan_name: str, subject_key: str, forge
 class _ForgetAlreadyErased(Exception):
     """Raised under the erase locks when the epoch turns out to be erased already."""
 
-    def __init__(self, lanlan_name, subject, targets, effective_fence, fanout_fences=None) -> None:
+    def __init__(self, character_name, subject, targets, effective_fence, fanout_fences=None) -> None:
         super().__init__("forget epoch already erased")
-        self.args_for_cancel = (lanlan_name, subject, targets, effective_fence, fanout_fences)
+        self.args_for_cancel = (character_name, subject, targets, effective_fence, fanout_fences)
 
 
 async def _forget_duplicate_after_cancel(
-    lanlan_name, subject, targets, effective_fence, fanout_fences=None,
+    character_name, subject, targets, effective_fence, fanout_fences=None,
 ) -> dict:
     """Answer an already-erased forget after cancelling pre-forget staging of the fenced subjects.
 
@@ -645,14 +647,14 @@ async def _forget_duplicate_after_cancel(
     fanout_fences = dict(fanout_fences or {})
     try:
         await _routes._cancel_staged_writes_for_subjects(
-            lanlan_name, {subject.key} | set(fanout_fences),
+            character_name, {subject.key} | set(fanout_fences),
             request_subject_key=subject.key, forget_epoch=effective_fence,
             fanout_fences=fanout_fences,
         )
     except MaintenanceModeError:
         raise
     except Exception as exc:
-        _routes.logger.error(f"[scoped_forget] {lanlan_name}: 重复清除取消带键暂存失败: {exc}")
+        _routes.logger.error(f"[scoped_forget] {character_name}: 重复清除取消带键暂存失败: {exc}")
         raise HTTPException(
             status_code=500,
             detail="scoped forget failed; retry is safe and idempotent",
@@ -660,9 +662,9 @@ async def _forget_duplicate_after_cancel(
     return _forget_duplicate_response(subject, targets)
 
 
-async def _run_forget(lanlan_name: str, req: ScopedForgetRequest, *, fenced_keys=None):
+async def _run_forget(character_name: str, req: ScopedForgetRequest, *, fenced_keys=None):
     try:
-        return await _forget_scoped_subject(lanlan_name, req, fenced_keys=fenced_keys)
+        return await _forget_scoped_subject(character_name, req, fenced_keys=fenced_keys)
     except _ForgetAlreadyErased as done:
         return await _forget_duplicate_after_cancel(*done.args_for_cancel)
 
@@ -692,7 +694,7 @@ def _read_json_list_for_listing(path: str) -> list:
     return data if isinstance(data, list) else []
 
 
-def _read_locale_subjects_for_listing(path: str, lanlan_name: str) -> list:
+def _read_locale_subjects_for_listing(path: str, character_name: str) -> list:
     """Write-free read of the subjects that have a live scoped prompt-locale row."""
     from memory.scopes import subject_from_entry
     from utils.file_utils import read_json_tolerating_replace
@@ -710,7 +712,7 @@ def _read_locale_subjects_for_listing(path: str, lanlan_name: str) -> list:
         try:
             # Filter cleared rows still on disk (crash after cutoff write, before sidecar rewrite) as the loader does,
             # or cleared subjects keep appearing via prompt_locale and resist repeated clearing.
-            live = _routes.locale_state.live_subject_locale_keys(lanlan_name, rows)
+            live = _routes.locale_state.live_subject_locale_keys(character_name, rows)
         except _routes.locale_state.PromptLocalePersistenceError as exc:
             _routes.logger.warning(f"[scoped_subjects] 语言清除 cutoff 读不出，按全部列出: {exc}")
     subjects = []
@@ -827,6 +829,10 @@ _FORGET_EPOCHS_MAX_SUBJECTS = 64
 
 
 @app.get("/internal/memory/{lanlan_name}/forget_epochs")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="read-only forget-epoch tombstone query; no character-file writes",
+)
 async def get_forget_epochs(lanlan_name: str, subject: list[str] = Query(default=[])):
     """Current forget-epoch fence of each requested subject key (read-only).
 
@@ -839,7 +845,7 @@ async def get_forget_epochs(lanlan_name: str, subject: list[str] = Query(default
     """
     from . import idempotency
 
-    lanlan_name = _routes.validate_lanlan_name(lanlan_name)
+    lanlan_name = _routes.validate_character_name_param(lanlan_name)
     if _routes.runtime._config_manager is None:
         raise HTTPException(
             status_code=503,
@@ -862,6 +868,10 @@ async def get_forget_epochs(lanlan_name: str, subject: list[str] = Query(default
 
 
 @app.get("/internal/memory/{lanlan_name}/scoped_subjects")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="read-only scoped subject listing; reads disk directly without writes",
+)
 async def list_scoped_subjects(lanlan_name: str, platform: str):
     """List the scoped subjects stored for one platform (read-only).
 
@@ -883,7 +893,7 @@ async def list_scoped_subjects(lanlan_name: str, platform: str):
     )
     from memory.subject_archive import collect_subject_last_writes
 
-    lanlan_name = _routes.validate_lanlan_name(lanlan_name)
+    lanlan_name = _routes.validate_character_name_param(lanlan_name)
     if _routes.runtime._config_manager is None:
         # Listing reads disk directly (facts / reflections / persona), depending only on config manager.
         raise HTTPException(

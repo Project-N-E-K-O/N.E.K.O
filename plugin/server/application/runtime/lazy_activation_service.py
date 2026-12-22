@@ -24,6 +24,12 @@ import time
 from typing import Any
 
 from plugin._types.events import STANDARD_EVENT_TYPES
+from plugin.core.runtime_registry import (
+    LifecycleTransitionError,
+    PluginLifecycleState,
+    PluginRuntimeRegistry,
+    ScheduledWakeRecord,
+)
 from plugin.core.state import state
 from plugin.core.tenant_policy_types import (
     ActivationMode,
@@ -33,6 +39,7 @@ from plugin.core.tenant_policy_types import (
     _VALID_ACTIVATION_MODES,
 )
 from plugin.logging_config import get_logger
+from utils.asyncio_executor import to_thread_through_cancellation
 from plugin.server.application.plugins.operation_lock import serialized_plugin_operation
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.autostart_approvals import (
@@ -118,12 +125,7 @@ class CanFreezeDecision:
     wake_at_iso: str | None = None
 
 
-@dataclass(frozen=True)
-class _ScheduledWake:
-    wake_at_epoch: float
-    wake_at_iso: str
-    reason: str | None = None
-    attempts: int = 0
+_ScheduledWake = ScheduledWakeRecord
 
 
 def parse_wake_at_iso(raw: object) -> tuple[float, str] | None:
@@ -256,7 +258,7 @@ def _is_service_enabled(plugin_meta: Mapping[str, Any]) -> bool:
 
 
 def _has_hosted_ui_surfaces(plugin_meta: Mapping[str, Any]) -> bool:
-    """Return True when ``plugin_meta`` declares any enabled hosted UI surface.
+    """Return True when ``plugin_meta`` declares any enabled hosted TSX surface.
 
     Hosted UI context and action routes require a live plugin host; until
     ``ui_query_service`` supports lazy wake (deferred to follow-up PR), keep
@@ -278,7 +280,7 @@ def _has_hosted_ui_surfaces(plugin_meta: Mapping[str, Any]) -> bool:
                 continue
             if item.get("available") is False:
                 continue
-            if str(item.get("mode") or "").strip().lower() == "hosted":
+            if str(item.get("mode") or "").strip().lower() == "hosted-tsx":
                 return True
     return False
 
@@ -469,26 +471,23 @@ def _has_registered_llm_tools_sync(plugin_id: str) -> bool:
         return False
 
 
-def is_lazy_standby_eligible(
+def _may_start_by_itself(
     plugin_id: str,
     plugin_meta: Mapping[str, Any],
     *,
     autostart_pending_ids: frozenset[str] | None = None,
     autostart_store_readable: bool = True,
     denied_ids: set[str] | frozenset[str] | None = None,
-    policy_snapshot: TenantPolicySnapshot | None = None,
-    policy_store: TenantPolicyStore | None = None,
     manually_stopped: bool = False,
     is_frozen: bool = False,
 ) -> bool:
-    """Return True when ``plugin_id`` qualifies for opt-in ``standby`` status."""
+    """Return True when the host may start ``plugin_id`` without the user asking right now.
+
+    The same gate as startup autostart, plus the stops and refusals of this session.
+    """
     if not isinstance(plugin_meta, Mapping):
         return False
     if plugin_meta.get("source") == PROJECT_SOURCE:
-        return False
-    if not _is_standard_plugin_type(plugin_meta):
-        return False
-    if _is_service_enabled(plugin_meta):
         return False
     if plugin_meta.get("runtime_enabled") is False:
         return False
@@ -512,6 +511,22 @@ def is_lazy_standby_eligible(
             return False
     elif plugin_id in _get_denied_plugin_ids((plugin_id,)):
         return False
+    return True
+
+
+def _qualifies_for_standby(
+    plugin_id: str,
+    plugin_meta: Mapping[str, Any],
+    *,
+    policy_snapshot: TenantPolicySnapshot | None = None,
+    policy_store: TenantPolicyStore | None = None,
+    unreadable_source_blocks: bool = True,
+) -> bool:
+    """Return True when ``plugin_id`` opted in and can be woken by everything it offers."""
+    if not _is_standard_plugin_type(plugin_meta):
+        return False
+    if _is_service_enabled(plugin_meta):
+        return False
     activation, _ = resolve_activation_config(
         plugin_id,
         plugin_meta,
@@ -522,7 +537,11 @@ def is_lazy_standby_eligible(
         return False
     if not has_static_entries_preview(plugin_meta):
         return False
-    blocked = detect_standby_blocking_capabilities(plugin_id, plugin_meta)
+    blocked = [
+        reason
+        for reason in detect_standby_blocking_capabilities(plugin_id, plugin_meta)
+        if unreadable_source_blocks or reason != "source_unreadable"
+    ]
     if blocked:
         logger.debug(
             "Plugin '{}' excluded from standby/idle-freeze due to push-only capabilities: {}",
@@ -531,6 +550,35 @@ def is_lazy_standby_eligible(
         )
         return False
     return True
+
+
+def is_lazy_standby_eligible(
+    plugin_id: str,
+    plugin_meta: Mapping[str, Any],
+    *,
+    autostart_pending_ids: frozenset[str] | None = None,
+    autostart_store_readable: bool = True,
+    denied_ids: set[str] | frozenset[str] | None = None,
+    policy_snapshot: TenantPolicySnapshot | None = None,
+    policy_store: TenantPolicyStore | None = None,
+    manually_stopped: bool = False,
+    is_frozen: bool = False,
+) -> bool:
+    """Return True when ``plugin_id`` qualifies for opt-in ``standby`` status."""
+    return _may_start_by_itself(
+        plugin_id,
+        plugin_meta,
+        autostart_pending_ids=autostart_pending_ids,
+        autostart_store_readable=autostart_store_readable,
+        denied_ids=denied_ids,
+        manually_stopped=manually_stopped,
+        is_frozen=is_frozen,
+    ) and _qualifies_for_standby(
+        plugin_id,
+        plugin_meta,
+        policy_snapshot=policy_snapshot,
+        policy_store=policy_store,
+    )
 
 
 def _host_is_alive(host_obj: object) -> bool:
@@ -662,28 +710,63 @@ class LazyActivationService:
         policy_store: TenantPolicyStore | None = None,
         sweep_interval: float | None = None,
         can_freeze_timeout: float = DEFAULT_CAN_FREEZE_TIMEOUT_SECONDS,
+        runtime_registry: PluginRuntimeRegistry | None = None,
     ) -> None:
         self._policy_store = policy_store
+        self._runtime_registry = runtime_registry
         self._sweep_interval = (
             max(_MIN_SWEEP_INTERVAL_SECONDS, float(sweep_interval))
             if sweep_interval is not None
             else _env_sweep_interval()
         )
         self._can_freeze_timeout = max(0.5, float(can_freeze_timeout))
-        self._state_lock = threading.RLock()
-        self._manually_stopped: set[str] = set()
-        self._stop_generations: dict[str, int] = {}
-        self._wake_schedule_generations: dict[str, int] = {}
-        self._scheduled_wakes: dict[str, _ScheduledWake] = {}
-        self._last_freeze_veto: dict[str, dict[str, Any]] = {}
-        self._idle_freeze_counts: dict[str, int] = {}
-        self._wake_counts: dict[str, int] = {}
-
-        self._wake_inflight: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Task[dict[str, object]], int]] = {}
         self._wake_waiting_on: dict[str, dict[int, set[str]]] = {}
         self._warm_trigger_tasks: set[asyncio.Task[Any]] = set()
+        self._outgrown_starts: set[asyncio.Task[bool]] = set()
         self._sweep_task: asyncio.Task[None] | None = None
         self._sweep_stop: asyncio.Event | None = None
+
+    @property
+    def _registry(self) -> PluginRuntimeRegistry:
+        return self._runtime_registry if self._runtime_registry is not None else state.runtime_registry
+
+    @property
+    def _state_lock(self) -> threading.RLock:
+        return self._registry._lifecycle_lock
+
+    @property
+    def _manually_stopped(self) -> set[str]:
+        return self._registry.get_manually_stopped_ids()
+
+    @property
+    def _stop_generations(self) -> dict[str, int]:
+        return self._registry.get_stop_generations_snapshot()
+
+    @property
+    def _wake_schedule_generations(self) -> dict[str, int]:
+        return self._registry.get_wake_schedule_generations_snapshot()
+
+    @property
+    def _scheduled_wakes(self) -> dict[str, _ScheduledWake]:
+        return self._registry.get_scheduled_wakes_snapshot()
+
+    @property
+    def _last_freeze_veto(self) -> dict[str, dict[str, Any]]:
+        return self._registry.get_last_freeze_vetos_snapshot()
+
+    @property
+    def _idle_freeze_counts(self) -> dict[str, int]:
+        return self._registry.get_idle_freeze_counts_snapshot()
+
+    @property
+    def _wake_counts(self) -> dict[str, int]:
+        return self._registry.get_wake_counts_snapshot()
+
+    @property
+    def _wake_inflight(
+        self,
+    ) -> dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Task[dict[str, object]], int]]:
+        return self._registry.get_wake_inflight_snapshot()
 
     @property
     def policy_store(self) -> TenantPolicyStore:
@@ -691,57 +774,28 @@ class LazyActivationService:
 
     def reset_session_state(self) -> None:
         """Clear transient per-session stop/wake state at server startup."""
-        with self._state_lock:
-            self._manually_stopped.clear()
-            self._stop_generations.clear()
-            self._wake_schedule_generations.clear()
-            self._scheduled_wakes.clear()
-            self._last_freeze_veto.clear()
+        self._registry.reset_lazy_state(include_counts_and_inflight=False)
 
     def reset_for_tests(self) -> None:
         """Clear in-memory standby, veto, and wake-schedule state for test isolation."""
         with self._state_lock:
-            self._manually_stopped.clear()
-            self._stop_generations.clear()
-            self._wake_schedule_generations.clear()
-            self._scheduled_wakes.clear()
-            self._last_freeze_veto.clear()
-            self._idle_freeze_counts.clear()
-            self._wake_counts.clear()
-            self._wake_inflight.clear()
+            self._registry.reset_lazy_state(include_counts_and_inflight=True)
             self._wake_waiting_on.clear()
 
     def mark_manually_stopped(self, plugin_id: str) -> None:
         """Record an explicit user stop so an on-demand plugin stays ``stopped``."""
-        pid = str(plugin_id or "").strip()
-        if not pid:
-            return
-        with self._state_lock:
-            self._manually_stopped.add(pid)
-            self._stop_generations[pid] = self._stop_generations.get(pid, 0) + 1
-            self._wake_schedule_generations[pid] = self._wake_schedule_generations.get(pid, 0) + 1
-            self._scheduled_wakes.pop(pid, None)
-            self._last_freeze_veto.pop(pid, None)
+        self._registry.mark_manually_stopped(plugin_id)
 
     def get_stop_generation(self, plugin_id: str) -> int:
         """Return the monotonic manual-stop generation counter for ``plugin_id``."""
-        pid = str(plugin_id or "").strip()
-        if not pid:
-            return 0
-        with self._state_lock:
-            return self._stop_generations.get(pid, 0)
+        return self._registry.get_stop_generation(plugin_id)
 
     def clear_manually_stopped(self, plugin_id: str) -> None:
         """Clear explicit-stop state when the plugin starts or is re-enabled."""
-        pid = str(plugin_id or "").strip()
-        if not pid:
-            return
-        with self._state_lock:
-            self._manually_stopped.discard(pid)
+        self._registry.clear_manually_stopped(plugin_id)
 
     def is_manually_stopped(self, plugin_id: str) -> bool:
-        with self._state_lock:
-            return plugin_id in self._manually_stopped
+        return self._registry.is_manually_stopped(plugin_id)
 
     def schedule_wake(
         self,
@@ -752,26 +806,18 @@ class LazyActivationService:
         reason: str | None = None,
     ) -> None:
         """Register an in-process wake alarm for a frozen standby plugin."""
-        pid = str(plugin_id or "").strip()
-        if not pid:
-            return
-        with self._state_lock:
-            self._wake_schedule_generations[pid] = self._wake_schedule_generations.get(pid, 0) + 1
-            self._scheduled_wakes[pid] = _ScheduledWake(
-                wake_at_epoch=float(wake_at_epoch),
-                wake_at_iso=str(wake_at_iso),
-                reason=reason,
-            )
+        self._registry.schedule_wake(
+            plugin_id,
+            wake_at_epoch,
+            wake_at_iso,
+            reason=reason,
+        )
 
     def cancel_scheduled_wake(self, plugin_id: str) -> None:
-        with self._state_lock:
-            self._wake_schedule_generations[plugin_id] = self._wake_schedule_generations.get(plugin_id, 0) + 1
-            self._scheduled_wakes.pop(plugin_id, None)
+        self._registry.cancel_scheduled_wake(plugin_id)
 
     def get_next_wake_at(self, plugin_id: str) -> str | None:
-        with self._state_lock:
-            rec = self._scheduled_wakes.get(plugin_id)
-            return rec.wake_at_iso if rec is not None else None
+        return self._registry.get_next_wake_at(plugin_id)
 
     def is_standby_for_meta(
         self,
@@ -784,20 +830,69 @@ class LazyActivationService:
         denied_ids: set[str] | frozenset[str] | None = None,
         policy_snapshot: TenantPolicySnapshot | None = None,
     ) -> bool:
-        """Evaluate whether ``plugin_id`` is currently in ``standby`` from snapshots."""
+        """Evaluate whether ``plugin_id`` is currently in ``standby`` from snapshots.
+
+        A plugin already asleep stays in standby after it stops qualifying (an
+        upgrade added a panel, say): calls keep waking it until the sweep starts it.
+        """
         if running_plugin_ids is not None and plugin_id in running_plugin_ids:
             return False
-        return is_lazy_standby_eligible(
+        return _may_start_by_itself(
             plugin_id,
             plugin_meta,
             autostart_pending_ids=autostart_pending_ids,
             autostart_store_readable=autostart_store_readable,
             denied_ids=denied_ids,
-            policy_snapshot=policy_snapshot,
-            policy_store=self._policy_store,
             manually_stopped=self.is_manually_stopped(plugin_id),
             is_frozen=state.is_plugin_frozen(plugin_id),
+        ) and (
+            self._registry.awaits_wake(plugin_id)
+            or _qualifies_for_standby(
+                plugin_id,
+                plugin_meta,
+                policy_snapshot=policy_snapshot,
+                policy_store=self._policy_store,
+            )
         )
+
+    def _outgrown_standby_ids_sync(self, plugin_ids: Sequence[str] | None = None) -> list[str]:
+        """Return plugins that are still asleep although they no longer qualify for standby."""
+        try:
+            snap = self.policy_store.policy_snapshot()
+        except Exception:
+            # The user may have chosen on demand there over the manifest, so
+            # nothing is known to have outgrown standby. The next sweep asks again.
+            return []
+        plugins_map, _ = _snapshot_plugins_and_hosts_sync()
+        target_ids = [
+            pid
+            for pid in (plugins_map if plugin_ids is None else plugin_ids)
+            if pid in plugins_map and self._registry.awaits_wake(pid)
+        ]
+        if not target_ids:
+            return []
+        autostart_pending, autostart_readable = get_autostart_pending_snapshot_status()
+        denied_ids = _get_denied_plugin_ids(target_ids)
+        return [
+            pid
+            for pid in target_ids
+            if self.is_standby_for_meta(
+                pid,
+                plugins_map[pid],
+                autostart_pending_ids=autostart_pending,
+                autostart_store_readable=autostart_readable,
+                denied_ids=denied_ids,
+                policy_snapshot=snap,
+            )
+            and not _qualifies_for_standby(
+                pid,
+                plugins_map[pid],
+                policy_snapshot=snap,
+                policy_store=self._policy_store,
+                # Shows nothing new about the plugin, and may be over in a moment.
+                unreadable_source_blocks=False,
+            )
+        ]
 
     def is_standby_sync(
         self,
@@ -813,11 +908,69 @@ class LazyActivationService:
         if host is not None and _host_is_alive(host):
             if not (allow_freezing_host and bool(getattr(host, "is_freezing", False))):
                 return False
-        return self.is_standby_for_meta(
+        autostart_pending, autostart_readable = get_autostart_pending_snapshot_status()
+        result = self.is_standby_for_meta(
             plugin_id,
             meta,
+            autostart_pending_ids=autostart_pending,
+            autostart_store_readable=autostart_readable,
             policy_snapshot=policy_snapshot,
         )
+        mark_standby = getattr(self._registry, "mark_standby_plugins", None)
+        if callable(mark_standby):
+            if result:
+                mark_standby((plugin_id,))
+            elif autostart_readable:
+                mark_standby((), demote_ids=(plugin_id,))
+        return result
+
+    def reconcile_standby_states_sync(
+        self,
+        plugin_ids: Sequence[str] | None = None,
+        *,
+        policy_snapshot: TenantPolicySnapshot | None = None,
+    ) -> None:
+        """Reconcile ``STANDBY`` / ``REGISTERED`` lifecycle states from effective activation config.
+
+        Unreadable approvals keep every plugin from starting but end nobody's standby:
+        a plugin that outgrew it meanwhile would never be started afterwards.
+        """
+        mark_standby = getattr(self._registry, "mark_standby_plugins", None)
+        if not callable(mark_standby):
+            return
+        snap = policy_snapshot
+        if snap is None:
+            try:
+                snap = self.policy_store.policy_snapshot()
+            except Exception:
+                snap = None
+        plugins_map, hosts_map = _snapshot_plugins_and_hosts_sync()
+        target_ids = list(plugin_ids) if plugin_ids is not None else list(plugins_map)
+        if not target_ids:
+            return
+        autostart_pending, autostart_readable = get_autostart_pending_snapshot_status()
+        denied_ids = _get_denied_plugin_ids(target_ids)
+        running_ids = {pid for pid, h in hosts_map.items() if isinstance(pid, str) and _host_is_alive(h)}
+        standby_ids: list[str] = []
+        demote_ids: list[str] = []
+        for pid in target_ids:
+            meta = plugins_map.get(pid)
+            if not isinstance(meta, Mapping):
+                continue
+            if self.is_standby_for_meta(
+                pid,
+                meta,
+                running_plugin_ids=running_ids,
+                autostart_pending_ids=autostart_pending,
+                autostart_store_readable=autostart_readable,
+                denied_ids=denied_ids,
+                policy_snapshot=snap,
+            ):
+                standby_ids.append(pid)
+            elif autostart_readable:
+                demote_ids.append(pid)
+        if standby_ids or demote_ids:
+            mark_standby(standby_ids, demote_ids=demote_ids)
 
     def should_defer_autostart_sync(
         self,
@@ -940,10 +1093,7 @@ class LazyActivationService:
         pid = str(plugin_id or "").strip()
         if not pid:
             return
-        with self._state_lock:
-            self._scheduled_wakes.pop(pid, None)
-            self._last_freeze_veto.pop(pid, None)
-            self._wake_counts[pid] = self._wake_counts.get(pid, 0) + 1
+        self._registry.record_standby_wake_completed(pid)
         self._schedule_standby_shell_warm()
 
     def _resolve_standby_dependency_providers_sync(
@@ -1214,9 +1364,12 @@ class LazyActivationService:
 
         def _get_or_create_wake_task() -> tuple[asyncio.AbstractEventLoop, asyncio.Task[dict[str, object]]]:
             with self._state_lock:
-                current_stop_gen = self._stop_generations.get(pid, 0)
+                current_stop_gen = self._registry.get_stop_generation(pid)
                 if expected_stop_generation is not None:
-                    if pid in self._manually_stopped or current_stop_gen != int(expected_stop_generation):
+                    if (
+                        self._registry.is_manually_stopped(pid)
+                        or current_stop_gen != int(expected_stop_generation)
+                    ):
                         raise ServerDomainError(
                             code="PLUGIN_STOPPED",
                             message=f"Plugin '{pid}' was manually stopped while wake was pending",
@@ -1227,15 +1380,15 @@ class LazyActivationService:
                 else:
                     target_stop_gen = current_stop_gen
 
-                for key, (entry_loop, entry_task, _entry_gen) in list(self._wake_inflight.items()):
-                    if entry_loop.is_closed() or not entry_loop.is_running() or entry_task.done():
-                        self._wake_inflight.pop(key, None)
-                        by_task = self._wake_waiting_on.get(key)
-                        if by_task is not None:
-                            by_task.pop(id(entry_task), None)
-                            if not by_task:
-                                self._wake_waiting_on.pop(key, None)
-                existing = self._wake_inflight.get(pid)
+                for key, entry_task in self._registry.prune_stale_wake_inflight(
+                    lambda entry: entry[0].is_closed() or not entry[0].is_running() or entry[1].done()
+                ):
+                    by_task = self._wake_waiting_on.get(key)
+                    if by_task is not None:
+                        by_task.pop(id(entry_task), None)
+                        if not by_task:
+                            self._wake_waiting_on.pop(key, None)
+                existing = self._registry.get_wake_inflight(pid)
                 if existing is not None and existing[2] == target_stop_gen:
                     return existing[0], existing[1]
                 created_task = cur_loop.create_task(
@@ -1247,16 +1400,14 @@ class LazyActivationService:
                     ),
                     name=f"lazy_wake:{pid}",
                 )
-                self._wake_inflight[pid] = (cur_loop, created_task, target_stop_gen)
+                self._registry.set_wake_inflight(pid, (cur_loop, created_task, target_stop_gen))
 
                 def _cleanup(
                     done_task: asyncio.Task[dict[str, object]],
                     target_id: str = pid,
                 ) -> None:
                     with self._state_lock:
-                        cur_entry = self._wake_inflight.get(target_id)
-                        if cur_entry is not None and cur_entry[1] is done_task:
-                            self._wake_inflight.pop(target_id, None)
+                        self._registry.clear_wake_inflight(target_id, expected_task=done_task)
                         by_task = self._wake_waiting_on.get(target_id)
                         if by_task is not None:
                             by_task.pop(id(done_task), None)
@@ -1284,9 +1435,7 @@ class LazyActivationService:
             except RuntimeError:
                 bridge_coro.close()
                 with self._state_lock:
-                    cur_entry = self._wake_inflight.get(pid)
-                    if cur_entry is not None and cur_entry[1] is task:
-                        self._wake_inflight.pop(pid, None)
+                    self._registry.clear_wake_inflight(pid, expected_task=task)
                     by_task = self._wake_waiting_on.get(pid)
                     if by_task is not None:
                         by_task.pop(id(task), None)
@@ -1512,37 +1661,23 @@ class LazyActivationService:
         vetoed: list[str] = []
 
         # 1. Process due host-managed wake_at alarms.
-        due_entries: list[tuple[str, _ScheduledWake, int, int]] = []
-        with self._state_lock:
-            for pid, rec in list(self._scheduled_wakes.items()):
-                if rec.wake_at_epoch <= cur_epoch:
-                    due_entries.append(
-                        (
-                            pid,
-                            rec,
-                            self._stop_generations.get(pid, 0),
-                            self._wake_schedule_generations.get(pid, 0),
-                        )
-                    )
-                    self._scheduled_wakes.pop(pid, None)
+        due_entries = self._registry.pop_due_scheduled_wakes(cur_epoch)
 
         for pid, rec, stop_gen_before, wake_gen_before in due_entries:
-            with self._state_lock:
-                if (
-                    pid in self._manually_stopped
-                    or self._stop_generations.get(pid, 0) != stop_gen_before
-                    or self._wake_schedule_generations.get(pid, 0) != wake_gen_before
-                ):
-                    continue
+            if self._registry.is_wake_stale(
+                pid,
+                expected_stop_generation=stop_gen_before,
+                expected_wake_generation=wake_gen_before,
+            ):
+                continue
             try:
                 if await asyncio.to_thread(self.is_standby_sync, pid):
-                    with self._state_lock:
-                        if (
-                            pid in self._manually_stopped
-                            or self._stop_generations.get(pid, 0) != stop_gen_before
-                            or self._wake_schedule_generations.get(pid, 0) != wake_gen_before
-                        ):
-                            continue
+                    if self._registry.is_wake_stale(
+                        pid,
+                        expected_stop_generation=stop_gen_before,
+                        expected_wake_generation=wake_gen_before,
+                    ):
+                        continue
                     await self.ensure_awake(
                         pid,
                         reason="wake_at",
@@ -1562,21 +1697,34 @@ class LazyActivationService:
                     failed_epoch = float(now_fn()) if now_fn is not None else cur_epoch
                     retry_epoch = failed_epoch + backoff
                     retry_iso = datetime.fromtimestamp(retry_epoch, tz=timezone.utc).isoformat()
-                    with self._state_lock:
-                        if (
-                            pid not in self._manually_stopped
-                            and self._stop_generations.get(pid, 0) == stop_gen_before
-                            and self._wake_schedule_generations.get(pid, 0) == wake_gen_before
-                            and pid not in self._scheduled_wakes
-                        ):
-                            self._scheduled_wakes[pid] = _ScheduledWake(
-                                wake_at_epoch=retry_epoch,
-                                wake_at_iso=retry_iso,
-                                reason=rec.reason,
-                                attempts=rec.attempts + 1,
-                            )
+                    self._registry.reschedule_wake_if_unchanged(
+                        pid,
+                        _ScheduledWake(
+                            wake_at_epoch=retry_epoch,
+                            wake_at_iso=retry_iso,
+                            reason=rec.reason,
+                            attempts=rec.attempts + 1,
+                        ),
+                        expected_stop_generation=stop_gen_before,
+                        expected_wake_generation=wake_gen_before,
+                    )
 
-        # 2. Scan running opt-in on_demand plugins for idle freeze off-loop so
+        # 2. Start sleeping plugins that no longer qualify for standby. Startup
+        # autostart skipped them only because they did, and it does not run again.
+        for pid in await asyncio.to_thread(self._outgrown_standby_ids_sync):
+            # Shielded, so stopping the sweep at shutdown does not wait for the start.
+            start = asyncio.create_task(self._start_outgrown_plugin(pid), name=f"outgrown_start:{pid}")
+            self._outgrown_starts.add(start)
+            start.add_done_callback(self._outgrown_starts.discard)
+            try:
+                if await asyncio.shield(start):
+                    woken.append(pid)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Failed to start plugin '{}' that outgrew standby: {}", pid, exc)
+
+        # 3. Scan running opt-in on_demand plugins for idle freeze off-loop so
         # directory walks and AST capability checks never block the event loop.
         def _collect_idle_freeze_candidates_sync() -> list[tuple[str, Any, float]]:
             try:
@@ -1587,6 +1735,11 @@ class LazyActivationService:
             autostart_pending, autostart_readable = get_autostart_pending_snapshot_status()
             denied_ids = _get_denied_plugin_ids(list(hosts_map))
             custom_event_plugins = _plugins_with_custom_event_handlers_sync()
+            try:
+                self.reconcile_standby_states_sync(policy_snapshot=snap)
+            except Exception:
+                # Best-effort standby state sync during sweep; never abort idle-freeze scan.
+                pass
 
             selected: list[tuple[str, Any, float]] = []
             for pid, host in hosts_map.items():
@@ -1648,22 +1801,32 @@ class LazyActivationService:
                 decision = CanFreezeDecision(allow=True)
 
             if not decision.allow:
-                with self._state_lock:
-                    self._last_freeze_veto[pid] = {
+                self._registry.record_freeze_veto(
+                    pid,
+                    {
                         "reason": decision.reason,
                         "at": now_iso(),
                         "wake_at": decision.wake_at_iso,
-                    }
+                    },
+                )
                 vetoed.append(pid)
                 continue
 
-            did_freeze = await self._freeze_idle_plugin(
-                pid,
-                expected_host=host,
-                idle_threshold=idle_threshold,
-                now_monotonic=cur_mono,
-                decision=decision,
-            )
+            try:
+                did_freeze = await self._freeze_idle_plugin(
+                    pid,
+                    expected_host=host,
+                    idle_threshold=idle_threshold,
+                    now_monotonic=cur_mono,
+                    decision=decision,
+                )
+            except (LifecycleTransitionError, TimeoutError) as exc:
+                logger.warning(
+                    "Idle freeze skipped for plugin '{}' due to lifecycle/lock error: {}",
+                    pid,
+                    exc,
+                )
+                did_freeze = False
             if did_freeze:
                 frozen.append(pid)
 
@@ -1683,6 +1846,33 @@ class LazyActivationService:
         return {"woken": woken, "frozen": frozen, "vetoed": vetoed}
 
     @serialized_plugin_operation
+    async def _start_outgrown_plugin(self, plugin_id: str) -> bool:
+        """Start one sleeping plugin that stopped qualifying for standby, once.
+
+        Asks again under the operation lock and keeps it until the plugin runs: an
+        upgrade may have rolled back meanwhile, or the user changed the setting back.
+        """
+        from plugin.server.application.plugins.lifecycle_service import PluginLifecycleService
+
+        if not await asyncio.to_thread(self._outgrown_standby_ids_sync, (plugin_id,)):
+            return False
+        logger.info("Starting plugin '{}': it no longer qualifies for standby", plugin_id)
+        try:
+            await PluginLifecycleService().start_standby_plugin(
+                plugin_id,
+                expected_stop_generation=self.get_stop_generation(plugin_id),
+            )
+        except Exception:
+            # As with startup autostart, a failed start is not retried: a plugin
+            # still marked asleep here would be started again by every sweep. One no
+            # longer due was refused, for example because approvals became unreadable.
+            if await asyncio.to_thread(self._outgrown_standby_ids_sync, (plugin_id,)):
+                await asyncio.to_thread(self._registry.mark_standby_plugins, (), demote_ids=(plugin_id,))
+            raise
+        self.record_standby_wake_completed(plugin_id)
+        return True
+
+    @serialized_plugin_operation
     async def _freeze_idle_plugin(
         self,
         plugin_id: str,
@@ -1696,8 +1886,6 @@ class LazyActivationService:
         from plugin.server.application.plugins.lifecycle_service import (
             _clear_static_ui_config_sync,
             _emit_lifecycle_event,
-            _get_plugin_host_sync,
-            _pop_plugin_host_sync,
             _remove_event_handlers_sync,
             clear_plugin_llm_tools,
         )
@@ -1752,8 +1940,41 @@ class LazyActivationService:
         if callable(try_begin_freeze) and not try_begin_freeze():
             return False
 
+        entered_freezing = False
+
+        def _enter_freezing_state_sync() -> None:
+            nonlocal entered_freezing
+            self._registry.sync_record_with_tables(plugin_id)
+            if self._registry.get_lifecycle_state(plugin_id) is not PluginLifecycleState.RUNNING:
+                self._registry.attach_host(plugin_id, cur_host, invalidate_cache=False)
+            self._registry.begin_freeze(plugin_id)
+            entered_freezing = True
+
         freeze_succeeded = False
+        freeze_failure_error: str | None = None
         try:
+            try:
+                await to_thread_through_cancellation(_enter_freezing_state_sync)
+            except (LifecycleTransitionError, TimeoutError) as exc:
+                freeze_failure_error = str(exc) or type(exc).__name__
+                logger.warning(
+                    "Skipping idle freeze for plugin '{}': lifecycle transition unavailable ({})",
+                    plugin_id,
+                    freeze_failure_error,
+                )
+                try:
+                    self._registry.record_freeze_veto(
+                        plugin_id,
+                        {
+                            "reason": f"lifecycle_transition_unavailable:{freeze_failure_error}",
+                            "at": now_iso(),
+                            "wake_at": None,
+                        },
+                    )
+                except Exception:
+                    # Best-effort veto telemetry; never mask the skipped idle freeze.
+                    pass
+                return False
             # Re-confirm can_freeze after closing trigger admission under the
             # operation lock so work started between pre-probe and lock acquisition
             # can still veto the freeze.
@@ -1768,12 +1989,14 @@ class LazyActivationService:
                     raw_confirm = {"allow": False, "reason": str(exc) or type(exc).__name__}
                 final_decision = normalize_can_freeze_decision(raw_confirm)
                 if not final_decision.allow:
-                    with self._state_lock:
-                        self._last_freeze_veto[plugin_id] = {
+                    self._registry.record_freeze_veto(
+                        plugin_id,
+                        {
                             "reason": final_decision.reason,
                             "at": now_iso(),
                             "wake_at": final_decision.wake_at_iso,
-                        }
+                        },
+                    )
                     return False
 
             logger.info("Idle-freezing standby plugin '{}'", plugin_id)
@@ -1782,39 +2005,83 @@ class LazyActivationService:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                freeze_failure_error = str(exc) or type(exc).__name__
                 logger.warning("Idle freeze failed for plugin '{}': {}", plugin_id, exc)
                 return False
 
             if not isinstance(freeze_result, Mapping) or not freeze_result.get("success"):
+                err_msg = freeze_result.get("error") if isinstance(freeze_result, Mapping) else freeze_result
+                freeze_failure_error = str(err_msg) if err_msg else "idle freeze rejected"
                 logger.warning(
                     "Idle freeze rejected for plugin '{}': {}",
                     plugin_id,
-                    freeze_result.get("error") if isinstance(freeze_result, Mapping) else freeze_result,
+                    err_msg,
                 )
                 return False
             freeze_succeeded = True
         finally:
-            if not freeze_succeeded and callable(abort_freeze):
-                abort_freeze()
+            if not freeze_succeeded:
+                if callable(abort_freeze):
+                    abort_freeze()
+                if entered_freezing:
+                    try:
+                        await to_thread_through_cancellation(
+                            self._registry.abort_freeze,
+                            plugin_id,
+                            error=freeze_failure_error,
+                        )
+                    except TimeoutError as rollback_exc:
+                        logger.warning(
+                            "Idle freeze rollback timed out for plugin '{}': {}",
+                            plugin_id,
+                            rollback_exc,
+                        )
 
-        await asyncio.to_thread(_pop_plugin_host_sync, plugin_id)
+        scheduled_wake = (
+            _ScheduledWake(
+                wake_at_epoch=final_decision.wake_at_epoch,
+                wake_at_iso=final_decision.wake_at_iso,
+                reason=final_decision.reason,
+            )
+            if final_decision.wake_at_epoch is not None and final_decision.wake_at_iso is not None
+            else None
+        )
+        try:
+            await asyncio.to_thread(
+                self._registry.commit_freeze,
+                plugin_id,
+                expected_host=cur_host,
+                scheduled_wake=scheduled_wake,
+                clear_manual_stop=True,
+                increment_idle_freeze_count=True,
+            )
+        except TimeoutError as commit_exc:
+            logger.warning(
+                "Idle freeze commit timed out for plugin '{}': {}",
+                plugin_id,
+                commit_exc,
+            )
+            try:
+                await to_thread_through_cancellation(
+                    self._registry.abort_freeze,
+                    plugin_id,
+                    error=f"commit_freeze timed out: {commit_exc}",
+                )
+            except TimeoutError as rollback_exc:
+                logger.warning(
+                    "Idle freeze post-commit rollback timed out for plugin '{}': {}",
+                    plugin_id,
+                    rollback_exc,
+                )
+            return False
+        if self._registry.get_lifecycle_state(plugin_id) is not PluginLifecycleState.FROZEN:
+            return False
         await asyncio.to_thread(_remove_event_handlers_sync, plugin_id)
         await asyncio.to_thread(_clear_static_ui_config_sync, plugin_id)
         try:
             await clear_plugin_llm_tools(plugin_id, timeout=2.0)
         except Exception as exc:
             logger.debug("Best-effort LLM tool cleanup after idle freeze failed for '{}': {}", plugin_id, exc)
-
-        with self._state_lock:
-            self._manually_stopped.discard(plugin_id)
-            self._last_freeze_veto.pop(plugin_id, None)
-            self._idle_freeze_counts[plugin_id] = self._idle_freeze_counts.get(plugin_id, 0) + 1
-            if final_decision.wake_at_epoch is not None and final_decision.wake_at_iso is not None:
-                self._scheduled_wakes[plugin_id] = _ScheduledWake(
-                    wake_at_epoch=final_decision.wake_at_epoch,
-                    wake_at_iso=final_decision.wake_at_iso,
-                    reason=final_decision.reason,
-                )
 
         _emit_lifecycle_event(
             event_type="plugin_idle_frozen",
@@ -1861,12 +2128,9 @@ class LazyActivationService:
                 idle_secs = round(float(host.idle_seconds()), 2)  # type: ignore[union-attr]
             except Exception:
                 idle_secs = None
-        with self._state_lock:
-            wake_rec = self._scheduled_wakes.get(plugin_id)
-            last_veto = dict(self._last_freeze_veto[plugin_id]) if plugin_id in self._last_freeze_veto else None
-            freeze_count = self._idle_freeze_counts.get(plugin_id, 0)
-            wake_count = self._wake_counts.get(plugin_id, 0)
-            manual_stop = plugin_id in self._manually_stopped
+        wake_rec, last_veto, freeze_count, wake_count, manual_stop = (
+            self._registry.get_lazy_telemetry_fields(plugin_id)
+        )
         blocked_reasons = (
             list(detect_standby_blocking_capabilities(plugin_id, plugin_meta))
             if activation == "on_demand"

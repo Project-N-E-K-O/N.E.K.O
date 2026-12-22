@@ -27,39 +27,61 @@ ARG HTTP_PROXY
 ARG HTTPS_PROXY
 WORKDIR /src
 
-# Copy frontend source code from local build context
+# Keep the install layer reusable when only application sources change.
+# npm must see every workspace manifest at its final path before linking.
+COPY package.json /src/package.json
+COPY package-lock.json /src/package-lock.json
+COPY frontend/app-shell/package.json /src/frontend/app-shell/package.json
+COPY frontend/react-neko-chat/package.json /src/frontend/react-neko-chat/package.json
+COPY frontend/plugin-manager/package.json /src/frontend/plugin-manager/package.json
+COPY frontend/shared-contracts/package.json /src/frontend/shared-contracts/package.json
+COPY frontend/shared-yui-guide/package.json /src/frontend/shared-yui-guide/package.json
+RUN --mount=type=cache,target=/root/.npm,sharing=locked \
+    npm ci --include=dev --include=optional --ignore-scripts --prefer-offline --no-audit --no-fund
+
+# Copy source after installation. Host node_modules and outputs are excluded.
 COPY frontend/shared/plugin-motifs /src/frontend/shared/plugin-motifs
+COPY frontend/shared-contracts /src/frontend/shared-contracts
+COPY frontend/shared-yui-guide /src/frontend/shared-yui-guide
 COPY frontend/plugin-manager /src/frontend/plugin-manager
 COPY frontend/react-neko-chat /src/frontend/react-neko-chat
+COPY frontend/app-shell /src/frontend/app-shell
 
 # Repo paths outside the frontend projects that the builds below read:
-#  - static/app/app-react-chat-window/{yarn-ball,minimized-yarn-ball}.js: page scripts imported by react-neko-chat tests, which `tsc -b` checks
 #  - static/assets/tutorial: PNGs imported by plugin-manager's yui-guide-runtime.ts
 #  - static/assets/ui: UI textures (refract-day.webp) resolved by plugin-manager's vite.config.ts
-#  - static/avatar/avatar-ui-icons.js: shared line icons imported by react-neko-chat's dev entry (src/main.tsx)
+#  - static/avatar/avatar-ui-icons.js: shared icon registry imported by react-neko-chat's dev entry (src/main.tsx)
+#    and read by plugin-manager's vite.config.ts (virtual:neko-icons, nekoIcons.mjs)
 #  - static/css: design-system base (neko-ui.css) extracted by plugin-manager's vite.config.ts / nekoUiExtract.mjs
 #  - static/locales: JSON read by react-neko-chat tests, which `tsc -b` checks
+#  - static/neko-stickers.js: sticker data referenced by the plugin-manager sync test
 #  - static/neko-ui.js: floating scrollbar script extracted by plugin-manager's vite.config.ts / nekoUiExtract.mjs
+#  - plugin/sdk/hosted-ui: public types checked by plugin-manager (vue-tsc)
 #  - static/plugin-ui-sdk: display.js inlined by hosted/uiKitBundle.ts via `?raw`
 #  - static/icons: no build-time import today (only runtime /static/icons/ URLs)
 # tests/unit/test_docker_frontend_builder_context.py fails when a frontend
 # imports a repo path that is not copied here.
-COPY static/app/app-react-chat-window/yarn-ball.js /src/static/app/app-react-chat-window/yarn-ball.js
-COPY static/app/app-react-chat-window/minimized-yarn-ball.js /src/static/app/app-react-chat-window/minimized-yarn-ball.js
 COPY static/assets/tutorial /src/static/assets/tutorial
 COPY static/assets/ui /src/static/assets/ui
 COPY static/avatar/avatar-ui-icons.js /src/static/avatar/avatar-ui-icons.js
 COPY static/css /src/static/css
 COPY static/icons /src/static/icons
 COPY static/locales /src/static/locales
+COPY static/neko-stickers.js /src/static/neko-stickers.js
 COPY static/neko-ui.js /src/static/neko-ui.js
+COPY plugin/sdk/hosted-ui /src/plugin/sdk/hosted-ui
 COPY static/plugin-ui-sdk /src/static/plugin-ui-sdk
 
-WORKDIR /src/frontend/plugin-manager
-RUN npm ci && npm run build-only
-
-WORKDIR /src/frontend/react-neko-chat
-RUN npm ci && npm run build
+# Only dependency installation needs network access. Check the entry files
+# consumed by the runtime so a stale host build cannot mask a missing output.
+RUN --network=none npm run build && \
+    test -s frontend/plugin-manager/dist/index.html && \
+    test -s static/react/neko-chat/neko-chat-window.iife.js && \
+    test -s static/react/neko-chat/neko-chat-window.css && \
+    test -s static/dist/app-shell/neko-pet-shell.iife.js && \
+    test -s static/dist/app-shell/neko-chat-shell.iife.js && \
+    test -s static/dist/app-shell/neko-guide-core.iife.js && \
+    test -s static/dist/app-shell/init.js
 
 # --- Stage 2: Runtime ---
 FROM debian:bookworm@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75
@@ -320,10 +342,12 @@ RUN cd /app && \
 
 # 7. Copy frontend build artifacts
 # Note: react-neko-chat's vite.config.ts writes to outDir `../../static/react/neko-chat`
-# (relative to its package root), so the actual build output lives at
-# /src/static/react/neko-chat — NOT /src/frontend/react-neko-chat/dist.
+# and app-shell's scripts/build.mjs writes to `../../static/dist/app-shell`
+# (relative to each package root), so their build outputs live under `/src/static/...`
+# rather than `/src/frontend/<pkg>/dist`.
 COPY --from=frontend-builder /src/frontend/plugin-manager/dist /app/frontend/plugin-manager/dist
 COPY --from=frontend-builder /src/static/react/neko-chat /app/static/react/neko-chat
+COPY --from=frontend-builder /src/static/dist/app-shell /app/static/dist/app-shell
 
 # 7b. 解压内置 Live2D 模型（assets/<name>.tar.gz → static/<name>/）
 #     dev 用 build_frontend.{sh,bat} 解压；docker 路径绕过那两个脚本，单独解压一次

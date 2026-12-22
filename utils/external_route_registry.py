@@ -37,11 +37,17 @@ owners register themselves when their module is imported.
 """
 from __future__ import annotations
 
+from collections.abc import MutableSet
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Awaitable, Callable, Dict
 
 from utils.logger_config import get_module_logger
+from utils.takeover_lease import (
+    TakeoverKind,
+    get_takeover_lease_registry,
+    normalize_takeover_kind,
+)
 
 logger = get_module_logger(__name__)
 
@@ -50,7 +56,7 @@ logger = get_module_logger(__name__)
 class ExternalRouteKind:
     """Callables one kind of external route plugs into the shared hijack points.
 
-    ``route_voice_transcript`` receives ``(lanlan_name, transcript, **route_kwargs)``
+    ``route_voice_transcript`` receives ``(character_name, transcript, **route_kwargs)``
     exactly as the independent ASR consumer passes them, so a kind can register
     its pre-existing handler object unchanged. ``current_instance`` (required)
     returns an opaque id of the route instance currently active for the
@@ -113,29 +119,29 @@ def _registered_kinds() -> tuple[ExternalRouteKind, ...]:
     return tuple(_kinds.values())
 
 
-def _kind_is_locked(spec: ExternalRouteKind, lanlan_name: str) -> bool:
+def _kind_is_locked(spec: ExternalRouteKind, character_name: str) -> bool:
     predicate = spec.is_locked if spec.is_locked is not None else spec.is_active
-    return bool(predicate(lanlan_name))
+    return bool(predicate(character_name))
 
 
-def get_active_external_route(lanlan_name: str) -> ExternalRouteKind | None:
-    """Return the kind whose route currently owns ``lanlan_name``'s input."""
+def get_active_external_route(character_name: str) -> ExternalRouteKind | None:
+    """Return the kind whose route currently owns ``character_name``'s input."""
     for spec in _registered_kinds():
-        if spec.is_active(lanlan_name):
+        if spec.is_active(character_name):
             return spec
     return None
 
 
-def external_route_identity(lanlan_name: str) -> tuple[ExternalRouteKind, str | None] | None:
+def external_route_identity(character_name: str) -> tuple[ExternalRouteKind, str | None] | None:
     """The active route and its instance id (if the kind reports one), or None.
 
     Lets a caller that awaited on the route check afterwards that the same
     route instance -- not just the same kind -- still owns the character.
     """
-    spec = get_active_external_route(lanlan_name)
+    spec = get_active_external_route(character_name)
     if spec is None:
         return None
-    instance = spec.current_instance(lanlan_name) if spec.current_instance is not None else None
+    instance = spec.current_instance(character_name) if spec.current_instance is not None else None
     return spec, instance
 
 
@@ -157,12 +163,14 @@ def same_external_route_owner(
     return before == after
 
 
-def is_external_route_active(lanlan_name: str) -> bool:
-    """True iff some registered kind currently owns ``lanlan_name``'s input."""
-    return get_active_external_route(lanlan_name) is not None
+def is_external_route_active(character_name: str) -> bool:
+    """True iff some registered kind currently owns ``character_name``'s input."""
+    return get_active_external_route(character_name) is not None
 
 
-_mutating_characters: set[str] = set()
+_mutating_characters: MutableSet[str] = (
+    get_takeover_lease_registry().make_character_mutation_set_view()
+)
 """Character names a rename / delete transaction holds (no route may start on them meanwhile)."""
 
 
@@ -173,16 +181,16 @@ def begin_character_mutation(*names: str) -> None:
     no await in between, so a route cannot be admitted between the check and
     the transaction (callers hold the character-config mutation lock).
     """
-    _mutating_characters.update(name for name in names if name)
+    get_takeover_lease_registry().begin_character_mutation(*names)
 
 
 def end_character_mutation(*names: str) -> None:
     """The rename / delete transaction of ``names`` ended (committed or rolled back)."""
-    _mutating_characters.difference_update(names)
+    get_takeover_lease_registry().end_character_mutation(*names)
 
 
 def is_external_route_locked(
-    lanlan_name: str,
+    character_name: str,
     *,
     exclude_kind: str | None = None,
 ) -> bool:
@@ -195,45 +203,61 @@ def is_external_route_locked(
     delete is in progress (:func:`begin_character_mutation`) counts as
     occupied for every kind.
     """
-    if lanlan_name in _mutating_characters:
+    lease_registry = get_takeover_lease_registry()
+    if lease_registry.has_barrier(character_name):
         return True
     for spec in _registered_kinds():
         if exclude_kind is not None and spec.kind == exclude_kind:
             continue
-        if _kind_is_locked(spec, lanlan_name):
+        if _kind_is_locked(spec, character_name):
+            return True
+    if lease_registry.is_locked(character_name, exclude_kind=exclude_kind, explicit_only=True):
+        return True
+    # ICEBREAKER is not registered in _kinds and still activates via the legacy
+    # icebreaker_route_state view; recognize its EXCLUSIVE lease (with exact-key
+    # lookup) so turn.py's slash-command pre-check (is_route_slot_taken),
+    # game_router /route/start, visit_router, and is_character_lifecycle_locked
+    # stay aligned with TakeoverLeaseRegistry.
+    if normalize_takeover_kind(exclude_kind) is not TakeoverKind.ICEBREAKER:
+        exclusive = lease_registry.get_exclusive_lease(character_name)
+        if (
+            exclusive is not None
+            and exclusive.kind is TakeoverKind.ICEBREAKER
+            and exclusive.is_locked
+        ):
             return True
     return False
 
 
 def is_route_slot_taken(
-    lanlan_name: str,
+    character_name: str,
     *,
     kind: str,
     takeover_owner: str | None = None,
 ) -> bool:
-    """True when something other than ``kind`` occupies ``lanlan_name``'s slot.
+    """True when something other than ``kind`` occupies ``character_name``'s slot.
 
     Shared by every place that decides whether a route of ``kind`` may start:
     another registered kind still locks the slot, or the session takeover is
     held by a different owner (which would make ``kind``'s own acquire fail).
     Same-kind predecessors are left to that kind's own supersede logic.
     """
-    if is_external_route_locked(lanlan_name, exclude_kind=kind):
+    if is_external_route_locked(character_name, exclude_kind=kind):
         return True
     return takeover_owner not in (None, kind)
 
 
-def is_character_lifecycle_locked(lanlan_name: str) -> bool:
+def is_character_lifecycle_locked(character_name: str) -> bool:
     """Predicate of the character rename / delete guard (``characters_router/crud.py``).
 
     Besides an occupied slot, a kind may still be writing data keyed to this
     character in the background after its route ended. Those tasks would
     block rename / delete but never block starting a new route.
     """
-    if is_external_route_locked(lanlan_name):
+    if is_external_route_locked(character_name):
         return True
     for spec in _registered_kinds():
-        if spec.has_background_tasks is not None and spec.has_background_tasks(lanlan_name):
+        if spec.has_background_tasks is not None and spec.has_background_tasks(character_name):
             return True
     return False
 
@@ -246,13 +270,13 @@ _UNSETTLED = object()
 
 
 async def _offer_to_current_owner(
-    lanlan_name: str,
+    character_name: str,
     offer: Callable[[ExternalRouteKind], Awaitable[tuple[Any, bool]]],
     *,
     what: str,
     stale_claim_unsettles: bool = False,
 ) -> tuple[ExternalRouteKind | None, Any]:
-    """Run ``offer`` against the route that owns ``lanlan_name`` until it sticks.
+    """Run ``offer`` against the route that owns ``character_name`` until it sticks.
 
     ``offer(spec)`` returns ``(result, final)``. A final result stands as is.
     Otherwise the handler may have suspended, and an answer from a route
@@ -274,7 +298,7 @@ async def _offer_to_current_owner(
     kept changing. Each owner read is reused as the next attempt's starting
     point, so a steady owner costs one read before and one after.
     """
-    identity = external_route_identity(lanlan_name)
+    identity = external_route_identity(character_name)
     for _ in range(_STREAM_MESSAGE_MAX_OWNER_CHANGES + 1):
         if identity is None:
             return None, None
@@ -282,7 +306,7 @@ async def _offer_to_current_owner(
         result, final = await offer(spec)
         if final:
             return spec, result
-        current = external_route_identity(lanlan_name)
+        current = external_route_identity(character_name)
         if same_external_route_owner(identity, current):
             return spec, result
         if (
@@ -293,7 +317,7 @@ async def _offer_to_current_owner(
             logger.info(
                 "external route without a usable instance id while handling %s: lanlan=%s kind=%s",
                 what,
-                lanlan_name,
+                character_name,
                 spec.kind,
             )
             return None, _UNSETTLED
@@ -303,14 +327,14 @@ async def _offer_to_current_owner(
             logger.info(
                 "external route changed after claiming %s: lanlan=%s kind=%s",
                 what,
-                lanlan_name,
+                character_name,
                 spec.kind,
             )
             return None, _UNSETTLED
         logger.info(
             "external route changed while handling %s: lanlan=%s kind=%s",
             what,
-            lanlan_name,
+            character_name,
             spec.kind,
         )
         identity = current
@@ -326,7 +350,7 @@ class RouteClaim(Enum):
                              # the request itself (it reached no route)
 
 
-async def route_external_stream_message(lanlan_name: str, message: dict) -> RouteClaim:
+async def route_external_stream_message(character_name: str, message: dict) -> RouteClaim:
     """Offer a main-socket ``stream_data`` message to the active route.
 
     CLAIMED: the route consumed it (the caller skips the ordinary chat path).
@@ -339,16 +363,16 @@ async def route_external_stream_message(lanlan_name: str, message: dict) -> Rout
     chat either.
     """
     async def offer(spec: ExternalRouteKind) -> tuple[bool, bool]:
-        consumed = bool(await spec.route_stream_message(lanlan_name, message))
+        consumed = bool(await spec.route_stream_message(character_name, message))
         return consumed, consumed
 
-    _spec, consumed = await _offer_to_current_owner(lanlan_name, offer, what="stream_data")
+    _spec, consumed = await _offer_to_current_owner(character_name, offer, what="stream_data")
     if consumed is _UNSETTLED:
         return RouteClaim.UNSETTLED
     return RouteClaim.CLAIMED if consumed else RouteClaim.UNCLAIMED
 
 
-async def route_external_microphone_audio(lanlan_name: str) -> bool:
+async def route_external_microphone_audio(character_name: str) -> bool:
     """Announce microphone PCM to the active route.
 
     Returns True when the PCM must not reach the ordinary session: the route
@@ -358,25 +382,25 @@ async def route_external_microphone_audio(lanlan_name: str) -> bool:
     """
     async def offer(spec: ExternalRouteKind) -> tuple[bool, bool]:
         consumed = await spec.route_stream_message(
-            lanlan_name, {"input_type": "audio", "stt_provider": "realtime"},
+            character_name, {"input_type": "audio", "stt_provider": "realtime"},
         )
         return bool(consumed), False
 
-    spec, consumed = await _offer_to_current_owner(lanlan_name, offer, what="microphone audio")
+    spec, consumed = await _offer_to_current_owner(character_name, offer, what="microphone audio")
     if consumed is _UNSETTLED:
         # Nobody settled the announcement. The PCM still reaches the ordinary
         # session unless the character's current owner (as last read) is a
         # route that does not pass audio through.
-        current = get_active_external_route(lanlan_name)
+        current = get_active_external_route(character_name)
         return current is not None and not current.audio_passthrough
     return spec is not None and bool(consumed) and not spec.audio_passthrough
 
 
 async def route_external_start_session(
-    lanlan_name: str,
+    character_name: str,
     message: dict,
 ) -> tuple[RouteClaim, ExternalRouteKind | None]:
-    """Let the route owning ``lanlan_name`` decide a session start.
+    """Let the route owning ``character_name`` decide a session start.
 
     ``(UNCLAIMED, None)``: no route owns the character, or the owner declined;
     the ordinary start runs. ``(UNCLAIMED, spec)``: the owner has no
@@ -393,10 +417,10 @@ async def route_external_start_session(
     async def offer(spec: ExternalRouteKind) -> tuple[bool, bool]:
         if spec.on_start_session is None:
             return False, True
-        return bool(await spec.on_start_session(lanlan_name, message)), False
+        return bool(await spec.on_start_session(character_name, message)), False
 
     spec, claimed = await _offer_to_current_owner(
-        lanlan_name, offer, what="start_session", stale_claim_unsettles=True,
+        character_name, offer, what="start_session", stale_claim_unsettles=True,
     )
     if claimed is _UNSETTLED:
         return RouteClaim.UNSETTLED, None
@@ -408,25 +432,25 @@ async def route_external_start_session(
 
 
 async def route_external_voice_transcript(
-    lanlan_name: str,
+    character_name: str,
     transcript: str,
     **route_kwargs: Any,
 ) -> bool:
     """Deliver an independent-ASR final transcript to the active route."""
-    spec = get_active_external_route(lanlan_name)
+    spec = get_active_external_route(character_name)
     if spec is None or spec.route_voice_transcript is None:
         return False
-    return bool(await spec.route_voice_transcript(lanlan_name, transcript, **route_kwargs))
+    return bool(await spec.route_voice_transcript(character_name, transcript, **route_kwargs))
 
 
-async def route_external_page_signal(lanlan_name: str, message: dict) -> bool:
+async def route_external_page_signal(character_name: str, message: dict) -> bool:
     """Deliver a page signal (e.g. speech progress) to whichever kind claims it.
 
     The active route is asked first. Signals can also outlive a route (speech
     that keeps playing after the route ended), so every other kind with a
     handler is asked next; the first one that returns True wins.
     """
-    active = get_active_external_route(lanlan_name)
+    active = get_active_external_route(character_name)
     candidates = []
     if active is not None:
         candidates.append(active)
@@ -434,13 +458,13 @@ async def route_external_page_signal(lanlan_name: str, message: dict) -> bool:
     for spec in candidates:
         if spec.on_page_signal is None:
             continue
-        if await spec.on_page_signal(lanlan_name, message):
+        if await spec.on_page_signal(character_name, message):
             return True
     return False
 
 
-async def finalize_external_routes_for_character(lanlan_name: str) -> int:
-    """Finalize every kind's routes for ``lanlan_name`` (character switch).
+async def finalize_external_routes_for_character(character_name: str) -> int:
+    """Finalize every kind's routes for ``character_name`` (character switch).
 
     Each kind only waits for its own state flip, not for its whole exit flow.
     A failing kind is logged and skipped so the remaining kinds still run.
@@ -449,12 +473,12 @@ async def finalize_external_routes_for_character(lanlan_name: str) -> int:
     total = 0
     for spec in _registered_kinds():
         try:
-            total += int(await spec.finalize_for_character(lanlan_name) or 0)
+            total += int(await spec.finalize_for_character(character_name) or 0)
         except Exception as exc:
             logger.warning(
                 "external route finalize failed: kind=%s lanlan=%s err=%s",
                 spec.kind,
-                lanlan_name,
+                character_name,
                 exc,
                 exc_info=True,
             )
@@ -472,4 +496,4 @@ def _restore_for_tests(snapshot: Dict[str, ExternalRouteKind]) -> None:
 
 def _reset_for_tests() -> None:
     _kinds.clear()
-    _mutating_characters.clear()
+    get_takeover_lease_registry().clear_barriers()

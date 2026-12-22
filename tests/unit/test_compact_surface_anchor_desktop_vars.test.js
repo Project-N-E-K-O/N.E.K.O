@@ -51,6 +51,8 @@ function loadHost({ electronChatWindow, layoutOverride = null }) {
         COMPACT_SURFACE_VIEWPORT_PAD_X: 8,
         COMPACT_SURFACE_ELECTRON_DEFAULT_BOTTOM_GAP: 14,
         COMPACT_SURFACE_DEFAULT_HEIGHT: 58,
+        COMPACT_SURFACE_SINGLE_LINE_HEIGHT: 58,
+        COMPACT_SURFACE_AVATAR_VERTICAL_RATIO: 0.72,
         compactSurfaceAnchorSnapshot: '',
         compactSurfaceAnchorLocked: false,
     };
@@ -59,7 +61,6 @@ function loadHost({ electronChatWindow, layoutOverride = null }) {
         innerHeight: 600,
         dispatchEvent() {},
         reactChatWindowHost: {},
-        __appReactChatWindowParts: Object.assign({}, stubs),
     };
     const sandbox = {
         window: windowObj,
@@ -68,8 +69,9 @@ function loadHost({ electronChatWindow, layoutOverride = null }) {
         Number, Math, JSON, Array, Object, Date,
     };
     const relPath = 'static/app/app-react-chat-window/geometry-and-messages.js';
-    vm.runInNewContext(fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8'), sandbox, { filename: relPath });
-    const I = windowObj.__appReactChatWindowParts;
+    const { chatHostContext, runMigratedPartInContext } = require(path.join(REPO_ROOT, 'static/app-part-test-utils.cjs'));
+    const I = chatHostContext(sandbox, { ...stubs });
+    runMigratedPartInContext(relPath, sandbox, { repoRoot: REPO_ROOT }).initGeometryAndMessages();
     const underTest = { syncCompactSurfaceAnchor: I.syncCompactSurfaceAnchor, getCompactSurfaceTarget: I.getCompactSurfaceTarget };
     Object.assign(I, stubs, underTest);
     return { I, shell, root, metrics };

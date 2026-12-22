@@ -19,7 +19,7 @@
           {{ t('knowledge.publishMarket') }}
         </el-button>
         <IconButton
-          icon="trash"
+          :icon="iconTrash"
           danger
           :label="t('knowledge.deleteExport')"
           :disabled="exports.deleting === job.job_id || exports.downloading === job.job_id || exports.publishing || exports.inPublication(job)"
@@ -37,6 +37,7 @@ import type { KnowledgeJobState, KnowledgePackJob } from '@/api/knowledge'
 import StateDot from '@/components/console/StateDot.vue'
 import { useKnowledgeExports } from '@/composables/useKnowledgeExports'
 import { formatKnowledgeSize, formatKnowledgeTime } from '@/utils/knowledgeDisplay'
+import { iconTrash } from 'virtual:neko-icons'
 import IconButton from './KnowledgeIconButton.vue'
 
 const STATE_KEYS: Record<KnowledgeJobState, string> = {

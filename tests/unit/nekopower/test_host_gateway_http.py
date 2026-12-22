@@ -25,7 +25,7 @@ import threading
 from typing import Any
 from unittest.mock import create_autospec
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from config.prompts import prompts_nekopower as texts

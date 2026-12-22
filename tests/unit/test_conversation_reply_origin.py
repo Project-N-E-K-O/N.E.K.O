@@ -62,7 +62,7 @@ async def test_user_input_with_inline_agent_context_remains_user_interaction(mon
                         lambda name, *, fact, payload: facts.append((fact, payload)))
     client = _client([[_text("answer"), _text("", "stop")]])
     manager = _observe(_make_callback_media_manager(client))
-    del manager.send_lanlan_response
+    del manager.send_character_response
     manager.pending_agent_callbacks = [_callback("computer_use", "cu", origin="task_result", task_id="task")]
     manager._fire_task = lambda coro: coro.close()
     _wire(manager, client)

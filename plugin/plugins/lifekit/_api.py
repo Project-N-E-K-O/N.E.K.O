@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-import httpx
+import httpx2 as httpx
 
 from ._geocoders import nominatim_candidates, open_meteo_candidates
 from ._location import LocationPurpose, LocationRequest, LocationResolver, LocationStatus

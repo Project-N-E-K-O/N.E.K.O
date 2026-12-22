@@ -582,15 +582,20 @@ def test_plugin_dir_data_dir_and_interpreter_are_exempt(env):
     assert [r["permission"] for r in env.records()] == [FS_WRITE]
 
 
-def test_standard_library_data_files_are_exempt_for_reading_only(env):
+def test_standard_library_data_files_are_exempt_for_reading_only(tmp_path, monkeypatch):
     import mimetypes
     import zoneinfo
 
-    for path in (*zoneinfo.TZPATH[:1], *mimetypes.knownfiles[:1]):
+    # Windows may have no MIME files. Supply a file before Env snapshots
+    # stdlib data paths, so both the read and write checks run on every OS.
+    mime = str(tmp_path / "outside" / "mime.types")
+    monkeypatch.setattr(mimetypes, "knownfiles", [mime])
+    env = Env(tmp_path)
+    for path in (*zoneinfo.TZPATH[:1], mime):
         target = os.path.join(path, "Europe", "Berlin") if path in zoneinfo.TZPATH else path
         env.from_plugin("open", (target, "r", 0))
     assert env.records() == []
-    env.from_plugin("open", (mimetypes.knownfiles[0], "w", os.O_WRONLY))
+    env.from_plugin("open", (mime, "w", os.O_WRONLY))
     assert [r["permission"] for r in env.records()] == [FS_WRITE]
 
 
@@ -1124,7 +1129,7 @@ elif mode in ("models", "models_fallback", "models_no_attribute"):
     # making uses of its own, which must still be recorded.
     import asyncio
     from types import SimpleNamespace
-    import httpx
+    import httpx2 as httpx
     from openai import _base_client
     from plugin.sdk.shared.core import models as sdk_models
 

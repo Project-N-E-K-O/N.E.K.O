@@ -444,6 +444,9 @@ def build_plugin_server_app(
     )
 
     app.include_router(plugin_permission_switch_router)
+    from plugin.server.routes.push_tool_scope import router as push_tool_scope_router
+
+    app.include_router(push_tool_scope_router)
     from plugin.server.routes.plugin_audit import router as plugin_audit_router
 
     app.include_router(plugin_audit_router)
@@ -481,6 +484,8 @@ def build_plugin_server_app(
     app.include_router(knowledge_market_router)
     from plugin.server.routes.knowledge_publish import router as knowledge_publish_router
     app.include_router(knowledge_publish_router)
+    from plugin.server.routes.knowledge_updates import router as knowledge_updates_router
+    app.include_router(knowledge_updates_router)
     app.include_router(knowledge_bridge_router)
     app.include_router(market_bridge_router)
     from plugin.server.routes.theater_market import router as theater_market_router

@@ -3,16 +3,18 @@ from pathlib import Path
 
 import pytest
 
+from tests.static_app_parts import read_path_or_parts, resolve_migrated_part_path
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-APP_CHAT_AVATAR_PATH = PROJECT_ROOT / "static" / "app" / "app-chat-avatar.js"
+APP_CHAT_AVATAR_PATH = resolve_migrated_part_path(PROJECT_ROOT / "static" / "app" / "app-chat-avatar.js")
 GUIDE_MESSAGE_RELAY_PATH = (
     PROJECT_ROOT / "static" / "app" / "app-interpage" / "guide-message-relay.js"
 )
 
 
 def _read(path: Path) -> str:
-    return path.read_text(encoding="utf-8")
+    return read_path_or_parts(path)
 
 
 @pytest.mark.unit
@@ -22,20 +24,20 @@ def test_card_drop_character_reference_retries_independently_of_avatar_cache():
     assert "fetch('/api/card-drop/active-character'" in source
     assert "/card-forge/active-character" not in source
     assert "const CHARACTER_REFERENCE_RETRY_LIMIT = 30;" in source
-    assert "function scheduleCharacterReferenceSync(reason)" in source
-    assert "function syncCharacterReferenceToCardDrop(reason)" in source
-    assert "function queueCharacterReferenceRetry(reason)" in source
+    assert "function scheduleCharacterReferenceSync(reason: string)" in source
+    assert "function syncCharacterReferenceToCardDrop(reason: string)" in source
+    assert "function queueCharacterReferenceRetry(reason: string)" in source
     assert "characterReferenceRetryAttempts >= CHARACTER_REFERENCE_RETRY_LIMIT" in source
     assert "postCharacterReferenceToCardDrop(characterReferenceDataUrl, captureRevision)" in source
     assert "scheduleCharacterReferenceSync('avatar-sync');" in source
     assert (
-        "if (hasUsableCachedPreview()) {\n"
+        "if (cachedPreview && hasUsableCachedPreview()) {\n"
         "            if (!cachedPreview.displayOnly) "
         "scheduleCharacterReferenceSync(reason || 'cached-preview');\n"
         "            return;"
     ) in source
     assert (
-        "if (hasUsableCachedPreview()) {\n"
+        "if (cachedPreview && hasUsableCachedPreview()) {\n"
         "            // 不同猫娘可能复用同一模型/cache key；即使头像无需重抓，也要把当前名称\n"
         "            // 和缓存预览重新同步到 card-drop 角色快照。该函数内部也会安排参考图同步。\n"
         "            if (!cachedPreview.displayOnly) "
@@ -55,7 +57,7 @@ def test_card_drop_snapshot_is_bound_to_current_model_identity():
     # asserted against the actual Card Drop POST in chat_avatar_follower_storage.test.cjs.
     assert "window.vrmManager?.currentModel?.url" in source
     assert "window.vrmModel" in source
-    assert "function appendCardDropModelIdentity(body, options = {})" in source
+    assert "function appendCardDropModelIdentity(body: CardDropUpdate, options: CardDropOptions = {})" in source
     assert "Object.prototype.hasOwnProperty.call(options, 'modelKey')" in source
     assert "if (modelType)" in source
     assert "body.modelType = modelType;" in source
@@ -77,7 +79,7 @@ def test_card_drop_snapshot_is_bound_to_current_model_identity():
 @pytest.mark.unit
 def test_chat_follower_does_not_mutate_card_drop_snapshot():
     source = _read(APP_CHAT_AVATAR_PATH)
-    sync_block = source.split("function syncAvatarToCardDrop(dataUrl, options = {})", 1)[1].split(
+    sync_block = source.split("function syncAvatarToCardDrop(", 1)[1].split(
         "function applyPreviewResult",
         1,
     )[0]
@@ -111,7 +113,7 @@ def test_pngtuber_loading_invalidates_snapshot_without_early_reference_capture()
     assert "syncAvatarToCardDrop('', {" in loading_block
     assert "pngtuberModelLoading = false;" in source
     assert "pngtuberModelLoading && getCurrentModelType() === 'pngtuber'" in source
-    render_block = source.split("async function renderAvatarPreview(options = {})", 1)[1].split(
+    render_block = source.split("async function renderAvatarPreview(", 1)[1].split(
         "function scheduleAutoCapture",
         1,
     )[0]
@@ -139,7 +141,7 @@ def test_pngtuber_loading_state_ignores_stale_lifecycle_events():
 @pytest.mark.unit
 def test_same_cache_key_reload_invalidates_inflight_capture_revision():
     source = _read(APP_CHAT_AVATAR_PATH)
-    model_loaded_block = source.split("function handleModelLoaded(reason)", 1)[1].split(
+    model_loaded_block = source.split("function handleModelLoaded(reason: string)", 1)[1].split(
         "function bindModelLoadListeners()",
         1,
     )[0]
@@ -148,7 +150,7 @@ def test_same_cache_key_reload_invalidates_inflight_capture_revision():
         1,
     )[0]
     reference_capture_block = source.split(
-        "function captureCharacterReferenceDataUrl(captureRevision)", 1
+        "function captureCharacterReferenceDataUrl(captureRevision: number)", 1
     )[1].split("/**\n     * 把当前头像", 1)[0]
 
     reusable_preview = source.split("function hasUsableCachedPreview()", 1)[1].split(
@@ -156,7 +158,7 @@ def test_same_cache_key_reload_invalidates_inflight_capture_revision():
         1,
     )[0]
     assert model_loaded_block.index("advanceCardDropModelRevision();") < model_loaded_block.index(
-        "if (hasUsableCachedPreview()) {"
+        "if (cachedPreview && hasUsableCachedPreview()) {"
     )
     assert "cachedPreview.cacheKey === getCurrentModelCacheKey() &&" in reusable_preview
     assert "getExternalAvatarScope(cachedPreview) !== 'stale'" in reusable_preview
@@ -170,7 +172,7 @@ def test_same_cache_key_reload_invalidates_inflight_capture_revision():
 @pytest.mark.unit
 def test_manual_crop_cancel_does_not_restore_preview_from_old_model_revision():
     source = _read(APP_CHAT_AVATAR_PATH)
-    capture_block = source.split("async function renderAvatarPreview(options = {})", 1)[1].split(
+    capture_block = source.split("async function renderAvatarPreview(", 1)[1].split(
         "function scheduleAutoCapture",
         1,
     )[0]
@@ -191,7 +193,7 @@ def test_manual_crop_cancel_does_not_restore_preview_from_old_model_revision():
 @pytest.mark.unit
 def test_card_drop_name_sync_does_not_wait_for_avatar_capture():
     source = _read(APP_CHAT_AVATAR_PATH)
-    model_loaded_block = source.split("function handleModelLoaded(reason)", 1)[1].split(
+    model_loaded_block = source.split("function handleModelLoaded(reason: string)", 1)[1].split(
         "function bindModelLoadListeners()",
         1,
     )[0]
@@ -227,7 +229,7 @@ def test_card_drop_character_reference_http_failures_remain_retryable():
 def test_character_reference_pending_capture_is_bound_to_model_revision():
     source = _read(APP_CHAT_AVATAR_PATH)
     capture_block = source.split(
-        "function captureCharacterReferenceDataUrl(captureRevision)", 1
+        "function captureCharacterReferenceDataUrl(captureRevision: number)", 1
     )[1].split(
         "/**\n     * 把当前头像",
         1,
@@ -281,7 +283,7 @@ def test_character_reference_pending_capture_is_bound_to_model_revision():
 def test_card_drop_character_reference_keeps_full_body_capture_contract():
     source = _read(GUIDE_MESSAGE_RELAY_PATH)
     character_reference_block = source.split(
-        "var captureOptions = captureMode === 'character_reference'",
+        "const captureOptions = captureMode === 'character_reference'",
         1,
     )[1].split(
         ": {",

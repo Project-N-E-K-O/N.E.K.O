@@ -19,11 +19,21 @@ Formerly the monolithic ``app/memory_server.py`` (4.6k lines); now split by
 domain following the ``main_routers/game_router`` runtime pattern (mutable
 state co-located with its consumers):
 
-  - ``_shared``           — logging setup + ``validate_lanlan_name``
+  - ``_shared``           — logging setup + ``validate_character_name_param``
                             (dependency root, imports no sibling)
   - ``rows``              — pure SQL-row / message-list extraction helpers
   - ``gates``             — maintenance state, feature switches, idle
                             detection, loop scheduling constants
+  - ``task_registry``     — unified ``CharacterTaskRegistry`` + late-binding
+                            ``SlotBinding`` over all per-character background
+                            task maps and admission state
+  - ``lifecycle_gate``    — unified ``CharacterLifecycleGate`` covering
+                            foreground admission, race-free draining, detached
+                            task isolation, and cross-generation engine disposal
+  - ``loop_scheduler``    — unified ``BackgroundLoopScheduler`` coordinating
+                            polling loop registration, strong task references,
+                            observable backoff, graceful shutdown cancellation,
+                            and single-tick test hooks
   - ``runtime``           — FastAPI ``app``, component singletons +
                             init/reload/startup/shutdown, storage-limited
                             middleware, lifecycle endpoints, background-task
@@ -78,7 +88,7 @@ if sys.path[0:1] != [_repo_root]:
 from app.runtime_bindings import install_runtime_bindings as _install_runtime_bindings
 _install_runtime_bindings()
 
-from ._shared import logger, log_config, validate_lanlan_name  # noqa: F401
+from ._shared import logger, log_config, validate_character_name_param  # noqa: F401
 
 from . import gates  # noqa: F401
 from .gates import (  # noqa: F401
@@ -118,6 +128,27 @@ from .rows import (  # noqa: F401
     _extract_user_messages_with_ts_from_rows,
     _has_human_messages,
     _trim_to_user_msg_bracket,
+)
+
+from . import task_registry  # noqa: F401
+from .task_registry import (  # noqa: F401
+    CharacterTaskKind,
+    CharacterTaskRegistry,
+    SlotBinding,
+)
+from . import lifecycle_gate  # noqa: F401
+from .lifecycle_gate import (  # noqa: F401
+    CharacterLifecycleGate,
+    CharacterLifecyclePhase,
+)
+from . import loop_scheduler  # noqa: F401
+from .loop_scheduler import (  # noqa: F401
+    BackoffPolicy,
+    BackgroundLoopScheduler,
+    LoopSnapshot,
+    PollingLoopSpec,
+    default_loop_scheduler,
+    get_default_scheduler,
 )
 
 from . import runtime  # noqa: F401

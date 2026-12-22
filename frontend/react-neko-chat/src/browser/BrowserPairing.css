@@ -1,0 +1,43 @@
+dialog[data-browser-pairing] {
+  box-sizing: border-box;
+  margin: auto;
+  padding: 20px;
+  width: min(410px, calc(100vw - 24px));
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+  border-radius: 18px;
+  border: 1px solid var(--nk-line, #cedbea);
+  background: var(--nk-paper, #fff);
+  color: var(--nk-ink, #203547);
+  font: 14px/1.55 var(--neko-ui-font, sans-serif);
+  box-shadow: 0 18px 56px #12345626;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+dialog[data-browser-pairing]::backdrop { background: #14263c40; }
+dialog[data-browser-pairing] h2 { margin: 0; font: bold 17px/1.35 var(--neko-ui-font, sans-serif); }
+dialog[data-browser-pairing] p { margin: 10px 0; color: inherit; }
+dialog[data-browser-pairing] input {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 8px;
+  border: 1px solid var(--nk-line, #cedbea);
+  background: transparent;
+  color: inherit;
+  padding: 9px 8px;
+  font: 13px/1.5 monospace;
+  user-select: text;
+}
+dialog[data-browser-pairing] > div { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; margin-top: 18px; }
+dialog[data-browser-pairing] button {
+  cursor: pointer;
+  padding: 8px 14px;
+  border: 1px solid var(--nk-line, #cedbea);
+  border-radius: 12px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+}
+dialog[data-browser-pairing] button:not([data-pair-op="cancel"]) { color: white; background: #196997; }
+dialog[data-browser-pairing] button[data-pair-op="forget"] { color: #b73737; background: #fff; }
+dialog[data-browser-pairing] button:hover { filter: brightness(0.92); }

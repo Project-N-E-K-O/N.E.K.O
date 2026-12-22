@@ -11,11 +11,11 @@ Two terms are used throughout: a **commission** is one thing the character hande
 ```text
 Main Server                                   Agent Server (:48915)
 ┌───────────────────────────┐                 ┌──────────────────────────────────┐
-│ LLMSessionManager         │  HTTP           │ NekoPower host (nekopower/host/)  │
+│ LLMSessionManager         │  ASGI / HTTP    │ NekoPower host (nekopower/host/)  │
 │  tools: dispatch_task     │ ──────────────> │  ├─ task brain                   │
 │         query_tasks       │ <── receipt ─── │  │   ledger · decision model     │
 │ cross_server.py           │                 │  ├─ task agent manager           │
-│ MainServerAgentBridge     │  ZeroMQ         │  ├─ capability gateway           │
+│ MainServerAgentBridge     │  local / ZMQ    │  ├─ capability gateway           │
 │ pending_agent_callbacks   │ ─ turn check ─> │  └─ permissions                  │
 │                           │ <── reports ─── │ embedded plugin service (:48916) │
 └───────────────────────────┘                 └──────────────────────────────────┘
@@ -137,10 +137,10 @@ The session directories (`<data root>/nekopower/task_agents/projects/<project>/s
 
 ### dsh: the optional agent runtime
 
-dsh (DeepSeek Harness) is a second agent runtime a user may download (`nekopower/dsh/`); the built-in one is always there. Nothing changes for a user without dsh: its modules are not imported and no process is started.
+A task agent runs in one of the runtimes registered with the host. The built-in one is always there; any number of others can be registered beside it, each with a table of what it can do (`RuntimeCapabilities` in `nekopower/runtime_drivers.py`), and the host and the console go by that table and not by a runtime's name. One other is shipped: dsh (DeepSeek Harness), which a user may download (`nekopower/dsh/`). Nothing changes for a user without dsh: its modules are not imported and no process is started.
 
-- **Which one** (`nekopower/host/runtimes.py`). A session is given its runtime when a commission is first taken up in it, the ledger records it, and it keeps it. A new commission runs on dsh when dsh is installed, the user has not chosen "built-in only", and the commission's model is reached through an OpenAI-compatible API; otherwise it runs on the built-in runtime. A commission taken up again goes back to the runtime it began in, because only that runtime can read what was said in its session; a task agent started by a task agent runs where the one that started it runs.
-- **When dsh cannot be used.** If dsh does not come up, its permission guard is not confirmed to have loaded, or it opens no session for the commission, the commission runs on the built-in runtime instead and the reason is recorded in the commission's events; dsh is not tried for new commissions for the next 5 minutes. A commission that began on dsh starts over on the built-in runtime once dsh has been removed. When the dsh process exits mid-way, the commissions it was working on fail and can be taken up again.
+- **Which one** (`nekopower/host/runtimes.py`). A session is given its runtime when a commission is first taken up in it, the ledger records it, and it keeps it. What decides, the first that says so: the runtime that holds what was said in the session, because only that one can read it; the runtime the session was asked to run in by name (chosen when the user makes a familiar, or named by its preset's `runtime` field); the runtime of the task agent that started it; and the default for new work, which is the built-in runtime until the user sets another. Installing dsh does not change the default. A preset that caps its model requests or has a model of its own is not run where the runtime cannot hold it to that: without a name it goes to the built-in runtime, and with one the choice is refused when it is made.
+- **When dsh cannot be used.** If dsh does not come up, its permission guard is not confirmed to have loaded, or it opens no session for the commission, a commission that did not ask for dsh by name runs on the built-in runtime instead and the reason is recorded in the commission's events; dsh is not tried for such commissions for the next 5 minutes. One whose session asked for dsh by name and has said nothing yet is not moved: it is put down as blocked with the reason, and the user can have the built-in runtime take it (`POST /console/commissions/{id}/use-builtin`; refused with 409 once another commission was at work in the same session, which then stays in the runtime that has its conversation). A session that did begin on dsh, asked for or not, goes by the next sentence. A commission that began on dsh starts over on the built-in runtime once dsh has been removed. When the dsh process exits mid-way, the commissions it was working on fail and can be taken up again.
 - **How it is connected** (`driver.py`, `acp.py`). dsh is a child process spoken to over standard input and output with ACP (JSON-RPC). One process carries several sessions, is started when first needed, and exits after all its sessions have been idle for 5 minutes. The driver translates ACP notifications into the same events the built-in runtime sends, so the rest of the host does not tell the two apart.
 - **Model requests** (`forward.py`, `endpoint.py`). dsh sends its model requests to a forwarder on the loopback address, which puts in the real model name and key, adds the parameters each provider needs, and passes them on to the address the user configured. The key is never given to dsh, and the usage of every request is read by the forwarder. The forwarder listens on a random port, each dsh process has its own random token, and any request carrying an `Origin` header is refused.
 - **Permissions** (`profile.py`). dsh's own sandbox is switched off; a guard shipped with its configuration makes dsh ask before every tool call, and each of those questions is decided by the same permission code of the host. A call through the capability gateway is ruled on, and the user asked, before it is sent; the gateway does not ask again when the call arrives.
@@ -186,7 +186,7 @@ When a commission begins or stops occupying `keyboard_mouse` or visible `browser
 
 ## Reports back to the conversation
 
-Every report is written to the ledger's outbox first and then sent to the Main Server over ZeroMQ. A failed send is retried after one second, doubling up to five minutes. Reports that an earlier process left unsent go out when the host is next used.
+Every report is written to the ledger's outbox first and then sent to the Main Server through the event bridge. A failed send is retried after one second, doubling up to five minutes. Reports that an earlier process left unsent go out when the host is next used.
 
 | Outbox kind | Meaning | Sent as |
 |---|---|---|
@@ -211,14 +211,19 @@ The host first applies a gate that costs nothing: the turn is skipped when the i
 |---|---|
 | Nothing to do, or she declined on purpose | Nothing |
 | She said it cannot be done, but local matching finds a way | She is told and corrects herself |
-| She agreed to do it but did not dispatch | It is dispatched for her, and she is told |
+| She agreed to do it but did not dispatch | It is dispatched for her, and goes on record in that reply (see below) |
 | She said it is done, but no matching commission of hers is `done` | She is told and corrects herself: that it is still under way (a matching commission is `queued`, `working`, or `waiting_user`), that it did not get done (it ended `failed`, `blocked`, or `cancelled`), or that there is no record of it. Only top-level commissions are matched, not those started by another task agent; `done`, `failed` and `cancelled` ones count only when updated in the last 24 hours, while a `blocked` one counts as not done at any age. If she looked her tasks up with `query_tasks` just before and the answer showed a commission that is `done`, she is asked instead, with her next turn |
 
 The check has no authority of its own. A commission is filed only because the character dispatched it or agreed out loud.
 
+Two things keep such promises from piling up in a text session (typed, or transcribed by the independent ASR). Both exist only in what the model is sent; the saved history is not changed.
+
+- **The task note.** A short notice after the user's message (`TURN_CONTEXT_TASK_NOTE`, added by `main_logic/turn_context.py::with_task_note`) asks for the call in the same turn. It rides that turn's requests only. It is there until she has made a `dispatch_task` call of her own in the session. It comes back only while the latest task in the conversation is one dispatched for her and put on record: a record that lands before a later call of her own does not bring it back. Turns she starts herself never get it.
+- **The record.** The notice that a task was dispatched for her carries `filed_task`: the turn's key (`utils/turn_check.py::user_turn_key`), the task, and the receipt. If the running session still holds that turn, the reply she agreed in is sent from then on with that call and its receipt (`record_filed_task`), and the queued notice is dropped when that session takes her next turn. A session that has replaced it by then gets the notice. If the turn cannot be told for certain (the session was replaced, the history was wiped, she was cut off, a realtime voice session), nothing is recorded and the notice reaches her with her next turn as before. A refused or duplicate dispatch is never recorded.
+
 ## Transport map
 
-HTTP carries control and queries on `127.0.0.1:48915`; the embedded plugin service listens on `127.0.0.1:48916`. Events use synchronous ZeroMQ sockets on background receive threads, which also works with the Windows Proactor event loop.
+The [merged launcher](/architecture/three-servers) normally delivers internal requests over ASGI and events on the shared loop. In separate processes, control and queries use HTTP on `127.0.0.1:48915` and events use the ZeroMQ sockets below. Background threads handle synchronous receives on Windows Proactor. The embedded plugin service keeps its HTTP listener on `127.0.0.1:48916`.
 
 | Default address | Pattern | Direction | Purpose |
 |---|---|---|---|
@@ -256,10 +261,10 @@ Managers and the Agent Server initialize these switches off. Persisted runtime i
 |---|---|
 | Task tools and their handlers | `main_logic/core/tool_calling.py`, `config/prompts/prompts_task_tools.py` |
 | Turn-end trigger for the turn check | `main_logic/cross_server.py` |
-| ZeroMQ bridge and ACK/retry | `main_logic/agent_event_bus.py` |
+| Event bridge and ACK/retry | `main_logic/agent_event_bus.py` |
 | Dispatch, query, turn check | `nekopower/host/task_brain.py` |
 | Plugin selection and the decision model | `nekopower/host/selection.py`, `decision.py` |
-| Ledger, outbox, reports, growth | `nekopower/host/ledger.py`, `outbox.py`, `reports.py`, `growth.py` |
+| Ledger, outbox, reports, growth | `nekopower/host/ledger/`, `outbox.py`, `reports.py`, `growth.py` |
 | Where a new commission goes, families, leaders and members | `nekopower/host/orchestrator.py`, `families.py`, `tests/unit/nekopower/fixtures/orchestrator_scenarios.json` |
 | Worktrees, branch/PR landing, dependency links, non-git copies | `nekopower/host/worktrees.py`, `_copy_trees.py`, `tree_work.py` |
 | Presets and templates, cards, the board, the form for summoning a familiar | `nekopower/host/templates.py`, `board.py`, `drafts.py`, `config/prompts/prompts_nekopower_presets.py` |

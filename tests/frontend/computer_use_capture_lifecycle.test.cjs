@@ -1,11 +1,10 @@
+const { readWebSocketSource } = require('../support/websocket-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 
-const source = fs.readFileSync(
-  path.resolve(__dirname, '../../static/app/app-websocket.js'), 'utf8'
-);
+const source = readWebSocketSource();
 const start = source.indexOf('window.prepareComputerUseCapture = function ()');
 const end = source.indexOf('window.releaseComputerUseCapture = releaseComputerUseCapture;', start);
 assert.ok(start >= 0 && end > start);
@@ -101,7 +100,7 @@ test('ownership rejection stops the acquired screen stream', async () => {
 
 test('successful task polling retires a task missing from the server twice', async () => {
   const reconcileStart = source.indexOf('function scheduleAgentTaskReconciliation()');
-  const reconcileEnd = source.indexOf('window.computerUseNeedsCaptureStream = function ()', reconcileStart);
+  const reconcileEnd = source.indexOf('\n    return {', reconcileStart);
   assert.ok(reconcileStart >= 0 && reconcileEnd > reconcileStart);
 
   let _agentTaskReconcileTimer = null;

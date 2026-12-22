@@ -149,6 +149,7 @@ build/
 docs/.vitepress/cache/
 docs/.seo-reports/
 static/react/neko-chat/
+static/dist/app-shell/
 
 # Python venvs and wheels
 *.egg-info/
@@ -171,6 +172,7 @@ static/neko/*
 static/kemomimi/*
 static/yui/*
 static/react/neko-chat/*
+static/dist/app-shell/*
 打包说明.txt
 runtime_hook_inflect.py
 backup/

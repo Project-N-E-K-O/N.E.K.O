@@ -111,8 +111,14 @@ export async function run(game, character, ui = {}) {
   let playbackStart = null;
   let mountingController = null;
   let runtimeStarting = null;
-  function startRuntime() {
-    if(game.runtime.state==='running')return Promise.resolve({ok:true});
+  async function startRuntime(current) {
+    // A late character reply also updates the host's heartbeat target. Resolve an
+    // unbound launch before claiming the route, without waiting for the avatar.
+    if(!requestedCharacter) {
+      await characterReady;
+      if(game.disposed || !current())return null;
+    }
+    if(game.runtime.state==='running')return {ok:true};
     if(['ended','inactive'].includes(game.runtime.state))game.runtime.reset({newSession:true});
     if(!runtimeStarting)runtimeStarting=game.runtime.start({lanlan_name:character}).finally(()=>{runtimeStarting=null;});
     return runtimeStarting;
@@ -130,10 +136,10 @@ export async function run(game, character, ui = {}) {
       // The finished video's intermission speaks before anything else plays.
       if(intermission){await intermission;if(!current())return true;}
       if(game.runtime.state!=='running') {
-        const response=await startRuntime();
+        const response=await startRuntime(current);
+        if(!current() || game.disposed)return true;
         if(!response.ok || response.data?.ok===false)throw Error(response.data?.reason || 'Scene start failed');
       }
-      if(!current())return true;
       if(media && !$('video').ended){
         if($('video').paused)await play();
         else prefetchNext();
@@ -164,8 +170,9 @@ export async function run(game, character, ui = {}) {
     // Like a new selection: a running preparation stops reporting, so its card goes too.
     // Its stage text would go stale, so say where a started job ends up instead.
     if(preparing)status(t(preparingJob ? 'preparingInBackground' : 'choose'));
-    selectionGeneration++;nextQueue.clear();queuedFor=null;ui.preparation?.(null);
-    try {await end();$('video').src=selected?.video || '';$('play').disabled=!selected;}
+    const selection=++selectionGeneration;
+    nextQueue.clear();queuedFor=null;ui.preparation?.(null);
+    try {await releaseSelection(selection);}
     finally {$('automatic-enabled').disabled=false;updatePrepareButtons();}
   }
   const seenVideos=new Set();
@@ -315,13 +322,8 @@ export async function run(game, character, ui = {}) {
     if(event.type==='error') {
       if(automatic.enabled)void end(true).then(()=>automatic.next()).catch(error=>status(error.message));
       else {
-        const selection=selectionGeneration;
-        status(t('prepareFailed'));$('play').disabled=true;
-        void end().catch(error=>status(error.message)).finally(()=>{
-          if(selection!==selectionGeneration || game.disposed)return;
-          $('video').src=selected?.video || '';
-          $('play').disabled=!selected;
-        });
+        status(t('prepareFailed'));
+        void releaseSelection(selectionGeneration);
       }
       return;
     }
@@ -340,6 +342,19 @@ export async function run(game, character, ui = {}) {
       .catch(error => status(error.message));
     if(event.type==='ended' && automatic.enabled){startIntermission();automatic.next();}
   };
+  async function releaseSelection(selection) {
+    $('play').disabled=true;
+    let failure;
+    try {
+      const result=await end();
+      if(result?.ok===false || result?.data?.ok===false)failure=result.data?.reason || result.error?.message || t('unknown');
+    } catch(error) {failure=error?.message || t('unknown');}
+    if(selection!==selectionGeneration || game.disposed)return false;
+    $('video').src=selected?.video || '';
+    $('play').disabled=!selected;
+    if(failure)status(failure);
+    return !failure;
+  }
   function end(keepRoute=false) {
     if(ending)return keepRoute?ending:ending.then(()=>end());
     ending=finishEnd(keepRoute).finally(()=>{ending=null;});
@@ -358,7 +373,7 @@ export async function run(game, character, ui = {}) {
     await writing; watch = null;
     // A torn-down session also forgets its in-flight live work, so the next one is not blocked by it.
     if (!keepRoute) { heldLines = []; heldEpoch++; liveFlight = null; intermission = null; }
-    if (!keepRoute && !['idle','ended','inactive'].includes(game.runtime.state)) await game.runtime.end({reason:'user_exit'});
+    if (!keepRoute && !['idle','ended','inactive'].includes(game.runtime.state)) return game.runtime.end({reason:'user_exit'});
   }
   async function load(row,keepRoute=false) {
     if(!keepRoute){automatic.stop();automaticPending=false;$('automatic-enabled').checked=false;}
@@ -414,18 +429,35 @@ export async function run(game, character, ui = {}) {
   }
   async function beginPlayback() {
     const selection = selectionGeneration;
+    // A failed end leaves the previous SDK route established. Retry its
+    // release only on an explicit Play, before starting a fresh route.
+    if(!media && !automatic.enabled && game.runtime.state==='degraded') {
+      if(!await releaseSelection(selection))return;
+    }
     const playback = ++playbackGeneration;
     const stale = () => selection !== selectionGeneration || playback !== playbackGeneration || game.disposed;
     $('play').disabled = true;
     try {
       if (!media) {
-        const response = await startRuntime();
+        const response = await startRuntime(()=>!stale());
         if(stale())return;
         if (!response.ok || response.data?.ok === false) throw Error(response.data?.reason || 'Scene start failed');
-        watchStarting = game.media.request('watch',{action:'start',job:selected.id,version:selected.version,automatic:automatic.enabled})
-          .then(started=>{watch=started.id;});
-        try { await watchStarting; } finally { watchStarting=null; }
+        watchStarting = game.media.request('watch',{action:'start',job:selected.id,version:selected.version,automatic:automatic.enabled,report_superseded:true})
+          .then(started=>{
+            if(started.status==='superseded')return false;
+            watch=started.id;
+            return true;
+          });
+        let accepted;
+        try { accepted=await watchStarting; } finally { watchStarting=null; }
         if(stale())return;
+        if(!accepted) {
+          // A newer source played while this pick was pending. Do not let
+          // automatic playback retry it or choose another film in its place.
+          status(t('ready'));
+          await stopAutomatic();
+          return;
+        }
         await refreshWatches();
         if(stale())return;
         const controller=new AbortController();mountingController=controller;
@@ -688,16 +720,20 @@ export async function run(game, character, ui = {}) {
   const pendingLaunchIntent = consumeVerifiedLaunchIntent(bootSearch, requestedCharacter);
   const bootJob = bootSearch.get('job');
   const bootVersion = bootSearch.get('version');
-  try {
-    const info = await game.media.request('character',{name:character});
+  const characterReady = game.media.request('character',{name:character}).then(info=>{
     character = info.lanlan_name || character;
+    return info;
+  }).catch(error=>{status(error.message);return null;});
+  const info = await characterReady;
+  if(game.disposed)return;
+  if(info) {
     const type = info.model_type === 'live2d' ? 'live2d' : 'vrm';
     const path = type==='live2d'?info.live2d_path:info.vrm_path;
     if(path) {
       try { avatar = await game.avatar.mount({slot:'companion',model:{type,path},viewport:{mode:'container'},resize:{mode:'container'}}); }
       catch(error) { $('avatar').textContent = error.message; }
     }
-  } catch(error) { status(error.message); }
+  }
   let loadedFromQuery = false;
   try {
     const data = await firstPage;

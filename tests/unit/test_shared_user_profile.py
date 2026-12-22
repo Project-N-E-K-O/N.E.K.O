@@ -3691,7 +3691,7 @@ def test_proactive_new_dialog_omits_shared_profile_and_phase2_revalidates_both_s
     forwarded: list[bool] = []
 
     async def fake_inner_new_dialog(
-        lanlan_name, language=None, render_language=None, *, include_user_profile=True,
+        character_name, language=None, render_language=None, *, include_user_profile=True,
     ):
         forwarded.append(include_user_profile)
         return "ok"

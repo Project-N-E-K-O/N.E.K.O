@@ -333,7 +333,7 @@ def _demote_unready_browser_flag(
 
 @app.post("/agent/flags")
 async def set_agent_flags(payload: Dict[str, Any]):
-    lanlan_name = (payload or {}).get("lanlan_name")
+    character_name = (payload or {}).get("lanlan_name")
     cf = (payload or {}).get("computer_use_enabled")
     bf = (payload or {}).get("browser_use_enabled")
     hf = (payload or {}).get("headless_browser_enabled")
@@ -535,7 +535,7 @@ async def set_agent_flags(payload: Dict[str, Any]):
             Modules.notification = json.dumps({"code": "AGENT_UP_ENABLED_CHECKING"})
 
             async def _bg_plugin_enable() -> tuple[bool, str]:
-                _ln = lanlan_name
+                _ln = character_name
 
                 def _owns_generation() -> bool:
                     return user_plugin_lifecycle_seq == Modules.user_plugin_lifecycle_seq
@@ -615,7 +615,7 @@ async def set_agent_flags(payload: Dict[str, Any]):
                 finally:
                     if _owns_generation():
                         _bump_state_revision()
-                        await _emit_agent_status_update(lanlan_name=_ln)
+                        await _emit_agent_status_update(character_name=_ln)
 
             _bg = asyncio.create_task(_bg_plugin_enable())
             Modules.user_plugin_enable_task = _bg
@@ -689,7 +689,7 @@ async def set_agent_flags(payload: Dict[str, Any]):
     changed = Modules.agent_flags != old_flags or bool(Modules.analyzer_enabled) != old_analyzer_enabled
     if changed:
         _bump_state_revision()
-    await _emit_agent_status_update(lanlan_name=lanlan_name)
+    await _emit_agent_status_update(character_name=character_name)
     return {"success": True, "agent_flags": _agent_flags_snapshot()}
 
 
@@ -698,7 +698,7 @@ async def agent_command(payload: Dict[str, Any]):
     t0 = time.perf_counter()
     request_id = (payload or {}).get("request_id") or str(uuid.uuid4())
     command = (payload or {}).get("command")
-    lanlan_name = (payload or {}).get("lanlan_name")
+    character_name = (payload or {}).get("lanlan_name")
     if command == "set_agent_enabled":
         enabled = bool((payload or {}).get("enabled"))
         # ``_persist_intent`` (default True) gates whether this call writes
@@ -729,7 +729,7 @@ async def agent_command(payload: Dict[str, Any]):
                 # switched off, the master switched off) is overtaken by
                 # this one's writes; and started now, so that a step below
                 # that fails does not leave the tools unanswered.
-                _create_tracked_task(_refresh_tool_capabilities_and_tell(lanlan_name))
+                _create_tracked_task(_refresh_tool_capabilities_and_tell(character_name))
             else:
                 first_reason = (gate.get("reasons") or ["AGENT_ENDPOINT_NOT_CONFIGURED"])[0]
                 _set_capability("computer_use", False, first_reason)
@@ -750,7 +750,7 @@ async def agent_command(payload: Dict[str, Any]):
             if persist_intent or get_intent("user_plugin_enabled") is not False:
                 await set_agent_flags({
                     "user_plugin_enabled": True,
-                    "lanlan_name": lanlan_name,
+                    "lanlan_name": character_name,
                     "_persist_intent": persist_intent,
                 })
         else:
@@ -783,7 +783,7 @@ async def agent_command(payload: Dict[str, Any]):
             except Exception as exc:
                 logger.warning("[Agent] Failed to persist analyzer_enabled intent: %s", exc)
         _bump_state_revision()
-        await _emit_agent_status_update(lanlan_name=lanlan_name)
+        await _emit_agent_status_update(character_name=character_name)
         total_ms = round((time.perf_counter() - t0) * 1000, 2)
         logger.info("[AgentTiming] request_id=%s command=%s total_ms=%s", request_id, command, total_ms)
         return {
@@ -799,7 +799,7 @@ async def agent_command(payload: Dict[str, Any]):
         if key not in {"computer_use_enabled", "browser_use_enabled", "headless_browser_enabled", "user_plugin_enabled"}:
             raise HTTPException(400, "invalid flag key")
         t_set = time.perf_counter()
-        await set_agent_flags({"lanlan_name": lanlan_name, key: value})
+        await set_agent_flags({"lanlan_name": character_name, key: value})
         set_ms = round((time.perf_counter() - t_set) * 1000, 2)
         total_ms = round((time.perf_counter() - t0) * 1000, 2)
         logger.info("[AgentTiming] request_id=%s command=%s key=%s set_flags_ms=%s total_ms=%s", request_id, command, key, set_ms, total_ms)
@@ -830,7 +830,7 @@ async def agent_command(payload: Dict[str, Any]):
         return {"success": True, "request_id": request_id, "changed": changed, "task_hud_visible": kept}
     if command == "refresh_state":
         snapshot = _collect_agent_status_snapshot()
-        await _emit_agent_status_update(lanlan_name=lanlan_name)
+        await _emit_agent_status_update(character_name=character_name)
         total_ms = round((time.perf_counter() - t0) * 1000, 2)
         logger.info("[AgentTiming] request_id=%s command=%s total_ms=%s", request_id, command, total_ms)
         return {"success": True, "request_id": request_id, "snapshot": snapshot, "timing": {"agent_total_ms": total_ms}}

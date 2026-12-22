@@ -745,6 +745,8 @@ async def send_report(item: Any) -> bool:
     }
     if isinstance(payload.get("ui_notice"), dict) and payload["ui_notice"]:
         event["ui_notice"] = payload["ui_notice"]
+    if isinstance(payload.get("filed_task"), dict):
+        event["filed_task"] = payload["filed_task"]
     question = payload.get("card") or payload.get("question")
     if item.kind == "question" and task_id and isinstance(question, dict):
         # The parts of what is asked, for a card with the ways to answer; the
@@ -1625,7 +1627,7 @@ def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> No
                 return None
             return _HostLoopMessengerBridge(owner_loop)
 
-        async def _default_messenger_lanlan() -> str:
+        async def _default_messenger_character() -> str:
             from utils.config_manager import get_config_manager
 
             try:
@@ -1661,16 +1663,18 @@ def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> No
             # never imports memory or reads MEMORY_SERVER_PORT directly).
             memory_bridge=HttpMemoryBridge(),
             downlink_pusher=push_messenger_outbound,
-            default_lanlan_provider=_default_messenger_lanlan,
+            default_character_provider=_default_messenger_character,
         )
         register_messenger_bridge(resolver=_resolve_messenger_bridge)
         if _unsubscribe is None:
             # A plugin that starts, stops, reloads, is installed or removed
             # changes the capability list. The callback only sets a flag, so
             # it is fine that it runs on the plugin server's thread.
-            from plugin.core.state import state as plugin_state
+            from plugin.core.read_facade import get_plugin_host_read_facade
 
-            _unsubscribe = plugin_state.bus_change_hub.subscribe("lifecycle", mount.notify_plugins_changed)
+            _unsubscribe = get_plugin_host_read_facade().subscribe_lifecycle_changes(
+                mount.notify_plugins_changed
+            )
     except Exception as e:
         # Failing to register must not affect startup; dispatches then find nothing to do.
         logger.warning("[Agent] NekoPower host registration failed: %s", e)

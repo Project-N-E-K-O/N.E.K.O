@@ -2,14 +2,16 @@ from pathlib import Path
 
 import pytest
 
+from tests.static_app_parts import resolve_migrated_part_path
 
-APP_SCREEN_JS = Path(__file__).resolve().parents[2] / "static" / "app" / "app-screen.js"
+
+APP_SCREEN_JS = resolve_migrated_part_path(Path(__file__).resolve().parents[2] / "static" / "app" / "app-screen.js")
 
 
 @pytest.mark.unit
 def test_shared_screen_frame_wait_is_bounded_and_cleans_up_video():
     source = APP_SCREEN_JS.read_text(encoding="utf-8")
-    capture = source.split("async function captureFrameFromStream(stream, jpegQuality, fullResolution)", 1)[1].split(
+    capture = source.split("async function captureFrameFromStream(", 1)[1].split(
         "mod.captureFrameFromStream = captureFrameFromStream;", 1
     )[0]
 
@@ -39,7 +41,7 @@ def test_backend_screenshot_remains_a_safe_one_shot_fallback():
 @pytest.mark.unit
 def test_manual_screen_share_never_polls_the_backend_screenshot_endpoint():
     source = APP_SCREEN_JS.read_text(encoding="utf-8")
-    start_once = source.split("async function startScreenSharingOnce(attempt)", 1)[1].split(
+    start_once = source.split("async function startScreenSharingOnce(", 1)[1].split(
         "// ======================== stopScreenSharing ========================",
         1,
     )[0]
@@ -56,16 +58,18 @@ def test_windows_wgc_failure_offers_an_explicit_compatibility_restart():
     helper = source.split(
         "async function requestWindowsGraphicsCaptureFallback", 1
     )[1].split("function hasVisibleModelSurface", 1)[0]
-    start_once = source.split("async function startScreenSharingOnce(attempt)", 1)[
+    start_once = source.split("async function startScreenSharingOnce(", 1)[
         1
     ].split("// ======================== stopScreenSharing ========================", 1)[0]
 
     assert "provider.requestWindowsGraphicsCaptureFallback" in helper
-    assert "name: String(error && error.name || '')" in helper
-    assert "message: String(error && error.message || '')" in helper
-    assert "deferRestartUntilConfirmed: true" in helper
-    assert "sourceType:" in helper
-    assert "sourceId:" not in helper
+    # Check the actual IPC payload, independent of TypeScript parameter annotations.
+    payload = helper.split("provider.requestWindowsGraphicsCaptureFallback({", 1)[1].split("});", 1)[0]
+    assert "name: String((error as DesktopCaptureError | null)?.name || '')" in payload
+    assert "message: String((error as DesktopCaptureError | null)?.message || '')" in payload
+    assert "deferRestartUntilConfirmed: true" in payload
+    assert "sourceType:" in payload
+    assert "sourceId:" not in payload
     assert "prompted: false" in helper
     assert start_once.count("requestWindowsGraphicsCaptureFallback(") == 2
     assert start_once.count("Fallback.restarting") == 2
@@ -80,7 +84,7 @@ def test_windows_wgc_failure_offers_an_explicit_compatibility_restart():
     fallback_picker_failure = selected_source_failure.split(
         "} catch (fallback2Err) {", 1
     )[1].split("if (!fallbackSucceeded)", 1)[0]
-    assert "if (fallback2Err.name === 'NotAllowedError') throw fallback2Err;" in (
+    assert "fallback2Err.name === 'NotAllowedError') throw fallback2Err;" in (
         fallback_picker_failure
     )
     assert fallback_picker_failure.index(
@@ -94,11 +98,11 @@ def test_windows_wgc_failure_offers_an_explicit_compatibility_restart():
 @pytest.mark.unit
 def test_linux_portal_screen_share_does_not_reenumerate_sources_during_fallbacks():
     source = APP_SCREEN_JS.read_text(encoding="utf-8")
-    start_once = source.split("async function startScreenSharingOnce(attempt)", 1)[1].split(
+    start_once = source.split("async function startScreenSharingOnce(", 1)[1].split(
         "// ======================== stopScreenSharing ========================",
         1,
     )[0]
-    acquire_once = source.split("async function acquireOrReuseCachedStream(opts)", 1)[1].split(
+    acquire_once = source.split("async function acquireOrReuseCachedStream(", 1)[1].split(
         "mod.acquireOrReuseCachedStream = acquireOrReuseCachedStream;",
         1,
     )[0]
@@ -114,7 +118,7 @@ def test_linux_portal_screen_share_does_not_reenumerate_sources_during_fallbacks
 @pytest.mark.unit
 def test_manual_screen_share_resolves_remembered_title_before_capture():
     source = APP_SCREEN_JS.read_text(encoding="utf-8")
-    start_once = source.split("async function startScreenSharingOnce(attempt)", 1)[1].split(
+    start_once = source.split("async function startScreenSharingOnce(", 1)[1].split(
         "// ======================== stopScreenSharing ========================",
         1,
     )[0]

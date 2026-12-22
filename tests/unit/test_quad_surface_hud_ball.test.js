@@ -1,11 +1,13 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
 // PR 2 (quad-surface frontend):
 //   1. HUD 4C/3B three-tier ask layering (light / words / heavy) & sub_questions child deep links
 //   2. HUD reshape (doing / outcome_brief / sticky terminal / dismiss / 5x 25s linger / cross-origin openPowerWindow / plugin views waiting_user)
 //   3. Yarn-ball 14px 4-color single-char badge aggregator + hover preview with tasks-only open + goodbye decoupling
-//   4. WebSocket forwarding (task_outcome_stage/commit, gemini_response routing, agent_notification merge & content filter modal) + geometry spokenStreamText + 8-locale sync
+//   4. WebSocket forwarding (task_outcome_stage/commit, assistant_response routing, agent_notification merge & content filter modal) + geometry spokenStreamText + 8-locale sync
 
+const { readWebSocketSource, handlerBody } = require('../support/websocket-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -14,15 +16,14 @@ const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 
-const ASK_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-nekopower-ask.js'), 'utf8');
+const ASK_SOURCE = flatDomainScript('static/app/app-nekopower-ask.js');
 const HUD_SOURCE = fs.readFileSync(path.join(ROOT, 'static/common-ui-hud.js'), 'utf8');
-const PLUGIN_VIEWS_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-plugin-views.js'), 'utf8');
-const AGENT_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-agent.js'), 'utf8');
-const WS_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-websocket.js'), 'utf8');
-const DOCK_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-react-chat-window/minimize-and-idle-dock.js'), 'utf8');
-const PREVIEW_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-react-chat-window/minimized-message-preview.js'), 'utf8');
-const PREVIEW_VIEW_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-react-chat-window/minimized-message-view.js'), 'utf8');
-const GEOMETRY_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-react-chat-window/geometry-and-messages.js'), 'utf8');
+const PLUGIN_VIEWS_SOURCE = fs.readFileSync(path.join(ROOT, 'frontend/app-shell/src/features/app-plugin-views.ts'), 'utf8');
+const { readMigratedPartSource, chatHostContext, runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+const AGENT_SOURCE = flatDomainScript('static/app/app-agent.js');
+const WS_SOURCE = readWebSocketSource();
+const DOCK_SOURCE = readMigratedPartSource('static/app/app-react-chat-window/minimize-and-idle-dock.js', { repoRoot: ROOT });
+const GEOMETRY_SOURCE = readMigratedPartSource('static/app/app-react-chat-window/geometry-and-messages.js', { repoRoot: ROOT });
 const INDEX_CSS = fs.readFileSync(path.join(ROOT, 'static/css/index.css'), 'utf8');
 
 class MiniNode {
@@ -415,7 +416,7 @@ test('4C/3B render: light has zero input, words has input+send+detail and NO den
     const { ask, win, fetchCalls } = loadAskModule({
         AgentHUD: { openPowerWindow(ref) { openedRefs.push(ref); } },
         nekoPet: { focusChatWindow(opts) { focusedCalls.push(opts); } },
-        reactChatWindowHost: { openWindow() { webOpened.push('open'); } },
+        reactChatWindowHost: { openWindow(opts) { webOpened.push(opts); } },
     });
 
     // Tier 1: light confirmation -> zero input, yes/no buttons submit directly
@@ -460,13 +461,14 @@ test('4C/3B render: light has zero input, words has input+send+detail and NO den
     planBox.querySelector('[data-ask-action="focus-chat"]').click();
     assert.equal(focusedCalls.length, 1);
     assert.equal(focusedCalls[0].taskId, 'c_plan');
+    assert.equal(focusedCalls[0].reason, 'heavy_ask');
     planBox.querySelector('[data-ask-action="open-detail"]').click();
     assert.deepEqual(JSON.parse(JSON.stringify(openedRefs.at(-1))), { page: 'commission', commission: 'c_plan', tab: 'plan' });
 
     // Fallback to Web reactChatWindowHost.openWindow when nekoPet.focusChatWindow is absent
     delete win.nekoPet;
     planBox.querySelector('[data-ask-action="focus-chat"]').click();
-    assert.deepEqual(webOpened, ['open']);
+    assert.deepEqual(JSON.parse(JSON.stringify(webOpened)), [{ source: 'user' }]);
 
     // Heavy permission includes optional [Deny], protected by settle()
     const heavyPermBox = ask.render({
@@ -856,8 +858,10 @@ test('all 5 terminal auto-remove linger points are updated from 10s to 25s', () 
     assert.doesNotMatch(WS_SOURCE, /window\._agentTaskRemoveTimers\.delete\(id\);\s*\}, 10000\)/);
     assert.doesNotMatch(WS_SOURCE, /var LINGER_MS = 10000;/);
 
-    assert.match(AGENT_SOURCE, /const LINGER_MS = 25000;/);
-    assert.doesNotMatch(AGENT_SOURCE, /const LINGER_MS = 10000;/);
+    // esbuild can print the numeric literal as 25e3. Check the source spelling here.
+    const agentSource = readMigratedPartSource('static/app/app-agent.js', { repoRoot: ROOT, transpile: false });
+    assert.match(agentSource, /const LINGER_MS = 25000;/);
+    assert.doesNotMatch(agentSource, /const LINGER_MS = 10000;/);
 });
 
 test('app-plugin-views.js counts waiting_user tasks in the Tasks tab badge', () => {
@@ -907,7 +911,6 @@ function loadBallAndPreview({ electron = false, desktopApi = null, sameWindowApi
         parts.getSameWindowChatApi = () => sameWindowApi;
     }
     const win = {
-        __appReactChatWindowParts: parts,
         reactChatWindowHost: {},
         AgentHUD: { openPowerWindow(ref) { openedRefs.push(ref); } },
         nekoMinimizedMessagePreview: desktopApi,
@@ -962,11 +965,12 @@ function loadBallAndPreview({ electron = false, desktopApi = null, sameWindowApi
         Math,
         JSON,
     });
-    vm.runInContext(PREVIEW_VIEW_SOURCE, ctx, { filename: 'minimized-message-view.js' });
-    vm.runInContext(DOCK_SOURCE, ctx, { filename: 'minimize-and-idle-dock.js' });
+    chatHostContext(ctx, parts);
+    runMigratedPartInContext('frontend/app-shell/src/chat-host/minimized-message-view.ts', ctx).initMinimizedMessageView();
+    runMigratedPartInContext('static/app/app-react-chat-window/minimize-and-idle-dock.js', ctx, { repoRoot: ROOT }).initMinimizeAndIdleDock();
     parts.openWindow = () => { openWindowCalls.push('openWindow'); };
     parts.toggleMinimized = () => { openWindowCalls.push('toggleMinimized'); };
-    vm.runInContext(PREVIEW_SOURCE, ctx, { filename: 'minimized-message-preview.js' });
+    runMigratedPartInContext('static/app/app-react-chat-window/minimized-message-preview.js', ctx, { repoRoot: ROOT }).initMinimizedMessagePreview();
     return { parts, win, document, shell, header, overlay, emitted, openedRefs, openWindowCalls, timers };
 }
 
@@ -1107,8 +1111,10 @@ test('hover preview opens with zero chat text when tasks_preview is non-empty an
     // Screen-reader accessible status distinguishes running vs completed even when line is empty
     const rows = oldFrame.querySelectorAll('.neko-minimized-task-item');
     assert.equal(rows.length, 2);
-    assert.equal(rows[0].querySelector('.neko-minimized-task-dot').getAttribute('aria-hidden'), 'true');
-    assert.equal(rows[1].querySelector('.neko-minimized-task-dot').getAttribute('aria-hidden'), 'true');
+    assert.equal(rows[0].querySelector('.neko-minimized-task-mark').getAttribute('aria-hidden'), 'true');
+    assert.equal(rows[1].querySelector('.neko-minimized-task-mark').getAttribute('aria-hidden'), 'true');
+    // With nothing to add, the second line says the state itself, so the two rows read differently on screen too.
+    assert.notEqual(rows[0].querySelector('.neko-minimized-task-detail').textContent, rows[1].querySelector('.neko-minimized-task-detail').textContent);
     const runSr = rows[0].querySelector('.neko-minimized-task-status-sr').textContent;
     const doneSr = rows[1].querySelector('.neko-minimized-task-status-sr').textContent;
     assert.ok(runSr && doneSr && runSr !== doneSr, 'sr status labels must be non-empty and distinct');
@@ -1317,29 +1323,143 @@ test('ball mark CSS draws the head marks of the task HUD above the ball, never t
     assert.ok(hideRule, 'high-specificity collapsing/expanding hide rule found');
     assert.match(hideRule.body, /\bdisplay:\s*none;/);
 
-    // 记号的样子和任务悬浮窗是同一套：两个 SVG 的路径和悬浮窗的 MARKS 一字不差
+    // 记号的样子和任务悬浮窗是同一套：两边都用登记表里的图标，问话、没办成各用同一个名字
     const hud = fs.readFileSync(path.join(ROOT, 'static/agent-hud/agent-hud-view.js'), 'utf8');
+    const hudMarks = hud.match(/const MARK_ICONS = \{([^}]*)\}/);
+    assert.ok(hudMarks, 'task HUD mark icon names found');
     for (const k of ['ask', 'failed']) {
-        const hudSvg = hud.match(new RegExp(`${k}: '(<svg[^']*</svg>)'`))[1];
-        assert.ok(DOCK_SOURCE.includes(`${k}: '${hudSvg}'`), `${k} mark matches the task HUD`);
+        const hudName = hudMarks[1].match(new RegExp(`${k}: '([\\w-]+)'`))[1];
+        assert.ok(DOCK_SOURCE.includes(`${k}: '${hudName}'`), `${k} mark uses the same registry icon as the task HUD`);
     }
+    // 两边画法也一样：有底色的小记号里的字形都加粗（nk-icon--bold）
+    assert.match(hud, /className: 'nk-icon--bold'/, 'task HUD mark glyphs are bold');
+    assert.match(DOCK_SOURCE, /className: 'nk-icon--bold'/, 'ball mark glyphs are bold');
 });
 
 // =========================================================================
 // 4. WebSocket Forwarding, Geometry spokenStreamText & 8-Locale Sync
 // =========================================================================
 
-test('app-websocket.js forwards task_outcome_stage/commit, gemini_response routing flags, capability query, and preserves content filter modal', () => {
+test('app-websocket.js forwards task_outcome_stage/commit, assistant_response routing flags, capability query, and preserves content filter modal', () => {
     assert.match(WS_SOURCE, /\?caps=task_outcome,spoken_delta/);
-    assert.match(WS_SOURCE, /response\.type === 'task_outcome_stage'/);
-    assert.match(WS_SOURCE, /response\.type === 'task_outcome_commit'/);
+    assert.match(WS_SOURCE, /task_outcome_stage\(response\)/);
+    assert.match(WS_SOURCE, /task_outcome_commit\(response\)/);
     assert.match(WS_SOURCE, /handleReactTaskOutcomeStage/);
     assert.match(WS_SOURCE, /handleReactTaskOutcomeCommit/);
     assert.match(WS_SOURCE, /response\.ui_enabled === false && response\.tts_enabled === true/);
     assert.match(WS_SOURCE, /tts_cutover:\s*response\.tts_cutover/);
     assert.match(WS_SOURCE, /window\.maybeShowContentFilterModal\(notifMsg\)/);
     assert.match(WS_SOURCE, /window\.maybeShowContentFilterModal\(response\.error_message\)/);
-    assert.equal((WS_SOURCE.match(/window\._geminiTurnSpokenSplit = false;/g) || []).length >= 2, true);
+    assert.equal(WS_SOURCE.includes('window._assistantTurnSpokenSplit = false;'), false);
+});
+
+test('CR #12: app-websocket.js connectWebSocket clears spokenText and spokenSplit via AssistantTurnPipeline.clearSpokenState()', () => {
+    const startIdx = WS_SOURCE.indexOf('    function connectWebSocket() {');
+    const endIdx = WS_SOURCE.indexOf('        // ---- onopen ----', startIdx);
+    assert.ok(startIdx > 0 && endIdx > startIdx, 'connectWebSocket setup slice found');
+    const connectSlice = WS_SOURCE.slice(startIdx, endIdx) + '\n    }';
+
+    const textUtilsSource = flatDomainScript('static/app/app-chat-text-utils.js');
+    const adapterSource = flatDomainScript('static/app/app-chat-adapter.js');
+
+    const createdSockets = [];
+    class FakeWebSocket {
+        constructor(url) {
+            this.url = url;
+            this.readyState = FakeWebSocket.CONNECTING;
+            createdSockets.push(this);
+        }
+    }
+    FakeWebSocket.CONNECTING = 0;
+    FakeWebSocket.OPEN = 1;
+
+    const S = {
+        autoReconnectTimeoutId: null,
+        socket: null,
+        _conversationLanguageHydration: null,
+        _modelReady: true,
+        mergeMessagesEnabled: false,
+    };
+    const win = {
+        location: { protocol: 'http:', host: '127.0.0.1:48911', pathname: '/' },
+        appState: S,
+        t: (k) => k,
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() { return true; },
+        updateSubtitleStreamingText() {},
+        markSubtitleStructured() {},
+        beginSubtitleTurn() {},
+        reactChatWindowHost: {
+            getState: () => ({ messages: [] }),
+            appendMessage: (m) => m,
+            updateMessage: () => null,
+            removeMessage: () => {},
+            setViewProps: () => {},
+            openWindow: () => {},
+        },
+    };
+    win.window = win;
+
+    const ctx = vm.createContext({
+        window: win,
+        document: {
+            readyState: 'complete',
+            body: { classList: { add() {} } },
+            getElementById: () => null,
+            addEventListener() {},
+        },
+        localStorage: { getItem: () => null },
+        CustomEvent: FakeCustomEvent,
+        Event: class Event { constructor(type) { this.type = type; } },
+        WebSocket: FakeWebSocket,
+        S,
+        console: { log() {}, warn() {}, error() {} },
+        Date,
+        setTimeout: () => 1,
+        clearTimeout() {},
+        encodeURIComponent,
+        getWebSocketCharacterName: () => 'Neko',
+        hydrateConversationLanguage: () => Promise.resolve(),
+        attachStartSessionHandshake: () => {},
+        _characterNameWaitAttempts: 0,
+        _characterNameWaitLastLogAt: 0,
+        cancelPendingMusicCommand() {},
+    });
+    vm.runInContext(textUtilsSource, ctx, { filename: 'app-chat-text-utils.js' });
+    vm.runInContext(adapterSource, ctx, { filename: 'app-chat-adapter.js' });
+
+    const connectWebSocket = vm.runInContext(
+        `(function () { ${connectSlice}\n return connectWebSocket; })()`,
+        ctx,
+    );
+
+    const pipeline = win.AssistantTurnPipeline;
+    pipeline.beginTurn({ turnId: 'turn-ws-reconnect' });
+    win.appendMessage('断线前的口播摘要。', 'assistant', true, {
+        turn_id: 'turn-ws-reconnect',
+        ui_enabled: false,
+        tts_enabled: true,
+    });
+    assert.equal(pipeline.getSnapshot().spokenText, '断线前的口播摘要。');
+    assert.equal(pipeline.getSnapshot().spokenSplit, true);
+
+    // 1) Idempotent early-return when already OPEN on same URL must NOT clear active spoken state
+    S.socket = {
+        readyState: FakeWebSocket.OPEN,
+        url: 'ws://127.0.0.1:48911/ws/Neko?caps=task_outcome,spoken_delta',
+    };
+    connectWebSocket();
+    assert.equal(createdSockets.length, 0);
+    assert.equal(pipeline.getSnapshot().spokenText, '断线前的口播摘要。');
+    assert.equal(pipeline.getSnapshot().spokenSplit, true);
+
+    // 2) Opening a new WebSocket connection invokes AssistantTurnPipeline.clearSpokenState()
+    S.socket = null;
+    connectWebSocket();
+    assert.equal(createdSockets.length, 1);
+    assert.equal(pipeline.getSnapshot().spokenText, '', 'new WebSocket connection must clear spokenText via pipeline');
+    assert.equal(pipeline.getSnapshot().spokenSplit, false, 'new WebSocket connection must clear spokenSplit via pipeline');
 });
 
 test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles on spoken-split turns while preserving fullText for emotion', async () => {
@@ -1352,6 +1472,12 @@ test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles o
     const emotions = [];
     const musicCalls = [];
     const structuredFinalizes = [];
+    const pipelineState = {
+        fullText: '',
+        spokenText: '',
+        spokenSplit: false,
+        isStructured: false,
+    };
     const win = {
         location: { hostname: '127.0.0.1' },
         t: (k) => k,
@@ -1360,10 +1486,10 @@ test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles o
         analyzeEmotion: async (text) => { emotions.push(text); return null; },
         translateAndShowSubtitle: async (text) => { subtitles.push(text); },
         finalizeSubtitleAsStructured: () => { structuredFinalizes.push(true); },
-        _geminiTurnFullText: '',
-        _geminiTurnSpokenText: '',
-        _geminiTurnSpokenSplit: false,
-        _turnIsStructured: false,
+        AssistantTurnPipeline: {
+            getSnapshot: () => ({ ...pipelineState }),
+            getActiveBubble: () => null,
+        },
     };
     const S = { messageReactionTarget: null };
     const timers = [];
@@ -1379,9 +1505,9 @@ test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles o
     const finalizeAssistantTurn = vm.runInContext(`(function(){ ${fnSource}\n return finalizeAssistantTurn; })()`, ctx);
 
     // Case A: spoken-split turn -> subtitle gets short spoken summary, music/emotion still get full UI text
-    win._geminiTurnFullText = '完整长汇报内容非常详细[play_music:bgm]还有代码与表格。';
-    win._geminiTurnSpokenSplit = true;
-    win.getGeminiTurnSpokenText = () => '汇报写好了，重点已经发给你啦。';
+    pipelineState.fullText = '完整长汇报内容非常详细[play_music:bgm]还有代码与表格。';
+    pipelineState.spokenSplit = true;
+    win.getAssistantTurnSpokenText = () => '汇报写好了，重点已经发给你啦。';
     finalizeAssistantTurn('turn-1');
     for (const fn of timers.splice(0)) await fn();
     await new Promise((r) => setImmediate(r));
@@ -1392,21 +1518,34 @@ test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles o
 
     // Case B: spoken-split turn with empty spoken buffer -> skip translateAndShowSubtitle (do not clobber with fullText)
     subtitles.length = 0;
-    win._geminiTurnFullText = '纯界面超长内容，完全没有口播摘要。';
-    win._geminiTurnSpokenSplit = true;
-    win.getGeminiTurnSpokenText = () => '';
-    win._geminiTurnSpokenText = '';
+    pipelineState.fullText = '纯界面超长内容，完全没有口播摘要。';
+    pipelineState.spokenSplit = true;
+    win.getAssistantTurnSpokenText = () => '';
+    pipelineState.spokenText = '';
     finalizeAssistantTurn('turn-2');
     await new Promise((r) => setImmediate(r));
     assert.deepEqual(subtitles, []);
 
     // Case C: normal non-split turn -> subtitle receives fullText as before
-    delete win.getGeminiTurnSpokenText;
-    win._geminiTurnFullText = '普通回复内容。';
-    win._geminiTurnSpokenSplit = false;
+    delete win.getAssistantTurnSpokenText;
+    pipelineState.fullText = '普通回复内容。';
+    pipelineState.spokenSplit = false;
     finalizeAssistantTurn('turn-3');
     await new Promise((r) => setImmediate(r));
     assert.deepEqual(subtitles, ['普通回复内容。']);
+
+    // Case D (Nitpick #1): spoken-split turn without getAssistantTurnSpokenText falls back to pipeline snapshot.spokenText
+    timers.length = 0;
+    subtitles.length = 0;
+    emotions.length = 0;
+    pipelineState.fullText = '正文[play_music:bgm]完整内容';
+    pipelineState.spokenSplit = true;
+    pipelineState.spokenText = '快照里的口播摘要。';
+    finalizeAssistantTurn('turn-4');
+    for (const fn of timers.splice(0)) await fn();
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(subtitles, ['快照里的口播摘要。']);
+    assert.deepEqual(emotions, ['正文完整内容']);
 });
 
 test('app-websocket.js mergeActiveTasksSnapshot keeps 25s lingering and sticky terminal tasks across agent_status_update snapshots', () => {
@@ -1506,9 +1645,9 @@ test('all 8 static/locales JSON files have aligned keys, equal line counts, LF e
 });
 
 test('app-chat-adapter normalizeTaskOutcomeBlock preserves structured uiNotice (camelCase and snake_case)', () => {
-    const ADAPTER_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-chat-adapter.js'), 'utf8');
-    const startIdx = ADAPTER_SOURCE.indexOf('    var TASK_OUTCOME_STATUSES = {');
-    const endIdx = ADAPTER_SOURCE.indexOf('    function structuredBlocksFrom(list) {', startIdx);
+    const ADAPTER_SOURCE = flatDomainScript('static/app/app-chat-adapter.js', { preserveSource: true });
+    const startIdx = ADAPTER_SOURCE.indexOf('var TASK_OUTCOME_STATUSES');
+    const endIdx = ADAPTER_SOURCE.indexOf('function structuredBlocksFrom(', startIdx);
     assert.ok(startIdx > 0 && endIdx > startIdx, 'normalizeTaskOutcomeBlock helpers found');
     const helperSource = ADAPTER_SOURCE.slice(startIdx, endIdx);
 
@@ -1606,12 +1745,7 @@ test('HUD row and yarn-ball preview localize task.ui_notice ahead of English out
 });
 
 test('app-websocket.js agent_notification renders hostRestart/usageLimitStopped ui_notice and merges ui_notice onto task by task_id', () => {
-    const startMarker = "                } else if (response.type === 'agent_notification') {";
-    const endMarker = "                // -------- agent_task_update --------";
-    const startIdx = WS_SOURCE.indexOf(startMarker);
-    const endIdx = WS_SOURCE.indexOf(endMarker, startIdx);
-    assert.ok(startIdx > 0 && endIdx > startIdx, 'agent_notification handler found');
-    const body = WS_SOURCE.slice(startIdx + startMarker.length, endIdx);
+    const body = handlerBody(WS_SOURCE, 'agent_notification');
 
     const statusCalls = [];
     const hudSnapshots = [];
@@ -1671,17 +1805,30 @@ test('app-websocket.js agent_notification renders hostRestart/usageLimitStopped 
     assert.equal(hudSnapshots.length, 2);
 });
 
+test('app-websocket.js agent_notification hands the task HUD only what main_server marked as hud_notice, in the page language', () => {
+    const body = handlerBody(WS_SOURCE, 'agent_notification');
+    const statusCalls = [];
+    const notices = [];
+    const win = {
+        t: (key, params) => (key === 'agent.hudNotice.lowDisk' ? `磁盘 ${params.disk} 快满了` : key),
+        setFloatingAgentStatus: (msg) => statusCalls.push(msg),
+        AgentHUD: { showNotice: (source, text) => notices.push([source, text]) },
+    };
+    const ctx = vm.createContext({ window: win, Object, Array, String, Boolean, Date });
+    const runNotif = vm.runInContext(`(function(response){ ${body} })`, ctx);
+    const source = { kind: 'system', id: 'low_disk', name: '' };
+    runNotif({
+        type: 'agent_notification', status: 'completed', text: 'Disk D: is almost full.', hud_notice: source,
+        ui_notice: { parts: [{ key: 'agent.hudNotice.lowDisk', params: { disk: 'D:' }, fallback: 'Disk D: is almost full.' }] },
+    });
+    runNotif({ type: 'agent_notification', status: 'completed', text: 'The result of a task.' });
+    assert.deepEqual(notices, [[source, '磁盘 D: 快满了']]);
+    // The status line of the small panel still gets both.
+    assert.deepEqual(statusCalls, ['磁盘 D: 快满了', 'The result of a task.']);
+});
+
 test('app-websocket.js agent_task_update clears stale ui_notice when a failed task resumes and then succeeds', () => {
-    const startMarker = "                } else if (response.type === 'agent_task_update') {";
-    const endMarker = "                // -------- agent_task_progress --------";
-    const startIdx = WS_SOURCE.indexOf(startMarker);
-    let endIdx = WS_SOURCE.indexOf(endMarker, startIdx);
-    if (endIdx === -1) {
-        endIdx = WS_SOURCE.indexOf("                        console.warn('[App] 处理 agent_task_update 失败:', e);", startIdx);
-        endIdx = WS_SOURCE.indexOf("                    }", endIdx) + "                    }".length;
-    }
-    assert.ok(startIdx > 0 && endIdx > startIdx, 'agent_task_update handler found');
-    const body = WS_SOURCE.slice(startIdx + startMarker.length, endIdx);
+    const body = handlerBody(WS_SOURCE, 'agent_task_update');
 
     const staleNotice = {
         parts: [{ key: 'agent.hudNotice.usageLimitStopped', params: { used: '3k' }, fallback: 'Usage limit stopped (3k).' }],
@@ -1779,40 +1926,49 @@ test('same-window preview waits for the viewport to catch up before measuring an
     assert.equal(frame.style['--message-available-inline-size'], '384px', 'measured with the new viewport');
 });
 
-test('same-window preview still opens after a few frames when no resize arrives, and closing while waiting does not open it', () => {
+test('same-window preview still opens at the 150ms fallback when no resize arrives, and closing while waiting cancels it', () => {
     const frames = [];
-    let now = 0;
-    const runFrames = () => { while (frames.length) { now += 16; frames.shift()(now); } };
     const { api, calls } = createSameWindowPreviewApi();
     const h = loadBallAndPreview({ electron: true, sameWindowApi: api, requestFrame: (fn) => { frames.push(fn); return frames.length; } });
+    h.win.visualViewport.width = 88;
+    h.win.visualViewport.height = 88;
     h.parts.syncMinimizedChatMessage();
     h.parts.syncAgentTaskBadge([
         { id: 'c_wait', type: 'task_agent', status: 'waiting_user', question: { id: 'q', kind: 'confirmation', question: '允许写入？' }, familiar: { title: '小码' } },
     ]);
     h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
     const frame = h.overlay.querySelector('.neko-minimized-message-frame');
-    runFrames();
+    assert.equal(frames.length, 0, 'no rAF polling loop is scheduled');
+    assert.equal(frame.hasAttribute('data-preview-open'), false);
+    const firstFallback = h.timers.find((t) => !t.cleared && t.ms === 150);
+    assert.ok(firstFallback, 'expected single 150ms safety fallback timer');
+    firstFallback.fn();
     assert.deepEqual(calls, ['preview-room', 'preview-open']);
     assert.equal(frame.hasAttribute('data-preview-open'), true);
 
-    // 再开一次但在等视口时关掉：不再打开，视图缩回。
+    // 再开一次但在等视口时关掉：取消 150ms 兜底，不再打开，视图缩回。
     h.win.dispatchEvent({ type: 'pointerdown', target: h.document.body, pointerType: 'mouse', button: 0 });
     api.bounds = { x: 900, y: 600, width: 88, height: 88 };
     calls.length = 0;
     frame.toggleAttribute('data-preview-open', false);
     h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
     assert.deepEqual(calls, ['preview-room']);
+    const secondFallback = h.timers.filter((t) => !t.cleared && t.ms === 150).at(-1);
+    assert.ok(secondFallback);
     h.win.dispatchEvent({ type: 'pointerdown', target: h.document.body, pointerType: 'mouse', button: 0 });
-    runFrames();
+    assert.equal(secondFallback.cleared, true, 'fallback timer cleared on close');
+    secondFallback.fn();
     assert.equal(frame.hasAttribute('data-preview-open'), false);
     assert.ok(calls.includes('preview-closed'));
     assert.ok(!calls.includes('preview-open'));
 });
 
-test('same-window preview opens at once when reserving room does not change the view size', () => {
+test('same-window preview opens at once when reserving room does not change the view size and viewport already matches', () => {
     const { api, calls } = createSameWindowPreviewApi();
     api.bounds = { x: 700, y: 260, width: 400, height: 430 };
     const h = loadBallAndPreview({ electron: true, sameWindowApi: api, requestFrame: () => { throw new Error('no wait expected'); } });
+    h.win.visualViewport.width = 400;
+    h.win.visualViewport.height = 430;
     h.parts.syncMinimizedChatMessage();
     h.parts.syncAgentTaskBadge([
         { id: 'c_wait', type: 'task_agent', status: 'waiting_user', question: { id: 'q', kind: 'confirmation', question: '允许写入？' }, familiar: { title: '小码' } },
@@ -1821,6 +1977,7 @@ test('same-window preview opens at once when reserving room does not change the 
     const frame = h.overlay.querySelector('.neko-minimized-message-frame');
     assert.deepEqual(calls, ['preview-room', 'preview-open']);
     assert.equal(frame.hasAttribute('data-preview-open'), true);
+    assert.equal(h.timers.some((t) => !t.cleared && t.ms === 150), false, 'no fallback timer needed on fast-path');
 });
 
 function openSameWindowPreviewHarness() {
@@ -1902,6 +2059,31 @@ test('a same-window reply stays unread when its deferred preview is dismissed be
     assert.equal(h.shell.hasAttribute('data-minimized-message-unread'), true, 'still waiting to open');
     viewportCatchesUp();
     assert.equal(h.shell.hasAttribute('data-minimized-message-unread'), false, 'read once actually shown');
+});
+
+test('the ball keeps its unread star dark while the same words are being written beside her head', () => {
+    const h = loadBallAndPreview({ electron: false });
+    const unread = () => h.shell.hasAttribute('data-minimized-message-unread');
+    const say = (phase, turnId) => h.win.dispatchEvent({ type: 'neko-head-words', detail: { phase, turnId } });
+    h.parts.handleMinimizedChatMessageChange({ key: 'turn:t0', text: '上一条还没看' });
+    assert.equal(unread(), true);
+    // She has started the next turn, but the ball still holds the one before it.
+    say('speaking', 't1');
+    assert.equal(unread(), true);
+    h.parts.handleMinimizedChatMessageChange({ key: 'turn:t1', text: '新的回复' });
+    assert.equal(unread(), false);
+    // The end of an earlier turn says nothing about this one.
+    say('end', 't0');
+    assert.equal(unread(), false);
+    say('end', 't1');
+    assert.equal(unread(), true, 'she is done: the star lights up');
+
+    // Her page went away without saying so.
+    h.parts.handleMinimizedChatMessageChange({ key: 'turn:t2', text: '再下一条' });
+    say('speaking', 't2');
+    assert.equal(unread(), false);
+    h.timers.filter((t) => !t.cleared && t.ms === 8000).at(-1).fn();
+    assert.equal(unread(), true);
 });
 
 test('a same-window task replaced while the preview waited to open stays unread', () => {

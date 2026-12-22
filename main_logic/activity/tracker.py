@@ -123,7 +123,7 @@ _ACTIVITY_GUESS_WINDOW_TRAIL_MAX_AGE_SECONDS = 600.0
 _EXTERNAL_SIGNAL_TTL_SECONDS = 15.0
 
 # Minimum interval between accepted external-signal pushes for a given
-# lanlan_name. Tuned together with the frontend heartbeat: the Electron
+# character_name. Tuned together with the frontend heartbeat: the Electron
 # preload pushes every ~5s, so anything more frequent is either a buggy
 # client (re-entering the heartbeat) or spam. Enforced by the
 # ``/api/activity_signal`` endpoint, not the tracker itself — the
@@ -321,14 +321,14 @@ class UserActivityTracker:
 
     def __init__(
         self,
-        lanlan_name: str,
+        character_name: str,
         *,
         collector: SystemSignalCollector | None = None,
     ) -> None:
         """
         Parameters
         ----------
-        lanlan_name:
+        character_name:
             Character handle this tracker is bound to. Used for log
             attribution; the tracker itself doesn't reach into character
             state.
@@ -336,7 +336,7 @@ class UserActivityTracker:
             Optional collector injection — defaults to the process
             singleton. Kept overridable so tests can pass a fake.
         """
-        self.lanlan_name = lanlan_name
+        self.lanlan_name = character_name
         self._sm = ActivityStateMachine()
         self._collector = collector or get_system_signal_collector()
         self._collector_started = False
@@ -1508,7 +1508,7 @@ class UserActivityTracker:
         try:
             from main_logic.topic.pipeline import get_topic_hook_pool
             await get_topic_hook_pool().process_ready_topics(
-                lanlan_name=self.lanlan_name,
+                character_name=self.lanlan_name,
                 lang=lang,
                 now=now,
             )

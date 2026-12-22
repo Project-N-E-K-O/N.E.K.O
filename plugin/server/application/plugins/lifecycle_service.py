@@ -44,6 +44,11 @@ from plugin.core.entry_points import (
     describe_plugin_entry_directory_mismatch,
     normalize_plugin_entry_point,
 )
+from plugin.core.runtime_registry import (
+    InvalidLifecycleTransitionError,
+    LifecycleGenerationConflictError,
+    PluginLifecycleState,
+)
 from plugin.core.state import state
 from plugin.core.status import notify_plugin_status_available
 from plugin.logging_config import get_logger
@@ -131,6 +136,7 @@ from plugin.server.infrastructure.autostart_approvals import (
 )
 from plugin.utils import parse_bool_config
 from plugin.utils.asyncio_utils import await_cancellation_safe
+from utils.asyncio_executor import to_thread_through_cancellation
 
 logger = get_logger("server.application.plugins.lifecycle")
 
@@ -813,12 +819,19 @@ def _get_plugin_host_sync(plugin_id: str) -> object | None:
         return state.plugin_hosts.get(plugin_id)
 
 
-def _pop_plugin_host_sync(plugin_id: str) -> object | None:
-    with state.acquire_plugin_hosts_write_lock():
-        popped = state.plugin_hosts.pop(plugin_id, None)
-    if popped is not None:
-        state.invalidate_snapshot_cache("hosts")
-    return popped
+def _pop_plugin_host_sync(
+    plugin_id: str,
+    *,
+    target_state: PluginLifecycleState | None = None,
+    manual: bool = False,
+    error: str | None = None,
+) -> object | None:
+    return state.runtime_registry.detach_host(
+        plugin_id,
+        target_state=target_state,
+        manual=manual,
+        error=error,
+    )
 
 
 def _plugin_is_running_sync(plugin_id: str) -> bool:
@@ -837,32 +850,18 @@ def _list_running_plugin_ids_sync() -> list[str]:
 
 
 def _remove_event_handlers_sync(plugin_id: str) -> None:
-    removed_any = False
-    with state.acquire_event_handlers_write_lock():
-        target_prefix_dot = f"{plugin_id}."
-        target_prefix_colon = f"{plugin_id}:"
-        keys_to_remove = [
-            key
-            for key in list(state.event_handlers.keys())
-            if key.startswith(target_prefix_dot) or key.startswith(target_prefix_colon)
-        ]
-        for key in keys_to_remove:
-            del state.event_handlers[key]
-            removed_any = True
-    if removed_any:
-        state.invalidate_snapshot_cache("handlers")
+    state.runtime_registry.unregister_plugin_event_handlers(plugin_id)
 
 
 def _clear_static_ui_config_sync(plugin_id: str) -> None:
     """Clear dynamic ``static_ui_config`` from ``state.plugins[plugin_id]`` on stop/reload."""
-    removed = False
-    with state.acquire_plugins_write_lock():
-        raw_meta = state.plugins.get(plugin_id)
+    def _drop_static_ui(raw_meta: dict[str, Any] | None) -> dict[str, Any] | None:
         if isinstance(raw_meta, dict) and "static_ui_config" in raw_meta:
             raw_meta.pop("static_ui_config", None)
-            removed = True
-    if removed:
-        state.invalidate_snapshot_cache("plugins")
+            return raw_meta
+        return None
+
+    state.runtime_registry.update_plugin_meta(plugin_id, _drop_static_ui)
 
 
 def _get_plugin_meta_sync(plugin_id: str) -> dict[str, object] | None:
@@ -881,15 +880,15 @@ def _get_plugin_meta_sync(plugin_id: str) -> dict[str, object] | None:
 def _set_plugin_runtime_auto_start_sync(
     plugin_id: str, auto_start: bool, *, restore_enabled: bool = False,
 ) -> None:
-    with state.acquire_plugins_write_lock():
-        raw_meta = state.plugins.get(plugin_id)
+    def _apply_auto_start(raw_meta: dict[str, Any] | None) -> dict[str, Any] | None:
         if not isinstance(raw_meta, dict):
-            return
+            return None
         raw_meta["runtime_auto_start"] = auto_start
         if restore_enabled:
             raw_meta["runtime_enabled"] = True
-        state.plugins[plugin_id] = raw_meta
-    state.invalidate_snapshot_cache("plugins")
+        return raw_meta
+
+    state.runtime_registry.update_plugin_meta(plugin_id, _apply_auto_start)
 
 
 def _set_plugin_runtime_metadata_sync(
@@ -901,10 +900,9 @@ def _set_plugin_runtime_metadata_sync(
     startup_state: str | None = None,
     startup_error: str | None = None,
 ) -> None:
-    with state.acquire_plugins_write_lock():
-        raw_meta = state.plugins.get(plugin_id)
+    def _apply_runtime_metadata(raw_meta: dict[str, Any] | None) -> dict[str, Any] | None:
         if not isinstance(raw_meta, dict):
-            return
+            return None
         raw_meta["runtime_enabled"] = runtime_enabled
         raw_meta["runtime_auto_start"] = runtime_auto_start
         if entries_preview is not None:
@@ -923,8 +921,9 @@ def _set_plugin_runtime_metadata_sync(
         raw_meta.pop("runtime_load_error_phase", None)
         raw_meta.pop("runtime_load_error_time", None)
         raw_meta.pop("runtime_source_missing", None)
-        state.plugins[plugin_id] = raw_meta
-    state.invalidate_snapshot_cache("plugins")
+        return raw_meta
+
+    state.runtime_registry.update_plugin_meta(plugin_id, _apply_runtime_metadata)
 
 
 def _catalog_for_lifecycle_roots() -> PluginCodeCatalog:
@@ -992,34 +991,32 @@ def _resolve_plugin_config_path_sync(
         return config_path
 
 
-def _register_or_replace_host_sync(plugin_id: str, host: PluginHostContract) -> int:
+def _register_or_replace_host_sync(
+    plugin_id: str,
+    host: PluginHostContract,
+    *,
+    clear_manual_stop: bool = False,
+) -> int:
     rejected_by_shutdown_latch = False
-    notify_after_lock = False
-    with state.acquire_plugin_hosts_write_lock():
+
+    def _allow_registration(existing_host: object | None) -> bool:
+        nonlocal rejected_by_shutdown_latch
         if _operations_shutting_down:
-            # Authoritative latch checkpoint. The start_plugin entry check only fails fast, saving
-            # one spawn; it cannot close the window between that check passing and registration when shutdown sets the latch.
-            # Check and registration share a write-lock critical section; _shutdown_hosts takes its snapshot
-            # under the same lock for reading and Phase 4 clears under it for writing. A host registered after shutdown
-            # sets the latch is either captured before the snapshot (and shut down normally) or rejected here,
-            # leaving no orphan process. After this raises, start_plugin's except
-            # ServerDomainError branch invokes _cleanup_started_host to collect the already spawned
-            # subprocess.
+            # Authoritative latch checkpoint under plugin_hosts write lock.
             rejected_by_shutdown_latch = True
-        else:
-            if plugin_id in state.plugin_hosts:
-                existing_host = state.plugin_hosts.get(plugin_id)
-                if existing_host is not None and existing_host is not host:
-                    logger.warning("Plugin {} already exists in plugin_hosts, replacing host", plugin_id)
-            state.plugin_hosts[plugin_id] = host
-            notify_after_lock = True
-            current_count = len(state.plugin_hosts)
-    if rejected_by_shutdown_latch:
-        # Raise outside the lock: ServerDomainError is a frozen dataclass rejecting attribute assignment;
-        # raising inside a generator context manager's with block lets gen.throw's
-        # __traceback__ assignment turn it into TypeError (see operation_lock's explanation of
-        # why bounded_operation_wait is a class rather than @contextmanager).
-        # The check itself remains inside the write-lock critical section, preserving exclusion against snapshot/clear.
+            return False
+        if existing_host is not None and existing_host is not host:
+            logger.warning("Plugin {} already exists in plugin_hosts, replacing host", plugin_id)
+        return True
+
+    attached, current_count, _previous_host = state.runtime_registry.attach_host(
+        plugin_id,
+        host,
+        precheck=_allow_registration,
+        clear_manual_stop=clear_manual_stop,
+    )
+    if rejected_by_shutdown_latch or not attached:
+        # Raise outside the write lock to avoid frozen-dataclass traceback issues.
         raise _to_domain_error(
             code="PLUGIN_OPERATION_SHUTTING_DOWN",
             message="Server is shutting down; plugin start rejected",
@@ -1027,9 +1024,7 @@ def _register_or_replace_host_sync(plugin_id: str, host: PluginHostContract) -> 
             plugin_id=plugin_id,
             error_type="ServerShuttingDown",
         )
-    state.invalidate_snapshot_cache("hosts")
-    if notify_after_lock:
-        notify_plugin_status_available()
+    notify_plugin_status_available()
     return current_count
 
 
@@ -1110,8 +1105,21 @@ def _registered_load_failure_error(plugin_id: str, plugin_meta: dict[str, object
     )
 
 
-async def _cleanup_started_host(plugin_id: str, host: PluginHostContract) -> None:
-    removed = await asyncio.to_thread(_pop_plugin_host_sync, plugin_id)
+async def _cleanup_started_host(
+    plugin_id: str,
+    host: PluginHostContract,
+    *,
+    target_state: PluginLifecycleState | None = None,
+    error: str | None = None,
+) -> None:
+    removed = await asyncio.to_thread(
+        partial(
+            _pop_plugin_host_sync,
+            plugin_id,
+            target_state=target_state,
+            error=error,
+        )
+    )
     target_host = host
     if isinstance(removed, PluginHostContract):
         target_host = removed
@@ -1377,6 +1385,7 @@ class PluginLifecycleService:
             restore_state,
             refresh_registry=refresh_registry,
             autostart=True,
+            expected_stop_generation=expected_stop_generation,
         )
 
     async def _start_plugin_under_lock(
@@ -1389,6 +1398,7 @@ class PluginLifecycleService:
         start_deadline: float | None = None,
         operation_scope: _HeldPluginOperationLock | None = None,
         autostart: bool = False,
+        expected_stop_generation: int | None = None,
         _waking_chain: frozenset[str] = frozenset(),
         _attempted_standby_providers: set[str] | None = None,
     ) -> dict[str, object]:
@@ -1424,6 +1434,7 @@ class PluginLifecycleService:
         resolved_plugin_ids = [plugin_id]
         # Workbench projects are imported only from their own source directory.
 
+        await asyncio.to_thread(state.runtime_registry.sync_record_with_tables, current_plugin_id)
         existing_host_obj = await asyncio.to_thread(_get_plugin_host_sync, current_plugin_id)
         if isinstance(existing_host_obj, PluginHostContract):
             if existing_host_obj.is_alive():
@@ -1518,6 +1529,9 @@ class PluginLifecycleService:
 
         host_obj: PluginHostContract | None = None
         registered_plugin_id: str | None = None
+        entered_starting_id: str | None = None
+        last_start_error: str | None = None
+        start_succeeded = False
 
         try:
             conf = await asyncio.to_thread(_read_plugin_config_sync, config_path)
@@ -1759,6 +1773,39 @@ class PluginLifecycleService:
                     plugin_id=current_plugin_id,
                     error_type="MissingPythonDependencies",
                 )
+
+            await asyncio.to_thread(state.runtime_registry.sync_record_with_tables, current_plugin_id)
+            try:
+                state.runtime_registry.begin_start(
+                    current_plugin_id,
+                    expected_stop_generation=expected_stop_generation,
+                    allow_from_frozen=restore_state,
+                )
+            except LifecycleGenerationConflictError as exc:
+                raise _to_domain_error(
+                    code="PLUGIN_STOPPED",
+                    message=f"Plugin '{current_plugin_id}' was manually stopped while wake was pending",
+                    status_code=409,
+                    plugin_id=current_plugin_id,
+                    error_type="PluginManuallyStopped",
+                ) from exc
+            except InvalidLifecycleTransitionError as exc:
+                if state.is_plugin_frozen(current_plugin_id) and not restore_state:
+                    raise _to_domain_error(
+                        code="PLUGIN_FROZEN",
+                        message=f"Plugin '{current_plugin_id}' is frozen. Use unfreeze_plugin to restore it.",
+                        status_code=409,
+                        plugin_id=current_plugin_id,
+                        error_type="PluginFrozen",
+                    ) from exc
+                raise _to_domain_error(
+                    code="PLUGIN_LIFECYCLE_CONFLICT",
+                    message=str(exc),
+                    status_code=409,
+                    plugin_id=current_plugin_id,
+                    error_type="InvalidLifecycleTransitionError",
+                ) from exc
+            entered_starting_id = current_plugin_id
 
             _emit_lifecycle_event(event_type="plugin_start_requested", plugin_id=current_plugin_id)
             created_host = await asyncio.to_thread(
@@ -2133,7 +2180,14 @@ class PluginLifecycleService:
                 startup_error=startup_error if startup_degraded else None,
             )
 
-            await asyncio.to_thread(_register_or_replace_host_sync, current_plugin_id, host_obj)
+            await asyncio.to_thread(
+                partial(
+                    _register_or_replace_host_sync,
+                    current_plugin_id,
+                    host_obj,
+                    clear_manual_stop=True,
+                )
+            )
             registered_plugin_id = current_plugin_id
             # A change written after the launch snapshot was built found no
             # registered host to update; send the current state once now.
@@ -2186,16 +2240,29 @@ class PluginLifecycleService:
                     True,
                     previous_plugin_ids=stale_plugin_ids,
                 )
+            start_succeeded = True
             return response
-        except ServerDomainError:
+        except ServerDomainError as exc:
+            last_start_error = exc.message
             if host_obj is not None:
                 cleanup_plugin_id = registered_plugin_id if registered_plugin_id is not None else current_plugin_id
-                await _cleanup_started_host(cleanup_plugin_id, host_obj)
+                await _cleanup_started_host(
+                    cleanup_plugin_id,
+                    host_obj,
+                    target_state=PluginLifecycleState.FAILED,
+                    error=last_start_error,
+                )
             raise
         except HTTPException as exc:
+            last_start_error = _detail_to_message(exc.detail, default_message="start_plugin failed")
             if host_obj is not None:
                 cleanup_plugin_id = registered_plugin_id if registered_plugin_id is not None else current_plugin_id
-                await _cleanup_started_host(cleanup_plugin_id, host_obj)
+                await _cleanup_started_host(
+                    cleanup_plugin_id,
+                    host_obj,
+                    target_state=PluginLifecycleState.FAILED,
+                    error=last_start_error,
+                )
             raise _to_domain_error(
                 code="PLUGIN_START_FAILED",
                 message=_detail_to_message(exc.detail, default_message="start_plugin failed"),
@@ -2204,9 +2271,15 @@ class PluginLifecycleService:
                 error_type="HTTPException",
             ) from exc
         except PluginError as exc:
+            last_start_error = str(exc) or type(exc).__name__
             if host_obj is not None:
                 cleanup_plugin_id = registered_plugin_id if registered_plugin_id is not None else current_plugin_id
-                await _cleanup_started_host(cleanup_plugin_id, host_obj)
+                await _cleanup_started_host(
+                    cleanup_plugin_id,
+                    host_obj,
+                    target_state=PluginLifecycleState.FAILED,
+                    error=last_start_error,
+                )
             raise _to_domain_error(
                 code="PLUGIN_START_FAILED",
                 message=str(exc),
@@ -2215,9 +2288,15 @@ class PluginLifecycleService:
                 error_type=type(exc).__name__,
             ) from exc
         except (ImportError, ModuleNotFoundError) as exc:
+            last_start_error = str(exc) or type(exc).__name__
             if host_obj is not None:
                 cleanup_plugin_id = registered_plugin_id if registered_plugin_id is not None else current_plugin_id
-                await _cleanup_started_host(cleanup_plugin_id, host_obj)
+                await _cleanup_started_host(
+                    cleanup_plugin_id,
+                    host_obj,
+                    target_state=PluginLifecycleState.FAILED,
+                    error=last_start_error,
+                )
             raise _to_domain_error(
                 code="PLUGIN_IMPORT_FAILED",
                 message=f"Failed to import plugin '{current_plugin_id}' module",
@@ -2226,9 +2305,15 @@ class PluginLifecycleService:
                 error_type=type(exc).__name__,
             ) from exc
         except RUNTIME_ERRORS as exc:
+            last_start_error = str(exc) or type(exc).__name__
             if host_obj is not None:
                 cleanup_plugin_id = registered_plugin_id if registered_plugin_id is not None else current_plugin_id
-                await _cleanup_started_host(cleanup_plugin_id, host_obj)
+                await _cleanup_started_host(
+                    cleanup_plugin_id,
+                    host_obj,
+                    target_state=PluginLifecycleState.FAILED,
+                    error=last_start_error,
+                )
             raise _to_domain_error(
                 code="PLUGIN_START_FAILED",
                 message="start_plugin failed",
@@ -2237,6 +2322,22 @@ class PluginLifecycleService:
                 error_type=type(exc).__name__,
             ) from exc
         finally:
+            if not start_succeeded:
+                failed_pid = registered_plugin_id or entered_starting_id
+                if failed_pid is not None:
+                    cur_rec = state.runtime_registry.get_record(failed_pid)
+                    if (
+                        cur_rec is not None
+                        and cur_rec.execution_handle is None
+                        and (
+                            cur_rec.state is not PluginLifecycleState.FAILED
+                            or (last_start_error and not cur_rec.last_error)
+                        )
+                    ):
+                        state.runtime_registry.mark_failed(
+                            failed_pid,
+                            error=last_start_error,
+                        )
             _active_startup_timeouts.pop(original_plugin_id, None)
 
     async def start_plugins_batch(
@@ -2390,6 +2491,8 @@ class PluginLifecycleService:
         mark_manual_stop: bool = True,
     ) -> dict[str, object]:
         _hot_reload_failed.discard(plugin_id)
+        effective_manual_stop = bool(mark_manual_stop and not _SUPPRESS_MANUAL_STOP.get())
+        await asyncio.to_thread(state.runtime_registry.sync_record_with_tables, plugin_id)
         host_obj = await asyncio.to_thread(_get_plugin_host_sync, plugin_id)
         if host_obj is None:
             from plugin.server.application.runtime.lazy_activation_service import (
@@ -2398,8 +2501,10 @@ class PluginLifecycleService:
 
             lazy_service = get_lazy_activation_service()
             if await asyncio.to_thread(lazy_service.is_standby_sync, plugin_id):
-                if mark_manual_stop and not _SUPPRESS_MANUAL_STOP.get():
-                    lazy_service.mark_manually_stopped(plugin_id)
+                if effective_manual_stop:
+                    state.runtime_registry.begin_stop(plugin_id, manual=True)
+                    if getattr(lazy_service, "_registry", None) is not state.runtime_registry:
+                        lazy_service.mark_manually_stopped(plugin_id)
                 _emit_lifecycle_event(event_type="plugin_stopped", plugin_id=plugin_id)
                 standby_response: dict[str, object] = {
                     "success": True,
@@ -2431,7 +2536,16 @@ class PluginLifecycleService:
                 error_type=type(host_obj).__name__,
             )
 
+        was_manually_stopped = state.runtime_registry.is_manually_stopped(plugin_id)
+        host_detached = False
+        stop_entered = False
         try:
+            state.runtime_registry.begin_stop(
+                plugin_id,
+                manual=effective_manual_stop,
+                has_active_host=True,
+            )
+            stop_entered = True
             _emit_lifecycle_event(event_type="plugin_stop_requested", plugin_id=plugin_id)
             # Calculate remaining budget here rather than in the caller. This body runs only
             # **after** @serialized_plugin_operation acquires the lock, so only the current remaining
@@ -2458,7 +2572,14 @@ class PluginLifecycleService:
                     message="Project plugin process is still running; registration was retained",
                     status_code=409, plugin_id=plugin_id, error_type="PluginStillRunning",
                 )
-            await asyncio.to_thread(_pop_plugin_host_sync, plugin_id)
+            await asyncio.to_thread(
+                partial(
+                    _pop_plugin_host_sync,
+                    plugin_id,
+                    target_state=PluginLifecycleState.STOPPED,
+                )
+            )
+            host_detached = True
             await asyncio.to_thread(_remove_event_handlers_sync, plugin_id)
             await asyncio.to_thread(_clear_static_ui_config_sync, plugin_id)
             # Clear any LLM tools the plugin had registered with
@@ -2524,12 +2645,14 @@ class PluginLifecycleService:
                     type(exc).__name__,
                     str(exc),
                 )
-            if mark_manual_stop and not _SUPPRESS_MANUAL_STOP.get():
+            if effective_manual_stop:
                 from plugin.server.application.runtime.lazy_activation_service import (
                     get_lazy_activation_service,
                 )
 
-                get_lazy_activation_service().mark_manually_stopped(plugin_id)
+                lazy_service = get_lazy_activation_service()
+                if getattr(lazy_service, "_registry", None) is not state.runtime_registry:
+                    lazy_service.mark_manually_stopped(plugin_id)
             _emit_lifecycle_event(event_type="plugin_stopped", plugin_id=plugin_id)
             response: dict[str, object] = {
                 "success": True,
@@ -2571,6 +2694,20 @@ class PluginLifecycleService:
                 plugin_id=plugin_id,
                 error_type=type(exc).__name__,
             ) from exc
+        finally:
+            if stop_entered and not host_detached:
+                try:
+                    await to_thread_through_cancellation(
+                        state.runtime_registry.abort_stop,
+                        plugin_id,
+                        restore_manual_stop=was_manually_stopped,
+                    )
+                except TimeoutError as rollback_exc:
+                    logger.warning(
+                        "stop_plugin rollback timed out acquiring registry lock: plugin_id={}, err={}",
+                        plugin_id,
+                        rollback_exc,
+                    )
 
     @serialized_plugin_operation
     async def set_plugin_auto_start(
@@ -2808,7 +2945,19 @@ class PluginLifecycleService:
                 _SUPPRESS_MANUAL_STOP.reset(suppress_token)
         elif only_if_running and not plugin_needs_hot_reload_recovery(plugin_id):
             # Rechecking finds the plugin already stopped (the user clicked Stop after the watcher's unlocked check):
-            # do not start it or persist autostart intent. Return skipped so the caller knows this pass did nothing.
+            # do not start it or persist autostart intent. Reconcile standby state in case an activation override changed.
+            try:
+                from plugin.server.application.runtime.lazy_activation_service import (
+                    get_lazy_activation_service,
+                )
+
+                await asyncio.to_thread(
+                    get_lazy_activation_service().reconcile_standby_states_sync,
+                    (plugin_id,),
+                )
+            except Exception:
+                # Best-effort standby sync; never fail a skipped reload.
+                pass
             _emit_lifecycle_event(event_type="plugin_reload_skipped", plugin_id=plugin_id)
             return {
                 "success": True,

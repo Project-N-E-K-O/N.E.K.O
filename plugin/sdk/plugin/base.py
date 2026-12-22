@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import functools
-import math
 import threading
-import time
-import uuid
-from collections.abc import AsyncIterator, Mapping
+import time  # noqa: F401 - facade patch target (read late-bound by _llm_tool_registry)
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 try:
@@ -40,82 +37,34 @@ from plugin.sdk.shared.core.base_runtime import (
 from plugin.sdk.shared.core.events import EventHandler, EventMeta
 from plugin.sdk.shared.core.types import PushMessageResult
 from plugin.sdk.shared.i18n import PluginI18n, load_plugin_i18n_from_meta
-from plugin.sdk.shared.models.exceptions import EntryConflictError, PermissionDeniedError, ValidationError
+from plugin.sdk.shared.models.exceptions import EntryConflictError, ValidationError
 from plugin.sdk.shared.permissions.narrowing import normalize_narrowing
-from plugin.utils.cross_loop_lock import CrossLoopLock
 
+from ._llm_tool_registry import (
+    DEFAULT_LLM_TOOL_REQUEST_TIMEOUT,
+    LlmToolRegistry as _LlmToolRegistry,
+    _CrossLoopLock,
+    _LLM_TOOL_CLEANUP_ERRORS,
+    _LLM_TOOL_CLEANUP_TIMEOUT,
+    _LLM_TOOL_MAX_REMOVAL_ATTEMPTS,
+    _LLM_TOOL_MAX_REQUEST_TIMEOUT,
+    _LLM_TOOL_MAX_TIMEOUT_SECONDS,
+    _LLM_TOOL_MIN_SEND_BUDGET,
+    _LLM_TOOL_TIMEOUT_CODES,
+    _LlmToolLockTimeout,
+)
 from .llm_tool import (
     LlmToolMeta,
     LlmToolRegisterResult,
     LlmToolUnregisterResult,
-    build_register_result,
-    build_unregister_result,
-    collect_llm_tool_methods,
-    entry_id_for_tool,
-    validate_tool_name,
+    build_register_result,  # noqa: F401 - facade patch/import compatibility
+    build_unregister_result,  # noqa: F401 - facade patch/import compatibility
+    collect_llm_tool_methods,  # noqa: F401 - facade patch/import compatibility
+    entry_id_for_tool,  # noqa: F401 - facade patch/import compatibility
+    validate_tool_name,  # noqa: F401 - facade patch/import compatibility
 )
 
 DEFAULT_PLUGIN_VERSION = _DEFAULT_PLUGIN_VERSION
-
-
-class _CrossLoopLock(CrossLoopLock):
-    """FIFO async lock whose waiters may sit on different event loops.
-
-    ``asyncio.Lock`` binds to one loop and is not thread-safe, but plugin
-    code runs on several loops at once: entries on the command loop, each
-    interval timer on its own thread with its own ``asyncio.run``. State is
-    guarded by a ``threading.Lock``; ownership is handed directly to the
-    next waiter and its future is resolved on that waiter's own loop.
-    """
-
-    async def acquire(self, timeout: float | None = None) -> None:  # type: ignore[override]
-        """Wait at most ``timeout`` seconds; raise ``TimeoutError`` if the
-        lock was not obtained in time (nothing is held then)."""
-        await super().acquire(timeout=timeout)
-
-
-class _LlmToolLockTimeout(Exception):
-    """An async LLM tool call spent (nearly) its whole budget waiting behind
-    earlier calls for the same name; nothing was sent to the host and the
-    call reports ``error="busy"``."""
-
-# How long register_llm_tool_async / unregister_llm_tool_async wait for the
-# host by default. The host's main_server call can spend up to 10s waiting for
-# a pooled connection, 2s connecting, 10s writing and 10s reading (see
-# ``plugin/server/messaging/llm_tool_registry.py``); stay above that sum so a
-# slow but successful registration is not reported as a timeout.
-DEFAULT_LLM_TOOL_REQUEST_TIMEOUT = 40.0
-# The host's RPC dispatcher caps a request's deadline at 60s
-# (``MAX_HANDLER_TIMEOUT_SECONDS`` in ``plugin/core/rpc.py``); a longer
-# request_timeout would be cut silently, so it is refused.
-_LLM_TOOL_MAX_REQUEST_TIMEOUT = 60.0
-# A call that got the name lock with less than this left of its budget
-# (or less than half of it, for small budgets) is not sent: it reports
-# "busy" with nothing applied, instead of an almost certain "timeout"
-# whose outcome would be unknown. The stale-removal follow-ups use the same
-# threshold and also report "busy" when one is not sent; the requests sent
-# before it may have applied changes, which the result reports. A request the
-# RPC layer did not send because the calling entry's deadline had passed
-# reports "busy" too.
-_LLM_TOOL_MIN_SEND_BUDGET = 5.0
-# How often one reported registration id is targeted when it keeps showing up.
-_LLM_TOOL_MAX_REMOVAL_ATTEMPTS = 2
-# Budget of the unregister a failed register sends to clean up after itself.
-_LLM_TOOL_CLEANUP_TIMEOUT = 15.0
-# Register errors after which main_server may hold the tool: every role's
-# sync failed after it was stored ("rejected"), the outcome is unknown, or
-# the plugin was stopped meanwhile ("plugin_stopped": the host withdraws the
-# registration itself, but that withdrawal may fail; when nothing had been
-# sent yet, the cleanup is a harmless removal by id of nothing).
-# The other codes mean nothing was stored (bad request, unknown role,
-# main_server not reached, or "in_development": the host sent nothing for a
-# plugin in development), where a cleanup would only fail the same way or
-# remove nothing.
-_LLM_TOOL_CLEANUP_ERRORS = frozenset({"rejected", "timeout", "host_unavailable", "plugin_stopped"})
-# main_server's ToolRegisterRequest bound for a tool's own per-call timeout.
-_LLM_TOOL_MAX_TIMEOUT_SECONDS = 300.0
-# Host-reported RPC error codes that mean "no answer in time".
-_LLM_TOOL_TIMEOUT_CODES = frozenset({"DEADLINE_EXCEEDED", "OPERATION_TIMEOUT", "TRANSPORT_TIMEOUT"})
 
 
 def _entry_listing(entry_id: str, meta: object, *, enabled: bool, dynamic: bool) -> dict[str, Any]:
@@ -199,25 +148,9 @@ class NekoPluginBase(_SharedNekoPluginBase):
         # runs on several threads (command loop, timer threads), and readers
         # iterate over snapshots of the dict instead of the live view.
         self._dynamic_entries_lock = threading.Lock()
-        # plugin_id-scoped registry of LLM tools we've claimed locally.
-        # Tracks (name -> LlmToolMeta) so we can re-emit IPC notifications
-        # on demand and validate against duplicate registrations.
-        # The actual handler lives in ``_dynamic_entries[__llm_tool__name]``.
-        self._llm_tools: dict[str, LlmToolMeta] = {}
-        # Makes "is this still the current registration?" and its removal one
-        # step: sync calls may run on several threads and do not take the
-        # per-name lock of the async calls.
-        self._llm_tools_lock = threading.Lock()
-        # Set to True after the first auto-registration pass so that
-        # subsequent lifecycle reloads don't double-register decorator-
-        # tagged methods. Manual calls to ``register_llm_tool`` are
-        # tracked separately via ``self._llm_tools``.
-        self._llm_tools_auto_registered: bool = False
-        # name -> [lock, users]: serialises register_llm_tool_async /
-        # unregister_llm_tool_async for one name from the local read to the
-        # local update after the host answered. Dropped when unused.
-        self._llm_tool_locks: dict[str, list[Any]] = {}
-        self._llm_tool_locks_mutex = threading.Lock()
+        # Internal collaborator owning LLM tool registration state, per-name
+        # cross-loop serialisation locks, registration_id tracking, and cleanup.
+        self._llm_tool_registry = _LlmToolRegistry(self)
         # Auto-register every method tagged with ``@llm_tool``. Doing
         # this at the end of ``super().__init__()`` means subclasses
         # don't need to remember to call anything — the decorator alone
@@ -368,11 +301,14 @@ class NekoPluginBase(_SharedNekoPluginBase):
         return await self.ctx.export_push(**kwargs)
 
     async def finish(self, **kwargs: Any) -> Any:
-        """Mark the current task done and hand a summary back to the host.
+        """Build the result of the current call; the entry has to return it.
 
-        ``summary`` and ``detail`` may contain ``{MASTER_NAME}`` and
-        ``{LANLAN_NAME}``. In callbacks to the conversation model, the host
-        expands each token whose corresponding name is set. Other tokens
+        When the Agent made the call, the conversation model gets the fields
+        of ``data`` that the entry lists in ``llm_result_fields``, or
+        ``data["reply"]`` when it lists none, or else the run's message.
+
+        Those texts may contain ``{MASTER_NAME}`` and ``{LANLAN_NAME}``. In
+        callbacks to the conversation model, the host expands each token whose corresponding name is set. Other tokens
         remain literal. Task-agent tool results, task HUD summaries and card
         highlights can show the literal tokens.
 
@@ -387,10 +323,9 @@ class NekoPluginBase(_SharedNekoPluginBase):
     def push_message(self, **kwargs: Any) -> PushMessageResult:
         """Stream a message from the plugin into the dialog channel.
 
-        Role-aware text contract: ``text`` / ``summary`` / ``detail`` (and
-        any text in ``parts``) MAY contain ``{MASTER_NAME}`` /
-        ``{LANLAN_NAME}`` placeholders; the host substitutes them at the
-        injection boundary, per session. See :meth:`finish` for the rationale
+        Role-aware text contract: the text in ``parts`` MAY contain
+        ``{MASTER_NAME}`` / ``{LANLAN_NAME}`` placeholders; the host
+        substitutes them at the injection boundary, per session. See :meth:`finish` for the rationale
         and docs/plugins/push-message.md ("Role-aware text") for the
         full guide.
 
@@ -459,7 +394,7 @@ class NekoPluginBase(_SharedNekoPluginBase):
             "entry_id": entry_id,
         })
 
-    def register_static_ui(self, directory: str = "static", *, index_file: str = "index.html", cache_control: str = "public, max-age=3600") -> bool:
+    def register_static_ui(self, directory: str = "static", *, index_file: str = "index.html", cache_control: str = "no-cache") -> bool:
         static_dir = self.config_dir / directory
         index_path = static_dir / index_file
         if not static_dir.is_dir() or not index_path.is_file():
@@ -671,26 +606,57 @@ class NekoPluginBase(_SharedNekoPluginBase):
             updater(status)
 
     # ------------------------------------------------------------------
-    # LLM tool registration
+    # LLM tool registration (delegated to _llm_tool_registry.LlmToolRegistry)
     # ------------------------------------------------------------------
-    #
-    # Plugins can expose model-callable tools two ways:
-    #
-    # 1. Declaratively via ``@llm_tool`` on an instance method. Auto-
-    #    discovered by ``_register_decorated_llm_tools`` during startup.
-    #
-    # 2. Imperatively via ``self.register_llm_tool(...)`` for tools whose
-    #    schema is computed at runtime (e.g. derived from configuration).
-    #
-    # Both paths funnel through ``_register_llm_tool_internal``: the
-    # handler is stored as a dynamic plugin entry under the reserved
-    # ``__llm_tool__{name}`` id, and an LLM_TOOL_REGISTER IPC message is
-    # emitted so the host can register the tool with main_server.
-    # See ``plugin/sdk/plugin/llm_tool.py`` for the on-method metadata
-    # shape and ``plugin/server/messaging/llm_tool_registry.py`` for
-    # the host-side registration logic.
 
-    def _notify_llm_tool_registered(self, meta: "LlmToolMeta") -> None:
+    def _ensure_llm_tool_registry(self) -> _LlmToolRegistry:
+        registry = self.__dict__.get("_llm_tool_registry")
+        if registry is None:
+            registry = _LlmToolRegistry(self)
+            self.__dict__["_llm_tool_registry"] = registry
+        return registry
+
+    @property
+    def _llm_tools(self) -> dict[str, LlmToolMeta]:
+        return self._ensure_llm_tool_registry()._tools
+
+    @_llm_tools.setter
+    def _llm_tools(self, value: dict[str, LlmToolMeta]) -> None:
+        self._ensure_llm_tool_registry()._tools = value
+
+    @property
+    def _llm_tools_lock(self) -> threading.Lock:
+        return self._ensure_llm_tool_registry()._tools_lock
+
+    @_llm_tools_lock.setter
+    def _llm_tools_lock(self, value: threading.Lock) -> None:
+        self._ensure_llm_tool_registry()._tools_lock = value
+
+    @property
+    def _llm_tools_auto_registered(self) -> bool:
+        return self._ensure_llm_tool_registry()._auto_registered
+
+    @_llm_tools_auto_registered.setter
+    def _llm_tools_auto_registered(self, value: bool) -> None:
+        self._ensure_llm_tool_registry()._auto_registered = value
+
+    @property
+    def _llm_tool_locks(self) -> dict[str, list[Any]]:
+        return self._ensure_llm_tool_registry()._name_locks
+
+    @_llm_tool_locks.setter
+    def _llm_tool_locks(self, value: dict[str, list[Any]]) -> None:
+        self._ensure_llm_tool_registry()._name_locks = value
+
+    @property
+    def _llm_tool_locks_mutex(self) -> threading.Lock:
+        return self._ensure_llm_tool_registry()._name_locks_mutex
+
+    @_llm_tool_locks_mutex.setter
+    def _llm_tool_locks_mutex(self, value: threading.Lock) -> None:
+        self._ensure_llm_tool_registry()._name_locks_mutex = value
+
+    def _notify_llm_tool_registered(self, meta: LlmToolMeta) -> None:
         self._notify_host_comm(meta.to_ipc_payload(plugin_id=self.plugin_id))
 
     def _notify_llm_tool_unregistered(self, name: str, *, role: str | None = None) -> None:
@@ -701,65 +667,17 @@ class NekoPluginBase(_SharedNekoPluginBase):
             "role": role,
         })
 
-    def _claim_llm_tool_locally(self, meta: "LlmToolMeta", handler: Any) -> None:
-        """Store the handler as a dynamic plugin entry under the reserved
-        id and record ``meta`` in ``_llm_tools``. No host notification."""
-        if not callable(handler):
-            raise TypeError("LLM tool handler must be callable")
-        if meta.name in self._llm_tools:
-            raise EntryConflictError(f"duplicate LLM tool name: {meta.name!r}")
-        # The dynamic entry path expects an ``input_schema`` (== JSON
-        # Schema for arguments) and ``description``. We reuse the same
-        # schema we'll send to main_server so a single source of truth
-        # drives both surfaces.
-        entry_id = entry_id_for_tool(meta.name)
-        self.register_dynamic_entry(
-            entry_id=entry_id,
-            handler=handler,
-            name=meta.name,
-            description=meta.description,
-            input_schema=dict(meta.parameters),
-            kind="action",
-            timeout=meta.timeout_seconds,
-            permissions=meta.permissions,
-        )
-        with self._llm_tools_lock:
-            self._llm_tools[meta.name] = meta
+    def _claim_llm_tool_locally(self, meta: LlmToolMeta, handler: Any) -> LlmToolMeta:
+        return self._ensure_llm_tool_registry().claim_locally(meta, handler)
 
     def _holds_llm_tool_locally(self, name: str) -> bool:
-        """Whether a handler for ``name`` is registered locally right now."""
-        with self._llm_tools_lock:
-            return self._llm_tools.get(name) is not None
+        return self._ensure_llm_tool_registry().holds_locally(name)
 
-    def _release_llm_tool_locally(self, meta: "LlmToolMeta") -> bool:
-        """Drop ``meta`` from ``_llm_tools`` and remove its dynamic entry,
-        but only if that exact registration is still current (a
-        concurrent unregister + re-register may have replaced it while an
-        async request was in flight). No host notification."""
-        with self._llm_tools_lock:
-            # Check and removal in one step: of two concurrent releases only
-            # one wins (the other gets False, as with the former dict.pop),
-            # and a newer registration of the name is never removed.
-            if self._llm_tools.get(meta.name) is not meta:
-                return False
-            del self._llm_tools[meta.name]
-        self.unregister_dynamic_entry(entry_id_for_tool(meta.name))
-        return True
+    def _release_llm_tool_locally(self, meta: LlmToolMeta) -> bool:
+        return self._ensure_llm_tool_registry().release_locally(meta)
 
-    def _register_llm_tool_internal(
-        self,
-        meta: "LlmToolMeta",
-        handler: Any,
-    ) -> None:
-        """Common path used by both the decorator collector and the
-        imperative ``register_llm_tool`` instance method.
-
-        Stores the handler as a dynamic plugin entry under the reserved
-        id, then notifies the host so main_server gets the
-        registration.
-        """
-        self._claim_llm_tool_locally(meta, handler)
-        self._notify_llm_tool_registered(meta)
+    def _register_llm_tool_internal(self, meta: LlmToolMeta, handler: Any) -> None:
+        self._ensure_llm_tool_registry().register_internal(meta, handler)
 
     @staticmethod
     def _build_llm_tool_meta(
@@ -771,94 +689,33 @@ class NekoPluginBase(_SharedNekoPluginBase):
         role: str | None,
         reply_tail: bool,
         permissions: list[str] | tuple[str, ...] | None = None,
-    ) -> "LlmToolMeta":
-        validate_tool_name(name)
-        narrowed = normalize_narrowing(permissions, where=f"LLM tool {name!r}")
-        return LlmToolMeta(
+    ) -> LlmToolMeta:
+        return _LlmToolRegistry.build_meta(
             name=name,
-            description=description or "",
-            parameters=dict(parameters) if isinstance(parameters, dict) else {"type": "object", "properties": {}},
-            timeout_seconds=float(timeout),
+            description=description,
+            parameters=parameters,
+            timeout=timeout,
             role=role,
             reply_tail=reply_tail,
-            permissions=narrowed,
+            permissions=permissions,
         )
 
-    @contextlib.asynccontextmanager
-    async def _llm_tool_name_lock(self, name: str, request_timeout: float) -> AsyncIterator[float]:
-        """Hold the per-name lock of the async register/unregister calls and
-        yield what is left of ``request_timeout`` once it is held.
-
-        Without it, two async calls for one name can interleave at the host
-        (both requests are in flight at once) and leave the plugin and
-        main_server disagreeing, e.g. ``gather(register, unregister)`` with
-        both answering ``ok=True`` while main_server keeps the tool and the
-        plugin has no handler. Calls may come from different event loops
-        (command loop, timer threads), hence ``_CrossLoopLock``. The wait
-        counts against ``request_timeout``; when the budget runs out first,
-        or too little of it is left to send the request (see
-        ``_LLM_TOOL_MIN_SEND_BUDGET``), ``_LlmToolLockTimeout`` is raised
-        and nothing has been sent. The
-        sync calls are not serialised by it.
-        """
-        started = time.monotonic()
-        with self._llm_tool_locks_mutex:
-            entry = self._llm_tool_locks.get(name)
-            if entry is None:
-                entry = [_CrossLoopLock(), 0]
-                self._llm_tool_locks[name] = entry
-            entry[1] += 1
-        try:
-            try:
-                await entry[0].acquire(request_timeout)
-            except TimeoutError:
-                raise _LlmToolLockTimeout() from None
-            try:
-                remaining = request_timeout - (time.monotonic() - started)
-                if remaining < min(_LLM_TOOL_MIN_SEND_BUDGET, request_timeout / 2):
-                    raise _LlmToolLockTimeout()
-                yield remaining
-            finally:
-                entry[0].release()
-        finally:
-            with self._llm_tool_locks_mutex:
-                entry[1] -= 1
-                if entry[1] == 0 and self._llm_tool_locks.get(name) is entry:
-                    del self._llm_tool_locks[name]
+    def _llm_tool_name_lock(
+        self, name: str, request_timeout: float
+    ) -> contextlib.AbstractAsyncContextManager[float]:
+        return self._ensure_llm_tool_registry().name_lock(name, request_timeout)
 
     @staticmethod
     def _llm_tool_lock_timeout_result(build_result: Any, name: str, request_timeout: float) -> Any:
-        return build_result(
-            {}, ok=False, error="busy",
-            message=(
-                f"earlier calls for {name!r} used up most of the {request_timeout}s "
-                "budget; nothing was sent to the host"
-            ),
-        )
+        return _LlmToolRegistry.lock_timeout_result(build_result, name, request_timeout)
 
     @staticmethod
     def _validate_llm_tool_timeout(timeout: float) -> None:
-        if (
-            isinstance(timeout, bool)
-            or not isinstance(timeout, (int, float))
-            or not math.isfinite(timeout)
-            or not 0 < timeout <= _LLM_TOOL_MAX_TIMEOUT_SECONDS
-        ):
-            raise ValueError(
-                f"timeout must be a finite number in (0, {_LLM_TOOL_MAX_TIMEOUT_SECONDS:g}] seconds"
-            )
+        _LlmToolRegistry.validate_timeout(timeout)
 
     @staticmethod
     def _validate_llm_tool_request_timeout(request_timeout: float) -> float:
-        if (
-            isinstance(request_timeout, bool)
-            or not isinstance(request_timeout, (int, float))
-            or not (0 < float(request_timeout) <= _LLM_TOOL_MAX_REQUEST_TIMEOUT)
-        ):
-            raise ValueError(
-                f"request_timeout must be a number in (0, {_LLM_TOOL_MAX_REQUEST_TIMEOUT:g}] seconds"
-            )
-        return float(request_timeout)
+        return _LlmToolRegistry.validate_request_timeout(request_timeout)
 
     async def _request_llm_tool_change(
         self,
@@ -868,68 +725,11 @@ class NekoPluginBase(_SharedNekoPluginBase):
         request_timeout: float,
         build_result: Any,
     ) -> Any:
-        """Send one LLM tool request to the host and normalise its reply
-        with ``build_result`` (``build_register_result`` or
-        ``build_unregister_result``). Never raises for transport
-        problems: they come back as ``ok=False`` with an ``error`` code."""
-        sender = getattr(self._host_ctx, "_send_request_and_wait_async", None)
-        if not callable(sender):
-            return build_result(
-                {}, ok=False, error="host_unavailable",
-                message="the host does not provide asynchronous control requests",
-            )
-        try:
-            reply = await sender(
-                method_name=request_type.lower(),
-                request_type=request_type,
-                request_data=payload,
-                timeout=request_timeout,
-                wrap_result=False,
-            )
-        except TimeoutError as exc:
-            if getattr(exc, "sent", True) is False:
-                # The calling entry's deadline ran out before the request was
-                # handed to the transport: the host never got it, so the
-                # outcome is known (nothing applied), as for a call whose
-                # lock wait used up its budget.
-                return build_result(
-                    {}, ok=False, error="busy",
-                    message=(
-                        "the calling entry's remaining time ran out before the request "
-                        "could be sent; nothing was sent to the host"
-                    ),
-                )
-            return build_result(
-                {}, ok=False, error="timeout",
-                message=(
-                    f"no answer from the host within {request_timeout}s "
-                    "(or the calling entry's remaining time, if shorter)"
-                ),
-            )
-        except Exception as exc:
-            code = getattr(exc, "code", None)
-            if code in _LLM_TOOL_TIMEOUT_CODES:
-                return build_result(
-                    {}, ok=False, error="timeout",
-                    message=(
-                        f"no answer from the host within {request_timeout}s "
-                        f"(or the calling entry's remaining time, if shorter) ({code})"
-                    ),
-                )
-            detail = str(exc)
-            return build_result(
-                {}, ok=False, error="host_unavailable",
-                message=f"{type(exc).__name__}"
-                + (f" ({code})" if isinstance(code, str) else "")
-                + (f": {detail}" if detail else ""),
-            )
-        if not isinstance(reply, Mapping):
-            return build_result({}, ok=False, error="host_unavailable", message="malformed host reply")
-        return build_result(
-            reply,
-            ok=reply.get("ok") is True,
-            error=reply.get("error"),
-            message=reply.get("message"),
+        return await self._ensure_llm_tool_registry().request_change(
+            request_type=request_type,
+            payload=payload,
+            request_timeout=request_timeout,
+            build_result=build_result,
         )
 
     def register_llm_tool(
@@ -944,7 +744,7 @@ class NekoPluginBase(_SharedNekoPluginBase):
         reply_tail: bool = False,
         permissions: list[str] | None = None,
     ) -> bool:
-        """Register an LLM tool at runtime.
+        """Register an LLM tool at runtime (fire-and-forget).
 
         Use this for tools whose schema or set of arguments isn't known
         at class-definition time (e.g. driven by user configuration).
@@ -969,7 +769,8 @@ class NekoPluginBase(_SharedNekoPluginBase):
             Callable invoked when the LLM picks the tool. Receives the
             parsed JSON arguments as kwargs.
         timeout:
-            Per-call timeout in seconds. Capped at 300s server-side.
+            Per-call timeout in seconds, at most 300: main_server refuses
+            a larger one and the tool is not registered.
         role:
             Optional role/character to scope to. ``None`` is global.
         permissions:
@@ -981,34 +782,25 @@ class NekoPluginBase(_SharedNekoPluginBase):
         for duplicates and ``PermissionDeniedError`` for a narrowing outside
         the declarations.
         """
-        meta = self._build_llm_tool_meta(
-            name=name, description=description, parameters=parameters,
-            timeout=timeout, role=role, reply_tail=reply_tail, permissions=permissions,
+        return self._ensure_llm_tool_registry().register(
+            name=name,
+            description=description,
+            parameters=parameters,
+            handler=handler,
+            timeout=timeout,
+            role=role,
+            reply_tail=reply_tail,
+            permissions=permissions,
         )
-        self._register_llm_tool_internal(meta, handler)
-        return True
 
     def unregister_llm_tool(self, name: str) -> bool:
-        """Unregister a previously-registered LLM tool by name.
+        """Unregister a previously-registered LLM tool by name (fire-and-forget).
 
-        Removes the dynamic entry locally and notifies the host so the
-        registration is also dropped from main_server. Returns ``True``
-        if the tool existed and was removed, ``False`` for a valid name
-        that is not registered (an invalid name raises, see below).
-
-        Fire-and-forget like :meth:`register_llm_tool`; use
-        :meth:`unregister_llm_tool_async` to get the real outcome.
-
-        Raises ``ValueError`` for an invalid name (one that no call could
-        have registered, e.g. one made only of dots), like
-        :meth:`unregister_llm_tool_async`.
+        Removes the dynamic entry locally and notifies the host. Returns
+        ``True`` if removed, ``False`` if not registered, and raises
+        ``ValueError`` for an invalid name.
         """
-        validate_tool_name(name)
-        meta = self._llm_tools.get(name)
-        if meta is None or not self._release_llm_tool_locally(meta):
-            return False
-        self._notify_llm_tool_unregistered(name, role=meta.role)
-        return True
+        return self._ensure_llm_tool_registry().unregister(name)
 
     async def register_llm_tool_async(
         self,
@@ -1076,38 +868,17 @@ class NekoPluginBase(_SharedNekoPluginBase):
         plugin.toml's declarations -- like :meth:`register_llm_tool`. Host and main_server
         failures never raise; they come back in the result.
         """
-        request_timeout = self._validate_llm_tool_request_timeout(request_timeout)
-        self._validate_llm_tool_timeout(timeout)
-        validate_tool_name(name)
-        meta = self._build_llm_tool_meta(
-            name=name, description=description, parameters=parameters,
-            timeout=timeout, role=role, reply_tail=reply_tail, permissions=permissions,
+        return await self._ensure_llm_tool_registry().register_async(
+            name=name,
+            description=description,
+            parameters=parameters,
+            handler=handler,
+            timeout=timeout,
+            role=role,
+            reply_tail=reply_tail,
+            request_timeout=request_timeout,
+            permissions=permissions,
         )
-        # Known before sending, so the cleanup below can target exactly this
-        # registration even when the register's answer never arrived.
-        meta.registration_id = uuid.uuid4().hex
-        try:
-            async with self._llm_tool_name_lock(meta.name, request_timeout) as remaining:
-                self._claim_llm_tool_locally(meta, handler)
-                try:
-                    result = await self._request_llm_tool_change(
-                        request_type="LLM_TOOL_REGISTER_REQUEST",
-                        payload=meta.to_ipc_payload(plugin_id=self.plugin_id),
-                        request_timeout=remaining,
-                        build_result=build_register_result,
-                    )
-                except BaseException:
-                    # Cancelled while waiting: the outcome is unknown, so do not
-                    # leave a local tool the caller never got a result for.
-                    self._release_llm_tool_locally(meta)
-                    raise
-                if not result["ok"]:
-                    self._release_llm_tool_locally(meta)
-                    if result["error"] in _LLM_TOOL_CLEANUP_ERRORS:
-                        result["cleanup"] = await self._clean_up_failed_llm_tool_register(meta)
-                return result
-        except _LlmToolLockTimeout:
-            return self._llm_tool_lock_timeout_result(build_register_result, meta.name, request_timeout)
 
     async def _remove_reported_llm_tool_registrations(
         self,
@@ -1117,160 +888,12 @@ class NekoPluginBase(_SharedNekoPluginBase):
         deadline: float,
         budget: float,
     ) -> LlmToolUnregisterResult:
-        """Unregister, by id, every other registration of this plugin that
-        ``first`` (or a follow-up) reported as holding the name, and merge
-        all outcomes with ``first``.
-
-        Each follow-up targets one reported id, so a late arrival can only
-        remove that registration; no unfiltered unregister is ever sent.
-        ``ok`` only when every reported registration was removed. The
-        follow-ups share what is left until ``deadline``.
-        """
-
-        def held(result: LlmToolUnregisterResult) -> list[dict[str, str]]:
-            return [r for r in result["refused_roles"] if r.get("reason") == "different registration"]
-
-        def pairs(result: LlmToolUnregisterResult) -> list[tuple[Any, str]]:
-            return [(r.get("role"), r.get("registration_id") or "") for r in held(result)]
-
-        outcomes: list[LlmToolUnregisterResult] = []
-        queue = list(dict.fromkeys(r.get("registration_id") or "" for r in held(first)))
-        # A registration that is still being written to roles (a timed-out
-        # register main_server keeps executing) can show up again after its
-        # removal: it then gets one more targeted attempt, never more.
-        attempts: dict[str, int] = {}
-        removed_ids: set[str] = set()
-        # Resolution is reported per (role, id): a registration that comes
-        # back on one role must not make the roles it was already removed
-        # from look unresolved again.
-        seen: list[tuple[Any, str]] = pairs(first)
-        resolved: set[tuple[Any, str]] = set()
-        error: str | None = None
-        message: str | None = None
-        no_id = (
-            f"another registration of {name!r} holds the name but main_server did not "
-            "report its id; not removed"
+        return await self._ensure_llm_tool_registry().remove_reported_registrations(
+            name, role, first, deadline, budget,
         )
-        while queue:
-            rid = queue.pop(0)
-            if rid in removed_ids or attempts.get(rid, 0) >= _LLM_TOOL_MAX_REMOVAL_ATTEMPTS:
-                continue
-            attempts[rid] = attempts.get(rid, 0) + 1
-            if not rid:
-                error, message = "partial_failure", no_id
-                continue
-            left = deadline - time.monotonic()
-            if left < min(_LLM_TOOL_MIN_SEND_BUDGET, budget / 2):
-                # Nothing is sent, so the outcome is known (the holder stays):
-                # "busy", like a call whose lock wait used up its budget, not
-                # "timeout", which means the outcome is unknown. A holder
-                # without an id, seen before or still queued, is reported
-                # instead: a retry cannot fix it.
-                if error is None and "" in queue:
-                    error, message = "partial_failure", no_id
-                elif error is None:
-                    error, message = "busy", (
-                        f"another registration of {name!r} holds the name and too little of the "
-                        f"{budget}s budget is left to remove it; nothing more was sent"
-                    )
-                break
-            outcome = await self._request_llm_tool_change(
-                request_type="LLM_TOOL_UNREGISTER_REQUEST",
-                payload={
-                    "plugin_id": self.plugin_id, "name": name, "role": role,
-                    "expected_registration_id": rid,
-                },
-                request_timeout=left,
-                build_result=build_unregister_result,
-            )
-            outcomes.append(outcome)
-            reported_pairs = pairs(outcome)
-            reported = [pair[1] for pair in reported_pairs]
-            # Holders this answer reports: new ones, other roles, or ones
-            # removed earlier that are back (no longer counted as removed).
-            # Also on a failed answer, so a holder that came back is still
-            # listed in refused_roles.
-            removed_ids.difference_update(reported)
-            # Roles this targeted request removed the id from, even on a
-            # failed answer; ones it reports as held are not resolved.
-            resolved.update((affected, rid) for affected in outcome["affected_roles"])
-            resolved.difference_update(reported_pairs)
-            if not outcome["ok"]:
-                error, message = outcome["error"] or "partial_failure", outcome["message"]
-                break
-            if rid not in reported:
-                removed_ids.add(rid)
-                # This targeted request left the id on none of the roles it
-                # visited: every (role, id) seen for it so far is gone. Roles
-                # where it shows up in a later answer are holders again.
-                resolved.update(pair for pair in seen if pair[1] == rid)
-            seen.extend(reported_pairs)
-            queue.extend(reported)
 
-        everything = [first, *outcomes]
-        unresolved = {
-            (r.get("role"), r.get("registration_id")): r
-            for result in everything for r in held(result)
-            if (r.get("role"), r.get("registration_id") or "") not in resolved
-        }
-        if unresolved and error is None:
-            error, message = "partial_failure", (
-                f"other registrations of {name!r} still hold the name on some roles"
-            )
-        merged = {
-            "removed": any(r["removed"] for r in everything),
-            "affected_roles": list(dict.fromkeys(x for r in everything for x in r["affected_roles"])),
-            "failed_roles": [x for r in everything for x in r["failed_roles"]],
-            # Plain refusals (another source took the role) from every
-            # answer, deduplicated, plus holders that were not removed.
-            "refused_roles": list({
-                (r.get("role"), r.get("owned_by")): r
-                for result in everything for r in result["refused_roles"]
-                if r.get("reason") != "different registration"
-            }.values()) + list(unresolved.values()),
-        }
-        return build_unregister_result(merged, ok=error is None, error=error, message=message)
-
-    async def _clean_up_failed_llm_tool_register(self, meta: "LlmToolMeta") -> LlmToolUnregisterResult:
-        """Unregister a tool whose register reported failure, still under
-        the name lock.
-
-        A failed register is not always a no-op on main_server: it stores
-        the tool before syncing it to each role and keeps it when every
-        role's sync fails, and a timeout says nothing about what was
-        applied. The plugin has just dropped its handler, so a stored copy
-        would be a tool the model sees but cannot call. The unregister
-        carries ``expected_source=plugin:{id}`` on the host, so it never
-        touches another source's tool, and holding the lock means no later
-        same-name async call of this plugin can slip in between.
-        """
-        deadline = time.monotonic() + _LLM_TOOL_CLEANUP_TIMEOUT
-        result = await self._request_llm_tool_change(
-            request_type="LLM_TOOL_UNREGISTER_REQUEST",
-            payload={
-                "plugin_id": self.plugin_id, "name": meta.name, "role": meta.role,
-                # Only this registration: if main_server finishes this cleanup
-                # late, a newer registration of the name is refused, not removed.
-                "expected_registration_id": meta.registration_id,
-            },
-            request_timeout=_LLM_TOOL_CLEANUP_TIMEOUT,
-            build_result=build_unregister_result,
-        )
-        if result["ok"] and any(
-            r.get("reason") == "different registration" for r in result["refused_roles"]
-        ) and not self._holds_llm_tool_locally(meta.name):
-            # Another registration of this plugin holds the name (a register
-            # that timed out earlier and landed late). The plugin holds no
-            # handler for the name now, so it is a leftover too: remove it by
-            # its reported id, within the cleanup budget. If a handler is
-            # back (a sync register_llm_tool, which does not take the name
-            # lock, ran meanwhile), that registration may be the live one:
-            # leave it, and its refusal stays in the result. Checked once:
-            # a sync register landing after this check is not seen.
-            result = await self._remove_reported_llm_tool_registrations(
-                meta.name, meta.role, result, deadline, _LLM_TOOL_CLEANUP_TIMEOUT,
-            )
-        return result
+    async def _clean_up_failed_llm_tool_register(self, meta: LlmToolMeta) -> LlmToolUnregisterResult:
+        return await self._ensure_llm_tool_registry().clean_up_failed_register(meta)
 
     async def unregister_llm_tool_async(
         self,
@@ -1303,68 +926,13 @@ class NekoPluginBase(_SharedNekoPluginBase):
 
         Raises ``ValueError`` for an invalid name or ``request_timeout``.
         """
-        request_timeout = self._validate_llm_tool_request_timeout(request_timeout)
-        validate_tool_name(name)
-        try:
-            async with self._llm_tool_name_lock(name, request_timeout) as remaining:
-                deadline = time.monotonic() + remaining
-                meta = self._llm_tools.get(name)
-                result = await self._request_llm_tool_change(
-                    request_type="LLM_TOOL_UNREGISTER_REQUEST",
-                    # Without a local record the role is unknown: all roles.
-                    payload={
-                        "plugin_id": self.plugin_id, "name": name, "role": meta.role if meta else None,
-                        # Registered through the async call: only that registration.
-                        # Sync / decorator tools and names not held locally: any
-                        # registration of this plugin (as before).
-                        **(
-                            {"expected_registration_id": meta.registration_id}
-                            if meta is not None and meta.registration_id else {}
-                        ),
-                    },
-                    request_timeout=remaining,
-                    build_result=build_unregister_result,
-                )
-                if meta is not None:
-                    if result["ok"] and meta.registration_id and any(
-                        r.get("reason") == "different registration" for r in result["refused_roles"]
-                    ):
-                        # Another registration of this plugin holds the name
-                        # (e.g. a timed-out register that landed late, after
-                        # the one we hold). The caller wants the name gone, so
-                        # remove exactly the registration(s) main_server
-                        # reported -- never an unfiltered unregister, which a
-                        # late arrival could turn against a later registration --
-                        # within what is left of this call's budget.
-                        result = await self._remove_reported_llm_tool_registrations(
-                            name, meta.role, result, deadline, request_timeout,
-                        )
-                    if result["ok"]:
-                        self._release_llm_tool_locally(meta)
-                    return result
-                if result["ok"] and not result["removed"]:
-                    return build_unregister_result(
-                        result, ok=False, error="not_registered",
-                        message=f"no LLM tool named {name!r} is registered by this plugin",
-                    )
-                return result
-        except _LlmToolLockTimeout:
-            return self._llm_tool_lock_timeout_result(build_unregister_result, name, request_timeout)
+        return await self._ensure_llm_tool_registry().unregister_async(
+            name, request_timeout=request_timeout,
+        )
 
     def list_llm_tools(self) -> list[dict[str, Any]]:
         """Return the LLM tools this plugin currently has registered."""
-        return [
-            {
-                "name": meta.name,
-                "description": meta.description,
-                "parameters": dict(meta.parameters),
-                "timeout_seconds": meta.timeout_seconds,
-                "role": meta.role,
-                **({"reply_tail": True} if meta.reply_tail else {}),
-            }
-            # Snapshot: async calls on other threads may add or remove tools.
-            for meta in list(self._llm_tools.values())
-        ]
+        return self._ensure_llm_tool_registry().list_tools()
 
     def _register_decorated_llm_tools(self) -> int:
         """Discover every ``@llm_tool``-decorated method on ``self`` and
@@ -1372,38 +940,10 @@ class NekoPluginBase(_SharedNekoPluginBase):
 
         Idempotent across calls — the second invocation is a no-op
         because ``self._llm_tools`` already holds the registrations.
-        Called automatically from the SDK's startup lifecycle hook.
+        Called automatically at the end of ``__init__``.
         Returns the number of tools registered on this call.
         """
-        if self._llm_tools_auto_registered:
-            return 0
-        registered = 0
-        for meta, bound in collect_llm_tool_methods(self):
-            if meta.name in self._llm_tools:
-                continue
-            try:
-                self._register_llm_tool_internal(meta, bound)
-                registered += 1
-            except PermissionDeniedError:
-                # Already logged with the reason by register_dynamic_entry;
-                # the other tools still register.
-                continue
-            except EntryConflictError:
-                # Surface but don't crash the plugin — the rest of
-                # startup should still proceed.
-                logger = getattr(self, "logger", None)
-                if logger is not None:
-                    try:
-                        logger.warning(
-                            "Skipping LLM tool '{}' — entry id collision",
-                            meta.name,
-                        )
-                    except Exception:
-                        # Logger itself failed — swallow; same idiom as
-                        # ``_notify_host_comm`` above.
-                        pass
-        self._llm_tools_auto_registered = True
-        return registered
+        return self._ensure_llm_tool_registry().register_decorated()
 
 
 __all__ = [

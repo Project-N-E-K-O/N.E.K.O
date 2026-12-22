@@ -1,10 +1,11 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, '../../static/app/app-proactive.js'), 'utf8');
+const source = flatDomainScript('static/app/app-proactive.js');
 const clock = { now: 1_000_000 };
 const channels = [];
 const queue = [];
@@ -48,11 +49,13 @@ function createWindow(pathname, {electronFull=false, relayToPet, runtime=false, 
     };
     const input = {
         nodeType: 1,
-        id: 'textInputBox',
+        className: 'composer-input',
         disabled: false,
         readOnly: false,
         matches(selector) {
-            return String(selector).split(',').some((part) => part.trim() === '#textInputBox');
+            return String(selector)
+                .split(',')
+                .some((part) => part.trim() === '#react-chat-window-root textarea.composer-input');
         },
     };
     const document = {
@@ -208,7 +211,7 @@ test('role mirror: source cards cannot acquire a new author during the display d
         getIdentity: () => identity,
         isCurrent: origin => origin.uid === identity.uid && origin.identityEpoch === identity.identityEpoch,
     };
-    pet.window.realisticGeminiCurrentTurnId = 'fallback';
+    pet.window.assistantReplyCurrentTurnId = 'fallback';
     pet.window.reactChatWindowHost = { appendMessage: message => cards.push(message) };
     const schedule = () => {
         pet.window._proactiveAttachmentBuffer = { fallback: { links: [{ title: 'source' }] } };

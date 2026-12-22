@@ -33,6 +33,7 @@ from .._infra import (
     TTS_PRECONNECT_SENTINEL,
     TTS_SHUTDOWN_SENTINEL,
     _resample_audio,
+    emit_interrupt_ack,
     make_audio_jitter_buffer,
     _enqueue_error,
 )
@@ -293,12 +294,17 @@ def elevenlabs_tts_worker(request_queue, response_queue, audio_api_key, voice_id
                         await asyncio.wait_for(response_finished.wait(), timeout=30.0)
                     except Exception:
                         pass
-                # Via the spare's tracked close: an inline wait_for would
-                # cancel a slow close and leave the socket CLOSING untracked,
-                # beside the next connect. Waited for up to the socket's own
-                # 0.5s close bound, as the inline close was, so the receiver
-                # still reads what is already on the wire.
-                await spare.close_tracked_and_wait(ws, 0.6)
+                if interrupt:
+                    # Off the interrupt path so ack is not delayed by a slow close;
+                    # _open_ws waits on spare.await_cleanup() and finally drains on exit.
+                    spare.close_tracked(ws)
+                else:
+                    # Via the spare's tracked close: an inline wait_for would
+                    # cancel a slow close and leave the socket CLOSING untracked,
+                    # beside the next connect. Waited for up to the socket's own
+                    # 0.5s close bound, as the inline close was, so the receiver
+                    # still reads what is already on the wire.
+                    await spare.close_tracked_and_wait(ws, 0.6)
             ws = None
             if receive_task and not receive_task.done():
                 if not interrupt:
@@ -523,6 +529,7 @@ def elevenlabs_tts_worker(request_queue, response_queue, audio_api_key, voice_id
                     finally:
                         audio_jitter.end_interrupt()
                         audio_done.end_interrupt()
+                    emit_interrupt_ack(response_queue, tts_text)
                     continue
 
                 if sid is None:

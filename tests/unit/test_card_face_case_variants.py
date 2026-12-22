@@ -572,6 +572,31 @@ def test_delete_removes_case_variant_face_but_not_another_characters(stage):
     assert _files(faces) == ["YUI.png"]
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize("entry", ["by-uid", "synced"])
+@pytest.mark.parametrize(
+    ("others", "left"), [(["Keep"], []), (["YUI"], ["YUI.json", "YUI.png"])], ids=["sole", "shared-key"],
+)
+def test_identity_checked_deletes_follow_the_same_case_rules(stage, entry, others, left):
+    from utils.config_manager import assign_new_character_uid
+
+    cm, crud, faces = stage.cm, stage.crud, stage.faces
+    _only_characters(cm, *others, "Yui")
+    characters = cm.load_characters()
+    uid = assign_new_character_uid(characters["猫娘"]["Yui"])
+    cm.save_characters(characters, bypass_write_fence=True)
+    (faces / "YUI.png").write_bytes(b"face")
+    (faces / "YUI.json").write_text("{}", encoding="utf-8")
+
+    if entry == "by-uid":
+        response = asyncio.run(crud.delete_catgirl("Yui", expected_character_uid=uid))
+        assert _status(response) == 200, _body(response)
+    else:
+        assert asyncio.run(crud._delete_synced_character(uid, AsyncMock())) is True
+    assert "Yui" not in cm.load_characters()["猫娘"]
+    assert _files(faces) == left
+
+
 class _ProcessKilled(BaseException):
     """Stands for the process dying: no rollback handler catches it."""
 
@@ -856,6 +881,7 @@ def test_cancelled_workshop_sync_keeps_the_lock_until_card_workers_finish(stage,
     from utils.character_memory import character_config_mutation_lock
 
     sync_cards = importlib.reload(importlib.import_module("main_routers.workshop_router.sync_cards"))
+    unsubscribe = importlib.import_module("main_routers.workshop_router.unsubscribe")
     cm = stage.cm
     name = "工坊角色"
     if existing:
@@ -901,6 +927,12 @@ def test_cancelled_workshop_sync_keeps_the_lock_until_card_workers_finish(stage,
         # The sync was cancelled on purpose; whether it re-raises or returns is not under test.
         with contextlib.suppress(asyncio.CancelledError):
             await task
+        # A cancelled sync schedules a background publication retry. Left alone it
+        # would take the character lock in the middle of a later test.
+        retries = list(unsubscribe._released_derived_task_resume_tasks.values())
+        for retry in retries:
+            retry.cancel()
+        await asyncio.gather(*retries, return_exceptions=True)
         return held_while_working
 
     try:

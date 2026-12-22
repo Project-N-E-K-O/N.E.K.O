@@ -6,13 +6,6 @@
    - Preserves standalone user-select baseline & troubleshooting allowlist
    ===================================================================== */
 
-:root {
-  --wt-icon-maximize: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7'/%3E%3C/svg%3E");
-  --wt-icon-restore: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7'/%3E%3C/svg%3E");
-  --wt-icon-fullscreen: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3'/%3E%3C/svg%3E");
-  --wt-icon-resize: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M20 10L10 20M20 16l-4 4'/%3E%3C/svg%3E");
-}
-
 /* Text selection baseline (kept on bare body for standalone CSS contract tests) */
 body {
   -webkit-user-select: none;
@@ -353,10 +346,11 @@ main.wt-main {
   transition: filter var(--nk-t-fast) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease), box-shadow var(--nk-t-fast) var(--nk-ease);
 }
 
-.wt-play-disc svg {
+/* 开始一起看：登记表 media-play（三角已经在图里做过视觉居中，不再手推） */
+.wt-play-disc > .nk-icon {
+  display: block;
   width: 30px;
   height: 30px;
-  transform: translateX(2px);
 }
 
 #play:hover:not(:disabled) .wt-play-disc {
@@ -626,6 +620,7 @@ main.wt-main {
   box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
 }
 
+/* 步骤完成的爪印章：设计语言里的「猫爪记号」（样式库共享的实心 --nk-paw-mask），不是登记表图标 */
 .wt-step__paw {
   display: none;
   width: 15px;
@@ -832,20 +827,24 @@ progress.wt-progress:indeterminate::-webkit-progress-bar {
   padding: 0;
   border: 0;
   border-radius: var(--nk-r-mark);
-  background: rgb(0 0 0 / .56);
+  /* 底和图标都跟主题走（以前是写死的黑底白图标） */
+  background: var(--nk-surface-solid);
+  box-shadow: var(--nk-shadow-1);
   opacity: 0;
   cursor: nwse-resize;
   touch-action: none;
   transition: opacity var(--nk-t-fast) var(--nk-ease);
 }
 
-#avatar-resize::before {
-  content: "";
+/* 拖柄：登记表 resize，有意贴着右下角（不按居中规矩）；颜色跟主题的字色走 */
+#avatar-resize > .nk-icon {
   position: absolute;
-  inset: 5px;
-  background: rgb(255 255 255);
-  -webkit-mask: var(--wt-icon-resize) center / contain no-repeat;
-  mask: var(--wt-icon-resize) center / contain no-repeat;
+  inset: 3px;
+  width: auto;
+  height: auto;
+  color: var(--nk-ink);
+  /* 拖动逻辑认 event.target === 这颗钮（avatar-placement.mjs、presentation.mjs），点不能落在 svg 上 */
+  pointer-events: none;
 }
 
 .wt-avatar-placement:hover #avatar-resize,
@@ -969,26 +968,20 @@ progress.wt-progress:indeterminate::-webkit-progress-bar {
   display: none;
 }
 
-.wt-icon-btn::before {
-  content: "";
-  width: 15px;
-  height: 15px;
+/* 放大这一块 expand（展开后换 shrink，display.mjs 原地换）、全屏 fullscreen：登记表图标加字 */
+.wt-icon-btn > .nk-icon {
+  display: block;
   flex: none;
-  background: currentColor;
-  -webkit-mask: var(--wt-icon) center / contain no-repeat;
-  mask: var(--wt-icon) center / contain no-repeat;
 }
 
-#stage-size {
-  --wt-icon: var(--wt-icon-maximize);
+/* display.mjs measures the dock: when the row would wrap, these two keep only their icons (label moves to the tooltip) */
+.wt-dock.is-tight .wt-icon-btn {
+  width: 34px;
+  padding: 0;
 }
 
-#stage-size[aria-expanded="true"] {
-  --wt-icon: var(--wt-icon-restore);
-}
-
-#stage-fullscreen {
-  --wt-icon: var(--wt-icon-fullscreen);
+.wt-dock.is-tight .wt-icon-btn__label {
+  display: none;
 }
 
 /* Stop stays hidden only on a completely idle empty stage */
@@ -1198,6 +1191,7 @@ main.wt:has(#title:empty):not(:has(#automatic-enabled:checked)) .upnext {
 
 .wt-finder-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -1222,6 +1216,25 @@ main.wt:has(#title:empty):not(:has(#automatic-enabled:checked)) .upnext {
   cursor: pointer;
   color: var(--nk-ink-2);
   user-select: none;
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.wt-rule-fold summary::-webkit-details-marker {
+  display: none;
+}
+
+/* 展开「挑选方式」：登记表 chev-right（以前是浏览器自带的三角），展开时转 90° */
+.wt-rule-fold__chev {
+  display: block;
+  flex: none;
+  transition: transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.wt-rule-fold[open] > summary > .wt-rule-fold__chev {
+  transform: rotate(90deg);
 }
 
 .wt-rule-fold summary:hover {
@@ -1399,6 +1412,7 @@ main.wt:has(#title:empty):not(:has(#automatic-enabled:checked)) .upnext {
 
 .pager {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   justify-content: flex-end;
   margin-top: 6px;
@@ -1453,13 +1467,14 @@ main.wt:has(#title:empty):not(:has(#automatic-enabled:checked)) .upnext {
   display: none;
 }
 
-.wt-dev-gate > summary::before {
-  content: "▸";
-  font-size: var(--nk-fs-xs);
+/* 展开开发者选项：登记表 chev-right，展开时整颗绕自己的中心转 90° */
+.wt-dev-gate__chev {
+  display: block;
+  flex: none;
   transition: transform var(--nk-t-fast) var(--nk-ease);
 }
 
-.wt-dev-gate[open] > summary::before {
+.wt-dev-gate[open] > summary > .wt-dev-gate__chev {
   transform: rotate(90deg);
 }
 

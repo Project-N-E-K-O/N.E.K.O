@@ -33,7 +33,7 @@ unpack_live2d_model() {
   if [ ! -f "$marker" ] || [ "$archive" -nt "$marker" ]; then
     echo "[build_frontend] unpacking $model..."
     rm -rf "$dir"
-    tar -xzmf "$archive" -C "$SCRIPT_DIR/static"
+    uv run --no-sync python -I -X utf8 "$SCRIPT_DIR/scripts/unpack_builtin_live2d.py" "$archive" "$dir"
     if [ ! -f "$marker" ]; then
       echo "[build_frontend] $model marker missing after unpack: $marker" >&2
       exit 1
@@ -48,51 +48,63 @@ unpack_live2d_model yui-origin
 unpack_live2d_model yui-lolita
 unpack_live2d_model yui-sister
 
-# --- 2. Plugin Manager (Vue) ---
-PM_DIR="$SCRIPT_DIR/frontend/plugin-manager"
-PM_DIST="$PM_DIR/dist"
-
-if [ ! -d "$PM_DIR" ]; then
-  echo "[build_frontend] plugin-manager dir not found: $PM_DIR" >&2
-  exit 1
+# Direct builds install the workspace once. The dev launcher passes this
+# flag only after verifying or preparing dependencies for the same checkout.
+cd "$SCRIPT_DIR"
+if [ "${1:-}" != "--deps-ready" ]; then
+  npm ci
 fi
 
-echo "[build_frontend] building plugin-manager..."
-(
-  cd "$PM_DIR"
-  if [ ! -x node_modules/.bin/vite ]; then
-    npm ci
+# The root build runs every workspace build, including vue-tsc.
+for project in plugin-manager react-neko-chat app-shell; do
+  if [ ! -f "$SCRIPT_DIR/frontend/$project/package.json" ]; then
+    echo "[build_frontend] missing workspace: $project" >&2
+    exit 1
   fi
-  npm run build-only
-)
+done
+npm run build
 
-if [ ! -f "$PM_DIST/index.html" ]; then
+PM_DIST="$SCRIPT_DIR/frontend/plugin-manager/dist"
+RC_DIST="$SCRIPT_DIR/static/react/neko-chat"
+AS_DIST="$SCRIPT_DIR/static/dist/app-shell"
+
+if [ ! -f "$PM_DIST/index.html" ] || [ ! -s "$PM_DIST/index.html" ]; then
   echo "[build_frontend] plugin-manager build output missing: $PM_DIST/index.html" >&2
   exit 1
 fi
 echo "[build_frontend] plugin-manager done: $PM_DIST"
 
-# --- 3. React Neko Chat ---
-RC_DIR="$SCRIPT_DIR/frontend/react-neko-chat"
-RC_DIST="$SCRIPT_DIR/static/react/neko-chat"
-
-if [ ! -d "$RC_DIR" ]; then
-  echo "[build_frontend] react-neko-chat dir not found: $RC_DIR" >&2
-  exit 1
-fi
-
-echo "[build_frontend] building react-neko-chat..."
-(
-  cd "$RC_DIR"
-  npm ci
-  npm run build
-)
-
-if [ ! -f "$RC_DIST/neko-chat-window.iife.js" ]; then
-  echo "[build_frontend] react-neko-chat build output missing: $RC_DIST/neko-chat-window.iife.js" >&2
-  exit 1
-fi
+for chat_file in neko-chat-window.iife.js neko-chat-window.css; do
+  if [ ! -f "$RC_DIST/$chat_file" ] || [ ! -s "$RC_DIST/$chat_file" ]; then
+    echo "[build_frontend] react-neko-chat build output missing or empty: $RC_DIST/$chat_file" >&2
+    exit 1
+  fi
+done
 echo "[build_frontend] react-neko-chat done: $RC_DIST"
+
+for app_shell_file in \
+  neko-pet-shell.iife.js \
+  neko-chat-shell.iife.js \
+  neko-avatar-buttons-base.iife.js \
+  neko-minimized-preview.iife.js \
+  neko-guide-core.iife.js \
+  neko-chat-sync.iife.js \
+  neko-drawing-guess.iife.js \
+  neko-visit-persona.iife.js \
+  neko-terminal-boot.iife.js \
+  neko-prompt-shared.iife.js \
+  neko-agent-hud.iife.js \
+  neko-crop-overlay.iife.js \
+  neko-screen-inspection.js \
+  neko-settings-window.iife.js \
+  neko-storage-location.iife.js \
+  init.js; do
+  if [ ! -f "$AS_DIST/$app_shell_file" ] || [ ! -s "$AS_DIST/$app_shell_file" ]; then
+    echo "[build_frontend] app-shell build output missing or empty: $AS_DIST/$app_shell_file" >&2
+    exit 1
+  fi
+done
+echo "[build_frontend] app-shell done: $AS_DIST"
 
 echo ""
 echo "[build_frontend] all production frontend projects built successfully."

@@ -224,7 +224,7 @@ class DoubaoVoiceCloneClient:
         }
         headers = doubao_voice_clone_headers(self.api_key)
         # Import before try: the except clause below also needs httpx.TimeoutException.
-        import httpx
+        import httpx2 as httpx
 
         try:
             async with httpx.AsyncClient(timeout=60) as client:

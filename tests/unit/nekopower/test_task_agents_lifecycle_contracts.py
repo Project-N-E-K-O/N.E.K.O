@@ -51,6 +51,42 @@ def _find_method(path: Path, class_name: str, method_name: str) -> ast.FunctionD
     raise AssertionError(f"Method {class_name}.{method_name} not found in {path}")
 
 
+def _find_manager_method(method_name: str) -> ast.FunctionDef | ast.AsyncFunctionDef:
+    matches: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]] = []
+    for path in sorted(PKG_DIR.glob("*.py")):
+        tree = _parse_file(path)
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef) and (node.name == "TaskAgentManager" or node.name.endswith("Mixin")):
+                for member in node.body:
+                    if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)) and member.name == method_name:
+                        matches.append((f"{path.name}:{node.name}.{member.name}", member))
+    if not matches:
+        raise AssertionError(f"Method TaskAgentManager.{method_name} not found across {PKG_DIR}")
+    if len(matches) > 1:
+        locations = ", ".join(loc for loc, _ in matches)
+        raise AssertionError(
+            f"Duplicate definitions for TaskAgentManager.{method_name} across {PKG_DIR}: {locations}"
+        )
+    return matches[0][1]
+
+
+def test_find_manager_method_rejects_duplicate_definitions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``_find_manager_method`` fails loudly if two mixins define the same method name."""
+    (tmp_path / "alpha.py").write_text(
+        "class AlphaMixin:\n    def dup_probe(self):\n        return 1\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "beta.py").write_text(
+        "class BetaMixin:\n    def dup_probe(self):\n        return 2\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(globals(), "PKG_DIR", tmp_path)
+    with pytest.raises(AssertionError, match="Duplicate definitions for TaskAgentManager.dup_probe"):
+        _find_manager_method("dup_probe")
+
+
 def _iter_self_attr_targets(target: ast.AST) -> list[str]:
     """Recursively extract every ``self.<attr>`` name from simple or unpacked assignment targets."""
     if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id == "self":
@@ -260,9 +296,8 @@ async def test_commission_cleanup_specs_match_init_and_scopes(tmp_path: Path) ->
         "_release": {"SLOT_EPHEMERAL"},
         "_on_commission_change": {"COMMISSION_TERMINAL"},
     }
-    mgr_path = PKG_DIR / "manager.py"
     for method_name, required_scopes in expected_calls.items():
-        fn = _find_method(mgr_path, "TaskAgentManager", method_name)
+        fn = _find_manager_method(method_name)
         found_scopes: set[str] = set()
         for node in ast.walk(fn):
             if (
@@ -279,11 +314,10 @@ async def test_commission_cleanup_specs_match_init_and_scopes(tmp_path: Path) ->
         )
 
 
-def test_take_place_and_session_free_for_have_zero_await() -> None:
-    """``_take_place`` and ``_session_free_for`` must stay synchronous with zero await suspension points."""
-    mgr_path = PKG_DIR / "manager.py"
-    for method_name in ("_take_place", "_session_free_for"):
-        fn = _find_method(mgr_path, "TaskAgentManager", method_name)
+def test_taking_a_place_and_queueing_have_zero_await() -> None:
+    """``_take_place``, ``_session_free_for`` and ``_queue_as_filed`` must stay synchronous with zero await suspension points."""
+    for method_name in ("_take_place", "_session_free_for", "_queue_as_filed"):
+        fn = _find_manager_method(method_name)
         assert isinstance(fn, ast.FunctionDef), f"{method_name} must be a synchronous def (not async def)"
         async_nodes = [
             node for node in ast.walk(fn) if isinstance(node, (ast.Await, ast.AsyncFor, ast.AsyncWith))

@@ -1012,19 +1012,21 @@ def test_autostart_retention_button_style_contract_is_scoped():
 
     header_sel = ".modal-dialog-autostart-retention .modal-header"
     header = _rule_bodies(source, header_sel)
-    # the card's own top padding (36px) is the whole gap above the title now
+    # the card's own top padding (40px) is the whole gap above the title now
     _assert_in_any(header, "padding: 0;", header_sel)
 
     footer_sel = ".modal-dialog-autostart-retention .modal-footer"
     footer = _rule_bodies(source, footer_sel)
-    _assert_in_any(footer, "flex-wrap: wrap;", footer_sel)
-    _assert_in_any(footer, "padding: 38px 0 34px;", footer_sel)
+    _assert_in_any(footer, "display: grid;", footer_sel)
+    _assert_in_any(footer, "grid-template-columns: auto auto;", footer_sel)
+    _assert_in_any(footer, "padding: 30px 0 0;", footer_sel)
 
     link_sel = ".modal-dialog-autostart-retention .modal-btn-link"
     link = _rule_bodies(source, link_sel)
-    _assert_in_any(link, "position: absolute;", link_sel)
-    _assert_in_any(link, "right: 0;", link_sel)
-    _assert_in_any(link, "bottom: 0;", link_sel)
+    # its own centred row under the two buttons, in the flow: pinned to a corner it needs a band of empty space there
+    _assert_in_any(link, "grid-column: 1 / -1;", link_sel)
+    _assert_in_any(link, "justify-self: center;", link_sel)
+    assert not any("absolute" in body for body in link), link
 
     hover_sel = (
         ".modal-dialog-autostart-retention .modal-btn:not(.modal-btn-link):hover"

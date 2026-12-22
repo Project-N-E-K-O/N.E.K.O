@@ -1,135 +1,81 @@
-# Create your first plugin with the N.E.K.O Plugin CLI
+# Create your first plugin
 
-## Develop with an installed N.E.K.O application in the plugin workbench
+This page takes you from an empty machine to a Hello World plugin that runs in N.E.K.O. It is for people who write Python and work from a N.E.K.O source checkout.
 
-You do not need to clone the main repository or run a source checkout of the backend; plugin source can live in any folder on the machine:
+Do you use the installed app, or do you want an AI agent to write the code? Read [Build plugins with coding agents](./coding-agents) instead.
 
-1. Open **Plugin studio** in the plugin manager sidebar. Choose **New plugin** to generate a standard project, or **Add existing project** to select a folder containing `plugin.toml`. In a browser, the folder is chosen on the **backend machine**.
-2. Registered projects appear in the plugin list and plugin details like the source plugins under `plugin/plugins/`, but they never start automatically. Start, stop and reload them from the plugin pages.
-3. Edit in your own editor and click **Reload**. With hot reload enabled, a running project reloads after its source changes; source that cannot load keeps the running instance.
-4. Select the project in the plugin CLI build view to produce a `.neko-plugin` package. A stopped plugin can also be packaged.
-
-Desktop packages that bundle the plugin tools support GitHub repository creation, local prechecks, and publication from the **Publish** tab. Install Git and the GitHub CLI (`gh`). On first use the workbench asks to prepare the plugin tools once: it downloads uv, a matching Python and the plugin dependencies into the application data folder, so no separate uv installation is needed. Sign in with `gh auth login` to create the repository from the workbench, commit and push the plugin source, then run the checks or start a GitHub release.
-
-The project folder name must match the plugin ID and the entry package name, and the plugin ID must not be used by an installed plugin or another project. Existing dependency declarations and `vendor/` rules apply; dependencies are not installed automatically.
-
-**Remove from workbench** stops a running plugin and removes it from the plugin list; the source and runtime data are kept. Workbench projects cannot be uninstalled through the plugin page's **Delete**.
-
-The CLI tutorial below covers source-based scaffolding, checks and release automation.
-
-This page confirms that the Plugin CLI included with N.E.K.O works, then uses it to create a Hello World plugin that you can run and continue developing immediately.
-
-Plugins under development live directly in `N.E.K.O/plugin/plugins/`. You will finish with a `hello_world` project containing example code, configuration, tests, code checks, and GitHub release workflows.
-
-## 1. Check Git and uv
+## 1. Check the tools
 
 Open a terminal and run:
 
 ```bash
 git --version
 uv --version
+node --version
 ```
 
-| Command | What it verifies |
-| --- | --- |
-| `git --version` | Git is available. You will use it to clone N.E.K.O and later commit and push plugin versions. |
-| `uv --version` | uv is available. You will use it to install the locked Python dependencies and run Plugin CLI. |
+Each command must print a version. Install what is missing:
 
-Both commands must print a version. If either command is not found, install the missing tool first:
-
-- Install Git from the [official Git downloads](https://git-scm.com/downloads).
-- Install uv using the [official uv installation guide](https://docs.astral.sh/uv/getting-started/installation/).
+| Tool | Needed for | Install |
+| --- | --- | --- |
+| Git | Getting N.E.K.O; every plugin is its own Git repository | [Git downloads](https://git-scm.com/downloads) |
+| uv | Python and all Python packages; you do not install Python yourself | [uv installation guide](https://docs.astral.sh/uv/getting-started/installation/) |
+| Node.js 22 (22.12 or newer), or 24 and newer | Building the web pages of N.E.K.O in step 8 | [Node.js downloads](https://nodejs.org/) |
 
 ## 2. Get the N.E.K.O source
 
-Plugin CLI ships with the N.E.K.O source and cannot be installed separately. The recommended way to start developing a **N.E.K.O plugin** is to get the source directly:
+The plugin CLI is part of the N.E.K.O source. It cannot be installed on its own.
 
 ```bash
 git clone --filter=blob:none https://github.com/Project-N-E-K-O/N.E.K.O.git
 cd N.E.K.O
 ```
 
-If you already have the source, do not clone it again. Enter your existing checkout instead:
+`--filter=blob:none` makes the download smaller. If you already have a checkout, go into it instead of cloning again. If `git clone` says that the directory exists, look at what is in it before you delete anything.
 
-```bash
-cd /path/to/N.E.K.O
-```
+## 3. Install the Python environment
 
-::: warning Do not clone over an existing directory
-`git clone` stops when a directory named `N.E.K.O` already exists. Check whether it is your existing source checkout. Do not delete it just to continue this guide; it may contain configuration or uncommitted work.
-:::
-
-## 3. Prepare the environment and verify the CLI
-
-Run these commands from the N.E.K.O repository root:
+Run these in the N.E.K.O repository root:
 
 ```bash
 uv sync
 uv run neko-plugin --help
 ```
 
-The `neko-plugin` help output should include at least:
+The first `uv sync` downloads Python and many packages. It takes a while.
 
-```text
-init
-check
-sync
-build
-publish
-```
+The help lists commands such as `init`, `check`, `sync`, `build` and `publish`. [CLI reference](./cli-reference) explains all of them.
 
-When those commands appear, the CLI is ready. Continue using `uv run neko-plugin`.
+Run every `uv run ...` command on this page from the N.E.K.O repository root.
 
-## 4. Create the plugin in the source tree
-
-Stay in the N.E.K.O repository root and run:
+## 4. Create the plugin
 
 ```bash
-uv run neko-plugin init hello_world \
-  --type plugin \
-  --name "Hello World"
+uv run neko-plugin init hello_world --name "Hello World"
 ```
 
-This creates **Hello World** directly at:
+`hello_world` is the plugin ID. It starts with a lowercase letter and holds lowercase letters, digits and underscores. `--name` is the name users see. If you leave it out, the ID is used.
+
+The command creates the project in `plugin/plugins/hello_world/`:
 
 ```text
 plugin/plugins/hello_world/
+├── plugin.toml             # what the plugin is
+├── __init__.py             # what the plugin does
+├── config.example.toml     # settings a new user starts with
+├── pyproject.toml          # Python libraries
+├── tests/test_smoke.py
+├── README.md
+├── AGENTS.md, CLAUDE.md    # guide for AI coding agents
+├── .agents/skills/neko-plugin/
+├── .github/workflows/      # verify.yml and release.yml for GitHub
+├── ruff.toml, .gitignore, .vscode/
+└── .git/                   # the plugin's own Git repository
 ```
 
-N.E.K.O scans `plugin/plugins/`, so this is the source code that actually runs during development. Do not copy it to a user plugin directory and do not create a symbolic link.
+N.E.K.O runs the plugin from this folder. Do not copy it anywhere else. If the folder already exists, `init` stops and changes nothing.
 
-This only describes where code is loaded from. Runtime configuration, persistent data, and cache still belong in the user data directory.
-
-### What belongs in each directory
-
-The same plugin uses two locations during source development:
-
-```text
-N.E.K.O/plugin/plugins/hello_world/       <- edit this source
-├── plugin.toml                           <- plugin identity and code entry
-├── config.example.toml                   <- initial runtime config template
-├── __init__.py                           <- plugin code
-└── tests/
-
-<user data root>/plugins/hello_world/     <- written by N.E.K.O at runtime
-├── config/plugin.toml                    <- this user's runtime config
-├── data/                                 <- persistent plugin data
-└── cache/                                <- disposable plugin cache
-```
-
-Unless the storage location or related environment variables have been changed, the default user data root is:
-
-| System | Default directory |
-| --- | --- |
-| Linux | `~/.local/share/N.E.K.O` |
-| macOS | `~/Library/Application Support/N.E.K.O` |
-| Windows | `%LOCALAPPDATA%\N.E.K.O` |
-
-The root `plugin.toml` is the plugin manifest. `config/plugin.toml` in user data is that user's runtime configuration. On first use, N.E.K.O copies `config.example.toml` to the runtime configuration path; it does not overwrite an existing configuration.
-
-Installed package code and writable runtime state are stored separately. This guide is about source development, so only edit `N.E.K.O/plugin/plugins/hello_world/`; N.E.K.O manages the installed and user-data locations.
-
-If the destination already exists, the CLI stops without overwriting it. Choose a new directory or inspect the existing one before continuing.
+Data that the plugin writes while it runs goes to the user's data folder, not here. See [Settings, data and files](./storage).
 
 ## 5. Run the first check
 
@@ -137,41 +83,19 @@ If the destination already exists, the CLI stops without overwriting it. Choose 
 uv run neko-plugin check hello_world
 ```
 
-A new project should report:
+A new project reports:
 
 ```text
-[OK] hello_world: check found 0 error(s), ... warning(s)
+[OK] hello_world: check found 0 error(s), 1 warning(s)
 ```
 
-The warnings at this stage are about Git (for example no configured `origin` remote, or uncommitted files in the plugin's repository). They only affect publishing and do not prevent the plugin from running. Stop and follow the suggested fix when the command reports `[FAIL]` or an error. In later checks, read each warning too: a warning can mean that a setting is ignored even though the result is `[OK]`.
+The one warning says that Git checks are skipped for plugins in `plugin/plugins`. It is expected. It also means that `check` does not remind you to commit here.
 
-## What the CLI created
+`[FAIL]` means there is an error. Many messages have a `fix:` line under them that says what to do. Read new warnings too: a warning can mean that a setting is ignored. `[ADVISORY]` and `[RUNTIME-HINT]` lines are advice and are not counted. [CLI reference](./cli-reference#advisory-and-runtime-hints) explains them.
 
-```text
-plugin/plugins/hello_world/
-├── .git/
-├── .gitignore
-├── .vscode/
-├── .agents/skills/neko-plugin/   ← guide for coding agents
-├── AGENTS.md
-├── CLAUDE.md
-├── plugin.toml
-├── config.example.toml
-├── __init__.py
-├── pyproject.toml
-├── README.md
-├── tests/test_smoke.py
-├── ruff.toml
-└── .github/workflows/
-    ├── verify.yml
-    └── release.yml
-```
+## 6. Look at the plugin configuration
 
-You do not need to hand-write the directory structure or assemble GitHub Actions. Continue with the generated files to build the first feature.
-
-## 6. Understand the plugin configuration
-
-Open `plugin/plugins/hello_world/plugin.toml`. The CLI has already written the plugin identity and entry point:
+Open `plugin/plugins/hello_world/plugin.toml`:
 
 ```toml
 [plugin]
@@ -186,15 +110,12 @@ recommended = ">=0.1.0,<0.2.0"
 supported = ">=0.1.0,<0.3.0"
 ```
 
-- `id` is the plugin's stable identity and should match the source directory name.
-- `name` is the name shown in Plugin Manager.
-- `version` is used by the next build and release.
-- `entry` names the Python plugin class as `module.path:ClassName`.
-- `[plugin.sdk]` declares the supported SDK versions.
+- `id` identifies the plugin. It must be the same as the folder name. Do not change it later.
+- `entry` names the Python class, as `module.path:ClassName`.
 
-Before others use the plugin, add a `description` and a one-line `short_description` under `[plugin]` (see [Plugin Config](/plugins/plugin-toml)). NekoPower picks plugins for a task by them; without a `short_description`, a long `description` is summarized by a model, which costs a request.
+Add a `description` and a one-line `short_description` under `[plugin]` before others use the plugin. The Agent, the part of N.E.K.O that carries out tasks, picks a plugin by these texts. [plugin.toml](./plugin-toml) lists every key.
 
-The scaffold also creates `config.example.toml` as the initial runtime configuration for new users:
+`config.example.toml` holds the settings a new user starts with:
 
 ```toml
 [plugin_runtime]
@@ -202,13 +123,12 @@ enabled = true
 auto_start = false
 ```
 
-`enabled = true` allows the plugin to load by default. `auto_start = false` means the user starts it manually in Plugin Manager.
+- `auto_start = false` means that the plugin does not start together with N.E.K.O until the user turns it on.
+- N.E.K.O copies this file once, before the first start. If you edit it later, your own copy keeps the old values. See [Settings](./storage#settings).
 
-After the real configuration is created, the user edits `config/plugin.toml` under the user data directory. Later changes to `config.example.toml` do not overwrite existing user configuration.
+## 7. Write the first feature
 
-## 7. Write the first plugin feature
-
-Open `plugin/plugins/hello_world/__init__.py`. It already contains an entry that greets someone by name:
+Open `plugin/plugins/hello_world/__init__.py`. It already holds one entry:
 
 ```python
 from plugin.sdk.plugin import NekoPluginBase, Ok, neko_plugin, plugin_entry
@@ -221,99 +141,103 @@ class HelloWorldPlugin(NekoPluginBase):
         return Ok({"message": f"Hello, {name}!"})
 ```
 
-| Code | Purpose |
+| Code | Meaning |
 | --- | --- |
-| `@neko_plugin` | Declares the class as a N.E.K.O plugin |
-| `NekoPluginBase` | Provides logging, configuration, storage, and other plugin facilities |
-| `@plugin_entry(...)` | Exposes a callable feature in Plugin Manager |
-| `async def hello(...)` | Defines the work performed by the entry. Plugin entries must use `async def`. |
-| `name: str = "World"` | Declares an optional string parameter; it uses `World` when omitted. |
-| `**_` | Accepts extra information supplied by the N.E.K.O runtime; this entry does not need to use it. |
-| `Ok({...})` | Returns a successful result |
+| `@neko_plugin` | Marks the plugin class |
+| `NekoPluginBase` | Gives the class logging, settings, storage and more |
+| `@plugin_entry(...)` | Makes the function callable under the ID `hello` |
+| `async def` | Required for every entry |
+| `name: str = "World"` | An optional text parameter |
+| `**_` | Takes every argument the function does not name. Without it, an argument that an AI made up makes the call fail |
+| `Ok({...})` | A successful result |
 
-The `plugin_id` is `hello_world`; this feature's `entry_id` is `hello`. They identify different things and are not interchangeable.
-
-::: tip Plugin entries and LLM tools are different
-`@plugin_entry` declares a runtime plugin entry. `@llm_tool` registers a tool used during a conversation. The first run only needs `@plugin_entry`; no LLM tool setup is required. To choose between them, see [Choosing between `@plugin_entry` and `@llm_tool`](/plugins/tool-calling#choosing-an-entry-type).
-:::
-
-Change the final line to:
+Change the last line:
 
 ```python
 return Ok({"message": f"Hey {name}, welcome to N.E.K.O!"})
 ```
 
-Save and check the project again:
+Save the file and run `uv run neko-plugin check hello_world` again.
 
-```bash
-uv run neko-plugin check hello_world
-```
+An entry is not the same as a tool the character calls by herself during a chat. See [Choosing an entry type](./tool-calling#choosing-an-entry-type).
 
 ## 8. Run it in N.E.K.O
 
-If the source version of N.E.K.O is not running yet, follow [Development Setup](/guide/dev-setup), then run from the repository root:
+Build the web pages of N.E.K.O once:
+
+::: code-group
+
+```powershell [Windows]
+.\build_frontend.bat
+```
+
+```bash [macOS / Linux]
+./build_frontend.sh
+```
+
+:::
+
+After you update the checkout with `git pull`, run `uv sync` and this script again.
+
+Quit the installed N.E.K.O app completely if you have one. While it runs, the launcher ends at once with "Another N.E.K.O runtime already holds the single-instance lock". The source version mostly uses the same user data as the app. To run both at the same time, give one of them its own folders and ports: see "Two backends on one machine" in the [developer notes](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/contributing/developer-notes.md).
+
+Start N.E.K.O:
 
 ```bash
 uv run python launcher.py
 ```
 
-Open the address printed in the terminal. On the **Plugins** page:
+This terminal now belongs to N.E.K.O. Leave it open, and use a second one for the other commands. Ctrl+C stops N.E.K.O.
 
-1. Click **Refresh** so N.E.K.O scans `plugin/plugins/` again.
-2. Find and start **Hello World**.
-3. Open its details and switch to **Entries**.
-4. Find **Hello**, trigger it, and enter a name.
+Open the address it prints, normally `http://127.0.0.1:48911`, and try the plugin:
 
-A successful result confirms that the plugin is running directly from its source directory.
+1. Open the NekoPower window and check that NekoPower is on. [How to open the plugin manager](./coding-agents#how-to-open-plugin-manager) shows where to click. No plugin runs while it is off.
+2. Go to **Plugins > Installed**. If **Hello World** is not there, click **More > Refresh**. **More** is the button with three dots at the top right of the page.
+3. Click the **More** button on the **Hello World** card and choose **Logs**. The **Plugin diagnosis** page opens.
+4. Click **Start** at the top.
+5. Open the **Entry points** tab and click **Trigger** next to **Hello**.
+6. Fill in `name` and click **Trigger**. "Trigger successful" only means that the call was sent.
+7. Go to **Developer center > Runs** and select the newest run. Its **Output** holds your message. If the run says **Failed**, the reason is there too.
 
-## 9. Edit and reload
+The switch on the card also starts the plugin. It does one thing more: the plugin then starts together with N.E.K.O every time.
 
-Continue editing `plugin/plugins/hello_world/`. After each change:
+## 9. Change it and reload
 
-1. Save the code and run `uv run neko-plugin check hello_world`.
-2. Return to the plugin details and click **Reload**.
-3. Trigger **Hello** again to verify the change.
+Stay on the **Plugin diagnosis** page while you work:
 
-Reload stops the current plugin and starts it again from the saved source. Daily development does not require building or repeatedly importing an installation package. If you add or remove a plugin or change `plugin.toml`, refresh the plugin list first.
+1. Save your change.
+2. Run `uv run neko-plugin check hello_world`.
+3. Click **Reload** on the page.
+4. Click **Trigger** again. If it fails, read the **Log** tab.
 
-### Automatic hot reload
+To reload on every save, start N.E.K.O with `NEKO_PLUGIN_HOT_RELOAD=true`. See [Hot reload while developing](./runtime-model#hot-reload-while-developing).
 
-Set `NEKO_PLUGIN_HOT_RELOAD=true` before starting N.E.K.O. and the plugin server watches every plugin source directory (built-in roots, installed roots, and workbench project folders). When a `*.py` or `plugin.toml` file stops changing for the debounce window, the running plugin is reloaded automatically — no button click needed:
+To use a Python library, add it to `dependencies` in `pyproject.toml`, run `uv run neko-plugin sync hello_world --clean` and reload. See [Use Python packages in a plugin](./project-python-packages).
+
+## 10. Test and package it
 
 ```bash
-# PowerShell
-$env:NEKO_PLUGIN_HOT_RELOAD = "true"; uv run python launcher.py
-# bash
-NEKO_PLUGIN_HOT_RELOAD=true uv run python launcher.py
+uv run neko-plugin check -r hello_world
 ```
 
-Details worth knowing:
+This runs the tests in `tests/` as well and builds a package to see that it works. Before you publish, run `precheck`, which [checks more](./cli-reference#check-levels).
 
-- Only **running** plugins are reloaded; a plugin you stopped stays stopped. The one exception: if an automatic reload stopped the plugin and then failed to start it (for example a bad import), your next save retries the start. Any manual Start/Stop/Reload, uninstall or reinstall cancels that retry.
-- The manifest, entry point and source syntax are checked before the reload. A broken edit keeps the current instance running and logs a warning; the next save retries.
-- The debounce window (`NEKO_PLUGIN_HOT_RELOAD_DEBOUNCE`, default 1.5s) absorbs multi-file saves; the poll interval is `NEKO_PLUGIN_HOT_RELOAD_INTERVAL` (default 1.0s).
-- Auto reloads take the same lock as the manual button. If you are mid-operation, the auto reload waits up to the debounce window for the lock, then defers by one debounce window and retries instead of interrupting.
-
-## 10. Build only when you are ready to deliver
-
-Build a `.neko-plugin` package when other users need to install the plugin:
+Build a file to give to someone else:
 
 ```bash
 uv run neko-plugin build hello_world --out hello_world.neko-plugin
 ```
 
-The package is for installation and release, not a required development step. See [Publish a plugin to the Market](/plugins/cli) for the complete GitHub review and release flow.
+They import it with **Plugins > Installed > More > Import** and turn on the switch on its card. You do not need a package for your own development.
 
 ## Next steps
 
-| I want to… | Read |
+| I want to... | Read |
 | --- | --- |
-| Upload to GitHub, submit for review, and publish versions | [Publish a plugin to the Market](/plugins/cli) |
-| Understand `plugin.toml` | [Plugin Config](/plugins/plugin-toml) |
-| Add callable plugin features | [Entries & Parameters](/plugins/entries) |
-| Run code during startup or shutdown | [Decorators](/plugins/decorators) |
-| Register a conversation-time LLM tool | [LLM Tool Calling](/plugins/tool-calling) |
-| Build a UI panel | [Hosted UI](/plugins/hosted-ui) |
-| Study real plugin examples | [Examples](/plugins/examples) |
-| Handle errors correctly | [Best Practices](/plugins/best-practices) |
-| Browse the complete SDK | [SDK Reference](/plugins/sdk-reference) |
+| Know the rules before I write more | [Best practices](./best-practices) |
+| Add parameters, validation and results | [Entries and parameters](./entries) |
+| Make her speak, or give her a tool | [Message delivery](./push-message), [Tools the character can call](./tool-calling) |
+| Build a panel | [Hosted UI](./hosted-ui) |
+| Copy a larger example | [Examples](./examples) |
+| Put the plugin on the Market | [Publish and update a plugin](./cli) |
+| Find any other topic | [Plugin overview](./#i-want-to) |

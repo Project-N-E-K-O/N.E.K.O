@@ -5,10 +5,8 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
-const METHODS_SOURCE = fs.readFileSync(
-    path.join(PROJECT_ROOT, 'static/avatar/avatar-ui-buttons/methods-buttons.js'),
-    'utf8'
-);
+const { readAvatarPartSource } = require('./_avatar_base_vm_helper.cjs');
+const METHODS_SOURCE = readAvatarPartSource('methods-buttons.js');
 
 function loadSocialUnlock(options = {}) {
     const storage = new Map();
@@ -64,6 +62,7 @@ function loadSocialUnlock(options = {}) {
         window
     });
     vm.runInContext(METHODS_SOURCE, context, { filename: 'methods-buttons.js' });
+    context.initMethodsButtons();
     return {
         api: window.nekoSocialUnlock,
         storage,
@@ -209,9 +208,10 @@ test('authoritative tutorial migration refreshes an already-rendered social butt
 });
 
 test('all social opening paths contain the shared unlock guard', () => {
-    const controlsSource = fs.readFileSync(
-        path.join(PROJECT_ROOT, 'static/app/app-ui/surface-floating-controls.js'),
-        'utf8'
+    const { readMigratedPartSource } = require(path.join(PROJECT_ROOT, 'static/app-part-test-utils.cjs'));
+    const controlsSource = readMigratedPartSource(
+        'static/app/app-ui/surface-floating-controls.js',
+        { repoRoot: PROJECT_ROOT }
     );
     assert.match(controlsSource, /nekoSocialUnlock\.isLocked\(\)/);
     assert.match(METHODS_SOURCE, /stopImmediatePropagation\(\)/);

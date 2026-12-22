@@ -22,7 +22,7 @@
           :loading="viewer?.loading"
           @click="viewer?.refresh()"
         >
-          <el-icon v-if="!viewer?.loading" aria-hidden="true"><Refresh /></el-icon>
+          <el-icon v-if="!viewer?.loading" aria-hidden="true"><RefreshIcon /></el-icon>
         </el-button>
       </div>
     </header>
@@ -39,9 +39,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { Refresh } from '@element-plus/icons-vue'
+import { iconRefresh } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import { PANEL_HOST_MIN_HEIGHT } from '@/utils/constants'
 import LogViewer from '@/components/logs/LogViewer.vue'
+const RefreshIcon = nekoElIcon(iconRefresh)
 
 const route = useRoute()
 const viewer = ref<InstanceType<typeof LogViewer> | null>(null)

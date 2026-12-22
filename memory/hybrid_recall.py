@@ -126,6 +126,7 @@ from config import (
 )
 from memory._embeddings.schema import EmbeddingPurpose
 from memory.evidence import evidence_score
+from memory.pinned_observations import _observation
 from memory.script_fold import fold_script
 from utils.logger_config import get_module_logger
 
@@ -912,7 +913,7 @@ _POOL_CACHE: OrderedDict[str, tuple[object, list[dict]]] = OrderedDict()
 # Bounded 1:1 with entries resident in _POOL_CACHE so a character with hundreds of
 # daily fact_archive/ shards occupies only ONE slot in the 9-file LRU and appending
 # to today's shard never re-parses unchanged historical shards.
-_ARCHIVE_SHARD_CACHE: dict[str, dict[str, tuple[tuple[int, int], list[dict]]]] = {}
+_ARCHIVE_SHARD_CACHE: dict[str, dict[str, tuple[tuple[int, ...], list[dict]]]] = {}
 
 
 def _file_identity(path) -> tuple[int, int] | None:
@@ -996,10 +997,8 @@ def _invalidate_pool_cache(path: str | None = None) -> None:
 
 
 # Every key the recall path reads off an archived fact, and who reads it.
-# Archive rows are projected onto exactly this set at load time (#2550): a real
-# archived fact carries 20+ fields, recall looks at 15, and the difference is
-# permanently resident once the pool cache holds it. Measured on 50k synthetic
-# archived rows: 70MB → 33MB (-53%), on top of the -65% from shedding vectors.
+# Project archive rows at load time (#2550). Extra fields would stay resident
+# for the lifetime of each cached shard.
 #
 #   id                                   _drop_archive_overlap, result rendering
 #   text                                 _hard_filter, _bm25_rank, rendering
@@ -1016,7 +1015,7 @@ def _invalidate_pool_cache(path: str | None = None) -> None:
 #
 # Deliberately NOT carried over: embedding (archive never enters the vector
 # pool), plus importance / hash / schema_version / absorbed /
-# signal_processed / tags / source / speaker_id — all write-path or
+# signal_processed / tags / speaker_id — all write-path or
 # reflection-synthesis concerns that no recall consumer touches.
 #
 # ⚠️ Adding a field read to any recall consumer means adding it here too, or it
@@ -1025,7 +1024,7 @@ def _invalidate_pool_cache(path: str | None = None) -> None:
 # ``test_projected_rows_still_render_every_result_field`` runs a full recall over
 # an archived row and asserts every rendered field survived, so the two cannot
 # drift apart unnoticed.
-_ARCHIVE_RECALL_KEYS = frozenset({
+_ARCHIVE_RESULT_KEYS = frozenset({
     'id', 'text',
     'score', 'suppress', 'suppressed', 'permanent_suppression',
     'protected', 'target_type', 'status',
@@ -1036,15 +1035,22 @@ _ARCHIVE_RECALL_KEYS = frozenset({
 })
 
 
+# Kept only for exact observation checks before ranking. Test the full row
+# first: the projection alone cannot rule out imported or mixed-speaker facts.
+_ARCHIVE_OBSERVATION_KEYS = ('source', 'source_message_ids', 'source_created_at')
+_ARCHIVE_RECALL_KEYS = _ARCHIVE_RESULT_KEYS.union(_ARCHIVE_OBSERVATION_KEYS)
+
+
 def _project_archive_row(row: dict) -> dict:
     """Keep only the keys recall reads. Absent keys stay absent — every consumer
     goes through ``.get()``, so "missing" and "present but None" are already
     indistinguishable to them, and the sparse form is the smaller of the two."""
-    return {k: v for k, v in row.items() if k in _ARCHIVE_RECALL_KEYS}
+    keys = _ARCHIVE_RECALL_KEYS if _observation(row) else _ARCHIVE_RESULT_KEYS
+    return {k: v for k, v in row.items() if k in keys}
 
 
-async def _aload_archive_facts(fact_store, lanlan_name: str) -> list[dict]:
-    """Load searchable archived facts (legacy ``facts_archive.json`` + ``fact_archive/`` shards).
+async def _aload_archive_facts(fact_store, character_name: str) -> list[dict]:
+    """Load searchable facts using the archive store's native sources.
 
     Returns ``[]`` on missing / parse error — archive miss is non-fatal for recall.
     Stores one character-level composite entry in ``_POOL_CACHE`` (occupying a single
@@ -1055,41 +1061,52 @@ async def _aload_archive_facts(fact_store, lanlan_name: str) -> list[dict]:
     from memory.archive_shards import fact_archive_file_paths
     from memory.facts._shared import _fact_scoped_identity
 
+    def archive_sources():
+        # Store resolution can touch the filesystem. The logical cache key is
+        # stable across migrations; only the storage layer selects read paths.
+        key = os.fspath(fact_store._facts_archive_path(character_name))
+        paths = fact_archive_file_paths(os.path.dirname(key), legacy_path=key)
+        # Stores can supply a Path while shard helpers return strings. Use one
+        # spelling for both the legacy identity check and the cache keys.
+        return key, [os.fspath(path) for path in paths]
+
     try:
-        legacy_path = fact_store._facts_archive_path(lanlan_name)
+        cache_key, paths = await asyncio.to_thread(archive_sources)
     except Exception as exc:
         logger.warning(
             "[hybrid_recall] %s: 无法解析 facts_archive 路径: %s",
-            lanlan_name, exc,
+            character_name, exc,
         )
         return []
 
-    char_dir = os.path.dirname(legacy_path)
-    try:
-        paths = await asyncio.to_thread(
-            fact_archive_file_paths, char_dir, legacy_path=legacy_path,
-        )
-    except OSError as exc:
-        logger.warning(
-            "[hybrid_recall] %s: 列举 facts_archive 分片失败: %s", lanlan_name, exc,
-        )
-        return []
-
-    cache_key = legacy_path if isinstance(legacy_path, str) and legacy_path else None
     if not paths:
         if cache_key is not None:
             _POOL_CACHE.pop(cache_key, None)
             _ARCHIVE_SHARD_CACHE.pop(cache_key, None)
         return []
 
-    def _stat_all() -> list[tuple[str, tuple[int, int] | None]]:
-        return [(file_path, _file_identity(file_path)) for file_path in paths]
+    def _archive_identity(path: str) -> tuple[int, ...] | None:
+        if path != cache_key or not isinstance(path, str):
+            return _file_identity(path)
+        # A restored flat file can keep both the size and mtime of the
+        # pre-migration file. Do not reuse its cached, possibly erased rows.
+        from utils.archive_layout import archive_source_stamp
+
+        try:
+            stamp = archive_source_stamp(path)
+        except OSError:
+            return None
+        return tuple(stamp) if stamp else None
+
+    def _stat_all() -> list[tuple[str, tuple[int, ...] | None]]:
+        return [(file_path, _archive_identity(file_path)) for file_path in paths]
 
     file_identities = await asyncio.to_thread(_stat_all)
     composite_identity = tuple(
         (file_path, ident) for file_path, ident in file_identities if ident is not None
     )
-    if cache_key is not None and composite_identity:
+    cacheable = cache_key is not None and len(composite_identity) == len(file_identities)
+    if cacheable:
         cached_pool = _POOL_CACHE.get(cache_key)
         if cached_pool is not None and cached_pool[0] == composite_identity:
             _POOL_CACHE.move_to_end(cache_key)
@@ -1145,13 +1162,15 @@ async def _aload_archive_facts(fact_store, lanlan_name: str) -> list[dict]:
         try:
             chunk = await _make_reader(file_path)()
         except FileNotFoundError:
+            cacheable = False
             shard_map.pop(file_path, None)
             continue
         except (json.JSONDecodeError, UnicodeDecodeError, OSError, RecursionError) as exc:
             logger.warning(
                 "[hybrid_recall] %s: 加载 facts_archive 分片失败 (%s): %s",
-                lanlan_name, os.path.basename(file_path), exc,
+                character_name, os.path.basename(file_path), exc,
             )
+            cacheable = False
             shard_map.pop(file_path, None)
             continue
         if cache_key is not None and ident is not None:
@@ -1170,7 +1189,12 @@ async def _aload_archive_facts(fact_store, lanlan_name: str) -> list[dict]:
             merged.append(projected)
     combined = [row for row in merged if row is not None]
 
-    if cache_key is not None and composite_identity:
+    if not cacheable:
+        # A transient open/stat failure must not turn a partial result into
+        # the permanent cache hit for an otherwise unchanged archive.
+        _POOL_CACHE.pop(cache_key, None)
+        _ARCHIVE_SHARD_CACHE.pop(cache_key, None)
+    else:
         _POOL_CACHE[cache_key] = (composite_identity, combined)
         _POOL_CACHE.move_to_end(cache_key)
         while len(_POOL_CACHE) > HYBRID_RECALL_POOL_CACHE_MAX_FILES:
@@ -1183,7 +1207,7 @@ async def _aload_archive_facts(fact_store, lanlan_name: str) -> list[dict]:
 
 
 async def _aload_reflections_for_recall(
-    reflection_engine, lanlan_name: str,
+    reflection_engine, character_name: str,
 ) -> list[dict]:
     """``aload_reflections`` with the same file-identity parse cache.
 
@@ -1193,21 +1217,21 @@ async def _aload_reflections_for_recall(
     not (see the module note above), so the cache is scoped to it.
     """
     async def _aload() -> list[dict]:
-        return await reflection_engine.aload_reflections(lanlan_name) or []
+        return await reflection_engine.aload_reflections(character_name) or []
 
     try:
-        path = reflection_engine._reflections_path(lanlan_name)
+        path = reflection_engine._reflections_path(character_name)
     except Exception as exc:
         logger.debug(
             "[hybrid_recall] %s: 无法解析 reflections 路径，跳过缓存直读: %s",
-            lanlan_name, exc,
+            character_name, exc,
         )
         return await _aload()
 
     return await _aload_pool_cached(path, _aload)
 
 
-def _muted_topic_terms(lanlan_name: str) -> list[str]:
+def _muted_topic_terms(character_name: str) -> list[str]:
     """Topics the user currently asked not to hear about, as stored.
 
     These are the ban-topic directives (the user telling the character to
@@ -1221,11 +1245,11 @@ def _muted_topic_terms(lanlan_name: str) -> list[str]:
 
         return [
             term
-            for term in get_user_directives_manager().get_active_terms(lanlan_name)
+            for term in get_user_directives_manager().get_active_terms(character_name)
             if isinstance(term, str) and term.strip()
         ]
     except Exception as exc:  # noqa: BLE001
-        logger.debug("[hybrid_recall] %s: user directives unavailable: %s", lanlan_name, exc)
+        logger.debug("[hybrid_recall] %s: user directives unavailable: %s", character_name, exc)
         return []
 
 
@@ -1250,7 +1274,7 @@ def _drop_muted_experiences(rows: list[dict], terms: list[str]) -> list[dict]:
     return kept
 
 
-async def _aload_experiences(experience_store, lanlan_name: str) -> list[dict]:
+async def _aload_experiences(experience_store, character_name: str) -> list[dict]:
     """Shared-experience cards as recall rows; ``[]`` without a store.
 
     Parses are cached by file identity like the other pools, so a card
@@ -1264,25 +1288,25 @@ async def _aload_experiences(experience_store, lanlan_name: str) -> list[dict]:
     from memory.experiences import ExperienceStoreUnreadable, recall_view
 
     async def _aread() -> list[dict]:
-        cards = await experience_store.aload_cards(lanlan_name)
+        cards = await experience_store.aload_cards(character_name)
         return [
             recall_view(card) for card in cards
             if isinstance(card.get('text'), str) and card['text'].strip()
         ]
 
     try:
-        rows = await _aload_pool_cached(experience_store.path(lanlan_name), _aread)
+        rows = await _aload_pool_cached(experience_store.path(character_name), _aread)
     except ExperienceStoreUnreadable as exc:
-        logger.warning("[hybrid_recall] %s: 加载共同经历失败: %s", lanlan_name, exc)
+        logger.warning("[hybrid_recall] %s: 加载共同经历失败: %s", character_name, exc)
         return []
     except Exception as exc:  # noqa: BLE001
         logger.warning(
-            "[hybrid_recall] %s: 加载共同经历失败: %s", lanlan_name, type(exc).__name__,
+            "[hybrid_recall] %s: 加载共同经历失败: %s", character_name, type(exc).__name__,
         )
         return []
     if not rows:
         return []
-    terms = await asyncio.to_thread(_muted_topic_terms, lanlan_name)
+    terms = await asyncio.to_thread(_muted_topic_terms, character_name)
     return _drop_muted_experiences(rows, terms)
 
 
@@ -1308,7 +1332,7 @@ def _render_reflection_split(reflections: list[dict]) -> tuple[list[dict], list[
 
 
 def _drop_archive_overlap(
-    archive_rows: list[dict], active_rows: list[dict], lanlan_name: str,
+    archive_rows: list[dict], active_rows: list[dict], character_name: str,
 ) -> list[dict]:
     """Drop archived rows whose id is still present among the active facts.
 
@@ -1357,7 +1381,7 @@ def _drop_archive_overlap(
         logger.warning(
             "[hybrid_recall] %s: facts_archive 有 %d 条 id 与活跃 facts 重叠，"
             "已按活跃副本收敛（多半是上一次归档两文件提交被打断）",
-            lanlan_name, dropped,
+            character_name, dropped,
         )
     return out
 
@@ -1410,6 +1434,9 @@ def _tag_tier(
             )
             continue
         d = dict(it)
+        if tier == 'fact_archive' and 'source' in d:
+            for key in _ARCHIVE_OBSERVATION_KEYS:
+                d.pop(key, None)
         d['_tier'] = tier
         # MemoryRecallReranker._hard_filter looks at target_type='reflection'
         # to drop terminal-status reflections. Tag explicitly so the filter
@@ -1613,7 +1640,7 @@ def _prepare_recall_pools(
     archive_facts: list[dict],
     persona_left_out: list[dict],
     *,
-    lanlan_name: str,
+    character_name: str,
     subjects,
     include_legacy_private: bool | None,
     time_window: tuple | None,
@@ -1638,7 +1665,7 @@ def _prepare_recall_pools(
     one row landing between two other rows' copies; the path is read-only,
     so nothing of that persists past the answer.
     """
-    archive_facts = _drop_archive_overlap(archive_facts, active_facts, lanlan_name)
+    archive_facts = _drop_archive_overlap(archive_facts, active_facts, character_name)
 
     facts_tagged = _tag_tier(active_facts, 'fact')
     refl_tagged = _tag_tier(active_reflections, 'reflection')
@@ -1703,7 +1730,7 @@ def _prepare_recall_pools(
 
 async def hybrid_recall(
     *,
-    lanlan_name: str,
+    character_name: str,
     query: str,
     fact_store,
     reflection_engine,
@@ -1721,14 +1748,14 @@ async def hybrid_recall(
     HTTP endpoint should call.
 
     Args:
-      lanlan_name: per-character data scope key
+      character_name: per-character data scope key
       query: natural-language query string from the model's
         ``recall_memory(query=...)`` arg
       fact_store: ``memory.facts.FactStore`` instance (memory_server's module-
         level global)
       reflection_engine: ``memory.reflection.ReflectionEngine`` instance
       config_manager: needed by ``collect_stop_names`` to derive the
-        master/lanlan name filter
+        master/character name filter
       time_window: optional ``(start, end)`` naive time interval (from the
         joint "semantic + time" recall where ``recall_memory(query=...,
         time=...)`` supplies both). When given, the candidate pool is
@@ -1781,10 +1808,10 @@ async def hybrid_recall(
     # cache; the other two from the file-identity parse cache (#2550) — on a
     # steady-state corpus all three collapse to a stat() apiece.
     active_facts, active_reflections, archive_facts, experiences = await asyncio.gather(
-        fact_store.aload_facts(lanlan_name),
-        _aload_reflections_for_recall(reflection_engine, lanlan_name),
-        _aload_archive_facts(fact_store, lanlan_name),
-        _aload_experiences(experience_store, lanlan_name),
+        fact_store.aload_facts(character_name),
+        _aload_reflections_for_recall(reflection_engine, character_name),
+        _aload_archive_facts(fact_store, character_name),
+        _aload_experiences(experience_store, character_name),
     )
     active_facts = active_facts or []
     active_reflections = active_reflections or []
@@ -1796,7 +1823,7 @@ async def hybrid_recall(
         try:
             pending, confirmed = _render_reflection_split(active_reflections)
             persona_left_out, _resident = await persona_manager.arecall_residency(
-                lanlan_name, pending, confirmed,
+                character_name, pending, confirmed,
             )
         except Exception as exc:  # noqa: BLE001
             logger.debug("[hybrid_recall] persona residency skipped: %s", exc)
@@ -1813,7 +1840,7 @@ async def hybrid_recall(
         _prepare_recall_pools,
         list(active_facts), list(active_reflections),
         list(archive_facts or []), list(persona_left_out),
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         subjects=subjects,
         include_legacy_private=include_legacy_private,
         time_window=time_window,
@@ -1827,7 +1854,7 @@ async def hybrid_recall(
             elapsed_ms = (time.time() - start) * 1000.0
             logger.info(
                 "[hybrid_recall] %s: window listing pool=%d returned=%d | %.0fms",
-                lanlan_name, len(bm25_pool), len(listing), elapsed_ms,
+                character_name, len(bm25_pool), len(listing), elapsed_ms,
             )
             return {
                 "results": listing,
@@ -1883,7 +1910,7 @@ async def hybrid_recall(
         else:
             cosine_scored_task.cancel()
             cosine_scored = []
-            logger.info("[hybrid_recall] %s: vector half over budget, keywords only", lanlan_name)
+            logger.info("[hybrid_recall] %s: vector half over budget, keywords only", character_name)
 
     # Threshold + per-side cap.
     bm25_top = [
@@ -1916,7 +1943,7 @@ async def hybrid_recall(
         "[hybrid_recall] %s: pool bm25=%d emb=%d | "
         "scored bm25=%d (passed %d, thresh=%.2f) "
         "emb=%d (passed %d, thresh=%.2f) | emb_svc=%s | fused=%d | %.0fms",
-        lanlan_name,
+        character_name,
         len(bm25_pool), len(embedding_pool),
         len(bm25_scored), len(bm25_top), HYBRID_RECALL_BM25_THRESHOLD,
         cosine_stats.get('scored', len(cosine_scored)), len(cosine_top),
@@ -1939,7 +1966,7 @@ def _rank_recall_by_time(
     persona_left_out: list[dict],
     experiences: list[dict],
     *,
-    lanlan_name: str,
+    character_name: str,
     win_start: datetime,
     win_end: datetime,
     subjects=None,
@@ -1959,7 +1986,7 @@ def _rank_recall_by_time(
         _tag_tier(active_facts, 'fact')
         + _tag_tier(active_reflections, 'reflection')
         + _tag_tier(
-            _drop_archive_overlap(archive_facts, active_facts, lanlan_name),
+            _drop_archive_overlap(archive_facts, active_facts, character_name),
             'fact_archive',
         )
         + _tag_tier(persona_left_out, 'persona')
@@ -2013,7 +2040,7 @@ def _rank_recall_by_time(
 
 async def recall_by_time(
     *,
-    lanlan_name: str,
+    character_name: str,
     time_spec: str,
     fact_store,
     reflection_engine,
@@ -2058,7 +2085,7 @@ async def recall_by_time(
     window = parse_time_window(time_spec)
     if window is None:
         logger.info(
-            "[recall_by_time] %s: unparseable time=%r → empty", lanlan_name, time_spec,
+            "[recall_by_time] %s: unparseable time=%r → empty", character_name, time_spec,
         )
         return {
             "results": [], "query": "", "time": time_spec or "",
@@ -2068,10 +2095,10 @@ async def recall_by_time(
     win_start, win_end = window
 
     active_facts, active_reflections, archive_facts, experiences = await asyncio.gather(
-        fact_store.aload_facts(lanlan_name),
-        _aload_reflections_for_recall(reflection_engine, lanlan_name),
-        _aload_archive_facts(fact_store, lanlan_name),
-        _aload_experiences(experience_store, lanlan_name),
+        fact_store.aload_facts(character_name),
+        _aload_reflections_for_recall(reflection_engine, character_name),
+        _aload_archive_facts(fact_store, character_name),
+        _aload_experiences(experience_store, character_name),
     )
     facts_snap = list(active_facts or ())
     reflections_snap = list(active_reflections or ())
@@ -2085,7 +2112,7 @@ async def recall_by_time(
                 _render_reflection_split, reflections_snap,
             )
             persona_left_out, _resident = await persona_manager.arecall_residency(
-                lanlan_name, pending, confirmed,
+                character_name, pending, confirmed,
             )
         except Exception as exc:  # noqa: BLE001
             logger.debug("[recall_by_time] persona residency skipped: %s", exc)
@@ -2098,7 +2125,7 @@ async def recall_by_time(
         archive_snap,
         list(persona_left_out or ()),
         experiences_snap,
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         win_start=win_start,
         win_end=win_end,
         subjects=subjects,
@@ -2110,7 +2137,7 @@ async def recall_by_time(
     elapsed_ms = (time.time() - start_t) * 1000.0
     logger.info(
         "[recall_by_time] %s: time=%s window=[%s,%s) pool=%d returned=%d in_window=%d listed=%s | %.0fms",
-        lanlan_name, time_spec,
+        character_name, time_spec,
         win_start.isoformat(), win_end.isoformat(),
         pool_size, len(results), in_window_count, listed, elapsed_ms,
     )

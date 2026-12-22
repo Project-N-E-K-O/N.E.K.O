@@ -1,451 +1,615 @@
-# Plugin Capabilities and SDK Reference
+# SDK reference
 
-All plugin development APIs are imported from `plugin.sdk.plugin`.
-
-```python
-from plugin.sdk.plugin import (
-    # Base
-    NekoPluginBase, PluginMeta,
-    # Decorators
-    EntryKind, neko_plugin, plugin_entry, lifecycle, timer_interval, message,
-    on_event, custom_event, hook, before_entry, after_entry, around_entry,
-    replace_entry, quick_action, plugin, ui,
-    # LLM tools and activity
-    llm_tool, LlmToolMeta, OsActivitySnapshot, get_os_activity_snapshot,
-    # Plugin-local i18n and settings
-    PluginI18n, tr, PluginSettings, SettingsField,
-    # Result types
-    Ok, Err, Result, unwrap, unwrap_or,
-    # Runtime helpers
-    Plugins, PluginRouter, PluginConfig, PluginStore,
-    SystemInfo,
-    # Errors
-    SdkError, TransportError,
-    # Logging
-    get_plugin_logger,
-)
-```
-
-`plugin.sdk.plugin` is the supported developer import surface. The root `plugin.sdk` package intentionally exposes only a conservative shared subset; do not assume every plugin-only helper is re-exported there.
-
-## NekoPluginBase
-
-All plugins must inherit from `NekoPluginBase`.
+Everything a plugin can import and call, with a link to the page that explains it. The second half explains what has no page of its own: errors, run progress, calls between plugins, memory, conversations and the message bus.
 
 ```python
-@neko_plugin
-class MyPlugin(NekoPluginBase):
-    def __init__(self, ctx):
-        super().__init__(ctx)
+from plugin.sdk.plugin import NekoPluginBase, Ok, neko_plugin, plugin_entry
 ```
 
-### Properties
+Import only from `plugin.sdk.plugin`. [Adapters](./advanced) also use `plugin.sdk.adapter`. Everything else in N.E.K.O can change without notice.
 
-| Property | Type | Description |
-|----------|------|-------------|
-| `self.ctx` | `PluginContext` | The runtime context (injected by host) |
-| `self.plugin_id` | `str` | This plugin's unique identifier |
-| `self.plugin_dir` | `Path` | Installed plugin directory containing code, manifest, and static assets |
-| `self.config_dir` | `Path` | Compatibility alias for `self.plugin_dir` |
-| `self.storage_dir` | `Path` | User storage root assigned to this plugin |
-| `self.runtime_config_path` | `Path` | External runtime configuration file |
-| `self.metadata` | `dict` | Always `{}` in the plugin process today (`plugin.toml` data is not passed in). Read configuration with `await self.config.dump()` |
-| `self.bus` | `SdkBusContext` | Read/watch facade over host state; it has no publish/emit API |
-| `self.plugins` | `Plugins` | Cross-plugin call helper |
-| `self.system_info` | `SystemInfo` | Host system metadata |
+## Imports
 
-### Everyday capabilities
+| Names | For | Explained in |
+| --- | --- | --- |
+| `NekoPluginBase`, `neko_plugin` | The plugin class | [Quick start](./quick-start) |
+| `plugin_entry` | An entry | [Entries](./entries) |
+| `lifecycle`, `timer_interval`, `custom_event`, `on_event`, `quick_action`, `plugin` | Lifecycle handlers, timers, events, quick actions, the short form | [Decorators](./decorators) |
+| `message`, `hook`, `before_entry`, `after_entry`, `around_entry`, `replace_entry` | Accepted, but the method is never called | [Decorators](./decorators#accepted-but-never-run) |
+| `PluginRouter` | Entries in several files | [Router](./router) |
+| `llm_tool`, `LlmToolMeta`, `LlmToolRegisterResult`, `LlmToolUnregisterResult` | Tools the character calls during a chat | [Tools the character can call](./tool-calling) |
+| `Ok`, `Err`, `Result`, `unwrap`, `unwrap_or` | Results | [Results and errors](#results-and-errors) |
+| `SdkError`, `TransportError` | Errors | [Results and errors](#results-and-errors) |
+| `PermissionDeniedError`, `SystemPermissionDeniedError`, `PermissionState`, `FakePermissions` | Permissions | [Permissions](./permissions) |
+| `PushMessageResult` | Type of what `push_message()` returns | [Message delivery](./push-message) |
+| `ChatCard`, `PluginView`, `CardSubmissionError` | Cards in the chat, views in the task window | [Chat cards and views](./chat-cards) |
+| `ui` | `@ui.context` and `@ui.action` for panels | [Hosted UI](./hosted-ui) |
+| `service`, `PluginServiceFacade` | Your own web service | [Local HTTP service](./static-ui#local-http-service) |
+| `MemoryClient`, `MemoryTarget`, `MemorySubject`, `MemoryHit`, `MemorySearchResult`, `MemoryPersona`, `MemoryPersonaSection`, `MemoryPersonaEntry`, `MemoryError` | Memory | [Memory](#memory) |
+| `ConversationMessage`, `ReplyOrigin`, `ConversationChange`, `InputSubmission`, `InputSubmittedEvent`, `ReplyDetail`, `ReplyEvent`, `PlaybackDetail`, `InteractionInput`, `InteractionDetail` | Types of conversation records | [Conversations](#conversations) |
+| `OsActivitySnapshot`, `get_os_activity_snapshot` | What kind of app the user has in front | [User activity](#user-activity) |
+| `tr`, `PluginI18n` | Text in several languages | [Text in several languages](#text-in-several-languages) |
+| `PluginConfig`, `PluginStore`, `Plugins`, `SystemInfo`, `PluginMeta`, `EntryKind` | Types, useful only for annotations. Do not create these objects yourself | |
+| `PluginSettings`, `SettingsField` | A Pydantic base class for your own use | [Settings](./storage#settings) |
+| `get_plugin_logger` | A logger for code outside the plugin class: `get_plugin_logger("my_plugin")` | |
 
-`NekoPluginBase` provides logging and configuration without extra setup:
+## On `self`
+
+| Member | What it is | Explained in |
+| --- | --- | --- |
+| `self.plugin_id` | The plugin's id | |
+| `self.logger` | Writes to the plugin's log: `self.logger.info("Saved %s files", count)`. Never log conversation text | |
+| `self.config` | Settings | [Settings](./storage#settings) |
+| `self.store`, `self.db` | Key-value store and SQLite database | [Storage](./storage#key-value-store) |
+| `self.state` | Used by N.E.K.O to save attributes. You only list them in `__freezable__` | [State kept across a freeze](./storage#state-kept-across-a-freeze) |
+| `self.data_path()`, `self.cache_path()`, `self.shared_path()`, `self.shared_path_of()` | Paths for your files | [Files](./storage#files) |
+| `self.plugin_dir`, `self.storage_dir`, `self.runtime_config_path` | Folders. `self.config_dir` is another name for `self.plugin_dir` | [Files](./storage#files) |
+| `self.push_message()` | Says or shows something | [Message delivery](./push-message) |
+| `self.finish()` | Builds an entry's return value: `return await self.finish(...)`. Without the `return` nothing happens | [`finish()` delivery modes](./push-message#finish-delivery-modes) |
+| `self.report_status()`, `self.run_update()`, `self.export_push()` | Status, progress and files | [Status, progress and files](#status-progress-and-files) |
+| `self.plugins` | Calls other plugins | [Call another plugin](#call-another-plugin) |
+| `self.bus` | Conversations, pushes, calls and frames | [Conversations](#conversations), [Message bus](#message-bus) |
+| `self.register_dynamic_entry()`, `unregister_dynamic_entry()`, `enable_entry()`, `disable_entry()`, `is_entry_enabled()`, `list_entries()` | Entries added while running | [Dynamic entries](./entries#dynamic-entries-register-at-runtime) |
+| `self.include_router()`, `exclude_router()`, `get_router()`, `list_routers()` | Routers | [Router](./router) |
+| `self.register_llm_tool()`, `unregister_llm_tool()`, both with `_async`, and `list_llm_tools()` | Tools added while running | [Register at run time](./tool-calling#register-at-run-time) |
+| `self.register_static_ui()`, `self.get_static_ui_config()` | Your own HTML page | [Register a static page](./static-ui#register-a-static-page) |
+| `self.service` | Your own web service | [Local HTTP service](./static-ui#local-http-service) |
+| `self.set_list_actions()`, `register_list_action()`, `clear_list_actions()`, `get_list_actions()` | Items in the plugin's menu | [Actions in the plugin menu](#actions-in-the-plugin-menu) |
+| `self.i18n` | Your translations | [Text in several languages](#text-in-several-languages) |
+| `self.system_info` | About N.E.K.O and Python | [System information](#system-information) |
+| `self.metadata` | Always `{}`. Use `await self.config.dump()` | |
+
+In your own `__init__`, call `super().__init__(ctx)` first. The members above exist only after it.
+
+## On `self.ctx`
+
+| Member | What it is | Explained in |
+| --- | --- | --- |
+| `self.ctx.models.get_client()` | Calls an AI model | [Call an AI model](./models) |
+| `self.ctx.images.upload()` | Uploads an image for a push | [Image upload](./push-message#image-upload-ctx-images-upload) |
+| `self.ctx.create_card()`, `get_card()`, `create_view()`, `get_view()` | Cards in the chat, views in the task window | [Chat cards and views](./chat-cards) |
+| `self.ctx.reply_tail` | Images after one of her replies | [Images after a reply](./reply-tail) |
+| `self.ctx.permissions` | What the user allowed | [Permissions](./permissions#read-the-state-at-run-time) |
+| `self.ctx.call_chain` | Which plugins led to this call | [Who called you](#who-called-you-ctx-call-chain) |
+| `self.ctx.query_memory()` | Memory as text | [Memory](#memory) |
+| `self.ctx.config_path` | Path of `plugin.toml` | |
+| `push_message`, `finish`, `run_update`, `export_push`, `bus`, `logger`, `plugin_id`, `metadata` | The same as on `self`. A [router](./router) uses them here | |
+
+The methods for configuration, plugin queries and system settings on `self.ctx` are the raw form of `self.config`, `self.plugins` and `self.system_info`. Use those instead.
+
+Use `self.ctx`, not the `ctx` argument of `__init__`. That is another object with other members. `self.ctx` has no name of the character and no run id: they come with the call, in [`_ctx`](./entries#what-your-entry-receives).
+
+## Results and errors
+
+Some calls return a result object, others raise. Check the table below before you use a call for the first time.
 
 ```python
-self.logger.info("Processing request: %s", request_id)
-timeout = await self.config.get_int("my_settings.timeout", default=30)
+result = await self.store.get("city")
+if isinstance(result, Err):
+    self.logger.warning("Reading failed: %s", result.error)
+    return result
+city = result.value
+
+city = unwrap(result)              # the value, or raises the error
+city = unwrap_or(result, "Kyoto")  # the value, or the default
 ```
 
-Logs appear in the Plugin Manager and are written to the host-managed log
-directory. The host owns log-file location and rotation. Runtime configuration
-updates use `await self.ctx.update_own_config(...)` or
-`await self.config.update(...)`; after updating, refresh any derived state in
-the same process.
+- `Ok` holds `.value`. `Err` holds `.error`, usually an `SdkError`.
+- `if result:` is always true, also for `Err`. Test with `isinstance(result, Err)` or `result.is_ok()`.
+- An `SdkError` has `.code` and `.details`. Both can be `None`. `TransportError` and `PermissionDeniedError` are kinds of `SdkError`, so `except SdkError` catches them too. `CardSubmissionError` is not.
+- Return your own errors with `return Err(SdkError("Which city?"))`. An entry that raises fails in the same way, with the text of the exception. See [Returning success and failure](./entries#returning-success-and-failure).
 
-Choose storage by data shape:
+### Which calls raise
 
-| Need | API |
+| Call | `await` | When it fails |
+| --- | --- | --- |
+| `self.plugins.*` | yes | Returns `Err` |
+| `self.store.*`, `self.db.session()`, `self.db.kv.*` | yes | Returns `Err` |
+| `execute()`, `commit()`, `rollback()` of a database session | yes | Raises `sqlite3.Error` |
+| `self.system_info.*` | yes | Returns `Err` |
+| `MemoryClient(self.ctx).search()`, `.get_persona()` | yes | Returns `Err` |
+| `MemoryTarget.*`, `MemorySubject.*` | no | Raises `ValueError` |
+| `self.config.*` | yes | Raises `SdkError` |
+| `self.ctx.models.get_client()` | yes | Raises `SdkError`. The call to the model raises `openai.APIError` |
+| `self.bus.conversations_v2.*`, and `start()` of its watcher | yes | Raises `RuntimeError` or `TimeoutError` |
+| `get()` of `self.bus.messages`, `events`, `lifecycle`, `frames`, `conversations` and `memory` | yes | Raises `RuntimeError` or `TimeoutError` |
+| `start()` of a bus watcher | **no** | Raises `RuntimeError` or `TimeoutError`. See [Watch for changes](#watch-for-changes) |
+| `self.ctx.query_memory()` | yes | Raises `RuntimeError` or `TimeoutError` |
+| `self.run_update()`, `self.export_push()` | yes | Raises `RuntimeError`, `TimeoutError`, or `ValueError` for data that is too big or does not fit |
+| `self.ctx.images.upload()` | yes | Raises `RuntimeError`, `TimeoutError`, `ValueError` for an image that is too big, or `OSError` for data that is not an image |
+| `self.ctx.create_card()`, `create_view()`, and `update()` and `close()` of the result | yes | Raises `CardSubmissionError` |
+| `self.push_message()` | **no** | Returns `{"submitted": False, "reason": ...}`. Never `await` it: that raises after the message was already sent |
+| `self.finish()` | yes | Raises `ValueError` when the data does not fit the [declared fields](./entries#controlling-what-the-ai-sees) |
+| `self.register_llm_tool_async()`, `unregister_llm_tool_async()` | yes | Returns a dict with `ok` and `error`. Raises only for wrong arguments and a name in use |
+| `self.shared_path()`, `self.shared_path_of()` | no | Raises `SdkError` |
+| `self.register_static_ui()` | no | Returns `False` |
+| `self.report_status()` | no | Only writes to the log |
+| `get_os_activity_snapshot()` | yes | Returns a snapshot without data |
+
+Wrong arguments can also raise `ValueError` or `TypeError`. `SdkError` and `CardSubmissionError` are `RuntimeError`s too. Many of these errors have a `code`. Read it with `getattr(error, "code", None)`.
+
+## Status, progress and files
+
+### `report_status(status)`
+
+Sets the status of the whole plugin. Other plugins see it in `self.plugins.list()`.
+
+```python
+self.report_status({"status": "syncing", "files": 12})
+```
+
+Each call replaces the whole dict. Always include a `status` text. Without it, others see `unknown`.
+
+### `run_update(...)`
+
+Reports the progress of the current run. A run is one call of an entry that N.E.K.O keeps a record of. The user sees it in **Developer center > Runs**.
+
+```python
+for index, page in enumerate(pages, start=1):
+    await self.run_update(progress=index / len(pages), step=index, step_total=len(pages))
+    await self._import_page(page)
+```
+
+| Argument (all optional) | Limit |
 | --- | --- |
-| Small key-value state | `self.store` after enabling `[plugin.store]` |
-| Structured SQLite data | `self.db` after enabling `[plugin.database]` |
-| Arbitrary persistent files | `self.data_path(...)` |
-| Rebuildable files | `self.cache_path(...)` |
-| Files other plugins may read | `self.shared_path(...)` |
-| Files another plugin published | `self.shared_path_of("<plugin_id>", ...)` after declaring it in `[plugin.shared]` |
+| `progress` | A fraction from `0.0` to `1.0`. `50` is refused |
+| `step`, `step_total` | Whole numbers. `step` must not be above `step_total` |
+| `stage` | 128 characters |
+| `message` | 512 characters |
+| `eta_seconds` | Not negative |
+| `metrics` | A dict |
+| `run_id` | The current run |
+| `timeout` | `5.0` seconds |
+
+Returns a dict with `ok`, `applied`, `run_id`, `status` and `updated_at`.
+
+Not every call is a run. `run_update()` and `export_push()` depend on how the entry was started:
+
+| Your code was started by | They |
+| --- | --- |
+| The Agent, the plugin manager, the [chat toolbar](./decorators#quick-action), or [your own HTML page](./static-ui#call-your-plugin-from-the-page) | Work |
+| A [panel](./hosted-ui) or a button on a [card](./chat-cards) | Raise `RuntimeError` ("run not found") |
+| A timer, a lifecycle handler, a chat tool, or another plugin | Raise `RuntimeError` ("run_id is required") |
+
+If an entry can be started in several ways, catch the error and go on without the progress.
+
+### `export_push(...)`
+
+Attaches a text, JSON data or a file to the current run. The user finds it in the output of the run. The Agent does not read it: what she should know belongs in the entry's return value.
 
 ```python
-from plugin.sdk.plugin import unwrap
-
-unwrap(await self.store.set("last_query", "weather"))
-
-async with unwrap(await self.db.session()) as session:
-    await session.execute(
-        "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, title TEXT)"
-    )
-    await session.commit()
-```
-
-For translated plugin text, configure `[plugin.i18n]`, add locale JSON files,
-and use `self.i18n.t(...)`:
-
-```python
-message = self.i18n.t("greeting", name="Alice")
-```
-
-`self.i18n.t(...)` does not follow the user's language: without `locale=` it
-looks up the plugin's `default_locale`, then its base language (for example `fr` for `fr-CA`), then `en`, then falls back to the
-`default` argument or the key. For user-facing strings that the host
-registers (plugin and entry names, descriptions, schema labels, UI action
-labels), use `tr("key", default="...")`, which the host resolves for each
-user's locale.
-
-### Methods
-
-#### `report_status(status: dict) -> None`
-
-Report plugin status to the host process.
-
-```python
-self.report_status({
-    "status": "processing",
-    "progress": 50,
-    "message": "Halfway done..."
-})
-```
-
-#### `push_message(**kwargs) -> PushMessageResult`
-
-Push a message to the host system with the v2 schema: `visibility` controls rendering in the user's chat or HUD, `ai_behavior` independently controls whether the model reads the message or responds, and `parts` carries text, images, and `ui_action`s.
-
-```python
-result = self.push_message(
-    source="my_feature",
-    visibility=["chat"],       # [], ["chat"], ["hud"], or both
-    ai_behavior="blind",       # "respond", "read", or "blind"
-    parts=[{"type": "text", "text": "Task complete"}],
-    priority=5,
+await self.export_push(
+    export_type="text", text=report, label="Report", delivery="silent"
 )
-if not result["submitted"]:
-    self.logger.warning("push failed: %s", result.get("reason"))
-```
-
-The return value reports only local submission (`submitted` / `reason`). For the full axis semantics, `parts` types, payload and image size limits, `ctx.images.upload()`, and v1 field migration, see [Message Delivery](./push-message).
-
-#### `data_path(*parts) -> Path`
-
-Get a path under the plugin's `data/` directory.
-
-```python
-db_path = self.data_path("records.db")
-# → <storage-root>/plugins/<plugin_id>/data/records.db
-```
-
-#### `cache_path(*parts) -> Path`
-
-Get a path under the plugin's disposable cache directory.
-
-```python
-preview_path = self.cache_path("preview.png")
-# → <storage-root>/plugins/<plugin_id>/cache/preview.png
-```
-
-#### `shared_path(*parts) -> Path`
-
-Get a path under the directory this plugin publishes for other plugins to read. The directory is not created for you, and it is kept when the plugin is removed. The directory is named after the plugin id; characters other than lower-case letters, digits, `_` and `-` are escaped in the name, so always take the path from this method.
-
-```python
-cities = self.shared_path("cities.json")
-# → <storage-root>/plugin_shared/<plugin_id>/cities.json
-cities.parent.mkdir(parents=True, exist_ok=True)
-```
-
-#### `shared_path_of(plugin_id, *parts) -> Path`
-
-Get a path under another plugin's shared directory, for reading. That plugin's id must be listed under `[plugin.shared] reads` in `plugin.toml`; otherwise `ValidationError` is raised (`code="shared_not_declared"`). A path that would leave the shared directory is refused as well (`code="shared_bad_path"`).
-
-```python
-cities = self.shared_path_of("weather", "cities.json")
-# → <storage-root>/plugin_shared/weather/cities.json
-```
-
-This is an agreement between plugins, not a security boundary: plugins are not sandboxed from each other. Treat the files as read-only.
-
-#### `register_dynamic_entry(entry_id, handler, ...) -> bool`
-
-Register an entry point at runtime (not via decorator).
-
-```python
-async def greet(name: str = "World", **_):
-    return Ok({"msg": f"Hi {name}"})
-
-self.register_dynamic_entry(
-    entry_id="dynamic_greet",
-    handler=greet,
-    name="Dynamic Greet",
-    description="A dynamically registered greeting",
+await self.export_push(
+    export_type="binary", binary_data=png, mime="image/png", label="Chart", delivery="silent"
 )
 ```
 
-The handler must be an `async def` function: registration accepts any callable, but calling an entry whose handler is not a coroutine function fails with `Entry must be 'async def'`.
+Always pass `delivery="silent"`. Without it, the call raises `ValueError` in every entry that declares `llm_result_fields`, unless you export JSON with all these fields.
 
-#### `unregister_dynamic_entry(entry_id) -> bool`
+| `export_type` | Required argument |
+| --- | --- |
+| `"text"` | `text` |
+| `"json"` | `json_data` |
+| `"url"` | `url` |
+| `"binary"` | `binary_data`, at most 256 KiB. Add `mime` |
+| `"binary_url"` | `binary_url`. Add `mime` |
 
-Remove a dynamically registered entry.
+Optional: `label`, `description`, `metadata`, `run_id`, `timeout=5.0`. Returns `{"export_item_id": ...}`. It works in the same calls as [`run_update()`](#run-update).
 
-#### `list_entries(include_disabled=False) -> list[dict]`
-
-List all entry points (static + dynamic).
-
-#### `enable_entry(entry_id) / disable_entry(entry_id) -> bool`
-
-Enable or disable a dynamic entry at runtime.
-
-#### `register_static_ui(directory, *, index_file, cache_control) -> bool`
-
-Register a static web UI directory for this plugin.
+## Call another plugin
 
 ```python
-self.register_static_ui("static")  # serves <plugin_dir>/static/index.html
+result = await self.plugins.call_entry("weather:forecast", {"city": "Kyoto"}, timeout=20)
+if isinstance(result, Err):
+    self.logger.warning("Weather call failed: %s", result.error.code)
+    return Err(SdkError("The weather plugin did not answer"))
+forecast = result.value
 ```
 
-#### `include_router(router, *, prefix) -> None`
+All methods are `async` and return a [`Result`](#results-and-errors).
 
-Mount a `PluginRouter` to organize a large or feature-split normal plugin.
+| Method | `Ok` value |
+| --- | --- |
+| `call_entry("plugin:entry", params=None, timeout=10.0)` | What the entry returned |
+| `call_entry_json("plugin:entry", args=None, timeout=10.0)` | The same, but `Err` if it is something else than a dict or `None` |
+| `call_event("plugin:event_type:event_id", params=None, timeout=10.0)`, `call_event_json(...)` | The same for a [custom event](./decorators#custom-event) |
+| `call(plugin_id=, event_type=, event_id=, params=None, timeout=10.0)` | The same, with the three parts given one by one |
+| `list(enabled=None, timeout=5.0)` | A list of dicts: `plugin_id`, `name`, `description`, `version`, `sdk_version`, `status`, `enabled`. With `enabled=True` or `False`, only those plugins |
+| `list_ids(enabled=None, timeout=5.0)` | The same as a list of ids |
+| `get(plugin_id, timeout=5.0)` | The dict of one plugin, or `None` |
+| `exists(plugin_id, timeout=5.0)` | `True` when the plugin is installed. It may still be disabled |
+| `require(plugin_id, timeout=5.0)` | The dict, or `Err` when the plugin is not installed |
+| `require_enabled(plugin_id, timeout=5.0)` | The same, and also `Err` when the plugin is disabled |
 
-Also list every router class in the plugin class attribute `__routers__`: the host's static entry scan only reads that list (see [PluginRouter](./router)). Do not combine a router class listed there with `prefix`: the listed ID would not be callable (see [Prefixed Routers](./router#prefixed-routers)). Related methods are `exclude_router(router_or_name) -> bool`, `get_router(name)`, and `list_routers()`. A Router cannot be the manifest `[plugin].entry`. `on_mount` / `on_unmount` are never called by the host; do not override them.
+Pass `timeout` by name.
 
-#### Hosted/static UI and list actions
+- **The value.** If the other entry returns `Ok(data)`, you get `data`. If it returns `self.finish(data=...)`, you get the whole envelope, and the data is in `result.value["data"]`.
+- **The time.** A call takes at most 60 seconds, whatever you pass. Inside an entry it also ends when your own entry runs out of time. For longer work, let the other entry return at once and report later.
+- **Standby.** A plugin that [starts on demand](./runtime-model#start-on-demand) is started by the call.
+- **Enabled does not mean running.** `status` tells whether the plugin runs at the moment. It can change before your call arrives, so handle the error of the call in any case.
 
-Hosted TSX uses the exported `ui` namespace plus manifest surfaces; see [Hosted UI](./hosted-ui). Legacy static UI uses `register_static_ui(...)`. List-row actions are managed with `set_list_actions(...)`, `register_list_action(...)`, `clear_list_actions()`, and `get_list_actions()`.
-
-#### LLM tool methods
-
-`register_llm_tool(...)`, `unregister_llm_tool(name)`, and `list_llm_tools()` are the imperative counterparts to `@llm_tool`. They register conversation-time tools, not user-plugin Agent entries. The sync calls are fire-and-forget; `await register_llm_tool_async(...)` and `await unregister_llm_tool_async(name)` return what `main_server` actually answered (`ok`, per-role results, `error`) and keep the plugin's local registration in step with it. See [LLM Tool Calling](./tool-calling).
-
-#### `run_update(**kwargs) -> object` (async)
-
-Send an update to the host during long-running operations.
-
-#### `export_push(**kwargs) -> object` (async)
-
-Push export data to the host.
-
-#### `finish(**kwargs) -> Any` (async)
-
-Signal task completion to the host.
-
-### Reply Control
-
-`finish()` takes a `delivery` argument (`"proactive"` by default, `"passive"`, or `"silent"`) that controls whether the result enters the main AI's context and whether the character speaks immediately. `reply=True/False` is the deprecated boolean alias. `delivery` takes effect when the Agent calls the entry directly. When a task agent calls the entry, the result goes back to the task agent, and how the user is told follows the task's own setting.
-
-```python
-# Normal: character will announce the result
-return await self.finish(data={"summary": "Done"})
-
-# Silent: result is recorded but character stays quiet
-return await self.finish(data={"summary": "Done"}, delivery="silent")
-```
-
-For the three modes, `result_kind` result semantics, and the `{MASTER_NAME}` / `{LANLAN_NAME}` role placeholders, see [Message Delivery](./push-message).
-
-### LLM Result Field Filtering
-
-Use `llm_result_fields` on `@plugin_entry` (static entries) or `register_dynamic_entry()` (dynamic entries) to control which fields of the result a model can see: the main LLM when the entry is called directly, or the task agent that called it. Fields not listed are excluded from the prompt but remain in the run's result. See "How the Agent calls an entry" in [Entries](./entries) for what is shown when an entry declares no fields.
-
-```python
-# Static entry
-@plugin_entry(llm_result_fields=["summary"])
-async def search(self, query: str):
-    return await self.finish(data={"summary": "3 results", "raw_results": [...]})
-
-# Dynamic entry
-self.register_dynamic_entry(
-    entry_id="my-tool",
-    handler=handler,
-    llm_result_fields=["summary"],
-)
-```
-
-### Output Contract
-
-`output_schema` on `@plugin_entry` or `register_dynamic_entry()` declares the JSON Schema of the return value. Symmetric with inputs: a static entry whose return annotation is a Pydantic model gets it inferred and its returned data is validated by the model at runtime (like `params`); an explicit `output_schema` mapping, including every dynamic entry's, is published only (like `input_schema`). A mismatch is a rate-limited warning in the plugin log by default; with `strict_output=True` the call fails with `PLUGIN_OUTPUT_SCHEMA_VIOLATION`. Logs and errors carry field paths and error types only. See [Output contract](./entries#output-contract).
-
-```python
-self.register_dynamic_entry(
-    entry_id="my-tool-described",
-    handler=handler,
-    output_schema={"type": "object", "required": ["summary"]},  # published, not checked
-)
-```
-
----
-
-## Result Types: Ok / Err
-
-The SDK uses Rust-inspired Result types for error handling instead of exceptions.
-
-```python
-from plugin.sdk.plugin import Ok, Err, unwrap, unwrap_or
-
-# Returning success
-return Ok({"data": result})
-
-# Returning error
-return Err(SdkError("something went wrong"))
-
-# Consuming results
-result = await self.plugins.call_entry("other:do_stuff")
-if isinstance(result, Ok):
-    data = result.value
-else:
-    error = result.error
-    self.logger.error(f"Call failed: {error}")
-
-# Helper functions
-value = unwrap(result)           # raises if Err
-value = unwrap_or(result, None)  # returns default if Err
-```
-
----
-
-## Plugins (Cross-Plugin Calls)
-
-Access via `self.plugins`.
-
-```python
-# List all plugins
-result = await self.plugins.list()
-
-# List only enabled plugins
-result = await self.plugins.list(enabled=True)
-
-# Get plugin IDs
-result = await self.plugins.list_ids()
-
-# Check if a plugin exists
-result = await self.plugins.exists("other_plugin")
-
-# Call another plugin's entry point
-result = await self.plugins.call_entry("other_plugin:do_work", {"key": "value"})
-
-# Call and ensure JSON object response
-result = await self.plugins.call_entry_json("other_plugin:get_data")
-
-# Require a plugin to be present and enabled
-result = await self.plugins.require_enabled("dependency_plugin")
-```
-
-All methods return `Result` types — check with `isinstance(result, Ok)` before using `.value`.
+| `result.error.code` | Meaning |
+| --- | --- |
+| `PLUGIN_NOT_FOUND` | The plugin is not installed, or it is switched off |
+| `PLUGIN_NOT_READY`, `PLUGIN_UNAVAILABLE` | It has crashed, it is just going to sleep, or it stopped during the call. Try again later |
+| `PLUGIN_EXECUTION_FAILED` | The entry returned `Err`, raised, or does not exist. The text is in the message. A `code` that the other plugin set is not passed on |
+| `PLUGIN_OUTPUT_SCHEMA_VIOLATION` | The result broke the [output contract](./entries#output-contract) |
+| `DEADLINE_EXCEEDED` | Out of time |
+| `BUSY` | Too many calls at once |
+| `CALL_DEPTH_EXCEEDED` | More than 16 calls from plugin to plugin inside each other. Usually plugins that call each other in a circle |
+| `PLUGIN_PERMISSION_DENIED` | The user refused a [permission](./permissions#handle-a-refusal) |
+| `None` | Your call is wrong: the reference does not have the form `plugin:entry`, `timeout` is not above 0, or a `_json` call got something else than a dict |
+| Any other code | The call did not get through |
 
 ### Who called you: `ctx.call_chain`
 
-`self.ctx.call_chain` is a read-only view of how the current invocation was reached. The host builds it from its own records; you only read it, and nothing you change in it affects the host.
-
 ```python
 chain = self.ctx.call_chain
-chain.callers        # plugin ids that led here, root first; () when the host called you directly
+chain.callers        # ids of the plugins that led here, the first one first. () if there is none
 chain.origin.kind    # "run", "chat_tool", "chat_hook", "ui_action", "plugin_self" or "system"
-chain.origin.ref     # an id such as the run id; never message text
-chain.hops           # each step as (plugin_id, event_type, event_id)
-chain.rights         # permissions every plugin on the chain has been approved for
-chain.rights_known   # False when the host did not say (see below)
-chain.allows("plugin_sdk.main_agent.memory:read")
+chain.origin.ref     # an id such as the run id, or None
+chain.depth          # number of steps before you
+for hop in chain.hops:  # every step. The last one is your plugin
+    self.logger.info("%s %s", hop.plugin_id, hop.event_id)
 ```
 
-- It is never `None`. Outside an invocation (a timer, a background task still running after your entry returned), it is a chain holding only your plugin, with `rights_known=False`.
-- `rights` holds permission ids such as `plugin_sdk.main_agent.memory:read`. For one release it also holds the earlier names (`memory.read`, `conversations.read`, `messages.push`), and `allows()` accepts either form.
-- `allows()` is advisory. It answers `False` whenever the rights are unknown, so "not allowed" and "do not know" both read `False`; check `rights_known` to tell them apart. The host decides every use on its own: a `False` here does not mean the host will refuse, and a `True` is a snapshot taken when the call was delivered.
-- Work you hand to a bare `threading.Thread`, a thread pool of your own, or `loop.run_in_executor` with an executor of your own loses the invocation context, so the host sees those requests as your plugin acting on its own. `asyncio.to_thread` keeps it; for a thread of your own, run the work under `contextvars.copy_context().run(...)`.
-- `loop.run_in_executor(None, ...)` keeps it too, but only on the event loop the plugin runtime runs your code on: the runtime sets that loop's default executor to one that copies the context. On an event loop you create yourself, or after you replace the default executor, it loses the context. `neko-plugin check` cannot tell which loop a `run_in_executor(None, ...)` call runs on, so it does not list that call as a blind spot; it lists `asyncio.new_event_loop`, `asyncio.Runner` and `set_default_executor` instead. Other ways of getting a loop of your own, such as calling `asyncio.run` from your code, are not listed.
-- This is separate from the older in-process helpers in `plugin.sdk.shared.runtime.call_chain`, which only track calls inside one plugin process.
+- It is never `None`. Outside a call, for example in a timer, it holds only your plugin.
+- `chain.allows("plugin_sdk.main_agent.memory:read")` says whether every plugin on the chain has this [permission](./permissions). It is a hint, not a decision. It is also `False` when nothing is known, and then `chain.rights_known` is `False`.
+- `asyncio.to_thread` keeps the chain. A thread or an executor of your own loses it, and your requests then count as made by your plugin alone. To keep it, call `context = contextvars.copy_context()` in the entry and start the thread with `threading.Thread(target=context.run, args=(work,))`.
+- The chain ends with the call. A background task that goes on after the entry has returned sees only your plugin.
 
-The host records cross-plugin calls and capability use for audit (identifiers and capability names only, never arguments, results or message text). Design: [`docs/design/plugin-call-chain.md`](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/design/plugin-call-chain.md).
+## Memory
 
----
+Memory is the user's private data. Declare `plugin_sdk.main_agent.memory:read` in [`[permissions]`](./permissions), and never log what you read.
 
-## PluginStore (Persistent Storage)
+| You want | Use |
+| --- | --- |
+| What she remembers about a topic, as a list | `MemoryClient(self.ctx).search()` |
+| The same as ready text for a prompt | `self.ctx.query_memory()` |
+| What the user said in the last hour | `self.bus.memory.get()` |
 
-Access via `self.store` (the host pre-builds and injects it at plugin construction time — you do not instantiate `PluginStore` yourself). It is disabled unless `plugin.toml` has `[plugin.store]` with `enabled = true`; while disabled, `set()` stores nothing and `get()` returns the default.
-
-All `PluginStore` methods return a `Result`; unwrap with `unwrap_or(...)`.
+```toml
+# plugin.toml
+[permissions.ask]
+"plugin_sdk.main_agent.memory:read" = { reason = "Look up what you told her before" }
+```
 
 ```python
-unwrap_or(await self.store.set("key", {"count": 42}), None)
-value = unwrap_or(await self.store.get("key"), None)  # → {"count": 42}
+from plugin.sdk.plugin import (
+    Err,
+    MemoryClient,
+    MemoryTarget,
+    NekoPluginBase,
+    Ok,
+    SdkError,
+    neko_plugin,
+    plugin_entry,
+)
+
+
+@neko_plugin
+class RecallPlugin(NekoPluginBase):
+    @plugin_entry(
+        id="recall",
+        description="Look up what the character remembers about a topic.",
+        llm_result_fields=["memories"],
+    )
+    async def recall(self, topic: str, _ctx: dict | None = None, **_):
+        character = (_ctx or {}).get("lanlan_name")
+        if not character:
+            return Err(SdkError("Only works when the character asks"))
+        found = await MemoryClient(self.ctx).search(
+            target=MemoryTarget.private(character),
+            query=topic,
+        )
+        if isinstance(found, Err):
+            return found
+        memories = "\n".join(hit.text for hit in found.value.items)
+        return Ok({"memories": memories or "Nothing found."})
 ```
 
----
+### `MemoryClient`
 
-## SystemInfo
+`await search(*, target, query=None, time=None, language=None, budget_ms=None, timeout=5.0)`
 
-Access via `self.system_info`. These methods all return a `Result`; unwrap with `unwrap_or(...)`.
+- Give `query`, `time` or both. `time` is a year, month, day or hour, or a range: `"2026"`, `"2026-05"`, `"2026-05-01"`, `"2026-05-01T14"`, `"2026-05-01/2026-05-07"`. If it cannot be read, only `query` counts. Without a `query` you then get an empty list.
+- `budget_ms` limits the time of the search. When it is used up, only a keyword search answers.
+- `language` is a code such as `"en"`. Without it, the language of the character is used.
+- `Ok` holds a `MemorySearchResult` with `items`, `candidates_total` and `elapsed_ms`. Each item is a `MemoryHit` with `id`, `text`, `kind`, `entity`, `subject`, `retrieval_score`, `created_at`, `event_start_at` and `event_end_at`.
+
+`await get_persona(*, target, timeout=5.0)`
+
+- `Ok` holds a `MemoryPersona`: `sections`, each with `entity` and `entries`. An entry has `id`, `text`, `source`, `protected` and `suppressed`.
+- Only for a private target.
+
+| Target | Memory of |
+| --- | --- |
+| `MemoryTarget.private(character)` | The character and the user |
+| `MemoryTarget.scoped(character, [subject, ...])` | One to eight subjects from group chats: `MemorySubject.group_chat(platform, conversation_id)`, `MemorySubject.participant(platform, actor_id)`, `MemorySubject.group_participant(platform, conversation_id, actor_id)` |
+
+| `error.code` | Meaning |
+| --- | --- |
+| `INVALID_ARGUMENT` | A wrong argument, or neither `query` nor `time` |
+| `CAPABILITY_UNAVAILABLE` | Not possible, for example the persona of a group |
+| `MEMORY_NOT_READY`, `MEMORY_UNAVAILABLE` | Memory is still starting, or not running |
+| `MEMORY_TIMEOUT` | Out of time |
+| `BUSY` | Too many memory requests at once |
+| `PLUGIN_PERMISSION_DENIED` | The user refused. See [Handle a refusal](./permissions#handle-a-refusal) |
+| `MEMORY_REQUEST_TOO_LARGE`, `MEMORY_RESPONSE_TOO_LARGE` | Over 1 MiB |
+| Other codes with `MEMORY_` | Reading failed |
+
+### `query_memory`
 
 ```python
-config = unwrap_or(await self.system_info.get_system_config(), {})
-settings = unwrap_or(await self.system_info.get_server_settings(), {})
-python_env = unwrap_or(await self.system_info.get_python_env(), {})
+answer = await self.ctx.query_memory(character, "favorite food", timeout=5.0)
+text = answer["result"]
 ```
 
----
+The first argument is the name of the character, although the SDK calls it `bucket_id`. `text` is a numbered list in the language of the character's prompt, or `""` when nothing fits. Errors have a `code` such as `MEMORY_QUERY_NOT_READY` or `MEMORY_QUERY_UNAVAILABLE`.
 
-## PluginContext (ctx)
-
-The `ctx` object is injected by the host at construction time.
-
-| Property | Type | Description |
-|----------|------|-------------|
-| `ctx.plugin_id` | `str` | Plugin identifier |
-| `ctx.config_path` | `Path` | Path to `plugin.toml` |
-| `ctx.logger` | `Logger` | Logger instance |
-| `ctx.bus` | `SdkBusContext` | Read/watch facade over host state |
-| `ctx.metadata` | `dict` | The `ctx` passed to `__init__` has no `metadata` attribute (reading it raises `AttributeError`); the wrapped `self.ctx.metadata` returns `{}`. Use `await self.config.dump()` for configuration |
-
-### Bus and memory
-
-Inside async entries, await `get()` before applying the local list operations:
+### Recent words of the user
 
 ```python
-events = await self.bus.events.get(plugin_id=self.plugin_id, max_count=50)
-recent = events.filter(priority_min=1).sort(by="timestamp", reverse=True).limit(20)
-
-records = await self.bus.memory.get(bucket_id="default", limit=20)
+records = await self.bus.memory.get(bucket_id=character, limit=20)
+words = [record.payload["content"] for record in records]
 ```
 
-The list surface is `filter` / `where`, `sort`, `limit`, and `watch`. Callable `filter(predicate)`, `where(predicate)`, and `sort(key=...)` are local-only; replayable watcher chains must use structured `filter(field=value, ...)` and `sort(by=...)`. Only `messages`, `events`, and `lifecycle` support `watch()`; `conversations`, `memory`, and `frames` are read-only snapshots. Watcher subscriptions accept only `add`, `del`, or `change`.
+- `bucket_id` is the name of a character, or `"default"` for all of them.
+- Each holds the last 200 inputs of the past hour, typed and spoken. You get the newest `limit` of them, the newest one last. Nothing is kept when N.E.K.O closes.
+- A record has only `payload`, a dict with `content`, `lanlan` (the character), `is_voice`, `_ts` (Unix time), `event_id`, `type` and `source`.
 
-These stores are shared, and reading them is not gated per plugin: any enabled plugin can read `conversations` and `frames`, including turns and pictures that came from the user or from another plugin. Nothing here widens what the host already sent to the model — a frame the session never sent never appears — but it does widen who can see it, from the model provider to every plugin the user has enabled. Treat installing a plugin as granting it that visibility, and say so in your own plugin's description if you read these.
+This is not her long-term memory. To react to new messages, use [Conversations](#conversations).
 
-`bus.memory` contains a bounded, in-memory window of recent user-utterance events (one-hour TTL); it is separate from the character's persistent facts, reflections, and persona. `ctx.query_memory(...)` runs the same hybrid recall as the built-in `recall_memory` tool over the character's private memory and returns `{"result": text}`, where `text` is a numbered, token-budgeted block of hits rendered in the character's prompt language, or an empty string when nothing relevant was found.
+## Conversations
+
+`self.bus.conversations_v2` reads what is said, and tells you when something new is said. Declare `plugin_sdk.main_agent.conversations:read`. A watcher runs while the user is not using your plugin, so it needs `background = true`:
+
+```toml
+[permissions.ask."plugin_sdk.main_agent.conversations:read"]
+reason = "Count how many messages you send"
+background = true
+background_reason = "Messages arrive while you chat, not while you use the plugin"
+```
+
+```python
+from plugin.sdk.plugin import NekoPluginBase, Ok, lifecycle, neko_plugin, plugin_entry
+
+
+@neko_plugin
+class MessageCounterPlugin(NekoPluginBase):
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        self.count = 0
+        self._watcher = None
+
+    @lifecycle(id="startup")
+    async def startup(self, **_):
+        watcher = self.bus.conversations_v2.watch(role="user")
+
+        @watcher.subscribe(on="record")
+        async def on_message(message):
+            self.count += 1
+
+        await watcher.start()
+        self._watcher = watcher
+
+    @lifecycle(id="shutdown")
+    async def shutdown(self, **_):
+        if self._watcher is not None:
+            await self._watcher.stop()
+
+    @plugin_entry(
+        id="message_count",
+        description="Tell how many messages the user has sent since the plugin started.",
+        llm_result_fields=["count"],
+    )
+    async def message_count(self, **_):
+        return Ok({"count": self.count})
+```
+
+### Read messages
+
+Only messages since N.E.K.O was started are there.
+
+| Method | Returns |
+| --- | --- |
+| `await get(*, character=None, role=None, kind=None, input_source=None, origin_kind=None, max_count=50, order="asc", since_ts=None, timeout=5.0)` | A list of `ConversationMessage`, at most 1000. `order="desc"` puts the newest first |
+| `await get_message(message_id, *, timeout=5.0)` | One message, or `None` |
+| `await get_reply(reply_id, *, timeout=5.0)` | A `ReplyDetail`, or `None`. Kept for about 10 minutes |
+| `await get_interaction(input_id, *, timeout=5.0)` | An `InteractionDetail` with `input` and `replies`: one input of the user and the replies to it. Or `None`. Kept for about 10 minutes |
+
+A `ConversationMessage` has these fields:
+
+| Field | Value |
+| --- | --- |
+| `id` | Id of the message |
+| `character` | Name of the character |
+| `role` | `"user"`, `"assistant"`, `"instruction"` (a hidden text that made her speak) or `"unknown"` |
+| `kind` | For example `"user_message"`, `"assistant_message"`, `"proactive_reply"`, `"proactive_instruction"` |
+| `text` | The text, or `None` |
+| `input_source` | `"text"` or `"voice"` for the user, otherwise `"unknown"` |
+| `input_id`, `reply_id` | Connect an input and its reply. Can be `None` |
+| `origin` | Where a reply came from: `kind`, `is_proactive`, `plugin_id`, `task_id`. Or `None` |
+| `observed_at`, `occurred_at` | Unix time in seconds. `occurred_at` can be `None` |
+
+### Follow new messages
+
+`watch(*, character=None, role=None, kind=None, input_source=None, origin_kind=None, view_limit=None)` returns a watcher. Add the callbacks first, then `await watcher.start()`. End with `await watcher.stop()`.
+
+| `subscribe(on=...)` | When | The callback gets |
+| --- | --- | --- |
+| `"record"` | A new message | `ConversationMessage` |
+| `"message.updated"` | A message was corrected | `ConversationMessage` |
+| `"change"` | Once at the start, then whenever the latest messages change (`view_limit`, 50 by default) | `ConversationChange` with `current`, `added`, `updated`, `removed`, and `reason`: `"initial"` or `"update"` |
+| `"input.submitted"` | The user sent something. She has not answered yet | `InputSubmittedEvent`. Its `submission` has `id`, `character`, `text`, `input_source`, `observed_at` |
+| `"reply.started"`, `"reply.updated"`, `"reply.closed"` | Her reply begins, changes, ends | `ReplyEvent`. Its `reply` is a `ReplyDetail` with `id`, `input_id`, `text`, `text_state`, `close_reason`, `playbacks` and more |
+| `"playback.started"`, `"playback.stopped"` | Her voice begins, ends | `PlaybackDetail` with `reply_id`, `state`, `stop_reason` and more |
+
+- A callback can be `def` or `async def`. An exception in it goes to the log and does not end the watcher.
+- One callback handles its events one after another. If it is too slow, the oldest waiting events are dropped. `watcher.dropped` counts them.
+- `subscribe()` after `start()` raises `RuntimeError`. A filter that does not fit the event raises `ValueError`, for example `role="user"` with `"reply.started"`.
+- A plugin that is stopped or frozen hears nothing.
+
+## Message bus
+
+`self.bus` also shows what other parts of N.E.K.O do. You can read and watch it. To send something, use [`push_message`](./push-message) or [call a plugin](#call-another-plugin).
+
+| `self.bus.` | Holds | Fields of a record besides `type`, `timestamp` and `plugin_id` |
+| --- | --- | --- |
+| `messages` | What plugins sent with `push_message` | `content` (the text parts, or `None`), `source`, `priority`, `metadata`, `message_id` |
+| `events` | Calls of entries by the Agent, the plugin manager, the chat toolbar or an HTML page. Calls by a panel or another plugin are missing. `type` is `"plugin_triggered"` | `entry_id`, `args`, `event_id` |
+| `lifecycle` | Plugins that start and stop. `type` is for example `"plugin_started"`, `"plugin_stopped"`, `"plugin_idle_frozen"` or `"plugin_deleted"` | `lifecycle_id`, `detail` (a dict with more about some events, else `None`) |
+| `frames` | The last pictures that were sent to the AI model | See [Frames](#frames) |
+| `conversations` | An older form of [conversations](#conversations) | Use `conversations_v2` |
+
+```python
+records = await self.bus.lifecycle.get(max_count=50)
+started = records.filter(type="plugin_started").sort(by="timestamp", reverse=True).limit(10)
+names = [record.plugin_id for record in started]
+```
+
+`await get(plugin_id=None, max_count=50, since_ts=None, timeout=5.0)` returns a list with the newest records, at most 1000. Their order depends on the arguments, so use `sort()` when it matters. Nothing is kept when N.E.K.O closes. You can use these on the list:
+
+- `filter(type=..., plugin_id=..., source=..., kind=..., priority_min=..., since_ts=..., until_ts=...)`. Times are Unix times in seconds. Add `_re` to one of the first four for a regular expression, for example `type_re="^plugin_st"`. `content_re` searches the content.
+- `filter(function)` or `where(function)` for any other condition
+- `sort(by="timestamp", reverse=True)`, `limit(10)`, `count()`, `dump()`, `for record in records`, `records[0]`
+
+`messages`, `events`, `lifecycle` and `frames` need no permission, and any plugin can read them. They can hold private content. If your plugin reads them, say so in its description.
+
+### Watch for changes
+
+Only `messages`, `events` and `lifecycle` can be watched.
+
+```python
+import asyncio
+
+from plugin.sdk.plugin import NekoPluginBase, Ok, lifecycle, neko_plugin, plugin_entry
+
+
+@neko_plugin
+class StartLogPlugin(NekoPluginBase):
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        self.started = []
+        self._watcher = None
+
+    @lifecycle(id="startup")
+    async def startup(self, **_):
+        records = await self.bus.lifecycle.get(max_count=50)
+        watcher = records.filter(type="plugin_started").watch()
+
+        @watcher.subscribe(on="add")
+        def on_started(delta):
+            self.started.extend(record.plugin_id for record in delta.added)
+
+        await asyncio.to_thread(watcher.start)
+        self._watcher = watcher
+
+    @lifecycle(id="shutdown")
+    async def shutdown(self, **_):
+        if self._watcher is not None:
+            await asyncio.to_thread(self._watcher.stop)
+
+    @plugin_entry(
+        id="started_plugins",
+        description="List the plugins that started after this one.",
+        llm_result_fields=["plugins"],
+    )
+    async def started_plugins(self, **_):
+        return Ok({"plugins": ", ".join(self.started) or "none"})
+```
+
+- **`start()` and `stop()` are blocking calls.** Always run them with `asyncio.to_thread`. Called directly in an `async def`, `start()` raises `RuntimeError`.
+- Build the list with `get()`, `filter()` with the arguments above, `sort(by=...)` and `limit()` only. After `filter(function)`, `where(...)` or `sort(key=...)`, `watch()` raises `TypeError`.
+- `on` is `"add"`, `"del"` or `"change"`. `"change"` means either of the two.
+- The callback must be a plain function. An `async def` is never awaited. The callback runs on the event loop, so keep it short. An exception in it is lost without a log line.
+- `delta.added` holds the new records, `delta.current` the whole list.
 
 ### Frames
 
-`bus.frames` holds the last few frames the host already pushed to the model provider — exactly the bytes the provider received.
+`self.bus.frames` holds the last few pictures that the AI model received, 4 by default. You cannot ask for a new one.
 
 ```python
 frames = await self.bus.frames.get(max_count=4)
 latest = frames.sort(by="timestamp", reverse=True).limit(1)
 ```
 
-A plugin cannot ask for a capture. A frame the session's own throttle or delivery-mode fence dropped was never sent to the provider, so it never appears here.
+| Field | Value |
+| --- | --- |
+| `frame_id` | Id. Use it to skip frames you have seen |
+| `image_base64`, `mime` | The picture, usually JPEG |
+| `source` | `screen`, `camera`, `user`, `plugin`, `callback`, `proactive` or `unknown` |
+| `captured_at` | Unix time in seconds |
+| `lanlan_name`, `turn_id`, `generation` | The character, and where in the conversation it was sent |
+| `metadata` | `{"tool_name": ...}` for a picture that a tool returned |
 
-**This is not a log and not a queue.** Frames are dropped by design at four points: the message-plane PUB socket is lossy for slow joiners and at its high-water mark, the host publish is non-blocking, the send queue is bounded and refuses frames as soon as it falls behind, and the store keeps only a handful (`NEKO_MESSAGE_PLANE_FRAMES_STORE_MAXLEN`, clamped to 2-8, default 4). Polling for "every frame", or expecting a frame you read once to still be there, will be wrong.
+- Any frame may be missing. Do not count on seeing every one, or on finding the same one again.
+- In text chat, everything the user shares has the source `user`: screen, camera and sent pictures. Voice chat tells `screen` and `camera` apart.
+- `plugin` means that a plugin gave the picture to the model. It does not show what the user is looking at.
 
-Each record carries `image_base64` (one copy — there is no raw-bytes twin to read), `mime`, `source`, `captured_at`, `turn_id`, `generation`, `frame_id`, and `metadata`. `source` is the channel the host attributed the frame to: `screen`, `camera`, `plugin`, `callback`, `proactive`, `user`, or `unknown` once a turn was reshaped and the host could no longer say. `screen` and `camera` separate the two live channels only on the voice path; in text mode every frame the user shares — a shared screen, a camera still, a dragged-in photo — arrives through one queue that does not keep them apart, so it is reported as `user`. Filter for `user` if you want "something the user showed the character" in both modes. Dedupe on `frame_id`: `generation` orders ambient frames but does not advance for one-shot cue images, so two records can share one.
+## Text in several languages
 
-Pictures a tool handed back are on this bus too, once the follow-up request that carried them was answered. They arrive with `source="plugin"` and a `metadata` of `{"tool_name": "..."}`. A tool may return up to 2 MiB of base64; anything over the delivery budget (500 KiB) is re-encoded by the host through the same profile every model-bound image goes through — JPEG, at most 1280x720 — so it fits under the message plane's record bound and reaches both the model and this bus. The record then says `mime: image/jpeg` even if the tool handed back a PNG, and the tool result carries a model-visible note that the picture was re-encoded. An image that still will not fit after that is dropped with its own warning rather than sent. Read `source` before you read the pixels: a `plugin` frame is media some plugin gave the model — possibly not yours — and is not a picture the user shared with the character.
+Set up [`[plugin.i18n]`](./plugin-toml#plugin-i18n) and put one JSON file per language into the folder. Then there are two ways to use a text:
 
-### Priority levels
+| | `tr("greeting", default="Hello")` | `self.i18n.t("greeting", name="Alice")` |
+| --- | --- | --- |
+| Where | In decorators and `ui` labels: names, descriptions, buttons | In your code |
+| Language | The user's language | The one you pass as `locale=`. Without it, the plugin's `default_locale` |
+| Returns | A reference that N.E.K.O resolves later | The finished text |
 
-| Range | Level | Use case |
-|-------|-------|----------|
-| 0-2 | Low | Informational messages |
-| 3-5 | Medium | General notifications |
-| 6-8 | High | Important notifications |
-| 9-10 | Emergency | Needs immediate handling |
+`self.i18n.t()` does not know the user's language. It tries `locale`, then `default_locale`, each also as base language (`fr` for `fr-CA`), then `en`. For any kind of Chinese it also tries `zh-CN`. If nothing matches, you get `default=`, or the key itself. `{name}` in the text is replaced by the argument `name`.
+
+## Actions in the plugin menu
+
+Adds items to the menu on the plugin's card and to **More** on its page. Call it in `startup`:
+
+```python
+self.register_list_action({
+    "id": "manual",
+    "kind": "url",
+    "label": {"en": "Open the manual", "zh-CN": "打开说明书"},
+    "target": "https://example.com/manual",
+})
+```
+
+| Key | Value |
+| --- | --- |
+| `id` | Required. The same id replaces the earlier action |
+| `kind` | `"url"`: a web address. `"ui"`: your [static page](./static-ui), `/plugin/{plugin_id}/ui/`. `"route"`: a page of the plugin manager. Always set it. An action with an unknown or missing `kind` is dropped without a message |
+| `target` | The address. `{plugin_id}` is filled in. For `"route"` it starts with `/` |
+| `label` | A text, a `tr(...)`, or a dict with one text per language |
+| `open_in` | `"new_tab"` (default) or `"same_tab"`. `"same_tab"` works only for a page of N.E.K.O itself, such as your static page |
+| `confirm_message` | Asks the user first. A text, or one per language |
+| `danger`, `disabled`, `requires_running` | `True` or `False` |
+
+`set_list_actions([...])` replaces all actions. `clear_list_actions()` removes them.
+
+## System information
+
+For diagnosis. All three are `async` and return a [`Result`](#results-and-errors).
+
+| Method of `self.system_info` | `Ok` value |
+| --- | --- |
+| `get_python_env()` | A dict with `python` (version, path) and `os` (system, release, architecture) |
+| `get_server_settings(timeout=5.0)` | Settings of the plugin system, such as queue sizes and time limits |
+| `get_system_config(timeout=5.0)` | The same, inside `{"config": ...}` |
+
+## User activity
+
+```python
+from plugin.sdk.plugin import get_os_activity_snapshot
+
+snapshot = await get_os_activity_snapshot(self.plugin_id)
+busy = snapshot.privacy_state == "visible" and snapshot.foreground_category == "gaming"
+```
+
+| Field | Value |
+| --- | --- |
+| `privacy_state` | `"visible"`, `"private"` (Privacy Mode is on, or a private app is in front) or `"unavailable"` (not possible on this system) |
+| `foreground_category` | `gaming`, `work`, `entertainment`, `communication`, `own_app`, `private`, `unknown`, or `None` |
+| `system_idle_seconds` | Seconds without keyboard or mouse, or `None` |
+| `os_signals_available` | `False` when the other values are empty |
+
+You never get window titles or program names. **Expect `"private"`.** It stays so until the user turns off **Privacy Mode**. Write your plugin so that it works without this information.

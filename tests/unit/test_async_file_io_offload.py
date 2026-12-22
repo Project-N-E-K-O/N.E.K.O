@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import builtins
+import contextlib
 import io
 import json
 import shutil
@@ -141,15 +142,19 @@ async def test_mmd_streaming_upload_oversize_and_cancel_cleanup(tmp_path, monkey
     # Mid-write cancellation must wait for the active worker write to finish, close the
     # handle, remove the partial file, and re-raise CancelledError.
     monkeypatch.setattr(mmd_router, "MAX_FILE_SIZE", 1024)
+    opened_handles: list = []
     write_started = threading.Event()
     write_release = threading.Event()
     write_finished = threading.Event()
+    close_started = threading.Event()
+    close_release = threading.Event()
     handle_events: list[str] = []
     real_open = builtins.open
 
     class _SlowWriteFile:
         def __init__(self, fh):
             self._fh = fh
+            opened_handles.append(fh)
 
         def write(self, data):
             write_started.set()
@@ -161,8 +166,11 @@ async def test_mmd_streaming_upload_oversize_and_cancel_cleanup(tmp_path, monkey
                 write_finished.set()
 
         def close(self):
+            close_started.set()
+            assert close_release.wait(5)
+            result = self._fh.close()
             handle_events.append("close")
-            return self._fh.close()
+            return result
 
     def slow_open(path, mode="r", *args, **kwargs):
         fh = real_open(path, mode, *args, **kwargs)
@@ -177,16 +185,34 @@ async def test_mmd_streaming_upload_oversize_and_cancel_cleanup(tmp_path, monkey
                 upload, target_dir, mmd_router.ALLOWED_MODEL_EXTENSIONS, "MMD"
             )
         )
-        assert await asyncio.to_thread(write_started.wait, 5)
-        task.cancel()
-        await asyncio.sleep(0.02)
-        assert not task.done()
-        write_release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+        try:
+            assert await asyncio.to_thread(write_started.wait, 5)
+            task.cancel()
+            await asyncio.sleep(0.02)
+            assert not task.done()
+            write_release.set()
+            assert await asyncio.to_thread(close_started.wait, 5)
+            task.cancel()
+            await asyncio.sleep(0.02)
+            assert not task.done()
+            assert "close" not in handle_events
+            assert opened_handles[0].closed is False
+            close_release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            handle_events.append("task_done")
+        finally:
+            write_release.set()
+            close_release.set()
+            if not task.done():
+                task.cancel()
+                with contextlib.suppress(BaseException):
+                    await task
 
     assert write_finished.is_set()
-    assert handle_events == ["write_done", "close"]
+    assert len(opened_handles) == 1 and opened_handles[0].closed is True
+    assert handle_events == ["write_done", "close", "task_done"]
+    assert handle_events.index("close") < handle_events.index("task_done")
     assert upload.closed is True
     assert not (target_dir / "cancel.pmx").exists()
 
@@ -234,15 +260,19 @@ async def test_vrm_streaming_upload_offloads_disk_io_and_cleans_up_on_oversize(t
 
     # Mid-write cancellation must retire write, close handle, and delete partial file.
     monkeypatch.setattr(vrm_router, "MAX_FILE_SIZE", 1024)
+    opened_handles: list = []
     write_started = threading.Event()
     write_release = threading.Event()
     write_finished = threading.Event()
+    close_started = threading.Event()
+    close_release = threading.Event()
     handle_events: list[str] = []
     real_open = builtins.open
 
     class _SlowVrmFile:
         def __init__(self, fh):
             self._fh = fh
+            opened_handles.append(fh)
 
         def write(self, data):
             write_started.set()
@@ -254,8 +284,11 @@ async def test_vrm_streaming_upload_offloads_disk_io_and_cleans_up_on_oversize(t
                 write_finished.set()
 
         def close(self):
+            close_started.set()
+            assert close_release.wait(5)
+            result = self._fh.close()
             handle_events.append("close")
-            return self._fh.close()
+            return result
 
     def slow_open(path, mode="r", *args, **kwargs):
         fh = real_open(path, mode, *args, **kwargs)
@@ -270,16 +303,34 @@ async def test_vrm_streaming_upload_offloads_disk_io_and_cleans_up_on_oversize(t
                 cancelled_upload, target_dir, ".vrma", "VRM animation", "animation"
             )
         )
-        assert await asyncio.to_thread(write_started.wait, 5)
-        task.cancel()
-        await asyncio.sleep(0.02)
-        assert not task.done()
-        write_release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+        try:
+            assert await asyncio.to_thread(write_started.wait, 5)
+            task.cancel()
+            await asyncio.sleep(0.02)
+            assert not task.done()
+            write_release.set()
+            assert await asyncio.to_thread(close_started.wait, 5)
+            task.cancel()
+            await asyncio.sleep(0.02)
+            assert not task.done()
+            assert "close" not in handle_events
+            assert opened_handles[0].closed is False
+            close_release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            handle_events.append("task_done")
+        finally:
+            write_release.set()
+            close_release.set()
+            if not task.done():
+                task.cancel()
+                with contextlib.suppress(BaseException):
+                    await task
 
     assert write_finished.is_set()
-    assert handle_events == ["write_done", "close"]
+    assert len(opened_handles) == 1 and opened_handles[0].closed is True
+    assert handle_events == ["write_done", "close", "task_done"]
+    assert handle_events.index("close") < handle_events.index("task_done")
     assert cancelled_upload.closed is True
     assert not (anim_dir / "cancel.vrma").exists()
 
@@ -379,15 +430,19 @@ async def test_pngtuber_upload_offloads_streaming_write_import_and_finalize(tmp_
 
     # Mid-write cancellation must retire write, close handle, and remove .uploading dir.
     monkeypatch.setattr(pngtuber_router, "MAX_FILE_SIZE", 1024)
+    opened_handles: list = []
     write_started = threading.Event()
     write_release = threading.Event()
     write_finished = threading.Event()
+    close_started = threading.Event()
+    close_release = threading.Event()
     handle_events: list[str] = []
     real_open = builtins.open
 
     class _SlowPngtuberFile:
         def __init__(self, fh):
             self._fh = fh
+            opened_handles.append(fh)
 
         def write(self, data):
             write_started.set()
@@ -399,8 +454,11 @@ async def test_pngtuber_upload_offloads_streaming_write_import_and_finalize(tmp_
                 write_finished.set()
 
         def close(self):
+            close_started.set()
+            assert close_release.wait(5)
+            result = self._fh.close()
             handle_events.append("close")
-            return self._fh.close()
+            return result
 
     def slow_open(path, mode="r", *args, **kwargs):
         fh = real_open(path, mode, *args, **kwargs)
@@ -411,16 +469,34 @@ async def test_pngtuber_upload_offloads_streaming_write_import_and_finalize(tmp_
     cancel_upload = _ChunkedUploadFile("cancel.pngRemix", [b"c1", b"c2"])
     with patch.object(builtins, "open", slow_open):
         task = asyncio.create_task(pngtuber_router.upload_pngtuber_model([cancel_upload]))
-        assert await asyncio.to_thread(write_started.wait, 5)
-        task.cancel()
-        await asyncio.sleep(0.02)
-        assert not task.done()
-        write_release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+        try:
+            assert await asyncio.to_thread(write_started.wait, 5)
+            task.cancel()
+            await asyncio.sleep(0.02)
+            assert not task.done()
+            write_release.set()
+            assert await asyncio.to_thread(close_started.wait, 5)
+            task.cancel()
+            await asyncio.sleep(0.02)
+            assert not task.done()
+            assert "close" not in handle_events
+            assert opened_handles[0].closed is False
+            close_release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            handle_events.append("task_done")
+        finally:
+            write_release.set()
+            close_release.set()
+            if not task.done():
+                task.cancel()
+                with contextlib.suppress(BaseException):
+                    await task
 
     assert write_finished.is_set()
-    assert handle_events == ["write_done", "close"]
+    assert len(opened_handles) == 1 and opened_handles[0].closed is True
+    assert handle_events == ["write_done", "close", "task_done"]
+    assert handle_events.index("close") < handle_events.index("task_done")
     assert cancel_upload.closed is True
     assert list(tmp_path.glob(".*.uploading")) == []
 

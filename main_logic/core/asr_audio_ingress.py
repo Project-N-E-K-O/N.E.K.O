@@ -14,6 +14,7 @@ import os
 import struct
 from dataclasses import replace
 from websockets import exceptions as web_exceptions
+from config.ws_events import WsEventType
 from main_logic.voice_input.activation import ActivationDecision, ActivationState, AudioFrame, OutputCommit
 from main_logic.voice_turn.contracts import AsrStatusEvent, AsrSubmitStatus
 from main_logic.voice_turn.audio_input import ProcessedVoiceFrame
@@ -133,7 +134,7 @@ async def _send_voice_control_status(
         delivered_planes.add("voice_owner_settled")
         return "display_delivered" in delivered_planes, True
     delivered_socket = await send_to_voice_owner(
-        {"type": "status", "message": message}
+        WsEventType.STATUS.frame(message=message)
     )
     if delivered_socket is voice_owner_socket:
         delivered_planes.add("voice_owner_settled")
@@ -1112,6 +1113,11 @@ async def _route_microphone_audio(
             generation, decision.state, decision.reason,
         )
         self._voice_session_activation_status_revision += 1
+        # DSP loss invalidated the runtime above. Bind retirement to the new
+        # generation and the exact still-attached connection.
+        from .live_activation import schedule_live_standby
+
+        schedule_live_standby(self, getattr(self, "session", None))
         _asr_facade.AsrRuntimeMixin._schedule_core_asr_cleanup(
             self,
             self._send_voice_session_activation_status(
@@ -1160,7 +1166,9 @@ async def _route_microphone_audio(
                     ),
                 )
             except Exception:
-                self._voice_session_activation_degraded = True
+                from .asr_activation import detach_failed_activation
+
+                detach_failed_activation(self)
                 _asr_facade.logger.warning(
                     "[%s] voice-session activation runtime creation failed",
                     self.lanlan_name,
@@ -1264,18 +1272,32 @@ async def _route_microphone_audio_unfiltered(
     route_mode = self._asr_route_mode
     if not self._voice_input_accepts_pcm():
         return OutputCommit.NOT_SENT
+    session_ref = getattr(self, "session", None)
+    # The gate can reopen during a handoff before the promoted socket
+    # actually parks. Its first authorized PCM must still flush deferred cues.
+    if (
+        getattr(session_ref, "waiting_for_voice_activation", False) is True
+        or getattr(session_ref, "pending_passive_wake", False) is True
+    ):
+        from .live_activation import resume_live
+
+        if not await resume_live(self, session_ref, ingress_token):
+            return OutputCommit.NOT_SENT
     if route_mode == "native":
         if getattr(self, "session_closed_by_server", False):
             return OutputCommit.NOT_SENT
         token = ingress_token or self._capture_native_ingress_token()
         session_ref = self.session
         connection_generation = getattr(session_ref, "_connection_generation", None)
+        duplex = getattr(session_ref, "_is_gemini_duplex", False) is True
+        duplex_owner = getattr(session_ref, "ws", None) if duplex else None
 
         def native_send_is_current() -> bool:
             return bool(
                 self.session is session_ref
                 and getattr(session_ref, "_connection_generation", None)
                 == connection_generation
+                and (not duplex or getattr(session_ref, "ws", None) is duplex_owner)
                 and self._asr_route_mode == "native"
                 and token == self._capture_native_ingress_token()
                 and self._voice_lease_owner == "core"
@@ -1304,12 +1326,15 @@ async def _route_microphone_audio_unfiltered(
             return OutputCommit.NOT_SENT
         try:
             if isinstance(session_ref, _asr_facade._core_facade.OmniRealtimeClient):
-                if require_output_commit:
+                # Duplex can still own local playback after the provider has
+                # closed input. Don't count a rejected frame as delivered.
+                if require_output_commit or duplex:
                     written = await stream_audio(
                         pcm16,
                         captured_at=captured_at,
-                        raise_on_error=True,
+                        raise_on_error=require_output_commit,
                         require_output_commit=True,
+                        **({"send_guard": native_send_is_current} if duplex else {}),
                     )
                 else:
                     await stream_audio(
@@ -1320,9 +1345,11 @@ async def _route_microphone_audio_unfiltered(
             else:
                 await stream_audio(pcm16)
                 written = None
-            if require_output_commit and written is False:
+            if written is False:
                 return OutputCommit.NOT_SENT
-            if not native_send_is_current():
+            # A socket may retire during send(), even before its client
+            # advances the connection generation. Never retry that frame.
+            if not native_send_is_current() or (duplex_owner is not None and not duplex_owner.current()):
                 return OutputCommit.UNKNOWN
             if require_output_commit and written is None:
                 if delivery is not None:

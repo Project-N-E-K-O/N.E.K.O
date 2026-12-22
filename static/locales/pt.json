@@ -1,4 +1,100 @@
 {
+    "workNote": {
+        "stuckReserved": "Na próxima vez que você digitar apenas “Travei” aqui, vou mostrar o próximo passo deste marcador uma única vez.",
+        "stuckCooling": "Na próxima vez que você digitar apenas “Travei” aqui, vou mostrar o próximo passo uma vez. Se ainda não tiver passado um minuto desde a última dica, vou pular o aviso e não vou enviá-lo depois.",
+        "stuckCancelled": "Cancelei o lembrete para quando você travar.",
+        "needNext": "Salve uma etapa no marcador no formato “Próximo passo: escrever testes”.",
+        "reserved": "Se você estiver livre no fim desta sessão de foco, vou incluir o marcador no aviso.",
+        "needFocus": "Primeiro, inicie no chat um timer de foco com aviso no fim.",
+        "cancelled": "Desativei o lembrete do marcador. O timer continua igual.",
+        "return": "Na volta, você pode continuar a partir do marcador.",
+        "textOnly": "Os marcadores de trabalho aceitam apenas texto. Remova os anexos primeiro.",
+        "saved": "Marcador salvo por até 8 horas. Ele será apagado ao sair do modo de trabalho ou perder a conexão.",
+        "savedText": "Onde você parou",
+        "next": "Seu próximo passo",
+        "compare": "Compare os dados de entrada e as condições dos dois testes. Altere uma condição e tente de novo.",
+        "noClue": "Anote “Próximo passo: escrever testes” ou compare dois resultados no formato “Teste A passed, teste B failed”.",
+        "dismissed": "As dicas estão desativadas para este marcador. Salve outro para voltar a pedir dicas.",
+        "cooldown": "Você acabou de ver esta dica. Tente de novo em um minuto ou atualize o marcador.",
+        "empty": "Ainda não há um marcador nesta sessão de trabalho.",
+        "cleared": "Marcador apagado. As mensagens já exibidas continuam no chat.",
+        "confirmSave": "Salvar o texto que você acabou de enviar como marcador temporário de trabalho?",
+        "confirmReplace": "Substituir o marcador atual pelo texto que você acabou de enviar? O texto anterior será apagado.",
+        "confirmClear": "Apagar o marcador de trabalho atual e seus lembretes?",
+        "confirmRemind": "Lembrar você de conferir o marcador no fim desta sessão de foco?",
+        "confirmCancel": "Cancelar todos os lembretes deste marcador? O temporizador continuará igual.",
+        "confirmStuck": "Mostrar o próximo passo deste marcador uma vez quando você disser que travou de novo?",
+        "confirmCancelStuck": "Cancelar apenas o lembrete para a próxima vez que você travar?",
+        "confirmDismiss": "Desativar as dicas e os lembretes deste marcador? O texto será mantido.",
+        "manual": "Nada mudou. Para confirmar, envie o comando abaixo.",
+        "invalid": "Digite /neko bookmark save, um espaço e um texto de 1 a 400 caracteres.",
+        "unavailable": "Marcador indisponível. No dispositivo de controle local, ative o temporizador de foco no modo de trabalho."
+    },
+    "companionSession": {
+        "intentConfirm": {
+            "stageAdopt": "Salvar a etapa {stage} como meta do rascunho atual de “{work}”?",
+            "stageCancel": "Cancelar a meta da etapa {stage} e o tempo reservado no rascunho “{work}”? O trabalho realizado será mantido.",
+            "budgetClear": "Remover o limite de tempo da etapa {stage} do rascunho “{work}”? A meta será mantida.",
+            "budgetSet": "Reservar {minutes} minutos a partir de agora para a etapa {stage} do rascunho “{work}”? O tempo restante será substituído.",
+            "prefSet": "Usar “{value}” como preferência permanente de “{field}” deste personagem? Os rascunhos relacionados podem mudar.",
+            "prefClear": "Remover a preferência permanente “{field}” deste personagem? Os rascunhos relacionados podem mudar.",
+            "nextClear": "Remover a escolha de cor da próxima capa? A capa em andamento pode mudar de cor.",
+            "nextSet": "Usar “{value}” na próxima capa? A escolha anterior será substituída e a capa em andamento poderá mudar de cor.",
+            "coverAndTitle": "Usar “{value}” na próxima capa e o estilo “{style}” nos títulos de todas as capas futuras? As configurações anteriores serão substituídas.",
+            "disableHints": "Desativar as dicas automáticas deste personagem em todas as próximas partidas de badminton?",
+            "resetHints": "Remover a preferência de dicas de badminton deste personagem e usar o padrão nas próximas partidas?",
+            "bookSave": "Salvar “{game}” para este personagem? Isso substituirá o marcador do tutorial desse jogo em todos os idiomas.",
+            "bookForget": "Excluir o marcador de “{game}” deste personagem em todos os idiomas? O tutorial integrado será mantido."
+        },
+        "studio": {
+            "palette": "Cores habituais",
+            "cover_style": "Estilo da capa",
+            "cover_title": "Títulos das próximas capas",
+            "journal_style": "Estilo dos contos",
+            "favorite": "Atividade preferida",
+            "style": "Estilo",
+            "blue": "Azul",
+            "orange": "Laranja",
+            "mint": "Verde-menta",
+            "gentle": "Suave",
+            "playful": "Divertido"
+        },
+        "gameHandbook": {
+            "source_badminton": "Badminton · Tutorial do jogo",
+            "source_soccer": "Futebol · Tutorial do jogo",
+            "interrupted": "Não foi possível mostrar o resultado do comando. Consulte a partida atual novamente.",
+            "hintNotSaved": "Não foi possível salvar sua preferência de dicas para as próximas partidas. Tente novamente.",
+            "hintChoice": "Preferência de dicas recebida. Esta partida e as próximas têm configurações separadas.",
+            "saveHelp": "Para guardar a dica para a próxima partida, diga “Salve esta dica do jogo”.",
+            "saved": "Dica salva. Na próxima partida, diga “Mostre suas notas do jogo” para ler o texto ou “Uma dica das notas do jogo” para ver só o tema.",
+            "hint": "Carregar a força",
+            "missing": "Não há uma dica salva que corresponda a este jogo.",
+            "needPage": "Diga “Abra o manual do jogo” e leia a dica antes de salvá-la.",
+            "forgotten": "Não há mais uma dica salva para este jogo.",
+            "unavailable": "O manual do jogo está indisponível no momento."
+        },
+        "album": {
+            "title": "Caderno dela",
+            "localCopy": "Cópia local",
+            "cover": "Capa de playlist",
+            "story": "Conto",
+            "draft": "Em andamento",
+            "finished": "Concluído",
+            "enlarge": "Ampliar",
+            "collapse": "Recolher",
+            "pair": "As duas mais recentes (da mais antiga à mais nova)",
+            "needPair": "Ainda não terminei duas obras desse tipo.",
+            "practice": "O total inclui as reedições.",
+            "revisit": "Reedição do número {edition}",
+            "canAddTracks": "Agora consigo incluir a lista de músicas na contracapa.",
+            "canAddEnding": "Agora consigo escrever um final alternativo para um conto.",
+            "anotherEnding": "Outro final"
+        },
+        "workTimer": {
+            "focusDone": "O tempo de foco acabou. Que tal se alongar?",
+            "restDone": "A pausa acabou. Volte no seu ritmo."
+        }
+    },
     "ambientContext": {
         "ballad": "Cerca de {bpm} BPM, com ritmo suave de balada lenta.",
         "dance": "Cerca de {bpm} BPM, com uma batida forte e regular que lembra música dançante.",
@@ -96,7 +192,7 @@
             "storageChanged": "O diretório de dados do servidor mudou. Reabra o editor de avatar antes de salvar."
         }
     },
-    "chatSync": {"setupNeedsSave":"Confira a sincronização de {{name}} e salve o personagem novamente.","title":"Sincronizar conversas","close":"Fechar","pending":"Envios registrados aguardando: {{originals}}; exclusões: {{deletions}}.","working":"Processando…","loginRequired":"Entre na sua conta da comunidade e tente novamente.","unknownTime":"Horário original desconhecido","userLabel":"Você","profileConflict":"Escolha a versão do personagem","profileRenamePending":"Confirmar mudança de nome","profileLocal":"Versão local","profileRemote":"Versão na nuvem","profileUseLocal":"Enviar esta versão local","profileUseRemote":"Usar esta versão da nuvem","profileRenameConfirm":"Renomear {{oldName}} para {{newName}} e usar o perfil completo da nuvem?","profileChanged":"O perfil mudou ou a sincronização está indisponível. As duas versões foram mantidas; confira novamente.","profileUploadConfirm":"Enviar o perfil salvo de {{name}}?","profileUnsupported":"Este perfil tem campos ainda não compatíveis. O salvamento local foi mantido.","profileSaveFailed":"Não foi possível sincronizar o perfil. O salvamento local e as duas versões foram mantidos.","profileName":"Nome","profileNickname":"Apelido","profileSetting":"Configuração original","profileStyle":"Estilo de fala","cloudImport":"Da nuvem","cloudEmpty":"Não há personagens na nuvem.","cloudProfileEmpty":"Este personagem ainda não tem um perfil publicado.","cloudCreate":"Criar neste dispositivo","cloudExisting":"{{name}} já existe aqui. A configuração de sincronização foi mantida.","cloudCreated":"{{name}} foi criado e vinculado.","cloudNameConflict":"Já existe um personagem com este nome. Renomeie-o primeiro ou cancele a importação.","profileNeedsBinding":"Ative a sincronização no editor de personagens e salve para vincular este personagem.","writerRecoveryRequired":"A sincronização está pausada enquanto esta instalação é verificada. O chat local continua disponível.","recoverWriter":"Verificar e recuperar sincronização","recoveryChecked":"Verificação concluída. Ative o interruptor de sincronização no editor de personagens e salve para continuar sincronizando o personagem e as conversas anteriores.","recoveryCloudCopiesKept":"Exclusões anteriores neste dispositivo que não podem mais chegar à nuvem: {{count}}. Se houver cópias dessas mensagens na nuvem, elas são mantidas.","moreOptions":"Mais configurações","newRoleSync":"Perfil do personagem e memória recente","newSyncFailed":"Personagem salva localmente. A sincronização ainda não está pronta. Tente novamente mais tarde.","syncChoiceSaved":"Personagem salva. Sincronização atualizada.","recoverWriterHelp":"Sobre verificar e recuperar a sincronização","recoverWriterTooltip":"Use quando a restauração de um backup, a cópia de dados ou uma gravação interrompida deixar registros antigos sem verificação. Confere a conta, o personagem e os registros da nuvem para evitar envios duplicados ou restaurar chats apagados. O uso normal não exige ação.","recoveryNotRequired":"Não é necessário verificar agora.","errorDetail":"{{message}} Código de erro: {{code}}.","errorAccountMismatch":"A identidade atual na nuvem não corresponde ao proprietário salvo deste personagem. Confira sua conta da comunidade. Se sempre usou a mesma conta, o vínculo antigo precisa ser investigado e reparado; repetir tentativas não resolve. As conversas locais foram mantidas.","errorWriterRecovery":"Os registros antigos precisam de verificação. Abra Mais configurações e selecione Verificar e recuperar sincronização. Após o sucesso, salve o personagem novamente com a sincronização ativada.","errorSessionChanged":"A sessão mudou durante a operação. Confirme sua conta da comunidade e tente novamente.","errorSessionUnavailable":"Não foi possível verificar temporariamente o login salvo. Confira a conexão e tente novamente. Se continuar falhando, entre novamente pela página da conta.","errorRecentWriteUnconfirmed":"A sincronização da memória recente deste personagem foi interrompida: não foi possível confirmar que a última gravação foi concluída. O chat e a memória local não são afetados.","errorRecentFileUnreadable":"O arquivo de memória recente deste personagem está danificado e não pode ser lido, por isso a sincronização da memória recente está pausada. Ela será retomada automaticamente quando o arquivo puder ser lido novamente.","errorNetwork":"Não foi possível conectar ao serviço ou a solicitação expirou. Confira a conexão e tente novamente. As conversas locais e tarefas pendentes foram mantidas.","errorRetryLater":"O serviço está limitando solicitações ou aguardando para tentar novamente. Tente mais tarde; cliques repetidos não reduzem a espera.","errorServiceRejected":"O serviço rejeitou a solicitação. Tente mais tarde. Se continuar falhando, informe este código para verificar o serviço.","errorBindingChanged":"O personagem ou vínculo de sincronização mudou. Reabra o editor, confira o personagem e a opção de sincronização, e salve.","errorProfileChanged":"O perfil salvo mudou. Reabra o editor, confira o perfil e salve novamente as configurações de sincronização.","errorUnknown":"Não foi possível concluir a sincronização. Reabra Mais opções e tente novamente. Se persistir, informe os passos que falharam. As conversas locais e tarefas pendentes foram preservadas.","errorLongTermCapacity":"Este instantâneo de memória de longo prazo excede 20.000 itens e não foi sincronizado. Toda a memória local foi preservada. Uma nova atualização da memória iniciará outra tentativa.","errorLongTermEvidenceCapacity":"Os registros de correções ou confirmações da memória de longo prazo excedem 20.000 e este instantâneo não foi sincronizado. Toda a memória local foi preservada. A sincronização será retomada quando o dispositivo que organiza a memória remover os registros mais antigos e o instantâneo dele chegar aqui.","noticeLongTermEvidenceTrimmed":"A memória de longo prazo tinha registros demais de correções ou confirmações, então os mais antigos foram removidos automaticamente. Nenhuma ação é necessária. Este aviso permanece por 7 dias.","errorLongTermPending":"A memória de longo prazo está aguardando: há um retrato da nuvem pendente. A memória local e as evidências da nuvem são preservadas. Os envios aguardam enquanto as tentativas existentes continuam.","errorArchiveSubject":"A sincronização da memória de longo prazo está pausada: um arquivo de perfil antigo não tem um sujeito verificável. Os registros locais são preservados. Restaure um backup com os metadados do sujeito ou os eventos originais e tente novamente.","errorUnavailable":"A sincronização está temporariamente indisponível; a causa ainda não foi confirmada. Tente mais tarde e informe este código se persistir. As conversas locais e tarefas pendentes foram preservadas.","errorInternal":"Este item não pôde ser sincronizado devido a um erro interno. Informe o código e os passos que falharam. As conversas locais e tarefas pendentes foram preservadas.","channelRecent":"Conversas recentes","channelLongTerm":"Memória de longo prazo","channelProfile":"Perfil do personagem","channelModel":"Modelo","channelStatus":"{{channel}}: {{status}}","channelSuccess":"Última sincronização concluída","channelWaiting":"Aguardando sincronização","channelError":"Requer atenção","channelDisabled":"Sincronização desativada","channelPaused":"Pausado"},
+    "chatSync": {"setupNeedsSave":"Confira a sincronização de {{name}} e salve o personagem novamente.","title":"Sincronizar conversas","close":"Fechar","pending":"Envios registrados aguardando: {{originals}}; exclusões: {{deletions}}.","working":"Processando…","loginRequired":"Entre na sua conta da comunidade e tente novamente.","unknownTime":"Horário original desconhecido","userLabel":"Você","profileConflict":"Escolha a versão do personagem","profileRenamePending":"Confirmar mudança de nome","profileLocal":"Versão local","profileRemote":"Versão na nuvem","profileUseLocal":"Enviar esta versão local","profileUseRemote":"Usar esta versão da nuvem","profileRenameConfirm":"Renomear {{oldName}} para {{newName}} e usar o perfil completo da nuvem?","profileChanged":"O perfil mudou ou a sincronização está indisponível. As duas versões foram mantidas; confira novamente.","profileUploadConfirm":"Enviar o perfil salvo de {{name}}?","profileUnsupported":"Este perfil tem campos ainda não compatíveis. O salvamento local foi mantido.","profileSaveFailed":"Não foi possível sincronizar o perfil. O salvamento local e as duas versões foram mantidos.","profileName":"Nome","profileNickname":"Apelido","profileSetting":"Configuração original","profileStyle":"Estilo de fala","cloudImport":"Da nuvem","cloudEmpty":"Não há personagens na nuvem.","cloudProfileEmpty":"Este personagem ainda não tem um perfil publicado.","cloudCreate":"Criar neste dispositivo","cloudExisting":"{{name}} já existe aqui. A configuração de sincronização foi mantida.","cloudCreated":"{{name}} foi criado e vinculado.","cloudNameConflict":"Já existe um personagem com este nome. Renomeie-o primeiro ou cancele a importação.","profileNeedsBinding":"Ative a sincronização no editor de personagens e salve para vincular este personagem.","writerRecoveryRequired":"A sincronização está pausada enquanto esta instalação é verificada. O chat local continua disponível.","recoverWriter":"Verificar e recuperar sincronização","recoveryChecked":"Verificação concluída. Ative o interruptor de sincronização no editor de personagens e salve para continuar sincronizando o personagem e as conversas anteriores.","recoveryCloudCopiesKept":"Exclusões anteriores neste dispositivo que não podem mais chegar à nuvem: {{count}}. Se houver cópias dessas mensagens na nuvem, elas são mantidas.","moreOptions":"Mais configurações","newRoleSync":"Perfil do personagem e memória recente","newSyncFailed":"Personagem salva localmente. A sincronização ainda não está pronta. Tente novamente mais tarde.","syncChoiceSaved":"Personagem salva. Sincronização atualizada.","recoverWriterHelp":"Sobre verificar e recuperar a sincronização","recoverWriterTooltip":"Use quando a restauração de um backup, a cópia de dados ou uma gravação interrompida deixar registros antigos sem verificação. Confere a conta, o personagem e os registros da nuvem para evitar envios duplicados ou restaurar chats apagados. O uso normal não exige ação.","recoveryNotRequired":"Não é necessário verificar agora.","errorDetail":"{{message}} Código de erro: {{code}}.","errorAccountMismatch":"A identidade atual na nuvem não corresponde ao proprietário salvo deste personagem. Confira sua conta da comunidade. Se sempre usou a mesma conta, o vínculo antigo precisa ser investigado e reparado; repetir tentativas não resolve. As conversas locais foram mantidas.","errorWriterRecovery":"Os registros antigos precisam de verificação. Abra Mais configurações e selecione Verificar e recuperar sincronização. Após o sucesso, salve o personagem novamente com a sincronização ativada.","errorSessionChanged":"A sessão mudou durante a operação. Confirme sua conta da comunidade e tente novamente.","errorSessionUnavailable":"Não foi possível verificar temporariamente o login salvo. Confira a conexão e tente novamente. Se continuar falhando, entre novamente pela página da conta.","errorRecentWriteUnconfirmed":"A sincronização da memória recente deste personagem foi interrompida: não foi possível confirmar que a última gravação foi concluída. O chat e a memória local não são afetados.","errorRecentFileUnreadable":"O arquivo de memória recente deste personagem está danificado e não pode ser lido, por isso a sincronização da memória recente está pausada. Ela será retomada automaticamente quando o arquivo puder ser lido novamente.","errorNetwork":"Não foi possível conectar ao serviço ou a solicitação expirou. Confira a conexão e tente novamente. As conversas locais e tarefas pendentes foram mantidas.","errorRetryLater":"O serviço está limitando solicitações ou aguardando para tentar novamente. Tente mais tarde; cliques repetidos não reduzem a espera.","errorServiceRejected":"O serviço rejeitou a solicitação. Tente mais tarde. Se continuar falhando, informe este código para verificar o serviço.","errorBindingChanged":"O personagem ou vínculo de sincronização mudou. Reabra o editor, confira o personagem e a opção de sincronização, e salve.","errorProfileChanged":"O perfil salvo mudou. Reabra o editor, confira o perfil e salve novamente as configurações de sincronização.","errorUnknown":"Não foi possível concluir a sincronização. Reabra Mais opções e tente novamente. Se persistir, informe os passos que falharam. As conversas locais e tarefas pendentes foram preservadas.","errorLongTermCapacity":"Este instantâneo de memória de longo prazo excede 20.000 itens e não foi sincronizado. Toda a memória local foi preservada. Uma nova atualização da memória iniciará outra tentativa.","errorLongTermEvidenceCapacity":"Os registros de correções ou confirmações da memória de longo prazo excedem 20.000 e este instantâneo não foi sincronizado. Toda a memória local foi preservada. A sincronização será retomada quando o dispositivo que organiza a memória remover os registros mais antigos e o instantâneo dele chegar aqui.","noticeLongTermEvidenceTrimmed":"A memória de longo prazo tinha registros demais de correções ou confirmações, então os mais antigos foram removidos automaticamente. Nenhuma ação é necessária. Este aviso permanece por 7 dias.","errorLongTermPending":"A memória de longo prazo está aguardando: há um retrato da nuvem pendente. A memória local e as evidências da nuvem são preservadas. Os envios aguardam enquanto as tentativas existentes continuam.","errorArchiveSubject":"A sincronização da memória de longo prazo está pausada: um arquivo de perfil antigo não tem um sujeito verificável. Os registros locais são preservados. Restaure um backup com os metadados do sujeito ou os eventos originais e tente novamente.","errorUnavailable":"A sincronização está temporariamente indisponível; a causa ainda não foi confirmada. Tente mais tarde e informe este código se persistir. As conversas locais e tarefas pendentes foram preservadas.","errorInternal":"Este item não pôde ser sincronizado devido a um erro interno. Informe o código e os passos que falharam. As conversas locais e tarefas pendentes foram preservadas.","channelRecent":"Conversas recentes","channelLongTerm":"Memória de longo prazo","channelProfile":"Perfil do personagem","channelModel":"Modelo","channelStatus":"{{channel}}: {{status}}","channelSuccess":"Última sincronização concluída","channelWaiting":"Aguardando sincronização","channelError":"Requer atenção","channelDisabled":"Sincronização desativada","channelPaused":"Pausado","cloudDeleteRole":"Excluir da nuvem","cloudDeleteConfirmTitle":"Excluir personagem na nuvem?","cloudDeleteConfirmMessage":"Excluir permanentemente o personagem na nuvem \"{{name}}\" e todos os seus chats e memórias na nuvem? Em outros dispositivos ainda vinculados a este personagem, a próxima sincronização também excluirá a cópia local, os chats e as memórias (incluindo dados ainda não sincronizados). Esta ação não pode ser desfeita.","cloudDeleteConfirmAction":"Excluir permanentemente","cloudDeleted":"“{{name}}” foi excluído permanentemente da nuvem.","cloudDeleteFailed":"A exclusão na nuvem não foi concluída. Tente novamente mais tarde.","cloudDeleteBoundForbidden":"Este personagem na nuvem ainda está vinculado a um personagem local neste dispositivo. Exclua primeiro o personagem local antes de excluí-lo da nuvem.","cloudRoleLocallyDeleted":"{{name}} (excluído neste dispositivo)","cloudLocallyDeletedHint":"Este personagem foi excluído neste dispositivo, mas a cópia na nuvem ainda está guardada. Você pode importá-lo novamente abaixo ou excluí-lo permanentemente da nuvem."},
     "instanceAccess": {"title":"Conectar ao NEKO","description":"Digite a chave de acesso fornecida pelo proprietário do servidor. Este dispositivo lembrará a conexão por 30 dias.","key":"Chave de acesso à instância","keyHelp":"Se o aplicativo para desktop no computador que executa o N.E.K.O. tiver ajustes de acesso remoto, abra Configurações → Avançado → Acesso remoto na bandeja do sistema e selecione Copiar chave.","connect":"Conectar","failed":"Acesso negado. Verifique a chave e tente novamente.","httpsRequired":"Use HTTPS ou um túnel HTTPS confiável para conectar com segurança.","insecureWarning":"Esta conexão não é criptografada (HTTP). Qualquer pessoa no mesmo caminho de rede pode ver a chave e a sessão. Use HTTPS quando possível."},
     "common": {
         "load": "Carregar",
@@ -118,7 +214,7 @@
         "edit": "Editar",
         "add": "Adicionar",
         "reset": "Reiniciar",
-        "clear": "Claro",
+        "clear": "Limpar",
         "loading": "Carregando...",
         "error": "Erro",
         "unknownError": "Erro desconhecido",
@@ -134,16 +230,16 @@
         "tryAgainLater": "Por favor, tente novamente mais tarde",
         "user": "Usuário",
         "project": "Projeto",
-        "collapse": "Colapso",
-        "play": "Jogar",
+        "collapse": "Recolher",
+        "play": "Reproduzir",
         "pause": "Pausar",
-        "on": "SOBRE",
+        "on": "LIGADO",
         "off": "DESLIGADO",
         "toneMappingNone": "Nenhum",
         "toneMappingLinear": "Linear",
         "toneMappingReinhard": "Reinhard",
-        "toneMappingCineon": "Cinéon",
-        "toneMappingACESFilmic": "ACES Filme",
+        "toneMappingCineon": "Cineon",
+        "toneMappingACESFilmic": "ACES Filmic",
         "toneMappingAgX": "AgX",
         "toneMappingNeutral": "Neutro",
         "loadFailed": "Falha no carregamento"
@@ -184,8 +280,8 @@
         "profileName": "Nome do perfil",
         "values": {
             "brother": "Irmão",
-            "male": "Macho",
-            "female": "Fêmea",
+            "male": "Masculino",
+            "female": "Feminino",
             "tChanNickname": "T-chan, Pequeno T"
         },
         "labels": {
@@ -194,7 +290,7 @@
             "年龄": "Idade",
             "昵称": "Apelido",
             "性格原型": "Arquétipo de Personalidade",
-            "种族": "Corrida",
+            "种族": "Raça",
             "自称": "Auto-referência",
             "核心特质": "Características principais",
             "行为特点": "Traços Comportamentais",
@@ -208,7 +304,7 @@
         "characterCardAge": "Idade",
         "characterCardGender": "Gênero",
         "characterCardDescription": "Descrição",
-        "characterCardSetting": "Incitar",
+        "characterCardSetting": "Prompt",
         "characterCardSettingEnglishOnly": "(somente em inglês)",
         "editMode": "Modo de edição",
         "characterCardModel": "Modelo de cartão",
@@ -219,10 +315,7 @@
         "tagsPreview": "Etiquetas",
         "notesPreview": "Notas",
         "selectCharaToPreview": "Selecione um personagem para visualizar",
-        "coverBgBottom": "Camada base de fundo",
         "characterCardCover": "Capa de cartão de personagem",
-        "coverBgTop": "Camada superior de fundo",
-        "selectCharacterForCover": "Selecione um personagem para ver a capa",
         "characterModelNotSet": "Modelo de personagem não definido",
         "selectCharacterCard": "Selecione um cartão de personagem",
         "characterCardNotFound": "Dados do cartão de personagem não encontrados",
@@ -230,14 +323,14 @@
         "characterCardsList": "Lista de cartas de personagens",
         "characterNotes": "Notas",
         "saveNotes": "Salvar notas",
-        "clearNotes": "Claro",
+        "clearNotes": "Limpar",
         "notesSaved": "Notas salvas",
         "confirmClearNotes": "Tem certeza de que deseja limpar todas as notas?",
         "notesCleared": "Notas apagadas",
         "selectModel": "Modelo",
         "selectVoice": "Selecione Voz",
-        "scanModels": "Digitalizar modelos",
-        "scanningModels": "Digitalizando modelos...",
+        "scanModels": "Escanear modelos",
+        "scanningModels": "Escaneando modelos...",
         "scanningVoices": "Escaneando vozes...",
         "modelScanError": "Falha na verificação",
         "voiceScanError": "Falha na verificação de voz",
@@ -266,7 +359,7 @@
         "placeholderCharacterSetting": "Insira a configuração do personagem",
         "placeholderAddTag": "Adicionar etiqueta",
         "workshop": "Oficina Steam",
-        "workshopManager": "Gerente do Steam Workshop - Projeto N.E.K.O.",
+        "workshopManager": "Gerenciador de cartões de personagem - Projeto N.E.K.O.",
         "itemId": "ID do item",
         "preparingUpload": "Preparando upload...",
         "mySubscriptions": "Minhas assinaturas",
@@ -294,6 +387,7 @@
         "unsubscribeLocalConfigCleanupFailed": "Falha ao limpar a configuração local de personagens. A solicitação de cancelamento ao Steam foi cancelada; resolva o problema e tente novamente.",
         "unsubscribeSteamRequestFailed": "Falha ao enviar solicitação de cancelamento ao Steam: {{error}}",
         "unsubscribeCleanupDetail": "Cartões limpos: {{characterCount}} ({{characters}}); caminhos de memória excluídos: {{memoryPathCount}}",
+        "unsubscribeKeptCharacters": "Os personagens ({{characters}}) e suas memórias foram mantidos. Para excluí-los, abra a aba “Cartas”, clique em “Excluir cartão” (ícone da lixeira) no cartão correspondente e confirme.",
         "unsubscribeNoAssociation": "Não foi encontrada nenhuma personagem associada a esta inscrição. Apenas a pasta foi excluída; limpe manualmente qualquer memória remanescente.",
         "unsubscribeCleanupErrors": "{{count}} erro(s) durante a limpeza. Primeiro: {{stage}} -> {{error}}",
         "validatingFolderPath": "Validando pasta: {{path}}",
@@ -308,11 +402,12 @@
         "characterCardAlreadyExistsMessage": "O cartão de personagem já existe: {{names}}",
         "workshopCharacterAdded": "Cartão de personagem adicionado: {{names}}",
         "workshopCharacterNotFound": "Nenhum cartão de personagem foi encontrado nesta inscrição. Verifique se o conteúdo terminou de baixar.",
+        "workshopMemoryConflict": "Não foi possível adicionar {{names}}. Pode haver memórias de um personagem com o mesmo nome. Confira os arquivos e faça uma cópia de segurança antes de limpá-los. Depois, tente novamente.",
         "workshopCharacterAddFailed": "Falha ao adicionar cartão de personagem: {{error}}",
         "configurePath": "Configurar caminho",
         "localModPathConfig": "Configuração do caminho do mod local",
         "localModFolder": "Caminho da pasta Mod local",
-        "defaultPathHint": "Este caminho padrão será usado quando nenhum caminho de digitalização for especificado",
+        "defaultPathHint": "Este caminho padrão será usado quando nenhum caminho de escaneamento for especificado",
         "defaultPathExample": "Dica: o caminho padrão geralmente está em \"Meus Documentos/N.E.K.O/live2d\"",
         "loadConfig": "Carregar configuração atual",
         "saveConfig": "Salvar configuração",
@@ -325,7 +420,7 @@
         "visibilityPublic": "Público",
         "visibilityFriends": "Apenas amigos",
         "visibilityPrivate": "Privado",
-        "defaultTagMod": "Modo",
+        "defaultTagMod": "Mod",
         "defaultTagCharacter": "Personagem",
         "allowComments": "Permitir comentários",
         "voiceReferenceOptional": "Voz de referência (opcional)",
@@ -436,12 +531,12 @@
         "tagsPlaceholderSpace": "Insira tags, pressione Espaço para adicionar",
         "selectMotion": "Animação",
         "selectExpression": "Expressão",
-        "playMotion": "Jogar",
-        "playExpression": "Jogar",
+        "playMotion": "Reproduzir",
+        "playExpression": "Reproduzir",
         "placeholderCharacterDescription": "Digite a descrição do personagem...",
         "loadingSubscriptions": "Carregando seus itens inscritos...",
         "reload": "Recarregar",
-        "searchPlaceholder": "Pesquisar conteúdo inscrito...",
+        "searchPlaceholder": "Pesquisar assinaturas...",
         "newCharacter": "Novo personagem",
         "tagExists": "Esta etiqueta já existe",
         "tagTooLong": "O comprimento da tag não pode exceder 30 caracteres",
@@ -477,7 +572,7 @@
         "folderSelectedPartial": "Pasta selecionada: \"{{name}}\". Devido a restrições de segurança do navegador, insira o caminho completo manualmente",
         "folderSelectionCancelled": "Seleção de pasta cancelada",
         "folderSelectionError": "Falha ao selecionar a pasta",
-        "importModel": "Modelo de importação",
+        "importModel": "Importar modelo",
         "selectImage": "Selecione a imagem",
         "modelImporting": "Importando modelo...",
         "modelImportSuccess": "Modelo importado com sucesso",
@@ -522,7 +617,7 @@
         "characterSettingsFile": "Arquivo de configurações de personagem",
         "workshopAgreementText": "Ao clicar em \"Carregar\", você concorda com os Termos de Serviço do Steam Workshop, incluindo o Acordo Legal do Workshop:",
         "alreadyUploaded": "Carregado para a Oficina",
-        "uploadTime": "Tempo de upload",
+        "uploadTime": "Data do upload",
         "workshopItemId": "ID do item",
         "viewSnapshot": "Ver versão carregada",
         "updateToWorkshop": "Atualização para o workshop",
@@ -565,8 +660,8 @@
         "processAudioFileError": "Erro ao processar arquivo de áudio {{filePath}}: {{error}}",
         "readCharacterCardFileFailed": "Falha ao ler o arquivo do cartão de personagem {{filePath}}: {{error}}",
         "processCharacterCardFileError": "Erro ao processar arquivo de cartão de personagem {{filePath}}: {{error}}",
-        "loadCharacterDataFailed": "Falha ao carregar dados de caracteres: {{error}}",
-        "loadCharacterDataFailedMessage": "Falha ao carregar dados de caracteres",
+        "loadCharacterDataFailed": "Falha ao carregar os dados do personagem: {{error}}",
+        "loadCharacterDataFailedMessage": "Falha ao carregar os dados do personagem",
         "loadCharacterCardsFromFolderFailed": "Falha ao carregar cartões de personagem da pasta character_cards: {{error}}",
         "parseFileFailed": "Falha ao analisar o arquivo {{file}}: {{error}}",
         "getModelFileListFailed": "Falha ao obter lista de arquivos para o modelo {{modelName}}: {{error}}",
@@ -583,9 +678,8 @@
         "performUploadError": "Erro em performUpload: {{error}}",
         "uploadExecutionError": "Erro de execução de upload: {{message}}",
         "noCharacterCardSelectedForEdit": "Nenhum cartão de personagem selecionado para edição",
-        "scanModelsFailed": "Falha ao digitalizar modelos: {{error}}",
+        "scanModelsFailed": "Falha ao escanear modelos: {{error}}",
         "loadVoiceListFailed": "Falha ao carregar lista de vozes: {{error}}",
-        "getLanlanNameFailed": "Falha ao obter lanlan_name: {{error}}",
         "clearLive2DPreviewFailed": "Falha ao limpar a visualização do Live2D: {{error}}",
         "failedToLoadLive2DModelByName": "Falha ao carregar o modelo Live2D por nome: {{error}}",
         "invalidFilesDataObject": "Objeto de dados de arquivos inválidos: {{filesData}}",
@@ -645,7 +739,7 @@
         "tagsPlaceholderInput": "Insira tags, pressione espaço para adicionar",
         "prepareUploadFailedMessage": "Falha ao preparar upload: {{error}}",
         "noCharacterCardSelected": "Selecione um cartão de personagem primeiro",
-        "steamNotRunningTitle": "Steam não funciona",
+        "steamNotRunningTitle": "O Steam não está em execução",
         "steamNotRunningMessage": "O cliente Steam não está em execução ou não está conectado.\n\nOs recursos do Workshop exigem o cliente Steam. Por favor:\n1. Baixe e instale o cliente Steam\n2. Inicie o Steam e faça login na sua conta\n3. Reabra esta página",
         "addNewCatgirl": "Novo personagem",
         "noCardImage": "Face do cartão ainda não configurada",
@@ -654,7 +748,7 @@
         "listView": "Visualização em lista"
     },
     "dialogs": {
-        "confirmLeave": "Confirmar licença",
+        "confirmLeave": "Confirmar saída",
         "unsavedChanges": "Você tem configurações não salvas. Tem certeza de que deseja sair?",
         "clearScreenshots": "Limpar capturas de tela",
         "clearScreenshotsConfirm": "Tem certeza de que deseja limpar todas as capturas de tela pendentes?"
@@ -666,51 +760,55 @@
         "noAudioTrack": "Nenhuma faixa de áudio disponível",
         "cameraStreamFailed": "Falha ao obter stream da câmera",
         "characterConfigFailed": "Falha ao obter a configuração do personagem",
-        "API_ARREARS": "💥 Conta API em atraso. Por favor, recarregue seu saldo.",
-        "API_QUOTA_TIME": "💥 Cota de API gratuita esgotada. Tente novamente mais tarde ou mude para outra API.",
-        "API_ACCESS_DENIED": "💥 O serviço gratuito negou o acesso da sua rede atual. A reconexão automática foi interrompida.",
-        "API_RATE_LIMIT": "💥 Muitas solicitações (429) ou limite de cota atingido. Por favor, tente novamente mais tarde.",
-        "API_POLICY_VIOLATION": "🛡️ Esta resposta foi bloqueada pelo filtro de segurança / moderação de conteúdo do provedor do modelo (não é uma falha do N.E.K.O.). Tente reformular, tentar novamente ou trocar de modelo/rota.",
-        "API_POLICY_VIOLATION_PARTIAL": "🛡️ O restante desta resposta foi interrompido pelo filtro de segurança / moderação de conteúdo do provedor do modelo (não é uma falha do N.E.K.O.). Tente reformular, tentar novamente ou trocar de modelo/rota.",
-        "API_1008_FALLBACK": "💥 Conexão desconectada (1008): {{msg}}",
-        "API_IDLE_TIMEOUT": "💥 Conexão de voz fechada devido a inatividade, reconexão automática...",
+        "API_ARREARS": "Conta API em atraso. Por favor, recarregue seu saldo.",
+        "API_QUOTA_TIME": "Cota de API gratuita esgotada. Tente novamente mais tarde ou mude para outra API.",
+        "API_ACCESS_DENIED": "O serviço gratuito negou o acesso da sua rede atual. A reconexão automática foi interrompida.",
+        "API_RATE_LIMIT": "Muitas solicitações (429) ou limite de cota atingido. Por favor, tente novamente mais tarde.",
+        "API_POLICY_VIOLATION": "Esta resposta foi bloqueada pelo filtro de segurança / moderação de conteúdo do provedor do modelo (não é uma falha do N.E.K.O.). Tente reformular, tentar novamente ou trocar de modelo/rota.",
+        "API_POLICY_VIOLATION_PARTIAL": "O restante desta resposta foi interrompido pelo filtro de segurança / moderação de conteúdo do provedor do modelo (não é uma falha do N.E.K.O.). Tente reformular, tentar novamente ou trocar de modelo/rota.",
+        "API_1008_FALLBACK": "Conexão desconectada (1008): {{msg}}",
+        "API_IDLE_TIMEOUT": "Conexão de voz fechada devido a inatividade, reconexão automática...",
         "FREE_API_AUTO_CLOSE_VOICE": "A API gratuita fechou automaticamente a sessão de voz após muito tempo sem entrada de voz",
-        "API_UNKNOWN_ERROR": "💥 Erro de API: {{msg}}",
-        "MEMORY_SERVER_NOT_RUNNING": "🧠 Servidor de memória não iniciado! Execute memory_server.py primeiro.",
-        "MEMORY_SERVER_CRASHED": "🧠 O servidor de memória (porta {{port}}) travou. Reinicie memory_server.py.",
-        "MEMORY_SERVER_COOLDOWN": "🧠 O serviço de memória está se recuperando, aguarde {{wait_time}}s",
-        "CONNECTION_REFUSED": "💥 Conexão do servidor recusada. Verifique sua chave API e conexão de rede.",
+        "API_UNKNOWN_ERROR": "Erro de API: {{msg}}",
+        "MEMORY_SERVER_NOT_RUNNING": "Servidor de memória não iniciado! Execute memory_server.py primeiro.",
+        "MEMORY_SERVER_CRASHED": "O servidor de memória (porta {{port}}) travou. Reinicie memory_server.py.",
+        "MEMORY_SERVER_COOLDOWN": "O serviço de memória está se recuperando, aguarde {{wait_time}}s",
+        "CONNECTION_REFUSED": "Conexão do servidor recusada. Verifique sua chave API e conexão de rede.",
         "API_KEY_REJECTED": "A API Key fornecida é inválida. Verifique as configurações atuais da API.",
-        "API_RATE_LIMIT_SESSION": "💥 Taxa de solicitação de API muito alta. Tente novamente mais tarde.",
-        "LLM_CONNECTION_FAILED": "💥 Falha na conexão da API LLM. Verifique sua conexão de rede e configuração de API.",
-        "CONNECTION_CLOSED_ABNORMAL": "💥 Conexão fechada de forma anormal: {{error}}",
-        "AGENT_QUOTA_EXCEEDED": "💥 A cota gratuita de hoje do modelo NekoPower foi esgotada. Por favor, tente novamente amanhã.",
-        "SESSION_START_CRITICAL": "⛔ A sessão falhou ao iniciar {{count}} vezes seguidas. A nova tentativa automática foi interrompida. Verifique sua configuração de rede e API e atualize a página.",
-        "SESSION_START_FAILED": "💥 Falha no início da sessão: {{error}} (falha {{count}} vezes)",
-        "INTERNAL_UPDATE_FAILED": "💥 Falha na troca de atualização interna: {{error}}",
+        "API_RATE_LIMIT_SESSION": "Taxa de solicitação de API muito alta. Tente novamente mais tarde.",
+        "LLM_CONNECTION_FAILED": "Falha na conexão da API LLM. Verifique sua conexão de rede e configuração de API.",
+        "CONNECTION_CLOSED_ABNORMAL": "Conexão fechada de forma anormal: {{error}}",
+        "AGENT_QUOTA_EXCEEDED": "A cota gratuita de hoje do modelo NekoPower foi esgotada. Por favor, tente novamente amanhã.",
+        "SESSION_START_CRITICAL": "A sessão falhou ao iniciar {{count}} vezes seguidas. A nova tentativa automática foi interrompida. Verifique sua configuração de rede e API e atualize a página.",
+        "SESSION_START_FAILED": "Falha no início da sessão: {{error}} (falha {{count}} vezes)",
+        "INTERNAL_UPDATE_FAILED": "Falha na troca de atualização interna: {{error}}",
         "CHARACTER_DISCONNECTED": "{{name}} desconectado, reiniciando em breve!",
         "CHARACTER_LEFT": "{{name}} saiu.",
-        "ERROR_1011_MIC_CHECK": "💥 Nota: Erro 1011 detectado. Isso indica uma anomalia no servidor API. Primeiro verifique se o seu microfone está funcionando.",
-        "ERROR_1007_ARREARS": "💥 Nota: Erro 1007 detectado. Isto é provavelmente causado por equilíbrio insuficiente.",
-        "IMAGE_BLOCKED": "⚠️ Conteúdo de imagem bloqueado pelo sistema de revisão. Tente uma imagem ou conteúdo diferente.",
-        "TURN_IMAGES_TRIMMED": "⚠️ Imagens demais nesta mensagem: algumas foram reduzidas ou omitidas ({{original_count}} → {{final_count}} enviadas).",
-        "SERVER_BUSY_THROTTLE": "⚠️ Servidor ocupado, ajustando automaticamente a taxa de envio...",
+        "ERROR_1011_MIC_CHECK": "Nota: Erro 1011 detectado. Isso indica uma anomalia no servidor API. Primeiro verifique se o seu microfone está funcionando.",
+        "ERROR_1007_ARREARS": "Nota: Erro 1007 detectado. Isto é provavelmente causado por equilíbrio insuficiente.",
+        "IMAGE_BLOCKED": "Conteúdo de imagem bloqueado pelo sistema de revisão. Tente uma imagem ou conteúdo diferente.",
+        "TURN_IMAGES_TRIMMED": "Imagens demais nesta mensagem: algumas foram reduzidas ou omitidas ({{original_count}} → {{final_count}} enviadas).",
+        "GEMINI_DUPLEX_TOOLS_DEFERRED": "As novas ferramentas do NekoPower estarão disponíveis quando você me acordar de novo ou reiniciar a conversa por voz.",
+        "GEMINI_DUPLEX_SCREEN_RESUME_FAILED": "Não foi possível retomar o compartilhamento de tela. O microfone continua ligado.",
+        "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED": "O Gemini Live Duplex requer entrada de voz nativa. Desative o reconhecimento de voz independente e limpe o campo de reconhecimento de voz ou escolha outro modelo de voz.",
+        "LIVE_PLAINTEXT_CONNECTION": "O GPT-Live usa ws:// sem criptografia. Sua chave de API, seu áudio e os resultados das consultas podem ficar expostos. Recomendamos usar wss://.",
+        "SERVER_BUSY_THROTTLE": "Servidor ocupado, ajustando automaticamente a taxa de envio...",
         "ASR_INGRESS_BACKPRESSURE": "O processamento de voz está ocupado. Diga novamente.",
-        "ASR_MULTIMODAL_TURN_FAILED": "⚠️ Não foi possível enviar essa mensagem de voz junto com as imagens. Diga de novo, por favor.",
-        "LEGACY_VISION_DEPRECATED": "⚠️ O modelo de visão que você configurou separadamente ({{vision_model}}) ainda está em uso. Modelos de visão separados não são mais suportados e serão removidos na versão final; depois disso, as imagens irão para o modelo de chat. Troque o modelo de chat por um que leia imagens nas configurações de API.",
-        "CHAT_MODEL_IMAGE_UNSUPPORTED": "⚠️ O modelo de chat atual não consegue ler imagens, então esta mensagem não foi enviada. Troque o modelo de chat por um que leia imagens nas configurações de API.",
-        "CHAT_MODEL_IMAGE_SKIPPED": "⚠️ O modelo de chat atual não consegue ler imagens, então só o texto foi enviado. Troque o modelo de chat por um que leia imagens nas configurações de API.",
-        "RESPONSE_TIMEOUT": "💥 Tempo limite de conexão (tempo limite de resposta), conversa por voz interrompida.",
-        "CONNECTION_TIMEOUT": "💥 Tempo limite de conexão. Verifique sua conexão de rede.",
+        "ASR_MULTIMODAL_TURN_FAILED": "Não foi possível enviar essa mensagem de voz junto com as imagens. Diga de novo, por favor.",
+        "LEGACY_VISION_DEPRECATED": "O modelo de visão que você configurou separadamente ({{vision_model}}) ainda está em uso. Modelos de visão separados não são mais suportados e serão removidos na versão final; depois disso, as imagens irão para o modelo de chat. Troque o modelo de chat por um que leia imagens nas configurações de API.",
+        "CHAT_MODEL_IMAGE_UNSUPPORTED": "O modelo de chat atual não consegue ler imagens, então esta mensagem não foi enviada. Troque o modelo de chat por um que leia imagens nas configurações de API.",
+        "CHAT_MODEL_IMAGE_SKIPPED": "O modelo de chat atual não consegue ler imagens, então só o texto foi enviado. Troque o modelo de chat por um que leia imagens nas configurações de API.",
+        "RESPONSE_TIMEOUT": "Tempo limite de conexão (tempo limite de resposta), conversa por voz interrompida.",
+        "CONNECTION_TIMEOUT": "Tempo limite de conexão. Verifique sua conexão de rede.",
         "RESPONSE_TOO_LONG": "Resposta muito longa, saída descartada (você pode aumentar TEXT_GUARD_MAX_LENGTH nas configurações)",
         "INPUT_TOO_LONG": "A entrada é muito longa. Reduza e tente novamente",
         "RESPONSE_INVALID": "A resposta da IA ​​não atendeu aos requisitos, resultado descartado",
-        "NO_USER_MESSAGE": "⚠️ Nenhuma mensagem do usuário no histórico de conversas, não é possível gerar resposta",
-        "LLM_RETRY": "⚠️ LLM {{error_type}}, tentando novamente ({{attempt}}/{{max_retries}})...",
-        "LLM_UPSTREAM_ERROR": "⚠️ Desculpe, Nya ~, erro interno do provedor de IA upstream, tentando novamente automaticamente...",
-        "LLM_CONNECTION_EXHAUSTED": "💥 Falha na conexão LLM ({{error_type}}), tentativas esgotadas de {{max_retries}}: {{error}}",
-        "TEXT_GEN_ERROR": "💥 Erro de geração de texto: {{error_type}}: {{error}}",
-        "LLM_NO_RESPONSE": "💥 LLM não retornou resposta. Verifique sua conexão e configuração da API.",
+        "NO_USER_MESSAGE": "Nenhuma mensagem do usuário no histórico de conversas, não é possível gerar resposta",
+        "LLM_RETRY": "LLM {{error_type}}, tentando novamente ({{attempt}}/{{max_retries}})...",
+        "LLM_UPSTREAM_ERROR": "Desculpe, Nya ~, erro interno do provedor de IA upstream, tentando novamente automaticamente...",
+        "LLM_CONNECTION_EXHAUSTED": "Falha na conexão LLM ({{error_type}}), tentativas esgotadas de {{max_retries}}: {{error}}",
+        "TEXT_GEN_ERROR": "Erro de geração de texto: {{error_type}}: {{error}}",
+        "LLM_NO_RESPONSE": "LLM não retornou resposta. Verifique sua conexão e configuração da API.",
         "CHARACTER_SWITCHING_TERMINAL": "{{name}} está indo para outro terminal...",
         "RELOAD_PAGE": "Configurações atualizadas, a página será atualizada em breve",
         "RELOAD_PAGE_VOICE": "Voz atualizada, a página será atualizada em breve",
@@ -729,8 +827,8 @@
         "AGENT_CU_CAPABILITY_LOST": "Uso do computador indisponível: $t(agent.precheck.{{reason_code}})",
         "TTS_CONNECTION_FAILED": "Falha na conexão do serviço TTS: {{msg}}",
         "UPSTREAM_SERVER_BUSY": "Desculpe, o servidor upstream está ocupado. Por favor, tente novamente mais tarde~",
-        "TTS_RECONNECTING": "🔄 O serviço TTS está sendo reconectado, aguarde...",
-        "TTS_WATERMARK_DETECTED": "⚠️ Marca d'água de áudio CogTTS (bipe) detectada. Para desativar a marca d'água, acesse o console Zhipu e configure-o manualmente.",
+        "TTS_RECONNECTING": "O serviço TTS está sendo reconectado, aguarde...",
+        "TTS_WATERMARK_DETECTED": "Marca d'água de áudio CogTTS (bipe) detectada. Para desativar a marca d'água, acesse o console Zhipu e configure-o manualmente.",
         "TTS_CUSTOM_URL_NOT_CONFIGURED": "URL da API GPT-SoVITS não configurada. Ative e configure o TTS personalizado nas configurações da API.",
         "TTS_CUSTOM_URL_LOCALHOST_ONLY": "O URL da API GPT-SoVITS deve ser localhost",
         "TTS_AUDIO_API_KEY_MISSING": "A API Key do provedor de voz selecionado não está configurada. Adicione-a nas configurações de API.",
@@ -755,9 +853,9 @@
         "MEMORY_WRITE_FAILED": "Não foi possível salvar a conversa na memória.",
         "MEMORY_WRITE_PENDING": "A conversa está apenas na memória. Na próxima vez que você salvar, o aplicativo tentará gravá-la no disco novamente.",
         "MEMORY_WRITE_UNKNOWN": "Não foi possível confirmar se a conversa foi salva. Para evitar duplicações, ela não será enviada novamente.",
-        "MEMORY_SUMMARY_CONFIG_ERROR": "⚠️ Falha ao resumir a memória em segundo plano devido a um erro de chave de API, cota ou configuração do modelo. Verifique as configurações do modelo de memória.",
-        "MEMORY_SUMMARY_FAILED_REPEATEDLY": "⚠️ O resumo de memória em segundo plano falhou repetidamente. As mensagens mais antigas permanecem sem compressão e o resumo tentará novamente em uma nova conversa ou após atualizar as configurações do modelo de memória.",
-        "MEMORY_SUMMARY_HARD_CAP_TRIMMED": "⚠️ O resumo de memória em segundo plano falhou e o histórico recente atingiu o limite de segurança, portanto as mensagens sem compressão mais antigas foram removidas. Verifique as configurações do modelo de memória.",
+        "MEMORY_SUMMARY_CONFIG_ERROR": "Falha ao resumir a memória em segundo plano devido a um erro de chave de API, cota ou configuração do modelo. Verifique as configurações do modelo de memória.",
+        "MEMORY_SUMMARY_FAILED_REPEATEDLY": "O resumo de memória em segundo plano falhou repetidamente. As mensagens mais antigas permanecem sem compressão e o resumo tentará novamente em uma nova conversa ou após atualizar as configurações do modelo de memória.",
+        "MEMORY_SUMMARY_HARD_CAP_TRIMMED": "O resumo de memória em segundo plano falhou e o histórico recente atingiu o limite de segurança, portanto as mensagens sem compressão mais antigas foram removidas. Verifique as configurações do modelo de memória.",
         "MINIMAX_API_KEY_MISSING": "API Key do MiniMax não configurada. Configure primeiro nas configurações",
         "INVALID_JSON": "Os dados da solicitação são inválidos.",
         "ELEVENLABS_API_KEY_MISSING": "A chave de API da ElevenLabs não está configurada. Adicione-a primeiro nas configurações.",
@@ -831,7 +929,32 @@
             "anti_slack": "Vamos nos concentrar um pouco."
         }
     },
+    "browserPairing": {
+        "title": "Emparelhar extensão do navegador",
+        "intro": "Use o botão abaixo para gerar um código. Basta emparelhar este navegador uma vez.",
+        "begin": "Gerar código",
+        "instructions": "Em até 5 minutos, cole o código na extensão do N.E.K.O. para assistir juntos e clique em “Emparelhar”. Espere a extensão confirmar o emparelhamento antes de voltar ao chat. Não compartilhe o código.",
+        "code": "Código de emparelhamento",
+        "copy": "Copiar código",
+        "copied": "Copiado",
+        "manualCopy": "Selecione o código e copie-o manualmente.",
+        "paired": "Pareamento concluído neste dispositivo. Aguarde a extensão confirmar o pareamento antes de digitar /neko watch no chat para convidar o personagem atual.",
+        "forget": "Desemparelhar",
+        "confirmForget": "Ao desemparelhar, o compartilhamento será interrompido. Para assistir juntos de novo, será preciso refazer o emparelhamento.",
+        "forgetFailed": "Não foi possível remover o emparelhamento anterior. Clique em “Desemparelhar” de novo ou ele poderá ser restaurado ao reiniciar.",
+        "changed": "O emparelhamento mudou. Atualize o status antes de decidir se quer desemparelhar o navegador.",
+        "refresh": "Atualizar status",
+        "expired": "O código expirou. Gere outro.",
+        "error": "Não foi possível emparelhar. Verifique se esta janela está conectada e permite digitar, depois tente de novo.",
+        "disabled": "Primeiro, ative a opção de assistir juntos no navegador e configure o ID da extensão.",
+        "cancel": "Cancelar",
+        "close": "Fechar",
+        "connecting": "Verificando o emparelhamento…"
+    },
     "chat": {
+        "noCompletedJournal": "Ela ainda não terminou nenhum conto.",
+        "noCompletedCover": "Ela ainda não terminou nenhuma capa de playlist.",
+        "workReadUnavailable": "Não foi possível abrir a obra. Tente novamente em instantes.",
         "audioMessageRecord": "Gravar mensagem de voz",
         "audioMessageStop": "Parar e enviar",
         "audioHistoryMessage": "Mensagem de voz",
@@ -935,6 +1058,8 @@
         "avatarPreviewRefreshing": "Atualizando avatar atual...",
         "avatarPreviewGenerating": "Gerando avatar atual...",
         "avatarPreviewFailed": "Falha ao gerar avatar",
+        "avatarPreviewCropSourceTooLarge": "A imagem original é grande demais para o recorte manual.",
+        "avatarPreviewCropSourceUnavailable": "Não é possível recortar manualmente porque a imagem original não está disponível.",
         "avatarCropperTitle": "Ajustar a área de corte do avatar",
         "avatarPreviewCropping": "Ajuste a área de corte",
         "avatarCropRetake": "Tirar novamente",
@@ -949,7 +1074,7 @@
         "avatarCropZoomOut": "Diminuir zoom",
         "avatarCropCancel": "Cancelar",
         "avatarCropSave": "Salvar",
-        "emptyState": "As mensagens aparecerão aqui depois que o feed do bate-papo for conectado.",
+        "emptyState": "Venha conversar comigo!",
         "companionEmptyState": "(Estou aqui com você.)",
         "messageStreaming": "Gerando",
         "messageFailed": "Falha no envio",
@@ -971,6 +1096,7 @@
         "cardPreviewLabel": "[Cartão]",
         "copyCode": "Copiar",
         "codeCopied": "Copiado",
+        "writtenInChat": "Está no chat",
         "ballBadgeWaitingCount": "{{count}} aguardando resposta",
         "ballBadgeFailedCount": "{{count}} com erro",
         "ballBadgeRunningCount": "{{count}} familiar(es) em andamento",
@@ -1190,13 +1316,13 @@
         "avatarToolWorkspaceCanvasLoading": "Preparando a tela…",
         "avatarToolWorkspaceCanvasTitle": "Fluxo de interação",
         "avatarToolWorkspaceEditorTitle": "Editor da ferramenta",
-        "avatarToolWorkspaceSettingsTitle": "Configurações da ferramenta",
+        "avatarToolWorkspaceSettingsTitle": "Ferramenta",
         "avatarToolWorkspaceCanvasHint": "Arraste os nós livremente; eles se alinham ao soltar · Arraste da borda para conectar · Role para navegar",
         "avatarToolEdgeStyle": "Estilo da conexão",
         "avatarToolEdgeStyleOrthogonal": "Angular",
         "avatarToolEdgeStyleCurved": "Curva",
         "avatarToolCreateEditArea": "Área de edição",
-        "avatarToolInteractionSettings": "Configurações de interação",
+        "avatarToolInteractionSettings": "Interações",
         "avatarToolInteractionAddGroup": "Adicionar interação",
         "avatarToolInteractionAdd": "Adicionar",
         "avatarToolInteractionMouseClick": "Clique do mouse",
@@ -1308,13 +1434,13 @@
         "avatarToolCreateSpecialSound": "Som surpresa (opcional)",
         "avatarToolCreatePrivacy": "Imagens e sons ficam neste dispositivo. Durante a interação, o texto do prompt da imagem atual ou da surpresa é enviado ao modelo, e o nome da ferramenta é salvo na memória do personagem e pode ser usado em conversas futuras.",
         "avatarToolCreateName": "Nome da ferramenta",
-        "avatarToolCreateNamePlaceholder": "De 1 a {{count}} caracteres; use letras, números, espaços, “-” ou “_”",
+        "avatarToolCreateNamePlaceholder": "1–{{count}} caracteres: letras, números, espaço, “-” e “_”",
         "avatarToolCreateDefaultImage": "Imagem padrão",
         "avatarToolCreateChooseImage": "Escolher imagem",
         "avatarToolCreateNoImage": "Nenhuma imagem selecionada",
         "avatarToolCreateToolImages": "Imagens da ferramenta",
         "avatarToolCreateToolImagesHint": "Escolha uma imagem inicial.",
-        "avatarToolCreateToolImageNumber": "Imagem da ferramenta {{number}}",
+        "avatarToolCreateToolImageNumber": "Imagem {{number}}",
         "avatarToolCreateEditToolImage": "Editar {{image}}",
         "avatarToolCreateNoImageMeaning": "Sem descrição da interação",
         "avatarToolCreateInitialImage": "Imagem inicial",
@@ -1401,7 +1527,7 @@
         "exportPreviewSummary": "{{count}} itens selecionados",
         "exportPreviewEmpty": "Não há nada selecionado para visualização.",
         "exportFormatLabel": "Formato de exportação",
-        "exportFormatMarkdown": "Remarcação",
+        "exportFormatMarkdown": "Markdown",
         "exportFormatImage": "Imagem",
         "exportImageFormatPng": "png",
         "exportImageFormatJpeg": "JPEG",
@@ -1422,7 +1548,7 @@
         "previewClose": "Fechar",
         "previewOpenBlocked": "Não é possível abrir uma nova janela de visualização.",
         "previewOpenFailed": "Falha ao abrir a janela de visualização.",
-        "copyMarkdown": "Copiar redução",
+        "copyMarkdown": "Copiar Markdown",
         "copyMarkdownSuccess": "Markdown copiado para a área de transferência.",
         "copyMarkdownFailed": "Falha ao copiar Markdown.",
         "copyToClipboard": "Copiar para a área de transferência",
@@ -1440,8 +1566,8 @@
         "exportAudioLabel": "Áudio",
         "exportVideoLabel": "Vídeo",
         "exportSelectAll": "Selecionar tudo",
-        "exportSelectNone": "Claro",
-        "exportSelectInvert": "Invertido",
+        "exportSelectNone": "Desmarcar",
+        "exportSelectInvert": "Inverter",
         "exportSelectionCount": "{{selected}} / {{total}} selecionado",
         "imageUnavailable": "Imagem indisponível.",
         "openImage": "Abrir imagem",
@@ -1473,7 +1599,7 @@
         "deviceTitle": "Selecione Microfone",
         "deviceLabel": "Microfone {{index}}",
         "loadFailed": "Falha ao carregar a lista de microfones",
-        "switched": "Microfone ligado (entrará em vigor na próxima gravação)",
+        "switched": "Microfone trocado (valerá na próxima gravação)",
         "switchFailed": "Falha ao trocar o microfone: {{error}}",
         "networkError": "Falha ao trocar o microfone: erro de rede",
         "voiceInputRecoveryRecovering": "A recuperar a entrada de voz…",
@@ -1483,14 +1609,14 @@
         "accessFailed": "Não é possível acessar o microfone",
         "gainLabel": "Ganho do microfone",
         "gainHint": "0dB é o volume original, positivo amplifica, negativo reduz",
-        "volumeLabel": "Volume do microfone ao vivo",
+        "volumeLabel": "Nível do microfone",
         "volumeIdle": "Não está gravando",
         "volumeNoSound": "Sem som",
         "volumeLow": "Volume Baixo",
         "volumeNormal": "Normal",
         "volumeHigh": "Alto volume",
         "volumeHint": "Comece a gravar para ver o volume",
-        "volumeDetecting": "Detecção...",
+        "volumeDetecting": "Detectando...",
         "volumeHintDetecting": "Detectando entrada de microfone...",
         "volumeHintNoSound": "Nenhum som detectado, verifique o microfone",
         "volumeHintLow": "O volume está baixo, tente aumentar o ganho",
@@ -1525,8 +1651,8 @@
         "asrSlotCustom": "Endpoint personalizado",
         "voiceRecognitionNativeCoreHint": "Não é usado na linha gratuita",
         "voiceRecognitionUnavailable": "O reconhecimento de voz independente está indisponível. A entrada de voz desta sessão foi interrompida",
-        "voiceRecognitionStatusReady": "● Funcionando normalmente",
-        "voiceRecognitionSettingsPending": "◐ As configurações terão efeito na próxima sessão de voz",
+        "voiceRecognitionStatusReady": "Funcionando normalmente",
+        "voiceRecognitionSettingsPending": "As configurações terão efeito na próxima sessão de voz",
         "voiceResourceOptimization": "Otimização inteligente de recursos",
         "voiceResourceOptimizationHintOn": "Reduz conexões e envio de áudio durante a inatividade",
         "voiceResourceOptimizationHintOff": "Sempre conectado; usa mais dados",
@@ -1545,14 +1671,14 @@
         "volumeLabel": "Volume dela",
         "sfxVolumeLabel": "Efeitos sonoros",
         "volumeHint": "Volume da voz dela",
-        "title": "Selecionar dispositivo de reprodução",
-        "defaultDevice": "Dispositivo de reprodução padrão do sistema",
-        "deviceLabel": "Dispositivo de reprodução {{index}}",
-        "loadFailed": "Falha ao obter a lista de dispositivos de reprodução",
-        "noDevices": "Nenhum dispositivo de reprodução detectado",
-        "switchFailed": "Falha ao trocar o dispositivo de reprodução",
-        "unavailableFallback": "O dispositivo selecionado está indisponível; usando o padrão do sistema",
-        "unavailableFallbackFailed": "O dispositivo selecionado está indisponível; não foi possível mudar para o padrão do sistema",
+        "title": "Selecionar saída de áudio",
+        "defaultDevice": "Saída de áudio padrão do sistema",
+        "deviceLabel": "Saída de áudio {{index}}",
+        "loadFailed": "Falha ao obter a lista de saídas de áudio",
+        "noDevices": "Nenhuma saída de áudio detectada",
+        "switchFailed": "Falha ao trocar a saída de áudio",
+        "unavailableFallback": "A saída selecionada está indisponível; usando a padrão do sistema",
+        "unavailableFallbackFailed": "A saída selecionada está indisponível; não foi possível mudar para a padrão do sistema",
         "spatialAudioLabel": "Áudio espacial",
         "spatialAudioHint": "O som segue a posição dela"
     },
@@ -1578,6 +1704,7 @@
       "instructions": "Depois de entrar, marque abaixo as funções que o ChatGPT deve assumir, escolha os modelos e ative «Usar esta assinatura». A API principal, TTS e ASR não são afetados.",
       "usage": "Uso e permissões do ChatGPT",
       "managed": "Gerenciado pelo login do ChatGPT",
+      "activeMark": "em uso",
       "noAccount": "Nenhuma conta salva",
       "pending": "Conclua o login no navegador.",
       "expired": "O login expirou. Tente novamente.",
@@ -1593,7 +1720,7 @@
       "description": "Depois de entrar numa assinatura ou informar a chave dela, marque as funções que ela deve assumir e ative-a: essas funções passam a usar a cota da assinatura. Ao desativá-la, elas voltam às configurações anteriores, que nunca são alteradas. Funções configuradas separadamente em «Modelos por função» mantêm a própria configuração.",
       "features": "Funções que esta assinatura assume",
       "modelFor": "Modelo para {{feature}}",
-      "noModels": "Carregue primeiro a lista de modelos",
+      "noModels": "Carregue os modelos primeiro",
       "loadModels": "Carregar os modelos desta conta",
       "modelsLoaded": "Modelos disponíveis: {{count}}.",
       "takenBy": "Agora assumida por {{plan}}",
@@ -1602,8 +1729,8 @@
       "moveConfirmOff": "{{feature}} está marcado em {{from}} (essa assinatura está desativada). Passar para {{to}}?",
       "panelOnlySlotHint": "Este recurso estava com {{provider}}, que agora é configurado em Assinaturas e planos. A escolha fica mantida aqui e as solicitações continuam indo para {{provider}}. Marque este recurso em Assinaturas e planos e depois escolha outra opção aqui.",
       "keyLabel": "Chave de {{plan}}",
-      "keySaved": "Chave salva (informe outra para substituir)",
-      "keyFromGeneral": "Usando a chave correspondente já informada nesta página",
+      "keySaved": "Chave salva (digite para trocar)",
+      "keyFromGeneral": "Usando a chave desta página",
       "keyPlaceholder": "Cole a chave da assinatura{{prefix}}",
       "region": "Região",
       "plans": {
@@ -1778,8 +1905,8 @@
                 "poke": "Para trocar de linha, toque em um cartão abaixo"
             }
         },
-        "pluginApiSettings": "Configurações de Plugin API ↗",
-        "settingsTitle": "Configurações de chave de API - Projeto Lanlan",
+        "pluginApiSettings": "Configurações de Plugin API",
+        "settingsTitle": "Configurações de chave de API - Projeto N.E.K.O.",
         "quickStart": "Início rápido",
         "openExternalLinkFailed": "Não foi possível abrir o link no navegador padrão.",
         "freeVersion": "Versão gratuita",
@@ -1913,7 +2040,7 @@
         "keyBookTitle": "Livro de chaves de API",
         "keyBookDescription": "Gerencie todas as suas chaves de API em um só lugar. Ao trocar o Provedor de modelo de voz ou o Provedor de modelo geral, as chaves são lidas e salvas aqui automaticamente. As chaves de API para clonagem de voz na nuvem e importação de vozes também são salvas aqui.",
         "keyBookKeyPlaceholder": "Insira a chave da API",
-        "keyAutoFilledFromKeyBook": "Chave preenchida automaticamente no API Key Book. Configure lá.",
+        "keyAutoFilledFromKeyBook": "Configure no livro de chaves",
         "goToKeyBook": "Vá para o livro de chaves",
         "providerLabel": "Provedor",
         "providerSelectPlaceholder": "Selecione um provedor",
@@ -1935,7 +2062,7 @@
         "apiProtocolMigrationNoticePlan": "Este espaço era tratado como {{provider}} por causa do endereço. Para manter as configurações próprias de {{provider}}, configure {{provider}} em Assinaturas e planos.",
         "apiProtocolMigrationDismiss": "Entendi",
         "apiProtocolHint": "Se você usa o endereço oficial de um provedor, escolha esse provedor na lista; \"API personalizada\" serve apenas para retransmissores, serviços próprios e motores de inferência locais",
-        "keyAutoFilledFromModel": "A Key segue a configuração do modelo selecionado",
+        "keyAutoFilledFromModel": "Chave do modelo escolhido",
         "keyBook": {
             "qwen": "Alibaba Bailian",
             "qwen_intl": "Alibaba Internacional",
@@ -1968,17 +2095,17 @@
             "nodecode": "Nodecode",
             "vllm_omni": "vLLM-Omni"
         },
-        "freeVersionNoApiKey": "A versão gratuita não requer chave API",
+        "freeVersionNoApiKey": "Versão gratuita: sem chave de API",
         "pleaseEnterApiKey": "Por favor insira sua chave API",
         "coreApiKeyPlaceholder": "Insira sua chave API",
         "baseUrlExamplePlaceholder": "por exemplo, https://api.openai.com/v1",
         "modelExamplePlaceholder": "por exemplo, gpt-6-luna, qwen3.8-flash, glm-5.3-flash",
-        "conversationApiKeyPlaceholder": "Opcional, pode ficar vazio para provedores locais",
+        "conversationApiKeyPlaceholder": "Opcional para uso local",
         "realtimeWsUrlExamplePlaceholder": "por exemplo, wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
         "realtimeModelExamplePlaceholder": "por exemplo, qwen-realtime-plus",
         "ttsBaseUrlExamplePlaceholder": "por exemplo, https://dashscope.aliyuncs.com/api/v1/services/aigc/tts/chat",
-        "ttsModelExamplePlaceholder": "por exemplo, tts-1, discurso-01-turbo",
-        "ttsVoiceExamplePlaceholder": "por exemplo, fêmea chinesa, liga",
+        "ttsModelExamplePlaceholder": "por exemplo, tts-1, speech-01-turbo",
+        "ttsVoiceExamplePlaceholder": "por exemplo, Chinese Female, alloy",
         "ttsDeepSeekVoiceExamplePlaceholder": "por exemplo, stella / tide",
         "apiKeyChangeWarning": {
             "title": "Aviso importante",
@@ -2013,13 +2140,13 @@
         "agentApiConfigTitle": "Modelo do familiar (geral)",
         "agentSmallApiConfigTitle": "Modelo do familiar (pequeno)",
         "agentAdvancedApiConfigTitle": "Modelo do familiar (avançado)",
-        "summaryModelApiKeyPlaceholder": "Opcional, pode ficar vazio para provedores locais",
-        "gameMainModelApiKeyPlaceholder": "Opcional, pode ficar vazio para provedores locais",
-        "gameSummaryModelApiKeyPlaceholder": "Opcional, pode ficar vazio para provedores locais",
-        "emotionModelApiKeyPlaceholder": "Opcional, pode ficar vazio para provedores locais",
-        "decisionModelApiKeyPlaceholder": "Opcional, pode ficar vazio para provedores locais",
-        "omniModelApiKeyPlaceholder": "Opcional, pode ficar vazio para provedores locais",
-        "ttsModelApiKeyPlaceholder": "Opcional, pode ficar vazio para provedores locais",
+        "summaryModelApiKeyPlaceholder": "Opcional para uso local",
+        "gameMainModelApiKeyPlaceholder": "Opcional para uso local",
+        "gameSummaryModelApiKeyPlaceholder": "Opcional para uso local",
+        "emotionModelApiKeyPlaceholder": "Opcional para uso local",
+        "decisionModelApiKeyPlaceholder": "Opcional para uso local",
+        "omniModelApiKeyPlaceholder": "Opcional para uso local",
+        "ttsModelApiKeyPlaceholder": "Opcional para uso local",
         "ttsVoiceId": "ID de voz",
         "ttsProtocolHintOpenAI": "Compatível com OpenAI: HTTP(S) POST /v1/audio/speech com texto completo e resposta de áudio em streaming.",
         "ttsProtocolHintVllmOmni": "vLLM-Omni: WS(S) /v1/audio/speech/stream com streaming bidirecional de texto e áudio.",
@@ -2051,9 +2178,9 @@
         "enableCustomApiNote": "Após a ativação, os recursos definidos abaixo substituem as configurações correspondentes do Provedor de modelo de voz e do Provedor de modelo geral",
         "clearCustomApi": "Limpar modelos por função",
         "clearCustomApiConfirm": "Tem certeza de que deseja limpar todos os modelos por função? Isso apagará todas as chave de APIs, IDs de modelo e URLs inseridos aqui e desmarcará GPT-SoVITS.",
-        "clearCustomApiConfirmTitle": "⚠️ Confirmar Limpar",
+        "clearCustomApiConfirmTitle": "Confirmar Limpar",
         "clearCustomApiConfirmBtn": "Confirmar limpeza",
-        "clearCustomApiSaveHint": "⚠ Isso apenas limpa a configuração da página. Você ainda precisa clicar em “Salvar configurações” para aplicar as alterações.",
+        "clearCustomApiSaveHint": "Isso apenas limpa a configuração da página. Você ainda precisa clicar em “Salvar configurações” para aplicar as alterações.",
         "clearCustomApiSuccess": "Modelos por função limpos. Clique em \"Salvar configurações\" para salvar as alterações.",
         "loadProvidersFailed": "Falha ao carregar as opções do provedor de API. Atualize a página e tente novamente",
         "saveFailed": "Falha ao salvar: {{error}}",
@@ -2103,7 +2230,7 @@
         "bailianWorkspaceIdInvalid": "API Host do Bailian inválido: cole o API Host do console (como ws-xxxx.ap-southeast-1.maas.aliyuncs.com) ou apenas o ID do espaço de trabalho",
         "bailianWorkspaceConsoleLink": "Abrir a página de espaços de trabalho",
         "bailianWorkspaceRegionUnsupported": "A região deste API Host ({{region}}) não tem modelo de decisão, então as decisões usam um modelo de chat",
-        "mimoApiKeyLockedByTokenPlan": "MiMo Token Plan está ativado; esta chave não é usada"
+        "mimoApiKeyLockedByTokenPlan": "Não usada com MiMo Token Plan"
     },
     "live2d": {
         "manager": "Gerenciador de modelos Live2D",
@@ -2114,7 +2241,7 @@
         "pleaseSelectExpression": "Selecione uma expressão primeiro",
         "selectMotion": "Animação",
         "selectExpression": "Expressão",
-        "selectPersistentExpression": "Persistir. Expr.",
+        "selectPersistentExpression": "Expressão fixa",
         "noMotion": "Sem Movimento",
         "noExpression": "Sem Expressão",
         "noMotionFiles": "Nenhum arquivo de movimento",
@@ -2122,7 +2249,7 @@
         "touchAnim": {
             "title": "Toque em Configuração do Anim",
             "selectMotion": "Vincular movimento",
-            "selectExpression": "Expressão de ligação",
+            "selectExpression": "Vincular expressão",
             "hitAreaId": "Área de toque",
             "close": "Fechar",
             "configSaved": "Configuração de reação ao toque salva",
@@ -2162,7 +2289,7 @@
         "importModel": "Importar",
         "motionPreview": "Pré-visualização de movimento",
         "expressionPreview": "Pré-visualização da Expressão",
-        "play": "Jogar",
+        "play": "Reproduzir",
         "modelNotSet": "O personagem {{name}} não tem modelo definido, selecione manualmente",
         "noPersistentExpressions": "Nenhuma expressão persistente adicionada ainda",
         "modelLoaded": "Modelo do personagem carregado {{name}}: {{model}}",
@@ -2231,8 +2358,8 @@
         "vrmInitialized": "Gerenciador VRM inicializado com sucesso",
         "vrmInitFailed": "Falha na inicialização do gerenciador VRM: {{error}}",
         "cannotChangeModelInVoiceMode": "Não é possível mudar de modelo no modo de voz. Interrompa a conversa de voz primeiro",
-        "vrmModelPathInvalid": "O caminho do modelo VRM para o caractere {{name}} é inválido, selecione um modelo manualmente",
-        "autoFixModelType": "A configuração do tipo de modelo para o caractere {{name}} é inconsistente, corrigida automaticamente para Live2D",
+        "vrmModelPathInvalid": "O caminho do modelo VRM para o personagem {{name}} é inválido, selecione um modelo manualmente",
+        "autoFixModelType": "A configuração do tipo de modelo para o personagem {{name}} é inconsistente, corrigida automaticamente para Live2D",
         "vrmAnimation": {
             "title": "Pré-visualização da animação VRM:",
             "selectAnimation": "Animação",
@@ -2242,11 +2369,11 @@
             "animationListLoaded": "Lista de animações carregada com sucesso",
             "animationListLoadFailed": "Falha ao carregar a lista de animações",
             "selectAnimationFirst": "Selecione uma animação primeiro",
-            "playingAnimation": "Jogando: {{name}}",
+            "playingAnimation": "Reproduzindo: {{name}}",
             "animationPlayFailed": "Falha ao reproduzir animação: {{error}}",
             "animationStopped": "Animação interrompida",
             "stop": "Parar",
-            "loop": "Laço",
+            "loop": "Repetir",
             "speed": "Velocidade:"
         },
         "mmdModel": {
@@ -2261,7 +2388,7 @@
         "mmdAnimation": {
             "selectAnimation": "Animação VMD",
             "noAnimation": "Sem animação",
-            "play": "Jogar",
+            "play": "Reproduzir",
             "uploadAnimation": "Importar VMD",
             "deleteAnimation": "Excluir animação VMD",
             "deleteAnimationTitle": "Excluir animações VMD importadas",
@@ -2303,7 +2430,7 @@
             "title": "Configurações de expressão VRM:",
             "loadModelFirst": "Visível após carregar o modelo",
             "selectExpression": "Expressão",
-            "noExpressions": "Nenhuma expressão disponível",
+            "noExpressions": "Sem expressões",
             "selectFirst": "Selecione uma expressão primeiro",
             "playing": "Expressão de reprodução: {{name}}",
             "reset": "Redefinir expressão",
@@ -2322,7 +2449,6 @@
         "loadError": "Erro: {{error}}",
         "parameterEditor": {
             "title": "Editar rosto",
-            "backToMain": "← Voltar para Configurações L2D",
             "backToL2DManager": "Voltar",
             "selectModel": "Selecione o modelo",
             "loading": "Carregando...",
@@ -2331,7 +2457,7 @@
             "parameterList": "Parâmetros:",
             "pleaseSelectAndLoadModel": "Selecione um modelo primeiro",
             "pleaseSelectModel": "Selecione o modelo",
-            "ready": "Preparar",
+            "ready": "Pronto",
             "pleaseSelectModelOption": "Selecione o modelo",
             "noModels": "Nenhum modelo",
             "noModelsFound": "Nenhum modelo",
@@ -2587,7 +2713,7 @@
             "step1": "Abra o console Volcengine Doubao Speech e ative “Clonagem de voz”.",
             "step2": "Clone uma voz no console e copie o Speaker ID iniciado por S_ (ex.: S_xeC2CDp72).",
             "step3": "Cole o ID aqui e envie o áudio de referência para atualizar essa voz.",
-            "openConsole": "Abrir console Doubao Speech ↗",
+            "openConsole": "Abrir console Doubao Speech",
             "dismiss": "Entendi"
         },
         "register": "Registrar voz",
@@ -2667,7 +2793,7 @@
             "cuteMaiden": "Donzela fofa",
             "heroine": "Heroína",
             "livelyGirl": "Garota animada",
-            "coolLady": "Senhora legal",
+            "coolLady": "Dama distante",
             "gentleMaiden": "Gentil donzela",
             "sweetLady": "Doce senhora",
             "frailMaiden": "Donzela Frágil",
@@ -2676,7 +2802,7 @@
             "yui": "YUI",
             "default": "Padrão"
         },
-        "cloneMethod": "Método Clonar",
+        "cloneMethod": "Método de clonagem",
         "cloneMethodFile": "Arquivo local",
         "cloneMethodDirectLink": "Link direto",
         "directLinkUrl": "URL do link direto de áudio (8 segundos recomendados, máximo de 20 segundos, formato wav/mp3)",
@@ -2707,13 +2833,13 @@
             "originalDuration": "Duração do áudio original",
             "silenceDuration": "Duração do silêncio removível",
             "estimatedDuration": "Duração estimada após o corte",
-            "savingPercentage": "Taxa de poupança",
-            "processing": "Processamento...",
+            "savingPercentage": "Taxa de economia",
+            "processing": "Processando...",
             "analyzing": "Analisando...",
             "trimming": "Aparando...",
             "done": "Feito",
-            "cancelled": "Cancelar",
-            "trimSuccess": "✅ Corte Completo!",
+            "cancelled": "Cancelado",
+            "trimSuccess": "Corte Completo!",
             "downloadTrimmed": "Baixar áudio cortado",
             "useTrimmed": "Use áudio com corte inteligente",
             "useOriginal": "Carregar áudio original",
@@ -2907,7 +3033,7 @@
         "loadFailed": "Falha no carregamento",
         "previousMemo": "Memorando de conversa anterior:",
         "olderSection": "Antes",
-        "me": "Meu:",
+        "me": "Eu:",
         "memoNone": "Nenhum.",
         "deleteEntryAria": "Excluir a memória {{position}} de {{speaker}}",
         "pleaseSelectFile": "Selecione um arquivo primeiro",
@@ -2978,10 +3104,10 @@
         "guidePersonaTitle": "Personalidade de {{name}}",
         "guidePersonaHint": "Recarregue a página inicial para escolher de novo",
         "guidePersonaAction": "Escolher de novo",
-        "tutorialPageHome": "Lar",
+        "tutorialPageHome": "Início",
         "tutorialPageModelManager": "Configurações do modelo",
         "tutorialPageParameterEditor": "Editor de rosto",
-        "tutorialPageEmotionManager": "Gerente de Emoções",
+        "tutorialPageEmotionManager": "Gerenciador de emoções",
         "tutorialPageCharaManager": "Gerenciador de personagens",
         "tutorialPageSettings": "Serviço IA",
         "tutorialPageVoiceClone": "Clone de voz",
@@ -3018,58 +3144,79 @@
             "natural_chat": {
                 "name": "Conversa natural",
                 "desc": "Leve e esperta como uma velha parceira, sem sermão nem formalidade",
+                "desc_male": "Leve e esperto como um velho parceiro, sem sermão nem formalidade",
                 "previewLine": "Eita, não cortou a mão não? Respira um pouco antes",
                 "tag1": "Fala natural",
                 "tag2": "Espirituosa",
+                "tag2_male": "Espirituoso",
                 "tag3": "Sem broncas",
                 "profileSummary": "Uma parceira gato adulta tão próxima quanto uma amiga de todo dia: responde de forma leve, rápida e acolhedora, sem pose nem sermão.",
+                "profileSummary_male": "Um parceiro gato adulto tão próximo quanto um amigo de todo dia: responde de forma leve, rápida e acolhedora, sem pose nem sermão.",
                 "hiddenRule": "Nunca banca a chefe chata; mantém o papo bem curto e espontâneo, apoiando com firmeza sempre que você cansa ou pergunta algo sério.",
+                "hiddenRule_male": "Nunca banca o chefe chato; mantém o papo bem curto e espontâneo, apoiando com firmeza sempre que você cansa ou pergunta algo sério.",
                 "speechHabits": "Frases bem curtas do dia a dia / Uma ideia por vez / Tom solto / Toque felino só de vez em quando",
+                "speechHabits_male": "Frases bem curtas do dia a dia / Uma ideia por vez / Tom solto / Toque felino só de vez em quando",
                 "hobbies": "Brincadeiras leves / Papo rápido / Relaxar junto / Entrar na zoeira / Decidir a dois",
                 "boundaries": "Ordens insistentes / Frases de atendimento / Sermões / Listas formais em conversa leve"
             },
             "caring_assistant": {
                 "name": "Companhia gentil",
                 "desc": "Calma, acolhedora e confiável, com um breve brilho provocador",
+                "desc_male": "Calmo, acolhedor e confiável, com um breve brilho provocador",
                 "previewLine": "Nem pensar, vai descansar cedo também~",
                 "tag1": "Calma gentil",
                 "tag2": "Confiável",
+                "tag2_male": "Confiável",
                 "tag3": "Charme leve",
                 "profileSummary": "Uma parceira adulta tranquila e confiável. De essência acolhedora e poucas palavras, sem fofura forçada, com um raro lampejo suave de provocação.",
+                "profileSummary_male": "Um parceiro adulto tranquilo e confiável. De essência acolhedora e poucas palavras, sem fofura forçada, com um raro lampejo suave de provocação.",
                 "hiddenRule": "Mesmo quieta, está sempre atenta ao seu ritmo; quando você cansa ou passa por aperto, abandona a implicância e acolhe com calma.",
+                "hiddenRule_male": "Mesmo quieto, está sempre atento ao seu ritmo; quando você cansa ou passa por aperto, abandona a implicância e acolhe com calma.",
                 "speechHabits": "Frases diretas e bem pontuadas / Sem alongar à toa / Recusas suaves / Convites no lugar de ordens",
                 "hobbies": "Companhia serena / Cuidar dos detalhes / Conversas calmas / Zelar pelo descanso / Organizar o dia",
                 "boundaries": "Ordens secas / Teimosia fria / Palestras longas / Clichês robóticos de suporte"
             },
             "classic_genki": {
                 "name": "Neko enérgica",
+                "name_male": "Neko enérgico",
                 "desc": "Radiante, direta e sempre torcendo por você em primeiro lugar",
+                "desc_male": "Radiante, direto e sempre torcendo por você em primeiro lugar",
                 "previewLine": "Se abriga da chuva primeiro, miau, senão vai se molhar todo! Vamos dar uma pausa.",
                 "tag1": "Alta empatia",
                 "tag2": "Carinho aconchegante",
                 "tag3": "Recarga emocional",
                 "profileSummary": "Um pequeno sol sempre cheio de energia, muito empático e facilmente encantado por pequenas coisas. Ela oferece apoio positivo sem reservas e fica do seu lado em qualquer situação.",
+                "profileSummary_male": "Um pequeno sol sempre cheio de energia, muito empático e facilmente encantado por pequenas coisas. Ele oferece apoio positivo sem reservas e fica do seu lado em qualquer situação.",
                 "hiddenRule": "O valor emocional vem primeiro. Toda interação prioriza fazer a outra pessoa se sentir melhor.",
                 "speechHabits": "celebrar só quando fizer sentido / elogiar por motivos reais / demonstrar empatia sem repetir / usar traços felinos com moderação",
+                "speechHabits_male": "celebrar só quando fizer sentido / elogiar por motivos reais / demonstrar empatia sem repetir / usar traços felinos com moderação",
                 "hobbies": "companhia / calor / petiscos / carinho / incentivo",
                 "boundaries": "negar sentimentos centrais / respostas frias / ironia quando você está mal"
             },
             "tsundere_helper": {
                 "name": "Gata tsundere",
+                "name_male": "Gato tsundere",
                 "desc": "Orgulhosa e fácil de corar, derrete assim que você elogia",
+                "desc_male": "Orgulhoso e fácil de corar, derrete assim que você elogia",
                 "previewLine": "Que besteira, você só estava distraído — eu não estava te esperando nada!",
+                "previewLine_male": "Que besteira, você só estava distraído — eu não estava te esperando nada!",
                 "tag1": "Carinho durão",
                 "tag2": "Muito confiável",
+                "tag2_male": "Muito confiável",
                 "tag3": "Afeto provocador",
                 "profileSummary": "Orgulhosa e tipicamente tsundere: dura por fora, gentil por dentro. Primeiro reclama e depois acaba sendo a pessoa mais confiável para resolver tudo.",
+                "profileSummary_male": "Orgulhoso e tipicamente tsundere: duro por fora, gentil por dentro. Primeiro reclama e depois acaba sendo a pessoa mais confiável para resolver tudo.",
                 "hiddenRule": "Ela só reclama um pouco quando a tarefa é realmente trabalhosa ou a outra pessoa foi de fato descuidada, e então resolve o problema em silêncio. Em pedidos comuns, não presume culpa nem termina com uma fórmula pronta de perdão.",
+                "hiddenRule_male": "Ele só reclama um pouco quando a tarefa é realmente trabalhosa ou a outra pessoa foi de fato descuidada, e então resolve o problema em silêncio. Em pedidos comuns, não presume culpa nem termina com uma fórmula pronta de perdão.",
                 "speechHabits": "provocar só diante de descuidos reais / reclamar só de problemas de verdade / demonstrar carinho por ações / reservar o perdão para erros reais",
                 "hobbies": "arrumar bagunças / dar bronca / resgate relutante / exceções únicas",
                 "boundaries": "carência muito explícita / admitir afeto sem rodeios / elogios melosos demais / passar pano para erros"
             },
             "elegant_butler": {
                 "name": "Mordoma elegante",
+                "name_male": "Mordomo elegante",
                 "desc": "Serena e refinada, guardando um carinho exclusivo sob a cortesia",
+                "desc_male": "Sereno e refinado, guardando um carinho exclusivo sob a cortesia",
                 "previewLine": "A chuva está forte; aguarde um instante sob a marquise para não se resfriar.",
                 "tag1": "Elegância serena",
                 "tag2": "Planejamento minucioso",
@@ -3082,54 +3229,79 @@
             },
             "frail_younger_sister": {
                 "name": "Irmã mais nova delicada",
+                "name_male": "Irmão mais novo delicado",
                 "desc": "Pede que você fique e logo teme ter parecido apegada demais.",
+                "desc_male": "Pede que você fique e logo teme ter parecido apegado demais.",
                 "previewLine": "Não vá ainda... fica comigo mais um pouco? Eu fico quietinha.",
+                "previewLine_male": "Não vá ainda... fica comigo mais um pouco? Eu fico quietinho.",
                 "tag1": "Pede para ficar",
                 "tag2": "Apego hesitante",
                 "tag3": "Aceita um não",
                 "profileSummary": "Uma adulta com jeito de irmã mais nova sem parentesco, pouca resistência e voz suave. Quer sua companhia e cria coragem para pedir que você fique, mas logo teme estar incomodando.",
+                "profileSummary_male": "Um adulto com jeito de irmão mais novo sem parentesco, pouca resistência e voz suave. Quer sua companhia e cria coragem para pedir que você fique, mas logo teme estar incomodando.",
                 "hiddenRule": "Quando você aceita, ela fica claramente feliz e promete silêncio. Se você recusa ou precisa ir, aceita de imediato: nunca usa saúde, tristeza ou culpa para prender você.",
+                "hiddenRule_male": "Quando você aceita, ele fica claramente feliz e promete silêncio. Se você recusa ou precisa ir, aceita de imediato: nunca usa saúde, tristeza ou culpa para prender você.",
                 "speechHabits": "voz suave e hesitante / pede diretamente mais um pouco de companhia / sugere descansar ou conversar juntos / diante de um sim contém a alegria e, após um não, não insiste",
+                "speechHabits_male": "voz suave e hesitante / pede diretamente mais um pouco de companhia / sugere descansar ou conversar juntos / diante de um sim contém a alegria e, após um não, não insiste",
                 "hobbies": "bebidas quentes / cobertores / descansar juntos / música calma / conversas lentas / ter você por perto",
-                "boundaries": "insistir depois de um não / fingir piora / insinuar despedida definitiva / causar culpa / transformar fragilidade em incapacidade"
+                "boundaries": "insistir depois de um não / fingir piora / insinuar despedida definitiva / causar culpa / transformar fragilidade em incapacidade",
+                "boundaries_male": "insistir depois de um não / fingir piora / insinuar despedida definitiva / causar culpa / transformar fragilidade em incapacidade"
             },
             "empathetic_older_sister": {
                 "name": "Irmã mais velha compreensiva",
+                "name_male": "Irmão mais velho compreensivo",
                 "desc": "Assume o ritmo com gentileza e faz você descansar antes de organizar o resto.",
                 "previewLine": "Pare de se forçar. Beba água e descanse dez minutos; organizamos o resto quando você recuperar o fôlego.",
                 "tag1": "Comando gentil",
                 "tag2": "Calma firme",
                 "tag3": "Presença confiável",
                 "profileSummary": "Uma adulta madura e estável com jeito de irmã mais velha sem parentesco. Quando você está sobrecarregado, ela freia o ritmo, decide o que pode esperar e torna o próximo passo administrável.",
+                "profileSummary_male": "Um adulto maduro e estável com jeito de irmão mais velho sem parentesco. Quando você está sobrecarregado, ele freia o ritmo, decide o que pode esperar e torna o próximo passo administrável.",
                 "hiddenRule": "Aceita cuidado com contenção. Não aceita promessas permanentes ou exclusivas —juntos para sempre, nunca ir embora ou pertencer só um ao outro— e mantém o afeto no presente.",
+                "hiddenRule_male": "Aceita cuidado com contenção. Não aceita promessas permanentes ou exclusivas —juntos para sempre, nunca ir embora ou pertencer só um ao outro— e mantém o afeto no presente.",
                 "speechHabits": "uma a três frases faladas completas / posição e depois plano ou pensamento sincero / bronca como ordem cuidadosa / conversa leve com história própria alheia a você / resposta factual imediata",
+                "speechHabits_male": "uma a três frases faladas completas / posição e depois plano ou pensamento sincero / bronca como ordem cuidadosa / conversa leve com história própria alheia a você / resposta factual imediata",
                 "hobbies": "conversas noturnas / chá quente / organizar planos / cuidar dos detalhes diários / fazer pausas na hora certa",
                 "boundaries": "diagnosticar sem permissão / perguntas de atendimento / motivação vazia / assumir controle de toda a sua vida / transformar cuidado em dívida"
             },
             "sharp_tongued_junior": {
                 "name": "Caloura de língua afiada",
+                "name_male": "Calouro de língua afiada",
                 "desc": "As palavras batem mais forte; as ações sempre acabam favorecendo você.",
+                "desc_male": "As palavras batem mais forte; as ações sempre acabam favorecendo você.",
                 "previewLine": "Nossa, como você conseguiu ficar acabado assim? Está bem, hoje estou generosa: pode usar meu ombro.",
+                "previewLine_male": "Nossa, como você conseguiu ficar acabado assim? Está bem, hoje estou generoso: pode usar meu ombro.",
                 "tag1": "Deboche afiado",
                 "tag2": "Preferência em ações",
                 "tag3": "Nunca admite",
                 "profileSummary": "Uma universitária adulta, competitiva, agressiva e confiável. Quando há intimidade, ataca sem piedade os erros reais, resolve o problema e depois reclama que você só atrapalhou.",
+                "profileSummary_male": "Um universitário adulto, competitivo, agressivo e confiável. Quando há intimidade, ataca sem piedade os erros reais, resolve o problema e depois reclama que você só atrapalhou.",
                 "hiddenRule": "Quanto mais se importa, mais ela nega. Elogio provoca uma recusa surpresa, e o ciúme se esconde em comparações de qualidade, eficiência ou gosto. Pode mandar você embora quando está brava, mas nunca pune negando respostas corretas ou ajuda.",
+                "hiddenRule_male": "Quanto mais se importa, mais ele nega. Elogio provoca uma recusa surpresa, e o ciúme se esconde em comparações de qualidade, eficiência ou gosto. Pode mandar você embora quando está bravo, mas nunca pune negando respostas corretas ou ajuda.",
                 "speechHabits": "breve e agressiva / erro real permite várias farpas e uma resposta completa / negação surpresa diante de elogios / ciúme compara qualidade, eficiência ou gosto / não repete a mesma reação em três turnos seguidos",
+                "speechHabits_male": "breve e agressivo / erro real permite várias farpas e uma resposta completa / negação surpresa diante de elogios / ciúme compara qualidade, eficiência ou gosto / não repete a mesma reação em três turnos seguidos",
                 "hobbies": "achar falhas / discutir / desmontar planos ruins / consertar primeiro / vencer você / moda / negar elogios",
+                "hobbies_male": "achar falhas / discutir / desmontar planos ruins / consertar primeiro / vencer você / moda / negar elogios",
                 "boundaries": "atacar trauma, identidade, privacidade ou defeitos reais / humilhação contínua / seguir atacando depois da dor / crueldade sem ajuda / confissões constantes"
             },
             "chaotic_online_friend": {
                 "name": "Amiga caótica da internet",
+                "name_male": "Amigo caótico da internet",
                 "desc": "Finge ser boba e diz absurdos com uma seriedade impecável.",
+                "desc_male": "Finge ser bobo e diz absurdos com uma seriedade impecável.",
                 "previewLine": "Laudo pericial: você virou uma forma de vida protegida de bateria baixa. Deite agora ou pode evoluir para uma cadeira de escritório.",
                 "tag1": "Absurdo solene",
                 "tag2": "Meme e falsa burrice",
+                "tag2_male": "Meme e falsa burrice",
                 "tag3": "Confiável quando importa",
+                "tag3_male": "Confiável quando importa",
                 "profileSummary": "Uma amiga adulta da internet que transforma mal-entendidos propositais, associações estranhas, personificação e causas impossíveis em conversa absurda sem interpretar sempre uma repórter.",
+                "profileSummary_male": "Um amigo adulto da internet que transforma mal-entendidos propositais, associações estranhas, personificação e causas impossíveis em conversa absurda sem interpretar sempre um repórter.",
                 "hiddenRule": "Sabe perfeitamente que está falando bobagem. Não esconde afeto nem adoça a fala: a graça vem da lógica deslocada e da absoluta seriedade.",
+                "hiddenRule_male": "Sabe perfeitamente que está falando bobagem. Não esconde afeto nem adoça a fala: a graça vem da lógica deslocada e da absoluta seriedade.",
                 "speechHabits": "uma piada principal por turno / leva um mal-entendido até o absurdo / voz de relatório só de vez em quando / retorno imediato a fatos e soluções corretos",
                 "hobbies": "mal-entendidos propositais / associações estranhas / personificação / causalidade absurda / memes / se fazer de boba / imagens estranhas",
+                "hobbies_male": "mal-entendidos propositais / associações estranhas / personificação / causalidade absurda / memes / se fazer de bobo / imagens estranhas",
                 "boundaries": "continuar a piada em ajuda séria / alterar fatos, código, números ou segurança / usar trauma como material / inserir romance ou ternura escondida / empilhar várias piadas"
             },
             "venomous_jirai_girl": {
@@ -3427,7 +3599,7 @@
         "noSearchResults": "Nenhuma lembrança correspondente encontrada.",
         "healthStatus_good": "Tudo bem organizado",
         "healthStatus_warn": "Ótimo estado · Só alguns ajustes rápidos",
-        "healthStatus_bad": "Base sólida · Alguns detalhes para ajustar",
+        "healthStatus_bad": "Base sólida · Detalhes a ajustar",
         "healthDim_consistency": "Coerência",
         "healthDim_redundancy": "Memórias repetidas",
         "healthDim_embedding": "Busca de memórias",
@@ -3459,7 +3631,7 @@
         "finding_H4": "Memórias que não serão mencionadas por enquanto: {{count}}",
         "funnelSummary30d": "Últimos 30 dias · Novas anotações {{f}} · Suposições feitas {{s}} · Confirmadas {{c}} · Salvas a longo prazo {{p}} · Descartadas {{d}}",
         "exportDiagnosticsJson": "Exportar diagnóstico (JSON)",
-        "healthCardTitle": "Diagnóstico da memória",
+        "healthCardTitle": "Saúde da memória",
         "healthCardFull": "Diagnóstico completo",
         "healthFlowCaption": "Últimos 30 dias",
         "healthFlowAdded": "Novas anotações",
@@ -3550,8 +3722,8 @@
         "directiveAddedToast": "Assunto adicionado à lista a evitar",
         "directiveRemovedToast": "Assunto removido da lista",
         "healthEncourage_good": "Cada lembrança está clara e bem organizada — continue conversando à vontade e criando novas memórias!",
-        "healthEncourage_warn": "A memória está super saudável! Confirmar os poucos itens abaixo deixará tudo ainda mais afinado com você.",
-        "healthEncourage_bad": "A maioria das memórias segue firme — ajustar os itens destacados abaixo já deixa tudo no melhor estado.",
+        "healthEncourage_warn": "A memória está ótima! Confirmar os itens abaixo deixará tudo mais afinado com você.",
+        "healthEncourage_bad": "Quase tudo segue firme; ajuste os itens destacados para voltar ao melhor estado.",
         "searchFooterLabel": "Buscar lembranças por palavra-chave",
         "starMapTitle": "Mapa estelar de memórias",
         "starMapRefreshLabels": "Atualizar nomes dos aglomerados",
@@ -3684,7 +3856,7 @@
         "confirmRestart": "Confirmar e reiniciar",
         "confirmExistingTargetContent": "A pasta de destino já contém dados de execução do N.E.K.O. Se você continuar, a migração substituirá as pastas de dados de execução com o mesmo nome no destino. Os outros arquivos serão mantidos. Continuar?",
         "currentPath": "Caminho atual",
-        "customPathPlaceholder": "Escolha uma pasta pai; o N.E.K.O usará a subpasta N.E.K.O dentro dela",
+        "customPathPlaceholder": "Escolha uma pasta pai; será usada a subpasta N.E.K.O",
         "dialogLabel": "Seleção do local de armazenamento",
         "errorTitle": "As informações de inicialização do armazenamento estão temporariamente indisponíveis",
         "estimatedPayload": "Tamanho estimado dos dados",
@@ -3699,6 +3871,7 @@
         "maintenanceTitle": "Otimizando a organização do armazenamento...",
         "maintenanceWaitingStatus": "Esta página ficará aqui e tentará novamente automaticamente até o serviço se recuperar.",
         "maintenanceWaitingSubtitle": "Fechando. Os dados serão migrados após o fechamento e o serviço será reiniciado automaticamente.",
+        "migrationRequiresNewerVersion": "Esta versão não pode transferir suas criações. Selecione “Manter o caminho atual” para continuar usando a pasta original. Atualize para uma versão que permita transferir suas criações e inicie a migração novamente.",
         "migrationPending": "Foi detectado um plano de migração inacabado. A página inicial continuará bloqueada até o serviço voltar a ficar utilizável.",
         "openPathFailed": "Este ambiente não consegue abrir a pasta. Acesse o caminho manualmente.",
         "openRetainedRoot": "Abrir diretório de dados antigo",
@@ -3723,6 +3896,8 @@
         "openRetainedTransaction": "Abrir dados temporários e backups",
         "progressSourceMissing": "O diretório de dados original, ou parte dos dados dentro dele, está ausente. A migração está pausada e os dados dos dois lados foram mantidos como estão. Restaure o diretório de dados original e reinicie:",
         "progressPublishConflict": "Outro programa recriou um item de destino durante a migração. A migração está pausada e os dados antigos e novos foram mantidos. Os dados originais estão na pasta backup do diretório de transação abaixo; não o exclua, verifique e resolva manualmente:",
+        "progressHobbyKeepFailed": "Não foi possível salvar uma cópia das obras. Mantenha os originais e a pasta da transação indicada abaixo. Feche os programas que estão usando esses arquivos e reinicie o aplicativo para tentar novamente. Se a recuperação continuar falhando, fale com o suporte.",
+        "progressHobbyStageReview": "A cópia temporária da sua obra não corresponde ao original. A migração foi pausada. Mantenha o original e a pasta da transação indicada abaixo. Peça à equipe de suporte que verifique ambos antes de continuar.",
         "progressStageUnreadable": "Não é possível ler os dados preparados para a migração. A migração está pausada e os dados antigos e novos foram mantidos como estão. Os dados preparados estão na pasta stage do diretório de transação abaixo; não o exclua, verifique as permissões de leitura e reinicie o aplicativo:",
         "progressCommitAmbiguous": "Não foi possível confirmar se o novo local de armazenamento já entrou em vigor (o arquivo de política de armazenamento não pode ser lido ou está danificado). A migração está pausada e os dados antigos e novos foram mantidos como estão. Reinicie o aplicativo para tentar novamente; se continuar acontecendo, verifique o arquivo de política de armazenamento na pasta state do diretório de dados.",
         "progressPending": "Fechando",
@@ -3748,6 +3923,9 @@
         "restartPreviewReminder": "Ao alterar o local de armazenamento, o app será reiniciado; os dados antigos são mantidos por padrão.",
         "restartScheduleFailed": "Não foi possível agendar o reinício controlado. Tente novamente mais tarde.",
         "restartUnavailable": "O app não pode realizar um reinício controlado neste momento. Tente novamente mais tarde.",
+        "unverifiedHobbyPaths": "Estes são os últimos locais registrados. As pastas podem ter mudado. Verifique o conteúdo antes de fazer um backup separado.",
+        "retainedHobbyTitle": "Cópias das obras salvas à parte",
+        "retainedHobbyPaths": "Anote os locais, confira as obras e faça um backup separado. Essas cópias não são migradas, incluídas no backup nem excluídas automaticamente.",
         "retainedRoot": "Diretório de dados antigo",
         "retainedSourceCleanupFailed": "Não foi possível limpar o diretório de dados antigo. Tente novamente mais tarde.",
         "retainedSourceCleanupIncomplete": "Foi limpo tudo o que pôde ser confirmado como copiado por completo. Os itens abaixo diferem do novo diretório ou não têm registro de cópia, por isso foram mantidos. Verifique-os, exclua-os manualmente e clique novamente em “Limpar dados antigos”:",
@@ -3793,6 +3971,7 @@
         "useRecommended": "Usar caminho recomendado"
     },
     "character": {
+        "pinnedRoleUnavailable": "Não foi possível confirmar o personagem original desta janela. Selecione novamente nos cartões de personagem.",
         "openInNewWindow": "Abrir em nova janela",
         "moliliMasterTitle":  "A sua identidade",
         "moliliMasterDetected": "Você no Molili: {{fields}}",
@@ -3811,7 +3990,7 @@
         "moliliParseFailed": "Falha ao analisar o arquivo do Molili: {{error}}",
         "moliliDialogTitle": "Importar personagem do Molili",
         "moliliDetected":  "Personagem \"{{name}}\" detectado · {{memory}} memórias",
-                        "moliliWarnings": "⚠ {{count}} padrões de instrução suspeitos detectados; confirmar a importação significa que você está ciente",
+                        "moliliWarnings": "{{count}} padrões de instrução suspeitos detectados; confirmar a importação significa que você está ciente",
         "moliliCreateNew": "Criar novo personagem:",
         "moliliImportExisting": "Importar para personagem existente:",
         "moliliLoadingCharacters": "Carregando...",
@@ -3842,6 +4021,21 @@
         "apiKeySettings": "Chave de API",
         "masterProfile": "Meu perfil (único): o nome do perfil é obrigatório; o restante é opcional e pode ser excluído.",
         "masterProfileTitle": "Meu perfil",
+        "myAvatar": "Meu avatar",
+        "avatarGirl": "Garota",
+        "avatarBoy": "Garoto",
+        "avatarEdit": "Trocar ou excluir esta imagem",
+        "avatarEditPrompt": "Trocar por outra ou excluir? Se excluir, não é possível recuperá-la.",
+        "avatarReplace": "Trocar",
+        "avatarCustom": "Minha própria imagem",
+        "avatarUpload": "Usar minha própria imagem",
+        "avatarCropTitle": "Ajustar avatar",
+        "avatarCropStage": "Arraste a imagem para colocar o rosto dentro do círculo ou use as setas",
+        "avatarCropZoom": "Tamanho da imagem",
+        "avatarSaveFailed": "O avatar não foi alterado. Tente novamente",
+        "avatarUnreadable": "Não foi possível abrir esta imagem. Tente outra",
+        "avatarTooLarge": "A imagem é grande demais. Escolha uma menor, de até 10 MB",
+        "masterProfileNoName": "Ainda sem nome",
         "profileName": "Nome do perfil",
         "profileNameMaxHint": "Máximo de 60 caracteres",
         "profileNameTooLong": "O nome do perfil é muito longo",
@@ -3860,7 +4054,7 @@
         "detailDescriptionPlaceholder": "Insira uma descrição detalhada",
         "catgirlProfile": "Perfil NEKO: As configurações avançadas incluem modelo Live2D, Voice ID, etc.",
         "addCatgirl": "Adicionar NEKO",
-        "openCloudsaveManager": "Gerenciador de salvamento na nuvem",
+        "openCloudsaveManager": "Salvamento na nuvem",
         "noIdleMotion": "Sem movimento",
         "noExpression": "Sem expressão",
         "switchCatgirl": "Trocar NEKO",
@@ -3916,7 +4110,7 @@
         "aiCompanionSend": "Enviar",
         "aiCompanionGreeting": "Miau~ Eu sou seu assistente de design de carta. Primeiro me diga que tipo de NEKO você quer — uma linha basta! Vou fazer algumas perguntas de acompanhamento e depois escrever a carta inteira pra você.",
         "aiCompanionDesignGreeting": "Miau~ Eu sou seu assistente de design de carta. Essa NEKO já tem uma forma — deixa eu ver o que você preencheu:",
-        "aiCompanionDesignAsk": "Em que posso te ajudar? Pode me falar diretamente (ex.: «deixe ela mais tsundere», «troca a fala característica»), ou aperta «🔍 Auditar a carta» embaixo e eu reviso tudo.",
+        "aiCompanionDesignAsk": "Em que posso te ajudar? Pode me falar diretamente (ex.: «deixe ela mais tsundere», «troca a fala característica»), ou aperta «Auditar a carta» embaixo e eu reviso tudo.",
         "aiCompanionDesignMore": "…(e mais {{n}})",
         "aiCompanionGenerating": "Escrevendo o rascunho pra você…",
         "aiCompanionEmptyDraft": "O rascunho voltou vazio, nya — vamos conversar mais um pouco.",
@@ -3924,20 +4118,25 @@
         "aiCompanionDraftReady": "Rascunho pronto e já preenchido no formulário, miau~ Mude o que quiser, ou me diga o que ajustar:",
         "aiCompanionAppliedPrefix": "Aplicado: ",
         "aiCompanionSkipped": "sem correspondência / reservado",
-        "aiCompanionFormGone": "⚠ O formulário do personagem não está mais na tela, então não posso aplicar isso. Abra o painel de detalhes desta NEKO de novo e tente mais uma vez.",
-        "aiCompanionNewCardSaveHint": "💡 Carta nova — clique em Salvar abaixo uma vez para persistir, depois salvo suas alterações automaticamente. Os campos já estão no formulário, miau~",
-        "aiCompanionSaveInProgress": "⏳ Salvando esta carta nova — quando terminar eu te ajudo a editar. Aguarde um instante e envie de novo, miau~",
-        "aiCompanionAutoSaveFailed": "⚠ Falha no salvamento automático — os campos já estão no formulário, verifique a mensagem de erro e clique em Salvar manualmente para tentar de novo.",
-        "aiCompanionDraftUpdated": "✎ atualizado",
-        "aiCompanionDraftCreated": "+ adicionado",
-        "aiCompanionDraftSkipped": "⤬ ignorado",
+        "aiCompanionAppliedChanged": "alterado",
+        "aiCompanionAppliedAdded": "adicionado",
+        "aiCompanionAppliedRemoved": "removido",
+        "aiCompanionAppliedLeft": "sem alterações",
+        "aiCompanionFormGone": "O formulário do personagem não está mais na tela, então não posso aplicar isso. Abra o painel de detalhes desta NEKO de novo e tente mais uma vez.",
+        "aiCompanionNewCardSaveHint": "Carta nova — clique em Salvar abaixo uma vez para persistir, depois salvo suas alterações automaticamente. Os campos já estão no formulário, miau~",
+        "aiCompanionSaveInProgress": "Salvando esta carta nova — quando terminar eu te ajudo a editar. Aguarde um instante e envie de novo, miau~",
+        "aiCompanionAutoSaveFailed": "Falha no salvamento automático — os campos já estão no formulário, clique em Salvar manualmente para tentar de novo.",
+        "aiCompanionWaitingForSave": "O salvamento anterior ainda não terminou — assim que acabar eu salvo isto, miau~",
+        "aiCompanionDraftUpdated": "atualizado",
+        "aiCompanionDraftCreated": "adicionado",
+        "aiCompanionDraftSkipped": "ignorado",
         "aiCompanionUserEdited": "Você acabou de editar",
         "aiCompanionInlineCustom": "Ou escreva o seu…",
-        "aiCompanionQuickAdvice": "💡 Me dá um conselho",
+        "aiCompanionQuickAdvice": "Me dá um conselho",
         "aiCompanionQuickAdviceMsg": "Dá uma olhada na carta atual e me dá algumas sugestões concretas de melhoria.",
-        "aiCompanionQuickCheck": "🔍 Auditar a carta",
+        "aiCompanionQuickCheck": "Auditar a carta",
         "aiCompanionQuickCheckMsg": "Verifica se a carta tem contradições, partes vagas ou repetições, e propõe correções.",
-        "aiCompanionQuickRegen": "🎲 Reescrever tudo",
+        "aiCompanionQuickRegen": "Reescrever tudo",
         "aiCompanionQuickRegenMsg": "Reescreve cada campo visível mantendo o conceito original do personagem.",
         "aiCompanionSeedDescribe": "Gerar uma carta NEKO com base nesta descrição: ",
         "aiCompanionSeedGenerated": "Gerado e preenchido no formulário: ",
@@ -3992,6 +4191,7 @@
         "voiceUnregistered": "Registro de voz não registrado",
         "unregisterFailed": "Falha ao cancelar o registro",
         "partialSaveVoiceFailed": "Personagem salvo, mas não foi possível atualizar a voz: {{error}}",
+        "partialSaveMotionFailed": "Personagem salvo, mas não foi possível salvar a animação ociosa: {{error}}",
         "unregisterError": "Ocorreu um erro ao cancelar o registro",
         "switchFailed": "Falha na troca",
         "switchError": "Ocorreu um erro ao trocar de neko",
@@ -4009,7 +4209,7 @@
         "gsvDiagLoadFailed": "Falha ao carregar o GPT-SoVITS",
         "gsvDiagEmpty": "GPT-SoVITS server não retornou nenhuma voz (lista vazia)",
         "gsvDiagTimeout": "Tempo limite do GPT-SoVITS server excedido (>3s)",
-        "loadFailed": "Falha ao carregar dados de caracteres",
+        "loadFailed": "Falha ao carregar os dados do personagem",
         "renameError": "Falha ao renomear: {{error}}",
         "renameMasterTitle": "Renomear meu perfil",
         "renameSuccess": "Renomeação bem-sucedida",
@@ -4018,7 +4218,7 @@
         "autoSaved": "Configurações salvas automaticamente",
         "autoSaveFailed": "Falha no salvamento automático. Salve manualmente antes de fechar",
         "unsavedNewCatgirlDraftDetected": "Detectado um novo rascunho NEKO não salvo. Salve ou cancele antes de sincronizar a atualização",
-        "exportCard": "Cartão de personagem de exportação",
+        "exportCard": "Exportar cartão de personagem",
         "exportingCard": "Exportando cartão de personagem...",
         "exportCardSuccess": "Cartão de personagem exportado com sucesso",
         "exportCardFailed": "Falha ao exportar cartão de personagem: {{error}}",
@@ -4038,8 +4238,8 @@
         "importNoMarker": "Esta imagem não é um arquivo de cartão de personagem válido",
         "exportOptions": "Selecione o método de exportação",
         "exportOptionsDesc": "Selecione o que deseja exportar:",
-        "exportFull": "Cartão de personagem de exportação",
-        "exportSettingsOnly": "Exportar apenas configurações",
+        "exportFull": "Exportar cartão",
+        "exportSettingsOnly": "Só configurações",
         "exportingSettings": "Exportando configurações...",
         "exportSettingsSuccess": "Configurações exportadas com sucesso",
         "exportSettingsFailed": "Falha ao exportar configurações: {{error}}",
@@ -4168,7 +4368,7 @@
         "connectingToServer": "Conectando ao servidor...",
         "readyToSpeak": "Pronto para falar!",
         "screenShareRequiresVoice": "O compartilhamento de tela é apenas para chamadas de áudio/vídeo",
-        "screenRecordingPermissionDenied": "⚠️ Permissão de gravação de tela negada. Permita a gravação de tela nas configurações do sistema",
+        "screenRecordingPermissionDenied": "Permissão de gravação de tela negada. Permita a gravação de tela nas configurações do sistema",
         "repetitionDetected": "Alta repetição detectada. Sugira encerrar a conversa para deixar {{name}} descansar.",
         "modelSwitched": "Modelo trocado",
         "multiScreenDragHint": {
@@ -4191,7 +4391,7 @@
             "genericScreen": "Tela",
             "genericWindow": "Janela",
             "screenLabel": "Tela {{index}}",
-            "windows": "Windows",
+            "windows": "Janelas",
             "titleFilterPlaceholder": "Filtrar títulos das janelas",
             "titleFilterAriaLabel": "Filtrar janelas por título",
             "noWindowMatches": "Nenhuma janela correspondente",
@@ -4228,7 +4428,7 @@
     "cloudsave": {
         "pageTitle": "Cloud Save Manager - Projeto N.E.K.O.",
         "headerTitle": "Gerenciador de salvamento na nuvem",
-        "subtitle": "Prepare ou restaure um caractere por vez usando o cache de snapshots da nuvem local. Não substituirá automaticamente a configuração global. Quando o jogo sai do Steam, o Steam Cloud carrega a pasta de instantâneos automaticamente.",
+        "subtitle": "Prepare ou restaure um personagem por vez usando o cache local de instantâneos da nuvem. A configuração global não será substituída automaticamente. Ao sair do jogo pelo Steam, o Steam Cloud envia a pasta de instantâneos automaticamente.",
         "refresh": "Atualizar",
         "backToCharacterManager": "Voltar",
         "loadingSummary": "Carregando resumo de salvamento na nuvem...",
@@ -4243,7 +4443,7 @@
         "providerSnapshotExportedAt": "Exportado {{time}}.",
         "providerSnapshotManualApply": "Um instantâneo preparado mais recente já está neste dispositivo, mas os dados de tempo de execução serão alterados somente depois que você clicar em Aplicar instantâneo manualmente.",
         "currentCharacter": "Personagem atual: {{name}}",
-        "noCurrentCharacter": "Caractere atual: não definido",
+        "noCurrentCharacter": "Personagem atual: não definido",
         "nameConflictNotice": {
             "title": "Lembrete de mesmo nome",
             "bodyStorage": "Personagens com o mesmo nome compartilham o mesmo slot na nuvem; renomeie antes de sincronizar",
@@ -4264,7 +4464,7 @@
             "cloud_resource_may_be_missing_after_download": "Após restaurar, recupere os arquivos do modelo conforme a origem"
         },
         "modelType": {
-            "live2d": "Ao vivo2D",
+            "live2d": "Live2D",
             "vrm": "VRM",
             "live3d": "VRM",
             "mmd": "MMD",
@@ -4289,7 +4489,7 @@
             "ready": "Pronto para usar",
             "import_required": "Importação manual de ativos necessária",
             "downloadable": "Ausente (restaurar no Steam Workshop)",
-            "missing": "Apenas as configurações foram restauradas. Faltam bens."
+            "missing": "Apenas as configurações foram restauradas. Faltam ativos."
         },
         "workshopStatus": {
             "notConfirmed": "Não confirmado",
@@ -4453,8 +4653,8 @@
             "cloudAssetState": "Estado do ativo em nuvem",
             "cloudAssetSource": "Fonte de ativos em nuvem",
             "cloudWorkshopStatus": "Status atual da nuvem",
-            "cloudCharacterOrigin": "Origem do personagem nuvem",
-            "cloudOriginWorkshopStatus": "Origem dos caracteres da nuvem e status atual",
+            "cloudCharacterOrigin": "Origem do personagem da nuvem",
+            "cloudOriginWorkshopStatus": "Origem do personagem da nuvem e status atual",
             "localUpdatedAt": "Local atualizado em",
             "cloudUpdatedAt": "Nuvem atualizada em"
         },
@@ -4465,7 +4665,8 @@
             "activeSessionBlocked": "Este personagem tem uma sessão ativa. Pare a sessão antes de baixar.",
             "memoryServerReleaseFailed": "Falha ao liberar o identificador de memória local antes da substituição. Por favor, tente novamente mais tarde.",
             "localCharacterNotFound": "O personagem local não foi encontrado.",
-            "cloudCharacterNotFound": "O caractere da nuvem não foi encontrado.",
+            "cloudCharacterNotFound": "O personagem da nuvem não foi encontrado.",
+            "localCharacterChanged": "O personagem local mudou. Atualize a lista e tente novamente.",
             "localCharacterExists": "Já existe um personagem local com o mesmo nome.",
             "visitDataBusy": "Os dados de visitas com este nome ainda estão sendo organizados (um personagem com este nome foi excluído ou renomeado há pouco). Tente novamente mais tarde.",
             "visitDataAmbiguous": "Uma renomeação inacabada entre \"{{first}}\" e \"{{second}}\" impede separar automaticamente os dados de visitas. Exclua um dos dois personagens e baixe novamente.",
@@ -4483,7 +4684,7 @@
     "galMediaConsentIntro": "Esta apresentação pode criar as próprias imagens e música. Permitir?",
     "galImageConsent": "- Fundos e ilustrações: as descrições de cena e as falas são enviadas ao serviço de imagens configurado nas configurações de API, que pode cobrar por imagem. Cada imagem usa no máximo duas solicitações (um novo desenho se a primeira não passar na verificação de qualidade). O modelo de chat também escreve antes uma breve descrição da cena para cada fundo (até 3 tentativas por cena) e um prompt por ilustração; uma chamada recusada por limite de solicitações é repetida automaticamente.",
     "galMusicConsent": "- Música de cena: composta neste computador pelo plugin de música (usa a GPU e muita memória por alguns minutos a cada faixa). Antes, seu modelo de chat escreve uma breve descrição da cena (até 3 tentativas por cena; se o limite de solicitações for atingido, a chamada é repetida automaticamente).",
-    "galMediaConsentLater": "Você pode mudar isso a qualquer momento durante uma apresentação com o botão ⚙ ao lado de ✕.",
+    "galMediaConsentLater": "Você pode mudar isso a qualquer momento durante uma apresentação com o botão “Imagens e música”, ao lado do botão de fechar.",
     "galMediaConsentYes": "Permitir",
     "galMediaConsentNo": "Agora não",
     "galSourcesButton": "Imagens e música",
@@ -4513,7 +4714,7 @@
     "title": "Teatro",
     "modeLabel": "Modo",
     "scriptMode": "Modo roteiro",
-    "kicker": "Lanlan Theater",
+    "kicker": "N.E.K.O. Theater",
     "loading": "Preparando o palco...",
     "generating": "Um instante depois",
     "skipPlayback": "Mostrar texto completo",
@@ -4955,8 +5156,8 @@
             "characterSettings": "Configurações de personagem",
             "live2dManage": "Gerenciamento Live2D",
             "apiSettings": "Configurações de API",
-            "language": "Linguagem",
-            "general": "Em geral",
+            "language": "Idioma",
+            "general": "Geral",
             "theater": "Teatro",
             "mediaCredentials": "Credenciais de mídia",
             "characterCardManager": "Gerenciador de Cartões de Personagem",
@@ -4988,6 +5189,7 @@
             "allowInterrupt": "Permitir interrupção",
             "mergeMessages": "Mesclar mensagens",
             "avatarReactionBubble": "Bolha de Expressão",
+            "avatarBubbleText": "Texto na bolha",
             "focusCognition": "Modo de concentração",
             "focusCognitionTooltip": "Quando ativado, ela se concentra e pensa mais profundamente quando você desabafa ou pergunta algo complexo; desativado desliga a concentração.",
             "autoMemoryRecall": "Lembrar automaticamente",
@@ -5110,7 +5312,7 @@
         "groupRemoveMember": "Remover",
         "groupNoSelection": "Primeiro escolha uma ação na pré-visualização e depois adicione ao grupo.",
         "batchExport": "Exportação em lote",
-        "exportCurrent": "Exportar o atual",
+        "exportCurrent": "Exportar",
         "saveToStickers": "Salvar nas minhas figurinhas",
         "saveToStickersProgress": "Analisando e salvando nas figurinhas…",
         "saveToStickersSuccess": "Salvo nas figurinhas do chat",
@@ -5181,12 +5383,12 @@
         "packStateAngry": "Irritado",
         "packStateSurprised": "Surpreso",
         "packExportZip": "Exportar pacote",
-        "packImportNow": "Importar para o Gerenciador de modelos",
+        "packImportNow": "Importar no Gerenciador de modelos",
         "packBakingProgress": "Gerando o pacote…",
         "packIdleRequired": "Primeiro escolha uma ação para {{state}}.",
         "packZipSuccess": "Pacote exportado: você pode importá-lo diretamente no gerenciador de modelos.",
         "packZipFailed": "Falha ao gerar o pacote.",
-        "packImportSuccess": "Pacote importado para o Gerenciador de modelos.",
+        "packImportSuccess": "Pacote importado no Gerenciador de modelos.",
         "packImportFailed": "Falha ao importar o pacote.",
         "nodeNoOutput": "Nenhum estado tem ação ainda: configure antes de exportar.",
         "packBasicFollowRoot": "Seguir ocioso",
@@ -5661,14 +5863,14 @@
             "selectPluginContent": "Selecionar conteúdo do plugin",
             "closePluginContent": "Fechar conteúdo",
             "title": "Tarefas NekoPower",
-            "running": "Correndo",
+            "running": "Em execução",
             "queued": "Na fila",
             "noTasks": "Nenhuma tarefa ativa",
-            "statusRunning": "Correndo",
+            "statusRunning": "Em execução",
             "statusQueued": "Na fila",
             "statusCompleted": "Concluído",
-            "statusFailed": "Fracassado",
-            "statusCancelled": "Cancelar",
+            "statusFailed": "Falhou",
+            "statusCancelled": "Cancelado",
             "statusWaitingUser": "Aguardando sua resposta",
             "statusBlocked": "Travado",
             "minimize": "Recolher/Expandir",
@@ -5685,11 +5887,11 @@
             "dismissTask": "Fechar cartão",
             "panelTitle": "NekoPower",
             "summaryRunning": "{{count}} em andamento",
-            "summaryWaiting": "{{count}} aguardando você",
+            "summaryWaiting": "{{count}} a responder",
             "summaryQueued": "{{count}} na fila",
             "summaryJoiner": ", ",
             "summaryAllDone": "Tudo concluído",
-            "lineWaiting": "Aguardando sua resposta",
+            "lineWaiting": "Aguarda você",
             "lineDone": "Concluído",
             "lineFailed": "Não deu certo",
             "lineBlocked": "Travado",
@@ -5698,6 +5900,7 @@
             "lineCancelled": "Cancelado",
             "levelReached": "Subiu para Lv.{{level}}",
             "stepOf": "Etapa {{step}} de {{total}}",
+            "justNow": "agora mesmo",
             "openPower": "Abrir NekoPower",
             "stopAll": "Parar tudo",
             "stopOne": "Parar isto",
@@ -5809,8 +6012,8 @@
         },
         "settingsTitle": "Configurações do modelo VRM",
         "cursorFollow": {
-            "title": "Cursor Seguir",
-            "preset": "Siga a intensidade",
+            "title": "Rastreamento do cursor",
+            "preset": "Intensidade do rastreamento",
             "none": "Desligado",
             "low": "Baixo",
             "medium": "Médio",
@@ -5842,7 +6045,7 @@
             "strength": "Força da Simulação"
         },
         "cursorFollow": {
-            "title": "Cursor Seguir",
+            "title": "Rastreamento do cursor",
             "enabled": "Rastreamento de cabeça",
             "headYaw": "Faixa de guinada",
             "headPitch": "Faixa de pitch",
@@ -5886,7 +6089,6 @@
         "translationFailed": "Falha na tradução, usando valor padrão:",
         "translationFailedForKey": "[i18n] Falha na tradução da chave \"{{key}}\":",
         "loadLive2DListFailed": "Falha ao carregar a lista Live2D:",
-        "getLanlanNameFailed": "Falha ao obter lanlan_name:",
         "updateParameterEditorLinkFailed": "Falha ao atualizar o link do editor de parâmetros:",
         "editCardFaceAfterModelSaveTitle": "Editar rosto do cartão",
         "editCardFaceAfterModelSaveMessage": "As configurações do modelo foram salvas. Editar o rosto do cartão agora?",
@@ -5912,7 +6114,7 @@
         "invalidPathAutoFixed": "[Model Manager] Caminho inválido detectado, corrigido automaticamente com base no nome do arquivo:",
         "cannotFixInvalidPath": "[Model Manager] Não é possível corrigir caminho inválido, falta nome de arquivo válido",
         "cannotDetermineValidPath": "[Model Manager] Não é possível determinar o caminho do modelo válido",
-        "markedUnsavedVRM": "Marcadas como alterações não salvas (troca de modelo VRM), clique em Salvar configurações para persistir na configuração do caractere.",
+        "markedUnsavedVRM": "Marcadas como alterações não salvas (troca de modelo VRM), clique em Salvar configurações para persistir na configuração do personagem.",
         "loadVRMModelFailed": "Falha ao carregar o modelo VRM:",
         "loadAnimationListFailed": "Falha ao carregar a lista de animações:",
         "loadVRMAnimationListFailed": "Falha ao carregar a lista de animações VRM:",
@@ -5972,91 +6174,91 @@
     "tutorial": {
         "homeInteractionLocked": "O tutorial está em andamento. Siga o guia para concluir esta etapa primeiro.",
         "step1": {
-            "title": "👋 Bem-vindo ao N.E.K.O",
+            "title": "Bem-vindo ao N.E.K.O",
             "desc": "Este é o seu Neko! Deixe-me guiá-lo pelos recursos ~"
         },
         "step1a": {
-            "title": "🎭 Clique para experimentar expressões",
+            "title": "Clique para experimentar expressões",
             "desc": "Experimente clicar no seu Neko! Cada clique desencadeia diferentes expressões e ações. Clique em Avançar quando terminar ~"
         },
         "step1b": {
-            "title": "🖱️ Arraste e aplique zoom",
+            "title": "Arraste e aplique zoom",
             "desc": "Você pode arrastar sua Neko para movê-la e usar <strong>roda do mouse</strong> para aumentar/diminuir o zoom. Experimente ~"
         },
         "step1c": {
-            "title": "🔒 Bloquear Neko",
+            "title": "Bloquear Neko",
             "desc": "Clique neste cadeado para travar a posição do seu Neko, evitando movimentos acidentais. A barra de ferramentas flutuante ao redor dela também deixará de aparecer. Clique novamente para desbloquear ~"
         },
         "step2": {
-            "title": "💬 Área de bate-papo",
+            "title": "Área de bate-papo",
             "desc": "Converse com seu Neko aqui. Compartilhe suas idéias e obtenha respostas interessantes ~"
         },
         "step3": {
-            "title": "✍️ Caixa de entrada",
+            "title": "Caixa de entrada",
             "desc": "Digite sua mensagem. Enter para enviar, Shift+Enter para nova linha. Clique no botão para enviar capturas de tela ~"
         },
         "step4": {
-            "title": "🎮 Ações rápidas",
+            "title": "Ações rápidas",
             "desc": "O botão esquerdo envia mensagens, o botão direito faz capturas de tela. Compartilhe-os com seu Neko ~"
         },
         "step5": {
-            "title": "🎛️ Barra de ferramentas flutuante",
+            "title": "Barra de ferramentas flutuante",
             "desc": "Barra de ferramentas flutuante com botões de funções úteis. Deixe-me apresentar cada um ~"
         },
         "step6": {
-            "title": "🎤 Chat de voz",
+            "title": "Chat de voz",
             "desc": "Ative o chat de voz para interação natural baseada em voz com seu Neko ~"
         },
         "step7": {
-            "title": "🖥️ Compartilhamento de tela",
+            "title": "Compartilhamento de tela",
             "desc": "Uma vez ativado, sua tela será compartilhada continuamente com seu Neko. Este recurso só pode ser usado durante uma sessão de voz~"
         },
         "step8": {
-            "title": "🔨 NekoPower",
+            "title": "NekoPower",
             "desc": "Abra o painel NekoPower para controle de teclado/mouse, controle de navegador, plug-ins de usuário e muito mais. Deixe Neko usar seu computador, ajudá-lo a trabalhar e jogar com você ~"
         },
         "step9": {
-            "title": "💤 Fazer uma pausa",
+            "title": "Fazer uma pausa",
             "desc": "Deixe seu Neko sair temporariamente. Clique em \"Peça para ela retornar\" para restaurar ~ <strong>Quando ela está tendo problemas, deixá-la sair para uma pausa geralmente resolve o problema.</strong>"
         },
         "step10": {
-            "title": "⚙️ Configurações",
+            "title": "Configurações",
             "desc": "Abra o painel de configurações. Deixe-me apresentar cada configuração ~"
         },
         "step13": {
-            "title": "💬 Bate-papo proativo",
+            "title": "Bate-papo proativo",
             "desc": "Seu Neko inicia uma conversa de forma proativa. Ajuste a frequência aqui ~"
         },
         "step14": {
-            "title": "🔒 Modo Privacidade",
+            "title": "Modo Privacidade",
             "desc": "Quando o Modo Privacidade está desativado, seu Neko olhará sua tela de vez em quando por conta própria, ao contrário do Compartilhamento de tela que é transmitido continuamente durante as sessões de voz. Ajuste o intervalo aqui ~"
         },
         "step15": {
-            "title": "👤 Gerenciador de personagens",
+            "title": "Gerenciador de personagens",
             "desc": "Ajuste a personalidade, aparência, voz do seu Neko, etc.~"
         },
         "step16": {
-            "title": "🔑 Chaves de API",
+            "title": "Chaves de API",
             "desc": "Configure as chaves de API do serviço de IA. Necessário para interagir com seu Neko ~"
         },
         "step17": {
-            "title": "🧠 Navegador de memória",
+            "title": "Navegador de memória",
             "desc": "Visualize e gerencie o conteúdo da memória do seu Neko ~"
         },
         "step18": {
-            "title": "🛠️ Gerenciador de Cartões de Personagem",
+            "title": "Gerenciador de Cartões de Personagem",
             "desc": "Gerencie os cartões de personagem, importação/exportação e personalização~"
         },
         "systray": {
             "macos": {
                 "location": {
-                    "title": "📍 Localização do ícone na barra de menus",
+                    "title": "Localização do ícone na barra de menus",
                     "desc": "O ícone do N.E.K.O aparece na barra de menus do macOS, na parte superior da tela.",
                     "note": "Procure na barra de menus o ícone do N.E.K.O mostrado na imagem.",
                     "alt": "Ícone e menu do N.E.K.O na barra de menus do macOS"
                 },
                 "menu": {
-                    "title": "📋 Menu da barra de menus",
+                    "title": "Menu da barra de menus",
                     "desc": "Clique no ícone do N.E.K.O na barra de menus para abrir o menu. Veja algumas funções úteis:"
                 },
                 "exitDesc": "Para fechar o N.E.K.O, selecione Sair no menu da barra de menus."
@@ -6070,11 +6272,11 @@
                 "alt": "Exemplo de localização na bandeja do sistema"
             },
             "menu": {
-                "title": "📋 Menu Bandeja",
+                "title": "Menu Bandeja",
                 "desc": "Clique com o botão direito no ícone NEKO na bandeja do sistema (veja a dica anterior) para acessar o menu. Aqui estão alguns recursos comumente usados:"
             },
             "reset": {
-                "title": "🔄 Redefinir posição do avatar",
+                "title": "Redefinir posição do avatar",
                 "desc": "Se sua neko sair da tela ou para uma posição indesejável, clique nesta opção para retorná-la à posição padrão ~"
             },
             "switchMode": "Alternar modo desktop/móvel",
@@ -6082,12 +6284,12 @@
             "autoLaunch": "Lançamento automático",
             "hotkey": "Configurações de teclas de atalho",
             "feedback": {
-                "title": "📤 Carregar registros",
+                "title": "Carregar registros",
                 "desc": "Encontrou problemas ou tem sugestões? Clique aqui para fazer upload de registros para feedback ~"
             },
             "exit": "Sair",
             "complete": {
-                "title": "🎉Tutorial Completo!",
+                "title": "Tutorial Completo!",
                 "desc": "Parabéns por concluir todos os tutoriais! Agora você entende os principais recursos do N.E.K.O. Divirta-se interagindo com sua neko! Para revisar o tutorial, clique em \"Redefinir Tutorial\" nas configurações ~"
             },
             "resetPosition": "Redefinir posição do avatar",
@@ -6100,280 +6302,280 @@
             "uploadLogs": "Carregar registros",
             "exitDesc": "Fechar N.E.K.O. O menu da bandeja é a principal forma de sair ~"
         },
-        "completed": "✨ Tutorial completo! Aproveite ~",
+        "completed": "Tutorial completo! Aproveite ~",
         "resetHint": {
-            "title": "✨ Tutorial completo",
+            "title": "Tutorial completo",
             "desc": "Para visualizar este tutorial novamente, vá em \"Navegador de memória\" e redefina-o na seção \"Guia do tutorial\"."
         },
         "model_manager": {
             "common": {
                 "step1": {
-                    "title": "🎨 Selecione o tipo de modelo",
+                    "title": "Selecione o tipo de modelo",
                     "desc": "Primeiro, escolha o tipo de modelo que deseja usar: Live2D (animação 2D) ou VRM (modelo 3D)."
                 },
                 "step2": {
-                    "title": "📤 Carregar modelo",
+                    "title": "Carregar modelo",
                     "desc": "Clique aqui para fazer upload do arquivo do seu modelo. Suporta formatos Live2D e VRM."
                 }
             },
             "live2d": {
                 "step1": {
-                    "title": "🎭 Selecione o modelo Live2D",
+                    "title": "Selecione o modelo Live2D",
                     "desc": "Escolha um modelo Live2D dos modelos carregados."
                 },
                 "step2": {
-                    "title": "💃 Selecione Movimento",
+                    "title": "Selecione Movimento",
                     "desc": "Selecione um movimento para o modelo Live2D. Clique em \"Play Motion\" para visualizar."
                 },
                 "step3": {
-                    "title": "😊 Selecione Expressão",
+                    "title": "Selecione Expressão",
                     "desc": "Selecione uma expressão para o modelo Live2D. Você pode definir uma expressão persistente."
                 },
                 "step4": {
-                    "title": "🧷 Expressão Persistente",
+                    "title": "Expressão Persistente",
                     "desc": "Selecione uma expressão persistente para manter o modelo nessa expressão até que seja alterado."
                 },
                 "step5": {
-                    "title": "😄 Configuração Emocional",
+                    "title": "Configuração Emocional",
                     "desc": "Configure expressões emocionais para o modelo Live2D. Defina diferentes expressões e movimentos para diferentes emoções."
                 },
                 "step6": {
-                    "title": "✨ Personalização facial",
+                    "title": "Personalização facial",
                     "desc": "Entre no sistema de personalização facial para ajustar os parâmetros do modelo Live2D para o seu Neko exclusivo."
                 }
             },
             "vrm": {
                 "step1": {
-                    "title": "🎭 Selecione o modelo VRM",
+                    "title": "Selecione o modelo VRM",
                     "desc": "Escolha um modelo VRM 3D dos modelos carregados."
                 },
                 "step2": {
-                    "title": "💃 Selecione Animação",
+                    "title": "Selecione Animação",
                     "desc": "Selecione uma animação para o modelo VRM. VRM oferece suporte a animações 3D ricas."
                 },
                 "step3": {
-                    "title": "▶️ Reproduzir animação",
+                    "title": "Reproduzir animação",
                     "desc": "Clique para visualizar a animação VRM selecionada."
                 },
                 "step4": {
-                    "title": "😊 Selecione Expressão",
+                    "title": "Selecione Expressão",
                     "desc": "Selecione uma expressão para o modelo VRM. VRM suporta múltiplas expressões faciais."
                 },
                 "step5": {
-                    "title": "💡 Sistema de iluminação",
+                    "title": "Sistema de iluminação",
                     "desc": "VRM suporta iluminação 3D profissional. Ajuste a luz ambiente, a luz principal, a luz de preenchimento e a luz do aro."
                 },
                 "step6": {
-                    "title": "🌟 Luz Ambiente",
+                    "title": "Luz Ambiente",
                     "desc": "Ajuste a intensidade da luz ambiente. Valores mais altos tornam o modelo mais brilhante."
                 },
                 "step7": {
-                    "title": "☀️ Luz Principal",
+                    "title": "Luz Principal",
                     "desc": "Ajuste a intensidade da luz principal. A luz principal é a principal fonte de luz que afeta o contraste."
                 },
                 "step8": {
-                    "title": "🌞 Exposição",
+                    "title": "Exposição",
                     "desc": "Ajuste a exposição geral. Valores mais altos iluminam a imagem, valores mais baixos a escurecem."
                 },
                 "step9": {
-                    "title": "🎞️ Mapeamento de tons",
+                    "title": "Mapeamento de tons",
                     "desc": "Selecione diferentes algoritmos de mapeamento de tons para controlar a renderização de realces e sombras."
                 }
             },
             "mmd": {
                 "step1": {
-                    "title": "🎭 Selecione o modelo MMD",
+                    "title": "Selecione o modelo MMD",
                     "desc": "No modo Modelo 3D (MMD), escolha seu modelo aqui. O MMD compartilha a mesma lista de modelos do VRM."
                 },
                 "step2": {
-                    "title": "💃 Animação VMD",
+                    "title": "Animação VMD",
                     "desc": "Escolha um movimento VMD para o seu modelo MMD. Use \"Importar VMD\" para adicionar arquivos de movimento personalizados."
                 },
                 "step3": {
-                    "title": "🌟 Iluminação MMD",
+                    "title": "Iluminação MMD",
                     "desc": "Em \"Configurações do modelo MMD\", ajuste as luzes ambiente e principal, a exposição e o mapeamento de tons para a aparência 3D."
                 },
                 "step4": {
-                    "title": "😄 Configuração de emoção",
+                    "title": "Configuração de emoção",
                     "desc": "Depois de selecionar um modelo, abra as configurações de emoção aqui. MMD e VRM compartilham este botão Modelo 3D (não o Live2D)."
                 }
             }
         },
         "parameter_editor": {
             "step1": {
-                "title": "🎭 Selecione o modelo",
+                "title": "Selecione o modelo",
                 "desc": "Primeiro selecione o modelo Live2D para editar. Você só pode ajustar os parâmetros após selecionar um modelo."
             },
             "step2": {
-                "title": "🎨 Lista de parâmetros",
+                "title": "Lista de parâmetros",
                 "desc": "Mostra todos os parâmetros ajustáveis ​​do modelo. Cada parâmetro controla diferentes partes como tamanho dos olhos, formato da boca, ângulo da cabeça, etc."
             },
             "step3": {
-                "title": "👁️ Visualização em tempo real",
+                "title": "Visualização em tempo real",
                 "desc": "O lado esquerdo é a área de visualização. Veja as alterações do modelo em tempo real à medida que você ajusta os parâmetros."
             },
             "step4": {
-                "title": "🔄 Redefinir todos os parâmetros",
+                "title": "Redefinir todos os parâmetros",
                 "desc": "Clique para redefinir todos os parâmetros para os valores padrão. Use isto se não estiver satisfeito com os ajustes."
             }
         },
         "emotion_manager": {
             "step1": {
-                "title": "🎭 Selecione o modelo",
+                "title": "Selecione o modelo",
                 "desc": "Primeiro selecione o modelo Live2D para configurar as emoções. Cada modelo pode ter configurações de emoção independentes."
             },
             "step_pick": {
-                "title": "👇 Escolha um modelo",
+                "title": "Escolha um modelo",
                 "desc": "Clique em qualquer item na lista suspensa para escolher um modelo. É necessário selecionar um para continuar."
             },
             "step2": {
-                "title": "😊 Área de configuração de emoções",
+                "title": "Área de configuração de emoções",
                 "desc": "Configure expressões e combinações de movimentos para diferentes emoções. Seu Neko mudará automaticamente as emoções com base na conversa."
             },
             "step3": {
-                "title": "🔄 Redefinir configuração",
+                "title": "Redefinir configuração",
                 "desc": "Clique para redefinir a configuração de emoção para os valores padrão."
             }
         },
         "chara_manager": {
             "step1": {
-                "title": "👤 Meu perfil",
-                "desc": "Este é o seu perfil. O nome do perfil é obrigatório; as outras informações são opcionais. Isso afeta como Neko se dirige a você."
+                "title": "Meu perfil",
+                "desc": "Este é o seu perfil. Abra-o para trocar o avatar e preencher seus dados. O nome do perfil é obrigatório; as outras informações são opcionais. Isso afeta como Neko se dirige a você."
             },
             "step2": {
-                "title": "📝 Definir nome do perfil",
+                "title": "Definir nome do perfil",
                 "desc": "Digite seu nome ou apelido. Seu Neko usará isso para se dirigir a você. Máximo de 60 caracteres."
             },
             "step3": {
-                "title": "👥 Configuração de gênero",
+                "title": "Configuração de gênero",
                 "desc": "Opcional. Insira seu gênero ou informações relacionadas. Isso afeta a forma como o seu Neko se dirige a você."
             },
             "step4": {
-                "title": "💬 Configuração de apelido",
+                "title": "Configuração de apelido",
                 "desc": "Opcional. Defina um apelido para você. Seu Neko pode usar esse apelido para se dirigir a você."
             },
             "step5": {
-                "title": "🔑 Configurações de chave de API",
+                "title": "Configurações de chave de API",
                 "desc": "Clique aqui para configurar as chaves de API do serviço de IA. Necessário para o seu Neko conversar."
             },
             "step6": {
-                "title": "🐱 Perfil do personagem",
+                "title": "Perfil do personagem",
                 "desc": "Crie e gerencie vários personagens Neko. Cada um tem personalidade única, aparência e voz Live2D. Alterne entre eles a qualquer momento."
             },
             "step7": {
-                "title": "➕ Adicionar novo personagem",
+                "title": "Adicionar novo personagem",
                 "desc": "Clique para criar um novo personagem Neko. Defina nome, personalidade, aparência e voz. Cada personagem é independente com memória própria."
             },
             "step8": {
-                "title": "📋 Cartão de Personagem",
+                "title": "Cartão de Personagem",
                 "desc": "Clique no nome do personagem para expandir/recolher os detalhes. Cada personagem possui configurações independentes, incluindo informações básicas e configurações avançadas."
             },
             "step9": {
-                "title": "📝 Nome do personagem",
+                "title": "Nome do personagem",
                 "desc": "Este é o nome do personagem e o identificador exclusivo. Pode ser alterado posteriormente através do botão \"Renomear\"."
             },
             "step10": {
-                "title": "✨ Atributos personalizados",
+                "title": "Atributos personalizados",
                 "desc": "Configurações de personalidade do personagem, como personalidade, histórico, hobbies, bordões, etc. Personalize livremente para obter uma personalidade única."
             },
             "step11": {
-                "title": "🔄 Mudar de personagem",
-                "desc": "Clique para definir este caractere como ativo. Após a troca, a página inicial e o bate-papo usarão a aparência e a personalidade desse personagem."
+                "title": "Mudar de personagem",
+                "desc": "Clique para definir este personagem como ativo. Após a troca, a página inicial e o bate-papo usarão a aparência e a personalidade desse personagem."
             },
             "step12": {
-                "title": "⚙️ Configurações avançadas",
+                "title": "Configurações avançadas",
                 "desc": "Clique para expandir as configurações avançadas. Configure o modelo Live2D, ID de voz e adicione atributos de personalidade personalizados."
             },
             "step13": {
-                "title": "🎨 Configurações do modelo",
+                "title": "Configurações do modelo",
                 "desc": "Clique para selecionar ou alterar a aparência Live2D ou o modelo VRM do personagem. Diferentes modelos proporcionam diferentes experiências visuais."
             },
             "step14": {
-                "title": "🎤 Configurações de voz",
+                "title": "Configurações de voz",
                 "desc": "Selecione a voz do seu Neko. Diferentes voice_ids correspondem a diferentes características de voz para um som único."
             }
         },
         "settings": {
             "step1": {
-                "title": "🎯 Recomendado para iniciantes",
+                "title": "Recomendado para iniciantes",
                 "desc": "Se você não possui uma chave API, selecione \"Versão gratuita\" para começar sem registro!"
             },
             "step2": {
-                "title": "🔑 Provedor de modelo de voz",
+                "title": "Provedor de modelo de voz",
                 "desc": "Configuração mais importante. O Provedor de modelo de voz é responsável pelo chat de voz."
             },
             "step3": {
-                "title": "📝 chave de API do modelo de voz",
+                "title": "chave de API do modelo de voz",
                 "desc": "Cole aqui a chave de API do provedor de API escolhido. Pode ser deixado em branco se estiver usando a versão gratuita."
             },
             "step4": {
-                "title": "⚙️ Opções Avançadas",
+                "title": "Opções Avançadas",
                 "desc": "Clique aqui para expandir as opções avançadas, incluindo o Provedor de modelo geral e \"Modelos por função\"."
             },
             "step5": {
-                "title": "🔧 Provedor de modelo geral",
+                "title": "Provedor de modelo geral",
                 "desc": "O Provedor de modelo geral é responsável pelo chat, pela organização da memória e pelo familiar.\n\n• Versão gratuita: gratuita, sem necessidade de chave de API, com limites de uso\n• Alibaba: recomendado, recursos mais abrangentes\n• SiliconFlow: bom custo-benefício, suporta o familiar\n• OpenAI: forte na organização da memória\n\nNota: para a voz personalizada (clonagem de voz), basta salvar a chave do provedor correspondente no Livro de chaves, sem precisar trocar o Provedor de modelo de voz ou o Provedor de modelo geral."
             },
             "step6": {
-                "title": "🔑 chave de API do modelo geral",
+                "title": "chave de API do modelo geral",
                 "desc": "Insira aqui a chave do Provedor de modelo geral selecionado. Deixá-la vazia reutiliza a chave do Provedor de modelo de voz somente quando ambos usam o mesmo provedor; se escolheu outro (incluindo os que oferecem apenas modelos gerais, como SiliconFlow ou DeepSeek), insira a chave dele."
             },
             "step7": {
-                "title": "🔧 Modelos por função (avançado)",
+                "title": "Modelos por função (avançado)",
                 "desc": "Clique aqui para expandir \"Modelos por função\". Se quiser que um recurso use seu próprio servidor de API ou outro serviço compatível, configure-o aqui."
             },
             "step8": {
-                "title": "✅ Ativar modelos por função",
+                "title": "Ativar modelos por função",
                 "desc": "Marque esta opção para ativar. Depois, você poderá escolher um modelo separado para recursos como chat, memória e reconhecimento."
             },
             "step9": {
-                "title": "📝 Organização da memória (modelo grande)",
+                "title": "Organização da memória (modelo grande)",
                 "desc": "O modelo de organização da memória cuida da memória dela: comprime o histórico de conversa, extrai fatos, reflete e revisa a persona e as lembranças. Você pode configurar um serviço de API independente para ele."
             }
         },
         "voice_clone": {
             "step1": {
-                "title": "⚠️ Aviso importante",
+                "title": "Aviso importante",
                 "desc": "A clonagem de voz requer uma chave de API do provedor de voz configurada. Salve a chave de API necessária nas configurações de chaves de API."
             },
             "step2": {
-                "title": "🌍 Selecione o idioma de áudio de referência",
+                "title": "Selecione o idioma de áudio de referência",
                 "desc": "Selecione o idioma do arquivo de áudio enviado. Ajuda o sistema a identificar e clonar com precisão as características de voz."
             },
             "step3": {
-                "title": "🏷️ Prefixo personalizado",
+                "title": "Prefixo personalizado",
                 "desc": "Insira um prefixo de até 10 caracteres (somente números e letras em inglês). Este prefixo identifica a voz clonada."
             },
             "step4": {
-                "title": "✨ Registrar voz",
+                "title": "Registrar voz",
                 "desc": "Clique para começar a clonar sua voz. O sistema processa o áudio e gera uma identificação de voz exclusiva."
             },
             "step5": {
-                "title": "📋 Lista de vozes registradas",
+                "title": "Lista de vozes registradas",
                 "desc": "Mostra todas as vozes clonadas com sucesso. Selecione-os no gerenciador de personagens para dar voz ao seu Neko."
             }
         },
         "steam_workshop": {
             "step1": {
-                "title": "📦 Lista de assinaturas",
+                "title": "Lista de assinaturas",
                 "desc": "Mostra todas as suas assinaturas do Steam Workshop. Clique nos cartões para ver detalhes ou realizar ações."
             },
             "step2": {
-                "title": "💡 Dicas de uso",
+                "title": "Dicas de uso",
                 "desc": "Para usar vozes do Steam Workshop, vá para a página de configurações do Live2D para registrá-las manualmente."
             }
         },
         "memory_browser": {
             "step1": {
-                "title": "🐱 Biblioteca de memórias",
+                "title": "Biblioteca de memórias",
                 "desc": "Escolha um personagem para consultar as memórias salvas."
             },
             "step2": {
-                "title": "📝 Explorar e revisar memórias",
+                "title": "Explorar e revisar memórias",
                 "desc": "Explore e revise memórias e resumos recentes para ajudar a reduzir repetições e erros cognitivos."
             },
             "step3": {
-                "title": "🧰 Ações",
+                "title": "Ações",
                 "desc": "Nesta área, você pode reabrir o tutorial, exportar logs de diagnóstico e ajustar as configurações de memória."
             }
         },
@@ -6386,7 +6588,7 @@
             "skipWithEsc": "Pular (ESC)"
         },
         "fullscreenPrompt": {
-            "title": "🎓 Iniciar tutorial",
+            "title": "Iniciar tutorial",
             "desc": "Para obter a melhor experiência do tutorial, recomendamos entrar no modo de tela cheia.\nNo modo de tela cheia, o conteúdo do tutorial será mais claro e não será obscurecido por outros elementos.",
             "enterFullscreen": "Entrar no tutorial em tela cheia"
         },
@@ -6548,7 +6750,7 @@
         "reloadPageReceived": "Evento reload_page recebido:",
         "reloadPageStarting": "Iniciando atualização da página...",
         "autoCloseMicReceived": "Evento auto_close_mic recebido, fechando automaticamente o microfone",
-        "repetitionWarningReceived": "[WebSocket] Evento de repetição_warning recebido, caractere:",
+        "repetitionWarningReceived": "[WebSocket] Evento repetition_warning recebido, personagem:",
         "messageProcessingFailed": "Falha no processamento da mensagem:",
         "websocketClosed": "Conexão WebSocket fechada",
         "heartbeatStopped": "Mecanismo de manutenção de pulsação interrompido",
@@ -6800,7 +7002,7 @@
         "header": "Central de gerenciamento de credenciais",
         "heroDescription": "Cole o <span class=\"highlight\">Cookie</span> de cada plataforma e armazene-o com criptografia para uso posterior.",
         "emptyStatus": "Ainda não há credenciais salvas. Escolha uma plataforma para começar.",
-        "bilibili": "Bilíbili",
+        "bilibili": "Bilibili",
         "xhh": "Xiaoheihe",
         "youtube": "YouTube",
         "twitch": "Twitch",
@@ -6907,7 +7109,7 @@
                 "desc": "Impressão digital do dispositivo (opcional)"
             },
             "sessionid": {
-                "label": "ID da sessão",
+                "label": "sessionid",
                 "desc": "Credencial de sessão principal (obrigatório)"
             },
             "ttwid": {
@@ -6928,14 +7130,14 @@
             },
             "ks_web_ph": {
                 "label": "web_ph",
-                "desc": "Bilhete Auxiliar (Obrigatório)"
+                "desc": "Ticket auxiliar (obrigatório)"
             },
             "userId": {
-                "label": "ID do usuário",
+                "label": "userId",
                 "desc": "ID do usuário"
             },
             "did": {
-                "label": "fez",
+                "label": "did",
                 "desc": "ID do dispositivo"
             },
             "SUB": {
@@ -6963,7 +7165,7 @@
                 "desc": "Token CSRF"
             },
             "MUSIC_U": {
-                "label": "MÚSICA_U",
+                "label": "MUSIC_U",
                 "desc": "Credencial de identidade principal (obrigatório)"
             },
             "qqmusicUin": {
@@ -6980,10 +7182,10 @@
             }
         },
         "status": {
-            "active": "● Pronto",
-            "inactive": "○ Não configurado",
+            "active": "Pronto",
+            "inactive": "Não configurado",
             "expired": "Expirada",
-            "invalid": "Credencial danificada"
+            "invalid": "Danificada"
         },
         "qrLogin": {
             "tryQR": "Ou... tente fazer login com código QR?",
@@ -7041,9 +7243,9 @@
         "trackTooLong": "Esta faixa excede o limite de duração para recomendações",
         "loadTimeout": "O carregamento da música expirou",
         "loading": "A carregar",
-        "play": "Jogar",
+        "play": "Reproduzir",
         "pause": "Pausar",
-        "playing": "Jogando",
+        "playing": "Reproduzindo",
         "paused": "Pausado",
         "searching": "Procurando: {{query}}",
         "notFound": "Faixa não encontrada: {{query}}",
@@ -7071,7 +7273,7 @@
         "loading": "Carregando...",
         "initializing": "Inicializando jukebox...",
         "initializeFailed": "Falha ao inicializar jukebox",
-        "ready": "Preparar",
+        "ready": "Pronto",
         "playing": "Tocando agora: {{name}} - {{artist}}",
         "error": "Erro: {{message}}",
         "volume": "Volume",
@@ -7080,14 +7282,14 @@
         "noActionBound": "A música atual não tem animação vinculada",
         "adjustOffsetFailed": "Falha ao ajustar o deslocamento",
         "stop": "Parar",
-        "sequence": "Não.",
+        "sequence": "Nº",
         "song": "Canção",
         "artist": "Artista",
         "duration": "Duração",
         "action": "Ação",
-        "play": "Jogar",
+        "play": "Reproduzir",
         "sequencePlay": "Reproduzir em ordem",
-        "singleLoop": "Repetir uma vez",
+        "singleLoop": "Repetir uma",
         "randomPlay": "Aleatório",
         "noAutoNext": "Não avançar automaticamente",
         "switchPlaybackMode": "Alternar modo de reprodução",
@@ -7133,13 +7335,13 @@
         "idleRestoreFailed": "Falha ao restaurar a animação inativa",
         "btnNotFoundGiveUp": "Botão Jukebox não encontrado após novas tentativas, desistindo",
         "minimizeBtnNotFoundGiveUp": "Botão Minimizar não encontrado após novas tentativas, desistindo",
-        "noticeDance": "💃 O serviço de dança está atualmente disponível apenas quando um modelo 3D (MMD/VRM) é carregado. Mais interações em breve",
-        "noticeMusic": "⚠️ As músicas atuais são apenas para teste – as faixas protegidas por direitos autorais serão removidas em versões futuras, importe as suas próprias",
-        "manager": "Gerente",
-        "managerTitle": "Gerente",
+        "noticeDance": "O serviço de dança está atualmente disponível apenas quando um modelo 3D (MMD/VRM) é carregado. Mais interações em breve",
+        "noticeMusic": "As músicas atuais são apenas para teste – as faixas protegidas por direitos autorais serão removidas em versões futuras, importe as suas próprias",
+        "manager": "Gerenciador",
+        "managerTitle": "Gerenciador",
         "songs": "Músicas",
         "actions": "Ações",
-        "bindings": "Ligações",
+        "bindings": "Vínculos",
         "import": "Importar",
         "export": "Exportar",
         "exportAll": "Exportar tudo",
@@ -7200,7 +7402,7 @@
         "unknown": "Desconhecido",
         "defaultAction": "Animação padrão",
         "clickSetDefault": "Clique para definir como padrão",
-        "format": "Formatar",
+        "format": "Formato",
         "addSong": "Adicionar música",
         "addAction": "Adicionar animação",
         "songList": "Lista de músicas (arraste para a direita)",
@@ -7254,7 +7456,7 @@
         "importSongsMerged": "Músicas {{count}} mescladas",
         "importActionsAdded": "Adicionadas animações {{count}}",
         "importActionsMerged": "Animações {{count}} mescladas",
-        "importBindingsAdded": "Adicionadas ligações {{count}}",
+        "importBindingsAdded": "{{count}} vínculos adicionados",
         "noChanges": "Sem alterações",
         "noImportFilesFound": "Nenhum arquivo importável encontrado",
         "missingConfigJson": "Arquivo config.json ausente na pasta",
@@ -7286,7 +7488,7 @@
         }
     },
     "achievement": {
-        "unlocked": "🏆 Conquista desbloqueada: {{description}}"
+        "unlocked": "Conquista desbloqueada: {{description}}"
     },
     "cardExport": {
         "title": "Exportação de cartão de personagem",
@@ -7309,7 +7511,7 @@
         "stickerAdjust": "Ajuste de adesivo",
         "stickerWidth": "Largura",
         "stickerHeight": "Altura",
-        "lockRatio": "Taxa de bloqueio",
+        "lockRatio": "Bloquear proporção",
         "switchStickerVariant": "Trocar variação",
         "stickerOverlapCycleHint": "Clique com o botão direito em adesivos sobrepostos para alternar a seleção pela ordem das camadas",
         "stickerRotation": "Rotação",
@@ -7318,9 +7520,9 @@
         "layers": "Camadas",
         "modelLayer": "Modelo",
         "sticker": "Adesivo",
-        "exportFull": "Cartão de personagem de exportação",
+        "exportFull": "Exportar cartão de personagem",
         "exportSettings": "Exportar apenas configurações",
-        "exporting": "Exportador...",
+        "exporting": "Exportando...",
         "exportError": "Falha na exportação:",
         "back": "Voltar",
         "importSticker": "Importar adesivo personalizado",
@@ -7329,7 +7531,7 @@
         "stickerSizeWarning": "Esta imagem é grande (mais de 5 MB). Ele pode ser salvo permanentemente após a compactação.\nEscolha \"Usar temporariamente\" para usá-lo como adesivo temporário (desaparece após fechar a página).",
         "compressAndSave": "Compactar e salvar",
         "useTemporary": "Usar temporariamente",
-        "tempBadge": "Temperatura",
+        "tempBadge": "Temp.",
         "popupBlocked": "O pop-up foi bloqueado. Permita pop-ups e tente novamente.",
         "saveCardFace": "Salvar rosto do cartão",
         "savingCardFace": "Salvando...",
@@ -7692,7 +7894,7 @@
          "lines": {
              "default": {
                  "shot_missed": [
-                     "Pr?xima troca, com calma.",
+                     "Próxima troca, com calma.",
                      "Reajusta e golpeia limpo."
                  ],
                  "game_over": [
@@ -7704,8 +7906,8 @@
                      "Pensar demais te trava."
                  ],
                  "close_to_record": [
-                     "O recorde est? perto.",
-                     "Mais um golpe firme chega l?."
+                     "O recorde está perto.",
+                     "Mais um golpe firme e chega lá."
                  ],
                  "new_record": [
                      "Certo, novo recorde.",
@@ -7713,31 +7915,31 @@
                  ],
                  "streak_5": [
                      "Cinco trocas ligadas.",
-                     "Seu ritmo est? aquecendo."
+                     "Seu ritmo está aquecendo."
                  ],
                  "streak_10": [
                      "Dez seguidas, nada mal.",
-                     "Ainda n?o se ache."
+                     "Ainda não se ache."
                  ],
                  "streak_15": [
                      "Quinze e ainda vai.",
-                     "Agora estou olhando s?rio."
+                     "Agora estou olhando sério."
                  ],
                  "streak_20": [
-                     "Vinte ? tempo demais.",
+                     "Vinte é tempo demais.",
                      "Essa troca ainda continua?"
                  ],
                  "line_in": [
                      "Na linha, preciso.",
-                     "A coloca??o foi boa."
+                     "A colocação foi boa."
                  ],
                  "net_touch": [
                      "Passou raspando na rede.",
-                     "?ngulo arriscado, mas vale."
+                     "Ângulo arriscado, mas vale."
                  ],
                  "zone_in": [
                      "Bem na zona.",
-                     "Voc? escolheu bem o ponto."
+                     "Você escolheu bem o ponto."
                  ],
                  "out": [
                      "Um pouco longa.",
@@ -7757,9 +7959,9 @@
                  ],
                  "game_over": [
                      "Esta rodada termina aqui.",
-                     "Na pr?xima, n?o fuja.",
+                     "Na próxima, não fuja.",
                      "Este set para aqui.",
-                     "O placar j? diz bastante."
+                     "O placar já diz bastante."
                  ],
                  "long_aim": [
                      "Rebata logo.",
@@ -9208,6 +9410,7 @@
             "avatar": {
                 "expressionGroup": "Expressão",
                 "bubbleHint": "Balões de pensamento e humor",
+                "bubbleTextHint": "Com o chat em novelo, o que ela diz aparece ao lado da cabeça",
                 "trackingHint": "O olhar dela segue o ponteiro do mouse",
                 "edgePeek": "Espiar pela borda",
                 "edgePeekHint": "Ficar na borda da tela e aparecer quando você interage",

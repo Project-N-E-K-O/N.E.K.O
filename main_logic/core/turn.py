@@ -26,15 +26,28 @@ import json
 import re
 import time
 from collections import deque
+from datetime import datetime  # noqa: F401 - late-bound by reply_turn
 from typing import Any, Callable, Optional
-from datetime import datetime
 from fastapi import WebSocketDisconnect
+from config import (
+    SESSION_ARCHIVE_TRIGGER_TOKENS,  # noqa: F401 - read by reply_turn at wrap-up
+    SESSION_TURN_THRESHOLD,  # noqa: F401 - retained for renewal callers
+)
 from main_logic.omni_realtime_client import RESPONSE_DONE_SID_ROTATION, OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
 from utils.llm_client import AIMessage
+from utils.frontend_utils import TtsMarkdownStripper
 from utils.game_route_state import get_active_game_route_generation_identity
 from utils.external_route_registry import is_route_slot_taken
-from main_logic.session_state import SessionEvent, TurnOwner
+from main_logic.session_state import (
+    SessionEvent,
+    TurnOwner,
+    reset_manager_tts_done,
+    rotate_manager_speech_id,
+    set_manager_assistant_turn_speech_id,  # noqa: F401 - late-bound by reply_turn
+    set_manager_hot_swap_imminent,  # noqa: F401 - late-bound by reply_turn
+    set_manager_voice_turn_wrap_up_hold,  # noqa: F401 - late-bound by reply_turn
+)
 from services.chat_sync.source import is_chat_input_source, mark_turn_origin, save_original
 from main_logic.agent_event_bus import (
     dispatch_user_utterance,
@@ -42,15 +55,18 @@ from main_logic.agent_event_bus import (
     publish_conversation_turn_observed_best_effort,
     schedule_conversation_fact_observed_best_effort,
 )
-from config import SESSION_ARCHIVE_TRIGGER_TOKENS, SESSION_TURN_THRESHOLD
+from config.ws_events import WsEventType
 from uuid import uuid4
 import numpy as np
 from ._shared import (
     _REQUEST_ID_UNSET,
+    _RESERVED_TEXT_ORDER,
+    _TEXT_SOURCE_SOCKET,
     _ReplyTurn,
     _reply_observation_owner,
-    _taken_over_reply_turn,
     _MAGIC_COMMAND_IMAGE_DROP_REQUEST_MAX,
+    _IMAGE_INPUT_TYPES,
+    _is_live_share_frame,
     _VOICE_ECHO_LOOKBACK_SECONDS,
     _VOICE_ECHO_LOOKBACK_CHARS,
     _looks_like_recent_ai_echo,
@@ -60,10 +76,14 @@ from ._shared import (
     _proactive_turn_end_kind,
     _proactive_published_text_chunks,
     _get_chat_locale_text,
+    _taken_over_reply_turn,  # noqa: F401 - late-bound by reply_turn
 )
 from main_logic.dialogue_output import DialogueOutput, WebSocketDialogueOutput
 from .callback_render import ws_supports_capability
+from .reply_turn import ReplyTurnCoordinator
+from .session_records import AttachmentRequest
 from .game_speech_audio_cache import GAME_SPEECH_AUDIO_CACHE
+from .multimodal_turn import _CoreMultimodalTurnRecord
 
 # Late-binding read point for symbols that tests rebind on the facade via
 # ``monkeypatch.setattr("main_logic.core.<attr>", ...)``. Do NOT from-import
@@ -337,10 +357,8 @@ class MirrorSpeechStream:
                 # Ordinary chat started after opening (relative spoke first): abandon instead of stealing its turn.
                 self._fail()
                 return
-            mgr.current_speech_id = self._speech_id
+            rotate_manager_speech_id(mgr, self._speech_id)
             mgr._mirror_last_claimed_sid = self._speech_id
-            mgr._tts_done_queued_for_turn = False
-            mgr._tts_done_pending_until_ready = False
             mgr._mirror_stream_ends[self._speech_id] = self._end_queued
             # Like mirror_assistant_speech, proactive work yields: current ending emits no marker; later streams never claim.
             mgr.state.mark_user_input_preempt()
@@ -389,6 +407,34 @@ class MirrorSpeechStream:
 class TurnMixin:
     """Conversation turn pipeline methods (see module docstring)."""
 
+    @property
+    def reply_turn_coordinator(self) -> ReplyTurnCoordinator:
+        return ReplyTurnCoordinator.for_manager(self)
+
+    @property
+    def _open_reply_turn(self) -> _ReplyTurn | None:
+        return self.reply_turn_coordinator.open_reply
+
+    @_open_reply_turn.setter
+    def _open_reply_turn(self, value: _ReplyTurn | None) -> None:
+        self.reply_turn_coordinator.open_reply = value
+
+    @property
+    def _turn_wrap_up_owed(self) -> bool:
+        return self.reply_turn_coordinator.wrap_up_owed
+
+    @_turn_wrap_up_owed.setter
+    def _turn_wrap_up_owed(self, value: bool) -> None:
+        self.reply_turn_coordinator.wrap_up_owed = value
+
+    @property
+    def _reply_setup_depth(self) -> int:
+        return self.reply_turn_coordinator.setup_depth
+
+    @_reply_setup_depth.setter
+    def _reply_setup_depth(self, value: int) -> None:
+        self.reply_turn_coordinator.setup_depth = value
+
     def _begin_retry_audio_locked(self, speech_id: str | None, text: str) -> None:
         """Start a new attempt when its first text reaches the TTS cache lock."""
         if not text or not speech_id or speech_id != getattr(self, "_tts_retry_waiting_for_text", None):
@@ -399,11 +445,31 @@ class TurnMixin:
         # publication predates this text, even if it is still waiting for ready.
         # Consume this marker only on input, never when replaying buffered text.
         self._tts_retry_waiting_for_text = None
-        self._tts_done_queued_for_turn = False
-        self._tts_done_pending_until_ready = False
+        reset_manager_tts_done(self)
         self._tts_replay_done = False
 
-    async def handle_new_message(self, *, still_owned: Callable[[], bool] | None = None) -> bool:
+    def _end_code_block_before_summary(self, speech_id: str | None, summary: str) -> str:
+        """The summary as the TTS should get it: after a closing fence if the reply was cut inside a code block.
+
+        Code is not spoken, so without the fence the summary would be dropped as
+        more of the code. A fence only counts as a whole line, so the line the
+        reply was cut on is ended first. All of it is part of the chunk because
+        buffered and replayed chunks go through the stripper again. Read under
+        ``tts_cache_lock``.
+        """
+        stripper = TtsMarkdownStripper()
+        for sid, text in [*getattr(self, "_tts_replay_chunks", ()), *getattr(self, "tts_pending_chunks", ())]:
+            if sid == speech_id:
+                stripper.feed(text)
+        in_block = stripper.fence
+        stripper.feed("\n")
+        if stripper.fence:
+            return f"\n{stripper.fence}\n{summary}"
+        return f"\n{summary}" if in_block else summary
+
+    async def handle_new_message(
+        self, *, still_owned: Callable[[], bool] | None = None, asr_turn: _CoreMultimodalTurnRecord | None = None,
+    ) -> bool:
         """Handle new model output: clear the TTS queue and notify the frontend
 
         ``still_owned`` is passed by a proactive round releasing a turn it
@@ -435,8 +501,7 @@ class TurnMixin:
         # interrupted workers falsely marked queued. Redundant reset here catches concurrent
         # True assignments in that ~20ms window. pending_until_ready clears with tts_pending_chunks
         # at pipeline cleanup end; this is likewise defensive.
-        self._tts_done_queued_for_turn = False  # Reset TTS ending markers for new rounds.
-        self._tts_done_pending_until_ready = False
+        reset_manager_tts_done(self)  # Reset TTS ending markers for new rounds.
         # Clear previous AI text accumulator at new-round entry, even if old turn-end cleared it;
         # abnormal proactive-abort paths may miss cleanup, so resetting here is safest.
         self._reset_ai_turn_buffer()
@@ -452,8 +517,14 @@ class TurnMixin:
             # and the rotation below cannot interleave with it.
             if still_owned is not None and not still_owned():
                 return False
-            self.current_speech_id = str(uuid4())
-            new_sid = self.current_speech_id
+            previous_sid = getattr(self, "current_speech_id", None) if asr_turn is not None else None
+            new_sid = rotate_manager_speech_id(self, str(uuid4()))
+            if still_owned is None:
+                ReplyTurnCoordinator.for_manager(self).release_text_for_voice()
+            if asr_turn is not None:
+                # Capture under the same lock. Sampling either side of the await
+                # in the ASR dispatcher could include another speaker's turn.
+                asr_turn.speech_rotation = (previous_sid, new_sid)
             # Synchronously set _preempted under self.lock, making new sid+preempt atomically visible
             # to prepare_proactive_delivery rechecking is_proactive_preempted under the same lock;
             # otherwise proactive work can overwrite user sid between unlock and fire().
@@ -524,16 +595,19 @@ class TurnMixin:
         # preventing long utterance finalization. handle_new_message's speech_stopped
         # path resets identically; after main_logic/core.py was split, both methods
         # live in main_logic/core/turn.py. Keep them symmetric.
-        self._tts_done_queued_for_turn = False
-        self._tts_done_pending_until_ready = False
+        reset_manager_tts_done(self)
         async with self.lock:
             previous_speech_id = self.current_speech_id
-            self.current_speech_id = str(uuid4())
+            rotate_manager_speech_id(self, str(uuid4()))
             # A response that called a tool is continued under the new id;
             # the toolkit still counts the continuation as the same turn.
             # Only when a response ended: a proactive inject rotating to
             # start its own turn continues nothing.
             if RESPONSE_DONE_SID_ROTATION.get():
+                # An ordinary terminal rotates too, but must not grant tool lineage.
+                ReplyTurnCoordinator.for_manager(self).response_done_rotation = (
+                    previous_speech_id, self.current_speech_id,
+                )
                 self._link_tool_continuation(previous_speech_id, self.current_speech_id)
 
     async def _send_spoken_only_delta_frame(
@@ -565,15 +639,18 @@ class TurnMixin:
         if not text_clean:
             return False
         effective_turn_id = turn_id or self.current_speech_id
-        payload: dict[str, Any] = {
-            "type": "gemini_response",
-            "text": text_clean,
-            "isNewMessage": False,
-            "turn_id": effective_turn_id,
-            "request_id": getattr(self, "_active_text_request_id", None),
-            "ui_enabled": False,
-            "tts_enabled": True,
-        }
+        reply_owner = _reply_observation_owner.get()
+        payload: dict[str, Any] = WsEventType.ASSISTANT_RESPONSE.frame(
+            text=text_clean,
+            isNewMessage=False,
+            turn_id=effective_turn_id,
+            request_id=(
+                reply_owner.request_id if reply_owner is not None
+                else getattr(self, "_active_text_request_id", None)
+            ),
+            ui_enabled=False,
+            tts_enabled=True,
+        )
         if tts_cutover:
             payload["tts_cutover"] = True
         effective_timeout = (
@@ -644,6 +721,13 @@ class TurnMixin:
         also consistent — going to neither UI nor TTS equals discarding the
         segment, so return immediately.
         """
+        # Signal receipt support before even the earliest veto. A normal
+        # return from this writer alone does not mean the delta was sent.
+        published_text_chunks = _proactive_published_text_chunks.get()
+        if published_text_chunks is not None:
+            observation = conversation_reply_observation.get()
+            if observation is not None:
+                observation["_tracks_publication"] = True
         if self._takeover_active:
             logger.info("[%s] session takeover active: dropping ordinary realtime text chunk len=%d", self.lanlan_name, len(text or ""))
             return
@@ -660,7 +744,12 @@ class TurnMixin:
         if expected_sid is None and reply_owner is not None and reply_owner.speech_id is not None:
             if reply_owner.speech_id != input_sid:
                 return
-        published_text_chunks = _proactive_published_text_chunks.get()
+        # The proactive writer owns this hook only for its own speech ID.
+        # Recheck after awaits as well as before touching any shared queues.
+        guard = getattr(self, "_proactive_publish_guard", None) if expected_sid is not None else None
+        publish_if = guard[1] if guard and guard[0] == expected_sid else None
+        if publish_if is not None and not publish_if():
+            return
         if expected_sid is not None and expected_sid != self.current_speech_id:
             logger.debug(
                 "handle_text_data drop: expected_sid=%s current_sid=%s len=%d",
@@ -674,7 +763,7 @@ class TurnMixin:
         if is_first_chunk and self.use_tts and tts_enabled:
             async with self.tts_cache_lock:
                 # A replacement turn may already own both queues.
-                if self.current_speech_id != input_sid:
+                if self.current_speech_id != input_sid or (publish_if is not None and not publish_if()):
                     return
                 self.tts_pending_chunks.clear()
                 self._discard_pending_ai_voice_echo()
@@ -701,16 +790,19 @@ class TurnMixin:
             extra_send_kwargs: dict[str, Any] = {}
             if reply_owner is not None:
                 extra_send_kwargs["reply_owner"] = reply_owner
+                extra_send_kwargs["request_id"] = reply_owner.request_id
             if expected_sid is None:
                 # expected_speech_id also marks proactive cache entries. Use
                 # the publication guard alone for ordinary chat replies.
                 extra_send_kwargs["publish_if"] = lambda: self.current_speech_id == input_sid
+            elif publish_if is not None:
+                extra_send_kwargs["publish_if"] = publish_if
             if not tts_enabled:
                 extra_send_kwargs["tts_enabled"] = False
             if tts_cutover:
                 extra_send_kwargs["tts_cutover"] = True
 
-            publish_result = await self.send_lanlan_response(
+            publish_result = await self.send_character_response(
                 text,
                 is_first_chunk,
                 turn_id=input_sid,
@@ -732,24 +824,29 @@ class TurnMixin:
         tts_accepted = False
         if self.use_tts and tts_enabled:
             async with self.tts_cache_lock:
-                # ``send_lanlan_response`` may await the WebSocket after its
+                # ``send_character_response`` may await the WebSocket after its
                 # synchronous UI publish.  Recheck before the TTS write so an
                 # intervening turn cannot inherit another reply's audio.
-                if self.current_speech_id != input_sid:
+                if self.current_speech_id != input_sid or (publish_if is not None and not publish_if()):
                     return
                 spoken_turn_id = input_sid
                 TurnMixin._begin_retry_audio_locked(self, input_sid, text)
+                tts_text = (
+                    TurnMixin._end_code_block_before_summary(self, input_sid, text)
+                    if tts_cutover
+                    else text
+                )
                 # Check TTS readiness.
                 if self.tts_ready and self.tts_thread and self.tts_thread.is_alive():
                     # Ready: send directly.
                     try:
-                        self._enqueue_tts_text_chunk(spoken_turn_id, text)
+                        self._enqueue_tts_text_chunk(spoken_turn_id, tts_text)
                         tts_accepted = True
                     except Exception as e:
                         logger.warning(f"⚠️ 发送TTS请求失败: {e}")
                 else:
                     # Unready: buffer, deferring normalization to _flush_tts_pending_chunks.
-                    self.tts_pending_chunks.append((spoken_turn_id, text))
+                    self.tts_pending_chunks.append((spoken_turn_id, tts_text))
                     tts_accepted = True
                     if len(self.tts_pending_chunks) == 1:
                         logger.info("TTS未就绪，开始缓存文本chunk...")
@@ -958,349 +1055,37 @@ class TurnMixin:
             logger.debug("[plugin-bus] ai message not published", exc_info=True)
 
     async def _interrupt_offline_reply(self, session) -> bool:
-        """Stop ``session``'s reply and close it as its own AI turn.
-
-        Every interruption point goes through here rather than awaiting
-        ``handle_interruption()`` itself: an interruption takes the reply's
-        close over from its completion (which then does not run), so it must
-        be followed by the close, or that reply never gets a turn end.
-        Returns whether a reply was interrupted.
-
-        An interrupted reply's completion will not run, so the wrap-up it
-        would have run (``_finalize_turn_after_emit``: renewal check, final
-        swap, queued agent callbacks) is recorded as owed rather than run
-        here: a newer reply is usually about to stream, and running it now
-        could start a final swap or clear the renewal cache mid-reply. The
-        next finalize pays it (the new turn's own completion, as before this
-        change); when none comes, ``_settle_owed_turn_wrap_up`` pays it once
-        the offline session is idle. Only a "response" reply owes one:
-        ``handle_proactive_complete`` never runs that wrap-up.
-        """
-        interrupt = getattr(session, "handle_interruption", None)
-        if not callable(interrupt):
-            return False
-        try:
-            kind = await interrupt()
-        except asyncio.CancelledError as exc:
-            # This task was cancelled while the interruption waited for the
-            # reply's task (an ASR detector worker closed on an error or a
-            # restart): the reply is taken over all the same, so close it now,
-            # and send its frontend notice before the cancellation goes on, as
-            # below, so it lands before any newer reply. The sends are best
-            # effort and raise nothing; a second cancellation only cuts one
-            # short.
-            taken_over = getattr(exc, "interrupted_reply", None)
-            if taken_over:
-                frontend_send = self._close_taken_over_offline_reply(
-                    taken_over, displaced=False,
-                )
-                if frontend_send is not None:
-                    await frontend_send()
-            raise
-        if not kind:
-            return False
-        # Every caller starts its reply only after this returns, after its
-        # user_activity, so the frontend notice lands before anything newer.
-        # No TTS done: the interrupting path clears the pipeline itself.
-        frontend_send = self._close_taken_over_offline_reply(kind, displaced=False)
-        if frontend_send is not None:
-            await frontend_send()
-        return True
+        return await ReplyTurnCoordinator.for_manager(self)._interrupt_offline_reply(session)
 
     def _close_taken_over_offline_reply(self, kind, *, displaced: bool):
-        """Close an Offline reply whose close was taken over from its completion.
-
-        The one rule for both takers: an interrupter
-        (``_interrupt_offline_reply``) and a user reply that began over it
-        (``_close_displaced_offline_turn``, ``displaced``). ``kind`` is what
-        was handed over (``OmniOfflineClient.InterruptedReply``: the kind of
-        turn end the skipped completion would have sent, whether the reply
-        had streamed to the end, and the snapshot of a bound reply). The
-        reply is closed as its own AI turn (``_close_interrupted_offline_turn``)
-        and a "response" records its wrap-up as owed: the completion that
-        would have run it will not run.
-
-        Returns what the frontend still needs, as a callable returning an
-        awaitable, or None:
-
-        - the frontend copy of the reply's turn end, which seals the
-          frontend's current bubble, when the reply said something and that
-          bubble is still its own: a reply that streamed to the end and was
-          only waiting on its completion (``kind.finished``: a claim leaves
-          no live generation, and an interrupter starts its reply only after
-          this), and any displaced reply, finished or cut mid-stream: the
-          displacing reply has emitted nothing yet, and no user_activity came
-          after the displaced reply's text. The turn end also releases the
-          request a bound reply was for.
-        - otherwise ``turn abandoned`` for the request a bound reply was for,
-          which only releases what the frontend held for it: a reply an
-          interrupter cut mid-stream is left to the interruption (its user
-          input has split the bubbles), and one that said nothing has no
-          bubble to seal.
-        - nothing for an unbound reply: it answers no request of its own.
-
-        A bound reply whose turn already ended (``_ReplyTurn.turn_ended``: a
-        final discard sent its turn end while its generation was still live)
-        is not closed again: the frontend already has (or is being sent) its
-        turn end. Only its request id is released, as a close would, should
-        the discard not have reached its own release yet, and nothing is
-        returned. Every bound reply taken over is marked ``taken_over``; a
-        discard recovery still running for it reads that, stops sending, and
-        records and settles its own wrap-up (``_settle_owed_turn_wrap_up``)
-        rather than running it inside the taker's hold.
-        """
-        owner = _taken_over_reply_turn(kind)
-        if owner is not None:
-            owner.taken_over = True
-            if owner.reply_tail is not None and not owner.reply_tail.completed:
-                owner.reply_tail.registry.cancel_reply(owner.reply_tail, "reply_interrupted")
-        if owner is not None and owner.turn_ended:
-            if owner.request_id and self._active_text_request_id == owner.request_id:
-                self._active_text_request_id = None
-            return None
-        finished = getattr(kind, "finished", False) is True
-        taken_over = kind if isinstance(kind, str) else "response"
-        is_response = str(taken_over) == "response"
-        turn_end_msg = self._close_interrupted_offline_turn(taken_over)
-        if is_response:
-            self._turn_wrap_up_owed = True
-        if isinstance(turn_end_msg, dict) and (finished or displaced):
-            return lambda: self._send_turn_end_to_frontend(turn_end_msg)
-        if is_response and owner is not None and owner.request_id:
-            request_id = owner.request_id
-            return lambda: self._send_turn_abandoned(request_id)
-        return None
+        return ReplyTurnCoordinator.for_manager(self)._close_taken_over_offline_reply(
+            kind,
+            displaced=displaced,
+        )
 
     async def _send_turn_abandoned(self, request_id) -> None:
-        """Tell the frontend the reply to ``request_id`` was cut off.
-
-        Not a ``turn end``: the reply was cut mid-stream, and the frontend
-        seals whatever bubble is current on a turn end, which the
-        interrupting turn is about to take over. This only releases what was
-        held for ``request_id``: its rollback draft and last-submitted marker
-        (which the skipped completion's turn end used to clear), and any
-        deferred partial policy notice (dropped rather than shown). Best
-        effort.
-        """
-        try:
-            if self._has_connected_websocket():
-                await self.websocket.send_json({'type': 'system', 'data': 'turn abandoned', 'request_id': request_id})
-        except Exception as e:
-            logger.debug("[%s] turn abandoned not sent: %s", self.lanlan_name, e)
+        return await ReplyTurnCoordinator.for_manager(self)._send_turn_abandoned(request_id)
 
     async def _settle_owed_turn_wrap_up(self) -> None:
-        """Pay an interrupted reply's owed wrap-up once nothing else will.
-
-        Runs when the offline session reports it went idle
-        (``_on_offline_session_idle``), when a typed input (a command that
-        starts no reply included) or a mini-game command has been handled
-        (``_with_owed_wrap_up_held``), and when an independent-ASR voice turn
-        ends (``_abandon_core_voice_turn``). Left owed while one of
-        those is still being handled (a typed input's or a voice turn's reply
-        completion pays it, and a wrap-up between the interruption and that
-        reply could start a final swap right before it, or while the user is
-        still speaking; a command seals its own turn first), and while the
-        offline session is not idle: a reply live, guard-paused, waiting on
-        its completion, or a cancelled one still finishing its task (a tool
-        handler, its history commit). The session's idle notification pays
-        it once that drains. Nothing is paid without a live session: a
-        torn-down one has its debt reset (``_init_renew_status``).
-        """
-        if not getattr(self, "_turn_wrap_up_owed", False):
-            return
-        if self.session is None or not self.is_active:
-            return
-        if getattr(self, "_reply_setup_depth", 0) > 0:
-            return
-        if self._voice_turn_holds_owed_wrap_up():
-            return
-        session = self.session
-        if isinstance(session, OmniOfflineClient) and not session.is_idle():
-            return
-        await self._finalize_turn_after_emit()
+        return await ReplyTurnCoordinator.for_manager(self)._settle_owed_turn_wrap_up()
 
     async def _with_owed_wrap_up_held(self, work, *, skip_settle_if=None):
-        """Await ``work`` holding an owed wrap-up, then settle it.
-
-        For input handling that interrupts the offline reply and then does
-        its own work over several awaits: a typed input setting up its reply
-        (``_process_stream_input``), a mini-game command sealing its own turn
-        (``_maybe_handle_mini_game_magic_command``). The interrupted reply's
-        task can end in that window, and its idle notification must not pay
-        the wrap-up then. Settled once ``work`` is done, unless it returned
-        ``skip_settle_if`` (the input was deferred and its replay settles); a
-        cancelled ``work`` settles in a task of its own, since the session it
-        interrupted may well live on and go idle no more. A failing settle
-        never replaces an error ``work`` raised. Returns what ``work``
-        returned.
-        """
-        self._reply_setup_depth = getattr(self, "_reply_setup_depth", 0) + 1
-        cancelled = False
-        result = None
-        try:
-            result = await work
-            return result
-        except asyncio.CancelledError:
-            cancelled = True
-            raise
-        finally:
-            self._reply_setup_depth -= 1
-            deferred = skip_settle_if is not None and result is skip_settle_if
-            if cancelled:
-                # In a task of its own, and never in place of the
-                # cancellation this finally is carrying.
-                if getattr(self, "_turn_wrap_up_owed", False):
-                    try:
-                        self._fire_task(self._settle_owed_turn_wrap_up())
-                    except Exception as settle_error:
-                        logger.warning(
-                            "[%s] owed turn wrap-up after a cancelled input failed: %s",
-                            self.lanlan_name,
-                            settle_error,
-                        )
-            elif not deferred:
-                try:
-                    await self._settle_owed_turn_wrap_up()
-                except Exception as settle_error:
-                    logger.warning(
-                        "[%s] owed turn wrap-up after an input failed: %s",
-                        self.lanlan_name,
-                        settle_error,
-                    )
-            if (
-                not cancelled
-                and not deferred
-                and self._reply_setup_depth == 0
-                and getattr(self, "_pending_sticker_items", None)
-            ):
-                is_speaking = getattr(self, "_is_speaking_for_sticker", None)
-                schedule_flush = getattr(self, "_schedule_deferred_sticker_flush", None)
-                if callable(schedule_flush) and (not callable(is_speaking) or not is_speaking()):
-                    schedule_flush()
+        return await ReplyTurnCoordinator.for_manager(self)._with_owed_wrap_up_held(
+            work,
+            skip_settle_if=skip_settle_if,
+        )
 
     def _voice_turn_holds_owed_wrap_up(self) -> bool:
-        """Whether an independent-ASR voice turn still holds the owed wrap-up.
-
-        The voice counterpart of ``_with_owed_wrap_up_held``, for a turn that
-        interrupts the offline reply at speech onset and gets its reply only
-        once the user has finished speaking. The hold is the turn's id
-        (``_voice_turn_wrap_up_hold``), set before that interruption and
-        released when the turn ends (``_abandon_core_voice_turn``, which
-        every end of a Core voice turn goes through, after its reply call
-        has returned); the reply's own completion pays the debt. A newer
-        voice turn replaces the hold, ``_init_renew_status`` clears it, and
-        a hold whose turn record is gone (every end of a turn drops its
-        record) no longer counts and is dropped here, so a missed release
-        cannot keep the debt unpaid.
-        """
-        turn_id = getattr(self, "_voice_turn_wrap_up_hold", None)
-        if turn_id is None:
-            return False
-        if turn_id in (getattr(self, "_core_multimodal_turns", None) or {}):
-            return True
-        self._voice_turn_wrap_up_hold = None
-        return False
+        return ReplyTurnCoordinator.for_manager(self)._voice_turn_holds_owed_wrap_up()
 
     def _on_offline_session_idle(self) -> None:
-        """``OmniOfflineClient.on_idle``: its last reply call returned.
-
-        Sync (called from the client's own task): an owed wrap-up is paid in
-        a task of its own, which checks the session again when it runs.
-        """
-        if getattr(self, "_turn_wrap_up_owed", False):
-            self._fire_task(self._settle_owed_turn_wrap_up())
+        return ReplyTurnCoordinator.for_manager(self)._on_offline_session_idle()
 
     def _close_interrupted_offline_turn(self, kind: str = "response") -> dict | None:
-        """Close an offline reply whose close was handed over to the caller.
-
-        ``kind`` is what ``handle_interruption()`` (or a displacing begin)
-        reported: the turn end the skipped completion would have sent. When
-        it carries the reply's own snapshot (``InterruptedReply.owner``, the
-        ``_ReplyTurn`` Core handed over with the reply), the close uses that
-        reply's request id and meta, never the shared fields, which by now
-        may hold another reply's (a newer typed input's id, or the meta a
-        retired client's parked avatar reply staged), and releases the shared
-        ones only while they still hold its own. An unbound reply
-        (independent-ASR voice, proactive) answers no request: only a typed
-        input sets ``_active_text_request_id`` and every typed reply is
-        bound, so whatever that field holds is a typed turn's (one still
-        setting up its reply, under the cut one) and is left alone. An
-        unbound "response" still carries the pending turn meta.
-        "agent_callback" is a proactive reply, closed with ``turn end
-        agent_callback`` as ``handle_proactive_complete`` would, so
-        cross_server does not send an analyze request for it. Without a turn
-        end, the text it already said is glued onto the next reply's AI turn
-        in the activity tracker, and ``cross_server`` never leaves its
-        assistant turn: the next reply lands in the same memory message and
-        the interrupting user input is written after it.
-
-        Runs before the next reply emits anything. For a response it carries
-        any pending turn meta (an interrupted avatar-interaction reply still
-        owns it: the avatar path clears it only after prompt_ephemeral
-        returns), so cross_server keeps that text on the isolated avatar
-        path, off ordinary memory. A bound reply's request id is retired
-        (what the completion would have done) and its turn end carries it.
-        It flushes the tracker and puts a sync-only turn end on the queue;
-        the WebSocket and TTS are the caller's business. Nothing said since
-        the last turn end means no turn end to send, but the request id and
-        the turn meta are taken either way, so neither can ride the next
-        turn's turn end. A discard that emptied the AI-turn buffer did not
-        end cross_server's turn (``_discarded_turn_open``), so that still
-        counts as said. Returns the turn end it queued, or None.
-        """
-        owner = _taken_over_reply_turn(kind)
-        self._close_reply_observation(owner, "interrupted")
-        if owner is None:
-            self._close_external_reply_observation(getattr(self, "_current_ai_turn_observation", None), "interrupted")
-        kind = str(kind) if isinstance(kind, str) else "response"
-        said = bool(self._current_ai_turn_text) or getattr(
-            self, "_discarded_turn_open", False
-        )
-        if kind == "agent_callback":
-            if not said:
-                # No turn end goes out; what the cut reply noted about its
-                # tool calls must still not ride on the next turn.
-                self._close_turn_tool_state()
-                return None
-            self._flush_ai_turn_text_to_tracker()
-            return self._queue_agent_callback_turn_end()
-        request_id = None
-        if owner is not None:
-            request_id = owner.request_id
-            if request_id and self._active_text_request_id == request_id:
-                self._active_text_request_id = None
-        if not said:
-            if owner is None or (
-                owner.meta is not None and self._pending_turn_meta is owner.meta
-            ):
-                self._pending_turn_meta = None
-            self._close_turn_tool_state()
-            return None
-        turn_end_msg = self._queue_turn_end(request_id, reply_turn=owner)
-        self._flush_ai_turn_text_to_tracker()
-        return turn_end_msg
+        return ReplyTurnCoordinator.for_manager(self)._close_interrupted_offline_turn(kind)
 
     def _close_displaced_offline_turn(self, kind: str = "response"):
-        """``OmniOfflineClient.on_response_displaced``: a user reply began
-        over this one without an interruption and handed its close here.
-
-        Called synchronously from the new reply's begin, before it emits
-        anything, so the AI-turn buffer holds only the displaced reply's
-        text, and closed by the same rule as an interrupted one
-        (``_close_taken_over_offline_reply``). Unlike an interruption, no
-        user_activity came between the displaced reply's text and the new
-        reply, so the frontend's current bubble is still the displaced
-        reply's whether it streamed to the end or was cut mid-stream: it gets
-        the frontend copy of its turn end, which seals that bubble before the
-        new reply starts its own (and releases a bound reply's request). This
-        callback is sync, so it returns that send for the client to await
-        right after the begin, before the new reply sends its provider
-        request: it reaches the WebSocket before that reply's first chunk,
-        however long the send itself takes (a task could lose that race).
-        Returns None when there is nothing to send. No TTS done: the new
-        reply streams on the current speech id.
-        """
-        return self._close_taken_over_offline_reply(kind, displaced=True)
+        return ReplyTurnCoordinator.for_manager(self)._close_displaced_offline_turn(kind)
 
     async def handle_proactive_complete(
         self,
@@ -1350,7 +1135,7 @@ class TurnMixin:
             return
         # Activity tracker flush: proactive speech counts too. Mirror _emit_turn_end
         # so seconds_since_ai_msg treats active/passive replies equally. Proactive text
-        # passed send_lanlan_response via finish_proactive_delivery,
+        # passed send_character_response via finish_proactive_delivery,
         # already accumulating _current_ai_turn_text.
         self._flush_ai_turn_text_to_tracker(turn_type="proactive_reply")
         if self.use_tts and self.tts_thread and self.tts_thread.is_alive():
@@ -1391,7 +1176,7 @@ class TurnMixin:
         never takes a ``_pending_turn_meta`` another reply staged, and clears
         the shared field only while that still holds its own.
         """
-        turn_end_msg: dict = {'type': 'system', 'data': 'turn end'}
+        turn_end_msg: dict = WsEventType.SYSTEM.frame(data='turn end')
         pending_meta = (
             getattr(self, '_pending_turn_meta', None)
             if reply_turn is None else reply_turn.meta
@@ -1439,6 +1224,17 @@ class TurnMixin:
         else:
             # No turn end named it (a session end, a turn closed without one).
             serial, noted = getattr(self, "_user_turn_serial", 0), False
+        if getattr(self, "_live_plugin_proposal_serial", None) == serial:
+            # A card may still come, so this close leaves the turn unchecked.
+            # Unless something else acted, live_plugin asks for the check
+            # itself when the choice ends without one.
+            self._live_plugin_unchecked_serial = None if acted else serial
+            acted = True
+            self._live_plugin_proposal_serial = None
+        if acted and getattr(getattr(self, "session", None), "supports_live_plugin_proposals", False) is True:
+            # A delayed classification must not re-offer an already handled
+            # action after this response's provisional marks have been reset.
+            self._last_live_action_serial = serial
         from main_logic.toolkit.turn_check import call_serial, counted_calls
 
         # Only this user turn's calls close with it: an overtaken reply ending
@@ -1540,7 +1336,7 @@ class TurnMixin:
         ``_send_turn_end_to_frontend`` sends its WebSocket copy.
         ``close_tool_state=False`` leaves the turn state alone, for a caller
         that saw a user turn begin in the meantime."""
-        turn_end_msg: dict = {'type': 'system', 'data': 'turn end agent_callback'}
+        turn_end_msg: dict = WsEventType.SYSTEM.frame(data='turn end agent_callback')
         proactive_kind = _proactive_turn_end_kind.get()
         if proactive_kind:
             turn_end_msg['proactive_kind'] = proactive_kind
@@ -1619,6 +1415,47 @@ class TurnMixin:
         turn_end_msg = self._queue_agent_callback_turn_end(active_request_id)
         await self._send_turn_end_to_frontend(turn_end_msg)
 
+    def discard_text_attachments(self, request_id: object, *, receipt: AttachmentRequest | None = None) -> None:
+        """Retire only a consumed request's queued and still arriving attachments."""
+        if not request_id:
+            return
+        if receipt is not None:
+            receipt.retired = True
+            if receipt.client is not None:
+                owner = receipt.client()
+                if owner is not self.session:
+                    if owner is not None:
+                        self._discard_request_staged_images(request_id, target_session=owner)
+                    return
+        self._discard_request_staged_images(request_id)
+        self._mark_magic_command_image_drop_request(request_id)
+        # Direct and background uploads can outlive the bounded late-frame
+        # history. Retire the receipt still held by each validator.
+        direct = getattr(self, "_awaiting_caption", {}).pop(request_id, None)
+        if direct is not None:
+            direct.retired = True
+        for _, key, request in getattr(self, "_pending_visual_uploads", {}).values():
+            if key == request_id and request is not None:
+                request.retired = True
+
+        # The bounded late-frame history can expire before startup finishes.
+        # Remove queued photos now. A detached replay owns a separate list but
+        # shares the message objects, including during validation and rollback.
+        def belongs_to_request(item):
+            return (
+                item.get("input_type") in _IMAGE_INPUT_TYPES
+                and item.get("input_kind") != "image_only"
+                and not _is_live_share_frame(item)
+                and item.get("_attachment_request_id", item.get("request_id")) == request_id
+            )
+
+        pending = getattr(self, "pending_input_data", None)
+        if pending:
+            pending[:] = [item for item in pending if not belongs_to_request(item)]
+        for item in getattr(self, "_pending_input_flush_batch", ()):
+            if belongs_to_request(item):
+                item.pop("data", None)
+
     def _mark_magic_command_image_drop_request(self, request_id: object) -> None:
         request_id_str = str(request_id or "")
         if not request_id_str or request_id_str in self._magic_command_image_drop_request_ids:
@@ -1650,6 +1487,10 @@ class TurnMixin:
 
     def _prune_request_staged_images(self) -> None:
         """Drop ledger entries whose image is no longer in the session's attachment queue."""
+        # Keep the ledger with its queue. A successor can stage a new image
+        # before the old socket supplies the caption for a retired client.
+        if isinstance(self.session, OmniOfflineClient):
+            self._request_staged_images = self.session.__dict__.setdefault("_request_staged_images", deque())
         ledger = getattr(self, "_request_staged_images", None)
         if ledger is None:
             self._request_staged_images = deque()
@@ -1667,21 +1508,27 @@ class TurnMixin:
         ledger.clear()
         ledger.extend(live)
 
-    def _discard_request_staged_images(self, request_id: object) -> None:
-        """Remove attachments this request already staged; other requests' images stay."""
+    def _discard_request_staged_images(self, request_id: object, *, staged=None, target_session=None) -> None:
+        """Remove this request's attachments by identity, including client rollbacks."""
         request_id_str = str(request_id or "")
-        ledger = getattr(self, "_request_staged_images", None)
+        target = self.session if target_session is None else target_session
+        ledger = staged
+        if ledger is None:
+            owner = target if target_session is not None else self
+            ledger = getattr(owner, "_request_staged_images", None)
         if not request_id_str or not ledger:
             return
-        pending = getattr(self.session, "_pending_images", None)
+        pending = getattr(target, "_pending_images", None)
         if isinstance(pending, list):
-            for rid, staged in ledger:
+            for rid, image in ledger:
                 if rid != request_id_str:
                     continue
                 for index, queued in enumerate(pending):
-                    if queued is staged:
+                    if queued is image:
                         del pending[index]
                         break
+        if target is not self.session and staged is None:
+            target._request_staged_images = deque(pair for pair in ledger if pair[0] != request_id_str)
         self._prune_request_staged_images()
 
     def _publish_reply_observation(
@@ -1741,303 +1588,34 @@ class TurnMixin:
         request_id: str | None = None,
         meta: dict | None = None,
     ) -> _ReplyTurn:
-        """Open the snapshot for a reply Core is about to hand to the Offline client.
-
-        It becomes the open reply that ``_carry_reply_turn`` moves along; the
-        caller attaches ``session`` right before the hand-over and passes the
-        snapshot to ``_end_reply_turn`` once the reply has returned.
-        """
-        reply_turn = _ReplyTurn(speech_id=speech_id, request_id=request_id, meta=meta)
-        self._open_reply_turn = reply_turn
-        return reply_turn
+        return ReplyTurnCoordinator.for_manager(self)._begin_reply_turn(
+            speech_id=speech_id,
+            request_id=request_id,
+            meta=meta,
+        )
 
     def _end_reply_turn(self, reply_turn: _ReplyTurn) -> None:
-        if self._open_reply_turn is reply_turn:
-            self._open_reply_turn = None
-            if getattr(self, "_pending_sticker_items", None):
-                is_speaking = getattr(self, "_is_speaking_for_sticker", None)
-                schedule_flush = getattr(self, "_schedule_deferred_sticker_flush", None)
-                if callable(schedule_flush) and (not callable(is_speaking) or not is_speaking()):
-                    schedule_flush()
+        return ReplyTurnCoordinator.for_manager(self)._end_reply_turn(reply_turn)
 
     def _carry_reply_turn(self, previous_speech_id: str | None, *, reply_in_progress: bool = False) -> None:
-        """Move the open reply onto the speech id that just replaced ``previous_speech_id``.
-
-        Only for the two rotations that start no turn. After the hot-swap
-        promotion, a reply the old session was cut off in is still the host's
-        turn, and its late completion is the only thing that closes it. A
-        truncation recovery re-speaks the same reply under a fresh id, and its
-        remaining steps must keep treating that reply as the owner.
-        """
-        reply_turn = getattr(self, "_open_reply_turn", None)
-        moved_open_reply = reply_turn is not None and reply_turn.speech_id == previous_speech_id
-        if moved_open_reply:
-            reply_turn.speech_id = self.current_speech_id
-        # A turn she started herself stays hers under the new id.
-        hers = bool(previous_speech_id) and getattr(self, "_assistant_turn_speech_id", None) == previous_speech_id
-        if hers:
-            self._assistant_turn_speech_id = self.current_speech_id
-        # The same turn for the toolkit too: a play still looking up its song
-        # under the old id is not stale (ToolCallingMixin._toolkit_turn_lineage).
-        remember = getattr(self, "_remember_bounded", None)
-        if previous_speech_id and self.current_speech_id and callable(remember):
-            remember("_tool_continued_from", str(self.current_speech_id), str(previous_speech_id))
-        # And the same user turn: its turn end carries that turn's serial
-        # under the new id (_note_turn_toolkit_state).
-        from main_logic.toolkit.turn_check import carry_user_turn_serial
-
-        # An old id never noted is pinned only for a reply still under way
-        # (``reply_in_progress``: a truncation recovery re-speaking it; or the
-        # open reply moved here). An idle hot swap leaves the new id unnoted,
-        # for the user's next words (_note_user_turn).
-        carry_user_turn_serial(
-            self, previous_speech_id, self.current_speech_id,
-            pin_unknown=not hers and (moved_open_reply or reply_in_progress),
+        return ReplyTurnCoordinator.for_manager(self)._carry_reply_turn(
+            previous_speech_id,
+            reply_in_progress=reply_in_progress,
         )
 
     def _reply_turn_is_current(self, reply_turn: _ReplyTurn) -> bool:
-        """Does this reply still own the host's turn?
-
-        While its client is still ``self.session`` the answer is yes, as before
-        replies carried a snapshot: turn succession on a live client belongs to
-        the interruption path, which cancels the reply before the interrupter's
-        turn starts. A retired client (closed by ``end_session`` or a hot swap)
-        has no such hand-over, so its reply owns the turn only while the host is
-        still on the speech id it spoke under. Every writer that starts a turn
-        assigns a fresh speech id, and the rotations that start no turn (the
-        hot-swap promotion, a truncation recovery) carry the open reply along.
-
-        Client identity alone cannot decide it: ``end_session`` closes the client
-        before it clears ``self.session``, and after a hot swap the retired
-        client's completion is still the only thing that closes the turn it cut.
-        """
-        if reply_turn.session is self.session:
-            return True
-        return self.current_speech_id == reply_turn.speech_id
+        return ReplyTurnCoordinator.for_manager(self)._reply_turn_is_current(reply_turn)
 
     def _stand_down_reply_turn(self, reply_turn: _ReplyTurn) -> None:
-        """Leave the host's newer turn alone; release only the request id this reply owns.
-
-        A newer voice or proactive turn does not replace
-        ``_active_text_request_id``, so the id may still be this reply's and
-        would otherwise ride on that turn's end. A staged meta is left to the
-        path that staged it (the avatar path clears its own once it sees the
-        speech id moved on).
-        """
-        logger.info(
-            "[%s] a retired reply completed after the host moved to a newer turn "
-            "(request_id=%s); leaving that turn alone",
-            self.lanlan_name,
-            reply_turn.request_id,
-        )
-        if self._active_text_request_id == reply_turn.request_id:
-            self._active_text_request_id = None
+        return ReplyTurnCoordinator.for_manager(self)._stand_down_reply_turn(reply_turn)
 
     async def handle_response_complete(self, *, reply_turn: _ReplyTurn | None = None):
-        """Qwen completion callback: handles the Core API's response-complete event, including TTS and hot-swap logic.
-
-        ``reply_turn`` is set when Core bound the callback to one Offline reply
-        (``_ReplyTurn``). Such a completion ends the turn with its own request id
-        and meta rather than whatever the shared fields hold when it finally
-        runs, and when a newer turn already owns the host
-        (``_reply_turn_is_current``) it leaves every shared effect (TTS done,
-        turn end, AI text flush, wrap-up) to that turn. When a final discard
-        already ended its turn (``_ReplyTurn.turn_ended``) it does nothing: the
-        discard sent that turn end and has settled the wrap-up itself, or
-        recorded it as owed when the reply was taken over meanwhile.
-
-        Unbound completions read the shared fields as they stand: realtime
-        clients, which guard their own turn ends, and the Offline replies Core
-        does not bind (independent-ASR voice turns, whose completion runs inside
-        ``close()`` rather than after it, and proactive replies without
-        ``on_proactive_done``). An unbound reply keeps no record of a discard's
-        turn end, so after a final discard it still ends the turn a second
-        time. Skipping the completion on the client side instead would lose the
-        only close whenever the discard stood down without ending the turn.
-        """
-        if reply_turn is not None and reply_turn.turn_ended:
-            return
-        # Before takeover cleanup, reject late nonowners so they cannot clear takeover
-        # TTS (mirrored dialogue) and bookkeeping.
-        if reply_turn is not None and not self._reply_turn_is_current(reply_turn):
-            self._stand_down_reply_turn(reply_turn)
-            return
-
-        if reply_turn is None:
-            active_request_id = self._active_text_request_id
-            tts_expected_speech_id = None
-        else:
-            active_request_id = reply_turn.request_id
-            tts_expected_speech_id = reply_turn.speech_id
-
-        if self._takeover_active:
-            logger.info("[%s] session takeover active: dropping ordinary realtime response completion", self.lanlan_name)
-            owns_speech = reply_turn is None or self.current_speech_id == reply_turn.speech_id
-            expected_speech_id = self.current_speech_id if owns_speech else None
-            # Release the old turn before either await can admit a successor.
-            if reply_turn is None or getattr(self, "_pending_turn_meta", None) is reply_turn.meta:
-                self._pending_turn_meta = None
-            if owns_speech:
-                self._reset_ai_turn_buffer()
-                self._discarded_turn_open = False
-            if reply_turn is not None:
-                reply_turn.turn_ended = True
-            if self._active_text_request_id == active_request_id:
-                self._active_text_request_id = None
-            try:
-                if owns_speech:
-                    await self._clear_tts_pipeline(
-                        still_owned=lambda: self.current_speech_id == expected_speech_id,
-                    )
-            finally:
-                if active_request_id:
-                    await self._send_turn_abandoned(active_request_id)
-            return
-
-        if self.use_tts and self.tts_thread and self.tts_thread.is_alive():
-            logger.info("📨 Response complete (LLM 回复结束)")
-            try:
-                await self._request_tts_done_for_turn(
-                    "handle_response_complete",
-                    expected_speech_id=tts_expected_speech_id,
-                )
-            except Exception as e:
-                logger.warning(f"⚠️ 发送TTS结束信号失败: {e}")
-            # A new round may begin while awaiting tts_cache_lock above; recheck.
-            if reply_turn is not None and not self._reply_turn_is_current(reply_turn):
-                self._stand_down_reply_turn(reply_turn)
-                return
-        try:
-            await self._emit_turn_end(active_request_id, reply_turn=reply_turn)
-        finally:
-            # Compare-and-clear shared fields only while matching this snapshot, preserving
-            # new request_ids submitted before turn-end delivery.
-            if self._active_text_request_id == active_request_id:
-                self._active_text_request_id = None
-
-        # WS turn-end sends yield too; intervening new rounds finalize themselves.
-        if reply_turn is not None and not self._reply_turn_is_current(reply_turn):
-            self._stand_down_reply_turn(reply_turn)
-            return
-        note_complete = getattr(self, "_note_voice_response_completed", None)
-        if callable(note_complete):
-            note_complete()
-        await self._finalize_turn_after_emit()
+        return await ReplyTurnCoordinator.for_manager(self).handle_response_complete(
+            reply_turn=reply_turn,
+        )
 
     async def _finalize_turn_after_emit(self) -> None:
-        """Unified wrap-up after turn end: renew/prewarm decision + agent callback delivery.
-
-        Shared by ``handle_response_complete`` and the recovery / too-long-final
-        branches of ``handle_response_discarded``, so that consecutive
-        RESPONSE_LENGTH_TRUNCATED / RESPONSE_TOO_LONG runs don't skip session
-        archiving/prewarming and fall into the "context grows → keeps truncating
-        and recovering" loop.
-        """
-        self._turn_wrap_up_owed = False
-        # ── Hot-switch logic ─────────────────────────────────────────────────────────
-        # Skip all hot-switch checks while switching.
-        if not self.is_hot_swap_imminent:
-            try:
-                # 1. Turn or context-token thresholds prepare new sessions and archive memory.
-                #    Removed elapsed>=40s time-only triggers: prolonged idle must not force
-                #    cache archives; actual turns/tokens drive them.
-                if hasattr(self, 'is_preparing_new_session') and not self.is_preparing_new_session:
-                    _turn_threshold_met = self._session_turn_count >= SESSION_TURN_THRESHOLD
-                    # Total history-token threshold on cold post-turn paths;
-                    # synchronous count_tokens suffices (ten messages total <50ms).
-                    # Multimodal m.content is list[dict] with image_url base64;
-                    # str() would count base64, prematurely exhausting budgets.
-                    # Count visible text only.
-                    if isinstance(self.session, OmniOfflineClient):
-                        from utils.tokenize import count_tokens as _ct
-
-                        def _budget_text(message) -> str:
-                            content = getattr(message, "content", "")
-                            if isinstance(content, str):
-                                return content
-                            if isinstance(content, list):
-                                return "\n".join(
-                                    str(part.get("text") or "").strip()
-                                    for part in content
-                                    if isinstance(part, dict)
-                                    and str(part.get("type") or "") in {"text", "input_text", "output_text"}
-                                )
-                            return ""
-
-                        _ctx_total = sum(
-                            _ct(_budget_text(m))
-                            for m in self.session._conversation_history[1:]
-                        )
-                        _ctx_threshold_met = _ctx_total >= SESSION_ARCHIVE_TRIGGER_TOKENS
-                    else:
-                        _ctx_threshold_met = False
-                    if _turn_threshold_met or _ctx_threshold_met:
-                        logger.info(
-                            "[%s] Main Listener: session renewal threshold met "
-                            "(turns=%d/%d turn_threshold=%s context_tokens=%d/%d "
-                            "context_threshold=%s). Marking for new session preparation.",
-                            self.lanlan_name,
-                            self._session_turn_count,
-                            SESSION_TURN_THRESHOLD,
-                            _turn_threshold_met,
-                            _ctx_total if isinstance(self.session, OmniOfflineClient) else 0,
-                            SESSION_ARCHIVE_TRIGGER_TOKENS,
-                            _ctx_threshold_met,
-                        )
-                        self.is_preparing_new_session = True
-                        self.summary_triggered_time = datetime.now()
-                        self.message_cache_for_new_session = []
-                        self._memory_summary_boundary_id = uuid4().hex
-                        self.initial_cache_snapshot_len = 0
-                        self._primed_context_snapshot = None
-                        self.initial_next_session_context_snapshot_len = 0
-                        self.sync_message_queue.put({
-                            'type': 'system', 'data': 'renew session',
-                            'boundary_id': self._memory_summary_boundary_id,
-                        })
-
-                # 2. Agent results trigger immediate warm-up for pending extra prompts, without 40s waits.
-                has_extra = bool(getattr(self, 'pending_extra_replies', None))
-                if has_extra and not self.is_preparing_new_session:
-                    await self._trigger_immediate_preparation_for_extra()
-
-                # 3. Background warm-up after 10s for scheduled triggers;
-                #    immediate paths start internally via _trigger_immediate_preparation_for_extra.
-                if self.is_preparing_new_session and \
-                        self.summary_triggered_time and \
-                        (datetime.now() - self.summary_triggered_time).total_seconds() >= 10 and \
-                        (not self.background_preparation_task or self.background_preparation_task.done()) and \
-                        not (self.pending_session_warmed_up_event and self.pending_session_warmed_up_event.is_set()):
-                    logger.info(f"[{self.lanlan_name}] Main Listener: Conditions met to start BACKGROUND PREPARATION of pending session.")
-                    self.pending_session_warmed_up_event = asyncio.Event()
-                    self.background_preparation_task = asyncio.create_task(self._background_prepare_pending_session())
-
-                # 4. Finished warm-up +current turn completion performs final hot switch.
-                elif self.pending_session_warmed_up_event and \
-                        self.pending_session_warmed_up_event.is_set() and \
-                        not self.is_hot_swap_imminent and \
-                        (not self.final_swap_task or self.final_swap_task.done()):
-                    logger.info(
-                        "Main Listener: OLD session completed a turn & PENDING session is warmed up. Triggering FINAL SWAP sequence.")
-                    self.is_hot_swap_imminent = True
-                    self.pending_session_final_prime_complete_event = asyncio.Event()
-                    self.final_swap_task = asyncio.create_task(
-                        self._perform_final_swap_sequence()
-                    )
-            except Exception as e:
-                logger.error(f"💥 Hot-swap preparation error: {e}")
-
-        # After each turn: deliver any queued agent task callbacks via LLM rephrase
-        if self.pending_agent_callbacks:
-            self._fire_task(self.trigger_agent_callbacks())
-
-        # Flush any non-interrupting stickers queued during this turn once TTS
-        # generation is also complete (or immediately when TTS is disabled/unused).
-        if getattr(self, "_pending_sticker_items", None):
-            is_speaking = getattr(self, "_is_speaking_for_sticker", None)
-            schedule_flush = getattr(self, "_schedule_deferred_sticker_flush", None)
-            if callable(schedule_flush) and (not callable(is_speaking) or not is_speaking()):
-                schedule_flush()
+        return await ReplyTurnCoordinator.for_manager(self)._finalize_turn_after_emit()
 
     async def handle_response_discarded(
         self,
@@ -2072,18 +1650,11 @@ class TurnMixin:
             and active_request_id is not None
         )
 
+        coordinator = ReplyTurnCoordinator.for_manager(self)
+
         def may_clear_shared_output() -> bool:
-            # Legacy / proactive callbacks have no request owner and keep their
-            # historical global-clear behavior. Request-bound callbacks may
-            # mutate shared TTS/queue state only while their owner is current.
-            # A reply whose close was taken over owns nothing any more, with
-            # or without a request id to tell it so.
-            return (
-                not request_has_owner
-                or self._active_text_request_id == active_request_id
-            ) and (
-                reply_turn is None
-                or (self._reply_turn_is_current(reply_turn) and not reply_turn.taken_over)
+            return coordinator.owns_discard_output(
+                reply_turn, active_request_id, request_bound=request_has_owner,
             )
 
         logger.warning(f"[{self.lanlan_name}] 响应异常已丢弃 (reason={reason}, attempt={attempt}/{max_attempts}, will_retry={will_retry})")
@@ -2188,16 +1759,15 @@ class TurnMixin:
                 self.websocket and hasattr(self.websocket, 'client_state') and \
                 self.websocket.client_state == self.websocket.client_state.CONNECTED:
             try:
-                await self.websocket.send_json({
-                    "type": "response_discarded",
-                    "reason": reason,
-                    "attempt": attempt,
-                    "max_attempts": max_attempts,
-                    "will_retry": will_retry,
-                    "message": message or "",
+                await self.websocket.send_json(WsEventType.RESPONSE_DISCARDED.frame(
+                    reason=reason,
+                    attempt=attempt,
+                    max_attempts=max_attempts,
+                    will_retry=will_retry,
+                    message=message or "",
                     # Forward entry snapshots, avoiding cross-turn mixing after replacement.
-                    "request_id": active_request_id,
-                })
+                    request_id=active_request_id,
+                ))
             except Exception as e:
                 logger.warning(f"发送 response_discarded 到前端失败: {e}")
 
@@ -2205,7 +1775,12 @@ class TurnMixin:
         # this one over in it may already be feeding the TTS pipeline (the
         # taker clears what this reply left there itself).
         if owns_shared_output and may_clear_shared_output():
-            await self._finish_tts_clear(tts_interrupt)
+            if reply_turn is None:
+                await self._finish_tts_clear(tts_interrupt)
+            else:
+                # The pending request can start generating while the discard
+                # waits for the cache lock. Recheck under that lock as well.
+                await self._finish_tts_clear(tts_interrupt, still_owned=may_clear_shared_output)
             if discarded_sid and discarded_sid == self.current_speech_id and may_clear_shared_output():
                 self._tts_retry_waiting_for_text = discarded_sid if will_retry else None
 
@@ -2263,7 +1838,7 @@ class TurnMixin:
                     )
 
                 # Freeze this recovery's turn/speech-id snapshot; all later
-                # send_lanlan_response /feed_tts_chunk use local values,
+                # send_character_response /feed_tts_chunk use local values,
                 # never reread shared fields. Users submitting immediately after response_discarded
                 # rotate current_speech_id; otherwise recovered text/audio would
                 # carry new-round turn_ids, mixing recovery with new turns
@@ -2272,23 +1847,20 @@ class TurnMixin:
                 if self.use_tts:
                     async with self.lock:
                         replaced_speech_id = self.current_speech_id
-                        recovery_turn_id = str(uuid4())
-                        self.current_speech_id = recovery_turn_id
-                        self._tts_done_queued_for_turn = False
-                        self._tts_done_pending_until_ready = False
+                        recovery_turn_id = rotate_manager_speech_id(self, str(uuid4()))
                         # Only speech id changed within the same turn; this reply retains ownership.
                         self._carry_reply_turn(replaced_speech_id, reply_in_progress=True)
                 else:
                     recovery_turn_id = self.current_speech_id
 
                 async def _track_recovery_ai_turn_text() -> None:
-                    # send_lanlan_response tracks AI text synchronously before any internal await.
+                    # send_character_response tracks AI text synchronously before any internal await.
                     # If A yields ownership to B during that await, text already entered shared
                     # buffers, but A breaks without _emit_turn_end flushing, leaving
                     # residue attributed to B. Recovery therefore disables send tracking,
                     # accounting here synchronously next to _emit_turn_end,
                     # without an await that can lose ownership.
-                    # Match send_lanlan_response text handling by stripping emotion tags.
+                    # Match send_character_response text handling by stripping emotion tags.
                     if not self._current_ai_turn_text:
                         self._current_ai_turn_started_at = time.time()
                         self._current_ai_turn_reply_owner = reply_turn
@@ -2322,9 +1894,9 @@ class TurnMixin:
                 # One omission leaks old text/audio/turn-end into new turns.
                 recovery_steps = [
                     # Display text with explicit active_request_id snapshot,
-                    # preventing send_lanlan_response shared-field rereads from retrieving new ids
+                    # preventing send_character_response shared-field rereads from retrieving new ids
                     # and mixing frontend rollback bindings.
-                    lambda: self.send_lanlan_response(
+                    lambda: self.send_character_response(
                         body_text,
                         is_first_chunk=True,
                         turn_id=recovery_turn_id,
@@ -2410,16 +1982,16 @@ class TurnMixin:
             if getattr(self, "_turn_wrap_up_owed", False) or (
                 reply_turn is not None and reply_turn.taken_over
             ):
-                self._turn_wrap_up_owed = True
+                ReplyTurnCoordinator.for_manager(self).defer_wrap_up()
                 await self._settle_owed_turn_wrap_up()
             else:
                 await self._finalize_turn_after_emit()
 
-    async def handle_audio_data(self, audio_data: bytes):
-        """Qwen audio callback: push audio to the WebSocket frontend"""
+    async def handle_audio_data(self, audio_data: bytes) -> bool:
+        """Return True only for native audio sent to the WebSocket frontend."""
         if self._takeover_active:
             logger.info("[%s] session takeover active: dropping ordinary realtime audio bytes=%d", self.lanlan_name, len(audio_data or b""))
-            return
+            return False
         if not self.use_tts:
             if self.websocket and hasattr(self.websocket, 'client_state') and self.websocket.client_state == self.websocket.client_state.CONNECTED:
                 # Treat audio_data as PCM16 bytes and use streaming resampling.
@@ -2428,9 +2000,8 @@ class TurnMixin:
                 # Stateful streaming resampler avoids discontinuities at chunk boundaries.
                 resampled_float = self.audio_resampler.resample_chunk(audio_float)
                 audio = (resampled_float * 32767.0).clip(-32768, 32767).astype(np.int16)
-                await self.send_speech(audio.tobytes())
-            else:
-                pass  # Ignore disconnected WebSockets.
+                return bool(audio.size) and await self.send_speech(audio.tobytes()) is True
+        return False
 
     async def handle_audio_done(self):
         """Realtime provider closed the audio stream of the current response.
@@ -2672,7 +2243,18 @@ class TurnMixin:
         confirmed_speech_ids.add(speech_id)
         self._remember_recent_ai_voice_echo(pending_echo_text)
 
-    def _discard_pending_ai_voice_echo(self) -> None:
+    def _discard_pending_ai_voice_echo(self, *, speech_id: str | None = None) -> None:
+        if speech_id is not None:
+            pending = getattr(self, "_pending_ai_voice_echo_chunks", None)
+            if pending:
+                kept = [item for item in pending if self._pending_ai_voice_echo_item_speech_id(item) != speech_id]
+                pending.clear()
+                pending.extend(kept)
+                self._sync_pending_ai_voice_echo_text()
+            confirmed = getattr(self, "_confirmed_ai_voice_echo_audio_speech_ids", None)
+            if confirmed is not None:
+                confirmed.discard(speech_id)
+            return
         self._pending_ai_voice_echo_text = ''
         pending_chunks = getattr(self, "_pending_ai_voice_echo_chunks", None)
         if pending_chunks is not None:
@@ -2721,11 +2303,10 @@ class TurnMixin:
             if self.websocket and hasattr(self.websocket, 'send_json'):
                 ws_state = getattr(self.websocket, 'client_state', None)
                 if ws_state is None or ws_state == ws_state.CONNECTED:
-                    payload = {
-                        'type': 'mini_game_invite_resolved',
-                        'session_id': outcome.get('session_id') or '',
-                        'action': outcome['action'],
-                    }
+                    payload = WsEventType.MINI_GAME_INVITE_RESOLVED.frame(
+                        session_id=outcome.get('session_id') or '',
+                        action=outcome['action'],
+                    )
                     if outcome.get('game_url'):
                         payload['game_url'] = outcome['game_url']
                     if outcome.get('game_type'):
@@ -2797,8 +2378,26 @@ class TurnMixin:
         # ``_pending_images`` is session-wide with no request identity, so
         # clearing it would strip an earlier message's image whose text task
         # has not reached ``stream_text`` yet.
-        self._discard_request_staged_images(request_id)
-        self._mark_magic_command_image_drop_request(request_id)
+        request = message.get(AttachmentRequest)
+        if request is not None:
+            request.retired = True
+        self.discard_text_attachments(message.get("_attachment_request_id", request_id))
+        coordinator = ReplyTurnCoordinator.for_manager(self)
+        order = message[_RESERVED_TEXT_ORDER]
+
+        def still_current():
+            return not coordinator.text_superseded(order)
+
+        async def abandon():
+            await coordinator.abandon_superseded_input(
+                request_id, source_socket=message.get(_TEXT_SOURCE_SOCKET),
+            )
+
+        # The command can have waited for its screenshot while a later text
+        # started generating. Leave that reply and its shared media alone.
+        if not still_current():
+            await abandon()
+            return
         if isinstance(self.session, OmniOfflineClient):
             # The command never reaches stream_text, so a staged proactive
             # screenshot or plugin ``read`` image would otherwise leak into the
@@ -2830,10 +2429,16 @@ class TurnMixin:
                 },
                 request_id=request_id,
             )
+            if not still_current():
+                await abandon()
+                return
             await self.send_status(json.dumps({
                 "code": "MINI_GAME_BLOCKED_BY_EXTERNAL_ROUTE",
                 "details": {"game_type": game_type},
             }))
+            if not still_current():
+                await abandon()
+                return
             await self._emit_agent_callback_turn_end(request_id)
             logger.info(
                 "[%s] mini-game magic command not launched, external route active: %s",
@@ -2841,26 +2446,13 @@ class TurnMixin:
                 game_type,
             )
             return True
-        # The turn end below seals the frontend's current assistant bubble, so
-        # stop an in-flight reply first, the same way a new text message does,
-        # without tearing the session down. Only the offline producer is
-        # cancelled here; a realtime voice session keeps running and just has
-        # its current speech dropped by the frontend.
-        async with self.lock:
-            interrupted_speech_id = self.current_speech_id
-        if isinstance(self.session, OmniOfflineClient):
-            try:
-                await self._interrupt_offline_reply(self.session)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.warning(
-                    "[%s] mini-game magic command could not interrupt the reply: %s",
-                    self.lanlan_name, exc,
-                )
-        self.audio_resampler.clear()
-        await self._clear_tts_pipeline()
-        await self.send_user_activity(interrupted_speech_id)
+        if not await coordinator.interrupt_for_text_input(
+            mini_game_command=True, still_owned=still_current,
+        ):
+            await abandon()
+            return
+        speech_id = self.current_speech_id
+        speech_current = coordinator.mini_game_speech_guard()
         await self.mirror_user_input(
             data,
             metadata={
@@ -2870,7 +2462,14 @@ class TurnMixin:
             },
             request_id=request_id,
         )
+        if not still_current() or not speech_current(speech_id):
+            await abandon()
+            return
         await self._emit_agent_callback_turn_end(request_id)
+        # Sealing can yield to another command or to the first voice packet
+        # of a new turn. A sealed request needs no second end or abandonment.
+        if not speech_current(speech_id) or not coordinator.commit_mini_game(order):
+            return
         await self._push_mini_game_magic_command_launch(game_type)
         logger.info(
             "[%s] text input sent mini-game magic command: %s",
@@ -2895,13 +2494,12 @@ class TurnMixin:
         session_id = str(uuid4())
         separator = "&" if "?" in url_template else "?"
         query = urlencode({"lanlan_name": self.lanlan_name, "session_id": session_id})
-        payload = {
-            "type": "mini_game_invite_resolved",
-            "session_id": session_id,
-            "action": "open_game",
-            "game_url": f"{url_template}{separator}{query}",
-            "game_type": game_type,
-        }
+        payload = WsEventType.MINI_GAME_INVITE_RESOLVED.frame(
+            session_id=session_id,
+            action="open_game",
+            game_url=f"{url_template}{separator}{query}",
+            game_type=game_type,
+        )
         try:
             ws = self.websocket
             if ws and hasattr(ws, "send_json"):
@@ -2931,8 +2529,10 @@ class TurnMixin:
         metadata: dict | None = None,
         source_game_route_identity: Any = Ellipsis,
         chat_original_text: str | None = None,
-        chat_request_id: str | None = None,
+        chat_request_id: Any = _REQUEST_ID_UNSET,
         chat_input_source: str | None = None,
+        on_role_advice: Callable[[Callable[[], str | None]], None] | None = None,
+        role_speech_rotation: tuple[str | None, str] | None = None,
     ):
         """Sync transcript text into queues/cache and push it to the frontend.
 
@@ -2946,6 +2546,14 @@ class TurnMixin:
             twice would double-bump _conv_seq and add the text to the
             buffer twice)
         """
+        accept_role_voice = None
+        if is_voice_source and getattr(self, "_role_runtime", None) is not None:
+            from main_logic.role_runtime.expression import capture_voice_input
+
+            accept_role_voice = capture_voice_input(
+                self, on_role_advice=on_role_advice, speech_rotation=role_speech_rotation,
+            )
+
         transcript_text = transcript.strip()
         admission = assess_transcript(
             transcript_text, (metadata or {}).get("speech_evidence"),
@@ -3039,7 +2647,7 @@ class TurnMixin:
                     self.note_user_engagement(at=_transcript_arrival_ts)
                     if isinstance(self.session, OmniRealtimeClient):
                         try:
-                            await self.session.cancel_response()
+                            await self.session.cancel_for_audio_takeover()
                             logger.info("[%s] session takeover: cancelled ordinary realtime response after STT transcript", self.lanlan_name)
                         except Exception as cancel_exc:
                             logger.debug("[%s] session takeover: realtime response cancel skipped/failed: %s", self.lanlan_name, cancel_exc)
@@ -3080,6 +2688,8 @@ class TurnMixin:
             # emotion-tier LLMs. Empty transcripts trigger none of these.
             if record_transcript_text:
                 self._note_user_turn(text=transcript)
+                if accept_role_voice is not None:
+                    accept_role_voice(record_transcript_text)
                 # Only genuine nonempty, echo-filtered voice messages refresh true-message timestamps
                 # used for mini-game implicit dismissal, excluding echoes/noise.
                 # Use captured arrival time, not current time, so takeover-dispatch awaits
@@ -3142,7 +2752,12 @@ class TurnMixin:
             # Said while the screen or camera was shared: memory notes it on
             # the stored line (cross_server), nothing else reads it.
             user_message["live_vision"] = True
-        text_request_id = None if is_voice_source else getattr(self, "_active_text_request_id", None)
+        text_request_id = None
+        if not is_voice_source:
+            text_request_id = (
+                getattr(self, "_active_text_request_id", None)
+                if chat_request_id is _REQUEST_ID_UNSET else chat_request_id
+            )
         tracker = getattr(self, "_activity_tracker", None)
         if record_transcript_text and tracker is not None:
             playing_game = None
@@ -3199,10 +2814,7 @@ class TurnMixin:
         if isinstance(self.session, OmniRealtimeClient):
             if self.websocket and hasattr(self.websocket, 'client_state') and self.websocket.client_state == self.websocket.client_state.CONNECTED:
                 try:
-                    message = {
-                        "type": "user_transcript",
-                        "text": transcript.strip()
-                    }
+                    message = WsEventType.USER_TRANSCRIPT.frame(text=transcript.strip())
                     if source_game_route_identity is not None:
                         game_type, session_id, route_instance_id = source_game_route_identity
                         message["game_type"] = game_type
@@ -3230,7 +2842,7 @@ class TurnMixin:
         """Output transcription callback: handles text display and TTS (for voice mode).
 
         The turn this chunk belongs to is read ONCE, before the first await,
-        and carried from there — never re-read afterwards. ``send_lanlan_response``
+        and carried from there — never re-read afterwards. ``send_character_response``
         suspends on the frontend WebSocket, and a user turn starting during that
         suspension takes ``current_speech_id`` with it (#2612): re-reading the
         field on the way out would queue a dead turn's tail under the successor's
@@ -3258,7 +2870,7 @@ class TurnMixin:
         # read both before the first await and reuse afterward.
         turn_sid = expected_sid if expected_sid is not None else self.current_speech_id
         # Always display text, with or without TTS.
-        publish_result = await self.send_lanlan_response(
+        publish_result = await self.send_character_response(
             text,
             is_first_chunk,
             turn_id=turn_sid,
@@ -3277,7 +2889,7 @@ class TurnMixin:
         # With configured TTS, send text to its queue/cache.
         if self.use_tts:
             async with self.tts_cache_lock:
-                # send_lanlan_response may block on frontend WebSockets. Recheck ownership
+                # send_character_response may block on frontend WebSockets. Recheck ownership
                 # before writing TTS: if users started new rounds, this text belongs to dead
                 # turns and must not enqueue under new sid as new speech.
                 if self.current_speech_id != turn_sid:
@@ -3307,7 +2919,7 @@ class TurnMixin:
                     ):
                         self._respawn_tts_worker()
 
-    async def send_lanlan_response(
+    async def send_character_response(
         self,
         text: str,
         is_first_chunk: bool = False,
@@ -3377,13 +2989,12 @@ class TurnMixin:
             if request_id is _REQUEST_ID_UNSET
             else request_id
         )
-        message = {
-            "type": "gemini_response",
-            "text": text_clean,
-            "isNewMessage": is_first_chunk,
-            "turn_id": effective_turn_id,
-            "request_id": effective_request_id,
-        }
+        message = WsEventType.ASSISTANT_RESPONSE.frame(
+            text=text_clean,
+            isNewMessage=is_first_chunk,
+            turn_id=effective_turn_id,
+            request_id=effective_request_id,
+        )
         # Source proof is server-created and immutable for this particular reply.
         proof = mark_turn_origin(self, effective_turn_id, 'chat')
         message['chat_original_source'] = proof
@@ -3393,7 +3004,7 @@ class TurnMixin:
         # Always write sync_message_queue/message_cache regardless of WS success,
         # preserving assistant content in cross_server history after disconnects.
         if is_first_chunk:
-            logger.debug("[%s] send_lanlan_response: first chunk (len=%d)", self.lanlan_name, len(text_clean))
+            logger.debug("[%s] send_character_response: first chunk (len=%d)", self.lanlan_name, len(text_clean))
             # First visible content of the turn → the model has finished its
             # (hidden) Focused thinking, so drop the thinking-dots bubble. Idempotent,
             # so this is a no-op on regular / proactive turns that never lit it.
@@ -3531,7 +3142,7 @@ class TurnMixin:
         # [DIAG] Blank chat after character switching: log only first chunks, avoiding streaming spam.
         if is_first_chunk:
             logger.info(
-                "[%s] send_lanlan_response first=%s len=%d ws_state=%s",
+                "[%s] send_character_response first=%s len=%d ws_state=%s",
                 self.lanlan_name, is_first_chunk, len(text_clean),
                 getattr(self.websocket, 'client_state', None),
             )
@@ -3601,12 +3212,11 @@ class TurnMixin:
             and self.websocket.client_state == self.websocket.client_state.CONNECTED
         ):
             try:
-                message = {
-                    "type": "user_transcript",
-                    "text": clean,
-                    "source": source,
-                    "request_id": request_id,
-                }
+                message = WsEventType.USER_TRANSCRIPT.frame(
+                    text=clean,
+                    source=source,
+                    request_id=request_id,
+                )
                 if isinstance(metadata, dict):
                     route_identity = {
                         "game_type": metadata.get("game_type") or metadata.get("kind"),
@@ -3632,7 +3242,7 @@ class TurnMixin:
     ) -> dict:
         """Push an external-controller assistant line into the chat bubble.
 
-        Reuses the ordinary :meth:`send_lanlan_response` path with
+        Reuses the ordinary :meth:`send_character_response` path with
         ``track_ai_turn=False`` and ``cache_for_new_session=False`` so
         the line shows on frontend + sync stream as an AIMessage but
         doesn't pollute activity-tracker / hot-swap caches.
@@ -3642,7 +3252,7 @@ class TurnMixin:
             return {"ok": False, "reason": "missing_line", "mirrored": False}
 
         effective_turn_id = turn_id or request_id or str(uuid4())
-        await self.send_lanlan_response(
+        await self.send_character_response(
             clean,
             is_first_chunk=True,
             turn_id=effective_turn_id,
@@ -3701,7 +3311,7 @@ class TurnMixin:
            Two consequences for anyone touching this:
 
            * The ``blocks`` parameter, ``message["blocks"]``, and the whole
-             ``gemini_response.blocks`` consumer chain on the frontend
+             ``assistant_response.blocks`` consumer chain on the frontend
              (``hasStructuredResponseBlocks`` in ``app-websocket.js``, the
              ``structuredResponseBlocks`` branch in ``app-chat-adapter.js``)
              are reachable ONLY from tests. A regression there is invisible
@@ -3716,7 +3326,7 @@ class TurnMixin:
            delete it together with the frontend branch above; leaving one
            half is worse than either.
 
-        Returns ``True`` iff a ``gemini_response`` frame was actually
+        Returns ``True`` iff an ``assistant_response`` frame was actually
         handed to ``send_json`` without raising. ``False`` covers every
         no-op path: no visible text or structured blocks, websocket missing
         or disconnected, and ``send_json`` failures swallowed below. Callers
@@ -3734,14 +3344,13 @@ class TurnMixin:
         if (not raw or not raw.strip()) and not structured_blocks:
             return False
         effective_turn_id = turn_id or request_id or str(uuid4())
-        message = {
-            "type": "gemini_response",
-            "text": raw,
-            "isNewMessage": True,
-            "turn_id": effective_turn_id,
-            "request_id": request_id,
-            "metadata": {"source": source, "passthrough": True},
-        }
+        message = WsEventType.ASSISTANT_RESPONSE.frame(
+            text=raw,
+            isNewMessage=True,
+            turn_id=effective_turn_id,
+            request_id=request_id,
+            metadata={"source": source, "passthrough": True},
+        )
         if structured_blocks:
             message["blocks"] = structured_blocks
         if not (
@@ -3792,16 +3401,15 @@ class TurnMixin:
         ):
             return False
         try:
-            payload = {
-                "type": "chat_blocks",
-                "blocks": structured_blocks,
-                "request_id": request_id,
-                "metadata": {
+            payload = WsEventType.CHAT_BLOCKS.frame(
+                blocks=structured_blocks,
+                request_id=request_id,
+                metadata={
                     "source": source,
                     "source_name": source_name or "",
                     "passthrough": True,
                 },
-            }
+            )
             if reply_tail is not None:
                 payload["reply_tail"] = reply_tail
             await self.websocket.send_json(payload)
@@ -3824,12 +3432,11 @@ class TurnMixin:
         """Emit a turn-end carrying mirror metadata (cross_server uses
         the metadata to decide whether to fold the turn into ordinary
         chat memory or skip it)."""
-        turn_end_msg = {
-            "type": "system",
-            "data": "turn end",
-            "request_id": request_id,
-            "meta": metadata if isinstance(metadata, dict) else {},
-        }
+        turn_end_msg = WsEventType.SYSTEM.frame(
+            data="turn end",
+            request_id=request_id,
+            meta=metadata if isinstance(metadata, dict) else {},
+        )
         from main_logic.mirror_meta import is_mirror_turn_end_meta
 
         if is_mirror_turn_end_meta(turn_end_msg["meta"]):
@@ -3863,19 +3470,19 @@ class TurnMixin:
             if not self._takeover_active:
                 return
             interrupted_speech_id = self.current_speech_id
-            self.current_speech_id = str(uuid4())
+            rotate_manager_speech_id(self, str(uuid4()), reset_tts_done=False)
         self.audio_resampler.clear()
         await self._clear_tts_pipeline()
         self.release_speech_playback_gain(interrupted_speech_id)
         if isinstance(self.session, OmniRealtimeClient):
             try:
-                await self.session.cancel_response()
+                await self.session.cancel_for_audio_takeover()
             except Exception:
                 # Handler-level takeover guards still discard provider output.
                 pass
         await self.send_user_activity(interrupted_speech_id)
 
-    async def interrupt_mirror_speech(self) -> None:
+    async def interrupt_mirror_speech(self, *, still_owned: Callable[[], bool] | None = None) -> None:
         """Cut whatever the character is saying before a mirrored line takes over.
 
         The ``interrupt_audio`` prelude of :meth:`mirror_assistant_speech`,
@@ -3885,14 +3492,21 @@ class TurnMixin:
         the page which speech id was interrupted.
         """
         async with self.lock:
+            if still_owned is not None and not still_owned():
+                return
             interrupted_speech_id = self.current_speech_id
         self.audio_resampler.clear()
         # Mirror channel feeds the project TTS pipeline regardless of
         # ``self.use_tts``, so always clear it on interrupt — the inner
         # liveness gate inside ``_clear_tts_pipeline`` makes this safe
         # when no worker is actually running.
-        await self._clear_tts_pipeline()
+        if still_owned is None:
+            await self._clear_tts_pipeline()
+        else:
+            await self._clear_tts_pipeline(still_owned=still_owned)
         self.release_speech_playback_gain(interrupted_speech_id)
+        if still_owned is not None and not still_owned():
+            return
         # Realtime native voice: also tell the provider to stop generating
         # so further audio.delta / output_audio.delta won't keep streaming
         # past the interruption point.  Local takeover guards drop these
@@ -3900,13 +3514,14 @@ class TurnMixin:
         # tokens and stale audio still in the wire buffer.
         if isinstance(self.session, OmniRealtimeClient):
             try:
-                await self.session.cancel_response()
+                await self.session.cancel_for_audio_takeover()
             except Exception as cancel_exc:
                 logger.debug(
                     "[%s] mirror_assistant_speech: realtime cancel_response skipped/failed: %s",
                     self.lanlan_name, cancel_exc,
                 )
-        await self.send_user_activity(interrupted_speech_id)
+        if still_owned is None or still_owned():
+            await self.send_user_activity(interrupted_speech_id)
 
     async def _interrupt_mirror_stream(self, speech_id: str) -> None:
         """``MirrorSpeechStream.abort``: interrupt only while ``speech_id`` is still the current speech."""
@@ -3964,6 +3579,9 @@ class TurnMixin:
         wait_for_audio_completion: bool = False,
         audio_completion_timeout: float = 45.0,
         speech_correlation_id: str = "",
+        speech_guard: Callable[[], bool] | None = None,
+        proactive_guard: Callable[[], bool] | None = None,
+        on_published: Callable[[float], None] | None = None,
     ) -> dict:
         """Mirror an assistant line + play it through the project TTS pipeline.
 
@@ -3984,20 +3602,79 @@ class TurnMixin:
             cache_key, runtime_signature = self.game_speech_audio_cache_identity(clean)
             cached_chunks = GAME_SPEECH_AUDIO_CACHE.get(cache_key)
 
+        # A spontaneous mirror line has already won try_start_proactive.
+        # It must yield to the user, never cancel audio or act as user input.
+        if proactive_guard is not None and (
+            interrupt_audio or not mirror_text or reuse_synthesized_audio or wait_for_audio_completion
+        ):
+            raise ValueError("A proactive mirror requires ordinary, non-interrupting text delivery")
+        # A game line may request interruption, but must not take over a newer
+        # speech or keep talking after its caller loses permission.
+        previous_id = self.current_speech_id
+
+        def may_take_over():
+            return speech_guard is None or (self.current_speech_id == previous_id and speech_guard())
+
         if interrupt_audio:
-            await self.interrupt_mirror_speech()
+            if speech_guard is None:
+                await self.interrupt_mirror_speech()
+            else:
+                await self.interrupt_mirror_speech(still_owned=may_take_over)
+
+        turn_id = None
+
+        def preempted(*, published=False):
+            if turn_id is not None:
+                self.release_speech_playback_gain(turn_id)
+                self._clear_game_speech_correlation(turn_id)
+            return {"ok": False, "reason": "preempted", "audio_sent": False, "delivered": published}
 
         async with self.lock:
-            self.current_speech_id = str(uuid4())
-            self._tts_done_queued_for_turn = False
-            self._tts_done_pending_until_ready = False
-            turn_id = self.current_speech_id
-            self.state.mark_user_input_preempt()
+            if speech_guard is not None and not may_take_over():
+                return preempted()
+            if proactive_guard is None:
+                turn_id = rotate_manager_speech_id(self, str(uuid4()))
+                self.state.mark_user_input_preempt()
+            else:
+                if self.state.is_proactive_preempted() or not proactive_guard():
+                    return preempted()
+                turn_id = rotate_manager_speech_id(self, str(uuid4()), assistant_initiated=True)
         normalized_playback_gain = self.remember_speech_playback_gain(turn_id, playback_gain)
-        await self.state.fire(SessionEvent.USER_INPUT, sid=turn_id)
+        if proactive_guard is None:
+            await self.state.fire(SessionEvent.USER_INPUT, sid=turn_id)
+        else:
+            await self.state.fire(SessionEvent.PROACTIVE_CLAIM, sid=turn_id)
+            await self.state.fire(SessionEvent.PROACTIVE_PHASE2)
 
+        def may_publish():
+            return (
+                self.current_speech_id == turn_id
+                and (speech_guard is None or speech_guard())
+                and (proactive_guard is None or (
+                    not self.state.is_proactive_preempted(turn_id) and proactive_guard()
+                ))
+            )
+
+        guarded = speech_guard is not None or proactive_guard is not None
+
+        async def finish_turn(context):
+            if not emit_turn_end_after or (guarded and self.current_speech_id != turn_id):
+                return False
+            await self.emit_mirror_turn_end(metadata=metadata, request_id=request_id, log_context=context)
+            return True
+
+        async def stop_delivery(published):
+            result = preempted(published=published)
+            # An already visible fragment needs its own end marker, even when
+            # quiet now suppresses the rest. Never close a successor's turn.
+            if published and guarded:
+                result["turn_end_emitted"] = await finish_turn("interrupted mirror speech")
+            return result
+
+        if guarded and not may_publish():
+            return preempted()
         if mirror_text:
-            await self.send_lanlan_response(
+            sent = await self.send_character_response(
                 clean,
                 is_first_chunk=True,
                 turn_id=turn_id,
@@ -4005,7 +3682,14 @@ class TurnMixin:
                 request_id=request_id,
                 track_ai_turn=False,
                 cache_for_new_session=False,
+                **({"publish_if": may_publish, "on_published": on_published}
+                   if guarded else {}),
             )
+            if guarded:
+                if sent is None:
+                    return preempted()
+                if not may_publish():
+                    return await stop_delivery(True)
 
         if cached_chunks is not None:
             self._remember_game_speech_correlation(turn_id, speech_correlation_id)
@@ -4014,14 +3698,12 @@ class TurnMixin:
             # frontend schedules decoded chunks in arrival order.
             audio_sent, done_sent = await self.send_cached_speech_batch(
                 cached_chunks, turn_id,
+                **({"publish_if": may_publish} if guarded else {}),
             )
+            if guarded and not audio_sent and (done_sent or not may_publish()):
+                return await stop_delivery(mirror_text or done_sent)
             audio_sent = audio_sent and bool(done_sent)
-            if emit_turn_end_after:
-                await self.emit_mirror_turn_end(
-                    metadata=metadata,
-                    request_id=request_id,
-                    log_context="mirror cached speech",
-                )
+            turn_end_emitted = await finish_turn("mirror cached speech")
             # Cached audio is handed straight to the websocket, so there is no
             # worker completion sentinel to await and no client acknowledgement
             # to wait on. Report that honestly instead of claiming a completion
@@ -4046,7 +3728,7 @@ class TurnMixin:
                     {"completion_note": "cache_hit_completion_not_observable"}
                     if wait_for_audio_completion else {}
                 ),
-                "turn_end_emitted": bool(emit_turn_end_after),
+                "turn_end_emitted": turn_end_emitted,
                 "interrupt_audio": bool(interrupt_audio),
                 "playback_gain": normalized_playback_gain,
                 "voice_source": {
@@ -4057,6 +3739,8 @@ class TurnMixin:
             }
 
         await self.ensure_tts_pipeline_alive()
+        if guarded and not may_publish():
+            return await stop_delivery(mirror_text)
         self._remember_game_speech_correlation(turn_id, speech_correlation_id)
         audio_queued = False
         capture_started = False
@@ -4069,35 +3753,30 @@ class TurnMixin:
         effective_wait_for_audio_completion = (
             wait_for_audio_completion and completion_supported
         )
-        completion_future = (
-            self._begin_game_speech_completion_wait(turn_id)
-            if effective_wait_for_audio_completion
-            else None
-        )
+        completion_future = None
         try:
-            if reuse_synthesized_audio:
-                capture_started = GAME_SPEECH_AUDIO_CACHE.begin_capture(
-                    self,
-                    turn_id,
-                    cache_key,
-                    runtime_signature,
-                )
             if audio_output_supported and self.tts_thread and self.tts_thread.is_alive():
                 async with self.tts_cache_lock:
-                    if self.tts_ready:
-                        self._enqueue_tts_text_chunk(turn_id, clean)
-                    else:
-                        self.tts_pending_chunks.append((turn_id, clean))
-                    status = self._request_tts_done_locked()
-                    audio_queued = status in {"queued", "deferred", "already"}
+                    rejected = guarded and not may_publish()
+                    if not rejected:
+                        # Allocate worker bookkeeping only once the lock is ours.
+                        if effective_wait_for_audio_completion:
+                            completion_future = self._begin_game_speech_completion_wait(turn_id)
+                        if reuse_synthesized_audio:
+                            capture_started = GAME_SPEECH_AUDIO_CACHE.begin_capture(
+                                self, turn_id, cache_key, runtime_signature,
+                            )
+                        if self.tts_ready:
+                            self._enqueue_tts_text_chunk(turn_id, clean)
+                        else:
+                            self.tts_pending_chunks.append((turn_id, clean))
+                        status = self._request_tts_done_locked()
+                        audio_queued = status in {"queued", "deferred", "already"}
+                if rejected:
+                    return await stop_delivery(mirror_text)
             if capture_started and not audio_queued:
                 GAME_SPEECH_AUDIO_CACHE.fail_capture(self, turn_id)
-            if emit_turn_end_after:
-                await self.emit_mirror_turn_end(
-                    metadata=metadata,
-                    request_id=request_id,
-                    log_context="mirror speech",
-                )
+            turn_end_emitted = await finish_turn("mirror speech")
         except BaseException:
             if completion_future is not None:
                 self._cancel_game_speech_completion_wait()
@@ -4159,7 +3838,7 @@ class TurnMixin:
             "audio_queued": audio_queued,
             "audio_completed": audio_completed if effective_wait_for_audio_completion else None,
             "audio_completion_supported": completion_supported,
-            "turn_end_emitted": bool(emit_turn_end_after),
+            "turn_end_emitted": turn_end_emitted,
             "interrupt_audio": bool(interrupt_audio),
             "playback_gain": normalized_playback_gain,
             "voice_source": {

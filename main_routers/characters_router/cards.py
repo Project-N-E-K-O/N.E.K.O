@@ -29,6 +29,7 @@ from ._shared import (
     logger,
     router,
 )
+from ._temporary_profiles import retain_profile
 from .crud import (
     _catgirl_prompt_fields_changed,
     _filter_mutable_catgirl_fields,
@@ -587,6 +588,8 @@ async def _save_character_card_serialized(data: dict):
                 _config_manager, characters, chara_name,
             )
         else:
+            # Saving the original values also adopts the placeholder.
+            retain_profile(catgirl_data)
             await _config_manager.asave_characters(characters)
         prompt_fields_changed = (
             is_new_character
@@ -1914,7 +1917,7 @@ async def put_card_face(name: str, image: UploadFile = File(...)):
             return JSONResponse({
                 'success': True,
                 'partial_success': True,
-                'error': f"卡面已保存，但元数据写入失败: {meta_err}",
+                'error': str(meta_err),  # 前端用自己的译文说明「卡面已保存」，这里只给原因
             }, status_code=200)
 
     return JSONResponse({'success': True})

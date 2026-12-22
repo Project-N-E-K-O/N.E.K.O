@@ -7,7 +7,7 @@ import threading
 from contextlib import nullcontext
 from contextvars import ContextVar
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from plugin.server.application.model_gateway_service import ModelGatewayService

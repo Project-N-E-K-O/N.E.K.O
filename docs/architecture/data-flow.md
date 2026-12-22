@@ -15,7 +15,7 @@ Client                         Main Server                    LLM client
   │── start_session(audio|text) ──>│── create/connect ───────────>│
   │<─ session_preparing / started ─│                              │
   │── stream_data ────────────────>│── text or PCM input ────────>│
-  │<─ gemini_response deltas ──────│<─ text/output callbacks ─────│
+  │<─ assistant_response deltas ───│<─ text/output callbacks ─────│
   │<─ audio_chunk header ──────────│<─ native or external TTS ────│
   │<─ binary PCM frame ────────────│                              │
   │<─ system: turn end ────────────│<─ response completion ───────│
@@ -53,7 +53,7 @@ Important JSON message types include:
 | Type | Purpose |
 |---|---|
 | `session_preparing`, `session_started`, `session_failed` | Session startup state with `input_mode` |
-| `gemini_response` | Streaming assistant text; the historical name is retained across providers |
+| `assistant_response` | Streaming assistant text from every provider |
 | `user_transcript` | Recognized user speech |
 | `audio_chunk` | Header containing `speech_id`; the next WebSocket frame is binary PCM |
 | `system` with `turn end` or `turn end agent_callback` | Turn completion |
@@ -85,21 +85,21 @@ Routers obtain long-lived managers through `main_routers/shared_state.py` getter
 main dialogue model
         │ dispatch_task / query_tasks (tool call)
         ▼
-tool_calling.py ── HTTP :48915 /nekopower/* ──> NekoPower host ──> receipt back to the model
+tool_calling.py ── ASGI / HTTP /nekopower/* ──> NekoPower host ──> receipt back to the model
 
 cross_server turn end without a tool call that acts
         │ user's words + the character's reply
         ▼
-MainServerAgentBridge ── ZMQ :48963 ──> AgentServerEventBridge ──> turn check
+MainServerAgentBridge ── local / ZMQ ──> AgentServerEventBridge ──> turn check
         ▲                                      │
         │ ACK / task_update / reports          ▼
-        └──────────── ZMQ :48962 ───── NekoPower host (outbox)
+        └──────────── local / ZMQ ───── NekoPower host (outbox)
         │
         ├─ task_update ──> WebSocket ──> Task HUD
         └─ task_result / proactive_message ──> LLMSessionManager callback queue ──> chat delivery
 ```
 
-Dispatch and query are plain HTTP calls from the Main Server to the Agent Server. Session broadcasts use the separate PUB/SUB address on port 48961. Turn-check requests use the reliable PUSH/PULL queue on port 48963 and are acknowledged over the Agent → Main channel on port 48962. See [Agent System](/architecture/agent-system) for what the host does with them.
+In [merged mode](/architecture/three-servers), task tools normally call the Agent ASGI routes directly and the event bridges deliver locally. Separate processes use HTTP and ZeroMQ. See [Agent System](/architecture/agent-system) for how the host handles these requests.
 
 ## TTS data flow
 

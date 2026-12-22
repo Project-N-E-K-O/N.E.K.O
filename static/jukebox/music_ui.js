@@ -8,8 +8,6 @@
     // --- 集中配置中心 ---
     const MUSIC_CONFIG = {
         dom: {
-            containerId: 'chat-container',
-            insertBeforeId: 'text-input-area',
             barId: 'music-player-bar'
         },
         assets: {
@@ -96,19 +94,42 @@
         musicBar.classList.add(`is-${state}`);
     };
 
+    // 图标统一走登记表（window.NekoIcons，static/avatar/avatar-ui-icons.js）。聊天窗页面里登记表比这个脚本晚加载，
+    // 所以每次用到时现取路径（下面是 getter），不在加载时取。
+    // 尺寸写在 music_ui.css（.music-bar-play / .music-bar-volume-btn / .music-bar-close 的 svg）：播放、暂停、关闭 14px，音量三态 15px。
+    // 14px 的几颗带样式库 nk-icon--xs（线画到 2 格），不自己写线宽
+    const MUSIC_UI_XS_ICONS = new Set(['media-play', 'media-pause', 'x']);
+    const musicUiIconSvg = (name) => {
+        const icons = window.NekoIcons;
+        const inner = icons && typeof icons.path === 'function' ? icons.path(name) : '';
+        const cls = MUSIC_UI_XS_ICONS.has(name) ? 'nk-icon nk-icon--xs' : 'nk-icon';
+        return `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true" focusable="false" data-nk-icon="${name}">${inner}</svg>`;
+    };
+    // 换状态：按钮里已经有登记表的 <svg> 就原地换（NekoIcons.set），没有就整颗重写
+    const setMusicButtonIcon = (button, name) => {
+        if (!button) return;
+        const svg = button.querySelector('svg.nk-icon[data-nk-icon]');
+        const icons = window.NekoIcons;
+        if (svg && icons && typeof icons.set === 'function') {
+            if (svg.getAttribute('data-nk-icon') !== name || !svg.childElementCount) icons.set(svg, name);
+            svg.classList.toggle('nk-icon--xs', MUSIC_UI_XS_ICONS.has(name));
+            return;
+        }
+        button.innerHTML = musicUiIconSvg(name);
+    };
     const MUSIC_UI_ICONS = {
-        play: '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5L8 5.5z"/></svg>',
-        pause: '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="6.5" y="5" width="3.8" height="14" rx="1.2"/><rect x="13.7" y="5" width="3.8" height="14" rx="1.2"/></svg>',
-        volumeHigh: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.8a8.8 8.8 0 0 1 0 12.4"/></svg>',
-        volumeLow: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>',
-        volumeMute: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M22 9l-6 6M16 9l6 6"/></svg>',
-        close: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
+        get play() { return musicUiIconSvg('media-play'); },
+        get pause() { return musicUiIconSvg('media-pause'); },
+        get volumeHigh() { return musicUiIconSvg('volume'); },
+        get volumeLow() { return musicUiIconSvg('volume-low'); },
+        get volumeMute() { return musicUiIconSvg('volume-off'); },
+        get close() { return musicUiIconSvg('x'); }
     };
 
-    const getVolumeIconSvg = (vol) => {
-        if (vol === 0) return MUSIC_UI_ICONS.volumeMute;
-        if (vol < 0.5) return MUSIC_UI_ICONS.volumeLow;
-        return MUSIC_UI_ICONS.volumeHigh;
+    const getVolumeIconName = (vol) => {
+        if (vol === 0) return 'volume-off';
+        if (vol < 0.5) return 'volume-low';
+        return 'volume';
     };
 
     const setMusicPlayButtonState = (musicBar, isPlaying) => {
@@ -116,7 +137,7 @@
         const apBtn = musicBar.querySelector('.music-bar-play');
         if (apBtn) {
             const tText = musicT(isPlaying ? 'music.pause' : 'music.play', isPlaying ? 'Pause' : 'Play');
-            apBtn.innerHTML = isPlaying ? MUSIC_UI_ICONS.pause : MUSIC_UI_ICONS.play;
+            setMusicButtonIcon(apBtn, isPlaying ? 'media-pause' : 'media-play');
             apBtn.setAttribute('title', tText);
             apBtn.setAttribute('aria-label', tText);
         }
@@ -425,6 +446,12 @@
     }
 
     function reportMusicPlaybackState(state, track, playbackContext, failureReason) {
+        // A ready media element can still be canceled before its first play.
+        if (state === 'playing' && playbackContext && playbackContext.source === 'proactive'
+            && !playbackContext.recommendationCounted) {
+            playbackContext.recommendationCounted = true;
+            markProactiveMusicRecommended();
+        }
         reportRecommendationPlaybackState(state, playbackContext, failureReason);
         try {
             // After a character switch the old playback's receipts must not reach
@@ -1311,7 +1338,7 @@
     function getPreferredMusicMountTarget(options = {}) {
         const renderHere = shouldRenderMusicBarInThisSurface();
         const allowInactiveOwner = !!options.allowInactiveOwner;
-        if (!renderHere && !allowInactiveOwner) return { mountTarget: null, insertBeforeEl: null };
+        if (!renderHere && !allowInactiveOwner) return { mountTarget: null };
 
         const mode = getChatMusicSurfaceMode();
         let reactMount = null;
@@ -1320,13 +1347,7 @@
 
         if (!reactMount && mode !== 'compact') reactMount = getFullMusicMountTarget();
         if (!reactMount && mode !== 'full') reactMount = getCompactMusicMountTarget();
-        if (reactMount) return { mountTarget: reactMount, insertBeforeEl: null };
-
-        const legacyMount = document.getElementById(MUSIC_CONFIG.dom.containerId);
-        return {
-            mountTarget: legacyMount,
-            insertBeforeEl: legacyMount ? document.getElementById(MUSIC_CONFIG.dom.insertBeforeId) : null
-        };
+        return { mountTarget: reactMount || null };
     }
 
     function requestCompactMusicGeometrySync() {
@@ -1382,11 +1403,7 @@
             requestCompactMusicGeometrySync();
             return true;
         }
-        if (target.insertBeforeEl && target.insertBeforeEl.parentNode === target.mountTarget) {
-            target.mountTarget.insertBefore(musicBar, target.insertBeforeEl);
-        } else {
-            target.mountTarget.appendChild(musicBar);
-        }
+        target.mountTarget.appendChild(musicBar);
         requestCompactMusicGeometrySync();
         return true;
     }
@@ -1557,6 +1574,7 @@
             const sender = mirrorBarLeaderSender;
             const playbackId = mirrorBarLastState && mirrorBarLastState.playbackId;
             rememberClosedMusicPlayback(sender, playbackId);
+            window.dispatchEvent(new CustomEvent('neko:music-stop'));
             broadcastBarCtrl('close');
             // Dismiss locally even if the owner cannot respond. These checks
             // only guard synchronous bridge re-entry; asynchronous stale controls
@@ -1581,7 +1599,7 @@
                 if (volumeFill) volumeFill.style.height = (per * 100) + '%';
                 if (volumeHandle) volumeHandle.style.bottom = (per * 100) + '%';
                 if (volumeBtn) {
-                    volumeBtn.innerHTML = getVolumeIconSvg(per);
+                    setMusicButtonIcon(volumeBtn, getVolumeIconName(per));
                 }
             };
             const adjustVolume = (clientY) => {
@@ -1813,7 +1831,7 @@
         if (apBtn) {
             const playing = !state.paused && !state.loadError;
             const tText = musicT(playing ? 'music.pause' : 'music.play', playing ? 'Pause' : 'Play');
-            apBtn.innerHTML = playing ? MUSIC_UI_ICONS.pause : MUSIC_UI_ICONS.play;
+            setMusicButtonIcon(apBtn, playing ? 'media-pause' : 'media-play');
             apBtn.setAttribute('title', tText);
             apBtn.setAttribute('aria-label', tText);
         }
@@ -1832,7 +1850,7 @@
             if (volumeFill) volumeFill.style.height = per + '%';
             if (volumeHandle) volumeHandle.style.bottom = per + '%';
             if (volumeBtn) {
-                volumeBtn.innerHTML = getVolumeIconSvg(state.volume);
+                setMusicButtonIcon(volumeBtn, getVolumeIconName(state.volume));
             }
         }
         return true;
@@ -2099,14 +2117,12 @@
         const host = window.reactChatWindowHost;
         if (!host || typeof host.updateMessage !== 'function') return;
 
-        let prefix = '❓';
         let text = musicT('music.unknownState', 'Unknown state');
-        if (state === 'loading') { prefix = '⏳'; text = musicT('music.loading', 'Loading'); }
-        else if (state === 'playing') { prefix = '🎵'; text = musicT('music.playing', 'Playing'); }
-        else if (state === 'paused') { prefix = '⏸'; text = musicT('music.paused', 'Paused'); }
-        else if (state === 'ended') { prefix = '✅'; text = musicT('music.ended', 'Ended'); }
-        else if (state === 'error') { prefix = '❌'; text = musicT('music.playError', 'Playback failed'); }
-        else { prefix = '❓'; text = musicT('music.unknownState', 'Unknown state'); }
+        if (state === 'loading') { text = musicT('music.loading', 'Loading'); }
+        else if (state === 'playing') { text = musicT('music.playing', 'Playing'); }
+        else if (state === 'paused') { text = musicT('music.paused', 'Paused'); }
+        else if (state === 'ended') { text = musicT('music.ended', 'Ended'); }
+        else if (state === 'error') { text = musicT('music.playError', 'Playback failed'); }
 
         // 镜像到所有窗口：leader 本地 update + 广播给 follower
         mirrorHostUpdate(host, musicCardMessageId, {
@@ -2115,7 +2131,7 @@
                 url: track?.url || '#',
                 title: track?.name || musicT('music.unknownTrack', 'Unknown Track'),
                 description: track?.artist || musicT('music.unknownArtist', 'Unknown Artist'),
-                siteName: prefix + ' ' + text,
+                siteName: text,
                 thumbnailUrl: getMusicCoverUrl(track?.cover)
             }]
         });
@@ -2135,7 +2151,7 @@
 
     // --- 主动推荐频率限流 ---
     // 用户反馈"推荐太频繁"，加一层硬性最小间隔：任意一次 proactive 推荐
-    // 成功派发后，接下来 RECOMMEND_COOLDOWN_MS 内不再放行新的 proactive 推荐。
+    // 在播放器确认起播后，接下来 RECOMMEND_COOLDOWN_MS 内不再放行新的 proactive 推荐。
     // 非 proactive 来源（用户主动点播、插件直推、对话里的 toolkit 点歌）不受影响。
     const RECOMMEND_COOLDOWN_MS = 18000;
     let lastProactiveRecommendAt = 0;
@@ -2237,7 +2253,7 @@
         }
         lastMusicPlayedThroughKey = trackKey;
         lastMusicPlayedThroughAt = now;
-        const lanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
+        const characterName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
         // fire-and-forget：用 async IIFE 包一层，让 getMutationHeaders 能 await
         // 但不阻塞外层调用方（aplayer 'ended' 回调本身不关心后端是否成功）。
         (async () => {
@@ -2251,7 +2267,7 @@
                     method: 'POST',
                     headers: playedHeaders,
                     body: JSON.stringify({
-                        lanlan_name: lanlanName,
+                        lanlan_name: characterName,
                         track: track ? { name: track.name, artist: track.artist, url: track.url } : null
                     })
                 });
@@ -2634,6 +2650,7 @@
 
 
     function closeLocalMusicPlayer() {
+        window.dispatchEvent(new CustomEvent('neko:music-stop'));
         recordMusicCloseFeedback(playbackStartedAt);
         playbackStartedAt = 0;
         destroyMusicPlayer(true, true, true);
@@ -2862,7 +2879,7 @@
 
         // --- 1. DOM 基础架构 ---
         if (isFirstRender) {
-            // 优先使用紧凑历史目标，其次 React composer 挂载点，最后回退旧 chat-container。
+            // 优先使用紧凑表面挂载点，其次 React composer 挂载点。
             const mountTarget = getPreferredMusicMountTarget({ allowInactiveOwner: true }).mountTarget;
             if (!mountTarget) return musicPlayResult(false, 'player_error');
 
@@ -2984,7 +3001,7 @@
                                 url: (previousTrackForCard && previousTrackForCard.url) || '#',
                                 title: (previousTrackForCard && previousTrackForCard.name) || musicT('music.unknownTrack', 'Unknown Track'),
                                 description: (previousTrackForCard && previousTrackForCard.artist) || musicT('music.unknownArtist', 'Unknown Artist'),
-                                siteName: '✅ ' + musicT('music.ended', 'Ended'),
+                                siteName: musicT('music.ended', 'Ended'),
                                 thumbnailUrl: getMusicCoverUrl(previousTrackForCard && previousTrackForCard.cover)
                             }]
                         });
@@ -3024,7 +3041,7 @@
                             url: trackInfo.url || '#',
                             title: trackInfo.name || musicT('music.unknownTrack', 'Unknown Track'),
                             description: trackInfo.artist || musicT('music.unknownArtist', 'Unknown Artist'),
-                            siteName: '⏳ ' + musicT('music.loading', 'Loading'),
+                            siteName: musicT('music.loading', 'Loading'),
                             thumbnailUrl: displayCoverUrl
                         }],
                         status: 'sent'
@@ -3260,7 +3277,7 @@
                     volumeFill.style.height = percent + '%';
                     volumeHandle.style.bottom = percent + '%';
 
-                    volumeBtn.innerHTML = getVolumeIconSvg(vol);
+                    setMusicButtonIcon(volumeBtn, getVolumeIconName(vol));
 
                     const volText = musicT('music.volume', 'Volume: ') + Math.round(percent) + '%';
                     volumeBtn.setAttribute('title', volText);

@@ -48,6 +48,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
+from config.ws_events import WsEventType
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
@@ -59,7 +60,7 @@ MAX_IMAGE_BASE64_BYTES = 10 * 1024 * 1024
 # Electron source.id like "window:123456:0" is also bounded; keep generous
 # but bounded to avoid abuse.
 MAX_TARGET_ID_LEN = 128
-MAX_LANLAN_NAME_LEN = 128
+MAX_CHARACTER_NAME_LEN = 128
 
 # Default per-request timeout when callers do not supply one.
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 5.0
@@ -114,20 +115,20 @@ def _build_capabilities(payload: dict[str, Any]) -> _CaptureCapabilities:
     )
 
 
-def _drop_client_pendings(lanlan_name: str, *, reason: str) -> None:
-    pending = _pending_by_client.pop(lanlan_name, None)
+def _drop_client_pendings(character_name: str, *, reason: str) -> None:
+    pending = _pending_by_client.pop(character_name, None)
     if not pending:
         return
     for request_id, future in pending.items():
         if not future.done():
             future.set_exception(
-                CaptureBridgeError(f"renderer {lanlan_name!r} {reason} (request_id={request_id})")
+                CaptureBridgeError(f"renderer {character_name!r} {reason} (request_id={request_id})")
             )
 
 
-def _drop_websocket_aliases(lanlan_name: str, websocket: Any) -> None:
+def _drop_websocket_aliases(character_name: str, websocket: Any) -> None:
     for old_name, client in list(_clients.items()):
-        if old_name == lanlan_name or client.websocket is not websocket:
+        if old_name == character_name or client.websocket is not websocket:
             continue
         _clients.pop(old_name, None)
         _drop_client_pendings(old_name, reason="was replaced by new renderer")
@@ -137,28 +138,28 @@ class CaptureBridgeError(RuntimeError):
     """Raised when a capture request cannot be fulfilled by the bridge."""
 
 
-def mark_capture_client(lanlan_name: str, websocket: Any, payload: dict[str, Any]) -> None:
+def mark_capture_client(character_name: str, websocket: Any, payload: dict[str, Any]) -> None:
     """Register / refresh / unregister an Electron renderer.
 
     payload comes straight from ``capture_bridge_status`` WebSocket message;
     when ``payload["available"]`` is falsy, this is equivalent to
     :func:`unmark_capture_client`.
     """
-    if not isinstance(lanlan_name, str) or not lanlan_name:
+    if not isinstance(character_name, str) or not character_name:
         return
     if not isinstance(payload, dict):
         payload = {}
 
     if not _coerce_bool(payload.get("available")):
-        unmark_capture_client(lanlan_name, expected_websocket=websocket)
+        unmark_capture_client(character_name, expected_websocket=websocket)
         return
 
-    _drop_websocket_aliases(lanlan_name, websocket)
+    _drop_websocket_aliases(character_name, websocket)
 
-    existing = _clients.get(lanlan_name)
+    existing = _clients.get(character_name)
     if existing is not None and existing.websocket is not websocket:
         # different socket -- old registration is dead.
-        _drop_client_pendings(lanlan_name, reason="was replaced by new renderer")
+        _drop_client_pendings(character_name, reason="was replaced by new renderer")
 
     registered_at = time.time()
     if _clients:
@@ -167,31 +168,31 @@ def mark_capture_client(lanlan_name: str, websocket: Any, payload: dict[str, Any
             max(client.registered_at for client in _clients.values()) + 1e-6,
         )
 
-    _clients[lanlan_name] = _CaptureClient(
-        lanlan_name=lanlan_name,
+    _clients[character_name] = _CaptureClient(
+        lanlan_name=character_name,
         websocket=websocket,
         capabilities=_build_capabilities(payload),
         registered_at=registered_at,
     )
-    _pending_by_client.setdefault(lanlan_name, {})
-    logger.info("[capture_bridge] renderer registered: lanlan_name=%s", lanlan_name)
+    _pending_by_client.setdefault(character_name, {})
+    logger.info("[capture_bridge] renderer registered: lanlan_name=%s", character_name)
 
 
-def unmark_capture_client(lanlan_name: str, *, expected_websocket: Any | None = None) -> None:
+def unmark_capture_client(character_name: str, *, expected_websocket: Any | None = None) -> None:
     """Unregister an Electron renderer and resolve its pending futures."""
-    if not isinstance(lanlan_name, str) or not lanlan_name:
+    if not isinstance(character_name, str) or not character_name:
         return
-    existing = _clients.get(lanlan_name)
+    existing = _clients.get(character_name)
     if (
         expected_websocket is not None
         and existing is not None
         and existing.websocket is not expected_websocket
     ):
         return
-    had_client = _clients.pop(lanlan_name, None) is not None
-    _drop_client_pendings(lanlan_name, reason="disconnected")
+    had_client = _clients.pop(character_name, None) is not None
+    _drop_client_pendings(character_name, reason="disconnected")
     if had_client:
-        logger.info("[capture_bridge] renderer unregistered: lanlan_name=%s", lanlan_name)
+        logger.info("[capture_bridge] renderer unregistered: lanlan_name=%s", character_name)
 
 
 def has_capture_client() -> bool:
@@ -199,10 +200,10 @@ def has_capture_client() -> bool:
     return any(_supports_window_capture(client) for client in _clients.values())
 
 
-def has_region_capture_client(lanlan_name: str | None = None) -> bool:
+def has_region_capture_client(character_name: str | None = None) -> bool:
     """True iff the selected renderer advertises interactive region capture."""
     try:
-        client = _pick_region_capture_client(lanlan_name)
+        client = _pick_region_capture_client(character_name)
     except CaptureBridgeError:
         return False
     return client is not None
@@ -213,10 +214,10 @@ def has_computer_use_capture_client() -> bool:
     return any(client.capabilities.capture_computer_use_screen for client in _clients.values())
 
 
-def _pick_client(lanlan_name: str | None = None) -> _CaptureClient | None:
-    target_lanlan = _validate_lanlan_name(lanlan_name)
-    if target_lanlan is not None:
-        return _clients.get(target_lanlan)
+def _pick_client(character_name: str | None = None) -> _CaptureClient | None:
+    target_character = _validate_character_name_param(character_name)
+    if target_character is not None:
+        return _clients.get(target_character)
     if not _clients:
         return None
     # newest registration wins (single-renderer assumption)
@@ -233,11 +234,11 @@ def _supports_region_capture(client: _CaptureClient) -> bool:
 
 
 def _pick_region_capture_client(
-    lanlan_name: str | None = None,
+    character_name: str | None = None,
 ) -> _CaptureClient | None:
-    target_lanlan = _validate_lanlan_name(lanlan_name)
-    if target_lanlan is not None:
-        client = _clients.get(target_lanlan)
+    target_character = _validate_character_name_param(character_name)
+    if target_character is not None:
+        client = _clients.get(target_character)
         return client if client is not None and _supports_region_capture(client) else None
     candidates = [client for client in _clients.values() if _supports_region_capture(client)]
     if not candidates:
@@ -281,15 +282,15 @@ def _validate_title(title: Any) -> str:
     return title[:256]
 
 
-def _validate_lanlan_name(lanlan_name: Any) -> str | None:
-    if lanlan_name is None:
+def _validate_character_name_param(character_name: Any) -> str | None:
+    if character_name is None:
         return None
-    if not isinstance(lanlan_name, str):
+    if not isinstance(character_name, str):
         raise CaptureBridgeError("lanlan_name must be string")
-    normalized = lanlan_name.strip()
+    normalized = character_name.strip()
     if not normalized:
         raise CaptureBridgeError("lanlan_name must be non-empty")
-    if len(normalized) > MAX_LANLAN_NAME_LEN:
+    if len(normalized) > MAX_CHARACTER_NAME_LEN:
         raise CaptureBridgeError("lanlan_name length exceeds limit")
     return normalized
 
@@ -323,13 +324,12 @@ async def request_capture_screenshot(
         future: asyncio.Future = loop.create_future()
         _pending_by_client.setdefault(client.lanlan_name, {})[request_id] = future
 
-        request_payload: dict[str, Any] = {
-            "type": "capture_bridge_request",
-            "request_id": request_id,
-            "target_id": target_id,
-            "pid": pid,
-            "title": title,
-        }
+        request_payload = WsEventType.CAPTURE_BRIDGE_REQUEST.frame(
+            request_id=request_id,
+            target_id=target_id,
+            pid=pid,
+            title=title,
+        )
 
         try:
             await client.websocket.send_text(_dumps(request_payload))
@@ -365,10 +365,8 @@ async def request_computer_use_screenshot(*, timeout: float = 25.0) -> dict[str,
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         _pending_by_client.setdefault(client.lanlan_name, {})[request_id] = future
         try:
-            await client.websocket.send_text(_dumps({
-                "type": "capture_bridge_computer_use_request",
-                "request_id": request_id,
-            }))
+            request_payload = WsEventType.CAPTURE_BRIDGE_COMPUTER_USE_REQUEST.frame(request_id=request_id)
+            await client.websocket.send_text(_dumps(request_payload))
             try:
                 response = await asyncio.wait_for(future, timeout=timeout)
             except asyncio.TimeoutError as exc:
@@ -393,7 +391,7 @@ async def request_capture_region(
 
     if not isinstance(payload, dict):
         raise CaptureBridgeError("region payload must be object")
-    target_lanlan = _validate_lanlan_name(payload.get("lanlan_name"))
+    target_character = _validate_character_name_param(payload.get("lanlan_name"))
     selection_only = payload.get("selection_only", False)
     copy_to_clipboard = payload.get("copy_to_clipboard", True)
     session_timeout_ms = payload.get("session_timeout_ms", 300000)
@@ -408,7 +406,7 @@ async def request_capture_region(
     ):
         raise CaptureBridgeError("session_timeout_ms out of range")
 
-    preflight_client = _pick_region_capture_client(target_lanlan)
+    preflight_client = _pick_region_capture_client(target_character)
     if preflight_client is None:
         raise CaptureBridgeError("no renderer available")
 
@@ -422,7 +420,7 @@ async def request_capture_region(
     release_on_return = True
     try:
         async with _capture_semaphore:
-            client = _pick_region_capture_client(target_lanlan)
+            client = _pick_region_capture_client(target_character)
             if client is None:
                 raise CaptureBridgeError("no renderer available")
             request_id = uuid.uuid4().hex
@@ -430,20 +428,19 @@ async def request_capture_region(
             overlay_started_at = loop.time()
             future: asyncio.Future = loop.create_future()
             _pending_by_client.setdefault(client.lanlan_name, {})[request_id] = future
-            request_payload: dict[str, Any] = {
-                "type": "capture_bridge_region_request",
-                "request_id": request_id,
-                "selection_only": selection_only,
-                "copy_to_clipboard": copy_to_clipboard,
-                "session_timeout_ms": session_timeout_ms,
-            }
+            request_payload = WsEventType.CAPTURE_BRIDGE_REGION_REQUEST.frame(
+                request_id=request_id,
+                selection_only=selection_only,
+                copy_to_clipboard=copy_to_clipboard,
+                session_timeout_ms=session_timeout_ms,
+            )
 
             def retain_busy_until_renderer_stops() -> None:
                 nonlocal release_on_return
                 release_on_return = False
                 _retain_region_busy_until_renderer_stops(
                     capture_token=capture_token,
-                    lanlan_name=client.lanlan_name,
+                    character_name=client.lanlan_name,
                     request_id=request_id,
                     future=future,
                     session_timeout_seconds=max(
@@ -487,7 +484,7 @@ async def request_capture_region(
 def _retain_region_busy_until_renderer_stops(
     *,
     capture_token: str,
-    lanlan_name: str,
+    character_name: str,
     request_id: str,
     future: asyncio.Future,
     session_timeout_seconds: float,
@@ -501,7 +498,7 @@ def _retain_region_busy_until_renderer_stops(
         except (asyncio.CancelledError, asyncio.TimeoutError, CaptureBridgeError):
             pass
         finally:
-            _pending_by_client.get(lanlan_name, {}).pop(request_id, None)
+            _pending_by_client.get(character_name, {}).pop(request_id, None)
             await _release_interactive_capture(capture_token)
 
     task = asyncio.create_task(wait_for_renderer())
@@ -519,14 +516,14 @@ async def _release_interactive_capture(capture_token: str) -> None:
         _interactive_capture_token = None
 
 
-def resolve_capture_response(lanlan_name: str, payload: dict[str, Any]) -> None:
+def resolve_capture_response(character_name: str, payload: dict[str, Any]) -> None:
     """Hand a renderer response back to the pending Future, if any."""
     if not isinstance(payload, dict):
         return
     request_id = payload.get("request_id")
     if not isinstance(request_id, str) or not request_id:
         return
-    pending = _pending_by_client.get(lanlan_name)
+    pending = _pending_by_client.get(character_name)
     if not pending:
         return
     future = pending.pop(request_id, None)

@@ -375,17 +375,13 @@ function _companionBuildPanel(state) {
     titleWrap.appendChild(nameEl);
     titleWrap.appendChild(subEl);
 
-    const headerPaw = document.createElement('img');
-    headerPaw.className = 'card-companion-header-paw';
-    headerPaw.src = '/static/icons/paw_ui.png';
-    headerPaw.alt = '';
-    headerPaw.draggable = false;
-
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'card-companion-close';
     closeBtn.title = _cardAssistT('character.aiCompanionClose', '关闭');
-    closeBtn.innerHTML = '&times;';
+    closeBtn.setAttribute('aria-label', closeBtn.title);
+    closeBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="x" aria-hidden="true"></svg>';
+    if (window.NekoIcons) window.NekoIcons.hydrate(closeBtn);
     closeBtn.addEventListener('click', function () {
         _companionTeardown(state);
         _companionDestroy(state);
@@ -394,7 +390,6 @@ function _companionBuildPanel(state) {
 
     header.appendChild(avatar);
     header.appendChild(titleWrap);
-    header.appendChild(headerPaw);
     header.appendChild(closeBtn);
     overlay.appendChild(header);
     _companionAttachWindowDrag(state, overlay, header);
@@ -445,15 +440,15 @@ function _companionBuildPanel(state) {
     const quickRow = document.createElement('div');
     quickRow.className = 'card-companion-quick-row';
     const quickActions = [
-        { label: _cardAssistT('character.aiCompanionQuickAdvice', '💡 给点建议'),
+        { icon: 'chat', label: _cardAssistT('character.aiCompanionQuickAdvice', '给点建议'),
           send: _cardAssistT('character.aiCompanionQuickAdviceMsg',
                 '看一下当前的角色设定，给我几条具体的改进建议吧。'),
           requireMode: 'chat', adviceOnly: true },
-        { label: _cardAssistT('character.aiCompanionQuickCheck', '🔍 帮我审一下'),
+        { icon: 'search', label: _cardAssistT('character.aiCompanionQuickCheck', '帮我审一下'),
           send: _cardAssistT('character.aiCompanionQuickCheckMsg',
                 '审一下角色设定有没有矛盾、空泛或者重复的地方。'),
           requireMode: 'chat', adviceOnly: true },
-        { label: _cardAssistT('character.aiCompanionQuickRegen', '🎲 重写整张卡'),
+        { icon: 'refresh-all', label: _cardAssistT('character.aiCompanionQuickRegen', '重写整张卡'),
           send: _cardAssistT('character.aiCompanionQuickRegenMsg',
                 '把所有可见字段都按原本的角色定位重新写一遍。'),
           requireMode: 'chat', fullRewrite: true },
@@ -462,7 +457,7 @@ function _companionBuildPanel(state) {
         const chip = document.createElement('button');
         chip.type = 'button';
         chip.className = 'card-companion-quick-chip';
-        chip.textContent = qa.label;
+        _companionFillWithIcon(chip, qa.icon, qa.label);
         chip.dataset.requireMode = qa.requireMode || '';
         chip.addEventListener('click', function (e) {
             e.preventDefault();
@@ -618,7 +613,7 @@ function _companionGreet(state) {
     //   - 空白卡（profile name 之外没有任何已填字段）→ 走多轮 Asking 流程
     //     （awaiting_description → clarify → generate → chat）
     //   - 已经有 tag 的卡 → 跳过 Asking，直接进入 chat（AI Design）。
-    //     问候里列出现有字段做摘要，提示用 "💡/🔍" quick chip 让 AI 基于
+    //     问候里列出现有字段做摘要，提示用下面的 quick chip 让 AI 基于
     //     已有 tag 给建议；不预先消耗一次 LLM 调用。
     //
     // _cardAssistCollectCurrentFormData 已经用 _cardAssistIsReservedKey 过滤掉保留字段
@@ -660,7 +655,7 @@ function _companionEnterDesignMode(state, existingData, filledKeys) {
         '喵～我是设定捏人助手。看到你这只猫娘已经有点雏形啦，我先看看你已经填了什么：') +
         '\n\n' + lines.join('\n') +
         '\n\n' + _cardAssistT('character.aiCompanionDesignAsk',
-        '想让我帮你做点啥呢？直接告诉我就行（比如「让她更傲娇一点」、「招牌台词换一句」），也可以点下面的「🔍 帮我审一下」让我整体看看~');
+        '想让我帮你做点啥呢？直接告诉我就行（比如「让她更傲娇一点」、「招牌台词换一句」），也可以点下面的「帮我审一下」让我整体看看~');
     _companionAppendAssistant(state, greeting);
     // 注：不预先塞 chatHistory，让 quick chip 触发的"帮我审一下"消息成为第一条
     // user 输入，对话上下文更自然；current_card / target_field_keys 在每次
@@ -745,12 +740,10 @@ async function _companionRunClarify(state) {
         // form 找不到（用户切走了详情面板 / 关掉了）→ 早 return，不要白白吃一次
         // LLM 调用。同样的 short-circuit 在 _companionRunGenerate / _companionRunChat
         // 也加了，否则即使后端把 reply + actions 返回回来，前端 apply 阶段也只能
-        // 弹「⚠ 角色表单不在屏幕上了」，钱白花、用户体验冲突。
+        // 弹「角色表单不在屏幕上了」，钱白花、用户体验冲突。
         if (!_companionEnsureLiveForm(state)) {
             typing.remove();
-            _companionAppendSystem(state,
-                _cardAssistT('character.aiCompanionFormGone',
-                    '⚠ 角色表单不在屏幕上了，没法应用。请重新打开这只猫娘的详情面板再试。'));
+            _companionAppendSystem(state, _companionFormGoneText(), 'warning');
             return;
         }
         const resp = await _cardAssistFetch('/api/card-assist/clarify', {
@@ -833,9 +826,7 @@ async function _companionRunGenerate(state) {
     try {
         if (!_companionEnsureLiveForm(state)) {
             typing.remove();
-            _companionAppendSystem(state,
-                _cardAssistT('character.aiCompanionFormGone',
-                    '⚠ 角色表单不在屏幕上了，没法应用。请重新打开这只猫娘的详情面板再试。'));
+            _companionAppendSystem(state, _companionFormGoneText(), 'warning');
             return;
         }
         const resp = await _cardAssistFetch('/api/card-assist/generate', {
@@ -845,6 +836,7 @@ async function _companionRunGenerate(state) {
             target_field_keys: _cardAssistCollectFieldKeys(state.form),
             locale: _cardAssistCurrentLocale(),
         });
+        await _companionWaitForCancel(state);
         // closed-companion guard：用户在 in-flight 期间关掉了 companion → 绝
         // 不静默地往 form 写字段并 autoSave，关闭即取消。
         if (state.closed) return;
@@ -868,9 +860,7 @@ async function _companionRunGenerate(state) {
         // _companionTryAutoSave rebind 到新 form 又没有 in-flight replay 通路，会把不带
         // draft 的表单存下去、助手却报「已应用」（Codex #3332998069）。
         if (!_companionEnsureLiveForm(state)) {
-            _companionAppendSystem(state,
-                _cardAssistT('character.aiCompanionFormGone',
-                    '⚠ 角色表单不在屏幕上了，没法应用。请重新打开这只猫娘的详情面板再试。'));
+            _companionAppendSystem(state, _companionFormGoneText(), 'warning');
             return;
         }
         const applyRes = _cardAssistApplyToForm(state.form, fields, fieldKeys,
@@ -882,15 +872,15 @@ async function _companionRunGenerate(state) {
         // 说明 LLM 没听话用错 key，老字段没被覆盖。
         const lines = [];
         if (applyRes.updated.length) {
-            lines.push(_cardAssistT('character.aiCompanionDraftUpdated', '✎ 改写') + '：' +
+            lines.push(_cardAssistT('character.aiCompanionDraftUpdated', '改写') + '：' +
                 applyRes.updated.map(function (k) { return k; }).join('、'));
         }
         if (applyRes.created.length) {
-            lines.push(_cardAssistT('character.aiCompanionDraftCreated', '+ 新增') + '：' +
+            lines.push(_cardAssistT('character.aiCompanionDraftCreated', '新增') + '：' +
                 applyRes.created.map(function (k) { return k; }).join('、'));
         }
         if (applyRes.skipped.length) {
-            lines.push(_cardAssistT('character.aiCompanionDraftSkipped', '⤬ 跳过') + '：' +
+            lines.push(_cardAssistT('character.aiCompanionDraftSkipped', '跳过') + '：' +
                 applyRes.skipped.map(function (k) { return k; }).join('、'));
         }
         const msg = _cardAssistT('character.aiCompanionDraftReady',
@@ -935,9 +925,7 @@ async function _companionRunChat(state) {
     try {
         if (!_companionEnsureLiveForm(state)) {
             typing.remove();
-            _companionAppendSystem(state,
-                _cardAssistT('character.aiCompanionFormGone',
-                    '⚠ 角色表单不在屏幕上了，没法应用。请重新打开这只猫娘的详情面板再试。'));
+            _companionAppendSystem(state, _companionFormGoneText(), 'warning');
             return;
         }
         // 新卡首存正在飞行中（用户在 chat 模式点了 Save、又紧接着发消息）：别在它收尾前打
@@ -950,7 +938,7 @@ async function _companionRunChat(state) {
             typing.remove();
             _companionAppendSystem(state,
                 _cardAssistT('character.aiCompanionSaveInProgress',
-                    '⏳ 正在保存这张新卡，存好了我再帮你改喵～稍等一下再发一次吧。'));
+                    '正在保存这张新卡，存好了我再帮你改喵～稍等一下再发一次吧。'), 'clock');
             return;
         }
         // full_rewrite 已在函数开头一次性读出并清掉（见上），这里直接透传（Codex #3333137718）。
@@ -982,9 +970,12 @@ async function _companionRunChat(state) {
                 )
             );
         }
+        // 回复先给用户看；要改表单时才等，等的时候聊天窗可能又被关掉
+        if (actions.length) await _companionWaitForCancel(state);
+        if (state.closed) return;
         const summary = _companionApplyActions(state, actions);
         if (summary) {
-            _companionAppendSystem(state, summary);
+            _companionAppendSystem(state, summary, summary === _companionFormGoneText() ? 'warning' : '');
             _companionRefreshFormSnapshot(state);
             await _companionTryAutoSave(state);
         }
@@ -1001,8 +992,7 @@ function _companionApplyActions(state, actions) {
     // form 可能已经被 buildCatgirlDetailForm 重新渲染过 → 尝试按 id 重新接上当前
     // 活着的同名表单。接不上才真的报错。
     if (!_companionEnsureLiveForm(state)) {
-        return _cardAssistT('character.aiCompanionFormGone',
-            '⚠ 角色表单不在屏幕上了，没法应用。请重新打开这只猫娘的详情面板再试。');
+        return _companionFormGoneText();
     }
     const updatedTags = [];
     const createdTags = [];
@@ -1069,10 +1059,10 @@ function _companionApplyActions(state, actions) {
         if (cb) cb.style.display = '';
     }
     const parts = [];
-    if (updatedTags.length) parts.push('✎ ' + updatedTags.join(', '));
-    if (createdTags.length) parts.push('+ ' + createdTags.join(', '));
-    if (removedTags.length) parts.push('🗑 ' + removedTags.join(', '));
-    if (skippedTags.length) parts.push('⤬ ' + skippedTags.join(', ') +
+    if (updatedTags.length) parts.push(_cardAssistT('character.aiCompanionAppliedChanged', '修改') + ' ' + updatedTags.join(', '));
+    if (createdTags.length) parts.push(_cardAssistT('character.aiCompanionAppliedAdded', '新增') + ' ' + createdTags.join(', '));
+    if (removedTags.length) parts.push(_cardAssistT('character.aiCompanionAppliedRemoved', '删除') + ' ' + removedTags.join(', '));
+    if (skippedTags.length) parts.push(_cardAssistT('character.aiCompanionAppliedLeft', '没动') + ' ' + skippedTags.join(', ') +
         '（' + _cardAssistT('character.aiCompanionSkipped', '未匹配/已保留') + '）');
     if (!parts.length) return '';
     return _cardAssistT('character.aiCompanionAppliedPrefix', '已应用：') + parts.join('  ·  ');
@@ -1105,17 +1095,18 @@ async function _companionTryAutoSave(state) {
             state._warnedNewCardSaveHint = true;
             _companionAppendSystem(state,
                 _cardAssistT('character.aiCompanionNewCardSaveHint',
-                    '💡 新卡片要先点一下下面的 Save 才能让我自动保存，' +
-                    '现在字段都已经写进表单了喵～'));
+                    '新卡片要先点一下下面的 Save 才能让我自动保存，' +
+                    '现在字段都已经写进表单了喵～'), 'info');
         }
         return;
     }
     if (typeof saveCatgirlFromPanel === 'function') {
-        // saveCatgirlFromPanel 自己已经 toast 了错误（HTTP 非 2xx / success:false
-        // / 网络异常都会经 showMessage(... ,'error')），但它**不抛**而是 `return false`。
-        // 之前 catch{} 把 return value 丢了 —— 用户在 toast 之外看到 companion 的
-        // 系统气泡仍然显示「✎ 已应用」，体感是「字段改了 + 已保存」，实际上后端
-        // 拒绝了。这里读回 ok 值，false 时再补一条 system 错误气泡兜底。
+        // saveCatgirlFromPanel 没存上时**不抛**而是 `return false`，原因（HTTP 非 2xx /
+        // success:false / 网络异常，以及资料存上了但音色没存上）交给 tellProblem。
+        // 平时它弹窗，聊天窗开着时改成写进聊天，免得弹窗和气泡各说一遍。
+        // 之前 catch{} 把 return value 丢了 —— companion 的系统气泡仍然显示「✎ 已应用」，
+        // 体感是「字段改了 + 已保存」，实际上后端拒绝了。这里读回 ok 值，false 时再补
+        // 一条 system 错误气泡兜底。
         //
         // ⚠ saveCatgirlFromPanel 的 `return false` 有**两种**语义混用：
         //   (1) form.dataset.submitting === 'true' 的 debounce skip —— 表示有
@@ -1148,7 +1139,8 @@ async function _companionTryAutoSave(state) {
         const expectedSnapshot = Object.assign({}, state.formWatchSnapshot || {});
         const lastApply = state._lastApplyResult || {};
         const expectedRemovals = (lastApply.removed || []).slice();
-        const WAIT_TIMEOUT_MS = 8000;
+        const panel = formBeforeWait.closest('.catgirl-panel-wrapper');
+        const SLOW_SAVE_HINT_MS = 8000;
         const POLL_MS = 100;
         let waited = 0;
         // ⚠ 必须盯 **formBeforeWait 自己** 的 dataset.submitting 清掉，而不是 state.form：
@@ -1160,25 +1152,19 @@ async function _companionTryAutoSave(state) {
         // 它收尾前 replay + 自存，就会被那次后续重建覆盖 → 退回这条 wait/replay 本来要消灭的
         // 静默丢失（Codex #3328951294 P1）。saveCatgirlFromPanel 的 finally 清的是原始 form
         // 引用（== formBeforeWait）的 submitting，detach 之后该 dataset 仍可读，所以这里安全。
-        while (waited < WAIT_TIMEOUT_MS && formBeforeWait.dataset.submitting === 'true') {
+        // 不设上限：那次保存收尾时会用较旧的快照重建表单，等到一半放弃的话，companion 刚写进去的
+        // 改动会被盖掉。它一直没结果的时候，从别处也存不了。
+        while (formBeforeWait.dataset.submitting === 'true') {
             await new Promise(function (r) { setTimeout(r, POLL_MS); });
+            // 面板关掉以后，再打开的可能是另一张卡，不能把这张的改动写过去。
+            // 只关掉 companion 不算：改动还在表单里看得见，照样要存
+            if (!panel?.isConnected) return;
             waited += POLL_MS;
-        }
-        // 超时仍在 submitting 就放弃，避免 hang 死 —— 但**不能静默退出**：那次慢保存收尾时
-        // 会用较旧的请求快照重建表单，把 companion 刚写进去的改动/删除覆盖掉，而用户只看到
-        // 之前那条「已应用」气泡、误以为存好了（Codex #3328963563）。所以补一条失败气泡讲清楚，
-        // 并尽量把 Save/Cancel 亮出来给一个手动兜底入口（若那次保存最终失败、没重建表单，这俩
-        // 按钮就是真正的重试路径）。
-        if (formBeforeWait.dataset.submitting === 'true') {
-            console.warn('[card-companion] auto-save waited 8s for in-flight save, giving up');
-            const tsb = formBeforeWait.querySelector('#save-button');
-            const tcb = formBeforeWait.querySelector('#cancel-button');
-            if (tsb) tsb.style.display = '';
-            if (tcb) tcb.style.display = '';
-            _companionAppendSystem(state,
-                _cardAssistT('character.aiCompanionAutoSaveFailed',
-                    '⚠ 自动保存失败了喵——表单里的字段已经写好，请看下弹出的错误提示再手动点 Save 重试。'));
-            return;
+            if (waited === SLOW_SAVE_HINT_MS) {
+                _companionAppendSystem(state,
+                    _cardAssistT('character.aiCompanionWaitingForSave',
+                        '上一次保存还没完成，存好后我接着帮你存喵～'), 'clock');
+            }
         }
         // 手动保存确认收尾后，再接上它可能 rebuild 出来的新 form（接不上 = 面板没了 → 放弃）
         if (!_companionEnsureLiveForm(state)) return;
@@ -1190,6 +1176,11 @@ async function _companionTryAutoSave(state) {
         //      DOM 删除。snapshot 自己不携带"我删过它"的信息，所以必须靠
         //      expectedRemovals 显式记下。
         if (state.form !== formBeforeWait) {
+            // 新 form 换好以后用户就能改了，列表还在刷新时 companion 仍在等。和那次保存交出去的
+            // 不一样，就是用户后来自己改过（或删掉）的字段，以用户的为准，不 replay。
+            const submitted = formBeforeWait._submittedFields || {};
+            const currentValue = k => ((_findFieldTextareaByName(state.form, k) || {}).value || '').trim();
+            const editedSince = k => currentValue(k) !== String(submitted[k] || '').trim();
             const removalSet = expectedRemovals.length
                 ? new Set(expectedRemovals) : null;
             if (Object.keys(expectedSnapshot).length) {
@@ -1197,10 +1188,8 @@ async function _companionTryAutoSave(state) {
                 const replayKeys = [];
                 Object.keys(expectedSnapshot).forEach(function (k) {
                     if (removalSet && removalSet.has(k)) return;
-                    const ta = _findFieldTextareaByName(state.form, k);
-                    const cur = ((ta && ta.value) || '').trim();
                     const want = (expectedSnapshot[k] || '').trim();
-                    if (want && cur !== want) {
+                    if (want && currentValue(k) !== want && !editedSince(k)) {
                         replayValues[k] = expectedSnapshot[k];
                         replayKeys.push(k);
                     }
@@ -1212,7 +1201,7 @@ async function _companionTryAutoSave(state) {
             }
             expectedRemovals.forEach(function (k) {
                 const ta = _findFieldTextareaByName(state.form, k);
-                if (!ta) return;
+                if (!ta || editedSince(k)) return;
                 const wrapper = ta.closest('.field-row-wrapper');
                 if (wrapper) wrapper.remove();
             });
@@ -1245,22 +1234,19 @@ async function _companionTryAutoSave(state) {
                 state._warnedNewCardSaveHint = true;
                 _companionAppendSystem(state,
                     _cardAssistT('character.aiCompanionNewCardSaveHint',
-                        '💡 新卡片要先点一下下面的 Save 才能让我自动保存，' +
-                        '现在字段都已经写进表单了喵～'));
+                        '新卡片要先点一下下面的 Save 才能让我自动保存，' +
+                        '现在字段都已经写进表单了喵～'), 'info');
             }
             return;
         }
         let ok = true;
         try {
-            // _autoCreated 的卡其实已经 POST 到后端了 → 对它来说这次只是 PUT 更新。但若仍
-            // 把 isNew=true 传进去，saveCatgirlFromPanel 的**保存成功后 UI 分支**会按原始
-            // isNew 去 closeCatgirlPanel / 开卡面制作弹窗，把正在进行的 companion 聊天打断
-            //（Codex #3328942156）。它的请求方法本就按内部 effectiveIsNew(=isNew && !_autoCreated)
-            // 走 PUT、不受这里影响；这里按"是否已落库"把 _autoCreated 当作已保存卡传进去，
-            // 让 post-save 走原地刷新而不是甩走面板。走到这一步：要么本就是已保存卡 / _autoCreated，
-            // 要么是「新卡 + in-flight save」竞态等完后卡已落库（未落库的已被上面的二次 guard 拦掉）。
-            const effectiveIsNew = state.isNew && !state.form._autoCreated;
-            const ret = await saveCatgirlFromPanel(state.form, state.originalName, effectiveIsNew);
+            // 助手只更新已有目标，保存后原地重建表单；是否使用临时卡回执由表单决定。
+            const ret = await trackCatgirlSave(state.originalName, saveCatgirlFromPanel(state.form, state.originalName, false, {
+                // 聊天窗关掉或收起来了，写在里面看不到，交回去弹窗
+                tellProblem: message => !state.closed && !state.minimized
+                    && _companionAppendSystem(state, message, 'warning'),
+            }));
             if (ret === false) ok = false;
         } catch (e) {
             console.warn('[card-companion] auto-save after action failed:', e);
@@ -1269,7 +1255,7 @@ async function _companionTryAutoSave(state) {
         if (!ok) {
             _companionAppendSystem(state,
                 _cardAssistT('character.aiCompanionAutoSaveFailed',
-                    '⚠ 自动保存失败了喵——表单里的字段已经写好，请看下弹出的错误提示再手动点 Save 重试。'));
+                    '自动保存失败了喵——表单里的字段已经写好，请手动点 Save 重试。'), 'warning');
         }
     }
 }
@@ -1375,6 +1361,11 @@ function _companionEnsureLiveForm(state) {
     state.formWatchHandlers = [];
     _companionAttachFormWatchers(state);
     return true;
+}
+
+/** 点了取消的表单锁着，马上会换成新的；模型的结果要等换好再写，不然跟着旧表单丢掉 */
+async function _companionWaitForCancel(state) {
+    if (!state.closed && _companionEnsureLiveForm(state) && state.form.inert) await state.form._reloading;
 }
 
 function _companionTruncate(s, n) {
@@ -1491,10 +1482,27 @@ function _companionAppendUser(state, text) {
     return bubble;
 }
 
-function _companionAppendSystem(state, text) {
+// 一段字，前面可以带一个登记表图标（没给名字、登记表没加载时只有字）
+function _companionFillWithIcon(el, iconName, text) {
+    el.textContent = '';
+    if (iconName && window.NekoIcons) {
+        el.appendChild(window.NekoIcons.create(iconName, { className: 'nk-icon--xs' }));
+    }
+    const label = document.createElement('span');
+    label.textContent = text;
+    el.appendChild(label);
+}
+
+function _companionFormGoneText() {
+    return _cardAssistT('character.aiCompanionFormGone',
+        '角色表单不在屏幕上了，没法应用。请重新打开这只猫娘的详情面板再试。');
+}
+
+// iconName：这条提示是哪一种（warning 出错、info 说明、clock 等一下）；不给就只有字
+function _companionAppendSystem(state, text, iconName) {
     const bubble = document.createElement('div');
     bubble.className = 'card-companion-bubble-system';
-    bubble.textContent = _cardAssistNormalizeDisplayText(text);
+    _companionFillWithIcon(bubble, iconName, _cardAssistNormalizeDisplayText(text));
     state.threadEl.appendChild(bubble);
     _companionScrollToBottom(state);
     return bubble;
@@ -1525,7 +1533,7 @@ function _companionAppendError(state, err) {
     }
     const bubble = document.createElement('div');
     bubble.className = 'card-companion-bubble-system card-companion-error';
-    bubble.textContent = '⚠ ' + msg;
+    _companionFillWithIcon(bubble, 'warning', msg);
     state.threadEl.appendChild(bubble);
     _companionScrollToBottom(state);
     return bubble;
@@ -1667,6 +1675,7 @@ function _cardAssistApplyToForm(form, generated, selectedKeys, originalName, isN
             }
         });
         fr.appendChild(textareaEl);
+        if (typeof _panelAttachGenderChoice === 'function') _panelAttachGenderChoice(textareaEl);
         wrapper.appendChild(fr);
 
         if (typeof _panelCreateFieldEditButton === 'function') {

@@ -187,7 +187,7 @@ def _infer_static_ui_config_from_meta(plugin_meta: Mapping[str, object]) -> dict
         "enabled": True,
         "directory": str(static_dir),
         "index_file": "index.html",
-        "cache_control": "public, max-age=3600",
+        "cache_control": "no-cache",
         "plugin_id": plugin_id,
         "inferred": True,
     }

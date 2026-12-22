@@ -1,13 +1,19 @@
 from pathlib import Path
+
 import pytest
+
+from tests.static_app_parts import resolve_migrated_part_path
+from tests.static_app_parts import read_path_or_parts
 
 from tests.unit.websocket_static._scenarios import (
     _block_after,
 )
+from tests.support.websocket_source_harness import read_websocket_source, websocket_handlers
 
-APP_WEBSOCKET_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-websocket.js"
 
-APP_STATE_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-state.js"
+APP_CHAT_ADAPTER_PATH = resolve_migrated_part_path(Path(__file__).resolve().parents[3] / "static" / "app" / "app-chat-adapter.js")
+
+APP_STATE_PATH = Path(__file__).resolve().parents[3] / "frontend/app-shell/src/foundation/app-state.ts"
 
 pytestmark = pytest.mark.frontend_contract
 
@@ -26,7 +32,7 @@ def test_rejected_close_events_still_tombstone_their_own_identity():
     current one would tombstone the live route and permanently reject its real
     gate, which is the fail-closed direction.
     """
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
     rejected_branches = [
         ("忽略过期的 GAME_ROUTE_ENDED | ended_session=", "return;"),
         ("忽略过期的 GAME_ROUTE_ENDED | ended_route=", "return;"),
@@ -52,10 +58,10 @@ def test_rejected_close_events_still_tombstone_their_own_identity():
 
 
 def test_new_user_icebreaker_mirror_turn_end_skips_regular_subtitle_finalize():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
 
-    assert "function isNewUserIcebreakerMirrorTurnEnd(response)" in source
-    helper_block = source.split("function isNewUserIcebreakerMirrorTurnEnd(response)", 1)[1].split(
+    assert "function isNewUserIcebreakerMirrorTurnEnd(response: WsFrame)" in source
+    helper_block = source.split("function isNewUserIcebreakerMirrorTurnEnd(response: WsFrame)", 1)[1].split(
         "// turn-end / turn end agent_callback",
         1,
     )[0]
@@ -75,7 +81,7 @@ def test_new_user_icebreaker_mirror_turn_end_skips_regular_subtitle_finalize():
 
 
 def test_goodbye_blocks_stale_audio_session_started():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
 
     stale_audio_guard = source.split("// -------- session_started --------", 1)[1].split(
         "console.log(window.t('console.sessionStartedReceived')",
@@ -90,28 +96,40 @@ def test_goodbye_blocks_stale_audio_session_started():
 
 
 def test_session_ended_by_server_stops_assistant_text_output():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
+    adapter_source = APP_CHAT_ADAPTER_PATH.read_text(encoding="utf-8")
     app_state = APP_STATE_PATH.read_text(encoding="utf-8")
 
     assert "suppressAssistantStreamUntilNextSession: false," in app_state
-    helper_block = source.split("function stopAssistantTextOutputOnSessionEnd(source)", 1)[1].split(
+    helper_block = source.split("function stopAssistantTextOutputOnSessionEnd(source: string)", 1)[1].split(
         "window.addEventListener('neko-assistant-turn-start'",
         1,
     )[0]
     assert "S.suppressAssistantStreamUntilNextSession = true;" in helper_block
-    assert "window._realisticGeminiVersion = (window._realisticGeminiVersion || 0) + 1;" in helper_block
-    assert "window._realisticGeminiQueue = [];" in helper_block
-    assert "window._realisticGeminiBuffer = '';" in helper_block
-    assert "window._geminiTurnFullText = '';" in helper_block
-    assert "window._isProcessingRealisticQueue = false;" in helper_block
-    assert "window._realisticProcessingOwner = null;" in helper_block
-    assert "window.setReactMessageStatus(bubble, 'assistant', 'sent');" in helper_block
-    assert "window._clearPendingHostMessagesByIds(currentBubbleIds);" in helper_block
-    assert "window.currentGeminiMessage = null;" in helper_block
-    assert "window.currentTurnGeminiBubbles = [];" in helper_block
+    assert "window.AssistantTurnPipeline.stopOutputOnSessionEnd(source || 'session_end');" in helper_block
 
-    rollback_helper = source.split("function clearPendingRollbackForRequest(requestId)", 1)[1].split(
-        "function isNewUserIcebreakerMirrorTurnEnd(response)",
+    pipeline_stop_block = adapter_source.split("function stopOutputOnSessionEnd(", 1)[1].split(
+        "function discardCurrentTurn(",
+        1,
+    )[0]
+    assert "_state.version += 1;" in pipeline_stop_block
+    assert "_state.queue = [];" in pipeline_stop_block
+    assert "_state.buffer = '';" in pipeline_stop_block
+    assert "_state.fullText = '';" in pipeline_stop_block
+    assert "_state.isProcessingQueue = false;" in pipeline_stop_block
+    assert "_state.processingOwner = null;" in pipeline_stop_block
+    assert "_finalizeStreamingBubble(bubble);" in pipeline_stop_block
+    finalize_helper_block = adapter_source.split("function _finalizeStreamingBubble(", 1)[1].split(
+        "function setReactMessageStatus(",
+        1,
+    )[0]
+    assert "setReactMessageStatus(element, 'assistant', 'sent');" in finalize_helper_block
+    assert "_clearPendingHostMessagesByIds(currentBubbleIds);" in pipeline_stop_block
+    assert "_state.activeBubble = null;" in pipeline_stop_block
+    assert "_state.turnBubbles = [];" in pipeline_stop_block
+
+    rollback_helper = source.split("function clearPendingRollbackForRequest(requestId: unknown)", 1)[1].split(
+        "function isNewUserIcebreakerMirrorTurnEnd(response: WsFrame)",
         1,
     )[0]
     assert "window.reactChatWindowHost.clearPendingRollbackDraft(requestId);" in rollback_helper
@@ -128,31 +146,29 @@ def test_session_ended_by_server_stops_assistant_text_output():
         "clearAssistantLifecycleOnDisconnect('session_ended_by_server');"
     )
 
-    gemini_block = source.split("// -------- gemini_response --------", 1)[1].split(
-        "// -------- response_discarded --------",
-        1,
-    )[0]
+    assistant_block = websocket_handlers()["assistant_response"]
     suppression_guard = (
         "if (S.suppressAssistantStreamUntilNextSession\n"
-        "                            && !isVisitAssistantMirrorResponse(response))"
+        "                    && !isVisitAssistantMirrorResponse(response))"
     )
-    assert suppression_guard in gemini_block
-    assert gemini_block.index(suppression_guard) < gemini_block.index(
-        "window.appendMessage(response.text, 'gemini', isNewMessage)"
+    assert suppression_guard in assistant_block
+    assert assistant_block.index(suppression_guard) < assistant_block.index(
+        "window.appendMessage(response.text, 'assistant', isNewMessage)"
     )
-    assert "return;" in gemini_block.split(suppression_guard, 1)[1].split(
+    assert "return;" in assistant_block.split(suppression_guard, 1)[1].split(
         "var isNewMessage",
         1,
     )[0]
 
-    discard_block = source.split("// -------- response_discarded --------", 1)[1].split(
-        "// -------- summary_response --------",
-        1,
-    )[0]
+    discard_block = websocket_handlers()["response_discarded"]
     assert "if (S.suppressAssistantStreamUntilNextSession)" in discard_block
     assert discard_block.index("if (S.suppressAssistantStreamUntilNextSession)") < discard_block.index(
-        "// Fallback: clear trailing gemini bubbles not tracked"
+        "emitAssistantSpeechCancel('response_discarded');"
     )
+    assert discard_block.index("if (S.suppressAssistantStreamUntilNextSession)") < discard_block.index(
+        "window.AssistantTurnPipeline.discardCurrentTurn"
+    )
+    assert "// Fallback: clear trailing gemini bubbles not tracked" not in discard_block
     assert "return;" in discard_block.split("if (S.suppressAssistantStreamUntilNextSession)", 1)[1].split(
         "emitAssistantSpeechCancel('response_discarded');",
         1,
@@ -199,7 +215,7 @@ def test_new_socket_open_clears_session_end_suppression():
     place the latch is cleared. The clear sits behind onopen's stale-socket
     guard so a replaced socket opening late cannot lift it.
     """
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
     onopen_block = source.split("S.socket.onopen = function () {", 1)[1].split(
         "// ---- onmessage ----",
         1,
@@ -211,7 +227,7 @@ def test_new_socket_open_clears_session_end_suppression():
     assert onopen_block.index(stale_guard) < onopen_block.index(reset)
 
     # The old socket's late frames are still dropped by onmessage's own guard.
-    onmessage_head = source.split("S.socket.onmessage = function (event) {", 1)[1].split(
+    onmessage_head = source.split("return function dispatchMessage(event: MessageEvent, _thisSocket: ChatSocket): void {", 1)[1].split(
         "stale onmessage skipped",
         1,
     )[0]
@@ -226,7 +242,7 @@ def test_character_switch_opens_a_new_socket_for_the_latch_reset():
     ever reused an open socket instead, this fails rather than the replay
     staying green.
     """
-    character = (APP_WEBSOCKET_PATH.parent / "app-character.js").read_text(encoding="utf-8")
+    character = read_path_or_parts(Path(__file__).resolve().parents[3] / "static/app/app-character.js")
     switch_block = character.split("if (S.socket) S.socket.close();", 1)
     assert len(switch_block) == 2, "handleCatgirlSwitch no longer closes the old socket"
     tail = switch_block[1]
@@ -260,10 +276,10 @@ def test_session_end_suppression_reset_runtime():
 
 
 def test_only_server_identified_visit_homecoming_messages_bypass_session_end_suppression():
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
 
-    helper = source.split("function isVisitAssistantMirrorResponse(response)", 1)[1].split(
-        "function allocateAssistantTurnId(serverTurnId)",
+    helper = source.split("function isVisitAssistantMirrorResponse(response: WsFrame)", 1)[1].split(
+        "function allocateAssistantTurnId(serverTurnId: unknown)",
         1,
     )[0]
     assert "metadata.source !== 'neko_visit'" in helper
@@ -282,11 +298,11 @@ def test_session_started_only_settles_the_start_it_answers():
     # resolves, reads the blocked route that ack carries and aborts its
     # microphone flow -- and its real ack, carrying the re-decided route, lands
     # on a flow that already gave up.
-    websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
 
     started_handler = websocket_source.split(
         "S.isTextSessionActive = response.input_mode === 'text';", 1
-    )[0].rsplit("} else if (response.type === 'session_started') {", 1)[1]
+    )[0].rsplit("session_started(response) {", 1)[1]
     guard = started_handler.split("var _ackAnswersThisWindow =", 1)[1].split(";", 1)[0]
     assert "response.request_id === S._pendingSessionStartRequestId" in guard
     # Anchored on the resolver first (Codex P2): a dozen places clear the
@@ -330,15 +346,13 @@ def test_server_side_teardowns_do_not_send_pause_session():
     # and its 3s auto-reconnect re-steals the session identity from the window
     # that legitimately owns it. Both server-initiated teardowns must stop the
     # capture without notifying.
-    websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
 
-    ended_handler = websocket_source.split(
-        "} else if (response.type === 'session_ended_by_server') {", 1
-    )[1].split("} else if (response.type ===", 1)[0]
+    ended_handler = websocket_handlers()["session_ended_by_server"]
     assert "window.stopRecording({ notifyServer: false })" in ended_handler
 
     auto_close = _block_after(
-        websocket_source, "async function resetVoiceUiAfterAutoClose(options) {"
+        websocket_source, "async function resetVoiceUiAfterAutoClose(options?: Payload) {"
     )
     # Drop recording first so stopMicCapture's own bare stopRecording() hits its
     # !S.isRecording early return and never reaches the pause_session send.
@@ -364,7 +378,7 @@ def test_deferred_session_start_resolve_is_pinned_to_the_ack_it_belongs_to():
     #     already cleared at ack time -- gating the settle on identity too left
     #     the mic-button handler suspended at `await sessionStartPromise`
     #     forever, isMicStarting true and the button stuck.
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
 
     capture_line = next(
         l for l in source.splitlines() if "var _ackedResolver =" in l
@@ -384,32 +398,23 @@ def test_deferred_session_start_resolve_is_pinned_to_the_ack_it_belongs_to():
     assert source.index(capture) < deferred_end
 
     block = source[source.index(capture):deferred_end]
-    assert "S.sessionStartedResolver === _ackedResolver" in block, (
-        "the shared slot must only be released for the start this ack matched"
-    )
-
-    settle = "_ackedResolver(response.input_mode);"
-    assert settle in block, "the acknowledged promise must be settled"
-
-    # Structural, not textual: the slot clearing sits INSIDE the identity
-    # branch and the settle sits OUTSIDE it, so compare their nesting depth.
-    lines = block.splitlines()
-    clear_line = next(l for l in lines if "S._pendingSessionStartMode = null;" in l)
-    settle_line = next(l for l in lines if settle in l)
-    indent = lambda l: len(l) - len(l.lstrip())
-    assert indent(clear_line) > indent(settle_line), (
-        "clearing the shared slot must be gated on identity while settling the "
-        "acknowledged promise must not be"
-    )
-    assert block.index("S._pendingSessionStartMode = null;") < block.index(settle), (
-        "release the slot before settling, so the awaiter never observes a slot "
-        "that still points at an already-settled start"
-    )
+    # Follow the actual identity guard. Resolving the ordinary and Duplex
+    # promises in separate branches is fine as long as both are outside it.
+    guard = "if (S.sessionStartedResolver === _ackedResolver) {"
+    release = _block_after(block, guard)
+    clear = "S._pendingSessionStartMode = null;"
+    assert clear in release and block.count(clear) == 1
+    assert "S.sessionStartedResolver = null;" in release
+    after_release = block.split(guard, 1)[1][len(release) + 1:]
+    for settle in ("_ackedResolver(response.input_mode);", "_ackedResolver(response.input_mode, true);"):
+        assert settle in after_release and block.count(settle) == 1, (
+            "each acknowledged start must settle after the guarded slot release"
+        )
 
 
 def test_session_started_ack_never_uses_anonymous_id_when_a_start_is_pending():
     """An anonymous ACK cannot settle a start that has an ownership token."""
-    source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    source = read_websocket_source()
     guard = source.split("var _ackAnswersThisWindow =", 1)[1].split(";", 1)[0]
 
     assert "!S.sessionStartedResolver" in guard

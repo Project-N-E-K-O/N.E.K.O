@@ -99,7 +99,7 @@ import importlib  # noqa
 import inspect  # noqa
 import logging  # noqa
 import atexit  # noqa
-import httpx  # noqa
+import httpx2 as httpx  # noqa
 import time  # noqa
 import signal  # noqa
 from datetime import datetime, timezone  # noqa
@@ -520,8 +520,8 @@ from .character_runtime import (  # noqa: F401
     initialize_character_data,
     join_sync_connector_tasks,
     join_sync_connector_threads,
-    lanlan_basic_config,
-    lanlan_prompt,
+    character_basic_config,
+    character_prompt,
     master_basic_config,
     master_name,
     name_mapping,
@@ -761,7 +761,15 @@ app.add_middleware(
 from utils.instance_access import InstanceAccessMiddleware
 from main_routers.card_drop_router import authorize_community_handoff
 app.add_middleware(InstanceAccessMiddleware, community_handoff_authorizer=authorize_community_handoff)
-app.add_middleware(HostOriginGuardMiddleware)
+
+
+def _paired_caption_extension(scope):
+    from main_routers.browser_viewing import paired_caption_extension
+
+    return paired_caption_extension(scope)
+
+
+app.add_middleware(HostOriginGuardMiddleware, paired_extension=_paired_caption_extension)
 
 
 @app.exception_handler(MaintenanceModeError)
@@ -818,6 +826,7 @@ _preload_task: asyncio.Task = None
 _game_cleanup_task: asyncio.Task = None
 _facts_sync_worker_task: asyncio.Task = None
 _client_registration_task: asyncio.Task = None
+_workshop_claim_recovery_task: asyncio.Task | None = None
 _runtime_startup_init_lock = asyncio.Lock()
 _runtime_startup_init_completed = False
 
@@ -874,7 +883,14 @@ def _start_neko_servers_integration_workers() -> None:
 
 async def _stop_neko_servers_integration_workers() -> None:
     """Cancel storage-backed integration workers during graceful shutdown."""
-    global _facts_sync_worker_task, _client_registration_task
+    global _facts_sync_worker_task, _client_registration_task, _workshop_claim_recovery_task
+
+    await _cancel_task_if_running(
+        _workshop_claim_recovery_task,
+        name="workshop admission recovery",
+        timeout=1.0,
+    )
+    _workshop_claim_recovery_task = None
 
     await _cancel_task_if_running(
         _facts_sync_worker_task,
@@ -1064,6 +1080,7 @@ async def _ensure_main_server_runtime_initialized(*, reason: str) -> bool:
         steamworks, \
         _preload_task, \
         _game_cleanup_task, \
+        _workshop_claim_recovery_task, \
         agent_event_bridge, \
         _runtime_startup_init_completed
 
@@ -1269,6 +1286,15 @@ async def _ensure_main_server_runtime_initialized(*, reason: str) -> bool:
                 start_screenshot_janitor(_config_manager)
             except Exception as _e:
                 logger.warning("[screenshot] cleanup janitor start failed: %s", _e)
+
+            # A retained role may have no Steam subscription left. Recovery
+            # belongs to this successful root activation, independently of UGC.
+            try:
+                from main_routers.workshop_router.unsubscribe import schedule_workshop_claim_recovery
+
+                _workshop_claim_recovery_task = schedule_workshop_claim_recovery(_config_manager)
+            except Exception as exc:
+                logger.warning("Workshop admission recovery not started: %s", type(exc).__name__)
 
             # Start heavyweight lazy-module background warmup after runtime init, preimporting the
             # SDKs the current config can reach (genai/mcp, router dependencies) before
@@ -1659,26 +1685,6 @@ async def on_shutdown():
                     mgr.audio_resampler = None
         except Exception as e:
             logger.debug(f"soxr resampler cleanup failed: {e}")
-
-        # Close translation services.
-        try:
-            from utils import language_utils
-
-            close_fn = getattr(language_utils, "aclose_translation_service", None)
-            if callable(close_fn):
-                shutdown_cancellation = await _run_shutdown_step(
-                    close_fn,
-                    what="translation service cleanup",
-                    deadline_monotonic=time.monotonic() + 2.0,
-                    pending_cancellation=shutdown_cancellation,
-                    cancellation_budget=cancellation_budget,
-                )
-            else:
-                logger.debug(
-                    "Translation service cleanup skipped: function not implemented"
-                )
-        except Exception as e:
-            logger.debug(f"Translation service cleanup failed: {e}")
 
         # Save token usage.
         try:

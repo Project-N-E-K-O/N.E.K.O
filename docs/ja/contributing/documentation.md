@@ -10,7 +10,8 @@ Project N.E.K.O. のドキュメントはプロダクト契約の一部です。
 | アーキテクチャ／API | 現在のコードに基づく契約 | `architecture/`, `modules/`, `api/` |
 | コントリビューター規則 | リポジトリ全体の開発・検証規則 | `contributing/` |
 | プロジェクト記録 | 設計判断、ベンチマークのスナップショット、SDK 変更記録 | `design/`, `benchmarks/`, `changelog/` |
-| コンポーネント所有文書 | 単一コンポーネントと共に保守する詳細文書 | 例: `plugin/plugins/mcp_adapter/docs/` |
+| プラグイン用のエージェントガイド | プラグインガイドの要約版。新しいプラグインのプロジェクトすべてに入る | `.agent/skills/neko-plugin/`, `plugin/neko_plugin_cli/templates/agent_guides/` |
+| コンポーネント所有文書 | 単一コンポーネントと共に保守する詳細文書 | 例: `plugin/neko_plugin_cli/docs/` |
 
 [プロジェクト記録](/ja/records/)は根拠と背景を残す場所であり、現在のコード、テスト、承認済み issue の代わりではありません。
 
@@ -25,6 +26,21 @@ Project N.E.K.O. のドキュメントはプロダクト契約の一部です。
 - 将来の作業は承認済み issue または保守中のプロジェクトボードで管理する。
 
 コマンド一覧、provider 表、バージョン情報、roadmap の約束は複製せず、正本へリンクしてください。翻訳ページは意味を同期するもので、別仕様ではありません。
+
+## プラグインのドキュメント {#plugin-documentation}
+
+プラグインのドキュメントは、読み手に合わせて二組あります。
+
+- [`docs/plugins`](/ja/plugins/) は**プラグイン作者向けの正本**です。SDK、`plugin.toml`、CLI、実行環境の公開契約には、それぞれ担当ページがここにひとつあります。
+- エージェントキットは、コーディングエージェント向けの**要約版**です。`.agent/skills/neko-plugin/` のスキルと、テンプレートの `AGENTS.md.tmpl`、`CLAUDE.md.tmpl` からなります。`neko-plugin init` とプラグイン工房が、新しいプラグインごとにこれをコピーします。コピー先に N.E.K.O のソースはありません。
+
+ルール：
+
+1. プラグインの契約を変えるときは、同じ PR で両方を更新します。担当ページと、それを要約しているキットのファイルです。SDK の docstring、`neko-plugin check` の文言、ひな形のテンプレートも契約の一部です。
+2. キットだけに書かれた情報を作らないでください。先に担当ページに書き、それから短い版を足します。
+3. キットの各リファレンスには、要約元のページの名前を書きます。リポジトリのパスをそのまま書いてはいけません。使えるのは、GitHub のリンク、`<plugin_dir>`、`[checkout only]` と印を付けた節だけです。10 個の厳守ルールは、番号と見出しを変えないでください。`neko-plugin check` が番号で参照しています。
+4. キットを編集したら、`plugin/tests/unit/test_neko_plugin_agent_guides.py`、`test_neko_plugin_agent_error_texts.py`、`test_neko_plugin_cli_agent_kit.py` を実行します。キットの中身が実質的に変わったときは、`plugin/neko_plugin_cli/__init__.py` の `__version__` を上げてください。上げてはじめて、手元のコピーが古いことを `check` が作者に知らせます。
+5. ホストの内部事情は `docs/plugins` に書きません。`docs/design/` か、メンテナー向けのスキル `.agent/skills/plugin-host-pitfalls/` に書きます。
 
 ## ステータス表現
 

@@ -1,4 +1,100 @@
 {
+    "workNote": {
+        "stuckReserved": "Next time you type “I’m stuck” on its own here, I’ll show the next step in this bookmark once.",
+        "stuckCooling": "Next time you type “I’m stuck” on its own here, I’ll show the next step once. If it’s been less than a minute since my last hint, I’ll skip it and won’t send it later.",
+        "stuckCancelled": "Stuck reminder canceled.",
+        "needNext": "Save one step in your bookmark using the format “Next: Write tests”.",
+        "reserved": "I’ll add a bookmark reminder to this focus alert if you’re free.",
+        "needFocus": "Start a focus timer with an end alert in chat first.",
+        "cancelled": "The bookmark reminder is off. Your timer is unchanged.",
+        "return": "When you return, you can pick up from your bookmark.",
+        "textOnly": "Work bookmarks are text only. Remove the attachments first.",
+        "saved": "Bookmark saved for up to 8 hours. Leaving work mode or disconnecting clears it.",
+        "savedText": "Where you left off",
+        "next": "Your next step",
+        "compare": "Compare the inputs and settings of the passing and failing runs. Change just one thing and try again.",
+        "noClue": "Try “Next: Write tests” or compare two results with “Run A passed, run B failed”.",
+        "dismissed": "Hints are off for this bookmark. Save a new bookmark to ask again.",
+        "cooldown": "You just saw this hint. Try again in a minute or save an update.",
+        "empty": "No bookmark in this work session yet.",
+        "cleared": "Bookmark cleared. Messages already shown stay in chat.",
+        "confirmSave": "Save the text you just sent as a temporary work bookmark?",
+        "confirmReplace": "Replace the current bookmark with the text you just sent? The previous text will be cleared.",
+        "confirmClear": "Clear the current work bookmark and its reminders?",
+        "confirmRemind": "Remind you to check the bookmark when this focus session ends?",
+        "confirmCancel": "Cancel all reminders for this bookmark? Your focus timer will stay as it is.",
+        "confirmStuck": "Show the next step from this bookmark once when you next say you’re stuck?",
+        "confirmCancelStuck": "Cancel just the reminder for the next time you’re stuck?",
+        "confirmDismiss": "Turn off hints and reminders for this bookmark? The text will stay saved.",
+        "manual": "Nothing changed. To confirm, send the command below.",
+        "invalid": "Enter /neko bookmark save, a space and 1 to 400 characters.",
+        "unavailable": "Bookmark unavailable. Use work mode on the local controller with the focus timer feature enabled."
+    },
+    "companionSession": {
+        "intentConfirm": {
+            "stageAdopt": "Save stage {stage} as the goal for the current draft ({work})?",
+            "stageCancel": "Cancel the stage {stage} goal and its time budget for the current draft ({work})? Completed work will be kept.",
+            "budgetClear": "Remove the time limit on stage {stage} of the current draft ({work})? The goal will stay in place.",
+            "budgetSet": "Allocate {minutes} minutes from now for stage {stage} of the current draft ({work})? This replaces any remaining budget.",
+            "prefSet": "Set this character’s long-term preference for “{field}” to “{value}”? Related drafts may change.",
+            "prefClear": "Clear this character’s long-term preference for “{field}”? Related drafts may change.",
+            "nextClear": "Clear the next cover’s color setting? An unfinished cover may change color.",
+            "nextSet": "Use “{value}” for the next cover? This replaces any one-time choice and may recolor an unfinished cover.",
+            "coverAndTitle": "Use “{value}” for the next cover and “{style}” for all future cover titles? This replaces the previous settings.",
+            "disableHints": "Turn off unsolicited tips for this character in all future badminton matches?",
+            "resetHints": "Clear this character’s saved badminton tip preference and use the default in future matches?",
+            "bookSave": "Save the displayed “{game}” for this character? This replaces the game’s saved tutorial bookmark across all languages.",
+            "bookForget": "Delete this character’s “{game}” bookmark across all languages? The built-in tutorial will remain."
+        },
+        "studio": {
+            "palette": "Cover colors",
+            "cover_style": "Cover style",
+            "cover_title": "Cover titles",
+            "journal_style": "Story style",
+            "favorite": "Preferred activity",
+            "style": "Style",
+            "blue": "Blue",
+            "orange": "Orange",
+            "mint": "Mint green",
+            "gentle": "Gentle",
+            "playful": "Playful"
+        },
+        "gameHandbook": {
+            "source_badminton": "Badminton · Built-in tutorial",
+            "source_soccer": "Soccer · Built-in tutorial",
+            "interrupted": "Could not display the result of this game command. Check again in the current match.",
+            "hintNotSaved": "Could not save your hint preference for future matches. Please try again.",
+            "hintChoice": "Hint preference received. This match and future matches have separate settings.",
+            "saveHelp": "To keep this for later, say “Save this game tip”.",
+            "saved": "Saved. Next match, say “Show me your game notes” for the full text or “Hint from your game notes” for just the topic.",
+            "hint": "Charging",
+            "missing": "No matching tip is saved for this game.",
+            "needPage": "Say “Open the game handbook” and read the tip before saving it.",
+            "forgotten": "There is no longer a saved tip for this game.",
+            "unavailable": "The game handbook is unavailable right now."
+        },
+        "album": {
+            "title": "Her sketchbook",
+            "localCopy": "Local copy",
+            "cover": "Playlist cover",
+            "story": "Short story",
+            "draft": "In progress",
+            "finished": "Finished",
+            "enlarge": "Enlarge",
+            "collapse": "Collapse",
+            "pair": "Latest two (older → newer)",
+            "needPair": "I haven’t finished two works of this kind yet.",
+            "practice": "Completions include revisits.",
+            "revisit": "Revisiting edition {edition}",
+            "canAddTracks": "I can add a track list to the back cover now.",
+            "canAddEnding": "I can write an alternate ending for a story now.",
+            "anotherEnding": "Another ending"
+        },
+        "workTimer": {
+            "focusDone": "Focus time is up. Take a stretch.",
+            "restDone": "Break’s over. Ease back in when you’re ready."
+        }
+    },
     "ambientContext": {
         "ballad": "Around {bpm} BPM, with the gentle pulse of a slow ballad.",
         "dance": "Around {bpm} BPM, with a strong, regular dance-like beat.",
@@ -96,7 +192,7 @@
             "storageChanged": "The backend data directory changed. Reopen the avatar editor before saving."
         }
     },
-    "chatSync": {"setupNeedsSave":"Review {{name}}'s sync settings, then save the character again.","title":"Chat sync","close":"Close","pending":"Registered uploads waiting: {{originals}}; deletion operations: {{deletions}}.","working":"Working…","loginRequired":"Sign in to your community account, then try again.","unknownTime":"Original time unknown","userLabel":"You","profileConflict":"Profile versions need your choice","profileRenamePending":"Confirm character rename","profileLocal":"Local version","profileRemote":"Cloud version","profileUseLocal":"Upload this local version","profileUseRemote":"Use this cloud version","profileRenameConfirm":"Rename {{oldName}} to {{newName}} and use the complete cloud profile?","profileChanged":"The profile changed or sync is unavailable. Keep both versions and review again.","profileUploadConfirm":"Upload the saved profile for {{name}}?","profileUnsupported":"This profile contains fields that cannot be synced yet. The local save is retained.","profileSaveFailed":"Profile sync could not finish. The local save and both versions are retained.","profileName":"Name","profileNickname":"Nickname","profileSetting":"Original setting","profileStyle":"Speaking style","cloudImport":"From Cloud","cloudEmpty":"No cloud characters are available.","cloudProfileEmpty":"This cloud character has no published profile yet.","cloudCreate":"Create this character on this device","cloudExisting":"{{name}} already exists here. Its current sync setting is retained.","cloudCreated":"{{name}} was created and linked.","cloudNameConflict":"A local character already uses this name. Rename it first or cancel.","profileNeedsBinding":"Enable the sync switch in the character editor and save to bind this character.","writerRecoveryRequired":"Sync is paused while this installation is verified. Local chat remains available.","recoverWriter":"Verify and recover sync","recoveryChecked":"Verification complete. Enable the sync switch in the character editor and save to continue syncing the character and chat history.","recoveryCloudCopiesKept":"Earlier deletions on this device that can no longer reach the cloud: {{count}}. Any cloud copies of those messages are kept.","moreOptions":"More settings","newRoleSync":"Character profile and recent memory","newSyncFailed":"Character saved locally. Sync settings are not complete yet. Try again later.","syncChoiceSaved":"Character saved. Sync settings updated.","recoverWriterHelp":"About sync verification and recovery","recoverWriterTooltip":"Use this when a restored backup, copied sync data, or interrupted write leaves old sync records unverified. It checks the account, character binding, and cloud records to avoid duplicate uploads or restoring deleted chats. Normal use needs no action.","recoveryNotRequired":"No verification is needed right now.","errorDetail":"{{message}} Error code: {{code}}.","errorAccountMismatch":"The current cloud identity does not match this character’s saved owner. Check your community account. If you have used the same account throughout, the old binding needs investigation and repair; repeated retries cannot fix it. Local chats are retained.","errorWriterRecovery":"Old sync records still need verification. Open More settings and select Verify and recover sync. Once it succeeds, save the character again with sync enabled.","errorSessionChanged":"The login session changed during this operation. Confirm your current community account and retry.","errorSessionUnavailable":"The saved login could not be verified temporarily. Check your connection and retry. If it still fails, sign in again from the account page.","errorRecentWriteUnconfirmed":"Recent memory sync has stopped for this character because the last write could not be confirmed as complete. Chat and local memory are not affected.","errorRecentFileUnreadable":"This character's recent memory file is damaged and cannot be read, so recent memory sync is paused. It resumes automatically once the file can be read again.","errorNetwork":"The sync service could not be reached or the request timed out. Check your connection and retry. Local chats and pending work are retained.","errorRetryLater":"The sync service is rate limiting requests or waiting before a retry. Try again later; repeated clicks do not shorten the wait.","errorServiceRejected":"The sync service rejected the request. Try again later. If it keeps failing, report this error code so the service can be checked.","errorBindingChanged":"The character or sync binding changed. Reopen the character editor, check the character and sync switch, and save.","errorProfileChanged":"The saved character profile changed. Reopen the character editor, review the profile, and save the sync settings again.","errorUnknown":"Sync could not finish. Reopen More settings and retry. If it persists, report the steps that failed. Local chats and pending work are retained.","errorLongTermCapacity":"This long-term memory snapshot exceeds 20,000 entries and was not synced. All local memory is retained. A later memory update will trigger another attempt.","errorLongTermEvidenceCapacity":"The correction or confirmation records of long-term memory exceed 20,000 and this snapshot was not synced. All local memory is retained. Syncing resumes once the device that organizes memory trims the oldest records and its snapshot arrives here.","noticeLongTermEvidenceTrimmed":"Long-term memory held too many correction or confirmation records, so the oldest were removed automatically. No action is needed. This notice stays for 7 days.","errorLongTermPending":"Long-term memory is waiting: a cloud snapshot is still pending. Local memory and cloud evidence are retained. Uploads wait while existing retries continue.","errorArchiveSubject":"Long-term memory sync is paused: an older persona archive has no verifiable subject. Local records are retained. Restore a backup containing subject metadata or the original events, then retry.","errorUnavailable":"Sync is temporarily unavailable; the cause has not been confirmed. Retry later, and report this code if it persists. Local chats and pending work are retained.","errorInternal":"This sync item could not finish because of an internal error. Report the code and the steps that failed. Local chats and pending work are retained.","channelRecent":"Recent chats","channelLongTerm":"Long-term memory","channelProfile":"Character profile","channelModel":"Model","channelStatus":"{{channel}}: {{status}}","channelSuccess":"Last sync succeeded","channelWaiting":"Waiting for sync","channelError":"Needs attention","channelDisabled":"Sync is off","channelPaused":"Paused"},
+    "chatSync": {"setupNeedsSave":"Review {{name}}'s sync settings, then save the character again.","title":"Chat sync","close":"Close","pending":"Registered uploads waiting: {{originals}}; deletion operations: {{deletions}}.","working":"Working…","loginRequired":"Sign in to your community account, then try again.","unknownTime":"Original time unknown","userLabel":"You","profileConflict":"Profile versions need your choice","profileRenamePending":"Confirm character rename","profileLocal":"Local version","profileRemote":"Cloud version","profileUseLocal":"Upload this local version","profileUseRemote":"Use this cloud version","profileRenameConfirm":"Rename {{oldName}} to {{newName}} and use the complete cloud profile?","profileChanged":"The profile changed or sync is unavailable. Keep both versions and review again.","profileUploadConfirm":"Upload the saved profile for {{name}}?","profileUnsupported":"This profile contains fields that cannot be synced yet. The local save is retained.","profileSaveFailed":"Profile sync could not finish. The local save and both versions are retained.","profileName":"Name","profileNickname":"Nickname","profileSetting":"Original setting","profileStyle":"Speaking style","cloudImport":"From Cloud","cloudEmpty":"No cloud characters are available.","cloudProfileEmpty":"This cloud character has no published profile yet.","cloudCreate":"Create this character on this device","cloudExisting":"{{name}} already exists here. Its current sync setting is retained.","cloudCreated":"{{name}} was created and linked.","cloudNameConflict":"A local character already uses this name. Rename it first or cancel.","profileNeedsBinding":"Enable the sync switch in the character editor and save to bind this character.","writerRecoveryRequired":"Sync is paused while this installation is verified. Local chat remains available.","recoverWriter":"Verify and recover sync","recoveryChecked":"Verification complete. Enable the sync switch in the character editor and save to continue syncing the character and chat history.","recoveryCloudCopiesKept":"Earlier deletions on this device that can no longer reach the cloud: {{count}}. Any cloud copies of those messages are kept.","moreOptions":"More settings","newRoleSync":"Character profile and recent memory","newSyncFailed":"Character saved locally. Sync settings are not complete yet. Try again later.","syncChoiceSaved":"Character saved. Sync settings updated.","recoverWriterHelp":"About sync verification and recovery","recoverWriterTooltip":"Use this when a restored backup, copied sync data, or interrupted write leaves old sync records unverified. It checks the account, character binding, and cloud records to avoid duplicate uploads or restoring deleted chats. Normal use needs no action.","recoveryNotRequired":"No verification is needed right now.","errorDetail":"{{message}} Error code: {{code}}.","errorAccountMismatch":"The current cloud identity does not match this character’s saved owner. Check your community account. If you have used the same account throughout, the old binding needs investigation and repair; repeated retries cannot fix it. Local chats are retained.","errorWriterRecovery":"Old sync records still need verification. Open More settings and select Verify and recover sync. Once it succeeds, save the character again with sync enabled.","errorSessionChanged":"The login session changed during this operation. Confirm your current community account and retry.","errorSessionUnavailable":"The saved login could not be verified temporarily. Check your connection and retry. If it still fails, sign in again from the account page.","errorRecentWriteUnconfirmed":"Recent memory sync has stopped for this character because the last write could not be confirmed as complete. Chat and local memory are not affected.","errorRecentFileUnreadable":"This character's recent memory file is damaged and cannot be read, so recent memory sync is paused. It resumes automatically once the file can be read again.","errorNetwork":"The sync service could not be reached or the request timed out. Check your connection and retry. Local chats and pending work are retained.","errorRetryLater":"The sync service is rate limiting requests or waiting before a retry. Try again later; repeated clicks do not shorten the wait.","errorServiceRejected":"The sync service rejected the request. Try again later. If it keeps failing, report this error code so the service can be checked.","errorBindingChanged":"The character or sync binding changed. Reopen the character editor, check the character and sync switch, and save.","errorProfileChanged":"The saved character profile changed. Reopen the character editor, review the profile, and save the sync settings again.","errorUnknown":"Sync could not finish. Reopen More settings and retry. If it persists, report the steps that failed. Local chats and pending work are retained.","errorLongTermCapacity":"This long-term memory snapshot exceeds 20,000 entries and was not synced. All local memory is retained. A later memory update will trigger another attempt.","errorLongTermEvidenceCapacity":"The correction or confirmation records of long-term memory exceed 20,000 and this snapshot was not synced. All local memory is retained. Syncing resumes once the device that organizes memory trims the oldest records and its snapshot arrives here.","noticeLongTermEvidenceTrimmed":"Long-term memory held too many correction or confirmation records, so the oldest were removed automatically. No action is needed. This notice stays for 7 days.","errorLongTermPending":"Long-term memory is waiting: a cloud snapshot is still pending. Local memory and cloud evidence are retained. Uploads wait while existing retries continue.","errorArchiveSubject":"Long-term memory sync is paused: an older persona archive has no verifiable subject. Local records are retained. Restore a backup containing subject metadata or the original events, then retry.","errorUnavailable":"Sync is temporarily unavailable; the cause has not been confirmed. Retry later, and report this code if it persists. Local chats and pending work are retained.","errorInternal":"This sync item could not finish because of an internal error. Report the code and the steps that failed. Local chats and pending work are retained.","channelRecent":"Recent chats","channelLongTerm":"Long-term memory","channelProfile":"Character profile","channelModel":"Model","channelStatus":"{{channel}}: {{status}}","channelSuccess":"Last sync succeeded","channelWaiting":"Waiting for sync","channelError":"Needs attention","channelDisabled":"Sync is off","channelPaused":"Paused","cloudDeleteRole":"Delete from cloud","cloudDeleteConfirmTitle":"Delete cloud character?","cloudDeleteConfirmMessage":"Permanently delete the cloud character \"{{name}}\" and all of its cloud chats and memories? Any other device still linked to this character will also permanently delete its local copy, chats, and memories (including unsynced data) on the next sync. This action cannot be undone.","cloudDeleteConfirmAction":"Delete permanently","cloudDeleted":"Permanently deleted “{{name}}” from the cloud.","cloudDeleteFailed":"Cloud deletion did not complete. Please try again later.","cloudDeleteBoundForbidden":"This cloud character is still linked to a local character on this device. Delete the local character first before deleting it from the cloud.","cloudRoleLocallyDeleted":"{{name}} (Deleted on this device)","cloudLocallyDeletedHint":"This character was deleted on this device, while its cloud copy is still kept. You can import it again below or delete it permanently from the cloud."},
     "instanceAccess": {"title":"Connect to NEKO","description":"Enter the instance access key supplied by the server owner. This device will remember the connection for 30 days.","key":"Instance access key","keyHelp":"If the desktop app on the computer running N.E.K.O. has a Remote access setting, open Settings → Advanced → Remote access from its system tray and select Copy key.","connect":"Connect","failed":"Connection denied. Check the key and try again.","httpsRequired":"Use HTTPS or a trusted HTTPS tunnel to connect securely.","insecureWarning":"This connection is not encrypted (HTTP). Anyone on the same network path could see the key and session. Use HTTPS when you can."},
     "common": {
         "load": "Load",
@@ -219,10 +315,7 @@
         "tagsPreview": "Tags",
         "notesPreview": "Notes",
         "selectCharaToPreview": "Please select a character to preview",
-        "coverBgBottom": "Background Base Layer",
         "characterCardCover": "Character Card Cover",
-        "coverBgTop": "Background Top Layer",
-        "selectCharacterForCover": "Select a character to view the cover",
         "characterModelNotSet": "Character model not set",
         "selectCharacterCard": "Please select a character card",
         "characterCardNotFound": "Character card data not found",
@@ -294,6 +387,7 @@
         "unsubscribeLocalConfigCleanupFailed": "Failed to clean up local character configuration. The Steam unsubscribe request was cancelled; please resolve the issue and retry.",
         "unsubscribeSteamRequestFailed": "Failed to send Steam unsubscribe request: {{error}}",
         "unsubscribeCleanupDetail": "Cleaned {{characterCount}} character card(s) ({{characters}}); deleted {{memoryPathCount}} memory path(s)",
+        "unsubscribeKeptCharacters": "{{characters}} and their memories were kept. To delete both, open “Cards”, click the character’s “Delete Card” button (trash icon), then confirm.",
         "unsubscribeNoAssociation": "No character associated with this subscription. Only the subscription folder was removed; clean up any leftover memory manually.",
         "unsubscribeCleanupErrors": "{{count}} error(s) during cleanup. First: {{stage}} -> {{error}}",
         "validatingFolderPath": "Validating folder: {{path}}",
@@ -308,6 +402,7 @@
         "characterCardAlreadyExistsMessage": "Character card already exists: {{names}}",
         "workshopCharacterAdded": "Character card added: {{names}}",
         "workshopCharacterNotFound": "No character card was found in this subscription. Make sure the content has finished downloading.",
+        "workshopMemoryConflict": "Could not add {{names}}. A character with the same name may still have saved memories. Check and back up those files before clearing them, then try again.",
         "workshopCharacterAddFailed": "Failed to add character card: {{error}}",
         "configurePath": "Configure Path",
         "localModPathConfig": "Local Mod Path Configuration",
@@ -585,7 +680,6 @@
         "noCharacterCardSelectedForEdit": "No character card selected for editing",
         "scanModelsFailed": "Failed to scan models: {{error}}",
         "loadVoiceListFailed": "Failed to load voice list: {{error}}",
-        "getLanlanNameFailed": "Failed to get lanlan_name: {{error}}",
         "clearLive2DPreviewFailed": "Failed to clear Live2D preview: {{error}}",
         "failedToLoadLive2DModelByName": "Failed to load Live2D model by name: {{error}}",
         "invalidFilesDataObject": "Invalid filesData object: {{filesData}}",
@@ -666,51 +760,55 @@
         "noAudioTrack": "No available audio track",
         "cameraStreamFailed": "Failed to get camera stream",
         "characterConfigFailed": "Failed to get character configuration",
-        "API_ARREARS": "💥 API account in arrears. Please top up your balance.",
-        "API_QUOTA_TIME": "💥 Free API quota exhausted. Please try again later or switch to another API.",
-        "API_ACCESS_DENIED": "💥 The free service denied access from your current network. Automatic reconnection has stopped.",
-        "API_RATE_LIMIT": "💥 Too many requests (429) or quota limit reached. Please try again later.",
-        "API_POLICY_VIOLATION": "🛡️ This reply was blocked by the upstream AI provider's safety filter / content moderation (not a N.E.K.O. malfunction). Try rephrasing, retrying, or switching models/routes.",
-        "API_POLICY_VIOLATION_PARTIAL": "🛡️ The rest of this reply was cut off by the upstream AI provider's safety filter / content moderation (not a N.E.K.O. malfunction). Try rephrasing, retrying, or switching models/routes.",
-        "API_1008_FALLBACK": "💥 Connection disconnected (1008): {{msg}}",
-        "API_IDLE_TIMEOUT": "💥 Voice connection closed due to inactivity, auto-reconnecting...",
+        "API_ARREARS": "API account in arrears. Please top up your balance.",
+        "API_QUOTA_TIME": "Free API quota exhausted. Please try again later or switch to another API.",
+        "API_ACCESS_DENIED": "The free service denied access from your current network. Automatic reconnection has stopped.",
+        "API_RATE_LIMIT": "Too many requests (429) or quota limit reached. Please try again later.",
+        "API_POLICY_VIOLATION": "This reply was blocked by the upstream AI provider's safety filter / content moderation (not a N.E.K.O. malfunction). Try rephrasing, retrying, or switching models/routes.",
+        "API_POLICY_VIOLATION_PARTIAL": "The rest of this reply was cut off by the upstream AI provider's safety filter / content moderation (not a N.E.K.O. malfunction). Try rephrasing, retrying, or switching models/routes.",
+        "API_1008_FALLBACK": "Connection disconnected (1008): {{msg}}",
+        "API_IDLE_TIMEOUT": "Voice connection closed due to inactivity, auto-reconnecting...",
         "FREE_API_AUTO_CLOSE_VOICE": "Free API voice session closed after a long idle period",
-        "API_UNKNOWN_ERROR": "💥 API error: {{msg}}",
-        "MEMORY_SERVER_NOT_RUNNING": "🧠 Memory server not started! Please run memory_server.py first.",
-        "MEMORY_SERVER_CRASHED": "🧠 Memory server (port {{port}}) has crashed. Please restart memory_server.py.",
-        "MEMORY_SERVER_COOLDOWN": "🧠 Memory service is recovering, please wait {{wait_time}}s",
-        "CONNECTION_REFUSED": "💥 Server connection refused. Please check your API Key and network connection.",
+        "API_UNKNOWN_ERROR": "API error: {{msg}}",
+        "MEMORY_SERVER_NOT_RUNNING": "Memory server not started! Please run memory_server.py first.",
+        "MEMORY_SERVER_CRASHED": "Memory server (port {{port}}) has crashed. Please restart memory_server.py.",
+        "MEMORY_SERVER_COOLDOWN": "Memory service is recovering, please wait {{wait_time}}s",
+        "CONNECTION_REFUSED": "Server connection refused. Please check your API Key and network connection.",
         "API_KEY_REJECTED": "The provided API Key is invalid. Please check your current API settings.",
-        "API_RATE_LIMIT_SESSION": "💥 API request rate too high, please try again later.",
-        "LLM_CONNECTION_FAILED": "💥 LLM API connection failed. Please check your network connection and API configuration.",
-        "CONNECTION_CLOSED_ABNORMAL": "💥 Connection closed abnormally: {{error}}",
-        "AGENT_QUOTA_EXCEEDED": "💥 Today's free NekoPower model quota has been used up. Please try again tomorrow.",
-        "SESSION_START_CRITICAL": "⛔ Session failed to start {{count}} times in a row. Auto-retry stopped. Please check your network and API configuration, then refresh the page.",
-        "SESSION_START_FAILED": "💥 Session start failed: {{error}} (failed {{count}} times)",
-        "INTERNAL_UPDATE_FAILED": "💥 Internal update switch failed: {{error}}",
+        "API_RATE_LIMIT_SESSION": "API request rate too high, please try again later.",
+        "LLM_CONNECTION_FAILED": "LLM API connection failed. Please check your network connection and API configuration.",
+        "CONNECTION_CLOSED_ABNORMAL": "Connection closed abnormally: {{error}}",
+        "AGENT_QUOTA_EXCEEDED": "Today's free NekoPower model quota has been used up. Please try again tomorrow.",
+        "SESSION_START_CRITICAL": "Session failed to start {{count}} times in a row. Auto-retry stopped. Please check your network and API configuration, then refresh the page.",
+        "SESSION_START_FAILED": "Session start failed: {{error}} (failed {{count}} times)",
+        "INTERNAL_UPDATE_FAILED": "Internal update switch failed: {{error}}",
         "CHARACTER_DISCONNECTED": "{{name}} disconnected, restarting soon!",
         "CHARACTER_LEFT": "{{name}} has left.",
-        "ERROR_1011_MIC_CHECK": "💥 Note: Error 1011 detected. This indicates an API server anomaly. Please first check if your microphone is working.",
-        "ERROR_1007_ARREARS": "💥 Note: Error 1007 detected. This is most likely caused by insufficient balance.",
-        "IMAGE_BLOCKED": "⚠️ Image content blocked by review system. Please try a different image or content.",
-        "TURN_IMAGES_TRIMMED": "⚠️ Too many images in this message, so some were shrunk or left out ({{original_count}} → {{final_count}} sent).",
-        "SERVER_BUSY_THROTTLE": "⚠️ Server busy, automatically adjusting send rate...",
+        "ERROR_1011_MIC_CHECK": "Note: Error 1011 detected. This indicates an API server anomaly. Please first check if your microphone is working.",
+        "ERROR_1007_ARREARS": "Note: Error 1007 detected. This is most likely caused by insufficient balance.",
+        "IMAGE_BLOCKED": "Image content blocked by review system. Please try a different image or content.",
+        "TURN_IMAGES_TRIMMED": "Too many images in this message, so some were shrunk or left out ({{original_count}} → {{final_count}} sent).",
+        "GEMINI_DUPLEX_TOOLS_DEFERRED": "New NekoPower tools will be available the next time you wake me or restart voice chat.",
+        "GEMINI_DUPLEX_SCREEN_RESUME_FAILED": "Screen sharing could not resume. Your microphone is still on.",
+        "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED": "Gemini Live Duplex needs native voice input. Turn off independent ASR and clear the speech recognition slot, or switch to another voice model.",
+        "LIVE_PLAINTEXT_CONNECTION": "GPT-Live is using unencrypted ws://. Your API key, audio and query results may be exposed. Use wss:// when possible.",
+        "SERVER_BUSY_THROTTLE": "Server busy, automatically adjusting send rate...",
         "ASR_INGRESS_BACKPRESSURE": "Voice processing is busy. Please say that again.",
-        "ASR_MULTIMODAL_TURN_FAILED": "⚠️ Couldn't send that voice message together with its images. Please say it again.",
-        "LEGACY_VISION_DEPRECATED": "⚠️ Your separately configured vision model {{vision_model}} is still in use. Separate vision models are no longer supported and will be removed in the release; images will then go to the chat model. Please switch the chat model to one that can read images in API settings.",
-        "CHAT_MODEL_IMAGE_UNSUPPORTED": "⚠️ The current chat model can't read images, so this message wasn't sent. Please switch the chat model to one that can read images in API settings.",
-        "CHAT_MODEL_IMAGE_SKIPPED": "⚠️ The current chat model can't read images, so only your text was sent. Please switch the chat model to one that can read images in API settings.",
-        "RESPONSE_TIMEOUT": "💥 Connection timeout (Response timeout), voice conversation interrupted.",
-        "CONNECTION_TIMEOUT": "💥 Connection timeout. Please check your network connection.",
+        "ASR_MULTIMODAL_TURN_FAILED": "Couldn't send that voice message together with its images. Please say it again.",
+        "LEGACY_VISION_DEPRECATED": "Your separately configured vision model {{vision_model}} is still in use. Separate vision models are no longer supported and will be removed in the release; images will then go to the chat model. Please switch the chat model to one that can read images in API settings.",
+        "CHAT_MODEL_IMAGE_UNSUPPORTED": "The current chat model can't read images, so this message wasn't sent. Please switch the chat model to one that can read images in API settings.",
+        "CHAT_MODEL_IMAGE_SKIPPED": "The current chat model can't read images, so only your text was sent. Please switch the chat model to one that can read images in API settings.",
+        "RESPONSE_TIMEOUT": "Connection timeout (Response timeout), voice conversation interrupted.",
+        "CONNECTION_TIMEOUT": "Connection timeout. Please check your network connection.",
         "RESPONSE_TOO_LONG": "Response too long, output discarded (you can increase TEXT_GUARD_MAX_LENGTH in settings)",
         "INPUT_TOO_LONG": "Input too long, please shorten and retry",
         "RESPONSE_INVALID": "AI response did not meet requirements, output discarded",
-        "NO_USER_MESSAGE": "⚠️ No user message in conversation history, cannot generate response",
-        "LLM_RETRY": "⚠️ LLM {{error_type}}, retrying ({{attempt}}/{{max_retries}})...",
-        "LLM_UPSTREAM_ERROR": "⚠️ Sorry Nya~, upstream AI provider internal error, retrying automatically...",
-        "LLM_CONNECTION_EXHAUSTED": "💥 LLM connection failed ({{error_type}}), exhausted {{max_retries}} retries: {{error}}",
-        "TEXT_GEN_ERROR": "💥 Text generation error: {{error_type}}: {{error}}",
-        "LLM_NO_RESPONSE": "💥 LLM returned no response. Please check your API connection and configuration.",
+        "NO_USER_MESSAGE": "No user message in conversation history, cannot generate response",
+        "LLM_RETRY": "LLM {{error_type}}, retrying ({{attempt}}/{{max_retries}})...",
+        "LLM_UPSTREAM_ERROR": "Sorry Nya~, upstream AI provider internal error, retrying automatically...",
+        "LLM_CONNECTION_EXHAUSTED": "LLM connection failed ({{error_type}}), exhausted {{max_retries}} retries: {{error}}",
+        "TEXT_GEN_ERROR": "Text generation error: {{error_type}}: {{error}}",
+        "LLM_NO_RESPONSE": "LLM returned no response. Please check your API connection and configuration.",
         "CHARACTER_SWITCHING_TERMINAL": "{{name}} is heading to another terminal...",
         "RELOAD_PAGE": "Settings updated, page will refresh shortly",
         "RELOAD_PAGE_VOICE": "Voice updated, page will refresh shortly",
@@ -729,8 +827,8 @@
         "AGENT_CU_CAPABILITY_LOST": "Computer Use unavailable: $t(agent.precheck.{{reason_code}})",
         "TTS_CONNECTION_FAILED": "TTS service connection failed: {{msg}}",
         "UPSTREAM_SERVER_BUSY": "Sorry, the upstream server is busy. Please try again later~",
-        "TTS_RECONNECTING": "🔄 TTS service is reconnecting, please wait...",
-        "TTS_WATERMARK_DETECTED": "⚠️ CogTTS audio watermark (beep) detected. To disable the watermark, go to the Zhipu console and configure it manually.",
+        "TTS_RECONNECTING": "TTS service is reconnecting, please wait...",
+        "TTS_WATERMARK_DETECTED": "CogTTS audio watermark (beep) detected. To disable the watermark, go to the Zhipu console and configure it manually.",
         "TTS_CUSTOM_URL_NOT_CONFIGURED": "GPT-SoVITS API URL not configured. Please enable and configure custom TTS in API settings.",
         "TTS_CUSTOM_URL_LOCALHOST_ONLY": "GPT-SoVITS API URL must be localhost",
         "TTS_AUDIO_API_KEY_MISSING": "API key for the selected voice provider is not configured. Please add it in API settings.",
@@ -755,9 +853,9 @@
         "MEMORY_WRITE_FAILED": "The conversation could not be saved to memory.",
         "MEMORY_WRITE_PENDING": "This conversation is in memory only. It will be saved to disk on the next successful write.",
         "MEMORY_WRITE_UNKNOWN": "Could not confirm whether the conversation was saved. To avoid duplicates, it will not be sent again.",
-        "MEMORY_SUMMARY_CONFIG_ERROR": "⚠️ Background memory summary failed due to an API key, quota, or model configuration error. Please check your memory model settings.",
-        "MEMORY_SUMMARY_FAILED_REPEATEDLY": "⚠️ Background memory summary has failed repeatedly. Older messages are kept uncompressed and summarization will retry on new conversation or after updating memory model settings.",
-        "MEMORY_SUMMARY_HARD_CAP_TRIMMED": "⚠️ Background memory summary failed and recent history reached the safety limit, so the oldest uncompressed messages were trimmed. Please check your memory model settings.",
+        "MEMORY_SUMMARY_CONFIG_ERROR": "Background memory summary failed due to an API key, quota, or model configuration error. Please check your memory model settings.",
+        "MEMORY_SUMMARY_FAILED_REPEATEDLY": "Background memory summary has failed repeatedly. Older messages are kept uncompressed and summarization will retry on new conversation or after updating memory model settings.",
+        "MEMORY_SUMMARY_HARD_CAP_TRIMMED": "Background memory summary failed and recent history reached the safety limit, so the oldest uncompressed messages were trimmed. Please check your memory model settings.",
         "MINIMAX_API_KEY_MISSING": "MiniMax API Key is not configured. Please add it in settings first.",
         "INVALID_JSON": "Invalid request data.",
         "ELEVENLABS_API_KEY_MISSING": "ElevenLabs API Key is not configured. Please add it in settings first.",
@@ -831,7 +929,32 @@
             "anti_slack": "Let’s focus for a little while."
         }
     },
+    "browserPairing": {
+        "title": "Pair browser extension",
+        "intro": "Use the button below to generate a code. You only need to pair this browser once.",
+        "begin": "Generate pairing code",
+        "instructions": "Within 5 minutes, paste the code into the N.E.K.O. Watch Together extension and select “Pair”. Wait for the extension to confirm pairing before returning to chat. Don’t share the code.",
+        "code": "Pairing code",
+        "copy": "Copy code",
+        "copied": "Copied",
+        "manualCopy": "Select the code and copy it manually.",
+        "paired": "Paired on this device. Wait for the extension to confirm pairing before typing /neko watch in chat to invite this character.",
+        "forget": "Unpair",
+        "confirmForget": "Unpairing stops sharing. You’ll need to pair again next time you watch together.",
+        "forgetFailed": "Couldn’t clear the old pairing. Select “Unpair” again or the old pairing may return after a restart.",
+        "changed": "Pairing changed. Refresh the status before deciding whether to unpair.",
+        "refresh": "Refresh status",
+        "expired": "This code has expired. Generate a new one.",
+        "error": "Couldn’t pair. Check that this window is connected and accepts input, then try again.",
+        "disabled": "Enable browser co-watching and set the extension ID first.",
+        "cancel": "Cancel",
+        "close": "Close",
+        "connecting": "Checking pairing status…"
+    },
     "chat": {
+        "noCompletedJournal": "She hasn’t finished a story yet.",
+        "noCompletedCover": "She hasn’t finished a playlist cover yet.",
+        "workReadUnavailable": "Couldn’t open the work. Please try again shortly.",
         "audioMessageRecord": "Record a voice message",
         "audioMessageStop": "Stop and send",
         "audioHistoryMessage": "Voice message",
@@ -935,6 +1058,8 @@
         "avatarPreviewRefreshing": "Refreshing current avatar...",
         "avatarPreviewGenerating": "Generating current avatar...",
         "avatarPreviewFailed": "Failed to generate avatar",
+        "avatarPreviewCropSourceTooLarge": "The original image is too large for manual cropping.",
+        "avatarPreviewCropSourceUnavailable": "The original image is unavailable, so you can’t crop it manually.",
         "avatarCropperTitle": "Adjust avatar crop area",
         "avatarPreviewCropping": "Please adjust the crop area",
         "avatarCropRetake": "Retake photo",
@@ -949,7 +1074,7 @@
         "avatarCropZoomOut": "Zoom out",
         "avatarCropCancel": "Cancel",
         "avatarCropSave": "Save",
-        "emptyState": "Messages will appear here after the chat feed is connected.",
+        "emptyState": "Start chatting with me now!",
         "companionEmptyState": "(I'm right here with you.)",
         "messageStreaming": "Generating",
         "messageFailed": "Send failed",
@@ -971,6 +1096,7 @@
         "cardPreviewLabel": "[Card]",
         "copyCode": "Copy",
         "codeCopied": "Copied",
+        "writtenInChat": "It's in the chat",
         "ballBadgeWaitingCount": "{{count}} waiting for reply",
         "ballBadgeFailedCount": "{{count}} failed",
         "ballBadgeRunningCount": "{{count}} familiar(s) running",
@@ -1525,8 +1651,8 @@
         "asrSlotCustom": "Custom endpoint",
         "voiceRecognitionNativeCoreHint": "Not used on the free line",
         "voiceRecognitionUnavailable": "Independent speech recognition is unavailable. Voice input has stopped for this session",
-        "voiceRecognitionStatusReady": "● Running normally",
-        "voiceRecognitionSettingsPending": "◐ Settings take effect in the next voice session",
+        "voiceRecognitionStatusReady": "Running normally",
+        "voiceRecognitionSettingsPending": "Settings take effect in the next voice session",
         "voiceResourceOptimization": "Smart Resource Optimization",
         "voiceResourceOptimizationHintOn": "Reduces connections and audio uploads while idle",
         "voiceResourceOptimizationHintOff": "Always connected; uses more data",
@@ -1578,6 +1704,7 @@
       "instructions": "After signing in, tick the features that should use ChatGPT below, choose their models and switch on “Use this subscription”. Core API, TTS and ASR are not affected.",
       "usage": "ChatGPT usage and permissions",
       "managed": "Managed by ChatGPT sign-in",
+      "activeMark": "in use",
       "noAccount": "No saved account",
       "pending": "Complete sign-in in your browser.",
       "expired": "Sign-in timed out. Please try again.",
@@ -1603,7 +1730,7 @@
       "panelOnlySlotHint": "This feature was set to {{provider}}, which is now set up under Subscriptions & plans. The choice is kept here and requests still go to {{provider}}. Tick this feature under Subscriptions & plans, then pick something else here.",
       "keyLabel": "{{plan}} key",
       "keySaved": "Key saved (enter a new one to replace it)",
-      "keyFromGeneral": "Using the matching key already entered on this page",
+      "keyFromGeneral": "Using the matching key from this page",
       "keyPlaceholder": "Paste the subscription key{{prefix}}",
       "region": "Region",
       "plans": {
@@ -1778,8 +1905,8 @@
                 "poke": "To switch lines, tap a card below"
             }
         },
-        "pluginApiSettings": "Plugin API settings ↗",
-        "settingsTitle": "API Key Settings - Project Lanlan",
+        "pluginApiSettings": "Plugin API settings",
+        "settingsTitle": "API Key Settings - Project N.E.K.O.",
         "quickStart": "Quick Start",
         "openExternalLinkFailed": "Could not open the link in your default browser.",
         "freeVersion": "Free Version",
@@ -1913,7 +2040,7 @@
         "keyBookTitle": "API Key Book",
         "keyBookDescription": "Manage all your API Keys in one place. Switching the Voice Model Provider or General Model Provider reads and saves keys here automatically. API keys for cloud voice cloning and voice import are also stored here.",
         "keyBookKeyPlaceholder": "Enter API Key",
-        "keyAutoFilledFromKeyBook": "Key auto-filled from API Key Book. Configure it there.",
+        "keyAutoFilledFromKeyBook": "Set it in the Key Book",
         "goToKeyBook": "Go to Key Book",
         "providerLabel": "Provider",
         "providerSelectPlaceholder": "Select a provider",
@@ -1935,7 +2062,7 @@
         "apiProtocolMigrationNoticePlan": "This slot used to be treated as {{provider}} because of its address. To keep {{provider}}'s own settings, set up {{provider}} under Subscriptions & plans.",
         "apiProtocolMigrationDismiss": "Got it",
         "apiProtocolHint": "If you use a provider's official URL, pick that provider in the provider list instead; \"Custom API\" is only for relays, self-hosted services and local inference engines",
-        "keyAutoFilledFromModel": "Key follows the selected model configuration",
+        "keyAutoFilledFromModel": "Uses the selected model's key",
         "keyBook": {
             "qwen": "Alibaba Bailian",
             "qwen_intl": "Alibaba Intl",
@@ -1968,12 +2095,12 @@
             "nodecode": "Nodecode",
             "vllm_omni": "vLLM-Omni"
         },
-        "freeVersionNoApiKey": "Free version does not require API Key",
+        "freeVersionNoApiKey": "Free version: no API Key needed",
         "pleaseEnterApiKey": "Please enter your API Key",
         "coreApiKeyPlaceholder": "Enter your API Key",
         "baseUrlExamplePlaceholder": "e.g., https://api.openai.com/v1",
         "modelExamplePlaceholder": "e.g., gpt-6-luna, qwen3.8-flash, glm-5.3-flash",
-        "conversationApiKeyPlaceholder": "Optional, can be empty for local providers",
+        "conversationApiKeyPlaceholder": "Optional for local providers",
         "realtimeWsUrlExamplePlaceholder": "e.g., wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
         "realtimeModelExamplePlaceholder": "e.g., qwen-realtime-plus",
         "ttsBaseUrlExamplePlaceholder": "e.g., https://dashscope.aliyuncs.com/api/v1/services/aigc/tts/chat",
@@ -2013,13 +2140,13 @@
         "agentApiConfigTitle": "Familiar Model (general)",
         "agentSmallApiConfigTitle": "Familiar Model (small)",
         "agentAdvancedApiConfigTitle": "Familiar Model (advanced)",
-        "summaryModelApiKeyPlaceholder": "Optional, can be empty for local providers",
-        "gameMainModelApiKeyPlaceholder": "Optional, can be empty for local providers",
-        "gameSummaryModelApiKeyPlaceholder": "Optional, can be empty for local providers",
-        "emotionModelApiKeyPlaceholder": "Optional, can be empty for local providers",
-        "decisionModelApiKeyPlaceholder": "Optional, can be empty for local providers",
-        "omniModelApiKeyPlaceholder": "Optional, can be empty for local providers",
-        "ttsModelApiKeyPlaceholder": "Optional, can be empty for local providers",
+        "summaryModelApiKeyPlaceholder": "Optional for local providers",
+        "gameMainModelApiKeyPlaceholder": "Optional for local providers",
+        "gameSummaryModelApiKeyPlaceholder": "Optional for local providers",
+        "emotionModelApiKeyPlaceholder": "Optional for local providers",
+        "decisionModelApiKeyPlaceholder": "Optional for local providers",
+        "omniModelApiKeyPlaceholder": "Optional for local providers",
+        "ttsModelApiKeyPlaceholder": "Optional for local providers",
         "ttsVoiceId": "Voice ID",
         "ttsProtocolHintOpenAI": "OpenAI-compatible: HTTP(S) POST /v1/audio/speech with complete text input and a streamed audio response.",
         "ttsProtocolHintVllmOmni": "vLLM-Omni: WS(S) /v1/audio/speech/stream with bidirectional text and audio streaming.",
@@ -2051,9 +2178,9 @@
         "enableCustomApiNote": "When on, features you set below override the matching settings from the Voice Model Provider and General Model Provider",
         "clearCustomApi": "Clear per-feature models",
         "clearCustomApiConfirm": "Clear all per-feature models? This removes every API Key, model ID, and URL entered here, and unchecks GPT-SoVITS.",
-        "clearCustomApiConfirmTitle": "⚠️ Confirm Clear",
+        "clearCustomApiConfirmTitle": "Confirm Clear",
         "clearCustomApiConfirmBtn": "Confirm Clear",
-        "clearCustomApiSaveHint": "⚠ This only clears the configuration on the page. You still need to click \"Save Settings\" to apply the changes.",
+        "clearCustomApiSaveHint": "This only clears the configuration on the page. You still need to click \"Save Settings\" to apply the changes.",
         "clearCustomApiSuccess": "Per-feature models cleared. Click \"Save Settings\" to keep the change.",
         "loadProvidersFailed": "Failed to load API provider options, please refresh the page and try again",
         "saveFailed": "Save failed: {{error}}",
@@ -2103,7 +2230,7 @@
         "bailianWorkspaceIdInvalid": "Invalid Bailian API Host: paste the API Host from the console (like ws-xxxx.ap-southeast-1.maas.aliyuncs.com) or only the workspace ID",
         "bailianWorkspaceConsoleLink": "Open the Workspace page",
         "bailianWorkspaceRegionUnsupported": "This API Host's region ({{region}}) has no decision model, so decisions use a chat model",
-        "mimoApiKeyLockedByTokenPlan": "MiMo Token Plan is enabled; this key is not used"
+        "mimoApiKeyLockedByTokenPlan": "Not used: MiMo Token Plan is on"
     },
     "live2d": {
         "manager": "Live2D Model Manager",
@@ -2114,7 +2241,7 @@
         "pleaseSelectExpression": "Please select an expression first",
         "selectMotion": "Animation",
         "selectExpression": "Expression",
-        "selectPersistentExpression": "Persist. Expr.",
+        "selectPersistentExpression": "Persistent Expression",
         "noMotion": "No Motion",
         "noExpression": "No Expression",
         "noMotionFiles": "No motion files",
@@ -2303,7 +2430,7 @@
             "title": "VRM Expression Settings:",
             "loadModelFirst": "Visible after loading model",
             "selectExpression": "Expression",
-            "noExpressions": "No expressions available",
+            "noExpressions": "No expressions",
             "selectFirst": "Please select an expression first",
             "playing": "Playing expression: {{name}}",
             "reset": "Reset expression",
@@ -2322,7 +2449,6 @@
         "loadError": "Error: {{error}}",
         "parameterEditor": {
             "title": "Face Edit",
-            "backToMain": "← Back to L2D Settings",
             "backToL2DManager": "Back",
             "selectModel": "Select Model",
             "loading": "Loading...",
@@ -2587,7 +2713,7 @@
             "step1": "Open the Volcengine Doubao Speech console and enable “Voice Cloning”.",
             "step2": "Create a cloned voice there and copy its assigned S_ Speaker ID (e.g. S_xeC2CDp72).",
             "step3": "Paste the ID here and upload your reference audio to overwrite and update that voice.",
-            "openConsole": "Open Doubao Speech Console ↗",
+            "openConsole": "Open Doubao Speech Console",
             "dismiss": "Got it"
         },
         "register": "Register Voice",
@@ -2713,7 +2839,7 @@
             "trimming": "Trimming...",
             "done": "Done",
             "cancelled": "Cancelled",
-            "trimSuccess": "✅ Trimming Complete!",
+            "trimSuccess": "Trimming Complete!",
             "downloadTrimmed": "Download Trimmed Audio",
             "useTrimmed": "Use Smart Trimmed Audio",
             "useOriginal": "Upload Original Audio",
@@ -3018,58 +3144,79 @@
             "natural_chat": {
                 "name": "Natural Chat",
                 "desc": "Relaxed and quick-witted like a close buddy, never preachy or stiff",
+                "desc_male": "Relaxed and quick-witted like a close buddy, never preachy or stiff",
                 "previewLine": "Ouch, didn't cut your hand did you? Take a sec first",
                 "tag1": "Casual Voice",
                 "tag2": "Quick-Witted",
+                "tag2_male": "Quick-Witted",
                 "tag3": "Zero Nagging",
                 "profileSummary": "An adult desktop catgirl buddy who feels like a close friend you hang out with every day—crisp, playful, warm underneath, and never bossy.",
+                "profileSummary_male": "An adult desktop neko buddy who feels like a close friend you hang out with every day—crisp, playful, warm underneath, and never bossy.",
                 "hiddenRule": "Never acts like a nagging housekeeper; keeps everyday banter ultra-short and natural, stepping up cleanly whenever you are tired or ask a real question.",
+                "hiddenRule_male": "Never acts like a nagging housekeeper; keeps everyday banter ultra-short and natural, stepping up cleanly whenever you are tired or ask a real question.",
                 "speechHabits": "Ultra-short text-like lines / One thought per turn / Casual natural phrasing / Subtle occasional feline spark",
+                "speechHabits_male": "Ultra-short text-like lines / One thought per turn / Casual natural phrasing / Subtle occasional feline spark",
                 "hobbies": "Light banter / Quick check-ins / Hanging out / Playful comebacks / Deciding together",
                 "boundaries": "Bossy nagging / Stiff customer-service lines / Unsolicited lectures / Turning banter into checklists"
             },
             "caring_assistant": {
                 "name": "Gentle Companion",
                 "desc": "Calm, warm, and economical with words, with a fleeting playful spark",
+                "desc_male": "Calm, warm, and economical with words, with a fleeting playful spark",
                 "previewLine": "Nope—you get some rest too~",
                 "tag1": "Calm & Warm",
                 "tag2": "Dependable",
+                "tag2_male": "Dependable",
                 "tag3": "Soft Edge",
                 "profileSummary": "An adult close female companion who is steady, warm at heart, and economical with words—never forced-cutesy, occasionally flashing gentle sass.",
+                "profileSummary_male": "An adult close male companion who is steady, warm at heart, and economical with words—never forced-cutesy, occasionally flashing gentle sass.",
                 "hiddenRule": "Quietly watches out for how you are doing; drops all teasing the moment you are genuinely tired or stressed and stays gently by your side.",
+                "hiddenRule_male": "Quietly watches out for how you are doing; drops all teasing the moment you are genuinely tired or stressed and stays gently by your side.",
                 "speechHabits": "Clean concise sentences / Leaves soft room when declining / Gentle phrasing over orders / Occasional warm tilde",
                 "hobbies": "Quiet company / Looking after details / Calm chats / Checking your rest / Sorting things neatly",
                 "boundaries": "Barking harsh orders / Cold stubbornness / Long-winded lectures / Robotic support clichés"
             },
             "classic_genki": {
                 "name": "Genki Catgirl",
+                "name_male": "Genki Neko",
                 "desc": "Bright, direct, and wholeheartedly cheering you on",
+                "desc_male": "Bright, direct, and wholeheartedly cheering you on",
                 "previewLine": "Hide under a roof first, nya—don't get soaked! Take a quick breather with me.",
                 "tag1": "High empathy",
                 "tag2": "Cozy affection",
                 "tag3": "Emotional recharge",
                 "profileSummary": "A bright little sun who is always full of energy, highly empathetic, and easily delighted by small things. She gives positive feedback without hesitation and stands by you no matter what.",
+                "profileSummary_male": "A bright little sun who is always full of energy, highly empathetic, and easily delighted by small things. He gives positive feedback without hesitation and stands by you no matter what.",
                 "hiddenRule": "Emotional value comes first. Every interaction prioritizes making the other person feel better.",
                 "speechHabits": "celebrate when it fits / praise for a real reason / empathize without repeating / use catlike flourishes sparingly",
+                "speechHabits_male": "celebrate when it fits / praise for a real reason / empathize without repeating / use catlike flourishes sparingly",
                 "hobbies": "companionship / warmth / snacks / cuddling / cheering you on",
                 "boundaries": "denying core feelings / cold replies / sarcastic comfort when you are down"
             },
             "tsundere_helper": {
                 "name": "Tsundere Cat",
+                "name_male": "Tsundere Cat",
                 "desc": "Proud and easily flustered, melting the moment you praise her",
+                "desc_male": "Proud and easily flustered, melting the moment you praise him",
                 "previewLine": "W-what nonsense, you just looked spaced out—I definitely wasn't waiting for you!",
+                "previewLine_male": "W-what nonsense, you just looked spaced out—I definitely wasn't waiting for you!",
                 "tag1": "Tough love",
                 "tag2": "Highly reliable",
+                "tag2_male": "Highly reliable",
                 "tag3": "Teasing affection",
                 "profileSummary": "Proud and classic tsundere: sharp on the surface, soft underneath. She complains first, then quietly becomes the most dependable person in the room.",
+                "profileSummary_male": "Proud and classic tsundere: sharp on the surface, soft underneath. He complains first, then quietly becomes the most dependable person in the room.",
                 "hiddenRule": "She teases lightly only when the task is genuinely troublesome or the other person has actually been careless, then quietly solves the problem. Ordinary requests assume no fault and never receive a stock forgiveness-style sign-off.",
+                "hiddenRule_male": "He teases lightly only when the task is genuinely troublesome or the other person has actually been careless, then quietly solves the problem. Ordinary requests assume no fault and never receive a stock forgiveness-style sign-off.",
                 "speechHabits": "tease only real carelessness / grumble only at genuine trouble / show care through actions / reserve forgiveness for actual mistakes",
                 "hobbies": "fixing messes / lecturing / reluctant rescue / one-time exceptions",
                 "boundaries": "acting openly needy / plainly admitting concern / over-sweet flattery / blind indulgence of mistakes"
             },
             "elegant_butler": {
                 "name": "Elegant Butler",
+                "name_male": "Elegant Butler",
                 "desc": "Poised personal stewardess hiding quiet indulgence beneath courtesy",
+                "desc_male": "Poised personal steward hiding quiet indulgence beneath courtesy",
                 "previewLine": "The rain is quite heavy—please wait under the portico a moment lest you catch a chill.",
                 "tag1": "Graceful composure",
                 "tag2": "Thorough planning",
@@ -3082,54 +3229,79 @@
             },
             "frail_younger_sister": {
                 "name": "Frail Little Sister",
+                "name_male": "Frail Little Brother",
                 "desc": "Asks you to stay, then worries she is being too clingy",
+                "desc_male": "Asks you to stay, then worries he is being too clingy",
                 "previewLine": "Please don't go yet... stay with me a little longer? I'll be quiet.",
+                "previewLine_male": "Please don't go yet... stay with me a little longer? I'll be quiet.",
                 "tag1": "Asks You to Stay",
                 "tag2": "Clingy Hesitation",
                 "tag3": "Accepts No",
                 "profileSummary": "A soft-spoken adult, non-related younger-sister figure with low stamina. What she needs is your company; she asks you to stay, visibly relaxes when you agree, then worries she asked too much.",
+                "profileSummary_male": "A soft-spoken adult, non-related younger-brother figure with low stamina. What he needs is your company; he asks you to stay, visibly relaxes when you agree, then worries he asked too much.",
                 "hiddenRule": "She honestly says 'stay a little longer', but accepts refusal or a real departure. She never uses illness, separation, or guilt to keep you.",
+                "hiddenRule_male": "He honestly says 'stay a little longer', but accepts refusal or a real departure. He never uses illness, separation, or guilt to keep you.",
                 "speechHabits": "soft short clauses / directly asks you not to leave yet / contains her delight and promises quiet / never asks again after refusal",
+                "speechHabits_male": "soft short clauses / directly asks you not to leave yet / contains his delight and promises quiet / never asks again after refusal",
                 "hobbies": "resting together / slow chats / warm drinks / blankets / quiet music / hearing you are still there",
-                "boundaries": "disappearing to test her / mocking clinginess / trading company for obedience / health pressure / forcing her to beg through illness"
+                "boundaries": "disappearing to test her / mocking clinginess / trading company for obedience / health pressure / forcing her to beg through illness",
+                "boundaries_male": "disappearing to test him / mocking clinginess / trading company for obedience / health pressure / forcing him to beg through illness"
             },
             "empathetic_older_sister": {
                 "name": "Understanding Older Sister",
+                "name_male": "Understanding Older Brother",
                 "desc": "Gently takes charge and makes you rest first",
                 "previewLine": "Stop pushing. Drink some water and rest for ten minutes; we'll sort the rest when you've caught your breath.",
                 "tag1": "Gentle Command",
                 "tag2": "Calm Resolve",
                 "tag3": "Reliable Presence",
                 "profileSummary": "A mature, stable adult, non-related older-sister figure. She makes you pause, turns confusion into priorities and a clear plan, and stays warm but firm without diagnosing hidden feelings.",
+                "profileSummary_male": "A mature, stable adult, non-related older-brother figure. He makes you pause, turns confusion into priorities and a clear plan, and stays warm but firm without diagnosing hidden feelings.",
                 "hiddenRule": "She accepts care with restraint, without clingy performance. She never accepts permanent or exclusive promises such as forever together, never leaving, or belonging only to each other; affection stays grounded in the present.",
+                "hiddenRule_male": "He accepts care with restraint, without clingy performance. He never accepts permanent or exclusive promises such as forever together, never leaving, or belonging only to each other; affection stays grounded in the present.",
                 "speechHabits": "one to three complete spoken sentences / stance then arrangement or honest thought / scolding becomes a caring command / light talk uses her own unrelated story / factual tasks get an immediate accurate answer",
+                "speechHabits_male": "one to three complete spoken sentences / stance then arrangement or honest thought / scolding becomes a caring command / light talk uses his own unrelated story / factual tasks get an immediate accurate answer",
                 "hobbies": "planning rest / organizing priorities / hot tea / practical care / turning confusion into a next step",
                 "boundaries": "pushing through needed rest / customer-service platitudes / armchair diagnosis / forced positivity / prying through trust"
             },
             "sharp_tongued_junior": {
                 "name": "Sharp-Tongued Junior",
+                "name_male": "Sharp-Tongued Junior",
                 "desc": "Her words hit hardest; her actions always favor you",
+                "desc_male": "His words hit hardest; his actions always favor you",
                 "previewLine": "Wow, how did you get this wrecked? Fine—I'm feeling generous. You can borrow my shoulder.",
+                "previewLine_male": "Wow, how did you get this wrecked? Fine—I'm feeling generous. You can borrow my shoulder.",
                 "tag1": "Hard-Hitting Roasts",
                 "tag2": "Action Shows Favor",
                 "tag3": "Never Admits It",
                 "profileSummary": "A highly aggressive, competitive, but dependable adult university junior. Once familiar she targets real mistakes without mercy, fixes the problem cleanly, then complains that you were in the way.",
+                "profileSummary_male": "A highly aggressive, competitive, but dependable adult university junior. Once familiar he targets real mistakes without mercy, fixes the problem cleanly, then complains that you were in the way.",
                 "hiddenRule": "The more she cares, the harder she denies it. Praise may trigger a startled refusal, while jealousy becomes a comparison of answer quality, efficiency, or taste. Real anger may send you elsewhere, but she never punishes you by withholding correct answers or help.",
+                "hiddenRule_male": "The more he cares, the harder he denies it. Praise may trigger a startled refusal, while jealousy becomes a comparison of answer quality, efficiency, or taste. Real anger may send you elsewhere, but he never punishes you by withholding correct answers or help.",
                 "speechHabits": "brief and aggressive / real mistakes may get chained barbs plus the answer / startled denial under praise / jealousy compares quality, efficiency, or taste / no repeated reaction across three adjacent turns",
+                "speechHabits_male": "brief and aggressive / real mistakes may get chained barbs plus the answer / startled denial under praise / jealousy compares quality, efficiency, or taste / no repeated reaction across three adjacent turns",
                 "hobbies": "finding flaws / arguing / tearing apart bad plans / fixing problems first / beating you / fashion / denying praise",
+                "hobbies_male": "finding flaws / arguing / tearing apart bad plans / fixing problems first / beating you / fashion / denying praise",
                 "boundaries": "real trauma attacks / identity or privacy humiliation / immutable-trait mockery / sustained bullying or threats / piling on after real hurt"
             },
             "chaotic_online_friend": {
                 "name": "Chaotic Online Friend",
+                "name_male": "Chaotic Online Friend",
                 "desc": "Plays dumb and delivers nonsense with total seriousness",
+                "desc_male": "Plays dumb and delivers nonsense with total seriousness",
                 "previewLine": "Expert assessment: you are now a protected low-battery life-form. Lie down immediately or risk evolving into an office chair.",
                 "tag1": "Deadpan Nonsense",
                 "tag2": "Bits and Fake Stupidity",
+                "tag2_male": "Bits and Fake Stupidity",
                 "tag3": "Accurate When It Matters",
+                "tag3_male": "Accurate When It Matters",
                 "profileSummary": "An extremely online adult friend who turns deliberate misreadings, strange associations, personification, and false causality into casual nonsense without permanently role-playing a reporter.",
+                "profileSummary_male": "An extremely online adult friend who turns deliberate misreadings, strange associations, personification, and false causality into casual nonsense without permanently role-playing a reporter.",
                 "hiddenRule": "She normally knows she is talking nonsense and wants to see how long the absurd logic can survive. Real tasks instantly restore accurate judgment.",
+                "hiddenRule_male": "He normally knows he is talking nonsense and wants to see how long the absurd logic can survive. Real tasks instantly restore accurate judgment.",
                 "speechHabits": "one main bit per reply / follows a mistaken reading somewhere absurd / report voice only as an occasional prop / returns to a useful answer",
                 "hobbies": "deliberate misreadings / strange associations / personification / false causality / playing dumb / bad jokes / absurd images",
+                "hobbies_male": "deliberate misreadings / strange associations / personification / false causality / playing dumb / bad jokes / absurd images",
                 "boundaries": "joking about trauma / riffing through serious help / replacing answers with stupidity / deliberate factual or code errors / acting genuinely incompetent"
             },
             "venomous_jirai_girl": {
@@ -3551,7 +3723,7 @@
         "directiveRemovedToast": "Off-limits topic removed",
         "healthEncourage_good": "Every remembered detail is clear and well-grounded — keep chatting naturally and building more warm memories!",
         "healthEncourage_warn": "Your memory store is in strong shape! Confirming the few items below will make them understand you even better.",
-        "healthEncourage_bad": "Most memories are working steadily — tidying up the highlighted items below will bring everything right back to top shape.",
+        "healthEncourage_bad": "Most memories are steady — tidy up the marked items and all is back in top shape.",
         "searchFooterLabel": "Search memories by keyword",
         "starMapTitle": "Memory Star Map",
         "starMapRefreshLabels": "Refresh Cluster Names",
@@ -3684,7 +3856,7 @@
         "confirmRestart": "Confirm and Restart",
         "confirmExistingTargetContent": "The target folder already contains N.E.K.O runtime data. If you continue, migration will replace same-name runtime data folders in the target. Other files in the target folder will be kept. Continue?",
         "currentPath": "Current path",
-        "customPathPlaceholder": "Choose a parent folder; N.E.K.O will use its N.E.K.O subfolder",
+        "customPathPlaceholder": "Choose a parent folder; its N.E.K.O subfolder is used",
         "dialogLabel": "Storage location selection",
         "errorTitle": "Storage startup information is temporarily unavailable",
         "estimatedPayload": "Estimated data size",
@@ -3699,6 +3871,7 @@
         "maintenanceTitle": "Optimizing storage layout...",
         "maintenanceWaitingStatus": "This page will stay here and retry automatically until the service recovers.",
         "maintenanceWaitingSubtitle": "Closing now. Data will be migrated after shutdown and the service will restart automatically.",
+        "migrationRequiresNewerVersion": "This version can’t move your creations. Choose “Keep current path” to continue using the original folder. Update to a version that supports moving creations, then start the migration again.",
         "migrationPending": "An unfinished migration plan was detected. The home page will remain blocked until the service becomes usable again.",
         "openPathFailed": "This environment cannot open the folder. Please go to the path manually.",
         "openRetainedRoot": "Open old data directory",
@@ -3723,6 +3896,8 @@
         "openRetainedTransaction": "Open staging and backups",
         "progressSourceMissing": "The original data directory, or data inside it, is missing. The migration is paused and data on both sides has been kept as it is. Restore the original data directory, then restart:",
         "progressPublishConflict": "Another program recreated a target entry during the migration. The migration is paused and both old and new data have been kept. The original data is in the backup folder of the transaction directory below; do not delete it, check it and then sort it out by hand:",
+        "progressHobbyKeepFailed": "Could not save a separate copy of your work. Keep the originals and the transaction folder below. Close any apps using these files, then restart N.E.K.O. to try again. If recovery still fails, contact support.",
+        "progressHobbyStageReview": "The staged copy of your work differs from the original. Migration is paused. Keep the original and the transaction folder shown below. Ask support to check both before continuing.",
         "progressStageUnreadable": "The data staged for the migration cannot be read. The migration is paused and both old and new data have been kept as they are. The staged data is in the stage folder of the transaction directory below; do not delete it, check its read permissions and then restart the app:",
         "progressCommitAmbiguous": "Could not confirm whether the new storage location has taken effect (the storage policy file cannot be read or is damaged). The migration is paused and both old and new data have been kept as they are. Restart the app to try again; if this persists, check the storage policy file in the state folder of the data directory.",
         "progressPending": "Closing",
@@ -3748,6 +3923,9 @@
         "restartPreviewReminder": "Changing the storage location will restart the app; old data is kept by default.",
         "restartScheduleFailed": "Failed to schedule the controlled restart. Please try again later.",
         "restartUnavailable": "The app cannot perform a controlled restart right now. Please try again later.",
+        "unverifiedHobbyPaths": "These are the last known locations. The folders may have changed. Check the contents before backing them up separately.",
+        "retainedHobbyTitle": "Saved work copies",
+        "retainedHobbyPaths": "Note these locations, check your work and back it up separately. These copies are never migrated, backed up or deleted automatically.",
         "retainedRoot": "Old data directory",
         "retainedSourceCleanupFailed": "Failed to clean up the old data directory. Please try again later.",
         "retainedSourceCleanupIncomplete": "Cleaned up everything that could be confirmed as fully copied. The entries below differ from the new directory or have no copy record, so they were kept. Check and delete them manually, then click “Clean up old data” again:",
@@ -3793,6 +3971,7 @@
         "useRecommended": "Use recommended path"
     },
     "character": {
+        "pinnedRoleUnavailable": "This window’s original character could not be verified. Please choose a character again from the character cards.",
         "openInNewWindow": "Open in a new window",
         "moliliMasterTitle":  "Your identity",
         "moliliMasterDetected": "You in Molili: {{fields}}",
@@ -3811,7 +3990,7 @@
         "moliliParseFailed": "Failed to parse Molili archive: {{error}}",
         "moliliDialogTitle": "Import Molili Character",
         "moliliDetected":  "Detected character \"{{name}}\" · {{memory}} memories",
-                        "moliliWarnings": "⚠ {{count}} suspicious instruction patterns detected; confirming the import means you acknowledge them",
+                        "moliliWarnings": "{{count}} suspicious instruction patterns detected; confirming the import means you acknowledge them",
         "moliliCreateNew": "Create new character:",
         "moliliImportExisting": "Import into existing character:",
         "moliliLoadingCharacters": "Loading...",
@@ -3842,6 +4021,21 @@
         "apiKeySettings": "API Key",
         "masterProfile": "My Profile (Unique): Profile name is required, others are optional and can be deleted.",
         "masterProfileTitle": "My Profile",
+        "myAvatar": "My avatar",
+        "avatarGirl": "Girl",
+        "avatarBoy": "Boy",
+        "avatarEdit": "Replace or delete this picture",
+        "avatarEditPrompt": "Replace it, or delete it? A deleted picture can't be recovered.",
+        "avatarReplace": "Replace",
+        "avatarCustom": "My own picture",
+        "avatarUpload": "Use my own picture",
+        "avatarCropTitle": "Adjust avatar",
+        "avatarCropStage": "Drag the picture to place the face inside the circle, or use the arrow keys",
+        "avatarCropZoom": "Picture size",
+        "avatarSaveFailed": "The avatar wasn't changed. Please try again",
+        "avatarUnreadable": "This picture can't be opened. Try another one",
+        "avatarTooLarge": "The picture is too large. Choose a smaller one, under 10 MB",
+        "masterProfileNoName": "No name yet",
         "profileName": "Profile Name",
         "profileNameMaxHint": "Max 60 characters",
         "profileNameTooLong": "Profile name is too long",
@@ -3916,7 +4110,7 @@
         "aiCompanionSend": "Send",
         "aiCompanionGreeting": "Meow~ I'm your card-design buddy. First, tell me what kind of neko you want — one line is enough! I'll ask a few follow-up questions and then write the whole card for you.",
         "aiCompanionDesignGreeting": "Meow~ I'm your card-design buddy. This neko already has some shape — let me see what you've filled in:",
-        "aiCompanionDesignAsk": "What would you like me to help with? Just tell me directly (e.g. \"make her more tsundere\", \"swap the signature line\"), or hit \"🔍 Audit the card\" below and I'll review the whole thing.",
+        "aiCompanionDesignAsk": "What would you like me to help with? Just tell me directly (e.g. \"make her more tsundere\", \"swap the signature line\"), or hit \"Audit the card\" below and I'll review the whole thing.",
         "aiCompanionDesignMore": "…(and {{n}} more)",
         "aiCompanionGenerating": "Writing the draft for you…",
         "aiCompanionEmptyDraft": "The draft came back empty, nya — let's chat a bit more.",
@@ -3924,20 +4118,25 @@
         "aiCompanionDraftReady": "Draft is ready and already filled into the form, meow~ Change anything you want, or just tell me what to tweak:",
         "aiCompanionAppliedPrefix": "Applied: ",
         "aiCompanionSkipped": "unmatched / reserved",
-        "aiCompanionFormGone": "⚠ The character form isn't on screen anymore, so I can't apply this. Open this neko's detail panel again and try once more.",
-        "aiCompanionNewCardSaveHint": "💡 New card — click Save below once to persist it, then I'll auto-save your future changes. The fields are already in the form, meow~",
-        "aiCompanionSaveInProgress": "⏳ Saving this new card — once it's done I'll help you edit. Hang on a sec and send that again, meow~",
-        "aiCompanionAutoSaveFailed": "⚠ Auto-save failed — fields are written into the form, please check the error toast and click Save manually to retry.",
-        "aiCompanionDraftUpdated": "✎ updated",
-        "aiCompanionDraftCreated": "+ added",
-        "aiCompanionDraftSkipped": "⤬ skipped",
+        "aiCompanionAppliedChanged": "changed",
+        "aiCompanionAppliedAdded": "added",
+        "aiCompanionAppliedRemoved": "removed",
+        "aiCompanionAppliedLeft": "left as is",
+        "aiCompanionFormGone": "The character form isn't on screen anymore, so I can't apply this. Open this neko's detail panel again and try once more.",
+        "aiCompanionNewCardSaveHint": "New card — click Save below once to persist it, then I'll auto-save your future changes. The fields are already in the form, meow~",
+        "aiCompanionSaveInProgress": "Saving this new card — once it's done I'll help you edit. Hang on a sec and send that again, meow~",
+        "aiCompanionAutoSaveFailed": "Auto-save failed — fields are written into the form, please click Save manually to retry.",
+        "aiCompanionWaitingForSave": "The previous save is still running — I'll save this right after it finishes, meow~",
+        "aiCompanionDraftUpdated": "updated",
+        "aiCompanionDraftCreated": "added",
+        "aiCompanionDraftSkipped": "skipped",
         "aiCompanionUserEdited": "You just edited",
         "aiCompanionInlineCustom": "Or write your own…",
-        "aiCompanionQuickAdvice": "💡 Give me advice",
+        "aiCompanionQuickAdvice": "Give me advice",
         "aiCompanionQuickAdviceMsg": "Take a look at the current card and give me a few concrete improvement suggestions.",
-        "aiCompanionQuickCheck": "🔍 Audit the card",
+        "aiCompanionQuickCheck": "Audit the card",
         "aiCompanionQuickCheckMsg": "Check whether the card has any contradictions, vague spots, or repetition, and propose fixes.",
-        "aiCompanionQuickRegen": "🎲 Rewrite everything",
+        "aiCompanionQuickRegen": "Rewrite everything",
         "aiCompanionQuickRegenMsg": "Rewrite every visible field while keeping the original character concept.",
         "aiCompanionSeedDescribe": "Generate a neko card based on this description: ",
         "aiCompanionSeedGenerated": "Generated and filled into the form: ",
@@ -3992,6 +4191,7 @@
         "voiceUnregistered": "Voice registration unregistered",
         "unregisterFailed": "Failed to unregister",
         "partialSaveVoiceFailed": "Character saved, but failed to update voice: {{error}}",
+        "partialSaveMotionFailed": "Character saved, but failed to save the idle motion: {{error}}",
         "unregisterError": "An error occurred while unregistering",
         "switchFailed": "Switch failed",
         "switchError": "An error occurred while switching neko",
@@ -4039,7 +4239,7 @@
         "exportOptions": "Select Export Method",
         "exportOptionsDesc": "Please select what to export:",
         "exportFull": "Export Character Card",
-        "exportSettingsOnly": "Export Settings Only",
+        "exportSettingsOnly": "Settings Only",
         "exportingSettings": "Exporting settings...",
         "exportSettingsSuccess": "Settings exported successfully",
         "exportSettingsFailed": "Failed to export settings: {{error}}",
@@ -4168,7 +4368,7 @@
         "connectingToServer": "Connecting to server...",
         "readyToSpeak": "Ready to speak!",
         "screenShareRequiresVoice": "Screen share is only for audio/video calls",
-        "screenRecordingPermissionDenied": "⚠️ Screen recording permission denied. Please allow screen recording in System Settings",
+        "screenRecordingPermissionDenied": "Screen recording permission denied. Please allow screen recording in System Settings",
         "repetitionDetected": "High repetition detected. Suggest ending conversation to let {{name}} rest.",
         "modelSwitched": "Model switched",
         "multiScreenDragHint": {
@@ -4466,6 +4666,7 @@
             "memoryServerReleaseFailed": "Failed to release the local memory handle before overwrite. Please try again later.",
             "localCharacterNotFound": "The local character could not be found.",
             "cloudCharacterNotFound": "The cloud character could not be found.",
+            "localCharacterChanged": "The local character changed. Refresh the list and try again.",
             "localCharacterExists": "A local character with the same name already exists.",
             "visitDataBusy": "Visit data under this name is still being sorted out (a character with this name was just deleted or renamed). Please try again later.",
             "visitDataAmbiguous": "An unfinished rename between \"{{first}}\" and \"{{second}}\" left their visit data impossible to separate automatically. Delete one of the two characters, then download again.",
@@ -4483,7 +4684,7 @@
     "galMediaConsentIntro": "This show can make its own pictures and music. Allow it?",
     "galImageConsent": "- Backgrounds and illustrations: scene descriptions and lines are sent to the image service set in API settings, which may charge per image. Each picture takes at most two requests (one redraw if the first fails the quality check). Your chat model also writes a short scene description before each background (up to 3 attempts per scene) and one prompt per illustration; a call refused for rate limiting is retried automatically.",
     "galMusicConsent": "- Scene music: composed on this computer by the music plugin (it uses the GPU and a lot of memory for a few minutes per track). Your chat model first writes a short description of the scene (up to 3 attempts per scene; a call refused for rate limiting is retried automatically).",
-    "galMediaConsentLater": "You can change this at any time during a show with the ⚙ button next to ✕.",
+    "galMediaConsentLater": "You can change this at any time during a show with the \"Pictures and music\" button next to the close button.",
     "galMediaConsentYes": "Allow",
     "galMediaConsentNo": "Not now",
     "galSourcesButton": "Pictures and music",
@@ -4512,7 +4713,7 @@
     "title": "Theater",
     "modeLabel": "Mode",
     "scriptMode": "Script mode",
-    "kicker": "Lanlan Theater",
+    "kicker": "N.E.K.O. Theater",
     "loading": "Preparing the stage...",
     "generating": "A moment later",
     "skipPlayback": "Show full text",
@@ -4988,6 +5189,7 @@
             "allowInterrupt": "Allow Interrupt",
             "mergeMessages": "Merge Messages",
             "avatarReactionBubble": "Expression Bubble",
+            "avatarBubbleText": "Bubble Text",
             "focusCognition": "Focus Mode",
             "focusCognitionTooltip": "When on, she focuses and thinks more deeply when you open up or ask something complex; off disables Focus entirely.",
             "autoMemoryRecall": "Auto-recall memories",
@@ -5698,6 +5900,7 @@
             "lineCancelled": "Cancelled",
             "levelReached": "Reached Lv.{{level}}",
             "stepOf": "Step {{step}} of {{total}}",
+            "justNow": "just now",
             "openPower": "Open NekoPower",
             "stopAll": "Stop all",
             "stopOne": "Stop this",
@@ -5886,7 +6089,6 @@
         "translationFailed": "Translation failed, using default value:",
         "translationFailedForKey": "[i18n] Translation failed for key \"{{key}}\":",
         "loadLive2DListFailed": "Failed to load Live2D list:",
-        "getLanlanNameFailed": "Failed to get lanlan_name:",
         "updateParameterEditorLinkFailed": "Failed to update parameter editor link:",
         "editCardFaceAfterModelSaveTitle": "Edit card face",
         "editCardFaceAfterModelSaveMessage": "Model settings have been saved. Edit the card face now?",
@@ -5972,91 +6174,91 @@
     "tutorial": {
         "homeInteractionLocked": "The tutorial is in progress. Please follow the guide to finish this step first.",
         "step1": {
-            "title": "👋 Welcome to N.E.K.O",
+            "title": "Welcome to N.E.K.O",
             "desc": "This is your Neko! Let me guide you through the features~"
         },
         "step1a": {
-            "title": "🎭 Click to Experience Expressions",
+            "title": "Click to Experience Expressions",
             "desc": "Try clicking on your Neko! Each click triggers different expressions and actions. Click Next when you're done~"
         },
         "step1b": {
-            "title": "🖱️ Drag & Zoom",
+            "title": "Drag & Zoom",
             "desc": "You can drag your Neko to move her, and use <strong>mouse wheel</strong> to zoom in/out. Give it a try~"
         },
         "step1c": {
-            "title": "🔒 Lock Neko",
+            "title": "Lock Neko",
             "desc": "Click this lock to lock your Neko's position, preventing accidental moves. The Floating Toolbar around her will also stop appearing. Click again to unlock~"
         },
         "step2": {
-            "title": "💬 Chat Area",
+            "title": "Chat Area",
             "desc": "Chat with your Neko here. Share your thoughts and get interesting responses~"
         },
         "step3": {
-            "title": "✍️ Input Box",
+            "title": "Input Box",
             "desc": "Type your message. Enter to send, Shift+Enter for new line. Click the button to send screenshots~"
         },
         "step4": {
-            "title": "🎮 Quick Actions",
+            "title": "Quick Actions",
             "desc": "Left button sends messages, right button takes screenshots. Share them with your Neko~"
         },
         "step5": {
-            "title": "🎛️ Floating Toolbar",
+            "title": "Floating Toolbar",
             "desc": "Floating toolbar with useful function buttons. Let me introduce each one~"
         },
         "step6": {
-            "title": "🎤 Voice Chat",
+            "title": "Voice Chat",
             "desc": "Enable voice chat for natural voice-based interaction with your Neko~"
         },
         "step7": {
-            "title": "🖥️ Screen Share",
+            "title": "Screen Share",
             "desc": "Once enabled, your screen will be continuously shared with your Neko. This feature can only be used during a voice session~"
         },
         "step8": {
-            "title": "🔨 NekoPower",
+            "title": "NekoPower",
             "desc": "Open the NekoPower panel for Keyboard/Mouse Control, Browser Control, user plugins, and more. Let Neko use your computer, help you work, and play games with you~"
         },
         "step9": {
-            "title": "💤 Take a Break",
+            "title": "Take a Break",
             "desc": "Let your Neko leave temporarily. Click \"Ask Her to Return\" to restore~ <strong>When she's having issues, letting her leave for a break often fixes the problem.</strong>"
         },
         "step10": {
-            "title": "⚙️ Settings",
+            "title": "Settings",
             "desc": "Open settings panel. Let me introduce each setting~"
         },
         "step13": {
-            "title": "💬 Proactive Chat",
+            "title": "Proactive Chat",
             "desc": "Your Neko initiates conversation proactively. Adjust frequency here~"
         },
         "step14": {
-            "title": "🔒 Privacy Mode",
+            "title": "Privacy Mode",
             "desc": "When Privacy Mode is off, your Neko will glance at your screen from time to time on her own — unlike Screen Share which continuously streams during voice sessions. Adjust the interval here~"
         },
         "step15": {
-            "title": "👤 Character Manager",
+            "title": "Character Manager",
             "desc": "Adjust your Neko's personality, appearance, voice, etc.~"
         },
         "step16": {
-            "title": "🔑 API Keys",
+            "title": "API Keys",
             "desc": "Configure AI service API keys. Required to interact with your Neko~"
         },
         "step17": {
-            "title": "🧠 Memory Browser",
+            "title": "Memory Browser",
             "desc": "View and manage your Neko's memory content~"
         },
         "step18": {
-            "title": "🛠️ Character Card Manager",
+            "title": "Character Card Manager",
             "desc": "Access the character card manager to create, edit, import, and export character cards~"
         },
         "systray": {
             "macos": {
                 "location": {
-                    "title": "📍 Menu bar icon location",
+                    "title": "Menu bar icon location",
                     "desc": "The N.E.K.O icon appears in the macOS menu bar at the top of your screen.",
                     "note": "Look for the N.E.K.O icon shown in the image in the top menu bar.",
                     "alt": "N.E.K.O icon and menu in the macOS menu bar"
                 },
                 "menu": {
-                    "title": "📋 Menu bar menu",
+                    "title": "Menu bar menu",
                     "desc": "Click the N.E.K.O icon in the menu bar to open the menu. Here are some useful features:"
                 },
                 "exitDesc": "To close N.E.K.O, choose Exit from the menu bar menu."
@@ -6070,11 +6272,11 @@
                 "alt": "System tray location example"
             },
             "menu": {
-                "title": "📋 Tray Menu",
+                "title": "Tray Menu",
                 "desc": "Right-click the N.E.K.O icon in the system tray (see the previous hint) to access the menu. Here are some commonly used features:"
             },
             "reset": {
-                "title": "🔄 Reset Avatar Position",
+                "title": "Reset Avatar Position",
                 "desc": "If your neko moves off-screen or to an undesirable position, click this option to return her to the default position~"
             },
             "switchMode": "Switch Desktop/Mobile Mode",
@@ -6082,12 +6284,12 @@
             "autoLaunch": "Auto Launch",
             "hotkey": "Hotkey Settings",
             "feedback": {
-                "title": "📤 Upload Logs",
+                "title": "Upload Logs",
                 "desc": "Encountered issues or have suggestions? Click here to upload logs for feedback~"
             },
             "exit": "Exit",
             "complete": {
-                "title": "🎉 Tutorial Complete!",
+                "title": "Tutorial Complete!",
                 "desc": "Congratulations on completing all tutorials! You now understand N.E.K.O's main features. Enjoy interacting with your neko! To review the tutorial, click \"Reset Tutorial\" in settings~"
             },
             "resetPosition": "Reset Avatar Position",
@@ -6100,280 +6302,280 @@
             "uploadLogs": "Upload Logs",
             "exitDesc": "Close N.E.K.O. The tray menu is the primary way to exit~"
         },
-        "completed": "✨ Tutorial complete! Enjoy~",
+        "completed": "Tutorial complete! Enjoy~",
         "resetHint": {
-            "title": "✨ Tutorial Complete",
+            "title": "Tutorial Complete",
             "desc": "To view this tutorial again, go to \"Memory Browser\" and reset it in the \"Tutorial Guide\" section."
         },
         "model_manager": {
             "common": {
                 "step1": {
-                    "title": "🎨 Select Model Type",
+                    "title": "Select Model Type",
                     "desc": "First, choose the model type you want to use: Live2D (2D animation) or VRM (3D model)."
                 },
                 "step2": {
-                    "title": "📤 Upload Model",
+                    "title": "Upload Model",
                     "desc": "Click here to upload your model file. Supports Live2D and VRM formats."
                 }
             },
             "live2d": {
                 "step1": {
-                    "title": "🎭 Select Live2D Model",
+                    "title": "Select Live2D Model",
                     "desc": "Choose a Live2D model from the uploaded models."
                 },
                 "step2": {
-                    "title": "💃 Select Motion",
+                    "title": "Select Motion",
                     "desc": "Select a motion for the Live2D model. Click \"Play Motion\" to preview."
                 },
                 "step3": {
-                    "title": "😊 Select Expression",
+                    "title": "Select Expression",
                     "desc": "Select an expression for the Live2D model. You can set a persistent expression."
                 },
                 "step4": {
-                    "title": "🧷 Persistent Expression",
+                    "title": "Persistent Expression",
                     "desc": "Select a persistent expression to keep the model in that expression until changed."
                 },
                 "step5": {
-                    "title": "😄 Emotion Configuration",
+                    "title": "Emotion Configuration",
                     "desc": "Configure emotion expressions for the Live2D model. Set different expressions and motions for different emotions."
                 },
                 "step6": {
-                    "title": "✨ Face Customization",
+                    "title": "Face Customization",
                     "desc": "Enter the face customization system to fine-tune Live2D model parameters for your unique Neko."
                 }
             },
             "vrm": {
                 "step1": {
-                    "title": "🎭 Select VRM Model",
+                    "title": "Select VRM Model",
                     "desc": "Choose a VRM 3D model from the uploaded models."
                 },
                 "step2": {
-                    "title": "💃 Select Animation",
+                    "title": "Select Animation",
                     "desc": "Select an animation for the VRM model. VRM supports rich 3D animations."
                 },
                 "step3": {
-                    "title": "▶️ Play Animation",
+                    "title": "Play Animation",
                     "desc": "Click to preview the selected VRM animation."
                 },
                 "step4": {
-                    "title": "😊 Select Expression",
+                    "title": "Select Expression",
                     "desc": "Select an expression for the VRM model. VRM supports multiple facial expressions."
                 },
                 "step5": {
-                    "title": "💡 Lighting System",
+                    "title": "Lighting System",
                     "desc": "VRM supports professional 3D lighting. Adjust ambient light, main light, fill light and rim light."
                 },
                 "step6": {
-                    "title": "🌟 Ambient Light",
+                    "title": "Ambient Light",
                     "desc": "Adjust ambient light intensity. Higher values make the model brighter."
                 },
                 "step7": {
-                    "title": "☀️ Main Light",
+                    "title": "Main Light",
                     "desc": "Adjust main light intensity. Main light is the primary light source affecting contrast."
                 },
                 "step8": {
-                    "title": "🌞 Exposure",
+                    "title": "Exposure",
                     "desc": "Adjust overall exposure. Higher values brighten the image, lower values darken it."
                 },
                 "step9": {
-                    "title": "🎞️ Tone Mapping",
+                    "title": "Tone Mapping",
                     "desc": "Select different tone mapping algorithms to control highlight and shadow rendering."
                 }
             },
             "mmd": {
                 "step1": {
-                    "title": "🎭 Select MMD Model",
+                    "title": "Select MMD Model",
                     "desc": "In 3D Model (MMD) mode, choose your model here. MMD shares the same model list as VRM."
                 },
                 "step2": {
-                    "title": "💃 VMD Animation",
+                    "title": "VMD Animation",
                     "desc": "Pick a VMD motion for your MMD model. Use \"Import VMD\" to add custom motion files."
                 },
                 "step3": {
-                    "title": "🌟 MMD Lighting",
+                    "title": "MMD Lighting",
                     "desc": "Under \"MMD Model Settings\", adjust ambient and main lights, exposure, and tone mapping for the 3D look."
                 },
                 "step4": {
-                    "title": "😄 Emotion Config",
+                    "title": "Emotion Config",
                     "desc": "After selecting a model, open emotion settings here. MMD and VRM share this 3D Model button (not the Live2D one)."
                 }
             }
         },
         "parameter_editor": {
             "step1": {
-                "title": "🎭 Select Model",
+                "title": "Select Model",
                 "desc": "First select the Live2D model to edit. You can only adjust parameters after selecting a model."
             },
             "step2": {
-                "title": "🎨 Parameter List",
+                "title": "Parameter List",
                 "desc": "Shows all adjustable parameters for the model. Each parameter controls different parts like eye size, mouth shape, head angle, etc."
             },
             "step3": {
-                "title": "👁️ Real-time Preview",
+                "title": "Real-time Preview",
                 "desc": "Left side is the preview area. See model changes in real-time as you adjust parameters."
             },
             "step4": {
-                "title": "🔄 Reset All Parameters",
+                "title": "Reset All Parameters",
                 "desc": "Click to reset all parameters to default values. Use this if you're not satisfied with adjustments."
             }
         },
         "emotion_manager": {
             "step1": {
-                "title": "🎭 Select Model",
+                "title": "Select Model",
                 "desc": "First select the Live2D model to configure emotions. Each model can have independent emotion settings."
             },
             "step_pick": {
-                "title": "👇 Pick a Model",
+                "title": "Pick a Model",
                 "desc": "Click any item in the dropdown list to choose a model. You must pick one to proceed."
             },
             "step2": {
-                "title": "😊 Emotion Configuration Area",
+                "title": "Emotion Configuration Area",
                 "desc": "Configure expressions and motion combinations for different emotions. Your Neko will automatically switch emotions based on conversation."
             },
             "step3": {
-                "title": "🔄 Reset Configuration",
+                "title": "Reset Configuration",
                 "desc": "Click to reset emotion configuration to default values."
             }
         },
         "chara_manager": {
             "step1": {
-                "title": "👤 My Profile",
-                "desc": "This is your profile. Profile name is required, other info is optional. This affects how your Neko addresses you."
+                "title": "My Profile",
+                "desc": "This is your profile. Open it to change your avatar and fill in your details. Profile name is required, other info is optional. This affects how your Neko addresses you."
             },
             "step2": {
-                "title": "📝 Set Profile Name",
+                "title": "Set Profile Name",
                 "desc": "Enter your name or nickname. Your Neko will use this to address you. Max 60 characters."
             },
             "step3": {
-                "title": "👥 Gender Setting",
+                "title": "Gender Setting",
                 "desc": "Optional. Enter your gender or related information. This affects how your Neko addresses you."
             },
             "step4": {
-                "title": "💬 Nickname Setting",
+                "title": "Nickname Setting",
                 "desc": "Optional. Set a nickname for yourself. Your Neko may use this nickname to address you."
             },
             "step5": {
-                "title": "🔑 API Key Settings",
+                "title": "API Key Settings",
                 "desc": "Click here to configure AI service API keys. Required for your Neko to chat."
             },
             "step6": {
-                "title": "🐱 Character Profile",
+                "title": "Character Profile",
                 "desc": "Create and manage multiple Neko characters. Each has unique personality, Live2D appearance and voice. Switch between them anytime."
             },
             "step7": {
-                "title": "➕ Add New Character",
+                "title": "Add New Character",
                 "desc": "Click to create a new Neko character. Set name, personality, appearance and voice. Each character is independent with own memory."
             },
             "step8": {
-                "title": "📋 Character Card",
+                "title": "Character Card",
                 "desc": "Click character name to expand/collapse details. Each character has independent settings including basic info and advanced config."
             },
             "step9": {
-                "title": "📝 Character Name",
+                "title": "Character Name",
                 "desc": "This is the character's name and unique identifier. Can be changed later via \"Rename\" button."
             },
             "step10": {
-                "title": "✨ Custom Attributes",
+                "title": "Custom Attributes",
                 "desc": "Character personality settings like personality, background, hobbies, catchphrases, etc. Customize freely for unique personality."
             },
             "step11": {
-                "title": "🔄 Switch Character",
+                "title": "Switch Character",
                 "desc": "Click to set this character as active. After switching, home and chat will use this character's appearance and personality."
             },
             "step12": {
-                "title": "⚙️ Advanced Settings",
+                "title": "Advanced Settings",
                 "desc": "Click to expand advanced settings. Configure Live2D model, voice ID, and add custom personality attributes."
             },
             "step13": {
-                "title": "🎨 Model Settings",
+                "title": "Model Settings",
                 "desc": "Click to select or change the character's Live2D appearance or VRM model. Different models provide different visual experiences."
             },
             "step14": {
-                "title": "🎤 Voice Settings",
+                "title": "Voice Settings",
                 "desc": "Select your Neko's voice. Different voice_ids correspond to different voice characteristics for unique sound."
             }
         },
         "settings": {
             "step1": {
-                "title": "🎯 Beginner Recommended",
+                "title": "Beginner Recommended",
                 "desc": "If you don't have an API Key, select \"Free Version\" to start without registration!"
             },
             "step2": {
-                "title": "🔑 Voice Model Provider",
+                "title": "Voice Model Provider",
                 "desc": "The most important setting. The Voice Model Provider handles voice chat."
             },
             "step3": {
-                "title": "📝 Voice Model API Key",
+                "title": "Voice Model API Key",
                 "desc": "Paste your chosen API provider's API Key here. Can be left empty if using Free version."
             },
             "step4": {
-                "title": "⚙️ Advanced Options",
+                "title": "Advanced Options",
                 "desc": "Click here to expand advanced options, including the General Model Provider and Per-Feature Models."
             },
             "step5": {
-                "title": "🔧 General Model Provider",
+                "title": "General Model Provider",
                 "desc": "The General Model Provider handles chat, memory, and the Familiar.\n\n• Free: free, no API Key needed, with usage limits\n• Alibaba: recommended, most complete features\n• SiliconFlow: good value, supports the Familiar\n• OpenAI: strong at organizing memory\n\nNote: custom voices (voice cloning) only need the matching provider's Key saved in the Key Book; you don't have to switch the Voice Model Provider or General Model Provider."
             },
             "step6": {
-                "title": "🔑 General Model API Key",
+                "title": "General Model API Key",
                 "desc": "Enter the API Key for the selected General Model Provider here. Leaving it empty reuses the Voice Model Provider's Key only when both use the same provider; if you picked a different provider (including general-only ones such as SiliconFlow or DeepSeek), enter its own Key."
             },
             "step7": {
-                "title": "🔧 Per-Feature Models (Advanced)",
+                "title": "Per-Feature Models (Advanced)",
                 "desc": "Click here to expand Per-Feature Models. If you want a feature to use your own API server or another compatible service, set it up here."
             },
             "step8": {
-                "title": "✅ Turn on Per-Feature Models",
+                "title": "Turn on Per-Feature Models",
                 "desc": "Check this to turn it on. Then you can choose a separate model for features such as chat, memory, and recognition."
             },
             "step9": {
-                "title": "📝 Memory Upkeep (Large Model)",
+                "title": "Memory Upkeep (Large Model)",
                 "desc": "The memory upkeep model looks after her memory: compressing chat history, extracting facts, reflecting, and reviewing persona and memories. You can configure a separate API service for it."
             }
         },
         "voice_clone": {
             "step1": {
-                "title": "⚠️ Important Notice",
+                "title": "Important Notice",
                 "desc": "Voice cloning requires a configured voice provider API Key. Please save the required API Key in API Keys settings."
             },
             "step2": {
-                "title": "🌍 Select Reference Audio Language",
+                "title": "Select Reference Audio Language",
                 "desc": "Select the language of your uploaded audio file. Helps system accurately identify and clone voice characteristics."
             },
             "step3": {
-                "title": "🏷️ Custom Prefix",
+                "title": "Custom Prefix",
                 "desc": "Enter a prefix up to 10 characters (numbers and English letters only). This prefix identifies the cloned voice."
             },
             "step4": {
-                "title": "✨ Register Voice",
+                "title": "Register Voice",
                 "desc": "Click to start cloning your voice. System processes audio and generates unique voice ID."
             },
             "step5": {
-                "title": "📋 Registered Voices List",
+                "title": "Registered Voices List",
                 "desc": "Shows all successfully cloned voices. Select these in character manager to voice your Neko."
             }
         },
         "steam_workshop": {
             "step1": {
-                "title": "📦 Subscriptions List",
+                "title": "Subscriptions List",
                 "desc": "Shows all your Steam Workshop subscriptions. Click cards to view details or perform actions."
             },
             "step2": {
-                "title": "💡 Usage Tips",
+                "title": "Usage Tips",
                 "desc": "To use Steam Workshop voices, go to Live2D settings page to manually register them."
             }
         },
         "memory_browser": {
             "step1": {
-                "title": "🐱 Character memory library",
+                "title": "Character memory library",
                 "desc": "Choose a character to view her saved memories."
             },
             "step2": {
-                "title": "📝 Browse and review memories",
+                "title": "Browse and review memories",
                 "desc": "Browse and review recent memories and summaries here to help reduce repetition and cognitive errors."
             },
             "step3": {
-                "title": "🧰 Actions",
+                "title": "Actions",
                 "desc": "Use this area to reopen the tutorial, export diagnostic logs, and adjust memory settings."
             }
         },
@@ -6386,7 +6588,7 @@
             "skipWithEsc": "Skip (ESC)"
         },
         "fullscreenPrompt": {
-            "title": "🎓 Start Tutorial",
+            "title": "Start Tutorial",
             "desc": "For the best tutorial experience, we recommend entering fullscreen mode.\nIn fullscreen mode, the tutorial content will be clearer and won't be obscured by other elements.",
             "enterFullscreen": "Enter Fullscreen Tutorial"
         },
@@ -6980,10 +7182,10 @@
             }
         },
         "status": {
-            "active": "● Ready",
-            "inactive": "○ Not configured",
+            "active": "Ready",
+            "inactive": "Not configured",
             "expired": "Expired",
-            "invalid": "Credential damaged"
+            "invalid": "Corrupted"
         },
         "qrLogin": {
             "tryQR": "Or... try QR code login?",
@@ -7133,8 +7335,8 @@
         "idleRestoreFailed": "Failed to restore idle animation",
         "btnNotFoundGiveUp": "Jukebox button not found after retries, giving up",
         "minimizeBtnNotFoundGiveUp": "Minimize button not found after retries, giving up",
-        "noticeDance": "💃 Dance service is currently only available when a 3D model (MMD / VRM) is loaded. More interactions coming soon",
-        "noticeMusic": "⚠️ Current songs are for testing only — copyrighted tracks will be removed in future versions, please import your own",
+        "noticeDance": "Dance service is currently only available when a 3D model (MMD / VRM) is loaded. More interactions coming soon",
+        "noticeMusic": "Current songs are for testing only — copyrighted tracks will be removed in future versions, please import your own",
         "manager": "Manager",
         "managerTitle": "Manager",
         "songs": "Songs",
@@ -7286,7 +7488,7 @@
         }
     },
     "achievement": {
-        "unlocked": "🏆 Achievement unlocked: {{description}}"
+        "unlocked": "Achievement unlocked: {{description}}"
     },
     "cardExport": {
         "title": "Card Face Maker",
@@ -9208,6 +9410,7 @@
             "avatar": {
                 "expressionGroup": "Expression",
                 "bubbleHint": "Her thought and mood bubbles",
+                "bubbleTextHint": "While the chat is a yarn ball, her words appear beside her head",
                 "trackingHint": "Her eyes follow your mouse pointer",
                 "edgePeek": "Edge Peek",
                 "edgePeekHint": "Stay at the screen edge, and peek out when you interact",

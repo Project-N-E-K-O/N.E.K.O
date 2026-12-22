@@ -6,7 +6,7 @@
 
 Agent Server 是内部环回服务，里面有喵能力宿主（任务大脑、task agent、能力网关）、给 HUD 用的任务视图、键鼠与双轨浏览器三组内置工具，以及内嵌的插件服务。主服务器通过 `/api/agent` 暴露受支持的浏览器侧子集；本地进程组之外的调用方应使用该代理，而不是直接调用以下路由。
 
-Agent Server 还通过 ZeroMQ 与主服务器异步交换会话和任务事件。因此 HTTP 是控制/查询面，ZeroMQ 是事件面；并不是“只使用 ZeroMQ 而不使用 HTTP”。
+多进程下，主服务器与 Agent Server 通过 HTTP 发送控制和查询请求，通过 ZeroMQ 交换事件。[合并模式](/zh-CN/architecture/three-servers)下，符合条件的请求直接进入相同的 ASGI 路由，事件通过进程内的事件桥投递。
 
 ## HTTP 端点一览
 

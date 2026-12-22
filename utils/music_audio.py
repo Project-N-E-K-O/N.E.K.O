@@ -6,7 +6,7 @@ from collections import OrderedDict
 import time
 from urllib.parse import urljoin, urlparse
 
-import httpx
+import httpx2 as httpx
 
 # ==================================================
 # Shared domain pool for whitelisting and crawlers.

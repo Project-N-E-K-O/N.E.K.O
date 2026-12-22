@@ -53,17 +53,6 @@ STICKER_VISION_SYSTEM_PROMPT = (
     "Do not wrap the JSON in explanations or extra keys."
 )
 
-STICKER_VISION_LANGUAGE_NAMES: dict[str, str] = {
-    "zh": "Simplified Chinese",
-    "zh-TW": "Traditional Chinese",
-    "en": "English",
-    "ja": "Japanese",
-    "ko": "Korean",
-    "ru": "Russian",
-    "es": "Spanish",
-    "pt": "Portuguese",
-}
-
 STICKER_VISION_USER_PROMPTS: dict[str, str] = {
     "zh": (
         "请用简体中文分析这张表情包，返回严格 JSON："

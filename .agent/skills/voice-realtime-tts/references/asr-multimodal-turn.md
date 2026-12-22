@@ -1,6 +1,6 @@
 # 独立 ASR 回合里的屏幕 / 摄像头帧
 
-代码：`main_logic/core/multimodal_turn.py`（抽样记录）、`main_logic/core/asr_runtime.py`（帧归属与冻结）、`main_logic/asr_client/runtime.py`（回合时间戳）、`main_logic/omni_realtime_client/_responses.py`（provider 侧提交）。
+代码：`main_logic/core/multimodal_turn.py`（抽样记录）、`main_logic/core/asr_runtime.py`（帧归属与冻结）、`main_logic/asr_client/runtime.py`（回合时间戳）、`main_logic/omni_realtime_client/_responses.py` 及子模块（provider 侧提交）。
 
 ## 一次发声是一段时间，不是一个瞬间
 

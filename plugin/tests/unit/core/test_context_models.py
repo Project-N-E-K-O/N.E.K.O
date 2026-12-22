@@ -70,7 +70,7 @@ async def test_gateway_client_is_admitted_by_instance_access_in_proxy_and_remote
     mode_env: str,
 ) -> None:
     """ctx.models must sign its loopback hop: the Bearer gateway token alone is 401 in proxy/remote mode."""
-    import httpx
+    import httpx2 as httpx
     from starlette.applications import Starlette
     from starlette.responses import JSONResponse
 

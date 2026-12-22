@@ -26,7 +26,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 
 SAFE_ID_RE = re.compile(r"^(?!\.+$)[A-Za-z0-9._-]{1,128}$")
 TOOLBAR_DEFAULT_ACTIONS = frozenset({"auto", "quick_actions", "entry", "panel", "toggle"})

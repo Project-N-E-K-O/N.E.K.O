@@ -1,21 +1,19 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 // 同窗（桌面端把聊天页叠在形象窗里）时的聊天页。把 chat.html 的聊天窗那部分页面、它引用的
 // app-react-chat-window 各脚本和「独立窗口」那段脚本原样放进 jsdom 里跑，用真实的事件驱动；
 // 桌面端的接口、时钟和排版尺寸是替身（jsdom 不排版）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { foundationScript } = require('../frontend/foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 
 const ROOT = path.resolve(__dirname, '../..');
 const { JSDOM } = createRequire(path.join(ROOT, 'frontend/react-neko-chat/package.json'))('jsdom');
+const { initChatHostInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
 const read = (file) => fs.readFileSync(path.join(ROOT, file), 'utf8').replace(/\r\n/g, '\n');
 const CHAT = read('templates/chat.html');
-const SURFACE_SCRIPTS = [...CHAT.matchAll(/<script src="\/(static\/app\/app-react-chat-window\/[^"?]+)/g)].map((match) => match[1]);
-// {{ }} 只出现在这几段之外。
-const STANDALONE_SCRIPT = [...CHAT.matchAll(/<script>([\s\S]*?)<\/script>/g)]
-  .map((match) => match[1])
-  .find((script) => script.includes('neko-game-window-state-change'));
 const PAGE_STYLE = CHAT.match(/<style>([\s\S]*?)<\/style>/)[1];
 
 const BALL = 58;
@@ -37,8 +35,8 @@ function installClock(w) {
   const add = (fn, delay) => { const id = nextId; nextId += 1; timers.set(id, { at: now + Math.max(0, Number(delay) || 0), fn }); return id; };
   w.setTimeout = add;
   w.clearTimeout = (id) => timers.delete(id);
-  const clock = { frameMs: 16 };
-  w.requestAnimationFrame = (fn) => add(() => fn(now), clock.frameMs);
+  const clock = { frameMs: 16, noFrames: false };
+  w.requestAnimationFrame = (fn) => add(() => fn(now), clock.noFrames ? Infinity : clock.frameMs);
   w.cancelAnimationFrame = (id) => timers.delete(id);
   const intervals = [];
   w.setInterval = (fn) => { intervals.push(fn); return -intervals.length; };
@@ -46,6 +44,10 @@ function installClock(w) {
   return Object.assign(clock, {
     add,
     intervals,
+    resumeFrames() {
+      clock.noFrames = false;
+      for (const timer of timers.values()) if (timer.at === Infinity) timer.at = now + clock.frameMs;
+    },
     async advance(ms) {
       const end = now + ms;
       await flush();
@@ -142,9 +144,13 @@ function installLayout(w, page) {
 }
 
 // 桌面端藏、亮聊天不给页面任何事件，document.hidden 也不变，只有 isIdleTargetAvailable() 的回答变；
-// 页面自己要求的那种（你画我猜藏球）回答还要晚一点才变。
+// 页面自己要求的那种（你画我猜藏球）回答还要晚一点才变。例外是加载以后还没亮过：document.hidden 是真，也不出帧。
 function installWindowApi(w, page) {
   Object.assign(page, { closed: false, hideAll: false, ballHidden: false, windowCalls: [] });
+  let shownOnce = true;
+  Object.defineProperty(w.document, 'hidden', { configurable: true, get: () => !shownOnce });
+  page.notShownYet = () => { shownOnce = false; page.clock.noFrames = true; };
+  page.showFirstTime = () => { shownOnce = true; page.clock.resumeFrames(); };
   const record = (name) => (...args) => page.windowCalls.push([name, ...args]);
   w.nekoChatWindow = {
     getBounds: () => { page.windowCalls.push(['getBounds']); return Promise.resolve({ x: 10, y: 20, width: 446, height: 74 }); },
@@ -152,7 +158,7 @@ function installWindowApi(w, page) {
     getWorkArea: () => Promise.resolve({ x: 0, y: 0, width: 1920, height: 1040 }),
     hide: record('hide'),
     show: record('show'),
-    isIdleTargetAvailable: () => !(page.closed || page.hideAll || page.ballHidden),
+    isIdleTargetAvailable: () => !(page.closed || page.hideAll || page.ballHidden || w.document.hidden),
     setCompactChatBallTemporarilyHidden(hidden) {
       page.windowCalls.push(['ballHidden', hidden]);
       page.clock.add(() => { page.ballHidden = hidden; }, 50);
@@ -165,7 +171,8 @@ function installWindowApi(w, page) {
 // adapter: true 时连 app-chat-adapter.js 一起加载：它在页面加载完 100 毫秒后自己打开聊天。
 async function createPage(t, { flag = { enabled: true }, web = false, host = true, adapter = false, barrier = null } = {}) {
   const dom = new JSDOM(`<!doctype html><head><style>
-      .neko-minimized-message-frame { padding: 12px 0; border: 1px solid; --message-max-block-size: 280px; }
+      .neko-minimized-message-frame { --message-max-block-size: 280px; }
+      .neko-minimized-card { padding: 12px 0; border: 1px solid; }
       .neko-minimized-message-frame button { margin: 0; }
     </style></head><body class="${web ? '' : 'electron-chat-window'}">${OVERLAY}</body>`, {
     url: 'http://127.0.0.1:48911/chat', runScripts: 'outside-only', pretendToBeVisual: true,
@@ -203,12 +210,16 @@ async function createPage(t, { flag = { enabled: true }, web = false, host = tru
   w.addEventListener('react-chat-window:opened', () => { page.opened += 1; });
   w.addEventListener('react-chat-window:chat-surface-mode-change', (event) => page.modes.push(event.detail.mode));
 
-  // 最后一个脚本会删掉内部对象，这里先留一份：测试要用它送气泡内容。
-  page.parts = w.__appReactChatWindowParts = {};
-  page.start = async () => {
-    if (adapter) w.eval(read('static/app/app-chat-adapter.js'));
-    if (host) for (const file of SURFACE_SCRIPTS) w.eval(read(file));
-    if (!web) w.eval(STANDALONE_SCRIPT);
+  page.start = async (startOpts = {}) => {
+    if (adapter) w.eval(flatDomainScript('static/app/app-chat-adapter.js'));
+    if (!web) w.eval(foundationScript('game-route-sync'));
+    if (startOpts && startOpts.flushAfterRouteSync) {
+      await flush();
+    }
+    if (host) {
+      const vmContext = dom.getInternalVMContext();
+      page.parts = initChatHostInContext(vmContext);
+    }
     await flush();
   };
   page.open = async (options) => { w.reactChatWindowHost.openWindow(options); await page.clock.advance(0); };
@@ -261,6 +272,38 @@ test('a chat that loads while a game is running opens as a ball and unfolds when
     await page.settle();
     assert.ok(page.log.includes('mount'));
     assert.ok(isBall(page), `${opens} automatic opens`);
+    await page.game('closed');
+    assert.ok(isBar(page));
+  }
+});
+
+test('a bootstrap route fetch that resolves before gameLeaseBridge loads is replayed on init and folds first auto-open', async (t) => {
+  const page = await createPage(t);
+  page.activeRoute = { active: true, lanlan_name: 'Lan', game_type: 'soccer', session_id: 'EARLY-1' };
+  await page.start({ flushAfterRouteSync: true });
+  await page.clock.advance(0);
+  await page.open({ auto: true });
+  await page.settle();
+  assert.ok(page.log.includes('mount'));
+  assert.ok(isBall(page), 'early resolved bootstrap route must still fold chat on first auto-open');
+  await page.game('closed');
+  assert.ok(isBar(page));
+});
+
+test('a chat that has not been shown since it loaded is folded once it is, when a game is already running', async (t) => {
+  for (const opensFirst of [true, false]) {
+    const page = await createPage(t);
+    page.notShownYet();
+    // 「游戏开着」和聊天第一次打开，谁先到都一样。
+    if (!opensFirst) page.activeRoute = { active: true, lanlan_name: 'Lan', game_type: 'soccer', session_id: 'A' };
+    await page.start();
+    await page.open({ auto: true });
+    if (opensFirst) await page.game('opened');
+    await page.settle();
+    assert.deepEqual(page.modes, [], 'nothing is folded while the chat is out of sight');
+    page.showFirstTime();
+    await page.settle();
+    assert.ok(isBall(page), opensFirst ? 'opened first' : 'game seen first');
     await page.game('closed');
     assert.ok(isBar(page));
   }
@@ -840,36 +883,76 @@ test('the bubble opens once the viewport has caught up, then the view is tighten
   assert.deepEqual(page.fits, [], 'same size: the view is not opened up for nothing');
 });
 
-test('the bubble still opens when the viewport never reports, whatever the refresh rate', async (t) => {
+test('a short message over a ball near the top asks for no room outside the work area', async (t) => {
+  for (const ballY of [150, 760]) {
+    const page = await openChat(t);
+    const rooms = [];
+    const fit = page.w.__nekoSameWindowChat.fitMinimized;
+    page.w.__nekoSameWindowChat.fitMinimized = (options) => {
+      for (const rect of options.extraRects || []) rooms.push({ top: page.view.y + rect.top, bottom: page.view.y + rect.top + rect.height });
+      return fit(options);
+    };
+    await openBubbleOn(page, { text: { width: 200, height: 26 }, ballY });
+    const ballTop = ballY + VIEW_PAD;
+    assert.equal(rooms.length, 1);
+    assert.ok(rooms[0].bottom < ballTop + BALL / 2, 'above the ball: the message fits there');
+    assert.ok(rooms[0].top >= page.workArea.y, JSON.stringify(rooms));
+    assert.ok(rooms[0].bottom - rooms[0].top >= 26 + 28, 'and still holds the bubble');
+  }
+});
+
+test('a short message goes above the ball as soon as it fits there', async (t) => {
+  for (let ballY = 30; ballY <= 130; ballY += 5) {
+    const page = await openChat(t);
+    let room = null;
+    const fit = page.w.__nekoSameWindowChat.fitMinimized;
+    page.w.__nekoSameWindowChat.fitMinimized = (options) => {
+      if (options.reason === 'preview-room') room = page.view.y + options.extraRects[0].top;
+      return fit(options);
+    };
+    await openBubbleOn(page, { text: { width: 200, height: 26 }, ballY });
+    await page.quiet();
+    assert.equal(page.isOpen(), true);
+    const ball = page.parts.getMinimizedBallAnchorRect(page.w.document.getElementById('react-chat-window-drag-handle'));
+    const free = page.view.y + ball.top - page.workArea.y - 16;      // 8 px of air on either side
+    const side = free >= parseFloat(page.bubble().style.height) ? 'above' : 'below';
+    assert.equal(page.bubble().dataset.previewSide, side, `ball at ${ballY}, ${free} px free`);
+    assert.equal(room < ballY + VIEW_PAD ? 'above' : 'below', side, `room for a ball at ${ballY}`);
+  }
+});
+
+test('the bubble still opens at the 150ms safety fallback when the viewport never reports, whatever the refresh rate', async (t) => {
   for (const frameMs of [16, 4]) {
     const page = await openChat(t);
     page.clock.frameMs = frameMs;
     const bubble = await openBubbleOn(page);
-    await bubble.clock.advance(72);
-    assert.equal(bubble.isOpen(), false, `${frameMs} ms per frame`);
-    await bubble.clock.advance(40);
+    await bubble.clock.advance(140);
+    assert.equal(bubble.isOpen(), false, `${frameMs} ms per frame must not open early before 150ms fallback`);
+    await bubble.clock.advance(10);
     assert.equal(bubble.isOpen(), true);
   }
 });
 
-test('a bubble placed before a late viewport arrived is laid out again, once', async (t) => {
+test('a bubble placed at the 150ms fallback uses authoritative bounds without squishing or re-laying out', async (t) => {
   const page = await openBubble(t, { text: { width: 200, height: 200 } });
   const room = { ...page.view };
-  await page.clock.advance(120);
-  assert.ok(page.bubbleSize()[1] < 100, 'placed against the 92x92 viewport when time ran out');
+  await page.clock.advance(150);
+  assert.equal(page.isOpen(), true);
+  assert.deepEqual(page.bubbleSize(), [200, 226], 'placed from authoritative DIP bounds, never squished against stale 92x92 viewport');
+  page.fits.length = 0;
   await page.deliverViewport(room);
-  await page.quiet();
+  assert.deepEqual(page.fits, [], 'late viewport triggers zero redundant re-layouts');
+  for (let i = 0; i < 4; i += 1) await page.deliverViewport();
+  assert.deepEqual(page.fits, [], 'subsequent viewport updates trigger zero redundant re-layouts');
   assert.deepEqual(page.bubbleSize(), [200, 226]);
-  await page.deliverViewport();
-  assert.deepEqual(page.fits, []);
 
-  // 视口一直跟不上：补摆一次就算了，不来回摆。
+  // 视口一直跟不上：按权威 bounds 一次摆好，不来回重摆。
   const stuck = await openBubble(t, { text: { width: 200, height: 200 } });
   for (let i = 0; i < 6; i += 1) {
-    await stuck.clock.advance(120);
+    await stuck.clock.advance(150);
     await stuck.deliverViewport({ width: 92, height: 92 });
   }
-  assert.equal(stuck.fits.filter((reason) => reason === 'preview-room').length, 2);
+  assert.equal(stuck.fits.filter((reason) => reason === 'preview-room').length, 1);
 });
 
 test('a bubble that was never placed does not open the view up when the viewport arrives late', async (t) => {
@@ -877,7 +960,7 @@ test('a bubble that was never placed does not open the view up when the viewport
   assert.deepEqual(page.fits, ['preview-room']);
   // 等视口期间球没了：到时间不摆，也不欠一次补摆。
   page.parts.minimized = false;
-  await page.clock.advance(120);
+  await page.clock.advance(150);
   page.parts.minimized = true;
   assert.equal(page.isOpen(), false);
   page.fits.length = 0;
@@ -886,9 +969,9 @@ test('a bubble that was never placed does not open the view up when the viewport
   assert.deepEqual(page.fits, []);
   assert.deepEqual(page.view, view);
 
-  // 按旧视口摆好、打开以后又关掉的也一样。
+  // 兜底打开以后又关掉的也一样。
   const closed = await openBubble(t, { text: { width: 200, height: 200 } });
-  await closed.clock.advance(120);
+  await closed.clock.advance(150);
   assert.equal(closed.isOpen(), true);
   closed.w.dispatchEvent(new closed.w.KeyboardEvent('keydown', { key: 'Escape' }));
   await closed.clock.advance(1000);
@@ -898,11 +981,17 @@ test('a bubble that was never placed does not open the view up when the viewport
   assert.deepEqual(closed.fits, []);
 });
 
-test('a viewport that caught up without an event opens the bubble on the next frame', async (t) => {
+test('a viewport that caught up via documentElement ResizeObserver opens the bubble without window.resize', async (t) => {
   const page = await openBubble(t);
   page.w.innerWidth = page.view.width;
   page.w.innerHeight = page.view.height;
+  // 不再用 rAF 轮询视口，只靠 ResizeObserver / resize 事件驱动。
   await page.clock.advance(16);
+  assert.equal(page.isOpen(), false);
+  const rootObserver = page.observers.find((item) => item.targets.includes(page.w.document.documentElement));
+  assert.ok(rootObserver, 'expected ResizeObserver on document.documentElement');
+  rootObserver.callback();
+  await flush();
   assert.equal(page.isOpen(), true);
   assert.deepEqual(page.bubbleSize(), [200, 86]);
   page.fits.length = 0;

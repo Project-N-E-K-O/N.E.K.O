@@ -66,6 +66,29 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-21-male-persona-character-terms-merge",
+        "2026-12-20-role-actions-card-panel-merge",
+        "2026-12-20-role-action-confirmations",
+        "2026-12-20-card-panel-follows-stored",
+        "2026-12-20-avatar-code-live-notices-merge",
+        "2026-12-20-task-hud-live-notices",
+        "2026-12-20-my-profile-avatar-long-code-merge",
+        "2026-12-20-live-plaintext-notice",
+        "2026-12-20-chat-sync-live-notice-merge",
+        "2026-12-20-bubble-live-notice-merge",
+        "2026-12-20-written-in-chat-task-hud-merge",
+        "2026-12-20-my-profile-avatar-hud-notices-merge",
+        "2026-12-20-task-hud-notices",
+        "2026-12-20-my-profile-avatar-one-style",
+        "2026-12-20-my-profile-avatar-chat-sync-merge",
+        "2026-12-20-my-profile-avatar",
+        "2026-12-20-head-words-code-and-tables",
+        "2026-12-20-chat-sync-delete-bubble-text-merge",
+        "2026-12-20-bubble-text-workshop-memory-merge",
+        "2026-12-19-status-text-icons-merge",
+        "2026-12-19-character-publication",
+        "2026-12-19-locale-icon-symbols",
+        "2026-12-18-browser-pairing-refresh",
         "2026-12-14-memory-summary-failure-alerts",
         "2026-12-14-chat-stickers",
         "2026-12-14-chat-toolbar-memory-recovery-merge",
@@ -895,6 +918,46 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-12-quick-panel-power-row",
         "2026-12-13-memory-profile-settlement-merge",
         "2026-12-15-summary-alerts-chat-stickers-merge",
+        "2026-12-16-pinned-character-window",
+        "2026-12-16-work-timer-bookmarks",
+        "2026-12-17-hobby-migration-recovery",
+        "2026-12-17-hobby-stage-review",
+        "2026-12-17-retained-hobby-paths",
+        "2026-12-16-life-album-cards",
+        "2026-12-17-note-hobby-paths-before-confirm",
+        "2026-12-17-album-paths-before-confirm",
+        "2026-12-17-retained-work-receipt",
+        "2026-12-17-unverified-retained-work",
+        "2026-12-17-game-handbook",
+        "2026-12-17-game-handbook-route",
+        "2026-12-17-game-hint-feedback",
+        "2026-12-17-game-command-status",
+        "2026-12-17-album-work-handoff",
+        "2026-12-18-browser-pairing",
+        "2026-12-18-game-handbook-and-album",
+        "2026-12-18-browser-pairing-merge",
+        "2026-12-18-browser-pairing-retry",
+        "2026-12-18-browser-pairing-confirmation",
+        "2026-12-18-chat-sync-cloud-delete",
+        "2026-12-18-chat-sync-cloud-delete-merge",
+        "2026-12-19-publication-icon-merge",
+        "2026-12-19-status-text-without-icons",
+        "2026-12-19-chat-sync-cloud-delete-merge",
+        "2026-12-19-chat-sync-delete-and-icons-merge",
+        "2026-12-19-avatar-crop-workshop-memory",
+        "2026-12-20-bubble-text-setting",
+        "2026-12-20-chat-sync-delete-avatar-crop-merge",
+        "2026-12-21-pinned-role-persona-merge",
+        "2026-12-21-long-translations-fit",
+        "2026-12-21-pinned-role-reselection",
+        "2026-12-21-male-persona-copy",
+        "2026-12-21-legacy-lanlan-terms",
+        "2026-12-21-duplex-asr",
+        "2026-12-21-duplex-character-merge",
+        "2026-12-21-duplex-persona-merge",
+        "2026-12-21-duplex-pinned-role-merge",
+        "2026-12-21-duplex-translations-merge",
+        "2026-12-21-pinned-role-translations-merge",
     }
 )
 
@@ -907,7 +970,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "67ba450df4fdbbfa35d53f2dc1a29b5fa936dec4095b4f0f6cdd691bc6827599"
+LOCALE_KEY_SIGNATURE = "03bc7c37367d9129f4598c333752cb5a76af014df205eca6bf71297d6e480d39"
 
 
 _BUMP_INSTRUCTIONS = (

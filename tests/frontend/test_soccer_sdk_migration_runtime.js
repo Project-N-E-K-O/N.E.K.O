@@ -462,7 +462,7 @@ async function main() {
     await assert.rejects(lateBinding);
     releaseLateCharacter({ name: 'retired-character', model: null });
     await Promise.resolve();
-    assert.equal(window.__SoccerResolvedLanlanName, 'test-character', 'late query restored retired identity');
+    assert.equal(window.__SoccerResolvedCharacterName, 'test-character', 'late query restored retired identity');
     host.getAvatarCharacter = async () => null;
     const startsBeforeMissingCharacter = calls.filter(c => c.url.endsWith('/route/start')).length;
     await assert.rejects(sandbox._startGameRoute(), /character_unavailable/);
@@ -478,13 +478,13 @@ async function main() {
     for (const languagePreference of [undefined, { resolved: false, locale: '' }]) {
       game.runtime.reset({ newSession: true });
       sandbox.resetSoccerCharacterInfo();
-      window.__SoccerResolvedLanlanName = 'test-character';
+      window.__SoccerResolvedCharacterName = 'test-character';
       host.getAvatarCharacter = originalCharacterQuery;
       await vm.runInThisContext('ensureSoccerCharacterInfo()');
       assert.equal(vm.runInThisContext('soccerCharacterExplicitLanguage'), 'ja');
       game.runtime.reset({ newSession: true });
       sandbox.resetSoccerCharacterInfo();
-      window.__SoccerResolvedLanlanName = 'next-character';
+      window.__SoccerResolvedCharacterName = 'next-character';
       host.getAvatarCharacter = async () => ({ name: 'next-character', model: null,
         languagePreference, fallbackModels: [] });
       await vm.runInThisContext('ensureSoccerCharacterInfo()');
@@ -493,7 +493,7 @@ async function main() {
     }
     host.getAvatarCharacter = originalCharacterQuery;
     // Run the actual asset loader and startup sequence with storage held open.
-    window.__SoccerResolvedLanlanName = 'test-character';
+    window.__SoccerResolvedCharacterName = 'test-character';
     // The real SDK must not have its first character bind cancelled by reset.
     game.runtime.reset({ newSession: true });
     sandbox.resetSoccerCharacterInfo();

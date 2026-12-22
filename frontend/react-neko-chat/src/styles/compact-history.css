@@ -1,0 +1,651 @@
+/* 登记成长度：脚本（getCompactHistoryVisibleCap）读到的就是算好的像素，拖高度时的上限和这里用的是同一个数 */
+@property --compact-stack-cap { syntax: "<length>"; inherits: true; initial-value: 9999px; }
+
+.compact-export-history-anchor {
+  position: fixed;
+  --compact-export-surface-width: var(--compact-surface-resize-width, var(--desktop-compact-surface-width, var(--compact-surface-width, 430px)));
+  --compact-export-surface-center-inline-position: calc(
+    var(--desktop-compact-surface-left, var(--compact-surface-left, 50vw))
+      + (var(--compact-export-surface-width) / 2)
+  );
+  --compact-export-layout-inline-size: 100vw;
+  --compact-export-history-edge-gutter: 12px;
+  /* 离条有多远（中间隔着串门条、她那行小字、选项、挂着的按钮），和扣掉这一段以后还能有多高。
+     --compact-stack-room 由 useCompactStackPlacement 写，只在网页版有；桌面壳里没有，等于不限 */
+  --compact-stack-offset: calc(
+    2px + var(--compact-visit-layer-reserved-block-size, 0px) + var(--compact-speech-ticker-lift, 0px) + var(--compact-choice-above-reserve, 0px)
+      + var(--compact-tool-hang-reserve, 0px)
+  );
+  --compact-stack-cap: max(0px, calc(var(--compact-stack-room, 9999px) - var(--compact-stack-offset)));
+  bottom: calc(100vh - var(--desktop-compact-surface-top, var(--compact-surface-top, 68vh)) + var(--compact-stack-offset));
+  /* Geometry-critical: derive collapse compensation from control metrics; do not animate layout properties here. */
+  --compact-export-controls-padding-y: clamp(4px, calc(var(--compact-export-surface-width) * 0.0116), 6px);
+  --compact-export-controls-border-width: 1px;
+  --compact-export-controls-action-height: clamp(26px, calc(var(--compact-export-surface-width) * 0.0651), 30px);
+  --compact-export-controls-collapsed-toggle-height: clamp(12px, calc(var(--compact-export-surface-width) * 0.0326), 16px);
+  --compact-export-controls-collapsed-width: clamp(82px, calc(var(--compact-export-surface-width) * 0.2093), 112px);
+  --compact-export-controls-expanded-block-size: calc(
+    var(--compact-export-controls-action-height) + (var(--compact-export-controls-padding-y) * 2) +
+      (var(--compact-export-controls-border-width) * 2)
+  );
+  --compact-export-controls-collapsed-block-size: calc(
+    var(--compact-export-controls-collapsed-toggle-height) + (var(--compact-export-controls-border-width) * 2)
+  );
+  --compact-export-controls-collapse-delta: 0px;
+  /* 72px：记录区上面的调整条、下面那排按钮和间距，和 App.tsx 的 COMPACT_HISTORY_SLOT_CHROME_RESERVE 一致 */
+  --compact-export-history-region-height: min(
+    var(--compact-history-slot-height, min(calc(var(--compact-export-surface-width) * 1.18), 63vh)),
+    max(0px, calc(var(--compact-stack-cap) - 72px))
+  );
+  --compact-export-history-viewport-gutter: 24px;
+  --compact-export-history-width-ratio: 1;
+  --compact-export-history-shadow-gutter-right: 32px;
+  --compact-export-history-shadow-gutter-left: 12px;
+  --compact-export-history-max-inline-size: calc(100vw - var(--compact-export-history-viewport-gutter));
+  --compact-export-link-card-min-inline-size: 170px;
+  --compact-export-link-bubble-chrome-inline-size: 23px;
+  --compact-export-link-row-reserve-inline-size: 48px;
+  /* 170px card + bubble chrome + row reserve + 44px shadow gutters. */
+  --compact-export-link-history-min-inline-size: calc(
+    var(--compact-export-link-card-min-inline-size)
+      + var(--compact-export-link-bubble-chrome-inline-size)
+      + var(--compact-export-link-row-reserve-inline-size)
+      + var(--compact-export-history-shadow-gutter-left) + var(--compact-export-history-shadow-gutter-right)
+  );
+  --compact-export-history-inline-size: min(
+    calc(var(--compact-export-surface-width) * var(--compact-export-history-width-ratio)),
+    var(--compact-export-history-max-inline-size)
+  );
+  --compact-export-history-active-inline-size: var(--compact-export-history-inline-size);
+  --compact-export-history-center-inline-position: clamp(
+    calc((var(--compact-export-history-active-inline-size) / 2) + var(--compact-export-history-edge-gutter)),
+    var(--compact-export-surface-center-inline-position),
+    calc(
+      var(--compact-export-layout-inline-size)
+        - (var(--compact-export-history-active-inline-size) / 2)
+        - var(--compact-export-history-edge-gutter)
+    )
+  );
+  --compact-export-history-bubble-max-ratio: 86%;
+  --compact-export-history-system-bubble-max-ratio: 94%;
+  --compact-export-preview-bubble-max-ratio: 90%;
+  --compact-export-preview-system-bubble-max-ratio: 95%;
+  --compact-export-preview-min-height: 360px;
+  --compact-export-preview-max-height: min(78vh, var(--compact-stack-cap));
+  --compact-export-preview-region-height: min(
+    max(var(--compact-export-history-region-height), var(--compact-export-preview-min-height)),
+    var(--compact-export-preview-max-height)
+  );
+  left: var(--compact-export-history-center-inline-position);
+  width: var(--compact-export-history-active-inline-size);
+  /* 与 JS getCompactHistorySlotMaxHeight 对齐：高度上限只受屏幕(78vh)约束、不再挂对话条宽度，
+     否则窄宽+高屏时 JS 允许的 slot 高 > CSS anchor 高，hit region 会被裁出死区(Codex P2)。 */
+  max-height: var(--compact-export-preview-max-height);
+  transform: translateX(-50%);
+  z-index: 100001;
+  pointer-events: none;
+  overflow: visible;
+  -webkit-app-region: no-drag;
+}
+
+.compact-export-history-anchor.controls-collapsed {
+  --compact-export-controls-collapse-delta: var(--compact-export-controls-expanded-block-size);
+}
+
+.app-shell[data-compact-tool-layer-open="true"][data-compact-export-controls-open="true"] .compact-export-history-anchor:not(.under-choice-prompt),
+.app-shell[data-compact-tool-layer-open="true"][data-compact-export-preview-open="true"] .compact-export-history-anchor:not(.under-choice-prompt) {
+  z-index: 100006;
+}
+
+body.electron-chat-window.subtitle-web-host .compact-export-history-anchor {
+  --compact-export-history-region-height: var(
+    --compact-history-slot-height,
+    min(calc(var(--compact-export-surface-width) * 1.18), calc(var(--compact-desktop-workarea-height, 900px) * 0.63))
+  );
+  --compact-export-history-max-inline-size: calc(
+    var(--compact-desktop-workarea-width, 1440px) - var(--compact-export-history-viewport-gutter)
+  );
+  --compact-export-layout-inline-size: var(--compact-desktop-workarea-width, 1440px);
+  --compact-export-preview-max-height: min(
+    calc(var(--compact-export-surface-width) * 1.46),
+    calc(var(--compact-desktop-workarea-height, 900px) * 0.78)
+  );
+  max-height: var(--compact-export-preview-max-height);
+}
+
+.compact-export-history-anchor.is-theater-history,
+body.electron-chat-window.subtitle-web-host .compact-export-history-anchor.is-theater-history {
+  /* 小剧场比普通历史面板多一行标题操作区，因此单独扣除标题栏与间距；
+     同时只约束剧场面板中心，避免 Live2D 靠近边缘时结束按钮落出视口。 */
+  left: clamp(
+    calc(var(--compact-export-history-inline-size) / 2),
+    calc(var(--desktop-compact-surface-left, var(--compact-surface-left, 50%)) + (var(--compact-export-surface-width) / 2)),
+    calc(100% - (var(--compact-export-history-inline-size) / 2))
+  );
+  --compact-export-controls-collapse-delta: 0px;
+  --compact-export-history-region-height: min(
+    var(
+      --compact-history-slot-height,
+      calc(var(--compact-export-surface-width) * 1.18)
+    ),
+    max(
+      0px,
+      calc(
+        var(--desktop-compact-surface-top, var(--compact-surface-top, 612px))
+          - var(--compact-stack-offset) - 84px
+      )
+    )
+  );
+}
+
+.compact-export-history-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  max-height: inherit;
+  pointer-events: none;
+}
+
+.compact-export-history-anchor.under-choice-prompt .compact-export-history-scrollbar-hit,
+.compact-export-history-anchor.under-choice-prompt .compact-export-history-resize-bar,
+.compact-export-history-anchor.under-choice-prompt .compact-export-history-controls,
+.compact-export-history-anchor.under-choice-prompt .compact-export-preview-region {
+  opacity: 0.32;
+  filter: blur(1.5px);
+  pointer-events: none;
+  transition: opacity 0.22s ease, filter 0.22s ease;
+}
+
+.compact-export-history-anchor.under-choice-prompt .compact-export-history-scroll {
+  pointer-events: none;
+}
+
+/* 选择层覆盖历史区时统一弱化所有消息，包括串门结束与日记确认等系统提示。 */
+.compact-export-history-anchor.under-choice-prompt .compact-export-history-message {
+  opacity: 0.32;
+  filter: blur(1.5px);
+}
+
+.compact-export-history-anchor.under-choice-prompt .compact-export-history-bubble,
+.compact-export-history-anchor.under-choice-prompt .compact-export-history-empty {
+  pointer-events: none;
+}
+
+.compact-export-history-scroll {
+  /* display:block（不是 flex）：scroll 盒的底部 padding 只有在 block 容器里才会被算进可滚区(scrollHeight)，
+     钉底后给最下方气泡的 box-shadow(下沿~25px)留出真实空间、不被 overflow-y:auto 裁。
+     flex/grid column 容器的「末端 padding」会被 Chromium 排除出 scroll overflow（实测 scrollHeight 不含它、
+     钉底后最下气泡贴裁剪边、阴影被切——这是之前 padding 一直没生效的真因，与「落在容器还是子元素」无关）。
+     单个直接子元素 scroll-content 自带 min-height:100% 撑满高度 + 内部 flex 列做底部对齐，无需此处 flex。 */
+  display: block;
+  height: calc(var(--compact-export-history-region-height) + var(--compact-export-controls-collapse-delta));
+  max-height: calc(var(--compact-export-history-region-height) + var(--compact-export-controls-collapse-delta));
+  min-height: 0;
+  overflow-anchor: none;
+  overflow-y: auto;
+  overflow-x: visible;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  /* 底部 padding 给最下方气泡的 box-shadow 留空间，block 容器下它被算进可滚区、钉底后阴影不被 overflow 裁；
+     border-box 下不增 scroll 盒总高(=region)，只让出底部内容区，不额外增整体留白。
+     取 16px：box-shadow(0 7px 18px)数学下沿~25px，但实测(canvas 阴影衰减,白底最大对比)其视觉可见
+     下沿只到气泡实体底以下~16px(此处 alpha≈3/255≈1.2%,再往下不可察)；清晰可见段(alpha≥8)仅~9px、
+     可感知段(alpha≥5)~13px,均落在 16px 内。压到 16 让气泡实体底更贴输入框(实体底到输入框由~28px→~18px)、
+     同时可见阴影完整不裁。再小(如12)会切到可感知段,不取。 */
+  /* 横向阴影缓冲不能依赖 scroll box 自身的 padding：overflow-y:auto 会让
+     Chromium 同时建立横向裁剪边界。横向 gutter 放到 scroll-content，
+     这里只保留必须计入 scrollHeight 的上下 padding。 */
+  padding: 4px 0 16px;
+  scrollbar-width: none;
+  pointer-events: none;
+  -webkit-app-region: no-drag;
+  -webkit-mask-image: var(--chat-theme-history-fade);
+  mask-image: var(--chat-theme-history-fade);
+}
+
+.compact-export-history-scroll-content {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  width: 100%;
+  padding-right: var(--compact-export-history-shadow-gutter-right);
+  padding-left: var(--compact-export-history-shadow-gutter-left);
+  /* 稳态：撑到 scroll 盒高度，配合 first-child margin-top:auto 让内容底部对齐、内容少时不产生可滚空白。 */
+  min-height: 100%;
+  overflow-anchor: none;
+  pointer-events: none;
+}
+
+/* 拖 resize bar 调整高度期间：把内容布局高度锚定在「最大高度」上（而非随 slot 收缩的 100%），
+   于是缩小 scroll 盒高度时内容不再 reflow 重排，只由 scroll 盒裁剪可视窗口（上端被顶部 mask
+   渐隐折起、下端最新消息靠钉底锚定）——卷帘从上往下收。拖动结束回落 100%、内容重新贴合（单次 reflow，
+   不抖动）。仅在拖动中切换，避免稳态下 content>scroll 多出的空白可滚区。 */
+.compact-export-history-anchor[data-compact-export-history-content-locked="true"] .compact-export-history-scroll-content {
+  min-height: var(--compact-history-slot-max-height, 100%);
+}
+
+.compact-export-history-scroll-content > .compact-export-history-message:first-child {
+  margin-top: auto;
+}
+
+.compact-export-history-scroll::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+.compact-export-history-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.compact-export-history-scrollbar-hit {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 20px;
+  height: calc(var(--compact-export-history-region-height) + var(--compact-export-controls-collapse-delta));
+  max-height: calc(var(--compact-export-history-region-height) + var(--compact-export-controls-collapse-delta));
+  cursor: ns-resize;
+  pointer-events: auto;
+  touch-action: none;
+  background: transparent;
+  z-index: 2;
+  -webkit-app-region: no-drag;
+}
+
+.compact-export-history-scrollbar-hit::before {
+  content: "";
+  position: absolute;
+  top: var(--compact-history-scroll-thumb-top, 0px);
+  right: 7px;
+  width: 4px;
+  height: var(--compact-history-scroll-thumb-height, 24px);
+  min-height: 24px;
+  border-radius: 999px;
+  background:
+    linear-gradient(180deg, rgba(86, 188, 255, 0.64), rgba(42, 140, 214, 0.42));
+  pointer-events: none;
+}
+
+.compact-export-history-message {
+  position: relative;
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  --compact-history-motion-x: 46px;
+  margin-top: var(--compact-history-gap-before, 8px);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  pointer-events: none;
+  outline: none;
+  transition: opacity 0.16s ease, filter 0.16s ease;
+  -webkit-app-region: no-drag;
+}
+
+.compact-export-history-anchor[data-compact-export-history-visibility="closing"] .compact-export-history-message {
+  pointer-events: none;
+}
+
+.compact-export-history-anchor[data-compact-export-history-visibility="closing"] .compact-export-history-controls,
+.compact-export-history-anchor[data-compact-export-history-visibility="closing"] .compact-export-preview-region {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+@keyframes compact-history-message-enter {
+  from {
+    opacity: 0;
+    translate: var(--compact-history-motion-x) 0;
+  }
+
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+@keyframes compact-history-message-exit {
+  from {
+    opacity: 1;
+    translate: 0 0;
+  }
+
+  to {
+    opacity: 0;
+    translate: var(--compact-history-motion-x) 0;
+  }
+}
+
+.compact-export-history-message.is-user {
+  --compact-history-motion-x: -46px;
+  justify-content: flex-end;
+}
+
+.compact-export-history-message.is-assistant,
+.compact-export-history-message.is-system {
+  --compact-history-motion-x: 46px;
+  justify-content: flex-start;
+}
+
+.compact-export-history-message.is-disabled {
+  cursor: default;
+  opacity: 0.58;
+}
+
+.compact-export-history-message.is-unselected {
+  opacity: 0.85;
+}
+
+.compact-export-history-bubble {
+  position: relative;
+  max-width: var(--compact-history-bubble-max-ratio, var(--compact-export-history-bubble-max-ratio));
+  min-width: 0;
+  /* anywhere 会继承给全部文本块：无空格长串（URL / 连续字母数字）必须在气泡内断行，
+     否则画出气泡背景外（紧凑气泡与全聊天面 .message-bubble 不同类，保护不会自动继承过来）。 */
+  word-break: normal;
+  overflow-wrap: anywhere;
+  padding: 8px 10px;
+  border: 1.5px solid transparent;
+  border-radius: 8px 16px 16px 16px;
+  background: rgba(255, 255, 255, 0.88);
+  color: #273042;
+  box-shadow: 0 7px 18px rgba(22, 48, 84, 0.08);
+  backdrop-filter: blur(8px) saturate(1.08);
+  -webkit-backdrop-filter: blur(8px) saturate(1.08);
+  /* 历史气泡文本可被鼠标正常选中复制（拖到 avatar 子系统已移除，不再捕获指针）。
+     选择模式下气泡是 role="button"，styles 里 [role="button"] 有 user-select:none，
+     这里用更高特异度的 class 规则覆盖回 text，确保选择/勾选两态都能选中文本。 */
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+  pointer-events: auto;
+  transform: translateX(var(--compact-history-stagger-x, 0px)) rotate(var(--compact-history-rotate, 0deg));
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+}
+
+.compact-export-history-anchor[data-compact-export-history-visibility="open"] .compact-export-history-message .compact-export-history-bubble {
+  animation: compact-history-message-enter 0.26s cubic-bezier(0.2, 0.78, 0.34, 1) both;
+  animation-delay: var(--compact-history-enter-delay, 0ms);
+}
+
+.compact-export-history-anchor[data-compact-export-history-visibility="closing"] .compact-export-history-bubble {
+  animation: compact-history-message-exit 0.2s ease-in both;
+  animation-delay: var(--compact-history-exit-delay, 0ms);
+  pointer-events: none;
+}
+
+.compact-export-history-message.is-disabled .compact-export-history-bubble {
+  cursor: default;
+}
+
+.compact-export-history-message.is-user .compact-export-history-bubble {
+  border-radius: 16px 8px 16px 16px;
+  background: rgba(208, 231, 255, 0.88);
+  color: #142033;
+}
+
+.compact-export-history-message.is-visit-peer .compact-export-history-bubble {
+  background: linear-gradient(135deg, rgba(243, 237, 255, 0.96), rgba(222, 208, 255, 0.94));
+  border-color: transparent;
+  color: #352557;
+  box-shadow: 0 7px 18px rgba(99, 68, 158, 0.14);
+}
+
+.compact-export-history-message.is-visit-peer .compact-export-history-meta {
+  color: rgba(86, 59, 137, 0.76);
+}
+
+.compact-export-history-message.is-system .compact-export-history-bubble {
+  max-width: var(--compact-history-bubble-max-ratio, var(--compact-export-history-system-bubble-max-ratio));
+  border-color: rgba(74, 99, 135, 0.24);
+  background: rgba(242, 246, 252, 0.96);
+  color: #2f435e;
+  box-shadow: 0 8px 20px rgba(31, 55, 89, 0.14);
+}
+
+.compact-export-history-message.is-system .compact-export-history-meta {
+  color: #536983;
+}
+
+.system-chip .message-action-button.variant-secondary,
+.compact-export-history-message.is-system .message-action-button.variant-secondary {
+  color: #233f61;
+  background: rgba(101, 133, 176, 0.2);
+}
+
+.system-chip .message-action-button.variant-danger,
+.compact-export-history-message.is-system .message-action-button.variant-danger {
+  color: #9b2935;
+  background: rgba(214, 79, 92, 0.17);
+}
+
+.compact-export-history-message[data-compact-history-complexity="rich"] .compact-export-history-bubble {
+  --compact-history-rotate: 0deg;
+}
+
+.compact-export-history-bubble .message-block-image img {
+  height: auto;
+  object-fit: contain;
+}
+
+.compact-export-history-message.is-selected .compact-export-history-bubble {
+  border-color: rgba(36, 151, 217, 0.82);
+  box-shadow:
+    0 0 0 1px rgba(36, 151, 217, 0.22),
+    0 8px 20px rgba(36, 151, 217, 0.14);
+}
+
+.compact-export-history-bubble:focus-visible {
+  border-color: rgba(36, 151, 217, 0.72);
+  box-shadow:
+    0 0 0 3px rgba(36, 151, 217, 0.18),
+    0 8px 20px rgba(36, 151, 217, 0.12);
+}
+
+/* 堆砌区顶部的高度 resize bar：视觉抓手平时透明，hover 整个历史区 / 拖动中（is-active）半透明显现。
+   与左右宽度 handle 一致采用「平时低调、靠近才显形」手感（opacity 切换，无过渡）。
+   注意：透明只施加在 ::after 伪元素上，bar 本体保持不透明——宿主几何收集器
+   （app-react-chat-window）会按 computed opacity <= 0.01 丢弃 hit-region，
+   若 bar 本体透明则 Electron 下整条会鼠标穿透、永远 hover/点不到、无法发起拖拽。 */
+.compact-export-history-resize-bar {
+  flex: 0 0 auto;
+  height: 12px;
+  margin: 0 8px 2px;
+  cursor: ns-resize;
+  pointer-events: auto;
+  touch-action: none;
+  -webkit-app-region: no-drag;
+}
+
+.compact-export-history-resize-bar::after {
+  content: "";
+  display: block;
+  width: 80px;
+  height: 4px;
+  margin: 4px auto 0;
+  border-radius: 999px;
+  background: rgba(120, 142, 170, 0.75);
+  opacity: 0;
+}
+
+/* hover 整个历史区即浮现顶部高度 bar（含直接 hover bar 本体 / 拖动中 is-active），
+   让整个历史记录气泡区域都能唤出 resize bar。 */
+.compact-export-history-anchor:hover .compact-export-history-resize-bar::after,
+.compact-export-history-resize-bar:hover::after,
+.compact-export-history-resize-bar.is-active::after {
+  opacity: 0.55;
+}
+
+/* 遮挡时调整条已禁用，连同悬停抓手一起隐藏；保留占位以免历史消息跳动。 */
+.compact-export-history-anchor.under-choice-prompt .compact-export-history-resize-bar {
+  visibility: hidden;
+}
+
+.compact-export-history-check {
+  position: absolute;
+  top: -5px;
+  width: 17px;
+  height: 17px;
+  border-radius: 999px;
+  background: #2497d9;
+  box-shadow: 0 2px 7px rgba(36, 151, 217, 0.3);
+  opacity: 0;
+  transform: scale(0.68);
+  transition: opacity 0.16s ease, transform 0.16s ease;
+  pointer-events: none;
+}
+
+.compact-export-history-check::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 3px;
+  width: 5px;
+  height: 8px;
+  border-right: 2px solid #fff;
+  border-bottom: 2px solid #fff;
+  transform: rotate(42deg);
+}
+
+.compact-export-history-message.is-assistant .compact-export-history-check,
+.compact-export-history-message.is-system .compact-export-history-check {
+  left: -5px;
+}
+
+.compact-export-history-message.is-user .compact-export-history-check {
+  right: -5px;
+}
+
+.compact-export-history-message.is-selected .compact-export-history-check {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.compact-export-history-empty {
+  align-self: center;
+  max-width: min(82%, 320px);
+  margin: 8px auto 2px;
+  padding: 10px 14px;
+  border: 1px solid rgba(207, 232, 255, 0.48);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.26);
+  color: #5d7797;
+  font-size: 0.9rem;
+  font-weight: 700;
+  line-height: 1.35;
+  text-align: center;
+  box-shadow: 0 8px 18px rgba(22, 48, 84, 0.06);
+  backdrop-filter: blur(8px) saturate(1.08);
+  -webkit-backdrop-filter: blur(8px) saturate(1.08);
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+
+.compact-export-history-meta {
+  display: flex;
+  /* 窄气泡里作者名 / 时间 / 状态放不下一行时整项换行，而不是把状态挤成逐字竖排。 */
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 4px;
+  color: rgba(89, 101, 121, 0.78);
+  font-size: 0.74rem;
+  line-height: 1.2;
+}
+
+.compact-export-history-message.is-user .compact-export-history-meta {
+  justify-content: flex-end;
+}
+
+.compact-export-history-author {
+  font-weight: 700;
+}
+
+.compact-export-history-time,
+.compact-export-history-status {
+  font-size: 0.72rem;
+}
+
+.compact-export-history-status:has(> .nk-icon) {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+/* 气泡继承下来的 anywhere 会把时间压成 12:3 / 4 两行；只锁时间，
+   作者名和状态（如「发送失败」）仍可换行，180px 最窄面宽下头部不会撑出气泡。 */
+.compact-export-history-time {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.compact-export-history-content {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  font-size: 0.92rem;
+  line-height: 1.48;
+}
+
+/* anywhere 参与 min-content 计算，继承进自动布局表格后列宽会收缩到约 1 个字符、
+   单词被逐字拆行；表格复位为整词断行，超宽部分走 .message-block-markdown table 的横向滚动。 */
+.compact-export-history-bubble .message-block-markdown table,
+.compact-export-preview-bubble .message-block-markdown table {
+  overflow-wrap: normal;
+}
+
+/* Preserve a readable card at the 180px compact-surface minimum without
+   changing the surface itself. The active width and center are both capped,
+   so a link card also remains inside the viewport/workarea near either edge. */
+.compact-export-history-anchor:has(.compact-export-history-content > .message-block-link) {
+  --compact-export-history-active-inline-size: min(
+    max(var(--compact-export-history-inline-size), var(--compact-export-link-history-min-inline-size)),
+    var(--compact-export-history-max-inline-size)
+  );
+}
+
+.compact-export-history-bubble:has(> .compact-export-history-content > .message-block-link) {
+  width: calc(100% - var(--compact-export-link-row-reserve-inline-size));
+  min-width: min(
+    calc(
+      var(--compact-export-link-card-min-inline-size)
+        + var(--compact-export-link-bubble-chrome-inline-size)
+    ),
+    calc(100% - var(--compact-export-link-row-reserve-inline-size))
+  );
+}
+
+.compact-export-history-content > .message-block-link {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.compact-export-history-content > .message-block-link .message-link-copy {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.compact-export-history-controls,
+.compact-export-preview-region {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: max-content;
+  max-width: 100%;
+  margin: 0 auto;
+  padding: 5px 6px;
+  border: 1px solid rgba(207, 232, 255, 0.42);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  box-shadow: 0 8px 18px rgba(22, 48, 84, 0.06);
+  backdrop-filter: blur(8px) saturate(1.08);
+  -webkit-backdrop-filter: blur(8px) saturate(1.08);
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}

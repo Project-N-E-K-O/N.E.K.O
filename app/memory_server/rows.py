@@ -29,6 +29,7 @@ No module state, no imports from sibling submodules. Precedent:
 import json
 from datetime import datetime
 
+from main_logic.role_runtime import settings as runtime_settings
 from memory.message_sources import (
     is_game_archive_tail_message,
     is_theater_memory_message,
@@ -258,6 +259,10 @@ def _iter_role_tagged_rows(rows: list, *, visible_replies_only: bool = False):
             from memory.long_term_sync import original_message_source
             identity, millis = original_message_source(msg, session_id, ts_raw)
             source = {'memory_source_id': identity, **({'memory_source_created_at': millis} if millis is not None else {})}
+            # Only the joined read view needs this marker. Never pick a
+            # continuous quotation from two separate text or media parts.
+            if isinstance(content, list) and len(content) != 1 and runtime_settings.enabled():
+                source["memory_multipart"] = True
             # Said while the screen was shared, or a reply relaying a system
             # push: the fact prompt marks the line instead of dropping it.
             context = message_line_context(msg, msg_type)

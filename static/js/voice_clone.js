@@ -366,8 +366,8 @@ function appendVoiceApplyStatus(resultDiv, message, className = '') {
     resultDiv.appendChild(statusSpan);
 }
 
-function notifyVoiceIdUpdated(voiceId, lanlanName, sessionRestarted) {
-    const payload = { type: 'voice_id_updated', voice_id: voiceId, lanlan_name: lanlanName, session_restarted: sessionRestarted };
+function notifyVoiceIdUpdated(voiceId, characterName, sessionRestarted) {
+    const payload = { type: 'voice_id_updated', voice_id: voiceId, lanlan_name: characterName, session_restarted: sessionRestarted };
     if (window.parent !== window) {
         try { window.parent.postMessage(payload, window.location.origin); } catch (e) { }
     }
@@ -376,17 +376,17 @@ function notifyVoiceIdUpdated(voiceId, lanlanName, sessionRestarted) {
     }
 }
 
-function createVoiceConfigSwitchOpId(lanlanName) {
-    return 'voice-config-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8) + '-' + (lanlanName || 'current');
+function createVoiceConfigSwitchOpId(characterName) {
+    return 'voice-config-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8) + '-' + (characterName || 'current');
 }
 
-function notifyVoiceConfigSwitching(lanlanName, active, opId) {
+function notifyVoiceConfigSwitching(characterName, active, opId) {
     const payload = {
         action: 'voice_config_switching',
         type: 'voice_config_switching',
         active: !!active,
         op_id: opId || '',
-        lanlan_name: lanlanName || '',
+        lanlan_name: characterName || '',
         timestamp: Date.now()
     };
 
@@ -411,23 +411,23 @@ function notifyVoiceConfigSwitching(lanlanName, active, opId) {
 }
 
 async function saveVoiceIdToCurrentCharacter(voiceId) {
-    const lanlanInput = document.getElementById('lanlan_name');
-    const lanlanName = (lanlanInput && lanlanInput.value ? lanlanInput.value : '').trim();
-    if (!lanlanName) {
+    const characterNameInput = document.getElementById('lanlan_name');
+    const characterName = (characterNameInput && characterNameInput.value ? characterNameInput.value : '').trim();
+    if (!characterName) {
         throw new Error(window.t ? window.t('voice.noCurrentCharacterForApply') : '未找到当前角色，无法应用音色');
     }
 
-    const switchOpId = createVoiceConfigSwitchOpId(lanlanName);
-    notifyVoiceConfigSwitching(lanlanName, true, switchOpId);
+    const switchOpId = createVoiceConfigSwitchOpId(characterName);
+    notifyVoiceConfigSwitching(characterName, true, switchOpId);
     let resp;
     try {
-        resp = await fetch(`/api/characters/catgirl/voice_id/${encodeURIComponent(lanlanName)}`, {
+        resp = await fetch(`/api/characters/catgirl/voice_id/${encodeURIComponent(characterName)}`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ voice_id: voiceId })
         });
     } finally {
-        notifyVoiceConfigSwitching(lanlanName, false, switchOpId);
+        notifyVoiceConfigSwitching(characterName, false, switchOpId);
     }
     const { data, nonJson, text } = await safeReadResponse(resp);
     if (!resp.ok) {
@@ -442,16 +442,16 @@ async function saveVoiceIdToCurrentCharacter(voiceId) {
     if (!data || data.success === false) {
         throw new Error((data && data.error) || (window.t ? window.t('common.unknownError') : '未知错误'));
     }
-    notifyVoiceIdUpdated(voiceId, lanlanName, data.session_restarted);
-    return { lanlanName, result: data };
+    notifyVoiceIdUpdated(voiceId, characterName, data.session_restarted);
+    return { lanlanName: characterName, result: data };
 }
 
 async function getCurrentCharacterVoiceId() {
-    const lanlanInput = document.getElementById('lanlan_name');
-    const lanlanName = (lanlanInput && lanlanInput.value ? lanlanInput.value : '').trim();
-    if (!lanlanName) return '';
+    const characterNameInput = document.getElementById('lanlan_name');
+    const characterName = (characterNameInput && characterNameInput.value ? characterNameInput.value : '').trim();
+    if (!characterName) return '';
 
-    const resp = await fetchVoiceCloneLoaderResponse('/api/characters?language=zh-CN', { cache: 'no-store' });
+    const resp = await fetchVoiceCloneLoaderResponse('/api/characters', { cache: 'no-store' });
     const { data, nonJson, text } = await safeReadResponse(resp);
     if (!resp.ok) {
         if (data && (data.error || data.detail)) {
@@ -464,7 +464,7 @@ async function getCurrentCharacterVoiceId() {
     }
 
     const catgirls = data && data['猫娘'];
-    const currentCatgirl = catgirls && catgirls[lanlanName];
+    const currentCatgirl = catgirls && catgirls[characterName];
     if (!currentCatgirl || typeof currentCatgirl !== 'object') return '';
     return String(currentCatgirl.voice_id || '').trim();
 }
@@ -1525,7 +1525,7 @@ if (window.i18n && window.i18n.isInitialized) {
 }
 
 // 页面加载时获取 lanlan_name
-(async function initLanlanName() {
+(async function initCharacterName() {
     // Electron白屏修复
     if (document.body) {
         void document.body.offsetHeight;
@@ -1536,24 +1536,24 @@ if (window.i18n && window.i18n.isInitialized) {
         });
     }
 
-    const lanlanInput = document.getElementById('lanlan_name');
+    const characterNameInput = document.getElementById('lanlan_name');
 
     try {
         // 优先从 URL 获取 lanlan_name
         const urlParams = new URLSearchParams(window.location.search);
-        let lanlanName = urlParams.get('lanlan_name') || "";
+        let characterName = urlParams.get('lanlan_name') || "";
 
         // 如果 URL 中没有，从 API 获取
-        if (!lanlanName) {
+        if (!characterName) {
             const data = await fetchVoiceCloneLoaderJson('/api/config/page_config');
             if (data.success) {
-                lanlanName = data.lanlan_name || "";
+                characterName = data.lanlan_name || "";
             }
         }
 
         // 设置到隐藏字段
-        if (lanlanInput) {
-            lanlanInput.value = lanlanName;
+        if (characterNameInput) {
+            characterNameInput.value = characterName;
         }
         // lanlan_name 就绪后再刷新音色列表，确保当前音色选中态正确
         if (typeof loadVoices === 'function') {
@@ -1561,8 +1561,8 @@ if (window.i18n && window.i18n.isInitialized) {
         }
     } catch (error) {
         console.error('获取 lanlan_name 失败:', error);
-        if (lanlanInput) {
-            lanlanInput.value = "";
+        if (characterNameInput) {
+            characterNameInput.value = "";
         }
     }
 
@@ -2309,8 +2309,8 @@ async function registerVoice() {
                     }
                 }, 1000);
                 // 自动更新voice_id到后端
-                const lanlanName = document.getElementById('lanlan_name').value;
-                if (lanlanName) {
+                const characterName = document.getElementById('lanlan_name').value;
+                if (characterName) {
                     saveVoiceIdToCurrentCharacter(data.voice_id).then(({ result: res }) => {
                         const successMsg = document.createElement('span');
                         successMsg.textContent = (window.t ? window.t('voice.voiceIdSaved') : 'voice_id已自动保存到角色');
@@ -2408,6 +2408,10 @@ function showVoicePreviewErrorNotice(message, options = {}) {
     const mark = document.createElement('span');
     mark.className = 'voice-preview-notice-mark';
     mark.setAttribute('aria-hidden', 'true');
+    // 图标走登记表（static/avatar/avatar-ui-icons.js，模板里先加载）；没加载到时只留圆底
+    if (window.NekoIcons && typeof window.NekoIcons.create === 'function') {
+        mark.appendChild(window.NekoIcons.create('warning'));
+    }
 
     const title = document.createElement('h3');
     title.className = 'voice-preview-notice-title';
@@ -2632,9 +2636,12 @@ function setVoicePreviewButtonState(btn, state) {
         if (!voicePreviewOriginalButtonContents.has(btn)) {
             voicePreviewOriginalButtonContents.set(btn, btn.innerHTML);
         }
-        btn.textContent = state === 'playing'
+        // 这两态的图标在 ::before 上（voice_clone.css），这里只放字；字包一层 span 和平时一样对齐
+        const stateLabel = document.createElement('span');
+        stateLabel.textContent = state === 'playing'
             ? (window.t ? window.t('voice.previewing') : '正在预览')
             : (window.t ? window.t('voice.loading') : '...');
+        btn.replaceChildren(stateLabel);
         btn.disabled = true;
         btn.dataset.previewState = state;
     });
@@ -2863,6 +2870,18 @@ async function playPreview(voiceId, btn, options = {}) {
 
 // 加载音色列表
 let voiceListLoadGeneration = 0;
+
+// 列表行里的操作按钮：登记表图标（static/avatar/avatar-ui-icons.js，模板里先加载；没加载到时只出字）
+// 加一段 <span> 字（span 才吃得到 .nk-btn > span 的字高裁切，图标和字才对得齐）
+function fillVoiceActionButton(btn, iconName, text) {
+    if (window.NekoIcons && typeof window.NekoIcons.create === 'function') {
+        btn.appendChild(window.NekoIcons.create(iconName, { className: 'nk-icon--xs' }));
+    }
+    const label = document.createElement('span');
+    label.textContent = text;
+    btn.appendChild(label);
+}
+
 async function loadVoices() {
     const generation = ++voiceListLoadGeneration;
     const container = document.getElementById('voice-list-container');
@@ -3013,11 +3032,7 @@ async function loadVoices() {
                 previewBtn.className = 'voice-preview-btn';
                 previewBtn.classList.add('nk-btn', 'nk-btn--tonal', 'nk-btn--sm');
                 const previewText = window.t ? window.t('voice.preview') : '预览';
-                const previewImg = document.createElement('img');
-                previewImg.src = '/static/icons/sound.png';
-                previewImg.alt = '';
-                previewBtn.appendChild(previewImg);
-                previewBtn.appendChild(document.createTextNode(previewText));
+                fillVoiceActionButton(previewBtn, 'volume', previewText);
                 attachVoicePreviewButton(voiceId, previewBtn);
                 previewBtn.onclick = (event) => {
                     event.stopPropagation();
@@ -3095,11 +3110,7 @@ async function loadVoices() {
             previewBtn.className = 'voice-preview-btn';
             previewBtn.classList.add('nk-btn', 'nk-btn--tonal', 'nk-btn--sm');
             const previewText = window.t ? window.t('voice.preview') : '预览';
-            const previewImg = document.createElement('img');
-            previewImg.src = '/static/icons/sound.png';
-            previewImg.alt = '';
-            previewBtn.appendChild(previewImg);
-            previewBtn.appendChild(document.createTextNode(previewText));
+            fillVoiceActionButton(previewBtn, 'volume', previewText);
             const previewOptions = { source, provider, origin, overwrite_status, overwrite_operation_id, remote_revision };
             const previousPreview = activeVoicePreviewSessions.get(String(voiceId));
             if (previousPreview && previousPreview.cacheIdentity !== voicePreviewCacheIdentity(previewOptions)) {
@@ -3114,11 +3125,7 @@ async function loadVoices() {
             const deleteBtn = document.createElement('button');
             deleteBtn.className = 'voice-delete-btn nk-btn nk-btn--danger nk-btn--sm';
             const deleteText = window.t ? window.t('voice.delete') : '删除';
-            const deleteImg = document.createElement('img');
-            deleteImg.src = '/static/icons/delete.png';
-            deleteImg.alt = '';
-            deleteBtn.appendChild(deleteImg);
-            deleteBtn.appendChild(document.createTextNode(deleteText));
+            fillVoiceActionButton(deleteBtn, 'trash', deleteText);
             deleteBtn.onclick = (event) => {
                 event.stopPropagation();
                 deleteVoice(voiceId, displayName);
@@ -3246,11 +3253,7 @@ async function loadVoices() {
                 previewBtn.className = 'voice-preview-btn';
                 previewBtn.classList.add('nk-btn', 'nk-btn--tonal', 'nk-btn--sm');
                 const previewText = window.t ? window.t('voice.preview') : '预览';
-                const previewImg = document.createElement('img');
-                previewImg.src = '/static/icons/sound.png';
-                previewImg.alt = '';
-                previewBtn.appendChild(previewImg);
-                previewBtn.appendChild(document.createTextNode(previewText));
+                fillVoiceActionButton(previewBtn, 'volume', previewText);
                 attachVoicePreviewButton(voiceId, previewBtn);
                 previewBtn.onclick = (event) => {
                     event.stopPropagation();
@@ -3333,11 +3336,7 @@ async function loadVoices() {
                     previewBtn.className = 'voice-preview-btn';
                     previewBtn.classList.add('nk-btn', 'nk-btn--tonal', 'nk-btn--sm');
                     const previewText = window.t ? window.t('voice.preview') : '预览';
-                    const previewImg = document.createElement('img');
-                    previewImg.src = '/static/icons/sound.png';
-                    previewImg.alt = '';
-                    previewBtn.appendChild(previewImg);
-                    previewBtn.appendChild(document.createTextNode(previewText));
+                    fillVoiceActionButton(previewBtn, 'volume', previewText);
                     attachVoicePreviewButton(voiceId, previewBtn);
                     previewBtn.onclick = (event) => {
                         event.stopPropagation();

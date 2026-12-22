@@ -117,6 +117,7 @@ function createElement() {
 }
 
 function createHarness({
+    nekoVoiceEnrollment,
     initialProfile = false,
     initialRequested = false,
     initialEnrollmentNextSegment = null,
@@ -488,6 +489,7 @@ function createHarness({
     }
 
     const window = {
+        nekoVoiceEnrollment,
         __voiceIdentityTestAutoAdvance: autoAdvance,
         t(key, options) {
             if (key === 'voiceIdentity.recordingSeconds') {
@@ -2379,6 +2381,33 @@ test('legacy server volume rejection retains its own meaning despite RMS diagnos
     await flush();
     assert.equal(harness.elements.get('voice-identity-message').textContent, 'Recording volume is too low.');
     await harness.emit('voice-identity-cancel');
+    await enrolling;
+});
+
+test('the desktop close handler stops input and awaits preview cleanup', async () => {
+    const cleanup = deferred();
+    let beforeClose;
+    const harness = createHarness({
+        manualAudio: true,
+        readinessController: {
+            isPending: () => false, canStart: () => true, audioContract: () => ({ revision: 1 }),
+            async refreshResources() {}, controls() {}, receivedStream() {}, updateMeter() {},
+            close: () => cleanup.promise,
+        },
+        nekoVoiceEnrollment: { onBeforeClose(callback) { beforeClose = callback; } },
+    });
+    await harness.initialize();
+    const enrolling = harness.emit('voice-identity-start');
+    await flush();
+    let finished = false;
+    const closing = beforeClose().then(result => { finished = true; return result; });
+    await flush();
+    assert.equal(harness.mediaStreams[0].track.stopped, true);
+    assert.equal(harness.getAudioContext().state, 'closed');
+    assert.ok(harness.fetchCalls.some(call => call.url === API_ROOT + '/enrollment/cancel' && call.options.keepalive));
+    assert.equal(finished, false);
+    cleanup.resolve();
+    assert.equal(await closing, true);
     await enrolling;
 });
 

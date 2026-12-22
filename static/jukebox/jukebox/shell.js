@@ -10,7 +10,7 @@ Object.assign(window.Jukebox, {
     window.Jukebox_logVolumeChange = Jukebox.logVolumeChange;
     window.Jukebox_togglePause = Jukebox.togglePause;
 
-    // 独立窗口模式不需要绑定旧 DOM；懒加载模式只跳过按钮绑定，仍保留聊天最小化清理监听。
+    // 独立窗口模式不需要绑定宿主移除观察；懒加载模式跳过按钮绑定，保留容器移除观察。
     if (!window.__NEKO_JUKEBOX_STANDALONE__) {
       if (!window.__NEKO_JUKEBOX_LAZY_LOADER__) {
         Jukebox.setupButton();
@@ -43,72 +43,32 @@ Object.assign(window.Jukebox, {
     console.log('[Jukebox]', window.t('Jukebox.btnBound', '点歌台按钮已绑定'));
   },
 
-  setupCloseListener: function(retries = 0) {
-    const MAX_RETRIES = 20;
-    if (Jukebox.State.observer && Jukebox.State.closeListenerButton) return;
+  setupCloseListener: function() {
+    if (Jukebox.State.observer || !document.body) return;
 
-    const toggleChatBtn = document.getElementById('toggle-chat-btn');
-    if (toggleChatBtn) {
-      if (!Jukebox.State.closeListenerHandler) {
-        Jukebox.State.closeListenerHandler = () => {
-          // 仅在聊天框即将最小化时销毁（展开时不需要）
-          const chatContainer = document.getElementById('chat-container');
-          const isCurrentlyMinimized = chatContainer &&
-            (chatContainer.classList.contains('minimized') || chatContainer.classList.contains('mobile-collapsed'));
-          if (isCurrentlyMinimized) {
-            // 当前已最小化 → 即将展开，不销毁
-            return;
+    const observer = new MutationObserver((mutations) => {
+      mutations.forEach((mutation) => {
+        if (mutation.type === 'childList') {
+          const removedNodes = Array.from(mutation.removedNodes);
+          const jukeboxRemoved = removedNodes.some(node =>
+            node === Jukebox.State.container
+          );
+
+          if (jukeboxRemoved) {
+            console.log('[Jukebox]', window.t('Jukebox.removedDetected', '检测到点歌台被移除'));
+            Jukebox.State.isOpen = false;
           }
-          console.log('[Jukebox]', window.t('Jukebox.minimizeDetected', '检测到对话框最小化，销毁点歌台'));
-          Jukebox.destroy();
-        };
-      }
-      if (Jukebox.State.closeListenerButton !== toggleChatBtn) {
-        if (Jukebox.State.closeListenerButton && Jukebox.State.closeListenerHandler) {
-          Jukebox.State.closeListenerButton.removeEventListener('click', Jukebox.State.closeListenerHandler);
         }
-        toggleChatBtn.addEventListener('click', Jukebox.State.closeListenerHandler);
-        Jukebox.State.closeListenerButton = toggleChatBtn;
-      }
-      console.log('[Jukebox]', window.t('Jukebox.minimizeListenerSet', '最小化按钮监听器已设置'));
-    } else {
-      if (retries >= MAX_RETRIES) {
-        console.error('[Jukebox]', window.t('Jukebox.minimizeBtnNotFoundGiveUp', '最小化按钮在重试后仍未找到，放弃监听'));
-        return;
-      }
-      console.warn('[Jukebox]', window.t('Jukebox.minimizeBtnNotFound', '最小化按钮不存在，等待加载...'));
-      setTimeout(() => Jukebox.setupCloseListener(retries + 1), 500);
-      return;
-    }
-
-    if (!Jukebox.State.observer) {
-      const observer = new MutationObserver((mutations) => {
-        mutations.forEach((mutation) => {
-          if (mutation.type === 'childList') {
-            const removedNodes = Array.from(mutation.removedNodes);
-            const jukeboxRemoved = removedNodes.some(node =>
-              node === Jukebox.State.container
-            );
-
-            if (jukeboxRemoved) {
-              console.log('[Jukebox]', window.t('Jukebox.removedDetected', '检测到点歌台被移除'));
-              Jukebox.State.isOpen = false;
-            }
-          }
-        });
       });
+    });
 
-      observer.observe(document.body, { childList: true, subtree: true });
-      Jukebox.State.observer = observer;
-    }
+    observer.observe(document.body, { childList: true, subtree: true });
+    Jukebox.State.observer = observer;
 
     console.log('[Jukebox]', window.t('Jukebox.closeListenerSet', '关闭监听器已设置'));
   },
 
   cleanupCloseListener: function() {
-    if (Jukebox.State.closeListenerButton && Jukebox.State.closeListenerHandler) {
-      Jukebox.State.closeListenerButton.removeEventListener('click', Jukebox.State.closeListenerHandler);
-    }
     Jukebox.State.closeListenerButton = null;
     Jukebox.State.closeListenerHandler = null;
     if (Jukebox.State.observer) {
@@ -459,7 +419,8 @@ Object.assign(window.Jukebox, {
     Jukebox.loadPlaybackPreferences();
 
     const wrapper = document.createElement('div');
-    wrapper.className = 'jukebox-wrapper';
+    // 独立窗口的样式类挂在 body 上；开在首页里时挂在这块面板自己身上（jukebox_window.css 两种都认）
+    wrapper.className = window.__NEKO_JUKEBOX_STANDALONE__ ? 'jukebox-wrapper' : 'jukebox-wrapper nk-jukebox-window';
 
     const sidePanel = Jukebox.SongActionManager.create();
 
@@ -476,14 +437,14 @@ Object.assign(window.Jukebox, {
         <div class="jukebox-header-drag-fill" aria-hidden="true"></div>
         <div class="jukebox-header-buttons">
           <button class="jukebox-settings" onclick="Jukebox.SongActionManager.toggle()" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.manager', '点歌台管理与导入'))}" aria-label="${Jukebox.escapeAttr(window.t('Jukebox.manager', '点歌台管理与导入'))}">
-            <span class="jukebox-settings-icon" aria-hidden="true">⚙</span>
+            <span class="jukebox-settings-icon" aria-hidden="true">${Jukebox.iconSvg('sliders')}</span>
             <span class="jukebox-settings-label">${window.t('Jukebox.settingsShort', '管理/导入')}</span>
           </button>
           <button type="button" class="jukebox-pin neko-window-control-btn" data-neko-window-control="pin" hidden data-i18n-title="common.pinWindow" data-i18n-aria="common.pinWindow" title="${Jukebox.escapeAttr(window.t('common.pinWindow', '置顶窗口'))}" aria-label="${Jukebox.escapeAttr(window.t('common.pinWindow', '置顶窗口'))}" aria-pressed="false">
-            <span class="neko-window-pin-icon" aria-hidden="true"></span>
+            <svg class="nk-icon nk-icon--sm neko-window-pin-icon" data-nk-icon="pin" aria-hidden="true"></svg>
           </button>
-          <button class="jukebox-minimize" onclick="Jukebox_hide()" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.minimize', '最小化'))}" aria-label="${Jukebox.escapeAttr(window.t('Jukebox.minimize', '最小化'))}">−</button>
-          <button class="jukebox-close" onclick="Jukebox_close()" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.close', '关闭'))}" aria-label="${Jukebox.escapeAttr(window.t('Jukebox.close', '关闭'))}">×</button>
+          <button class="jukebox-minimize" onclick="Jukebox_hide()" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.minimize', '最小化'))}" aria-label="${Jukebox.escapeAttr(window.t('Jukebox.minimize', '最小化'))}"><svg class="nk-icon nk-icon--sm neko-window-minimize-icon" data-nk-icon="win-min" aria-hidden="true"></svg></button>
+          <button class="jukebox-close" onclick="Jukebox_close()" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.close', '关闭'))}" aria-label="${Jukebox.escapeAttr(window.t('Jukebox.close', '关闭'))}"><svg class="nk-icon nk-icon--sm neko-window-close-icon" data-nk-icon="x" aria-hidden="true"></svg></button>
         </div>
       </div>
       <div class="jukebox-resize-handle" data-dir="n"></div>
@@ -504,20 +465,20 @@ Object.assign(window.Jukebox, {
             <button class="jukebox-calibration-close" onclick="Jukebox.toggleCalibrationPanel()">${window.t('Jukebox.closeCalibration', '关闭校准控制台')}</button>
           </div>
           <div class="jukebox-calibration-controls">
-            <button class="jukebox-calibration-btn" onclick="Jukebox.adjustOffset(-30)" title="${window.t('Jukebox.advance1s', '动画提前1秒')}"><<</button>
-            <button class="jukebox-calibration-btn" onclick="Jukebox.adjustOffset(-10)" title="${window.t('Jukebox.advance10f', '动画提前10帧')}"><</button>
-            <button class="jukebox-calibration-btn" onclick="Jukebox.adjustOffset(-1)" title="${window.t('Jukebox.advance1f', '动画提前1帧')}"><</button>
+            <button class="jukebox-calibration-btn" onclick="Jukebox.adjustOffset(-30)" title="${window.t('Jukebox.advance1s', '动画提前1秒')}">${Jukebox.iconSvg('media-prev', 'nk-icon--xs')}</button>
+            <button class="jukebox-calibration-btn" onclick="Jukebox.adjustOffset(-10)" title="${window.t('Jukebox.advance10f', '动画提前10帧')}">${Jukebox.iconSvg('chevs-left', 'nk-icon--xs')}</button>
+            <button class="jukebox-calibration-btn" onclick="Jukebox.adjustOffset(-1)" title="${window.t('Jukebox.advance1f', '动画提前1帧')}">${Jukebox.iconSvg('chev-left', 'nk-icon--xs')}</button>
             <span id="jukebox-calibration-value" class="jukebox-calibration-value">0${window.t('Jukebox.frames', '帧')}</span>
-            <button class="jukebox-calibration-btn" onclick="Jukebox.adjustOffset(1)" title="${window.t('Jukebox.delay1f', '动画推迟1帧')}">></button>
-            <button class="jukebox-calibration-btn" onclick="Jukebox.adjustOffset(10)" title="${window.t('Jukebox.delay10f', '动画推迟10帧')}">></button>
-            <button class="jukebox-calibration-btn" onclick="Jukebox.adjustOffset(30)" title="${window.t('Jukebox.delay1s', '动画推迟1秒')}">>></button>
+            <button class="jukebox-calibration-btn" onclick="Jukebox.adjustOffset(1)" title="${window.t('Jukebox.delay1f', '动画推迟1帧')}">${Jukebox.iconSvg('chev-right', 'nk-icon--xs')}</button>
+            <button class="jukebox-calibration-btn" onclick="Jukebox.adjustOffset(10)" title="${window.t('Jukebox.delay10f', '动画推迟10帧')}">${Jukebox.iconSvg('chevs-right', 'nk-icon--xs')}</button>
+            <button class="jukebox-calibration-btn" onclick="Jukebox.adjustOffset(30)" title="${window.t('Jukebox.delay1s', '动画推迟1秒')}">${Jukebox.iconSvg('media-next', 'nk-icon--xs')}</button>
             <button class="jukebox-calibration-reset" onclick="Jukebox.resetOffset()" title="${window.t('Jukebox.reset', '重置')}">${window.t('Jukebox.reset', '重置')}</button>
           </div>
         </div>
       </div>
       <div class="jukebox-notice">
-        <div class="jukebox-notice-item">${window.t('Jukebox.noticeDance', '💃 伴舞服务目前仅在载入 MMD 形象时可用，后续会增加更多互动')}</div>
-        <div class="jukebox-notice-item">${window.t('Jukebox.noticeMusic', '⚠️ 当前歌曲仅供测试，后续版本将清除版权音乐，请自行导入')}</div>
+        <div class="jukebox-notice-item">${Jukebox.iconSvg('info')}<span class="jukebox-notice-text">${window.t('Jukebox.noticeDance', '伴舞服务目前仅在载入 MMD 形象时可用，后续会增加更多互动')}</span></div>
+        <div class="jukebox-notice-item">${Jukebox.iconSvg('warning')}<span class="jukebox-notice-text">${window.t('Jukebox.noticeMusic', '当前歌曲仅供测试，后续版本将清除版权音乐，请自行导入')}</span></div>
       </div>
       <div class="jukebox-content">
         <table class="jukebox-table">
@@ -560,23 +521,19 @@ Object.assign(window.Jukebox, {
           <div class="jukebox-control-divider" aria-hidden="true"></div>
           <div class="jukebox-transport-controls">
             <button type="button" class="play-btn jukebox-transport-btn" id="jukebox-control-prev" onclick="Jukebox.playAdjacentSong(-1)" aria-label="${Jukebox.escapeAttr(window.t('Jukebox.previousSong', '上一首'))}">
-              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M6 6h2v12H6V6zm3 6 9 6V6l-9 6z"/></svg>
+              ${Jukebox.iconSvg('media-prev')}
             </button>
             <button type="button" class="play-btn jukebox-transport-btn jukebox-play-pause-btn" id="jukebox-control-play-pause" onclick="Jukebox.toggleGlobalPlayPause()" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.play', '播放'))}" aria-label="${Jukebox.escapeAttr(window.t('Jukebox.play', '播放'))}">
-              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>
+              ${Jukebox.iconSvg('media-play')}
             </button>
             <button type="button" class="play-btn jukebox-transport-btn" id="jukebox-control-next" onclick="Jukebox.playAdjacentSong(1)" aria-label="${Jukebox.escapeAttr(window.t('Jukebox.nextSong', '下一首'))}">
-              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M16 6h2v12h-2V6zM6 18l9-6-9-6v12z"/></svg>
+              ${Jukebox.iconSvg('media-next')}
             </button>
           </div>
           <div class="jukebox-volume-wrapper">
             <button class="jukebox-speaker-btn" id="jukebox-speaker-btn" aria-label="${Jukebox.escapeAttr(window.t('Jukebox.mute', '静音'))}">
-              <svg class="speaker-icon" viewBox="0 0 24 24" width="20" height="20">
-                <path fill="currentColor" d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>
-              </svg>
-              <svg class="speaker-muted-icon" viewBox="0 0 24 24" width="20" height="20" style="display:none;">
-                <path fill="currentColor" d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/>
-              </svg>
+              ${Jukebox.iconSvg('volume', 'speaker-icon')}
+              ${Jukebox.iconSvg('volume-off', 'speaker-muted-icon', 'style="display:none;"')}
             </button>
             <div class="jukebox-volume-popup">
               <div class="jukebox-volume-slider-container">
@@ -591,6 +548,10 @@ Object.assign(window.Jukebox, {
     `;
 
     wrapper.appendChild(jukeboxContainer);
+    // 窗口钮（置顶、最小化、关闭）是登记表占位，和各模板标题栏同一种写法；插进来以后填一遍
+    if (window.NekoIcons && typeof window.NekoIcons.hydrate === 'function') {
+      window.NekoIcons.hydrate(jukeboxContainer);
+    }
     document.body.appendChild(wrapper);
     document.body.appendChild(sidePanel);
     Jukebox.State.container = wrapper;
@@ -615,6 +576,11 @@ Object.assign(window.Jukebox, {
       Jukebox.setupTooltip(sortLockButton, () => Jukebox.getSongSortLockTooltip());
     }
     Jukebox.updateSongSortLockControls(jukeboxContainer);
+
+    // 独立窗口在自己的模板里做这一步（要等样式表挪好位置），首页里就在这里做
+    if (!window.__NEKO_JUKEBOX_STANDALONE__ && window.NekoJukeboxDress) {
+      window.NekoJukeboxDress.apply(jukeboxContainer);
+    }
 
     // Standalone 点歌台的桌面端拖拽/缩放统一交给 static/jukebox/jukebox-standalone.js，
     // 避免在 open() 首帧先写入旧的 app-region 热区，导致标题按钮命中缓存异常。
@@ -915,7 +881,6 @@ Object.assign(window.Jukebox, {
     const handles = panel.querySelectorAll('.sam-resize-handle');
     if (!handles.length) return;
 
-    const MIN_WIDTH = 420;
     const MIN_HEIGHT = 360;
     const VIEWPORT_MARGIN = 12;
 
@@ -931,6 +896,8 @@ Object.assign(window.Jukebox, {
       const rect = panel.getBoundingClientRect();
       const startLeft = rect.left;
       const startTop = rect.top;
+      // 和 jukebox_manager.css 里的 min-width 一致；每次按下时算，窗口大小可能已经变过
+      const MIN_WIDTH = Math.min(560, window.innerWidth - VIEWPORT_MARGIN * 2);
       const maxWidth = Math.max(MIN_WIDTH, window.innerWidth - VIEWPORT_MARGIN);
       const maxHeight = Math.max(MIN_HEIGHT, window.innerHeight - VIEWPORT_MARGIN);
 
@@ -1335,6 +1302,13 @@ Object.assign(window.Jukebox, {
         min-width: 32px;
       }
 
+      .jukebox-calibration-btn .nk-icon {
+        display: block;
+        width: 14px;
+        height: 14px;
+        margin: 0 auto;
+      }
+
       .jukebox-calibration-btn:hover {
         background: ${Jukebox.Config.calibration.btnHoverBg};
         border-color: ${Jukebox.Config.calibration.btnHoverBorder};
@@ -1380,9 +1354,22 @@ Object.assign(window.Jukebox, {
       }
 
       .jukebox-notice-item {
+        display: flex;
+        align-items: flex-start;
+        gap: 6px;
         padding: 2px 0;
         min-width: 0;
         overflow-wrap: anywhere;
+      }
+
+      /* 图标对着第一行字的中线：盒子高取一行的行高，图标在里面居中 */
+      .jukebox-notice-item > .nk-icon {
+        width: 16px;
+        height: 1lh;
+      }
+
+      .jukebox-notice-text {
+        min-width: 0;
       }
 
       .jukebox-settings {
@@ -1413,12 +1400,20 @@ Object.assign(window.Jukebox, {
       }
 
       .jukebox-settings-icon {
-        font-size: 15px;
-        line-height: 1;
+        display: inline-flex;
+        flex: none;
+      }
+
+      .jukebox-settings-icon .nk-icon {
+        display: block;
+        width: 15px;
+        height: 15px;
       }
 
       .jukebox-settings-label {
         line-height: 1;
+        /* 字的盒子裁到大写字高（和样式库 .nk-btn > span 一样），图标和字才在一条中线上 */
+        text-box: trim-both cap alphabetic;
       }
 
       .jukebox-pin,
@@ -1730,6 +1725,12 @@ Object.assign(window.Jukebox, {
         position: relative;
       }
 
+      .play-btn > .nk-icon {
+        display: block;
+        width: 16px;
+        height: 16px;
+      }
+
       .play-btn:hover {
         background: ${Jukebox.Config.button.playHoverBg};
         transform: scale(1.05);
@@ -1793,7 +1794,8 @@ Object.assign(window.Jukebox, {
 
       .play-btn.jukebox-mode-btn svg {
         display: block;
-        fill: currentColor;
+        width: 16px;
+        height: 16px;
       }
 
       .jukebox-controls-row {
@@ -1867,7 +1869,8 @@ Object.assign(window.Jukebox, {
 
       .play-btn.jukebox-transport-btn svg {
         display: block;
-        fill: currentColor;
+        width: 18px;
+        height: 18px;
       }
 
       #jukebox-progress-slider {
@@ -1964,7 +1967,8 @@ Object.assign(window.Jukebox, {
 
       .jukebox-speaker-btn svg {
         display: block;
-        fill: currentColor;
+        width: 20px;
+        height: 20px;
       }
 
       .jukebox-volume-popup {

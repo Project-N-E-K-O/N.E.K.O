@@ -5,13 +5,17 @@ import textwrap
 from pathlib import Path
 
 from tests.node_harness import run_node_script
+from tests.static_app_parts import read_path_or_parts
+from tests.support.websocket_source_harness import SOCKET_SOURCE_HELPER
+from tests.support.shell_template import expand_init_domains
+from tests.unit.avatar_ui_buttons_source import avatar_function_source
+
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CAT_MIND_PATH = PROJECT_ROOT / "static" / "app" / "app-cat-mind.js"
 CAT_MIND_DEBUG_PATH = PROJECT_ROOT / "static" / "app" / "app-cat-mind-debug.js"
 APP_AUTO_GOODBYE_PATH = PROJECT_ROOT / "static" / "app" / "app-auto-goodbye.js"
-APP_WEBSOCKET_PATH = PROJECT_ROOT / "static" / "app" / "app-websocket.js"
 RETURN_SURFACE_PATH = PROJECT_ROOT / "static" / "app" / "app-ui" / "surface-floating-controls.js"
 RETURN_TRANSITIONS_PATH = PROJECT_ROOT / "static" / "app" / "app-ui" / "return-transitions.js"
 INDEX_TEMPLATE_PATH = PROJECT_ROOT / "templates" / "index.html"
@@ -21,11 +25,7 @@ AVATAR_UI_BUTTONS_PATH = PROJECT_ROOT / "static" / "avatar" / "avatar-ui-buttons
 
 
 def _read(path: Path) -> str:
-    if path.is_dir():
-        part_paths = tuple(sorted(path.glob("*.js")))
-        assert part_paths, f"avatar UI button parts not found: {path}"
-        return "\n".join(part.read_text(encoding="utf-8") for part in part_paths)
-    return path.read_text(encoding="utf-8")
+    return read_path_or_parts(path)
 
 
 def _run_node_harness(script: str) -> subprocess.CompletedProcess[str]:
@@ -48,37 +48,34 @@ def _run_node_harness(script: str) -> subprocess.CompletedProcess[str]:
 
 
 def test_cat_mind_contract_script_loads_before_behavior_modules():
-    index_source = _read(INDEX_TEMPLATE_PATH)
-    chat_source = _read(CHAT_TEMPLATE_PATH)
-    script_tag = '<script src="/static/app/app-cat-mind.js?v={{ static_asset_version }}"></script>'
-    debug_script_tag = '<script src="/static/app/app-cat-mind-debug.js?v={{ static_asset_version }}"></script>'
+    index_source = expand_init_domains(_read(INDEX_TEMPLATE_PATH))
+    chat_source = expand_init_domains(_read(CHAT_TEMPLATE_PATH))
+    script_tag = '<script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-cat-mind"></script>'
+    debug_script_tag = '<script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="app-cat-mind-debug"></script>'
 
     assert script_tag in index_source
     assert script_tag in chat_source
     assert debug_script_tag in index_source
     assert debug_script_tag in chat_source
 
-    assert index_source.index('/static/app/app-state.js') < index_source.index('/static/app/app-cat-mind.js')
-    assert index_source.index('/static/app/app-cat-mind.js') < index_source.index('/static/app/app-cat-mind-debug.js')
-    first_app_ui_part = '/static/app/app-ui/bootstrap-goodbye-and-toasts.js'
-    last_app_ui_part = '/static/app/app-ui/wrapup-final-guards.js'
-    assert index_source.index('/static/app/app-cat-mind-debug.js') < index_source.index(first_app_ui_part)
-    assert index_source.index(first_app_ui_part) < index_source.index(last_app_ui_part)
-    assert index_source.index(last_app_ui_part) < index_source.index('/static/app/app-chat-text-utils.js')
-    assert index_source.index('/static/app/app-cat-mind.js') < index_source.index('/static/app/app-websocket.js')
-    assert index_source.index('/static/app/app-websocket.js') < index_source.index('/static/app/app-auto-goodbye.js')
-    assert chat_source.index('/static/app/app-state.js') < chat_source.index('/static/app/app-cat-mind.js')
-    assert chat_source.index('/static/app/app-cat-mind.js') < chat_source.index('/static/app/app-cat-mind-debug.js')
-    assert chat_source.index('/static/app/app-cat-mind-debug.js') < chat_source.index(first_app_ui_part)
-    assert chat_source.index(first_app_ui_part) < chat_source.index(last_app_ui_part)
-    assert chat_source.index(last_app_ui_part) < chat_source.index('/static/app/app-chat-text-utils.js')
+    assert index_source.index('data-init-domain="app-state"') < index_source.index('data-init-domain="app-cat-mind"')
+    assert index_source.index('data-init-domain="app-cat-mind"') < index_source.index('data-init-domain="app-cat-mind-debug"')
+    ui_domain_init = 'data-init-domain="ui"'
+    assert index_source.index('data-init-domain="app-cat-mind-debug"') < index_source.index(ui_domain_init)
+    assert index_source.index(ui_domain_init) < index_source.index('data-init-domain="app-chat-text-utils"')
+    assert index_source.index('data-init-domain="app-cat-mind"') < index_source.index('data-init-domain="websocket"')
+    assert index_source.index('data-init-domain="websocket"') < index_source.index('data-init-domain="app-auto-goodbye"')
+    assert chat_source.index('data-init-domain="app-state"') < chat_source.index('data-init-domain="app-cat-mind"')
+    assert chat_source.index('data-init-domain="app-cat-mind"') < chat_source.index('data-init-domain="app-cat-mind-debug"')
+    assert chat_source.index('data-init-domain="app-cat-mind-debug"') < chat_source.index(ui_domain_init)
+    assert chat_source.index(ui_domain_init) < chat_source.index('data-init-domain="app-chat-text-utils"')
 
 
 def test_cat_mind_contract_is_in_static_asset_version_inputs():
     source = _read(PAGES_ROUTER_PATH)
 
-    assert '_PROJECT_ROOT / "static/app/app-cat-mind.js"' in source
-    assert '_PROJECT_ROOT / "static/app/app-cat-mind-debug.js"' in source
+    assert '_PROJECT_ROOT / "static/dist/app-shell/neko-pet-shell.iife.js"' in source
+    assert '_PROJECT_ROOT / "static/dist/app-shell/neko-chat-shell.iife.js"' in source
 
 
 def test_cat_mind_phase0_contract_defines_events_debug_control_and_payload_shape():
@@ -171,7 +168,7 @@ def test_cat_mind_runtime_keeps_dom_free_observation_and_request_boundaries():
 def test_cat_mind_return_lifecycle_uses_committed_and_completed_boundaries():
     surface_source = _read(RETURN_SURFACE_PATH)
     auto_goodbye_source = _read(APP_AUTO_GOODBYE_PATH)
-    handler_start = surface_source.index("const handleReturnClick = async (event) => {")
+    handler_start = surface_source.index("const handleReturnClick = async (event")
     handler_end = surface_source.index(
         "window.addEventListener('live2d-return-click', handleReturnClick)",
         handler_start,
@@ -179,8 +176,8 @@ def test_cat_mind_return_lifecycle_uses_committed_and_completed_boundaries():
     handler = surface_source[handler_start:handler_end]
 
     viewport_guard = handler.index("if (!preReturnViewportReady.ready) {")
-    commit = handler.index("I.publishCatLocalActive(false")
-    show_model = handler.index("modelDisplayReady = await I.showCurrentModel(")
+    commit = handler.index("rt.publishCatLocalActive(false")
+    show_model = handler.index("modelDisplayReady = await rt.showCurrentModel(")
     show_model_guard = handler.index("if (modelDisplayReady === false) {")
     composer_restore = handler.index(
         "postGoodbyeChatComposerHiddenState(false, 'return-complete')"
@@ -200,10 +197,10 @@ def test_ball_appearance_stops_cat_cycle_without_requiring_a_visible_return_cont
     handler_end = source.index("window.addEventListener('resize'", handler_start)
     handler = source[handler_start:handler_end]
 
-    ball_stop = handler.index("I.nekoGoodbyeIdleAppearance === I.NEKO_GOODBYE_IDLE_APPEARANCE_BALL")
-    visible_container_lookup = handler.index("const visibleContainer = I.getVisibleIdleReturnBallContainer()")
+    ball_stop = handler.index("rt.nekoGoodbyeIdleAppearance === rt.NEKO_GOODBYE_IDLE_APPEARANCE_BALL")
+    visible_container_lookup = handler.index("const visibleContainer = rt.getVisibleIdleReturnBallContainer()")
     assert ball_stop < visible_container_lookup
-    assert "I.publishCatLocalActive(false" in handler[ball_stop:visible_container_lookup]
+    assert "rt.publishCatLocalActive(false" in handler[ball_stop:visible_container_lookup]
 
 
 def test_cat_mind_phase0_declares_first_action_and_observation_ids():
@@ -243,7 +240,7 @@ def test_cat_mind_phase0_declares_first_action_and_observation_ids():
 
 def test_cat_mind_thought_bubble_click_only_records_the_pop_fact():
     source = _read(AVATAR_UI_BUTTONS_PATH)
-    click_block = source.split("function _handleNekoIdleThoughtBubbleClick(button, event)", 1)[1].split(
+    click_block = source.split("function _handleNekoIdleThoughtBubbleClick(button?: any, event?: any)", 1)[1].split(
         "function _showNekoIdleThoughtBubbleForSound",
         1,
     )[0]
@@ -256,7 +253,7 @@ def test_cat_mind_phase1_avatar_emits_canonical_observation_facts_only():
     source = _read(AVATAR_UI_BUTTONS_PATH)
 
     assert "const _NEKO_CAT_IDLE_OBSERVATION_SOURCE_EVENT = 'neko:cat-mind:observation';" in source
-    assert "function _dispatchNekoCatIdleObservationSource(type, detail = {})" in source
+    assert "function _dispatchNekoCatIdleObservationSource(type?: any, detail: any = {})" in source
     assert "window.dispatchEvent(new CustomEvent(_NEKO_CAT_IDLE_OBSERVATION_SOURCE_EVENT" in source
 
     for observation_type in (
@@ -270,8 +267,8 @@ def test_cat_mind_phase1_avatar_emits_canonical_observation_facts_only():
     ):
         assert observation_type in source
 
-    helper_block = source.split("function _sanitizeNekoCatIdleObservationDetail(detail = {})", 1)[1].split(
-        "function _dispatchNekoCatIdleObservationSource(type, detail = {})",
+    helper_block = source.split("function _sanitizeNekoCatIdleObservationDetail(detail: any = {})", 1)[1].split(
+        "function _dispatchNekoCatIdleObservationSource(type?: any, detail: any = {})",
         1,
     )[0]
     for skipped_key in ("button", "container", "target", "originalEvent"):
@@ -285,7 +282,7 @@ def test_cat_mind_phase2_avatar_providers_stay_read_only_before_phase3_adapter()
     assert "const _NEKO_CAT_MIND_ACTION_RESULT_EVENT = 'neko:cat-mind:action-result';" in source
     assert "window.NekoCatMindActionProviders = Object.freeze({" in source
     assert "dryRun: _dryRunNekoCatMindActionProvider" in source
-    assert "function _isNekoIdleReturnDragActionBlocking(button)" in source
+    assert "function _isNekoIdleReturnDragActionBlocking(button?: any)" in source
     assert "dragging === 'pending' || dragging === 'true'" in source
     assert "const _NEKO_CAT_MIND_ACTION_REQUEST_EVENT = 'neko:cat-mind:action-request';" in source
     assert "function _dryRunNekoCatMindActionProvider" in source
@@ -319,40 +316,40 @@ def test_cat_mind_phase2_avatar_providers_stay_read_only_before_phase3_adapter()
 def test_cat_mind_runners_report_results_without_legacy_entries():
     source = _read(AVATAR_UI_BUTTONS_PATH)
 
-    remove_block = source.split("function _removeFloatingButtonsElement(el)", 1)[1].split(
+    remove_block = source.split("function _removeFloatingButtonsElement(el?: any)", 1)[1].split(
         "function _setupFloatingButtonsEntranceHooks",
         1,
     )[0]
-    eat_cancel_block = source.split("function _cancelNekoIdleCat1EatAction(button, options = {})", 1)[1].split(
+    eat_cancel_block = source.split("function _cancelNekoIdleCat1EatAction(button?: any, options: any = {})", 1)[1].split(
         "function _finishNekoIdleCat1EatAction",
         1,
     )[0]
-    eat_play_block = source.split("function _playNekoIdleCat1EatAction(button)", 1)[1].split(
+    eat_play_block = source.split("function _playNekoIdleCat1EatAction(button?: any, ..._extraArgs: any[])", 1)[1].split(
         "function _getNekoIdleCat1PlayActionState",
         1,
     )[0]
-    play_cancel_block = source.split("function _cancelNekoIdleCat1PlayAction(button, options = {})", 1)[1].split(
+    play_cancel_block = source.split("function _cancelNekoIdleCat1PlayAction(button?: any, options: any = {})", 1)[1].split(
         "function _finishNekoIdleCat1PlayAction",
         1,
     )[0]
-    play_block = source.split("function _playNekoIdleCat1PlayAction(button)", 1)[1].split(
+    play_block = source.split("function _playNekoIdleCat1PlayAction(button?: any, ..._extraArgs: any[])", 1)[1].split(
         "function _clearNekoIdleThoughtBubble",
         1,
     )[0]
-    social_block = source.split("function _playNekoIdleCat1AmbientSound(token)", 1)[1].split(
+    social_block = source.split("function _playNekoIdleCat1AmbientSound(token?: any, ..._extraArgs: any[])", 1)[1].split(
         "function _stopNekoIdleCat1AmbientSound",
         1,
     )[0]
-    social_stop_block = source.split("function _stopNekoIdleCat1AmbientSoundAudio(options = {})", 1)[1].split(
+    social_stop_block = source.split("function _stopNekoIdleCat1AmbientSoundAudio(options: any = {})", 1)[1].split(
         "function _pickNekoIdleCat1AmbientSoundUrl",
         1,
     )[0]
-    sleep_block = source.split("function _playNekoIdleSleepSound(tier, token)", 1)[1].split(
+    sleep_block = source.split("function _playNekoIdleSleepSound(tier?: any, token?: any, ..._extraArgs: any[])", 1)[1].split(
         "function _syncNekoIdleSleepSoundForTier",
         1,
     )[0]
-    sleep_stop_block = source.split("function _stopNekoIdleSleepSoundAudio(options = {})", 1)[1].split(
-        "function _stopNekoIdleSleepSound(options = {})",
+    sleep_stop_block = source.split("function _stopNekoIdleSleepSoundAudio(options: any = {})", 1)[1].split(
+        "function _stopNekoIdleSleepSound(options: any = {})",
         1,
     )[0]
 
@@ -402,7 +399,7 @@ def test_cat_mind_runners_report_results_without_legacy_entries():
         "_reportNekoCatMindStateActionRunResult("
     )
 
-    near_chat_block = source.split("function _isNekoCatMindCat1NearChat(button)", 1)[1].split(
+    near_chat_block = source.split("function _isNekoCatMindCat1NearChat(button?: any)", 1)[1].split(
         "function _canNekoCatMindControlPlayYarn",
         1,
     )[0]
@@ -417,10 +414,7 @@ def test_cat_mind_runners_report_results_without_legacy_entries():
 def test_cat_mind_phase3_avatar_has_one_request_adapter_and_preserves_runner_ownership():
     source = _read(AVATAR_UI_BUTTONS_PATH)
 
-    adapter_block = source.split("function _runNekoCatMindActionRequest(request)", 1)[1].split(
-        "function _isNekoCatMindAudioActionActive",
-        1,
-    )[0]
+    adapter_block = avatar_function_source(source, "_runNekoCatMindActionRequest")
     assert "_dryRunNekoCatMindActionProvider(actionId" in adapter_block
     assert "_isNekoCatMindEnabled()" not in adapter_block
     assert "_acknowledgeNekoCatMindActionRequest(request, 'rejected'" in adapter_block
@@ -431,44 +425,29 @@ def test_cat_mind_phase3_avatar_has_one_request_adapter_and_preserves_runner_own
     assert "_playNekoIdleSleepSound(" in adapter_block
     assert "source: 'cat_mind'" in adapter_block
     assert "requestId: request.requestId" in adapter_block
-    assert "onAccepted(run)" in adapter_block
-    assert "onStarted(run)" in adapter_block
+    assert "onAccepted(run?: any)" in adapter_block
+    assert "onStarted(run?: any)" in adapter_block
     assert "_dispatchNekoCatMindActionResult(" not in adapter_block
 
     request_listener = "window.addEventListener(_getNekoCatMindActionRequestEventName()"
     assert source.count(request_listener) == 1
     assert "_runNekoCatMindActionRequest(event && event.detail);" in source
 
-    result_block = source.split("function _dispatchNekoCatMindActionResult", 1)[1].split(
-        "function _reportNekoCatMindStateActionResult",
-        1,
-    )[0]
+    result_block = avatar_function_source(source, "_dispatchNekoCatMindActionResult")
     assert "requestId: detail.requestId || ''" in result_block
-    report_block = source.split("function _reportNekoCatMindStateActionResult", 1)[1].split(
-        "function _isNekoCatMindStateActionRunCurrent",
-        1,
-    )[0]
+    report_block = avatar_function_source(source, "_reportNekoCatMindStateActionResult")
     assert "requestId: detail.requestId || state.catMindRequestId" in report_block
 
-    pair_move_finish_block = source.split("function _finishNekoIdleCat1PairMove(button)", 1)[1].split(
-        "function _stepNekoIdleCat1PairMove",
-        1,
-    )[0]
+    pair_move_finish_block = avatar_function_source(source, "_finishNekoIdleCat1PairMove")
     assert "_NEKO_CAT_MIND_ACTION_RESULTS.DONE" in pair_move_finish_block
     assert "restored: true" in pair_move_finish_block
     assert pair_move_finish_block.index("_setNekoIdleReturnArtSource(") < pair_move_finish_block.index(
         "_reportNekoCatMindStateActionResult("
     )
 
-    cancel_pair_move_block = source.split("function _cancelNekoIdleCat1PairMove(state, options = {})", 1)[1].split(
-        "function _interruptNekoIdleCat1PairMoveForRetarget",
-        1,
-    )[0]
+    cancel_pair_move_block = avatar_function_source(source, "_cancelNekoIdleCat1PairMove")
     assert "options.reason || 'cat1-small-move-cancelled'" in cancel_pair_move_block
-    cancel_journey_block = source.split("function _cancelNekoIdleReturnSubactionState(state, options = {})", 1)[1].split(
-        "function _cancelNekoIdleCat1Journey",
-        1,
-    )[0]
+    cancel_journey_block = avatar_function_source(source, "_cancelNekoIdleReturnSubactionState")
     assert "_cancelNekoIdleCat1PairMove(state, { reason: options.reason });" in cancel_journey_block
 
 
@@ -477,37 +456,33 @@ def test_cat_mind_phase3_removes_legacy_action_dispatchers():
 
     for removed_legacy_entry in (
         "function _isNekoCatMindTakeoverV1ActionsEnabled()",
-        "function _dispatchNekoCatMindSchedulerWakeup(actionId, detail = {})",
-        "function _queueNekoCatMindWakeupAfterRuntimeGateRelease(reason)",
+        "function _dispatchNekoCatMindSchedulerWakeup(",
+        "function _queueNekoCatMindWakeupAfterRuntimeGateRelease(",
         "function _scheduleNekoIdleSleepSoundInterval",
         "function _scheduleNekoIdleCat1AmbientSoundInterval",
-        "function _scheduleNekoIdleCat1PairMove(button)",
+        "function _scheduleNekoIdleCat1PairMove(",
     ):
         assert removed_legacy_entry not in source
 
-    click_block = source.split("function _handleNekoIdleThoughtBubbleClick(button, event)", 1)[1].split(
-        "function _showNekoIdleThoughtBubbleForSound",
-        1,
-    )[0]
+    click_block = avatar_function_source(source, "_handleNekoIdleThoughtBubbleClick")
     assert "_popNekoIdleThoughtBubble(button" in click_block
     assert "_playNekoIdleCat1EatAction(button)" not in click_block
 
-    walk_finish_block = source.split("function _finishNekoIdleCat1Walk", 1)[1].split(
-        "function _finishNekoIdleCat1CompactTopEdgeWalk",
-        1,
-    )[0]
+    walk_finish_block = avatar_function_source(source, "_finishNekoIdleCat1Walk")
     assert "_dispatchNekoCatIdleObservationSource(_NEKO_CAT_IDLE_OBSERVATION_TYPES.CAT1_WALK_DONE_NEAR_CHAT" in walk_finish_block
     assert "CAT1_PLAY_YARN_WAKEUP" not in walk_finish_block
     assert "Math.random() < _NEKO_IDLE_CAT1_WALK_FINISH_PLAY_PROBABILITY" in walk_finish_block
-    assert "_playNekoIdleCat1PlayAction(button, {" in walk_finish_block
+    assert "journeyActions.playYarn(button, {" in walk_finish_block
+    assert "journeyActions.stretch(button, {" in walk_finish_block
     assert "source: 'cat1-journey-local'" in walk_finish_block
     assert "CAT1_LOCAL_PLAY_DONE" in walk_finish_block
     assert "CAT1_LOCAL_PLAY_CANCELLED" in walk_finish_block
 
-    pair_move_block = source.split("function _startNekoIdleCat1PairMove(button)", 1)[1].split(
-        "function _refreshNekoIdleCat1Observer",
-        1,
-    )[0]
+    wiring = avatar_function_source(source, "initAvatarUiButtonsBaseDomain")
+    assert "playYarn: _playNekoIdleCat1PlayAction," in wiring
+    assert "stretch: _playNekoIdleCat1StretchAction," in wiring
+
+    pair_move_block = avatar_function_source(source, "_startNekoIdleCat1PairMove")
     assert "if (!isCatMindRun) return false;" in pair_move_block
     assert "_playNekoIdleCat1PlayAction(button)" not in pair_move_block
 
@@ -519,7 +494,7 @@ def test_cat_mind_walk_journey_tail_observations_reduce_without_waking_selector(
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -603,19 +578,16 @@ def test_cat1_walk_finish_resolves_one_local_tail_per_approach():
     """A duplicated finish callback may neither re-roll nor append the other tail."""
     script = textwrap.dedent(
         f"""
-        const fs = require('node:fs');
+        const path = require('node:path');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const avatarPartsDir = {json.dumps(str(AVATAR_UI_BUTTONS_PATH))};
-        const avatarSource = fs.readdirSync(avatarPartsDir)
-          .filter((name) => name.endsWith('.js'))
-          .sort()
-          .map((name) => fs.readFileSync(`${{avatarPartsDir}}/${{name}}`, 'utf8'))
-          .join('\\n');
-        const start = avatarSource.indexOf('function _finishNekoIdleCat1Walk');
-        const end = avatarSource.indexOf('function _finishNekoIdleCat1CompactTopEdgeWalk', start);
-        assert.ok(start >= 0 && end > start);
-        const finishSource = avatarSource.slice(start, end);
+        const {{
+          bindAvatarCallbacks,
+          readAvatarPartSource,
+          extractFunctionSource,
+        }} = require(path.join({json.dumps(str(PROJECT_ROOT))}, 'tests', 'frontend', '_avatar_base_vm_helper.cjs'));
+        const journeySource = readAvatarPartSource('idle-journey-and-presentation.js');
+        const finishSource = extractFunctionSource(journeySource, '_finishNekoIdleCat1Walk');
         let state = null;
         let playSucceeds = false;
         let randomCalls = 0;
@@ -645,6 +617,7 @@ def test_cat1_walk_finish_resolves_one_local_tail_per_approach():
           _setNekoIdleCat1Classes: () => {{}},
         }};
         vm.createContext(context);
+        bindAvatarCallbacks(context);
         vm.runInContext(finishSource, context);
         const button = {{}};
         function reset(value, canPlay) {{
@@ -781,7 +754,7 @@ def test_cat_mind_phase2_action_result_event_becomes_observation():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
 
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
@@ -881,15 +854,13 @@ def test_cat_mind_phase2_social_ping_runner_ignores_stale_audio_callbacks():
     script = (
         r"""
         const fs = require('node:fs');
+        const path = require('node:path');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const avatarPartsDir = __AVATAR_PATH__;
-        const avatarSource = fs.readdirSync(avatarPartsDir)
-          .filter((name) => name.endsWith('.js'))
-          .sort()
-          .map((name) => fs.readFileSync(`${avatarPartsDir}/${name}`, 'utf8'))
-          .join('\n');
-        const catMindSource = fs.readFileSync(__CAT_MIND_PATH__, 'utf8');
+        const { loadAvatarBasePartsIntoContext } = require(
+          path.join(__PROJECT_ROOT__, 'tests', 'frontend', '_avatar_base_vm_helper.cjs')
+        );
+        const catMindSource = require(process.cwd() + '/tests/helpers/flat-domain-source.cjs').flatDomainScript(__CAT_MIND_PATH__);
 
         class EventTargetLike {
           constructor() { this.listeners = new Map(); }
@@ -1069,7 +1040,7 @@ def test_cat_mind_phase2_social_ping_runner_ignores_stale_audio_callbacks():
         context.globalThis = context;
         vm.createContext(context);
         vm.runInContext(catMindSource, context);
-        vm.runInContext(avatarSource, context);
+        loadAvatarBasePartsIntoContext(context);
 
         win.dispatchEvent(new CustomEventLike('neko:cat-local-active-change', {
           detail: { active: true, autoGoodbye: false, source: 'manual-goodbye', tier: 'cat1', timestamp: 1000 }
@@ -1154,7 +1125,7 @@ def test_cat_mind_phase2_social_ping_runner_ignores_stale_audio_callbacks():
         const afterCurrentAudio = win.nekoCatMind.getRecentEvents().filter((event) => event.category === 'action_result');
         assert.equal(afterCurrentAudio.length, 0);
         """
-        .replace("__AVATAR_PATH__", json.dumps(str(AVATAR_UI_BUTTONS_PATH)))
+        .replace("__PROJECT_ROOT__", json.dumps(str(PROJECT_ROOT)))
         .replace("__CAT_MIND_PATH__", json.dumps(str(CAT_MIND_PATH)))
     )
 
@@ -1168,7 +1139,7 @@ def test_cat_mind_phase1_runtime_observes_without_dispatching_actions():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
 
         class EventTargetLike {{
           constructor() {{
@@ -1407,7 +1378,7 @@ def test_cat_mind_debug_setting_can_use_query_local_storage_or_explicit_global()
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           addEventListener() {{}}
           dispatchEvent() {{ return true; }}
@@ -1440,8 +1411,8 @@ def test_cat_mind_debug_overlay_is_absent_by_default_and_renders_when_enabled():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const mindSource = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
-        const debugSource = fs.readFileSync({json.dumps(str(CAT_MIND_DEBUG_PATH))}, 'utf8');
+        const mindSource = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
+        const debugSource = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_DEBUG_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -1516,7 +1487,7 @@ def test_cat_mind_selector_defers_provider_checks_and_requests_only_after_gates(
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -1628,7 +1599,7 @@ def test_cat_mind_phase1_deduplicates_same_timestamp_observations():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -1667,7 +1638,7 @@ def test_cat_mind_phase1_treats_unchanged_desktop_polls_as_heartbeats():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -1842,7 +1813,7 @@ def test_cat_mind_phase1_filters_noisy_or_unknown_observations():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -1890,7 +1861,7 @@ def test_cat_mind_phase1_maps_desktop_observation_edges():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -1943,7 +1914,7 @@ def test_cat_mind_phase1_pngtuber_return_preserves_its_summary_for_greeting():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -1992,7 +1963,7 @@ def test_cat_mind_selector_dispatches_one_async_request_and_records_started_life
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -2236,7 +2207,7 @@ def test_cat_mind_small_move_uses_started_lifecycle_and_completion_feedback():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -2353,7 +2324,7 @@ def test_cat_mind_autonomous_clock_uses_elapsed_time_thresholds_and_stops_on_ret
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -2472,7 +2443,7 @@ def test_cat_mind_cat1_score_feedback_forms_a_bounded_near_chat_cycle():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -3270,7 +3241,7 @@ def test_cat_mind_all_registered_actions_use_the_same_independent_cooldown_sort_
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -3445,8 +3416,8 @@ def test_cat_mind_need_and_cadence_use_the_shared_monotonic_response_curve():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const sourceText = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
-        const closeIndex = sourceText.lastIndexOf('}})();');
+        const sourceText = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
+        const closeIndex = sourceText.lastIndexOf('installObservationListeners();');
         assert.ok(closeIndex > 0);
         const source = sourceText.slice(0, closeIndex) +
           'window.__testCatMindNeedContribution = getNeedContribution;' +
@@ -3541,7 +3512,7 @@ def test_cat_mind_cat1_overflow_decay_starts_at_comfort_band_without_changing_lo
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -3599,7 +3570,7 @@ def test_cat_mind_explicit_yarn_intent_respects_provider_and_started_lifecycle()
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -3744,7 +3715,7 @@ def test_cat_mind_yarn_intent_decays_and_repeated_near_offers_saturate():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -3838,7 +3809,7 @@ def test_cat_mind_physical_activity_is_bounded_and_deduplicated():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -3951,7 +3922,7 @@ def test_cat_mind_user_and_completed_action_feedback_updates_only_its_defined_fi
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -4046,7 +4017,7 @@ def test_cat_mind_bubble_pop_satisfies_need_instead_of_feeding_an_action_loop():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -4100,7 +4071,7 @@ def test_cat_mind_phase4_return_episode_uses_only_strict_completed_chapters():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -4428,7 +4399,7 @@ def test_cat_mind_phase4_return_summary_draft_is_consumed_once():
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const source = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
+        const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
         class EventTargetLike {{
           constructor() {{ this.listeners = new Map(); }}
           addEventListener(type, handler) {{
@@ -4476,13 +4447,13 @@ def test_cat_mind_phase4_return_attaches_once_then_preserves_existing_silent_fal
         const fs = require('node:fs');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const catMindSource = fs.readFileSync({json.dumps(str(CAT_MIND_PATH))}, 'utf8');
-        const autoGoodbyeSource = fs.readFileSync({json.dumps(str(APP_AUTO_GOODBYE_PATH))}, 'utf8');
-        const websocketSource = fs.readFileSync({json.dumps(str(APP_WEBSOCKET_PATH))}, 'utf8');
+        const catMindSource = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(CAT_MIND_PATH))});
+        const autoGoodbyeSource = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(APP_AUTO_GOODBYE_PATH))});
+        const websocketSource = require({json.dumps(str(SOCKET_SOURCE_HELPER))}).readWebSocketSource();
         const websocketGateStart = websocketSource.indexOf('const CAT_GREETING_SILENT_BELOW_SECONDS');
         const websocketGateEnd = websocketSource.indexOf('\\n', websocketGateStart) + 1;
         const websocketStart = websocketSource.indexOf("window.addEventListener('neko:cat-greeting-check'");
-        const websocketEnd = websocketSource.indexOf('// ========================  Export module', websocketStart);
+        const websocketEnd = websocketSource.indexOf('\\n    return {{', websocketStart);
         assert.ok(websocketGateStart >= 0 && websocketGateEnd > websocketGateStart);
         assert.ok(websocketStart >= 0 && websocketEnd > websocketStart);
         class EventTargetLike {{

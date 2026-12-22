@@ -1,5 +1,6 @@
 'use strict';
 
+const { readWebSocketSource } = require('../support/websocket-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -7,12 +8,14 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '../..');
-const WS_PATH = path.join(ROOT, 'static', 'app', 'app-websocket.js');
-const TOAST_PATH = path.join(ROOT, 'static', 'app', 'app-ui', 'bootstrap-goodbye-and-toasts.js');
+const { readMigratedPartSource } = require(path.join(ROOT, 'static', 'app-part-test-utils.cjs'));
 const EN_LOCALE_PATH = path.join(ROOT, 'static', 'locales', 'en.json');
 
-const WS_SOURCE = fs.readFileSync(WS_PATH, 'utf8');
-const TOAST_SOURCE = fs.readFileSync(TOAST_PATH, 'utf8');
+const WS_SOURCE = readWebSocketSource();
+const TOAST_SOURCE = readMigratedPartSource(
+    'static/app/app-ui/bootstrap-goodbye-and-toasts.js',
+    { repoRoot: ROOT, transpile: true },
+);
 const EN_LOCALE = JSON.parse(fs.readFileSync(EN_LOCALE_PATH, 'utf8'));
 
 function lookupLocaleKey(obj, key) {
@@ -71,8 +74,8 @@ function makeFakeElement(id) {
 }
 
 function loadRealShowStatusToast() {
-    const startMarker = 'I.showStatusToast = function showStatusToast(message, duration, options = {}) {';
-    const endMarker = 'I.mod.showStatusToast = I.showStatusToast;';
+    const startMarker = 'rt.showStatusToast = function showStatusToast(message, duration, options = {}) {';
+    const endMarker = 'rt.mod.showStatusToast = rt.showStatusToast;';
     const start = TOAST_SOURCE.indexOf(startMarker);
     const end = TOAST_SOURCE.indexOf(endMarker, start);
     assert.ok(start > 0 && end > start, 'showStatusToast found in bootstrap-goodbye-and-toasts.js');
@@ -84,12 +87,13 @@ function loadRealShowStatusToast() {
     statusToast.appendChild(closeBtn);
 
     const timers = [];
-    const I = {
+    const rt = {
         S: { dom: { statusToast }, _statusToastPriority: 0 },
         mod: { api: null },
     };
     const ctx = vm.createContext({
-        I,
+        rt,
+        setNoticeMark() {},
         window: { t: (k) => k },
         document: {
             activeElement: null,
@@ -109,8 +113,8 @@ function loadRealShowStatusToast() {
     });
     vm.runInContext(TOAST_SOURCE.slice(start, end), ctx, { filename: 'bootstrap-goodbye-and-toasts.js' });
     return {
-        showStatusToast: I.showStatusToast,
-        state: I.S,
+        showStatusToast: rt.showStatusToast,
+        state: rt.S,
         textEl,
         timers,
     };

@@ -27,6 +27,7 @@ HOME_HEAD = (
     "<link rel='stylesheet' href='/static/css/index.css'>"
     "<link rel='stylesheet' href='/static/css/dark-mode.css'>"
     "<link rel='stylesheet' href='/static/css/neko-ui.css'>"
+    "<link rel='stylesheet' href='/static/css/visit-dialogs.css'>"
     "<script src='/static/neko-ui.js'></script>"
 )
 HOSTS = {
@@ -341,7 +342,7 @@ def test_skinned_dialogs_follow_the_shared_look(page: Page, theme: str) -> None:
     assert layout["artNatural"] > 0 and layout["artHidden"] == "true"
     # Centred over the card, 215px tall; 157px of it shows above the card's outer top edge, the frame's
     # transparent bottom edge lies on the card's border, and the art's lower 58px is cut there, so it reads
-    # as tucked behind the card. The card's top to the title is 36.
+    # as tucked behind the card. The card's top to the title is 40.
     dialog, peek, art, border = layout["dialog"], layout["peek"], layout["art"], layout["borderTop"]
     assert abs((art["l"] + art["r"]) / 2 - (dialog["l"] + dialog["r"]) / 2) < 1
     assert art["h"] == pytest.approx(215, abs=0.5)
@@ -349,13 +350,13 @@ def test_skinned_dialogs_follow_the_shared_look(page: Page, theme: str) -> None:
     assert dialog["t"] - peek["t"] == pytest.approx(157, abs=0.5)
     assert peek["b"] == pytest.approx(dialog["t"] + border, abs=0.5)
     assert art["b"] - dialog["t"] == pytest.approx(58, abs=0.5)
-    assert layout["titleTop"] - dialog["t"] == pytest.approx(border + 36, abs=0.5)
+    assert layout["titleTop"] - dialog["t"] == pytest.approx(border + 40, abs=0.5)
     # sticker and card together sit in the middle of the window, nothing above the top
     assert peek["t"] >= 0
     assert peek["t"] == pytest.approx(layout["viewportH"] - dialog["b"], abs=2)
     # the sticker never takes the pointer: what is under it is the overlay, as before
     assert layout["peekHitsOverlay"] is True
-    assert round(layout["dialog"]["w"]) == 620
+    assert round(layout["dialog"]["w"]) == 520  # short copy: the card's smallest width
     assert layout["dialogBg"] == tokens["surface-solid"]
     assert layout["titleLines"] == 1 and layout["titleAlign"] == "center"
     assert layout["titleColor"] == tokens["ink"]
@@ -365,9 +366,10 @@ def test_skinned_dialogs_follow_the_shared_look(page: Page, theme: str) -> None:
     assert layout["secondaryBg"] == tokens["surface-2"]
     assert layout["secondaryColor"] == tokens["primary-ink-base"]
     assert layout["footerBorder"] == "0px"
-    # the small "never" line sits under the two buttons, clear of them, inside the card
-    assert layout["link"]["t"] >= layout["primary"]["b"]
-    assert layout["link"]["r"] <= layout["dialog"]["r"] and layout["link"]["b"] <= layout["dialog"]["b"]
+    # the small "never" line sits right under the two buttons, on the card's centre line, inside the card
+    assert layout["link"]["t"] - layout["primary"]["b"] == pytest.approx(12, abs=0.5)
+    assert (layout["link"]["l"] + layout["link"]["r"]) / 2 == pytest.approx((dialog["l"] + dialog["r"]) / 2, abs=1)
+    assert dialog["b"] - layout["link"]["b"] == pytest.approx(border + 24, abs=0.5)
     assert layout["linkBg"] == "rgba(0, 0, 0, 0)" and layout["linkColor"] == tokens["ink-2"]
     page.hover(".modal-dialog-autostart-retention .modal-btn-primary")
     page.wait_for_timeout(500)
@@ -414,7 +416,7 @@ def test_skinned_dialogs_follow_the_shared_look(page: Page, theme: str) -> None:
     assert focused["outlineStyle"] == "none"
     assert focused["boxShadow"].startswith(tokens["primary-soft"]) and SKY_BLUE_FOCUS[4:-1] not in focused["boxShadow"]
     # ...and the panel really asks for it.
-    assert "'modal-input visit-persona-text nk-textarea'" in (ROOT / "static/app/visit-persona-panel.js").read_text(encoding="utf-8")
+    assert "'modal-input visit-persona-text nk-textarea'" in (ROOT / "frontend/app-shell/src/foundation/visit-persona-panel.ts").read_text(encoding="utf-8")
     page.evaluate("() => document.querySelector('.visit-persona-overlay').remove()")
 
     # An overlay that only borrows the class (the version survey) is left alone.
@@ -526,15 +528,16 @@ def _show_context_prompt(page: Page, strings: dict, context: str) -> list[str]:
     return labels
 
 
-def _show_autostart_prompt(page: Page, strings: dict) -> None:
+def _show_autostart_prompt(page: Page, strings: dict, *, never: bool = True) -> None:
+    """``never=False`` is the first few times it asks: there is no "never" button yet."""
     auto = strings["autostartPrompt"]
     page.evaluate(
         """([title, message, labels]) => { window.showDecisionPrompt({ skin: 'autostart-retention', title, message,
             dismissValue: null, closeOnClickOutside: false, closeOnEscape: false,
             buttons: [{ value: 'later', text: labels[0], variant: 'secondary' },
                       { value: 'accept', text: labels[1], variant: 'primary' },
-                      { value: 'never', text: labels[2], variant: 'link' }] }); }""",
-        [auto["title"], auto["message"], [auto["later"], auto["startNow"], auto["never"]]],
+                      { value: 'never', text: labels[2], variant: 'link' }].slice(0, labels.length) }); }""",
+        [auto["title"], auto["message"], [auto["later"], auto["startNow"], *([auto["never"]] if never else [])]],
     )
     _settle(page)
 
@@ -560,6 +563,8 @@ def test_button_labels_in_every_language_stay_inside_their_buttons(page: Page) -
             _close_all(page)
 
         # The autostart prompt keeps its own centred layout; its copy must fit its buttons too.
+        # Letter spacing follows the page language (--nk-ls), and the card's width follows the copy.
+        page.evaluate("(lang) => { document.documentElement.lang = lang; }", name)
         _show_autostart_prompt(page, strings)
         autostart_buttons = page.evaluate(MEASURE_BUTTONS)
         for button in autostart_buttons:
@@ -567,6 +572,12 @@ def test_button_labels_in_every_language_stay_inside_their_buttons(page: Page) -
         # the small "never" line stays below the two buttons in every language
         link = [b for b in autostart_buttons if b["link"]][0]
         assert all(link["top"] >= b["top"] + b["height"] for b in autostart_buttons if not b["link"]), (name, autostart_buttons)
+        # the card grows with its copy, so every language gets the same card: one-line title, the two buttons on one row
+        assert len({b["top"] for b in autostart_buttons if not b["link"]}) == 1, (name, autostart_buttons)
+        title_lines = page.evaluate(
+            "() => { const t = document.querySelector('.modal-title'); return Math.round(t.offsetHeight / parseFloat(getComputedStyle(t).lineHeight)); }"
+        )
+        assert title_lines == 1, name
         _close_all(page)
 
     # Portuguese "focused on work": the primary label alone nearly fills a 460px dialog, so the three
@@ -588,7 +599,7 @@ def test_button_labels_in_every_language_stay_inside_their_buttons(page: Page) -
 @pytest.mark.frontend
 def test_labels_wrap_inside_buttons_in_a_narrow_window(page: Page) -> None:
     """In a phone-sized window the autostart prompt's two big buttons become full-width and narrower than
-    their longest labels; the skin's own rule forbids wrapping, so the shared look has to lift it."""
+    their longest labels."""
     _mount(page, "/home_host", "light")
     page.set_viewport_size({"width": 360, "height": 780})
     locales = sorted(path.stem for path in (ROOT / "static/locales").glob("*.json"))
@@ -780,10 +791,35 @@ def test_long_dialog_does_not_fill_a_tall_window(page: Page) -> None:
 
 
 @pytest.mark.frontend
-@pytest.mark.parametrize("locale", ["zh-CN", "ru", "es"])
-def test_autostart_prompt_drops_its_sticker_before_its_buttons_in_a_low_window(page: Page, locale: str) -> None:
+def test_autostart_prompt_is_evenly_spaced_with_and_without_its_never_line(page: Page) -> None:
+    """The first few times it asks there are only the two big buttons; the card closes up under them
+    instead of keeping the room the "never" line would take."""
     _mount(page, "/home_host")
-    page.set_viewport_size({"width": 440, "height": 400})
+    measure = """() => {
+        const box = (n) => n.getBoundingClientRect(); const dialog = box(document.querySelector('.modal-dialog'));
+        const last = document.querySelector('.modal-btn-link') || document.querySelector('.modal-btn-primary');
+        return { above: box(document.querySelector('.modal-title')).top - dialog.top, below: dialog.bottom - box(last).bottom, height: dialog.height };
+    }"""
+    _show_autostart_prompt(page, _locale("zh-CN"), never=False)
+    two = page.evaluate(measure)
+    assert two["below"] == pytest.approx(two["above"], abs=3)
+    _close_all(page)
+    _show_autostart_prompt(page, _locale("zh-CN"))
+    three = page.evaluate(measure)
+    # the line's own box has 6px of padding under its text
+    assert three["below"] + 6 == pytest.approx(three["above"], abs=12)
+    assert two["height"] < three["height"]
+    _close_all(page)
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("size", [(440, 400), (440, 480), (360, 600)])
+@pytest.mark.parametrize("locale", ["zh-CN", "ru", "es"])
+def test_autostart_prompt_drops_its_sticker_before_its_buttons_in_a_low_window(
+    page: Page, locale: str, size: tuple[int, int]
+) -> None:
+    _mount(page, "/home_host")
+    page.set_viewport_size({"width": size[0], "height": size[1]})
     _show_autostart_prompt(page, _locale(locale))
     state = page.evaluate(
         """() => {
@@ -802,3 +838,61 @@ def test_autostart_prompt_drops_its_sticker_before_its_buttons_in_a_low_window(p
     )
     assert state == {"reachable": [True, True, True], "sticker": "none", "inWindow": True, "message": True}
     _close_all(page)
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("size", [(1280, 461), (761, 461), (760, 641), (360, 641), (359, 711), (300, 711)])
+def test_autostart_prompt_fits_under_its_sticker_just_above_the_give_way_lines(page: Page, size: tuple[int, int]) -> None:
+    """The heights where the sticker gives way were measured from the tallest card among the eight languages.
+    One pixel above them the sticker still shows, and the card has to fit: longer copy moves the lines."""
+    _mount(page, "/home_host")
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    for name in sorted(path.stem for path in (ROOT / "static/locales").glob("*.json")):
+        page.evaluate("(lang) => { document.documentElement.lang = lang; }", name)
+        _show_autostart_prompt(page, _locale(name))
+        state = page.evaluate(
+            """() => {
+                const dialog = document.querySelector('.modal-dialog-autostart-retention');
+                const card = dialog.getBoundingClientRect(); const peek = dialog.querySelector('.autostart-retention-peek');
+                const last = dialog.querySelector('.modal-btn-link').getBoundingClientRect();
+                return { sticker: getComputedStyle(peek).display !== 'none' && peek.getBoundingClientRect().top >= 0,
+                         inWindow: card.bottom <= window.innerHeight, lastInCard: last.bottom <= card.bottom };
+            }"""
+        )
+        assert state == {"sticker": True, "inWindow": True, "lastInCard": True}, (name, size)
+        _close_all(page)
+
+
+@pytest.mark.frontend
+def test_hidden_still_hides_library_buttons(page: Page) -> None:
+    """The library gives buttons a display of their own; ``hidden`` has to win over it.
+
+    Uses the real retake button: an uploaded picture has nothing to retake, and the
+    cropper says so by setting ``hidden``.
+    """
+    markup = (ROOT / "templates/index.html").read_text(encoding="utf-8")
+    retake = re.search(r'<button[^>]*id="avatar-cropper-retake"[^>]*>', markup).group(0)
+    assert "nk-btn" in retake
+    page.set_content(f"{retake}retake</button><button class='nk-iconbtn'>x</button>")
+    for sheet in ("neko-ui.css", "chat-media-popups.css"):
+        page.add_style_tag(path=str(ROOT / "static/css" / sheet))
+    shown = "() => [...document.querySelectorAll('button')].map((b) => b.checkVisibility())"
+    page.evaluate("() => document.querySelectorAll('button').forEach((b) => { b.hidden = false; })")
+    assert page.evaluate(shown) == [True, True]
+    page.evaluate("() => document.querySelectorAll('button').forEach((b) => { b.hidden = true; })")
+    assert page.evaluate(shown) == [False, False]
+
+
+@pytest.mark.frontend
+def test_popup_close_falls_back_to_one_cross(page: Page) -> None:
+    """An icon placeholder nobody filled gets a cross; a button that already shows one does not get a second."""
+    buttons = "".join(
+        f"<button class='nk-popup__close'>{inner}</button>"
+        for inner in ("<svg class='nk-icon' data-nk-icon='x'></svg>", "×", "<svg class='nk-icon'><path d='M0 0h9'/></svg>")
+    )
+    page.set_content(buttons)
+    page.add_style_tag(path=str(ROOT / "static/css/neko-ui.css"))
+    crosses = page.evaluate(
+        "() => [...document.querySelectorAll('button')].map((b) => getComputedStyle(b, '::before').content)"
+    )
+    assert crosses == ['"×"', "none", "none"]

@@ -1,3 +1,5 @@
+const { readWebSocketSource } = require('../tests/support/websocket-source.cjs');
+const { flatDomainScript } = require('../tests/helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -23,7 +25,7 @@ function loadAppButtons(options = {}) {
   };
   vm.createContext(context);
   vm.runInContext(
-    fs.readFileSync(path.join(__dirname, 'app/app-buttons.js'), 'utf8'),
+    flatDomainScript('static/app/app-buttons.js'),
     context,
   );
   return context.window.appButtons;
@@ -136,17 +138,14 @@ function interactionTurnMeta(interactionId) {
 }
 
 test('assistant lifecycle forwards legacy and mirror response metadata', () => {
-  const websocketSource = fs.readFileSync(
-    path.join(__dirname, 'app/app-websocket.js'),
-    'utf8',
-  );
+  const websocketSource = readWebSocketSource();
   assert.match(
     websocketSource,
     /var assistantResponseMeta = response\.meta !== undefined\s*\? response\.meta\s*:\s*response\.metadata;/,
   );
   assert.match(
     websocketSource,
-    /ensureAssistantTurnStarted\(\s*'gemini_response_first_chunk',\s*response\.turn_id,\s*assistantResponseMeta\s*,/,
+    /ensureAssistantTurnStarted\(\s*'assistant_response_first_chunk',\s*response\.turn_id,\s*assistantResponseMeta\s*,/,
   );
   assert.match(
     websocketSource,

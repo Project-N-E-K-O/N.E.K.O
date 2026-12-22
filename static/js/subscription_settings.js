@@ -267,8 +267,8 @@
             else if (owner === plan.id && info.own_setting) note = t('ownSettingWins', 'Set up under Per-Feature Models; that setting is used instead');
             list.appendChild(el('div', { className: 'subscription-tier-row' },
                 el('label', { className: 'subscription-tier-label' }, checkbox, el('span', { text: tierLabel(tier) })),
-                select,
-                note ? el('span', { className: 'subscription-tier-note', text: note }) : null));
+                el('div', { className: 'subscription-tier-pick' }, select,
+                    note ? el('span', { className: 'subscription-tier-note', text: note }) : null)));
         }
         if (plan.fetch_models) {
             list.appendChild(el('button', {

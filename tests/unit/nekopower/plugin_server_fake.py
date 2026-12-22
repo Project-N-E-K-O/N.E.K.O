@@ -31,7 +31,7 @@ from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 
 PLUGIN_SERVER_URL = "http://127.0.0.1:48916"
 

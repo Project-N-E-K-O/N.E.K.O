@@ -13,7 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 
@@ -309,7 +309,7 @@ async def test_oauth_complete_does_not_undo_concurrent_logout_or_clobber_new_ses
     import time
 
     from fastapi import FastAPI
-    import httpx
+    import httpx2 as httpx
 
     from plugin.server.routes import market_bridge as market_bridge_module
 

@@ -63,8 +63,8 @@ function isWebSubtitleDanmakuHost() {
         body.classList.contains('subtitle-web-host') &&
         !body.classList.contains('subtitle-window-host') &&
         !body.classList.contains('electron-chat-window') &&
-        !body.classList.contains('lanlan-pet-mode') &&
-        !window.__LANLAN_IS_ELECTRON_PET__ &&
+        !body.classList.contains('neko-pet-mode') &&
+        !window.__NEKO_IS_ELECTRON_PET__ &&
         !window.__NEKO_MULTI_WINDOW__ &&
         isSubtitleTranslationOwner());
 }
@@ -580,15 +580,25 @@ var userLanguageMutationSeq = 0;
  */
 function commitUserLanguage(lang, options) {
     userLanguageMutationSeq += 1;
+    var shouldPersist = !options || options.persist !== false;
     var next = applySharedSubtitleSettings({
         userLanguage: normalizeLanguageCode(lang)
     }, {
         source: options && options.source ? options.source : 'subtitle-language',
-        persist: !options || options.persist !== false
+        persist: shouldPersist
     });
     userLanguage = next.userLanguage;
     if (options && options.saveSettings === false) {
         return userLanguage;
+    }
+    if (shouldPersist) {
+        if (window.appState && typeof window.appState === 'object') {
+            window.appState.userLanguage = userLanguage;
+        }
+        if (typeof window.appSettings !== 'undefined'
+            && typeof window.appSettings.markUserDirtySettingsKeys === 'function') {
+            window.appSettings.markUserDirtySettingsKeys(['userLanguage']);
+        }
     }
     if (typeof window.appSettings !== 'undefined' && window.appSettings.saveSettings) {
         window.appSettings.saveSettings();
@@ -1202,9 +1212,9 @@ function resetSubtitleTurnState() {
  *
  * 为什么不能只靠事件：
  *   neko-assistant-turn-start 事件的派发时机取决于首个 chunk 是否可渲染：
- *   可渲染时 app-websocket.js 会在 `gemini_response_first_chunk` 分支
+ *   可渲染时 app-websocket.js 会在 `assistant_response_first_chunk` 分支
  *   （进入 appendMessage 之前）就派发；不可渲染时要等 appendMessage 创建
- *   出可见气泡（`gemini_response_visible_bubble` 分支）才派发，比首个
+ *   出可见气泡（`assistant_response_visible_bubble` 分支）才派发，比首个
  *   chunk 晚一拍。如果只在事件里解锁，后一条路径上轮残留的
  *   isCurrentTurnFinalized=true 会把本轮首个 chunk / 单 chunk 回复的
  *   流式写入全部吞掉。
@@ -1439,12 +1449,24 @@ window.subtitleBridge = {
     setSubtitleEnabled: function(enabled, options) {
         var requestOptions = options || {};
         subtitleEnabled = !!enabled;
+        var shouldPersist = requestOptions.persist !== false;
+        var source = requestOptions.source || 'subtitle-bridge-set-enabled';
         applySharedSubtitleSettings({
             subtitleEnabled: subtitleEnabled
         }, {
-            persist: requestOptions.persist !== false,
-            source: requestOptions.source || 'subtitle-bridge-set-enabled'
+            persist: shouldPersist,
+            source: source
         });
+        if (shouldPersist) {
+            if (window.appState && typeof window.appState === 'object') {
+                window.appState.subtitleEnabled = subtitleEnabled;
+            }
+            if (requestOptions.saveSettings !== false
+                && typeof window.appSettings !== 'undefined'
+                && typeof window.appSettings.markUserDirtySettingsKeys === 'function') {
+                window.appSettings.markUserDirtySettingsKeys(['subtitleEnabled']);
+            }
+        }
 
         if (subtitleEnabled) {
             showSubtitleWithoutOriginalAndRestartCurrentTurn();
@@ -1453,7 +1475,7 @@ window.subtitleBridge = {
             hideSubtitle();
         }
         syncSettingsPanel();
-        syncSubtitleRenderState(requestOptions.source || 'subtitle-bridge-set-enabled');
+        syncSubtitleRenderState(source);
     },
     /** 完整切换：翻转开关 + 执行运行时副作用（隐藏/补显字幕，并在开启时翻译当前文本） */
     toggle: function() {
@@ -1463,6 +1485,13 @@ window.subtitleBridge = {
         }, {
             source: 'subtitle-bridge-toggle'
         });
+        if (window.appState && typeof window.appState === 'object') {
+            window.appState.subtitleEnabled = subtitleEnabled;
+        }
+        if (typeof window.appSettings !== 'undefined'
+            && typeof window.appSettings.markUserDirtySettingsKeys === 'function') {
+            window.appSettings.markUserDirtySettingsKeys(['subtitleEnabled'], { force: true });
+        }
         if (typeof window.appSettings !== 'undefined' && window.appSettings.saveSettings) {
             window.appSettings.saveSettings();
         }
@@ -1503,7 +1532,7 @@ window.subtitleBridge = {
     },
     /** 供 app-chat.js / app-chat-adapter.js 在 isNewMessage 分支首个 chunk 前调用 */
     beginTurn: beginSubtitleTurn,
-    /** 供 app-chat.js 在 _geminiTurnFullText 累积时调用 */
+    /** 供 app-chat.js 在 _assistantTurnFullText 累积时调用 */
     updateStreamingText: updateSubtitleStreamingText,
     /** 供 app-chat.js / app-chat-adapter.js 命中结构化富文本检测时调用 */
     markStructured: markSubtitleStructured,

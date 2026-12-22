@@ -2274,7 +2274,6 @@ def test_scoped_refine_prompt_locales_and_placeholders():
         )
         assert "{CLUSTER}" not in rendered, lang
         assert "{COUNT}" not in rendered, lang
-        # The watermark separator remains Simplified Chinese in every locale (existing convention).
         assert "======以下为记忆群组======" in tmpl, lang
         assert "======以上为记忆群组======" in tmpl, lang
         # Merge-only lite prompt: other actions from the four core actions must not appear in the lite prompt.

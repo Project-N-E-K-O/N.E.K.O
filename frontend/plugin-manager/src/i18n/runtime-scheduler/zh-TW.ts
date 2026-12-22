@@ -225,6 +225,10 @@ const messages: RuntimeSchedulerMessages = {
         title: '{plugin_id} 使用了動態程式碼執行原語',
         desc: '在 {first_file}:{first_line} 偵測到 {first_detail}，改為靜態匯入即可通過共享准入檢查',
       },
+      DEV_BLOCKED_FROM_SHARED_ASYNC_SUBPROCESS: {
+        title: '{plugin_id} 用 asyncio 啟動子行程',
+        desc: '在 {first_file}:{first_line} 偵測到 {first_detail}，它在 Windows 的共享行程裡無法執行；改為在 asyncio.to_thread 裡呼叫 subprocess.run，兩種行程都能用',
+      },
       DEV_BLOCKED_FROM_SHARED_SERVICE: {
         title: '{plugin_id} 宣告了受管本機服務',
         desc: '[plugin.service] 需要獨立連接埠與生命週期，按設計執行在獨立行程中',

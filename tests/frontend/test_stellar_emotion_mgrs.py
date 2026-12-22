@@ -2189,15 +2189,24 @@ def test_emotion_mgrs_forced_colors_preserves_multiselect_plus_glyph(page: Page)
     after_styles = page.evaluate(
         """() => {
             const selectedHeader = document.querySelector('.multiselect-header:has(.selected-tag)');
-            const cs = getComputedStyle(selectedHeader, '::after');
+            const plus = selectedHeader.querySelector('.multiselect-plus');
+            const cs = getComputedStyle(plus);
+            const icon = plus.querySelector('svg[data-nk-icon="plus"]');
+            const iconRect = icon ? icon.getBoundingClientRect() : null;
+            const iconCs = icon ? getComputedStyle(icon) : null;
             return {
-                content: cs.content,
+                hasIcon: Boolean(icon && icon.querySelector('path')),
+                iconWidth: iconRect ? iconRect.width : 0,
+                iconStroke: iconCs ? iconCs.stroke : '',
                 borderWidth: cs.borderTopWidth,
                 bgImage: cs.backgroundImage,
             };
         }"""
     )
-    assert after_styles["content"] == '"+"', after_styles
+    # The '+' is a currentColor-stroked registry svg, which survives forced-colors (no stripped gradients).
+    assert after_styles["hasIcon"], after_styles
+    assert after_styles["iconWidth"] >= 12, after_styles
+    assert after_styles["iconStroke"] not in ("", "none"), after_styles
     assert after_styles["borderWidth"] == "1px", after_styles
     assert after_styles["bgImage"] == "none", after_styles
 

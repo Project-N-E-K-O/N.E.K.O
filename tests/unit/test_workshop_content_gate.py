@@ -27,6 +27,7 @@ import ast
 import asyncio
 from collections import Counter
 from contextlib import asynccontextmanager
+from functools import lru_cache
 import inspect
 import json
 import os
@@ -5323,25 +5324,35 @@ def _operation_nodes(
     required |= set(unit_inventory or {})
     seed_aliases = dict(aliases or {})
     parents = _parent_map(func)
+
+    # These replay the function body up to a line, so every node on that line
+    # gets the same answer. Read-only: the results are shared between nodes.
+    @lru_cache(maxsize=None)
+    def aliases_before(line):
+        return _operation_aliases(func.body, seed_aliases, before_line=line)
+
+    @lru_cache(maxsize=None)
+    def invalid_imports_before(line):
+        return _invalid_operation_import_names(func.body, before_line=line)
+
+    @lru_cache(maxsize=None)
+    def partials_before(line):
+        return _operation_partial_bindings(func.body, before_line=line)
+
     found = []
     for node in _walk_own_scope(func):
         if _is_operation_alias_source(node, parents):
             continue
         name = _operation_name(node)
-        aliases_at_node = _operation_aliases(
-            func.body, seed_aliases, before_line=getattr(node, 'lineno', None)
-        )
+        line = getattr(node, 'lineno', None)
+        aliases_at_node = aliases_before(line)
         reference = node.value if isinstance(node, ast.NamedExpr) else node
         if (
             isinstance(reference, ast.Name)
-            and reference.id in _invalid_operation_import_names(
-                func.body, before_line=getattr(node, 'lineno', None)
-            )
+            and reference.id in invalid_imports_before(line)
         ):
             continue
-        partials_at_node = _operation_partial_bindings(
-            func.body, before_line=getattr(node, 'lineno', None)
-        )
+        partials_at_node = partials_before(line)
         reference_key = _storage_key(reference) or ''
         if reference_key in partials_at_node:
             node._partial_operation_calls = partials_at_node[reference_key]

@@ -8,7 +8,7 @@ that takes the tier > following / the general providers.
 
 import json
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from utils.subscriptions import TEXT_TIERS

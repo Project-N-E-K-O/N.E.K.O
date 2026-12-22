@@ -62,7 +62,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, List
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import httpx
+import httpx2 as httpx
 import pytest
 from openai import APIConnectionError
 from PIL import Image
@@ -181,8 +181,8 @@ class _FrameSpy:
     def __init__(self) -> None:
         self.calls: List[Dict[str, Any]] = []
 
-    async def __call__(self, lanlan_name, **kwargs):
-        self.calls.append({"lanlan_name": lanlan_name, **kwargs})
+    async def __call__(self, character_name, **kwargs):
+        self.calls.append({"lanlan_name": character_name, **kwargs})
         return True
 
     @property
@@ -200,8 +200,8 @@ class _TurnSpy:
     def __init__(self) -> None:
         self.calls: List[Dict[str, Any]] = []
 
-    async def __call__(self, lanlan_name, **kwargs):
-        self.calls.append({"lanlan_name": lanlan_name, **kwargs})
+    async def __call__(self, character_name, **kwargs):
+        self.calls.append({"lanlan_name": character_name, **kwargs})
         return True
 
     @property
@@ -1148,7 +1148,7 @@ def test_a_reply_is_dropped_when_the_instruction_publish_failed():
     frames = _FrameSpy()
     published: list = []
 
-    async def _refuse_the_instruction(lanlan_name, **kwargs):
+    async def _refuse_the_instruction(character_name, **kwargs):
         published.append(kwargs["turn_type"])
         # The bridge rejects the instruction by returning False, not raising; cover both paths.
         return kwargs["turn_type"] != _BUS_TURN_TYPE_INSTRUCTION
@@ -1172,7 +1172,7 @@ def test_a_raising_instruction_publish_also_drops_the_reply():
     frames = _FrameSpy()
     published: list = []
 
-    async def _explode_on_the_instruction(lanlan_name, **kwargs):
+    async def _explode_on_the_instruction(character_name, **kwargs):
         published.append(kwargs["turn_type"])
         if kwargs["turn_type"] == _BUS_TURN_TYPE_INSTRUCTION:
             raise RuntimeError("plane down")

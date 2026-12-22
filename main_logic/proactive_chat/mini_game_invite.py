@@ -41,12 +41,16 @@ from config.prompts.prompts_proactive import (
     normalize_mini_game_invite_locale,
 )
 from config.prompts.prompts_sys import _loc
+from config.ws_events import WsEventType
 from utils.logger_config import get_module_logger
 
+from .attention import DispatchSkipped, FirstOutputGuard, ProactiveDispatch
 from .contracts import (
     PROACTIVE_REASON_CHAT_DELIVERED,
     PROACTIVE_REASON_DELIVERY_PREEMPTED,
+    PROACTIVE_REASON_PASS_BUSY,
     PROACTIVE_REASON_PASS_DELIVERY_BUSY,
+    PROACTIVE_REASON_PASS_SOURCE_EMPTY,
     ProactiveChatResult,
     _proactive_chat_body,
     _proactive_pass_body,
@@ -82,7 +86,7 @@ class MiniGameInviteShortCircuit:
 
 
 # --- Per-character mini-game invitation shortcut state ---
-# {lanlan_name: {'delivered_at': float|None,
+# {character_name: {'delivered_at': float|None,
 #                'responded_at': float|None,
 #                'chats_since_response': int,
 #                'last_game_type': str|None,
@@ -118,9 +122,9 @@ _mini_game_invite_state: dict[str, dict[str, Any]] = {}
 # before rolling again. Always suppress while pending (delivered but unanswered),
 # avoiding a second invitation while the first waits.
 
-def _mini_game_invite_get_state(lanlan_name: str) -> dict[str, Any]:
+def _mini_game_invite_get_state(character_name: str) -> dict[str, Any]:
     """Lazy-init per-character state。"""
-    state = _mini_game_invite_state.get(lanlan_name)
+    state = _mini_game_invite_state.get(character_name)
     if state is None:
         state = {
             'delivered_at': None,
@@ -139,14 +143,14 @@ def _mini_game_invite_get_state(lanlan_name: str) -> dict[str, Any]:
             # !=None.
             'last_response_choice': None,
         }
-        _mini_game_invite_state[lanlan_name] = state
+        _mini_game_invite_state[character_name] = state
     else:
         state.setdefault('response_cooldowns', {})
     return state
 
 
 def _mini_game_invite_advance_response(
-    lanlan_name: str, last_user_msg_at: float | None,
+    character_name: str, last_user_msg_at: float | None,
 ) -> dict[str, Any] | None:
     """During a pending invite the user sent any ordinary message (not an explicit
     choice / keyword hit) → silently dismiss the prompt + 5min short suppression,
@@ -179,7 +183,7 @@ def _mini_game_invite_advance_response(
       choice. Otherwise, if the user first says something else and then clicks a
       button → the endpoint sees responded_at != None → "expired", and the state
       has quietly entered the 1h long cooldown (violating D2 semantics, bad UX)."""
-    state = _mini_game_invite_state.get(lanlan_name)
+    state = _mini_game_invite_state.get(character_name)
     if not state:
         return None
     if state['delivered_at'] is None or state['responded_at'] is not None:
@@ -192,7 +196,7 @@ def _mini_game_invite_advance_response(
     # Reuse _apply_mini_game_invite_choice as one source of truth; source='implicit_dismiss'
     # distinguishes implicit and button paths in logs.
     return _apply_mini_game_invite_choice(
-        lanlan_name, 'later', source='implicit_dismiss',
+        character_name, 'later', source='implicit_dismiss',
     )
 
 
@@ -216,12 +220,12 @@ def _last_user_message_at_from_activity(
 
 
 def _advance_mini_game_invite_entry(
-    lanlan_name: str,
+    character_name: str,
     last_user_msg_at: float | None,
 ) -> MiniGameInviteEntryAdvance | None:
     """Advance pending state and normalize the resolved-notification fields."""
     outcome = _mini_game_invite_advance_response(
-        lanlan_name,
+        character_name,
         last_user_msg_at,
     )
     if not outcome or not outcome.get("session_id"):
@@ -232,7 +236,7 @@ def _advance_mini_game_invite_entry(
     )
 
 
-def _mini_game_invite_in_cooldown(lanlan_name: str, game_type: str | None = None) -> bool:
+def _mini_game_invite_in_cooldown(character_name: str, game_type: str | None = None) -> bool:
     """Return whether this character is in a mini-game invite cooldown.
 
     A true value means the current turn should not roll another invite. This
@@ -241,7 +245,7 @@ def _mini_game_invite_in_cooldown(lanlan_name: str, game_type: str | None = None
     Cooldowns after completed responses are scoped to the same game type, while
     pending invites still suppress all game types for the character.
     """
-    state = _mini_game_invite_state.get(lanlan_name)
+    state = _mini_game_invite_state.get(character_name)
     if not state:
         return False
     suppressed_until = state.get('suppressed_until')
@@ -280,7 +284,7 @@ def _mini_game_invite_in_cooldown(lanlan_name: str, game_type: str | None = None
     )
 
 
-def _mini_game_invite_record_delivered(lanlan_name: str, session_id: str) -> None:
+def _mini_game_invite_record_delivered(character_name: str, session_id: str) -> None:
     """Record a successfully delivered invite. Resets responded/counter, entering a new pending round.
 
     session_id comes from the caller (the uuid generated by
@@ -288,7 +292,7 @@ def _mini_game_invite_record_delivered(lanlan_name: str, session_id: str) -> Non
     user's response against the current pending one. A new delivery refreshes
     this id — a stale session_id left by the previous delivery is recognized as
     stale and rejected on the endpoint side."""
-    state = _mini_game_invite_get_state(lanlan_name)
+    state = _mini_game_invite_get_state(character_name)
     state['delivered_at'] = time.time()
     state['responded_at'] = None
     state['chats_since_response'] = 0
@@ -299,14 +303,14 @@ def _mini_game_invite_record_delivered(lanlan_name: str, session_id: str) -> Non
     state['suppressed_until'] = None
 
 
-def _mini_game_invite_count_post_response_chat(lanlan_name: str) -> None:
+def _mini_game_invite_count_post_response_chat(character_name: str) -> None:
     """Advance invite cooldown chat counters after a delivered proactive turn.
 
     This runs immediately after _record_proactive_chat. Any channel counts as
     long as the AI actually delivered a proactive message. Pending invites are
     no-ops so the invite message itself does not spend the response gate.
     """
-    state = _mini_game_invite_state.get(lanlan_name)
+    state = _mini_game_invite_state.get(character_name)
     if not state:
         return
     if state.get('delivered_at') is not None and state.get('responded_at') is None:
@@ -337,18 +341,18 @@ def _mini_game_invite_record_response_cooldown(
     }
 
 
-def _mini_game_launch_url(game_type: str, lanlan_name: str, session_id: str) -> str | None:
+def _mini_game_launch_url(game_type: str, character_name: str, session_id: str) -> str | None:
     url_template = MINI_GAME_LAUNCH_URL_BY_GAME.get(game_type)
     if not url_template:
         return None
     from urllib.parse import urlencode as _urlencode
 
     query = {
-        "lanlan_name": lanlan_name,
+        "lanlan_name": character_name,
         "session_id": session_id,
     }
     if game_type == "theater":
-        selected = _mini_game_invite_get_state(lanlan_name).get("theater_selection")
+        selected = _mini_game_invite_get_state(character_name).get("theater_selection")
         query["market"] = "selected" if selected else "random"
         if selected:
             query.update(share_id=selected["id"], market_revision=selected["revision"],
@@ -359,7 +363,7 @@ def _mini_game_launch_url(game_type: str, lanlan_name: str, session_id: str) -> 
 
 async def _select_theater_story():
     """Freeze a public random selection before delivery; never read player memory."""
-    import httpx
+    import httpx2 as httpx
     from services.theater.market_selection import market_story
     try:
         return await market_story()
@@ -370,6 +374,7 @@ async def _select_theater_story():
 
 async def _compose_theater_invite_line(
     selected: dict[str, Any], invite_lang: str, *, character_prompt: str, master_name: str,
+    dispatch: ProactiveDispatch | None = None,
 ) -> str:
     """Let the character invite the user in its own voice; empty means use the fallback line.
 
@@ -399,20 +404,29 @@ async def _compose_theater_invite_line(
     data = {"background": truncate_to_tokens(selected.get("background") or "", 2048)}
     if selected.get("invitation"):
         data["author_invitation"] = truncate_to_tokens(selected["invitation"], 256)
+
+    async def build():
+        api = await get_config_manager().aget_model_api_config("conversation")
+        if dispatch is not None and not dispatch.current():
+            raise DispatchSkipped(PROACTIVE_REASON_DELIVERY_PREEMPTED)
+        return await create_chat_llm_async(
+            api["model"], api["base_url"], api["api_key"], provider_type=api.get("provider_type"), api_protocol=api.get("api_protocol"),
+            # Room for models that always think (the cap covers reasoning + answer;
+            # MiniMax-M3.1-Flash used up to 145 of 200 here, 2026-12-04). The line's
+            # length is checked against ``limit`` below.
+            timeout=8, max_retries=0, max_completion_tokens=400,
+        )
+
+    make_client = dispatch.wrap(build) if dispatch is not None else build
     try:
         async with asyncio.timeout(8):
-            api = await get_config_manager().aget_model_api_config("conversation")
-            async with await create_chat_llm_async(
-                api["model"], api["base_url"], api["api_key"], provider_type=api.get("provider_type"), api_protocol=api.get("api_protocol"),
-                # Room for models that always think (the cap covers reasoning + answer;
-                # MiniMax-M3.1-Flash used up to 145 of 200 here, 2026-12-04). The line's
-                # length is checked against ``limit`` below.
-                timeout=8, max_retries=0, max_completion_tokens=400,
-            ) as client:
+            async with await make_client() as client:
                 response = await client.ainvoke([
                     SystemMessage(content=system),
                     HumanMessage(content=json.dumps(data, ensure_ascii=False)),
                 ])
+    except DispatchSkipped:
+        raise
     except Exception:
         # Do not retry; the author's line or the localized line is spoken instead.
         logger.info("Theater invite line unavailable; using the fallback line")
@@ -426,7 +440,7 @@ async def _compose_theater_invite_line(
 
 
 def _pick_mini_game_type(
-    lanlan_name: str | None = None, *, manager=None,
+    character_name: str | None = None, *, manager=None,
     user_toggle_enabled: bool = True,
     theater_toggle_enabled: bool = False,
     available_games: tuple[str, ...] | list[str] | None = None,
@@ -449,10 +463,10 @@ def _pick_mini_game_type(
         from main_logic.watch_together.preparation import is_available
         if not is_available(manager):
             candidates.remove('watch-together')
-    if lanlan_name:
+    if character_name:
         candidates = [
             g for g in candidates
-            if not _mini_game_invite_in_cooldown(lanlan_name, g)
+            if not _mini_game_invite_in_cooldown(character_name, g)
         ]
     if not candidates:
         return None
@@ -462,7 +476,7 @@ def _pick_mini_game_type(
 
 async def _attempt_mini_game_invite_delivery(
     *,
-    lanlan_name: str,
+    character_name: str,
     mgr,
     activity_snapshot,
     invite_lang: str,
@@ -473,6 +487,7 @@ async def _attempt_mini_game_invite_delivery(
     memory_dir: str | Path | None = None,
     round_id: str | None = None,
     character_prompt: str = "",
+    dispatch: ProactiveDispatch | None = None,
 ) -> dict | None:
     """Deliver an eligible invite for either the legacy or staged caller.
 
@@ -534,7 +549,7 @@ async def _attempt_mini_game_invite_delivery(
                 "[%s] MINI_GAME_INVITE_FORCE_GAME_TYPE=%r is not in "
                 "MINI_GAME_INVITE_LINES_BY_GAME=%r — skipping invite. "
                 "Set the flag to a valid key or back to None.",
-                lanlan_name, force_game, list(MINI_GAME_INVITE_LINES_BY_GAME.keys()),
+                character_name, force_game, list(MINI_GAME_INVITE_LINES_BY_GAME.keys()),
             )
             return None
         await _ensure_proactive_chat_totals_loaded(**state_storage_kwargs)
@@ -573,20 +588,20 @@ async def _attempt_mini_game_invite_delivery(
             loaded
             and force_at is not None
             and force_at > 0
-            and not _was_invite_ever_delivered(lanlan_name, **state_storage_kwargs)
-            and _get_proactive_chat_total(lanlan_name, **state_storage_kwargs)
+            and not _was_invite_ever_delivered(character_name, **state_storage_kwargs)
+            and _get_proactive_chat_total(character_name, **state_storage_kwargs)
             >= force_at - 1
         )
 
         game_type = _pick_mini_game_type(
-            lanlan_name, manager=mgr, user_toggle_enabled=user_toggle_enabled,
+            character_name, manager=mgr, user_toggle_enabled=user_toggle_enabled,
             theater_toggle_enabled=theater_toggle_enabled,
         )
         if game_type is None:
             logger.warning(
                 "[%s] mini-game invite skipped: no game_type available "
                 "(MINI_GAME_INVITE_AVAILABLE_GAMES=%r, LINES keys=%r)",
-                lanlan_name,
+                character_name,
                 MINI_GAME_INVITE_AVAILABLE_GAMES,
                 list(MINI_GAME_INVITE_LINES_BY_GAME.keys()),
             )
@@ -596,15 +611,38 @@ async def _attempt_mini_game_invite_delivery(
             import random as _random
             if _random.random() >= MINI_GAME_INVITE_TRIGGER_PROBABILITY:
                 return None
+
+    def preempted() -> bool:
+        return dispatch is not None and not dispatch.current()
+
     selected_theater = await _select_theater_story() if game_type == "theater" else None
+    if preempted():
+        return _proactive_pass_body(PROACTIVE_REASON_DELIVERY_PREEMPTED)
     if game_type == "theater" and selected_theater is None:
         return None
-    invite_text = (await _compose_theater_invite_line(
-        selected_theater, invite_lang, character_prompt=character_prompt, master_name=master_name,
-    ) if selected_theater else "") or _render_mini_game_invite_line(
+    if dispatch is not None and dispatch.opening is not None:
+        # Claim only after a real candidate survives availability and the roll.
+        dispatch.opening.admit_candidate("invite.theater" if selected_theater else "invite.game")
+    invite_text = ""
+    if selected_theater:
+        try:
+            invite_text = await _compose_theater_invite_line(
+                selected_theater, invite_lang, character_prompt=character_prompt,
+                master_name=master_name, dispatch=dispatch,
+            )
+        except DispatchSkipped as skipped:
+            # A full inference pool can use the existing local line. A stale
+            # opportunity must not try a template or the ordinary chat path.
+            if skipped.reason != PROACTIVE_REASON_PASS_BUSY:
+                return _proactive_pass_body(skipped.reason)
+        if preempted():
+            return _proactive_pass_body(PROACTIVE_REASON_DELIVERY_PREEMPTED)
+    invite_text = invite_text or _render_mini_game_invite_line(
         game_type, invite_lang, master_name, selected_story=selected_theater,
     )
     if not invite_text:
+        if dispatch is not None and dispatch.opening is not None:
+            return _proactive_pass_body(PROACTIVE_REASON_PASS_SOURCE_EMPTY)
         return None
 
     # Same round ownership as the main Phase 2 path: a retired HTTP task must
@@ -617,6 +655,10 @@ async def _attempt_mini_game_invite_delivery(
             message="mini-game invite skipped: prepare_proactive_delivery refused",
         )
     proactive_sid = mgr.current_speech_id
+    # Before the first output, both stale exits belong to ProactiveLifecycle.finalize.
+    # Rotating the claimed sid here would report a user turn that never happened.
+    if preempted():
+        return _proactive_pass_body(PROACTIVE_REASON_DELIVERY_PREEMPTED)
     if not await _enter_proactive_phase2(
         mgr,
         proactive_sid,
@@ -627,6 +669,9 @@ async def _attempt_mini_game_invite_delivery(
             PROACTIVE_REASON_DELIVERY_PREEMPTED,
             message="mini-game invite skipped: user engaged before Phase 2",
         )
+    if preempted():
+        return _proactive_pass_body(PROACTIVE_REASON_DELIVERY_PREEMPTED)
+    guard = FirstOutputGuard.for_turn(dispatch)
     expected_user_engagement_time = getattr(
         mgr,
         "last_user_engagement_time",
@@ -641,15 +686,17 @@ async def _attempt_mini_game_invite_delivery(
                 expected_speech_id=proactive_sid,
                 expected_user_engagement_time=expected_user_engagement_time,
                 **delivery_round,
+                **({"first_output_allowed": guard} if guard is not None else {}),
             )
     except Exception as exc:
         logger.warning(
-            "[%s] mini-game invite feed_tts_chunk failed: %s", lanlan_name, exc,
+            "[%s] mini-game invite feed_tts_chunk failed: %s", character_name, exc,
         )
-    if tts_accepted is False and _proactive_feed_rejected_for_takeover(
-        mgr,
-        proactive_sid,
-        expected_user_engagement_time,
+    if guard is not None and guard.rejected:
+        return _proactive_pass_body(PROACTIVE_REASON_DELIVERY_PREEMPTED)
+    if preempted() or (
+        tts_accepted is False
+        and _proactive_feed_rejected_for_takeover(mgr, proactive_sid, expected_user_engagement_time)
     ):
         await _release_proactive_turn(mgr, proactive_sid)
         return _proactive_pass_body(
@@ -659,32 +706,36 @@ async def _attempt_mini_game_invite_delivery(
     if tts_accepted is False:
         logger.warning(
             "[%s] mini-game invite TTS enqueue failed; committing text without audio",
-            lanlan_name,
+            character_name,
         )
     committed = await mgr.finish_proactive_delivery(
         invite_text,
         expected_speech_id=proactive_sid,
         expected_user_engagement_time=expected_user_engagement_time,
         **delivery_round,
+        **(guard.before_text(tts_accepted) if guard is not None else {}),
     )
     if not committed:
-        await _release_proactive_turn(mgr, proactive_sid)
+        if guard is None or not guard.rejected:
+            await _release_proactive_turn(mgr, proactive_sid)
         return _proactive_pass_body(
             PROACTIVE_REASON_DELIVERY_PREEMPTED,
             message="mini-game invite skipped: user took over before delivery",
         )
+    if dispatch is not None:
+        dispatch.delivered()
     # Give each invitation its own session_id; button / keyword endpoint responses must
     # return it for backend validation, avoiding delayed stale responses answering current pending invites.
     invite_session_id = str(uuid4())
 
-    _record_proactive_chat(lanlan_name, invite_text, channel='mini_game')
-    _mini_game_invite_record_delivered(lanlan_name, invite_session_id)
-    _mini_game_invite_get_state(lanlan_name)['last_game_type'] = game_type
-    _mini_game_invite_get_state(lanlan_name)['theater_selection'] = selected_theater
+    _record_proactive_chat(character_name, invite_text, channel='mini_game')
+    _mini_game_invite_record_delivered(character_name, invite_session_id)
+    _mini_game_invite_get_state(character_name)['last_game_type'] = game_type
+    _mini_game_invite_get_state(character_name)['theater_selection'] = selected_theater
     # Atomically persist counter+1 and ever_delivered=True under one lock; both must
     # persist together. Partial totals increment with stale ever_delivered=False
     # repeats force-first after restart (CodeRabbit Major).
-    await _record_invite_delivery_persistent(lanlan_name, **state_storage_kwargs)
+    await _record_invite_delivery_persistent(character_name, **state_storage_kwargs)
 
     try:
         from utils.instrument import counter as _instr_counter
@@ -716,12 +767,12 @@ async def _attempt_mini_game_invite_delivery(
         except Exception as exc:
             logger.warning(
                 "[%s] mini-game invite options WS push failed: %s",
-                lanlan_name,
+                character_name,
                 exc,
             )
 
     print(
-        f"[{lanlan_name}] Mini-game invite delivered "
+        f"[{character_name}] Mini-game invite delivered "
         f"(game={game_type}, force_first={force_first}, "
         f"session_id={invite_session_id[:8]}…): {invite_text[:60]}…"
     )
@@ -731,7 +782,7 @@ async def _attempt_mini_game_invite_delivery(
         channel="mini_game",
         game_type=game_type,
         force_first=force_first,
-        lanlan_name=lanlan_name,
+        lanlan_name=character_name,
         turn_id=proactive_sid,
         invite_session_id=invite_session_id,
     )
@@ -739,7 +790,7 @@ async def _attempt_mini_game_invite_delivery(
 
 async def _maybe_deliver_mini_game_invite(
     *,
-    lanlan_name: str,
+    character_name: str,
     mgr,
     activity_snapshot,
     invite_lang: str,
@@ -749,7 +800,7 @@ async def _maybe_deliver_mini_game_invite(
 ) -> dict | None:
     """Preserve the pre-stage-5.5 direct delivery behavior and signature."""
     return await _attempt_mini_game_invite_delivery(
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         mgr=mgr,
         activity_snapshot=activity_snapshot,
         invite_lang=invite_lang,
@@ -762,7 +813,7 @@ async def _maybe_deliver_mini_game_invite(
 
 async def _run_mini_game_invite_short_circuit(
     *,
-    lanlan_name: str,
+    character_name: str,
     mgr: Any,
     activity_snapshot: Any,
     invite_lang: str,
@@ -772,13 +823,14 @@ async def _run_mini_game_invite_short_circuit(
     memory_dir: str | Path | None = None,
     round_id: str | None = None,
     character_prompt: str = "",
+    dispatch: ProactiveDispatch | None = None,
 ) -> MiniGameInviteShortCircuit | None:
     """Run the invite attempt and expose framework-neutral short-circuit data."""
     state_storage_kwargs = (
         {"memory_dir": memory_dir} if memory_dir is not None else {}
     )
     body = await _attempt_mini_game_invite_delivery(
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         mgr=mgr,
         activity_snapshot=activity_snapshot,
         invite_lang=invite_lang,
@@ -787,6 +839,7 @@ async def _run_mini_game_invite_short_circuit(
         theater_toggle_enabled=theater_toggle_enabled,
         push_options_compat=False,
         round_id=round_id,
+        dispatch=dispatch,
         character_prompt=character_prompt,
         **state_storage_kwargs,
     )
@@ -903,16 +956,15 @@ def _build_mini_game_invite_options_payload(
         {'choice': 'decline', 'label': labels['decline']},
         {'choice': 'later', 'label': labels['later']},
     ]
-    return {
-        'type': 'mini_game_invite_options',
-        'session_id': session_id,
-        'game_type': game_type,
-        'options': options,
-    }
+    return WsEventType.MINI_GAME_INVITE_OPTIONS.frame(
+        session_id=session_id,
+        game_type=game_type,
+        options=options,
+    )
 
 
 def _apply_mini_game_invite_choice(
-    lanlan_name: str, choice: str, *, source: str,
+    character_name: str, choice: str, *, source: str,
 ) -> dict[str, Any]:
     """Handle the three-option state transition of a mini-game invite. Returns a
     structured result shared by the endpoint / keyword matcher.
@@ -926,7 +978,7 @@ def _apply_mini_game_invite_choice(
     state must be already-pending (delivered_at != None and responded_at is None);
     otherwise treat it as stale and return ``action='ignored'``, letting the
     caller decide whether to inform the user."""
-    state = _mini_game_invite_state.get(lanlan_name)
+    state = _mini_game_invite_state.get(character_name)
     if not state or state.get('delivered_at') is None:
         return {'action': 'ignored', 'reason': 'no_pending_invite'}
     if state.get('responded_at') is not None:
@@ -944,19 +996,19 @@ def _apply_mini_game_invite_choice(
         invite_session_id = state.get('pending_session_id') or ''
         game_type = state.get('last_game_type') or 'soccer'
         launch_game_type = game_type
-        game_url = _mini_game_launch_url(launch_game_type, lanlan_name, invite_session_id)
+        game_url = _mini_game_launch_url(launch_game_type, character_name, invite_session_id)
         if not game_url:
             logger.warning(
                 "[%s] accept invite but no launch URL for game_type=%r; "
-                "fallback /soccer_demo", lanlan_name, game_type,
+                "fallback /soccer_demo", character_name, game_type,
             )
             launch_game_type = "soccer"
-            game_url = _mini_game_launch_url(launch_game_type, lanlan_name, invite_session_id) or "/soccer_demo"
+            game_url = _mini_game_launch_url(launch_game_type, character_name, invite_session_id) or "/soccer_demo"
         state['last_game_type'] = game_type
         _mini_game_invite_record_response_cooldown(state, game_type, 'accept', now)
         logger.info(
             "[%s] mini-game invite accepted via %s -> %s",
-            lanlan_name, source, game_url,
+            character_name, source, game_url,
         )
         return {
             'action': 'open_game',
@@ -975,7 +1027,7 @@ def _apply_mini_game_invite_choice(
         _mini_game_invite_record_response_cooldown(state, game_type, 'decline', now)
         logger.info(
             "[%s] mini-game invite declined via %s; cooldown started",
-            lanlan_name, source,
+            character_name, source,
         )
         return {'action': 'cooldown', 'session_id': decline_session_id}
     if choice == 'later':
@@ -991,7 +1043,7 @@ def _apply_mini_game_invite_choice(
         state['suppressed_until'] = now + MINI_GAME_INVITE_LATER_SUPPRESS_SECONDS
         logger.info(
             "[%s] mini-game invite deferred via %s; suppressed for %.0fs",
-            lanlan_name, source, float(MINI_GAME_INVITE_LATER_SUPPRESS_SECONDS),
+            character_name, source, float(MINI_GAME_INVITE_LATER_SUPPRESS_SECONDS),
         )
         return {'action': 'suppress', 'session_id': later_session_id}
     return {'action': 'ignored', 'reason': f'unknown_choice:{choice}'}
@@ -1016,11 +1068,10 @@ async def _push_mini_game_invite_resolved(
     frontend prompt never disappeared even though the state had already changed."""
     if not mgr or not session_id:
         return
-    payload: dict[str, Any] = {
-        'type': 'mini_game_invite_resolved',
-        'session_id': session_id,
-        'action': action,
-    }
+    payload: dict[str, Any] = WsEventType.MINI_GAME_INVITE_RESOLVED.frame(
+        session_id=session_id,
+        action=action,
+    )
     if game_url:
         payload['game_url'] = game_url
     if game_type:
@@ -1233,7 +1284,7 @@ def _match_mini_game_invite_keyword(text: str) -> str | None:
 
 
 def _maybe_apply_mini_game_invite_keyword(
-    lanlan_name: str, text: str,
+    character_name: str, text: str,
 ) -> dict[str, Any] | None:
     """Apply mini-game invite keywords for one user-message text entry.
 
@@ -1242,13 +1293,13 @@ def _maybe_apply_mini_game_invite_keyword(
     games implicitly. This helper does not consume the user message; normal
     chat handling should still continue.
     """
-    state = _mini_game_invite_state.get(lanlan_name)
+    state = _mini_game_invite_state.get(character_name)
     if not state or state.get('delivered_at') is None or state.get('responded_at') is not None:
         return None
     choice = _match_mini_game_invite_keyword(text)
     if choice is None:
         return None
-    result = _apply_mini_game_invite_choice(lanlan_name, choice, source='keyword')
+    result = _apply_mini_game_invite_choice(character_name, choice, source='keyword')
     if result.get('action') == 'ignored':
         return None
     return result

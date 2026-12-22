@@ -50,6 +50,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import itertools
+import math
 import re
 import time
 import weakref
@@ -82,6 +83,7 @@ from config.turn_context_settings import (
     TURN_CONTEXT_RARE_TERM_MIN_LATIN_CHARS,
     TURN_CONTEXT_SEMANTIC_STEPS,
 )
+from config.session_settings import role_runtime_enabled
 from memory._embeddings.schema import EmbeddingPurpose
 from utils.logger_config import get_module_logger
 from utils.prompt_fence import fence_safe
@@ -131,28 +133,28 @@ _in_flight: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyn
 )
 
 
-def _claim(lanlan_name: str) -> tuple[asyncio.Future | None, asyncio.Future]:
+def _claim(character_name: str) -> tuple[asyncio.Future | None, asyncio.Future]:
     """Register a new request: the previous one's future, and this one's."""
     loop = asyncio.get_running_loop()
     per_loop = _in_flight.get(loop)
     if per_loop is None:
         per_loop = _in_flight[loop] = {}
-    previous = per_loop.get(lanlan_name)
+    previous = per_loop.get(character_name)
     finished = loop.create_future()
-    per_loop[lanlan_name] = finished
+    per_loop[character_name] = finished
     return previous, finished
 
 
-def _release(lanlan_name: str, finished: asyncio.Future) -> None:
+def _release(character_name: str, finished: asyncio.Future) -> None:
     if not finished.done():
         finished.set_result(None)
     per_loop = _in_flight.get(finished.get_loop())
-    if per_loop is not None and per_loop.get(lanlan_name) is finished:
-        del per_loop[lanlan_name]
+    if per_loop is not None and per_loop.get(character_name) is finished:
+        del per_loop[character_name]
 
 
 def _release_after(
-    running: list[asyncio.Future], lanlan_name: str, finished: asyncio.Future
+    running: list[asyncio.Future], character_name: str, finished: asyncio.Future
 ) -> None:
     """Release ``finished`` only once everything in ``running`` is done.
 
@@ -163,12 +165,12 @@ def _release_after(
     """
     pending = [future for future in running if not future.done()]
     if not pending:
-        _release(lanlan_name, finished)
+        _release(character_name, finished)
         return
     # return_exceptions: the outcome is only waited on, and this also
     # consumes an error from a worker whose request is gone.
     waiter = asyncio.gather(*pending, return_exceptions=True)
-    waiter.add_done_callback(lambda _done: _release(lanlan_name, finished))
+    waiter.add_done_callback(lambda _done: _release(character_name, finished))
 
 
 def _is_cjk(ch: str) -> bool:
@@ -219,13 +221,13 @@ def _prepare_residency_inputs(
     reflections: list[dict],
     archive: list[dict],
     facts: list[dict],
-    lanlan_name: str,
+    character_name: str,
 ) -> tuple[list[dict], list[dict], list[dict]]:
     """Split reflections and drop archive/active overlap in a worker thread."""
     from memory.hybrid_recall import _drop_archive_overlap, _render_reflection_split
 
     pending, confirmed = _render_reflection_split(reflections)
-    deduped_archive = _drop_archive_overlap(archive, facts, lanlan_name)
+    deduped_archive = _drop_archive_overlap(archive, facts, character_name)
     return pending, confirmed, deduped_archive
 
 
@@ -237,6 +239,8 @@ def _assemble_passive_pools(
     resident_reflections: set[str],
     experiences: list[dict],
     session_started_at: datetime | None,
+    pins=None,
+    character_name: str = "",
 ) -> tuple[list[dict], list[dict]]:
     """Filter, scope-check, and hard-filter passive pools off the event loop."""
     from memory.hybrid_recall import _tag_tier
@@ -248,6 +252,22 @@ def _assemble_passive_pools(
     # replaced an older line finds that line. Kept before the residency cut
     # below; a retired line is never resident.
     all_reflections = reflections
+
+    # The replacement may be in this session. Check it before the session
+    # cut, otherwise the old assertion can be the only hit left.
+    if callable(getattr(type(pins), "current_observations", None)):
+        try:
+            # Either end of the same replacement can move to the archive.
+            # Compare once, then retain the original row and tier of each hit.
+            rows = facts + [row for row in archive if isinstance(row, dict) and 'source' in row]
+            current = pins.current_observations(character_name, rows)
+            if current is not rows:
+                hidden = set(map(id, rows)).difference(map(id, current))
+                facts = [row for row in facts if id(row) not in hidden]
+                archive = [row for row in archive if id(row) not in hidden]
+        except Exception:
+            # An optional or unreadable pin file must not take down recall.
+            pass
 
     if session_started_at is not None:
         # Facts written during this session come from a conversation the
@@ -297,7 +317,7 @@ def _assemble_passive_pools(
 
 
 async def _aload_pools(
-    lanlan_name: str, fact_store, reflection_engine, persona_manager,
+    character_name: str, fact_store, reflection_engine, persona_manager,
     session_started_at: datetime | None, experience_store=None,
 ):
     from memory.hybrid_recall import (
@@ -307,10 +327,10 @@ async def _aload_pools(
     )
 
     facts, reflections, archive, experiences = await asyncio.gather(
-        fact_store.aload_facts(lanlan_name),
-        _aload_reflections_for_recall(reflection_engine, lanlan_name),
-        _aload_archive_facts(fact_store, lanlan_name),
-        _aload_experiences(experience_store, lanlan_name),
+        fact_store.aload_facts(character_name),
+        _aload_reflections_for_recall(reflection_engine, character_name),
+        _aload_archive_facts(fact_store, character_name),
+        _aload_experiences(experience_store, character_name),
     )
     # Snapshot cached lists on the event loop before offloading CPU work to a
     # worker thread (writers may shrink FactStore's cached list in place).
@@ -324,13 +344,13 @@ async def _aload_pools(
         reflections_snap,
         archive_snap,
         facts_snap,
-        lanlan_name,
+        character_name,
     )
     persona_left_out: list[dict] = []
     resident_reflections: set[str] = set()
     if persona_manager is not None:
         persona_left_out, resident_reflections = await persona_manager.arecall_residency(
-            lanlan_name, pending, confirmed,
+            character_name, pending, confirmed,
         )
     return await asyncio.to_thread(
         _assemble_passive_pools,
@@ -341,6 +361,8 @@ async def _aload_pools(
         set(resident_reflections or ()),
         experiences_snap,
         session_started_at,
+        getattr(fact_store, "_pinned_fact_store", None) if role_runtime_enabled() else None,
+        character_name,
     )
 
 
@@ -530,6 +552,31 @@ def _score(matrix: np.ndarray, query_vector: np.ndarray, probes: np.ndarray | No
     return sims, background
 
 
+def _same_active_fact(first: dict, second: dict) -> bool:
+    """Only exact copies within this private fact snapshot. Never compare rendered text."""
+    fid = first.get("id")
+    if (
+        first.get("_tier") != "fact" or second.get("_tier") != "fact"
+        or type(fid) is not str or not fid.strip()
+        or type(second.get("id")) is not str or second["id"] != fid
+        or "prior" in first or "_prior" in first or first.keys() != second.keys()
+    ):
+        return False
+    # Active facts normally contain scalars (including a base64 embedding)
+    # and empty tags. Leave richer provenance alone instead of serializing it.
+    for key, left in first.items():
+        right = second[key]
+        if type(left) is not type(right):
+            return False
+        if key == "tags" and type(left) is list and not left and not right:
+            continue
+        if type(left) not in (str, int, bool, float, type(None)) or left != right:
+            return False
+        if type(left) is float and (not math.isfinite(left) or left.hex() != right.hex()):
+            return False
+    return True
+
+
 def _render(picked: list[dict], lang: str) -> tuple[str, int, list[dict]]:
     from memory.recall_render import render_recall_block
     from utils.tokenize import count_tokens
@@ -537,6 +584,9 @@ def _render(picked: list[dict], lang: str) -> tuple[str, int, list[dict]]:
     # Mirror ``render_recall_block``'s non-empty filtering so ``kept`` maps
     # 1:1 to the entries that actually survived the token budget.
     non_empty = [doc for doc in picked if str(doc.get('text') or '').strip()]
+    # Deduplicate only the two final slots. Leave ranking and stored rows intact.
+    if len(non_empty) == 2 and role_runtime_enabled() and _same_active_fact(*non_empty):
+        non_empty = non_empty[:1]
     block = render_recall_block(
         [
             {
@@ -559,7 +609,7 @@ def _render(picked: list[dict], lang: str) -> tuple[str, int, list[dict]]:
 
 async def amemory_turn_context(
     *,
-    lanlan_name: str,
+    character_name: str,
     text: str,
     fact_store,
     reflection_engine,
@@ -584,7 +634,7 @@ async def amemory_turn_context(
         elapsed = int((time.monotonic() - started) * 1000)
         logger.info(
             "[turn_context] %s: memory result=%s mode=%s hits=%d %dms",
-            lanlan_name, result, mode, len(picked), elapsed,
+            character_name, result, mode, len(picked), elapsed,
         )
         return {
             "result": result,
@@ -598,8 +648,8 @@ async def amemory_turn_context(
     if not query:
         return finish("miss")
     number = next(_request_numbers)
-    _latest_request[lanlan_name] = number
-    previous, finished = _claim(lanlan_name)
+    _latest_request[character_name] = number
+    previous, finished = _claim(character_name)
     workers: list[asyncio.Future] = []
 
     async def in_worker(fn, /, *args, **kwargs):
@@ -620,10 +670,10 @@ async def amemory_turn_context(
                 return finish("busy")
             if deadline - time.monotonic() - RENDER_RESERVE_SECONDS < MIN_RETRIEVAL_SECONDS:
                 return finish("busy")
-        if _latest_request.get(lanlan_name) != number:
+        if _latest_request.get(character_name) != number:
             return finish("superseded")
         return await _arecall(
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             query=query,
             fact_store=fact_store,
             reflection_engine=reflection_engine,
@@ -634,7 +684,7 @@ async def amemory_turn_context(
             session_started_at=session_started_at,
             experience_store=experience_store,
             exclude_memory_ids=exclude_memory_ids,
-            superseded=lambda: _latest_request.get(lanlan_name) != number,
+            superseded=lambda: _latest_request.get(character_name) != number,
             finish=finish,
             in_worker=in_worker,
             track=workers.append,
@@ -644,12 +694,12 @@ async def amemory_turn_context(
         # until the request still running, and this one's own threads and
         # cancelled embedding, end.
         running = [future for future in (previous, *workers) if future is not None]
-        _release_after(running, lanlan_name, finished)
+        _release_after(running, character_name, finished)
 
 
 async def _arecall(
     *,
-    lanlan_name: str,
+    character_name: str,
     query: str,
     fact_store,
     reflection_engine,
@@ -694,7 +744,7 @@ async def _arecall(
         # Tracked like the worker steps: a cold load parses files in threads
         # that a cancel cannot stop, so the slot waits for it.
         pools = asyncio.ensure_future(_aload_pools(
-            lanlan_name, fact_store, reflection_engine, persona_manager, session_started_at,
+            character_name, fact_store, reflection_engine, persona_manager, session_started_at,
             experience_store,
         ))
         track(pools)
@@ -805,7 +855,7 @@ async def _arecall(
                 probes = _probes.get(model_id)
                 # The same pool (ids and embedded texts) has the same background.
                 cache_key = (
-                    lanlan_name, model_id,
+                    character_name, model_id,
                     hash(tuple(
                         (doc.get('id'), doc.get('embedding_text_sha256')) for doc in rows
                     )),
@@ -895,7 +945,7 @@ async def _arecall(
         return finish("matched", picked=rendered_docs, context=context, tokens=tokens, mode=mode)
     except Exception as exc:  # noqa: BLE001
         logger.warning(
-            "[turn_context] %s: memory turn context failed: %s", lanlan_name, type(exc).__name__,
+            "[turn_context] %s: memory turn context failed: %s", character_name, type(exc).__name__,
             exc_info=True,
         )
         return finish("error")

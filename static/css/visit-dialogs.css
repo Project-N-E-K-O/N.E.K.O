@@ -1,0 +1,156 @@
+/* 串门的几个弹窗（出门确认、接待确认、查看详情、举报；自我介绍的页内面板）：宿主页 DOM，文字一律 textContent。
+   样子用样式库的小弹窗零件（neko-ui.css 的 .nk-popup），这里只写位置、桌面透明窗口的穿透规则和它们自己的几行。
+   在 index.html、chat.html 里排在 neko-ui.css 后面。 */
+.visit-dialog-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 100050;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    /* 桌面透明窗口里不铺整屏灰幕；只显示中间的串门卡片。 */
+    background: transparent;
+    /* 桌面聊天页的 html/body 默认穿透；透明背景继续不拦截，只让卡片本身接管输入。 */
+    pointer-events: none;
+}
+
+.visit-dialog {
+    width: min(440px, 100%);
+    max-height: min(82vh, 720px);
+    /* 覆盖 html/body 的 pointer-events:none，让输入框与按钮真正收到鼠标事件。 */
+    pointer-events: auto;
+    -webkit-app-region: no-drag;
+}
+
+/* 要说的话 */
+.visit-dialog-lines:empty,
+.visit-dialog-content:not(:has(> :not(.visit-dialog-lines:empty))) { display: none; }
+.visit-dialog-line {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.visit-dialog-line + .visit-dialog-line { margin-top: 6px; }
+.visit-dialog-line.is-warning { color: var(--nk-warn); }
+.visit-dialog-line.is-success { color: var(--nk-ok); }
+.visit-dialog-line.is-muted { color: var(--nk-ink-3); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.visit-dialog-lines:not(:empty) + * { margin-top: 12px; }
+
+/* 字按钮只定最小高度：八种语言里有很长的 */
+:root .visit-dialog-btn.nk-btn {
+    height: auto;
+    min-height: 40px;
+    max-width: 100%;
+    padding-block: 9px;
+    line-height: 1.3;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+/* 举报 */
+.visit-report { display: flex; flex-direction: column; gap: 10px; }
+.visit-report-reason-field.nk-field {
+    position: relative;
+    min-height: 40px;
+    padding: 0;
+    border: var(--nk-stroke) solid var(--nk-edge);
+    border-radius: var(--nk-r-ctl);
+    background: var(--nk-surface-solid);
+}
+.visit-report-reason-field.nk-field:hover { border-color: var(--nk-primary); box-shadow: 0 0 0 4px var(--nk-primary-soft); }
+:root .visit-report-reason-field.nk-field > select.visit-report-reason {
+    width: 100%;
+    height: 38px;
+    margin: 0;
+    padding: 0 40px 0 14px;
+    border-radius: inherit;
+    color: var(--nk-ink);
+    font: var(--nk-fw-text) var(--nk-fs-md)/1.4 var(--nk-font);
+    letter-spacing: var(--nk-track);
+    cursor: pointer;
+    -webkit-appearance: none;
+            appearance: none;
+    box-shadow: none;
+}
+.visit-report-reason > option { background: var(--nk-surface-solid); color: var(--nk-ink); }
+.visit-report-reason-field > .nk-icon {
+    position: absolute;
+    right: 14px;
+    top: calc(50% - 8px);
+    width: 16px;
+    height: 16px;
+    color: var(--nk-ink-3);
+    pointer-events: none;
+}
+.visit-report-include.nk-check { margin-inline: -4px; }
+
+/* 查看详情：几句概况，下面一句一行的完整记录，行间只用细线；两边记的不一样的那几行垫一层警示的浅底 */
+.visit-details-summary p { margin: 0; color: var(--nk-ink-2); font: var(--nk-type-hint); line-height: 1.75; letter-spacing: var(--nk-track); }
+.visit-details-summary .visit-details-heading { margin: 14px 0 4px; color: var(--nk-ink); font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
+.visit-details-row { padding: 10px 0; }
+.visit-details-row + .visit-details-row { border-top: 1px solid color-mix(in srgb, var(--nk-line) 60%, transparent); }
+.visit-details-row.is-differ {
+    margin-inline: -10px;
+    padding-inline: 10px;
+    border-radius: var(--nk-r-row);
+    border-color: transparent;
+    background: var(--nk-warn-soft);
+}
+.visit-details-row.is-differ + .visit-details-row { border-color: transparent; }
+.visit-details-mark { color: var(--nk-ink-3); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.visit-details-copy { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin-top: 2px; }
+.visit-details-copy-label { flex-basis: 100%; color: var(--nk-warn); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.visit-details-from { flex: none; color: var(--nk-ink-2); }
+.visit-details-text { flex: 1 1 60%; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* ---------- 自我介绍的页内面板（新窗口被拦下时才出现） ----------
+   复用 N.E.K.O 通用 modal 骨架，样子由 neko-ui.css 的共用弹窗那一段给；私人段落可能很长，只滚动正文，
+   标题与确认按钮始终留在可见区域。 */
+.modal-dialog.visit-persona {
+    min-width: 0;
+    width: min(500px, calc(100vw - 32px));
+    max-width: min(500px, calc(100vw - 32px));
+    max-height: min(82vh, 760px);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    -webkit-app-region: no-drag;
+}
+
+/* Electron 透明桌面窗不铺整屏灰幕；保留通用 modal 布局，只让卡片接管输入。 */
+.modal-overlay.visit-persona-overlay {
+    box-sizing: border-box;
+    padding: 16px;
+    background: transparent;
+    pointer-events: none !important;
+}
+
+.visit-persona-overlay .visit-persona {
+    pointer-events: auto !important;
+}
+
+.visit-persona-body {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-right: 4px;
+}
+
+.modal-dialog.visit-persona .visit-dialog-actions {
+    display: flex;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 0;
+}
+
+.modal-dialog.visit-persona .modal-btn:disabled {
+    cursor: default;
+    opacity: 0.5;
+}
+
+.modal-dialog.visit-persona .visit-persona-text {
+    margin-top: 10px;
+}

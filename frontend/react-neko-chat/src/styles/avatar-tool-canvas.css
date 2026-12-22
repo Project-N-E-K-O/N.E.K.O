@@ -1,0 +1,983 @@
+/* ---------- 左侧互动流程画布 ---------- */
+
+.avatar-tool-workspace-canvas {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: radial-gradient(
+    circle at 50% 42%,
+    color-mix(in srgb, var(--nk-surface-solid) 32%, transparent),
+    transparent 74%
+  );
+}
+
+.avatar-tool-canvas-markers {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.avatar-tool-workspace-canvas .react-flow {
+  width: 100%;
+  height: 100%;
+  --xy-background-color-default: transparent;
+  --xy-edge-stroke-default: var(--nk-line-strong);
+  --xy-edge-stroke-selected-default: var(--nk-primary);
+  --xy-node-border-default: 1px solid var(--nk-line);
+  --xy-node-background-color-default: var(--nk-surface-solid);
+  --xy-node-color-default: var(--nk-ink);
+}
+
+.avatar-tool-workspace-canvas .react-flow__background-pattern {
+  fill: color-mix(in srgb, var(--nk-line-strong) 48%, transparent);
+}
+
+.avatar-tool-workspace-canvas .react-flow__controls {
+  overflow: hidden;
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-solid);
+  box-shadow: var(--nk-shadow-1);
+}
+
+.avatar-tool-workspace-canvas .react-flow__controls-button {
+  width: 36px;
+  height: 36px;
+  border-bottom: 1px solid var(--nk-line);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink-2);
+  transition: background-color var(--nk-t-fast) var(--nk-ease), color var(--nk-t-fast) var(--nk-ease);
+}
+
+.avatar-tool-workspace-canvas .react-flow__controls-button:last-child {
+  border-bottom: 0;
+}
+
+.avatar-tool-workspace-canvas .react-flow__controls-button:hover {
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink);
+}
+
+.avatar-tool-workspace-canvas .react-flow__minimap {
+  overflow: hidden;
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-solid);
+  box-shadow: var(--nk-shadow-1);
+}
+
+.avatar-tool-canvas-toolbar {
+  position: absolute;
+  left: var(--nk-s-3);
+  right: var(--nk-s-3);
+  top: var(--nk-s-3);
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--nk-s-2);
+  pointer-events: none;
+}
+
+.avatar-tool-interaction-add {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nk-s-1);
+  padding: 3px 4px 3px var(--nk-s-2);
+  border: var(--nk-stroke) solid var(--nk-line);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-1);
+  box-shadow: var(--nk-shadow-1);
+  pointer-events: auto;
+}
+
+.avatar-tool-interaction-add > span {
+  padding: 0 var(--nk-s-1);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.avatar-tool-interaction-add button {
+  height: 30px;
+  gap: 6px;
+  padding: 0 var(--nk-s-3);
+  font-size: var(--nk-fs-xs);
+  font-weight: 500;
+  letter-spacing: calc(var(--nk-ls, 1) * 0.06em);
+  text-indent: 0;
+}
+
+.avatar-tool-interaction-add button > span {
+  display: grid;
+  width: 18px;
+  height: 18px;
+  place-items: center;
+  line-height: 1;
+}
+
+.avatar-tool-interaction-kind-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+
+.avatar-tool-preset-picker {
+  flex: 0 0 auto;
+  position: relative;
+  pointer-events: auto;
+}
+
+.avatar-tool-preset-trigger {
+  height: 38px;
+  gap: 6px;
+  padding: 0 var(--nk-s-4);
+  font-size: var(--nk-fs-sm);
+  font-weight: 500;
+  letter-spacing: calc(var(--nk-ls, 1) * 0.08em);
+  text-indent: 0;
+  box-shadow: var(--nk-shadow-1);
+}
+
+.avatar-tool-preset-trigger > span {
+  display: grid;
+  width: 16px;
+  height: 16px;
+  place-items: center;
+  color: currentColor;
+  line-height: 1;
+}
+
+.avatar-tool-preset-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+
+.avatar-tool-preset-trigger[aria-expanded="true"] {
+  border-color: var(--nk-primary);
+  box-shadow: 0 0 0 4px var(--nk-primary-soft), var(--nk-shadow-1);
+}
+
+.avatar-tool-preset-menu {
+  position: absolute;
+  top: calc(100% + var(--nk-s-2));
+  left: 0;
+  width: min(386px, calc(100vw - 48px));
+  max-height: min(520px, calc(100vh - 230px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--nk-s-2);
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-card);
+  background: var(--nk-surface-solid);
+  box-shadow: var(--nk-shadow-2);
+  animation: nk-dropdown-in var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+.avatar-tool-preset-menu.is-end {
+  right: 0;
+  left: auto;
+}
+
+.avatar-tool-preset-menu > p {
+  margin: var(--nk-s-2) var(--nk-s-2) var(--nk-s-1);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.avatar-tool-preset-card {
+  display: grid;
+  width: 100%;
+  gap: var(--nk-s-1);
+  padding: var(--nk-s-3);
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-2);
+  color: var(--nk-ink);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-base) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.avatar-tool-preset-card + .avatar-tool-preset-card {
+  margin-top: var(--nk-s-2);
+}
+
+.avatar-tool-preset-card:hover:not(:disabled) {
+  border-color: var(--nk-primary);
+  background: var(--nk-primary-soft);
+}
+
+.avatar-tool-preset-card:active:not(:disabled) {
+  transform: scale(var(--nk-press));
+}
+
+.avatar-tool-preset-card:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+}
+
+.avatar-tool-preset-card:disabled {
+  cursor: not-allowed;
+  opacity: 0.48;
+}
+
+.avatar-tool-preset-card > strong {
+  color: var(--nk-ink);
+  font: 500 var(--nk-fs-sm)/1.35 var(--nk-font);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+.avatar-tool-preset-card > span {
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.avatar-tool-preset-guide {
+  display: grid;
+  gap: var(--nk-s-2);
+  margin-top: var(--nk-s-1);
+  padding-top: var(--nk-s-2);
+  border-top: 1px solid var(--nk-line);
+}
+
+.avatar-tool-preset-guide-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-2);
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.avatar-tool-preset-reference-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 var(--nk-s-2);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink);
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * 0.04em);
+}
+
+.avatar-tool-preset-guide-images {
+  display: flex;
+  min-height: 48px;
+  align-items: center;
+  justify-content: center;
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-1) var(--nk-s-2);
+  border-radius: var(--nk-r-row);
+  background: var(--nk-surface-sunken);
+}
+
+.avatar-tool-preset-guide-images > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--nk-s-2);
+}
+
+.avatar-tool-preset-guide-images img {
+  width: 40px;
+  height: 40px;
+  object-fit: contain;
+}
+
+.avatar-tool-preset-guide-arrow,
+.avatar-tool-preset-guide-repeat {
+  display: block;
+  width: 16px;
+  height: 16px;
+  color: var(--nk-primary-ink);
+}
+
+.avatar-tool-preset-guide-flow {
+  color: var(--nk-ink);
+  font: 500 var(--nk-fs-xs)/1.45 var(--nk-font);
+  text-align: center;
+}
+
+.avatar-tool-preset-guide-setup {
+  display: grid;
+  gap: 2px;
+  padding: var(--nk-s-2);
+  border-radius: var(--nk-r-row);
+  background: var(--nk-surface-sunken);
+}
+
+.avatar-tool-preset-guide-setup b {
+  color: var(--nk-ink-2);
+  font: 500 var(--nk-fs-xs)/1.35 var(--nk-font);
+}
+
+.avatar-tool-preset-guide-setup > span {
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.avatar-tool-preset-guide-scope {
+  color: var(--nk-warn);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.avatar-tool-preset-reference-notice {
+  margin-top: var(--nk-s-2);
+  padding-top: var(--nk-s-2);
+  border-top: 1px solid var(--nk-line);
+}
+
+/* 连线样式分段切换：复用 .nk-seg 点亮语汇 */
+.avatar-tool-edge-style {
+  flex: 0 0 auto;
+  margin-left: auto;
+  pointer-events: auto;
+  box-shadow: var(--nk-shadow-1);
+}
+
+.avatar-tool-edge-style > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 var(--nk-s-3);
+  border: 0;
+  font-size: var(--nk-fs-xs);
+  letter-spacing: calc(var(--nk-ls, 1) * 0.06em);
+  text-indent: 0;
+  cursor: pointer;
+}
+
+.avatar-tool-edge-style-icon {
+  display: block;
+  width: 20px;
+  height: 20px;
+}
+
+/* ---------- 画布节点 ---------- */
+
+.avatar-tool-workspace-canvas .react-flow__node-avatar-tool-interaction {
+  width: 228px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: grab;
+}
+
+.avatar-tool-workspace-canvas .react-flow__node-avatar-tool-initial-image {
+  width: 202px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: grab;
+}
+
+.avatar-tool-workspace-canvas .react-flow__node-avatar-tool-initial-image.dragging,
+.avatar-tool-workspace-canvas .react-flow__node-avatar-tool-interaction.dragging {
+  cursor: grabbing;
+}
+
+.avatar-tool-interaction-node {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  overflow: visible;
+  border: var(--nk-stroke) solid var(--nk-line);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-solid);
+  box-shadow: var(--nk-card-shadow);
+  transition: border-color var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease);
+}
+
+.react-flow__node-avatar-tool-interaction.selected .avatar-tool-interaction-node {
+  border-color: var(--nk-primary);
+  box-shadow: 0 0 0 3px var(--nk-primary-soft), var(--nk-lit-glow), var(--nk-card-shadow);
+}
+
+.avatar-tool-interaction-node.has-error {
+  border-color: var(--nk-danger);
+  box-shadow: 0 0 0 3px var(--nk-danger-soft), var(--nk-card-shadow);
+}
+
+.avatar-tool-interaction-node-heading {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--nk-s-2);
+  min-height: 42px;
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border-bottom: 1px solid var(--nk-line);
+}
+
+.avatar-tool-interaction-node-icon {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  border-radius: var(--nk-r-row);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink);
+  line-height: 1;
+}
+
+.avatar-tool-interaction-node.is-after .avatar-tool-interaction-node-icon {
+  background: var(--nk-surface-sunken);
+  color: var(--nk-icon);
+}
+
+.avatar-tool-interaction-node-heading > strong {
+  overflow: hidden;
+  color: var(--nk-ink);
+  font: 500 var(--nk-fs-sm)/1.3 var(--nk-font);
+  letter-spacing: var(--nk-type-hint-track);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 两行共用一套列：标签栏跟着最长的标签变宽（至少 58px、最多六成），右边的值仍然上下对齐 */
+.avatar-tool-interaction-node-summary {
+  display: grid;
+  grid-template-columns: fit-content(60%) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 5px var(--nk-s-2);
+  padding: var(--nk-s-2) var(--nk-s-3) var(--nk-s-3);
+}
+
+.avatar-tool-interaction-node-summary > div {
+  display: contents;
+}
+
+.avatar-tool-interaction-node-summary span {
+  min-width: 58px;
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.avatar-tool-interaction-node-summary strong {
+  overflow: hidden;
+  color: var(--nk-ink);
+  font: 500 var(--nk-fs-xs)/1.4 var(--nk-font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.avatar-tool-interaction-node-error {
+  position: absolute;
+  right: -8px;
+  top: -8px;
+  display: grid;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  border: 2px solid var(--nk-surface-solid);
+  border-radius: 50%;
+  background: var(--nk-danger);
+  color: var(--nk-ink-inverse);
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font-num);
+}
+
+/* ---------- 节点连线边界与预连线 ---------- */
+
+.avatar-tool-workspace-canvas .avatar-tool-connection-boundary {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  opacity: 1;
+  box-shadow: none;
+  transform: none;
+}
+
+.avatar-tool-workspace-canvas .avatar-tool-connection-boundary::after {
+  content: "";
+  position: absolute;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-primary);
+  box-shadow: 0 0 0 3px var(--nk-primary-soft);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--nk-t-fast) var(--nk-ease), background-color var(--nk-t-fast) var(--nk-ease), box-shadow var(--nk-t-fast) var(--nk-ease);
+}
+
+.avatar-tool-workspace-canvas .avatar-tool-connection-boundary.is-top,
+.avatar-tool-workspace-canvas .avatar-tool-connection-boundary.is-bottom {
+  left: 12px;
+  right: 12px;
+  width: auto;
+  height: 14px;
+}
+
+.avatar-tool-workspace-canvas .avatar-tool-connection-boundary.is-top::after,
+.avatar-tool-workspace-canvas .avatar-tool-connection-boundary.is-bottom::after {
+  left: 4px;
+  right: 4px;
+  top: 6px;
+  height: 2px;
+}
+
+.avatar-tool-workspace-canvas .avatar-tool-connection-boundary.is-top {
+  top: -7px;
+}
+
+.avatar-tool-workspace-canvas .avatar-tool-connection-boundary.is-bottom {
+  top: auto;
+  bottom: -7px;
+}
+
+.avatar-tool-workspace-canvas .avatar-tool-connection-boundary.is-left,
+.avatar-tool-workspace-canvas .avatar-tool-connection-boundary.is-right {
+  top: 12px;
+  bottom: 12px;
+  width: 14px;
+  height: auto;
+}
+
+.avatar-tool-workspace-canvas .avatar-tool-connection-boundary.is-left::after,
+.avatar-tool-workspace-canvas .avatar-tool-connection-boundary.is-right::after {
+  top: 4px;
+  bottom: 4px;
+  left: 6px;
+  width: 2px;
+}
+
+.avatar-tool-workspace-canvas .avatar-tool-connection-boundary.connectionindicator:hover::after,
+.avatar-tool-workspace-canvas .avatar-tool-connection-boundary.connectingfrom::after,
+.avatar-tool-workspace-canvas .avatar-tool-connection-boundary.connectingto.valid::after {
+  opacity: 1;
+}
+
+.avatar-tool-workspace-canvas .avatar-tool-connection-boundary.connectingto.valid::after {
+  background: var(--nk-ok);
+  box-shadow: 0 0 0 3px var(--nk-ok-soft);
+}
+
+.avatar-tool-workspace-canvas .avatar-tool-connection-boundary.connectingto:not(.valid)::after {
+  background: var(--nk-danger);
+  box-shadow: 0 0 0 3px var(--nk-danger-soft);
+  opacity: 1;
+}
+
+.avatar-tool-workspace-canvas .avatar-tool-connection-boundary.is-left {
+  left: -7px;
+}
+
+.avatar-tool-workspace-canvas .avatar-tool-connection-boundary.is-right {
+  left: auto;
+  right: -7px;
+}
+
+.avatar-tool-initial-image-node {
+  position: relative;
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--nk-s-3);
+  min-height: 82px;
+  box-sizing: border-box;
+  padding: var(--nk-s-2) var(--nk-s-3);
+  overflow: visible;
+  border: var(--nk-stroke) solid color-mix(in srgb, var(--nk-ok) 62%, transparent);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-solid);
+  box-shadow: var(--nk-card-shadow);
+  transition: border-color var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease);
+}
+
+.react-flow__node-avatar-tool-initial-image:focus-visible .avatar-tool-initial-image-node,
+.react-flow__node-avatar-tool-initial-image:focus-within .avatar-tool-initial-image-node {
+  border-color: var(--nk-ok);
+  box-shadow: 0 0 0 3px var(--nk-ok-soft), var(--nk-card-shadow);
+}
+
+.avatar-tool-initial-image-node.has-error {
+  border-color: var(--nk-danger);
+  box-shadow: 0 0 0 3px var(--nk-danger-soft), var(--nk-card-shadow);
+}
+
+.avatar-tool-initial-image-preview {
+  display: grid;
+  width: 56px;
+  height: 56px;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-row);
+  background-color: var(--nk-surface-2);
+  background-image:
+    linear-gradient(45deg, color-mix(in srgb, var(--nk-line) 24%, transparent) 25%, transparent 25%),
+    linear-gradient(-45deg, color-mix(in srgb, var(--nk-line) 24%, transparent) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, color-mix(in srgb, var(--nk-line) 24%, transparent) 75%),
+    linear-gradient(-45deg, transparent 75%, color-mix(in srgb, var(--nk-line) 24%, transparent) 75%);
+  background-position: 0 0, 0 6px, 6px -6px, -6px 0;
+  background-size: 12px 12px;
+  color: var(--nk-ok);
+  font-size: var(--nk-fs-xl);
+}
+
+.avatar-tool-initial-image-placeholder {
+  display: block;
+  width: 24px;
+  height: 24px;
+}
+
+.avatar-tool-initial-image-preview img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.avatar-tool-initial-image-copy {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.avatar-tool-initial-image-copy small {
+  color: var(--nk-ok);
+  font: 500 var(--nk-fs-xs)/1.25 var(--nk-font);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.avatar-tool-initial-image-copy strong {
+  overflow: hidden;
+  color: var(--nk-ink);
+  font: 500 var(--nk-fs-sm)/1.3 var(--nk-font);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.avatar-tool-initial-image-copy > span {
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.avatar-tool-workspace-canvas .react-flow__edge-path {
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.avatar-tool-workspace-canvas .react-flow__edge.selected .react-flow__edge-path {
+  stroke-width: 2.4;
+}
+
+.avatar-tool-edge-feedback {
+  fill: none;
+  stroke-width: 8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--nk-t-fast) var(--nk-ease);
+  vector-effect: non-scaling-stroke;
+}
+
+.avatar-tool-workspace-canvas .react-flow__edge:hover .avatar-tool-edge-feedback {
+  opacity: 0.16;
+}
+
+.avatar-tool-workspace-canvas .react-flow__edge:focus .avatar-tool-edge-feedback,
+.avatar-tool-workspace-canvas .react-flow__edge:focus-visible .avatar-tool-edge-feedback,
+.avatar-tool-edge-feedback.is-selected {
+  opacity: 0.24;
+}
+
+.avatar-tool-connection-preview-halo,
+.avatar-tool-connection-preview-path {
+  fill: none;
+  stroke: var(--nk-primary);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+  vector-effect: non-scaling-stroke;
+}
+
+.avatar-tool-connection-preview-halo {
+  stroke-width: 9;
+  opacity: 0.14;
+}
+
+.avatar-tool-connection-preview-path {
+  stroke-width: 2.2;
+}
+
+.avatar-tool-connection-preview.is-valid .avatar-tool-connection-preview-halo,
+.avatar-tool-connection-preview.is-valid .avatar-tool-connection-preview-path {
+  stroke: var(--nk-ok);
+}
+
+.avatar-tool-connection-preview.is-invalid .avatar-tool-connection-preview-halo,
+.avatar-tool-connection-preview.is-invalid .avatar-tool-connection-preview-path {
+  stroke: var(--nk-danger);
+}
+
+.avatar-tool-connection-preview.is-invalid .avatar-tool-connection-preview-path {
+  stroke-dasharray: 6 4;
+}
+
+.avatar-tool-workspace-canvas .react-flow__edge.has-error .react-flow__edge-path {
+  stroke: var(--nk-danger);
+  stroke-dasharray: 6 4;
+}
+
+.avatar-tool-workspace-canvas .react-flow__edge.is-initial-link .react-flow__edge-path {
+  stroke: var(--nk-ok);
+}
+
+/* ---------- 交互总览小地图 ---------- */
+
+.avatar-tool-workspace-canvas .avatar-tool-overview-dock {
+  z-index: 7;
+  width: 202px;
+  height: 160px;
+  box-sizing: border-box;
+  margin: var(--nk-s-3);
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.avatar-tool-workspace-canvas .avatar-tool-overview-dock.is-collapsed {
+  width: 32px;
+  height: 32px;
+}
+
+.avatar-tool-workspace-canvas .avatar-tool-overview-dock.top.left,
+.avatar-tool-workspace-canvas .avatar-tool-overview-dock.top.right {
+  margin-top: 64px;
+}
+
+.avatar-tool-workspace-canvas .avatar-tool-overview-dock.bottom.left {
+  margin-left: 60px;
+}
+
+.avatar-tool-overview-map-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+
+.avatar-tool-overview-position-trigger,
+.avatar-tool-overview-collapse,
+.avatar-tool-overview-open,
+.avatar-tool-overview-position-menu button {
+  border: 0;
+  background: transparent;
+  color: var(--nk-ink-2);
+  cursor: pointer;
+  font: inherit;
+  transition: background-color var(--nk-t-fast) var(--nk-ease), color var(--nk-t-fast) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.avatar-tool-overview-toolbar {
+  position: absolute;
+  right: 0;
+  z-index: 3;
+  display: flex;
+  gap: var(--nk-s-1);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--nk-t-fast) var(--nk-ease);
+}
+
+.avatar-tool-overview-dock.is-open:hover > .avatar-tool-overview-toolbar,
+.avatar-tool-overview-toolbar:has(:focus-visible) {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.avatar-tool-overview-dock.top > .avatar-tool-overview-toolbar {
+  bottom: 0;
+}
+
+.avatar-tool-overview-dock.bottom > .avatar-tool-overview-toolbar {
+  top: 0;
+}
+
+.avatar-tool-overview-position-trigger,
+.avatar-tool-overview-collapse {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  place-items: center;
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-row);
+  background: var(--nk-surface-solid);
+  box-shadow: var(--nk-shadow-1);
+}
+
+.avatar-tool-overview-collapse-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+
+.avatar-tool-overview-open {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  place-items: center;
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-row);
+  background: var(--nk-surface-solid);
+  box-shadow: var(--nk-shadow-1);
+}
+
+.avatar-tool-overview-position-trigger:hover,
+.avatar-tool-overview-collapse:hover,
+.avatar-tool-overview-open:hover,
+.avatar-tool-overview-position-menu button:hover,
+.avatar-tool-overview-position-menu button.is-active {
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink);
+}
+
+.avatar-tool-overview-position-trigger:active,
+.avatar-tool-overview-collapse:active,
+.avatar-tool-overview-open:active,
+.avatar-tool-overview-position-menu button:active {
+  transform: scale(var(--nk-press-sm));
+}
+
+.avatar-tool-overview-position-trigger:focus-visible,
+.avatar-tool-overview-collapse:focus-visible,
+.avatar-tool-overview-open:focus-visible,
+.avatar-tool-overview-position-menu button:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+}
+
+.avatar-tool-workspace-canvas .avatar-tool-overview-dock .react-flow__minimap {
+  position: static;
+  width: 202px;
+  height: 126px;
+  overflow: hidden;
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-ctl);
+  box-shadow: var(--nk-shadow-1);
+}
+
+.avatar-tool-workspace-canvas .avatar-tool-overview-dock.top > .react-flow__minimap {
+  margin: 0 0 34px;
+}
+
+.avatar-tool-workspace-canvas .avatar-tool-overview-dock.bottom > .react-flow__minimap {
+  margin: 34px 0 0;
+}
+
+.avatar-tool-overview-position-menu {
+  position: absolute;
+  right: 60px;
+  z-index: 4;
+  display: grid;
+  grid-template-columns: repeat(4, 24px);
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--nk-line-strong);
+  border-radius: var(--nk-r-row);
+  background: var(--nk-surface-solid);
+  box-shadow: var(--nk-shadow-2);
+  animation: nk-dropdown-in var(--nk-t-base) var(--nk-ease) backwards;
+}
+
+.avatar-tool-overview-dock.top > .avatar-tool-overview-position-menu {
+  bottom: 0;
+}
+
+.avatar-tool-overview-dock.bottom > .avatar-tool-overview-position-menu {
+  top: 0;
+}
+
+.avatar-tool-overview-position-menu button {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  place-items: center;
+  border-radius: var(--nk-r-mark);
+}
+
+.avatar-tool-overview-position-icon {
+  display: block;
+  width: 20px;
+  height: 20px;
+  opacity: 0.78;
+}
+
+/* 登记表 dock-corner 画的是左上角，另外三个角翻过去 */
+.avatar-tool-overview-position-icon.is-top-right { transform: scaleX(-1); }
+.avatar-tool-overview-position-icon.is-bottom-left { transform: scaleY(-1); }
+.avatar-tool-overview-position-icon.is-bottom-right { transform: scale(-1, -1); }
+
+.avatar-tool-workspace-empty {
+  position: absolute;
+  left: 50%;
+  top: 48%;
+  display: grid;
+  width: min(360px, calc(100% - 64px));
+  place-items: center;
+  gap: var(--nk-s-2);
+  transform: translate(-50%, -50%);
+  color: var(--nk-ink-2);
+  pointer-events: none;
+  text-align: center;
+}
+
+.avatar-tool-workspace-empty-mark {
+  display: grid;
+  width: 60px;
+  height: 60px;
+  place-items: center;
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-card);
+  background: var(--nk-surface-2);
+  color: var(--nk-primary-ink);
+  box-shadow: var(--nk-shadow-1);
+  font-size: var(--nk-fs-2xl);
+  line-height: 1;
+}
+
+.avatar-tool-workspace-empty strong {
+  margin-top: var(--nk-s-1);
+  color: var(--nk-ink);
+  font: var(--nk-type-card);
+  letter-spacing: var(--nk-type-card-track);
+}
+
+.avatar-tool-workspace-empty p {
+  margin: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+.avatar-tool-workspace-canvas-status {
+  position: absolute;
+  left: 50%;
+  bottom: var(--nk-s-2);
+  z-index: 6;
+  width: max-content;
+  max-width: calc(100% - 28px);
+  transform: translateX(-50%);
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  pointer-events: none;
+}

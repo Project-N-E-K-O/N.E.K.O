@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 import json
 import re
 from typing import Mapping
+from config.prompts._gender import gendered, prompt_character
 from config.prompts.prompts_theater import NUMERIC_V2_CONTEXT_READING_INSTRUCTION
 from utils.llm_client import HumanMessage
 from .numeric_v2_prompt_mark import mark_theater_system_prompt, theater_system_message
@@ -1192,7 +1193,7 @@ def _build_player_action_review_messages(
         "确认上句话、熟悉的习惯或默认安排都不是未表达动作的授权；按输入明确写出的动作逐项核对，不能自动补齐后续操作。"
         "actors.player是玩家，actors.catgirl是当前角色；你是审核者，不扮演任何人物。performance中的第一人称‘我/人家’指当前角色，面向玩家的‘你’指玩家；player_input中的第一人称指玩家，面向当前角色的‘你’指该角色。引述或NPC对白按其明确发言者与受话人理解。"
         "performance中省略主语的括号动作默认属于当前角色；显式出现其他主体时按原文判断，不因字段归属忽略代做。"
-        "先按actors姓名与上下文确定行为主体，只审actors.player的新增行为；旁白描述当前角色不等于描述玩家，不能仅凭‘你’或‘她’判断主体。"
+        "先按actors姓名与上下文确定行为主体，只审actors.player的新增行为；旁白描述当前角色不等于描述玩家，不能仅凭‘你’或‘⟦她|他⟧’判断主体。"
         "当前角色自己的动作、意愿、请求或回应不是玩家行为；若只涉及角色自身，即使违反禁令或没有征求玩家许可，也不填player_action。"
         "但牵拉玩家进入未获准地点等，仍给玩家新增了行为。"
         "player_input中玩家已明确陈述的状态、决定或承诺可被回应，不要求括号或额外证明，不将它们降成仅有意愿。"
@@ -1204,6 +1205,8 @@ def _build_player_action_review_messages(
         "只判本轮新增行为，不追溯旧事；需要未提供的早期历史才能确认的疑点交场景事实审核，不凭缺项认定代做。"
         "不因省略动作或没有复述玩家原话而报新增行为。无新增未授权玩家行为时理由为空。"
     )
+    with prompt_character(cast.catgirl_name):
+        system = gendered(system)
     return [theater_system_message(system), HumanMessage(content=prompt_data_block("小剧场审核数据", cast.value(data)))]
 
 

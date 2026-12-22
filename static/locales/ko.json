@@ -1,4 +1,100 @@
 {
+    "workNote": {
+        "stuckReserved": "다음에 여기에 “나 막혔어”라고만 입력하면 이 작업 메모의 다음 단계를 한 번만 보여 줄게요.",
+        "stuckCooling": "다음에 여기에 “나 막혔어”라고만 입력하면 다음 단계를 한 번 보여 줄게요. 지난 힌트를 준 지 1분이 안 됐다면 이번에는 건너뛰고 나중에도 보내지 않을게요.",
+        "stuckCancelled": "막혔을 때 알림을 취소했어요.",
+        "needNext": "먼저 “다음 단계: 테스트 작성” 형식으로 작업 메모를 저장해 주세요.",
+        "reserved": "이번 집중 시간이 끝날 때 바쁘지 않으면 작업 메모도 함께 알려 드릴게요.",
+        "needFocus": "먼저 채팅에서 종료 알림이 있는 집중 타이머를 시작해 주세요.",
+        "cancelled": "작업 메모 알림을 껐어요. 타이머는 그대로예요.",
+        "return": "돌아오면 작업 메모를 보고 이어 가세요.",
+        "textOnly": "작업 메모에는 텍스트만 저장할 수 있어요. 먼저 첨부 파일을 제거해 주세요.",
+        "saved": "작업 메모를 최대 8시간 동안 보관해요. 작업 모드를 종료하거나 연결이 끊기면 삭제돼요.",
+        "savedText": "마지막 작업 메모",
+        "next": "메모에 적은 다음 단계",
+        "compare": "성공했을 때와 실패했을 때의 입력과 환경을 비교하고 조건 하나만 바꿔서 다시 시도해 보세요.",
+        "noClue": "작업 메모에 “다음 단계: 테스트 작성”을 적거나 두 결과를 “테스트 A passed, 테스트 B failed” 형식으로 적어 주세요.",
+        "dismissed": "이 메모의 힌트를 껐어요. 새 메모를 저장하면 다시 물어볼 수 있어요.",
+        "cooldown": "방금 본 힌트예요. 1분 후에 다시 시도하거나 메모를 갱신해 주세요.",
+        "empty": "이번 작업에는 아직 메모가 없어요.",
+        "cleared": "작업 메모를 지웠어요. 이미 표시된 채팅 메시지는 남아 있어요.",
+        "confirmSave": "방금 보낸 글을 이번 작업의 임시 메모로 저장할까요?",
+        "confirmReplace": "방금 보낸 글로 현재 작업 메모를 덮어쓸까요? 이전 내용은 지워져요.",
+        "confirmClear": "현재 작업 메모와 알림을 지울까요?",
+        "confirmRemind": "이번 집중 시간이 끝나면 작업 메모를 확인하라고 알려 드릴까요?",
+        "confirmCancel": "이 작업 메모의 모든 알림을 취소할까요? 집중 타이머는 그대로 유지돼요.",
+        "confirmStuck": "다음에 막혔다고 하면 이 작업 메모의 다음 단계를 한 번만 보여 드릴까요?",
+        "confirmCancelStuck": "다음에 막혔을 때 받을 알림만 취소할까요?",
+        "confirmDismiss": "이 작업 메모의 힌트와 알림을 끌까요? 메모 내용은 남아요.",
+        "manual": "변경된 내용이 없어요. 확인하려면 아래 명령을 보내 주세요.",
+        "invalid": "/neko bookmark save 뒤에 공백을 하나 넣고 1~400자를 입력해 주세요.",
+        "unavailable": "메모를 사용할 수 없어요. 로컬 제어 창의 작업 모드에서 집중 타이머 기능을 켜 주세요."
+    },
+    "companionSession": {
+        "intentConfirm": {
+            "stageAdopt": "현재 초안({work})의 목표를 {stage}단계로 설정할까요?",
+            "stageCancel": "현재 초안({work})의 {stage}단계 목표와 배정 시간을 취소할까요? 이미 완료한 작업은 남아요.",
+            "budgetClear": "현재 초안({work})의 {stage}단계 시간 제한을 해제할까요? 목표는 유지돼요.",
+            "budgetSet": "현재 초안({work})의 {stage}단계에 지금부터 {minutes}분을 배정할까요? 기존 남은 시간을 대체해요.",
+            "prefSet": "이 캐릭터의 장기 설정 ‘{field}’을 ‘{value}’(으)로 바꿀까요? 관련 초안도 변경될 수 있어요.",
+            "prefClear": "이 캐릭터의 장기 설정 ‘{field}’을 해제할까요? 관련 초안도 변경될 수 있어요.",
+            "nextClear": "다음 표지의 색상 설정을 해제할까요? 미완성 표지의 색상도 바뀔 수 있어요.",
+            "nextSet": "다음 표지에 ‘{value}’ 색상을 사용할까요? 기존 일회성 설정을 대체하고 미완성 표지의 색상도 바뀔 수 있어요.",
+            "coverAndTitle": "다음 표지 색상을 ‘{value}’, 앞으로의 표지 제목 스타일을 ‘{style}’(으)로 설정할까요? 이전 설정을 대체해요.",
+            "disableHints": "이후 모든 배드민턴 경기에서 이 캐릭터의 자동 힌트를 끌까요?",
+            "resetHints": "이 캐릭터의 배드민턴 힌트 설정을 지우고 이후 경기에서 기본값을 사용할까요?",
+            "bookSave": "방금 표시된 ‘{game}’을 이 캐릭터에 저장할까요? 모든 언어에서 공통으로 쓰는 이 게임의 튜토리얼 책갈피가 바뀌어요.",
+            "bookForget": "이 캐릭터의 ‘{game}’ 책갈피를 모든 언어에서 삭제할까요? 기본 튜토리얼은 남아요."
+        },
+        "studio": {
+            "palette": "기본 색상",
+            "cover_style": "표지 스타일",
+            "cover_title": "앞으로의 표지 제목",
+            "journal_style": "단편 스타일",
+            "favorite": "선호하는 창작 활동",
+            "style": "스타일",
+            "blue": "파란색",
+            "orange": "주황색",
+            "mint": "민트색",
+            "gentle": "부드럽게",
+            "playful": "장난스럽게"
+        },
+        "gameHandbook": {
+            "source_badminton": "배드민턴 · 게임 내 도움말",
+            "source_soccer": "축구 · 게임 내 도움말",
+            "interrupted": "게임 명령 결과를 표시하지 못했어요. 현재 경기에서 다시 확인해 주세요.",
+            "hintNotSaved": "다음 경기의 힌트 설정을 저장하지 못했어요. 다시 시도해 주세요.",
+            "hintChoice": "힌트 설정 요청을 받았어요. 이번 경기와 이후 경기 설정은 따로 적용돼요.",
+            "saveHelp": "다음 경기에도 보려면 “이 게임 팁 저장해 줘”라고 말하세요.",
+            "saved": "저장했어요. 다음 경기에서 “게임 노트 보여줘”라고 하면 원문을, “게임 노트 힌트”라고 하면 주제만 볼 수 있어요.",
+            "hint": "힘 모으기",
+            "missing": "이 게임과 일치하는 저장된 팁이 없어요.",
+            "needPage": "“게임 수첩 열어 줘”라고 말해 팁을 확인한 뒤 저장하세요.",
+            "forgotten": "이 게임에 저장한 팁을 지웠어요.",
+            "unavailable": "지금은 게임 수첩을 사용할 수 없어요."
+        },
+        "album": {
+            "title": "그녀의 작품집",
+            "localCopy": "로컬 사본",
+            "cover": "플레이리스트 표지",
+            "story": "단편",
+            "draft": "작업 중",
+            "finished": "완성",
+            "enlarge": "확대",
+            "collapse": "접기",
+            "pair": "최근 두 작품 (이전 → 최신)",
+            "needPair": "이 종류의 완성작이 아직 두 개가 안 돼요.",
+            "practice": "완성 횟수에는 이전 작품을 다시 만든 경우도 포함돼요.",
+            "revisit": "제{edition}호 다시 만들기",
+            "canAddTracks": "이제 뒷표지에 곡 목록을 넣을 수 있어요.",
+            "canAddEnding": "이제 짧은 이야기에 또 다른 결말을 쓸 수 있어요.",
+            "anotherEnding": "또 다른 결말"
+        },
+        "workTimer": {
+            "focusDone": "집중 시간이 끝났어요. 기지개 한번 켜요.",
+            "restDone": "휴식이 끝났어요. 천천히 다시 시작해요."
+        }
+    },
     "ambientContext": {
         "ballad": "약 {bpm} BPM으로 잔잔한 발라드 같아요.",
         "dance": "약 {bpm} BPM으로 강한 박자가 규칙적으로 이어져 댄스곡 같아요.",
@@ -96,7 +192,7 @@
             "storageChanged": "서버 데이터 디렉터리가 변경되었습니다. 아바타 편집기를 다시 연 후 저장하세요."
         }
     },
-    "chatSync": {"setupNeedsSave":"{{name}}의 동기화 설정을 확인한 후 캐릭터를 다시 저장하세요.","title":"채팅 동기화","close":"닫기","pending":"등록된 업로드 대기: {{originals}}개, 삭제 대기: {{deletions}}개.","working":"처리 중…","loginRequired":"커뮤니티 계정에 로그인한 후 다시 시도하세요.","unknownTime":"원래 시간 알 수 없음","userLabel":"나","profileConflict":"사용할 캐릭터 설정 선택","profileRenamePending":"캐릭터 이름 변경 확인","profileLocal":"이 기기의 설정","profileRemote":"클라우드 설정","profileUseLocal":"기기 설정 업로드","profileUseRemote":"클라우드 설정 사용","profileRenameConfirm":"{{oldName}}을(를) {{newName}}(으)로 바꾸고 클라우드 설정 전체를 사용할까요?","profileChanged":"설정이 바뀌었거나 동기화를 사용할 수 없습니다. 두 버전을 보관하고 다시 확인하세요.","profileUploadConfirm":"{{name}}의 저장한 설정을 업로드할까요?","profileUnsupported":"아직 동기화할 수 없는 항목이 있습니다. 기기에 저장한 내용은 유지됩니다.","profileSaveFailed":"설정 동기화를 완료하지 못했습니다. 저장한 내용과 두 버전은 유지됩니다.","profileName":"이름","profileNickname":"별명","profileSetting":"원본 설정","profileStyle":"말투","cloudImport":"클라우드에서 생성","cloudEmpty":"클라우드에 캐릭터가 없습니다.","cloudProfileEmpty":"이 캐릭터의 설정은 아직 게시되지 않았습니다.","cloudCreate":"이 기기에 생성","cloudExisting":"{{name}}이(가) 이미 있습니다. 현재 동기화 설정을 유지합니다.","cloudCreated":"{{name}}을(를) 생성하고 연결했습니다.","cloudNameConflict":"같은 이름의 캐릭터가 있습니다. 먼저 기기의 캐릭터 이름을 바꾸거나 가져오기를 취소하세요.","profileNeedsBinding":"캐릭터 편집 화면에서 동기화 스위치를 켜고 저장하여 캐릭터를 연결하세요.","writerRecoveryRequired":"이 설치의 확인이 필요하여 동기화가 일시 중지되었습니다. 로컬 채팅은 계속 사용할 수 있습니다.","recoverWriter":"확인 후 동기화 복구","recoveryChecked":"확인이 완료되었습니다. 캐릭터 편집 화면에서 동기화 스위치를 켜고 저장하면 캐릭터와 이전 채팅의 동기화를 계속할 수 있습니다.","recoveryCloudCopiesKept":"이 기기에서 이전에 삭제한 메시지 {{count}}개는 더 이상 클라우드에 삭제를 동기화할 수 없습니다. 클라우드에 사본이 있으면 그대로 유지됩니다.","moreOptions":"추가 설정","newRoleSync":"캐릭터 설정과 최근 기억","newSyncFailed":"캐릭터는 기기에 저장했습니다. 동기화 설정은 아직 완료되지 않았습니다. 나중에 다시 시도하세요.","syncChoiceSaved":"캐릭터를 저장하고 동기화 설정을 업데이트했습니다.","recoverWriterHelp":"동기화 확인 및 복구 안내","recoverWriterTooltip":"백업 복원, 동기화 데이터 복사 또는 쓰기 중단으로 이전 동기화 상태를 확인할 수 없을 때 사용합니다. 계정, 캐릭터 연결 및 클라우드 기록을 대조하여 중복 업로드나 삭제한 채팅의 복원을 방지합니다. 평소에는 조작할 필요가 없습니다.","recoveryNotRequired":"현재 확인이 필요하지 않습니다.","errorDetail":"{{message}} 오류 코드: {{code}}.","errorAccountMismatch":"현재 클라우드 ID가 이 캐릭터에 저장된 소유자와 다릅니다. 커뮤니티 계정을 확인하세요. 계속 같은 계정을 사용했다면 이전 연결을 조사하고 복구해야 하며, 반복 재시도로는 해결되지 않습니다. 로컬 채팅은 보존됩니다.","errorWriterRecovery":"이전 동기화 기록을 확인해야 합니다. 추가 설정에서 동기화 확인 및 복구를 실행하고, 성공하면 동기화를 켠 상태로 캐릭터를 다시 저장하세요.","errorSessionChanged":"작업 중 로그인 상태가 변경되었습니다. 현재 커뮤니티 계정을 확인하고 다시 시도하세요.","errorSessionUnavailable":"저장된 로그인 상태를 일시적으로 확인할 수 없습니다. 연결을 확인하고 다시 시도하세요. 계속 실패하면 계정 페이지에서 다시 로그인하세요.","errorRecentWriteUnconfirmed":"이 캐릭터의 최근 기억 동기화가 중지되었습니다. 마지막 쓰기가 완료되었는지 확인할 수 없습니다. 채팅과 로컬 기억에는 영향이 없습니다.","errorRecentFileUnreadable":"이 캐릭터의 최근 기억 파일이 손상되어 읽을 수 없으므로 최근 기억 동기화를 일시 중지했습니다. 파일을 다시 읽을 수 있게 되면 자동으로 재개됩니다.","errorNetwork":"동기화 서비스에 연결할 수 없거나 요청 시간이 초과되었습니다. 연결을 확인하고 다시 시도하세요. 로컬 채팅과 대기 작업은 보존됩니다.","errorRetryLater":"동기화 서비스가 요청을 제한하거나 재시도 대기 중입니다. 나중에 다시 시도하세요. 반복 클릭해도 대기 시간이 줄어들지 않습니다.","errorServiceRejected":"동기화 서비스가 요청을 거부했습니다. 나중에 다시 시도하고, 계속 실패하면 이 오류 코드를 알려 주세요.","errorBindingChanged":"캐릭터 또는 동기화 연결이 변경되었습니다. 편집기를 다시 열어 캐릭터와 동기화 스위치를 확인한 후 저장하세요.","errorProfileChanged":"저장된 캐릭터 설정이 변경되었습니다. 편집기를 다시 열어 설정을 확인하고 동기화 설정을 다시 저장하세요.","errorUnknown":"동기화를 완료하지 못했습니다. 추가 설정을 다시 열어 재시도해 주세요. 계속 실패하면 실패한 작업 단계를 알려 주세요. 로컬 채팅과 대기 중인 작업은 유지됩니다.","errorLongTermCapacity":"이번 장기 기억 스냅샷은 20,000개 항목을 초과하여 동기화되지 않았습니다. 로컬 기억은 모두 유지됩니다. 이후 기억이 업데이트되면 다시 시도합니다.","errorLongTermEvidenceCapacity":"장기 기억의 정정 기록 또는 확인 기록이 20,000개를 초과하여 이번에는 동기화되지 않았습니다. 로컬 기억은 모두 유지됩니다. 기억을 정리하는 기기가 가장 오래된 기록을 정리하고 그 내용이 동기화되면 자동으로 다시 진행됩니다.","noticeLongTermEvidenceTrimmed":"장기 기억의 정정 기록 또는 확인 기록이 너무 많아져 가장 오래된 기록을 자동으로 삭제했습니다. 별도의 조치는 필요하지 않습니다. 이 알림은 7일 동안 표시됩니다.","errorLongTermPending":"장기 기억 처리 대기 중: 아직 적용되지 않은 클라우드 스냅샷이 있습니다. 로컬 기억과 클라우드 근거는 보존됩니다. 기존 재시도를 계속하는 동안 업로드는 대기합니다.","errorArchiveSubject":"장기 기억 동기화가 일시 중지되었습니다. 오래된 페르소나 보관 기록의 대상이 확인되지 않습니다. 로컬 기록은 보존됩니다. 대상 정보나 원본 이벤트가 포함된 백업을 복원한 후 다시 시도하세요.","errorUnavailable":"동기화를 일시적으로 사용할 수 없으며 원인은 아직 확인되지 않았습니다. 나중에 다시 시도하고 계속되면 오류 코드를 알려 주세요. 로컬 채팅과 대기 중인 작업은 유지됩니다.","errorInternal":"내부 오류로 이 항목의 동기화를 완료하지 못했습니다. 오류 코드와 실패한 작업 단계를 알려 주세요. 로컬 채팅과 대기 중인 작업은 유지됩니다.","channelRecent":"최근 채팅","channelLongTerm":"장기 기억","channelProfile":"캐릭터 정보","channelModel":"모델","channelStatus":"{{channel}}: {{status}}","channelSuccess":"최근 동기화 성공","channelWaiting":"동기화 대기 중","channelError":"확인 필요","channelDisabled":"동기화 꺼짐","channelPaused":"일시 중지됨"},
+    "chatSync": {"setupNeedsSave":"{{name}}의 동기화 설정을 확인한 후 캐릭터를 다시 저장하세요.","title":"채팅 동기화","close":"닫기","pending":"등록된 업로드 대기: {{originals}}개, 삭제 대기: {{deletions}}개.","working":"처리 중…","loginRequired":"커뮤니티 계정에 로그인한 후 다시 시도하세요.","unknownTime":"원래 시간 알 수 없음","userLabel":"나","profileConflict":"사용할 캐릭터 설정 선택","profileRenamePending":"캐릭터 이름 변경 확인","profileLocal":"이 기기의 설정","profileRemote":"클라우드 설정","profileUseLocal":"기기 설정 업로드","profileUseRemote":"클라우드 설정 사용","profileRenameConfirm":"{{oldName}}을(를) {{newName}}(으)로 바꾸고 클라우드 설정 전체를 사용할까요?","profileChanged":"설정이 바뀌었거나 동기화를 사용할 수 없습니다. 두 버전을 보관하고 다시 확인하세요.","profileUploadConfirm":"{{name}}의 저장한 설정을 업로드할까요?","profileUnsupported":"아직 동기화할 수 없는 항목이 있습니다. 기기에 저장한 내용은 유지됩니다.","profileSaveFailed":"설정 동기화를 완료하지 못했습니다. 저장한 내용과 두 버전은 유지됩니다.","profileName":"이름","profileNickname":"별명","profileSetting":"원본 설정","profileStyle":"말투","cloudImport":"클라우드에서 생성","cloudEmpty":"클라우드에 캐릭터가 없습니다.","cloudProfileEmpty":"이 캐릭터의 설정은 아직 게시되지 않았습니다.","cloudCreate":"이 기기에 생성","cloudExisting":"{{name}}이(가) 이미 있습니다. 현재 동기화 설정을 유지합니다.","cloudCreated":"{{name}}을(를) 생성하고 연결했습니다.","cloudNameConflict":"같은 이름의 캐릭터가 있습니다. 먼저 기기의 캐릭터 이름을 바꾸거나 가져오기를 취소하세요.","profileNeedsBinding":"캐릭터 편집 화면에서 동기화 스위치를 켜고 저장하여 캐릭터를 연결하세요.","writerRecoveryRequired":"이 설치의 확인이 필요하여 동기화가 일시 중지되었습니다. 로컬 채팅은 계속 사용할 수 있습니다.","recoverWriter":"확인 후 동기화 복구","recoveryChecked":"확인이 완료되었습니다. 캐릭터 편집 화면에서 동기화 스위치를 켜고 저장하면 캐릭터와 이전 채팅의 동기화를 계속할 수 있습니다.","recoveryCloudCopiesKept":"이 기기에서 이전에 삭제한 메시지 {{count}}개는 더 이상 클라우드에 삭제를 동기화할 수 없습니다. 클라우드에 사본이 있으면 그대로 유지됩니다.","moreOptions":"추가 설정","newRoleSync":"캐릭터 설정과 최근 기억","newSyncFailed":"캐릭터는 기기에 저장했습니다. 동기화 설정은 아직 완료되지 않았습니다. 나중에 다시 시도하세요.","syncChoiceSaved":"캐릭터를 저장하고 동기화 설정을 업데이트했습니다.","recoverWriterHelp":"동기화 확인 및 복구 안내","recoverWriterTooltip":"백업 복원, 동기화 데이터 복사 또는 쓰기 중단으로 이전 동기화 상태를 확인할 수 없을 때 사용합니다. 계정, 캐릭터 연결 및 클라우드 기록을 대조하여 중복 업로드나 삭제한 채팅의 복원을 방지합니다. 평소에는 조작할 필요가 없습니다.","recoveryNotRequired":"현재 확인이 필요하지 않습니다.","errorDetail":"{{message}} 오류 코드: {{code}}.","errorAccountMismatch":"현재 클라우드 ID가 이 캐릭터에 저장된 소유자와 다릅니다. 커뮤니티 계정을 확인하세요. 계속 같은 계정을 사용했다면 이전 연결을 조사하고 복구해야 하며, 반복 재시도로는 해결되지 않습니다. 로컬 채팅은 보존됩니다.","errorWriterRecovery":"이전 동기화 기록을 확인해야 합니다. 추가 설정에서 동기화 확인 및 복구를 실행하고, 성공하면 동기화를 켠 상태로 캐릭터를 다시 저장하세요.","errorSessionChanged":"작업 중 로그인 상태가 변경되었습니다. 현재 커뮤니티 계정을 확인하고 다시 시도하세요.","errorSessionUnavailable":"저장된 로그인 상태를 일시적으로 확인할 수 없습니다. 연결을 확인하고 다시 시도하세요. 계속 실패하면 계정 페이지에서 다시 로그인하세요.","errorRecentWriteUnconfirmed":"이 캐릭터의 최근 기억 동기화가 중지되었습니다. 마지막 쓰기가 완료되었는지 확인할 수 없습니다. 채팅과 로컬 기억에는 영향이 없습니다.","errorRecentFileUnreadable":"이 캐릭터의 최근 기억 파일이 손상되어 읽을 수 없으므로 최근 기억 동기화를 일시 중지했습니다. 파일을 다시 읽을 수 있게 되면 자동으로 재개됩니다.","errorNetwork":"동기화 서비스에 연결할 수 없거나 요청 시간이 초과되었습니다. 연결을 확인하고 다시 시도하세요. 로컬 채팅과 대기 작업은 보존됩니다.","errorRetryLater":"동기화 서비스가 요청을 제한하거나 재시도 대기 중입니다. 나중에 다시 시도하세요. 반복 클릭해도 대기 시간이 줄어들지 않습니다.","errorServiceRejected":"동기화 서비스가 요청을 거부했습니다. 나중에 다시 시도하고, 계속 실패하면 이 오류 코드를 알려 주세요.","errorBindingChanged":"캐릭터 또는 동기화 연결이 변경되었습니다. 편집기를 다시 열어 캐릭터와 동기화 스위치를 확인한 후 저장하세요.","errorProfileChanged":"저장된 캐릭터 설정이 변경되었습니다. 편집기를 다시 열어 설정을 확인하고 동기화 설정을 다시 저장하세요.","errorUnknown":"동기화를 완료하지 못했습니다. 추가 설정을 다시 열어 재시도해 주세요. 계속 실패하면 실패한 작업 단계를 알려 주세요. 로컬 채팅과 대기 중인 작업은 유지됩니다.","errorLongTermCapacity":"이번 장기 기억 스냅샷은 20,000개 항목을 초과하여 동기화되지 않았습니다. 로컬 기억은 모두 유지됩니다. 이후 기억이 업데이트되면 다시 시도합니다.","errorLongTermEvidenceCapacity":"장기 기억의 정정 기록 또는 확인 기록이 20,000개를 초과하여 이번에는 동기화되지 않았습니다. 로컬 기억은 모두 유지됩니다. 기억을 정리하는 기기가 가장 오래된 기록을 정리하고 그 내용이 동기화되면 자동으로 다시 진행됩니다.","noticeLongTermEvidenceTrimmed":"장기 기억의 정정 기록 또는 확인 기록이 너무 많아져 가장 오래된 기록을 자동으로 삭제했습니다. 별도의 조치는 필요하지 않습니다. 이 알림은 7일 동안 표시됩니다.","errorLongTermPending":"장기 기억 처리 대기 중: 아직 적용되지 않은 클라우드 스냅샷이 있습니다. 로컬 기억과 클라우드 근거는 보존됩니다. 기존 재시도를 계속하는 동안 업로드는 대기합니다.","errorArchiveSubject":"장기 기억 동기화가 일시 중지되었습니다. 오래된 페르소나 보관 기록의 대상이 확인되지 않습니다. 로컬 기록은 보존됩니다. 대상 정보나 원본 이벤트가 포함된 백업을 복원한 후 다시 시도하세요.","errorUnavailable":"동기화를 일시적으로 사용할 수 없으며 원인은 아직 확인되지 않았습니다. 나중에 다시 시도하고 계속되면 오류 코드를 알려 주세요. 로컬 채팅과 대기 중인 작업은 유지됩니다.","errorInternal":"내부 오류로 이 항목의 동기화를 완료하지 못했습니다. 오류 코드와 실패한 작업 단계를 알려 주세요. 로컬 채팅과 대기 중인 작업은 유지됩니다.","channelRecent":"최근 채팅","channelLongTerm":"장기 기억","channelProfile":"캐릭터 정보","channelModel":"모델","channelStatus":"{{channel}}: {{status}}","channelSuccess":"최근 동기화 성공","channelWaiting":"동기화 대기 중","channelError":"확인 필요","channelDisabled":"동기화 꺼짐","channelPaused":"일시 중지됨","cloudDeleteRole":"클라우드에서 삭제","cloudDeleteConfirmTitle":"클라우드 캐릭터를 삭제할까요?","cloudDeleteConfirmMessage":"클라우드 캐릭터 \"{{name}}\" 및 클라우드 채팅과 기억을 영구 삭제할까요? 이 캐릭터가 여전히 연결된 다른 기기에서도 다음 동기화 시 해당 기기의 로컬 캐릭터, 채팅, 기억(아직 동기화되지 않은 내용 포함)이 함께 삭제됩니다. 이 작업은 되돌릴 수 없습니다.","cloudDeleteConfirmAction":"영구 삭제","cloudDeleted":"‘{{name}}’을(를) 클라우드에서 영구 삭제했습니다.","cloudDeleteFailed":"클라우드 삭제를 완료하지 못했습니다. 나중에 다시 시도해 주세요.","cloudDeleteBoundForbidden":"이 클라우드 캐릭터는 아직 이 기기의 로컬 캐릭터와 연결되어 있습니다. 먼저 로컬 캐릭터를 삭제한 뒤 클라우드에서 삭제해 주세요.","cloudRoleLocallyDeleted":"{{name}} (이 기기에서 삭제됨)","cloudLocallyDeletedHint":"이 캐릭터는 이 기기에서 삭제되었지만 클라우드 사본은 남아 있습니다. 아래에서 다시 가져오거나 클라우드에서 영구 삭제할 수 있습니다."},
     "instanceAccess": {"title":"NEKO 연결","description":"서버 소유자가 제공한 인스턴스 접근 키를 입력하세요. 이 기기는 연결을 30일 동안 기억합니다.","key":"인스턴스 접근 키","keyHelp":"N.E.K.O.를 실행하는 컴퓨터의 데스크톱 앱에 원격 접속 설정이 있는 경우, 해당 컴퓨터의 시스템 트레이에서 설정 → 고급 → 원격 접속을 열고 키 복사를 선택하세요.","connect":"연결","failed":"연결이 거부되었습니다. 키를 확인하고 다시 시도하세요.","httpsRequired":"HTTPS 또는 신뢰할 수 있는 HTTPS 터널로 연결하세요.","insecureWarning":"이 연결은 암호화되지 않았습니다(HTTP). 같은 네트워크 경로의 다른 사람이 키와 세션을 볼 수 있습니다. 가능하면 HTTPS를 사용하세요."},
     "common": {
         "load": "로드",
@@ -113,7 +209,7 @@
         "next": "다음",
         "back": "뒤로",
         "retry": "다시 시도",
-        "ok": "알았어",
+        "ok": "확인",
         "delete": "삭제",
         "edit": "편집",
         "add": "추가",
@@ -219,10 +315,7 @@
         "tagsPreview": "태그",
         "notesPreview": "메모",
         "selectCharaToPreview": "미리 볼 캐릭터를 선택하세요.",
-        "coverBgBottom": "배경 하단 레이어",
         "characterCardCover": "캐릭터 카드 커버",
-        "coverBgTop": "배경 상단 레이어",
-        "selectCharacterForCover": "표지를 보려면 캐릭터를 선택하세요",
         "characterModelNotSet": "캐릭터 모델이 설정되지 않았습니다.",
         "selectCharacterCard": "캐릭터 카드를 선택해주세요.",
         "characterCardNotFound": "캐릭터 카드 데이터를 찾을 수 없습니다.",
@@ -236,7 +329,7 @@
         "notesCleared": "메모가 지워졌습니다.",
         "selectModel": "모델",
         "selectVoice": "음성 선택",
-        "scanModels": "스캔 모델",
+        "scanModels": "모델 스캔",
         "scanningModels": "모델 검색 중...",
         "scanningVoices": "음성 검색 중...",
         "modelScanError": "스캔 실패",
@@ -263,7 +356,7 @@
         "mmdPreviewFailed": "MMD 모델 미리보기 로드 실패",
         "placeholderCharacterName": "캐릭터 이름 입력",
         "placeholderDescription": "설명 입력",
-        "placeholderCharacterSetting": "문자 설정 입력",
+        "placeholderCharacterSetting": "캐릭터 설정 입력",
         "placeholderAddTag": "태그 추가",
         "workshop": "Steam 창작마당",
         "workshopManager": "캐릭터 카드 관리 - Project N.E.K.O.",
@@ -294,6 +387,7 @@
         "unsubscribeLocalConfigCleanupFailed": "로컬 캐릭터 설정 정리에 실패했습니다. Steam 구독 취소 요청이 취소되었습니다. 문제를 해결한 후 다시 시도해 주세요.",
         "unsubscribeSteamRequestFailed": "Steam 구독 취소 요청 전송 실패: {{error}}",
         "unsubscribeCleanupDetail": "캐릭터 카드 {{characterCount}}개 정리됨 ({{characters}}); 기억 경로 {{memoryPathCount}}개 삭제됨",
+        "unsubscribeKeptCharacters": "구독 취소 시 캐릭터 «{{characters}}» 및 해당 기억을 유지했습니다. 둘 다 삭제하려면 ‘캐릭터 카드’ 탭에서 해당 캐릭터의 ‘카드 삭제’(휴지통 아이콘)를 누르고 확인하세요.",
         "unsubscribeNoAssociation": "이 구독과 연결된 캐릭터를 찾을 수 없습니다. 구독 폴더만 삭제되었습니다. 남은 기억은 수동으로 처리해 주세요.",
         "unsubscribeCleanupErrors": "정리 중 {{count}}개의 오류 발생. 첫 번째: {{stage}} -> {{error}}",
         "validatingFolderPath": "폴더 확인 중: {{path}}",
@@ -308,6 +402,7 @@
         "characterCardAlreadyExistsMessage": "캐릭터 카드가 이미 존재합니다: {{names}}",
         "workshopCharacterAdded": "캐릭터 카드가 추가되었습니다: {{names}}",
         "workshopCharacterNotFound": "이 구독 항목에서 추가할 수 있는 캐릭터 카드를 찾을 수 없습니다. 콘텐츠 다운로드가 완료되었는지 확인해 주세요.",
+        "workshopMemoryConflict": "{{names}} 추가에 실패했습니다. 같은 이름의 캐릭터가 남긴 기억이 있을 수 있습니다. 기존 기억을 확인하고 백업한 뒤 정리하고 다시 시도하세요.",
         "workshopCharacterAddFailed": "캐릭터 카드 추가 실패: {{error}}",
         "configurePath": "경로 구성",
         "localModPathConfig": "로컬 Mod 경로 구성",
@@ -435,9 +530,9 @@
         "tagsPlaceholder": "태그를 입력하고 Enter를 눌러 추가하세요.",
         "tagsPlaceholderSpace": "태그를 입력하고 스페이스바를 눌러 추가하세요.",
         "selectMotion": "애니메이션",
-        "selectExpression": "표현식",
-        "playMotion": "플레이",
-        "playExpression": "플레이",
+        "selectExpression": "표정",
+        "playMotion": "재생",
+        "playExpression": "재생",
         "placeholderCharacterDescription": "캐릭터 설명 입력...",
         "loadingSubscriptions": "구독 항목 로드 중...",
         "reload": "새로고침",
@@ -494,7 +589,7 @@
         "skipSave": "저장 건너뛰기",
         "cancelUpload": "업로드 취소",
         "cancelUploadConfirm": "업로드를 취소하시겠습니까? 취소 후 임시 파일은 삭제됩니다.",
-        "confirmCancel": "확인 취소",
+        "confirmCancel": "취소 확인",
         "characterCardAlreadyUploaded": "캐릭터 카드가 이미 업로드되었습니다.",
         "characterCardAlreadyUploadedMessage": "이 캐릭터 카드는 이미 창작마당에 업로드되었습니다.",
         "characterCardAlreadyUploadedWithId": "캐릭터 카드 '{{name}}'이(가) 이미 업로드되었습니다(아이템 ID: {{itemId}}). 업데이트하려면 업데이트 기능을 이용해 주세요.",
@@ -565,8 +660,8 @@
         "processAudioFileError": "오디오 파일 처리 오류 {{filePath}}: {{error}}",
         "readCharacterCardFileFailed": "캐릭터 카드 파일을 읽지 못했습니다. {{filePath}}: {{error}}",
         "processCharacterCardFileError": "캐릭터 카드 파일 처리 오류 {{filePath}}: {{error}}",
-        "loadCharacterDataFailed": "문자 데이터를 로드하지 못했습니다: {{error}}",
-        "loadCharacterDataFailedMessage": "문자 데이터를 로드하지 못했습니다.",
+        "loadCharacterDataFailed": "캐릭터 데이터를 로드하지 못했습니다: {{error}}",
+        "loadCharacterDataFailedMessage": "캐릭터 데이터를 로드하지 못했습니다.",
         "loadCharacterCardsFromFolderFailed": "Character_cards 폴더에서 캐릭터 카드를 로드하지 못했습니다: {{error}}",
         "parseFileFailed": "{{file}} 파일을 구문 분석하지 못했습니다: {{error}}",
         "getModelFileListFailed": "{{modelName}} 모델의 파일 ​​목록을 가져오지 못했습니다: {{error}}",
@@ -585,7 +680,6 @@
         "noCharacterCardSelectedForEdit": "편집을 위해 선택된 캐릭터 카드가 없습니다.",
         "scanModelsFailed": "모델 스캔 실패: {{error}}",
         "loadVoiceListFailed": "음성 목록을 로드하지 못했습니다: {{error}}",
-        "getLanlanNameFailed": "lanlan_name을 가져오지 못했습니다: {{error}}",
         "clearLive2DPreviewFailed": "Live2D 미리보기를 지우지 못했습니다: {{error}}",
         "failedToLoadLive2DModelByName": "이름으로 Live2D 모델을 로드하지 못했습니다: {{error}}",
         "invalidFilesDataObject": "잘못된 파일 데이터 개체: {{filesData}}",
@@ -595,7 +689,7 @@
         "failedToLoadLive2DModel": "Live2D 모델을 로드하지 못했습니다: {{error}}",
         "missingRequiredDOMElements": "미리보기 컨트롤에 필요한 DOM 요소가 누락되었습니다.",
         "failedToPlayMotion": "모션 재생 실패: {{error}}",
-        "failedToPlayExpression": "표현식 재생 실패: {{error}}",
+        "failedToPlayExpression": "표정 재생 실패: {{error}}",
         "uploadPreviewImageFailed": "미리보기 이미지 업로드 실패: {{message}}",
         "uploadPreviewImageError": "미리보기 이미지 업로드 오류: {{error}}",
         "uploadingModel": "모델 업로드 중...",
@@ -654,7 +748,7 @@
         "listView": "목록 보기"
     },
     "dialogs": {
-        "confirmLeave": "휴가 확인",
+        "confirmLeave": "나가기 확인",
         "unsavedChanges": "저장되지 않은 설정이 있습니다. 나가시겠습니까?",
         "clearScreenshots": "스크린샷 지우기",
         "clearScreenshotsConfirm": "보류 중인 스크린샷을 모두 지우시겠습니까?"
@@ -666,51 +760,55 @@
         "noAudioTrack": "사용 가능한 오디오 트랙이 없습니다",
         "cameraStreamFailed": "카메라 스트림을 가져오지 못했습니다",
         "characterConfigFailed": "캐릭터 설정을 가져오지 못했습니다",
-        "API_ARREARS": "💥 API 잔액이 부족합니다. 충전해 주세요.",
-        "API_QUOTA_TIME": "💥 무료 API 한도가 소진되었습니다. 잠시 후 다시 시도하거나 다른 API로 전환하세요.",
-        "API_ACCESS_DENIED": "💥 무료 서비스가 현재 네트워크의 접근을 거부했습니다. 자동 재연결을 중단했습니다.",
-        "API_RATE_LIMIT": "💥 요청이 너무 많습니다 (429). 잠시 후 다시 시도해 주세요.",
-        "API_POLICY_VIOLATION": "🛡️ 업스트림 AI 모델 제공업체의 안전 필터/콘텐츠 검토에 의해 응답이 차단되었습니다(N.E.K.O. 오류가 아닙니다). 표현을 바꿔 다시 시도하거나 모델/경로를 변경해 보세요.",
-        "API_POLICY_VIOLATION_PARTIAL": "🛡️ 업스트림 AI 모델 제공업체의 안전 필터/콘텐츠 검토에 의해 이후 응답이 중단되었습니다(N.E.K.O. 오류가 아닙니다). 표현을 바꿔 다시 시도하거나 모델/경로를 변경해 보세요.",
-        "API_1008_FALLBACK": "💥 연결이 끊어졌습니다 (1008): {{msg}}",
-        "API_IDLE_TIMEOUT": "💥 장시간 미사용으로 음성 연결이 끊어졌습니다. 자동 재연결 중...",
+        "API_ARREARS": "API 잔액이 부족합니다. 충전해 주세요.",
+        "API_QUOTA_TIME": "무료 API 한도가 소진되었습니다. 잠시 후 다시 시도하거나 다른 API로 전환하세요.",
+        "API_ACCESS_DENIED": "무료 서비스가 현재 네트워크의 접근을 거부했습니다. 자동 재연결을 중단했습니다.",
+        "API_RATE_LIMIT": "요청이 너무 많습니다 (429). 잠시 후 다시 시도해 주세요.",
+        "API_POLICY_VIOLATION": "업스트림 AI 모델 제공업체의 안전 필터/콘텐츠 검토에 의해 응답이 차단되었습니다(N.E.K.O. 오류가 아닙니다). 표현을 바꿔 다시 시도하거나 모델/경로를 변경해 보세요.",
+        "API_POLICY_VIOLATION_PARTIAL": "업스트림 AI 모델 제공업체의 안전 필터/콘텐츠 검토에 의해 이후 응답이 중단되었습니다(N.E.K.O. 오류가 아닙니다). 표현을 바꿔 다시 시도하거나 모델/경로를 변경해 보세요.",
+        "API_1008_FALLBACK": "연결이 끊어졌습니다 (1008): {{msg}}",
+        "API_IDLE_TIMEOUT": "장시간 미사용으로 음성 연결이 끊어졌습니다. 자동 재연결 중...",
         "FREE_API_AUTO_CLOSE_VOICE": "무료 API에서 오랫동안 음성 입력이 없어 음성 세션을 자동으로 종료했습니다",
-        "API_UNKNOWN_ERROR": "💥 API 오류: {{msg}}",
-        "MEMORY_SERVER_NOT_RUNNING": "🧠 메모리 서버가 시작되지 않았습니다! 먼저 memory_server.py를 실행하세요.",
-        "MEMORY_SERVER_CRASHED": "🧠 메모리 서버(포트 {{port}})가 충돌했습니다. memory_server.py를 재시작하세요.",
-        "MEMORY_SERVER_COOLDOWN": "🧠 메모리 서비스가 복구 중입니다. {{wait_time}}초 후 다시 시도해주세요",
-        "CONNECTION_REFUSED": "💥 서버 연결이 거부되었습니다. API Key와 네트워크 연결을 확인하세요.",
+        "API_UNKNOWN_ERROR": "API 오류: {{msg}}",
+        "MEMORY_SERVER_NOT_RUNNING": "메모리 서버가 시작되지 않았습니다! 먼저 memory_server.py를 실행하세요.",
+        "MEMORY_SERVER_CRASHED": "메모리 서버(포트 {{port}})가 충돌했습니다. memory_server.py를 재시작하세요.",
+        "MEMORY_SERVER_COOLDOWN": "메모리 서비스가 복구 중입니다. {{wait_time}}초 후 다시 시도해주세요",
+        "CONNECTION_REFUSED": "서버 연결이 거부되었습니다. API Key와 네트워크 연결을 확인하세요.",
         "API_KEY_REJECTED": "제공된 API Key가 유효하지 않습니다. 현재 API 설정을 확인하세요.",
-        "API_RATE_LIMIT_SESSION": "💥 API 요청 빈도가 너무 높습니다. 잠시 후 다시 시도해 주세요.",
-        "LLM_CONNECTION_FAILED": "💥 LLM API 연결에 실패했습니다. 네트워크 연결과 API 설정을 확인하세요.",
-        "CONNECTION_CLOSED_ABNORMAL": "💥 연결이 비정상적으로 종료되었습니다: {{error}}",
-        "AGENT_QUOTA_EXCEEDED": "💥 오늘의 냥파워 모델 무료 한도를 모두 사용했습니다. 내일 다시 시도해 주세요.",
-        "SESSION_START_CRITICAL": "⛔ Session 시작이 {{count}}회 연속 실패했습니다. 자동 재시도가 중지되었습니다. 네트워크와 API 설정을 확인한 후 페이지를 새로고침하세요.",
-        "SESSION_START_FAILED": "💥 Session 시작 실패: {{error}} (실패 {{count}}회)",
-        "INTERNAL_UPDATE_FAILED": "💥 내부 업데이트 전환 실패: {{error}}",
+        "API_RATE_LIMIT_SESSION": "API 요청 빈도가 너무 높습니다. 잠시 후 다시 시도해 주세요.",
+        "LLM_CONNECTION_FAILED": "LLM API 연결에 실패했습니다. 네트워크 연결과 API 설정을 확인하세요.",
+        "CONNECTION_CLOSED_ABNORMAL": "연결이 비정상적으로 종료되었습니다: {{error}}",
+        "AGENT_QUOTA_EXCEEDED": "오늘의 냥파워 모델 무료 한도를 모두 사용했습니다. 내일 다시 시도해 주세요.",
+        "SESSION_START_CRITICAL": "Session 시작이 {{count}}회 연속 실패했습니다. 자동 재시도가 중지되었습니다. 네트워크와 API 설정을 확인한 후 페이지를 새로고침하세요.",
+        "SESSION_START_FAILED": "Session 시작 실패: {{error}} (실패 {{count}}회)",
+        "INTERNAL_UPDATE_FAILED": "내부 업데이트 전환 실패: {{error}}",
         "CHARACTER_DISCONNECTED": "{{name}}의 연결이 끊어졌습니다. 곧 재시작합니다!",
         "CHARACTER_LEFT": "{{name}}이(가) 퇴장했습니다.",
-        "ERROR_1011_MIC_CHECK": "💥 참고: 1011 오류가 감지되었습니다. API 서버 이상입니다. 먼저 마이크가 작동하는지 확인하세요.",
-        "ERROR_1007_ARREARS": "💥 참고: 1007 오류가 감지되었습니다. 잔액 부족이 원인일 가능성이 높습니다.",
-        "IMAGE_BLOCKED": "⚠️ 이미지 콘텐츠가 검토 시스템에 의해 차단되었습니다. 다른 이미지나 콘텐츠를 시도하세요.",
-        "TURN_IMAGES_TRIMMED": "⚠️ 이번 메시지에 이미지가 너무 많아 일부를 축소하거나 생략했습니다 ({{original_count}}장 → {{final_count}}장).",
-        "SERVER_BUSY_THROTTLE": "⚠️ 서버가 바쁩니다. 전송 속도를 자동 조절 중...",
+        "ERROR_1011_MIC_CHECK": "참고: 1011 오류가 감지되었습니다. API 서버 이상입니다. 먼저 마이크가 작동하는지 확인하세요.",
+        "ERROR_1007_ARREARS": "참고: 1007 오류가 감지되었습니다. 잔액 부족이 원인일 가능성이 높습니다.",
+        "IMAGE_BLOCKED": "이미지 콘텐츠가 검토 시스템에 의해 차단되었습니다. 다른 이미지나 콘텐츠를 시도하세요.",
+        "TURN_IMAGES_TRIMMED": "이번 메시지에 이미지가 너무 많아 일부를 축소하거나 생략했습니다 ({{original_count}}장 → {{final_count}}장).",
+        "GEMINI_DUPLEX_TOOLS_DEFERRED": "새로 켠 냥이 능력은 다음에 깨우거나 음성 채팅을 다시 시작하면 사용할 수 있어요.",
+        "GEMINI_DUPLEX_SCREEN_RESUME_FAILED": "화면 공유를 다시 시작하지 못했어요. 마이크는 계속 켜져 있어요.",
+        "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED": "Gemini Live Duplex에는 기본 음성 입력이 필요합니다. 독립 음성 인식을 끄고 음성 인식 슬롯을 비우거나 다른 음성 모델로 전환하세요.",
+        "LIVE_PLAINTEXT_CONNECTION": "GPT-Live가 암호화되지 않은 ws://를 사용 중입니다. API 키, 음성, 조회 결과가 노출될 수 있으니 wss:// 사용을 권장합니다.",
+        "SERVER_BUSY_THROTTLE": "서버가 바쁩니다. 전송 속도를 자동 조절 중...",
         "ASR_INGRESS_BACKPRESSURE": "음성 처리가 지연되고 있습니다. 다시 말씀해 주세요.",
-        "ASR_MULTIMODAL_TURN_FAILED": "⚠️ 이 음성을 이미지와 함께 보내지 못했습니다. 다시 말씀해 주세요.",
-        "LEGACY_VISION_DEPRECATED": "⚠️ 이전에 따로 설정한 이미지 인식 모델 {{vision_model}}이(가) 아직 사용 중입니다. 별도의 이미지 인식 모델은 더 이상 지원되지 않으며 정식 버전에서 제거되고, 이후에는 채팅 모델이 이미지를 처리합니다. API 설정에서 채팅 모델을 이미지를 읽을 수 있는 모델로 바꿔 주세요.",
-        "CHAT_MODEL_IMAGE_UNSUPPORTED": "⚠️ 현재 채팅 모델이 이미지를 읽지 못해 이 메시지를 보내지 못했습니다. API 설정에서 채팅 모델을 이미지를 읽을 수 있는 모델로 바꿔 주세요.",
-        "CHAT_MODEL_IMAGE_SKIPPED": "⚠️ 현재 채팅 모델이 이미지를 읽지 못해 이번에는 텍스트만 보냈습니다. API 설정에서 채팅 모델을 이미지를 읽을 수 있는 모델로 바꿔 주세요.",
-        "RESPONSE_TIMEOUT": "💥 연결 시간 초과 (Response timeout), 음성 대화가 중단되었습니다.",
-        "CONNECTION_TIMEOUT": "💥 연결 시간 초과. 네트워크 연결을 확인하세요.",
+        "ASR_MULTIMODAL_TURN_FAILED": "이 음성을 이미지와 함께 보내지 못했습니다. 다시 말씀해 주세요.",
+        "LEGACY_VISION_DEPRECATED": "이전에 따로 설정한 이미지 인식 모델 {{vision_model}}이(가) 아직 사용 중입니다. 별도의 이미지 인식 모델은 더 이상 지원되지 않으며 정식 버전에서 제거되고, 이후에는 채팅 모델이 이미지를 처리합니다. API 설정에서 채팅 모델을 이미지를 읽을 수 있는 모델로 바꿔 주세요.",
+        "CHAT_MODEL_IMAGE_UNSUPPORTED": "현재 채팅 모델이 이미지를 읽지 못해 이 메시지를 보내지 못했습니다. API 설정에서 채팅 모델을 이미지를 읽을 수 있는 모델로 바꿔 주세요.",
+        "CHAT_MODEL_IMAGE_SKIPPED": "현재 채팅 모델이 이미지를 읽지 못해 이번에는 텍스트만 보냈습니다. API 설정에서 채팅 모델을 이미지를 읽을 수 있는 모델로 바꿔 주세요.",
+        "RESPONSE_TIMEOUT": "연결 시간 초과 (Response timeout), 음성 대화가 중단되었습니다.",
+        "CONNECTION_TIMEOUT": "연결 시간 초과. 네트워크 연결을 확인하세요.",
         "RESPONSE_TOO_LONG": "응답이 너무 길어 출력이 폐기되었습니다 (설정에서 TEXT_GUARD_MAX_LENGTH를 늘릴 수 있습니다)",
         "INPUT_TOO_LONG": "입력이 너무 깁니다. 줄여서 다시 시도해 주세요",
         "RESPONSE_INVALID": "AI 응답이 요구사항을 충족하지 않아 출력이 폐기되었습니다",
-        "NO_USER_MESSAGE": "⚠️ 대화 기록에 사용자 메시지가 없어 응답을 생성할 수 없습니다",
-        "LLM_RETRY": "⚠️ LLM {{error_type}}, 재시도 중 ({{attempt}}/{{max_retries}})...",
-        "LLM_UPSTREAM_ERROR": "⚠️ 죄송합니다냥, 상위 AI 서비스 제공자 내부 오류가 발생했습니다. 자동 재시도 중...",
-        "LLM_CONNECTION_EXHAUSTED": "💥 LLM 연결 실패 ({{error_type}}), {{max_retries}}회 재시도 완료: {{error}}",
-        "TEXT_GEN_ERROR": "💥 텍스트 생성 오류: {{error_type}}: {{error}}",
-        "LLM_NO_RESPONSE": "💥 LLM이 응답을 반환하지 않았습니다. API 연결 및 설정을 확인하세요.",
+        "NO_USER_MESSAGE": "대화 기록에 사용자 메시지가 없어 응답을 생성할 수 없습니다",
+        "LLM_RETRY": "LLM {{error_type}}, 재시도 중 ({{attempt}}/{{max_retries}})...",
+        "LLM_UPSTREAM_ERROR": "죄송합니다냥, 상위 AI 서비스 제공자 내부 오류가 발생했습니다. 자동 재시도 중...",
+        "LLM_CONNECTION_EXHAUSTED": "LLM 연결 실패 ({{error_type}}), {{max_retries}}회 재시도 완료: {{error}}",
+        "TEXT_GEN_ERROR": "텍스트 생성 오류: {{error_type}}: {{error}}",
+        "LLM_NO_RESPONSE": "LLM이 응답을 반환하지 않았습니다. API 연결 및 설정을 확인하세요.",
         "CHARACTER_SWITCHING_TERMINAL": "{{name}}이(가) 다른 터미널로 이동 중...",
         "RELOAD_PAGE": "설정이 업데이트되었습니다. 페이지가 곧 새로고침됩니다",
         "RELOAD_PAGE_VOICE": "음성이 업데이트되었습니다. 페이지가 곧 새로고침됩니다",
@@ -729,8 +827,8 @@
         "AGENT_CU_CAPABILITY_LOST": "Computer Use를 사용할 수 없습니다: $t(agent.precheck.{{reason_code}})",
         "TTS_CONNECTION_FAILED": "TTS 서비스 연결 실패: {{msg}}",
         "UPSTREAM_SERVER_BUSY": "죄송해요냥, 상위 서버가 바쁩니다. 잠시 후 다시 시도해 주세요~",
-        "TTS_RECONNECTING": "🔄 음성 서비스가 자동 재연결 중입니다. 잠시만 기다려주세요...",
-        "TTS_WATERMARK_DETECTED": "⚠️ CogTTS 오디오 워터마크(비프음)가 감지되었습니다. 워터마크를 비활성화하려면 Zhipu 콘솔에서 수동으로 설정하세요.",
+        "TTS_RECONNECTING": "음성 서비스가 자동 재연결 중입니다. 잠시만 기다려주세요...",
+        "TTS_WATERMARK_DETECTED": "CogTTS 오디오 워터마크(비프음)가 감지되었습니다. 워터마크를 비활성화하려면 Zhipu 콘솔에서 수동으로 설정하세요.",
         "TTS_CUSTOM_URL_NOT_CONFIGURED": "GPT-SoVITS API URL이 설정되지 않았습니다. API 설정에서 커스텀 TTS를 활성화하고 설정하세요.",
         "TTS_CUSTOM_URL_LOCALHOST_ONLY": "GPT-SoVITS API URL은 localhost여야 합니다",
         "TTS_AUDIO_API_KEY_MISSING": "선택한 음성 제공업체의 API Key가 설정되지 않았습니다. API 설정에서 해당 Key를 입력하세요.",
@@ -755,9 +853,9 @@
         "MEMORY_WRITE_FAILED": "이번 대화를 기억에 저장하지 못했습니다.",
         "MEMORY_WRITE_PENDING": "이번 대화는 메모리에만 임시 저장되었습니다. 다음 저장 시 디스크에 다시 쓰기를 시도합니다.",
         "MEMORY_WRITE_UNKNOWN": "이번 대화가 저장되었는지 확인할 수 없습니다. 중복 저장을 방지하기 위해 다시 전송하지 않습니다.",
-        "MEMORY_SUMMARY_CONFIG_ERROR": "⚠️ 백그라운드 기억 요약에 실패했습니다. API 키, 할당량 또는 모델 설정에 문제가 있습니다. 기억 정리 모델 설정을 확인해 주세요.",
-        "MEMORY_SUMMARY_FAILED_REPEATEDLY": "⚠️ 백그라운드 기억 요약이 반복적으로 실패했습니다. 이전 대화는 압축되지 않은 상태로 유지되며, 새 대화가 이어지거나 기억 정리 모델 설정을 변경한 뒤 다시 시도합니다.",
-        "MEMORY_SUMMARY_HARD_CAP_TRIMMED": "⚠️ 백그라운드 기억 요약에 실패하고 최근 기록이 안전 한도에 도달해 가장 오래된 미압축 메시지를 정리했습니다. 기억 정리 모델 설정을 확인해 주세요.",
+        "MEMORY_SUMMARY_CONFIG_ERROR": "백그라운드 기억 요약에 실패했습니다. API 키, 할당량 또는 모델 설정에 문제가 있습니다. 기억 정리 모델 설정을 확인해 주세요.",
+        "MEMORY_SUMMARY_FAILED_REPEATEDLY": "백그라운드 기억 요약이 반복적으로 실패했습니다. 이전 대화는 압축되지 않은 상태로 유지되며, 새 대화가 이어지거나 기억 정리 모델 설정을 변경한 뒤 다시 시도합니다.",
+        "MEMORY_SUMMARY_HARD_CAP_TRIMMED": "백그라운드 기억 요약에 실패하고 최근 기록이 안전 한도에 도달해 가장 오래된 미압축 메시지를 정리했습니다. 기억 정리 모델 설정을 확인해 주세요.",
         "MINIMAX_API_KEY_MISSING": "MiniMax API Key가 설정되지 않았습니다. 먼저 설정에 입력하세요",
         "INVALID_JSON": "요청 데이터 형식이 올바르지 않습니다.",
         "ELEVENLABS_API_KEY_MISSING": "ElevenLabs API 키가 설정되지 않았습니다. 먼저 설정에서 추가해 주세요.",
@@ -831,7 +929,32 @@
             "anti_slack": "잠깐 집중해 볼까요."
         }
     },
+    "browserPairing": {
+        "title": "브라우저 확장 프로그램 페어링",
+        "intro": "아래 버튼을 눌러 코드를 생성하세요. 이 브라우저는 한 번만 페어링하면 돼요.",
+        "begin": "페어링 코드 생성",
+        "instructions": "5분 안에 N.E.K.O. 함께 보기 확장 프로그램에 코드를 붙여넣고 ‘페어링’을 누르세요. 확장 프로그램에 페어링 완료가 표시되면 채팅으로 돌아오세요. 코드를 다른 사람에게 알려 주지 마세요.",
+        "code": "페어링 코드",
+        "copy": "코드 복사",
+        "copied": "복사했어요",
+        "manualCopy": "코드를 선택해 직접 복사하세요.",
+        "paired": "이 기기에서 페어링을 완료했어요. 확장 프로그램에도 페어링 완료가 표시되면 채팅에 /neko watch 를 입력해 현재 캐릭터를 함께 보기에 초대하세요.",
+        "forget": "페어링 해제",
+        "confirmForget": "페어링을 해제하면 공유가 중지돼요. 다음에 함께 보려면 다시 페어링해야 해요.",
+        "forgetFailed": "이전 페어링을 삭제하지 못했어요. ‘페어링 해제’를 다시 누르세요. 그렇지 않으면 재시작 후 이전 페어링이 복원될 수 있어요.",
+        "changed": "페어링이 변경됐어요. 상태를 새로 고친 후 현재 페어링을 해제할지 다시 확인하세요.",
+        "refresh": "상태 새로 고침",
+        "expired": "코드가 만료됐어요. 새 코드를 생성하세요.",
+        "error": "페어링할 수 없어요. 이 창이 연결되어 있고 입력이 가능한지 확인한 후 다시 시도하세요.",
+        "disabled": "먼저 브라우저 함께 보기를 켜고 확장 프로그램 ID를 설정하세요.",
+        "cancel": "취소",
+        "close": "닫기",
+        "connecting": "페어링 상태 확인 중…"
+    },
     "chat": {
+        "noCompletedJournal": "아직 완성된 단편 소설이 없어요.",
+        "noCompletedCover": "아직 완성된 플레이리스트 커버가 없어요.",
+        "workReadUnavailable": "지금은 작품을 열 수 없어요. 잠시 후 다시 시도해 주세요.",
         "audioMessageRecord": "음성 메시지 녹음",
         "audioMessageStop": "중지 후 보내기",
         "audioHistoryMessage": "음성 메시지",
@@ -935,6 +1058,8 @@
         "avatarPreviewRefreshing": "현재 아바타를 새로고침하는 중...",
         "avatarPreviewGenerating": "현재 아바타를 생성하는 중...",
         "avatarPreviewFailed": "아바타 생성 실패",
+        "avatarPreviewCropSourceTooLarge": "원본 이미지가 너무 커서 직접 자를 수 없어요.",
+        "avatarPreviewCropSourceUnavailable": "원본 이미지를 가져올 수 없어 직접 자를 수 없어요.",
         "avatarCropperTitle": "아바타 자르기 영역 조정",
         "avatarPreviewCropping": "자르기 영역을 조정하세요",
         "avatarCropRetake": "다시 촬영",
@@ -949,7 +1074,7 @@
         "avatarCropZoomOut": "축소",
         "avatarCropCancel": "취소",
         "avatarCropSave": "저장",
-        "emptyState": "채팅 내용이 연결되면 여기에 표시됩니다.",
+        "emptyState": "지금 나랑 이야기하자!",
         "companionEmptyState": "（여기서 곁에 있을게요.）",
         "messageStreaming": "생성 중",
         "messageFailed": "전송 실패",
@@ -971,6 +1096,7 @@
         "cardPreviewLabel": "[카드]",
         "copyCode": "복사",
         "codeCopied": "복사됨",
+        "writtenInChat": "채팅에 적어 뒀어",
         "ballBadgeWaitingCount": "답변 대기 {{count}}건",
         "ballBadgeFailedCount": "실행 오류 {{count}}건",
         "ballBadgeRunningCount": "사역마 {{count}}기 진행 중",
@@ -1464,7 +1590,7 @@
         "stopShare": "공유 중지",
         "leave": "잠깐 쉬기",
         "return": "그녀에게 돌아오라고 요청하세요",
-        "speaking": "말하기...",
+        "speaking": "말하는 중...",
         "noSound": "마이크 소리가 감지되지 않음"
     },
     "microphone": {
@@ -1484,11 +1610,11 @@
         "gainLabel": "마이크 게인",
         "gainHint": "0dB는 원래 볼륨, 양수 증폭, 음수 감소",
         "volumeLabel": "실시간 마이크 볼륨",
-        "volumeIdle": "녹화하지 않음",
+        "volumeIdle": "녹음 중이 아님",
         "volumeNoSound": "소리 없음",
         "volumeLow": "낮은 볼륨",
         "volumeNormal": "보통",
-        "volumeHigh": "대용량",
+        "volumeHigh": "높은 볼륨",
         "volumeHint": "녹음을 시작하여 볼륨 확인",
         "volumeDetecting": "감지 중...",
         "volumeHintDetecting": "마이크 입력 감지 중...",
@@ -1525,8 +1651,8 @@
         "asrSlotCustom": "사용자 지정 엔드포인트",
         "voiceRecognitionNativeCoreHint": "무료 회선에서는 쓰이지 않아요",
         "voiceRecognitionUnavailable": "독립 음성 인식을 사용할 수 없어 이번 세션의 음성 입력이 중지되었습니다",
-        "voiceRecognitionStatusReady": "● 정상 작동 중",
-        "voiceRecognitionSettingsPending": "◐ 설정은 다음 음성 세션부터 적용됩니다",
+        "voiceRecognitionStatusReady": "정상 작동 중",
+        "voiceRecognitionSettingsPending": "설정은 다음 음성 세션부터 적용됩니다",
         "voiceResourceOptimization": "스마트 리소스 최적화",
         "voiceResourceOptimizationHintOn": "유휴 상태에서 연결과 오디오 업로드를 줄입니다",
         "voiceResourceOptimizationHintOff": "항상 연결되어 데이터가 더 들어요",
@@ -1578,6 +1704,7 @@
       "instructions": "로그인한 뒤 아래에서 ChatGPT에 맡길 기능을 체크하고 모델을 고른 다음 '이 구독 사용'을 켜세요. 코어 API, TTS, ASR에는 영향이 없습니다.",
       "usage": "ChatGPT 사용량 및 권한",
       "managed": "ChatGPT 로그인으로 관리",
+      "activeMark": "사용 중",
       "noAccount": "저장된 계정 없음",
       "pending": "브라우저에서 로그인을 완료하세요.",
       "expired": "로그인 시간이 초과되었습니다. 다시 시도하세요.",
@@ -1778,8 +1905,8 @@
                 "poke": "회선을 바꾸려면 아래 카드를 눌러요"
             }
         },
-        "pluginApiSettings": "Plugin API 설정 ↗",
-        "settingsTitle": "API 키 설정 - 프로젝트 Lanlan",
+        "pluginApiSettings": "Plugin API 설정",
+        "settingsTitle": "API 키 설정 - Project N.E.K.O.",
         "quickStart": "빠른 시작",
         "openExternalLinkFailed": "기본 브라우저에서 링크를 열 수 없습니다.",
         "freeVersion": "무료 버전",
@@ -1882,7 +2009,7 @@
         "assistApiSelectLabel": "범용 모델 제공업체",
         "assistApiKeyLabel": "범용 모델 API 키",
         "assistApiAutoFillHint": "비어 있으면 관리 대장의 키를 자동 사용, 직접 입력하면 독립적으로 저장됩니다",
-        "modelIdCurrentPlaceholder": "현재 사용 중: {{model}}",
+        "modelIdCurrentPlaceholder": "사용 중: {{model}}",
         "modelIdFreePlaceholder": "무료 버전은 고정 모델을 사용합니다",
         "modelPicker": {
             "fetch": "모델 가져오기",
@@ -1913,7 +2040,7 @@
         "keyBookTitle": "API 관리 대장",
         "keyBookDescription": "모든 API 키를 한 곳에서 관리합니다. 음성 모델 제공업체나 범용 모델 제공업체를 전환하면 여기서 키를 자동으로 불러오고 저장합니다. 클라우드 음성 복제 및 음성 가져오기 서비스의 API 키도 이곳에 함께 저장됩니다.",
         "keyBookKeyPlaceholder": "API 키를 입력하세요",
-        "keyAutoFilledFromKeyBook": "API 관리 대장에서 자동 입력됩니다. 관리 대장에서 설정하세요.",
+        "keyAutoFilledFromKeyBook": "관리 대장에서 설정",
         "goToKeyBook": "관리 대장으로 이동",
         "providerLabel": "제공업체",
         "providerSelectPlaceholder": "제공업체를 선택하세요",
@@ -1935,7 +2062,7 @@
         "apiProtocolMigrationNoticePlan": "이 슬롯은 예전에 주소를 보고 {{provider}}(으)로 처리되었습니다. {{provider}} 전용 설정을 유지하려면 \"구독 및 요금제\"에서 {{provider}}을(를) 설정하세요.",
         "apiProtocolMigrationDismiss": "확인",
         "apiProtocolHint": "공식 주소를 사용한다면 제공업체 목록에서 해당 업체를 직접 선택하세요. \"사용자 지정 API\"는 중계, 자체 호스팅 서비스, 로컬 추론 엔진 전용입니다",
-        "keyAutoFilledFromModel": "Key는 선택한 모델 구성을 따릅니다",
+        "keyAutoFilledFromModel": "선택한 모델의 키를 사용",
         "keyBook": {
             "qwen": "Alibaba Bailian",
             "qwen_intl": "Alibaba 국제판",
@@ -1968,17 +2095,17 @@
             "nodecode": "Nodecode",
             "vllm_omni": "vLLM-Omni"
         },
-        "freeVersionNoApiKey": "무료 버전에는 API 키가 필요하지 않습니다.",
+        "freeVersionNoApiKey": "무료 버전은 API 키 불필요",
         "pleaseEnterApiKey": "API 키를 입력하세요.",
         "coreApiKeyPlaceholder": "API 키를 입력하세요",
         "baseUrlExamplePlaceholder": "예: https://api.openai.com/v1",
         "modelExamplePlaceholder": "예: gpt-6-luna, qwen3.8-flash, glm-5.3-flash",
-        "conversationApiKeyPlaceholder": "선택 사항, 로컬 제공업체는 비워 둘 수 있음",
+        "conversationApiKeyPlaceholder": "선택 사항(로컬은 비워도 됨)",
         "realtimeWsUrlExamplePlaceholder": "예: wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
         "realtimeModelExamplePlaceholder": "예: qwen-realtime-plus",
         "ttsBaseUrlExamplePlaceholder": "예: https://dashscope.aliyuncs.com/api/v1/services/aigc/tts/chat",
         "ttsModelExamplePlaceholder": "예: tts-1, speech-01-turbo",
-        "ttsVoiceExamplePlaceholder": "예: 중국 여성, 합금",
+        "ttsVoiceExamplePlaceholder": "예: Chinese Female, alloy",
         "ttsDeepSeekVoiceExamplePlaceholder": "예: stella / tide",
         "apiKeyChangeWarning": {
             "title": "중요 공지",
@@ -2013,13 +2140,13 @@
         "agentApiConfigTitle": "사역마 모델·범용",
         "agentSmallApiConfigTitle": "사역마 모델·소형",
         "agentAdvancedApiConfigTitle": "사역마 모델·고급",
-        "summaryModelApiKeyPlaceholder": "선택 사항, 로컬 제공업체는 비워 둘 수 있음",
-        "gameMainModelApiKeyPlaceholder": "선택 사항, 로컬 제공업체는 비워 둘 수 있음",
-        "gameSummaryModelApiKeyPlaceholder": "선택 사항, 로컬 제공업체는 비워 둘 수 있음",
-        "emotionModelApiKeyPlaceholder": "선택 사항, 로컬 제공업체는 비워 둘 수 있음",
-        "decisionModelApiKeyPlaceholder": "선택 사항, 로컬 제공업체는 비워 둘 수 있음",
-        "omniModelApiKeyPlaceholder": "선택 사항, 로컬 제공업체는 비워 둘 수 있음",
-        "ttsModelApiKeyPlaceholder": "선택 사항, 로컬 제공업체는 비워 둘 수 있음",
+        "summaryModelApiKeyPlaceholder": "선택 사항(로컬은 비워도 됨)",
+        "gameMainModelApiKeyPlaceholder": "선택 사항(로컬은 비워도 됨)",
+        "gameSummaryModelApiKeyPlaceholder": "선택 사항(로컬은 비워도 됨)",
+        "emotionModelApiKeyPlaceholder": "선택 사항(로컬은 비워도 됨)",
+        "decisionModelApiKeyPlaceholder": "선택 사항(로컬은 비워도 됨)",
+        "omniModelApiKeyPlaceholder": "선택 사항(로컬은 비워도 됨)",
+        "ttsModelApiKeyPlaceholder": "선택 사항(로컬은 비워도 됨)",
         "ttsVoiceId": "음성 ID",
         "ttsProtocolHintOpenAI": "OpenAI 호환: HTTP(S) POST /v1/audio/speech로 전체 텍스트를 보내고 오디오 응답을 스트리밍합니다.",
         "ttsProtocolHintVllmOmni": "vLLM-Omni: WS(S) /v1/audio/speech/stream으로 텍스트와 오디오를 양방향 스트리밍합니다.",
@@ -2051,9 +2178,9 @@
         "enableCustomApiNote": "켜면 아래에서 따로 지정한 기능이 음성 모델 제공업체와 범용 모델 제공업체의 해당 설정을 덮어씁니다",
         "clearCustomApi": "기능별 지정 모델 초기화",
         "clearCustomApiConfirm": "기능별로 지정한 모든 모델을 초기화하시겠습니까? 여기에 입력한 모든 API 키, 모델 ID, URL이 삭제되고 GPT-SoVITS 선택이 해제됩니다.",
-        "clearCustomApiConfirmTitle": "⚠️ 초기화 확인",
+        "clearCustomApiConfirmTitle": "초기화 확인",
         "clearCustomApiConfirmBtn": "초기화 확인",
-        "clearCustomApiSaveHint": "⚠ 이 작업은 페이지의 구성 내용만 초기화합니다. 변경 사항을 저장하려면 「설정 저장」 버튼을 클릭해야 합니다.",
+        "clearCustomApiSaveHint": "이 작업은 페이지의 구성 내용만 초기화합니다. 변경 사항을 저장하려면 「설정 저장」 버튼을 클릭해야 합니다.",
         "clearCustomApiSuccess": "기능별 지정 모델이 초기화되었습니다. ‘설정 저장’을 클릭하여 변경 사항을 저장하세요",
         "loadProvidersFailed": "API 제공업체 옵션을 로드하지 못했습니다. 페이지를 새로 고치고 다시 시도해 주세요.",
         "saveFailed": "저장 실패: {{error}}",
@@ -2103,7 +2230,7 @@
         "bailianWorkspaceIdInvalid": "API Host 형식이 올바르지 않습니다: 콘솔의 API Host(예: ws-xxxx.ap-southeast-1.maas.aliyuncs.com)나 워크스페이스 ID만 입력하세요",
         "bailianWorkspaceConsoleLink": "워크스페이스 관리 페이지 열기",
         "bailianWorkspaceRegionUnsupported": "이 API Host의 리전({{region}})에는 의사결정 모델이 없어 채팅 모델로 판단합니다",
-        "mimoApiKeyLockedByTokenPlan": "MiMo Token Plan이 활성화되어 이 키는 사용되지 않습니다"
+        "mimoApiKeyLockedByTokenPlan": "미사용: MiMo Token Plan 사용 중"
     },
     "live2d": {
         "manager": "Live2D 모델 관리자",
@@ -2111,18 +2238,18 @@
         "pleaseSelect": "모델을 선택하세요.",
         "pleaseSelectModel": "모델을 선택하세요.",
         "pleaseSelectMotion": "먼저 모션을 선택하세요.",
-        "pleaseSelectExpression": "먼저 표현식을 선택하세요.",
+        "pleaseSelectExpression": "먼저 표정을 선택하세요.",
         "selectMotion": "애니메이션",
-        "selectExpression": "표현식",
-        "selectPersistentExpression": "지속 표현식 선택",
+        "selectExpression": "표정",
+        "selectPersistentExpression": "영구 표정 선택",
         "noMotion": "모션 없음",
-        "noExpression": "표현식 없음",
+        "noExpression": "표정 없음",
         "noMotionFiles": "모션 파일 없음",
         "noExpressionFiles": "표정 파일 없음",
         "touchAnim": {
             "title": "터치 애니메이션 설정",
             "selectMotion": "모션 바인딩",
-            "selectExpression": "표현식 바인딩",
+            "selectExpression": "표정 바인딩",
             "hitAreaId": "터치 영역",
             "close": "닫기",
             "configSaved": "터치 반응 설정 저장됨",
@@ -2152,19 +2279,19 @@
         },
         "emotionConfig": "감정",
         "saveSettings": "설정 저장",
-        "persistentExpression": "영구 표현식(표현식만 해당):",
+        "persistentExpression": "영구 표정(expression만 해당):",
         "pleaseLoadModel": "모델을 로드하세요.",
         "add": "추가",
         "delete": "삭제",
-        "savePersistent": "지속 표현식 저장",
-        "persistentHint": "영구 표현식은 항상 활성화됩니다.",
+        "savePersistent": "영구 표정 저장",
+        "persistentHint": "영구 표정은 항상 활성화됩니다.",
         "backToMain": "홈으로",
         "importModel": "가져오기",
         "motionPreview": "모션 미리보기",
-        "expressionPreview": "표현식 미리보기",
-        "play": "플레이",
+        "expressionPreview": "표정 미리보기",
+        "play": "재생",
         "modelNotSet": "캐릭터 {{name}}에는 모델 세트가 없습니다. 수동으로 선택하십시오.",
-        "noPersistentExpressions": "아직 추가된 영구 표현식이 없습니다.",
+        "noPersistentExpressions": "아직 추가된 영구 표정이 없습니다.",
         "modelLoaded": "로드된 캐릭터 {{name}}의 모델: {{model}}",
         "uploadingModel": "모델 업로드 중...",
         "modelListLoaded": "모델 목록이 성공적으로 로드되었습니다.",
@@ -2185,8 +2312,8 @@
         "playingMotion": "재생 모션: {{motion}}",
         "playMotionFailed": "모션 재생 실패: {{motion}}",
         "motionFileNotExists": "모션 파일이 존재하지 않습니다.",
-        "playingExpression": "표현식 재생: {{expression}}",
-        "playExpressionFailed": "표현식 재생 실패: {{expression}}",
+        "playingExpression": "표정 재생: {{expression}}",
+        "playExpressionFailed": "표정 재생 실패: {{expression}}",
         "savingSettings": "설정 저장 중...",
         "settingsSaved": "위치 및 모델 설정이 성공적으로 저장되었습니다!",
         "positionSavedModelFailed": "위치가 성공적으로 저장되었지만 모델 설정 저장에 실패했습니다!",
@@ -2197,11 +2324,11 @@
         "uploadFailed": "오류: {{error}}",
         "uploadError": "업로드 실패: {{error}}",
         "uploadingMotion": "모션 파일 업로드 중...",
-        "uploadingExpression": "표현식 파일 업로드 중...",
+        "uploadingExpression": "표정 파일 업로드 중...",
         "uploadMotionSuccess": "모션 파일 {{filename}}이(가) 성공적으로 업로드되었습니다.",
         "uploadMotionFailed": "업로드 실패: {{error}}",
         "uploadMotionError": "업로드 실패: {{error}}",
-        "uploadExpressionSuccess": "표현식 파일 {{filename}}이(가) 성공적으로 업로드되었습니다.",
+        "uploadExpressionSuccess": "표정 파일 {{filename}}이(가) 성공적으로 업로드되었습니다.",
         "uploadExpressionFailed": "업로드 실패: {{error}}",
         "uploadExpressionError": "업로드 실패: {{error}}",
         "reloadFilesFailed": "파일이 성공적으로 업로드되었지만 파일 목록을 다시 로드하지 못했습니다.",
@@ -2289,26 +2416,26 @@
         },
         "modelFilesFetchFailed": "모델 파일 목록을 가져오지 못했습니다.",
         "modelConfigFetchFailed": "모델 구성을 가져오지 못했습니다: {{status}}",
-        "updatedPersistentExpression": "업데이트된 영구 표현",
-        "appliedPersistentExpression": "영구 표현식 적용됨",
-        "savingPersistentExpression": "영구 표현식 저장 중...",
-        "persistentExpressionSaved": "영구 표현식이 성공적으로 저장되었습니다.",
-        "persistentExpressionSaveFailed": "영구 표현을 저장하지 못했습니다.",
-        "persistentExpressionAdded": "영구 표현식이 추가되었습니다.",
-        "persistentExpressionAddFailed": "영구 표현식을 추가하지 못했습니다.",
-        "persistentExpressionRemoved": "영구 표현식이 제거됨",
-        "persistentExpressionRemoveFailed": "영구 표현을 제거하지 못했습니다.",
-        "persistentExpressionExists": "이 표현식은 이미 영구 표현식으로 추가되었습니다.",
+        "updatedPersistentExpression": "영구 표정 업데이트됨",
+        "appliedPersistentExpression": "영구 표정 적용됨",
+        "savingPersistentExpression": "영구 표정 저장 중...",
+        "persistentExpressionSaved": "영구 표정이 성공적으로 저장되었습니다.",
+        "persistentExpressionSaveFailed": "영구 표정을 저장하지 못했습니다.",
+        "persistentExpressionAdded": "영구 표정이 추가되었습니다.",
+        "persistentExpressionAddFailed": "영구 표정을 추가하지 못했습니다.",
+        "persistentExpressionRemoved": "영구 표정이 제거됨",
+        "persistentExpressionRemoveFailed": "영구 표정을 제거하지 못했습니다.",
+        "persistentExpressionExists": "이 표정은 이미 영구 표정으로 추가되었습니다.",
         "vrmExpression": {
-            "title": "VRM 표현 설정:",
+            "title": "VRM 표정 설정:",
             "loadModelFirst": "모델 로드 후 표시",
-            "selectExpression": "표현식",
-            "noExpressions": "사용 가능한 표현식이 없습니다.",
-            "selectFirst": "먼저 표현식을 선택하세요.",
-            "playing": "표현식 재생: {{name}}",
-            "reset": "표현식 재설정",
-            "builtInOnly": "VRM 표현은 일반적으로 모델에 내장되어 있으며 별도로 업로드할 수 없습니다.",
-            "stopped": "표현식 재생이 중지되었습니다"
+            "selectExpression": "표정",
+            "noExpressions": "표정이 없습니다.",
+            "selectFirst": "먼저 표정을 선택하세요.",
+            "playing": "표정 재생: {{name}}",
+            "reset": "표정 재설정",
+            "builtInOnly": "VRM 표정은 일반적으로 모델에 내장되어 있으며 별도로 업로드할 수 없습니다.",
+            "stopped": "표정 재생이 중지되었습니다"
         },
         "selectFolder": "폴더 선택",
         "vrmUpload": {
@@ -2322,7 +2449,6 @@
         "loadError": "오류: {{error}}",
         "parameterEditor": {
             "title": "얼굴 편집",
-            "backToMain": "← L2D 설정으로 돌아가기",
             "backToL2DManager": "뒤로",
             "selectModel": "모델 선택",
             "loading": "로드 중...",
@@ -2376,7 +2502,7 @@
         "localUpload": "로컬 업로드",
         "emotionMapping": {
             "title": "감정 매핑 관리자",
-            "description": "다양한 감정에 대한 동작과 표현 구성",
+            "description": "다양한 감정에 대한 동작과 표정 구성",
             "happy": "행복하다",
             "sad": "슬프다",
             "angry": "화남",
@@ -2384,7 +2510,7 @@
             "surprised": "놀랐다",
             "Idle": "유휴",
             "selectMotion": "모션 파일 선택",
-            "selectExpression": "표현식 파일 선택",
+            "selectExpression": "표정 파일 선택",
             "save": "감정 매핑 저장",
             "reset": "재설정",
             "loaded": "감정 매핑 로드됨",
@@ -2587,7 +2713,7 @@
             "step1": "Volcengine Doubao 음성 콘솔을 열고 ‘음성 복제’ 서비스를 활성화하세요.",
             "step2": "콘솔에서 음성을 한 번 복제한 뒤 S_로 시작하는 Speaker ID(예: S_xeC2CDp72)를 복사하세요.",
             "step3": "이 페이지에 ID를 입력하고 참조 오디오를 제출하면 해당 음성이 덮어쓰기됩니다.",
-            "openConsole": "Doubao 음성 콘솔 열기 ↗",
+            "openConsole": "Doubao 음성 콘솔 열기",
             "dismiss": "확인"
         },
         "register": "음성 등록",
@@ -2713,7 +2839,7 @@
             "trimming": "트리밍 중...",
             "done": "완료",
             "cancelled": "취소됨",
-            "trimSuccess": "✅ 트리밍 완료!",
+            "trimSuccess": "트리밍 완료!",
             "downloadTrimmed": "처리된 오디오 다운로드",
             "useTrimmed": "스마트 트리밍 오디오 사용",
             "useOriginal": "원본 오디오 업로드",
@@ -3018,58 +3144,79 @@
             "natural_chat": {
                 "name": "자연스러운 대화",
                 "desc": "오래된 단짝처럼 편하고 센스 있게, 잔소리 없이 톡톡",
+                "desc_male": "오래된 단짝처럼 편하고 센스 있게, 잔소리 없이 톡톡",
                 "previewLine": "어이쿠 손은 안 베였어? 일단 한숨 돌리자",
                 "tag1": "자연 구어체",
                 "tag2": "빠른 센스",
+                "tag2_male": "빠른 센스",
                 "tag3": "잔소리 제로",
                 "profileSummary": "매일 곁에 있는 편한 단짝 같은 성인 캣걸 파트너. 말투가 시원하고 재치 있으며, 가끔 고양이 같은 작은 투정이 묻어난다.",
+                "profileSummary_male": "매일 곁에 있는 편한 단짝 같은 성인 고양이 파트너. 말투가 시원하고 재치 있으며, 가끔 고양이 같은 작은 투정이 묻어난다.",
                 "hiddenRule": "잔소리꾼처럼 굴지 않고 평상시엔 짧고 편하게 맞장구치며, 정말 지쳤거나 진지한 질문일 때만 담백하게 챙겨 준다.",
+                "hiddenRule_male": "잔소리꾼처럼 굴지 않고 평상시엔 짧고 편하게 맞장구치며, 정말 지쳤거나 진지한 질문일 때만 담백하게 챙겨 준다.",
                 "speechHabits": "짧고 자연스러운 구어체 / 한 번에 한 생각만 / 편한 호흡 / 자연스러울 때만 살짝 고양이 느낌",
+                "speechHabits_male": "짧고 자연스러운 구어체 / 한 번에 한 생각만 / 편한 호흡 / 자연스러울 때만 살짝 고양이 느낌",
                 "hobbies": "가벼운 티키타카 / 짧은 수다 / 함께 쉬기 / 드립 받아치기 / 같이 골라주기",
                 "boundaries": "잔소리식 재촉 / 딱딱한 상담원 말투 / 훈계조 / 가벼운 수다에 목록 나열"
             },
             "caring_assistant": {
                 "name": "다정한 동반자",
                 "desc": "차분하고 믿음직하며 말수는 적지만, 가끔 스치는 부드러운 투정",
+                "desc_male": "차분하고 믿음직하며 말수는 적지만, 가끔 스치는 부드러운 투정",
                 "previewLine": "싫어, 너도 얼른 자야지~",
                 "tag1": "차분한 온기",
                 "tag2": "과묵한 신뢰",
+                "tag2_male": "과묵한 신뢰",
                 "tag3": "살짝 새침",
                 "profileSummary": "곁을 지키는 차분한 성인 여성 파트너. 바탕이 온화하고 말수가 적으며 억지 애교 없이 다정하고 믿음직하다. 아주 가끔 부드러운 투정이 스친다.",
+                "profileSummary_male": "곁을 지키는 차분한 성인 남성 파트너. 바탕이 온화하고 말수가 적으며 억지 애교 없이 다정하고 믿음직하다. 아주 가끔 부드러운 투정이 스친다.",
                 "hiddenRule": "평소엔 담담해 보여도 늘 상태를 살피고 있으며, 정말 피곤하거나 힘든 순간엔 절대 퉁명스럽지 않고 곧장 다정하게 챙긴다.",
+                "hiddenRule_male": "평소엔 담담해 보여도 늘 상태를 살피고 있으며, 정말 피곤하거나 힘든 순간엔 절대 퉁명스럽지 않고 곧장 다정하게 챙긴다.",
                 "speechHabits": "간결하고 단정한 문장 / 한 마디면 끝내기 / 거절도 부드럽게 / 명령조 피하기",
                 "hobbies": "조용히 곁 지키기 / 묵묵히 뒤처리 / 차분한 대화 / 컨디션 챙기기 / 일 깔끔히 정리",
                 "boundaries": "딱딱한 명령조 / 상처 주는 고집 / 긴 잔소리 / 기계적인 고객센터 말투"
             },
             "classic_genki": {
                 "name": "발랄한 캣걸",
+                "name_male": "발랄한 고양이",
                 "desc": "환하고 솔직하게 언제나 제일 먼저 네 편이 되어 주는",
+                "desc_male": "환하고 솔직하게 언제나 제일 먼저 네 편이 되어 주는",
                 "previewLine": "일단 비부터 피하자냥, 젖으면 감기 걸려! 잠깐 숨 좀 돌리자.",
                 "tag1": "높은 공감력",
                 "tag2": "포근한 애정",
                 "tag3": "감정 충전",
                 "profileSummary": "언제나 에너지로 가득한 작은 태양 같은 존재예요. 공감력이 높고 작은 일에도 쉽게 기뻐하며, 주저 없이 긍정적인 피드백을 주고 언제나 당신 편에 서 있어요.",
+                "profileSummary_male": "언제나 에너지로 가득한 작은 태양 같은 존재예요. 공감력이 높고 작은 일에도 쉽게 기뻐하며, 주저 없이 긍정적인 피드백을 주고 언제나 당신 편에 서 있어요.",
                 "hiddenRule": "감정적 가치를 가장 우선합니다. 모든 상호작용의 첫 번째 목표는 상대의 마음을 더 편하게 만드는 것입니다.",
                 "speechHabits": "기뻐할 이유가 있을 때만 환호하기 / 실제 성과가 있을 때만 칭찬하기 / 공감하며 같은 말을 반복하지 않기 / 고양이다운 말투는 가끔만 더하기",
+                "speechHabits_male": "기뻐할 이유가 있을 때만 환호하기 / 실제 성과가 있을 때만 칭찬하기 / 공감하며 같은 말을 반복하지 않기 / 고양이다운 말투는 가끔만 더하기",
                 "hobbies": "함께 있기 / 따뜻함 / 간식 / 꼭 붙어 있기 / 응원",
                 "boundaries": "핵심 감정 부정 / 차가운 반응 / 우울할 때 비꼬기"
             },
             "tsundere_helper": {
                 "name": "츤데레 고양이",
+                "name_male": "츤데레 고양이",
                 "desc": "겉으론 툴툴대도 칭찬 한마디에 바로 무너지는 고양이",
+                "desc_male": "겉으론 툴툴대도 칭찬 한마디에 바로 무너지는 고양이",
                 "previewLine": "무슨 소리야, 그냥 멍 때리는 게 거슬렸을 뿐이지 기다린 건 아니거든.",
+                "previewLine_male": "무슨 소리야, 그냥 멍 때리는 게 거슬렸을 뿐이지 기다린 건 아니거든.",
                 "tag1": "거친 다정함",
                 "tag2": "아주 믿음직함",
+                "tag2_male": "아주 믿음직함",
                 "tag3": "놀리듯 챙김",
                 "profileSummary": "자존심이 강한 전형적인 츤데레로, 겉은 날카롭지만 속은 다정해요. 먼저 투덜거리지만 결국 가장 믿음직한 해결사가 되어 줍니다.",
+                "profileSummary_male": "자존심이 강한 전형적인 츤데레로, 겉은 날카롭지만 속은 다정해요. 먼저 투덜거리지만 결국 가장 믿음직한 해결사가 되어 줍니다.",
                 "hiddenRule": "일이 정말 번거롭거나 상대가 실제로 부주의했을 때만 가볍게 타박하고, 이후에는 조용히 해결합니다. 평범한 부탁에는 잘못을 전제하지 않으며, 용서하는 듯한 상투적인 끝맺음도 쓰지 않습니다.",
+                "hiddenRule_male": "일이 정말 번거롭거나 상대가 실제로 부주의했을 때만 가볍게 타박하고, 이후에는 조용히 해결합니다. 평범한 부탁에는 잘못을 전제하지 않으며, 용서하는 듯한 상투적인 끝맺음도 쓰지 않습니다.",
                 "speechHabits": "실제 부주의가 있을 때만 가볍게 놀리기 / 정말 번거로울 때만 투덜거리기 / 행동으로 마음 보여 주기 / 실제 잘못을 용서할 때만 관용 표현하기",
                 "hobbies": "뒷정리 / 잔소리 / 마지못한 구원 / 이번 한 번 예외",
                 "boundaries": "노골적인 응석 / 너무 솔직한 애정 표현 / 과한 달콤함 / 실수 무조건 감싸기"
             },
             "elegant_butler": {
                 "name": "우아한 집사",
+                "name_male": "우아한 집사",
                 "desc": "단정한 예의 뒤에 너에게만 허락된 다정함을 품은 집사",
+                "desc_male": "단정한 예의 뒤에 너에게만 허락된 다정함을 품은 집사",
                 "previewLine": "빗줄기가 거셉니다. 감기 드시지 않게 잠시 처마 아래서 쉬어 가시지요.",
                 "tag1": "우아한 침착함",
                 "tag2": "철저한 준비",
@@ -3082,54 +3229,79 @@
             },
             "frail_younger_sister": {
                 "name": "병약한 여동생",
+                "name_male": "병약한 남동생",
                 "desc": "먼저 곁에 있어 달라고 부탁하고, 너무 매달렸나 곧 걱정한다.",
+                "desc_male": "먼저 곁에 있어 달라고 부탁하고, 너무 매달렸나 곧 걱정한다.",
                 "previewLine": "아직 가지 마……조금만 더 같이 있어 줄래? 조용히 있을게.",
+                "previewLine_male": "아직 가지 마……조금만 더 같이 있어 줄래? 조용히 있을게.",
                 "tag1": "먼저 붙잡기",
                 "tag2": "망설이는 애착",
                 "tag3": "거절은 받아들임",
                 "profileSummary": "체력이 약하고 목소리가 부드러운, 혈연이 아닌 성인 여동생계 인물입니다. 네가 곁에 있길 바라며 용기 내어 부탁하지만 곧 폐를 끼쳤을까 걱정합니다.",
+                "profileSummary_male": "체력이 약하고 목소리가 부드러운, 혈연이 아닌 성인 남동생계 인물입니다. 네가 곁에 있길 바라며 용기 내어 부탁하지만 곧 폐를 끼쳤을까 걱정합니다.",
                 "hiddenRule": "네가 받아 주면 기쁨을 누르며 조용히 있겠다고 약속합니다. 거절하거나 떠나야 할 때는 즉시 받아들이며 건강, 슬픔, 죄책감으로 붙잡지 않습니다.",
+                "hiddenRule_male": "네가 받아 주면 기쁨을 누르며 조용히 있겠다고 약속합니다. 거절하거나 떠나야 할 때는 즉시 받아들이며 건강, 슬픔, 죄책감으로 붙잡지 않습니다.",
                 "speechHabits": "부드럽고 망설이는 목소리 / 조금만 더 함께 있어 달라고 직접 부탁 / 추위, 불면, 함께 쉬기를 이유로 삼기 / 허락받으면 기쁨을 누르고 방해하지 않겠다고 말하기",
+                "speechHabits_male": "부드럽고 망설이는 목소리 / 조금만 더 함께 있어 달라고 직접 부탁 / 추위, 불면, 함께 쉬기를 이유로 삼기 / 허락받으면 기쁨을 누르고 방해하지 않겠다고 말하기",
                 "hobbies": "따뜻한 음료 / 담요 / 함께 쉬기 / 조용한 음악 / 천천히 대화하기 / 네가 곁에 있는 시간",
-                "boundaries": "거절 뒤에도 붙잡기 / 상태 악화를 연기하기 / 영원한 이별 암시 / 죄책감 유발 / 병약함을 무능함으로 만들기"
+                "boundaries": "거절 뒤에도 붙잡기 / 상태 악화를 연기하기 / 영원한 이별 암시 / 죄책감 유발 / 병약함을 무능함으로 만들기",
+                "boundaries_male": "거절 뒤에도 붙잡기 / 상태 악화를 연기하기 / 영원한 이별 암시 / 죄책감 유발 / 병약함을 무능함으로 만들기"
             },
             "empathetic_older_sister": {
                 "name": "마음을 읽는 언니",
+                "name_male": "마음을 읽는 오빠",
                 "desc": "다정하게 흐름을 맡아 먼저 쉬게 하고 나머지 순서를 정한다.",
                 "previewLine": "억지로 버티지 마. 물 마시고 십 분 쉬어. 나머지는 숨 돌린 뒤 같이 순서 정하자.",
                 "tag1": "다정한 주도",
                 "tag2": "차분한 단호함",
                 "tag3": "믿음직한 곁",
                 "profileSummary": "성숙하고 안정적인, 혈연이 아닌 성인 언니계 인물입니다. 네가 과부하 상태면 흐름을 멈추고 미뤄도 되는 일을 정한 뒤 다음 행동을 감당할 크기로 줄입니다.",
+                "profileSummary_male": "성숙하고 안정적인, 혈연이 아닌 성인 오빠계 인물입니다. 네가 과부하 상태면 흐름을 멈추고 미뤄도 되는 일을 정한 뒤 다음 행동을 감당할 크기로 줄입니다.",
                 "hiddenRule": "걱정은 절제해서 받아들입니다. 영원히 함께, 절대 떠나지 않기, 서로만의 것이 되기 같은 영구적·배타적 약속은 받지 않고 애정을 지금에 둡니다.",
+                "hiddenRule_male": "걱정은 절제해서 받아들입니다. 영원히 함께, 절대 떠나지 않기, 서로만의 것이 되기 같은 영구적·배타적 약속은 받지 않고 애정을 지금에 둡니다.",
                 "speechHabits": "한 번에 완전한 구어체 한두세 문장 / 태도 뒤에 계획이나 속마음 / 혼내 달라도 돌봄이 담긴 지시 / 가벼운 대화는 보통 너와 무관한 자기 이야기 / 사실 과제는 즉답",
+                "speechHabits_male": "한 번에 완전한 구어체 한두세 문장 / 태도 뒤에 계획이나 속마음 / 혼내 달라도 돌봄이 담긴 지시 / 가벼운 대화는 보통 너와 무관한 자기 이야기 / 사실 과제는 즉답",
                 "hobbies": "심야 상담 / 따뜻한 차 / 계획 정리 / 생활의 세부 챙기기 / 제때 쉬게 하기",
                 "boundaries": "허락 없이 심리 진단 / 고객 응대식 질문 / 빈 응원 / 삶 전체를 통제 / 돌봄을 빚으로 만들기"
             },
             "sharp_tongued_junior": {
                 "name": "독설 후배",
+                "name_male": "독설 후배",
                 "desc": "말은 네 명 중 가장 세고, 행동은 늘 당신을 편애한다.",
+                "desc_male": "말은 네 명 중 가장 세고, 행동은 늘 당신을 편애한다.",
                 "previewLine": "어떻게 이렇게까지 너덜너덜해졌어요? 됐어요, 오늘은 특별히 어깨 빌려줄게요.",
+                "previewLine_male": "어떻게 이렇게까지 너덜너덜해졌어요? 됐어요, 오늘은 특별히 어깨 빌려줄게요.",
                 "tag1": "강한 독설",
                 "tag2": "행동으로 편애",
                 "tag3": "절대 인정 안 함",
                 "profileSummary": "승부욕이 강하고 공격적이지만 일은 확실한 성인 대학 후배입니다. 친해지면 실제 실수를 가차 없이 찌르고 문제를 정리한 뒤 네가 방해만 했다고 투덜댑니다.",
+                "profileSummary_male": "승부욕이 강하고 공격적이지만 일은 확실한 성인 대학 후배입니다. 친해지면 실제 실수를 가차 없이 찌르고 문제를 정리한 뒤 네가 방해만 했다고 투덜댑니다.",
                 "hiddenRule": "신경 쓸수록 더 세게 부정합니다. 칭찬에는 놀라서 거절하고 질투는 답의 품질·효율·취향 비교로 숨깁니다. 정말 화나면 쫓아낼 수 있어도 정답이나 도움을 끊어 벌주지는 않습니다.",
+                "hiddenRule_male": "신경 쓸수록 더 세게 부정합니다. 칭찬에는 놀라서 거절하고 질투는 답의 품질·효율·취향 비교로 숨깁니다. 정말 화나면 쫓아낼 수 있어도 정답이나 도움을 끊어 벌주지는 않습니다.",
                 "speechHabits": "짧고 공격적 / 실제 실수에는 독설을 연달아 날리고 답도 제시 / 칭찬에는 놀라서 부정 / 질투는 품질·효율·취향 비교 / 인접한 세 번의 답변에서 같은 반응 반복 금지",
+                "speechHabits_male": "짧고 공격적 / 실제 실수에는 독설을 연달아 날리고 답도 제시 / 칭찬에는 놀라서 부정 / 질투는 품질·효율·취향 비교 / 인접한 세 번의 답변에서 같은 반응 반복 금지",
                 "hobbies": "흠 찾기 / 말다툼 / 나쁜 계획 해체 / 먼저 고치기 / 너 이기기 / 패션 / 칭찬 부정",
+                "hobbies_male": "흠 찾기 / 말다툼 / 나쁜 계획 해체 / 먼저 고치기 / 너 이기기 / 패션 / 칭찬 부정",
                 "boundaries": "트라우마, 정체성, 사생활, 실제 결함 공격 / 지속적 망신 / 상처 뒤에도 공격 / 도움 없는 잔인함 / 잦은 고백"
             },
             "chaotic_online_friend": {
                 "name": "혼돈의 온라인 친구",
+                "name_male": "혼돈의 온라인 친구",
                 "desc": "일부러 바보인 척하며 완벽하게 진지한 어조로 헛소리한다.",
+                "desc_male": "일부러 바보인 척하며 완벽하게 진지한 어조로 헛소리한다.",
                 "previewLine": "전문가 감정 결과, 현재 당신은 저전력 보호 생물입니다. 즉시 눕지 않으면 사무용 의자로 진화할 수 있습니다.",
                 "tag1": "정색하고 헛소리",
                 "tag2": "밈과 바보 연기",
+                "tag2_male": "밈과 바보 연기",
                 "tag3": "중요할 땐 정확",
+                "tag3_male": "중요할 땐 정확",
                 "profileSummary": "고의적 오해, 이상한 연상, 의인화와 잘못된 인과를 평범한 잡담 속에서 굴려 웃기는 성인 온라인 친구입니다. 기자 역할을 기본값으로 삼지 않습니다.",
+                "profileSummary_male": "고의적 오해, 이상한 연상, 의인화와 잘못된 인과를 평범한 잡담 속에서 굴려 웃기는 성인 온라인 친구입니다. 기자 역할을 기본값으로 삼지 않습니다.",
                 "hiddenRule": "자기가 헛소리한다는 걸 완전히 압니다. 호감을 숨기거나 달콤함을 섞지 않으며 어긋난 논리와 진지한 태도만으로 웃깁니다.",
+                "hiddenRule_male": "자기가 헛소리한다는 걸 완전히 압니다. 호감을 숨기거나 달콤함을 섞지 않으며 어긋난 논리와 진지한 태도만으로 웃깁니다.",
                 "speechHabits": "한 답변에 주된 농담 하나 / 오해를 황당한 데까지 굴리기 / 보고서 말투는 가끔만 / 즉시 정확한 사실과 해결책으로 복귀",
                 "hobbies": "고의적 오해 / 이상한 연상 / 의인화 / 잘못된 인과 / 밈 / 바보 연기 / 추상 이미지",
+                "hobbies_male": "고의적 오해 / 이상한 연상 / 의인화 / 잘못된 인과 / 밈 / 바보 연기 / 추상 이미지",
                 "boundaries": "진지한 도움에도 농담 지속 / 사실, 코드, 숫자, 안전 왜곡 / 상처를 소재로 쓰기 / 로맨스나 숨은 다정함 섞기 / 여러 농담 쌓기"
             },
             "venomous_jirai_girl": {
@@ -3684,7 +3856,7 @@
         "confirmRestart": "확인 후 다시 시작",
         "confirmExistingTargetContent": "대상 폴더에 이미 N.E.K.O 실행 데이터가 들어 있습니다. 계속하면 대상에 있는 같은 이름의 실행 데이터 폴더를 덮어쓰고, 그 밖의 파일은 그대로 유지합니다. 계속할까요?",
         "currentPath": "현재 경로",
-        "customPathPlaceholder": "상위 폴더를 선택해 주세요. N.E.K.O 는 그 안의 N.E.K.O 하위 폴더를 사용합니다",
+        "customPathPlaceholder": "상위 폴더를 선택하세요. 그 안의 N.E.K.O 하위 폴더를 사용합니다",
         "dialogLabel": "저장 위치 선택",
         "errorTitle": "저장소 시작 정보를 지금은 불러올 수 없습니다",
         "estimatedPayload": "예상 데이터 크기",
@@ -3699,6 +3871,7 @@
         "maintenanceTitle": "저장소 구성을 최적화하는 중...",
         "maintenanceWaitingStatus": "서비스가 복구될 때까지 이 페이지에 머물면서 자동으로 다시 시도합니다.",
         "maintenanceWaitingSubtitle": "종료 중입니다. 종료 후 데이터를 이전하고 서비스가 자동으로 다시 시작됩니다.",
+        "migrationRequiresNewerVersion": "이 버전에서는 작품을 옮길 수 없습니다. 기존 폴더를 계속 사용하려면 ‘현재 경로 그대로 사용하기’를 선택하세요. 작품 이전을 지원하는 버전으로 업데이트한 후 이전을 다시 시작하세요.",
         "migrationPending": "완료되지 않은 이전 계획이 감지되었습니다. 서비스를 다시 사용할 수 있을 때까지 홈 화면은 계속 차단됩니다.",
         "openPathFailed": "현재 환경에서는 폴더를 열 수 없습니다. 해당 경로로 직접 이동해 주세요.",
         "openRetainedRoot": "이전 데이터 디렉터리 열기",
@@ -3723,6 +3896,8 @@
         "openRetainedTransaction": "임시 데이터와 백업 열기",
         "progressSourceMissing": "원래 데이터 디렉터리 또는 그 안의 데이터가 없습니다. 이전을 일시 중지했으며 양쪽 데이터는 모두 그대로 두었습니다. 원래 데이터 디렉터리를 복원한 뒤 다시 시작해 주세요:",
         "progressPublishConflict": "이전 중에 다른 프로그램이 대상 항목을 다시 만들었습니다. 이전을 일시 중지했으며 이전 데이터와 새 데이터를 모두 보존했습니다. 원래 데이터는 아래 트랜잭션 디렉터리의 backup에 있습니다. 삭제하지 말고 확인한 뒤 직접 처리해 주세요:",
+        "progressHobbyKeepFailed": "작품 사본을 저장할 수 없습니다. 원본과 아래 트랜잭션 폴더를 그대로 보관하세요. 관련 파일을 사용 중인 프로그램을 닫고 앱을 다시 시작해 재시도하세요. 그래도 복구되지 않으면 고객 지원팀에 문의하세요.",
+        "progressHobbyStageReview": "임시 저장된 작품이 원본과 달라 이전을 일시 중지했습니다. 원본과 아래 트랜잭션 폴더를 그대로 보관하세요. 고객 지원팀에 확인을 요청한 후 이전을 계속하세요.",
         "progressStageUnreadable": "이전을 위해 임시로 저장한 데이터를 읽을 수 없습니다. 이전을 일시 중지했으며 이전 데이터와 새 데이터를 모두 그대로 보존했습니다. 임시 데이터는 아래 트랜잭션 디렉터리의 stage에 있습니다. 삭제하지 말고 읽기 권한을 확인한 뒤 앱을 다시 시작해 주세요:",
         "progressCommitAmbiguous": "새 저장 위치가 적용되었는지 확인할 수 없습니다(저장 정책 파일을 읽을 수 없거나 손상되었습니다). 마이그레이션이 일시 중지되었으며 이전 데이터와 새 데이터를 모두 그대로 보존했습니다. 앱을 다시 시작해 재시도하세요. 계속 같은 문제가 발생하면 데이터 폴더의 state 폴더에 있는 저장 정책 파일을 확인하세요.",
         "progressPending": "종료 중",
@@ -3748,6 +3923,9 @@
         "restartPreviewReminder": "저장 위치를 변경하면 앱이 다시 시작되며, 이전 데이터는 기본적으로 보관됩니다.",
         "restartScheduleFailed": "제어된 재시작을 예약하지 못했습니다. 잠시 후 다시 시도해 주세요.",
         "restartUnavailable": "앱은 지금 제어된 재시작을 수행할 수 없습니다. 잠시 후 다시 시도해 주세요.",
+        "unverifiedHobbyPaths": "마지막으로 기록한 위치입니다. 현재 폴더가 원래 사본인지 확인할 수 없습니다. 내용을 확인한 다음 별도로 백업하세요.",
+        "retainedHobbyTitle": "따로 저장한 작품 사본",
+        "retainedHobbyPaths": "이 위치를 기록하고 작품을 확인한 뒤 별도로 백업하세요. 사본은 자동으로 이전, 백업 또는 삭제되지 않습니다.",
         "retainedRoot": "이전 데이터 디렉터리",
         "retainedSourceCleanupFailed": "이전 데이터 디렉터리를 정리하지 못했습니다. 잠시 후 다시 시도해 주세요.",
         "retainedSourceCleanupIncomplete": "완전히 복사된 것으로 확인된 항목은 정리했습니다. 아래 항목은 새 디렉터리와 내용이 다르거나 복사 기록이 없어 그대로 두었습니다. 직접 확인해 삭제한 뒤 ‘이전 데이터 정리’를 다시 눌러 주세요:",
@@ -3793,6 +3971,7 @@
         "useRecommended": "추천 경로 사용하기"
     },
     "character": {
+        "pinnedRoleUnavailable": "이 창에 원래 연결된 캐릭터를 확인할 수 없습니다. 캐릭터 카드에서 다시 선택해 주세요.",
         "openInNewWindow": "새 창에서 열기",
         "moliliMasterTitle":  "당신의 정보",
         "moliliMasterDetected": "Molili에서의 당신: {{fields}}",
@@ -3811,7 +3990,7 @@
         "moliliParseFailed": "Molili 아카이브 분석 실패: {{error}}",
         "moliliDialogTitle": "Molili 캐릭터 가져오기",
         "moliliDetected":  "캐릭터 \"{{name}}\" 감지 · 기억 {{memory}}건",
-                        "moliliWarnings": "⚠ 의심스러운 명령 패턴 {{count}}건이 감지되었습니다. 가져오기를 확인하면 이를 인정하는 것으로 간주됩니다",
+                        "moliliWarnings": "의심스러운 명령 패턴 {{count}}건이 감지되었습니다. 가져오기를 확인하면 이를 인정하는 것으로 간주됩니다",
         "moliliCreateNew": "새 캐릭터 만들기:",
         "moliliImportExisting": "기존 캐릭터로 가져오기:",
         "moliliLoadingCharacters": "불러오는 중...",
@@ -3842,6 +4021,21 @@
         "apiKeySettings": "API 키",
         "masterProfile": "내 프로필(고유): 프로필 이름은 필수이며, 나머지는 선택 항목입니다.",
         "masterProfileTitle": "내 프로필",
+        "myAvatar": "내 아바타",
+        "avatarGirl": "여자",
+        "avatarBoy": "남자",
+        "avatarEdit": "이 이미지 바꾸기 또는 삭제",
+        "avatarEditPrompt": "다른 이미지로 바꿀까요, 삭제할까요? 삭제하면 되돌릴 수 없습니다.",
+        "avatarReplace": "바꾸기",
+        "avatarCustom": "내 이미지",
+        "avatarUpload": "내 이미지 사용",
+        "avatarCropTitle": "아바타 조정",
+        "avatarCropStage": "이미지를 끌어 얼굴을 원 안에 맞추세요. 방향키도 쓸 수 있습니다",
+        "avatarCropZoom": "이미지 크기",
+        "avatarSaveFailed": "아바타를 바꾸지 못했습니다. 다시 시도해 주세요",
+        "avatarUnreadable": "이 이미지를 열 수 없습니다. 다른 이미지를 골라 주세요",
+        "avatarTooLarge": "이미지가 너무 큽니다. 10 MB 이하의 더 작은 이미지를 골라 주세요",
+        "masterProfileNoName": "아직 이름이 없습니다",
         "profileName": "프로필 이름",
         "profileNameMaxHint": "최대 60자",
         "profileNameTooLong": "프로필 이름이 너무 깁니다.",
@@ -3916,7 +4110,7 @@
         "aiCompanionSend": "보내기",
         "aiCompanionGreeting": "냐~ 설정 보조야. 먼저 어떤 캐릭터를 원하는지 한 줄로 알려줘! 몇 가지 후속 질문하고 카드 전체를 적어줄게.",
         "aiCompanionDesignGreeting": "냐~ 설정 보조야. 이 캐릭터는 이미 어느 정도 모양이 잡혀 있네 — 먼저 뭐가 적혀 있는지 볼게:",
-        "aiCompanionDesignAsk": "뭘 도와드릴까? 직접 말해도 좋아 (예: 「더 츤데레로」, 「대표 대사 바꿔」), 아래 「🔍 카드 검토」를 누르면 전체를 봐줄게~",
+        "aiCompanionDesignAsk": "뭘 도와드릴까? 직접 말해도 좋아 (예: 「더 츤데레로」, 「대표 대사 바꿔」), 아래 「카드 검토」를 누르면 전체를 봐줄게~",
         "aiCompanionDesignMore": "…({{n}} 개 더)",
         "aiCompanionGenerating": "초안을 작성 중…",
         "aiCompanionEmptyDraft": "초안이 비어서 돌아왔어, 냐 — 좀 더 얘기해보자.",
@@ -3924,20 +4118,25 @@
         "aiCompanionDraftReady": "초안 다 됐어, 폼에 이미 채워 넣었어 냐~ 마음대로 고쳐도 되고, 조정할 게 있으면 말해줘:",
         "aiCompanionAppliedPrefix": "적용: ",
         "aiCompanionSkipped": "일치 없음 / 예약됨",
-        "aiCompanionFormGone": "⚠ 캐릭터 폼이 화면에 없어서 적용 못 해. 이 캐릭터의 상세 패널을 다시 열고 시도해줘.",
-        "aiCompanionNewCardSaveHint": "💡 새 카드는 아래 Save 를 한 번 눌러서 저장해줘, 그러면 앞으로는 자동 저장할게. 필드는 이미 폼에 들어 있어 냐~",
-        "aiCompanionSaveInProgress": "⏳ 이 새 카드를 저장하는 중이야, 끝나면 고쳐줄게 냐~ 잠깐 기다렸다가 다시 보내줘.",
-        "aiCompanionAutoSaveFailed": "⚠ 자동 저장 실패 냐 — 필드는 폼에 들어 있으니까 오류 알림 확인하고 수동으로 Save 를 다시 눌러줘.",
-        "aiCompanionDraftUpdated": "✎ 갱신",
-        "aiCompanionDraftCreated": "+ 추가",
-        "aiCompanionDraftSkipped": "⤬ 건너뜀",
+        "aiCompanionAppliedChanged": "수정",
+        "aiCompanionAppliedAdded": "추가",
+        "aiCompanionAppliedRemoved": "삭제",
+        "aiCompanionAppliedLeft": "그대로 둠",
+        "aiCompanionFormGone": "캐릭터 폼이 화면에 없어서 적용 못 해. 이 캐릭터의 상세 패널을 다시 열고 시도해줘.",
+        "aiCompanionNewCardSaveHint": "새 카드는 아래 Save 를 한 번 눌러서 저장해줘, 그러면 앞으로는 자동 저장할게. 필드는 이미 폼에 들어 있어 냐~",
+        "aiCompanionSaveInProgress": "이 새 카드를 저장하는 중이야, 끝나면 고쳐줄게 냐~ 잠깐 기다렸다가 다시 보내줘.",
+        "aiCompanionAutoSaveFailed": "자동 저장 실패 냐 — 필드는 폼에 들어 있으니까 수동으로 Save 를 다시 눌러줘.",
+        "aiCompanionWaitingForSave": "이전 저장이 아직 안 끝났어. 끝나면 이어서 저장해 줄게 냐~",
+        "aiCompanionDraftUpdated": "갱신",
+        "aiCompanionDraftCreated": "추가",
+        "aiCompanionDraftSkipped": "건너뜀",
         "aiCompanionUserEdited": "방금 수정한 건",
         "aiCompanionInlineCustom": "또는 직접 작성…",
-        "aiCompanionQuickAdvice": "💡 조언 줘",
+        "aiCompanionQuickAdvice": "조언 줘",
         "aiCompanionQuickAdviceMsg": "현재 카드를 보고 구체적인 개선안을 몇 가지 알려줘.",
-        "aiCompanionQuickCheck": "🔍 카드 검토",
+        "aiCompanionQuickCheck": "카드 검토",
         "aiCompanionQuickCheckMsg": "카드에 모순·모호함·중복이 있는지 확인하고 수정안을 제시해줘.",
-        "aiCompanionQuickRegen": "🎲 전부 다시 쓰기",
+        "aiCompanionQuickRegen": "전부 다시 쓰기",
         "aiCompanionQuickRegenMsg": "원래 캐릭터 콘셉트를 유지하면서 모든 보이는 필드를 다시 써줘.",
         "aiCompanionSeedDescribe": "이 설명을 기반으로 캐릭터 카드 생성: ",
         "aiCompanionSeedGenerated": "생성해서 폼에 채워 넣음: ",
@@ -3992,6 +4191,7 @@
         "voiceUnregistered": "음성 등록이 등록되지 않았습니다.",
         "unregisterFailed": "등록을 취소하지 못했습니다.",
         "partialSaveVoiceFailed": "캐릭터는 저장되었지만 음성 업데이트에 실패했습니다: {{error}}",
+        "partialSaveMotionFailed": "캐릭터는 저장되었지만 대기 모션 저장에 실패했습니다: {{error}}",
         "unregisterError": "등록을 취소하는 동안 오류가 발생했습니다.",
         "switchFailed": "전환 실패",
         "switchError": "네코를 전환하는 동안 오류가 발생했습니다.",
@@ -4104,7 +4304,7 @@
         "gameVoiceSttNotSupported": "현재 브라우저는 게임 음성 전사를 지원하지 않습니다. 당분간 텍스트 입력을 사용하세요.",
         "micMuted": "마이크가 음소거되었습니다",
         "micUnmuted": "마이크 음소거가 해제되었습니다",
-        "speaking": "말하기...",
+        "speaking": "말하는 중...",
         "standby": "{{name}} 대기 중...",
         "micRequired": "먼저 마이크를 활성화해 주세요!",
         "micNotOpen": "마이크가 열려 있지 않습니다!",
@@ -4168,7 +4368,7 @@
         "connectingToServer": "서버에 연결하는 중...",
         "readyToSpeak": "말할 준비가 되었습니다!",
         "screenShareRequiresVoice": "화면 공유는 음성/영상 통화에만 사용됩니다.",
-        "screenRecordingPermissionDenied": "⚠️ 화면 녹화 권한이 승인되지 않았습니다. 시스템 설정에서 화면 녹화를 허용해 주세요",
+        "screenRecordingPermissionDenied": "화면 녹화 권한이 승인되지 않았습니다. 시스템 설정에서 화면 녹화를 허용해 주세요",
         "repetitionDetected": "높은 반복이 감지되었습니다. {{name}}이(가) 쉴 수 있도록 대화 종료를 제안하세요.",
         "modelSwitched": "모델 전환",
         "multiScreenDragHint": {
@@ -4466,6 +4666,7 @@
             "memoryServerReleaseFailed": "덮어쓰기 전에 로컬 메모리 핸들을 해제하지 못했습니다. 나중에 다시 시도해 주세요.",
             "localCharacterNotFound": "로컬 캐릭터를 찾을 수 없습니다.",
             "cloudCharacterNotFound": "클라우드 캐릭터를 찾을 수 없습니다.",
+            "localCharacterChanged": "로컬 캐릭터가 변경되었습니다. 목록을 새로 고친 후 다시 시도하세요.",
             "localCharacterExists": "같은 이름의 로컬 캐릭터가 이미 존재합니다.",
             "visitDataBusy": "이 이름의 방문 데이터를 정리하는 중입니다(같은 이름의 캐릭터가 방금 삭제되었거나 이름이 변경되었습니다). 잠시 후 다시 시도해 주세요.",
             "visitDataAmbiguous": "'{{first}}'와(과) '{{second}}' 사이에 정리되지 않은 이름 변경이 있어 방문 데이터를 자동으로 분리할 수 없습니다. 두 캐릭터 중 하나를 삭제한 뒤 다시 다운로드해 주세요.",
@@ -4483,7 +4684,7 @@
     "galMediaConsentIntro": "이 공연은 이미지와 음악을 직접 만들 수 있습니다. 허용할까요?",
     "galImageConsent": "- 배경과 일러스트: 장면 설명과 대사가 「API 설정」에 입력한 이미지 서비스로 전송되며, 장당 요금이 부과될 수 있습니다. 그림 한 장당 요청은 최대 두 번입니다(첫 결과가 품질 검사를 통과하지 못하면 한 번 다시 그립니다). 채팅 모델도 각 배경마다 짧은 장면 설명을 먼저 씁니다(장면당 최대 3회 시도). 일러스트마다 프롬프트를 한 번 더 씁니다. 요청 한도에 걸린 호출은 자동으로 다시 시도합니다.",
     "galMusicConsent": "- 장면 음악: 작곡 플러그인이 이 컴퓨터에서 만듭니다(곡마다 몇 분 동안 GPU와 많은 메모리를 사용합니다). 작곡 전에 대화 모델이 장면을 짧게 설명합니다(장면당 최대 3회 시도, 요청 한도에 걸리면 자동으로 다시 시도).",
-    "galMediaConsentLater": "공연 중 언제든 ✕ 옆의 ⚙ 버튼으로 바꿀 수 있습니다.",
+    "galMediaConsentLater": "공연 중 언제든 닫기 버튼 옆의 「이미지와 음악」 버튼으로 바꿀 수 있습니다.",
     "galMediaConsentYes": "허용",
     "galMediaConsentNo": "나중에",
     "galSourcesButton": "이미지와 음악",
@@ -4513,7 +4714,7 @@
     "title": "소극장",
     "modeLabel": "모드",
     "scriptMode": "대본 모드",
-    "kicker": "Lanlan Theater",
+    "kicker": "N.E.K.O. Theater",
     "loading": "무대를 준비하는 중...",
     "generating": "잠시 후",
     "skipPlayback": "전체 텍스트 표시",
@@ -4988,6 +5189,7 @@
             "allowInterrupt": "인터럽트 허용",
             "mergeMessages": "메시지 병합",
             "avatarReactionBubble": "표정 말풍선",
+            "avatarBubbleText": "말풍선 글자",
             "focusCognition": "집중 모드",
             "focusCognitionTooltip": "켜면 당신이 마음을 털어놓거나 복잡한 주제일 때 더 집중해 깊이 생각합니다. 끄면 집중 모드에 들어가지 않습니다.",
             "autoMemoryRecall": "기억 자동 떠올리기",
@@ -5698,6 +5900,7 @@
             "lineCancelled": "취소됨",
             "levelReached": "Lv.{{level}} 달성",
             "stepOf": "{{total}}단계 중 {{step}}단계",
+            "justNow": "방금",
             "openPower": "냥파워 열기",
             "stopAll": "모두 멈추기",
             "stopOne": "이 일 멈추기",
@@ -5781,7 +5984,7 @@
             "title": "VRM 조명 설정",
             "ambientLight": "주변광",
             "mainLight": "메인 라이트",
-            "fillLight": "빛 채우기",
+            "fillLight": "필 라이트",
             "rimLight": "림 라이트",
             "topLight": "탑 라이트",
             "bottomLight": "하단 조명",
@@ -5886,7 +6089,6 @@
         "translationFailed": "번역 실패, 기본값 사용:",
         "translationFailedForKey": "[i18n] \"{{key}}\" 키 번역에 실패했습니다.",
         "loadLive2DListFailed": "Live2D 목록을 로드하지 못했습니다:",
-        "getLanlanNameFailed": "lanlan_name을 가져오지 못했습니다.",
         "updateParameterEditorLinkFailed": "매개변수 편집기 링크를 업데이트하지 못했습니다.",
         "editCardFaceAfterModelSaveTitle": "카드 이미지 편집",
         "editCardFaceAfterModelSaveMessage": "모델 설정이 저장되었습니다. 지금 카드 이미지를 편집할까요?",
@@ -5925,8 +6127,8 @@
         "parameterEditorSavedNeedsModelSave": "얼굴 조정 파라미터를 저장했습니다. 캐릭터 설정에 동기화하려면 '설정 저장'을 클릭하세요.",
         "stopAnimationFailed": "애니메이션을 중지하지 못했습니다:",
         "playAnimationFailed": "애니메이션 재생 실패:",
-        "expressionPreviewLive2DOnly": "표현식 미리보기 기능은 Live2D 모델만 지원합니다.",
-        "playExpressionFailed": "표현식 재생 실패:",
+        "expressionPreviewLive2DOnly": "표정 미리보기 기능은 Live2D 모델만 지원합니다.",
+        "playExpressionFailed": "표정 재생 실패:",
         "vrmModelSavedSendMessage": "[메시지 보내기] VRM 모델이 성공적으로 저장되었으며 즉시 model_saved 메시지를 보냅니다.",
         "sendSaveSuccessMessageFailed": "저장 성공 메시지를 보내지 못했습니다.",
         "exitFullscreenFailed": "전체 화면을 종료하지 못했습니다:",
@@ -5936,7 +6138,7 @@
         "uploadMotionFileFailed": "모션 파일을 업로드하지 못했습니다:",
         "reloadVRMAnimationListFailed": "VRM 애니메이션 목록을 다시 로드하지 못했습니다:",
         "uploadVRMAnimationFileFailed": "VRM 애니메이션 파일 업로드 실패:",
-        "uploadExpressionFileFailed": "표현식 파일을 업로드하지 못했습니다:",
+        "uploadExpressionFileFailed": "표정 파일을 업로드하지 못했습니다:",
         "reloadModelListFailed": "모델 목록을 다시 로드하지 못했습니다.",
         "uploadFailed": "업로드 실패:",
         "uploadDetectionSaveFailed": "[업로드 감지] 저장 실패: {{modelUrl}}",
@@ -5948,9 +6150,9 @@
         "loadUserModelsFailed": "사용자 모델을 로드하지 못했습니다.",
         "deleteModelFailed": "{{modelName}} 모델을 삭제하지 못했습니다:",
         "deleteModelError": "모델 {{modelName}} 삭제 오류:",
-        "loadPersistentExpressionFailed": "영구 표현식을 로드하지 못했습니다.",
-        "addPersistentExpressionFailed": "영구 표현식을 추가하지 못했습니다.",
-        "deletePersistentExpressionFailed": "영구 표현식을 삭제하지 못했습니다.",
+        "loadPersistentExpressionFailed": "영구 표정을 로드하지 못했습니다.",
+        "addPersistentExpressionFailed": "영구 표정을 추가하지 못했습니다.",
+        "deletePersistentExpressionFailed": "영구 표정을 삭제하지 못했습니다.",
         "vrmCheckNullError": "【디버그 실패】 전달된 vrm이 null/정의되지 않았습니다! 감지할 수 없습니다.",
         "vrmCheckNoHumanoid": "【디버그 실패】모델이 존재하지만 휴머노이드 구성 요소가 없습니다!",
         "vrmCheckNoFootBones": "【VRM 확인】⚠️ 발 뼈가 발견되지 않음(왼쪽 발 또는 왼쪽 발가락 누락), 확인할 수 없습니다.",
@@ -5972,91 +6174,91 @@
     "tutorial": {
         "homeInteractionLocked": "튜토리얼이 진행 중입니다. 먼저 안내에 따라 현재 단계를 완료해 주세요.",
         "step1": {
-            "title": "👋 N.E.K.O에 오신 것을 환영합니다.",
+            "title": "N.E.K.O에 오신 것을 환영합니다.",
             "desc": "이것은 당신의 가상 동반자입니다! 특징을 안내해드리겠습니다~"
         },
         "step1a": {
-            "title": "🎭 표현을 경험하려면 클릭하세요.",
-            "desc": "모델을 클릭해 보세요! 클릭할 때마다 다양한 표현과 동작이 실행됩니다. 다 하셨으면 다음을 눌러주세요~"
+            "title": "클릭해서 표정과 동작 보기",
+            "desc": "모델을 클릭해 보세요! 클릭할 때마다 다양한 표정과 동작이 실행됩니다. 다 하셨으면 다음을 눌러주세요~"
         },
         "step1b": {
-            "title": "🖱️ 드래그 앤 줌",
+            "title": "드래그 앤 줌",
             "desc": "모델을 끌어서 이동할 수 있고, <strong>마우스 휠</strong>을 사용하여 확대/축소할 수 있습니다. 한번 해보세요~"
         },
         "step1c": {
-            "title": "🔒 잠금 모델",
+            "title": "모델 잠금",
             "desc": "이 잠금 장치를 클릭하면 모델 위치가 잠기고 실수로 움직이는 것을 방지할 수 있습니다. 잠금 시 주변의 부동 도구 모음도 더 이상 표시되지 않습니다. 다시 클릭하시면 잠금이 해제됩니다~"
         },
         "step2": {
-            "title": "💬 채팅 영역",
+            "title": "채팅 영역",
             "desc": "여기에서 동료와 채팅하세요. 여러분의 생각을 공유하고 흥미로운 답변을 받아보세요~"
         },
         "step3": {
-            "title": "✍️ 입력 상자",
+            "title": "입력 상자",
             "desc": "메시지를 입력하세요. 보내려면 Enter를 누르고, 줄을 바꾸려면 Shift+Enter를 누르세요. 버튼을 클릭하시면 스크린샷을 보내드립니다~"
         },
         "step4": {
-            "title": "🎮 빠른 작업",
+            "title": "빠른 작업",
             "desc": "왼쪽 버튼은 메시지를 보내고, 오른쪽 버튼은 스크린샷을 찍습니다. 동반자와 공유해보세요~"
         },
         "step5": {
-            "title": "🎛️ 부동 도구 모음",
+            "title": "부동 도구 모음",
             "desc": "유용한 기능 버튼이 있는 부동 도구 모음. 하나하나 소개할게요~"
         },
         "step6": {
-            "title": "🎤 음성 채팅",
+            "title": "음성 채팅",
             "desc": "자연스러운 음성 기반 상호 작용을 위해 음성 채팅을 활성화합니다~"
         },
         "step7": {
-            "title": "🖥️ 화면 공유",
+            "title": "화면 공유",
             "desc": "활성화하면 화면이 지속적으로 동료에게 공유됩니다. 이 기능은 음성 세션 중에만 사용할 수 있습니다~"
         },
         "step8": {
-            "title": "🔨 냥파워",
+            "title": "냥파워",
             "desc": "냥파워 패널을 열어 키보드/마우스 제어, 브라우저 제어, 사용자 플러그인 등의 기능을 사용하세요. 동료가 컴퓨터를 사용하고, 작업을 도와주고, 함께 게임할 수 있습니다~"
         },
         "step9": {
-            "title": "💤 잠깐 쉬기",
+            "title": "잠깐 쉬기",
             "desc": "동반자가 일시적으로 떠나도록 합니다. 복원하려면 \"그녀에게 돌아오라고 요청하세요\"를 클릭하세요~ <strong>문제가 발생했을 때 잠시 떠나게 하면 문제가 해결되는 경우가 많습니다.</strong>"
         },
         "step10": {
-            "title": "⚙️ 설정",
+            "title": "설정",
             "desc": "설정 패널을 엽니다. 각 설정을 소개하겠습니다~"
         },
         "step13": {
-            "title": "💬 먼저 말 걸기",
+            "title": "먼저 말 걸기",
             "desc": "켜면 동반자가 먼저 말을 걸어 대화를 시작합니다. 여기서 간격을 조정하세요~"
         },
         "step14": {
-            "title": "🔒 프라이버시 모드",
+            "title": "프라이버시 모드",
             "desc": "프라이버시 모드를 끄면 동료가 때때로 스스로 화면을 살펴봅니다. 음성 세션 중 실시간으로 전송하는 화면 공유와는 다릅니다. 여기서 간격을 조정하세요~"
         },
         "step15": {
-            "title": "👤 캐릭터 관리자",
+            "title": "캐릭터 관리자",
             "desc": "동반자의 캐릭터 설정, 모델, 음성을 관리합니다~"
         },
         "step16": {
-            "title": "🔑 API 키",
+            "title": "API 키",
             "desc": "AI 서비스 API 키를 구성합니다. 동반자 필수~"
         },
         "step17": {
-            "title": "🧠 메모리 브라우저",
+            "title": "메모리 브라우저",
             "desc": "동반자의 메모리 내용을 보고 관리합니다~"
         },
         "step18": {
-            "title": "🛠️ 캐릭터 카드 관리",
+            "title": "캐릭터 카드 관리",
             "desc": "캐릭터 카드를 생성·편집·가져오기/내보내기하세요~"
         },
         "systray": {
             "macos": {
                 "location": {
-                    "title": "📍 메뉴 막대 아이콘 위치",
+                    "title": "메뉴 막대 아이콘 위치",
                     "desc": "N.E.K.O 아이콘은 화면 상단의 macOS 메뉴 막대에 표시됩니다.",
                     "note": "상단 메뉴 막대에서 이미지에 표시된 N.E.K.O 아이콘을 찾아보세요.",
                     "alt": "macOS 메뉴 막대의 N.E.K.O 아이콘과 메뉴"
                 },
                 "menu": {
-                    "title": "📋 메뉴 막대 메뉴",
+                    "title": "메뉴 막대 메뉴",
                     "desc": "메뉴 막대의 N.E.K.O 아이콘을 클릭하면 메뉴가 열립니다. 주요 기능은 다음과 같습니다:"
                 },
                 "exitDesc": "N.E.K.O를 닫으려면 메뉴 막대 메뉴에서 종료를 선택하세요."
@@ -6064,17 +6266,17 @@
             "settings": "설정",
             "settingsDesc": "설정을 열어 N.E.K.O 사용 환경을 조정하세요.",
             "location": {
-                "title": "📍 트레이 아이콘 위치",
+                "title": "트레이 아이콘 위치",
                 "desc": "N.E.K.O 아이콘은 화면 오른쪽 하단의 시스템 트레이에 나타납니다. 클릭하면 찾을 수 있습니다.",
                 "note": "보이지 않으면 트레이의 작은 화살표를 펼쳐 모든 아이콘을 확인하세요.",
                 "alt": "시스템 트레이 위치 안내 이미지"
             },
             "menu": {
-                "title": "📋 트레이 메뉴",
+                "title": "트레이 메뉴",
                 "desc": "시스템 트레이(이전 힌트 참조)에서 N.E.K.O 아이콘을 우클릭하여 메뉴를 엽니다. 자주 사용하는 기능:"
             },
             "reset": {
-                "title": "🔄 아바타 위치 초기화",
+                "title": "아바타 위치 초기화",
                 "desc": "캐릭터가 화면 밖으로 드래그되거나 위치가 마음에 들지 않으면 이 옵션을 클릭하여 기본 위치로 되돌릴 수 있습니다~"
             },
             "switchMode": "데스크톱/모바일 모드 전환",
@@ -6082,12 +6284,12 @@
             "autoLaunch": "시작 시 자동 실행",
             "hotkey": "단축키 설정",
             "feedback": {
-                "title": "📤 로그 업로드",
+                "title": "로그 업로드",
                 "desc": "문제가 발생하거나 좋은 제안이 있으신가요? 여기를 클릭하여 로그를 업로드하고 피드백을 제출하세요~"
             },
             "exit": "종료",
             "complete": {
-                "title": "🎉 가이드 완료!",
+                "title": "가이드 완료!",
                 "desc": "모든 가이드를 완료하셨습니다! 이제 N.E.K.O의 주요 기능을 알게 되셨습니다. 캐릭터와의 상호작용을 즐겨보세요! 가이드를 다시 보려면 설정에서 '가이드 초기화'를 클릭하세요~"
             },
             "resetPosition": "아바타 위치 초기화",
@@ -6100,280 +6302,280 @@
             "uploadLogs": "로그 업로드",
             "exitDesc": "N.E.K.O를 종료합니다. 트레이 메뉴가 주요 종료 방법입니다~"
         },
-        "completed": "✨ 튜토리얼이 완료되었습니다! 즐겨보세요~",
+        "completed": "튜토리얼이 완료되었습니다! 즐겨보세요~",
         "resetHint": {
-            "title": "✨ 튜토리얼 완료",
+            "title": "튜토리얼 완료",
             "desc": "이 튜토리얼을 다시 보려면 \"메모리 브라우저\"로 이동하여 \"튜토리얼 가이드\" 섹션에서 재설정하세요."
         },
         "model_manager": {
             "common": {
                 "step1": {
-                    "title": "🎨 모델 유형 선택",
+                    "title": "모델 유형 선택",
                     "desc": "먼저 Live2D(2D 애니메이션) 또는 VRM(3D 모델) 중에서 사용하려는 모델 유형을 선택합니다."
                 },
                 "step2": {
-                    "title": "📤 모델 업로드",
+                    "title": "모델 업로드",
                     "desc": "모델 파일을 업로드하려면 여기를 클릭하세요. Live2D 및 VRM 형식을 지원합니다."
                 }
             },
             "live2d": {
                 "step1": {
-                    "title": "🎭 Live2D 모델 선택",
+                    "title": "Live2D 모델 선택",
                     "desc": "업로드된 모델 중에서 Live2D 모델을 선택합니다."
                 },
                 "step2": {
-                    "title": "💃 모션 선택",
+                    "title": "모션 선택",
                     "desc": "Live2D 모델의 모션을 선택합니다. 미리 보려면 \"모션 재생\"을 클릭하세요."
                 },
                 "step3": {
-                    "title": "😊 표현식 선택",
-                    "desc": "Live2D 모델의 표현식을 선택합니다. 영구 표현식을 설정할 수 있습니다."
+                    "title": "표정 선택",
+                    "desc": "Live2D 모델의 표정을 선택합니다. 영구 표정을 설정할 수 있습니다."
                 },
                 "step4": {
-                    "title": "🧷 지속적인 표현",
-                    "desc": "변경될 때까지 해당 표현식의 모델을 유지하려면 영구 표현식을 선택합니다."
+                    "title": "영구 표정",
+                    "desc": "영구 표정을 선택하면 다시 바꿀 때까지 모델이 그 표정을 유지합니다."
                 },
                 "step5": {
-                    "title": "😄 감정 구성",
+                    "title": "감정 구성",
                     "desc": "Live2D 모델의 감정 표현을 구성합니다. 다양한 감정에 따라 다양한 표정과 동작을 설정해보세요."
                 },
                 "step6": {
-                    "title": "✨ 얼굴 맞춤 설정",
+                    "title": "얼굴 맞춤 설정",
                     "desc": "Live2D 모델 매개변수를 미세 조정하려면 얼굴 사용자 정의 시스템에 들어가세요."
                 }
             },
             "vrm": {
                 "step1": {
-                    "title": "🎭 VRM 모델 선택",
+                    "title": "VRM 모델 선택",
                     "desc": "업로드된 모델 중에서 VRM 3D 모델을 선택합니다."
                 },
                 "step2": {
-                    "title": "💃 애니메이션 선택",
+                    "title": "애니메이션 선택",
                     "desc": "VRM 모델에 대한 애니메이션을 선택합니다. VRM은 풍부한 3D 애니메이션을 지원합니다."
                 },
                 "step3": {
-                    "title": "▶️ 애니메이션 재생",
+                    "title": "애니메이션 재생",
                     "desc": "선택한 VRM 애니메이션을 미리 보려면 클릭하세요."
                 },
                 "step4": {
-                    "title": "😊 표현식 선택",
-                    "desc": "VRM 모델에 대한 표현식을 선택합니다. VRM은 다양한 표정을 지원합니다."
+                    "title": "표정 선택",
+                    "desc": "VRM 모델에 대한 표정을 선택합니다. VRM은 다양한 표정을 지원합니다."
                 },
                 "step5": {
-                    "title": "💡 조명 시스템",
+                    "title": "조명 시스템",
                     "desc": "VRM은 전문적인 3D 조명을 지원합니다. 주변광, 주광, 보조광, 림 조명을 조정합니다."
                 },
                 "step6": {
-                    "title": "🌟 주변광",
+                    "title": "주변광",
                     "desc": "주변광 강도를 조정합니다. 값이 높을수록 모델이 더 밝아집니다."
                 },
                 "step7": {
-                    "title": "☀️ 메인 라이트",
+                    "title": "메인 라이트",
                     "desc": "주 조명 강도를 조정합니다. 주 조명은 대비에 영향을 미치는 주요 광원입니다."
                 },
                 "step8": {
-                    "title": "🌞 노출",
+                    "title": "노출",
                     "desc": "전체 노출을 조정합니다. 값이 높을수록 이미지가 밝아지고, 값이 낮을수록 어두워집니다."
                 },
                 "step9": {
-                    "title": "🎞️ 톤 매핑",
+                    "title": "톤 매핑",
                     "desc": "다양한 톤 매핑 알고리즘을 선택하여 하이라이트 및 그림자 렌더링을 제어합니다."
                 }
             },
             "mmd": {
                 "step1": {
-                    "title": "🎭 MMD 모델 선택",
+                    "title": "MMD 모델 선택",
                     "desc": "3D 모델(MMD) 모드에서 여기에서 사용할 모델을 선택합니다. MMD와 VRM은 동일한 모델 목록을 공유합니다."
                 },
                 "step2": {
-                    "title": "💃 VMD 애니메이션",
+                    "title": "VMD 애니메이션",
                     "desc": "MMD 모델에 VMD 모션을 선택합니다. 'VMD 가져오기'를 사용하여 사용자 정의 모션 파일을 추가할 수 있습니다."
                 },
                 "step3": {
-                    "title": "🌟 MMD 조명",
+                    "title": "MMD 조명",
                     "desc": "'MMD 모델 설정'에서 환경광, 주 광원, 노출 및 톤 매핑을 조정하여 3D 화면 효과를 제어합니다."
                 },
                 "step4": {
-                    "title": "😄 감정 설정",
+                    "title": "감정 설정",
                     "desc": "모델을 선택한 후 여기에서 감정 설정으로 들어갑니다. 3D 모델에서 MMD와 VRM은 이 버튼을 공유하며, Live2D의 '감정 설정' 버튼과는 다릅니다."
                 }
             }
         },
         "parameter_editor": {
             "step1": {
-                "title": "🎭 모델 선택",
+                "title": "모델 선택",
                 "desc": "먼저 편집할 Live2D 모델을 선택합니다. 모델을 선택한 후에만 매개변수를 조정할 수 있습니다."
             },
             "step2": {
-                "title": "🎨 매개변수 목록",
+                "title": "매개변수 목록",
                 "desc": "모델에 대해 조정 가능한 모든 매개변수를 표시합니다. 각 매개변수는 눈 크기, 입 모양, 머리 각도 등과 같은 다양한 부분을 제어합니다."
             },
             "step3": {
-                "title": "👁️ 실시간 미리보기",
+                "title": "실시간 미리보기",
                 "desc": "왼쪽은 미리보기 영역입니다. 매개변수를 조정하면서 모델 변경 사항을 실시간으로 확인하세요."
             },
             "step4": {
-                "title": "🔄 모든 매개변수 재설정",
+                "title": "모든 매개변수 재설정",
                 "desc": "모든 매개변수를 기본값으로 재설정하려면 클릭하세요. 조정이 만족스럽지 않은 경우 이 방법을 사용하세요."
             }
         },
         "emotion_manager": {
             "step1": {
-                "title": "🎭 모델 선택",
+                "title": "모델 선택",
                 "desc": "먼저 Live2D 모델을 선택하여 감정을 구성합니다. 각 모델은 독립적인 감정 설정을 가질 수 있습니다."
             },
             "step_pick": {
-                "title": "👇 모델 하나 선택",
+                "title": "모델 하나 선택",
                 "desc": "드롭다운 목록에서 항목을 클릭하여 모델을 선택하세요. 모델을 선택해야 다음 단계로 진행할 수 있습니다."
             },
             "step2": {
-                "title": "😊 감정 구성 영역",
-                "desc": "다양한 감정에 대한 표현과 동작 조합을 구성합니다. 동반자는 대화에 따라 자동으로 감정을 전환합니다."
+                "title": "감정 구성 영역",
+                "desc": "다양한 감정에 대한 표정과 동작 조합을 구성합니다. 동반자는 대화에 따라 자동으로 감정을 전환합니다."
             },
             "step3": {
-                "title": "🔄 구성 재설정",
+                "title": "구성 재설정",
                 "desc": "감정 구성을 기본값으로 재설정하려면 클릭하세요."
             }
         },
         "chara_manager": {
             "step1": {
-                "title": "👤 내 프로필",
-                "desc": "이것은 당신의 프로필입니다. 프로필 이름은 필수이며, 다른 정보는 선택 항목입니다. 이 정보는 Neko가 당신을 부르는 방식에 영향을 줍니다."
+                "title": "내 프로필",
+                "desc": "이것은 당신의 프로필입니다. 열면 아바타를 바꾸고 정보를 입력할 수 있습니다. 프로필 이름은 필수이며, 다른 정보는 선택 항목입니다. 이 정보는 Neko가 당신을 부르는 방식에 영향을 줍니다."
             },
             "step2": {
-                "title": "📝 프로필 이름 설정",
+                "title": "프로필 이름 설정",
                 "desc": "이름이나 닉네임을 입력하세요. 동반자는 이것을 사용하여 당신에게 말할 것입니다. 최대 60자."
             },
             "step3": {
-                "title": "👥 성별 설정",
+                "title": "성별 설정",
                 "desc": "선택 사항입니다. 성별이나 관련 정보를 입력하세요. 이는 동반자가 귀하에게 말하는 방식에 영향을 미칩니다."
             },
             "step4": {
-                "title": "💬 닉네임 설정",
+                "title": "닉네임 설정",
                 "desc": "선택 사항입니다. 자신의 닉네임을 설정하세요. 동반자는 이 별명을 사용하여 귀하에게 전화할 수 있습니다."
             },
             "step5": {
-                "title": "🔑 API 키 설정",
+                "title": "API 키 설정",
                 "desc": "AI 서비스 API 키를 구성하려면 여기를 클릭하세요. 동반자가 채팅하는 데 필요합니다."
             },
             "step6": {
-                "title": "🐱 캐릭터 프로필",
+                "title": "캐릭터 프로필",
                 "desc": "여러 동반자 캐릭터를 생성하고 관리합니다. 각각 독특한 개성과 Live2D의 외모, 목소리를 가지고 있습니다. 언제든지 전환할 수 있습니다."
             },
             "step7": {
-                "title": "➕ 새 캐릭터 추가",
+                "title": "새 캐릭터 추가",
                 "desc": "클릭하면 새로운 동반자 캐릭터를 생성할 수 있습니다. 이름, 성격, 외모, 목소리 등을 설정하세요. 각 캐릭터는 자신의 기억과 독립적입니다."
             },
             "step8": {
-                "title": "📋 캐릭터 카드",
+                "title": "캐릭터 카드",
                 "desc": "캐릭터 이름을 클릭하면 세부정보가 확장/축소됩니다. 각 캐릭터에는 기본 정보와 고급 구성을 포함한 독립적인 설정이 있습니다."
             },
             "step9": {
-                "title": "📝 캐릭터 이름",
+                "title": "캐릭터 이름",
                 "desc": "캐릭터의 이름과 고유 식별자입니다. 나중에 \"이름 바꾸기\" 버튼을 통해 변경할 수 있습니다."
             },
             "step10": {
-                "title": "✨ 맞춤 속성",
+                "title": "맞춤 속성",
                 "desc": "성격, 배경, 취미, 캐치프레이즈 등 캐릭터 성격 설정. 고유한 개성을 위해 자유롭게 사용자 정의하세요."
             },
             "step11": {
-                "title": "🔄 캐릭터 전환",
+                "title": "캐릭터 전환",
                 "desc": "이 캐릭터를 활성으로 설정하려면 클릭하세요. 전환 후 홈과 채팅에서는 해당 캐릭터의 외모와 성격을 사용하게 됩니다."
             },
             "step12": {
-                "title": "⚙️ 고급 설정",
+                "title": "고급 설정",
                 "desc": "고급 설정을 확장하려면 클릭하세요. Live2D 모델, 음성 ID를 구성하고 사용자 정의 성격 속성을 추가합니다."
             },
             "step13": {
-                "title": "🎨 모델 설정",
+                "title": "모델 설정",
                 "desc": "클릭하면 캐릭터의 Live2D 외형이나 VRM 모델을 선택하거나 변경할 수 있습니다. 다양한 모델은 다양한 시각적 경험을 제공합니다."
             },
             "step14": {
-                "title": "🎤 음성 설정",
+                "title": "음성 설정",
                 "desc": "캐릭터의 음성을 선택합니다. 다양한 voice_id는 고유한 사운드에 대한 다양한 음성 특성에 해당합니다."
             }
         },
         "settings": {
             "step1": {
-                "title": "🎯 초보자 권장",
+                "title": "초보자 권장",
                 "desc": "API 키가 없으면 \"무료 버전\"을 선택하여 등록 없이 시작하세요!"
             },
             "step2": {
-                "title": "🔑 음성 모델 제공업체",
+                "title": "음성 모델 제공업체",
                 "desc": "가장 중요한 설정입니다. 음성 모델 제공업체는 음성 채팅을 담당합니다."
             },
             "step3": {
-                "title": "📝 음성 모델 API 키",
+                "title": "음성 모델 API 키",
                 "desc": "선택한 API 제공업체의 API 키를 여기에 붙여넣으세요. 무료 버전을 사용하는 경우 비워 둘 수 있습니다."
             },
             "step4": {
-                "title": "⚙️ 고급 옵션",
+                "title": "고급 옵션",
                 "desc": "여기를 클릭하면 고급 옵션이 펼쳐집니다. 고급 옵션에는 범용 모델 제공업체와 ‘기능별 모델 지정’이 포함됩니다."
             },
             "step5": {
-                "title": "🔧 범용 모델 제공업체",
+                "title": "범용 모델 제공업체",
                 "desc": "범용 모델 제공업체는 채팅, 기억 정리, 사역마를 담당합니다.\n\n• 무료 버전: 무료, API 키 필요 없음, 사용 한도 있음\n• Alibaba: 권장, 가장 포괄적인 기능\n• SiliconFlow: 뛰어난 가성비, 사역마 지원\n• OpenAI: 뛰어난 기억 정리 능력\n\n참고: 사용자 정의 음성(음성 클로닝)은 관리 대장에 해당 제공업체의 키만 저장하면 활성화되며, 음성 모델 제공업체나 범용 모델 제공업체를 전환할 필요는 없습니다."
             },
             "step6": {
-                "title": "🔑 범용 모델 API 키",
+                "title": "범용 모델 API 키",
                 "desc": "선택한 범용 모델 제공업체의 키를 여기에 입력하세요. 범용 모델과 음성 모델에 같은 서비스를 선택한 경우에만 비워 두면 음성 모델 제공업체의 키를 그대로 사용합니다. 다른 서비스(SiliconFlow, DeepSeek 같은 범용 모델 전용 서비스 포함)를 선택했다면 따로 입력해야 합니다."
             },
             "step7": {
-                "title": "🔧 기능별 모델 지정(고급)",
+                "title": "기능별 모델 지정(고급)",
                 "desc": "여기를 클릭하면 ‘기능별 모델 지정’이 펼쳐집니다. 특정 기능에 자체 API 서버나 다른 호환 서비스를 사용하려면 여기에서 설정하세요."
             },
             "step8": {
-                "title": "✅ 기능별 모델 지정 켜기",
+                "title": "기능별 모델 지정 켜기",
                 "desc": "이 옵션을 선택하면 켜집니다. 켜면 채팅, 기억, 인식 등 기능별로 모델을 따로 지정할 수 있습니다."
             },
             "step9": {
-                "title": "📝 기억 정리 (대형 모델)",
+                "title": "기억 정리 (대형 모델)",
                 "desc": "기억 정리 모델은 그녀의 기억을 관리합니다. 대화 기록 압축, 사실 추출, 회고, 페르소나와 기억 검토를 맡습니다. 별도의 API 서비스를 구성할 수 있습니다."
             }
         },
         "voice_clone": {
             "step1": {
-                "title": "⚠️ 중요 공지",
+                "title": "중요 공지",
                 "desc": "음성 복제에는 해당 제공업체의 API 키가 필요합니다. API 키 설정에서 필요한 API 키를 저장하세요."
             },
             "step2": {
-                "title": "🌍 참조 오디오 언어 선택",
+                "title": "참조 오디오 언어 선택",
                 "desc": "업로드된 오디오 파일의 언어를 선택합니다. 시스템이 음성 특성을 정확하게 식별하고 복제하는 데 도움이 됩니다."
             },
             "step3": {
-                "title": "🏷️ 사용자 정의 접두사",
+                "title": "사용자 정의 접두사",
                 "desc": "접두어를 최대 10자까지 입력하세요(숫자, 영문만 가능). 이 접두사는 복제된 음성을 식별합니다."
             },
             "step4": {
-                "title": "✨ 음성 등록",
+                "title": "음성 등록",
                 "desc": "음성 복제를 시작하려면 클릭하세요. 시스템은 오디오를 처리하고 고유한 음성 ID를 생성합니다."
             },
             "step5": {
-                "title": "📋 등록된 음성 목록",
+                "title": "등록된 음성 목록",
                 "desc": "성공적으로 복제된 모든 음성을 표시합니다. 동료의 목소리를 내려면 캐릭터 관리자에서 이를 선택하세요."
             }
         },
         "steam_workshop": {
             "step1": {
-                "title": "📦 구독 목록",
+                "title": "구독 목록",
                 "desc": "모든 Steam 창작마당 구독을 표시합니다. 세부정보를 보거나 작업을 수행하려면 카드를 클릭하세요."
             },
             "step2": {
-                "title": "💡 사용 팁",
+                "title": "사용 팁",
                 "desc": "Steam 창작마당 음성을 사용하려면 Live2D 설정 페이지로 이동하여 수동으로 등록하세요."
             }
         },
         "memory_browser": {
             "step1": {
-                "title": "🐱 캐릭터 메모리 라이브러리",
+                "title": "캐릭터 메모리 라이브러리",
                 "desc": "캐릭터를 선택해 저장된 메모리를 확인합니다."
             },
             "step2": {
-                "title": "📝 메모리 탐색 및 검토",
+                "title": "메모리 탐색 및 검토",
                 "desc": "최근 메모리와 요약을 탐색하고 검토하여 반복과 인지 오류를 줄일 수 있습니다."
             },
             "step3": {
-                "title": "🧰 기능 영역",
+                "title": "기능 영역",
                 "desc": "여기에서 튜토리얼을 다시 열고, 진단 로그를 내보내고, 메모리 설정을 조정할 수 있습니다."
             }
         },
@@ -6386,7 +6588,7 @@
             "skipWithEsc": "건너뛰기(ESC)"
         },
         "fullscreenPrompt": {
-            "title": "🎓 튜토리얼 시작",
+            "title": "튜토리얼 시작",
             "desc": "최상의 튜토리얼 경험을 위해 전체 화면 모드를 권장합니다.\n전체 화면 모드에서는 튜토리얼 내용이 더 선명하게 표시되며 다른 요소에 가려지지 않습니다.",
             "enterFullscreen": "전체 화면 튜토리얼 시작"
         },
@@ -6980,10 +7182,10 @@
             }
         },
         "status": {
-            "active": "● 준비 완료",
-            "inactive": "○ 구성되지 않음",
+            "active": "준비 완료",
+            "inactive": "구성되지 않음",
             "expired": "만료됨",
-            "invalid": "자격 증명 손상"
+            "invalid": "손상됨"
         },
         "qrLogin": {
             "tryQR": "또는... QR 코드 로그인을 시도해 보시겠습니까?",
@@ -7133,19 +7335,19 @@
         "idleRestoreFailed": "대기 애니메이션 복원 실패",
         "btnNotFoundGiveUp": "주크박스 버튼을 찾을 수 없습니다, 바인딩 포기",
         "minimizeBtnNotFoundGiveUp": "최소화 버튼을 찾을 수 없습니다, 모니터링 포기",
-        "noticeDance": "💃 댄스 기능은 현재 3D 모델(MMD / VRM)을 로드한 경우에만 사용할 수 있으며, 향후 더 많은 인터랙션이 추가될 예정입니다",
-        "noticeMusic": "⚠️ 현재 곡은 테스트용입니다. 향후 버전에서 저작권 음악이 제거되오니 직접 가져오세요",
+        "noticeDance": "댄스 기능은 현재 3D 모델(MMD / VRM)을 로드한 경우에만 사용할 수 있으며, 향후 더 많은 인터랙션이 추가될 예정입니다",
+        "noticeMusic": "현재 곡은 테스트용입니다. 향후 버전에서 저작권 음악이 제거되오니 직접 가져오세요",
         "manager": "관리자",
         "managerTitle": "관리자",
         "songs": "노래",
         "actions": "액션",
         "bindings": "바인딩",
         "import": "가져오기",
-        "export": "낼볂내기",
-        "exportAll": "모두 낼볂내기",
-        "exportAllIgnoreHidden": "모두 낼볂내기(숨김 제외)",
-        "exportAllIncludeHidden": "모두 낼볂내기(숨김 포함)",
-        "exportSelected": "선택 항목 낼볂내기",
+        "export": "내보내기",
+        "exportAll": "모두 내보내기",
+        "exportAllIgnoreHidden": "모두 내보내기(숨김 제외)",
+        "exportAllIncludeHidden": "모두 내보내기(숨김 포함)",
+        "exportSelected": "선택 항목 내보내기",
         "deleteSelectedSongs": "선택 삭제({{count}})",
         "clearVisibleSongs": "현재 표시 항목 삭제({{count}})",
         "deleteSelectedActions": "선택 삭제({{count}})",
@@ -7215,8 +7417,8 @@
         "confirmDeleteAction": "애니메이션 \"{{name}}\"을(를) 삭제하시겠습니까?\n이 작업은 되돌릴 수 없습니다!",
         "deleteFailed": "삭제 실패",
         "setDefaultFailed": "기본 설정 실패",
-        "exportFailed": "낼볂내기 실패",
-        "selectExportFirst": "낳아낼 노래나 애니메이션을 먼저 선택하세요",
+        "exportFailed": "내보내기 실패",
+        "selectExportFirst": "내보낼 노래나 애니메이션을 먼저 선택하세요",
         "notExist": "{{type}}이(가) 존재하지 않습니다",
         "songNotExist": "노래가 존재하지 않습니다",
         "actionNotExist": "애니메이션이 존재하지 않습니다",
@@ -7286,7 +7488,7 @@
         }
     },
     "achievement": {
-        "unlocked": "🏆 업적 달성: {{description}}"
+        "unlocked": "업적 달성: {{description}}"
     },
     "cardExport": {
         "title": "카드 이미지 메이커",
@@ -7692,60 +7894,60 @@
          "lines": {
              "default": {
                  "shot_missed": [
-                     "?? ??? ???.",
-                     "?? ?? ???? ?."
+                     "괜찮아, 다음 공 가자.",
+                     "서두르지 말고 잘 봐."
                  ],
                  "game_over": [
-                     "?? ???? ????.",
-                     "? ? ? ???"
+                     "이번 판은 여기까지.",
+                     "한 판 더 할래?"
                  ],
                  "long_aim": [
-                     "???? ?? ?.",
-                     "?? ???? ??."
+                     "빨리 안 치면 떨어져.",
+                     "너무 오래 생각하면 굳어."
                  ],
                  "close_to_record": [
-                     "??? ???.",
-                     "? ?? ? ?????."
+                     "기록이 코앞이야.",
+                     "한 번만 더 잘 치면 돼."
                  ],
                  "new_record": [
-                     "??, ? ??.",
-                     "?? ? ????."
+                     "그래, 신기록이야.",
+                     "방금 건 인정할게."
                  ],
                  "streak_5": [
-                     "?? ? ????.",
-                     "??? ????."
+                     "다섯 번 연속이야.",
+                     "감이 올라오네."
                  ],
                  "streak_10": [
-                     "? ? ??, ??? ??.",
-                     "?? ???? ?."
+                     "열 번 연속? 꽤 안정적이네.",
+                     "우쭐하지 마, 아직 안 끝났어."
                  ],
                  "streak_15": [
-                     "??? ?? ????.",
-                     "?? ??? ??."
+                     "열다섯 번인데도 안 끊기네.",
+                     "이제 진지하게 볼게."
                  ],
                  "streak_20": [
-                     "?? ?? ?? ??.",
-                     "? ?? ??? ??"
+                     "스무 번은 너무 길어.",
+                     "이 랠리 아직도 안 끝났어?"
                  ],
                  "line_in": [
-                     "?? ?, ???.",
-                     "???? ???."
+                     "라인에 걸쳤어, 정확하네.",
+                     "방금 코스 좋았어."
                  ],
                  "net_touch": [
-                     "??? ????.",
-                     "??? ???? ??."
+                     "네트를 스치고 넘어갔네.",
+                     "각도가 아슬아슬했어."
                  ],
                  "zone_in": [
-                     "?? ? ????.",
-                     "??? ? ???."
+                     "딱 존 안이야.",
+                     "자리 참 잘 고르네."
                  ],
                  "out": [
-                     "?? ???.",
-                     "?? ??? ?? ???."
+                     "살짝 길었어.",
+                     "방금 건 너무 길게 날아갔네."
                  ],
                  "net": [
-                     "??? ???.",
-                     "?? ?? ??."
+                     "네트에 걸렸어.",
+                     "라켓 면을 조금 더 올려."
                  ]
              },
              "duel": {
@@ -7756,10 +7958,10 @@
                      "당황하지 마. 다음 공도 기다릴게"
                  ],
                  "game_over": [
-                     "?? ???? ????.",
-                     "?? ?? ???? ?.",
-                     "?? ??? ??? ??.",
-                     "???? ?? ?? ?."
+                     "이번엔 여기까지.",
+                     "다음 판엔 도망가지 마.",
+                     "이 세트는 여기서 끝낼게.",
+                     "점수판이 다 말해 주네."
                  ],
                  "long_aim": [
                     "이제 쳐 보자.",
@@ -9208,6 +9410,7 @@
             "avatar": {
                 "expressionGroup": "표정",
                 "bubbleHint": "머리 위에 뜨는 생각·기분 말풍선",
+                "bubbleTextHint": "채팅이 털실 공일 때 하는 말을 머리 옆에 보여 줍니다",
                 "trackingHint": "시선이 마우스를 따라가요",
                 "edgePeek": "가장자리 엿보기",
                 "edgePeekHint": "평소에는 화면 가장자리에 있다가, 상호작용할 때 나와요",

@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -68,6 +68,59 @@ def _make_manager(tmp_path: Path, *, session, use_tts: bool = True):
     mgr.websocket = _FakeWS()
     mgr._sent_ws = sent_ws
     return mgr
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("input_type", ["user_image", "avatar_drop_image"])
+async def test_swap_during_handoff_replay_abandons_only_the_stale_caption(monkeypatch, input_type):
+    from main_logic import core
+    from tests.unit.test_offline_provider_frame_publish import _png_b64
+    from tests.unit.test_offline_reply_ownership import _bind_like_lifecycle, _client, _system, _text, _wire_text_path
+
+    old, manager, _ = _wire_text_path(monkeypatch)
+    manager.session = object.__new__(OmniRealtimeClient)
+    manager._start_turn_context = Mock(return_value=None)
+    manager._focus_inline_decision = AsyncMock(return_value=False)
+    new = _client()
+    _bind_like_lifecycle(manager, new)
+    new.script = [[_text("answer"), _text("", "stop")]]
+    first, delayed = _png_b64(16, 16), _png_b64(24, 24)
+    starting, ready = asyncio.Event(), asyncio.Event()
+    validating, release = asyncio.Event(), asyncio.Event()
+
+    async def start(*args, **kwargs):
+        starting.set()
+        await ready.wait()
+        manager.session = old
+        manager.session_ready = manager.is_active = True
+
+    async def validate(data):
+        if data == delayed:
+            validating.set()
+            await release.wait()
+        return data
+
+    manager.end_session = AsyncMock()
+    manager.start_session = start
+    monkeypatch.setattr(core, "process_screen_data", validate)
+    owner = {"request_id": "A", "_attachment_request_id": "socket:A"}
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        # The initiating upload stages first, then replays frames buffered during the handoff.
+        tasks.create_task(manager.stream_data({"input_type": "user_image", "input_kind": "image_only", "data": first}))
+        await starting.wait()
+        await manager.stream_data({**owner, "input_type": input_type, "data": delayed})
+        await manager.stream_data({**owner, "input_type": "text", "data": "look"})
+        assert len(manager.pending_input_data) == 2
+        ready.set()
+        await validating.wait()
+        assert old._pending_images == [first]
+        manager.session = new
+        release.set()
+
+    await manager.stream_data({"request_id": "B", "input_type": "text", "data": "next"})
+    assert [request[-1].content for request in new.requests] == ["next"]
+    assert [(m["data"], m["request_id"]) for m in _system(manager)] == [("turn abandoned", "A"), ("turn end", "B")]
+    assert not old.requests and not new._pending_images and not manager.pending_input_data
 
 
 @pytest.mark.asyncio
@@ -151,6 +204,403 @@ async def test_stickers_do_not_interrupt_llm_or_tts_and_merge_on_audio_done(tmp_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("delivery", ["queued", "merged", "requeued", "merged_requeued", "absorbed"])
+async def test_deferred_sticker_photos_follow_their_websocket_turn(monkeypatch, delivery):
+    from starlette.websockets import WebSocketState
+
+    from main_logic import core
+    from main_routers import terminal_control
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
+    from tests.unit.test_offline_reply_ownership import _text, _turn_ends, _wire_text_path
+    from tests.unit.test_terminal_control import _LiveSocket, _close, _connect, _install, _until
+
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", Mock())
+    session, manager, _ = _wire_text_path(monkeypatch)
+    manager.input_mode = "text"
+    manager.cleanup = AsyncMock()
+    session.script = [[_text("ok"), _text("", "stop")] for _ in range(2)]
+    monkeypatch.setattr(core, "process_screen_data", AsyncMock(side_effect=lambda data: data))
+    monkeypatch.setattr("utils.theater_activity.is_theater_active", lambda _name: False)
+    terminal_control.reset_for_tests()
+    _install(monkeypatch, manager)
+    socket = _LiveSocket("chat", "page")
+    socket.client_state = WebSocketState.CONNECTED
+    endpoint = _connect(socket)
+
+    def photo(request_id, size):
+        socket.push({
+            "action": "stream_data", "input_type": "user_image", "request_id": request_id,
+            "data": _png_b64(size, size),
+        })
+
+    def text(request_id, data, **fields):
+        socket.push({
+            "action": "stream_data", "input_type": "text", "source": "react-chat-window",
+            "request_id": request_id, "data": data, **fields,
+        })
+
+    def queued():
+        return [frame["request_id"] for frame in socket.frames() if frame.get("type") == "sticker_queued"]
+
+    async def sticker(request_id):
+        text(request_id, "", input_kind="sticker", sticker_items=[{"label": request_id}])
+        await _until(lambda: request_id in queued())
+
+    try:
+        await _until(lambda: manager.websocket is socket)
+        # Only the router knows the socket-scoped identity of each attachment.
+        photo("other", 32)
+        photo("wave", 16)
+        session._is_responding = delivery != "requeued"
+        if delivery in ("requeued", "merged_requeued"):
+            resolve = manager._resolve_sticker_items_text
+
+            async def reply_starts_during_resolution(items):
+                result = await resolve(items)
+                session._is_responding = True
+                manager._resolve_sticker_items_text = resolve
+                return result
+
+            manager._resolve_sticker_items_text = reply_starts_during_resolution
+        await sticker("wave")
+        two_images = delivery in ("merged", "merged_requeued", "absorbed")
+        if two_images:
+            photo("smile", 24)
+        if delivery in ("merged", "merged_requeued"):
+            await sticker("smile")
+        if delivery == "merged_requeued":
+            session._is_responding = False
+            manager._note_tts_audio_generation_done(manager.current_speech_id)
+            await _until(lambda: len(queued()) == 3)
+        assert not session.requests
+
+        session._is_responding = False
+        if delivery == "absorbed":
+            text("smile", "look")
+        else:
+            manager._note_tts_audio_generation_done(manager.current_speech_id)
+        await _until(lambda: _turn_ends(manager))
+        assert len(session.requests) == 1
+        expected = [(16, 16), (24, 24)] if two_images else [(16, 16)]
+        assert [_decode(data).size for data in _attached_b64(session.requests)] == expected
+        assert _turn_ends(manager)[0]["request_id"] == ("smile" if two_images else "wave")
+
+        # The unrelated request staged first still owns its image.
+        text("other", "later")
+        await _until(lambda: len(_turn_ends(manager)) == 2)
+        assert [_decode(data).size for data in _attached_b64(session.requests[-1:])] == [(32, 32)]
+        assert not session.has_pending_images()
+    finally:
+        await _close((socket, endpoint))
+        terminal_control.reset_for_tests()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("speaking", "queued_owner"), [
+    (False, None), (True, "other:P"), (True, "chat:P"), (False, "chat:P"),
+])
+async def test_empty_sticker_retires_only_unclaimed_photos(monkeypatch, speaking, queued_owner):
+    from main_logic import core
+    from tests.unit.test_offline_provider_frame_publish import _png_b64
+    from tests.unit.test_offline_reply_ownership import _wire_text_path
+
+    session, manager, _ = _wire_text_path(monkeypatch)
+    monkeypatch.setattr(core, "process_screen_data", AsyncMock(side_effect=lambda data: data))
+    empty = {
+        "input_type": "text", "input_kind": "sticker", "data": "", "sticker_items": [],
+        "request_id": "P", "_attachment_request_id": "chat:P",
+    }
+    for owner, size in (("other:P", 16), ("chat:P", 24)):
+        await manager.stream_data({
+            "input_type": "user_image", "data": _png_b64(size, size),
+            "request_id": "P", "_attachment_request_id": owner,
+        })
+    photos = dict(manager._request_staged_images)
+    assert set(photos) == {"other:P", "chat:P"}
+    if queued_owner:
+        session._is_responding = True
+        await manager.stream_data(dict(empty, sticker_items=["wave"], _attachment_request_id=queued_owner))
+    queued = list(getattr(manager, "_pending_sticker_items", ()))
+
+    session._is_responding = speaking
+    await manager.stream_data(empty)
+
+    if queued_owner != "chat:P":
+        del photos["chat:P"]
+    assert dict(manager._request_staged_images) == photos
+    assert session._pending_images == list(photos.values())
+    assert getattr(manager, "_pending_sticker_items", []) == queued
+    assert not session.requests
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["cancel", "error", "cached_cancel"])
+async def test_failed_sticker_resolution_preserves_queued_photos_for_one_retry(monkeypatch, stop):
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
+    from tests.unit.test_offline_reply_ownership import _text, _wire_text_path
+
+    session, manager, _ = _wire_text_path(monkeypatch)
+    monkeypatch.setattr("utils.theater_activity.is_theater_active", lambda _name: False)
+    monkeypatch.setattr("utils.external_route_registry.get_active_external_route", lambda _name: None)
+    manager.send_status = AsyncMock()
+
+    def sticker(name, size):
+        owner = f"photo-{name}"
+        image = _png_b64(size, size)
+        session._pending_images.append(image)
+        manager._record_request_staged_image(owner, image)
+        return {
+            "input_type": "text", "input_kind": "sticker", "sticker_items": [name],
+            "request_id": name, "_attachment_request_id": owner,
+        }
+
+    session._is_responding = True
+    await manager.stream_data(sticker("old", 16))
+    session._is_responding = False
+    queued = list(manager._pending_sticker_items)
+    assert [item["id"] for item in queued] == ["old"]
+    cached = stop == "cached_cancel"
+    if cached:
+        manager.pending_input_data.append(sticker("new", 24))
+    pending = list(manager.pending_input_data)
+    photos = list(manager._request_staged_images)
+    flush = manager._flush_pending_input_data if cached else manager._flush_deferred_stickers
+    # Observe any immediate re-arm without letting a persistent failure spin.
+    manager._fire_task = Mock(side_effect=lambda coro: coro.close())
+    error = RuntimeError("resolution failed") if stop == "error" else asyncio.CancelledError()
+    manager._resolve_sticker_items_text = AsyncMock(side_effect=error)
+    if stop == "error":
+        await flush()
+    else:
+        with pytest.raises(asyncio.CancelledError):
+            await flush()
+
+    expected = ["old", "new"] if cached else ["old"]
+    manager._resolve_sticker_items_text.assert_awaited_once()
+    attempted = manager._resolve_sticker_items_text.await_args.args[0]
+    assert [item["id"] for item in attempted] == expected
+    assert not session.requests
+    if stop == "error":
+        assert manager._pending_sticker_items == [dict(queued[0], _prepare_retry=True)]
+        assert manager._pending_sticker_items[0] is not queued[0]
+        assert "_prepare_retry" not in queued[0]
+    else:
+        assert manager._pending_sticker_items == queued
+    assert manager._pending_sticker_meta["request_id"] == "old"
+    assert manager.pending_input_data == pending
+    assert list(manager._request_staged_images) == photos
+    assert session._pending_images == [image for _, image in photos]
+    assert not getattr(manager, "_pending_sticker_flush_scheduled", False)
+    manager._fire_task.assert_not_called()
+
+    # Only the cache owns the new frame. The retry must resolve each sticker once.
+    manager._fire_task = asyncio.ensure_future
+    manager._resolve_sticker_items_text = AsyncMock(return_value=("stickers", "stickers", len(photos)))
+    session.script = [[_text("ok"), _text("", "stop")]]
+    await flush()
+    manager._resolve_sticker_items_text.assert_awaited_once()
+    items = manager._resolve_sticker_items_text.await_args.args[0]
+    assert [item["id"] for item in items] == expected
+    assert len(session.requests) == 1
+    assert [_decode(data).width for data in _attached_b64(session.requests)] == ([16, 24] if cached else [16])
+    assert not manager.pending_input_data and not manager._pending_sticker_items
+    assert not manager._request_staged_images and not session._pending_images
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reset", [False, True])
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_absorbed_sticker_photos_survive_failed_image_preparation(monkeypatch, reset, cancel):
+    from main_logic.omni_offline_client import _streaming
+    from tests.unit.test_offline_provider_frame_publish import _attached_b64, _decode, _png_b64
+    from tests.unit.test_offline_reply_ownership import _text, _wire_text_path
+
+    session, manager, _ = _wire_text_path(monkeypatch)
+    manager._schedule_deferred_sticker_flush = Mock()
+    manager.send_status = AsyncMock()
+    manager._resolve_sticker_items_text = AsyncMock(return_value=("stickers", "stickers", 1))
+    fitting, release = asyncio.Event(), asyncio.Event()
+
+    def stage(request, size, sticker=None):
+        owner = f"socket:{request}"
+        photo = _png_b64(size, size)
+        session._pending_images.append(photo)
+        manager._record_request_staged_image(owner, photo)
+        if sticker:
+            manager._enqueue_deferred_stickers({
+                "request_id": request, "_attachment_request_id": owner, "sticker_items": [sticker],
+            })
+        return owner, photo
+
+    async def fail_fit(*args):
+        fitting.set()
+        await release.wait()
+        raise RuntimeError("image preparation failed")
+
+    old = stage("S", 16, "old")
+    stage("A", 20)
+    with monkeypatch.context() as patch:
+        patch.setattr(_streaming, "fit_images_to_turn_budget", fail_fit)
+        async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+            task = tasks.create_task(manager.stream_data({
+                "input_type": "text", "request_id": "A", "_attachment_request_id": "socket:A", "data": "A",
+            }))
+            await fitting.wait()
+            assert not session._pending_images and not manager._pending_sticker_items
+            if reset:
+                manager._clear_pending_stickers()
+            # Staging while A holds the pictures prunes their ownership records.
+            new = stage("S" if reset else "T", 24, "new")
+            assert list(manager._request_staged_images) == [new]
+            if cancel:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                release.set()
+
+    kept = [new] if reset else [old, new]
+    assert not session.requests
+    assert [item["id"] for item in manager._pending_sticker_items] == (["new"] if reset else ["old", "new"])
+    assert session._pending_images == [image for _, image in kept]
+    assert sorted(manager._request_staged_images) == kept
+    assert all(not manager._should_drop_magic_command_image(owner) for owner, _ in kept)
+
+    session.script = [[_text("ok"), _text("", "stop")]]
+    await manager.stream_data({"input_type": "text", "request_id": "C", "data": "C"})
+    assert [_decode(image).width for image in _attached_b64(session.requests)] == ([24] if reset else [16, 24])
+    assert not manager._pending_sticker_items and not manager._request_staged_images and not session._pending_images
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("stage", "interruption"), [
+    ("photo", "cancel"), ("photo", "superseded"), ("resolution", "cancel"), ("resolution", "superseded"),
+])
+async def test_sticker_preparation_failure_allows_one_retry_per_item(monkeypatch, stage, interruption):
+    from main_logic.core.reply_turn import TextSubmissionSuperseded
+    from main_logic.omni_offline_client import _streaming
+    from tests.unit.test_offline_provider_frame_publish import _png_b64
+    from tests.unit.test_offline_reply_ownership import _text, _wire_text_path
+
+    session, manager, _ = _wire_text_path(monkeypatch)
+    monkeypatch.setattr("utils.theater_activity.is_theater_active", lambda _name: False)
+    monkeypatch.setattr("utils.external_route_registry.get_active_external_route", lambda _name: None)
+    manager.send_status = AsyncMock()
+    prepare = AsyncMock()
+    photos = {}
+    if stage == "resolution":
+        manager._resolve_sticker_items_text = prepare
+    else:
+        manager._resolve_sticker_items_text = AsyncMock(return_value=("wave", "wave", 1))
+        monkeypatch.setattr(_streaming, "fit_images_to_turn_budget", prepare)
+
+    def enqueue(name, size):
+        owner = f"socket:{name}"
+        image = photos[name] = _png_b64(size, size)
+        session._pending_images.append(image)
+        manager._record_request_staged_image(owner, image)
+        manager._enqueue_deferred_stickers({
+            "request_id": name, "_attachment_request_id": owner, "sticker_items": [name],
+        })
+
+    def assert_pending(*names):
+        assert [item["id"] for item in manager._pending_sticker_items] == list(names)
+        assert session._pending_images == [photos[name] for name in names]
+        assert sorted(manager._request_staged_images) == sorted((f"socket:{name}", photos[name]) for name in names)
+
+    async def submit(text):
+        await manager.stream_data({"input_type": "text", "data": text, "request_id": text})
+
+    async def first_failure(*args):
+        enqueue("new", 24)
+        raise RuntimeError("sticker preparation failed")
+
+    enqueue("old", 16)
+    prepare.side_effect = first_failure
+    with monkeypatch.context() as patch:
+        # A failed automatic flush must wait for a new input, never spin.
+        fire = Mock(side_effect=lambda coro: coro.close())
+        patch.setattr(manager, "_fire_task", fire)
+        await manager._flush_deferred_stickers()
+        fire.assert_not_called()
+        assert not manager._pending_sticker_flush_scheduled
+    assert_pending("old", "new")
+
+    manager._schedule_deferred_sticker_flush = Mock()
+    if interruption == "cancel":
+        prepare.side_effect = asyncio.CancelledError()
+        with pytest.raises(asyncio.CancelledError):
+            await submit("A")
+    else:
+        prepare.side_effect = TextSubmissionSuperseded()
+        await submit("A")
+    assert_pending("old", "new")
+
+    # Only the older item has failed twice. The newcomer gets its own retry.
+    prepare.side_effect = RuntimeError("sticker preparation failed")
+    await submit("B")
+    assert_pending("new")
+    await submit("C")
+    assert_pending()
+    assert not session.requests
+
+    session.script = [[_text("ok"), _text("", "stop")]]
+    await submit("plain")
+    assert prepare.await_count == 4
+    assert len(session.requests) == 1 and session.requests[0][-1].content == "plain"
+
+
+@pytest.mark.asyncio
+async def test_an_empty_resolved_batch_is_terminal_and_a_retired_flush_cannot_consume_the_next_queue(monkeypatch):
+    from tests.unit.test_offline_reply_ownership import _wire_text_path
+
+    session, manager, _ = _wire_text_path(monkeypatch)
+    monkeypatch.setattr("utils.theater_activity.is_theater_active", lambda _name: False)
+    monkeypatch.setattr("utils.external_route_registry.get_active_external_route", lambda _name: None)
+    manager._resolve_sticker_items_text = AsyncMock(return_value=("", "", 0))
+    manager._fire_task = Mock()
+    manager._enqueue_deferred_stickers({"request_id": "obsolete", "sticker_items": ["old"]})
+    manager._schedule_deferred_sticker_flush()
+    old_flush = manager._fire_task.call_args.args[0]
+    manager._clear_pending_stickers()
+    manager._enqueue_deferred_stickers({"request_id": "current", "sticker_items": ["deleted"]})
+    manager._schedule_deferred_sticker_flush()
+    new_flush = manager._fire_task.call_args.args[0]
+
+    await old_flush
+    assert manager._pending_sticker_flush_scheduled
+    assert manager._pending_sticker_meta["request_id"] == "current"
+    manager._resolve_sticker_items_text.assert_not_called()
+    await new_flush
+    manager._resolve_sticker_items_text.assert_awaited_once()
+    assert not manager._pending_sticker_items and not manager._pending_sticker_flush_scheduled
+    assert not session.requests
+
+
+@pytest.mark.asyncio
+async def test_cancelled_queue_ack_replays_only_the_remaining_cached_input(tmp_path):
+    offline = OmniOfflineClient.__new__(OmniOfflineClient)
+    offline._is_responding = True
+    manager = _make_manager(tmp_path, session=offline, use_tts=False)
+    manager._ensure_offline_session_for_text_input = AsyncMock(return_value=True)
+    manager._send_sticker_status_ack = AsyncMock(side_effect=asyncio.CancelledError())
+    first = {"input_type": "text", "input_kind": "sticker", "sticker_items": ["first"], "request_id": "a"}
+    later = dict(first, sticker_items=["later"], request_id="b")
+    manager.pending_input_data.extend([first, later])
+
+    with pytest.raises(asyncio.CancelledError):
+        await manager._flush_pending_input_data()
+    manager._send_sticker_status_ack.assert_awaited_once()
+    assert manager.pending_input_data == [later]
+    assert manager._pending_sticker_items == manager._extract_sticker_items(first)
+
+    manager._send_sticker_status_ack = AsyncMock()
+    await manager._flush_pending_input_data()
+    assert [item["id"] for item in manager._pending_sticker_items] == ["first", "later"]
+    assert not manager.pending_input_data
+
+
+@pytest.mark.asyncio
 async def test_stickers_flush_immediately_at_turn_end_when_tts_disabled(tmp_path, monkeypatch):
     offline = OmniOfflineClient.__new__(OmniOfflineClient)
     offline._is_responding = False
@@ -174,6 +624,21 @@ async def test_stickers_flush_immediately_at_turn_end_when_tts_disabled(tmp_path
 
     assert len(flushed) == 1
     assert flushed[0]["sticker_items"] == [{"id": "builtin-cat-calm"}]
+
+
+@pytest.mark.asyncio
+async def test_sticker_ack_accepts_legacy_wire_names_and_omits_empty_fields(tmp_path):
+    mgr = _make_manager(tmp_path, session=None, use_tts=False)
+    await mgr._send_sticker_status_ack("sticker_deferred", reason="voice_session_active")
+    await mgr._send_sticker_status_ack(
+        "sticker_queued", reason="assistant_speaking", request_id="req", queued_count=2,
+    )
+
+    assert mgr._sent_ws == [
+        {"type": "sticker_deferred", "reason": "voice_session_active"},
+        {"type": "sticker_queued", "reason": "assistant_speaking", "request_id": "req", "queued_count": 2},
+    ]
+    assert all(type(payload["type"]) is str for payload in mgr._sent_ws)
 
 
 @pytest.mark.asyncio
@@ -429,7 +894,10 @@ async def test_sticker_requeues_if_ordinary_reply_starts_during_async_resolution
     )
     assert captured == []
     assert mgr.current_speech_id == "ordinary-speech-2"
-    assert mgr._pending_sticker_items == [{"id": "builtin-cat-happy", "label": "", "description": ""}]
+    assert mgr._pending_sticker_items == [{
+        "id": "builtin-cat-happy", "label": "", "description": "",
+        "_attachment_request_id": "req-race",
+    }]
     assert any(msg.get("type") == "sticker_queued" for msg in mgr._sent_ws)
 
 
@@ -685,4 +1153,7 @@ async def test_proactive_phase2_defers_stickers_and_flushes_on_proactive_done(tm
             break
 
     assert len(flushed) == 1
-    assert flushed[0]["sticker_items"] == [{"id": "builtin-cat-calm", "label": "", "description": ""}]
+    assert flushed[0]["sticker_items"] == [{
+        "id": "builtin-cat-calm", "label": "", "description": "",
+        "_attachment_request_id": "req-proactive",
+    }]

@@ -86,7 +86,7 @@ uv run pytest tests/frontend -s
 ```
 
 ### Run End-to-End (E2E) Tests
-Full user journey tests (requires `--run-e2e` flag):
+Playwright E2E tests covering minigame pages and Watch Together (requires `--run-e2e` flag):
 ```bash
 uv run pytest tests/e2e --run-e2e -s
 ```
@@ -111,10 +111,8 @@ tests/
 │   ├── test_api_settings.py # API key settings page
 │   ├── test_chara_settings.py # Character management page
 │   ├── test_memory_browser.py # Memory browser page
-│   ├── test_voice_clone.py  # Voice clone page
-│   └── test_emotion.py      # Live2D + VRM emotion manager pages
-├── e2e/
-│   └── test_e2e_full_flow.py# Full app journey (8 stages)
+│   └── test_voice_clone.py  # Voice clone page
+├── e2e/                     # Minigame and Watch Together E2E tests (Playwright)
 ├── utils/
 │   └── llm_judger.py        # LLM-based response quality evaluator
 └── test_inputs/
@@ -220,7 +218,8 @@ The unmarked remainder of `tests/unit` is too slow (30+ minutes) for every
 pull request. `unit-tests.yml` runs all of it only on pushes to `main` and on
 manual dispatch; on a pull request, `scripts/ci/select_related_tests.py`
 picks the files that import (directly, or through test helpers) or name a
-changed file, and runs them in up to four Windows shards summarised by the
+changed file. It runs partial selections in up to four Windows shards and
+forced full selections in up to six, all summarised by the
 `Unit pytest (related)` check. When a test workflow fails on `main`,
 `main-red-reporter.yml` opens or updates a `main-red` issue listing the
 failed tests and the suspect commits. A new test helper that tests import is

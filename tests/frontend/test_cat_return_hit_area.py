@@ -7,13 +7,12 @@ import pytest
 from PIL import Image, ImageDraw
 from playwright.sync_api import Page
 
+from tests.static_app_parts import add_migrated_domain_bundle
+
 
 ROOT = Path(__file__).resolve().parents[2]
 INDEX_CSS = ROOT / "static" / "css" / "index.css"
 THEME_CSS = INDEX_CSS.with_name("neko-ui.css")
-HIT_AREA_JS = ROOT / "static" / "avatar" / "avatar-ui-buttons" / "cat-art-input.js"
-EDGE_CONTROLLER_JS = HIT_AREA_JS.with_name("edge-peek-controller.js")
-LIFT_JS = HIT_AREA_JS.with_name("cat-edge-lift.js")
 HAND_ASSET = ROOT / "static/assets/neko-idle/cat-grab-hand.png"
 EXPRESSION_ASSET = ROOT / "static/assets/cat-resources/appearance/dev_neko/drag/cat-idle-cat-move-2.webp"
 
@@ -54,8 +53,7 @@ def _mount(page: Page, url: str, *, dwell: bool = False, wait_for_mask: bool = T
     """)
     css = "\n".join(line for line in INDEX_CSS.read_text(encoding="utf8").splitlines() if not line.startswith("@import "))
     page.add_style_tag(content=css)
-    page.add_script_tag(path=str(LIFT_JS))
-    page.add_script_tag(path=str(HIT_AREA_JS))
+    add_migrated_domain_bundle(page, "avatar-ui-buttons-home-extras")
     page.evaluate("""(dwell) => {
         const button = document.querySelector('.neko-idle-return-btn');
         const layer = button.querySelector('.neko-idle-return-hit-area');
@@ -187,15 +185,14 @@ def test_cat_hit_testing_uses_alpha_and_follows_the_art_transform(page: Page) ->
     assert page.evaluate("[catAt(188, 150), nativeCatAt(188, 150)]") == [False, False]
 
 
-@pytest.mark.parametrize(("mode", "edge", "angle", "left", "top"), [
-    ("drag-edge", "top", 180, 150, -40),
-    ("drag-edge", "left", 60, -40, 100),
-    ("drag-edge", "right", -60, 340, 100),
-    ("drag-edge", "top-left", 120, -40, -40),
-    ("live2d-edge-peek", "top-left", 120, -40, -40),
+@pytest.mark.parametrize(("edge", "angle", "left", "top"), [
+    ("top", 180, 150, -40),
+    ("left", 60, -40, 100),
+    ("right", -60, 340, 100),
+    ("top-left", 120, -40, -40),
 ])
 def test_edge_lift_draws_the_grip_and_cat_in_the_same_frame(
-    page: Page, mode: str, edge: str, angle: int, left: int, top: int,
+    page: Page, edge: str, angle: int, left: int, top: int,
 ) -> None:
     image = Image.new("RGBA", (100, 100))
     draw = ImageDraw.Draw(image)
@@ -203,10 +200,9 @@ def test_edge_lift_draws_the_grip_and_cat_in_the_same_frame(
     draw.ellipse((23, 50, 77, 95), fill="red")
     page.set_viewport_size({"width": 400, "height": 280})
     _mount(page, _image_url([image], "PNG"), dwell=True)
-    if mode == "drag-edge" and edge == "left":
+    if edge == "left":
         page.evaluate("localStorage.setItem('nekoCatLiftStyle', 'nape-outline')")
-    page.add_script_tag(path=str(EDGE_CONTROLLER_JS))
-    page.evaluate("""async ({mode, edge, left, top}) => {
+    page.evaluate("""async ({edge, left, top}) => {
         const container = document.querySelector('#cat');
         const button = container.querySelector('.neko-idle-return-btn');
         const layer = button.querySelector('.neko-idle-return-hit-area');
@@ -219,8 +215,7 @@ def test_edge_lift_draws_the_grip_and_cat_in_the_same_frame(
         window.edgePeekLockEnabled = false;
         Object.assign(container.style, {left: left + 'px', top: top + 'px'});
         button.classList.add(edgeClass);
-        controller.begin({button, container, mode, phase: 'peeking', edge,
-            releaseAnchor: () => button.classList.remove(edgeClass)});
+        controller.begin({button, container, mode: 'drag-edge', phase: 'peeking', edge});
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         // Match the transition installed on the actual desktop return button.
         art.style.transition = 'transform 180ms ease, filter 180ms ease, opacity 180ms ease';
@@ -336,7 +331,7 @@ def test_edge_lift_draws_the_grip_and_cat_in_the_same_frame(
         sample(hit, entered + 1650);
         const extension = distanceFromEntry();
         if (extension <= 0) throw new Error('The hand should move before the dwell completes');
-        if (mode === 'drag-edge' && ['left', 'right', 'top'].includes(edge)) {
+        if (['left', 'right', 'top'].includes(edge)) {
             const pixels = reaching.getContext('2d').getImageData(0, 0, reaching.width, reaching.height).data;
             if (!pixels.some((alpha, i) => i % 4 === 3 && alpha > 128)) {
                 throw new Error('The hand should already be visible while approaching');
@@ -364,7 +359,7 @@ def test_edge_lift_draws_the_grip_and_cat_in_the_same_frame(
         if (!container.hasAttribute('data-neko-cat-lifting') || window.NekoCatArtInput.nativeRects(layer).length) {
             throw new Error('Canvas should own the visual while the cat is transparent to the pointer');
         }
-    }""", {"mode": mode, "edge": edge, "left": left, "top": top})
+    }""", {"edge": edge, "left": left, "top": top})
     assert page.locator(".neko-idle-return-btn").evaluate("(el) => getComputedStyle(el).opacity") == "0"
     assert page.locator(".neko-cat-edge-lift").evaluate("(el) => getComputedStyle(el).zIndex") == "4"
     page.wait_for_function("!document.querySelector('.neko-cat-edge-lift')")
@@ -416,14 +411,14 @@ def test_edge_lift_draws_the_grip_and_cat_in_the_same_frame(
 @pytest.mark.parametrize(("mode", "edge", "visual_class"), [
     ("desktop-window", "left", "is-cat1-desktop-window-edge-peek-left"),
     ("top-edge", "top", "is-cat1-desktop-window-top-edge-active"),
+    ("live2d-edge-peek", "top-left", None),
 ])
-def test_window_edge_cat_accepts_a_press_without_hover(
-    page: Page, mode: str, edge: str, visual_class: str,
+def test_window_edge_or_live2d_anchor_accepts_a_cat_press_without_hover(
+    page: Page, mode: str, edge: str, visual_class: str | None,
 ) -> None:
     image = Image.new("RGBA", (100, 100))
     ImageDraw.Draw(image).rectangle((20, 20, 80, 80), fill="red")
     _mount(page, _image_url([image], "PNG"), dwell=True)
-    page.add_script_tag(path=str(EDGE_CONTROLLER_JS))
     point = page.evaluate("""async ({mode, edge, visualClass}) => {
         const container = document.querySelector('#cat');
         const button = container.querySelector('.neko-idle-return-btn');
@@ -447,23 +442,30 @@ def test_window_edge_cat_accepts_a_press_without_hover(
             input.sampleDesktopPointer(screenPoint);
             if (!container.querySelector('.neko-cat-edge-lift')) throw new Error('Expected the screen hover hand');
 
-            button.classList.add(visualClass);
-            controller.begin({button, container, mode, phase: 'walking', edge});
-            controller.setPhase(button, 'peeking');
+            if (mode === 'live2d-edge-peek') {
+                container.setAttribute('data-neko-live2d-peek-anchor', edge);
+                controller.begin({button, container, mode, phase: 'peeking', edge});
+            } else {
+                button.classList.add(visualClass);
+                controller.begin({button, container, mode, phase: 'walking', edge});
+                controller.setPhase(button, 'peeking');
+            }
             controller.applyLock(button, true);
             await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-            const windowPoint = center();
-            if (controller.shouldBlockReturnBallDrag(button, container)
-                || !window.catAt(windowPoint.x, windowPoint.y)
-                || !input.allowsPointerInput(layer)) throw new Error('Window edge should accept input immediately');
+            const point = center();
+            const canDrag = () => !controller.shouldBlockReturnBallDrag(button, container)
+                && window.catAt(point.x, point.y) && window.nativeCatAt(point.x, point.y)
+                && input.allowsPointerInput(layer);
+            if (!canDrag()) throw new Error(mode + ' should allow direct drag');
             now += 2100;
             input.sampleDesktopPointer({x: 1, y: 1});
+            if (!canDrag()) throw new Error(mode + ' should still allow direct drag after the grace period');
             for (let i = 0; i < 7; i++) {
                 now += 100;
-                input.sampleDesktopPointer(windowPoint);
-                if (container.querySelector('.neko-cat-edge-lift')) throw new Error('Window edges must never show the hover hand');
+                input.sampleDesktopPointer(point);
+                if (container.querySelector('.neko-cat-edge-lift')) throw new Error(mode + ' should not show the hover hand');
             }
-            return windowPoint;
+            return point;
         } finally {
             performance.now = realNow;
         }
@@ -476,7 +478,6 @@ def test_freshly_docked_cat_can_be_grabbed_again_before_hover_is_required(page: 
     image = Image.new("RGBA", (20, 20))
     ImageDraw.Draw(image).rectangle((1, 2, 8, 17), fill="red")
     _mount(page, _image_url([image], "PNG"), dwell=True)
-    page.add_script_tag(path=str(EDGE_CONTROLLER_JS))
     page.evaluate("""() => {
         let now = 0;
         const container = document.querySelector('#cat');
@@ -515,7 +516,6 @@ def test_screen_edge_hover_tracks_cat_art_replacement(page: Page, replacement: s
     ImageDraw.Draw(after).rectangle((left, 10, 80, 80), fill="blue")
     page.clock.install()
     _mount(page, _image_url([before], "PNG"), dwell=True)
-    page.add_script_tag(path=str(EDGE_CONTROLLER_JS))
     after_url = _image_url([after], "PNG")
     delayed = replacement in ("loading", "failure")
     pending = []
@@ -593,7 +593,10 @@ def test_screen_edge_hover_tracks_cat_art_replacement(page: Page, replacement: s
         assert page.evaluate("grabbedAspectRatio") == pytest.approx(1.6)
 
 
-def test_old_sprite_decoder_failure_restores_clicks_while_new_sprite_is_loading(page: Page) -> None:
+@pytest.mark.parametrize("keep_current_src", [True, False])
+def test_old_sprite_decoder_failure_restores_clicks_while_new_sprite_is_loading(
+    page: Page, keep_current_src: bool
+) -> None:
     before = Image.new("RGBA", (100, 100))
     ImageDraw.Draw(before).rectangle((10, 10, 60, 80), fill="red")
     png = BytesIO()
@@ -613,15 +616,17 @@ def test_old_sprite_decoder_failure_restores_clicks_while_new_sprite_is_loading(
     page.route(after_url, lambda route: pending.append(route))
     art = page.locator(".neko-idle-return-art")
     with page.expect_request(after_url):
-        art.evaluate("""(art, url) => {
-            // Exercise the browser state that keeps showing the previous image until the next is ready.
-            const previous = art.currentSrc;
+        art.evaluate("""(art, [url, keep]) => {
+            // Some browsers clear currentSrc before the replacement is ready.
+            const previous = keep ? art.currentSrc : '';
             const currentSrc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'currentSrc').get;
             Object.defineProperty(art, 'currentSrc', {get: () => art.complete ? currentSrc.call(art) : previous});
             art.src = url;
-        }""", after_url)
+        }""", [after_url, keep_current_src])
     page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
-    assert art.evaluate("art => [art.complete, art.currentSrc]") == [False, before_url]
+    assert art.evaluate("art => [art.complete, art.currentSrc]") == [False, before_url if keep_current_src else ""]
+    assert page.evaluate("catAt(130, 150) && nativeCatAt(130, 150)")
+    assert page.evaluate("!catAt(180, 150) && !nativeCatAt(180, 150)")
     page.evaluate("failOldSprite()")
     page.wait_for_function("document.querySelector('.neko-cat-art-frame canvas')?.style.visibility === 'hidden'")
     assert page.evaluate("catAt(180, 150) && !document.querySelector('#cat[data-neko-cat-art-mask]')")

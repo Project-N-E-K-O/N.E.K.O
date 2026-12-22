@@ -4,9 +4,15 @@ from __future__ import annotations
 
 import os
 
+from config.session_settings import role_runtime_enabled as enabled
 
-def enabled() -> bool:
-    return os.getenv("NEKO_ROLE_RUNTIME", "").strip().lower() in {"1", "true", "on", "yes"}
+
+def browser_extension() -> str | None:
+    if enabled() and os.getenv("NEKO_BROWSER_VIEWING") == "1":
+        value = os.getenv("NEKO_BROWSER_COMPANION_EXTENSION_ID", "")
+        if len(value) == 32 and all("a" <= c <= "p" for c in value):
+            return value
+    return None
 
 
 def deliberation_enabled() -> bool:
@@ -26,6 +32,11 @@ def configure_reasoner_factory(factory) -> None:
         raise TypeError("Expected a reasoner factory")
     global _reasoner_factory
     _reasoner_factory = factory
+
+
+def has_reasoner_factory() -> bool:
+    """An installed host may intentionally decline a role or be temporarily unavailable."""
+    return _reasoner_factory is not None
 
 
 def configured_reasoner():

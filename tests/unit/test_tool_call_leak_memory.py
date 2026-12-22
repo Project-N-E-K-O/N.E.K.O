@@ -139,8 +139,8 @@ def test_the_primed_cache_without_a_registry_cuts_prefixed_markup_only():
 
 # ── Write side: a reply is cleaned before it is handed to memory ────────────
 
-def _gemini(text):
-    return {"type": "json", "data": {"type": "gemini_response", "text": text, "isNewMessage": False}}
+def _assistant_frame(text):
+    return {"type": "json", "data": {"type": "assistant_response", "text": text, "isNewMessage": False}}
 
 
 async def _stored_replies(monkeypatch, chunks, tool_names_provider=None):
@@ -171,7 +171,7 @@ async def _stored_replies(monkeypatch, chunks, tool_names_provider=None):
     ))
     queue.put_nowait({"type": "user", "data": {"data": "打僵尸", "input_type": "transcript"}})
     for chunk in chunks:
-        queue.put_nowait(_gemini(chunk))
+        queue.put_nowait(_assistant_frame(chunk))
     queue.put_nowait({"type": "system", "data": "session end", "_memory_settlement_done": done})
     try:
         await asyncio.wait_for(done, timeout=1.0)

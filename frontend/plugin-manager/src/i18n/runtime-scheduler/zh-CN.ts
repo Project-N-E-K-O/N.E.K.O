@@ -225,6 +225,10 @@ const messages: RuntimeSchedulerMessages = {
         title: '{plugin_id} 使用了动态代码执行原语',
         desc: '在 {first_file}:{first_line} 检测到 {first_detail}，改为静态导入即可通过共享准入检查',
       },
+      DEV_BLOCKED_FROM_SHARED_ASYNC_SUBPROCESS: {
+        title: '{plugin_id} 用 asyncio 启动子进程',
+        desc: '在 {first_file}:{first_line} 检测到 {first_detail}，它在 Windows 的共享进程里无法运行；改为在 asyncio.to_thread 里调用 subprocess.run，两种进程都能用',
+      },
       DEV_BLOCKED_FROM_SHARED_SERVICE: {
         title: '{plugin_id} 声明了受管本地服务',
         desc: '[plugin.service] 需要独立端口与生命周期，按设计运行在独立进程中',

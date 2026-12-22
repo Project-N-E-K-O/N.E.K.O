@@ -39,7 +39,7 @@
     >
       <el-button
         size="small"
-        :icon="MoreFilled"
+        :icon="MoreIcon"
         :aria-label="t('plugins.configUi.fieldActions', { path })"
       />
       <template #dropdown
@@ -66,8 +66,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useConfigEditorI18n } from '@/composables/useConfigEditorI18n'
-import { MoreFilled } from '@element-plus/icons-vue'
+import { iconMore } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import { configValueText } from '@/utils/configEditor'
+const MoreIcon = nekoElIcon(iconMore)
 
 const props = defineProps<{
   path: string

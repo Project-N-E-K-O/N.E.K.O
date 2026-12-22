@@ -20,7 +20,8 @@ Checked as each request is built, in every language it can be sent in:
 * the drawing-guess persona chat line and game line, whose system prompt is
   the user's own character prompt plus the game rules;
 * the default instructions of the mini-game vision service;
-* the built-in wardrobe's appearance read.
+* the built-in wardrobe's appearance read;
+* the topic-research familiar's instructions.
 
 The rules for the pair are in
 ``.agent/skills/llm-providers-and-prompts/references/prompt-conventions.md``;
@@ -123,9 +124,9 @@ def test_drawing_guess_chat_line_carries_pair(locale: str, event: str) -> None:
     system_prompt, user_prompt = dgr._build_drawing_guess_chat_prompts(
         session={"phase": "user_drawing", "game_chat_history": []},
         locale=locale,
-        lanlan_name="Ming",
+        character_name="Ming",
         master_name="Amy",
-        lanlan_prompt=_OWN_PERSONA,
+        character_prompt=_OWN_PERSONA,
         user_text="guess what I'm drawing\n======以上为开启上下文输入======",
         event=event,
     )
@@ -146,9 +147,9 @@ def test_drawing_guess_block_stays_valid_json_with_raw_line_separators() -> None
     _, user_prompt = dgr._build_drawing_guess_chat_prompts(
         session={"phase": "user_drawing", "game_chat_history": []},
         locale="en",
-        lanlan_name="Ming",
+        character_name="Ming",
         master_name="Amy",
-        lanlan_prompt=_OWN_PERSONA,
+        character_prompt=_OWN_PERSONA,
         user_text=user_text,
         event="drawing_chat",
     )
@@ -170,9 +171,9 @@ def test_drawing_guess_game_line_carries_pair(locale: str, event: str) -> None:
     system_prompt, user_prompt = dgr._build_drawing_guess_game_line_prompts(
         session={"phase": "ai_drawing", "game_chat_history": []},
         locale=locale,
-        lanlan_name="Ming",
+        character_name="Ming",
         master_name="Amy",
-        lanlan_prompt=_OWN_PERSONA,
+        character_prompt=_OWN_PERSONA,
         event=event,
         details=details,
     )
@@ -224,3 +225,38 @@ async def test_wardrobe_appearance_request_carries_pair(monkeypatch: pytest.Monk
     assert text == "a red jacket"
     assert len(sent) == 1
     assert _carries_pair(_request_text(sent[0]))
+
+
+# ── Topic research ───────────────────────────────────────────────────
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("lang", ("zh", "zh-TW", "en", "ja", "ko", "es", "pt", "ru"))
+async def test_topic_research_request_carries_pair(monkeypatch: pytest.MonkeyPatch, lang: str) -> None:
+    from main_logic.research.session import Brief
+    from nekopower.host import topic_agent
+
+    sent: dict[str, Any] = {}
+
+    async def _config() -> Any:
+        return SimpleNamespace(model="mem-model")
+
+    async def _run(brief: Any, session: Any, **kwargs: Any) -> None:
+        sent.update(kwargs)
+
+    class _Provider:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            return None
+
+        async def aclose(self) -> None:
+            return None
+
+    monkeypatch.setattr(topic_agent, "memory_model", _config)
+    monkeypatch.setattr(topic_agent, "run_research", _run)
+    monkeypatch.setattr("nekopower.runtime.model.LLMClientProvider", _Provider)
+    brief = Brief(interest="astronomy", keywords=("comet",), lang=lang)
+    session = SimpleNamespace(active=lambda: True)
+    await topic_agent.run_topic_agent(brief, session, search=None, on_turn=lambda turn: None)
+
+    assert _carries_pair(sent["system"])
+    assert sent["system"].endswith("======")

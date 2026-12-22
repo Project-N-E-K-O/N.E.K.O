@@ -26,7 +26,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable
 
-import httpx
+import httpx2 as httpx
 
 from tests.nekobox.model_config import ModelGroupConfig
 

@@ -496,9 +496,7 @@ def _witty_snapshot() -> ActivitySnapshot:
 
 
 @pytest.mark.unit
-# zh/ja/ko/ru/en are all languages that _normalize_lang can distinguish; es/pt fall back to en through _normalize_lang
-# so assert here that they at least receive the en quality bar (rather than none).
-@pytest.mark.parametrize('lang', ['zh', 'en', 'ja', 'ko', 'ru', 'es', 'pt'])
+@pytest.mark.parametrize('lang', ['zh', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'])
 def test_witty_quality_bar_renders(lang):
     """``witty`` output must include the \"if there's no joke, use [PASS]\" quality bar (unlike other tones).
 
@@ -800,11 +798,11 @@ def test_conversation_turn_dispatcher_sends_messages_to_background_topic_pool():
     calls = []
 
     class FakeTopicPool:
-        def note_user_message(self, lanlan_name, text, *, lang='zh'):
-            calls.append(('user', lanlan_name, text, lang))
+        def note_user_message(self, character_name, text, *, lang='zh'):
+            calls.append(('user', character_name, text, lang))
 
-        def note_ai_message(self, lanlan_name, text, *, lang='zh'):
-            calls.append(('ai', lanlan_name, text, lang))
+        def note_ai_message(self, character_name, text, *, lang='zh'):
+            calls.append(('ai', character_name, text, lang))
 
     dispatcher = ConversationTurnDispatcher(
         'test_lanlan',
@@ -829,11 +827,11 @@ def test_conversation_turn_dispatcher_uses_global_language_for_background_topic_
     calls = []
 
     class FakeTopicPool:
-        def note_user_message(self, lanlan_name, text, *, lang='zh'):
-            calls.append(('user', lanlan_name, text, lang))
+        def note_user_message(self, character_name, text, *, lang='zh'):
+            calls.append(('user', character_name, text, lang))
 
-        def note_ai_message(self, lanlan_name, text, *, lang='zh'):
-            calls.append(('ai', lanlan_name, text, lang))
+        def note_ai_message(self, character_name, text, *, lang='zh'):
+            calls.append(('ai', character_name, text, lang))
 
     monkeypatch.setattr(language_utils, 'get_global_language', lambda: 'en-US')
 
@@ -855,11 +853,11 @@ def test_conversation_turn_dispatcher_uses_session_language_for_background_topic
     calls = []
 
     class FakeTopicPool:
-        def note_user_message(self, lanlan_name, text, *, lang='zh'):
-            calls.append(('user', lanlan_name, text, lang))
+        def note_user_message(self, character_name, text, *, lang='zh'):
+            calls.append(('user', character_name, text, lang))
 
-        def note_ai_message(self, lanlan_name, text, *, lang='zh'):
-            calls.append(('ai', lanlan_name, text, lang))
+        def note_ai_message(self, character_name, text, *, lang='zh'):
+            calls.append(('ai', character_name, text, lang))
 
     monkeypatch.setattr(language_utils, 'get_global_language', lambda: 'en-US')
 
@@ -881,8 +879,8 @@ def test_conversation_turn_dispatcher_preserves_traditional_chinese_topic_locale
     calls = []
 
     class FakeTopicPool:
-        def note_user_message(self, lanlan_name, text, *, lang='zh'):
-            calls.append((lanlan_name, text, lang))
+        def note_user_message(self, character_name, text, *, lang='zh'):
+            calls.append((character_name, text, lang))
 
     dispatcher = ConversationTurnDispatcher('test_lanlan', privacy_check=lambda: False)
     dispatcher.add_sink(TopicHookTurnSink(pool_factory=lambda: FakeTopicPool()))
@@ -910,11 +908,11 @@ def test_conversation_turn_dispatcher_keeps_topic_text_in_privacy_mode():
             activity_calls.append(('ai', text, now))
 
     class FakeTopicPool:
-        def note_user_message(self, lanlan_name, text, *, lang='zh'):
-            topic_calls.append(('user', lanlan_name, text, lang))
+        def note_user_message(self, character_name, text, *, lang='zh'):
+            topic_calls.append(('user', character_name, text, lang))
 
-        def note_ai_message(self, lanlan_name, text, *, lang='zh'):
-            topic_calls.append(('ai', lanlan_name, text, lang))
+        def note_ai_message(self, character_name, text, *, lang='zh'):
+            topic_calls.append(('ai', character_name, text, lang))
 
     dispatcher = ConversationTurnDispatcher(
         'test_lanlan',
@@ -955,11 +953,11 @@ def test_conversation_turn_dispatcher_redacts_when_privacy_check_fails():
             activity_calls.append(('ai', text, now))
 
     class FakeTopicPool:
-        def note_user_message(self, lanlan_name, text, *, lang='zh'):
-            topic_calls.append(('user', lanlan_name, text, lang))
+        def note_user_message(self, character_name, text, *, lang='zh'):
+            topic_calls.append(('user', character_name, text, lang))
 
-        def note_ai_message(self, lanlan_name, text, *, lang='zh'):
-            topic_calls.append(('ai', lanlan_name, text, lang))
+        def note_ai_message(self, character_name, text, *, lang='zh'):
+            topic_calls.append(('ai', character_name, text, lang))
 
     def broken_privacy_check():
         raise RuntimeError("preference store unavailable")
@@ -984,8 +982,8 @@ def test_conversation_turn_dispatcher_sends_redacted_turns_to_topic_store():
     notes = []
 
     class FakeTopicPool:
-        def note_user_message(self, lanlan_name, text, *, lang='zh'):
-            notes.append(('user', lanlan_name, text, lang))
+        def note_user_message(self, character_name, text, *, lang='zh'):
+            notes.append(('user', character_name, text, lang))
 
     dispatcher = ConversationTurnDispatcher(
         'test_lanlan',
@@ -1005,8 +1003,8 @@ def test_topic_turn_sink_ignores_activity_private_for_signal_store():
     notes = []
 
     class FakeTopicPool:
-        def note_user_message(self, lanlan_name, text, *, lang='zh'):
-            notes.append(('user', lanlan_name, text, lang))
+        def note_user_message(self, character_name, text, *, lang='zh'):
+            notes.append(('user', character_name, text, lang))
 
     dispatcher = ConversationTurnDispatcher(
         'test_lanlan',
@@ -1159,11 +1157,11 @@ def test_conversation_turn_dispatcher_does_not_purge_topic_signals_for_redacted_
         def purge_all_accumulated_signals(self):
             purges.append("*")
 
-        def purge_accumulated_signals(self, lanlan_name):
-            purges.append(lanlan_name)
+        def purge_accumulated_signals(self, character_name):
+            purges.append(character_name)
 
-        def note_user_message(self, lanlan_name, text, *, lang='zh'):
-            notes.append(('user', lanlan_name, text, lang))
+        def note_user_message(self, character_name, text, *, lang='zh'):
+            notes.append(('user', character_name, text, lang))
 
     dispatcher = ConversationTurnDispatcher(
         'test_lanlan',
@@ -1185,11 +1183,11 @@ def test_topic_turn_sink_keeps_current_character_when_activity_is_private():
     notes = []
 
     class FakeTopicPool:
-        def purge_accumulated_signals(self, lanlan_name):
-            purges.append(lanlan_name)
+        def purge_accumulated_signals(self, character_name):
+            purges.append(character_name)
 
-        def note_user_message(self, lanlan_name, text, *, lang='zh'):
-            notes.append(('user', lanlan_name, text, lang))
+        def note_user_message(self, character_name, text, *, lang='zh'):
+            notes.append(('user', character_name, text, lang))
 
     dispatcher = ConversationTurnDispatcher(
         'test_lanlan',
@@ -1228,7 +1226,7 @@ def test_tracker_picks_up_fresh_prefs_via_refresh_hook():
     # Round 1 — empty prefs, nothing classified
     initial_prefs = ActivityPreferences()
     tracker = UserActivityTracker(
-        lanlan_name='_test_hot_reload',
+        character_name='_test_hot_reload',
         collector=get_system_signal_collector(),  # singleton fine; we don't start it
     )
     tracker._sm = ActivityStateMachine(prefs=initial_prefs)
@@ -1623,7 +1621,7 @@ def test_context_prompt_is_consumed_without_push_during_internal_game(monkeypatc
     tracker.set_context_prompt_callback(_push)
     monkeypatch.setattr(
         'main_logic.activity.tracker.is_external_route_active',
-        lambda lanlan_name: lanlan_name == 'test_lanlan' and route_active['value'],
+        lambda character_name: character_name == 'test_lanlan' and route_active['value'],
     )
 
     asyncio.run(tracker._drain_context_prompt())
@@ -2199,7 +2197,7 @@ def test_external_heartbeat_timeout_clears_stale_window_and_degrades_cleanly():
         os_signals_available=False,
     )
     tracker = UserActivityTracker(
-        lanlan_name='test_lanlan',
+        character_name='test_lanlan',
         collector=SimpleNamespace(snapshot=lambda: degraded),
     )
 
@@ -2292,7 +2290,7 @@ def test_partial_external_signal_without_idle_does_not_fake_active_input():
         os_signals_available=False,
     )
     tracker = UserActivityTracker(
-        lanlan_name='test_lanlan',
+        character_name='test_lanlan',
         collector=SimpleNamespace(snapshot=lambda: degraded),
     )
     t0 = 2000.0

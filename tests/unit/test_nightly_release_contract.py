@@ -8,6 +8,7 @@ upload-artifact expanded the Chrome framework symlinks into three copies.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -96,6 +97,55 @@ def test_asset_sizes_are_checked_before_any_release_is_touched() -> None:
     assert "if" not in step
     assert "limit=$((2 * 1024 * 1024 * 1024))" in step["run"]
     assert "(( size >= limit ))" in step["run"]
+
+
+def _matrix_branches(workflow: dict, job: str) -> tuple[list[dict], list[dict]]:
+    include = workflow["jobs"][job]["strategy"]["matrix"]["include"]
+    branches = re.findall(r"'(\[\{.*?\}\])'", include)
+    assert len(branches) == 2, f"unexpected matrix expression for {job}: {include[:120]}"
+    return json.loads(branches[0]), json.loads(branches[1])
+
+
+def test_nightly_job_requires_successful_backend_and_electron_builds() -> None:
+    """Prevent a runner-cancelled build-electron leg from publishing a partial nightly."""
+    workflow = _load()
+    condition = workflow["jobs"]["nightly"]["if"]
+    assert "always()" not in condition
+    assert "!= 'failure'" not in condition
+    assert "success()" in condition
+    assert "needs.build-python.result == 'success'" in condition
+    assert "needs.build-electron.result == 'success'" in condition
+
+
+def test_nightly_schedule_uses_off_peak_overnight_beijing_window() -> None:
+    """Keep the daily cron off top-of-hour UTC 00:00 spikes and in ~04:xx Beijing time."""
+    workflow = _load()
+    triggers = workflow.get("on", workflow.get(True))
+    schedules = triggers["schedule"]
+    assert len(schedules) == 1
+    cron = schedules[0]["cron"]
+    minute_str, hour_str, *_ = cron.split()
+    minute = int(minute_str)
+    hour = int(hour_str)
+    assert cron != "0 0 * * *"
+    assert minute not in (0, 30)
+    assert hour == 20
+
+
+def test_required_platform_artifacts_step_runs_before_repack_and_release() -> None:
+    workflow = _load()
+    names = _names(workflow, "nightly")
+    download = names.index("Download all artifacts")
+    verify = names.index("Verify required platform artifacts")
+    organize = names.index("Organize release files")
+    assert download < verify < organize
+    assert verify < names.index("Create nightly release")
+    assert verify < names.index("Create or update Windows nightly release")
+
+    step = _step(workflow, "nightly", "Verify required platform artifacts")
+    assert "if" not in step
+    assert step["env"]["WINDOWS_ONLY"] == "${{ inputs.windows_only == true }}"
+    assert "${{" not in step["run"]
 
 
 # --- Behavioural tests: run the real "Create nightly release" script against a fake gh ---
@@ -576,3 +626,124 @@ def test_windows_only_initial_create_falls_back_to_default_branch(tmp_path: Path
     assert state["releases"] == [
         {"id": 101, "tag_name": "nightly", "draft": False, "target_commitish": "abc123"}
     ]
+
+
+# --- Behavioural tests: run the real "Verify required platform artifacts" script ---
+
+
+def _populate_artifact(artifacts_root: Path, artifact_name: str) -> None:
+    artifact_dir = artifacts_root / artifact_name
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+    if artifact_name.startswith("python-backend-"):
+        filename = "projectneko_server.exe" if artifact_name.endswith("-win") else "python-backend.tar.gz"
+        (artifact_dir / filename).write_bytes(b"backend")
+        return
+    if artifact_name.startswith("desktop-win"):
+        (artifact_dir / "N.E.K.O_0.0.0_win.zip").write_bytes(b"zip")
+        (artifact_dir / "N.E.K.O_0.0.0_win_manifest.json").write_text("{}", encoding="utf-8")
+    elif artifact_name.startswith("desktop-mac"):
+        suffix = "mac_arm64" if "arm64" in artifact_name else "mac_x64"
+        (artifact_dir / f"N.E.K.O_0.0.0_{suffix}.tar.gz").write_bytes(b"tgz")
+        (artifact_dir / f"N.E.K.O_0.0.0_{suffix}_manifest.json").write_text("{}", encoding="utf-8")
+    else:
+        (artifact_dir / "N.E.K.O_0.0.0_linux_x64.AppImage").write_bytes(b"appimage")
+        (artifact_dir / "N.E.K.O_0.0.0_linux_x64_manifest.json").write_text("{}", encoding="utf-8")
+
+
+def _run_verify_artifacts(tmp_path: Path, windows_only: bool) -> subprocess.CompletedProcess[str]:
+    bash = _bash()
+    if bash is None:
+        pytest.skip("bash is not available")
+    script = _step(_load(), "nightly", "Verify required platform artifacts")["run"]
+    script_path = tmp_path / "verify_artifacts.sh"
+    script_path.write_text(script, encoding="utf-8", newline="\n")
+    env = {
+        **os.environ,
+        "WINDOWS_ONLY": "true" if windows_only else "false",
+    }
+    return subprocess.run(
+        [bash, str(script_path)],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def test_verify_required_artifacts_matches_full_and_windows_matrices(tmp_path: Path) -> None:
+    """Every non-experimental matrix leg must be enforced by the artifact gate."""
+    workflow = _load()
+    win_py, full_py = _matrix_branches(workflow, "build-python")
+    win_el, full_el = _matrix_branches(workflow, "build-electron")
+
+    for label, windows_only, py_entries, el_entries in (
+        ("full", False, full_py, full_el),
+        ("windows_only", True, win_py, win_el),
+    ):
+        required = [
+            entry["artifact_name"]
+            for entry in (*py_entries, *el_entries)
+            if not entry.get("experimental")
+        ]
+        # All required artifacts present -> passes even without optional experimental dirs.
+        ok_dir = tmp_path / f"{label}_ok"
+        for name in required:
+            _populate_artifact(ok_dir / "artifacts", name)
+        ok_result = _run_verify_artifacts(ok_dir, windows_only=windows_only)
+        assert ok_result.returncode == 0, ok_result.stdout + ok_result.stderr
+
+        # Missing any single required matrix artifact -> fails before release is touched.
+        for omitted in required:
+            miss_dir = tmp_path / f"{label}_missing_{omitted}"
+            for name in required:
+                if name != omitted:
+                    _populate_artifact(miss_dir / "artifacts", name)
+            miss_result = _run_verify_artifacts(miss_dir, windows_only=windows_only)
+            assert miss_result.returncode != 0, (
+                f"{label} artifact verification unexpectedly passed without {omitted}"
+            )
+            assert omitted in miss_result.stdout
+
+
+def test_verify_required_artifacts_rejects_empty_or_incomplete_desktop_dirs(tmp_path: Path) -> None:
+    """Reject empty dirs, zero-byte files, or desktop artifacts missing manifest/archive."""
+    workflow = _load()
+    _, full_py = _matrix_branches(workflow, "build-python")
+    _, full_el = _matrix_branches(workflow, "build-electron")
+    required = [
+        entry["artifact_name"]
+        for entry in (*full_py, *full_el)
+        if not entry.get("experimental")
+    ]
+
+    def _seed(case_dir: Path) -> Path:
+        artifacts = case_dir / "artifacts"
+        for name in required:
+            _populate_artifact(artifacts, name)
+        return artifacts
+
+    # 1. Zero-byte backend file.
+    case1 = tmp_path / "zero_backend"
+    artifacts1 = _seed(case1)
+    (artifacts1 / "python-backend-mac-arm64" / "python-backend.tar.gz").write_bytes(b"")
+    assert _run_verify_artifacts(case1, windows_only=False).returncode != 0
+
+    # 2. Desktop dir missing Portable manifest.
+    case2 = tmp_path / "no_manifest"
+    artifacts2 = _seed(case2)
+    (artifacts2 / "desktop-mac-arm64" / "N.E.K.O_0.0.0_mac_arm64_manifest.json").unlink()
+    assert _run_verify_artifacts(case2, windows_only=False).returncode != 0
+
+    # 3. Desktop dir missing installer/archive payload.
+    case3 = tmp_path / "no_archive"
+    artifacts3 = _seed(case3)
+    (artifacts3 / "desktop-mac-arm64" / "N.E.K.O_0.0.0_mac_arm64.tar.gz").unlink()
+    assert _run_verify_artifacts(case3, windows_only=False).returncode != 0
+
+    # 4. Empty desktop dir.
+    case4 = tmp_path / "empty_desktop"
+    artifacts4 = _seed(case4)
+    for child in (artifacts4 / "desktop-mac-arm64").iterdir():
+        child.unlink()
+    assert _run_verify_artifacts(case4, windows_only=False).returncode != 0

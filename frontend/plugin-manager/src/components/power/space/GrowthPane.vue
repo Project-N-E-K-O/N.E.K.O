@@ -32,7 +32,7 @@
       <summary class="badges-summary">
         <span class="badges-summary__label">{{ t('power.space.growth.badges') }}</span>
         <span class="badges-summary__count">{{ growth.badges.length }} / {{ BADGES.length }}</span>
-        <span class="badges-summary__caret" aria-hidden="true" />
+        <NekoIcon :icon="iconChevDown" class="badges-summary__caret" />
       </summary>
       <ul class="badges" data-testid="growth-badges">
         <li v-for="name in BADGES" :key="name" :data-badge="name" :class="{ earned: earned.has(name) }" :data-earned="earned.has(name)">
@@ -46,6 +46,8 @@
 </template>
 
 <script setup lang="ts">
+import { iconChevDown } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { FamiliarGrowth } from '@/api/console'
@@ -284,8 +286,7 @@ const facts = computed(() => {
   margin-inline-start: auto;
   width: 14px;
   height: 14px;
-  background: var(--nk-ink-3);
-  mask: var(--nk-caret-mask) center / contain no-repeat;
+  color: var(--nk-ink-3);
   transition: transform var(--nk-t-fast) var(--nk-ease);
 }
 

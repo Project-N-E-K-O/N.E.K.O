@@ -17,7 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 import config
@@ -1358,6 +1358,40 @@ async def test_user_preemption_during_messenger_await_aborts_without_fallback_or
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["success", "timeout", "cancel"])
+async def test_messenger_starts_in_calling_task_and_preserves_deadlines(monkeypatch, mode):
+    started = asyncio.Event()
+    callers = []
+
+    async def post(_url, **kwargs):
+        callers.append(asyncio.current_task())
+        started.set()
+        if mode == "success":
+            return _FakeResponse(json_data={"ok": True, "text": "hello"})
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(messenger, "get_internal_http_client", lambda: SimpleNamespace(post=post))
+    if mode == "timeout":
+        # Expire at the next suspension without a wall-clock delay.
+        monkeypatch.setattr(messenger, "PROACTIVE_MESSENGER_TIMEOUT_SECONDS", 0)
+
+    turn = asyncio.create_task(messenger.request_messenger_proactive_turn({}, character_name="Yui"))
+    if mode == "cancel":
+        async with asyncio.timeout(2):
+            await started.wait()
+        turn.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await turn
+    else:
+        result = await turn
+        if mode == "timeout":
+            assert result.fallback and result.reason == "timeout"
+        else:
+            assert result.succeeded and result.text == "hello"
+    assert callers == [turn]
+
+
+@pytest.mark.asyncio
 async def test_cancelled_error_during_messenger_await_propagates_and_cleans_lifecycle(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -1470,7 +1504,7 @@ async def test_preemption_before_messenger_request_skips_http_and_fallback(
             conversation_api_key="sk-chat",
             conversation_provider_type="openai_compatible",
         ),
-        lanlan_name="Yui",
+        character_name="Yui",
         proactive_lang="en",
         master_name="Master",
         system_prompt="sys",
@@ -1766,7 +1800,7 @@ async def test_vision_consent_revoked_during_privacy_recheck_passes_without_call
             conversation_model="conv-model",
             vision_model="vis-model",
         ),
-        lanlan_name="Yui",
+        character_name="Yui",
         proactive_lang="en",
         master_name="Master",
         system_prompt="You are Yui.",
@@ -1804,7 +1838,7 @@ async def test_finalize_messenger_output_catches_pass_after_intent_label_strip()
     res_pass = await generation._finalize_messenger_phase2_output(
         mgr=mgr,
         proactive_sid="sid-pass-strip",
-        lanlan_name="Yui",
+        character_name="Yui",
         raw_text="用户当前操作: PASS",
     )
     assert res_pass.result is not None
@@ -1814,11 +1848,20 @@ async def test_finalize_messenger_output_catches_pass_after_intent_label_strip()
     res_normal = await generation._finalize_messenger_phase2_output(
         mgr=mgr,
         proactive_sid="sid-pass-strip",
-        lanlan_name="Yui",
+        character_name="Yui",
         raw_text="Pass me the jasmine tea when you take a break!",
     )
     assert res_normal.result is None
     assert res_normal.response_text == "Pass me the jasmine tea when you take a break!"
+
+    # Silence, not None: None would hand the round to the legacy model.
+    res_tool_call = await generation._finalize_messenger_phase2_output(
+        mgr=mgr,
+        proactive_sid="sid-pass-strip",
+        character_name="Yui",
+        raw_text="[CHAT]recall_memory(query='x')",
+    )
+    assert res_tool_call.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_GENERATION_EMPTY
 
 
 @pytest.mark.asyncio
@@ -2109,7 +2152,7 @@ async def test_user_takeover_during_messenger_turn_records_commitment_only_when_
                 conversation_api_key="sk-chat",
                 conversation_provider_type="openai_compatible",
             ),
-            lanlan_name="Yui",
+            character_name="Yui",
             proactive_lang="en",
             master_name="Master",
             system_prompt="You are Yui.",

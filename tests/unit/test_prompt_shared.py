@@ -1,6 +1,5 @@
 import json
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -18,7 +17,6 @@ def _run_prompt_shared_node_scenario(script_body: str) -> dict:
 
     node_harness = f"""
 const assert = require('assert');
-const fs = require('fs');
 const vm = require('vm');
 
 class FakeElement {{}}
@@ -47,7 +45,7 @@ global.safeT = function (_key, fallback) {{
   return fallback || _key;
 }};
 
-const source = fs.readFileSync({json.dumps(str(PROMPT_SHARED_PATH))}, 'utf8');
+const source = require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript({json.dumps(str(PROMPT_SHARED_PATH))});
 vm.runInThisContext(source, {{ filename: {json.dumps(str(PROMPT_SHARED_PATH))} }});
 
 function wait(ms) {{

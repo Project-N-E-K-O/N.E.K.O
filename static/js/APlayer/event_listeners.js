@@ -190,7 +190,8 @@ function updateTrackInfo(aplayer) {
             if (!fallbackIcon) {
                 fallbackIcon = document.createElement('span');
                 fallbackIcon.className = 'cover-fallback-icon';
-                fallbackIcon.textContent = '🎵';
+                // 没有封面时的音符走图标登记表；登记表没加载时就空着
+                if (window.NekoIcons) fallbackIcon.appendChild(window.NekoIcons.create('music', { className: 'nk-icon--lg' }));
                 fallbackIcon.style.cssText = `
                     position: absolute;
                     top: 50%;

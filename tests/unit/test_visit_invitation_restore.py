@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit.test_visit_chat_assembly_node import CHAT_PATH, HARNESS, PACER_PATH, RELAY_SAMPLES
+from tests.unit.test_visit_chat_assembly_node import CHAT_PRELUDE
 from tests.unit.test_visit_peer_crop_node import _BRIDGE_JS
 from tests.visit_js_harness import BRIDGE_FILES, VISIT_ID, run_visit_js
 
@@ -13,14 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def _prelude():
-    chat = (
-        HARNESS.split("const report = {};", 1)[0]
-        .replace("__CHAT_PATH__", json.dumps(str(CHAT_PATH)))
-        .replace("__PACER_PATH__", json.dumps(str(PACER_PATH)))
-        .replace("__RELAY_SAMPLES__", json.dumps(RELAY_SAMPLES))
-        .replace("return { win, I, chat,", "return { sandbox, win, I, chat,")
-    )
-    return _BRIDGE_JS + "\nfunction makeChat(opts) {\n" + chat + "\nreturn createHarness(opts);\n}\n" + f"""
+    return _BRIDGE_JS + "\nfunction makeChat(opts) {\n" + CHAT_PRELUDE + "\nreturn createHarness(opts);\n}\n" + f"""
 const SOCIAL_HUB = {json.dumps(str(ROOT / 'static/social-hub.js'))};
 const DISPLAY_RELAY = {json.dumps(str(ROOT / 'static/visit/display-relay.js'))};
 const FRIEND = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';

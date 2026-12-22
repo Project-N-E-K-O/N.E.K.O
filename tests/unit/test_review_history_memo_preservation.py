@@ -71,7 +71,7 @@ def _make_manager(tmp_path: Path, snapshot: list, fake_llm: _FakeLLM) -> tuple[
     bound via ``_get_review_llm``. ``name_mapping`` mirrors the real
     config_manager output.
     """
-    lanlan_name = "Xiaoba"
+    character_name = "Xiaoba"
     master = "Master"
     file_path = str(tmp_path / "recent.json")
     with open(file_path, "w", encoding="utf-8") as f:
@@ -81,15 +81,15 @@ def _make_manager(tmp_path: Path, snapshot: list, fake_llm: _FakeLLM) -> tuple[
     mgr._config_manager = object()  # only used by assert_cloudsave_writable (patched)
     mgr.max_history_length = 10
     mgr.compress_threshold = 15
-    mgr.log_file_path = {lanlan_name: file_path}
+    mgr.log_file_path = {character_name: file_path}
     mgr.name_mapping = {
         "human": master,
-        "ai": lanlan_name,
+        "ai": character_name,
         "system": "SYSTEM_MESSAGE",
     }
-    mgr.user_histories = {lanlan_name: list(snapshot)}
+    mgr.user_histories = {character_name: list(snapshot)}
     mgr._get_review_llm = lambda: fake_llm  # type: ignore[method-assign]
-    return mgr, lanlan_name, master
+    return mgr, character_name, master
 
 
 def _read_disk(file_path: str) -> list:

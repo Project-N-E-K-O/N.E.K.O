@@ -1,14 +1,16 @@
 'use strict';
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 
 const assert = require('node:assert/strict');
+const { expandInitDomains } = require('../support/shell-template.cjs');
+const { foundationScript, sessionControlModule } = require('../frontend/foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
-const STORE_PATH = path.join(REPO_ROOT, 'static', 'app', 'session-control-store.js');
-const { createSessionControlStore, ACTIONS } = require(STORE_PATH);
+const { createSessionControlStore, ACTIONS } = sessionControlModule();
 
 function makeFakeButton(id, { disabled = false, classes = [] } = {}) {
     const classSet = new Set(classes);
@@ -391,7 +393,7 @@ test('pure-JS mode without #sidebar DOM runs app-buttons, app-game-voice-control
     vm.createContext(ctx);
 
     // Load app-buttons.js without any #sidebar DOM elements.
-    const buttonsSrc = fs.readFileSync(path.join(REPO_ROOT, 'static', 'app', 'app-buttons.js'), 'utf8');
+    const buttonsSrc = flatDomainScript('static/app/app-buttons.js');
     vm.runInContext(buttonsSrc, ctx, { filename: 'static/app/app-buttons.js' });
     assert.doesNotThrow(() => win.appButtons.init());
     for (const action of Object.values(ACTIONS)) {
@@ -432,16 +434,21 @@ test('pure-JS mode without #sidebar DOM runs app-buttons, app-game-voice-control
     let reconnectCalls = 0;
     store.registerAction(ACTIONS.START_VOICE, () => { reconnectCalls += 1; });
     S.isRecording = true;
-    const interpageSrc = fs.readFileSync(
-        path.join(REPO_ROOT, 'static', 'app', 'app-interpage', 'bootstrap-resources-and-model-reload.js'),
-        'utf8'
+    const {
+        runMigratedPartInContext,
+    } = require(path.join(REPO_ROOT, 'static', 'app-part-test-utils.cjs'));
+    const bootstrapMod = runMigratedPartInContext(
+        'static/app/app-interpage/bootstrap-resources-and-model-reload.js',
+        ctx,
+        { repoRoot: REPO_ROOT }
     );
-    vm.runInContext(interpageSrc, ctx, { filename: 'bootstrap-resources-and-model-reload.js' });
-    await win.__appInterpageParts.handleMemoryEdited('Lan', { silent: true });
+    const interpageRt = bootstrapMod.createInterpageRuntime();
+    bootstrapMod.initBootstrapResourcesAndModelReload(interpageRt);
+    await interpageRt.handleMemoryEdited('Lan', { silent: true });
     assert.equal(reconnectCalls, 1);
 
     // 5) app-screen.js switchMicCapture / switchScreenSharing / resetScreenSharingControls work with zero #sidebar DOM.
-    const screenSrc = fs.readFileSync(path.join(REPO_ROOT, 'static', 'app', 'app-screen.js'), 'utf8');
+    const screenSrc = flatDomainScript('static/app/app-screen.js');
     let micStartCount = 0;
     let micStopCount = 0;
     win.startMicCapture = async () => { micStartCount += 1; };
@@ -470,7 +477,7 @@ test('pure-JS mode without #sidebar DOM runs app-buttons, app-game-voice-control
     S.gameRouteActive = false;
     S.isSwitchingMode = false;
     S.videoSenderInterval = null;
-    const autoGoodbyeSrc = fs.readFileSync(path.join(REPO_ROOT, 'static', 'app', 'app-auto-goodbye.js'), 'utf8');
+    const autoGoodbyeSrc = flatDomainScript('static/app/app-auto-goodbye.js');
     emptyDoc.readyState = 'complete';
     emptyDoc.visibilityState = 'visible';
     emptyDoc.hasFocus = () => true;
@@ -496,10 +503,7 @@ test('pure-JS mode without #sidebar DOM runs app-buttons, app-game-voice-control
         reset: { disabled: false },
         returnSession: { disabled: false }
     }, 'before-terminal-demote');
-    const terminalControlSrc = fs.readFileSync(
-        path.join(REPO_ROOT, 'static', 'app', 'app-terminal-control.js'),
-        'utf8'
-    );
+    const terminalControlSrc = foundationScript('app-terminal-control');
     win.nekoReadonlyLock = { lock() {}, unlock() {}, isLocked: () => false };
     win.history = { replaceState() {} };
     vm.runInContext(terminalControlSrc, ctx, { filename: 'static/app/app-terminal-control.js' });
@@ -517,22 +521,23 @@ test('pure-JS mode without #sidebar DOM runs app-buttons, app-game-voice-control
 
 test('templates load session-control-store.js before app-state/app-buttons and 4 core callers have zero synthetic button .click()', () => {
     for (const rel of ['templates/index.html', 'templates/chat.html']) {
-        const html = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
-        const storeIdx = html.indexOf('/static/app/session-control-store.js?v={{ static_asset_version }}');
-        const stateIdx = html.indexOf('/static/app/app-state.js');
-        const buttonsIdx = html.indexOf('/static/app/app-buttons.js');
+        const html = expandInitDomains(fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8'));
+        const storeIdx = html.indexOf('data-init-domain="session-control-store"');
+        const stateIdx = html.indexOf('data-init-domain="app-state"');
+        const buttonsIdx = html.indexOf('data-init-domain="app-buttons"');
         assert.ok(storeIdx !== -1, `${rel} must load session-control-store.js`);
         assert.ok(storeIdx < stateIdx, `${rel} must load session-control-store.js before app-state.js`);
         assert.ok(storeIdx < buttonsIdx, `${rel} must load session-control-store.js before app-buttons.js`);
     }
 
+    const { readMigratedPartSource } = require(path.join(REPO_ROOT, 'static', 'app-part-test-utils.cjs'));
     const noSyntheticClickFiles = [
         'static/app/app-game-voice-control.js',
         'static/app/app-ui/surface-floating-controls.js',
         'static/app/app-interpage/bootstrap-resources-and-model-reload.js'
     ];
     for (const rel of noSyntheticClickFiles) {
-        const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+        const src = readMigratedPartSource(rel, { repoRoot: REPO_ROOT });
         assert.equal(/micButton\.click\(/.test(src), false, `${rel} must not synthesize micButton.click()`);
         assert.equal(/resetSessionButton\.click\(/.test(src), false, `${rel} must not synthesize resetSessionButton.click()`);
     }
@@ -720,8 +725,8 @@ test('multi-terminal readonly and handoverPending gate all SessionControlStore p
     ctx.globalThis = ctx;
     vm.createContext(ctx);
 
-    const terminalControlSrc = fs.readFileSync(path.join(REPO_ROOT, 'static', 'app', 'app-terminal-control.js'), 'utf8');
-    const storeSrc = fs.readFileSync(STORE_PATH, 'utf8');
+    const terminalControlSrc = foundationScript('app-terminal-control');
+    const storeSrc = foundationScript('session-control-store');
     // Match exact <head> load order: app-terminal-control.js -> session-control-store.js
     vm.runInContext(terminalControlSrc, ctx, { filename: 'static/app/app-terminal-control.js' });
     vm.runInContext(storeSrc, ctx, { filename: 'static/app/session-control-store.js' });
@@ -835,13 +840,16 @@ test('multi-terminal readonly and handoverPending gate all SessionControlStore p
 });
 
 test('surface-floating-controls live2d-mic-toggle does not stall 5s or dirty state when startVoice is rejected', async () => {
-    const src = fs.readFileSync(
-        path.join(REPO_ROOT, 'static', 'app', 'app-ui', 'surface-floating-controls.js'),
-        'utf8'
-    );
+    const { readMigratedPartSource } = require(path.join(REPO_ROOT, 'static', 'app-part-test-utils.cjs'));
+    const src = readMigratedPartSource('static/app/app-ui/surface-floating-controls.js', {
+        repoRoot: REPO_ROOT,
+        transpile: true,
+    });
     const startIdx = src.indexOf('let catReturnInProgress = false;');
-    const endIdx = src.indexOf('// 屏幕分享按钮（toggle模式）');
-    assert.ok(startIdx !== -1 && endIdx > startIdx, 'live2d-mic-toggle slice found');
+    assert.ok(startIdx !== -1, 'live2d-mic-toggle start found');
+    const endMatch = /window\.addEventListener\(\s*['"]live2d-screen-toggle['"]\s*,/.exec(src.slice(startIdx));
+    assert.ok(endMatch, 'live2d-mic-toggle slice found');
+    const endIdx = startIdx + endMatch.index;
     const slice = src.slice(startIdx, endIdx);
 
     const listeners = new Map();
@@ -873,10 +881,10 @@ test('surface-floating-controls live2d-mic-toggle does not stall 5s or dirty sta
         store.setMicState({ active: true, disabled: true }, 'handler-started');
     });
 
-    const I = { S: { isRecording: false, voiceStartPending: false } };
+    const rt = { S: { isRecording: false, voiceStartPending: false } };
     const ctx = {
         window: win,
-        I,
+        rt,
         voiceAutoScreenEnabled: () => false,
         startScreenSharingFromVoiceButton: async () => {},
         stopScreenSharingFromVoiceButton: async () => {},
@@ -1002,7 +1010,7 @@ test('early <head> patches reconcile into late-mounted #sidebar DOM when appButt
     ctx.globalThis = ctx;
     vm.createContext(ctx);
 
-    const buttonsSrc = fs.readFileSync(path.join(REPO_ROOT, 'static', 'app', 'app-buttons.js'), 'utf8');
+    const buttonsSrc = flatDomainScript('static/app/app-buttons.js');
     vm.runInContext(buttonsSrc, ctx, { filename: 'static/app/app-buttons.js' });
     win.appButtons.init();
 
@@ -1015,24 +1023,20 @@ test('early <head> patches reconcile into late-mounted #sidebar DOM when appButt
     assert.equal(buttons.get('resetSessionButton').disabled, true);
     assert.equal(buttons.get('returnSessionButton').disabled, true);
 
-    // Phase 4: legacy #stopButton transition click listener preserves forceRelease=true,
-    // while store.stopScreenShare() defaults to false and supports explicit forceRelease: true.
+    // Phase 4: appButtons.init() registers stopScreenShare directly on SessionControlStore
+    // (default forceRelease=false, explicit forceRelease=true) without wiring legacy #stopButton DOM listeners.
     const stopArgs = [];
     win.stopScreenSharing = (forceRelease) => stopArgs.push(forceRelease);
     store.setStopState({ disabled: false }, 'enable-stop-for-check');
     assert.equal(store.stopScreenShare(), true);
     assert.equal(store.stopScreenShare({ forceRelease: true }), true);
     const stopClickListeners = buttons.get('stopButton').listeners.get('click') || [];
-    assert.equal(stopClickListeners.length, 1);
-    stopClickListeners[0]({});
-    assert.deepEqual(stopArgs, [false, true, true]);
+    assert.equal(stopClickListeners.length, 0);
+    assert.deepEqual(stopArgs, [false, true]);
 });
 
 test('app-audio-capture startMicCapture zero-audio-track branch clears store state without ReferenceError', async () => {
-    const audioCaptureSrc = fs.readFileSync(
-        path.join(REPO_ROOT, 'static', 'app', 'app-audio-capture.js'),
-        'utf8'
-    );
+    const audioCaptureSrc = flatDomainScript('static/app/app-audio-capture.js');
     // Guard against any dangling removed local DOM button variables in app-audio-capture.js.
     for (const staleVar of ['_mic', '_mute', '_screen', '_stop', '_reset']) {
         assert.equal(

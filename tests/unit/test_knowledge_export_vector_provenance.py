@@ -4,7 +4,7 @@ import sqlite3
 from contextlib import closing
 
 from fastapi import FastAPI
-import httpx
+import httpx2 as httpx
 import pytest
 
 from app.memory_server import knowledge_routes

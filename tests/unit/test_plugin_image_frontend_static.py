@@ -1,24 +1,27 @@
 from pathlib import Path
 
+from tests.chat_styles import read_chat_styles
+from tests.support.websocket_source_harness import read_websocket_source, websocket_handlers
+from tests.static_app_parts import resolve_migrated_part_path
+from tests.support.shell_template import expand_init_domains
+
+
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_structured_passthrough_blocks_reach_the_react_chat_host() -> None:
-    websocket = (ROOT / "static/app/app-websocket.js").read_text(encoding="utf-8")
-    adapter = (ROOT / "static/app/app-chat-adapter.js").read_text(encoding="utf-8")
+    websocket = read_websocket_source()
+    adapter = resolve_migrated_part_path(ROOT / "static/app/app-chat-adapter.js").read_text(encoding="utf-8")
 
     assert "hasStructuredResponseBlocks" in websocket
     assert "{ blocks: response.blocks }" in websocket
     assert "structuredResponseBlocks" in adapter
     assert "blocks: structuredResponseBlocks" in adapter
-    assert "response.type === 'chat_blocks'" in websocket
+    assert "chat_blocks(response)" in websocket
     assert "window.appendReactChatBlocks(response)" in websocket
-    assert "function appendReactChatBlocks(payload, tailPlacement)" in adapter
-    chat_blocks_branch = websocket.split("if (response.type === 'chat_blocks')", 1)[1].split(
-        "// -------- gemini_response --------",
-        1,
-    )[0]
+    assert "function appendReactChatBlocks(payload: ChatBlocksPayload, tailPlacement?: TailPlacement)" in adapter
+    chat_blocks_branch = websocket_handlers()["chat_blocks"]
     # Deliberately NOT suppressed: that latch belongs to the assistant stream.
     # A plugin post claims no assistant identity and blind pushes render with no
     # model session at all, so gating them on session state dropped
@@ -37,7 +40,7 @@ def test_plugin_chat_blocks_render_as_system_not_assistant() -> None:
     reach it, but on a user-role message, so an assistant bubble also
     contradicts what the model was told. A system bubble claims neither.
     """
-    adapter = (ROOT / "static/app/app-chat-adapter.js").read_text(encoding="utf-8")
+    adapter = resolve_migrated_part_path(ROOT / "static/app/app-chat-adapter.js").read_text(encoding="utf-8")
 
     # Bounded by the next top-level function: splitting on "function " alone
     # would stop at the inline filter callback and read almost nothing.
@@ -55,12 +58,10 @@ def test_plugin_chat_blocks_render_as_system_not_assistant() -> None:
 
 def test_system_chip_renders_its_source_label() -> None:
     """The label is the whole point: a plugin may write in her voice."""
-    bubble = (ROOT / "frontend/react-neko-chat/src/MessageBubble.tsx").read_text(
+    bubble = (ROOT / "frontend/react-neko-chat/src/full/MessageBubble.tsx").read_text(
         encoding="utf-8"
     )
-    styles = (ROOT / "frontend/react-neko-chat/src/styles.css").read_text(
-        encoding="utf-8"
-    )
+    styles = read_chat_styles()
 
     system_branch = bubble.split("if (message.role === 'system')", 1)[1].split(
         "const streaming", 1
@@ -71,10 +72,10 @@ def test_system_chip_renders_its_source_label() -> None:
 
 
 def test_chat_adapter_loads_before_the_chat_page_opens_its_websocket() -> None:
-    template = (ROOT / "templates/chat.html").read_text(encoding="utf-8")
+    template = expand_init_domains((ROOT / "templates/chat.html").read_text(encoding="utf-8"))
 
-    assert template.index("/static/app/app-chat-adapter.js") < template.index(
-        "/static/app/app.js"
+    assert template.index('data-init-domain="app-chat-adapter"') < template.index(
+        'data-init-domain="app"'
     )
 
 
@@ -118,7 +119,7 @@ def test_pending_queue_caps_match_what_the_node_harness_stubs() -> None:
     """
     import re
 
-    source = (ROOT / "static" / "app" / "app-chat-adapter.js").read_text(encoding="utf-8")
+    source = resolve_migrated_part_path(ROOT / "static" / "app" / "app-chat-adapter.js").read_text(encoding="utf-8")
     harness = (
         ROOT / "tests" / "frontend" / "plugin_chat_pending_status.test.cjs"
     ).read_text(encoding="utf-8")

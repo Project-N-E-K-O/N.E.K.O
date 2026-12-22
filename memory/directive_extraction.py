@@ -111,24 +111,24 @@ def _turn_lines(messages: Sequence[Any]) -> List[Tuple[str, str]]:
     return lines
 
 
-def _remember_lines(lanlan_name: str, lines: Sequence[Tuple[str, str]]) -> List[Tuple[str, str]]:
+def _remember_lines(character_name: str, lines: Sequence[Tuple[str, str]]) -> List[Tuple[str, str]]:
     """Append ``lines`` to the character's ring; return what was there before."""
     from config import USER_DIRECTIVE_EXTRACTION_CONTEXT_LINES
 
     with _RECENT_LINES_GUARD:
-        ring = _RECENT_LINES.get(lanlan_name)
+        ring = _RECENT_LINES.get(character_name)
         previous = list(ring) if ring else []
         if ring is None:
             ring = collections.deque(maxlen=USER_DIRECTIVE_EXTRACTION_CONTEXT_LINES)
-            _RECENT_LINES[lanlan_name] = ring
-        _RECENT_LINES.move_to_end(lanlan_name)
+            _RECENT_LINES[character_name] = ring
+        _RECENT_LINES.move_to_end(character_name)
         ring.extend(lines)
         while len(_RECENT_LINES) > _RECENT_LINES_MAX_CHARACTERS:
             _RECENT_LINES.popitem(last=False)
     return previous
 
 
-def snapshot_directive_context(lanlan_name: str, messages: Iterable[Any]) -> List[List[str]]:
+def snapshot_directive_context(character_name: str, messages: Iterable[Any]) -> List[List[str]]:
     """Context for this batch: the lines carried from earlier batches.
 
     Called synchronously when the memory server accepts a turn, which is the
@@ -142,7 +142,7 @@ def snapshot_directive_context(lanlan_name: str, messages: Iterable[Any]) -> Lis
     try:
         from memory.message_sources import is_theater_memory_message
 
-        if not lanlan_name:
+        if not character_name:
             return []
         from config import USER_DIRECTIVE_EXTRACTION_CONTEXT_LINE_MAX_TOKENS
         from utils.tokenize import truncate_to_tokens
@@ -154,7 +154,7 @@ def snapshot_directive_context(lanlan_name: str, messages: Iterable[Any]) -> Lis
             (role, truncate_to_tokens(text, USER_DIRECTIVE_EXTRACTION_CONTEXT_LINE_MAX_TOKENS))
             for role, text in _turn_lines(ordinary)
         ]
-        previous = _remember_lines(lanlan_name, lines)
+        previous = _remember_lines(character_name, lines)
         return [[role, text] for role, text in previous]
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("[Directives] context snapshot skipped: %s", type(exc).__name__)
@@ -173,10 +173,10 @@ def _coerce_context(raw: Any) -> List[Tuple[str, str]]:
     return lines
 
 
-def forget_recent_lines(*lanlan_names: str) -> None:
+def forget_recent_lines(*character_names: str) -> None:
     """Drop the carried context for renamed / deleted characters."""
     with _RECENT_LINES_GUARD:
-        for name in lanlan_names:
+        for name in character_names:
             _RECENT_LINES.pop(name, None)
 
 
@@ -472,7 +472,7 @@ def _short_locale(lang: str) -> str:
 
 
 async def aextract_and_record_directives(
-    lanlan_name: str,
+    character_name: str,
     messages: Iterable[Any],
     lang: str,
     *,
@@ -504,7 +504,7 @@ async def aextract_and_record_directives(
     from config import USER_DIRECTIVE_EXTRACTION_MAX_MESSAGES, USER_DIRECTIVE_EXTRACTION_MAX_TERMS
 
     try:
-        if not lanlan_name:
+        if not character_name:
             return 0
         lines = _turn_lines(list(messages or ()))
         previous = _coerce_context(context)
@@ -540,7 +540,7 @@ async def aextract_and_record_directives(
         if not terms:
             logger.debug(
                 "[Directives] %s: %d cue hit(s), nothing confirmed",
-                lanlan_name, len(judged_indexes),
+                character_name, len(judged_indexes),
             )
             return 0
         locale = _short_locale(lang)
@@ -549,23 +549,23 @@ async def aextract_and_record_directives(
         for term in terms:
             try:
                 written = await manager.arecord(
-                    lanlan_name, locale=locale, kind=_KIND, term=term, source="llm",
+                    character_name, locale=locale, kind=_KIND, term=term, source="llm",
                     **({"unless_removed_since": removal_mark} if removal_mark is not None else {}),
                     **({"turn_id": turn_id} if turn_id else {}),
                     **({"said_at": stamp} if stamp is not None else {}),
                 )
             except Exception as exc:  # noqa: BLE001 — fenced / retired / disk errors
-                logger.debug("[Directives] %s: store skipped: %s", lanlan_name, type(exc).__name__)
+                logger.debug("[Directives] %s: store skipped: %s", character_name, type(exc).__name__)
                 continue
             if written:
                 stored += 1
         logger.info(
             "[Directives] %s: %d cue hit(s), %d term(s) confirmed, %d stored",
-            lanlan_name, len(judged_indexes), len(terms), stored,
+            character_name, len(judged_indexes), len(terms), stored,
         )
         return stored
     except Exception as exc:  # noqa: BLE001 — background task, fail-open
-        logger.debug("[Directives] %s: extraction skipped: %s", lanlan_name, type(exc).__name__)
+        logger.debug("[Directives] %s: extraction skipped: %s", character_name, type(exc).__name__)
         return 0
 
 

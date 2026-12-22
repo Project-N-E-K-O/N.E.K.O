@@ -112,13 +112,13 @@ Playback boundary は proactive arbitration に重要です。Upstream generatio
 
 ### Text、audio、recovery
 
-#### `gemini_response`
+#### `assistant_response`
 
-名称は歴史的で、現在は複数 provider の streamed assistant text に使います。
+全 provider の streamed assistant text を運びます。
 
 ```json
 {
-  "type": "gemini_response",
+  "type": "assistant_response",
   "text": "こんにちは",
   "isNewMessage": true,
   "turn_id": "server-turn-id",

@@ -434,14 +434,15 @@ html body.memory-browser-page .memory-aux-panel.memory-sheet:focus-visible {
     white-space: nowrap;
 }
 
+/* 展开箭头：登记表 chev-down（svg），展开时转半圈 */
 .memory-sheet-caret {
     display: block;
+    flex: none;
     align-self: center;
     width: 16px;
     height: 16px;
-    background: var(--nk-ink-3);
-    -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
-    mask: var(--nk-caret-mask) center / contain no-repeat;
+    color: var(--nk-ink-3);
+    transition: rotate var(--nk-t-base) var(--nk-ease);
 }
 
 [aria-expanded="true"] > .memory-sheet-caret {
@@ -1015,10 +1016,7 @@ button.memory-habitual-row:hover .memory-sheet-phrase {
     flex: 1 0 100%;
 }
 
-.memory-sheet-link.is-back::before {
-    content: '‹';
-    font: var(--nk-fw-text) var(--nk-fs-lg)/1 var(--nk-font);
-}
+/* 「‹ 每场记录」：箭头是模板里的登记表 chev-left（16px），和字一起按 .memory-sheet-link 的 flex 居中 */
 
 .memory-visit-session-head > h4 {
     flex: 1 1 0;

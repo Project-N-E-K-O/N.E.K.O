@@ -79,7 +79,7 @@ def _resp_with_finish_reason(reason: str):
 
 @pytest.mark.asyncio
 async def test_chat_openai_preserves_an_explicit_empty_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    import httpx
+    import httpx2 as httpx
     from openai import Omit
 
     monkeypatch.setenv("OPENAI_API_KEY", "sk-env-should-not-leak")

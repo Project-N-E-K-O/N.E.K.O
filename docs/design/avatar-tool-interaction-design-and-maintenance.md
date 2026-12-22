@@ -79,7 +79,7 @@ Chat descriptor 只传当前选择和桌面契约，不传 Avatar pointer。桌�
 | 模块 | 唯一职责 |
 |---|---|
 | `frontend/react-neko-chat/src/avatar-tools/catalog.ts` | 内置 ID、definition v1/v2/v3 schema、视觉资源、声音、effect recipe、interaction profile、capability 和 definition 校验。 |
-| `frontend/react-neko-chat/src/avatar-tools/localTools.ts` | 带内容 revision 的 v2/v3 本地管理与运行 DTO、GET/POST/PUT client、v3 manifest，以及从权威公开 DTO 构建对应运行 definition。 |
+| `frontend/react-neko-chat/src/avatar-tools/local/localTools.ts` | 带内容 revision 的 v2/v3 本地管理与运行 DTO、GET/POST/PUT client、v3 manifest，以及从权威公开 DTO 构建对应运行 definition。 |
 | `frontend/react-neko-chat/src/avatar-tools/registry.ts` | 组合内置 registration 与当前有效本地 definition，生成不可变 snapshot 和按 `(toolId, resourceId)` 的资源查询。 |
 | `frontend/react-neko-chat/src/avatar-tools/useLocalAvatarToolCatalog.ts` | Full／Compact 的本地列表加载、创建/修改后发布、管理目录与 v2/v3 运行 registry 派生、刷新失败保留和权威加载状态；不管理槽位或 pointer。 |
 | `frontend/react-neko-chat/src/avatar-tools/useAvatarToolSlotReconciliation.ts` | 在 surface 边界核对已保存本地槽位；只有权威列表缺项且 detail 精确返回 `tool_not_found` 才报告已删除 ID。它不派生 registry，不同步 Full／Compact 槽位，也不把坏记录或临时失败解释为删除。 |
@@ -90,7 +90,7 @@ Chat descriptor 只传当前选择和桌面契约，不传 Avatar pointer。桌�
 | `frontend/react-neko-chat/src/avatar-tools/desktopContract.ts` | 把已注册 definition 严格投影为 PC descriptor contract。 |
 | `frontend/react-neko-chat/src/avatar-tools/runtime.ts` | 当前页面唯一活动 session、v3 图解释器接入、pointer 生命周期、命令/commit 分发和销毁。 |
 | `frontend/react-neko-chat/src/avatar-tools/presentation.tsx` | 稳定渲染道具、声音和 effect，并统一清理副作用。 |
-| `frontend/react-neko-chat/src/avatarTools.ts` | 从注册表投影菜单、快捷栏、资源路径和持久化信息。 |
+| `frontend/react-neko-chat/src/avatar-tools/selection.ts` | 从注册表投影菜单、快捷栏、资源路径和持久化信息。 |
 | `App.tsx`、`FullChatSurface.tsx` | Full/Compact 页面接线和布局适配；不承载道具规则。 |
 
 `message-schema.ts` 消费并重导出道具 schema，用它校验窗口 callback 参数；不得再复制协议定义。quickbar、manager 和页面组件只消费注册结果，不维护 timer、burst、声音、effect 或 tool-id 业务分支。
@@ -101,7 +101,7 @@ Chat descriptor 只传当前选择和桌面契约，不传 Avatar pointer。桌�
 |---|---|
 | `static/app/app-react-chat-window/*` | 接收 React callback 并派发 Host 事件。 |
 | `static/app/app-buttons.js` | Host wire normalizer、冷却、发送、文本延后和 ack/turn 生命周期。 |
-| `static/app/app-websocket.js` | 接收并派发 `avatar_interaction_ack`。 |
+| `frontend/app-shell/src/websocket/handlers/agent-tasks.ts` | 接收并派发 `avatar_interaction_ack`。 |
 | `main_routers/websocket_router.py` | 把事件路由到当前 session manager。 |
 | `main_logic/core/greeting.py` | 去重、后端冷却、会话守卫、临时 prompt、turn meta 和最终 ack。 |
 | `config/prompts/avatar_interaction_contract.py` | Python 唯一公开 payload normalizer 和 tool/action/intensity/special-field 契约。 |
@@ -116,14 +116,14 @@ Host 与 Python 因跨语言边界各自保留契约实现，但必须由 parity
 
 ### NEKO-PC
 
-桌面外壳分为四个职责面：
+下表采用桌面仓按职责拆分后的源码路径。在 [PC #693 的源码](https://github.com/Project-N-E-K-O/N.E.K.O.-PC/tree/6cd61734a019d6525e7e5cadab20697908af1156/src/) 中，Chat 和 Pet 的桥接文件直接放在 `src/preload/bridges/` 下，窗口宿主由 `src/main/window-host-ipc.js` 装配。核对旧版时沿用对应提交的目录。
 
 | 职责面 | 主要位置 | 边界 |
 |---|---|---|
-| Chat descriptor publisher | `src/preload/bridges/chat-avatar-tool-bridge.js`、Full/Compact surface bridges | 只发布当前 owner 的 descriptor，不传 pointer、不执行 profile。 |
-| Chat host-boundary bridge | `src/preload/bridges/chat-avatar-tool-host-boundary-bridge.js` | 只在需要的平台报告 Chat 物理边界和 pointer 生命周期，用于交接/取消。 |
-| Main coordinator | `src/main.js`、visual ownership/overlay/handoff、`src/main/window-host-ipc.js` | 管理全局采样、视觉 owner、overlay、平台 handoff 和原生输入写入，不解释 profile。 |
-| Pet adapter | `src/preload/bridges/pet-input-region-bridge.js`、`pet-avatar-tool-adapter.js` | 连接真实 Pet pointer、模型 bounds、桌面 runtime、Audio/DOM 和 interaction IPC。 |
+| Chat descriptor publisher | `src/preload/bridges/chat/chat-avatar-tool-bridge.js`、Full/Compact surface bridges | 只发布当前 owner 的 descriptor，不传 pointer、不执行 profile。 |
+| Chat host-boundary bridge | `src/preload/bridges/chat/chat-avatar-tool-host-boundary-bridge.js` | 只在需要的平台报告 Chat 物理边界和 pointer 生命周期，用于交接/取消。 |
+| Main coordinator | `src/main.js`、`src/main/avatar/`、`src/main/window-host-ipc/host.js` | 管理全局采样、视觉 owner、overlay、平台 handoff 和原生输入写入，不解释 profile。 |
+| Pet adapter | `src/preload/bridges/pet/pet-input-region-bridge.js`、`src/preload/bridges/pet/pet-avatar-tool-adapter.js` | 连接真实 Pet pointer、模型 bounds、桌面 runtime、Audio/DOM 和 interaction IPC。 |
 
 `src/desktop-avatar-tools/*` 是无窗口依赖的桌面领域层：
 
@@ -217,7 +217,7 @@ UI exclusion 至少覆盖 composer、工具菜单/快捷栏/manager、消息操�
 2. Pet ready/reload 后重放当前 owner 的最新 descriptor；隐藏或失活窗口的旧 shape 不参与命中。
 3. main 普通全局 poll 只提供 move/sample，不合成 `down/up/cancel`。Chat host-boundary pointer 只服务平台交接/取消，不是 Avatar 命中链。
 4. overlay 只展示道具视觉，始终 passthrough；Avatar Tool 不调用系统光标隐藏服务。
-5. 原生 `setIgnoreMouseEvents` 的业务入口集中在 `src/main/window-host-ipc.js`，Pet lifecycle 和 window manager 使用注入入口，不直接写 `BrowserWindow`。平台 shape/crop 修复所需的 raw Electron 写入只能留在该权威模块内部，并维护 tracked state；异步重放受 revision 保护。
+5. `src/main/window-host-ipc/host.js` 装配同目录的 `mouse-input-coordinator.js`，统一协调 `setIgnoreMouseEvents`。Pet 生命周期和窗口管理器使用注入入口。平台形状和裁剪修复所需的 Electron 直接写入限于该目录内部，并同步跟踪状态。异步重放受 revision 保护。
 6. 平台 helper 不可用、发送失败或超时时必须有界释放 owner/lease，不能永久保留旧视觉或穿透状态。
 7. 窗口隐藏、恢复、维护和 surface 切换必须成对 suspend/reactivate，保证窗口可见性、surface lease 和视觉 owner 一致。
 

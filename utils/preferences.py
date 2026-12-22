@@ -29,9 +29,11 @@ from utils.conversation_settings_constants import (
     ALLOWED_CONVERSATION_SETTINGS as _ALLOWED_CONVERSATION_SETTINGS,
     ASR_WRITE_ID_MAX_FUTURE_SKEW_MS,
     CONVERSATION_SETTINGS_RESET_KEY,
+    FIRST_WORK_MARKER,
     INDEPENDENT_ASR_PROVIDER_PREFERENCES as _INDEPENDENT_ASR_PROVIDER_PREFERENCES,
     MAX_SAFE_ASR_WRITE_ID,
     MAX_SAFE_CONVERSATION_SETTINGS_REVISION,
+    WORK_COMPANION_KEYS,
 )
 from utils.file_utils import atomic_write_json
 from utils.logger_config import get_module_logger
@@ -96,6 +98,18 @@ def get_preferences_write_generation() -> int:
     """Return a monotonic counter incremented after persisted preference writes."""
     with _preferences_write_generation_lock:
         return _preferences_write_generation
+
+
+def preferences_write_generation_current(expected: int) -> bool:
+    """Validate a local preference snapshot without waiting for the store."""
+    # A writer may already have replaced the file but not advanced the counter.
+    # Check it under the same thread lock, without opening the file lock.
+    if not _PREFERENCES_THREAD_LOCK.acquire(blocking=False):
+        return False
+    try:
+        return get_preferences_write_generation() == expected
+    finally:
+        _PREFERENCES_THREAD_LOCK.release()
 
 
 def _get_preferences_read_path() -> str:
@@ -651,7 +665,9 @@ def _next_legacy_asr_decision(
     return decision
 
 
-def _snapshot_from_preferences_data(data: Any) -> ConversationSettingsSnapshot:
+def _snapshot_from_preferences_data(
+    data: Any, *, first_work_marker: Path | None = None,
+) -> ConversationSettingsSnapshot:
     if isinstance(data, dict):
         data = [data]
     if isinstance(data, list):
@@ -678,7 +694,12 @@ def _snapshot_from_preferences_data(data: Any) -> ConversationSettingsSnapshot:
                     asr_decision=decision,
                     reset=pref.get(CONVERSATION_SETTINGS_RESET_KEY) is True,
                 )
-    return ConversationSettingsSnapshot(settings={}, revision=0, asr_decision=None)
+    # Only the work desk requests a local default. Even an empty global
+    # entry above wins, while model-only preferences are unrelated.
+    defaults = {}
+    if first_work_marker is not None and first_work_marker.is_file():
+        defaults[WORK_COMPANION_KEYS["hobbies"]] = True
+    return ConversationSettingsSnapshot(settings=defaults, revision=0, asr_decision=None)
 
 
 def _validate_conversation_settings(settings: Dict[str, Any]) -> Dict[str, Any]:
@@ -721,18 +742,24 @@ def load_global_conversation_settings_snapshot(
     *, strict: bool = False
 ) -> ConversationSettingsSnapshot:
     """Load settings together with the server revision and ASR decision token."""
+    return _read_conversation_snapshot(strict=strict)
+
+
+def _read_conversation_snapshot(*, strict: bool, work_default: bool = False) -> ConversationSettingsSnapshot:
     try:
         global PREFERENCES_FILE
-        PREFERENCES_FILE = _get_active_preferences_path()
-        if os.path.exists(PREFERENCES_FILE):
-            with open(PREFERENCES_FILE, 'r', encoding='utf-8') as f:
+        path = PREFERENCES_FILE = _get_active_preferences_path()
+        raw_data = []
+        if os.path.exists(path):
+            with open(path, 'r', encoding='utf-8') as f:
                 raw_data = json.load(f)
             if strict:
                 if not isinstance(raw_data, (list, dict)):
                     raise ValueError(f"Expected preferences list or dict, got {type(raw_data).__name__}")
                 if isinstance(raw_data, list) and any(not isinstance(item, dict) for item in raw_data):
                     raise ValueError("Expected preference entries to be dicts")
-            return _snapshot_from_preferences_data(raw_data)
+        marker = Path(path).with_name(FIRST_WORK_MARKER) if work_default else None
+        return _snapshot_from_preferences_data(raw_data, first_work_marker=marker)
     except Exception as e:
         if strict:
             raise
@@ -761,8 +788,11 @@ def load_global_conversation_settings(*, strict: bool = False) -> Dict[str, Any]
     return load_global_conversation_settings_snapshot(strict=strict).settings
 
 
-async def aload_global_conversation_settings(*, strict: bool = False) -> Dict[str, Any]:
+async def aload_global_conversation_settings(*, strict: bool = False, work_default: bool = False) -> Dict[str, Any]:
     """Async version of load_global_conversation_settings: for async paths, offloading sync IO."""
+    if work_default:
+        snapshot = await asyncio.to_thread(_read_conversation_snapshot, strict=strict, work_default=True)
+        return snapshot.settings
     return await asyncio.to_thread(load_global_conversation_settings, strict=strict)
 
 
@@ -805,6 +835,49 @@ def load_ui_language_override(*, strict: bool = False) -> Optional[str]:
     return None
 
 
+def _global_for_update(
+    data: List[Dict[str, Any]], supplied: Dict[str, Any], *, has_update: bool,
+) -> tuple[Optional[Dict[str, Any]], bool]:
+    """Find or create the global row in a locked working copy. Return (row, created)."""
+    for row in data:
+        if isinstance(row, dict) and row.get("model_path") == GLOBAL_CONVERSATION_KEY:
+            # Missing keys on an existing profile are not an invitation to seed it.
+            return row, False
+
+    from config.session_settings import role_runtime_enabled
+
+    row = {"model_path": GLOBAL_CONVERSATION_KEY}
+    if (role_runtime_enabled() and os.getenv("NEKO_HOBBIES", "1") == "1"
+            and Path(_get_preferences_write_path()).with_name(FIRST_WORK_MARKER).is_file()):
+        # Only an opted-in first installation defers empty writes. Its first
+        # real change may come from the UI, flags, or conversation settings.
+        if not has_update:
+            return None, False
+        hobby_key = WORK_COMPANION_KEYS["hobbies"]
+        if hobby_key not in supplied:
+            row[hobby_key] = True
+            # Materializing a setting changes the revision-zero snapshot even
+            # if the first writer only supplied a UI language or a local flag.
+            row[_CONVERSATION_SETTINGS_REVISION_KEY] = 1
+    data.append(row)
+    return row, True
+
+
+def _save_global_fields_unlocked(values: Dict[str, Any]) -> bool:
+    """Merge unversioned fields without advancing an existing revision."""
+    data = _load_preferences_data_for_write_unlocked()
+    row, _ = _global_for_update(data, values, has_update=any(v is not None for v in values.values()))
+    if row is None:
+        return False
+    for key, value in values.items():
+        if value is None:
+            row.pop(key, None)
+        else:
+            row[key] = value
+    _save_user_preferences_unlocked(data)
+    return True
+
+
 def save_ui_language_override(language: Optional[str]) -> bool:
     """Persist the optional UI locale without mixing it into conversation settings.
 
@@ -823,30 +896,8 @@ def save_ui_language_override(language: Optional[str]) -> bool:
         _config_manager.ensure_config_directory()
         normalized = str(language or "").strip() or None
         with _locked_preferences_store():
-            data = _load_preferences_data_for_write_unlocked()
-            global_index = -1
-            for index, pref in enumerate(data):
-                if (
-                    isinstance(pref, dict)
-                    and pref.get("model_path") == GLOBAL_CONVERSATION_KEY
-                ):
-                    global_index = index
-                    break
-
-            global_pref = data[global_index].copy() if global_index >= 0 else {
-                "model_path": GLOBAL_CONVERSATION_KEY,
-            }
-            if normalized is None:
-                global_pref.pop("uiLanguage", None)
-            else:
-                global_pref["uiLanguage"] = normalized
-
-            if global_index >= 0:
-                data[global_index] = global_pref
-            else:
-                data.append(global_pref)
-            _save_user_preferences_unlocked(data)
-            _bump_preferences_write_generation()
+            if _save_global_fields_unlocked({"uiLanguage": normalized}):
+                _bump_preferences_write_generation()
         return True
     except MaintenanceModeError:
         raise
@@ -894,23 +945,7 @@ def save_global_entry_flags(values: Dict[str, Any]) -> bool:
         assert_cloudsave_writable(_config_manager, operation="save", target="user_preferences.json")
         _config_manager.ensure_config_directory()
         with _locked_preferences_store():
-            data = _load_preferences_data_for_write_unlocked()
-            global_index = -1
-            for index, pref in enumerate(data):
-                if isinstance(pref, dict) and pref.get("model_path") == GLOBAL_CONVERSATION_KEY:
-                    global_index = index
-                    break
-            global_pref = data[global_index].copy() if global_index >= 0 else {"model_path": GLOBAL_CONVERSATION_KEY}
-            for key, value in values.items():
-                if value is None:
-                    global_pref.pop(key, None)
-                else:
-                    global_pref[key] = value
-            if global_index >= 0:
-                data[global_index] = global_pref
-            else:
-                data.append(global_pref)
-            _save_user_preferences_unlocked(data)
+            _save_global_fields_unlocked(values)
         return True
     except MaintenanceModeError:
         raise
@@ -1042,14 +1077,12 @@ def save_global_conversation_settings_versioned(
                         success=False, conflict=True, snapshot=current
                     )
 
-            global_index = -1
-            for index, pref in enumerate(data):
-                if isinstance(pref, dict) and pref.get("model_path") == GLOBAL_CONVERSATION_KEY:
-                    global_index = index
-                    break
-            global_pref = data[global_index].copy() if global_index >= 0 else {}
+            global_pref, changed = _global_for_update(data, validated, has_update=bool(validated))
+            if global_pref is None:
+                return ConversationSettingsWriteResult(
+                    success=True, conflict=False, snapshot=current, previous=current
+                )
             previous_asr_value = global_pref.get("independentAsrEnabled")
-            changed = global_index < 0
             if (
                 full_snapshot
                 and global_pref.pop(CONVERSATION_SETTINGS_RESET_KEY, None) is not None
@@ -1086,7 +1119,6 @@ def save_global_conversation_settings_versioned(
                         changed = True
                     global_pref[_CONVERSATION_SETTINGS_ASR_DECISION_KEY] = legacy_decision
 
-            global_pref["model_path"] = GLOBAL_CONVERSATION_KEY
             if changed:
                 if current.revision >= MAX_SAFE_CONVERSATION_SETTINGS_REVISION:
                     return ConversationSettingsWriteResult(
@@ -1095,10 +1127,6 @@ def save_global_conversation_settings_versioned(
                         snapshot=current,
                     )
                 global_pref[_CONVERSATION_SETTINGS_REVISION_KEY] = current.revision + 1
-                if global_index >= 0:
-                    data[global_index] = global_pref
-                else:
-                    data.append(global_pref)
                 _save_user_preferences_unlocked(data)
 
             if changed or (audit_origin == "user" and bool(validated)):

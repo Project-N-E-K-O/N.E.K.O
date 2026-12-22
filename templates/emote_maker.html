@@ -11,6 +11,7 @@
     <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version | default('0') }}">
     <link rel="stylesheet" href="/static/css/emote_maker.css?v={{ static_asset_version | default('0') }}">
     <script src="/static/theme-manager.js?v={{ static_asset_version | default('0') }}"></script>
+    <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version | default('0') }}"></script>
     <script src="/static/neko-ui.js?v={{ static_asset_version | default('0') }}" defer></script>
     <script src="/static/js/window_controls.js?v={{ static_asset_version | default('0') }}" defer></script>
     <!-- Spine assets are validated by the lazy-loaded runtime before import commits. -->
@@ -38,15 +39,15 @@
         <h1 class="nk-page-header__title" data-i18n="emoteMaker.title">表情包制作</h1>
         <div class="neko-window-controls">
             <button type="button" class="neko-window-control-btn" data-neko-window-control="pin" hidden data-i18n-title="common.pinWindow" data-i18n-aria="common.pinWindow" title="置顶窗口" aria-label="置顶窗口" aria-pressed="false">
-                <span class="neko-window-pin-icon" aria-hidden="true"></span>
+                <svg class="nk-icon nk-icon--sm neko-window-pin-icon" data-nk-icon="pin" aria-hidden="true"></svg>
             </button>
             <button type="button" class="neko-window-control-btn" data-neko-window-control="minimize" data-i18n-title="common.minimize" data-i18n-aria="common.minimize" title="最小化" aria-label="最小化">
-                <span class="neko-window-minimize-icon"></span>
+                <svg class="nk-icon nk-icon--sm neko-window-minimize-icon" data-nk-icon="win-min" aria-hidden="true"></svg>
             </button>
             <button type="button" class="neko-window-control-btn" data-neko-window-control="maximize" data-i18n-title="common.maximize" data-i18n-aria="common.maximize" title="最大化" aria-label="最大化">
-                <span class="neko-window-maximize-icon"></span>
+                <span class="neko-window-maximize-icon" aria-hidden="true"><svg class="nk-icon nk-icon--sm neko-window-max-shape" data-nk-icon="win-max" aria-hidden="true"></svg><svg class="nk-icon nk-icon--sm neko-window-restore-shape" data-nk-icon="win-restore" aria-hidden="true"></svg></span>
             </button>
-            <button id="emote-maker-close" type="button" class="neko-window-control-btn" data-neko-window-control="close" data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭"></button>
+            <button id="emote-maker-close" type="button" class="neko-window-control-btn" data-neko-window-control="close" data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭" aria-label="关闭"><svg class="nk-icon nk-icon--sm neko-window-close-icon" data-nk-icon="x" aria-hidden="true"></svg></button>
         </div>
     </header>
 
@@ -59,7 +60,7 @@
                 </div>
 
                 <label class="asset-search" for="asset-search-input">
-                    <svg class="asset-search-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.5 10.5L13.8 13.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                    <svg class="nk-icon nk-icon--sm asset-search-icon" data-nk-icon="search"></svg>
                     <input id="asset-search-input" type="search" autocomplete="off" data-i18n-placeholder="emoteMaker.searchParts" placeholder="搜索模板">
                 </label>
 
@@ -70,11 +71,11 @@
 
                 <section class="template-import-card">
                     <span class="template-import-emblem" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><polyline points="7 9 12 4 17 9"/><path d="M20 16.5a3.5 3.5 0 0 1-3.5 3.5h-9A3.5 3.5 0 0 1 4 16.5"/></svg>
+                        <svg class="nk-icon" data-nk-icon="import"></svg>
                     </span>
                     <div class="template-import-actions">
                         <button id="select-template-archive-btn" class="nk-btn nk-btn--tonal nk-btn--sm icon-text-button template-archive-button" type="button">
-                            <svg viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>
+                            <svg class="nk-icon nk-icon--sm" data-nk-icon="plus"></svg>
                             <span data-i18n="emoteMaker.selectTemplateArchive">导入 Spine ZIP</span>
                         </button>
                     </div>
@@ -109,8 +110,8 @@
                                 <button type="button" class="wardrobe-transform-scale" data-x="1" data-y="-1" aria-label="等比缩放部件" data-i18n-aria="emoteMaker.wardrobeSpriteSize"></button>
                                 <button type="button" class="wardrobe-transform-scale" data-x="-1" data-y="1" aria-label="等比缩放部件" data-i18n-aria="emoteMaker.wardrobeSpriteSize"></button>
                                 <button type="button" class="wardrobe-transform-scale" data-x="1" data-y="1" aria-label="等比缩放部件" data-i18n-aria="emoteMaker.wardrobeSpriteSize"></button>
-                                <button type="button" class="wardrobe-transform-rotate" aria-label="旋转部件" data-i18n-aria="emoteMaker.wardrobeSpriteRotate" data-i18n-title="emoteMaker.wardrobeSpriteRotate"><span aria-hidden="true">↻</span></button>
-                                <button id="wardrobe-sprite-remove" type="button" aria-label="移除部件" data-i18n-aria="emoteMaker.wardrobeSpriteRemove" data-i18n-title="emoteMaker.wardrobeSpriteRemove"><span aria-hidden="true">×</span></button>
+                                <button type="button" class="wardrobe-transform-rotate" aria-label="旋转部件" data-i18n-aria="emoteMaker.wardrobeSpriteRotate" data-i18n-title="emoteMaker.wardrobeSpriteRotate"><svg class="nk-icon nk-icon--sm" data-nk-icon="rotate"></svg></button>
+                                <button id="wardrobe-sprite-remove" type="button" aria-label="移除部件" data-i18n-aria="emoteMaker.wardrobeSpriteRemove" data-i18n-title="emoteMaker.wardrobeSpriteRemove"><svg class="nk-icon nk-icon--sm" data-nk-icon="x"></svg></button>
                             </div>
                         </div>
                     </div>
@@ -119,9 +120,9 @@
                         <button id="canvas-import-btn" class="nk-btn nk-btn--primary nk-btn--sm canvas-import-button" type="button" data-i18n="emoteMaker.selectTemplateArchive">导入 Spine ZIP</button>
                     </div>
                     <div class="canvas-zoom">
-                        <button id="zoom-out-btn" type="button" data-i18n-aria="emoteMaker.zoomOut" aria-label="缩小">−</button>
+                        <button id="zoom-out-btn" type="button" data-i18n-aria="emoteMaker.zoomOut" aria-label="缩小"><svg class="nk-icon nk-icon--sm" data-nk-icon="minus"></svg></button>
                         <output id="zoom-value">100%</output>
-                        <button id="zoom-in-btn" type="button" data-i18n-aria="emoteMaker.zoomIn" aria-label="放大">+</button>
+                        <button id="zoom-in-btn" type="button" data-i18n-aria="emoteMaker.zoomIn" aria-label="放大"><svg class="nk-icon nk-icon--sm" data-nk-icon="plus"></svg></button>
                     </div>
                     <div id="wardrobe-sprite-menu" hidden>
                         <label><span data-i18n="emoteMaker.wardrobeSpriteBinding">跟随骨骼</span>
@@ -185,11 +186,11 @@
                 <div id="inspector-panel-parts" class="inspector-tab-panel is-active" role="tabpanel" aria-labelledby="inspector-tab-parts" data-inspector-panel="parts">
                     <div id="wardrobe-entry-actions" hidden>
                         <button id="wardrobe-open" class="nk-btn nk-btn--tonal wardrobe-feature-tile" type="button">
-                            <svg class="wardrobe-tile-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/></svg>
+                            <svg class="nk-icon wardrobe-tile-icon" data-nk-icon="star"></svg>
                             <span data-i18n="emoteMaker.wardrobeGenerate">猫猫辅助生成</span>
                         </button>
                         <button id="wardrobe-library-open" class="nk-btn nk-btn--tonal wardrobe-feature-tile" type="button">
-                            <svg class="wardrobe-tile-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                            <svg class="nk-icon wardrobe-tile-icon" data-nk-icon="grid"></svg>
                             <span data-i18n="emoteMaker.assetLibrary">素材库</span>
                         </button>
                     </div>
@@ -244,6 +245,7 @@
 
                     <details class="inspector-section group-section" id="group-section" hidden>
                         <summary class="group-summary">
+                            <svg class="nk-icon group-summary-chev" data-nk-icon="chev-right"></svg>
                             <span class="group-summary-title" data-i18n="emoteMaker.batchExport">批量导出</span>
                             <span class="group-summary-state" id="group-summary-state"></span>
                         </summary>
@@ -254,7 +256,7 @@
                                 </div>
                                 <div class="group-action-row">
                                     <button id="new-group-btn" class="nk-btn nk-btn--secondary nk-btn--sm group-create-btn" type="button" data-i18n="emoteMaker.newGroupFromCurrent">按当前配置创建组</button>
-                                    <button id="new-group-help" class="group-help" type="button" data-i18n-aria="emoteMaker.newGroupHelpAria" aria-label="按当前配置创建组是什么意思">?</button>
+                                    <button id="new-group-help" class="group-help" type="button" data-i18n-aria="emoteMaker.newGroupHelpAria" aria-label="按当前配置创建组是什么意思"><svg class="nk-icon nk-icon--xs nk-icon--bold" data-nk-icon="question" aria-hidden="true"></svg></button>
                                 </div>
                                 <p class="panel-note" data-i18n="emoteMaker.groupContextHint">右键中间的动作列表，就能加入当前组。</p>
                             </div>
@@ -280,10 +282,10 @@
                             <button id="open-state-stage-btn" class="nk-btn nk-btn--tonal pack-editor-button" type="button" data-i18n="emoteMaker.stageOpen">打开进阶设置</button>
                         </div>
 
-                        <label class="select-row" for="pack-name"><span class="select-row-label"><span data-i18n="emoteMaker.packNameLabel">形象包名称</span><button type="button" class="tip-help" data-tip-key="emoteMaker.packNameHint" data-i18n-aria="emoteMaker.packNameHint" aria-label="提示">?</button></span><input id="pack-name" type="text" maxlength="48" autocomplete="off" spellcheck="false"></label>
+                        <label class="select-row" for="pack-name"><span class="select-row-label"><span data-i18n="emoteMaker.packNameLabel">形象包名称</span><button type="button" class="tip-help" data-tip-key="emoteMaker.packNameHint" data-i18n-aria="emoteMaker.packNameHint" aria-label="提示"><svg class="nk-icon nk-icon--xs nk-icon--bold" data-nk-icon="question" aria-hidden="true"></svg></button></span><input id="pack-name" type="text" maxlength="48" autocomplete="off" spellcheck="false"></label>
 
                         <label class="select-row" for="pack-format"><span data-i18n="emoteMaker.packFormatLabel">包格式</span><select id="pack-format"><option value="flat" data-i18n="emoteMaker.packFormatFlat">平铺（GIF，通用兼容）</option><option value="layered" data-i18n="emoteMaker.packFormatLayered">分层（多状态，可驱动）</option></select></label>
-                        <label class="select-row" for="pack-priority"><span class="select-row-label"><span data-i18n="emoteMaker.packPriorityLabel">状态优先级</span><button type="button" class="tip-help" data-tip-key="emoteMaker.packPriorityHint" data-i18n-aria="emoteMaker.packPriorityHint" aria-label="提示">?</button></span><select id="pack-priority"><option value="talking" data-i18n="emoteMaker.packPriorityTalking">说话优先（情绪等话说完）</option><option value="emotion" data-i18n="emoteMaker.packPriorityEmotion">情绪优先（说话不覆盖）</option></select></label>
+                        <label class="select-row" for="pack-priority"><span class="select-row-label"><span data-i18n="emoteMaker.packPriorityLabel">状态优先级</span><button type="button" class="tip-help" data-tip-key="emoteMaker.packPriorityHint" data-i18n-aria="emoteMaker.packPriorityHint" aria-label="提示"><svg class="nk-icon nk-icon--xs nk-icon--bold" data-nk-icon="question" aria-hidden="true"></svg></button></span><select id="pack-priority"><option value="talking" data-i18n="emoteMaker.packPriorityTalking">说话优先（情绪等话说完）</option><option value="emotion" data-i18n="emoteMaker.packPriorityEmotion">情绪优先（说话不覆盖）</option></select></label>
                         <p class="panel-note" id="pack-status" role="status" aria-live="polite"></p>
                         <div class="pack-actions">
                             <button id="pack-export-btn" class="nk-btn nk-btn--tonal nk-btn--sm tool-button" type="button" data-i18n="emoteMaker.packExportZip">导出形象包</button>
@@ -295,7 +297,7 @@
                 <div class="export-actions">
                     <button id="color-back-to-top" class="color-back-to-top" type="button" aria-controls="inspector-panel-colors"
                             data-i18n-aria="emoteMaker.colorBackToTop" data-i18n-title="emoteMaker.colorBackToTop"
-                            aria-label="返回颜色面板顶部" title="返回颜色面板顶部" hidden></button>
+                            aria-label="返回颜色面板顶部" title="返回颜色面板顶部" hidden><svg class="nk-icon nk-icon--sm" data-nk-icon="arrow-up"></svg></button>
                     <div id="group-export-picker" class="group-export-picker" role="group" hidden>
                         <p class="group-picker-title" data-i18n="emoteMaker.batchExportPicker">选择要导出的组</p>
                         <div id="group-picker-list" class="group-picker-list" role="list"></div>
@@ -328,7 +330,7 @@
             <div class="emote-timed-tip-progress" aria-hidden="true"></div>
             <p role="status"></p>
             <button class="emote-timed-tip-close" type="button" data-i18n-aria="emoteMaker.wardrobeClose"
-                    data-i18n-title="emoteMaker.wardrobeClose" aria-label="关闭" title="关闭">×</button>
+                    data-i18n-title="emoteMaker.wardrobeClose" aria-label="关闭" title="关闭"><svg class="nk-icon nk-icon--sm" data-nk-icon="x"></svg></button>
         </div>
     </template>
     <dialog id="wardrobe-dialog" class="wardrobe-dialog" aria-label="猫猫辅助生成" data-i18n-aria="emoteMaker.wardrobeGenerate">
@@ -338,7 +340,7 @@
                 <button id="wardrobe-library-view" class="wardrobe-view-tab" type="button" aria-controls="wardrobe-library-pane" aria-pressed="false" data-i18n="emoteMaker.assetLibrary">素材库</button>
             </div>
             <button id="wardrobe-close" class="nk-btn nk-btn--ghost nk-btn--sm wardrobe-button wardrobe-button-icon" type="button"
-                data-i18n-aria="emoteMaker.wardrobeClose" data-i18n-title="emoteMaker.wardrobeClose" aria-label="关闭" title="关闭">×</button>
+                data-i18n-aria="emoteMaker.wardrobeClose" data-i18n-title="emoteMaker.wardrobeClose" aria-label="关闭" title="关闭"><svg class="nk-icon nk-icon--sm" data-nk-icon="x"></svg></button>
         </div>
         <div class="wardrobe-body">
             <section class="wardrobe-workspace">
@@ -346,14 +348,14 @@
                     <div class="emote-timed-tip-progress" aria-hidden="true"></div>
                     <p role="status" data-i18n="emoteMaker.wardrobeCropPadded">选框超出比例限制，生成时会自动补充空白区域。</p>
                     <button id="wardrobe-padding-close" class="emote-timed-tip-close" type="button"
-                        data-i18n-aria="emoteMaker.wardrobeClose" data-i18n-title="emoteMaker.wardrobeClose" aria-label="关闭" title="关闭">×</button>
+                        data-i18n-aria="emoteMaker.wardrobeClose" data-i18n-title="emoteMaker.wardrobeClose" aria-label="关闭" title="关闭"><svg class="nk-icon nk-icon--sm" data-nk-icon="x"></svg></button>
                 </div>
                 <section id="wardrobe-source-pane" class="wardrobe-view" aria-labelledby="wardrobe-source-view">
                     <div class="wardrobe-annotation-tools">
                         <div class="wardrobe-annotation-zoom">
-                            <button id="wardrobe-annotation-zoom-out" class="nk-btn nk-btn--secondary nk-btn--sm wardrobe-button wardrobe-button-icon" type="button" data-i18n-aria="chat.avatarCropZoomOut" data-i18n-title="chat.avatarCropZoomOut" aria-label="缩小" title="缩小" disabled>−</button>
+                            <button id="wardrobe-annotation-zoom-out" class="nk-btn nk-btn--secondary nk-btn--sm wardrobe-button wardrobe-button-icon" type="button" data-i18n-aria="chat.avatarCropZoomOut" data-i18n-title="chat.avatarCropZoomOut" aria-label="缩小" title="缩小" disabled><svg class="nk-icon nk-icon--sm" data-nk-icon="minus"></svg></button>
                             <output id="wardrobe-annotation-scale">100%</output>
-                            <button id="wardrobe-annotation-zoom-in" class="nk-btn nk-btn--secondary nk-btn--sm wardrobe-button wardrobe-button-icon" type="button" data-i18n-aria="chat.avatarCropZoomIn" data-i18n-title="chat.avatarCropZoomIn" aria-label="放大" title="放大" disabled>+</button>
+                            <button id="wardrobe-annotation-zoom-in" class="nk-btn nk-btn--secondary nk-btn--sm wardrobe-button wardrobe-button-icon" type="button" data-i18n-aria="chat.avatarCropZoomIn" data-i18n-title="chat.avatarCropZoomIn" aria-label="放大" title="放大" disabled><svg class="nk-icon nk-icon--sm" data-nk-icon="plus"></svg></button>
                             <button id="wardrobe-annotation-fit" class="nk-btn nk-btn--secondary nk-btn--sm wardrobe-button" type="button" data-i18n="emoteMaker.fitWindow" disabled>适应窗口</button>
                             <button id="wardrobe-annotation-pan" class="nk-btn nk-btn--secondary nk-btn--sm wardrobe-button" type="button" data-i18n="emoteMaker.wardrobeMarkPan" aria-pressed="false" disabled>移动画布</button>
                         </div>
@@ -445,7 +447,7 @@
                 <li data-i18n="emoteMaker.builtinLicenseAssets">不得独立出售或公开分发工程、独立贴图、骨骼等模板资源。</li>
             </ul>
             <details class="builtin-license-full">
-                <summary data-i18n="emoteMaker.builtinLicenseFull">阅读完整许可（中文及英文摘要）</summary>
+                <summary><span data-i18n="emoteMaker.builtinLicenseFull">阅读完整许可（中文及英文摘要）</span><svg class="nk-icon builtin-license-chev" data-nk-icon="chev-down"></svg></summary>
                 {% include 'templates/emote_template_license.html' %}
             </details>
             <p class="builtin-license-hint" data-i18n="emoteMaker.builtinLicenseHint">点击“我已知晓”表示接受本许可；关闭后仍可导入自己的模板。</p>

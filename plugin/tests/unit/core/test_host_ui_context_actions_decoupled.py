@@ -275,3 +275,32 @@ async def test_non_finite_floats_in_ui_context_and_actions_are_sanitized_to_null
         "true": 2,
         "false": 3,
     }
+
+
+def test_get_wrapped_meta_attr_unwraps_functools_wraps_decorator() -> None:
+    """Real host metadata helper must unwrap outer @functools.wraps decorators."""
+    import functools
+
+    from plugin.core.tenant_kernel import get_wrapped_meta_attr
+    from plugin.sdk.plugin import ui
+    from plugin.sdk.plugin.ui import UI_CONTEXT_META_ATTR
+
+    def outer(fn):
+        @functools.wraps(fn, updated=())
+        def wrapper(*args, **kwargs):
+            return fn(*args, **kwargs)
+
+        return wrapper
+
+    class Demo:
+        @outer
+        @ui.context(id="dashboard")
+        def dashboard(self):
+            return {}
+
+    bound = Demo().dashboard
+    assert getattr(bound, UI_CONTEXT_META_ATTR, None) is None
+    assert getattr(bound.__func__, UI_CONTEXT_META_ATTR, None) is None
+    meta = get_wrapped_meta_attr(bound, UI_CONTEXT_META_ATTR)
+    assert meta is not None
+    assert meta["id"] == "dashboard"

@@ -18,9 +18,11 @@ async function waitFor(win, expression, timeout=15000) {
     throw new Error('Renderer wait timed out: '+expression);
 }
 async function captureVisibleRecommendation(win, selector) {
-    const region = await win.webContents.executeJavaScript(`(() => { const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return {x:r.x,y:r.y,width:r.width,height:r.height,viewport:innerWidth}; })()`);
     const deadline = Date.now()+5000;
+    let lastFrame;
     while (Date.now()<deadline) {
+        // The compact prompt can move while the new surface settles. Measure each captured frame.
+        const region = await win.webContents.executeJavaScript(`(() => { const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return {x:r.x,y:r.y,width:r.width,height:r.height,viewport:innerWidth}; })()`);
         const capture = await win.webContents.capturePage();
         const size = capture.getSize();
         const ratio = size.width/region.viewport;
@@ -37,8 +39,10 @@ async function captureVisibleRecommendation(win, selector) {
         // Wait for painted text and the colored consent button, not just DOM
         // insertion: hidden Electron windows can still hold the previous frame.
         if(colored>30 && dark>15)return capture;
+        lastFrame = {region, size, colored, dark};
+        await new Promise(resolve => setTimeout(resolve, 40));
     }
-    throw new Error('Recommendation was laid out but did not become visible in the captured frame');
+    throw new Error('Recommendation was laid out but did not become visible in the captured frame: '+JSON.stringify(lastFrame));
 }
 async function run() {
     const pcRoot = process.env.NEKO_MUSIC_SMOKE_PC_ROOT || path.resolve(path.dirname(process.execPath), '../../..');

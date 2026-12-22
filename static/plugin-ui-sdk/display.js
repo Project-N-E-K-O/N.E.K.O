@@ -30,6 +30,7 @@
     window.parent.postMessage(pending.message, origin);
   }
   function cancelRequests(sentOnly) {
+    escapeExit = null;
     for (const [requestId, pending] of requests) {
       if (sentOnly && !pending.sent) continue;
       requests.delete(requestId);
@@ -98,19 +99,20 @@
   // Iframe keyboard events do not bubble to the host. One held Escape must
   // not enqueue a second exit behind a new interactive request.
   window.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || displayMode !== 'focus' || escapeExit) return;
+    if (event.key !== 'Escape' || event.repeat || displayMode !== 'focus' || escapeExit) return;
     const keyConnection = connectionId;
     // Native keyboard dispatch can run microtasks between window listeners.
     // Let the entire event finish so a later plugin modal can consume Escape.
-    escapeExit = new Promise(resolve => {
-      window.setTimeout(() => {
-        if (event.defaultPrevented || displayMode !== 'focus' || !ready || connectionId !== keyConnection) { resolve(); return; }
-        request('display.exit', { reason: 'escape' }).then(resolve, error => {
-          reportError('display.exit', error);
-          resolve();
-        });
-      }, 0);
-    }).finally(() => { escapeExit = null; });
+    // Keep escapeExit unset until an unhandled Escape actually requests an
+    // exit so a handled Escape (e.g. closing a modal) never swallows the next
+    // Escape arriving before this timer runs.
+    window.setTimeout(() => {
+      if (event.defaultPrevented || displayMode !== 'focus' || !ready || connectionId !== keyConnection || escapeExit) return;
+      const pendingExit = request('display.exit', { reason: 'escape' })
+        .catch(error => { reportError('display.exit', error); })
+        .finally(() => { if (escapeExit === pendingExit) escapeExit = null; });
+      escapeExit = pendingExit;
+    }, 0);
   });
   if (document.readyState === 'complete') showDocument();
   window.addEventListener('pagehide', () => {
