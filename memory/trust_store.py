@@ -32,7 +32,7 @@ FOUR RULES THIS MODULE EXISTS TO ENFORCE
    ``app/memory_server/gates.py``'s ``idle_maintenance_state.json``. Any future
    sharding must stay flat: ``speaker_trust.<n>.json``, never a directory.
 
-3. **The path carries no ``lanlan_name`` — cross-character sharing is the
+3. **The path carries no ``character_name`` — cross-character sharing is the
    product decision, not a bug.** Trust answers "is this person reliable", which
    is a property of the person, not of their relationship with one character.
    The write happens inside a per-character route, and the target file

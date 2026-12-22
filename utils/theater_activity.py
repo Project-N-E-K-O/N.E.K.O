@@ -65,7 +65,7 @@ def _key(character_name: Any) -> str:
 
 
 def mark_theater_activity(character_name: Any, *, now: float | None = None, activity_claim_id: str = "") -> bool:
-    """Record that a client is currently driving ``lanlan_name``'s theater session."""
+    """Record that a client is currently driving ``character_name``'s theater session."""
 
     current = time.monotonic() if now is None else now
     return _lease_registry.mark_theater_activity(
@@ -94,7 +94,7 @@ def clear_all_theater_activity() -> None:
 
 
 def is_theater_active(character_name: Any, *, now: float | None = None) -> bool:
-    """Return True while ``lanlan_name`` had theater activity within the TTL."""
+    """Return True while ``character_name`` had theater activity within the TTL."""
 
     current = time.monotonic() if now is None else now
     return _lease_registry.is_theater_active(

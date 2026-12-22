@@ -4743,7 +4743,7 @@ async def test_duplex_duplicate_keeps_recorder_until_original_is_ready(monkeypat
             manager.send_session_started.assert_not_awaited()
             assert socket.replies() == [{
                 "type": "session_started", "input_mode": "audio", "request_id": "other",
-                "microphone_route": "native",
+                "microphone_route": "native", "duplex_handoff": True,
             }]
             # No capture from the receiving window yet.
             assert manager._voice_lease_connection_id == "recorder"

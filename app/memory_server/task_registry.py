@@ -627,7 +627,7 @@ class CharacterTaskRegistry:
     # ── Admission & lifecycle fencing queries ────────────────────────────
 
     def is_retired(self, character_name: str) -> bool:
-        """Return whether ``lanlan_name`` is currently retired from derived tasks."""
+        """Return whether ``character_name`` is currently retired from derived tasks."""
         return character_name in self.retired_names()
 
     def is_publication_held(self, character_name: str) -> bool:
@@ -717,7 +717,7 @@ class CharacterTaskRegistry:
         *,
         kinds: Iterable[CharacterTaskKind] | None = None,
     ) -> int:
-        """Cancel and await tasks for ``lanlan_name`` in ``kinds`` (all by default).
+        """Cancel and await tasks for ``character_name`` in ``kinds`` (all by default).
 
         When ``POST_TURN`` is included, clears directive-extraction recent lines
         via ``memory.directive_extraction.forget_recent_lines`` before cancelling

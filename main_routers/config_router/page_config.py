@@ -401,6 +401,16 @@ async def get_page_config(response: Response, lanlan_name: str = "", model_boot:
         }
         if model_type == 'live3d':
             result["live3d_sub_type"] = live3d_sub_type
+            if live3d_sub_type == 'mmd' and lanlan_name:
+                # Keep the preview motion and model on the same named character snapshot.
+                idle = get_reserved(
+                    catgirl_config, 'avatar', 'mmd', 'idle_animation',
+                    legacy_keys=('mmd_idle_animations', 'mmd_idle_animation'),
+                )
+                paths = idle if isinstance(idle, list) else [idle]
+                result["mmd_idle_animation"] = next(
+                    (path for path in paths if isinstance(path, str) and path.strip()), "",
+                )
         if model_type == 'pngtuber':
             result["pngtuber"] = pngtuber_config or {}
         return result

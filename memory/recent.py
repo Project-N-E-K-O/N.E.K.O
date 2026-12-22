@@ -3043,7 +3043,7 @@ class CompressedRecentHistoryManager:
         """Side meta file per character, co-located with recent.json
         ({"last_past_block_update_at": ISO}).
 
-        Prefers the directory of ``self.log_file_path[lanlan_name]`` — the
+        Prefers the directory of ``self.log_file_path[character_name]`` — the
         actual path source of every recent.json read/write in this class (item
         9 of the character_data tuple). If the user's config moved a
         character's recent.json outside memory_dir, the meta file still sits in
@@ -3400,7 +3400,7 @@ class CompressedRecentHistoryManager:
         return merged
 
     def get_last_compress_failure(self, character_name: str) -> dict | None:
-        """Return a copy of the latest compression failure metadata for ``lanlan_name``."""
+        """Return a copy of the latest compression failure metadata for ``character_name``."""
         failures = getattr(self, "_last_compress_failures", None)
         if not isinstance(failures, dict):
             return None

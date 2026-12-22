@@ -48,6 +48,7 @@ from config.prompts.prompts_directives import (
 from config.prompts.prompts_proactive import (
     BEGIN_GENERATE,
     PROACTIVE_PHASE2_BEGIN_REMINDER,
+    PROACTIVE_PHASE2_NO_TOOLS_REMINDER,
     build_unified_phase1_prompt,
     get_proactive_generate_prompt,
 )
@@ -872,9 +873,9 @@ async def _finalize_messenger_phase2_output(
         return None
 
     pipe_count = sum(response_text.count(mark) for mark in ("|", "｜"))
-    if pipe_count >= 2:
+    if pipe_count >= 2 or _writes_out_tool_call(response_text):
         active_logger.info(
-            "[%s] proactive messenger output rejected by pipe fence (count=%d)",
+            "[%s] proactive messenger output rejected by pipe / tool-call fence (pipes=%d)",
             character_name,
             pipe_count,
         )
@@ -1009,13 +1010,12 @@ async def _run_phase2_generation(
     reminder = _loc(PROACTIVE_PHASE2_BEGIN_REMINDER, proactive_lang).replace(
         "{master}", master_name
     )
-    begin_block = f"{reminder}\n\n{begin_text}"
-    base_human_text = (
-        f"{dynamic_context}\n\n{begin_block}" if dynamic_context else begin_block
-    )
+    no_tools = _loc(PROACTIVE_PHASE2_NO_TOOLS_REMINDER, proactive_lang)
     clean_for_owner = str(for_owner_block or "").strip()
-    human_text = (
-        f"{clean_for_owner}\n\n{base_human_text}" if clean_for_owner else base_human_text
+    # The messenger has tools and takes the owner block separately.
+    messenger_human_text = "\n\n".join(filter(None, (dynamic_context, reminder, begin_text)))
+    human_text = "\n\n".join(
+        filter(None, (clean_for_owner, dynamic_context, f"{reminder}\n{no_tools}", begin_text))
     )
     if use_vision:
         human_content: Any = [
@@ -1244,7 +1244,7 @@ async def _run_phase2_generation(
             full_locale=full_locale,
             prompt_context=prompt_context,
             fallback_system_prompt=str(messages[0].content),
-            human_text=base_human_text,
+            human_text=messenger_human_text,
             screenshot_b64=screenshot_b64,
             privacy_mode=privacy_active,
             vision_allowed=vision_allowed,
@@ -1832,8 +1832,9 @@ async def _generate_phase2_stream(
     if response_text and (
         sum(response_text.count(mark) for mark in ("|", "｜")) >= 2
         or count_tokens(response_text) > PROACTIVE_PHASE2_OUTPUT_MAX_TOKENS
+        or _writes_out_tool_call(response_text)
     ):
-        print(f"[{character_name}] Phase 2 清理后正文未通过竖线/长度检查，drop")
+        print(f"[{character_name}] Phase 2 清理后正文未通过竖线/长度/工具调用检查，drop")
         response_text = ""
     if not response_text:
         if not await _release_draft(mgr, proactive_sid, current):
@@ -2345,6 +2346,7 @@ async def _guard_phase2_output(
             # surface pipes the raw text only held as escapes.
             or sum(cleaned.count(mark) for mark in ("|", "｜")) >= 2
             or count_tokens(cleaned) > PROACTIVE_PHASE2_OUTPUT_MAX_TOKENS
+            or _writes_out_tool_call(cleaned)
         ):
             record_regen_effect("regen_failed")
             active_logger.info(
@@ -3518,6 +3520,14 @@ def _strip_proactive_annotation(line: str) -> str | None:
     ):
         return _strip_proactive_source_separator(candidate[match.end() :])
     return None
+
+
+def _writes_out_tool_call(text: str) -> bool:
+    """Whether the final text of a reply has a tool call in it.
+
+    The persona names the tool, so the model may write the call out, in any format and often with a made-up result.
+    """
+    return "recall_memory" in text.casefold()
 
 
 def _clean_proactive_reply(text: str) -> str:
