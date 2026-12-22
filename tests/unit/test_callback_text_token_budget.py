@@ -8,7 +8,7 @@ unacknowledged, and follow once she has finished speaking.
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -149,8 +149,9 @@ async def test_a_failed_turn_keeps_the_whole_batch_in_order_without_retrying_by_
     """Otherwise a provider that is down gets the same request every few seconds."""
     session = _Session(delivered=False)
     manager = _manager(session)
-    cues = [_cue(str(i)) for i in range(4)]
-    _queue(manager, cues)
+    cues = [_cue(str(i)) for i in range(5)]
+    _queue(manager, cues[:4])
+    session.during = lambda: _queue(manager, cues[4:])
 
     assert await manager.trigger_agent_callbacks() is False
     assert manager.pending_agent_callbacks == cues
@@ -178,3 +179,28 @@ async def test_the_rest_waits_for_its_turn_and_still_comes(busy):
     manager._voice_playback_active = session._is_responding = False
     assert await manager.trigger_agent_callbacks() is True
     assert _told(session, cues) == [[0, 1, 2], [3]]
+
+
+async def test_a_batch_the_user_cut_off_before_the_prompt_is_woken_again():
+    """The user's turn may end without a reply, and nothing else looks at the queue."""
+    session = _Session()
+    manager = _manager(session)
+    manager.topic_hook_delivery_allowed = lambda: True
+    manager.send_topic_hint = AsyncMock(return_value=True)
+
+    async def take_over(**_kwargs):
+        manager.current_speech_id = "user"
+
+    manager.send_cancel_topic_hint = AsyncMock(side_effect=take_over)
+    cues = [_cue(str(i)) for i in range(3)] + [_cue("topic", channel="topic_hook", source_kind="topic")]
+    _queue(manager, cues)
+
+    assert await manager.trigger_agent_callbacks() is False
+    assert session.called_with == []
+    assert manager.pending_agent_callbacks == cues
+    manager._schedule_proactive_retry.assert_called_once_with(2.0)
+
+    # Still the user's turn when it fires: it has to be armed once more.
+    session._is_responding = True
+    assert await manager.trigger_agent_callbacks() is False
+    assert manager._schedule_proactive_retry.call_count == 2

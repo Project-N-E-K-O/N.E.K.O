@@ -608,22 +608,23 @@ class CallbackDelivery:
                 raise
         finally:
             # Runs after the except-path restore above, so the deferred tail
-            # lands behind the prefix it was split from either way. With the
-            # prefix gone it is the oldest, ahead of what arrived meanwhile:
-            # a steady stream of new cues must not keep pushing it back.
+            # lands behind the prefix it was split from, if that went back too.
+            # Both are older than what arrived meanwhile: a steady stream of
+            # new cues must not keep pushing them back.
             _overflow = getattr(host, "_proactive_turn_overflow", None)
-            _prefix_restored = any(id(cb) in snapshot_ids for cb in host.pending_agent_callbacks)
-            if _overflow and _prefix_restored:
-                host.pending_agent_callbacks.extend(_overflow)
-            elif _overflow:
-                host.pending_agent_callbacks[:0] = _overflow
-                self._tail_waiting = True
+            _restored = [cb for cb in host.pending_agent_callbacks if id(cb) in snapshot_ids]
+            if _overflow:
+                host.pending_agent_callbacks = _restored + _overflow + [
+                    cb for cb in host.pending_agent_callbacks if id(cb) not in snapshot_ids
+                ]
+                if not _restored:
+                    self._tail_waiting = True
             host._proactive_turn_overflow = []
             await host.state.fire(bridge.SessionEvent.PROACTIVE_DONE)
             # A prefix that went back to the queue brings its own wake-up or
             # waits for the next event. The tail waits with it: a retry here
             # would ask a failing provider again every few seconds.
-            if _overflow and not _prefix_restored:
+            if _overflow and not _restored:
                 # Nothing else re-drives a deferred tail on the TEXT path: the
                 # manager's queue is already empty and, unlike voice, no
                 # response.done / voice_play_end arrives to re-fire trigger. So
@@ -670,6 +671,11 @@ class CallbackDelivery:
         host.pending_agent_callbacks.extend(callbacks_snapshot)
         callbacks_snapshot.clear()
         host.proactive_manager.release_inflight_noop()
+        if getattr(host, "_proactive_turn_overflow", None):
+            # Nothing failed here, and the user's turn may end without a reply
+            # that would look at the queue.
+            self._tail_waiting = True
+            self._retry_tail()
         return True
 
     def _render_text_batch(self, callbacks: list, *, truncate: bool = True) -> tuple[Any, str]:
