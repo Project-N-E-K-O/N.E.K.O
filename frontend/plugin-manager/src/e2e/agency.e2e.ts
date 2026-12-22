@@ -846,6 +846,30 @@ for (const first of ['row', 'reply'] as const) {
   })
 }
 
+test('put down as stopped, and not closed: it can be stopped until the next thing is in hand, not only until one is sent', async ({ page }) => {
+  mock.set('working')
+  await open(page)
+  await page.route('**/stop', async (route) => {
+    await route.fetch()
+    await route.fulfill({ status: 500, json: { detail: 'Internal Server Error' } })
+  })
+  await page.route('**/commissions', (route) => route.abort())
+  const said = page.locator('.session__draft.is-bad')
+  const stop = page.getByTestId('composer-stop')
+  await stop.click()
+  await expect(said).toContainText('出了点问题')
+  await field(page).fill('那先贴标签')
+  await field(page).press('Enter')
+  await expect(page.getByText('放回输入框')).toBeVisible()
+  await expect(said).toContainText('出了点问题')
+  await expect(stop).toBeEnabled()
+  await page.unroute('**/commissions')
+  await page.getByText('放回输入框').click()
+  await field(page).press('Enter')
+  await expect(said).toHaveCount(0)
+  await expect(stop).toBeEnabled()
+})
+
 test('that the next thing did not stop stays said when an answer to the one before arrives', async ({ page }) => {
   mock.set('asking')
   await open(page)

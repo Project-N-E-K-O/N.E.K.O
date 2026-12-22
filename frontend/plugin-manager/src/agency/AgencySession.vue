@@ -101,10 +101,13 @@ const toStop = computed(() => (busy.value || row.value?.commission?.status === '
 const hold = computed(() => shallowReactive({ commission: toStop.value, stopping: false, unstopped: '' }))
 const stoppable = computed(() => busy.value || hold.value.stopping || Boolean(hold.value.unstopped))
 const wrong = computed(() => [said.value, hold.value.unstopped].filter(Boolean).join(' '))
-/** Something else is done: what went wrong before that is over. */
+/**
+ * Something else is done: what went wrong before that is over. Not that something put down as stopped is still open, which
+ * nothing but this keeps the button for: until it is stopped, or something else is in hand.
+ */
 function letGo(of = hold.value) {
   said.value = ''
-  of.unstopped = ''
+  if (busy.value) of.unstopped = ''
 }
 
 // -- a question takes the place of the input -------------------------------------------------------
@@ -197,7 +200,7 @@ async function stop() {
   const held = hold.value
   if (!stoppable.value || held.stopping) return
   letGo()
-  held.stopping = true
+  Object.assign(held, { stopping: true, unstopped: '' })
   try {
     await stopCommission(held.commission)
     if (!store.live) await store.loadSessions()
