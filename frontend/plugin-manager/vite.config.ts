@@ -7,6 +7,7 @@ import vueDevTools from 'vite-plugin-vue-devtools'
 import Components from 'unplugin-vue-components/vite'
 import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
 import {
+  extractNekoUiAgency,
   extractNekoUiBlackgold,
   extractNekoUiCore,
   extractNekoUiFloatbarScript,
@@ -18,12 +19,17 @@ import { nekoIconsPlugin } from './src/assets/icons/nekoIcons.mjs'
 const NEKO_UI_CSS_PATH = fileURLToPath(new URL('../../static/css/neko-ui.css', import.meta.url))
 const NEKO_UI_JS_PATH = fileURLToPath(new URL('../../static/neko-ui.js', import.meta.url))
 const NEKO_UI_ASSETS_DIR = fileURLToPath(new URL('../../static/assets/ui', import.meta.url))
+// 事务所头像用的小猫图（首页任务小窗那一套）
+const NEKO_HUD_FAMILIARS_DIR = fileURLToPath(new URL('../../static/assets/familiars/hud', import.meta.url))
 const VIRTUAL_NEKO_UI_ID = 'virtual:neko-ui-core.css'
 const RESOLVED_VIRTUAL_NEKO_UI_ID = `\0${VIRTUAL_NEKO_UI_ID}`
 const VIRTUAL_NEKO_BLACKGOLD_ID = 'virtual:neko-ui-blackgold.css'
 const RESOLVED_VIRTUAL_NEKO_BLACKGOLD_ID = `\0${VIRTUAL_NEKO_BLACKGOLD_ID}`
 const VIRTUAL_NEKO_PAW_ID = 'virtual:neko-ui-paw.css'
 const RESOLVED_VIRTUAL_NEKO_PAW_ID = `\0${VIRTUAL_NEKO_PAW_ID}`
+// 事务所（src/agency/）用的按钮、她的气泡、使魔的头像和牌子、代码块：跟着那一组页面加载，不进首屏
+const VIRTUAL_NEKO_AGENCY_ID = 'virtual:neko-ui-agency.css'
+const RESOLVED_VIRTUAL_NEKO_AGENCY_ID = `\0${VIRTUAL_NEKO_AGENCY_ID}`
 // 图标动效（悬停、聚焦、按下时图标动一下）：不进首屏，src/main.ts 等第一次指针移动或按键时再加载
 const VIRTUAL_NEKO_ICON_MOTION_ID = 'virtual:neko-ui-icon-motion.css'
 const RESOLVED_VIRTUAL_NEKO_ICON_MOTION_ID = `\0${VIRTUAL_NEKO_ICON_MOTION_ID}`
@@ -41,6 +47,7 @@ function nekoUiCorePlugin(): Plugin {
       if (id === VIRTUAL_NEKO_BLACKGOLD_ID) return RESOLVED_VIRTUAL_NEKO_BLACKGOLD_ID
       if (id === VIRTUAL_NEKO_PAW_ID) return RESOLVED_VIRTUAL_NEKO_PAW_ID
       if (id === VIRTUAL_NEKO_ICON_MOTION_ID) return RESOLVED_VIRTUAL_NEKO_ICON_MOTION_ID
+      if (id === VIRTUAL_NEKO_AGENCY_ID) return RESOLVED_VIRTUAL_NEKO_AGENCY_ID
       if (id === VIRTUAL_NEKO_FLOATBAR_ID) return RESOLVED_VIRTUAL_NEKO_FLOATBAR_ID
       return null
     },
@@ -53,6 +60,7 @@ function nekoUiCorePlugin(): Plugin {
         id !== RESOLVED_VIRTUAL_NEKO_UI_ID &&
         id !== RESOLVED_VIRTUAL_NEKO_BLACKGOLD_ID &&
         id !== RESOLVED_VIRTUAL_NEKO_PAW_ID &&
+        id !== RESOLVED_VIRTUAL_NEKO_AGENCY_ID &&
         id !== RESOLVED_VIRTUAL_NEKO_ICON_MOTION_ID
       ) {
         return null
@@ -64,6 +72,9 @@ function nekoUiCorePlugin(): Plugin {
       }
       if (id === RESOLVED_VIRTUAL_NEKO_PAW_ID) {
         return extractNekoUiPaw(source)
+      }
+      if (id === RESOLVED_VIRTUAL_NEKO_AGENCY_ID) {
+        return extractNekoUiAgency(source)
       }
       if (id === RESOLVED_VIRTUAL_NEKO_ICON_MOTION_ID) {
         return extractNekoUiIconMotion(source)
@@ -78,6 +89,7 @@ function nekoUiCorePlugin(): Plugin {
           RESOLVED_VIRTUAL_NEKO_BLACKGOLD_ID,
           RESOLVED_VIRTUAL_NEKO_PAW_ID,
           RESOLVED_VIRTUAL_NEKO_ICON_MOTION_ID,
+          RESOLVED_VIRTUAL_NEKO_AGENCY_ID,
         ]
       } else if (sameFile(ctx.file, NEKO_UI_JS_PATH)) {
         // Nothing accepts this update, so the page reloads instead of installing the listeners twice.
@@ -262,6 +274,7 @@ export default defineConfig({
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
       '@neko-ui-assets': NEKO_UI_ASSETS_DIR,
+      '@neko-hud-familiars': NEKO_HUD_FAMILIARS_DIR,
     },
   },
   build: {
@@ -291,6 +304,7 @@ export default defineConfig({
         fileURLToPath(new URL('../../static/plugin-ui-sdk', import.meta.url)),
         fileURLToPath(new URL('../../static/css', import.meta.url)),
         fileURLToPath(new URL('../../static/assets/ui', import.meta.url)),
+        NEKO_HUD_FAMILIARS_DIR,
       ],
     },
     proxy: {

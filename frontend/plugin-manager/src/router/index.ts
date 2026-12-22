@@ -8,7 +8,20 @@ import { watch } from 'vue'
 import { cardLocation, settingsRedirect } from '@/components/settings/cards'
 import { diagnoseRedirect } from '@/components/plugin/detail/pluginRoutes'
 
+const agency = () => import('@/agency/pages')
+
 const routes: RouteRecordRaw[] = [
+  // The agency: a window of its own (`neko_agency`), with its own shell instead of the console's layout.
+  // Its words come with its pages, so it writes the window's title itself.
+  {
+    path: '/agency',
+    component: () => agency().then((pages) => pages.AgencyShell),
+    children: [
+      { path: '', name: 'Agency', component: () => agency().then((pages) => pages.AgencyHome) },
+      { path: 's/:session', name: 'AgencySession', component: () => agency().then((pages) => pages.AgencySession) },
+      { path: ':pathMatch(.*)*', redirect: '/agency' },
+    ],
+  },
   {
     path: '/',
     component: () => import('@/components/layout/AppLayout.vue'),
