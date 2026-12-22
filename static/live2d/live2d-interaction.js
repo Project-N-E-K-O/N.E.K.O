@@ -275,6 +275,7 @@ function refreshLive2DPeekDisplayContext(force = false) {
                 ? {
                     version,
                     displayId: snapshot.display.id,
+                    displayBounds: normalizeLive2DPeekRect(snapshot.display.bounds),
                     revision: Number(snapshot.revision) || 0,
                     screenX,
                     screenY,
@@ -3842,6 +3843,13 @@ Live2DManager.prototype._playTemporaryClickEffect = async function(emotion, dura
     }
 };
 
+// 还原屏幕使用显示器边界。菜单栏和节能裁剪都可能让窗口原点与它不同。
+Live2DManager.prototype._getSettledLive2DDisplay = function () {
+    const context = live2DPeekDisplayContext;
+    if (this._pendingDisplaySwitch || !context?.settled || !context.displayBounds) return null;
+    return { screenX: context.displayBounds.x, screenY: context.displayBounds.y };
+};
+
 // 交互后保存位置和缩放的辅助函数
 Live2DManager.prototype._savePositionAfterInteraction = async function (options = {}) {
     const isCurrentSettlement = typeof options.isCurrentSettlement === 'function'
@@ -3874,7 +3882,10 @@ Live2DManager.prototype._savePositionAfterInteraction = async function (options 
     }
 
     // 吸附或贴边后用新的落点补存。旧查询仍持有自己的快照，不能覆盖或清除新落点。
-    const snapshot = { model, position, scale, screenOrigin: this._live2DModelCoordinateScreenOrigin };
+    const snapshot = {
+        model, position, scale, screenOrigin: this._live2DModelCoordinateScreenOrigin,
+        display: this._getSettledLive2DDisplay?.()
+    };
     const wheel = this._live2DPendingWheelSave;
     if (wheel?.model === model && !wheel.saving && !options.positionSnapshot &&
         !this._pendingDisplaySwitch && wheel.screenOrigin === snapshot.screenOrigin) {
@@ -3890,7 +3901,7 @@ Live2DManager.prototype._savePositionAfterInteraction = async function (options 
         this.currentModel === model && this._lastLoadedModelPath === modelPath &&
         saveSequence >= (this._live2DLastQueuedPositionSave || 0);
     // 获取当前窗口所在显示器的信息（用于多屏幕位置恢复）
-    let displayInfo = null;
+    let displayInfo = snapshot.display;
     if (window.electronScreen && window.electronScreen.getCurrentDisplay) {
         const lookups = this._live2DPositionLookups ??= new Set();
         Object.assign(snapshot, { modelPath, layoutWrite, isCurrent });

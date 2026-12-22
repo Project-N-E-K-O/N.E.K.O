@@ -1377,13 +1377,13 @@ class Live2DManager {
             if (event.persisted) return; // 往返缓存恢复后继续处理原队列。
             const lookups = this._live2DPositionLookups;
             if (lookups?.size) {
-                // 退出时无法再等待显示器 IPC。把最新有效落点交给同一队列，不猜测显示器。
+                // 退出时无需再等显示器 IPC，沿用采集落点时已确认的屏幕信息。
                 const pending = Array.from(lookups).reverse();
                 lookups.clear();
                 for (const snapshot of pending) {
                     if (!snapshot.isCurrent() || !isValidModelPreferences(snapshot.scale, snapshot.position)) continue;
                     void this.saveUserPreferences(snapshot.modelPath, snapshot.position, snapshot.scale,
-                        null, null, this.pixi_app?.renderer?.screen, undefined,
+                        null, snapshot.display, this.pixi_app?.renderer?.screen, undefined,
                         { layoutWrite: snapshot.layoutWrite, autoSave: true });
                     break;
                 }
@@ -5721,7 +5721,7 @@ class Live2DManager {
                     this._lastLoadedModelPath,
                     { x: this.currentModel.x, y: this.currentModel.y },
                     { x: this.currentModel.scale.x, y: this.currentModel.scale.y },
-                    null, null, viewport, undefined, { autoSave: true }
+                    null, this._getSettledLive2DDisplay?.(), viewport, undefined, { autoSave: true }
                 );
                 if (saveSuccess) {
                     console.log('模型位置已保存');

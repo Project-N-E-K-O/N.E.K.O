@@ -1775,6 +1775,71 @@ for (const scenario of ['only lookup', 'queued', 'newer cancelled', 'reset', 'ma
     });
 }
 
+test('display fallback ignores unsettled coordinates and a display switch in progress', async () => {
+    const harness = createHarness({
+        currentDisplay: { id: 'b', bounds: { x: -1000, y: 0, width: 1000, height: 800 } },
+        snapshotSettledSequence: [false, true]
+    });
+    const manager = new harness.Live2DManager();
+    await harness.refreshLive2DPeekDisplayContext(true);
+    assert.equal(manager._getSettledLive2DDisplay(), null);
+    await harness.refreshLive2DPeekDisplayContext(true);
+    manager._pendingDisplaySwitch = true;
+    assert.equal(manager._getSettledLive2DDisplay(), null);
+    manager._pendingDisplaySwitch = false;
+    assert.deepEqual({ ...manager._getSettledLive2DDisplay() }, { screenX: -1000, screenY: 0 });
+});
+
+for (const scenario of ['exit', 'failed lookup', 'reset']) {
+    test(`a cross-display layout keeps its confirmed display origin during a pending lookup: ${scenario}`, async () => {
+        const first = { id: 'a', bounds: { x: 0, y: 0, width: 1000, height: 800 } };
+        const second = { id: 'b', bounds: { x: -1000, y: -100, width: 1000, height: 800 } };
+        const currentDisplay = { ...first };
+        const interaction = createHarness({ currentDisplay });
+        const events = new EventTarget();
+        const writes = [];
+        const { manager, coreWindow } = createPositionSaveHarness(async (_, request) => {
+            writes.push({ body: JSON.parse(request.body), keepalive: request.keepalive });
+            return { json: async () => ({ success: true }) };
+        });
+        coreWindow.addEventListener = events.addEventListener.bind(events);
+        coreWindow.removeEventListener = events.removeEventListener.bind(events);
+        for (const name of ['_savePositionAfterInteraction', '_getSettledLive2DDisplay',
+            'getModelDrawableScreenRects', '_checkAndSwitchDisplay']) {
+            manager[name] = interaction.Live2DManager.prototype[name];
+        }
+        const screen = interaction.window.electronScreen;
+        screen.getAllDisplays = async () => [first, second];
+        screen.moveWindowToDisplay = async () => {
+            // Window content starts below the menu bar. Restore by display bounds, not the window origin.
+            Object.assign(currentDisplay, second, { screenX: -1000, screenY: -76 });
+            return { success: true, bounds: second.bounds, windowBounds: { ...second.bounds, y: -76 } };
+        };
+        manager.currentModel.x = -350;
+        const switching = manager._checkAndSwitchDisplay(manager.currentModel, { releaseScreenPoint: { x: -300, y: 100 } });
+        await new Promise(resolve => setImmediate(resolve));
+        flushNextFrame(interaction, 16);
+        assert.equal(await switching, true);
+        let finish;
+        screen.getCurrentDisplay = () => new Promise(resolve => { finish = resolve; });
+        const saving = manager._savePositionAfterInteraction();
+        if (scenario === 'reset') await manager.resetModelPosition();
+        if (scenario === 'exit') {
+            Object.assign(currentDisplay, first, { screenX: 0, screenY: 0 });
+            await interaction.refreshLive2DPeekDisplayContext(true);
+            events.dispatchEvent(new Event('pagehide'));
+        }
+        finish(null);
+        await saving;
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(writes.length, 1);
+        assert.equal(writes[0].keepalive, scenario === 'exit');
+        assert.equal(writes[0].body.position.x, scenario === 'reset' ? 500 : 650);
+        assert.deepEqual(writes[0].body.viewport, { width: 1000, height: 800 });
+        assert.deepEqual(writes[0].body.display, { screenX: -1000, screenY: -100 });
+    });
+}
+
 for (const scenario of ['success', 'failure', 'other model', 'older editor']) {
     test(`a queued position respects confirmed layout writes across windows: ${scenario}`, async () => {
         const h = createLayoutWindows({ editorSuccess: scenario !== 'failure', delayEditor: scenario === 'older editor' });
