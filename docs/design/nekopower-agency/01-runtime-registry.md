@@ -72,6 +72,7 @@
 | `steer_mid_turn` | `True` | `False` | 插的话能在这一轮下一次请求模型前送到（否则排到这一轮结束） | `delegation.py:1966`（优雅收尾） |
 | `host_compacts` | `True` | `False` | 宿主可以叫它压缩：闲置压缩、换模型前预压缩、压缩命令 | `idle_compact.py:393`、`scheduling.py:1253` |
 | `images` | `True` | `False` | 派活时能带图片 | 给 `prompt` 传 `images` 的地方 |
+| `gateway` | `True` | `True` | 给它的会话递宿主的网关（插件、MCP 服务、设备），并在给它的说明里提到这些。第 4 个 PR 补的：外部种类这一期不递网关（[02](02-acp-runtime-and-catalog.md) 第 6.2 节），填 `False`，宿主就不发网关令牌、说明里也不提，免得告诉它有它拿不到的工具 | `scheduling.py` 准备网关的那一处 |
 | `resume` | `True` | `True` | 进程没了以后还能接上原来的对话 | `scheduling.py:1493` |
 | `usage` | `"full"` | `"full"` | 报什么用量：`full`（每次请求的 token）、`context`（只有上下文占用，可能带累计费用）、`none` | 用量上限、看板（02 第 8 节） |
 | `asks_before` | `"every_tool"` | `"every_tool"` | 哪些操作会先来问：`every_tool`、`writes_and_commands`、`none` | 只给界面和召唤时的说明用，宿主不靠它拦 |
