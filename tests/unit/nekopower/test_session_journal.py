@@ -678,3 +678,28 @@ async def test_a_commission_moved_to_another_session_is_new_there_whole_and_its_
         ).fetchone()[0]
     )
     assert left > left_rev
+
+
+async def test_the_list_of_those_put_away_goes_on_past_a_page_of_messengers(hosts, tmp_path, monkeypatch):
+    from config import nekopower_settings
+    from nekopower.host.ledger import SESSION_KIND_DIALOGUE
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    kept = []
+    for name in ("Shop", "Garden", "Kitchen"):
+        sid = (await host.open_session("Lan", name))["session_id"]
+        await host.ledger.dismiss_agent(sid)
+        kept.append(sid)
+    messenger = await host.ledger.create_session(name="Messenger", lanlan_name="Lan", kind=SESSION_KIND_DIALOGUE, status="closed")
+    await host.ledger.dismiss_agent(messenger.id)
+    monkeypatch.setattr(nekopower_settings, "LIBRARY_PAGE_MAX_ROWS", 1)
+    seen, before, pages = [], None, 0
+    while True:
+        page = await host.sessions_listing(archived=True, before=before)
+        seen.extend(row["id"] for row in page["sessions"])
+        pages += 1
+        if page["next"] is None:
+            break
+        assert before is None or page["next"] < before
+        before = page["next"]
+    assert sorted(seen) == sorted(kept) and messenger.id not in seen and pages == 4

@@ -274,10 +274,12 @@ async def listing(host: Any, *, archived: bool, before: int | None = None) -> di
     offset = max(0, total - int(before)) if before is not None else 0
     listed = first if offset == 0 else await host.library(limit=LIBRARY_PAGE_MAX_ROWS, offset=offset)
     cards = _shelved_cards(listed)
-    left = total - offset - len(cards)
+    # Gone on by what the library handed over, a messenger's among it: not by what is shown of it.
+    read = len(listed.get("familiars") or ())
+    left = total - offset - read
     return {
         "sessions": await _rows_of(host, cards, archived=True, read_at=cursor),
-        "next": left if left > 0 and len(cards) > 0 else None,
+        "next": left if left > 0 and read > 0 else None,
         "cursor": cursor,
     }
 
