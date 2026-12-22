@@ -524,13 +524,17 @@ class NumericV2ArchiveStore:
         publishing under such a receipt would credit a version it never reached.
         """
 
-        for key in ("revision", "archive_through_revision"):
-            if key not in receipt:
-                continue
-            value = receipt.get(key)
-            if not (isinstance(value, int) and not isinstance(value, bool) and value >= 0):
-                return True
-        return False
+        if "archive_through_revision" in receipt:
+            # The range field is the watermark ``_receipt_matches_staged`` orders against, so it is
+            # the only one this guard has to trust. A damaged ``revision`` beside a readable range
+            # still names a version: refusing it here left such a receipt unable to publish at all,
+            # because the repair entry used to skip every receipt whose range was intact.
+            value = receipt.get("archive_through_revision")
+        elif "revision" in receipt:
+            value = receipt.get("revision")
+        else:
+            return False
+        return not (isinstance(value, int) and not isinstance(value, bool) and value >= 0)
 
     @staticmethod
     def _valid_public_archive_payload(payload: Mapping[str, Any] | None) -> bool:
@@ -1971,7 +1975,12 @@ class NumericV2ArchiveStore:
                 "archive_through_revision",
                 receipt.get("revision"),
             )
-            if isinstance(through_revision, int) and not isinstance(through_revision, bool):
+            through_ordered = isinstance(through_revision, int) and not isinstance(
+                through_revision, bool
+            )
+            revision = receipt.get("revision")
+            revision_ordered = isinstance(revision, int) and not isinstance(revision, bool)
+            if through_ordered and revision_ordered:
                 continue
             receipt_id = str(receipt.get("receipt_id") or "")
             if not receipt_id:
@@ -1999,6 +2008,7 @@ class NumericV2ArchiveStore:
                 )
                 or str(staged.get("session_id") or "") != normalized_session_id
                 or str(staged.get("story_id") or "") != str(receipt.get("story_id") or "")
+                or (through_ordered and int(staged_revision) != int(through_revision))
                 or not self._matches_character(
                     receipt,
                     str(staged.get("character_id") or ""),
