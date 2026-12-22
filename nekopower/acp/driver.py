@@ -1820,6 +1820,10 @@ class AcpRuntime:
                 if session.meter is not None:
                     # What it took so far, for a session that is taken up in another process.
                     await self._note_turn(session)
+                if session.gone:
+                    # Its process went meanwhile: the end is told now (below), whatever the user is
+                    # still being asked (at a limit, say); nothing more is sent.
+                    break
                 if session.cut and not session.aborting:
                     # Stopped by the driver: it goes on with what is queued once the user answered.
                     if session.limit_asked is not None and not session.limit_asked.done():

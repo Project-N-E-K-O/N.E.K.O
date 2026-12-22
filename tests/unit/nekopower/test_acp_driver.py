@@ -1293,3 +1293,38 @@ async def test_a_session_whose_closing_failed_is_taken_up_whole_in_a_new_process
     # The agent did not let it go: opened again, it is taken up in a new process, with what was said.
     again = await driver.started(spec)
     assert again["resumed"] is True and driver.launches == 2
+
+
+async def test_a_process_that_goes_while_a_stopped_turn_is_noted_is_told_gone_without_the_users_answer(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0.5)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 0)
+    asked, answered = asyncio.Event(), asyncio.Event()
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["work"].get("standing"):
+            return {"allow": True}
+        asked.set()
+        await answered.wait()
+        return {"allow": True}
+
+    driver = agent(HostCallbacks(budget=budget))
+    note = driver.runtime._note_briefed
+    writing = asyncio.Event()
+
+    async def slow_note(session: Any) -> None:
+        writing.set()
+        await asyncio.sleep(0.5)
+        await note(session)
+
+    await driver.started(make_spec(tmp_path))
+    driver.runtime._note_briefed = slow_note
+    position = len(driver.events.events)
+    # Stopped at the time limit; while what it took is written, and the user is asked for more, the process goes.
+    await driver.runtime.prompt("s1", "!sleep 30", opening=True)
+    await asyncio.wait_for(writing.wait(), 10)
+    driver.runtime._sessions["s1"].process.connection.kill()
+    try:
+        ended = await driver.events.wait_ended("s1", 5, start=position)
+        assert ended["reason"] == "error" and asked.is_set()
+    finally:
+        answered.set()
