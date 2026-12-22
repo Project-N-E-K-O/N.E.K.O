@@ -1724,7 +1724,12 @@ class NumericV2ArchiveStore:
                 continue
             try:
                 staged = self._read(self._staged_archive_path(receipt_id))
-            except NumericV2ArchiveError:
+            except NumericV2ArchiveError as exc:
+                if raise_on_io_error and isinstance(exc.__cause__, OSError):
+                    # A temporarily locked or unreadable staged copy is not a damaged one: the strict
+                    # restart path must abort and retry instead of reporting this receipt as
+                    # unrepairable and replacing the Session without publishing it.
+                    raise
                 staged = None
             staged_revision = (staged or {}).get("revision")
             if (

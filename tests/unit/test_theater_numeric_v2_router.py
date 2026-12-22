@@ -11361,6 +11361,37 @@ def test_repair_unordered_written_receipts_adopts_its_own_staged_version(tmp_pat
     assert store.has_staged_public_archive(receipt_id) is True
 
 
+def test_repair_unordered_written_receipts_propagates_staged_io_errors_in_strict_mode(tmp_path, monkeypatch):
+    """A staged copy that is unreadable right now must not be reported as one that is damaged."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    receipt_id = _write_unordered_receipt(
+        store,
+        session_id="repair_strict_io",
+        story_id="story_repair",
+        character_id="char_repair",
+        receipt_seed="repair-strict-io",
+    )
+    original = NumericV2ArchiveStore._read
+
+    def failing_read(path):
+        if Path(path).name.startswith("staged-"):
+            error = NumericV2ArchiveError("numeric_end_receipt_read_failed")
+            error.path = str(path)
+            raise error from PermissionError("locked")
+        return original(path)
+
+    monkeypatch.setattr(NumericV2ArchiveStore, "_read", staticmethod(failing_read))
+
+    with pytest.raises(NumericV2ArchiveError):
+        store.repair_unordered_written_receipts("repair_strict_io", raise_on_io_error=True)
+
+    repaired, unrepairable = store.repair_unordered_written_receipts("repair_strict_io")
+    assert repaired == []
+    assert unrepairable == [receipt_id]
+    assert store.load(receipt_id)["revision"] == "?"
+
+
 def test_repair_unordered_written_receipts_ignores_another_performances_staged_copy(tmp_path):
     """A staged copy of another story must not donate its version to this receipt."""
 
