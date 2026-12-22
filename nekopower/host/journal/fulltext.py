@@ -119,6 +119,19 @@ class FullTexts:
             self._unwritten[key] = self._unwritten.get(key, 0) + size
             return True
 
+    def forgo(self, session_dir: Path | str, text: str) -> None:
+        """Give back what ``keeps`` took for ``text``, which is not handed to ``put`` after all (its row was not written)."""
+        key = str(session_dir)
+        size = len(text.encode("utf-8", "surrogatepass"))
+        if key in self._used:
+            self._used[key] = max(0, self._used[key] - size)
+        if key in self._unwritten:
+            left = self._unwritten[key] - size
+            if left > 0:
+                self._unwritten[key] = left
+            else:
+                self._unwritten.pop(key)
+
     def put(self, session_dir: Path | str, commission_id: str, seq: int, field: str, text: str, *, append: bool = False) -> None:
         """Write the whole of ``field`` of a row, or add to it (``append``), on the writing thread; never waited for."""
         if field not in FIELDS:

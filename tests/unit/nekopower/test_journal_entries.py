@@ -356,6 +356,14 @@ def test_a_whole_is_read_back_as_it_was_written_and_a_full_directory_is_counted_
             assert not await texts.keeps(other, "b" * 70)  # 70 + 70 > 120, though nothing is on disk yet
             texts.put(other, CID, 7, "output", "a" * 70, append=True)
             assert await texts.keeps(other, "c" * 50)  # 70 + 50 = 120
+
+            # Taken, and its row not written after all: given back, counted or not.
+            given = tmp_path / "s4"
+            assert await texts.keeps(given, "d" * 70)
+            texts.forgo(given, "d" * 70)
+            assert await texts.keeps(given, "e" * 70)
+            texts.forgo(given, "e" * 70)
+            assert await texts.keeps(given, "f" * 100)
         finally:
             texts.close()
 

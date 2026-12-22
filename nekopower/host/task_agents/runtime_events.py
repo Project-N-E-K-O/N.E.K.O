@@ -122,7 +122,11 @@ class RuntimeEventsMixin:
         if ending:
             session.reply_id = None
         if rows:
-            await self._ledger.append_events(session.commission_id, rows)
+            try:
+                await self._ledger.append_events(session.commission_id, rows)
+            except BaseException:
+                self._forgo_wholes(session, [text for _call_id, text in outputs])
+                raise
         for call_id, text in outputs:
             directory = await self._journal_dir(session)
             if directory is not None:
@@ -176,6 +180,13 @@ class RuntimeEventsMixin:
     async def _may_keep(self, session: _Session, text: str) -> bool:
         directory = await self._journal_dir(session)
         return directory is not None and await self.journal_texts.keeps(directory, text)
+
+    def _forgo_wholes(self, session: _Session, texts: list[str]) -> None:
+        """Give back what was taken (``_may_keep``) for texts that are not written after all."""
+        directory = self._journal_dirs.get(session.session_id)
+        if directory:
+            for text in texts:
+                self.journal_texts.forgo(directory, text)
 
     async def _keep_whole(self, session: _Session, seq: int, field: str, text: str, *, append: bool = False) -> bool:
         """Keep the whole of a text of the row ``seq`` (``FullTexts``), not waited for; whether it is kept."""
@@ -675,7 +686,11 @@ class RuntimeEventsMixin:
             await self._flush(session)
             payload = self._compact(event)
             wholes = await self._journal_wholes(session, str(kind), event, payload)
-            written = await self._ledger.append_event(session.commission_id, str(kind), payload)
+            try:
+                written = await self._ledger.append_event(session.commission_id, str(kind), payload)
+            except BaseException:
+                self._forgo_wholes(session, [text for _field, text in wholes])
+                raise
             call_id = str(event.get("tool_call_id") or "")
             if kind == "tool_start" and call_id:
                 session.call_seqs[call_id] = written
@@ -684,6 +699,8 @@ class RuntimeEventsMixin:
             for field_name, text in wholes:
                 if of is not None:
                     self.journal_texts.put(await self._journal_dir(session), session.commission_id, of, field_name, text)
+                else:
+                    self._forgo_wholes(session, [text])
             if kind == "tool_end":
                 session.output_sizes.pop(call_id, None)
                 session.output_pending.pop(call_id, None)
