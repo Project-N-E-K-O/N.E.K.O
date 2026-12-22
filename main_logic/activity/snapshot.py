@@ -542,6 +542,7 @@ def derive_skip_probability(
 # ``{lang: {key: str}}`` tables too — they just have to be moved by
 # hand. ``snapshot.py`` keeps only the formatter; the strings are
 # imported below.
+from config.prompts._locale import normalize_prompt_locale
 from config.prompts.prompts_activity import (
     ACTIVITY_PROPENSITY_DIRECTIVES,
     ACTIVITY_REASON_TEMPLATES,
@@ -551,6 +552,7 @@ from config.prompts.prompts_activity import (
     ACTIVITY_TONE_QUALITY_BARS,
     OS_DEGRADED_MARKER,
 )
+from config.prompts.prompts_sys import _loc
 
 
 def _render_reason(reason: tuple[str, dict], lang_key: str) -> str:
@@ -571,21 +573,6 @@ def _render_reason(reason: tuple[str, dict], lang_key: str) -> str:
         return template.format(**params)
     except (KeyError, IndexError):
         return ''
-
-
-def _normalize_lang(lang: str) -> str:
-    if not lang:
-        return 'zh'
-    low = lang.lower()
-    if low.startswith('zh'):
-        return 'zh'
-    if low.startswith('ja'):
-        return 'ja'
-    if low.startswith('ko'):
-        return 'ko'
-    if low.startswith('ru'):
-        return 'ru'
-    return 'en'
 
 
 def _format_seconds_ago(seconds: float | None, labels: dict[str, str]) -> str:
@@ -641,7 +628,7 @@ def format_activity_state_section(snap: 'ActivitySnapshot', lang: str = 'zh') ->
     # leak-free contract.
     if snap.propensity == 'closed':
         return ''
-    L = _normalize_lang(lang)
+    L = normalize_prompt_locale(lang, default='zh')
     labels = ACTIVITY_STATE_SECTION_LABELS.get(L, ACTIVITY_STATE_SECTION_LABELS['en'])
     # Localized label only — the fallback deliberately lands on '' rather
     # than the bare English enum key (snap.state / snap.propensity). Weak
@@ -746,7 +733,7 @@ def format_activity_state_section(snap: 'ActivitySnapshot', lang: str = 'zh') ->
     # unfinished topics. Closed snapshots already return an empty string at entry, so no extra check is needed.
     # Tone bullets suggest angles, not fixed lines (as menu labels state): create fresh wording from live context, never copy.
     # Most tones have no quality gate (missing key is a noop); only witty includes the no-joke -> [PASS] rule.
-    tone_hints = ACTIVITY_TONE_HINTS.get(L, ACTIVITY_TONE_HINTS['en'])
+    tone_hints = _loc(ACTIVITY_TONE_HINTS, L)
     tone_variants = tone_hints.get(snap.tone)
     if isinstance(tone_variants, str):
         tone_variants = [tone_variants]

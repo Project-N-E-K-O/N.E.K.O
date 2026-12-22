@@ -124,6 +124,7 @@ html :is(body.nk-standalone-page.jukebox-manager-page .jukebox-sam-panel, div.ju
   gap: 2px !important;
   padding: 3px !important;
   min-width: 0 !important;
+  max-width: 100%;   /* 页签再长也不压到左边的标题：先省略自己 */
   border-radius: var(--nk-r-pill);
   border: var(--nk-stroke) solid var(--nk-line);
   background: var(--nk-surface-sunken);

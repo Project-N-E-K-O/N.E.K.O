@@ -286,3 +286,9 @@ async def test_failed_initial_delivery_allows_only_current_local_instructions(ro
     assert not await _waiting()
     a.apply.assert_not_awaited()
     assert fallback.await_count == int(current)
+
+
+async def test_ordinary_questions_still_require_a_short_prompt(roles):
+    owner = roles["A"]._role_runtime
+    assert not action_confirm.offer(owner, "a" * 513, roles["A"].apply, current=lambda: True)
+    assert not action_confirm.pending(owner)

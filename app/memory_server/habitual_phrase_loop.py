@@ -38,6 +38,7 @@ from config import (
     HABITUAL_PHRASE_REFRESH_INTERVAL_SECONDS,
     HABITUAL_PHRASE_SOURCE_REPLY_LIMIT,
 )
+from config.prompts._gender import prompt_character
 from memory.habitual_phrases import (
     TimedReply,
     areview_candidates,
@@ -122,7 +123,8 @@ async def _arefresh_habitual_phrases_one(
     # Claimed before the first await, so two callers cannot both get past.
     _refreshing.add(name)
     try:
-        return await _arefresh_claimed(name, now=now, force=force)
+        with prompt_character(name):
+            return await _arefresh_claimed(name, now=now, force=force)
     finally:
         _refreshing.discard(name)
 

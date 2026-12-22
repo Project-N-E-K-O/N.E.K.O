@@ -41,6 +41,8 @@ async def backfill_startup_character_uids(config_manager, iter_managers):
         refreshed = deepcopy(row)
         set_reserved(refreshed, "character_uid", uid)
         manager.character_basic_config = {**previous, name: refreshed}
+        manager._window_initial_uid = uid
+        manager._window_registry_uid = uid
         get_runtime(manager)
 
 

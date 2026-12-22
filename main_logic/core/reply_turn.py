@@ -157,8 +157,10 @@ class ReplyTurnCoordinator(SessionCollaborator):
     def _text_owns_speech(self, speech_id: str | None) -> bool:
         # A second text can claim its id first and still be preparing. The
         # earlier text may start until the later one actually reaches the
-        # client. Speech taken by a non-text turn is never ours to replace.
-        return self.same_reply_speech(speech_id) or (
+        # client. A turn she started herself while this text was preparing
+        # (a plugin announcement, a touch reaction) yields to it. Speech
+        # taken by any other non-text turn is never ours to replace.
+        return self.input_can_replace_speech(speech_id) or (
             self._text_speech is not None and self.same_reply_speech(self._text_speech[1])
         )
 
@@ -186,6 +188,14 @@ class ReplyTurnCoordinator(SessionCollaborator):
         def check_submission() -> None:
             if order != self._submitted_text or not self._text_owns_speech(reply_turn.speech_id):
                 raise TextSubmissionSuperseded
+            if not self.same_reply_speech(reply_turn.speech_id) and self.input_can_replace_speech(None):
+                # She spoke up between the hand-over and the request. Take
+                # the speech back, or this reply's text would be dropped as
+                # belonging to another turn.
+                from . import streaming
+
+                streaming.rotate_manager_speech_id(host, reply_turn.speech_id)
+                self.note_text_speech(order, reply_turn.speech_id)
 
         return check_submission
 
@@ -958,8 +968,19 @@ class ReplyTurnCoordinator(SessionCollaborator):
         host = self._host
         host._turn_wrap_up_owed = False
         # ── Hot-switch logic ─────────────────────────────────────────────────────────
-        # Skip all hot-switch checks while switching.
-        if not host.is_hot_swap_imminent:
+        # Duplex can archive completed turns, but it never has a second
+        # interaction waiting for a summary or a cache to transfer.
+        session = getattr(host, "session", None)
+        if getattr(session, "_is_gemini_duplex", False) is True:
+            archived = getattr(session, "_duplex_archived_turn", 0)
+            if host._session_turn_count - archived >= bridge.SESSION_TURN_THRESHOLD:
+                try:
+                    host.sync_message_queue.put({"type": "system", "data": "renew session"})
+                except Exception as exc:
+                    logger.warning("Duplex archive request failed (%s)", type(exc).__name__)
+                else:
+                    session._duplex_archived_turn = host._session_turn_count
+        elif not host.is_hot_swap_imminent:
             try:
                 # 1. Turn or context-token thresholds prepare new sessions and archive memory.
                 #    Removed elapsed>=40s time-only triggers: prolonged idle must not force

@@ -483,6 +483,19 @@
    4. 窄屏适配、减少动效、强制配色
    ===================================================================== */
 
+/* 独立的完整聊天窗（/chat_full）：聊天窗那一层（100000）比提示条平时的层级高，标题栏又是半透明的，提示条会从标题栏底下透出来，
+   两层字叠在一起。这里抬到聊天窗和它的小弹窗上面 */
+body.electron-chat-window[data-initial-chat-surface-mode="full"] #status-toast { z-index: 100030; }
+/* 桌面壳里聊天窗离窗口四边 30px，标题栏 50px（templates/chat.html）：提示条落在标题栏下面，不挡窗口按钮。
+   头像小弹窗开着时它就挂在标题栏下面，提示条留在窗口顶上，不盖住它的标题和关闭钮 */
+body.neko-electron-runtime[data-initial-chat-surface-mode="full"]:not(:has(#chat-avatar-preview-popup.is-visible)) #status-toast {
+  top: 88px;
+  right: 42px;
+  left: auto;
+  width: max-content;
+  max-width: min(440px, calc(100vw - 84px));
+}
+
 @media (max-width: 600px) {
   #status-toast {
     top: calc(10px + var(--neko-status-toast-crop-safe-area-top));

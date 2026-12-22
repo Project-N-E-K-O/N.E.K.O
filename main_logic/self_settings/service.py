@@ -38,7 +38,7 @@ from typing import Any, Callable, Mapping
 import uuid
 
 from config import get_character_gender_kind
-from config.prompts._gender import current_prompt_gender
+from config.prompts._gender import current_prompt_gender, prompt_character
 from config.prompts.prompts_self_settings import (
     BOOL_OFF_LABEL,
     BOOL_ON_LABEL,
@@ -396,7 +396,7 @@ def _global_authoritative_write_generation() -> int:
 
 
 def get_settings_write_generation(character_name: str | None = None) -> int:
-    """Return the monotonic settings-write generation for ``lanlan_name`` (or global aggregate)."""
+    """Return the monotonic settings-write generation for ``character_name`` (or global aggregate)."""
     base = _global_authoritative_write_generation()
     name = character_name.strip() if isinstance(character_name, str) else ""
     if name:
@@ -839,6 +839,25 @@ def _read_character_uid(char_payload: Any) -> str | None:
     if isinstance(raw, str) and raw.strip():
         return raw.strip()
     return None
+
+
+async def add_preset_change_genders(changes: list[dict[str, Any]]) -> None:
+    """Add to each preset change the gender kind of its character, which picks the preset's name shown.
+
+    Found by ``character_uid``: the character may be called something else now, and another one may have its old name.
+    """
+    changes = [change for change in changes if change["setting_key"] == "character.persona_preset"]
+    if not changes:
+        return
+    cards_by_name = (await _get_config_manager().aload_characters()).get(_CHARACTER_CATGIRL_KEY)
+    genders = {
+        _read_character_uid(card): get_character_gender_kind(card)
+        for card in (cards_by_name.values() if isinstance(cards_by_name, dict) else ())
+        if isinstance(card, dict)
+    }
+    for change in changes:
+        uid = (change.get("metadata") or {}).get("character_uid")
+        change["target_gender"] = genders.get(uid, "") if uid else ""
 
 
 def _character_cas_hash(character_uid: str | None, value: Any) -> str:
@@ -3387,7 +3406,7 @@ async def _withdraw_pending_cards_for_slot(
     websocket: Any = None,
     session_manager: dict | None = None,
 ) -> list[str]:
-    """Withdraw pending cards for ``(lanlan_name, setting_key)`` and emit closed frames best-effort."""
+    """Withdraw pending cards for ``(character_name, setting_key)`` and emit closed frames best-effort."""
     removed = cards.withdraw_for_setting(character_name, setting_key)
     if not removed:
         return []
@@ -3746,27 +3765,28 @@ async def rollback_change(
 
     # REST rollback is independent of a chat turn. A tool undo has already
     # claimed its own request, but both paths target this precise change.
-    apply_res = await _admit_write(
-        actions.capture(
-            resolve_session_manager(session_manager).get(character_name), "self_settings.rollback", scope="role",
-        ),
-        change_id,
-        _apply_setting_mutation,
-        spec,
-        record.get("old_value"),
-        character_name=character_name,
-        lang=lang,
-        via="rollback",
-        cas_revision=state.get("cas_revision") if not force else None,
-        cas_hash=rollback_cas_hash,
-        expected_character_uid=recorded_uid if not force else None,
-        session_manager=session_manager,
-        ledger=active_ledger,
-        rollback_change_id=change_id,
-        force=force,
-        abort_if_stale=abort_if_stale,
-        turn_check_order=turn_check_order,
-    )
+    with prompt_character(character_name):
+        apply_res = await _admit_write(
+            actions.capture(
+                resolve_session_manager(session_manager).get(character_name), "self_settings.rollback", scope="role",
+            ),
+            change_id,
+            _apply_setting_mutation,
+            spec,
+            record.get("old_value"),
+            character_name=character_name,
+            lang=lang,
+            via="rollback",
+            cas_revision=state.get("cas_revision") if not force else None,
+            cas_hash=rollback_cas_hash,
+            expected_character_uid=recorded_uid if not force else None,
+            session_manager=session_manager,
+            ledger=active_ledger,
+            rollback_change_id=change_id,
+            force=force,
+            abort_if_stale=abort_if_stale,
+            turn_check_order=turn_check_order,
+        )
     if apply_res.get("stale"):
         return {"success": False, "status_code": 409, "code": "stale"}
     if apply_res.get("drifted"):

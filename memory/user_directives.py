@@ -480,8 +480,8 @@ class UserDirectivesManager(CharacterSidecarStoreBase):
 
     Usage:
         mgr = get_user_directives_manager()
-        mgr.record(lanlan_name, locale="zh", kind="ban_topic", term="加班", source="llm")
-        block = mgr.render_prompt_block(lanlan_name, lang='zh')
+        mgr.record(character_name, locale="zh", kind="ban_topic", term="加班", source="llm")
+        block = mgr.render_prompt_block(character_name, lang='zh')
         # concat the block straight onto the system prompt tail
 
     A single process-wide instance ``_GLOBAL_MANAGER`` (see module tail).

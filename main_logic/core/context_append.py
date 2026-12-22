@@ -24,6 +24,7 @@ import time
 from collections import OrderedDict
 from contextlib import ExitStack, nullcontext
 from typing import Any, Mapping
+from config.prompts._gender import prompt_character
 from utils.llm_client import AIMessage, HumanMessage
 from ._shared import (
     _CONTEXT_APPEND_DEDUP_TTL_SECONDS,
@@ -60,8 +61,12 @@ class ContextAppendMixin:
         return payload.get("ordering_key") or f"~{sequence:020d}", sequence
 
     def _fire_task(self, coro):
-        """Create a background task with GC protection (prevent Python 3.11+ from collecting it)."""
-        task = asyncio.create_task(coro)
+        """Create a background task with GC protection (prevent Python 3.11+ from collecting it).
+
+        What the task renders is about this manager's character, whoever asked for it.
+        """
+        with prompt_character(self.lanlan_name):
+            task = asyncio.create_task(coro)
         self._bg_tasks.add(task)
         task.add_done_callback(self._bg_tasks.discard)
         return task

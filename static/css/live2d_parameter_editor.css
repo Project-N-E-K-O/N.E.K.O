@@ -614,6 +614,11 @@ body.has-loaded-model .l2d-stage-star {
   text-box: trim-both cap alphabetic;
 }
 
+/* 参数名多半是模型自带的英文名：日文界面的宽字距会把它撑得放不下 */
+:root:lang(ja) .parameter-name {
+  letter-spacing: calc(var(--nk-ls, 1) * .015em);
+}
+
 .parameter-controls-bottom {
   display: inline-flex;
   align-items: center;
@@ -621,9 +626,12 @@ body.has-loaded-model .l2d-stage-star {
   flex-shrink: 0;
 }
 
-/* 无框行内数字读数：常态轻量融入行尾，已改项用主色点出，悬停/点击直接键入精确数值 */
+/* 无框行内数字读数：常态轻量融入行尾，已改项用主色点出，悬停/点击直接键入精确数值。
+   宽度跟着数字走，长小数最多放到 108px，平时把地方让给参数名 */
 .parameter-input {
-  width: 108px;
+  field-sizing: content;
+  min-width: 48px;
+  max-width: 108px;
   height: 24px;
   padding: 0 6px;
   border-radius: var(--nk-r-row);

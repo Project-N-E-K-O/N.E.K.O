@@ -54,6 +54,7 @@ from .gates import (
     REVIEW_MIN_INTERVAL,
     REVIEW_SKIP_HISTORY_LEN,
 )
+from config.prompts._gender import prompt_character
 from memory.message_sources import is_theater_memory_message
 from utils import cloudsave_runtime
 from utils.language_utils import get_global_language_full, language_context
@@ -78,8 +79,8 @@ from utils.recent_file import capture_recent_generation
 
 
 # Global variables managing correction tasks.
-correction_tasks = {}  # {lanlan_name: asyncio.Task}
-correction_cancel_flags = {}  # {lanlan_name: asyncio.Event}
+correction_tasks = {}  # {character_name: asyncio.Task}
+correction_cancel_flags = {}  # {character_name: asyncio.Event}
 # Weekly introspection runs (refine_loops). Registered here, under the review
 # spawn lock, so a character rename / delete cancels and drains a run that is
 # waiting on the model instead of letting it write to the released identity.
@@ -1172,7 +1173,7 @@ async def _run_backup_compress(
         retry_config_sig = ""
         while True:
             options = (detailed, language)
-            with language_context(language):
+            with language_context(language), prompt_character(character_name):
                 outcome = await _compress_backup_snapshot(
                     character_name, snapshot, options, admission_generation, retry_result,
                     retry_config_signature=retry_config_sig,

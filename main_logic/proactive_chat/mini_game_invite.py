@@ -86,7 +86,7 @@ class MiniGameInviteShortCircuit:
 
 
 # --- Per-character mini-game invitation shortcut state ---
-# {lanlan_name: {'delivered_at': float|None,
+# {character_name: {'delivered_at': float|None,
 #                'responded_at': float|None,
 #                'chats_since_response': int,
 #                'last_game_type': str|None,

@@ -360,14 +360,15 @@ test('window role opens a pinned card without switching the default in either la
     for (const render of [ctx.renderCharaCardsGrid, ctx.renderCharaCardsList]) {
         const root = createFakeElement();
         render(root, [
-            { name: 'A', originalName: 'A' }, { name: 'Alias', originalName: name },
+            { name: 'A', originalName: 'A', rawData: { _reserved: { character_uid: 'a'.repeat(32) } } },
+            { name: 'Alias', originalName: name, rawData: { _reserved: { character_uid: 'b'.repeat(32) } } },
             { name: 'A' }, { name },
         ], 'A', []);
         const buttons = root.querySelectorAll('.open-window-btn');
         assert.equal(buttons.length, 2);
         for (const button of buttons) button.onclick({ stopPropagation() {} });
         assert.deepEqual(opened.splice(0), ['A', name].map(role =>
-            '/?' + new URLSearchParams({ lanlan_name: role, pin_role: '1' })));
+            '/?' + new URLSearchParams({ lanlan_name: role, pin_role: '1', character_uid: (role === 'A' ? 'a' : 'b').repeat(32) })));
         assert.deepEqual(switched, []);
         // The grid leaves the current card without the buttons it cannot use; the list still shows a disabled one.
         const switches = root.querySelectorAll('.switch-btn');
@@ -528,7 +529,8 @@ function pinnedRenameWindow(pathname, revision, scenario) {
             }),
         }),
     });
-    const role = bindLocalWindow(h, pathname === '/CatA' ? '?pin_role=1&layout=custom' : '?pin_role=1&lanlan_name=CatA&layout=custom');
+    const role = bindLocalWindow(h, (pathname === '/CatA' ? '?pin_role=1&layout=custom' : '?pin_role=1&lanlan_name=CatA&layout=custom')
+        + '&character_uid=' + uid);
     h.win.appChatAvatarState.getIdentity = () => h.appState.isSwitchingCatgirl
         ? null : { name: h.win.lanlan_config.lanlan_name, uid };
     h.win.location.hash = '#keep';
@@ -697,6 +699,7 @@ for (const [pathname, revision, scenario] of [
         assert.equal(reopened.searchParams.get('layout'), 'custom');
         const again = bindLocalWindow(createSwitchHarness({ pathname: reopened.pathname }), reopened.search);
         assert.equal(again.pinnedName, 'CatB');
+        assert.equal(again.pinnedUid, 'a'.repeat(32));
         assert.equal(again.accepts('CatA'), false);
     });
 }
@@ -756,7 +759,7 @@ test('window role rejects a rename with no verified identity, stale revision, or
         [false, '?pin_role=1&lanlan_name=CatA', 'CatA', 6],
     ]) {
         const h = createSwitchHarness({ initialName: 'CatA', characterConfig: { switch_revision: 5 } });
-        const role = bindLocalWindow(h, query, enabled);
+        const role = bindLocalWindow(h, query + '&character_uid=' + 'a'.repeat(32), enabled);
         const before = role.pinnedName;
         const uid = 'a'.repeat(32);
         h.win.appChatAvatarState.getIdentity = () => identity && { name: identity, uid };

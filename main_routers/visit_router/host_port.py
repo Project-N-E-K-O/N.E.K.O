@@ -73,7 +73,7 @@ class ManagerHost:
 
     @classmethod
     def for_character(cls, character_name: str) -> Optional["ManagerHost"]:
-        """The host of ``lanlan_name``'s current manager, or None when it has none."""
+        """The host of ``character_name``'s current manager, or None when it has none."""
         from main_routers.shared_state import get_session_manager
 
         mgr = get_session_manager().get(character_name)

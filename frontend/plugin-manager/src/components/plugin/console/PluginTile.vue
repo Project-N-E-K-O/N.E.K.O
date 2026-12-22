@@ -21,10 +21,12 @@
       </span>
     </template>
     <template #foot>
-      <StateDot :kind="state.kind" :text="state.text" />
-      <router-link v-if="state.kind === 'error'" class="plugin-tile__link" :to="diagnoseTo" data-testid="plugin-tile-diagnose">
-        {{ w('installed.diagnose') }}
-      </router-link>
+      <span class="plugin-tile__state">
+        <StateDot :kind="state.kind" :text="state.text" />
+        <router-link v-if="state.kind === 'error'" class="plugin-tile__link" :to="diagnoseTo" data-testid="plugin-tile-diagnose">
+          {{ w('installed.diagnose') }}
+        </router-link>
+      </span>
       <span class="plugin-tile__end">
         <el-switch
           :model-value="used"
@@ -168,6 +170,11 @@ defineExpose({ openMenu: () => menu.value?.open() })
 }
 .plugin-tile__chip--warn { background: var(--nk-warn-soft); color: var(--nk-warn); }
 .plugin-tile__id { font-family: var(--nk-font-mono); letter-spacing: 0; }
+/* The state whole, the way to its diagnosis beside it, or under it where the words are too long for one line.
+   Two lines reach into the space around the foot, so the switches of a row of cards stay on one line. */
+.plugin-tile__state { display: flex; align-items: center; flex-wrap: wrap; gap: 4px var(--nk-s-3); min-width: 0; margin-block: -6px; }
+/* In a card too narrow for the state itself, it takes a second line too. */
+.plugin-tile__state .state-dot { white-space: normal; }
 .plugin-tile__link {
   color: var(--nk-primary-ink); font: var(--nk-type-note); font-weight: 500; letter-spacing: var(--nk-type-note-track);
   text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--nk-primary-ink) 35%, transparent); text-underline-offset: 4px;

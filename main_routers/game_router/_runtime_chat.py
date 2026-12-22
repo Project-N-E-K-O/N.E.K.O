@@ -30,6 +30,7 @@ from typing import Any, Dict, Optional
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from config.prompts._gender import prompt_character
 from services.game.runtime import chat as _chat
 from services.game.runtime import passive_guard as _passive_guard
 from services.game.runtime import protocol as _protocol
@@ -264,37 +265,38 @@ async def _run_game_chat(
 ) -> Dict[str, Any]:
     from . import runtime as _rt
 
-    return await _chat._run_game_chat(
-        game_type,
-        session_id,
-        event,
-        character_name=character_name,
-        allow_postgame=allow_postgame,
-        postgame_snapshot=postgame_snapshot,
-        postgame_meta_out=postgame_meta_out,
-        prompt_locale=prompt_locale,
-        author_prompt=author_prompt,
-        expected_route_state=expected_route_state,
-        expected_route_instance_id=expected_route_instance_id,
-        pool=_chat.ChatSessionPool(
-            find_route=_rt._find_game_route_state_for_session,
-            cache_key=_rt._game_session_key,
-            sessions=_rt._game_sessions,
-            create_locks=_rt._game_session_create_locks,
-            make_postgame_id=_rt._make_postgame_session_id,
-            get_or_create=_rt._get_or_create_session,
-            refresh_instructions=_rt._refresh_game_session_instructions,
-            entry_locale=_rt._entry_prompt_locale,
-            reset_history=_rt._reset_game_session_text_history_for_turn,
-        ),
-        log=_rt.logger,
-        is_badminton_fn=_rt._is_badminton_game_type,
-        debug_event_fn=_rt._append_game_session_debug_log,
-        clock=_rt.time.perf_counter,
-        parse_control_fn=_rt._parse_control_instructions,
-        author_chat_fn=_rt._run_author_managed_game_chat,
-        aim_options_fn=_aim_options,
-    )
+    with prompt_character(_chat._chat_character_name(event, character_name)):
+        return await _chat._run_game_chat(
+            game_type,
+            session_id,
+            event,
+            character_name=character_name,
+            allow_postgame=allow_postgame,
+            postgame_snapshot=postgame_snapshot,
+            postgame_meta_out=postgame_meta_out,
+            prompt_locale=prompt_locale,
+            author_prompt=author_prompt,
+            expected_route_state=expected_route_state,
+            expected_route_instance_id=expected_route_instance_id,
+            pool=_chat.ChatSessionPool(
+                find_route=_rt._find_game_route_state_for_session,
+                cache_key=_rt._game_session_key,
+                sessions=_rt._game_sessions,
+                create_locks=_rt._game_session_create_locks,
+                make_postgame_id=_rt._make_postgame_session_id,
+                get_or_create=_rt._get_or_create_session,
+                refresh_instructions=_rt._refresh_game_session_instructions,
+                entry_locale=_rt._entry_prompt_locale,
+                reset_history=_rt._reset_game_session_text_history_for_turn,
+            ),
+            log=_rt.logger,
+            is_badminton_fn=_rt._is_badminton_game_type,
+            debug_event_fn=_rt._append_game_session_debug_log,
+            clock=_rt.time.perf_counter,
+            parse_control_fn=_rt._parse_control_instructions,
+            author_chat_fn=_rt._run_author_managed_game_chat,
+            aim_options_fn=_aim_options,
+        )
 
 
 async def _run_soccer_passive_guard_ai(data: Dict[str, Any], character_name: str) -> Dict[str, Any]:

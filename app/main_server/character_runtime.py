@@ -33,6 +33,7 @@ from urllib.parse import urlsplit
 from PIL import Image
 
 from config import USER_NOTIFICATION_ERROR_MAX_CHARS
+from config.prompts._gender import prompt_character
 from config.session_settings import role_runtime_enabled
 from config.ws_events import WsEventType
 from main_logic import core, cross_server
@@ -1701,22 +1702,24 @@ async def _handle_agent_event(event: dict) -> asyncio.Task | None:
         if event_type == "self_settings_turn_check":
             from main_logic.self_settings.turn_check import handle_self_settings_turn_check_event
 
-            return _spawn_self_settings_turn_check_task(
-                handle_self_settings_turn_check_event(
-                    event,
-                    session_manager_getter=_get_session_manager,
+            with prompt_character(character):
+                return _spawn_self_settings_turn_check_task(
+                    handle_self_settings_turn_check_event(
+                        event,
+                        session_manager_getter=_get_session_manager,
+                    )
                 )
-            )
 
         if event_type == "builtin_turn_check":
             from main_logic.toolkit.turn_check import handle_builtin_turn_check_event
 
-            return _spawn_self_settings_turn_check_task(
-                handle_builtin_turn_check_event(
-                    event,
-                    session_manager_getter=_get_session_manager,
+            with prompt_character(character):
+                return _spawn_self_settings_turn_check_task(
+                    handle_builtin_turn_check_event(
+                        event,
+                        session_manager_getter=_get_session_manager,
+                    )
                 )
-            )
 
         if event_type == "voice_bridge_result":
             event_id = str(event.get("event_id") or "")
@@ -2794,21 +2797,39 @@ async def _init_character_resources(
         # lets the old manager finish startup in the background and leave OmniRealtimeClient / TTS threads /
         # message_handler_task running without anyone calling end_session, leaking resources.
         mgr = rs.session_manager
+        from main_logic.role_runtime import window
+        from main_routers import terminal_control
+
+        # A different role can refresh these globals while we await voice
+        # settings or retire an old manager. Take all fields from one load.
+        profiles, prompts, master = character_basic_config, character_prompt, master_name
+        registry_uid = window.unique_uid(profiles, k)
+        if mgr is not None:
+            mgr._window_registry_uid = registry_uid
+            if not window.matches(getattr(mgr, "websocket", None), k, mgr):
+                window.detach_display(mgr, session_retiring=not window.same_character(mgr, registry_uid))
+            terminal_control.expire_mismatched_windows(k, mgr)
         has_active_session = mgr is not None and mgr.is_active
         has_starting_session = mgr is not None and mgr.is_starting and not mgr.is_active
+
+        if (has_active_session or has_starting_session) and not window.same_character(mgr, registry_uid):
+            # This is a replacement, not a settings update. Retire the call
+            # (including a pending start) before publishing the new manager.
+            mgr._reload_pending = True
+            await mgr.end_session()
+            has_active_session = has_starting_session = False
 
         if has_active_session:
             # An active session exists: update configuration without recreating session_manager.
             # Recreating session_manager would disrupt the running session.
             try:
                 old_mgr = rs.session_manager
-                # Read module-global character_basic_config directly to avoid repeated load + deepcopy.
                 # read_legacy_voice_id accepts both flat strings and structured voice objects (lazy migration).
                 from utils.voice_config import read_legacy_voice_id
 
                 card_voice_id = read_legacy_voice_id(
                     get_reserved(
-                        character_basic_config[k],
+                        profiles[k],
                         "voice_id",
                         default="",
                         legacy_keys=("voice_id",),
@@ -2818,11 +2839,11 @@ async def _init_character_resources(
                 # picked in the settings.
                 voice_id = await old_mgr.asettings_voice_over_default(card_voice_id) or card_voice_id
                 # A live call and its replacement connection share the base version captured at startup.
-                if getattr(old_mgr, "_session_prompt_version", None) == get_reserved(character_basic_config[k], "default_prompt_version"):
+                if getattr(old_mgr, "_session_prompt_version", None) == get_reserved(profiles[k], "default_prompt_version"):
                     old_mgr.character_prompt = (
-                        character_prompt[k]
+                        prompts[k]
                         .replace("{LANLAN_NAME}", k)
-                        .replace("{MASTER_NAME}", master_name)
+                        .replace("{MASTER_NAME}", master)
                     )
                 old_mgr.voice_id = voice_id
                 logger.info(f"{k} 有活跃session，只更新配置，不重新创建session_manager")
@@ -2870,13 +2891,14 @@ async def _init_character_resources(
             new_mgr = core.LLMSessionManager(
                 rs.sync_message_queue,
                 k,
-                character_prompt[k]
+                prompts[k]
                 .replace("{LANLAN_NAME}", k)
-                .replace("{MASTER_NAME}", master_name),
+                .replace("{MASTER_NAME}", master),
             )
 
             # Store the websocket lock in the session manager for cleanup().
             new_mgr.websocket_lock = rs.websocket_lock
+            new_mgr._window_registry_uid = registry_uid
             if old_user_language_explicit:
                 new_mgr.user_language = old_user_language
                 new_mgr._user_language_explicit = True
@@ -2898,11 +2920,12 @@ async def _init_character_resources(
                 logger.info(f"{k} 正在等待页面刷新重连，新 session_manager 不继承旧 WebSocket 连接")
             else:
                 new_mgr._reload_generation = old_reload_generation
-                if old_websocket:
+                if old_websocket and window.matches(old_websocket, k, new_mgr):
                     new_mgr.websocket = old_websocket
                     logger.info(f"已恢复 {k} 的WebSocket连接")
 
             rs.session_manager = new_mgr
+            terminal_control.expire_mismatched_windows(k, new_mgr)
 
         from .voice_identity_runtime import register_voice_identity_manager
 
@@ -3102,6 +3125,9 @@ async def _unregister_and_cleanup_character_slot(k: str) -> None:
         await _unregister_character_voice_identity_manager_locked(rs)
         _shutdown_character_session_manager(k, manager)
         if role_state.get(k) is rs:
+            from main_routers import terminal_control
+
+            terminal_control.expire_mismatched_windows(k, None)
             _cleanup_character_dicts(k)
 
 
