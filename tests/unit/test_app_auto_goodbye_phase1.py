@@ -1280,9 +1280,13 @@ def test_auto_goodbye_phase5_regression_boundaries():
     assert "btn.__nekoIdleCat1PlaygroundPendingEntry" in bridge_block
     assert "if (rt.isIdleCat1PlaygroundActiveForReturnBallDesktopBridge()) return;" in app_ui
 
-    # Clicking the cat must announce the return on both paths, or it never turns back.
-    assert "new CustomEvent(`${match[1]}-return-click`" in app_ui
-    assert "new CustomEvent(`${prefix}-return-click`" in avatar_ui
+    # Clicking the cat must dispatch the return event on both paths, or it never turns back.
+    assert "window.dispatchEvent(new CustomEvent(`${match[1]}-return-click`" in app_ui
+    return_click_start = avatar_ui.index("function _dispatchNekoIdleReturnClickFromButton(")
+    return_click_end = avatar_ui.index("function _guardNekoVisitCatReturn(", return_click_start)
+    return_click_block = avatar_ui[return_click_start:return_click_end]
+    assert "new CustomEvent(`${prefix}-return-click`" in return_click_block
+    assert "window.dispatchEvent(event);" in return_click_block
 
     # Queued tasks and the tutorial takeover class block auto-goodbye; the silent state keeps its pending flag.
     assert "status === 'queued'" in auto_goodbye
