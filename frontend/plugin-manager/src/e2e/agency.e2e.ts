@@ -37,10 +37,33 @@ async function listen(page: Page) {
   })
   return () => page.evaluate(() => (window as unknown as { said: string[] }).said)
 }
+/**
+ * Lets a request that is held have its reply, a refusal where there is none, and is done once the page is through with it: that
+ * nothing comes of it cannot be waited for. Not cut off: then the page asks first whether the host is there at all.
+ */
+async function replies(page: Page) {
+  await page.evaluate(() => {
+    const through = ((window as unknown as { through: Record<string, number> }).through = {} as Record<string, number>)
+    const { open } = XMLHttpRequest.prototype
+    XMLHttpRequest.prototype.open = function (this: XMLHttpRequest, ...given: unknown[]) {
+      const { pathname } = new URL(String(given[1]), location.href)
+      // In a turn of its own: behind all that waited for the reply, and the drawing of that.
+      this.addEventListener('loadend', () => setTimeout(() => { through[pathname] = (through[pathname] ?? 0) + 1 }))
+      Reflect.apply(open, this, given)
+    }
+  })
+  return async (route: Route, json?: Record<string, unknown>) => {
+    const { pathname } = new URL(route.request().url())
+    const through = () => page.evaluate((path) => (window as unknown as { through: Record<string, number> }).through[path] ?? 0, pathname)
+    const before = await through()
+    await route.fulfill(json ? { json } : { status: 409, json: { detail: { code: 'not_taken' } } })
+    await expect.poll(through).toBe(before + 1)
+  }
+}
 /** What the row says of what is in hand, changed from elsewhere. Named after it: the page has taken the row once it goes by that name. */
-async function inHand(page: Page, id: string, status: 'working' | 'blocked' | 'waiting_user' = 'working', ask: unknown = null) {
+async function inHand(page: Page, id: string, status: 'working' | 'blocked' | 'resting' | 'waiting_user' = 'working', ask: unknown = null) {
   const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
-  const state = status === 'blocked' ? 'idle' : status
+  const state = status === 'blocked' ? 'idle' : status === 'resting' ? 'asleep' : status
   Object.assign(row, { name: `${id} ${status}`, state, ask, commission: { ...row.commission, id, status }, rev: mock.state.cursor += 1 })
   mock.push('sessions', { sessions: [row] })
   await expect(page.locator('.head__title')).toHaveText(row.name)
@@ -624,6 +647,7 @@ test('answered here, it never says that it was answered elsewhere, whichever com
 test('an answer that fails late says nothing of the next question, which was answered as well', async ({ page }) => {
   mock.set('asking')
   await open(page)
+  const reply = await replies(page)
   const held: Route[] = []
   await page.route('**/answer', (route) => { held.push(route) })
   const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
@@ -646,12 +670,10 @@ test('an answer that fails late says nothing of the next question, which was ans
   }).observe(document.body, { subtree: true, childList: true }))
   await page.getByTestId('ask-main').click()
   await expect.poll(() => held.length).toBe(2)
-  await held[0]!.abort()
-  await page.waitForTimeout(300)
+  await reply(held[0]!)
   say({ state: 'working', ask: null })
   await expect(card(page)).toHaveCount(0)
-  await held[1]!.fulfill({ json: { success: true } })
-  await page.waitForTimeout(300)
+  await reply(held[1]!, { success: true })
   expect(seen).toEqual([])
   await expect(page.locator('.session__draft.is-bad')).toHaveCount(0)
   await expect(field(page)).toBeVisible()
@@ -692,6 +714,7 @@ test('refused with a word, and it did not stop: both are said', async ({ page })
 test('two being stopped at once: neither waits for the other, nor can be stopped twice', async ({ page }) => {
   mock.set('working')
   await open(page)
+  const reply = await replies(page)
   const held: Route[] = []
   // The host goes on putting away what the first one left behind.
   await page.route('**/stop', (route) => { held.push(route) })
@@ -705,14 +728,14 @@ test('two being stopped at once: neither waits for the other, nor can be stopped
   await expect(stop).toBeDisabled()
   await expect.poll(() => held.map((route) => new URL(route.request().url()).pathname.split('/').at(-2))).toEqual([first, 'c-next'])
   // The first one's reply is not the second one's.
-  await held[0]!.fulfill({ json: { status: 'cancelled' } })
-  await page.waitForTimeout(300)
+  await reply(held[0]!, { status: 'cancelled' })
   await expect(stop).toBeDisabled()
 })
 
 test('that it did not stop is said of what is in hand only: not beside a button that would stop the next thing', async ({ page }) => {
   mock.set('asking')
   await open(page)
+  const reply = await replies(page)
   await notStopped(page, { note_taken: false, stopped: false })
   await page.getByTestId('ask-more').click()
   await page.getByTestId('ask-note').fill('先别删')
@@ -735,9 +758,7 @@ test('that it did not stop is said of what is in hand only: not beside a button 
   await expect(said).toHaveCount(0)
   await expect.poll(() => held.length).toBe(2)
   await inHand(page, 'c-after')
-  await held[1]!.abort()
-  // Time for the page to take it: what is not to be there cannot be waited for.
-  await page.waitForTimeout(300)
+  await reply(held[1]!)
   await expect(said).toHaveCount(0)
   await expect(stop).toBeEnabled()
 })
@@ -745,6 +766,7 @@ test('that it did not stop is said of what is in hand only: not beside a button 
 test('stuck, and taken up again under the same name: what is known of stopping it the first time is not said of the second', async ({ page }) => {
   mock.set('working')
   await open(page)
+  const reply = await replies(page)
   const held: Route[] = []
   await page.route('**/stop', (route) => { held.push(route) })
   const said = page.locator('.session__draft.is-bad')
@@ -754,6 +776,10 @@ test('stuck, and taken up again under the same name: what is known of stopping i
   await held[0]!.abort()
   await expect(said).toContainText('没有回应')
   const { id } = mock.state.sessions.find((each) => each.id === 's-xiaodi')!.commission
+  // Asleep and awake again it is what was to be stopped, and was not.
+  await inHand(page, id, 'resting')
+  await inHand(page, id)
+  await expect(said).toContainText('没有回应')
   // It did stop by itself: there is nothing left that goes on.
   await inHand(page, id, 'blocked')
   await expect(said).toHaveCount(0)
@@ -765,15 +791,14 @@ test('stuck, and taken up again under the same name: what is known of stopping i
   await inHand(page, id, 'blocked')
   await inHand(page, id)
   await expect(stop).toBeEnabled()
-  await held[1]!.abort()
-  // Time for the page to take it: what is not to be there cannot be waited for.
-  await page.waitForTimeout(300)
+  await reply(held[1]!)
   await expect(said).toHaveCount(0)
 })
 
 test('that the next thing did not stop stays said when an answer to the one before arrives', async ({ page }) => {
   mock.set('asking')
   await open(page)
+  const reply = await replies(page)
   const answered: Route[] = []
   await page.route('**/answer', (route) => { answered.push(route) })
   await page.route('**/stop', (route) => route.abort())
@@ -783,8 +808,7 @@ test('that the next thing did not stop stays said when an answer to the one befo
   await page.getByTestId('composer-stop').click()
   const said = page.locator('.session__draft.is-bad')
   await expect(said).toContainText('没有回应')
-  await answered[0]!.fulfill({ json: { success: true } })
-  await page.waitForTimeout(300)
+  await reply(answered[0]!, { success: true })
   await expect(said).toContainText('没有回应')
 })
 

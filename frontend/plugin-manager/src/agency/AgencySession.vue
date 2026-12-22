@@ -93,7 +93,8 @@ const said = ref('')
 const inHand = computed(() => (busy.value ? commission.value : ''))
 /**
  * What is known of stopping what is in hand. Another one with each thing taken in hand, the same commission taken up again
- * included: a reply that comes late goes where it was asked for, and says nothing of what the button stops by then.
+ * included: a reply that comes late goes where it was asked for, and says nothing of what the button stops by then. At rest it
+ * is in hand still: what was to be stopped, and was not, wakes up again.
  */
 const hold = computed(() => shallowReactive({ commission: inHand.value, stopping: false, unstopped: '' }))
 const wrong = computed(() => [said.value, hold.value.unstopped].filter(Boolean).join(' '))
