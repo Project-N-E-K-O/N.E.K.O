@@ -315,6 +315,26 @@ def test_output_a_piece_of_which_was_left_out_of_the_whole_is_not_said_to_be_who
     )
     tool = _by_type(normalize(_facts(), rows), "tool")[0]
     assert tool["result_full"] is None and tool["result"] == "x" * 0 + tool["result"][-4000:] and tool["result"].endswith("y")
+    # Where the output stands is said all the same: a page has it as far as that, and takes no piece of it twice.
+    assert tool["result_size"] == 8000
+
+
+def test_how_far_the_output_of_a_call_has_come_is_said_while_it_runs_and_not_once_it_is_over():
+    from nekopower.host.journal.entries import _OUTPUT_KEPT_MAX
+
+    start = ("tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {"command": "make"}})
+    rows = _rows(("turn_start", {}), start)
+    assert _by_type(normalize(_facts(), rows), "tool")[0]["result_size"] == 0
+    # Kept whole, too long to be kept whole, or with nothing of it beyond the preview.
+    for text, offset, size in (("x" * 4000, 6000, 10000), ("x" * 4000, _OUTPUT_KEPT_MAX // 3 + 1, _OUTPUT_KEPT_MAX // 3 + 4001), ("ok", 0, 2)):
+        rows = _rows(("turn_start", {}), start, ("tool_update", {"tool_call_id": "a", "tool_name": "bash", "text": text, "offset": offset}))
+        assert _by_type(normalize(_facts(), rows), "tool")[0]["result_size"] == size
+    running = _rows(("turn_start", {}), start, ("tool_update", {"tool_call_id": "a", "tool_name": "bash", "text": "x" * 4000, "offset": 6000}))
+    over = [*running, *_rows(("tool_end", {"tool_call_id": "a", "tool_name": "bash", "text": "done"}), start=200)]
+    left = [*running, *_rows(("turn_start", {}), start=200)]
+    for ended in (over, left):
+        tool = _by_type(normalize(_facts(), ended), "tool")[0]
+        assert tool["ended_at"] is not None and tool["result_size"] is None
 
 
 def test_a_call_whose_id_is_given_again_is_whole_or_not_by_its_own_pieces():

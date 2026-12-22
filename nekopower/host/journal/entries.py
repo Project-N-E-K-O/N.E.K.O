@@ -276,6 +276,7 @@ class _Builder:
             if call["turn"] == turn["id"] and call["state"] == "running":
                 call["state"] = "interrupted"
                 call["ended_at"] = row.ts
+                call["result_size"] = None
                 _bump(call, row.rowid)
         for thought in self.thoughts.values():
             if thought["turn"] == turn["id"] and thought["ended_at"] is None:
@@ -523,6 +524,7 @@ class _Builder:
             args_full=_full(self.facts.id, row.seq, "args", full.get("args")),
             result="",
             result_full=None,
+            result_size=0,
         )
         detail = str(payload.get("_detail") or "") or kinds.detail_of(kind, args, capability=capability)
         if detail:
@@ -545,6 +547,8 @@ class _Builder:
         start = payload.get("offset")
         size = (start if isinstance(start, int) and start >= 0 else 0) + units(text)
         call["result"] = shown
+        # How far the output has come, whether or not there is a whole to read: what a page has of it goes as far.
+        call["result_size"] = size
         seq = int(call["id"].rsplit(":", 1)[1])
         # Said to be whole only where it may be: output that could be longer than one whole may be
         # (three bytes a unit at most) stops being added to its file at that length.
@@ -562,6 +566,7 @@ class _Builder:
         else:
             call["state"] = "failed" if payload.get("is_error") else "ok"
         call["ended_at"] = row.ts
+        call["result_size"] = None
         kept_tail = payload.get("_tail")
         call["result"] = head(str(kept_tail), PREVIEW_UNITS) if isinstance(kept_tail, str) else head(text, PREVIEW_UNITS)
         full = payload.get("_full") if isinstance(payload.get("_full"), dict) else {}
