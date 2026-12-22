@@ -39,6 +39,8 @@ class LiveResult:
     content: str = field(repr=False)
     announce: bool = False
     valid: Callable[[], bool] | None = field(default=None, repr=False, compare=False)
+    # Called when the lookup ends and this result never reached the socket.
+    unsent: Callable[[], None] | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(slots=True)
@@ -64,10 +66,11 @@ class LiveDialogue:
     QUIET_S = 0.8
     MAX_AUDIO_EXTENSION_S = 2.0
 
-    def __init__(self, client, current, *, output_caption, on_admitted=None, clock=time.monotonic):
+    def __init__(self, client, current, *, output_caption, on_admitted=None, on_reply_end=None, clock=time.monotonic):
         self.client = client
         self.output_caption = output_caption
         self.on_admitted = on_admitted
+        self.on_reply_end = on_reply_end
         self.output_floor = 0
         self.current = current
         self.clock = clock
@@ -191,7 +194,7 @@ class LiveDialogue:
         # already-sent audio within this utterance's quiet window, and take
         # the snapshot before the host callback can admit newer speech.
         start_ms = min(start for start, _, _ in user.parts)
-        end_ms = max(end for _, end, _ in user.parts)
+        end_ms = caption_end_ms = max(end for _, end, _ in user.parts)
         span = self.timeline.at(start_ms, end_ms)
         if span is not None and span is not self.timeline.spans[-1]:
             # Delayed older captions cannot close a newer microphone burst.
@@ -219,7 +222,9 @@ class LiveDialogue:
         try:
             accepted = await client._deliver_input_transcript(
                 text, on_role_advice=readers.append,
-                claim_route=lambda captured: self.timeline.claim_route(span, captured, start_ms=start_ms),
+                claim_route=lambda captured: self.timeline.claim_route(
+                    span, captured, start_ms=start_ms, end_ms=caption_end_ms,
+                ),
             )
         finally:
             client._scoped_transcript_task = None
@@ -411,12 +416,20 @@ class LiveDialogue:
             return ""
         return self.recent.text()
 
+    def _end_reply(self, *, interrupted: bool):
+        # Notify the transport before a host callback can yield to a pending
+        # write. A quiet gap alone does not cancel a lookup still in progress.
+        self.speaking = False
+        if self.on_reply_end is not None:
+            self.on_reply_end(interrupted=interrupted)
+
     def discard_output(self):
         """A server interruption ends output only. Keep the incoming utterance."""
+        self._end_reply(interrupted=True)
         self.close_observation("cancelled")
         self.assistant = _Transcript()
         self.play_until = 0.0
-        self.has_audio = self.has_text = self.speaking = False
+        self.has_audio = self.has_text = False
         self.deadline = self.input_deadline
         self.client._clear_turn_response_state()
 
@@ -479,7 +492,7 @@ class LiveDialogue:
         self.deadline = None
         if not self.current() or revision != self.revision or not self.speaking:
             return
-        self.speaking = False
+        self._end_reply(interrupted=False)
         if self.has_audio and not self.muted and client.on_audio_done:
             await client.on_audio_done()
         self.has_audio = self.has_text = False

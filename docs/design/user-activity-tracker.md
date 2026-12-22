@@ -23,7 +23,7 @@
 ```python
 from main_logic.activity import UserActivityTracker
 
-tracker = UserActivityTracker(lanlan_name="xiao8")
+tracker = UserActivityTracker(character_name="xiao8")
 tracker.on_user_message(text="...")
 tracker.on_ai_message(text="...")
 tracker.on_voice_mode(True)

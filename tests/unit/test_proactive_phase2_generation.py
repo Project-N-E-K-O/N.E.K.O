@@ -401,6 +401,23 @@ async def test_phase2_pipe_fence_applies_after_envelope_decoding(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("reply", "reason"), [
+    ("[CHAT]tool_code\nprint(recall_memory(query='照片'))\n照片呢？", contracts.PROACTIVE_REASON_PASS_GENERATION_EMPTY),
+    ('[CHAT]{"text":"Recall\\u005fMemory(query=1)"}', contracts.PROACTIVE_REASON_PASS_GENERATION_EMPTY),
+    # the model's own opt-out stays an opt-out
+    ('[CHAT]{"text":"\\u005bPASS] recall_memory"}', contracts.PROACTIVE_REASON_PASS_MODEL_PASS),
+])
+async def test_phase2_drops_a_tool_call_written_as_text_without_a_rewrite(monkeypatch, reply, reason):
+    _patch_runtime_guards(monkeypatch)
+    retry = AsyncMock()
+    monkeypatch.setattr(_FakeStreamingLLM, "ainvoke", retry, raising=False)
+    generated = await _generate(_FakeManager(), [reply])
+    retry.assert_not_awaited()
+    assert generated.result.body["reason_code"] == reason
+    assert not generated.response_text
+
+
+@pytest.mark.asyncio
 async def test_phase2_format_fix_result_still_passes_pipe_fence(monkeypatch):
     _patch_runtime_guards(monkeypatch)
 

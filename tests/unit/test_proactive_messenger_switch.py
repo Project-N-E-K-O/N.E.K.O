@@ -1854,6 +1854,15 @@ async def test_finalize_messenger_output_catches_pass_after_intent_label_strip()
     assert res_normal.result is None
     assert res_normal.response_text == "Pass me the jasmine tea when you take a break!"
 
+    # Silence, not None: None would hand the round to the legacy model.
+    res_tool_call = await generation._finalize_messenger_phase2_output(
+        mgr=mgr,
+        proactive_sid="sid-pass-strip",
+        character_name="Yui",
+        raw_text="[CHAT]recall_memory(query='x')",
+    )
+    assert res_tool_call.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_GENERATION_EMPTY
+
 
 @pytest.mark.asyncio
 async def test_text_only_messenger_with_legacy_vision_runs_text_only_and_preserves_legacy_fallback_screenshot(
@@ -2269,6 +2278,14 @@ def test_reminder_exists_for_every_begin_marker_language():
         assert "======" not in text, lang
 
 
+def test_no_tools_reminder_exists_for_every_language():
+    word = {"zh": "没有工具", "zh-TW": "沒有工具", "en": "No tools", "ja": "ツールを使えない", "ko": "도구를 쓸 수 없음",
+            "ru": "инструментов нет", "es": "no hay herramientas", "pt": "não há ferramentas"}
+    assert set(word) == set(P.PROACTIVE_PHASE2_NO_TOOLS_REMINDER)
+    for lang, text in P.PROACTIVE_PHASE2_NO_TOOLS_REMINDER.items():
+        assert word[lang] in text and "======" not in text, lang
+
+
 def _user_text(message) -> str:
     content = message.content
     if isinstance(content, str):
@@ -2306,6 +2323,8 @@ async def test_phase2_user_turn_ends_with_reminder_then_begin_marker(
     system, human = harness.seen_legacy_messages[0]
     expected = (
         P.PROACTIVE_PHASE2_BEGIN_REMINDER[key].replace("{master}", MASTER)
+        + "\n"
+        + P.PROACTIVE_PHASE2_NO_TOOLS_REMINDER[key]
         + "\n\n"
         + P.BEGIN_GENERATE[key]
     )
@@ -2314,3 +2333,18 @@ async def test_phase2_user_turn_ends_with_reminder_then_begin_marker(
     assert "{master}" not in text
     # the reminder lives in the user turn only, not duplicated into the system prompt
     assert P.PROACTIVE_PHASE2_BEGIN_REMINDER[key].replace("{master}", MASTER) not in str(system.content)
+
+
+@pytest.mark.asyncio
+async def test_messenger_round_is_not_told_it_has_no_tools(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    harness = _build_service_harness(monkeypatch, tmp_path, agent_enabled=True)
+
+    await _invoke_proactive(harness)
+
+    prompt = next(c["json"]["prompt_text"] for c in harness.post_calls if "/proactive_turn" in str(c["url"]))
+    assert prompt.endswith(
+        P.PROACTIVE_PHASE2_BEGIN_REMINDER["en"].replace("{master}", MASTER) + "\n\n" + P.BEGIN_GENERATE["en"]
+    )
+    assert P.PROACTIVE_PHASE2_NO_TOOLS_REMINDER["en"] not in prompt

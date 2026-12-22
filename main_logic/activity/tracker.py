@@ -123,7 +123,7 @@ _ACTIVITY_GUESS_WINDOW_TRAIL_MAX_AGE_SECONDS = 600.0
 _EXTERNAL_SIGNAL_TTL_SECONDS = 15.0
 
 # Minimum interval between accepted external-signal pushes for a given
-# lanlan_name. Tuned together with the frontend heartbeat: the Electron
+# character_name. Tuned together with the frontend heartbeat: the Electron
 # preload pushes every ~5s, so anything more frequent is either a buggy
 # client (re-entering the heartbeat) or spam. Enforced by the
 # ``/api/activity_signal`` endpoint, not the tracker itself — the
@@ -328,7 +328,7 @@ class UserActivityTracker:
         """
         Parameters
         ----------
-        lanlan_name:
+        character_name:
             Character handle this tracker is bound to. Used for log
             attribution; the tracker itself doesn't reach into character
             state.

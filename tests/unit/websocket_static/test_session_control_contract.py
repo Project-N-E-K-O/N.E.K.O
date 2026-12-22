@@ -399,27 +399,18 @@ def test_deferred_session_start_resolve_is_pinned_to_the_ack_it_belongs_to():
     assert source.index(capture) < deferred_end
 
     block = source[source.index(capture):deferred_end]
-    assert "S.sessionStartedResolver === _ackedResolver" in block, (
-        "the shared slot must only be released for the start this ack matched"
-    )
-
-    settle = "_ackedResolver(response.input_mode);"
-    assert settle in block, "the acknowledged promise must be settled"
-
-    # Structural, not textual: the slot clearing sits INSIDE the identity
-    # branch and the settle sits OUTSIDE it, so compare their nesting depth.
-    lines = block.splitlines()
-    clear_line = next(l for l in lines if "S._pendingSessionStartMode = null;" in l)
-    settle_line = next(l for l in lines if settle in l)
-    indent = lambda l: len(l) - len(l.lstrip())
-    assert indent(clear_line) > indent(settle_line), (
-        "clearing the shared slot must be gated on identity while settling the "
-        "acknowledged promise must not be"
-    )
-    assert block.index("S._pendingSessionStartMode = null;") < block.index(settle), (
-        "release the slot before settling, so the awaiter never observes a slot "
-        "that still points at an already-settled start"
-    )
+    # Follow the actual identity guard. Resolving the ordinary and Duplex
+    # promises in separate branches is fine as long as both are outside it.
+    guard = "if (S.sessionStartedResolver === _ackedResolver) {"
+    release = _block_after(block, guard)
+    clear = "S._pendingSessionStartMode = null;"
+    assert clear in release and block.count(clear) == 1
+    assert "S.sessionStartedResolver = null;" in release
+    after_release = block.split(guard, 1)[1][len(release) + 1:]
+    for settle in ("_ackedResolver(response.input_mode);", "_ackedResolver(response.input_mode, true);"):
+        assert settle in after_release and block.count(settle) == 1, (
+            "each acknowledged start must settle after the guarded slot release"
+        )
 
 
 def test_session_started_ack_never_uses_anonymous_id_when_a_start_is_pending():

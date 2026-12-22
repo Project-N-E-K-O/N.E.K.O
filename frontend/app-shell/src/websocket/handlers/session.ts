@@ -305,7 +305,11 @@ export function createSessionHandlers(services: WebSocketServices) {
                 // _pendingSessionStartMode unconditionally and would
                 // therefore tear down the NEWER start's slot -- the very
                 // cross-start damage this guard exists to stop.
-                _ackedResolver(response.input_mode);
+                if (response.duplex_handoff === true && response.input_mode === 'audio') {
+                    _ackedResolver(response.input_mode, true);
+                } else {
+                    _ackedResolver(response.input_mode);
+                }
             }, 500);
 
             // 语音模式：session 开始 5 秒内无 transcription，启动 proactive chat 计时器

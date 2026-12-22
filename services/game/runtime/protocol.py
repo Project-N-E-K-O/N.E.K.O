@@ -446,7 +446,7 @@ def _character_route_owned_by_another_game(
 ) -> bool:
     """True when the character's active route belongs to a different game slot.
 
-    ``_game_route_states`` is keyed by ``(lanlan_name, game_type)`` but the sink
+    ``_game_route_states`` is keyed by ``(character_name, game_type)`` but the sink
     every output endpoint writes to is per character. Pre-route output is a
     deliberate feature (opening-screen work before ``/route/start``), and it is
     admitted whenever *this* game's slot is empty -- which stays true for the

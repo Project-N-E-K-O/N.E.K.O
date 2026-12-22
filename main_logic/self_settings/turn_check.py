@@ -173,7 +173,7 @@ def _is_same_live_conversation(
     *,
     session_manager_getter: Callable[[str], Any],
 ) -> bool:
-    """Verify ``lanlan_name`` still maps to the live ``expected_mgr`` and active conversation."""
+    """Verify ``character_name`` still maps to the live ``expected_mgr`` and active conversation."""
     current_mgr = session_manager_getter(character_name)
     if current_mgr is None or current_mgr is not expected_mgr:
         return False
@@ -240,7 +240,7 @@ class _PendingPromise:
 
 
 def _has_waiting_card_for_setting(character_name: str, setting_key: str) -> bool:
-    """Return whether a non-expired pending confirmation card already exists for ``(lanlan_name, setting_key)``."""
+    """Return whether a non-expired pending confirmation card already exists for ``(character_name, setting_key)``."""
     target_name = character_name or ""
     for row in cards.waiting_rows():
         if row.get("lanlan_name") != target_name:
