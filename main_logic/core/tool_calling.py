@@ -1082,6 +1082,7 @@ class ToolCallingMixin:
         target = target.strip() if isinstance(target, str) else ""
         question = args_dict.get("question")
         question = question.strip() if isinstance(question, str) else ""
+        session_end = getattr(self, "_session_end_mark", None)
         data, may_have_arrived = await self._post_to_task_system(
             "/nekopower/ask_session",
             {
@@ -1093,7 +1094,14 @@ class ToolCallingMixin:
             timeout=ASK_TASK_AGENT_TOOL_TIMEOUT_SECONDS,
         )
         text = str((data or {}).get("text") or "").strip()
-        if (data or {}).get("status") == "answered" and (data or {}).get("external") is True:
+        external = (data or {}).get("status") == "answered" and (data or {}).get("external") is True
+        if external and getattr(self, "_session_end_mark", None) is not session_end:
+            # A text reply's tool call is not cancelled when its session ends. The answer must not
+            # hold what the user asks for in the next session, so the reply left over from the
+            # ended one does not get to see it either.
+            logger.info("[ask_task_agent] called by name=%s: answered after its session ended, dropped", self.lanlan_name)
+            return _loc(ASK_TOOL_NO_ANSWER_IN_TIME, _lang)
+        if external:
             # An answer out of an external chat: no dispatch until the user speaks again after she
             # has said something since it came back. Keep the later of two answers: one that
             # comes back after another must not set the hold back.
@@ -1171,7 +1179,11 @@ class ToolCallingMixin:
         relaying it would hold the first request of the next one too. The
         hold still waits for the user to speak. A hot swap goes on with the
         same conversation and does not come here.
+
+        An ask still on its way sees the new mark when it comes back, and
+        drops an external answer instead of holding the next session.
         """
+        self._session_end_mark = object()
         if self._asked_external_this_input():
             # Both: a turn end before the user speaks (a greeting, a report) copies the first to the second.
             self._last_said_at = self._turn_end_said_at = time.monotonic()

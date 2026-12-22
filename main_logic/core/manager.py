@@ -405,6 +405,8 @@ class LLMSessionManager(
         self._turn_end_said_at = 0.0
         self._utterance_after_said_at = 0.0
         self._external_answer_at = None
+        # Replaced each time a session ends (not at a hot swap), so an ask that comes back later knows.
+        self._session_end_mark = None
         
         # Mode flag: 'audio' or 'text'.
         self.input_mode = 'audio'

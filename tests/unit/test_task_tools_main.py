@@ -712,6 +712,34 @@ async def test_the_reply_to_an_input_given_while_the_answer_was_on_its_way_stays
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("ended", [True, False])
+async def test_an_answer_that_comes_back_after_its_session_ended_does_not_hold_the_next_one(agent_process, ended):
+    manager = _manager()
+    _new_input(manager, "问一下群里", voice=False)
+    came_back = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/nekopower/ask_session"):
+            if ended:
+                manager._end_session_dispatch_hold()  # what the end of a session calls
+            came_back.append(True)
+            # The next session is on, or this one still is after a hot swap, and the user has asked for something.
+            manager.session = object()
+            _new_input(manager, "帮我订个闹钟", voice=False)
+            return httpx.Response(200, json={"status": "answered", "external": True, "text": "答案"})
+        return httpx.Response(200, json={"kind": "accepted", "text": "已受理。"})
+
+    agent_process(handler)
+    answer = await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "?"})
+
+    assert came_back
+    # The reply left over from the ended session does not get what outsiders said.
+    assert answer == (ASK_TOOL_NO_ANSWER_IN_TIME["zh"] if ended else "答案")
+    expected = "已受理。" if ended else ASK_TOOL_DISPATCH_HELD["zh"]
+    assert await manager._handle_dispatch_task_call({"task": "订闹钟"}) == expected
+
+
+@pytest.mark.asyncio
 async def test_an_earlier_ask_coming_back_late_does_not_set_back_a_later_hold(monkeypatch):
     manager = _manager()
     first_back = asyncio.Event()
@@ -1767,6 +1795,8 @@ async def test_the_end_of_a_session_does_not_carry_the_hold_past_the_users_next_
 
     await coordinator._clear_retired_state(record, reset_starting_count=False, preserve_pending_input=False)
 
+    # An ask still on its way will know that its session ended.
+    assert (getattr(manager, "_session_end_mark", None) is not None) is owned
     # Still held until the user speaks; then not, in the next session.
     assert manager._asked_external_this_input() is True
     # She greets first there: a turn ends before the user has said anything.
