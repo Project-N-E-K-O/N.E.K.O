@@ -374,7 +374,18 @@ async def test_duplex_window_learns_that_the_recorder_stopped_voice(stage, first
     # The browser granted the microphone after voice was already over.
     stage.b.sync(2) if first == "lease" else stage.b.speak()
     await until(lambda: any(m.get("type") == "session_ended_by_server" for m in stage.b.messages))
+    # More frames are already on their way before the page hears that.
+    stage.b.speak()
+    stage.b.sync(3)
+    stage.b.speak()
+    await answered(stage.b)
     assert not stage.heard and stage.manager._voice_lease_connection_id == owner
+    assert not stage.b.got("session_started")
+    assert sum(m.get("type") == "session_ended_by_server" for m in stage.b.messages) == 1
+    # Asking for voice again is a fresh start, not the refused offer.
+    stage.b.start(independent=False, request_id="again")
+    if not text_starts:
+        await until(lambda: stage.manager._voice_lease_connection_id not in (None, owner))
 
 
 @pytest.mark.asyncio

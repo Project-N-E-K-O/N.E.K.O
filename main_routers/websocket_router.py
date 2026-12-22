@@ -923,6 +923,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     waiting_request_id = None
     waiting_handoff = False
     capture_handoff = None
+    refused_handoff = None
     # The start this request joined instead of creating. Once its recorder is
     # gone, nobody else can clean it up, so a failure here may.
     joined_start = None
@@ -939,12 +940,14 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
 
         An offer can go stale while the browser opens the device: the recorder
         leaves, or the connection renews. The ordinary claim rules decide from
-        there. Keeping it would silently drop this window's voice.
+        there. A refused offer stays refused until this window asks again, so
+        the frames it already sent cannot claim the microphone.
         """
-        nonlocal capture_handoff, joined_start
-        offered, capture_handoff = capture_handoff, None
-        if offered is None:
+        nonlocal capture_handoff, joined_start, refused_handoff
+        if capture_handoff is None:
             return True
+        if capture_handoff is refused_handoff:
+            return False
         # What a completed handoff owes the session when a later step fails
         # is still undecided. Leave that as it is.
         joined_start = None
@@ -954,8 +957,10 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
              and (getattr(manager, "_starting_input_mode", None) or "audio") == "audio")
             or (manager.is_active and manager.session is not None and manager.input_mode == "audio")
         ):
+            capture_handoff = None
             return True
         # The recorder stopped voice meanwhile. This page still believes it records.
+        refused_handoff = capture_handoff
         await websocket.send_text(json.dumps(WsEventType.SESSION_ENDED_BY_SERVER.frame(input_mode="audio")))
         return False
 
