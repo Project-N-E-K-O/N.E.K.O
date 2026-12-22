@@ -11019,6 +11019,13 @@ def test_cleanup_keeps_the_confirmation_of_a_live_session_its_copy_does_not_cove
     assert store.newest_written_receipt_for_session(
         session_id, character_id=character_id, session=session,
     ) is not None
+    # The kept confirmation must also reach the resume path: reaching it by the version it names
+    # keeps the successor at the next revision, while reading the damaged range as a readable
+    # boundary would drop it to revision 0 and ask again for turns memory already confirmed.
+    successor = store.create_or_get(session)
+    assert successor["status"] == "pending"
+    assert successor["archive_from_revision"] == 2
+    assert successor["include_opening"] is False
 
 
 def test_restart_backfills_a_confirmation_whose_staged_copy_was_quarantined(tmp_path, monkeypatch):
