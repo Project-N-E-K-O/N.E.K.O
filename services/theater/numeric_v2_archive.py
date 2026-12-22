@@ -1089,11 +1089,11 @@ class NumericV2ArchiveStore:
                     raise_on_io_error=True,
                 )
                 if newest_written is not None:
-                    newest_through = newest_written.get(
-                        "archive_through_revision",
-                        newest_written.get("revision"),
-                    )
-                    if isinstance(newest_through, int) and not isinstance(newest_through, bool):
+                    # Selection already ordered this receipt by its readable fields; reading the
+                    # range with ``dict.get`` here would discard that same receipt when only its
+                    # range is damaged, dropping a confirmation the older readable sibling proves.
+                    newest_through = self._confirmation_revision(newest_written)
+                    if newest_through is not None:
                         receipt_confirmed = min(newest_through, ended_revision)
                         recovered_through = max(recovered_through, receipt_confirmed)
                 try:

@@ -12957,3 +12957,40 @@ def test_end_receipt_revision_reports_the_version_a_retry_accepts():
         {"revision": 1, "archive_through_revision": 0}, stored
     ) == 0
     assert numeric_theater_router._end_receipt_revision({"revision": "?"}, stored) == 1
+
+def test_numeric_rebuild_credits_the_written_receipt_it_selected(tmp_path):
+    """A lost pointer must credit the selected written receipt by its readable version field."""  # noqa: DOCSTRING_CJK
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session = SimpleNamespace(
+        story_package_id="story_rebuild_competing_written",
+        session_id="rebuild_competing_written_session",
+        revision=3,
+        catgirl_binding={
+            "character_id": "character_rebuild_competing",
+            "catgirl_name": "小葵",
+        },
+        player_address="哥哥",
+        opening_performance={"performance": "你来了。"},
+        performance_history=(),
+    )
+    base = dict(store.create_or_get(session))
+    base["status"] = "written"
+    older = dict(base, receipt_id="theater_end_" + "a" * 40, revision=1, archive_through_revision=1)
+    newer = dict(base, receipt_id="theater_end_" + "b" * 40, revision=2, archive_through_revision="?")
+    store._write(store._receipt_path(older["receipt_id"]), older)
+    store._write(store._receipt_path(newer["receipt_id"]), newer)
+    # No staged copies and no cold archive: only the receipts outlive the lost pointer, and the
+    # newer one wins selection on its readable ``revision`` while its range is damaged.
+    store._receipt_path(str(base["receipt_id"])).unlink()
+    next(store.root.glob("session-*.json")).unlink()
+
+    rebuilt = store.create_or_get(session)
+
+    # The readable range of the newer receipt is 2, so only the last turn stays to be saved.
+    assert rebuilt["status"] == "pending"
+    assert rebuilt["archive_from_revision"] == 3
+    assert store._read(store._session_path(session.session_id)) == {
+        "receipt_id": rebuilt["receipt_id"],
+        "archived_through_revision": 2,
+    }
