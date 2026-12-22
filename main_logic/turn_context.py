@@ -381,16 +381,35 @@ async def prepare_duplex_cards(manager, session):
                 and getattr(manager, "_user_turn_serial", None) == turn
                 and getattr(manager, "user_language", None) == locale)
 
+    included = []
+
     def consume():
+        included.clear()
         if current():
             for key, card in snapshot:
                 if cards.get(key) is card:
                     cards.pop(key)
 
+    def eligible(card):
+        role = (manager.lanlan_name, getattr(manager, "_window_initial_uid", None))
+        return card["role"] == role and not callback_is_expired(card)
+
+    def cache_guard():
+        # Bind the exact rows sent, not a future preview or cards omitted for
+        # lack of room. Rebuilding a request can produce a different subset.
+        if not included:
+            return None
+        sent = tuple(included)
+        included.clear()
+        return lambda: current() and all(
+            cards.get(key) is card and card.get("_reader") is reader and eligible(card)
+            for key, card in sent
+        )
+
     def preview(room):
+        included.clear()
         if not current():
             return ""
-        role = (manager.lanlan_name, getattr(manager, "_window_initial_uid", None))
         lines = []
         budget = allowance
         for key, card, text, cost in rows:
@@ -398,16 +417,17 @@ async def prepare_duplex_cards(manager, session):
             # turn's original reader can use a card once previewed.
             if cards.get(key) is not card or card.setdefault("_reader", reader) is not reader:
                 continue
-            if card["role"] != role or callback_is_expired(card) or not text:
+            if not text or not eligible(card):
                 continue
             size = len(text.encode("utf-8")) + 1
             if cost <= budget and size <= room:
+                included.append((key, card))
                 lines.append(text)
                 room -= size
                 budget -= cost
         return "\n".join(lines)
 
-    return CardProjection(preview, consume)
+    return CardProjection(preview, consume, cache_guard)
 
 
 def with_task_note(manager, turn_context, session, user_text, *, speech_id=None, card_reader=None):

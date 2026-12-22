@@ -106,6 +106,7 @@ class CardProjection:
 
     preview: Callable[[int], str]
     consume: Callable[[], None]
+    cache_guard: Callable[[], Callable[[], bool] | None]
 
     @staticmethod
     def can_retry_refusal(exc: BaseException) -> bool:

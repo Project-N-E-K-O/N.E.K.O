@@ -387,6 +387,73 @@ async def test_cache_downgrade_rechecks_the_resident_blocks_sent_on_this_request
     assert len(attempts) == (2 if revoke else 1)
 
 
+@pytest.mark.parametrize("change", [
+    "unchanged", "expired", "replaced", "reset", "role", "session", "turn", "no_room",
+])
+async def test_duplex_card_cache_downgrade_rechecks_the_actual_payload(monkeypatch, change):
+    """Exercise ChatOpenAI's cached-payload resend with only the SDK transport replaced."""
+    from types import SimpleNamespace
+
+    from main_logic.proactive_delivery import CALLBACK_EXPIRES_AT_KEY
+    from main_logic.turn_context import prepare_duplex_cards
+    from utils.llm_client import ChatOpenAI
+
+    client = _client("openai", handler=_handler())
+    old = {"role": ("Lan", "uid"), "status": "completed", "summary": "OLD-CARD"}
+    cards = {"old": old, "kept": dict(old, summary="KEPT-CARD")}
+    owner = SimpleNamespace(session=client, lanlan_name="Lan", _window_initial_uid="uid",
+                            _task_outcome=SimpleNamespace(duplex_cards=cards), _user_turn_serial=1)
+    context = TurnContext(
+        ephemeral=HumanMessage(content="x" * 7000) if change == "no_room" else None,
+        read_card=await prepare_duplex_cards(owner, client),
+    )
+    client._conversation_history.append(HumanMessage(content="earlier"))
+    llm = ChatOpenAI(model="qwen3.8-flash", api_key="test", api_protocol="qwen",
+                     base_url="http://127.0.0.1:1/v1", enable_cache_control=True, cache_conversation=True)
+    attempts = []
+
+    async def answer():
+        yield SimpleNamespace(choices=[SimpleNamespace(
+            delta=SimpleNamespace(content="ok"), finish_reason="stop",
+        )], usage=None)
+
+    async def create(**params):
+        wire = json.dumps(params["messages"])
+        attempts.append(wire)
+        if "cache_control" in wire:
+            if change == "expired":
+                old[CALLBACK_EXPIRES_AT_KEY] = 1.0
+            elif change == "replaced":
+                cards["old"] = {"role": old["role"], "status": "completed", "summary": "NEW-CARD"}
+            elif change == "reset":
+                cards.clear()
+            elif change == "role":
+                owner._window_initial_uid = "other"
+            elif change == "session":
+                owner.session = object()
+            elif change == "turn":
+                owner._user_turn_serial += 1
+            error = RuntimeError("unknown field cache_control")
+            error.status_code = 400
+            raise error
+        return answer()
+
+    try:
+        monkeypatch.setattr(llm._aclient.chat.completions, "create", create)
+        client.llm = llm
+        await client.stream_text("task", turn_context=context)
+        first, retry = attempts
+        assert "cache_control" in first and "cache_control" not in retry
+        assert ("OLD-CARD" in first) == (change != "no_room")
+        assert ("OLD-CARD" in retry) == (change == "unchanged")
+        assert ("KEPT-CARD" in retry) == (change in ("unchanged", "expired", "replaced"))
+        assert "NEW-CARD" not in retry and "OLD-CARD" not in _saved(client)
+        if change == "replaced":
+            assert cards["old"]["summary"] == "NEW-CARD"
+    finally:
+        llm.close()
+
+
 async def test_disable_during_lookup_drops_stale_knowledge_but_keeps_memory(monkeypatch):
     from main_logic import public_knowledge, turn_context
 

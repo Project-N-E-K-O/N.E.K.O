@@ -609,6 +609,9 @@ class _ToolingMixin(_TurnContextMixin):
         )
         messages = build_messages("tools" in overrides)
         permissions = self._resident_permissions_for_request(messages)
+        card_valid = card.cache_guard() if card is not None else None
+        if card_valid is not None:
+            permissions += (card_valid,)
         received_any = False
         cache_retry_vetoed = False
         withdrawn = False
@@ -617,7 +620,7 @@ class _ToolingMixin(_TurnContextMixin):
             async def guarded_cache_retry():
                 nonlocal cache_retry_vetoed, withdrawn
                 # Recheck the captured permissions *after* any asynchronous
-                # screen validation. Both must still cover this exact payload.
+                # screen validation. All must still cover this exact payload.
                 screen_valid = active_cache_retry is None or await active_cache_retry()
                 # A withdrawn opener has no replacement payload. Stop instead
                 # of rebuilding and resending its original instruction.
@@ -659,6 +662,10 @@ class _ToolingMixin(_TurnContextMixin):
                     retry_overrides = {
                         k: v for k, v in overrides.items() if k not in ("tools", "tool_choice")
                     }
+                if card_valid is not None:
+                    # This rebuild replaces the client's one cache-free retry.
+                    # Do not probe the rejected markers again or change later turns.
+                    retry_overrides = dict(retry_overrides, explicit_cache=False, cache_conversation=False)
                 async for chunk in self._astream_declining_tools(
                     build_messages,
                     retry_overrides,
