@@ -2893,8 +2893,8 @@ test('adv-frontend-2 R6 P1 & P2: rollback with restoreTurnLifecycle:false settle
   const discEnd = WEBSOCKET_SRC.indexOf(discEndAnchor, discStart);
   assert.ok(discStart >= 0 && discEnd > discStart, 'failed to slice clearAssistantLifecycleOnDisconnect');
   const discSlice = WEBSOCKET_SRC.slice(discStart, discEnd);
-  const oncloseAnchor = '        S.socket.onclose = function () {';
-  const oncloseEndAnchor = '                S.autoReconnectTimeoutId = setTimeout(connectWebSocket, 3000);\n            }\n        };';
+  const oncloseAnchor = '        S.socket.onclose = function (';
+  const oncloseEndAnchor = '\n        };';
   const oncloseStart = WEBSOCKET_SRC.indexOf(oncloseAnchor);
   const oncloseEnd = WEBSOCKET_SRC.indexOf(oncloseEndAnchor, oncloseStart);
   assert.ok(oncloseStart >= 0 && oncloseEnd > oncloseStart, 'failed to slice S.socket.onclose');
@@ -3001,8 +3001,8 @@ test('Greptile P1 pc=4960282489: socket_close flushes queued realistic sentences
   const discEnd = WEBSOCKET_SRC.indexOf(discEndAnchor, discStart);
   assert.ok(discStart >= 0 && discEnd > discStart);
   const discSlice = WEBSOCKET_SRC.slice(discStart, discEnd);
-  const oncloseAnchor = '        S.socket.onclose = function () {';
-  const oncloseEndAnchor = '                S.autoReconnectTimeoutId = setTimeout(connectWebSocket, 3000);\n            }\n        };';
+  const oncloseAnchor = '        S.socket.onclose = function (';
+  const oncloseEndAnchor = '\n        };';
   const oncloseStart = WEBSOCKET_SRC.indexOf(oncloseAnchor);
   const oncloseEnd = WEBSOCKET_SRC.indexOf(oncloseEndAnchor, oncloseStart);
   assert.ok(oncloseStart >= 0 && oncloseEnd > oncloseStart);

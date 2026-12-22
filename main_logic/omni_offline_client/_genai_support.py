@@ -149,7 +149,7 @@ class _GenaiMixin:
         tool_bus_frames = overrides.pop("_tool_bus_frames", None)
         tool_frames_turn_id = overrides.pop("_tool_frames_turn_id", None)
         call_gate = overrides.pop("_call_gate", None)
-        tool_rounds, _instruction, request_view = self._turn_request_view(overrides)
+        tool_rounds, _instruction, request_view, card = self._turn_request_view(overrides)
         proposal = getattr(_instruction, "proposal", None)
         # Loop rounds this attempt completed, read by an OpenAI fallback: it
         # counts rounds that executed nothing (nameless fragments) too.
@@ -231,45 +231,6 @@ class _GenaiMixin:
                 raise _GenaiToolsUnsupported(f"GenerateContentConfig rejected: {e}") from e
 
             request_model = getattr(self, "model", None) or "unknown"
-            try:
-                stream = await self._genai_client.aio.models.generate_content_stream(
-                    model=self.model,
-                    contents=contents,
-                    config=config,
-                )
-            except Exception as e:
-                _record_genai_usage(
-                    request_model,
-                    None,
-                    success=False,
-                    source=_GENAI_USAGE_SOURCE,
-                )
-                # Never wrap all exceptions as _GenaiToolsUnsupported.
-                # Catching it in _astream_with_tools permanently sets
-                # _genai_tools_unsupported=True, making transient
-                # 429/5xx/network/auth failures downgrade every later session turn
-                # to OpenAI compatibility, which cannot handle Gemini tools.
-                # Mark SDK/model tools unsupported only when messages explicitly contain
-                # tool-support keywords. Reraise others to outer generic handlers,
-                # which fall back for one turn and retry native genai next turn.
-                err_msg = str(e).lower()
-                if (
-                    ("tool" in err_msg or "function" in err_msg)
-                    and ("not support" in err_msg or "not_support" in err_msg or "unsupported" in err_msg or "invalid" in err_msg)
-                ):
-                    raise _GenaiToolsUnsupported(
-                        f"generate_content_stream rejected tools: {e}"
-                    ) from e
-                raise
-
-            # No cancellation check here. With tools declared the SDK sends the
-            # request during the await above, so a cancellation that landed
-            # meanwhile is handled on the first chunk: publish what the request
-            # carried, hand callers the answered chunk, and let the consumed
-            # stream release its connection (the dual of _astream_declining_
-            # tools). Without tools the SDK is lazy and the loop-top check has
-            # already covered it.
-
             # Per-iteration accumulators.
             # list of (id, name, args_dict, raw_args_str, extra_content|None)
             collected_tool_calls: list = []
@@ -297,13 +258,19 @@ class _GenaiMixin:
             iter_finish_reason: Optional[str] = None
             iter_block_reason: Optional[str] = None
 
+            # The SDK can reject either the await or the first stream read.
+            # Both share one receipt boundary and one usage record.
+            tool_frames_published = False
             try:
-                # Match OpenAI: previous-turn injected tool images count as delivered only when
-                # the current SDK actually produces output.
-                tool_frames_published = False
+                stream = await self._genai_client.aio.models.generate_content_stream(
+                    model=self.model, contents=contents, config=config,
+                )
                 async for chunk in stream:
                     if not tool_frames_published:
                         tool_frames_published = True
+                        if card is not None:
+                            card.consume()
+                            card = None
                         await self._publish_answered_tool_frames(
                             tool_image_slots, tool_bus_frames, turn_id=tool_frames_turn_id
                         )
@@ -438,18 +405,22 @@ class _GenaiMixin:
                     source=_GENAI_USAGE_SOURCE,
                 )
                 err_msg = str(e).lower()
-                # Match generate_content_stream's own exception handling:
-                # only messages explicitly combining tool/function with not_support/unsupported/
-                # invalid identify unsupported SDK/model tools and permanently
-                # downgrade compatibility. Other stream exceptions, including function-call
-                # timeouts, propagate for temporary fallback and retry next turn.
+                # Preserve the existing capability classification. A transient
+                # error must not disable the native path for future turns.
                 if (
                     ("tool" in err_msg or "function" in err_msg)
                     and ("not support" in err_msg or "not_support" in err_msg or "unsupported" in err_msg or "invalid" in err_msg)
                 ):
+                    if card is not None and tools_payload and card.can_retry_refusal(e):
+                        # The original turn retains its reader for compatibility.
+                        card = None
                     raise _GenaiToolsUnsupported(f"genai stream rejected tools: {e}") from e
                 raise
             finally:
+                if card is not None:
+                    # Empty stream, cancellation or uncertain delivery.
+                    card.consume()
+                    card = None
                 if not stream_errored and last_usage_meta is not None:
                     _record_genai_usage(
                         request_model,
@@ -708,6 +679,8 @@ class _GenaiMixin:
         # has already dropped the client.
         self._ensure_genai_client()
         final_request_model = getattr(self, "model", None) or "unknown"
+        if card is not None:
+            card.consume()
         try:
             final_stream = await self._genai_client.aio.models.generate_content_stream(
                 model=self.model,

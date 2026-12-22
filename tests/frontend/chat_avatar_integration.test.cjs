@@ -556,6 +556,168 @@ test('page-config switch revision seeds central ordering before any live switch 
     assert.equal(h.window.appState._latestCatgirlSwitchRevision, 701);
 });
 
+function pinnedBoot(pathname, uid, profiles, snapshot) {
+    const h = harness(), redirects = [], notices = [], reads = [];
+    const search = '?lanlan_name=Old&pin_role=1&layout=compact' + (uid ? '&character_uid=' + uid : '');
+    h.context.URLSearchParams = URLSearchParams;
+    h.window.location = { pathname, search, hash: '#keep', replace(url) { redirects.push(url); } };
+    h.window.document = h.context.document;
+    h.window.document.documentElement = { dataset: { nekoRoleRuntime: '1' } };
+    h.window.showAlert = async message => notices.push(message);
+    h.window.t = key => key;
+    h.context.fetch = async url => {
+        reads.push(url);
+        return { ok: true, json: async () => url === '/api/characters' ? { '猫娘': profiles } : snapshot };
+    };
+    h.load('static/js/index.js');
+    return { ...h, redirects, notices, reads };
+}
+
+const oldOwner = { _reserved: { character_uid: UID_A } };
+const newOwner = { _reserved: { character_uid: UID_B } };
+const replacement = { success: true, lanlan_name: 'Old', character_uid: UID_B, model_type: 'live2d', model_path: '' };
+
+for (const pathname of ['/', '/Old', '/chat', '/chat_full']) {
+    test('pinned boot recovers a missed rename even when the old name was reused on ' + pathname, async () => {
+        for (const snapshot of [replacement, { success: false }]) {
+            const h = pinnedBoot(pathname, UID_A, { Old: newOwner, 'New + 猫': oldOwner }, snapshot);
+            assert.equal(await h.window.startPageConfigLoad(), false);
+            assert.equal(h.window.lanlan_config.lanlan_name, '');
+            assert.equal(h.redirects.length, 1);
+            const next = new URL(h.redirects[0], 'https://neko.invalid');
+            assert.equal(next.pathname, pathname === '/Old' ? '/' : pathname);
+            assert.equal(next.hash, '#keep');
+            assert.deepEqual(Object.fromEntries(next.searchParams), {
+                lanlan_name: 'New + 猫', pin_role: '1', layout: 'compact', character_uid: UID_A,
+            });
+        }
+    });
+}
+
+test('unverified pinned links prompt for a fresh choice and never adopt a same-name replacement', async () => {
+    for (const [uid, profiles] of [
+        ['', { Old: newOwner }], ['bad', { Old: newOwner }], [UID_A, { Old: newOwner }],
+        [UID_A, { A: oldOwner, B: oldOwner }],
+    ]) {
+        const h = pinnedBoot('/chat', uid, profiles, replacement);
+        assert.equal(await h.window.startPageConfigLoad(), false);
+        assert.equal(h.window.lanlan_config.lanlan_name, '');
+        assert.equal(h.notices.length, 1);
+        assert.notEqual(h.notices[0], 'character.pinnedRoleUnavailable', 'cold i18n must not show a raw key');
+        assert.deepEqual(h.redirects, ['/character_card_manager']);
+    }
+});
+
+test('a pinned page checks the snapshot UID before publishing even when desktop IPC sends the same name', async () => {
+    const h = pinnedBoot('/chat', UID_A, { Old: newOwner }, replacement);
+    h.window.__NEKO_MULTI_WINDOW__ = true;
+    h.window.__nekoInjectedConfig = { lanlan_name: 'Old', switch_revision: 1 };
+    assert.equal(await h.window.startPageConfigLoad(), false);
+    assert.equal(h.window.lanlan_config.lanlan_name, '');
+    assert.deepEqual(h.redirects, ['/character_card_manager']);
+});
+
+test('a late registry read cannot navigate after another socket replaced the rejected one', async () => {
+    const h = pinnedBoot('/chat', UID_A, { New: oldOwner }, replacement);
+    let current = true;
+    const recovery = h.window.nekoWindowRole.recover(() => current);
+    current = false;
+    await recovery;
+    assert.deepEqual(h.notices, []);
+    assert.deepEqual(h.redirects, []);
+});
+
+async function firePinnedTimer(h, delay) {
+    await new Promise(setImmediate);
+    const timer = [...h.timers.entries()].find(([, value]) => value.delay === delay);
+    assert.ok(timer, 'expected a pending timer at ' + delay);
+    h.timers.delete(timer[0]);
+    timer[1].callback();
+}
+
+for (const pathname of ['/chat', '/chat_full']) {
+    test('pinned bootstrap reconnects after transient config failure past the UI deadline on ' + pathname, async () => {
+        const h = pinnedBoot(pathname, UID_A, { Old: oldOwner }, { success: false });
+        const w = h.window, sockets = [], snapshot = deferred();
+        const fetch = h.context.fetch;
+        let attempts = 0;
+        h.context.fetch = async url => {
+            if (url.startsWith('/api/config/page_config') && ++attempts > 1) return snapshot.promise;
+            if (url === '/api/characters' && pathname === '/chat_full') throw new Error('registry busy');
+            return fetch(url);
+        };
+        w.location.protocol = 'http:'; w.location.host = 'fixture.test';
+        w.appConst = { HEARTBEAT_INTERVAL: 30000 };
+        h.context.Blob = Blob;
+        h.context.WebSocket = class {
+            static OPEN = 1;
+            constructor(url) { this.url = url; this.readyState = 0; sockets.push(url); }
+            send() {}
+        };
+        initWebSocketInContext(h.context);
+        const loading = w.startPageConfigLoad();
+        assert.equal(w.startPageConfigLoad(), loading);
+        await firePinnedTimer(h, 600);
+        // app.ts initializes the socket once after 3s even if the retry is still pending.
+        await new Promise(setImmediate);
+        assert.equal(attempts, 2);
+        w.connectWebSocket();
+        assert.deepEqual(sockets, []);
+        const concurrent = w.reloadPageConfig();
+        snapshot.resolve({ ok: true, json: async () => ({ ...replacement, character_uid: UID_A }) });
+        assert.equal(await loading, true);
+        assert.equal(await concurrent, true);
+        assert.equal(await w.pageConfigReady, true);
+        assert.equal(attempts, 2);
+        await firePinnedTimer(h, 750);
+        assert.equal(sockets.length, 1);
+        assert.equal(new URL(sockets[0]).pathname, '/ws/Old');
+        assert.equal(new URL(sockets[0]).searchParams.get('character_uid'), UID_A);
+        assert.deepEqual(h.redirects, []);
+    });
+}
+
+test('pinned bootstrap stops waiting for a socket on a permanent read error or pending reselection', async () => {
+    const failed = pinnedBoot('/chat', UID_A, {}, replacement);
+    failed.context.fetch = async () => ({ ok: false, status: 404 });
+    assert.equal(await failed.window.startPageConfigLoad(), false);
+    assert.equal(failed.window.lanlan_config.lanlan_name, '');
+    assert.equal(failed.window.__nekoPageModelConfigPending, null);
+
+    const missing = pinnedBoot('/chat', UID_A, { Old: newOwner }, replacement);
+    const alert = deferred();
+    missing.window.showAlert = () => alert.promise;
+    const loading = missing.window.startPageConfigLoad();
+    await new Promise(setImmediate);
+    assert.equal(missing.window.nekoWindowRole.leaving, true);
+    assert.equal(missing.window.lanlan_config.lanlan_name, '');
+    alert.resolve();
+    assert.equal(await loading, false);
+    assert.deepEqual(missing.redirects, ['/character_card_manager']);
+});
+
+test('pinned bootstrap stops at the existing retry limit and never publishes a conflicting UID', async () => {
+    const h = pinnedBoot('/chat_full', UID_A, { Old: oldOwner }, replacement);
+    const loading = h.window.startPageConfigLoad();
+    for (const delay of [600, 1200, 1800, 2400, 3000, 3600]) {
+        await firePinnedTimer(h, delay);
+        assert.ok(!h.window.lanlan_config.lanlan_name);
+    }
+    assert.equal(await loading, false);
+    assert.equal(h.window.lanlan_config.lanlan_name, '');
+    assert.equal(h.window.__nekoPageModelConfigPending, null);
+    assert.equal(h.reads.filter(url => url.startsWith('/api/config/page_config')).length, 7);
+    assert.deepEqual(h.redirects, []);
+});
+
+test('a matching pinned snapshot needs no extra registry read on the ordinary path', async () => {
+    const h = pinnedBoot('/', UID_B, { Old: newOwner }, replacement);
+    assert.equal(await h.window.startPageConfigLoad(), true);
+    assert.equal(h.window.lanlan_config.lanlan_name, 'Old');
+    assert.equal(h.reads.length, 1);
+    assert.deepEqual(h.redirects, []);
+});
+
 test('page bootstrap retains the authoritative positive switch revision from page_config', async () => {
     const h = harness(); h.context.URLSearchParams = URLSearchParams;
     h.context.fetch = async () => ({ json: async () => ({
@@ -939,7 +1101,7 @@ test('session-end suppression still renders authenticated visit assistant messag
     const socket = h.window.appState.socket;
     const send = response => socket.onmessage({ data: JSON.stringify(response) });
     const visitResponse = (kind, text) => ({
-        type: 'gemini_response', text, isNewMessage: true,
+        type: 'assistant_response', text, isNewMessage: true,
         turn_id: `${kind}:visit-1`, request_id: `${kind}:visit-1`,
         metadata: {
             source: 'neko_visit', kind, session_id: 'visit-1',
@@ -947,7 +1109,7 @@ test('session-end suppression still renders authenticated visit assistant messag
         }
     });
 
-    send({ type: 'gemini_response', text: '迟到的普通回复', isNewMessage: true });
+    send({ type: 'assistant_response', text: '迟到的普通回复', isNewMessage: true });
     send(visitResponse('visit_line', '迟到的串门过程台词'));
     send({ ...visitResponse('visit_ritual', '伪造的不完整身份'), metadata: {
         source: 'neko_visit', kind: 'visit_ritual', session_id: 'visit-1',
@@ -967,7 +1129,7 @@ test('session-end suppression still renders authenticated visit assistant messag
 });
 
 
-test('assistant_response and the historical gemini_response share one reply handler', () => {
+test('assistant_response frames reach the reply handler and other type names do not', () => {
     const h = harness(); const appended = [];
     h.window.t = key => key;
     h.window.location.protocol = 'http:'; h.window.location.host = 'fixture.test';
@@ -988,13 +1150,12 @@ test('assistant_response and the historical gemini_response share one reply hand
     const socket = h.window.appState.socket;
     const send = response => socket.onmessage({ data: JSON.stringify(response) });
 
-    send({ type: 'gemini_response', text: '旧名第一句', isNewMessage: true, turn_id: 'turn-old', ui_enabled: true });
+    send({ type: 'gemini_response', text: '旧名不再认', isNewMessage: true, turn_id: 'turn-old', ui_enabled: true });
     send({ type: 'assistant_response', text: '新名第一句', isNewMessage: true, turn_id: 'turn-new', ui_enabled: true });
     send({ type: 'assistant_response', text: '新名续写', isNewMessage: false, turn_id: 'turn-new', ui_enabled: true });
     send({ type: 'assistant_responses', text: '拼错的类型不该被认', isNewMessage: true });
 
     assert.deepEqual(appended, [
-        { text: '旧名第一句', role: 'assistant', isNewMessage: true, turnId: 'turn-old' },
         { text: '新名第一句', role: 'assistant', isNewMessage: true, turnId: 'turn-new' },
         { text: '新名续写', role: 'assistant', isNewMessage: false, turnId: 'turn-new' },
     ]);

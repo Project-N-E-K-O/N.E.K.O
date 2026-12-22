@@ -40,6 +40,8 @@ from typing import Any, NamedTuple
 
 from fastapi import HTTPException
 
+from config.prompts._gender import prompt_character
+
 from ._shared import logger, validate_character_name_param
 
 
@@ -591,7 +593,9 @@ class CharacterTaskRegistry:
         ``auto_cleanup`` is enabled, using identity comparison so a concurrent
         replacement task is never evicted.
         """
-        task = spawner(coro) if spawner is not None else self._spawn_detached(coro)
+        # The task inherits the character it works for, not the one its spawner was serving.
+        with prompt_character(name):
+            task = spawner(coro) if spawner is not None else self._spawn_detached(coro)
         if kind in MULTI_SLOT_KINDS:
             if task is not None:
                 return self.track_multi(kind, name, task)
@@ -623,7 +627,7 @@ class CharacterTaskRegistry:
     # ── Admission & lifecycle fencing queries ────────────────────────────
 
     def is_retired(self, character_name: str) -> bool:
-        """Return whether ``lanlan_name`` is currently retired from derived tasks."""
+        """Return whether ``character_name`` is currently retired from derived tasks."""
         return character_name in self.retired_names()
 
     def is_publication_held(self, character_name: str) -> bool:
@@ -713,7 +717,7 @@ class CharacterTaskRegistry:
         *,
         kinds: Iterable[CharacterTaskKind] | None = None,
     ) -> int:
-        """Cancel and await tasks for ``lanlan_name`` in ``kinds`` (all by default).
+        """Cancel and await tasks for ``character_name`` in ``kinds`` (all by default).
 
         When ``POST_TURN`` is included, clears directive-extraction recent lines
         via ``memory.directive_extraction.forget_recent_lines`` before cancelling

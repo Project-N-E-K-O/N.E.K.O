@@ -157,6 +157,7 @@
     const resetBtn      = $('#reset-composition-btn');
     const refreshBtn    = $('#refresh-preview-btn');
     const exportFullBtn = $('#export-full-btn');
+    const cardSaveStatus = $('#card-save-status');
 
     // ====== maker 模式检测 ======
     const _urlParams = new URLSearchParams(window.location.search);
@@ -652,7 +653,7 @@
                 await loadVRMModel(cfg.model_path, cfg.lighting);
             } else if (type === 'mmd') {
                 mmdContainer.style.display = '';
-                await loadMMDModel(cfg.model_path);
+                await loadMMDModel(cfg.model_path, cfg.mmd_idle_animation);
             } else if (type === 'pngtuber') {
                 if (pngtuberContainer) pngtuberContainer.style.display = '';
                 await loadPNGTuberModel(cfg);
@@ -754,40 +755,50 @@
         else centerThreeCamera(window.vrmManager);
     }
 
-    async function loadMMDIdlePoseForEmbed(mgr) {
-        let idleAnimation = '';
+    async function loadMMDIdleAnimation(mgr, idleAnimation) {
+        // 选定动作和备用动作共用一个期限，不能一直阻塞制卡和自动保存。
+        const controller = new AbortController();
+        let timer;
+        const deadline = new Promise(resolve => {
+            timer = setTimeout(() => {
+                controller.abort();
+                resolve();
+            }, 8000);
+        });
         try {
-            const response = await fetch('/api/characters');
-            if (response.ok) {
-                const characters = await response.json();
-                const character = characters?.['猫娘']?.[currentCharaName];
-                const configured = Array.isArray(character?.mmd_idle_animations)
-                    ? character.mmd_idle_animations
-                    : [character?.mmd_idle_animation];
-                idleAnimation = configured.find(path => typeof path === 'string' && path.trim()) || '';
-            }
-        } catch (error) {
-            console.warn('[CardExport] 获取 MMD 待机姿势失败，使用内置姿势:', error);
+            await Promise.race([applyMMDIdleAnimation(mgr, idleAnimation, controller.signal), deadline]);
+        } finally {
+            clearTimeout(timer);
         }
+    }
+
+    async function applyMMDIdleAnimation(mgr, idleAnimation, signal) {
+        const model = mgr.currentModel;
         const fallbackAnimation = '/static/mmd/animation/wait03.vmd';
         const candidates = [idleAnimation, fallbackAnimation]
             .filter((path, index, values) => path && values.indexOf(path) === index);
         for (const path of candidates) {
+            if (signal.aborted || mgr.currentModel !== model) return;
             try {
-                await mgr.loadAnimation(path, { immediate: true, fadeDuration: 0 });
-                // loadAnimation applies frame zero synchronously and leaves the
-                // action paused. Mark it paused explicitly so IK/Grant and the
-                // render loop do not turn the forge pose into a moving reference.
+                const clip = await mgr.loadAnimation(path, { immediate: true, fadeDuration: 0, signal });
+                if (!clip || signal.aborted || mgr.currentModel !== model) return;
+            } catch (error) {
+                if (signal.aborted) return;
+                console.warn('[CardExport] MMD 待机姿势加载失败:', path, error);
+                continue;
+            }
+            // loadAnimation 已应用首帧。嵌入预览固定姿势，避免缩放窗口时构图漂移。
+            if (isEmbedMode) {
                 mgr.pauseAnimation?.();
                 mgr.currentModel?.mesh?.updateMatrixWorld?.(true);
-                return;
-            } catch (error) {
-                console.warn('[CardExport] MMD 待机姿势加载失败:', path, error);
+            } else {
+                mgr.playAnimation('idle');
             }
+            return;
         }
     }
 
-    async function loadMMDModel(modelPath) {
+    async function loadMMDModel(modelPath, idleAnimation) {
         await waitForCondition(() => window.mmdModuleLoaded, 10000, 'MMD 模块');
 
         if (!window.mmdManager) {
@@ -803,9 +814,7 @@
         }
         resizeModelRendererForCard('mmd');
         await window.mmdManager.loadModel(modelPath, { embed: isEmbedMode });
-        if (isEmbedMode) {
-            await loadMMDIdlePoseForEmbed(window.mmdManager);
-        }
+        await loadMMDIdleAnimation(window.mmdManager, idleAnimation);
         // 制卡页居中；嵌入页使用与 Live2D/VRM 对称的左侧半身构图。
         resizeModelRendererForCard('mmd');
         if (isEmbedMode) frameMMDModelForEmbed(window.mmdManager);
@@ -1703,6 +1712,7 @@
             primaryActionBusy = true;
             updatePrimaryActionAvailability();
             exportFullBtn.textContent = options.statusText || t('cardExport.savingCardFace', '保存中...');
+            if (cardSaveStatus) cardSaveStatus.textContent = '';
 
             const cardBlob = await renderFullCard(options.renderOptions || {});
             if (!cardBlob) {
@@ -1724,7 +1734,10 @@
 
             const respJson = await response.json().catch(() => ({}));
             if (respJson.partial_success) {
-                exportFullBtn.textContent = t('cardExport.saveCardFacePartialSuccess', 'PNG 已保存，但元数据写入失败: {{error}}', { error: respJson.error || '' });
+                if (cardSaveStatus) {
+                    cardSaveStatus.textContent = t('cardExport.saveCardFacePartialSuccess', 'PNG 已保存，但元数据写入失败: {{error}}', { error: respJson.error || '' });
+                }
+                exportFullBtn.textContent = t('cardExport.saveCardFace', '保存卡面');
                 primaryActionBusy = false;
                 updatePrimaryActionAvailability();
                 cardFaceSaved = true;

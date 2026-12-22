@@ -19,6 +19,7 @@ from xml.sax.saxutils import quoteattr  # noqa: F401
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse  # noqa: F401
 
+from config.prompts._gender import prompt_character
 from config.prompts.prompts_drawing_guess import (  # noqa: F401
     DRAWING_GUESS_CHAT_EXTRA_RULES,
     DRAWING_GUESS_CONTEXT_BEGIN,
@@ -410,15 +411,16 @@ async def drawing_guess_ai_draw(request: Request):
 async def _drawing_guess_ai_draw_locked(
     data: dict[str, Any], session: dict[str, Any], locale: str
 ) -> dict[str, Any]:
-    return await _rounds._drawing_guess_ai_draw_locked(
-        data,
-        session,
-        locale,
-        access=_round_access(),
-        generate_drawing_fn=_generate_model_drawing,
-        game_line_fn=_generate_persona_game_line,
-        log=logger,
-    )
+    with prompt_character(session.get("lanlan_name")):
+        return await _rounds._drawing_guess_ai_draw_locked(
+            data,
+            session,
+            locale,
+            access=_round_access(),
+            generate_drawing_fn=_generate_model_drawing,
+            game_line_fn=_generate_persona_game_line,
+            log=logger,
+        )
 
 
 @router.post("/ai-draw/review")
@@ -461,20 +463,21 @@ async def _handle_drawing_guess_input_payload_locked(
     locale: str,
     text: str,
 ) -> dict[str, Any]:
-    return await _turns._handle_drawing_guess_input_payload_locked(
-        data,
-        session,
-        locale,
-        text,
-        public_state_fn=_public_round_state,
-        hint_confidence=AI_GUESS_FEEDBACK_HINT_CONFIDENCE,
-        classify_intent_fn=_classify_game_input_intent,
-        extract_classifier_guess_fn=_extract_explicit_classifier_guess,
-        extract_guess_fn=_extract_user_guess_word,
-        chat_line_fn=_generate_persona_chat_line,
-        game_line_fn=_generate_persona_game_line,
-        vision_turn_fn=_run_drawing_guess_vision_turn,
-    )
+    with prompt_character(session.get("lanlan_name")):
+        return await _turns._handle_drawing_guess_input_payload_locked(
+            data,
+            session,
+            locale,
+            text,
+            public_state_fn=_public_round_state,
+            hint_confidence=AI_GUESS_FEEDBACK_HINT_CONFIDENCE,
+            classify_intent_fn=_classify_game_input_intent,
+            extract_classifier_guess_fn=_extract_explicit_classifier_guess,
+            extract_guess_fn=_extract_user_guess_word,
+            chat_line_fn=_generate_persona_chat_line,
+            game_line_fn=_generate_persona_game_line,
+            vision_turn_fn=_run_drawing_guess_vision_turn,
+        )
 
 
 @router.post("/input")
@@ -619,16 +622,17 @@ async def _handle_drawing_guess_timeout_payload(
     session: dict[str, Any],
     locale: str,
 ) -> dict[str, Any]:
-    return await _turns._handle_drawing_guess_timeout_payload(
-        data=data,
-        session=session,
-        locale=locale,
-        public_state_fn=_public_round_state,
-        ai_transition_fn=_ai_guess_transition_result,
-        game_line_fn=_generate_persona_game_line,
-        settle_timeout_fn=_settle_drawing_guess_ai_timeout,
-        user_transition_fn=_user_guess_transition_result,
-    )
+    with prompt_character(session.get("lanlan_name")):
+        return await _turns._handle_drawing_guess_timeout_payload(
+            data=data,
+            session=session,
+            locale=locale,
+            public_state_fn=_public_round_state,
+            ai_transition_fn=_ai_guess_transition_result,
+            game_line_fn=_generate_persona_game_line,
+            settle_timeout_fn=_settle_drawing_guess_ai_timeout,
+            user_transition_fn=_user_guess_transition_result,
+        )
 
 
 async def _settle_drawing_guess_ai_timeout(
@@ -659,27 +663,28 @@ async def _run_drawing_guess_vision_turn(
     live_preview: bool = False,
     proposed_guess: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    return await _turns._run_drawing_guess_vision_turn(
-        session=session,
-        locale=locale,
-        character_name=character_name,
-        image_data_url=image_data_url,
-        user_hint=user_hint,
-        settle_on_miss=settle_on_miss,
-        live_preview=live_preview,
-        proposed_guess=proposed_guess,
-        public_state_fn=_public_round_state,
-        model_budget_seconds=AI_GUESS_MODEL_BUDGET_SECONDS,
-        vision_scope_fn=_drawing_vision_scope,
-        game_line_fn=_generate_persona_game_line,
-        evaluate_fn=_generate_summary_evaluation,
-        text_guess_fn=_generate_text_context_guess,
-        vision_guess_fn=_generate_vision_guess,
-        guard_hidden_answer_fn=_guard_hidden_answer_model_line,
-        matches_word_fn=_matches_word,
-        write_memory_fn=_maybe_write_drawing_guess_memory_summary,
-        log=logger,
-    )
+    with prompt_character(session.get("lanlan_name")):
+        return await _turns._run_drawing_guess_vision_turn(
+            session=session,
+            locale=locale,
+            character_name=character_name,
+            image_data_url=image_data_url,
+            user_hint=user_hint,
+            settle_on_miss=settle_on_miss,
+            live_preview=live_preview,
+            proposed_guess=proposed_guess,
+            public_state_fn=_public_round_state,
+            model_budget_seconds=AI_GUESS_MODEL_BUDGET_SECONDS,
+            vision_scope_fn=_drawing_vision_scope,
+            game_line_fn=_generate_persona_game_line,
+            evaluate_fn=_generate_summary_evaluation,
+            text_guess_fn=_generate_text_context_guess,
+            vision_guess_fn=_generate_vision_guess,
+            guard_hidden_answer_fn=_guard_hidden_answer_model_line,
+            matches_word_fn=_matches_word,
+            write_memory_fn=_maybe_write_drawing_guess_memory_summary,
+            log=logger,
+        )
 
 
 @router.post("/vision-guess")

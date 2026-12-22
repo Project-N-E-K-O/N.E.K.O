@@ -20,7 +20,7 @@ from main_logic.session_state import (
 from ._shared import FRONTEND_START_SESSION_TIMEOUT_SECONDS, logger
 from .session_shutdown import SessionShutdownCoordinator
 from .session_records import (
-    MAX_LIVE_LLM_CONNECTIONS, ConnectionRecord, StartOperation, _start_context,
+    MAX_LIVE_LLM_CONNECTIONS, ConnectionRecord, StartOperation, _start_context, discard_buffered_inputs,
 )
 
 
@@ -411,7 +411,7 @@ class SessionOwnershipMixin:
         async with self.input_cache_lock:
             if self._start_operation is operation:
                 previous_ids = {id(item) for item in operation.pending_inputs}
-                self.pending_input_data[:] = [item for item in self.pending_input_data if id(item) in previous_ids]
+                discard_buffered_inputs(self.pending_input_data, discard_if=lambda item: id(item) not in previous_ids)
                 self._clear_pending_context_appends()
 
     def _consume_start_retirement_cancellation(self, error):
@@ -425,6 +425,8 @@ class SessionOwnershipMixin:
 
     def _finish_start_operation(self, operation, token):
         operation.finished.set()
+        # A failed start can finish before constructing any voice client.
+        operation.voice_target_ready.set()
         operation.previous_session = None
         if self._start_operation is operation:
             end_manager_session_start(self, reset_count=True)
@@ -715,6 +717,9 @@ class SessionOwnershipMixin:
         finally:
             if registered_here:
                 record.callbacks.discard(task)
+
+    def cancel_waiting_replacement(self, operation: StartOperation) -> None:
+        SessionShutdownCoordinator.for_manager(self).cancel_waiting_replacement(operation)
 
     def request_end_session(
         self, by_server=False, *, expected_session=None, reset_starting_count=True,

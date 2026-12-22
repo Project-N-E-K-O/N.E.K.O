@@ -42,6 +42,11 @@ export function createStatusHandlers(
                 return;
             }
 
+            if (statusCode === 'GEMINI_DUPLEX_TOOLS_DEFERRED') {
+                window.showStatusToast?.(window.t('errors.GEMINI_DUPLEX_TOOLS_DEFERRED'), 5000);
+                return;
+            }
+
             if (statusCode === 'sticker_queued') {
                 return;
             }
@@ -702,6 +707,7 @@ export function createStatusHandlers(
 
                     setTimeout(async function () {
                         var restartStartOwner: unknown | null = null;
+                        var openingMicrophone = false;
 
                         // Every point where this flow resumes from an await asks the
                         // same question, and asking only part of it is how round
@@ -783,7 +789,9 @@ export function createStatusHandlers(
                                 // Owner token for every release in this
                                 // flow; see claimSessionStart in
                                 // app-state.js.
-                                restartStartOwner = window.claimSessionStart('audio', resolve, reject);
+                                restartStartOwner = window.claimSessionStart('audio', (_mode: string, handoff = false) => {
+                                    resolve(handoff === true);
+                                }, reject);
                                 // Re-arm the fail-closed latch on user
                                 // intent, strictly before start_session
                                 // goes out and therefore before any
@@ -833,7 +841,10 @@ export function createStatusHandlers(
                                     window.sessionTimeoutId = null;
 
                                     if (S.socket && S.socket.readyState === WebSocket.OPEN) {
-                                        S.socket.send(JSON.stringify({ action: 'end_session' }));
+                                        S.socket.send(JSON.stringify({
+                                            action: 'end_session',
+                                            failed_start_request_id: window.sessionStartRequestId(restartStartOwner)
+                                        }));
                                         console.log(window.t('console.autoRestartTimeoutEndSession'));
                                     }
                                     var timeoutMsg = (window.t && window.t('app.sessionTimeout')) || '\u542F\u52A8\u8D85\u65F6\uFF0C\u670D\u52A1\u5668\u53EF\u80FD\u7E41\u5FD9\uFF0C\u8BF7\u7A0D\u540E\u624B\u52A8\u91CD\u8BD5';
@@ -841,7 +852,7 @@ export function createStatusHandlers(
                                 }
                             }, 15000);
 
-                            await sessionStartPromise;
+                            const duplexHandoff = await sessionStartPromise;
 
                             // Same takeover check as the mic-button flow
                             // (app-buttons.js): on mobile the composer stays
@@ -909,6 +920,7 @@ export function createStatusHandlers(
                                 return;
                             }
                             var microphoneStarted = false;
+                            openingMicrophone = true;
                             if (typeof window.startMicCapture === 'function') {
                                 microphoneStarted = await window.startMicCapture();
                             }
@@ -923,8 +935,21 @@ export function createStatusHandlers(
                                 microphoneStartCancelled.microphoneStartCancelled = true;
                                 throw microphoneStartCancelled;
                             }
-                            if (S.screenCaptureStream != null) {
-                                if (typeof window.startScreenSharing === 'function') await window.startScreenSharing();
+                            openingMicrophone = false;
+                            let shareFailed = false;
+                            if (S.screenCaptureStream != null && typeof window.startScreenSharing === 'function') {
+                                try {
+                                    await window.startScreenSharing();
+                                    // The capture module also handles native permission failures
+                                    // locally. A cached preview stream alone is not a live share.
+                                    shareFailed = duplexHandoff === true && window.isManualScreenSharing?.() === false;
+                                } catch (error) {
+                                    // The recorder is already committed. A failed screen restart
+                                    // cannot unwind the other window's continuing voice session.
+                                    if (restartMustStandDown() || (duplexHandoff && !S.isRecording)) return;
+                                    if (!duplexHandoff) throw error;
+                                    shareFailed = true;
+                                }
                             }
 
                             // The capture awaits are the last wide-open window, and
@@ -934,16 +959,20 @@ export function createStatusHandlers(
                             // throws, so without this the restart lights the
                             // floating controls and reports "restart complete" over
                             // the text session (codex P2).
-                            if (restartMustStandDown()) return;
+                            // The server can end the session while the share picker is open.
+                            // Its cancellation resolves normally without changing the claim.
+                            if (restartMustStandDown() || (duplexHandoff && !S.isRecording)) return;
 
                             if (window.live2dManager && window.live2dManager._floatingButtons) {
                                 if (typeof window.syncFloatingMicButtonState === 'function') window.syncFloatingMicButtonState(true);
-                                if (S.screenCaptureStream != null) {
-                                    if (typeof window.syncFloatingScreenButtonState === 'function') window.syncFloatingScreenButtonState(true);
+                                if (shareFailed || S.screenCaptureStream != null) {
+                                    window.syncFloatingScreenButtonState?.(!shareFailed);
                                 }
                             }
 
-                            if (typeof window.showStatusToast === 'function') {
+                            if (shareFailed) {
+                                window.showStatusToast?.(window.t('errors.GEMINI_DUPLEX_SCREEN_RESUME_FAILED'), 5000);
+                            } else if (typeof window.showStatusToast === 'function') {
                                 window.showStatusToast(window.t ? window.t('app.restartComplete', { name: window.lanlan_config.lanlan_name }) : ('重启完成，' + window.lanlan_config.lanlan_name + '回来了！'), 4000);
                             }
                         } catch (error) {
@@ -974,8 +1003,18 @@ export function createStatusHandlers(
                             // release alone left all of that unguarded.
                             if (restartMustStandDown()) return;
 
+                            // Screen sharing can fail after microphone capture committed.
+                            // Release the local tracks before resetting the recording flag,
+                            // without sending an unscoped pause to the server.
+                            if (S.isRecording && typeof window.stopRecording === 'function') {
+                                window.stopRecording({ notifyServer: false });
+                            }
                             if (S.socket && S.socket.readyState === WebSocket.OPEN) {
-                                S.socket.send(JSON.stringify({ action: 'end_session' }));
+                                S.socket.send(JSON.stringify({
+                                    action: 'end_session',
+                                    failed_start_request_id: window.sessionStartRequestId(restartStartOwner),
+                                    ...(openingMicrophone ? { capture_failed: true } : {})
+                                }));
                                 console.log(window.t('console.autoRestartFailedEndSession'));
                             }
 

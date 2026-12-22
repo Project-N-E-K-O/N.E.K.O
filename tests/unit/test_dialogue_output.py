@@ -49,7 +49,7 @@ async def test_disconnected_output_returns_false(socket):
 async def test_presentation_flags_are_wire_only(capabilities, ui, tts, cutover):
     socket = Socket(capabilities=capabilities)
     port = output(SimpleNamespace(socket=socket, lock=asyncio.Lock()))
-    message = {"type": "gemini_response", "text": "reply", "request_id": "req", "turn_id": "turn"}
+    message = {"type": "assistant_response", "text": "reply", "request_id": "req", "turn_id": "turn"}
     original = deepcopy(message)
     assert await port.send_text(message, ui_enabled=ui, tts_enabled=tts, tts_cutover=cutover)
     expected = dict(original)

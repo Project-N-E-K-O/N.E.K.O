@@ -30,6 +30,7 @@ import re
 
 import pytest
 
+from config.prompts._gender import gendered
 from config.prompts.prompts_memory import (
     FACT_EXTRACTION_AI_AWARE_PROMPT,
     FACT_EXTRACTION_PROMPT,
@@ -140,7 +141,7 @@ def test_machine_readable_tokens_stay_ascii(name):
 @pytest.mark.parametrize("name", sorted(GETTERS))
 def test_other_locales_are_unaffected(name):
     for locale in ("en", "ja", "ko", "ru", "es", "pt"):
-        assert GETTERS[name](locale) == TABLES[name][locale], locale
+        assert GETTERS[name](locale) == gendered(TABLES[name][locale]), locale
 
 
 @pytest.mark.asyncio

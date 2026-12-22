@@ -137,6 +137,7 @@ _EXPECTED_RESPONSE_MIXIN_METHODS = frozenset(
         "_looks_like_response_conflict",
         "_route_inject_rejection",
         "prompt_ephemeral",
+        "cancel_for_audio_takeover",
         "cancel_response",
         "_cancel_response_gemini",
         "_cancel_response_websocket",

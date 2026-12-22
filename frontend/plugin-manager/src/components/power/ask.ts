@@ -523,6 +523,8 @@ export interface SettingChangeDetail {
   risk: string
   via: string
   target_name: string
+  /** Gender kind of the target character: a preset has a second name for a male one. */
+  target_gender?: string
   restarts_session: boolean
   clears_recent_history: boolean
   conflict_warnings: SettingConflictWarning[]
@@ -589,6 +591,7 @@ export function settingChangeOf(detail: Record<string, unknown> | null | undefin
     risk: text(obj.risk).trim(),
     via: text(obj.via).trim() || text(obj.action_kind).trim(),
     target_name: text(obj.target_name).trim(),
+    ...(text(obj.target_gender) ? { target_gender: text(obj.target_gender) } : {}),
     restarts_session: obj.restarts_session === true,
     clears_recent_history: obj.clears_recent_history === true,
     conflict_warnings: conflictWarnings,
@@ -681,7 +684,7 @@ export function settingConflictText(warning: SettingConflictWarning, t: Translat
 
 const PRESET_ID_PATTERN = /^[a-z0-9_]+$/
 
-function formatRawSettingValue(value: unknown, t: Translate, te?: Exists, field?: string): string {
+function formatRawSettingValue(value: unknown, t: Translate, te?: Exists, field?: string, gender?: string): string {
   if (value === null) {
     return te && te('power.settings.values.default') ? t('power.settings.values.default') : 'Default'
   }
@@ -691,6 +694,7 @@ function formatRawSettingValue(value: unknown, t: Translate, te?: Exists, field?
   if (typeof value === 'string') {
     if ((field === 'character.persona_preset' || field === 'persona_preset') && PRESET_ID_PATTERN.test(value)) {
       const presetKey = `power.settings.presets.${value}`
+      if (gender === 'male' && te?.(`${presetKey}_male`)) return t(`${presetKey}_male`)
       if (te && te(presetKey)) return t(presetKey)
     }
     return value
@@ -708,14 +712,14 @@ export function formatSettingValue(
   value: unknown,
   t: Translate,
   te?: Exists,
-  options?: { inherited?: boolean; field?: string },
+  options?: { inherited?: boolean; field?: string; gender?: string },
 ): string {
   if (options?.inherited) {
     const defaultLabel = te && te('power.settings.values.default') ? t('power.settings.values.default') : 'Default'
     if (value === null || value === undefined || value === '') return defaultLabel
-    return `${defaultLabel} (${formatRawSettingValue(value, t, te, options.field)})`
+    return `${defaultLabel} (${formatRawSettingValue(value, t, te, options.field, options.gender)})`
   }
-  return formatRawSettingValue(value, t, te, options?.field)
+  return formatRawSettingValue(value, t, te, options?.field, options?.gender)
 }
 
 /** Concise frontend-localized summary for a structured self-settings ask (used by the colony's bubble and lists). */
@@ -730,8 +734,9 @@ export function settingSummaryLine(change: SettingChangeDetail, t: Translate, te
     return head ? `${head}: ${diffText}` : diffText
   }
   const first = change.diffs[0]
-  const beforeText = formatSettingValue(first.before, t, te, { inherited: first.before_inherited, field: first.field })
-  const afterText = formatSettingValue(first.after, t, te, { field: first.field })
+  const gender = change.target_gender
+  const beforeText = formatSettingValue(first.before, t, te, { inherited: first.before_inherited, field: first.field, gender })
+  const afterText = formatSettingValue(first.after, t, te, { field: first.field, gender })
   const changeText = `${beforeText} → ${afterText}`
   return head ? `${head}: ${changeText}` : changeText
 }

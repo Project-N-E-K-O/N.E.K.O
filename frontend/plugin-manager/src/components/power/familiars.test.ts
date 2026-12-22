@@ -19,7 +19,7 @@ const api = vi.hoisted(() => ({
   // Nobody is shelved, and nothing is on record, unless a test says so.
   getLibrary: vi.fn(), getResume: vi.fn(), dismissFamiliar: vi.fn(), recallFamiliar: vi.fn(), listProjects: vi.fn(),
   // No slot of the model panel, and no question at no familiar, unless a test says so.
-  getRoleModels: vi.fn(), setFamiliarModel: vi.fn(), mergeFamiliar: vi.fn(), listCommissions: vi.fn(),
+  getRoleModels: vi.fn(), getRuntimes: vi.fn(), setFamiliarModel: vi.fn(), mergeFamiliar: vi.fn(), listCommissions: vi.fn(),
   consoleErrorCode: (error: unknown) => (error as { response?: { data?: { detail?: { code?: string } } } })?.response?.data?.detail?.code ?? null,
 }))
 vi.mock('@/api/console', () => api)
@@ -75,6 +75,11 @@ beforeEach(() => {
   api.getFamiliarPullRequest.mockResolvedValue({ pull_request: null })
   api.getLibrary.mockResolvedValue({ familiars: [], total: 0 })
   api.getResume.mockResolvedValue(null)
+  api.getRuntimes.mockResolvedValue({ default: 'builtin', runtimes: [
+    { name: 'builtin', capabilities: { per_session_model: true, native_tools: false } },
+    { name: 'dsh', capabilities: { per_session_model: false, native_tools: true } },
+    { name: 'third', capabilities: { per_session_model: true, native_tools: false } },
+  ] })
   api.listProjects.mockResolvedValue({ projects: [] })
   api.getTemplates.mockResolvedValue({ templates: [
     { name: 'boss', label: '', description: '', avatar: 'boss', source: 'builtin', valid: true, error: '' },
@@ -556,7 +561,7 @@ describe('a familiar up close', () => {
     await click(offered().find(item => item.textContent?.trim() === words.home.presets.general))
     // From one that only reads to one that changes files: said before it is saved.
     expect(byTest('card-preset-widens')?.textContent).toBe(words.space.familiars.presetWidens)
-    expect(byTest('card-preset-in-dsh')).toBeNull()
+    expect(byTest('card-preset-on-word')).toBeNull()
     api.changeDuty.mockRejectedValueOnce(refusal('tree_not_landed', {}, 409))
     await click(byTest('card-save'))
     expect(api.changeDuty).toHaveBeenCalledWith('s1', 'general')
@@ -575,13 +580,17 @@ describe('a familiar up close', () => {
       words.space.familiars.presetPending.replace('{now}', words.home.presets.scout).replace('{was}', words.home.presets.general))
     cleanup?.()
 
-    // Begun in the other runtime, and to be a kind that withholds tools: it stays there, and that is said.
-    await show([card({ kind: 'single', preset: 'general', leader: false, runtime: 'dsh' })])
-    await click(byTest('card-edit'))
-    await click(offered().find(item => item.textContent?.trim() === words.home.presets.scout))
-    expect(byTest('card-preset-in-dsh')?.textContent).toBe(words.space.familiars.presetInDsh)
-    expect(byTest('card-preset-widens')).toBeNull()
-    cleanup?.()
+    // Begun in a runtime with tools of its own, and to be a kind that withholds tools: it stays there, and that is
+    // said. By what the runtime can do, not by its name: one no longer known has tools the host cannot take away.
+    for (const [runtime, said] of [['dsh', true], ['third', false], ['gone', true], ['builtin', false], [null, false]] as const) {
+      await show([card({ kind: 'single', preset: 'general', leader: false, runtime })])
+      await click(byTest('card-edit'))
+      await click(offered().find(item => item.textContent?.trim() === words.home.presets.scout))
+      expect(byTest('card-preset-on-word')?.textContent ?? null).toBe(
+        said ? words.space.familiars.presetOnWord.replaceAll('{runtime}', String(runtime)) : null)
+      expect(byTest('card-preset-widens')).toBeNull()
+      cleanup?.()
+    }
 
     // A leader, a copy and one another familiar started are no kind the user changes here.
     api.getTemplates.mockClear()

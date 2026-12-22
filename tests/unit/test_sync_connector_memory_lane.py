@@ -23,7 +23,7 @@ def _user(text):
 
 
 def _reply(text):
-    return {"type": "json", "data": {"type": "gemini_response", "text": text, "isNewMessage": True}}
+    return {"type": "json", "data": {"type": "assistant_response", "text": text, "isNewMessage": True}}
 
 
 def _turn(user_text, reply_text):

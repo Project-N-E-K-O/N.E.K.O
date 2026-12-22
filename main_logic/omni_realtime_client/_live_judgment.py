@@ -13,6 +13,7 @@ class _FactWrite:
     # Each batch has its own marker. A late error cannot undo a newer write.
     delegated: bool
     started: bool = False
+    sent: bool = False
     rejected: bool = False
 
 
@@ -81,7 +82,10 @@ class LiveJudgment:
         )
 
     async def read(self, request=None, *, deadline=None):
-        """A provider lookup never waits for classification or needs its permission."""
+        """A provider lookup never waits for classification or needs its permission.
+
+        Returns true once any part of a result reached the socket.
+        """
         if not await self._ready_for_read(deadline):
             return
         if request is not None and deadline is not None:
@@ -110,20 +114,26 @@ class LiveJudgment:
                 return
             write = _FactWrite(delegated=self.request is not None)
             while await self._ready_for_read(deadline):
-                if await self._submit(
-                    result.content,
-                    fact_write=write,
-                    deadline=deadline,
-                    valid=result.valid,
-                    delegation_id=self.request.request_id if self.request else None,
-                    announce=result.announce and (request is not None or result is self._tool_result),
-                ):
-                    self._last_fact = write
-                    return
+                try:
+                    write.sent = await self._submit(
+                        result.content,
+                        fact_write=write,
+                        deadline=deadline,
+                        valid=result.valid,
+                        delegation_id=self.request.request_id if self.request else None,
+                        announce=result.announce and (request is not None or result is self._tool_result),
+                    )
+                finally:
+                    # A timeout can cancel the wait after the frame was handed
+                    # over. A later request must not deliver it again.
+                    if write.started:
+                        self._last_fact = write
+                if write.sent:
+                    return True
                 # A frame can arrive while queued for the send lock. Wait
                 # outside that lock and reuse the result only before part 1.
                 if deadline is None or write.started or self.current():
-                    return
+                    return write.started
 
     async def _read_tool(self, route):
         lookup = getattr(self.live.client, "on_live_lookup", None)
@@ -135,15 +145,35 @@ class LiveJudgment:
             result = await lookup(route, self.text, self.current)
             if not isinstance(result, LiveResult):
                 return
-            async with self.read_lock:
-                if not self._same_input() or (result.valid and not result.valid()):
-                    return
-                # A request's deadline limits delivery to that ID. The result
-                # belongs to the admitted input and can satisfy a later request.
-                self._tool_result = result
-                self._last_fact = self._waiting_lookup = None
-                request, deadline = self._latest_request or (None, window.when())
-            await self.read(request, deadline=deadline)
+            try:
+                await self._send_tool_result(result, window.when())
+            finally:
+                if result.unsent is not None and (
+                    self._tool_result is not result or self._last_fact is None or not self._last_fact.sent
+                ):
+                    result.unsent()
+
+    async def _send_tool_result(self, result, window_end):
+        async with self.read_lock:
+            if not self._same_input() or (result.valid and not result.valid()):
+                return
+            # A request's deadline limits delivery to that ID. The result
+            # belongs to the admitted input and can satisfy a later request.
+            self._tool_result = result
+            self._last_fact = self._waiting_lookup = None
+            requested = self._latest_request
+        if requested is not None:
+            request, deadline = requested
+            if (
+                await self.read(request, deadline=deadline)
+                or self._latest_request is not requested
+                or asyncio.get_running_loop().time() < deadline
+            ):
+                return
+            # The newest ID ran out before anything was written. Answer as
+            # if nothing was requested, while the lookup window is open.
+            self.request = self._latest_request = None
+        await self.read(deadline=window_end)
 
     async def _submit(self, content, *, fact_write=None, deadline=None, valid=None, **kwargs):
         def current():

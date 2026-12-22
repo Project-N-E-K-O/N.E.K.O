@@ -400,8 +400,9 @@ class SynthesisMixin:
                         f"{bucket['subject'].key}: scoped prompt locale "
                         f"解析失败，使用角色 locale: {locale_error}"
                     )
+            from config.prompts._gender import prompt_character
             from utils.language_utils import language_context
-            with language_context(selected_locale):
+            with language_context(selected_locale), prompt_character(character_name):
                 created.extend(await self.synthesize_reflections(
                     character_name, subject=bucket['subject'],
                 ))
@@ -1591,7 +1592,7 @@ class SynthesisMixin:
     ) -> bool:
         """Attach a skipped fact batch to the impression that covers it.
 
-        Caller MUST hold ``self._get_alock(lanlan_name)``. A persona target
+        Caller MUST hold ``self._get_alock(character_name)``. A persona target
         also takes the persona lock (reflection -> persona, the order the
         promotion path already uses). Audit only: evidence is untouched.
         Returns False when the target is no longer an eligible impression,

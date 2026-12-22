@@ -115,7 +115,7 @@ def test_onopen_sends_visit_bind_with_the_csrf_token():
 def test_every_visit_downlink_type_is_dispatched():
     source = read_websocket_source()
     generic = source[source.index("// 串门帧（visit_*）统一再派发一份"):]
-    generic = generic[:generic.index("Object.prototype.hasOwnProperty.call(handlers, handledType)")]
+    generic = generic[:generic.index("Object.prototype.hasOwnProperty.call(handlers, response.type)")]
     assert "response.type.indexOf('visit_') === 0" in generic
     assert "new CustomEvent('neko-visit-frame', { detail: response })" in generic
     downlink = {"visit_line", "visit_line_delta", "visit_line_abort", "visit_typing",

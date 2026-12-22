@@ -502,7 +502,7 @@ EMOTION_KEYWORDS_BY_LANG = {
         'surprised': ('헉', '우와', '설마', '깜짝'),
     },
     'ru': {
-        'happy': ('счастлив', 'рада', 'весело', 'люблю', 'милый'),
+        'happy': ('счастлив', 'рад', 'рада', 'рады', 'весело', 'люблю', 'милый'),
         'sad': ('грустно', 'печально', 'обидно', 'жаль', 'тоск', 'плак'),
         'angry': ('злюсь', 'бесит', 'раздраж', 'ненавиж', 'разозли'),
         # `ого` (3 characters) falsely matches all `-ого` genitive endings (`мирового/другого/много`),
@@ -522,6 +522,10 @@ EMOTION_KEYWORDS_BY_LANG = {
         'surprised': ('uau', 'nossa', 'não acredito', 'nao acredito', 'sério', 'serio', 'surpreso', 'surpresa'),
     },
 }
+
+# Keywords above that count only as a whole word: they are also parts of unrelated words
+# (`рад` in `градус`, `рада` in `страдаю`). Other Cyrillic keywords are stems, matched anywhere.
+EMOTION_WHOLE_WORD_KEYWORDS = frozenset({'рад', 'рада', 'рады'})
 
 # Strong aggressive/hostile expressions: heuristic angry score ×2 on match.
 ANGRY_ATTACK_PATTERNS_BY_LANG = {
@@ -894,6 +898,10 @@ EMOTION_KEYWORD_FALSE_FRIENDS_BY_LANG = {
               '學生', '陌生', '發生', '產生', '天生', '衛生',
               '花生', '養生', '野生', '出生', '終生', '畢生',
               '語氣', '口氣', '天氣', '空氣'),
+    # `(был) бы рад помочь` (would be glad to help) is a polite conditional, mostly before a refusal.
+    # Removed in this order: `хотя бы` (at least) goes first, so `хотя бы рада` stays real joy.
+    # The leading space keeps out other words ending in `бы` (`окончанию учёбы рада`).
+    'ru': ('хотя бы', ' бы рада', ' бы рады', ' бы рад'),
 }
 
 

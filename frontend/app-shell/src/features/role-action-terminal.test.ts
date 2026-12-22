@@ -27,6 +27,7 @@ describe('desktop role confirmation routing', () => {
     });
     messages.length = calls.length = 0;
     waiting = false;
+    document.documentElement.setAttribute('data-neko-role-runtime', '1');
     vi.stubGlobal('lanlan_config', { lanlan_name: 'Lan' });
     vi.stubGlobal('NekoPowerAsk', undefined);
     vi.stubGlobal('reactChatWindowHost', {
@@ -47,6 +48,7 @@ describe('desktop role confirmation routing', () => {
     listeners.splice(0).forEach(([type, listener]) => window.removeEventListener(type, listener));
     vi.unstubAllGlobals();
     vi.useRealTimers();
+    document.documentElement.removeAttribute('data-neko-role-runtime');
   });
 
   function terminal() {
@@ -57,6 +59,20 @@ describe('desktop role confirmation routing', () => {
     const control = (window as unknown as TerminalGlobals).nekoTerminalControl!;
     return { control, state };
   }
+
+  it('keeps all tool parameters in a keyboard-scrollable confirmation', () => {
+    terminal();
+    initAsk();
+    asks = (window as unknown as AskWindow).NekoPowerAsk;
+    const question = JSON.stringify({ task: '海'.repeat(1600) + '-END' });
+    const box = asks.render({
+      taskId, question: { ...card.question, category: 'tool_arguments', question },
+    });
+    const line = box.querySelector<HTMLElement>('.task-ask-line')!;
+    expect(line.textContent).toBe(question);
+    expect(line.tabIndex).toBe(0);
+    expect(line.style.overflowY).toBe('auto');
+  });
 
   it('resyncs a partial first read once and keeps scope out of ordinary page identity and history', async () => {
     const { control } = terminal();
@@ -276,6 +292,37 @@ describe('desktop role confirmation routing', () => {
       expect(calls.map(c => c.headers['X-Neko-Action-Scope'])).toEqual([undefined, 'pet-Lan']);
       expect(messages.map(m => m.blocks[0].state)).toEqual([remains ? 'pending' : 'closed', 'pending']);
       expect(publish).toHaveBeenCalledTimes(1);
+    } finally {
+      bus.destroy();
+      window.history.replaceState(null, '', previous);
+    }
+  });
+
+  it.each(['/chat', '/chat_full'])('restores %s without asking the pet while the role runtime is off', async path => {
+    vi.useFakeTimers();
+    document.documentElement.removeAttribute('data-neko-role-runtime');
+    const previous = window.location.href;
+    window.history.replaceState(null, '', path);
+    // The server never grants a scope, so no pet would ever reply.
+    const publish = vi.fn<HostBus['publish']>(() => ({ ok: true }));
+    const bus = desktopBus(publish);
+    try {
+      vi.stubGlobal('nekoTerminalControl', { actionScope: () => '' });
+      vi.stubGlobal('fetch', async (_url: string, options: { headers: Record<string, string> }) => {
+        calls.push(options);
+        return { ok: true, json: async () => ({ questions: [{ ...card, task_id: 'ordinary' }] }) };
+      });
+      initAsk();
+      asks = (window as unknown as AskWindow).NekoPowerAsk;
+      for (let restores = 1; restores <= 2; restores++) {
+        void asks.sync();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(calls).toHaveLength(restores);
+      }
+      expect(messages.map(m => m.blocks[0].state)).toEqual(['pending']);
+      expect(publish).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(20000);
+      expect(calls).toHaveLength(2);
     } finally {
       bus.destroy();
       window.history.replaceState(null, '', previous);

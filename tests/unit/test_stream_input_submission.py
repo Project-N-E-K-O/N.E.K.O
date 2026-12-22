@@ -113,7 +113,7 @@ async def test_two_texts_interrupting_the_same_speech_keep_the_newer_request(mon
 
     transcripts = [m["data"] for m in manager.sync_message_queue.messages if m["type"] == "user"]
     assert [(m["data"], m["request_id"]) for m in transcripts] == [(t, "req-" + t) for t in expected]
-    frames = [m for m in manager.websocket.sent if m["type"] == "gemini_response"]
+    frames = [m for m in manager.websocket.sent if m["type"] == "assistant_response"]
     assert [m["request_id"] for m in frames if m["isNewMessage"]] == ["req-" + t for t in expected]
     assert manager.current_speech_id == second_sid != before_second
     assert "".join(m["text"] for m in frames if m["turn_id"] == second_sid) == "answer B"
@@ -474,7 +474,7 @@ async def test_slow_photo_cannot_take_back_a_newer_visible_reply(monkeypatch, qu
         await streaming.wait()
         second_sid = manager.current_speech_id
         assert any(
-            m["type"] == "gemini_response" and m["request_id"] == "B" and m["text"]
+            m["type"] == "assistant_response" and m["request_id"] == "B" and m["text"]
             for m in manager.websocket.sent
         )
         resume_input.set()
@@ -486,7 +486,7 @@ async def test_slow_photo_cannot_take_back_a_newer_visible_reply(monkeypatch, qu
     assert len(session.requests) == 1
     assert [_decode(image).size for image in _attached_b64(session.requests)] == [(24, 24)]
     assert [part["text"] for part in session.requests[0][-1].content if part["type"] == "text"] == ["B"]
-    frames = [m for m in manager.websocket.sent if m["type"] == "gemini_response"]
+    frames = [m for m in manager.websocket.sent if m["type"] == "assistant_response"]
     assert {(m["request_id"], m["turn_id"]) for m in frames} == {("B", second_sid)}
     assert "".join(m["text"] for m in frames) == "answer B first and last"
     assert {sid for sid, _ in manager.tts_pending_chunks} == {second_sid}
@@ -680,6 +680,108 @@ async def test_text_preempts_assistant_speech_claimed_during_setup(chat, boundar
     chat._send_turn_abandoned.assert_not_awaited()
     assert chat.current_speech_id != "greeting"
     assert chat.state.preempt_marked
+
+
+@pytest.mark.parametrize("still_speaking", [False, True])
+@pytest.mark.parametrize("boundary", ["_focus_inline_decision", "_collect_turn_context", "handle_input_transcript"])
+async def test_text_is_answered_when_an_announcement_starts_during_its_setup(monkeypatch, boundary, still_speaking):
+    """The announcement claims the speech after the text did, before the model is asked."""
+    from types import SimpleNamespace
+
+    from main_logic.session_state import SessionStateMachine
+    from tests.unit.test_offline_reply_ownership import _system, _text, _wire_text_path
+
+    session, manager, _ = _wire_text_path(monkeypatch)
+    del manager.send_character_response
+    session.on_text_delta = manager.handle_text_data
+    manager.state = SessionStateMachine(lanlan_name="Lan")
+    manager.is_active = manager.session_ready = True
+    manager.message_handler_task = None
+    manager.use_tts = False
+    manager._proactive_write_lock = asyncio.Lock()
+    manager.proactive_manager = SimpleNamespace(min_gap_s=2.0, release_inflight_noop=lambda: None)
+    manager.lifecycle_bus = SimpleNamespace(emit=lambda *args, **kwargs: None)
+    manager.is_goodbye_silent = lambda: False
+    manager._start_turn_context = Mock(return_value=None)
+    manager._focus_inline_decision = AsyncMock(return_value=False)
+    manager._collect_turn_context = AsyncMock(return_value=None)
+    spoke, answered = asyncio.Event(), asyncio.Event()
+
+    async def pause():
+        spoke.set()
+        if still_speaking:
+            await answered.wait()
+
+    async def finish():
+        answered.set()
+
+    session.script = [
+        [_text("timer"), pause, _text(" is up"), _text("", "stop")],
+        [_text("answer"), finish, _text("", "stop")],
+    ]
+    step = getattr(manager, boundary)
+    announcements = []
+
+    async def announce(*args, **kwargs):
+        result = await step(*args, **kwargs)
+        if not announcements:
+            manager.pending_agent_callbacks.append({
+                "summary": "timer", "detail": "timer", "status": "completed", "channel": "user_plugin",
+                "origin": "event", "delivery_mode": "proactive", "_callback_delivery_id": "d1",
+            })
+            announcements.append(asyncio.create_task(manager.trigger_agent_callbacks()))
+            await spoke.wait()
+            if not still_speaking:
+                await announcements[0]
+        return result
+
+    setattr(manager, boundary, announce)
+    async with asyncio.timeout(5):
+        await manager.stream_data({"input_type": "text", "data": "hello", "request_id": "req-user"})
+        await announcements[0]
+
+    frames = [m for m in manager.websocket.sent if m["type"] == "assistant_response"]
+    assert "".join(m["text"] for m in frames if m["turn_id"] == manager.current_speech_id) == "answer"
+    notices = [(m["data"], m.get("request_id")) for m in _system(manager)]
+    assert ("turn end", "req-user") in notices
+    assert not any(data == "turn abandoned" for data, _ in notices)
+    assert {"hello", "answer"} <= {m.content for m in session._conversation_history}
+
+
+@pytest.mark.parametrize("claimed_by", ["announcement", "voice"])
+@pytest.mark.parametrize("during", ["_focus_inline_decision", "lookup"])
+async def test_context_looked_up_for_a_text_survives_an_announcement(chat, monkeypatch, claimed_by, during):
+    from main_logic import turn_context
+    from main_logic.session_state import rotate_manager_speech_id
+
+    async def claim():
+        async with chat.lock:
+            rotate_manager_speech_id(chat, "other", assistant_initiated=claimed_by == "announcement")
+
+    async def decide(_text):
+        if during == "_focus_inline_decision":
+            await claim()
+        return False
+
+    async def lookup(_job):
+        if during == "lookup":
+            await claim()
+        return {}
+
+    found = turn_context.TurnContext(ephemeral="remembered")
+    job = turn_context.TurnContextJob(started=0.0, deadline=0.0, language="en")
+    job.session = chat.session
+    chat._start_turn_context = Mock(return_value=job)
+    chat._focus_inline_decision = decide
+    monkeypatch.setattr(turn_context, "collect_turn_context", lookup)
+    monkeypatch.setattr(turn_context, "abuild_turn_context", AsyncMock(return_value=found))
+    monkeypatch.setattr(turn_context, "describe", lambda *_: "")
+    chat.__dict__.pop("_collect_turn_context", None)
+    await chat.stream_data(_message(chat, "text"))
+    if claimed_by == "voice":
+        chat.session.stream_text.assert_not_awaited()
+    else:
+        assert chat.session.stream_text.await_args.kwargs["turn_context"] is found
 
 
 async def test_realtime_terminal_during_mirror_still_launches_game(chat):
@@ -1269,7 +1371,7 @@ async def test_interleaved_text_delivers_each_visible_reply_under_its_own_reques
     manager.send_status.assert_not_awaited()
     transcripts = [m["data"] for m in manager.sync_message_queue.messages if m["type"] == "user"]
     assert [(m["data"], m.get("request_id")) for m in transcripts] == [(t, "req-" + t) for t in expected]
-    frames = [m for m in manager.websocket.sent if m["type"] == "gemini_response"]
+    frames = [m for m in manager.websocket.sent if m["type"] == "assistant_response"]
     expected_ids = {"req-A": first_sid}
     if submit_second:
         expected_ids["req-B"] = second_sid
@@ -1362,7 +1464,7 @@ async def test_live_discard_owns_recovery_while_a_newer_request_is_only_preparin
         payload = json.loads(notices[0]["message"])
         assert payload["code"] == ("RESPONSE_LENGTH_TRUNCATED" if guard == "truncated" else "RESPONSE_TOO_LONG")
     published = manager.websocket.sent[manager.websocket.sent.index(notices[0]) + 1:]
-    answer = [m for m in published if m["type"] == "gemini_response" and m.get("request_id") == "a"]
+    answer = [m for m in published if m["type"] == "assistant_response" and m.get("request_id") == "a"]
     assert {m["turn_id"] for m in answer} == {reply.speech_id}
     recovered = "".join(m["text"] for m in answer)
     assert recovered and recovered != body
@@ -1440,7 +1542,7 @@ async def test_late_discard_from_displaced_generator_cannot_recover_over_new_tex
     notices = [m for m in manager.websocket.sent if m["type"] == "response_discarded"]
     assert [m["request_id"] for m in notices] == (["a"] if boundary == "_finish_tts_clear" else [])
     assert sum(m.get("data") == "response_discarded_clear" for m in manager.sync_message_queue.messages) == len(notices)
-    assert all(m["request_id"] == "b" for m in manager.websocket.sent if m["type"] == "gemini_response")
+    assert all(m["request_id"] == "b" for m in manager.websocket.sent if m["type"] == "assistant_response")
     assert [(m["data"], m.get("request_id")) for m in _system(manager)] == [
         ("turn abandoned", "a"), ("turn end", "b"),
     ]

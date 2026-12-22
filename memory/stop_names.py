@@ -16,7 +16,7 @@
 """
 Stop-name helpers for the memory module's keyword / BM25 / extraction layer.
 
-Why this exists: ``master_name``, ``lanlan_name`` and their respective ``昵称``
+Why this exists: ``master_name``, ``character_name`` and their respective ``昵称``
 (nicknames) appear in nearly every conversation turn — once fed into
 ``_extract_keywords`` / ``_is_mentioned`` / FTS5 BM25, these tokens dominate
 keyword overlap and retrieval scores, triggering massive false hits (unrelated
@@ -27,8 +27,8 @@ layer avoids the junk matches.
 Design notes:
 - Entry points are centralized in ``collect_stop_names`` /
   ``acollect_stop_names``, which read ``主人.档案名`` + ``主人.昵称`` from
-  ``ConfigManager.get_character_data`` plus the given ``lanlan_name`` itself +
-  that character's ``昵称``. ``lanlan_name`` defaults to the currently active
+  ``ConfigManager.get_character_data`` plus the given ``character_name`` itself +
+  that character's ``昵称``. ``character_name`` defaults to the currently active
   neko, since some call sites only care about the active character.
 - The ``昵称`` field is a comma-separated string (CJK or ASCII punctuation
   both fine); it is split into individual aliases.
@@ -114,7 +114,7 @@ def _assemble_stop_names(
 def collect_stop_names(config_manager, character_name: str | None = None) -> list[str]:
     """Sync: master + master_nicknames + character + character_nicknames.
 
-    ``lanlan_name`` defaults to the current neko when ``None``.
+    ``character_name`` defaults to the current neko when ``None``.
     Failures (config corruption, etc.) degrade silently to ``[]`` so the
     caller's keyword layer keeps working — losing stop-name stripping is
     strictly less harmful than crashing the recall path.

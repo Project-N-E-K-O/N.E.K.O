@@ -322,7 +322,7 @@ async function checkCharacterSwitchCancellation({ paced = false, speechActive = 
     f.S.assistantTurnId = null;
     f.S.assistantPendingTurnServerId = 'text-turn';
     f.S.assistantTurnAwaitingBubble = true;
-    f.window.appWebSocket.ensureAssistantTurnStarted('gemini_response_first_chunk', 'text-turn');
+    f.window.appWebSocket.ensureAssistantTurnStarted('assistant_response_first_chunk', 'text-turn');
     assert.equal(f.S.assistantTurnId, 'text-turn');
     if (speechActive) assert.equal(f.S.assistantSpeechActiveTurnId, 'audio-turn');
     vm.runInContext(characterTransform(flatDomainScript('static/app/app-character.js')), f.context);
@@ -407,7 +407,7 @@ for (const termination of ['socket_close', 'session_ended_by_server']) {
             f.S.assistantTurnId = null;
             f.S.assistantPendingTurnServerId = 'text-turn';
             f.S.assistantTurnAwaitingBubble = true;
-            f.window.appWebSocket.ensureAssistantTurnStarted('gemini_response_first_chunk', 'text-turn');
+            f.window.appWebSocket.ensureAssistantTurnStarted('assistant_response_first_chunk', 'text-turn');
             assert.equal(f.S.assistantTurnId, 'text-turn');
             assert.equal(f.S.assistantSpeechActiveTurnId, 'audio-turn');
             const cancellations = [];
@@ -713,7 +713,7 @@ function mutedReplyFixture() {
         voice: f.window.appVolume.voice,
         reply(text, options = {}) {
             return f.S.socket.onmessage({
-                data: JSON.stringify({ type: 'gemini_response', turn_id: 't', isNewMessage: true, text, ...options })
+                data: JSON.stringify({ type: 'assistant_response', turn_id: 't', isNewMessage: true, text, ...options })
             });
         },
         advance(ms) {
@@ -1085,7 +1085,7 @@ for (const state of ['cancelled', 'cancelled-in-flight', 'skipped-header', 'text
             f.S.socket.onmessage({ data: JSON.stringify({ type: 'user_activity', interrupted_speech_id: 'previous' }) });
             if (state === 'skipped-header') f.header('previous');
             if (state === 'text-only') {
-                f.S.socket.onmessage({ data: JSON.stringify({ type: 'gemini_response', isNewMessage: true, turn_id: 'text-only', text: 'hello' }) });
+                f.S.socket.onmessage({ data: JSON.stringify({ type: 'assistant_response', isNewMessage: true, turn_id: 'text-only', text: 'hello' }) });
                 assert.equal(f.S.assistantTurnId, 'text-only');
             }
             const before = [f.S.interruptedSpeechId, f.S.incomingAudioEpoch, f.S.pendingDecoderReset];

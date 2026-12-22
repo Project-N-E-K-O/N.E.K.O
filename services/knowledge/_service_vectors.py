@@ -303,11 +303,12 @@ class _KnowledgeVectorsMixin:
         limit: int = 3,
         budget_ms: int = DEFAULT_QUERY_BUDGET_MS,
         language: str | None = None,
+        max_tokens: int | None = None,
     ) -> dict[str, Any]:
         """Delegate tool lookup; the service retains all runtime ownership."""
         return await self._queries.query(
             query=query, mode=mode, material_type=material_type, limit=limit,
-            budget_ms=budget_ms, language=language,
+            budget_ms=budget_ms, language=language, max_tokens=max_tokens,
         )
 
     async def turn_context(

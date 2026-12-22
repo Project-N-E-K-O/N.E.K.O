@@ -905,8 +905,8 @@ class PinnedFactStore:
 
     Usage:
         store = PinnedFactStore(persona_manager=persona_manager)
-        await store.aadmit_extracted(lanlan_name, stage1_result)
-        block = await store.arender_prompt_block(lanlan_name, lang)
+        await store.aadmit_extracted(character_name, stage1_result)
+        block = await store.arender_prompt_block(character_name, lang)
     """
 
     def __init__(self, *, persona_manager=None) -> None:

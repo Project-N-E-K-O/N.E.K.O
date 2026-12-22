@@ -37,7 +37,7 @@ from main_logic.session_state import (
 
 from ._collaborator import SessionCollaborator
 from ._shared import _ORPHAN_SESSION_REAPER_TASKS, logger
-from .session_records import Retirement, SessionIdentity
+from .session_records import Retirement, SessionIdentity, discard_buffered_inputs
 
 
 class SessionShutdownCoordinator(SessionCollaborator):
@@ -861,6 +861,39 @@ class SessionShutdownCoordinator(SessionCollaborator):
 
             schedule_passive_delivery(host)
 
+    def _revoke_start(self, operation):
+        """Invalidate publication immediately and wake all startup waiters."""
+        host = self._host
+        operation.valid = False
+        notify_lifecycle = getattr(host, "_notify_lifecycle_changed", None)
+        if callable(notify_lifecycle):
+            notify_lifecycle()
+        notify_slots = getattr(host, "_notify_connection_slot_changed", None)
+        if callable(notify_slots):
+            notify_slots()
+        notify_tts_cap = getattr(host, "_notify_tts_capacity_changed", None)
+        if callable(notify_tts_cap):
+            notify_tts_cap()
+        notify_tts_state = getattr(host, "_notify_tts_state_changed", None)
+        if callable(notify_tts_state):
+            notify_tts_state()
+
+    def cancel_waiting_replacement(self, operation):
+        """Cancel only an uninstalled replacement, leaving the predecessor alone."""
+        host = self._host
+        if (
+            operation is not host._start_operation or not operation.valid
+            or operation.finished.is_set() or operation.previous_session is None
+            or operation.previous_session is not host.session
+        ):
+            return
+        bump_manager_user_session_abandon_epoch(host)
+        self._revoke_start(operation)
+        # The start owns its reservation and finally block. Its wait on the
+        # predecessor's memory settlement is shielded from this cancellation.
+        if operation.task is not asyncio.current_task():
+            operation.task.cancel("session start retired")
+
     def request_end_session(
         self, by_server=False, *, expected_session=None, reset_starting_count=True,
         after_memory_settlement=None, memory_settlement_timeout=15.0,
@@ -913,15 +946,7 @@ class SessionShutdownCoordinator(SessionCollaborator):
         if reset_starting_count and operation is not None and (
             not by_server or session is not None or operation.task is caller
         ):
-            operation.valid = False
-            host._notify_lifecycle_changed()
-            host._notify_connection_slot_changed()
-            notify_tts_cap = getattr(host, "_notify_tts_capacity_changed", None)
-            if callable(notify_tts_cap):
-                notify_tts_cap()
-            notify_tts_state = getattr(host, "_notify_tts_state_changed", None)
-            if callable(notify_tts_state):
-                notify_tts_state()
+            self._revoke_start(operation)
         retired_operation = (
             operation if reset_starting_count and operation is not None and not operation.valid else None
         )
@@ -1085,10 +1110,9 @@ class SessionShutdownCoordinator(SessionCollaborator):
                             # Inputs queued for a waiting successor arrived
                             # after this end was accepted and belong to it.
                             retired_input_ids = {id(item) for item in record.pending_inputs}
-                            host.pending_input_data[:] = [
-                                item for item in host.pending_input_data
-                                if id(item) not in retired_input_ids
-                            ]
+                            discard_buffered_inputs(
+                                host.pending_input_data, discard_if=lambda item: id(item) in retired_input_ids,
+                            )
                         host._clear_pending_context_appends()
             async with host.lock:
                 if reset_starting_count and host._start_operation is operation:
@@ -1234,19 +1258,7 @@ class SessionShutdownCoordinator(SessionCollaborator):
             # Disconnect is terminal intent for this requester, unlike a
             # targetless server-side config cleanup. Revoke before the first
             # await so retirement owns its startup children and TTS resources.
-            operation.valid = False
-            notify_lifecycle = getattr(host, "_notify_lifecycle_changed", None)
-            if callable(notify_lifecycle):
-                notify_lifecycle()
-            notify_slots = getattr(host, "_notify_connection_slot_changed", None)
-            if callable(notify_slots):
-                notify_slots()
-            notify_tts_cap = getattr(host, "_notify_tts_capacity_changed", None)
-            if callable(notify_tts_cap):
-                notify_tts_cap()
-            notify_tts_state = getattr(host, "_notify_tts_state_changed", None)
-            if callable(notify_tts_state):
-                notify_tts_state()
+            self._revoke_start(operation)
         generation = host._session_generation
         try:
             await host.end_session(by_server=True, expected_session=expected_session,

@@ -69,6 +69,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-21-theater-cast-role-actions-merge",
         "2026-12-21-legacy-lanlan-terms",
         "2026-12-21-theater-cast-card-panel-merge",
+        "2026-12-21-male-persona-character-terms-merge",
         "2026-12-20-role-actions-card-panel-merge",
         "2026-12-18-theater-cast-character",
         "2026-12-18-theater-cast-confirm",
@@ -186,12 +187,9 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-10-remove-monitor-viewer",
         "2026-12-10-terminal-control-i18n-audit-merge",
         "2026-12-10-emotion-mgrs-i18n-localization",
-        # Both sides of the second 2026-12-10 terminal-control main merge.
         "2026-12-10-terminal-control-visit-denied",
         "2026-12-10-i18n-audit-missing-keys-and-aria",
         "2026-12-10-terminal-control-compact-composer-merge",
-        # Both sides of the 2026-12-10 terminal-control main merge, and the
-        # terminal-control values before it.
         "2026-12-09-terminal-control-pr-ci-repair-merge",
         "2026-12-10-compact-composer-hide-cat-option-merge",
         "2026-12-08-terminal-control-peek-power-save-merge",
@@ -235,7 +233,6 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-11-28-martllm-assist-provider",
         "2026-11-12-martllm-assist-provider-main-merge",
         "2026-11-12-uberllm-assist-provider-main-merge",
-        # Both sides of the second #4318 main merge; keep each.
         "2026-12-04-gal-curtain-consent-cheaper-inference-merge",
         "2026-12-04-messenger-governance-cards-main-merge-4",
         "2026-12-04-messenger-governance-cards-main-merge-3",
@@ -256,7 +253,6 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-04-gravity-cat-yarn-mass",
         "2026-11-17-activity-context-main-merge",
         "2026-11-09-standardcompute-assist-provider",
-        # Both sides of the #4318 main merge shipped their own version; keep every one of them.
         "2026-12-04-gal-curtain-consent-i18n-main-merge",
         "2026-12-04-activity-context-prompt-cheaper-inference-merge",
         "2026-12-03-gal-curtain-consent",
@@ -970,23 +966,23 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-19-avatar-crop-workshop-memory",
         "2026-12-20-bubble-text-setting",
         "2026-12-20-chat-sync-delete-avatar-crop-merge",
+        "2026-12-21-pinned-role-persona-merge",
+        "2026-12-21-long-translations-fit",
+        "2026-12-21-pinned-role-reselection",
         "2026-12-21-male-persona-copy",
-        "2026-12-21-legacy-lanlan-terms",
         "2026-12-21-theater-cast-legacy-terms-merge",
-        "2026-12-21-male-persona-character-terms-merge",
+        "2026-12-21-duplex-asr",
+        "2026-12-21-duplex-character-merge",
+        "2026-12-21-duplex-persona-merge",
+        "2026-12-21-duplex-pinned-role-merge",
+        "2026-12-21-duplex-translations-merge",
+        "2026-12-21-pinned-role-translations-merge",
+        "2026-12-21-theater-cast-male-persona-merge",
+        "2026-12-21-duplex-handoffs",
     }
 )
 
-# Current eight locale key-structure fingerprints (key paths only, excluding translation values).
-#
-# Why keys, not whole-file content: stale literal edits show old wording for days,
-# while new/renamed keys render raw keys. Sensitivity only to latter targets
-# genuinely version-requiring changes without burdening wording-only PRs;
-# a guard requiring edits every PR soon becomes noise mechanically made green.
-#
-# Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
-# stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "444d0c8a1f7a3c8c3b6361ee3d3478e74015ee83d7e1f7e0a8d7534eb9890bfa"
+LOCALE_KEY_SIGNATURE = "cc97cb0924c1841050c87e0faa80684eb86cbb18e6c3a831c016df526f3b9282"
 
 
 _BUMP_INSTRUCTIONS = (

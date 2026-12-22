@@ -5,6 +5,30 @@ export function initializeDisplay() {
   const stage=document.getElementById('stage'), video=document.getElementById('video');
   const size=document.getElementById('stage-size'), fullscreen=document.getElementById('stage-fullscreen');
   let expanded=false, wasFullscreen=false, idleTimer=0;
+  const dock=stage.querySelector('.dock');
+  // Long translations or a narrow window would push the last button to a second row and the up-next strip off screen.
+  // Drop the two icon buttons to icon only first; wrapping is what is left when even that is too wide.
+  const fitDock=()=>{
+    dock.classList.remove('is-tight');
+    // Compare against the last button itself: an open speed list is parked in the dock as its last child (data-nk-menu-host).
+    const first=dock.firstElementChild;
+    const tight=fullscreen.offsetTop>=first.offsetTop+first.offsetHeight;
+    dock.classList.toggle('is-tight',tight);
+    for(const button of [size,fullscreen]){
+      // A narrow window hides the labels too (watch-together.css), without is-tight.
+      const label=button.querySelector('.wt-icon-btn__label');
+      if(label && label.offsetWidth===0)button.title=button.textContent.trim();
+      else button.removeAttribute('title');
+    }
+  };
+  // Measure on the next frame: changing layout inside the observer callback makes the browser report a ResizeObserver loop.
+  let dockFrame=0;
+  const queueFitDock=()=>{
+    if(!dockFrame)dockFrame=requestAnimationFrame(()=>{dockFrame=0;fitDock();});
+  };
+  const dockObserver=new ResizeObserver(queueFitDock);
+  for(const element of [dock,...dock.children])dockObserver.observe(element);
+  window.addEventListener('localechange',queueFitDock);
   const immersive=()=>expanded || document.fullscreenElement===stage;
   // While playing immersively, the title row and dock fade out after a short pause in pointer/keyboard use.
   const wake=()=>{
@@ -24,6 +48,7 @@ export function initializeDisplay() {
     const icon=size.querySelector('svg[data-nk-icon]');
     if(icon && window.NekoIcons)window.NekoIcons.set(icon,value?'shrink':'expand');
     size.setAttribute('aria-expanded',String(value));
+    fitDock();
     wake();
   };
   const enterFullscreen=()=>{

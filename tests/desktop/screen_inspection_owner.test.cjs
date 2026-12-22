@@ -127,7 +127,7 @@ test('owner privacy declines and ordinary chat results still flow normally', t =
   h.pet.receive({ type: 'request_screen_inspection', request_id: 'privacy', operation: 'overview' });
   assert.deepEqual(h.wire, [{ action: 'screen_inspection_response', request_id: 'privacy',
     success: false, error: 'disabled' }]);
-  const response = { type: 'gemini_response', text: 'Hello' };
+  const response = { type: 'assistant_response', text: 'Hello' };
   h.pet.receive(response);
   assert.deepEqual(received, [response, response]);
 });

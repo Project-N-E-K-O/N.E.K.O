@@ -1804,7 +1804,7 @@ async def put_card_face(name: str, image: UploadFile = File(...)):
         return JSONResponse({
             'success': True,
             'partial_success': True,
-            'error': f"卡面已保存，但元数据写入失败: {meta_err}",
+            'error': str(meta_err),  # 前端用自己的译文说明「卡面已保存」，这里只给原因
         }, status_code=200)
 
     return JSONResponse({'success': True})
