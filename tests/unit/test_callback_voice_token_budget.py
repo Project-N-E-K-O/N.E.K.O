@@ -335,7 +335,7 @@ async def test_the_rest_is_woken_when_the_first_part_is_withdrawn_meanwhile(cloc
 
 
 async def test_the_rest_prepares_no_new_session(clock):
-    """It goes out on this one. Any other notice left at the end of a turn still does."""
+    """It goes out on this one, and so do newer notices, which must not overtake it."""
     session = _make_voice_sess()
     manager = _manager(session)
     manager.is_hot_swap_imminent = manager.is_preparing_new_session = False
@@ -349,6 +349,15 @@ async def test_the_rest_prepares_no_new_session(clock):
     await manager._finalize_turn_after_emit()
     manager._trigger_immediate_preparation_for_extra.assert_not_awaited()
     _queue(manager, cues[4:])
+    await manager._finalize_turn_after_emit()
+    manager._trigger_immediate_preparation_for_extra.assert_not_awaited()
+
+    _speak(manager, clock)
+    assert await manager.trigger_agent_callbacks() is True
+    assert _told(session, cues) == [[0, 1, 2], [3, 4]]
+
+    # Any notice left at the end of an ordinary turn still prepares one.
+    _queue(manager, [_cue("later")])
     await manager._finalize_turn_after_emit()
     manager._trigger_immediate_preparation_for_extra.assert_awaited_once_with()
 
@@ -396,16 +405,21 @@ async def test_a_session_swap_leaves_the_rest_to_the_queue():
     old, new = _FakeSession("old"), _FakeSession("pending")
     manager = _make_swap_manager()
     manager.session, manager.pending_session, manager.is_hot_swap_imminent = old, new, True
-    rest, other = _extra_entry("rest", "the rest of a batch"), _extra_entry("other", "another notice")
-    manager.pending_extra_replies = [rest, other]
+    older, rest, newer = (
+        _extra_entry("older", "an older notice"), _extra_entry("rest", "the rest of a batch"),
+        _extra_entry("newer", "a newer notice"),
+    )
+    manager.pending_extra_replies = [older, rest, newer]
     manager.proactive_manager = SimpleNamespace(min_gap_s=60.0)
     _tail(manager).defer_voice_tail([rest], 0.0)
 
     await _run_swap_as_final_swap_task(manager)
     assert manager.session is new
     primed = "".join(text for text, _skipped in new.prime_calls)
-    assert "another notice" in primed and "the rest of a batch" not in primed
-    assert manager.pending_extra_replies == [rest]
+    assert "an older notice" in primed
+    # A newer one must not overtake it.
+    assert "the rest of a batch" not in primed and "a newer notice" not in primed
+    assert manager.pending_extra_replies == [rest, newer]
     _tail(manager).forget_voice_tail()
 
 
@@ -508,5 +522,21 @@ async def test_a_successor_does_not_wait_for_audio_of_the_session_before_it(cloc
     assert manager.pending_agent_callbacks == cues[3:]
     # Nothing else is sure to look at the queue again.
     manager._schedule_proactive_retry.assert_called_once_with(2.0)
+    assert await manager.trigger_agent_callbacks() is True
+    assert _told(successor, cues) == [[3]]
+
+
+async def test_the_rest_still_waits_for_her_voice_after_a_swap_between_turns(clock):
+    """A swap follows response.done and stops no audio: TTS may still owe all of that reply."""
+    session, successor = _make_voice_sess(), _make_voice_sess()
+    manager = _manager(session)
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+    assert await manager.trigger_agent_callbacks() is True
+
+    manager.session = successor
+    clock.value += 5
+    assert await manager.trigger_agent_callbacks() is False
+    _speak(manager, clock)
     assert await manager.trigger_agent_callbacks() is True
     assert _told(successor, cues) == [[3]]

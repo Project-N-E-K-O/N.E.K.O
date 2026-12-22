@@ -17,6 +17,7 @@ import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from itertools import takewhile
 from typing import Any, Optional
 
 from ._shared import logger
@@ -29,8 +30,9 @@ from .callback_voice import VoiceCallbackAttempt
 # the reply had no audio or the browser is gone.
 _VOICE_TAIL_AUDIO_WAIT_S = 12.0
 
-# Set by every wake-up from inside the core. Only a page that connects, which
-# triggers delivery directly, may open a session for the rest of a split batch.
+# Set by every wake-up from inside the core. Only a page that connects or calls
+# her back from a goodbye, which triggers delivery directly, may open a session
+# for the rest of a split batch.
 _woken_internally: ContextVar[bool] = ContextVar("callback_woken_internally", default=False)
 
 
@@ -493,6 +495,10 @@ class CallbackDelivery:
         timer, self._voice_tail_timer = self._voice_tail_timer, None
         if timer is not None:
             timer.cancel()
+
+    def ahead_of_voice_tail(self, extras: list) -> list:
+        """The mirrors a new session may carry: what came after the tail waits behind it."""
+        return list(takewhile(lambda extra: not self.is_voice_tail(extra), extras))
 
     def is_voice_tail(self, extra: Any) -> bool:
         """Whether this mirror belongs to a cue the next voice inject will carry."""

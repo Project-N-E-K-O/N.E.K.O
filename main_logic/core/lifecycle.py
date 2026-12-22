@@ -3003,11 +3003,10 @@ class LifecycleMixin:
             # Live delivers notifications through the active callback queue.
             # Priming a replacement is not proof that a notification was spoken.
             # The rest of a split voice batch waits until she has finished the part
-            # before it, which this swap does not. Its callbacks follow by themselves.
+            # before it, which this swap does not. Its callbacks follow by themselves,
+            # and so do those of newer notices, which must not overtake it.
             _callbacks = ProactiveDeliveryCoordinator.for_manager(self).callbacks
-            _swap_extras = [
-                extra for extra in self.pending_extra_replies if not _callbacks.is_voice_tail(extra)
-            ]
+            _swap_extras = _callbacks.ahead_of_voice_tail(self.pending_extra_replies)
             if _swap_extras and getattr(self.pending_session, "_is_openai_live", False) is not True:
                 _lang = normalize_sys_prompt_locale(self.user_language)
                 from config import AGENT_CALLBACK_TOTAL_MAX_TOKENS
