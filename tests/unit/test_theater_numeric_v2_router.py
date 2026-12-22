@@ -12819,3 +12819,137 @@ def test_archive_retry_publishes_when_only_the_receipt_revision_is_damaged(tmp_p
     assert published is not None
     assert published["confirmed_revision"] == 0
     assert not store.has_staged_public_archive(receipt_id)
+
+
+def test_newest_written_receipt_falls_back_to_its_readable_revision(tmp_path):
+    """A damaged range beside a readable ``revision`` must stay selectable for the backfill."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    receipt_id = "theater_end_" + hashlib.sha1(b"range-damaged").hexdigest()
+    store._write(store._receipt_path(receipt_id), {
+        "schema": "neko.theater.numeric.v2.receipt",
+        "receipt_id": receipt_id,
+        "session_id": "range_damaged_session",
+        "story_id": "story_range_damaged",
+        "character_id": "char_range_damaged",
+        "catgirl_name": "小禾",
+        "revision": 2,
+        "archive_through_revision": "?",
+        "status": "written",
+        "opening_performed_at": "",
+    })
+
+    newest = store.newest_written_receipt_for_session("range_damaged_session")
+
+    assert newest is not None
+    assert newest["receipt_id"] == receipt_id
+
+
+def test_cleanup_keeps_a_newer_confirmation_over_an_older_archive(tmp_path):
+    """An older cold copy proves nothing about a newer confirmed version, so its receipt survives."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    session = SimpleNamespace(
+        story_package_id="story_older_archive",
+        session_id="session_older_archive",
+        revision=2,
+        catgirl_binding={
+            "character_id": "character_older_archive",
+            "catgirl_name": "小葵",
+            "player_address": "哥哥",
+        },
+        opening_performance={"performance": "开场。"},
+        opening_performed_at="2026-12-21T10:00:00+00:00",
+        performance_history=(),
+    )
+    receipt = store.update(store.create_or_get(session), status="written")
+    older = SimpleNamespace(**{**vars(session), "revision": 1})
+    store._write(
+        store._public_archive_path(session.session_id),
+        build_numeric_v2_public_archive(title="旧档", session=older, ending=None),
+    )
+    store._session_path(session.session_id).unlink()
+
+    store.cleanup_receipts(set())
+
+    orphan = store.root / f"orphaned-{receipt['receipt_id']}.json"
+    assert orphan.is_file()
+    assert store.load(receipt["receipt_id"]) is None
+    assert store._read(store._public_archive_path(session.session_id))["revision"] == 1
+
+
+def test_restart_backfills_a_legacy_receipt_whose_range_is_damaged(tmp_path, monkeypatch):
+    """A damaged range beside a readable revision must backfill that revision, not the Session's."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    scope = {"story_id": "numeric_v2_contract", "session_id": "legacy_damaged_range_source"}
+    with _client(tmp_path, monkeypatch) as client:
+        assert client.post("/api/theater-numeric/session/start", json=scope).status_code == 200
+        first_end = client.post("/api/theater-numeric/session/end", json={
+            **scope, "base_revision": 0, "base_lifecycle_revision": 0,
+        }).json()
+        archived = client.post("/api/theater-numeric/session/archive", json={
+            **scope,
+            "revision": 0,
+            "end_receipt_id": first_end["end_receipt_id"],
+            "archive_request_id": first_end["archive_request_id"],
+        })
+        assert archived.status_code == 200, archived.text
+        receipt = store.load(first_end["end_receipt_id"])
+        assert receipt["status"] == "written"
+        try:
+            store._staged_archive_path(receipt["receipt_id"]).unlink()
+        except FileNotFoundError:
+            pass
+        store._public_archive_path(scope["session_id"]).unlink()
+        receipt["archive_through_revision"] = "?"
+        store._write(store._receipt_path(receipt["receipt_id"]), receipt)
+        resumed = client.post("/api/theater-numeric/session/resume", json={
+            **scope,
+            "base_revision": 0,
+            "base_lifecycle_revision": first_end["session"]["lifecycle_revision"],
+        })
+        assert resumed.status_code == 200, resumed.text
+        assert client.post("/api/theater-numeric/session/input", json={
+            **scope,
+            "client_turn_id": "continued_beside_damaged_range",
+            "base_revision": 0,
+            "message": "这段续演内容玩家没有确认归档。",
+        }).status_code == 200
+        second_end = client.post("/api/theater-numeric/session/end", json={
+            **scope,
+            "base_revision": 1,
+            "base_lifecycle_revision": resumed.json()["session"]["lifecycle_revision"],
+        })
+        assert second_end.status_code == 200, second_end.text
+
+        restarted = client.post("/api/theater-numeric/session/start", json={
+            "story_id": scope["story_id"], "session_id": "legacy_damaged_range_target",
+            "replace_existing": True,
+        })
+
+        assert restarted.status_code == 200, restarted.text
+        published = store._read(store._public_archive_path(scope["session_id"]))
+        assert published["revision"] == 0
+        assert "这段续演内容玩家没有确认归档。" not in json.dumps(published, ensure_ascii=False)
+
+
+def test_end_receipt_revision_reports_the_version_a_retry_accepts():
+    """The page must be told the same version the retry validation reads from the range."""
+
+    stored = SimpleNamespace(session=SimpleNamespace(revision=1))
+
+    assert numeric_theater_router._end_receipt_revision(
+        {"revision": 1, "archive_through_revision": 0}, stored
+    ) == 0
+    assert numeric_theater_router._end_receipt_revision({"revision": "?"}, stored) == 1

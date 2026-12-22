@@ -992,9 +992,13 @@ def _end_receipt_revision(end_receipt: Mapping[str, Any], stored: Any) -> int:
     is the value that receipt was written for.
     """
 
-    revision = end_receipt.get("revision")
-    if isinstance(revision, int) and not isinstance(revision, bool):
-        return revision
+    # Same order as the retry validation and publication: the readable range is authoritative and
+    # ``revision`` is only its fallback, so the version handed to the page is the one the retry
+    # accepts instead of a damaged sibling field answering 409 forever.
+    for key in ("archive_through_revision", "revision"):
+        revision = end_receipt.get(key)
+        if isinstance(revision, int) and not isinstance(revision, bool):
+            return revision
     session_revision = getattr(getattr(stored, "session", None), "revision", None)
     if isinstance(session_revision, int) and not isinstance(session_revision, bool):
         return session_revision
@@ -1775,12 +1779,14 @@ async def _start_numeric_session(request: Request):
                     # Order by the range the receipt actually confirmed: a damaged ``revision``
                     # beside a readable range must not fall through to the Session snapshot, which
                     # may already hold turns the player never confirmed for archiving.
-                    legacy_revision = (legacy_receipt or {}).get(
-                        "archive_through_revision",
-                        (legacy_receipt or {}).get("revision"),
-                    )
-                    if not isinstance(legacy_revision, int) or isinstance(legacy_revision, bool):
-                        legacy_revision = session_revision if isinstance(session_revision, int) else None
+                    legacy_revision = None
+                    for key in ("archive_through_revision", "revision"):
+                        value = (legacy_receipt or {}).get(key)
+                        if isinstance(value, int) and not isinstance(value, bool):
+                            legacy_revision = value
+                            break
+                    if legacy_revision is None and isinstance(session_revision, int):
+                        legacy_revision = session_revision
                     needs_legacy_archive = legacy_receipt is not None
                     legacy_opening_performed_at = str(
                         getattr(existing.session, "opening_performed_at", "") or ""

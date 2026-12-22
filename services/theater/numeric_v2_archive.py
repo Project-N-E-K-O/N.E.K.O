@@ -470,6 +470,23 @@ class NumericV2ArchiveStore:
         )
 
     @staticmethod
+    def _confirmation_revision(receipt: Mapping[str, Any]) -> int | None:
+        """The version this receipt confirmed: its readable range, else its readable revision.
+
+        ``dict.get(key, default)`` only falls back when the key is missing, so a damaged
+        ``archive_through_revision`` beside an intact ``revision`` would be read as unusable and
+        hide the receipt from publication, ordering and cleanup. Both fields are written from the
+        same Session revision and ``update`` never changes the range, so the fallback cannot widen
+        what a receipt claims.
+        """
+
+        for key in ("archive_through_revision", "revision"):
+            value = receipt.get(key)
+            if isinstance(value, int) and not isinstance(value, bool):
+                return value
+        return None
+
+    @staticmethod
     def _read(path: Path) -> dict[str, Any] | None:
         try:
             value = json.loads(_retry_windows_permission_error(lambda: path.read_text(encoding="utf-8")))
@@ -1299,8 +1316,8 @@ class NumericV2ArchiveStore:
                 continue
             if receipt.get("status") != "written":
                 continue
-            revision = receipt.get("archive_through_revision", receipt.get("revision"))
-            if not isinstance(revision, int) or isinstance(revision, bool):
+            revision = self._confirmation_revision(receipt)
+            if revision is None:
                 continue
             if revision > newest_revision:
                 newest_revision = revision
@@ -1335,8 +1352,8 @@ class NumericV2ArchiveStore:
                 if not isinstance(archived_through_revision, int) or isinstance(archived_through_revision, bool):
                     archived_through_revision = -1
                 if status == "written":
-                    completed_revision = updated.get("archive_through_revision", updated.get("revision"))
-                    if isinstance(completed_revision, int) and not isinstance(completed_revision, bool):
+                    completed_revision = self._confirmation_revision(updated)
+                    if completed_revision is not None:
                         archived_through_revision = max(archived_through_revision, completed_revision)
                 self._write(session_path, {
                     "receipt_id": str(updated.get("receipt_id") or ""),
@@ -1785,11 +1802,8 @@ class NumericV2ArchiveStore:
         receipt_id = str(receipt.get("receipt_id") or "")
         if not receipt_id or not self.has_staged_public_archive(receipt_id):
             return False
-        through_revision = receipt.get(
-            "archive_through_revision",
-            receipt.get("revision"),
-        )
-        if not isinstance(through_revision, int) or isinstance(through_revision, bool):
+        through_revision = self._confirmation_revision(receipt)
+        if through_revision is None:
             # An unreadable version number cannot prove the visible archive covers it.
             return True
         try:
@@ -1901,8 +1915,8 @@ class NumericV2ArchiveStore:
         archive_revision = payload.get("revision")
         if not isinstance(archive_revision, int) or isinstance(archive_revision, bool):
             return False
-        through_revision = receipt.get("archive_through_revision", receipt.get("revision"))
-        if not isinstance(through_revision, int) or isinstance(through_revision, bool):
+        through_revision = self._confirmation_revision(receipt)
+        if through_revision is None:
             return False
         # Equal revisions still count: a legacy copy proves the receipt's own version was published,
         # and this receipt is then the only record that memory confirmed exactly that version.
@@ -1913,8 +1927,9 @@ class NumericV2ArchiveStore:
     def _holds_unverifiable_confirmation(self, receipt: Mapping[str, Any]) -> bool:
         """Whether this written receipt is the last record of a save nothing else can prove.
 
-        The staged copy is gone and no cold archive exists for its Session, so no scan, rebuild or
-        backfill can tell how far memory was confirmed. Deleting the receipt then erases the player's
+        The staged copy is gone and the cold archive either does not exist or does not cover this
+        receipt's own confirmed range, so no scan, rebuild or backfill can tell how far memory was
+        confirmed. Deleting the receipt then erases the player's
         only record of what was saved; keeping it among the active receipts instead would let a
         pointer-less recovery adopt a Session that no longer exists.
         """
@@ -1927,7 +1942,16 @@ class NumericV2ArchiveStore:
             return False
         if self.has_staged_public_archive(receipt_id):
             return False
-        return not self._public_archive_path(session_id).is_file()
+        through_revision = self._confirmation_revision(receipt)
+        if through_revision is None:
+            # A confirmation whose range cannot be read is unprovable as well.
+            return True
+        if not self._public_archive_path(session_id).is_file():
+            return True
+        # A visible copy proves the save only when it holds this receipt's own performance at the
+        # version it confirmed. An older copy of the same performance, or a copy of another
+        # performance that reused the id, holds none of these turns and cannot replace the record.
+        return not self._receipt_covered_by_its_own_archive(receipt, through_revision)
 
     def _orphan_confirmation_receipt(self, path: Path) -> bool:
         """Move a surviving confirmation out of every receipt scan, keeping its bytes.
@@ -2122,11 +2146,8 @@ class NumericV2ArchiveStore:
         """Point the Session back at a written receipt whose publication still has to happen."""
 
         session_id = str(receipt.get("session_id") or "")
-        through_revision = receipt.get(
-            "archive_through_revision",
-            receipt.get("revision"),
-        )
-        if not isinstance(through_revision, int) or isinstance(through_revision, bool):
+        through_revision = self._confirmation_revision(receipt)
+        if through_revision is None:
             through_revision = -1
         if session_id:
             self._write(self._session_path(session_id), {
