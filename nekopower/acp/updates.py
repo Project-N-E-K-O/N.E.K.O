@@ -122,6 +122,8 @@ def files_of(update: Mapping[str, Any], kind: str = "") -> list[dict[str, Any]]:
     the same. So a file is told as deleted only by a call of kind ``delete``.
     """
     files: list[dict[str, Any]] = []
+    # What is left to compare, over every file of the call: a call may change many.
+    chars_left, lines_left = _DIFF_MAX_CHARS, _DIFF_MAX_LINES
     content = update.get("content")
     for item in content if isinstance(content, list) else []:
         if not isinstance(item, Mapping) or item.get("type") != "diff" or not isinstance(item.get("path"), str):
@@ -138,10 +140,13 @@ def files_of(update: Mapping[str, Any], kind: str = "") -> list[dict[str, Any]]:
         added = deleted = None
         patch = None
         # The characters first: a text too large is not split into lines at all.
-        small = len(old_text or "") + len(new_text) <= _DIFF_MAX_CHARS
+        chars = len(old_text or "") + len(new_text)
+        small = chars <= chars_left
         before = (old_text or "").splitlines(keepends=True) if small else []
         after = new_text.splitlines(keepends=True) if small else []
-        if small and len(before) + len(after) <= _DIFF_MAX_LINES:
+        if small and len(before) + len(after) <= lines_left:
+            chars_left -= chars
+            lines_left -= len(before) + len(after)
             lines = list(difflib.unified_diff(before, after, fromfile=f"a/{item['path']}", tofile=f"b/{item['path']}"))
             # The first two lines name the files; a line of the text may start with "+++" or "---" all the same.
             body = [line for line in lines[2:] if not line.startswith("@@")]

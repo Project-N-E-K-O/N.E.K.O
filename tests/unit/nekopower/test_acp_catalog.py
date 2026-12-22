@@ -345,3 +345,13 @@ def test_a_change_of_too_many_characters_is_not_split_into_lines(monkeypatch) ->
 
     (changed,) = updates.files_of({"content": [{"type": "diff", "path": "a.txt", "oldText": Watched("a\n" * 20), "newText": Watched("b\n")}]})
     assert changed["patch"] is None and split == []
+
+
+def test_the_bound_on_comparing_holds_for_all_the_files_of_a_call(monkeypatch) -> None:
+    from nekopower.acp import updates
+
+    monkeypatch.setattr(updates, "_DIFF_MAX_LINES", 10)
+    block = {"type": "diff", "oldText": "a\nb\nc\n", "newText": "a\nb\n"}
+    files = updates.files_of({"content": [{**block, "path": f"f{index}.txt"} for index in range(4)]})
+    # Five lines each: the first two are compared, the rest are told without their lines.
+    assert [item["patch"] is not None for item in files] == [True, True, False, False]
