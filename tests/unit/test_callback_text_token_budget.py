@@ -250,3 +250,27 @@ async def test_a_parked_topic_hook_is_not_left_for_a_voice_session():
     assert topic[DELIVERY_ACK_FUTURE_KEY].result() is False
     manager._purge_undeliverable_callbacks()
     assert manager.pending_agent_callbacks == cues[4:]
+
+
+@pytest.mark.parametrize("blocked_by", ["takeover", "silence"])
+async def test_a_batch_held_back_after_the_split_stays_ahead_of_newer_notices(blocked_by):
+    session = _Session()
+    manager = _manager(session)
+    manager.topic_hook_delivery_allowed = lambda: True
+    manager.send_topic_hint = AsyncMock(return_value=True)
+    cues = [_cue(str(i)) for i in range(3)] + [_cue("topic", channel="topic_hook", source_kind="topic")]
+    newer = _cue("newer", 50)
+
+    async def block(**_kwargs):
+        _queue(manager, [newer])
+        if blocked_by == "takeover":
+            manager._takeover_active = True
+        else:
+            manager.is_goodbye_silent = lambda: True
+
+    manager.send_cancel_topic_hint = AsyncMock(side_effect=block)
+    _queue(manager, cues)
+
+    assert await manager.trigger_agent_callbacks() is False
+    assert session.called_with == []
+    assert manager.pending_agent_callbacks == [*cues, newer]

@@ -414,7 +414,11 @@ class CallbackDelivery:
                 text_snapshot.extend(overflow)
                 host._proactive_turn_overflow = []
             survivors = self._current_callbacks(text_snapshot)
-            host.pending_agent_callbacks.extend(survivors)
+            if overflow:
+                # As after a failed split turn: ahead of what arrived meanwhile.
+                host.pending_agent_callbacks[:0] = survivors
+            else:
+                host.pending_agent_callbacks.extend(survivors)
             text_snapshot.clear()
             host.proactive_manager.release_inflight_noop()
         if silent:
