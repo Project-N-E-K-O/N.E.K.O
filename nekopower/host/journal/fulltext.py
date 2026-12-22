@@ -80,6 +80,10 @@ class FullTexts:
         # How much is kept in each session's directory: counted here as it is written, from
         # what the directory held when it was first written to in this process.
         self._used: dict[str, int] = {}
+        # Of that, what was taken (``keeps``) but not yet handed to ``put``: not on disk for a count to find.
+        self._unwritten: dict[str, int] = {}
+        # One count at a time: what is taken while a directory is counted is not lost to the count.
+        self._counting = asyncio.Lock()
 
     def _pool(self) -> ThreadPoolExecutor:
         if self._executor is None:
@@ -91,7 +95,8 @@ class FullTexts:
 
         What the directory holds is counted (on the writing thread, after what
         was handed to it before) before anything is taken for it, and counted
-        anew whenever it looks full, as it may have been cleaned meanwhile.
+        anew whenever it looks full, as it may have been cleaned meanwhile; what
+        was taken but not yet handed over is added to the count.
         """
         from config.nekopower_settings import JOURNAL_FULL_TEXT_MAX_BYTES, JOURNAL_SESSION_MAX_BYTES
 
@@ -101,19 +106,31 @@ class FullTexts:
         if size > JOURNAL_FULL_TEXT_MAX_BYTES:
             return False
         key = str(session_dir)
-        if key not in self._used or self._used[key] + size > JOURNAL_SESSION_MAX_BYTES:
-            # Not known yet, or full by the count: counted (anew), as it may have been cleaned meanwhile.
-            self._used[key] = await asyncio.get_running_loop().run_in_executor(self._pool(), _held_in, key)
-        if self._used[key] + size > JOURNAL_SESSION_MAX_BYTES:
-            return False
-        self._used[key] += size
-        return True
+        async with self._counting:
+            if key not in self._used or self._used[key] + size > JOURNAL_SESSION_MAX_BYTES:
+                # Not known yet, or full by the count: counted (anew), as it may have been cleaned meanwhile.
+                # What is handed over while it is counted is written after the count: in ``unwritten`` still.
+                unwritten = self._unwritten.get(key, 0)
+                held = await asyncio.get_running_loop().run_in_executor(self._pool(), _held_in, key)
+                self._used[key] = held + unwritten
+            if self._used[key] + size > JOURNAL_SESSION_MAX_BYTES:
+                return False
+            self._used[key] += size
+            self._unwritten[key] = self._unwritten.get(key, 0) + size
+            return True
 
     def put(self, session_dir: Path | str, commission_id: str, seq: int, field: str, text: str, *, append: bool = False) -> None:
         """Write the whole of ``field`` of a row, or add to it (``append``), on the writing thread; never waited for."""
         if field not in FIELDS:
             raise ValueError(f"no whole is kept of {field!r}")
         target = Path(session_dir) / JOURNAL_DIR_NAME / name_of(commission_id, seq, field)
+        key = str(session_dir)
+        if key in self._unwritten:
+            left = self._unwritten[key] - len(text.encode("utf-8", "surrogatepass"))
+            if left > 0:
+                self._unwritten[key] = left
+            else:
+                self._unwritten.pop(key)
 
         def write() -> None:
             from config.nekopower_settings import JOURNAL_FULL_TEXT_MAX_BYTES

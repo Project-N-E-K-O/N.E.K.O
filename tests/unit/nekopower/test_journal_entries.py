@@ -340,10 +340,22 @@ def test_a_whole_is_read_back_as_it_was_written_and_a_full_directory_is_counted_
             # Cleaned meanwhile: counted anew, and taken.
             (full / JOURNAL_DIR_NAME / "old.txt").unlink()
             assert await texts.keeps(full, "y" * 50)
+            texts.put(full, CID, 4, "result", "y" * 50)
             # Full by the count and cleaned with nothing refused in between: taken the first time asked.
             assert await texts.keeps(full, "z" * 70)  # 50 + 70 = 120: full
-            (full / JOURNAL_DIR_NAME).mkdir(parents=True, exist_ok=True)
+            texts.put(full, CID, 5, "result", "z" * 70)
+            assert (await texts.read(full, CID, 5, "result", 0))["size"] == 70
+            for kept in (full / JOURNAL_DIR_NAME).iterdir():
+                kept.unlink()
             assert await texts.keeps(full, "w" * 30)
+            texts.put(full, CID, 6, "result", "w" * 30)
+
+            # Taken but not yet handed over (calls of one flush): counted with what is on disk.
+            other = tmp_path / "s3"
+            assert await texts.keeps(other, "a" * 70)
+            assert not await texts.keeps(other, "b" * 70)  # 70 + 70 > 120, though nothing is on disk yet
+            texts.put(other, CID, 7, "output", "a" * 70, append=True)
+            assert await texts.keeps(other, "c" * 50)  # 70 + 50 = 120
         finally:
             texts.close()
 
