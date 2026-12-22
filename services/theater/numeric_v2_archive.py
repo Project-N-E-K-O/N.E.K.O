@@ -3449,6 +3449,7 @@ class NumericV2ArchiveStore:
                     receipts_removed += 1
                 except FileNotFoundError:
                     pass
+        damaged_receipt_ids: set[str] = set()
         for receipt_path in receipt_paths:
             if receipt_path.stem in kept_receipt_ids:
                 continue
@@ -3458,6 +3459,9 @@ class NumericV2ArchiveStore:
                 # Written compatibility receipts may be the only upgrade-backfill evidence; preserve them and abort cleanup on I/O failure.
                 if isinstance(exc.__cause__, OSError):
                     raise
+                # A receipt that no longer parses proves nothing about its staged copy: remember it so the
+                # staged body below is set aside instead of being deleted on the strength of a broken file.
+                damaged_receipt_ids.add(receipt_path.stem)
                 receipt = None
             if blocked(receipt):
                 kept_receipt_ids.add(receipt_path.stem)
@@ -3520,6 +3524,16 @@ class NumericV2ArchiveStore:
                     continue
                 if blocked(staged):
                     continue
+            if receipt_id in damaged_receipt_ids and self.quarantine_unverifiable_staged_archive(
+                {"receipt_id": receipt_id}
+            ):
+                # The receipt cannot be audited, but this copy may still be the only complete body of a
+                # confirmed save: quarantine keeps the bytes and releases the Session id it claimed.
+                logger.warning(
+                    "Numeric v2 启动清理保全了解析失败回执的暂存正文: %s",
+                    receipt_id,
+                )
+                continue
             try:
                 staged_path.unlink()
             except FileNotFoundError:

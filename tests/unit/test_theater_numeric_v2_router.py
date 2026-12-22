@@ -13589,3 +13589,41 @@ def test_numeric_written_pointer_reconciles_by_a_readable_revision(tmp_path):
         "receipt_id": receipt_id,
         "archived_through_revision": 1,
     }
+
+
+def test_cleanup_preserves_the_staged_body_of_an_unparseable_receipt(tmp_path):
+    """A receipt that no longer parses must not be the reason its staged body is deleted."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session = SimpleNamespace(
+        story_package_id="story_damaged_receipt_staged_body",
+        session_id="damaged_receipt_staged_body",
+        revision=2,
+        catgirl_binding={
+            "character_id": "character_damaged_staged_body",
+            "catgirl_name": "小葵",
+        },
+        player_address="哥哥",
+        opening_performance={"performance": "你来了。"},
+        performance_history=(),
+    )
+    receipt = store.create_or_get(session)
+    store.stage_public_archive(receipt=receipt, title="待发布", session=session, ending=None)
+    receipt = store.update(receipt, status="written")
+    receipt_id = str(receipt["receipt_id"])
+    staged_path = store._staged_archive_path(receipt_id)
+    assert staged_path.is_file()
+
+    # Crash before publishing, then the receipt itself becomes unreadable: the staged copy is still
+    # the only complete body of a save the player was told had landed.
+    store._receipt_path(receipt_id).write_text("{damaged", encoding="utf-8")
+
+    result = store.cleanup_receipts(set())
+
+    assert result["receipts_removed"] == 1
+    assert not staged_path.exists()
+    assert store.has_staged_public_archive(receipt_id) is False
+    quarantined = sorted(store.public_archive_quarantine_root.glob(f"unverifiable-*staged-theater_end_*.json"))
+    assert [path for path in quarantined if receipt_id in path.name], quarantined
+    kept = [path for path in quarantined if receipt_id in path.name][0]
+    assert "turns" in kept.read_text(encoding="utf-8")
