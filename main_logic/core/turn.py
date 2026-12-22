@@ -1255,8 +1255,9 @@ class TurnMixin:
         if getattr(self, "_live_plugin_proposal_serial", None) == serial:
             # A card may still come, so this close leaves the turn unchecked.
             # Unless something else acted, live_plugin asks for the check
-            # itself when the choice ends without one.
-            self._live_plugin_unchecked_serial = None if acted else serial
+            # itself when the choice ends without one. Not while held either:
+            # that check is the one the hold skips.
+            self._live_plugin_unchecked_serial = None if acted or held else serial
             acted = True
             self._live_plugin_proposal_serial = None
         if acted and getattr(getattr(self, "session", None), "supports_live_plugin_proposals", False) is True:

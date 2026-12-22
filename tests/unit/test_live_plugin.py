@@ -184,7 +184,7 @@ async def test_local_confirmation_owns_exact_one_plugin_call(monkeypatch, case):
 @pytest.mark.parametrize("case, checks", [
     ("none", 1), ("error", 1), ("open", 1), ("card", 0), ("acted", 0), ("new_input", 0), ("speaking", 0),
     ("continued", 1), ("continued_acted", 0), ("continued_renewed", 1),
-    ("card_lost", 1), ("card_lost_first", 1),
+    ("card_lost", 1), ("card_lost_first", 1), ("held", 0),
 ])
 async def test_reply_ending_while_choosing_is_checked_only_without_a_card(monkeypatch, case, checks, agent_enabled):
     """The turn check skipped for a possible card runs once when no card comes."""
@@ -208,6 +208,9 @@ async def test_reply_ending_while_choosing_is_checked_only_without_a_card(monkey
     host.websocket = AsyncMock(_neko_action_scope="scope")
     host._turn_provisional_acts, host._turn_toolkit_outcomes = set(), []
     host._turn_acted_through_tools = False
+    # What the turn end also reads for the hold on dispatch after an external chat answered.
+    host._asked_external_this_input = lambda: case == "held"
+    host._last_said_at = 0.0
     host._pending_turn_meta, host._chat_original_turns = None, {}
     host._last_closed_turn_toolkit = host._live_plugin_unchecked_serial = None
     host.current_speech_id = "speech"

@@ -375,6 +375,42 @@ def _confirmation_host(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_duplex_dispatch_held_after_an_external_answer_shows_no_card(monkeypatch):
+    # The user is not asked to confirm what would then be refused, and she is told why.
+    from config.prompts.prompts_task_tools import ASK_TOOL_DISPATCH_HELD
+
+    host = _confirmation_host(monkeypatch)
+    host.input_mode = "audio"
+    host.user_language = "en"
+    host._post_to_task_system = AsyncMock()
+    item = ToolDefinition("dispatch_task", "send task", handler=host._handle_dispatch_task_call,
+                          metadata={"source": "builtin"})
+    host.tool_registry.register(item)
+    runtime.get_runtime(host)
+    socket = Socket()
+    host.session, _ = setup(monkeypatch, socket)
+    client = host.session
+    client.set_tools([item])
+    client.on_tool_call = host._make_tool_call_handler(client)
+    await client.connect("test")
+    try:
+        conn = client.ws
+        conn.dialogue.transcript({"delta": "save", "start_ms": 0, "end_ms": 1}, user=True)
+        await conn.dialogue.commit_input()
+        host._external_answer_at, host._utterance_after_said_at = 2.0, 1.0
+        conn._function_call(SimpleNamespace(name=item.name, call_id="one", arguments={"task": "save"}))
+        await until(lambda: host.websocket.send_json.await_count or socket.sent)
+        host.websocket.send_json.assert_not_awaited()
+        host._post_to_task_system.assert_not_awaited()
+        (receipt,) = [e for e in socket.sent if e["event_type"] == "function_result"]
+        assert receipt["is_error"] is False
+        assert receipt["result"] == {"value": ASK_TOOL_DISPATCH_HELD["en"]}
+    finally:
+        await client.close()
+        runtime.retire(host)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("kind", "status", "outcome"), [
     ("accepted", 200, "applied"), ("received", 202, "pending"), ("stopped", 200, "applied"),
     ("answered", 200, "applied"), ("told", 200, "applied"), ("duplicate", 409, "not_taken"),
@@ -552,6 +588,7 @@ def test_only_builtin_queries_can_skip_confirmation():
         ("self_settings", {"action": " SET "}, False), ("self_settings", {"action": " UNDO "}, False),
         ("self_settings", {"action": "set"}, False), ("self_settings", {"action": "undo"}, False),
         ("dispatch_task", {"task": "write"}, False),
+        ("ask_task_agent", {"target": "group", "question": "what"}, True),
     ]:
         tool = candidate(name, source="builtin", handler=AsyncMock())
         host.tool_registry.register(tool, replace=True)

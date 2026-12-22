@@ -975,6 +975,21 @@ class ToolCallingMixin:
             return None, True
         return data, True
 
+    def _dispatch_held_reply(self) -> str | None:
+        """What ``dispatch_task`` returns while an external answer holds it, or None.
+
+        What outsiders said in a chat she was just told about does not set
+        work going in the same breath: nothing is sent, nothing counted.
+        """
+        if not self._asked_external_this_input():
+            return None
+        _lang = _normalize_memory_prompt_lang(self.user_language)
+        logger.info(
+            "[dispatch_task] held by name=%s mode=%s lang=%s: an external chat was asked in this input",
+            self.lanlan_name, self.input_mode, _lang,
+        )
+        return _loc(ASK_TOOL_DISPATCH_HELD, _lang)
+
     async def _handle_dispatch_task_call(self, arguments: dict) -> str:
         """Handler for ``dispatch_task``: hand her sentence to the task brain and return its receipt.
 
@@ -991,14 +1006,9 @@ class ToolCallingMixin:
         task = task.strip() if isinstance(task, str) else ""
         if not task:
             return _loc(TASK_TOOL_EMPTY, _lang)
-        if self._asked_external_this_input():
-            # What outsiders said in a chat she was just told about does not set work going in
-            # the same breath (owner, 2026-12-05): nothing is sent, nothing counted.
-            logger.info(
-                "[dispatch_task] held by name=%s mode=%s lang=%s: an external chat was asked in this input",
-                self.lanlan_name, self.input_mode, _lang,
-            )
-            return _loc(ASK_TOOL_DISPATCH_HELD, _lang)
+        held = self._dispatch_held_reply()
+        if held is not None:
+            return held
         owner = _reply_observation_owner.get()
         input_id = getattr(owner, "observation_input_id", None)
         current_turn = str(getattr(self, "current_speech_id", "") or "")
