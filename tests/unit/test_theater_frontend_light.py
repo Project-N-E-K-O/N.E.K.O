@@ -312,7 +312,7 @@ def test_theater_character_switch_invalidates_restore_and_selector_requests():
     assert "characterEpoch += 1;" in selector[selector_switch:]
     assert "state.characterId = '';" in selector[selector_switch:]
     assert "state.session = null;" in selector[selector_switch:]
-    assert "loadStories(selectedStoryId, switchCharacterEpoch, reloadManualSelectionEpoch)" in selector[selector_switch:]
+    assert "loadStories(selectedStoryId, switchCharacterEpoch, reloadManualSelectionEpoch, ownGuard !== null)" in selector[selector_switch:]
     assert "manualSelectionEpochAtStart === undefined" in selector[selector_switch:]
     stories_start = selector.index("async function loadStories(")
     stories_response = selector.index("var result = await requestJson(api.stories + castQuery('?'));", stories_start)
@@ -914,8 +914,9 @@ def test_cast_retry_list_reload_defers_while_busy_and_guards_detail_commits():
     # 名册重试成功后的重载会推进角色世代：结束时请求在途时必须先记为待办、等忙碌解除后再重载，
     # 否则结束响应与 theater:external-end 通知都会被丢弃。
     assert "if (state.busy) {" in retry
-    assert "pendingCastRetryStoriesReload = { manualSelectionEpoch: retryManualSelectionEpoch };" in retry
-    assert "await reloadStoriesForCharacter(retryManualSelectionEpoch, true);" in retry
+    assert "pendingCastRetryStoriesReload = {" in retry
+    assert "manualSelectionEpoch: retryManualSelectionEpoch," in retry
+    assert "await reloadStoriesForCharacter(retryManualSelectionEpoch, true, !reloadNeedsNewView);" in retry
     busy = script[script.index("function setBusy(busy, options) {"):script.index("function selectedStory() {")]
     assert "if (!busy && pendingCastRetryStoriesReload) {" in busy
     assert "pendingCastRetryStoriesReload = null;" in busy
@@ -927,3 +928,50 @@ def test_cast_retry_list_reload_defers_while_busy_and_guards_detail_commits():
     assert "storiesRetryInFlight = true;" in reload
     assert "storiesRetryCharacterEpoch = switchCharacterEpoch;" in reload
     assert "storiesRetryInFlight = false;" in reload
+
+
+def test_cast_retry_reload_binds_its_guard_and_keeps_the_confirmed_session():
+    script = _source("static/js/theater_selector.js")
+    retry = script[
+        script.index("async function retryLoadCastOptions("):script.index("function castSaveOutcomeMatches(")
+    ]
+    # 只有绑定变了、视图已作废、或列表仍停在别的登台角色上时才作废旧视图；
+    # 绑定未变、只是上次列表读取失败时按同一角色重读列表，保留已确认的会话与详情。
+    assert (
+        "var reloadNeedsNewView = outcome.bindingChanged || reloadForInvalidatedView "
+        "|| storiesNeedReloadForConfirmedCharacter();" in retry
+    )
+    assert "if (reloadNeedsNewView || storiesReadFailed) {" in retry
+    assert "keepSession: !reloadNeedsNewView" in retry
+    reload = script[
+        script.index("async function reloadStoriesForCharacter("):script.index("async function retryStoryListLoad(")
+    ]
+    assert (
+        "async function reloadStoriesForCharacter(manualSelectionEpochAtStart, guardDetailCommit, keepSession) {"
+        in reload
+    )
+    assert "var switchCharacterEpoch = keepSession === true ? characterEpoch : invalidateCharacterView();" in reload
+    # 保护必须绑定到这次列表请求的世代：被更新列表取代的旧请求不再锁住开演/续演/结束与重试入口。
+    assert (
+        "await loadStories(selectedStoryId, switchCharacterEpoch, reloadManualSelectionEpoch, ownGuard !== null);"
+        in reload
+    )
+    assert "storiesRetryListEpoch = null;" in reload
+
+
+def test_cast_retry_deferred_reload_drains_the_pending_end_notice_after_it_lands():
+    script = _source("static/js/theater_selector.js")
+    busy = script[script.index("function setBusy(busy, options) {"):script.index("function selectedStory() {")]
+    # 延后重载会作废角色视图并清掉 state.pendingEnd：两条待处理读取必须等它落地后再接续，
+    # 否则结束通知会被这次作废静默吞掉。
+    assert "pendingCastRetryReload.keepSession === true" in busy
+    assert "}).then(function () {" in busy
+    assert "drainDeferredSelections();" in busy
+    assert busy.index("drainDeferredSelections();") > busy.index("reloadStoriesForCharacter(")
+    drain = script[
+        script.index("function drainDeferredSelections() {"):script.index("function setBusy(busy, options) {")
+    ]
+    # 接续前把通知按新世代放回，否则 selectPendingEnd 会因 state.pendingEnd 已被清空而直接早退。
+    assert "if (!state.pendingEnd) state.pendingEnd = deferredEndReceipt;" in drain
+    assert "selectPendingEnd(deferredEndReceipt);" in drain
+    assert "pendingUnknownSessionSelection = null;" in drain

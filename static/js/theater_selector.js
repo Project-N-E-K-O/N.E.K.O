@@ -187,29 +187,18 @@
             setFeedback('theater.sessionLoadFailed', '演绎进度读取失败，请重试。', true);
         });
     }
-    function setBusy(busy, options) {
-        state.busy = busy;
-        ['theater-market-btn', 'theater-import-btn', 'theater-empty-import-btn', 'theater-start-btn', 'theater-continue-btn', 'theater-end-btn', 'theater-delete-btn', 'theater-forget-memory-btn', 'theater-cast-toggle', 'theater-cast-select'].forEach(function (id) {
-            var node = $(id);
-            if (node) node.disabled = busy;
-        });
-        syncArchiveActionAvailability();
-        renderActions();
-        if (!busy && pendingCastRetryStoriesReload) {
-            var pendingCastRetryReload = pendingCastRetryStoriesReload;
-            pendingCastRetryStoriesReload = null;
-            // 先于下面两条待处理的进度读取重载：重载会推进角色世代，后发的读取才能落在新世代上。
-            reloadStoriesForCharacter(pendingCastRetryReload.manualSelectionEpoch, true).catch(function () {
-                setStatus('theater.failed', '出错了');
-                setFeedback('theater.storyListFailed', '剧本列表加载失败，请重新加载。', true);
-            });
-        }
-        if (!busy && pendingEndSelection) {
-            var receipt = pendingEndSelection;
+    // 忙碌期间被拦下的两条进度读取（结束通知、未知会话状态）在解除忙碌后接续。
+    // 名册重试的延后重载会先作废角色视图，接续必须等它落地，否则结束通知会被那次作废静默清掉。
+    function drainDeferredSelections() {
+        if (pendingEndSelection) {
+            var deferredEndReceipt = pendingEndSelection;
             pendingEndSelection = null;
-            selectPendingEnd(receipt);
+            // 延后重载已清掉 state.pendingEnd：这份通知仍属于当前确认绑定，接续前按新世代放回，
+            // 否则 selectPendingEnd 会因对象不匹配早退、保存/跳过询问被静默吞掉。期间来了更新的通知时不覆盖。
+            if (!state.pendingEnd) state.pendingEnd = deferredEndReceipt;
+            selectPendingEnd(deferredEndReceipt);
         }
-        if (!busy && pendingUnknownSessionSelection) {
+        if (pendingUnknownSessionSelection) {
             var pendingSelection = pendingUnknownSessionSelection;
             pendingUnknownSessionSelection = null;
             if (
@@ -225,6 +214,36 @@
                 });
             }
         }
+    }
+    function setBusy(busy, options) {
+        state.busy = busy;
+        ['theater-market-btn', 'theater-import-btn', 'theater-empty-import-btn', 'theater-start-btn', 'theater-continue-btn', 'theater-end-btn', 'theater-delete-btn', 'theater-forget-memory-btn', 'theater-cast-toggle', 'theater-cast-select'].forEach(function (id) {
+            var node = $(id);
+            if (node) node.disabled = busy;
+        });
+        syncArchiveActionAvailability();
+        renderActions();
+        if (!busy && pendingCastRetryStoriesReload) {
+            var pendingCastRetryReload = pendingCastRetryStoriesReload;
+            pendingCastRetryStoriesReload = null;
+            // 先于下面两条待处理的进度读取重载：重载会推进角色世代，后发的读取才能落在新世代上。
+            // 两条读取改到重载落地后接续：重载会作废角色视图并清掉 state.pendingEnd，
+            // 结束通知若先处理就会在这次作废里被静默吞掉。
+            reloadStoriesForCharacter(
+                pendingCastRetryReload.manualSelectionEpoch,
+                true,
+                pendingCastRetryReload.keepSession === true
+            ).catch(function () {
+                setStatus('theater.failed', '出错了');
+                setFeedback('theater.storyListFailed', '剧本列表加载失败，请重新加载。', true);
+            }).then(function () {
+                if (state.busy) return;
+                drainDeferredSelections();
+                if (!(options && options.deferPendingPrompt)) promptPendingMemoryIfReady();
+            });
+            return;
+        }
+        if (!busy) drainDeferredSelections();
         // 解除忙碌后补处理此前因忙碌而未能发起的归档询问（如删除确认框取消，或选角读取在确认框期间落地）。
         // 开演/续演失败路径必须跳过这里，交由先以 /session/active 回读事实的 reverifyAndPromptPendingMemory() 处理。
         if (!busy && !(options && options.deferPendingPrompt)) promptPendingMemoryIfReady();
@@ -537,14 +556,20 @@
         // 角色切换会作废视图（state.characterId 清空）并自己发一次读取；若那次读取在本页重试之后才发出却被判过期，
         // 视图就没人接手：绑定未变、列表未按确认绑定提交，开演/选角入口会一直停用。没有在途列表接手时由这次重试重载。
         var reloadForInvalidatedView = !state.characterId && !hasStoriesRequestInFlightForCurrentEpoch();
-        if (outcome.bindingChanged || reloadForInvalidatedView || storiesNeedReloadForConfirmedCharacter() || storiesReadFailed) {
+        // 只有绑定变了、视图已作废、或列表仍停在别的登台角色上时才作废旧视图；绑定未变、只是上次列表读取失败时
+        // 按同一角色重读列表即可，保留已确认的会话与详情，名册再次失败也不会丢原会话。
+        var reloadNeedsNewView = outcome.bindingChanged || reloadForInvalidatedView || storiesNeedReloadForConfirmedCharacter();
+        if (reloadNeedsNewView || storiesReadFailed) {
             if (state.busy) {
                 // 结束请求可能已在途：此刻重载会把结束响应与 theater:external-end 一起丢掉。记为待办，
                 // 等忙碌解除后再按确认绑定重载；名册重试失败时仍保留原会话。
-                pendingCastRetryStoriesReload = { manualSelectionEpoch: retryManualSelectionEpoch };
+                pendingCastRetryStoriesReload = {
+                    manualSelectionEpoch: retryManualSelectionEpoch,
+                    keepSession: !reloadNeedsNewView
+                };
                 return;
             }
-            await reloadStoriesForCharacter(retryManualSelectionEpoch, true);
+            await reloadStoriesForCharacter(retryManualSelectionEpoch, true, !reloadNeedsNewView);
             return;
         }
         // 设置重读成功但绑定未变时，冲突后仍未知的会话状态需要重新读取当前剧本进度才能解锁。
@@ -3041,8 +3066,12 @@
         return characterEpoch;
     }
     // 页面绑定的角色变化后（切换猫娘或改选登台角色），让所有已经发出的同 story_id 请求失效，再按新角色重新读取列表、进度与档案。
-    async function reloadStoriesForCharacter(manualSelectionEpochAtStart, guardDetailCommit) {
-        var switchCharacterEpoch = invalidateCharacterView();
+    // 名册重试触发的重载沿用列表重试的提交保护：
+    // - guardDetailCommit 为真时按本次重载推进后的世代置 storiesRetryInFlight/storiesRetryOwner，
+    //   并把保护绑定到这次列表请求的世代：已被更新列表取代的请求不再锁住操作；
+    // - keepSession 为真时绑定未变、视图仍有效，只重读列表并保留已加载的会话与详情。
+    async function reloadStoriesForCharacter(manualSelectionEpochAtStart, guardDetailCommit, keepSession) {
+        var switchCharacterEpoch = keepSession === true ? characterEpoch : invalidateCharacterView();
         // 需要时按列表重试的同款提交保护：重载期间停用开演/续演/结束与确认后的提交点，
         // 免得新发起的请求落在重载推进之后的世代里被丢弃。
         var ownGuard = guardDetailCommit === true ? {} : null;
@@ -3058,7 +3087,8 @@
             ? manualSelectionEpoch
             : manualSelectionEpochAtStart;
         try {
-            await loadStories(selectedStoryId, switchCharacterEpoch, reloadManualSelectionEpoch);
+            // 第四个参数让保护绑定到这次列表请求的世代，旧请求被更新列表取代后不再锁住按钮。
+            await loadStories(selectedStoryId, switchCharacterEpoch, reloadManualSelectionEpoch, ownGuard !== null);
         } catch (_) {
             // 只允许当前这次重读发布失败状态；角色再次切换后旧请求的失败不覆盖新状态。
             if (switchCharacterEpoch !== characterEpoch) return;
