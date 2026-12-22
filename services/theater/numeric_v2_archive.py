@@ -1670,21 +1670,14 @@ class NumericV2ArchiveStore:
             return "unverifiable"
         if str(staged.get("session_id") or "") != str(receipt.get("session_id") or ""):
             return "unverifiable"
-        if "revision" in staged:
-            staged_revision = staged.get("revision")
-            if not (
-                isinstance(staged_revision, int)
-                and not isinstance(staged_revision, bool)
-                and staged_revision >= 0
-            ):
-                # A string, boolean or negative number cannot be ordered against the visible archive,
-                # so neither the commit's comparisons nor this cap would bound it; the commit would
-                # overwrite a valid copy or persist the bogus number as the confirmation watermark.
-                return "unverifiable"
-            if self._staged_revision_beyond_session(staged, session_revision):
-                # The receipt's own version may be unorderable, so the identity check cannot bound
-                # this copy either. Committing it would persist a version this Session never reached.
-                return "unverifiable"
+        if self._invalid_staged_revision(staged) or self._staged_revision_beyond_session(
+            staged, session_revision
+        ):
+            # A string, boolean or negative number cannot be ordered at all, and a copy above the
+            # caller's Session credits turns it never recorded. The receipt's own version may be
+            # unorderable too, so neither the identity check nor this cap would bound either case;
+            # committing would overwrite a valid copy or persist a bogus confirmation watermark.
+            return "unverifiable"
         return "publishable" if self._receipt_matches_staged(receipt, staged) else "unverifiable"
 
     def quarantine_unverifiable_staged_archive(self, receipt: Mapping[str, Any]) -> bool:
