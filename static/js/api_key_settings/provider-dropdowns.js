@@ -8,7 +8,8 @@
         let providerDropdownHandlersBound = false;
 
         function getProviderDropdownPlaceholder(select) {
-            const fallbackText = window.t ? window.t('api.providerSelectPlaceholder') : '请选择服务商';
+            const defaultText = '请选择服务商';
+            const fallbackText = window.t ? window.t('api.providerSelectPlaceholder', defaultText) : defaultText;
             if (!select) return fallbackText;
 
             const label = select.id ? document.querySelector(`label[for="${select.id}"]`) : null;

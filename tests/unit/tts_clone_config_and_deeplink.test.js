@@ -926,3 +926,35 @@ test('voice_clone.js maps every provider to Key Book, avoids bogus vllm_omni key
     assert.ok(VOICE_CLONE_JS.includes("'elevenlabs': 'voice.elevenlabsApiRequired'"));
     assert.ok(VOICE_CLONE_JS.includes("API 管理簿中填写 ElevenLabs API Key"));
 });
+
+test('text redrawn on localechange stays readable when the locale pack failed to load', () => {
+    const read = (...parts) => fs.readFileSync(path.join(ROOT, 'static', ...parts), 'utf8').replace(/\r\n/g, '\n');
+    const i18n = read('i18n-i18next.js');
+    const window = {};
+    const nodes = {
+        audioFile: { files: [] },
+        fileNameDisplay: { textContent: '' },
+    };
+    const context = vm.createContext({
+        window,
+        console: { warn() {} },
+        document: { getElementById: id => nodes[id] || null, querySelector: () => null },
+        workshopReferenceFile: null,
+    });
+    // 用真正的降级版 window.t：没有译文，只认调用方给的默认文案
+    vm.runInContext(sliceBetween(i18n, 'function fallbackDefaultText(', '/**'), context);
+    vm.runInContext(sliceBetween(i18n.slice(i18n.indexOf('function exportFallbackFunctions(')), 'window.t = function', 'if (temporary)'), context);
+    assert.equal(window.t('voice.noFileSelected'), 'voice.noFileSelected');
+
+    vm.runInContext(sliceBetween(VOICE_CLONE_JS, 'function updateFileDisplay()', '// 监听文件选择变化'), context);
+    context.updateFileDisplay();
+    assert.equal(nodes.fileNameDisplay.textContent, '未选择文件');
+    context.workshopReferenceFile = { name: 'demo.wav' };
+    context.updateFileDisplay();
+    assert.equal(nodes.fileNameDisplay.textContent, 'demo.wav（创意工坊预载入）');
+
+    vm.runInContext(sliceBetween(VOICE_CLONE_JS, 'function getVoiceCloneDropdownPlaceholder(', 'function isVoiceCloneDropdownOptionVisible('), context);
+    assert.equal(context.getVoiceCloneDropdownPlaceholder(null), '请选择服务商');
+    vm.runInContext(sliceBetween(read('js', 'api_key_settings', 'provider-dropdowns.js'), 'function getProviderDropdownPlaceholder(', 'function closeProviderSelectDropdown('), context);
+    assert.equal(context.getProviderDropdownPlaceholder(null), '请选择服务商');
+});
