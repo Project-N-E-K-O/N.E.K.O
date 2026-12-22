@@ -66,8 +66,14 @@ class LiveDialogue:
     QUIET_S = 0.8
     MAX_AUDIO_EXTENSION_S = 2.0
 
-    def __init__(self, client, current, *, output_caption, on_admitted=None, on_reply_end=None, clock=time.monotonic):
+    def __init__(
+        self, client, current, *, output_caption, on_admitted=None, on_reply_end=None, clock=time.monotonic,
+        blank_ends_input=False,
+    ):
         self.client = client
+        # Whether a blank caption may close an utterance. A GPT-Live request
+        # waiting for its words must keep waiting for the real caption.
+        self.blank_ends_input = blank_ends_input
         self.output_caption = output_caption
         self.on_admitted = on_admitted
         self.on_reply_end = on_reply_end
@@ -186,7 +192,7 @@ class LiveDialogue:
         voiced_ms = self.input_voiced_ms
         text = user.text()
         if not text:
-            if user.parts:
+            if user.parts and self.blank_ends_input:
                 self.recent = _Transcript()
                 self.input_ready.set()
             return

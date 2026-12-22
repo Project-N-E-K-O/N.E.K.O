@@ -35,6 +35,14 @@ class StartOperation:
     # A slot or a saved preference can require independent ASR even on old clients.
     native_audio_only: bool | None = None
     voice_target_ready: asyncio.Event = field(default_factory=asyncio.Event)
+    # What settings said when this start began. Memory work can delay the
+    # client itself for seconds, while another window already needs an answer.
+    duplex_expected: bool = False
+    duplex_lookup: asyncio.Task | None = None
+
+    @property
+    def uses_duplex(self) -> bool:
+        return self.duplex_expected if self.native_audio_only is None else self.native_audio_only
 
     def select_voice_target(self, client):
         self.native_audio_only = getattr(client, "_is_gemini_duplex", False) is True

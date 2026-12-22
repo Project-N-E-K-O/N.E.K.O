@@ -2491,6 +2491,13 @@ async def run_sync_connector(
                                 # (main_logic.toolkit.turn_check holds a builtin verdict against them).
                                 turn_user_serial = message.get("user_turn_serial") if isinstance(message, dict) else None
                                 turn_toolkit_called = bool(message.get("toolkit_called")) if isinstance(message, dict) else False
+                                if (
+                                    skipped_turn_check is not None and message.get("check_held") is True
+                                    and turn_user_serial == skipped_turn_check["user_turn_serial"]
+                                ):
+                                    # Still the reply whose check waits for a card. Only its next
+                                    # caption clears this mark, and a breath or a laugh has none.
+                                    had_user_input_this_turn = False
                                 # The same reply can go on after a pause and end again. Only
                                 # new input or an action settles the check held for it.
                                 if not is_agent_callback_turn_end and (

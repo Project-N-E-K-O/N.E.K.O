@@ -181,7 +181,8 @@ async def test_local_confirmation_owns_exact_one_plugin_call(monkeypatch, case):
 @pytest.mark.parametrize("case, checks", [
     ("none", 1), ("error", 1), ("open", 1), ("card", 0), ("acted", 0), ("new_input", 0), ("speaking", 0),
     ("continued", 1), ("continued_acted", 0), ("continued_renewed", 1),
-    ("card_lost", 1), ("card_lost_first", 1),
+    ("card_lost", 1), ("card_lost_first", 1), ("swapped", 1), ("noise", 1),
+    ("card_wordless", 0), ("wordless", 1), ("wordless_acted", 0),
 ])
 async def test_reply_ending_while_choosing_is_checked_only_without_a_card(monkeypatch, case, checks, agent_enabled):
     """The turn check skipped for a possible card runs once when no card comes."""
@@ -275,8 +276,22 @@ async def test_reply_ending_while_choosing_is_checked_only_without_a_card(monkey
             host._queue_turn_end(None)
             await drained()
             assert check.await_count == 0
+        if "wordless" in case:
+            # A breath or a laugh ends the same reply again without a caption.
+            host._turn_acted_through_tools = case == "wordless_acted"
+            host._queue_turn_end(None)
+            await drained()
+            assert check.await_count == 0
         if case == "new_input":
             host._user_turn_serial += 1
+        elif case == "swapped":
+            # A renewed session takes over as soon as her reply has ended.
+            host.session = None
+            await live.close()
+        elif case == "noise":
+            client._voice_handoff_input_sequence = client._voice_handoff_sent_input_sequence = 9
+            live.dialogue.timeline.sent(5000, 6000, 9, None)
+            assert not live.dialogue.committed_input_current()
         elif case == "speaking":
             await live.handle(caption("cancel", 500))
         finish.set()
@@ -299,7 +314,7 @@ async def test_reply_ending_while_choosing_is_checked_only_without_a_card(monkey
         assert check.await_count == checks
         cards = [c for c in host.websocket.send_json.await_args_list if c.args[0].get("question")]
         if not case.startswith("card_lost"):
-            assert len(cards) == int(case == "card")
+            assert len(cards) == int(case in ("card", "card_wordless"))
     finally:
         finish.set()
         connector.cancel()
