@@ -2620,6 +2620,10 @@ class NumericV2ArchiveStore:
 
         ``session`` keeps the leftovers of another story or performance that reused this id: they are
         not invalidated by this replacement, and their staged copy may still be the only cold copy.
+        A receipt whose staged copy is still the only copy of a confirmed version is kept as well:
+        the replacement publishes everything it can order before deleting, so what stays pending here
+        has a version field that cannot be ordered or verified, and deleting it would silently drop
+        the copy the player was already told was saved.
         """  # noqa: DOCSTRING_CJK
 
         normalized_session_id = str(session_id or "").strip()
@@ -2635,6 +2639,17 @@ class NumericV2ArchiveStore:
             if receipt is None or str(receipt.get("session_id") or "") != normalized_session_id:
                 continue
             if session is not None and not self._same_receipt_owner(receipt, session, normalized_session_id):
+                continue
+            if self.has_pending_public_archive(receipt):
+                # ``cleanup_receipts`` keeps this shape for the same reason: a written receipt queues
+                # no retraction, so its staged copy may be the only copy of a version the player was
+                # told was saved. The restart published every orderable receipt before replacing and
+                # aborted on failure, so a receipt still pending here has a version field that cannot
+                # be ordered or verified (review 5011672215).
+                logger.warning(
+                    "Numeric v2 重新开始保留版本无法排序的待发布暂存冷档: %s",
+                    str(receipt.get("receipt_id") or ""),
+                )
                 continue
             # The replacement session has no successor receipt to inherit these.
             self.queue_retractions(receipt)

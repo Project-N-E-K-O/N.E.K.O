@@ -11095,3 +11095,51 @@ def test_restart_ignores_a_pointer_to_another_storys_receipt(tmp_path, monkeypat
         assert restarted.status_code == 200, restarted.text
         assert store.has_staged_public_archive(str(foreign["receipt_id"])) is True
         assert store._public_archive_path(scope["session_id"]).is_file() is False
+
+
+def test_restart_keeps_a_confirmed_staged_copy_whose_version_cannot_be_ordered(tmp_path, monkeypatch):
+    """A written receipt with an unusable version must not lose its only cold copy on restart."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    scope = {"story_id": "numeric_v2_contract", "session_id": "corrupt_version_source"}
+    with _client(tmp_path, monkeypatch) as client:
+        assert client.post("/api/theater-numeric/session/start", json=scope).status_code == 200
+        ended = client.post("/api/theater-numeric/session/end", json={
+            **scope, "base_revision": 0, "base_lifecycle_revision": 0,
+        })
+        assert ended.status_code == 200, ended.text
+        own = store.load(ended.json()["end_receipt_id"])
+        assert own is not None
+        assert own["status"] != "written"
+        # A second receipt of this performance already confirmed, but with version fields that
+        # neither the publishing order nor the legacy backfill can use.
+        corrupt = dict(own)
+        corrupt["receipt_id"] = "theater_end_" + hashlib.sha1(b"corrupt-version").hexdigest()
+        corrupt["status"] = "written"
+        corrupt["revision"] = "?"
+        corrupt["archive_through_revision"] = None
+        store._write(store._receipt_path(corrupt["receipt_id"]), corrupt)
+        store._write(store._staged_archive_path(corrupt["receipt_id"]), {
+            "schema": "neko.theater.numeric.v2.public-archive",
+            "story_id": scope["story_id"],
+            "session_id": scope["session_id"],
+            "character_id": str(own["character_id"]),
+            "revision": "?",
+            "turns": [],
+        })
+        assert store.has_staged_public_archive(corrupt["receipt_id"]) is True
+
+        restarted = client.post("/api/theater-numeric/session/start", json={
+            "story_id": scope["story_id"],
+            "session_id": "corrupt_version_target",
+            "replace_existing": True,
+        })
+
+        # The replacement published every orderable receipt first; this one has no orderable
+        # version, and a written receipt queues no retraction, so its staged copy is the only cold
+        # copy of a performance the player was already told was saved.
+        assert restarted.status_code == 200, restarted.text
+        assert store.load(corrupt["receipt_id"]) is not None
+        assert store.has_staged_public_archive(corrupt["receipt_id"]) is True
+        # The replaced Session's own pointer receipt still has no consumers.
+        assert store.load(own["receipt_id"]) is None
