@@ -101,6 +101,28 @@ _CONTEXT_BYTES = 6144
 
 
 @dataclass(frozen=True)
+class CardProjection:
+    """One turn's card. Builders preview it until the first response or uncertain delivery."""
+
+    preview: Callable[[int], str]
+    consume: Callable[[], None]
+    cache_guard: Callable[[], Callable[[], bool] | None]
+
+    @staticmethod
+    def can_retry_refusal(exc: BaseException) -> bool:
+        """Only for a classified tool refusal before any chunk, never a timeout or 5xx."""
+        status = (getattr(exc, "status_code", None)
+                  or getattr(getattr(exc, "response", None), "status_code", None)
+                  or getattr(exc, "code", None))
+        return status in (400, 422)
+
+    def __call__(self, room: int) -> str:
+        text = self.preview(room)
+        self.consume()
+        return text
+
+
+@dataclass(frozen=True)
 class AdviceProjection:
     """Read the best complete local facts that fit the current request."""
 
@@ -110,10 +132,11 @@ class AdviceProjection:
         return self.project(_ADVICE_BYTES)
 
 
-def _advice_envelope(base: str, locale: str | None) -> tuple[str, str]:
+def _advice_envelope(base: str, locale: str | None, *, card_only: bool = False) -> tuple[str, str]:
     """Return the text around advice, keeping the original recall intact."""
     from config.prompts.prompts_sys import _loc, normalize_sys_prompt_locale
     from config.prompts.prompts_turn_context import (
+        TURN_CONTEXT_CARD_NOTE,
         TURN_CONTEXT_ROLE_HEADER,
         TURN_CONTEXT_TURN_BEGIN,
         TURN_CONTEXT_TURN_CLOSING,
@@ -130,12 +153,9 @@ def _advice_envelope(base: str, locale: str | None) -> tuple[str, str]:
             return opening + _loc(TURN_CONTEXT_ROLE_HEADER, lang) + "\n", "\n" + base[len(opening):]
 
     lang = normalize_sys_prompt_locale(locale)
-    before = "\n".join((
-        _loc(TURN_CONTEXT_TURN_BEGIN, lang),
-        _loc(TURN_CONTEXT_TURN_NOTE, lang),
-        _loc(TURN_CONTEXT_ROLE_HEADER, lang),
-        "",
-    ))
+    note = (_loc(TURN_CONTEXT_CARD_NOTE, lang) if card_only else
+            _loc(TURN_CONTEXT_TURN_NOTE, lang) + "\n" + _loc(TURN_CONTEXT_ROLE_HEADER, lang))
+    before = _loc(TURN_CONTEXT_TURN_BEGIN, lang) + "\n" + note + "\n"
     after = f"\n{_loc(TURN_CONTEXT_TURN_END, lang)}\n{_loc(TURN_CONTEXT_TURN_CLOSING, lang)}"
     return before, after + ("\n" + base if base else "")
 
@@ -162,6 +182,7 @@ class TurnContext:
     # Local projection, revalidated for each request and never committed to history.
     read_advice: Callable[[], str | None] | None = field(default=None, kw_only=True, repr=False)
     advice_locale: str | None = field(default=None, kw_only=True)
+    read_card: Callable[[int], str] | None = field(default=None, kw_only=True, repr=False)
 
     proposal: Any = field(default=None, kw_only=True, repr=False)
 
@@ -176,10 +197,10 @@ class TurnContext:
     def empty(self) -> bool:
         return (
             self.resident is None and self.ephemeral is None
-            and self.read_advice is None and not self.task_note
+            and self.read_advice is None and self.read_card is None and not self.task_note
         )
 
-    def _advice_layout(self) -> tuple[str, str, int]:
+    def _advice_layout(self, *, card_only: bool = False) -> tuple[str, str, int]:
         base = getattr(self.ephemeral, "content", "")
         resident = getattr(self.resident, "content", "")
         if not isinstance(base, str) or not isinstance(resident, str):
@@ -189,7 +210,7 @@ class TurnContext:
             used = base_size + len(resident.encode("utf-8"))
             if used >= _CONTEXT_BYTES:
                 return "", "", 0
-            before, after = _advice_envelope(base, self.advice_locale)
+            before, after = _advice_envelope(base, self.advice_locale, card_only=card_only)
             overhead = len((before + after).encode("utf-8")) - base_size
         except UnicodeEncodeError:
             return "", "", 0
@@ -216,19 +237,30 @@ class TurnContext:
     def _advised_ephemeral(self):
         """Keep recall and its receipts unchanged when advice expires or cannot fit."""
         read = self.read_advice
-        if read is None:
+        if read is None and self.read_card is None:
             return self.ephemeral
         try:
-            before, after, room = self._advice_layout()
-            if not room:
+            before, after, room = self._advice_layout(card_only=read is None)
+            advice = ""
+            if read is not None and room:
+                projected = read.project(room) if isinstance(read, AdviceProjection) else read()
+                if isinstance(projected, str) and projected.strip() and len(projected.encode("utf-8")) <= room:
+                    advice = projected
+                    if self.proposal is not None:
+                        advice = self.proposal.supplement(advice, available=room)
+                        if not isinstance(advice, str) or not advice.strip() or len(advice.encode("utf-8")) > room:
+                            return self.ephemeral
+            if self.read_card is not None:
+                if read is not None and not advice:
+                    before, after, room = self._advice_layout(card_only=True)
+                # Use only spare space. The reader consumes a delivered card
+                # once, even across retries or multiple requests for tools.
+                available = room - len(advice.encode("utf-8")) - bool(advice)
+                card = self.read_card(available)
+                if card and len(card.encode("utf-8")) <= available:
+                    advice = (advice + "\n" if advice else "") + card
+            if not advice:
                 return self.ephemeral
-            advice = read.project(room) if isinstance(read, AdviceProjection) else read()
-            if not isinstance(advice, str) or not advice.strip() or len(advice.encode("utf-8")) > room:
-                return self.ephemeral
-            if self.proposal is not None:
-                advice = self.proposal.supplement(advice, available=room)
-                if not isinstance(advice, str) or not advice.strip() or len(advice.encode("utf-8")) > room:
-                    return self.ephemeral
             metadata = dict(getattr(self.ephemeral, "metadata", None) or {})
             metadata[TURN_CONTEXT_MARK] = "ephemeral"
             return HumanMessage(content=before + advice + after, metadata=metadata)

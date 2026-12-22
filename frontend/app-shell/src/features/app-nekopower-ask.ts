@@ -1514,7 +1514,14 @@ export function init(): void {
                     : shown.line;
                 var lightLine = el('div', css({ overflowWrap: 'anywhere' }), lightPromptText);
                 lightLine.className = nk ? 'task-ask-line nkh-ask__q' : 'task-ask-line';
-                if (lightPromptText) lightLine.title = lightPromptText;
+                if (shown.shape === 'confirmation' && options.taskId.startsWith('role-action:')
+                        && options.question.category === 'tool_arguments') {
+                    // Keep all arguments readable without pushing approval buttons off the HUD.
+                    lightLine.tabIndex = 0;
+                    Object.assign(lightLine.style, {
+                        maxHeight: 'min(10rem, 30vh)', overflowY: 'auto', whiteSpace: 'pre-wrap', userSelect: 'text',
+                    });
+                } else if (lightPromptText) lightLine.title = lightPromptText;
                 box.appendChild(lightLine);
             }
             if (shown.cwd) {
