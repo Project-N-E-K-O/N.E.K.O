@@ -31,6 +31,7 @@ Matching rules, shared by every reader and writer:
 from __future__ import annotations
 
 import os
+import shutil
 import unicodedata
 from collections.abc import Callable, Iterable
 from datetime import datetime
@@ -213,13 +214,13 @@ def write_card_asset_beside_leftover(
     character_names: CharacterNames,
     write: Callable[[Path], object],
 ) -> Path:
-    """Move ``name``'s case-variant file to a backup name, ``write`` ``canonical`` and return it.
+    """Back up ``name``'s case-variant file, ``write`` ``canonical`` and return it.
 
     For importing a card: the character is new, so the variant is a leftover
     that nobody asked to replace. The backup keeps it, under the suffix the
-    character rename uses for conflicts. When the file cannot be moved nothing
-    is written; when ``write`` fails the leftover gets its name back. ``write``
-    must not leave a partial file behind.
+    character rename uses for conflicts. The leftover stays in place until the
+    new file exists, so neither a failure nor a crash leaves the character
+    without a readable file. ``write`` must replace the file atomically.
     """
     canonical = Path(canonical)
     current = resolve_card_asset_path(canonical, name, character_names)
@@ -228,13 +229,17 @@ def write_card_asset_beside_leftover(
         return canonical
     stamp = datetime.now().strftime("%Y%m%d%H%M%S%f")
     backup = current.with_name(f"{current.name}.conflict-{stamp}.bak")
-    current.rename(backup)
     try:
+        shutil.copy2(current, backup)
         write(canonical)
     except BaseException:
-        if not os.path.lexists(canonical):
-            backup.rename(current)
+        backup.unlink(missing_ok=True)
         raise
+    # On case-insensitive filesystems the write already replaced the leftover,
+    # whichever of the two spellings the entry ends up with.
+    entries = os.listdir(canonical.parent)
+    if canonical.name in entries and current.name in entries:
+        current.unlink()
     logger.info("leftover card face file kept as a backup: %s -> %s", current.name, backup.name)
     return canonical
 

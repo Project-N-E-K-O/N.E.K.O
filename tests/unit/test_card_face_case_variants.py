@@ -194,12 +194,11 @@ def test_delete_co_owner_check_survives_case_blind_path_equality(tmp_path, monke
 
 
 @pytest.mark.unit
-def test_set_aside_failure_leaves_the_leftover_alone(tmp_path, monkeypatch):
-    def refuse(*_args, **_kwargs):
-        raise PermissionError("locked")
+def test_failed_backup_stops_the_import_write(tmp_path, monkeypatch):
+    from utils import card_face_files
 
     (tmp_path / "YUI.png").write_bytes(b"leftover")
-    monkeypatch.setattr(Path, "rename", refuse)
+    monkeypatch.setattr(card_face_files.shutil, "copy2", MagicMock(side_effect=PermissionError("locked")))
     write = MagicMock()
     with pytest.raises(OSError):
         write_card_asset_beside_leftover(tmp_path / "Yui.png", "Yui", ["Yui"], write)
@@ -208,14 +207,19 @@ def test_set_aside_failure_leaves_the_leftover_alone(tmp_path, monkeypatch):
 
 
 @pytest.mark.unit
-def test_failed_import_write_puts_the_leftover_back(tmp_path):
-    (tmp_path / "YUI.png").write_bytes(b"leftover")
-    with pytest.raises(OSError):
-        write_card_asset_beside_leftover(
-            tmp_path / "Yui.png", "Yui", ["Yui"], MagicMock(side_effect=OSError("disk full")),
-        )
-    assert os.listdir(tmp_path) == ["YUI.png"]
-    assert (tmp_path / "YUI.png").read_bytes() == b"leftover"
+def test_leftover_stays_readable_until_the_import_write_is_done(tmp_path):
+    (tmp_path / "YUI.json").write_bytes(b"leftover")
+
+    def dying_write(path):
+        # What a process killed at this point leaves behind.
+        current = resolve_card_asset_path(path, "Yui", ["Yui"])
+        assert current.read_bytes() == b"leftover"
+        raise OSError("disk full")
+
+    with pytest.raises(OSError, match="disk full"):
+        write_card_asset_beside_leftover(tmp_path / "Yui.json", "Yui", ["Yui"], dying_write)
+    assert os.listdir(tmp_path) == ["YUI.json"]
+    assert (tmp_path / "YUI.json").read_bytes() == b"leftover"
 
 
 def _fs_ignores_case(directory: Path) -> bool:
@@ -844,7 +848,8 @@ def test_import_backs_up_case_variant_and_keeps_exact_face(stage, own_face):
         assert not list(faces.glob("*.png.conflict-*"))
     else:
         assert (faces / "Yui.png").read_bytes().startswith(b"\x89PNG")
-        assert "YUI.png" not in os.listdir(faces)
+        if not _fs_ignores_case(faces):
+            assert "YUI.png" not in os.listdir(faces)
         [face_backup] = faces.glob("YUI.png.conflict-*.bak")
         assert face_backup.read_bytes() == b"stale"
     [meta_backup] = faces.glob("YUI.json.conflict-*.bak")
