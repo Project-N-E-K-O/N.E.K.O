@@ -126,22 +126,27 @@ async def test_galgame_uses_recognition_model_without_temperature(monkeypatch):
     assert "刚才那件事你怎么看？" in captured["messages"][1].content
 
 
+_FREE_TEXT_URL = "https://www.lanlan.tech/text/v1"
+
+
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("protocol,model,provider_type,strict", [
-    ("free", "free-mini-model", "openai_compatible", True),
-    ("free", "free-mini-model", None, True),
-    ("free", "other-model", "openai_compatible", False),
-    ("", "free-mini-model", "openai_compatible", False),
-    ("anthropic", "custom-model", "anthropic", False),
-    ("free", "free-mini-model", "Anthropic", False),
-    ("free", "free-mini-model", "chatgpt", False),
+@pytest.mark.parametrize("protocol,model,provider_type,url,strict", [
+    ("free", "free-mini-model", "openai_compatible", _FREE_TEXT_URL, True),
+    ("free", "free-mini-model", None, "https://www.lanlan.app/text/v1/", True),
+    ("free", "free-mini-model", "openai_compatible", "http://localhost:8080/tok/text/v1", False),
+    ("free", "free-mini-model", "openai_compatible", "https://www.lanlan.tech/tok/text/v1", False),
+    ("free", "other-model", "openai_compatible", _FREE_TEXT_URL, False),
+    ("", "free-mini-model", "openai_compatible", _FREE_TEXT_URL, False),
+    ("anthropic", "custom-model", "anthropic", "https://example.test/v1", False),
+    ("free", "free-mini-model", "Anthropic", _FREE_TEXT_URL, False),
+    ("free", "free-mini-model", "chatgpt", _FREE_TEXT_URL, False),
 ])
 async def test_galgame_constrains_generation_only_on_verified_models(
-    monkeypatch, protocol, model, provider_type, strict,
+    monkeypatch, protocol, model, provider_type, url, strict,
 ):
     config = FakeConfigManager({
-        "model": model, "base_url": "https://example.test/v1", "api_protocol": protocol,
+        "model": model, "base_url": url, "api_protocol": protocol,
         "provider_type": provider_type,
     })
     calls = []
@@ -416,8 +421,10 @@ async def test_galgame_duplicate_labeled_entry_does_not_leak_to_other_labels(mon
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_galgame_partial_options_filled_from_fallback(monkeypatch):
+async def test_galgame_partial_options_filled_from_fallback(monkeypatch, capsys):
     """Model returned only A and B — C must be filled from fallback, not the whole batch discarded."""
+    monkeypatch.setenv("NEKO_DEBUG_GALGAME", "1")
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
     config_manager = FakeConfigManager(
         {
             "model": "local-summary",
@@ -464,12 +471,13 @@ async def test_galgame_partial_options_filled_from_fallback(monkeypatch):
     assert data["missing_labels"] == ["C"]
     fb = get_galgame_fallback_options("zh")
     assert _option_texts(data) == ["先确认你刚才说的重点。", "我在这里陪你慢慢说。", fb[2]]
+    assert "我在这里陪你慢慢说。" not in capsys.readouterr().out
 
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("debug", [False, True])
-async def test_galgame_unparseable_output_returns_fallback(monkeypatch, caplog, capsys, debug):
+@pytest.mark.parametrize("debug,terminal", [(False, True), (True, False), (True, True)])
+async def test_galgame_unparseable_output_returns_fallback(monkeypatch, caplog, capsys, debug, terminal):
     """Garbage output → full fallback. Logs must carry metadata only,
     never the raw model text (privacy: the raw output is generated from
     recent chat context)."""
@@ -481,6 +489,7 @@ async def test_galgame_unparseable_output_returns_fallback(monkeypatch, caplog, 
         }
     )
 
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: terminal)
     if debug:
         monkeypatch.setenv("NEKO_DEBUG_GALGAME", "1")
     else:
@@ -544,7 +553,7 @@ async def test_galgame_unparseable_output_returns_fallback(monkeypatch, caplog, 
     assert "parse_error=" in joined
     assert all("测试回复" not in record.getMessage() for record in caplog.records)
     console = capsys.readouterr().out
-    if debug:
+    if debug and terminal:
         assert repr(raw_content) in console
         assert "missing=A,B,C" in console
     else:

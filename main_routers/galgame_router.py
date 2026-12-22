@@ -31,6 +31,7 @@ import asyncio
 import json
 import os
 import re
+import sys
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -50,6 +51,7 @@ from config.prompts.prompts_galgame import (
 from config.prompts.prompts_sys import _loc
 from config.providers import normalize_api_dialect
 from utils.file_utils import robust_json_loads
+from utils.free_route import is_direct_free_text_route
 from utils.language_utils import detect_prompt_language
 from utils.llm_client import HumanMessage, SystemMessage, create_chat_llm_async
 from utils.logger_config import get_module_logger
@@ -68,7 +70,6 @@ GALGAME_OPTION_TIMEOUT_SECONDS = 10.0
 
 # Both regional free recognition endpoints accepted this schema. Other models
 # and custom endpoints get the same prompt without additional API parameters.
-_STRICT_SCHEMA_MODELS = {("free", DEFAULT_ASSIST_API_PROFILES["free"]["RECOGNITION_MODEL"])}
 _OPTION_RESPONSE_FORMAT = {
     "type": "json_schema",
     "json_schema": {
@@ -164,6 +165,10 @@ def _print_galgame_output(content: str, cleaned: str, missing: list[str]) -> Non
     if os.environ.get('NEKO_DEBUG_GALGAME') != '1':
         return
     try:
+        # Redirected stdout can persist in container or launcher logs.
+        console = sys.stdout
+        if console is None or not getattr(console, 'isatty', lambda: False)():
+            return
         # robust_json_loads reports positions after its repairs. Diagnose the
         # untouched JSON candidate so the offset matches the displayed text.
         try:
@@ -172,7 +177,10 @@ def _print_galgame_output(content: str, cleaned: str, missing: list[str]) -> Non
         except json.JSONDecodeError as exc:
             diagnosis = f'{exc.msg} (line {exc.lineno}, column {exc.colno}, offset {exc.pos})'
         candidate = f' cleaned={cleaned!r}' if cleaned != content else ''
-        print(f'[GalGame raw] missing={",".join(missing)} {diagnosis} content={content!r}{candidate}', flush=True)
+        print(
+            f'[GalGame raw] missing={",".join(missing)} {diagnosis} content={content!r}{candidate}',
+            file=console, flush=True,
+        )
     except (OSError, ValueError, RecursionError):
         pass  # A closed console or malformed output must not affect the response.
 
@@ -369,7 +377,11 @@ async def generate_galgame_options(request: Request):
     invoke_kwargs = {}
     dialect = normalize_api_dialect(model_config.get("api_protocol"))
     provider_type = (model_config.get("provider_type") or "openai_compatible").strip().lower()
-    if provider_type == "openai_compatible" and (dialect, model) in _STRICT_SCHEMA_MODELS:
+    if (
+        provider_type == "openai_compatible"
+        and model == DEFAULT_ASSIST_API_PROFILES["free"]["RECOGNITION_MODEL"]
+        and is_direct_free_text_route(dialect == "free", base_url)
+    ):
         invoke_kwargs["response_format"] = _OPTION_RESPONSE_FORMAT
 
     set_call_type("galgame_options")
