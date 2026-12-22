@@ -1548,7 +1548,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
     registerVoiceBtn.className = 'btn sm row-action-btn voice-register-action nk-btn nk-btn--secondary';
     registerVoiceBtn.disabled = !!isNew;
     const registerVoiceText = (window.t && typeof window.t === 'function')
-        ? '<img src="/static/icons/sound.png" alt="" class="sound-icon"> <span data-i18n="character.registerNewVoice">' + window.t('character.registerNewVoice') + '</span>'
+        ? '<img src="/static/icons/sound.png" alt="" class="sound-icon"> <span data-i18n="character.registerNewVoice">' + window.t('character.registerNewVoice', '注册音色') + '</span>'
         : '<img src="/static/icons/sound.png" alt="" class="sound-icon"> 注册音色';
     registerVoiceBtn.innerHTML = registerVoiceText;
     registerVoiceBtn.addEventListener('click', async function () {

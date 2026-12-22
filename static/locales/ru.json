@@ -2321,7 +2321,7 @@
         "modelSavedPositionFailed": "Настройки модели сохранены, но позицию не удалось сохранить!",
         "positionSaveFailedSuffix": "позицию сохранить не удалось",
         "saveFailedGeneral": "Ошибка сохранения!",
-        "uploadSuccess": "Успешно: {{message}}",
+        "modelUploaded": "Модель {{name}} успешно загружена",
         "uploadFailed": "Ошибка: {{error}}",
         "uploadError": "Ошибка загрузки: {{error}}",
         "uploadingMotion": "Загрузка файла анимации...",
@@ -2352,7 +2352,6 @@
         "vrmModelLoaded": "Модель VRM {{model}} загружена успешно",
         "vrmModelLoadFailed": "Не удалось загрузить модель VRM: {{error}}. Вы можете сохранить настройки модели.",
         "uploadingVRMModel": "Загрузка модели VRM...",
-        "uploadVRMSuccess": "Успешно: {{message}}",
         "uploadVRMFailed": "Ошибка: {{error}}",
         "uploadVRMError": "Ошибка загрузки: {{error}}",
         "waitingVRMLoader": "Инициализация менеджера VRM...",
@@ -6094,6 +6093,50 @@
         }
     },
     "modelManager": {
+        "initErrorStatus": "Ошибка инициализации: {{error}}",
+        "asyncErrorStatus": "Фоновая ошибка: {{error}}",
+        "initFailedStatus": "Не удалось выполнить инициализацию: {{error}}",
+        "live2dManagerMissing": "Не удалось загрузить менеджер Live2D. Обновите страницу и попробуйте снова",
+        "sceneIncomplete": "3D-сцена не готова. Обновите страницу и попробуйте снова",
+        "requestFailed": "Запрос не выполнен (HTTP {{status}})",
+        "requestTimedOut": "Время ожидания истекло. Проверьте, работает ли серверная часть",
+        "fileError": {
+            "no_file": "Файл не выбран",
+            "invalid_name": "«{{name}}» — недопустимое имя файла или модели",
+            "invalid_path": "Недопустимый путь к файлу",
+            "invalid_upload_path": "Недопустимый путь загруженного файла: {{file}}",
+            "wrong_format": "Файл должен быть в формате {{formats}}",
+            "already_exists": "{{name}} уже существует. Сначала удалите или переименуйте",
+            "unreachable_name_taken": "{{name}} совпадает по имени с недоступным элементом {{entry}} в папке VRM (возможно, это ссылка на место без прав доступа или за пределами папки). Удалите этот элемент из папки вручную и загрузите файл снова",
+            "too_large": "Файл слишком большой. Максимум {{max_mb}} МБ",
+            "package_too_large": "Пакет модели слишком большой. Максимум {{max_mb}} МБ",
+            "folder_unavailable": "Не удалось создать или открыть папку для моделей",
+            "save_failed": "Не удалось сохранить файл: {{detail}}",
+            "invalid_json": "Файл не содержит корректный JSON",
+            "model_missing": "Модель не найдена",
+            "config_missing": "Файл {{formats}} не найден",
+            "multiple_models": "В загрузке несколько файлов {{formats}}. Оставьте только один",
+            "needs_folder": "Файлы модели должны лежать в отдельной папке",
+            "invalid_zip": "ZIP-файл недопустим или повреждён",
+            "zip_too_many_files": "Файлов в ZIP: {{files}}. Максимум: {{max_files}}",
+            "zip_too_large": "После распаковки ZIP занимает {{size_mb}} МБ. Максимум {{max_mb}} МБ",
+            "no_model_in_zip": "В ZIP нет модели .pmx или .pmd",
+            "reserved_name": "«{{name}}» — зарезервированное имя, его нельзя использовать для папки модели",
+            "builtin_protected": "Удалить можно только импортированные модели. Встроенные удалить нельзя",
+            "folder_has_model": "В этой папке есть файлы модели, поэтому её нельзя удалить целиком. Выберите в списке саму модель и удалите её",
+            "protected_folder": "Модель {{name}} находится в папке, защищённой Windows, и не может быть удалена автоматически. Удалите её в Проводнике: {{folder}}",
+            "delete_failed": "Не удалось удалить. Папка осталась на месте: {{folder}}",
+            "pngtuber_wrong_type": "В model.json поле model_type должно быть pngtuber",
+            "pngtuber_idle_missing": "У модели PNGTuber нет изображения покоя (idle_image)",
+            "pngtuber_image_path_invalid": "Недопустимый путь в {{field}}: {{file}}",
+            "pngtuber_image_format": "Формат изображения в {{field}} не поддерживается: {{file}}",
+            "pngtuber_image_missing": "Файл, указанный в {{field}}, не найден: {{file}}",
+            "pngtuber_multiple_saves": "Найдено несколько файлов PNGTuber Plus .save, и непонятно, какой импортировать. Оставьте один или положите нужный в корневую папку под именем {{expected}}. Найденные файлы: {{files}}",
+            "pngtuber_remix_failed": "Модель PNGTubeRemix распознана, но преобразовать её не удалось: {{detail}}",
+            "pngtuber_veadotube_unsupported": "Модель veadotube распознана, но эта версия формата пока не поддерживается",
+            "pngtuber_images_only": "Найдены только изображения, без model.json и файла проекта PNGTuber. Импортируйте по двум изображениям или добавьте настройки покоя и речи",
+            "pngtuber_project_missing": "В корне папки нет model.json, и нет файла проекта .save, .pngRemix, .veadomini или .veado"
+        },
         "vrmLoadingDependencies": "[VRM] Начало загрузки зависимых модулей",
         "broadcastChannelInitialized": "[CrossPageComm] BroadcastChannel model_manager инициализирован",
         "broadcastChannelUnavailable": "[CrossPageComm] BroadcastChannel недоступен, будет использован запасной вариант через localStorage",
@@ -7510,6 +7553,7 @@
         "unlocked": "Достижение разблокировано: {{description}}"
     },
     "cardExport": {
+        "defaultCardFaceUploadTimeout": "Время загрузки обложки по умолчанию истекло. Попробуйте позже",
         "title": "Создание обложки карточки",
         "loadingModel": "Модель загружается. Сохранить или закрыть можно после завершения загрузки.",
         "selectCharacter": "Выбрать персонажа",
@@ -8844,6 +8888,10 @@
         }
     },
     "visit": {
+        "catWorld": {
+            "questionBlock": "Общий блок с вопросом",
+            "yarnBall": "Общий клубок"
+        },
         "catScene": {
             "title": "Кошачий визит",
             "active": "В гостях",
@@ -9680,6 +9728,18 @@
             },
             "petAway": "Сейчас её нет на рабочем столе; эти настройки можно будет менять, когда она вернётся",
             "petAwaySome": "Сейчас её нет на рабочем столе; остальные настройки можно будет менять, когда она вернётся"
+        }
+    },
+    "forgeDrop": {
+        "ticketLabel": "Билет ковки {{rarity}}. {{reason}}. Всего билетов: {{count}}",
+        "reason": {
+            "careerFirst": "Ваш самый первый билет ковки",
+            "emotion_combo": "Она сейчас очень рада",
+            "5rounds": "Вы долго с ней болтали",
+            "idle": "Она всё ждала вашего возвращения",
+            "minigame": "Вы сыграли с ней в мини-игру",
+            "like_daily": "Ежедневная награда за лайки",
+            "other": "Маленькая удача"
         }
     }
 }

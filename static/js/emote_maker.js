@@ -8884,7 +8884,11 @@
             });
             const payload = await response.json().catch(() => ({}));
             if (!response.ok || !payload.success) {
-                const reason = payload.error || payload.detail || '';
+                // 后端的 error 是中文原文，带 error_code 的按代码取译文
+                const code = String(payload.error_code || '');
+                const key = code.startsWith('model_file_') ? `modelManager.fileError.${code.slice('model_file_'.length)}` : '';
+                const translated = key && window.t ? window.t(key, payload.error_params || {}) : '';
+                const reason = (translated && translated !== key ? translated : payload.error) || payload.detail || '';
                 showToast(reason
                     ? `${t('emoteMaker.packImportFailed')}：${reason}`
                     : t('emoteMaker.packImportFailed'));
