@@ -3863,7 +3863,6 @@ Live2DManager.prototype._savePositionAfterInteraction = async function (options 
 
     const modelPath = this._lastLoadedModelPath;
     const model = this.currentModel;
-    const pendingWheel = this._live2DPendingWheelSave;
     const position = options.positionSnapshot || { x: this.currentModel.x, y: this.currentModel.y };
     const scale = options.scaleSnapshot || { x: model.scale.x, y: model.scale.y };
 
@@ -3874,12 +3873,14 @@ Live2DManager.prototype._savePositionAfterInteraction = async function (options 
         return;
     }
 
-    // 吸附或贴边后，补存也应使用最终位置。与本次查询共享快照，使真实 resize 能同步调整它。
-    if (pendingWheel?.model === model && !pendingWheel.saving && !options.positionSnapshot &&
-        !this._pendingDisplaySwitch && pendingWheel.screenOrigin === this._live2DModelCoordinateScreenOrigin) {
-        pendingWheel.position = position;
-        pendingWheel.scale = scale;
+    // 吸附或贴边后用新的落点补存。旧查询仍持有自己的快照，不能覆盖或清除新落点。
+    const snapshot = { model, position, scale, screenOrigin: this._live2DModelCoordinateScreenOrigin };
+    const wheel = this._live2DPendingWheelSave;
+    if (wheel?.model === model && !wheel.saving && !options.positionSnapshot &&
+        !this._pendingDisplaySwitch && wheel.screenOrigin === snapshot.screenOrigin) {
+        this._live2DPendingWheelSave = snapshot;
     }
+    const pendingWheel = this._live2DPendingWheelSave;
 
     // 显示器查询可能逆序返回。只有更新的快照实际入队后，才丢弃迟到的旧快照。
     const saveSequence = (this._live2DPositionSaveSequence || 0) + 1;
@@ -3887,6 +3888,8 @@ Live2DManager.prototype._savePositionAfterInteraction = async function (options 
     // 获取当前窗口所在显示器的信息（用于多屏幕位置恢复）
     let displayInfo = null;
     if (window.electronScreen && window.electronScreen.getCurrentDisplay) {
+        const lookups = this._live2DPositionLookups ??= new Set();
+        lookups.add(snapshot);
         try {
             const currentDisplay = await window.electronScreen.getCurrentDisplay();
             console.debug('currentDisplay', currentDisplay);
@@ -3916,6 +3919,8 @@ Live2DManager.prototype._savePositionAfterInteraction = async function (options 
             }
         } catch (error) {
             console.warn('获取显示器信息失败:', error);
+        } finally {
+            lookups.delete(snapshot);
         }
     }
     if (!isCurrentSettlement() || this.currentModel !== model || this._lastLoadedModelPath !== modelPath ||
@@ -3975,7 +3980,7 @@ function flushLive2DWheelSave(manager, model) {
     if (!isCurrentSettlement()) return;
     pending.saving = true;
     void manager._savePositionAfterInteraction({
-        positionSnapshot: pending.position, scaleSnapshot: pending.scale, isCurrentSettlement
+        positionSnapshot: { ...pending.position }, scaleSnapshot: { ...pending.scale }, isCurrentSettlement
     });
 }
 
@@ -4392,7 +4397,8 @@ Live2DManager.prototype.cleanupEventListeners = function () {
         this._savePositionDebounceTimer = null;
     }
 
-    // 清理缩放后吸附检测定时器
+    // 清理待保存的位置和缩放后吸附检测定时器
+    this._live2DPositionLookups?.clear();
     this._live2DPendingWheelSave = null;
     if (this._snapCheckTimer) {
         clearTimeout(this._snapCheckTimer);

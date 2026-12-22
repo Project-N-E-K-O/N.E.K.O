@@ -552,9 +552,12 @@ class Live2DManager {
                         const areaRatio = Math.sqrt(wRatio * hRatio);
                         this.currentModel.scale.x *= areaRatio;
                         this.currentModel.scale.y *= areaRatio;
-                        // 只在模型也缩放时调整滚轮快照。后续手势可能已移动模型，不能直接抄当前位置。
-                        const pending = this._live2DPendingWheelSave;
-                        if (pending?.model === this.currentModel && pending.screenOrigin === this._live2DModelCoordinateScreenOrigin) {
+                        // 每个显示器查询保留自己的落点。滚轮补存可能引用其中一份，只换算一次。
+                        const snapshots = new Set(this._live2DPositionLookups);
+                        if (this._live2DPendingWheelSave) snapshots.add(this._live2DPendingWheelSave);
+                        for (const pending of snapshots) {
+                            if (pending.model !== this.currentModel ||
+                                pending.screenOrigin !== this._live2DModelCoordinateScreenOrigin) continue;
                             pending.position.x *= wRatio;
                             pending.position.y *= hRatio;
                             pending.scale.x *= areaRatio;
@@ -1362,8 +1365,21 @@ class Live2DManager {
                 };
             }
 
-            // 拖动、复位和手动保存按模型路径共用队列。入队时固定参数，避免等待期间被修改。
+            // 参数编辑器需要直接提交并等待服务端确认，再通知主页重载。
             const body = JSON.stringify(preferences);
+            const post = async (signal) => {
+                const response = await fetch('/api/config/preferences', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body,
+                    signal
+                });
+                const result = await response.json();
+                return result.success;
+            };
+            if (preferences.parameters) return await post();
+
+            // 只有位置保存（拖动、复位、手动保存）按模型路径排队。
             const writes = this._live2DPositionWrites ??= new Map();
             const send = async () => {
                 if (window.isViewerMode) return false;
@@ -1371,14 +1387,7 @@ class Live2DManager {
                 const controller = new AbortController();
                 const timeoutId = setTimeout(() => controller.abort(), 5000);
                 try {
-                    const response = await fetch('/api/config/preferences', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body,
-                        signal: controller.signal
-                    });
-                    const result = await response.json();
-                    return result.success;
+                    return await post(controller.signal);
                 } finally {
                     clearTimeout(timeoutId);
                 }

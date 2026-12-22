@@ -1313,7 +1313,7 @@ test('reset invalidates a delayed display lookup for the pre-reset position', as
     assert.deepEqual(positions, [500]);
 });
 
-test('manual preference saves retain the queued parameters without blocking a different model', async () => {
+test('manual position saves retain the queued position without blocking a different model', async () => {
     const writes = [];
     let finishFirst;
     const { manager } = createPositionSaveHarness(async (_, request) => {
@@ -1323,11 +1323,8 @@ test('manual preference saves retain the queued parameters without blocking a di
     });
     await manager._savePositionAfterInteraction();
     const position = { x: 700, y: 480 };
-    const parameters = { ParamAngleX: 10 };
-    const manual = manager.saveUserPreferences(manager._lastLoadedModelPath, position,
-        manager.currentModel.scale, parameters, null, null, 'replace');
+    const manual = manager.saveUserPreferences(manager._lastLoadedModelPath, position, manager.currentModel.scale);
     position.x = 123;
-    parameters.ParamAngleX = 99;
     const other = manager.saveUserPreferences('other.model3.json', position, manager.currentModel.scale);
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(writes.map(w => w.model_path), ['peek.model3.json', 'other.model3.json']);
@@ -1335,8 +1332,50 @@ test('manual preference saves retain the queued parameters without blocking a di
     assert.equal(await other, true);
     assert.equal(await manual, true);
     assert.equal(writes[2].position.x, 700);
-    assert.deepEqual(writes[2].parameters, { ParamAngleX: 10 });
-    assert.equal(writes[2].parameters_mode, 'replace');
+});
+
+test('parameter drafts submit immediately across editors even when an earlier response is delayed', async () => {
+    const writes = [];
+    let finishFirst;
+    const fetch = async (_, request) => {
+        const draft = JSON.parse(request.body);
+        writes.push(draft.parameters.ParamAngleX);
+        assert.equal(draft.parameters_mode, 'replace');
+        if (writes.length === 1) await new Promise(resolve => { finishFirst = resolve; });
+        return { json: async () => ({ success: true }) };
+    };
+    const firstEditor = createPositionSaveHarness(fetch).manager;
+    const secondEditor = createPositionSaveHarness(fetch).manager;
+    const save = (editor, x) => editor.saveUserPreferences(editor._lastLoadedModelPath,
+        { x: 700, y: 480 }, editor.currentModel.scale, { ParamAngleX: x }, null, null, 'replace');
+    const first = save(firstEditor, 1);
+    await new Promise(resolve => setImmediate(resolve));
+    const second = save(firstEditor, 2);
+    const latest = save(secondEditor, 3);
+    await latest;
+    finishFirst();
+    assert.deepEqual(await Promise.all([first, second]), [true, true]);
+    assert.deepEqual(writes, [1, 2, 3]);
+});
+
+test('parameter replacement waits for a slow success without the position timeout', async () => {
+    let finish;
+    const timers = new Set();
+    const { manager } = createPositionSaveHarness(async (_, request) => ({
+        json: () => new Promise((resolve, reject) => {
+            request.signal?.addEventListener('abort', () => reject(request.signal.reason));
+            finish = () => resolve({ success: true });
+        })
+    }), {
+        setTimeout(fn) { timers.add(fn); return fn; },
+        clearTimeout(fn) { timers.delete(fn); }
+    });
+    const saving = manager.saveUserPreferences(manager._lastLoadedModelPath,
+        { x: 700, y: 480 }, manager.currentModel.scale, {}, null, null, 'replace');
+    await new Promise(resolve => setImmediate(resolve));
+    for (const expire of timers) expire();
+    finish();
+    assert.equal(await saving, true);
 });
 
 test('reset retires a wheel snapshot before a cancelled drag can flush it', async () => {
@@ -3528,37 +3567,66 @@ async function createPeekResizeHarness() {
     return { window, manager, clears };
 }
 
-for (const phase of ['debounce', 'display lookup', 'handoff']) {
-    test(`a real resize during wheel ${phase} keeps saved coordinates and scale in the resized viewport`, async () => {
-        const { window, manager } = await createPeekResizeHarness();
-        const interaction = createHarness({ timers: { setTimeout: fn => fn, clearTimeout() {} } });
-        const { _debouncedSnapCheck, _savePositionAfterInteraction } = interaction.Live2DManager.prototype;
-        manager._savePositionAfterInteraction = _savePositionAfterInteraction;
-        manager._checkAndPerformSnap = async () => false;
-        manager._lastLoadedModelPath = 'peek.model3.json';
-        const model = manager.currentModel;
-        manager.pixi_app.renderer.resize(1200, 900);
-        model.x = 600;
-        model.y = 360;
-        model.scale.x = model.scale.y = 1.08;
-        const saves = [];
-        manager.saveUserPreferences = async (_, position, scale, params, display, viewport) => {
-            saves.push([position.x, position.y, scale.x, scale.y, viewport.width, viewport.height]);
-            return true;
-        };
-        let finish;
-        const lookup = new Promise(resolve => { finish = resolve; });
-        interaction.window.electronScreen = { getCurrentDisplay: () => lookup };
-        _debouncedSnapCheck.call(manager);
-        if (phase === 'display lookup') void manager._snapCheckTimer();
-        if (phase === 'handoff') interaction.flushLive2DWheelSave(manager, model);
-        await new Promise(resolve => setImmediate(resolve));
+async function createResizeSaveHarness() {
+    const { window, manager } = await createPeekResizeHarness();
+    const interaction = createHarness({ timers: { setTimeout: fn => fn, clearTimeout() {} } });
+    manager._debouncedSnapCheck = interaction.Live2DManager.prototype._debouncedSnapCheck;
+    manager._savePositionAfterInteraction = interaction.Live2DManager.prototype._savePositionAfterInteraction;
+    manager._checkAndPerformSnap = async () => false;
+    manager._lastLoadedModelPath = 'peek.model3.json';
+    const model = manager.currentModel;
+    manager.pixi_app.renderer.resize(1200, 900);
+    model.x = 600;
+    model.y = 360;
+    model.scale.x = model.scale.y = 1.08;
+    const lookups = [];
+    interaction.window.electronScreen = { getCurrentDisplay: () => new Promise(resolve => lookups.push(resolve)) };
+    const saves = [];
+    manager.saveUserPreferences = async (_, position, scale, params, display, viewport) => {
+        saves.push([position.x, position.y, scale.x, scale.y, viewport.width, viewport.height]);
+        return true;
+    };
+    const resize = () => {
         window.innerWidth = 1000;
         window.innerHeight = 750;
         manager._screenChangeHandler();
+    };
+    const handoff = () => interaction.flushLive2DWheelSave(manager, model);
+    return { manager, model, lookups, saves, resize, handoff };
+}
+
+for (const wheel of [true, false]) {
+    test(`overlapping display lookups resize each position independently (wheel: ${wheel})`, async () => {
+        const { manager, model, lookups, saves, resize } = await createResizeSaveHarness();
+        if (wheel) manager._debouncedSnapCheck();
+        const first = manager._savePositionAfterInteraction();
+        model.x = 840;
+        model.scale.x = model.scale.y = 1.2;
+        let current = true;
+        const second = manager._savePositionAfterInteraction({ isCurrentSettlement: () => current });
+        resize();
+        lookups[0](null);
+        await first;
+        current = false;
+        lookups[1](null);
+        await second;
+        assert.equal(manager._live2DPositionLookups.size, 0);
+        const expectedScale = 1.08 * (1000 / 1200);
+        assert.deepEqual(saves, [[500, 300, expectedScale, expectedScale, 1000, 750]]);
+    });
+}
+
+for (const phase of ['debounce', 'display lookup', 'handoff']) {
+    test(`a real resize during wheel ${phase} keeps saved coordinates and scale in the resized viewport`, async () => {
+        const { manager, model, lookups, saves, resize, handoff } = await createResizeSaveHarness();
+        manager._debouncedSnapCheck();
+        if (phase === 'display lookup') void manager._snapCheckTimer();
+        if (phase === 'handoff') handoff();
+        await new Promise(resolve => setImmediate(resolve));
+        resize();
         assert.deepEqual([model.x, model.y], [500, 300]);
-        if (phase === 'debounce') interaction.flushLive2DWheelSave(manager, model);
-        finish(null);
+        if (phase === 'debounce') handoff();
+        lookups[0](null);
         await new Promise(resolve => setImmediate(resolve));
         assert.deepEqual(saves, [[500, 300, model.scale.x, model.scale.y, 1000, 750]]);
         assertClose(model.scale.x, 0.9, 'resized scale');
