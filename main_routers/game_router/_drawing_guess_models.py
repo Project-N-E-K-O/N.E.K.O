@@ -273,9 +273,16 @@ def _build_drawing_guess_chat_prompts(
 def _persona_scope(name: str):
     """Capture the existing game role before the first await, without starting one."""
     from main_logic.role_runtime.settings import enabled
-    from main_routers.shared_state import get_session_manager
+    from main_routers import shared_state
 
-    manager = get_session_manager().get(name) if enabled() else None
+    def lookup():
+        try:
+            sessions = shared_state.get_session_manager()
+        except shared_state.SharedStateNotInitialized:
+            return None
+        return sessions.get(name)
+
+    manager = lookup() if enabled() else None
     owner = getattr(manager, "_role_runtime", None)
     if owner is None:
         return None, lambda: True
@@ -283,7 +290,7 @@ def _persona_scope(name: str):
 
     def current():
         return (
-            get_session_manager().get(name) is manager
+            lookup() is manager
             and owner.current()
             and owner.reload_generation == generation
         )

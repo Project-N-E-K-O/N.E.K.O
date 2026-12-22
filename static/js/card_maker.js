@@ -1946,6 +1946,7 @@
         importItem.innerHTML = '<svg class="nk-icon nk-icon--sm sticker-import-icon" data-nk-icon="plus" aria-hidden="true"></svg>';
         if (window.NekoIcons) window.NekoIcons.hydrate(importItem);
         importItem.title = t('cardExport.importSticker', '导入自定义贴纸');
+        importItem.setAttribute('data-i18n-title', 'cardExport.importSticker');
         importItem.addEventListener('click', () => importCustomSticker());
         grid.appendChild(importItem);
 
@@ -2005,6 +2006,9 @@
             const label = t('cardExport.switchStickerVariant', '切换形态');
             switchBtn.title = label;
             switchBtn.setAttribute('aria-label', label);
+            // 贴纸格常比语言包先画好，切语言时也不重画：交给 updatePageTexts 重译
+            switchBtn.setAttribute('data-i18n-title', 'cardExport.switchStickerVariant');
+            switchBtn.setAttribute('data-i18n-aria', 'cardExport.switchStickerVariant');
             switchBtn.addEventListener('click', (event) => {
                 event.preventDefault();
                 event.stopPropagation();

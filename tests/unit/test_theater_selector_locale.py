@@ -34,6 +34,7 @@ class FakeElement {
   set textContent(value) { this._text = String(value); this.children = []; }
   setAttribute(name, value) { this.attributes[name] = String(value); }
   getAttribute(name) { return this.attributes[name]; }
+  removeAttribute(name) { delete this.attributes[name]; }
   append(...nodes) { this.children.push(...nodes); }
   appendChild(node) { this.children.push(node); return node; }
   addEventListener(name, fn) { this.listeners[name] = fn; }
@@ -110,6 +111,29 @@ def test_selector_rerenders_script_texts_on_localechange():
     if node is None:
         pytest.skip("node is not installed")
     result = run_node_stdin(node, SCRIPT, cwd=str(ROOT), capture_output=True, check=False, timeout=10)
+    assert result.returncode == 0, f"Node regression failed:\n{result.stdout}\n{result.stderr}"
+    assert result.stdout == "ok", "async scenario did not complete"
+
+
+def test_failed_story_list_feedback_can_be_retranslated():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    # 语言包没到时只能先写中文，之后由 updatePageTexts 按 data-i18n 重译；清空后不许留键，否则会把字写回来。
+    script = SCRIPT.split("async function run() {")[0] + r"""
+async function run() {
+  docListeners.DOMContentLoaded();
+  const index = requests.findIndex(r => /\/stories$/.test(r.url));
+  requests.splice(index, 1)[0].resolve({ status: 500, ok: false, json: async () => ({}) });
+  await tick(); await tick(); await tick();
+  const feedback = element('#theater-inline-feedback');
+  assert.equal(feedback.hidden, false);
+  assert.match(feedback.textContent, /剧本列表加载失败/);
+  assert.equal(feedback.getAttribute('data-i18n'), 'theater.storyListFailed');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    result = run_node_stdin(node, script, cwd=str(ROOT), capture_output=True, check=False, timeout=10)
     assert result.returncode == 0, f"Node regression failed:\n{result.stdout}\n{result.stderr}"
     assert result.stdout == "ok", "async scenario did not complete"
 
@@ -2367,7 +2391,7 @@ _CAST_CONFLICT_IMPORT_LIST_FAILURE_RELEASES_OLD_SESSION_LOADING_SCENARIO = r"""a
     '新绑定列表读取失败后不得残留旧进度读取的加载态');
   const feedback = element('#theater-inline-feedback');
   assert.equal(feedback.hidden, false, '导入成功但列表刷新失败时应显示错误反馈');
-  assert.match(feedback.textContent, /导入成功/, 'POST 已成功时应告诉玩家剧本已经导入');
+  assert.match(feedback.textContent, /剧本已导入/, 'POST 已成功时应告诉玩家剧本已经导入');
   assert.doesNotMatch(feedback.textContent, /格式未通过/, '列表刷新失败不得误报剧本格式无效');
   const retry = element('#theater-cast-retry-btn');
   assert.equal(retry.hidden, false, '新绑定列表读取失败后应保留列表重试入口');
@@ -3059,8 +3083,8 @@ _IMPORT_LIST_FAILURE_OFFERS_LIST_RETRY_WITH_READY_BINDING_SCENARIO = r"""async f
   assert.equal(retry.hidden, false, '导入成功但列表刷新失败时，即使绑定仍就绪也应显示列表重试入口');
   assert.equal(retry.disabled, false, '列表重试入口应可点击');
   assert.equal(element('#theater-cast-error').hidden, false, '列表重试入口应同时显示列表错误');
-  assert.match(element('#theater-inline-feedback').textContent, /导入成功/, '应告知玩家导入已成功');
-  assert.match(element('#theater-inline-feedback').textContent, /请重试/, '应告知玩家可重试列表读取');
+  assert.match(element('#theater-inline-feedback').textContent, /剧本已导入/, '应告知玩家导入已成功');
+  assert.match(element('#theater-inline-feedback').textContent, /列表刷新失败/, '应告知玩家列表刷新失败、可重新加载');
 
   retry.listeners.click.call(retry);
   const retriedList = await waitFor(/\/stories\?character_id=cast_b$/);
@@ -3120,8 +3144,8 @@ _IMPORT_LIST_FAILURE_ON_EMPTY_LIBRARY_KEEPS_FEEDBACK_VISIBLE_SCENARIO = r"""asyn
   const feedback = element('#theater-inline-feedback');
   assert.equal(element('#theater-detail-content').hidden, true, '列表刷新失败后仍没有选中的剧本');
   assert.equal(feedback.hidden, false, '空剧本库中导入反馈也必须显示');
-  assert.match(feedback.textContent, /导入成功/, '应告知玩家服务端已保存导入的剧本');
-  assert.match(feedback.textContent, /请重试/, '应告知玩家可重试列表读取');
+  assert.match(feedback.textContent, /剧本已导入/, '应告知玩家服务端已保存导入的剧本');
+  assert.match(feedback.textContent, /列表刷新失败/, '应告知玩家列表刷新失败、可重新加载');
   const retry = element('#theater-cast-retry-btn');
   assert.equal(retry.hidden, false, '空剧本库列表刷新失败也应提供重试入口');
   assert.equal(retry.disabled, false, '空剧本库列表刷新失败时重试入口应可点击');

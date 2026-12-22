@@ -750,6 +750,7 @@
     "dialogs": {
         "confirmLeave": "確認離開",
         "unsavedChanges": "您有未保存的設置，確定要離開嗎？",
+        "confirmUnavailable": "無法顯示確認對話框，設定未捨棄。",
         "clearScreenshots": "清空截圖",
         "clearScreenshotsConfirm": "確定要清空所有待發送的截圖嗎？"
     },
@@ -2383,7 +2384,17 @@
             "deleteWarning": "以下列出了所有已匯入的使用者MMD模型。選擇要刪除的模型（模型資料夾及貢圖將一併刪除）。",
             "noUserModels": "暫無可刪除的使用者MMD模型",
             "noModels": "未找到MMD模型",
-            "deleteSelected": "刪除選中"
+            "deleteSelected": "刪除選中",
+            "deleteSelectedCount": "刪除選中 ({{count}})",
+            "deleteConfirmTitle": "刪除MMD模型",
+            "deleteConfirmMessage": "確定要刪除選中的 {{count}} 個MMD模型嗎？模型資料夾（含貼圖）將一併刪除，此操作無法復原。",
+            "deleteSuccess": "成功刪除 {{count}} 個MMD模型",
+            "deletePartialSuccess": "成功刪除 {{count}} 個MMD模型，{{failed}} 個失敗",
+            "deleteFailed": "刪除失敗: {{count}} 個模型",
+            "selectFile": "請選擇 .pmx、.pmd 或 .zip 檔案",
+            "uploading": "正在上傳MMD模型...",
+            "uploadingZip": "正在上傳MMD模型包（ZIP）...",
+            "uploadSuccess": "MMD模型 {{name}} 上傳成功"
         },
         "mmdAnimation": {
             "selectAnimation": "VMD動畫",
@@ -2540,6 +2551,14 @@
         "pngtuberImportProjectFile": "導入工程檔案",
         "pngtuberImportFolder": "導入資料夾",
         "pngtuberImportSuccess": "PNGTuber 模型匯入成功。",
+        "pngtuberStateNumber": "狀態 {{number}}",
+        "pngtuberLoaded": "已載入PNGTuber模型: {{name}}",
+        "pngtuberCharacterLoaded": "已載入角色 {{name}} 的 PNGTuber 模型",
+        "pngtuberLoadFailed": "PNGTuber 模型載入失敗: {{error}}",
+        "pngtuberNotLoaded": "PNGTuber 模型尚未載入",
+        "pngtuberNoModels": "未找到PNGTuber模型",
+        "pngtuberUploading": "正在上傳PNGTuber模型...",
+        "pngtuberConfigInvalid": "PNGTuber模型設定無效，無法儲存。請重新匯入或選擇模型。",
         "pngtuberDownload": {
             "builtinVariant": "{{name}}（內建版）",
             "saveBlocked": "請先下載並選取模型，等待載入完成後再儲存設定。",
@@ -8905,7 +8924,6 @@
             "communityUnavailable": "暫時連不上喵宇宙，稍後再試一次",
             "declined": "{{name}}這次不能來串門",
             "otherParty": "對方",
-            "readFailed": "讀取好友失敗",
             "presenceOnline": "線上",
             "presenceAway": "離開",
             "presenceInvisible": "隱身",

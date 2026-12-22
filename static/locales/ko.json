@@ -750,6 +750,7 @@
     "dialogs": {
         "confirmLeave": "나가기 확인",
         "unsavedChanges": "저장되지 않은 설정이 있습니다. 나가시겠습니까?",
+        "confirmUnavailable": "확인 대화 상자를 표시할 수 없습니다. 설정은 그대로 유지됩니다.",
         "clearScreenshots": "스크린샷 지우기",
         "clearScreenshotsConfirm": "보류 중인 스크린샷을 모두 지우시겠습니까?"
     },
@@ -2383,7 +2384,17 @@
             "deleteWarning": "아래는 가져온 모든 사용자 MMD 모델입니다. 삭제할 모델을 선택하세요(모델 폴더와 텍스처가 함께 삭제됩니다).",
             "noUserModels": "삭제할 사용자 MMD 모델이 없습니다",
             "noModels": "MMD 모델을 찾을 수 없습니다",
-            "deleteSelected": "선택 삭제"
+            "deleteSelected": "선택 삭제",
+            "deleteSelectedCount": "선택 삭제 ({{count}})",
+            "deleteConfirmTitle": "MMD 모델 삭제",
+            "deleteConfirmMessage": "선택한 MMD 모델 {{count}}개를 삭제하시겠습니까? 모델 폴더(텍스처 포함)도 함께 삭제되며, 이 작업은 취소할 수 없습니다.",
+            "deleteSuccess": "MMD 모델 {{count}}개를 삭제했습니다",
+            "deletePartialSuccess": "MMD 모델 {{count}}개 삭제 성공, {{failed}}개 실패",
+            "deleteFailed": "삭제 실패: 모델 {{count}}개",
+            "selectFile": ".pmx, .pmd 또는 .zip 파일을 선택하세요",
+            "uploading": "MMD 모델 업로드 중...",
+            "uploadingZip": "MMD 모델 패키지(ZIP) 업로드 중...",
+            "uploadSuccess": "MMD 모델 {{name}} 업로드 성공"
         },
         "mmdAnimation": {
             "selectAnimation": "VMD 선택",
@@ -2540,6 +2551,14 @@
         "pngtuberImportProjectFile": "프로젝트 파일 가져오기",
         "pngtuberImportFolder": "폴더 가져오기",
         "pngtuberImportSuccess": "PNGTuber 모델을 가져왔습니다.",
+        "pngtuberStateNumber": "상태 {{number}}",
+        "pngtuberLoaded": "PNGTuber 모델을 로드했습니다: {{name}}",
+        "pngtuberCharacterLoaded": "{{name}} 캐릭터의 PNGTuber 모델을 로드했습니다",
+        "pngtuberLoadFailed": "PNGTuber 모델 로드 실패: {{error}}",
+        "pngtuberNotLoaded": "PNGTuber 모델이 아직 로드되지 않았습니다",
+        "pngtuberNoModels": "PNGTuber 모델을 찾을 수 없습니다",
+        "pngtuberUploading": "PNGTuber 모델 업로드 중...",
+        "pngtuberConfigInvalid": "PNGTuber 모델 설정이 올바르지 않아 저장할 수 없습니다. 모델을 다시 가져오거나 선택하세요.",
         "pngtuberDownload": {
             "builtinVariant": "{{name}} (내장 버전)",
             "saveBlocked": "모델을 다운로드하고 선택한 다음, 로딩이 완료되면 설정을 저장하세요.",
@@ -8905,7 +8924,6 @@
             "communityUnavailable": "먀오 우주에 연결하지 못했어요",
             "declined": "{{name}}은(는) 이번에는 놀러 올 수 없어요",
             "otherParty": "상대",
-            "readFailed": "친구 목록을 불러오지 못했어요",
             "presenceOnline": "온라인",
             "presenceAway": "자리 비움",
             "presenceInvisible": "숨김",

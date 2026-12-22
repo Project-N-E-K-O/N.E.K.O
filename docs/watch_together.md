@@ -2,7 +2,7 @@
 
 ## Role-local playback context
 
-With `NEKO_ROLE_RUNTIME=1` the role composition root installs viewing after
+The role host installs viewing by default after
 the expression registry. With the switch off the built-in scene still writes
 its usual history and skips the role lookup.
 

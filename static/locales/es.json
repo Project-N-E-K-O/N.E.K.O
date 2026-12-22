@@ -750,6 +750,7 @@
     "dialogs": {
         "confirmLeave": "Confirmar salida",
         "unsavedChanges": "Tienes configuraciones no guardadas, ¿estás seguro de que quieres salir?",
+        "confirmUnavailable": "No se pudo mostrar el cuadro de confirmación. Los ajustes no se han descartado.",
         "clearScreenshots": "Borrar capturas de pantalla",
         "clearScreenshotsConfirm": "¿Estás seguro de que deseas borrar todas las capturas de pantalla pendientes?"
     },
@@ -2383,7 +2384,17 @@
             "deleteWarning": "A continuación se muestran todos los modelos de MMD de usuario importados. Seleccione los modelos para eliminar (la carpeta del modelo y las texturas se eliminarán juntas).",
             "noUserModels": "No hay modelos MMD de usuario para eliminar",
             "noModels": "No se encontraron modelos MMD",
-            "deleteSelected": "Eliminar seleccionado"
+            "deleteSelected": "Eliminar seleccionado",
+            "deleteSelectedCount": "Eliminar seleccionado ({{count}})",
+            "deleteConfirmTitle": "Eliminar modelos MMD",
+            "deleteConfirmMessage": "¿Eliminar los modelos MMD seleccionados ({{count}})? También se eliminarán sus carpetas, incluidas las texturas. Esta acción no se puede deshacer.",
+            "deleteSuccess": "Modelos MMD eliminados: {{count}}",
+            "deletePartialSuccess": "Modelos MMD eliminados: {{count}}; con error: {{failed}}",
+            "deleteFailed": "No se pudieron eliminar los modelos: {{count}}",
+            "selectFile": "Seleccione un archivo .pmx, .pmd o .zip",
+            "uploading": "Subiendo modelo MMD...",
+            "uploadingZip": "Subiendo paquete de modelo MMD (ZIP)...",
+            "uploadSuccess": "Modelo MMD {{name}} subido correctamente"
         },
         "mmdAnimation": {
             "selectAnimation": "Animación VMD",
@@ -2540,6 +2551,14 @@
         "pngtuberImportProjectFile": "Importar archivo de proyecto",
         "pngtuberImportFolder": "Importar carpeta",
         "pngtuberImportSuccess": "El modelo PNGTuber se importó correctamente.",
+        "pngtuberStateNumber": "Estado {{number}}",
+        "pngtuberLoaded": "Modelo PNGTuber cargado: {{name}}",
+        "pngtuberCharacterLoaded": "Modelo PNGTuber del personaje {{name}} cargado",
+        "pngtuberLoadFailed": "No se pudo cargar el modelo PNGTuber: {{error}}",
+        "pngtuberNotLoaded": "El modelo PNGTuber aún no se ha cargado",
+        "pngtuberNoModels": "No se encontraron modelos PNGTuber",
+        "pngtuberUploading": "Subiendo modelo PNGTuber...",
+        "pngtuberConfigInvalid": "La configuración del modelo PNGTuber no es válida y no se puede guardar. Vuelva a importar el modelo o seleccione otro.",
         "pngtuberDownload": {
             "builtinVariant": "{{name}} (versión integrada)",
             "saveBlocked": "Descarga y selecciona un modelo y espera a que termine de cargarse antes de guardar la configuración.",
@@ -8905,7 +8924,6 @@
             "communityUnavailable": "No se pudo conectar con Universo Miau",
             "declined": "{{name}} no puede venir de visita esta vez",
             "otherParty": "La otra parte",
-            "readFailed": "No se pudieron cargar amigos",
             "presenceOnline": "En línea",
             "presenceAway": "Ausente",
             "presenceInvisible": "Invisible",

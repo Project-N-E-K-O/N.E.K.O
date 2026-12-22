@@ -141,11 +141,12 @@ class ToolDispatchCoordinator(SessionCollaborator):
             # is now, whatever a session swap opens while it waits.
             arrival_turn = str(getattr(call.reply_owner, "speech_id", "") or "") or fallback_turn_id
             arrival_owner = host._toolkit_turn_owner(arrival_turn)
-        from main_logic.role_runtime.settings import enabled as role_runtime_enabled
+        from main_logic.role_runtime import settings
 
-        use_runtime = role_runtime_enabled()
+        use_runtime = settings.enabled()
         invoke_plugin = None
         invoke_query = None
+        native_query_guard = None
         action = None
         if use_runtime:
             initial_tool = host.tool_registry.get(call.name)
@@ -164,13 +165,18 @@ class ToolDispatchCoordinator(SessionCollaborator):
                         call.mark_never_ran()
                         return ToolResult(call.call_id, call.name, {"error": "tool_unavailable", "retry": False}, is_error=True)
             elif builtin and call.name == bridge.QUERY_TOOL_NAME:
-                from main_logic.role_runtime.execution import capture_query
+                from main_logic.role_runtime import execution
 
-                invoke_query = capture_query(host, turn_session, call)
+                if include_offline_only or settings.full_enabled():
+                    invoke_query = execution.capture_query(host, turn_session, call, native=not include_offline_only)
+                else:
+                    # Keep native queries on the original transport by default. The
+                    # client already cancels its tools on a new utterance.
+                    native_query_guard = execution.guard_native_query(host, turn_session, call)
             else:
                 from main_logic.role_runtime.plugin_call import capture
 
-                invoke_plugin = capture(host, turn_session, call)
+                invoke_plugin = capture(host, turn_session, call, native=not include_offline_only)
         # A captured plugin only acts on admission. Other tools still count
         # at turn close, but keep their own removable mark while the holder
         # may change. A rejected call must not undo another tool's action.
@@ -429,7 +435,13 @@ class ToolDispatchCoordinator(SessionCollaborator):
             if recalled_ids:
                 result.recalled_memory_ids = tuple(recalled_ids)
         else:
+            if native_query_guard is not None and (declined := native_query_guard()) is not None:
+                return declined
             result = await host.tool_registry.execute(call)
+            if native_query_guard is not None:
+                if (declined := native_query_guard()) is not None:
+                    return declined
+                result.delivery_check = native_query_guard
         if call.name == bridge.TOOLKIT_TOOL_NAME and builtin_toolkit and not builtin_screen_reader and host._toolkit_result_expires(call, include_offline_only=include_offline_only):
             result.expires_with_reply = True
         def capture_rejection():

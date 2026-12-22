@@ -750,6 +750,7 @@
     "dialogs": {
         "confirmLeave": "Confirm Leave",
         "unsavedChanges": "You have unsaved settings, are you sure you want to leave?",
+        "confirmUnavailable": "The confirmation dialog could not be shown. Your settings have not been discarded.",
         "clearScreenshots": "Clear Screenshots",
         "clearScreenshotsConfirm": "Are you sure you want to clear all pending screenshots?"
     },
@@ -2383,7 +2384,17 @@
             "deleteWarning": "Below are all imported user MMD models. Select models to delete (model folder and textures will be deleted together).",
             "noUserModels": "No user MMD models to delete",
             "noModels": "No MMD models found",
-            "deleteSelected": "Delete Selected"
+            "deleteSelected": "Delete Selected",
+            "deleteSelectedCount": "Delete Selected ({{count}})",
+            "deleteConfirmTitle": "Delete MMD Models",
+            "deleteConfirmMessage": "Delete the selected MMD models ({{count}})? Their folders, including textures, will be deleted too. This action cannot be undone.",
+            "deleteSuccess": "MMD models deleted: {{count}}",
+            "deletePartialSuccess": "MMD models deleted: {{count}}, failed: {{failed}}",
+            "deleteFailed": "Failed to delete models: {{count}}",
+            "selectFile": "Please select a .pmx, .pmd or .zip file",
+            "uploading": "Uploading MMD model...",
+            "uploadingZip": "Uploading MMD model package (ZIP)...",
+            "uploadSuccess": "MMD model {{name}} uploaded successfully"
         },
         "mmdAnimation": {
             "selectAnimation": "VMD Animation",
@@ -2540,6 +2551,14 @@
         "pngtuberImportProjectFile": "Import Project File",
         "pngtuberImportFolder": "Import Folder",
         "pngtuberImportSuccess": "PNGTuber model imported successfully.",
+        "pngtuberStateNumber": "State {{number}}",
+        "pngtuberLoaded": "PNGTuber model loaded: {{name}}",
+        "pngtuberCharacterLoaded": "Loaded {{name}}'s PNGTuber model",
+        "pngtuberLoadFailed": "Failed to load PNGTuber model: {{error}}",
+        "pngtuberNotLoaded": "No PNGTuber model is loaded yet",
+        "pngtuberNoModels": "No PNGTuber models found",
+        "pngtuberUploading": "Uploading PNGTuber model...",
+        "pngtuberConfigInvalid": "The PNGTuber model configuration is invalid, so it cannot be saved. Import the model again or select another one.",
         "pngtuberDownload": {
             "builtinVariant": "{{name}} (built-in)",
             "saveBlocked": "Download and select a model, then wait for it to finish loading before saving settings.",
@@ -8905,7 +8924,6 @@
             "communityUnavailable": "Couldn't reach nekoverse. Try again later",
             "declined": "{{name}} can't visit this time",
             "otherParty": "They",
-            "readFailed": "Couldn't load friends",
             "presenceOnline": "Online",
             "presenceAway": "Away",
             "presenceInvisible": "Invisible",
