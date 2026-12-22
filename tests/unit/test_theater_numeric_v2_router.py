@@ -10930,6 +10930,56 @@ def test_restart_does_not_publish_a_negative_staged_revision(tmp_path, monkeypat
             assert written.get("confirmed_revision", 0) >= 0
 
 
+def test_restart_repairs_a_receipt_whose_revision_alone_is_damaged(tmp_path, monkeypatch):
+    """The restart path must heal the field and publish, not answer 503 until a manual repair."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    scope = {"story_id": "numeric_v2_contract", "session_id": "single_field_restart_source"}
+    with _client(tmp_path, monkeypatch) as client:
+        assert client.post("/api/theater-numeric/session/start", json=scope).status_code == 200
+        ended = client.post("/api/theater-numeric/session/end", json={
+            **scope, "base_revision": 0, "base_lifecycle_revision": 0,
+        }).json()
+        receipt = store.load(ended["end_receipt_id"])
+        receipt["revision"] = "?"
+        receipt["archive_through_revision"] = 0
+        receipt["status"] = "written"
+        store._write(store._receipt_path(receipt["receipt_id"]), receipt)
+        staged_path = store._staged_archive_path(receipt["receipt_id"])
+        store._write(staged_path, {
+            "schema": "neko.theater.numeric.v2.public-archive",
+            "story_id": scope["story_id"],
+            "session_id": scope["session_id"],
+            "character_id": str(receipt["character_id"]),
+            "revision": 0,
+            "opening": {"performed_at": str(receipt.get("opening_performed_at") or "")},
+            "turns": [],
+        })
+
+        restarted = client.post("/api/theater-numeric/session/start", json={
+            "story_id": scope["story_id"], "session_id": "single_field_restart_target", "replace_existing": True,
+        })
+
+        assert restarted.status_code == 200, restarted.text
+        assert not staged_path.exists()
+        published = store._read(store._public_archive_path(scope["session_id"]))
+        assert published is not None
+        assert published["revision"] == 0
+        assert published["confirmed_revision"] == 0
+        repaired = store.load(receipt["receipt_id"])
+        assert repaired is None or repaired["revision"] == 0
+
+
 def test_forget_retry_aborts_when_the_quarantine_listing_fails(tmp_path, monkeypatch):
     """A listing failure must not complete a forget that still owns a quarantined copy."""
 
