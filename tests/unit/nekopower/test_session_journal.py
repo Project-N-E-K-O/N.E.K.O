@@ -240,11 +240,11 @@ def test_what_the_builtin_runtime_puts_out_is_as_it_was_where_nothing_new_is_sai
 async def test_what_changes_is_pushed_numbered_by_its_row_and_told_again_to_one_that_comes_back(hosts, tmp_path):
     host = _builtin(hosts, tmp_path, ScriptedLLM([_thinks_says_and_looks(), _report("ready", "tidied")]))
     hub = await host.journal_hub()
-    listener = hub.connect([], None)
+    listener = await hub.connect([], None)
     cid = await _dispatch(host, "tidy the notes")
     done = await _over(host, cid)
     await wait_until(lambda: _caught_up(host, hub), what="the hub catching up")
-    listener_for = hub.connect([done.session_id], 0)
+    listener_for = await hub.connect([done.session_id], 0)
     notes = []
     while not listener_for.queue.empty():
         notes.append(listener_for.queue.get_nowait())
@@ -265,14 +265,14 @@ async def test_what_changes_is_pushed_numbered_by_its_row_and_told_again_to_one_
     assert [note for note in told_all if note.event == "sessions"]
     # Back from the middle of a row: that row is told again whole.
     middle = numbered[len(numbered) // 2]
-    back = hub.connect([done.session_id], middle - 1)
+    back = await hub.connect([done.session_id], middle - 1)
     again = []
     while not back.queue.empty():
         again.append(back.queue.get_nowait())
     assert again and again[-1].row == numbered[-1]
     # Back from before what is kept: told it missed something.
     hub._forgotten = middle
-    gone = hub.connect([done.session_id], 1)
+    gone = await hub.connect([done.session_id], 1)
     assert gone.queue.get_nowait().event == "gap"
 
 
@@ -287,7 +287,7 @@ async def test_a_piece_of_a_reply_is_pushed_as_it_is_said_with_where_it_goes(hos
     pieces: list[dict[str, Any]] = []
     original = hub.delta
     hub.delta = lambda data: (pieces.append(data), original(data))  # type: ignore[method-assign]
-    hub.connect([], None)
+    await hub.connect([], None)
     done = await _over(host, await _dispatch(host, "say hello"))
     replies = [piece for piece in pieces if piece["type"] == "reply"]
     assert [(piece["offset"], piece["text"]) for piece in replies] == [(0, "Hello "), (6, "🐱 there.")]
@@ -328,7 +328,7 @@ async def test_a_question_answered_is_told_to_every_connection_before_the_row_of
     llm = ScriptedLLM([[call("ask_user_question", {"questions": questions}, "call-q"), finish("tool_calls")], [say("ok"), finish()]])
     host = _builtin(hosts, tmp_path, llm)
     hub = await host.journal_hub()
-    one, other = hub.connect([], None), hub.connect([], None)
+    one, other = await hub.connect([], None), await hub.connect([], None)
     cid = await _dispatch(host, "tidy the desktop")
     asking = await wait_status(host, cid, "waiting_user")
     # Answered after the pages were told it was put (one answered before that is told as answered alone).
@@ -435,3 +435,46 @@ async def test_work_handed_in_the_agency_is_among_what_she_is_told_is_under_way_
         assert lines == ["- [in progress] sort the list by weight"]
     finally:
         gate.set()
+
+
+
+async def test_while_nobody_is_connected_nothing_is_read_or_made_and_who_comes_back_is_told_to_read_anew(hosts, tmp_path, monkeypatch):
+    from nekopower.host.journal import reader, stream
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([_thinks_says_and_looks(), _report("ready", "tidied")]))
+    hub = await host.journal_hub()
+    seen = await hub.connect([], None)
+    hub.disconnect(seen)
+    read: list[int] = []
+    made: list[str] = []
+    rows_after, normalize = stream._rows_after, reader.normalize
+    monkeypatch.setattr(stream, "_rows_after", lambda conn, since: (read.append(since), rows_after(conn, since))[1])
+    monkeypatch.setattr(reader, "normalize", lambda facts, *rest: (made.append(facts.id), normalize(facts, *rest))[1])
+    last = hub.last
+    done = await _over(host, await _dispatch(host, "tidy the notes"))
+    await asyncio.sleep(stream.GATHER_SECONDS * 3)
+    # Rows were written, and nobody read or made anything of them.
+    assert read == [] and made == [] and hub.last == last
+    # A page that comes back with the number it had is told it missed something; one that is new begins now.
+    back = await hub.connect([done.session_id], last)
+    assert back.queue.get_nowait().event == "gap"
+    assert hub.last > last
+
+
+async def test_a_session_of_one_commission_off_the_board_and_not_yet_put_away_is_listed_at_rest(hosts, tmp_path):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([_thinks_says_and_looks(), _report("ready", "tidied")]))
+    done = await _over(host, await _dispatch(host, "tidy the notes"))
+    sid = done.session_id
+    # Four days on: off the board (three), not put away (seven).
+    four_days_ago = host.ledger._clock() - 4 * 86400.0
+    await host.ledger.run(lambda conn: conn.execute("UPDATE sessions SET last_active_at = ? WHERE id = ?", (four_days_ago, sid)))
+    board = await host.board(None, None, None)
+    assert sid not in {card["id"] for card in board["loose"]}
+    assert sid not in {item["session_id"] for item in (await host.library())["familiars"]}
+    row = next(item for item in (await host.sessions_listing())["sessions"] if item["id"] == sid)
+    assert row["state"] in ("idle", "asleep") and row["archived"] is False and row["name"]
+    # Eight days on: put away, and listed there instead.
+    eight_days_ago = host.ledger._clock() - 8 * 86400.0
+    await host.ledger.run(lambda conn: conn.execute("UPDATE sessions SET last_active_at = ? WHERE id = ?", (eight_days_ago, sid)))
+    assert sid not in {item["id"] for item in (await host.sessions_listing())["sessions"]}
+    assert sid in {item["id"] for item in (await host.sessions_listing(archived=True))["sessions"]}

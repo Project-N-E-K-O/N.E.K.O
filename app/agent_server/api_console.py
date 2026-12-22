@@ -1236,7 +1236,7 @@ def build_console_router(
             raise _refuse(400, "bad_number", field="after")
         host = await get_host()
         hub = await host.journal_hub()
-        listener = hub.connect(session, resume)
+        listener = await hub.connect(session, resume)
 
         async def told() -> Any:
             try:

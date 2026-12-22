@@ -35,6 +35,11 @@ kept; one that was away for longer than that is told ``gap``. A piece of text
 is never told again. Nobody that is slow to take what is told holds anything
 up: what does not fit is dropped, and that connection is told ``gap``.
 
+While no page is connected nothing is worked out: the rows written then are
+neither read nor made into entries. The next connection begins with the
+ledger as it is by then, and one that comes back with a number from before
+is told ``gap``, as for any it missed.
+
 Reads the ledger and the journal; no model is asked.
 """
 
@@ -146,6 +151,9 @@ class Hub:
         self._last = 0
         self._forgotten = 0
         self._work: deque[tuple[str, Any]] = deque()
+        # Rows were written while nobody was connected, and were left alone: where they end
+        # is read as somebody connects (``connect``).
+        self._behind = False
         self._woken = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._unsubscribe: Callable[[], None] | None = None
@@ -180,6 +188,10 @@ class Hub:
         return self._last
 
     def _rows_written(self) -> None:
+        if not self._listeners:
+            # Nobody to tell: worked out by nobody either.
+            self._behind = True
+            return
         if not self._work or self._work[-1][0] != "rows":
             self._work.append(("rows", None))
         self._woken.set()
@@ -193,11 +205,19 @@ class Hub:
 
     # -- connections -------------------------------------------------------
 
-    def connect(self, sessions: Iterable[str], after: int | None) -> Listener:
+    async def connect(self, sessions: Iterable[str], after: int | None) -> Listener:
         """Return a connection that follows ``sessions``, told first what came after the row ``after``.
 
-        Told ``gap`` first where what came after that is not all kept.
+        Told ``gap`` first where what came after that is not all kept: also
+        where rows were written while nobody was connected (they were not
+        worked out).
         """
+        if self._behind:
+            top = await self._ledger.run(
+                lambda conn: int(conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0])
+            )
+            self._last = max(self._last, top)
+            self._forgotten = max(self._forgotten, top)
         listener = Listener(frozenset(str(item) for item in sessions if item))
         if after is not None:
             if after < self._forgotten:
@@ -213,6 +233,10 @@ class Hub:
                             listener.put(each)
                     told = []
         self._listeners.add(listener)
+        if self._behind:
+            # What was written while that was read is worked out from where it was read.
+            self._behind = False
+            self._rows_written()
         return listener
 
     def disconnect(self, listener: Listener) -> None:
@@ -230,6 +254,10 @@ class Hub:
                     self._tell(Note("delta", data, None, str(data.get("session") or "")), keep=False)
                     continue
                 await asyncio.sleep(GATHER_SECONDS)
+                if not self._listeners:
+                    # The last one went meanwhile: nothing is worked out for nobody.
+                    self._behind = True
+                    continue
                 try:
                     await self._catch_up()
                 except asyncio.CancelledError:

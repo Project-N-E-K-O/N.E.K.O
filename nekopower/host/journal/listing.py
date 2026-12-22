@@ -16,8 +16,10 @@
 
 Those at work and in use are the ones of the board (``Board.view``: every
 project's leader and the members in use, the sessions of one commission in
-use, the task agents they started, their copies); those put away are the
-shelved ones (``NekoPowerHost.library``). Each row is a card of one of those,
+use, the task agents they started, their copies), and those that take work
+but are on the board no more (a session of one commission is there for three
+days after its last use, and shelved after seven: ``_idle_cards``); those put
+away are the shelved ones (``NekoPowerHost.library``). Each row is a card of one of those,
 with what the journal says of the session besides (``Journal.standing``) and
 how new it is (``rev``: the latest row of ``events`` of it, of what was filed
 in it, or of a change of state of a task agent that started).
@@ -140,6 +142,57 @@ async def _rows_of(host: Any, cards: list[tuple[dict[str, Any], str | None]], *,
     return rows
 
 
+def _not_on_board(conn: sqlite3.Connection, shown: set[str], since: float) -> list[Any]:
+    """The sessions that may be shelved by time and were in use since ``since``: those the board may leave out."""
+    from nekopower.host.ledger import SHELVED_KINDS
+    from nekopower.host.ledger.schema import _session
+
+    kinds = sorted(SHELVED_KINDS)
+    rows = conn.execute(
+        f"SELECT * FROM sessions WHERE kind IN ({', '.join('?' for _ in kinds)}) AND status != 'cleared' "
+        "AND last_active_at >= ? ORDER BY last_active_at DESC",
+        (*kinds, since),
+    ).fetchall()
+    return [found for found in (_session(row) for row in rows) if found is not None and found.id not in shown]
+
+
+async def _idle_cards(host: Any, shown: set[str]) -> list[tuple[dict[str, Any], str | None]]:
+    """Cards of the sessions that take work and are on the board no more: idle, as a card says it of one at rest.
+
+    A session of one commission is on the board for ``BOARD_RECENT_SECONDS``
+    after its last use (and only so many of them), a member while it is the
+    one its project was last in use with; either is shelved only once
+    ``SESSION_SINGLE_LIFETIME_DAYS`` are over. Between the two it is here.
+    """
+    import asyncio
+
+    from config.nekopower_settings import SESSION_SINGLE_LIFETIME_DAYS
+    from nekopower.host.board import card_of
+    from nekopower.host.paths import DEFAULT_PROJECT
+
+    since = host.ledger._clock() - SESSION_SINGLE_LIFETIME_DAYS * 86400.0
+    sessions = await host.ledger.run(lambda conn: _not_on_board(conn, shown, since))
+    kept = [session for session in sessions if not await host.ledger.shelved(session)]
+    if not kept:
+        return []
+    store = host.task_agents.templates
+    wanted = {session.project if session.project != DEFAULT_PROJECT else None for session in kept}
+
+    def listings() -> dict[str | None, dict[str, Any]]:
+        return {name: {item.name: item for item in store.listing(name)} for name in wanted}
+
+    try:
+        templates = await asyncio.to_thread(listings)
+    except Exception:  # noqa: BLE001 - shown without what their templates say
+        templates = {}
+    cards = []
+    for session in kept:
+        scope = session.project if session.project != DEFAULT_PROJECT else None
+        card = card_of(session, None, (), templates.get(scope, {}).get(session.preset), session.model_name or None)
+        cards.append((card, scope))
+    return cards
+
+
 def _board_cards(board: dict[str, Any]) -> list[tuple[dict[str, Any], str | None]]:
     from nekopower.host.paths import DEFAULT_PROJECT
 
@@ -193,8 +246,9 @@ async def listing(host: Any, *, archived: bool, before: int | None = None) -> di
         lambda conn: int(conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0])
     )
     if not archived:
-        board = await host.board(None, None, None)
-        return {"sessions": await _rows_of(host, _board_cards(board), archived=False), "next": None, "cursor": cursor}
+        cards = _board_cards(await host.board(None, None, None))
+        cards.extend(await _idle_cards(host, {card["id"] for card, _project in cards}))
+        return {"sessions": await _rows_of(host, cards, archived=False), "next": None, "cursor": cursor}
     first = await host.library(limit=LIBRARY_PAGE_MAX_ROWS, offset=0)
     total = int(first.get("total") or 0)
     offset = max(0, total - int(before)) if before is not None else 0
@@ -215,8 +269,14 @@ async def rows(host: Any, session_ids: Iterable[str]) -> dict[str, dict[str, Any
     wanted = set(session_ids)
     if not wanted:
         return {}
-    board = await host.board(None, None, None)
-    cards = [(card, project) for card, project in _board_cards(board) if card["id"] in wanted]
+    shown = _board_cards(await host.board(None, None, None))
+    cards = [(card, project) for card, project in shown if card["id"] in wanted]
+    if wanted - {card["id"] for card, _project in cards}:
+        cards.extend(
+            (card, project)
+            for card, project in await _idle_cards(host, {card["id"] for card, _project in shown})
+            if card["id"] in wanted
+        )
     found = {row["id"]: row for row in await _rows_of(host, cards, archived=False)}
     rest = wanted - set(found)
     if rest:

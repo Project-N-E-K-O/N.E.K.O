@@ -194,8 +194,14 @@ class Journal:
         if stale:
             ids = [mark.facts.id for mark in stale]
             rows, children = await self._ledger.run(lambda conn: (_rows(conn, ids), _children(conn, ids)))
-            for mark in stale:
-                self._keep(mark, normalize(mark.facts, rows.get(mark.facts.id, []), children))
+
+            def made_anew() -> list[Normalized]:
+                # Of what is handed to it alone (``normalize`` touches nothing else): off the event
+                # loop, as a long commission takes a while, and off the ledger's thread, which writes.
+                return [normalize(mark.facts, rows.get(mark.facts.id, []), children) for mark in stale]
+
+            for mark, made_one in zip(stale, await asyncio.to_thread(made_anew)):
+                self._keep(mark, made_one)
         made: dict[str, Normalized] = {}
         for mark in marks:
             held = self._made.get(mark.facts.id)
