@@ -842,12 +842,12 @@ class AcpRuntime:
             if session.closing is not None and not session.closing.done():
                 # Its close is waiting for the agent's answer and announces the end itself.
                 continue
-            if session.meter is not None and session.run is not None and not session.run.done():
-                # Its run keeps what the commission took first, and then tells of the end: a
-                # session taken up as soon as it is told finds the count as it is, and nothing
-                # of the old one is written over it.
+            if session.meter is not None and session.in_turn and session.run is not None and not session.run.done():
+                # Its run, at a turn it is told now went nowhere, keeps what the commission took
+                # first and then tells of the end: a session taken up as soon as it is told finds
+                # the count as it is, and nothing of the old one is written over it. (Between
+                # turns, waiting for the user say, nothing of it is unkept: told at once.)
                 session.gone = True
-                self._wake(session)
                 continue
             self._tell_gone(session)
 

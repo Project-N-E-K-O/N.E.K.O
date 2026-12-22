@@ -1199,3 +1199,31 @@ async def test_after_the_turn_to_hand_over_in_a_late_result_is_waited_for_by_nob
     assert len(driver.record("session/prompt")) == 2 and len(driver.events.of("ended")) == 2
     (notice,) = driver.events.of("notice")
     assert (notice["code"], notice["params"]) == ("late_result_dropped", {"tool": "note_lesson"})
+
+
+async def test_an_agent_that_goes_while_the_user_is_asked_for_more_is_told_gone_at_once(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 1)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    asked, answered = asyncio.Event(), asyncio.Event()
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["work"].get("standing"):
+            return {"allow": True}
+        asked.set()
+        await answered.wait()
+        return {"stop": True}
+
+    driver = agent(HostCallbacks(budget=budget))
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", "one", opening=True)
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", "two")
+    await asyncio.wait_for(asked.wait(), 10)
+    # It goes while the user is asked whether it may be sent more: that it went is told now, not once answered.
+    driver.runtime._sessions["s1"].process.connection.kill()
+    try:
+        ended = await driver.events.wait_ended("s1", 5, start=position)
+        assert ended["reason"] == "error"
+    finally:
+        answered.set()
+
