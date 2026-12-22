@@ -87,7 +87,19 @@ def capture(manager, session, call, *, native=False):
         # neither keep an expired batch alive nor report an attempted action.
         result = unavailable(call, attempted=attempted)
         if native:
-            result.delivery_check = lambda: check_delivery(attempted)
+            # Strict mode discards the plugin payload on a late transcript.
+            # Only its failure receipt can still answer the original utterance.
+            capture = getattr(type(session), "capture_voice_tool", None)
+            voice_tool = capture(session, call) if attempted and not allow_transcript and callable(capture) else None
+
+            def check_failure():
+                if voice_tool is not None and same_target() and scope.current(
+                    host, input_revision, generation, voice_tool=voice_tool,
+                ):
+                    return None
+                return check_delivery(attempted)
+
+            result.delivery_check = check_failure
         return result
 
     async def invoke(*, on_attempt=None):

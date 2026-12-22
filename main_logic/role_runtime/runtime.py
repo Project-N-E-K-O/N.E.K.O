@@ -65,8 +65,9 @@ class SessionScope:
         if (self._session is self._EXPIRED or not owner.current()
                 or owner.reload_generation != reload_generation):
             return False
-        # Only a read-only query with a separately verified transport owner can
-        # outlive a transcript. An intervening unscoped input is never undone.
+        # A read-only query or a failed action's status may follow a scoped
+        # transcript with proof of the original voice owner. Never revive
+        # work after an intervening unscoped input.
         if voice_tool is not None:
             if owner._last_unscoped_input > revision or voice_tool() is not True:
                 return False

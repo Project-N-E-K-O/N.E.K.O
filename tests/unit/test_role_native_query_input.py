@@ -617,7 +617,25 @@ async def test_duplicate_plugin_call_id_superseded_by_game_input(monkeypatch):
     await _plugin_voice_turn(monkeypatch, "openai", None, "typed_in_game", kept=False, queued=True, duplicate=True)
 
 
-async def _plugin_voice_turn(monkeypatch, provider, mode, event, kept, queued, *, duplicate=False):
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["raw", "proxy", "openai", "qwen"])
+@pytest.mark.parametrize("event", ["typed_in_game", "reload", "session_replaced"])
+async def test_strict_plugin_failure_rechecked_after_transcript(monkeypatch, provider, event):
+    await _plugin_voice_turn(monkeypatch, provider, "1", event, kept=False, queued=False, transcript_first=True)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_strict_plugin_failure_with_ambiguous_proxy_origin(monkeypatch):
+    # A proxy already counts speech_started. An extra server-VAD stop
+    # creates a second possible origin, so r1 cannot prove which one won.
+    await _plugin_voice_turn(monkeypatch, "proxy", "1", "late_transcript", kept=False, queued=False, extra_stop=True)
+
+
+async def _plugin_voice_turn(
+    monkeypatch, provider, mode, event, kept, queued, *, duplicate=False, transcript_first=False, extra_stop=False,
+):
     started, release = asyncio.Event(), asyncio.Event()
     manager = _voice_query_manager(monkeypatch, started, release, mode)
     manager._clear_tts_pipeline = AsyncMock()
@@ -649,9 +667,11 @@ async def _plugin_voice_turn(monkeypatch, provider, mode, event, kept, queued, *
     owner = get_runtime(manager)
     client.on_tool_call = manager._make_tool_call_handler(client)
     results = []
+    voice_owners = []
     handle = client.on_tool_call
 
     async def record(call):
+        voice_owners.append(client.capture_voice_tool(call) is not None)
         results.append(await handle(call))
         return results[-1]
 
@@ -663,7 +683,8 @@ async def _plugin_voice_turn(monkeypatch, provider, mode, event, kept, queued, *
     try:
         async with asyncio.timeout(4):
             socket.feed({"type": "input_audio_buffer.speech_started", "item_id": "A"})
-            socket.feed({"type": "input_audio_buffer.speech_stopped", "item_id": "A"})
+            if provider != "proxy" or extra_stop:
+                socket.feed({"type": "input_audio_buffer.speech_stopped", "item_id": "A"})
             socket.feed({"type": "response.created", "response": {"id": "r1"}})
             call = {**_raw_tool_event("c1", "r1"), "name": "weather", "arguments": "{}"}
             socket.feed(call)
@@ -675,17 +696,22 @@ async def _plugin_voice_turn(monkeypatch, provider, mode, event, kept, queued, *
                 release.set()
                 await gate.entered.wait()
                 assert not socket.sent
-            if event == "late_transcript":
+            if event == "late_transcript" or transcript_first:
                 socket.feed({
                     "type": "conversation.item.input_audio_transcription.completed",
                     "item_id": "A", "transcript": "what is the weather",
                 })
                 await observed.wait()
-            elif event == "typed_in_game":
+                if transcript_first:
+                    # Supersede the already prepared failure before it reaches the wire.
+                    release.set()
+                    await gate.entered.wait()
+                    assert not socket.sent
+            if event == "typed_in_game":
                 await _game_message(monkeypatch, manager, {"data": "Let's focus on the match instead."})
             elif event == "reload":
                 manager._reload_generation = getattr(manager, "_reload_generation", 0) + 1
-            else:
+            elif event == "session_replaced":
                 manager.session = object()
             release.set()
             gate.release.set()
@@ -694,10 +720,18 @@ async def _plugin_voice_turn(monkeypatch, provider, mode, event, kept, queued, *
             assert runs == [1]
             unknown = {"error": "plugin_outcome_unknown", "retry": False}
             arbiter = client._response_arbiter
-            if kept:
-                [item] = [e["item"] for e in socket.sent if "item" in e]
-                assert item["call_id"] == "c1" and json.loads(item["output"]) == {"weather": "SUNNY"}
-                assert sum(e["type"] == "response.create" for e in socket.sent) == int(provider != "proxy")
+            # A same-utterance transcript can turn a running strict-mode
+            # call into a failure, but must not revive a queued success.
+            if event == "late_transcript" or transcript_first:
+                assert voice_owners == [not extra_stop]
+            if kept or (mode == "1" and event == "late_transcript" and not queued and not extra_stop):
+                events = ["conversation.item.create"]
+                if provider != "proxy":
+                    events.append("response.create")
+                assert [e["type"] for e in socket.sent] == events
+                item = socket.sent[0]["item"]
+                assert item["type"] == "function_call_output" and item["call_id"] == "c1"
+                assert json.loads(item["output"]) == ({"weather": "SUNNY"} if kept else unknown)
                 socket.feed({"type": "response.created", "response": {"id": "r2"}})
                 socket.feed({"type": "response.done", "response": {"id": "r2"}})
             elif event == "typed_in_game" and not duplicate and provider in ("openai", "qwen"):
