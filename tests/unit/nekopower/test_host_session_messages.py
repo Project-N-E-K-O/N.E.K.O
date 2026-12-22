@@ -1751,6 +1751,8 @@ async def test_another_sessions_files_are_read_without_asking_and_never_written(
     assert thought == {"allow": False, "reason": words.SESSION_RECORD_READ_REFUSED}
     searched = await ruling("grep", "outside_read", journal)
     assert searched == {"allow": False, "reason": words.SESSION_RECORD_SEARCH_REFUSED}
+    # Its names are listed as those of any directory: that reads no file of it.
+    assert (await ruling("glob", "outside_read", journal))["allow"] is True
     # Nothing is written there, whatever the settings say.
     await host.permission_store.set_mode("outside_write", "allow")
     written = await ruling("write", "outside_write", Path(place.workdir) / "index.html")

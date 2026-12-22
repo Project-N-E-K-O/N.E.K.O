@@ -1579,6 +1579,14 @@ SESSION_RECORD_MAX_BYTES = 64 * 1024 * 1024
 """A session's record larger than this is not read by ``read_session``; the
 task agent is told so and reads the results instead."""
 
+SESSION_RECORD_JOURNAL_SCAN_ENTRIES = 20000
+"""How many entries of other sessions' journals (``journal/``), all of them
+together, are looked through when a file with a second name (a hard link) is
+read, for one of them under that name. Every read of such a file comes by
+there (a pnpm project's files have two names), at some 7 ms a thousand entries
+on Windows; past this the rest are not looked through: a second name of a
+journal's file is made by a shell command, which reads the file as well."""
+
 SESSION_RECORD_ALIAS_SCAN_ENTRIES = 100000
 """How many entries of a directory are looked at, before it is searched, for a
 second name (a hard link) of another session's record. Looked for only where

@@ -946,5 +946,8 @@ async def test_work_said_in_the_agency_is_put_down_as_stopped_where_nekopower_is
     assert ended.status == "cancelled" and ended.started_at is None
     # Its session is not busy for good: it takes work again once NekoPower is on.
     host._enabled_switch = lambda: True
+    monkeypatch.setattr(gateway, "start", start)
     await wait_until(lambda: not host.task_agents.running, what="the place being given back")
-    assert await host.commission_in_session(mine, "again")
+    again = await host.commission_in_session(mine, "again")
+    begun = await wait_status(host, again, "working", "done", timeout=5.0)
+    assert begun.started_at is not None

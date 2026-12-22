@@ -2254,7 +2254,7 @@ class MessagingMixin:
             SESSION_RECORD_WRITE_REFUSED,
             SESSION_WRITE_REFUSED,
         )
-        from config.nekopower_settings import SESSION_RECORD_ALIAS_SCAN_ENTRIES
+        from config.nekopower_settings import SESSION_RECORD_ALIAS_SCAN_ENTRIES, SESSION_RECORD_JOURNAL_SCAN_ENTRIES
         from nekopower.runtime.permissions import is_inside
         from nekopower.runtime.snapshot import SYSTEM_FILE
 
@@ -2288,12 +2288,22 @@ class MessagingMixin:
         kept_files = (*TRANSCRIPT_NAMES, SYSTEM_FILE, DSH_SESSION_NAME)
         from nekopower.host.journal.fulltext import JOURNAL_DIR_NAME
 
+        # How many entries of the sessions' journals one look goes through, all of them together:
+        # every read of a file with a second name comes by here (a pnpm project's are), and that
+        # is not made slow by the journals. Past it the rest are not looked through: a second name
+        # of a journal's file is made by a shell command, which reads it as well, and is not
+        # looked into here at all.
+        journal_budget = [SESSION_RECORD_JOURNAL_SCAN_ENTRIES]
+
         def _same_file_in(directory: Path, found: os.stat_result) -> bool:
             # Whether a file of a directory is the file found (by device and number). Blocking;
             # only one of its size is asked about.
             try:
                 with os.scandir(directory) as items:
                     for item in items:
+                        if journal_budget[0] <= 0:
+                            return False
+                        journal_budget[0] -= 1
                         try:
                             if not item.is_file(follow_symlinks=False) or item.stat(follow_symlinks=False).st_size != found.st_size:
                                 continue
@@ -2375,7 +2385,8 @@ class MessagingMixin:
             if any(session_dir and is_inside(target, Path(session_dir) / JOURNAL_DIR_NAME) for _id, _workdir, session_dir in places):
                 if searched:
                     holds = True
-                else:
+                elif not (names_only and os.path.isdir(target)):
+                    # (Listing the names of the directory reads no file of it.)
                     record = True
             aliased = False
             if searched:
