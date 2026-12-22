@@ -1197,6 +1197,9 @@ class TurnMixin:
             # She called a tool that acts in this turn; its result was the
             # one judgement of the turn, so nothing checks her words afterwards.
             turn_end_msg['acted_through_tools'] = True
+        held = getattr(self, "_live_plugin_unchecked_serial", None)
+        if held is not None and held == turn_end_msg['user_turn_serial']:
+            turn_end_msg['check_held'] = True
         self.sync_message_queue.put(turn_end_msg)
         if reply_turn is not None:
             reply_turn.turn_ended = True
@@ -1225,6 +1228,10 @@ class TurnMixin:
             # No turn end named it (a session end, a turn closed without one).
             serial, noted = getattr(self, "_user_turn_serial", 0), False
         if getattr(self, "_live_plugin_proposal_serial", None) == serial:
+            # A card may still come, so this close leaves the turn unchecked.
+            # Unless something else acted, live_plugin asks for the check
+            # itself when the choice ends without one.
+            self._live_plugin_unchecked_serial = None if acted else serial
             acted = True
             self._live_plugin_proposal_serial = None
         if acted and getattr(getattr(self, "session", None), "supports_live_plugin_proposals", False) is True:

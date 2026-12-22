@@ -415,3 +415,67 @@ def test_mixed_first_writes_preserve_the_original_choice_and_revision(tmp_path, 
     assert flags.get("companionHobbies") is expected
     assert preferences.load_global_conversation_settings_snapshot().revision == revision + 1
     assert sum(row.get("model_path") == GLOBAL_CONVERSATION_KEY for row in json.loads(path.read_bytes())) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", ["new", "existing", "enabled", "disabled", "runtime_off"])
+async def test_default_runtime_work_and_timer_respect_profile_choices(tmp_path, monkeypatch, profile):
+    from types import SimpleNamespace
+
+    from main_logic.hobby_ledger import HobbyLedger
+    from main_logic.role_runtime import runtime
+    from tests.unit.test_installed_work import _say
+    from utils import preferences
+
+    monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
+    if profile == "runtime_off":
+        monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
+    config = fresh_manager(tmp_path, monkeypatch)
+    path = config.config_dir / "user_preferences.json"
+    if profile in ("existing", "enabled", "disabled"):
+        path.parent.mkdir(parents=True)
+        choice = {"model_path": GLOBAL_CONVERSATION_KEY}
+        if profile != "existing":
+            choice.update(companionHobbies=profile == "enabled", companionFocus=profile == "enabled")
+        path.write_text(json.dumps([choice]), encoding="utf-8")
+    before = path.read_bytes() if path.exists() else None
+    config.migrate_config_files()
+    monkeypatch.setattr(preferences, "_get_active_preferences_path", lambda: str(path))
+    monkeypatch.setattr(preferences, "PREFERENCES_FILE", str(path))
+    manager = SimpleNamespace(
+        lanlan_name="a", character_basic_config={"a": {"_reserved": {"character_uid": "a" * 32}}},
+        _config_manager=config,
+    )
+    owner = runtime.get_runtime(manager)
+    if profile == "runtime_off":
+        assert owner is None
+        assert not (config.config_dir / FIRST_WORK_MARKER).exists()
+        assert not path.exists()
+        return
+    try:
+        desk, studio = owner.component("work"), owner.component("life")
+        _say(owner, "/neko work")
+        await studio.settle()
+        assert desk.mode == "work" and not desk.timer.timer_in_use()
+        draft = studio.work
+        expected = profile in ("new", "enabled")
+        assert (draft is not None) == expected
+        assert HobbyLedger(*studio.identity, create=False).path.exists() == expected
+        for mode in ("leisure", "game"):
+            _say(owner, "/neko " + mode)
+            await studio.settle()
+            assert desk.mode == mode
+        timer = _say(owner, "/neko focus")
+        await desk._pending
+        await studio.settle()
+        if profile == "disabled":
+            assert json.loads(timer())["timer_request"] == "not_started"
+            assert desk.mode == "game" and not desk.timer.timer_in_use()
+        else:
+            assert json.loads(timer())["timer_request"] == "running"
+            assert desk.mode == "work" and desk.timer.timer_in_use()
+        if draft is not None:
+            assert studio.work.id == draft.id
+    finally:
+        await owner.aclose()
+    assert (path.read_bytes() if path.exists() else None) == before

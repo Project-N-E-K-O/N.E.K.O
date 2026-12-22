@@ -7,7 +7,7 @@ import type { FoundationWindow } from './window';
 declare const window: FoundationWindow;
 
 type StartMode = 'audio' | 'text';
-type StartOwner = (mode: StartMode) => void;
+type StartOwner = (mode: StartMode, duplexHandoff?: boolean) => void;
 interface StartNotification { request_id?: string }
 
 export function initAppState(): void {

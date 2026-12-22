@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
+from typing import Literal
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
@@ -15,6 +16,9 @@ from .actions import capture
 
 _PREFIX = "role-action:"
 CARD_SECONDS = 60.0
+# Local rendering limits, including the source, tool name and complete JSON.
+# Never show a prefix and execute a longer operation.
+_TOOL_QUESTION_CHARS = 4096
 
 
 def is_task_id(value: object) -> bool:
@@ -60,7 +64,7 @@ class Controller:
 
 
 class _Question:
-    def __init__(self, owner, question, callback, current, controller):
+    def __init__(self, owner, question, callback, current, controller, tool_arguments):
         self.manager = manager = owner.manager
         self.ticket = capture(manager, "confirmation")
         self.name = manager.lanlan_name
@@ -70,10 +74,14 @@ class _Question:
         self.task_id = _PREFIX + uuid4().hex
         self.id = uuid4().hex
         self.question = question
+        self.tool_arguments = tool_arguments
         self.callback = callback
         self.current = current
         self.deadline = asyncio.get_running_loop().time() + CARD_SECONDS
         self.closed = asyncio.Event()
+        # Only a tool with an existing background owner needs a rendezvous.
+        self.approval: asyncio.Future[bool] | None = None
+        self.outcome: asyncio.Future[str] | None = None
         self.delivered = False
 
     def same_target(self) -> bool:
@@ -98,6 +106,7 @@ class _Question:
             question=None if closed else {
                 "id": self.id, "kind": "confirmation", "title_key": "common.confirm",
                 "question": self.question,
+                **({"category": "tool_arguments"} if self.tool_arguments else {}),
             },
         )
 
@@ -107,7 +116,7 @@ class _Question:
 
     async def display(self, inbox, on_unavailable):
         try:
-            if not self.same_target():
+            if self.closed.is_set() or not self.same_target():
                 return
             async with asyncio.timeout_at(self.deadline):
                 # Only a direct frame can seed a desktop view. List results,
@@ -137,10 +146,17 @@ class _Question:
 _open: WeakValueDictionary[str, _Question] = WeakValueDictionary()
 
 
+def offered_this_turn(owner) -> bool:
+    """The role's single question slot stays used after a click or timeout."""
+    inbox = owner.component("action_confirmation")
+    return inbox is not None and inbox.revision >= owner.input_revision
+
+
 def offer(
-    owner, question: str, callback: Callable[[], Awaitable[bool]], *, current: Callable[[], bool],
+    owner, question: str, callback: Callable[[], Awaitable[bool | Literal["pending"]]], *, current: Callable[[], bool],
     on_unavailable: Callable[[], Awaitable[None]] | None = None,
     controller: Controller | None = None,
+    tool_arguments: bool = False,
 ) -> bool:
     """Queue a localized question without waiting on the input path.
 
@@ -149,20 +165,59 @@ def offer(
     the execution receipt. True here means queued, never applied.
     """
     if (not owner.current() or not isinstance(question, str) or not question.strip()
-            or len(question) > 512 or getattr(owner.manager, "websocket", None) is None
+            or len(question) > (_TOOL_QUESTION_CHARS if tool_arguments else 512)
+            or getattr(owner.manager, "websocket", None) is None
             or getattr(owner.manager, "session", None) is None):
         return False
-    card = _Question(owner, question, callback, current, controller or Controller(owner.manager))
+    card = _Question(owner, question, callback, current, controller or Controller(owner.manager), tool_arguments)
     if card.ticket.owner is not owner or not card.same_target():
         return False
-    inbox = owner.component("action_confirmation") or owner.attach("action_confirmation", _Inbox())
-    if inbox.revision >= owner.input_revision:
+    if offered_this_turn(owner):
         return False
+    inbox = owner.component("action_confirmation") or owner.attach("action_confirmation", _Inbox())
     inbox.interrupt()
     inbox.pending, inbox.revision = card, owner.input_revision
     _open[card.task_id] = card
     card.job = asyncio.create_task(card.display(inbox, on_unavailable))
     return True
+
+
+async def offer_and_wait(owner, question, callback, *, current, controller) -> bool:
+    """Return whether a confirmation was delivered, never whether it ran.
+
+    The caller owns both execution and its receipt. Closing the card does
+    not imply consent: only answer() can release the original task to run.
+    """
+    if not offer(owner, question, callback, current=current, controller=controller, tool_arguments=True):
+        return False
+    card = owner.component("action_confirmation").pending
+    outcome = card.outcome = asyncio.get_running_loop().create_future()
+    try:
+        await card.closed.wait()
+        if card.approval is None or not await card.approval:
+            return card.delivered
+        # Run inside the original realtime tool task. A stop, new input or
+        # disconnect cancels its await all the way into a cooperative handler.
+        if outcome.get_loop().time() >= card.deadline or not card.same_target():
+            outcome.set_result("not_taken")
+            return card.delivered
+        outcome.set_result(await _execute(card))
+        return card.delivered
+    finally:
+        card.close()
+        if not outcome.done():
+            outcome.set_result("unknown")
+
+
+async def _execute(card: _Question) -> str:
+    try:
+        result = await card.callback()
+        if result == "pending":
+            return "pending"
+        return "applied" if result is True else "not_taken"
+    except Exception:
+        # An exception can follow a write. Never claim success or retry.
+        return "unknown"
 
 
 def _pending(card: _Question) -> bool:
@@ -207,13 +262,21 @@ async def answer(task_id: str, payload: dict, managers, *, action_scope: str) ->
         return "not_taken"
     if choice == "no":
         return "declined"
-    await card.job
-    # The close frame may have taken the rest of the confirmation window.
-    if (card.job.get_loop().time() >= card.deadline
-            or managers.get(card.name) is not card.manager or not card.same_target()):
-        return "not_taken"
+    # Install the approval before yielding to the owner woken by close().
+    if card.outcome is not None:
+        card.approval = asyncio.get_running_loop().create_future()
     try:
-        return "applied" if await card.callback() is True else "not_taken"
-    except Exception:
-        # An exception can follow a write. Never claim success or retry.
-        return "unknown"
+        await card.job
+        # The close frame may have taken the rest of the confirmation window.
+        if (card.job.get_loop().time() >= card.deadline
+                or managers.get(card.name) is not card.manager or not card.same_target()):
+            return "not_taken"
+        if card.approval is None:
+            return await _execute(card)
+        if card.approval.done() or card.outcome is None or card.outcome.done():
+            return "not_taken"
+        card.approval.set_result(True)
+        return await asyncio.shield(card.outcome)
+    finally:
+        if card.approval is not None and not card.approval.done():
+            card.approval.set_result(False)

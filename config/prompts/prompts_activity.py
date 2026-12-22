@@ -1273,7 +1273,7 @@ ACTIVITY_TONE_HINTS: dict[str, dict[str, list[str]]] = {
             "consejo táctico breve: una frase basada en la situación viva, adaptada al juego concreto que juega",
         ],
         "hushed": [
-            "compartir el miedo: ajusta tu respiración a la suya y reflejala — cuanto más denso el aire, más baja la voz",
+            "compartir el miedo: ajusta tu respiración a la suya y refléjala — cuanto más denso el aire, más baja la voz",
             "casi sin hablar — deja que tu presencia y el ambiente sostengan la ronda",
             "comentario suave en la pausa: tras un susto o cambio de escena, una observación bajita",
         ],
@@ -1337,7 +1337,7 @@ ACTIVITY_TONE_HINTS: dict[str, dict[str, list[str]]] = {
         "concise": [
             "cuidado observador: perceba se está se esforçando / com pressa / travado / cansado, e solte a frase que casa com esse estado",
             "um detalhe da tela: pegue uma coisa concreta visível e pergunte sobre ela levemente",
-            "pura presença: sem assunto novo, sem material — só seja ⟦sentida|sentido⟧",
+            "pura presença: sem assunto novo, sem material — só deixe sua presença ser sentida",
         ],
     },
 }
@@ -1981,8 +1981,8 @@ ACTIVITY_STATE_SECTION_LABELS: dict[str, dict[str, str]] = {
         "time_only_fmt": "{time}",
     },
     "es": {
-        "header": "======A continuación está Actividad======",
-        "footer": "======Fin de Actividad======",
+        "header": "======Abajo está Actividad======",
+        "footer": "======Arriba está Actividad======",
         "never": "-",
         "seconds_ago_fmt": "{seconds:.0f}s",
         "minutes_ago_fmt": "{minutes:.0f}min",

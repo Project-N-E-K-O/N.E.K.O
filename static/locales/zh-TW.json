@@ -750,6 +750,7 @@
     "dialogs": {
         "confirmLeave": "確認離開",
         "unsavedChanges": "您有未保存的設置，確定要離開嗎？",
+        "confirmUnavailable": "無法顯示確認對話框，設定未捨棄。",
         "clearScreenshots": "清空截圖",
         "clearScreenshotsConfirm": "確定要清空所有待發送的截圖嗎？"
     },
@@ -788,6 +789,8 @@
         "ERROR_1007_ARREARS": "備註：檢測到1007錯誤。該錯誤大概率是欠費導致。",
         "IMAGE_BLOCKED": "圖片內容被審查系統攔截，請嘗試更換圖片或內容。",
         "TURN_IMAGES_TRIMMED": "這一輪附帶的圖片太多，部分圖片已被壓縮或省略（{{original_count}} 張 → 實際傳送 {{final_count}} 張）。",
+        "GEMINI_DUPLEX_TOOLS_DEFERRED": "新開啟的喵能力將在下次喚醒或重新開啟語音後生效。",
+        "GEMINI_DUPLEX_SCREEN_RESUME_FAILED": "無法恢復螢幕分享，麥克風仍在錄音。",
         "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED": "Gemini Live Duplex 需要原生語音輸入。請關閉獨立語音辨識並清空語音辨識欄位，或切換至其他語音模型。",
         "LIVE_PLAINTEXT_CONNECTION": "GPT-Live 正在使用未加密的 ws://，金鑰、語音和查詢結果可能被他人讀取。建議使用 wss://。",
         "SERVER_BUSY_THROTTLE": "伺服器繁忙，正在自動調節發送速率...",
@@ -2381,7 +2384,17 @@
             "deleteWarning": "以下列出了所有已匯入的使用者MMD模型。選擇要刪除的模型（模型資料夾及貢圖將一併刪除）。",
             "noUserModels": "暫無可刪除的使用者MMD模型",
             "noModels": "未找到MMD模型",
-            "deleteSelected": "刪除選中"
+            "deleteSelected": "刪除選中",
+            "deleteSelectedCount": "刪除選中 ({{count}})",
+            "deleteConfirmTitle": "刪除MMD模型",
+            "deleteConfirmMessage": "確定要刪除選中的 {{count}} 個MMD模型嗎？模型資料夾（含貼圖）將一併刪除，此操作無法復原。",
+            "deleteSuccess": "成功刪除 {{count}} 個MMD模型",
+            "deletePartialSuccess": "成功刪除 {{count}} 個MMD模型，{{failed}} 個失敗",
+            "deleteFailed": "刪除失敗: {{count}} 個模型",
+            "selectFile": "請選擇 .pmx、.pmd 或 .zip 檔案",
+            "uploading": "正在上傳MMD模型...",
+            "uploadingZip": "正在上傳MMD模型包（ZIP）...",
+            "uploadSuccess": "MMD模型 {{name}} 上傳成功"
         },
         "mmdAnimation": {
             "selectAnimation": "VMD動畫",
@@ -2539,6 +2552,14 @@
         "pngtuberImportProjectFile": "導入工程檔案",
         "pngtuberImportFolder": "導入資料夾",
         "pngtuberImportSuccess": "PNGTuber 模型匯入成功。",
+        "pngtuberStateNumber": "狀態 {{number}}",
+        "pngtuberLoaded": "已載入PNGTuber模型: {{name}}",
+        "pngtuberCharacterLoaded": "已載入角色 {{name}} 的 PNGTuber 模型",
+        "pngtuberLoadFailed": "PNGTuber 模型載入失敗: {{error}}",
+        "pngtuberNotLoaded": "PNGTuber 模型尚未載入",
+        "pngtuberNoModels": "未找到PNGTuber模型",
+        "pngtuberUploading": "正在上傳PNGTuber模型...",
+        "pngtuberConfigInvalid": "PNGTuber模型設定無效，無法儲存。請重新匯入或選擇模型。",
         "pngtuberDownload": {
             "builtinVariant": "{{name}}（內建版）",
             "saveBlocked": "請先下載並選取模型，等待載入完成後再儲存設定。",
@@ -8875,7 +8896,6 @@
             "communityUnavailable": "暫時連不上喵宇宙，稍後再試一次",
             "declined": "{{name}}這次不能來串門",
             "otherParty": "對方",
-            "readFailed": "讀取好友失敗",
             "presenceOnline": "線上",
             "presenceAway": "離開",
             "presenceInvisible": "隱身",

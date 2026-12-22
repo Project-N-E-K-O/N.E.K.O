@@ -750,6 +750,7 @@
     "dialogs": {
         "confirmLeave": "Подтвердить выход",
         "unsavedChanges": "У вас есть несохранённые настройки, вы уверены, что хотите уйти?",
+        "confirmUnavailable": "Не удалось показать окно подтверждения. Ваши настройки не сброшены.",
         "clearScreenshots": "Очистить скриншоты",
         "clearScreenshotsConfirm": "Вы уверены, что хотите очистить все ожидающие скриншоты?"
     },
@@ -788,6 +789,8 @@
         "ERROR_1007_ARREARS": "Примечание: Обнаружена ошибка 1007. Скорее всего причина — недостаточный баланс.",
         "IMAGE_BLOCKED": "Изображение заблокировано системой модерации. Попробуйте другое изображение.",
         "TURN_IMAGES_TRIMMED": "В этом сообщении слишком много изображений: часть из них сжата или пропущена ({{original_count}} → отправлено {{final_count}}).",
+        "GEMINI_DUPLEX_TOOLS_DEFERRED": "Новые возможности NekoPower станут доступны при следующем пробуждении или перезапуске голосового чата.",
+        "GEMINI_DUPLEX_SCREEN_RESUME_FAILED": "Не удалось возобновить показ экрана. Микрофон по-прежнему включён.",
         "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED": "Для Gemini Live Duplex нужен встроенный голосовой ввод. Отключите независимое распознавание речи и очистите слот распознавания или выберите другую голосовую модель.",
         "LIVE_PLAINTEXT_CONNECTION": "GPT-Live использует незашифрованное соединение ws://. Ключ API, аудио и результаты запросов могут быть доступны посторонним. Рекомендуем использовать wss://.",
         "SERVER_BUSY_THROTTLE": "Сервер перегружен, автоматически снижаем скорость отправки...",
@@ -2381,7 +2384,17 @@
             "deleteWarning": "Ниже перечислены все импортированные пользовательские MMD модели. Выберите модели для удаления (папка модели и текстуры будут удалены).",
             "noUserModels": "Нет пользовательских MMD моделей для удаления",
             "noModels": "MMD-модели не найдены",
-            "deleteSelected": "Удалить выбранные"
+            "deleteSelected": "Удалить выбранные",
+            "deleteSelectedCount": "Удалить выбранные ({{count}})",
+            "deleteConfirmTitle": "Удаление моделей MMD",
+            "deleteConfirmMessage": "Удалить выбранные модели MMD ({{count}})? Папки моделей вместе с текстурами тоже будут удалены. Это действие нельзя отменить.",
+            "deleteSuccess": "Удалено моделей MMD: {{count}}",
+            "deletePartialSuccess": "Удалено моделей MMD: {{count}}, с ошибкой: {{failed}}",
+            "deleteFailed": "Не удалось удалить модели: {{count}}",
+            "selectFile": "Выберите файл .pmx, .pmd или .zip",
+            "uploading": "Загрузка модели MMD...",
+            "uploadingZip": "Загрузка архива модели MMD (ZIP)...",
+            "uploadSuccess": "Модель MMD {{name}} успешно загружена"
         },
         "mmdAnimation": {
             "selectAnimation": "VMD анимация",
@@ -2539,6 +2552,14 @@
         "pngtuberImportProjectFile": "Импорт файла проекта",
         "pngtuberImportFolder": "Импорт папки",
         "pngtuberImportSuccess": "Модель PNGTuber успешно импортирована.",
+        "pngtuberStateNumber": "Состояние {{number}}",
+        "pngtuberLoaded": "Загружена модель PNGTuber: {{name}}",
+        "pngtuberCharacterLoaded": "Загружена модель PNGTuber персонажа {{name}}",
+        "pngtuberLoadFailed": "Не удалось загрузить модель PNGTuber: {{error}}",
+        "pngtuberNotLoaded": "Модель PNGTuber ещё не загружена",
+        "pngtuberNoModels": "Модели PNGTuber не найдены",
+        "pngtuberUploading": "Загрузка модели PNGTuber...",
+        "pngtuberConfigInvalid": "Настройки модели PNGTuber недействительны, сохранить их нельзя. Импортируйте модель заново или выберите другую.",
         "pngtuberDownload": {
             "builtinVariant": "{{name}} (встроенная версия)",
             "saveBlocked": "Скачайте и выберите модель, затем дождитесь завершения загрузки перед сохранением настроек.",
@@ -8875,7 +8896,6 @@
             "communityUnavailable": "Не удалось связаться с Мяу-вселенной",
             "declined": "{{name}} в этот раз не сможет прийти в гости",
             "otherParty": "Друг",
-            "readFailed": "Не удалось загрузить друзей",
             "presenceOnline": "В сети",
             "presenceAway": "Нет на месте",
             "presenceInvisible": "Невидимка",

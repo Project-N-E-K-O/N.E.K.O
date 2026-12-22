@@ -487,7 +487,7 @@ async def test_duplex_gap_upload_keeps_two_ingress_sources_separate(monkeypatch)
 
         await speech(1, "first")
         timeline = conn.dialogue.timeline
-        assert timeline.claim_route(timeline.spans[-1], "first", start_ms=0) == (True, "first")
+        assert timeline.claim_route(timeline.spans[-1], "first", start_ms=0, end_ms=100) == (True, "first")
         for _ in range(10):
             conn.last_frame = 0
             assert await conn.upload(duplex._ZERO, silence=True)
@@ -495,9 +495,21 @@ async def test_duplex_gap_upload_keeps_two_ingress_sources_separate(monkeypatch)
         await speech(2, "second")
         assert client._voice_handoff_audio_samples == 19200
         assert len(timeline.spans) == 2
-        assert timeline.claim_route(timeline.spans[-1], "second", start_ms=1100) == (True, "second")
+        assert timeline.claim_route(timeline.spans[-1], "second", start_ms=1100, end_ms=1200) == (True, "second")
     finally:
         await client.close()
+
+
+@pytest.mark.parametrize("shared_clock", [True, False])
+def test_arrival_times_cannot_prove_a_caption_is_from_the_new_source(shared_clock):
+    from main_logic.omni_realtime_client._live_timeline import SpeechTimeline
+
+    timeline = SpeechTimeline(0.8)
+    timeline.shared_media_clock = shared_clock
+    timeline.sent(0, 100, 1, None)
+    timeline.sent(2000, 4400, 2, ("game", "1", "a"))
+    claimed = timeline.claim_route(timeline.spans[-1], ..., start_ms=2100, end_ms=4300)
+    assert claimed == ((True, ("game", "1", "a")) if shared_clock else (False, None))
 
 
 @pytest.mark.asyncio
@@ -978,6 +990,75 @@ async def test_duplex_receipt_at_handoff(monkeypatch, case):
             assert receipt["result"] == {"status": "tool_returned", "result_withheld": True, "retry": False}
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("plugin", [False, True], ids=["query", "plugin"])
+@pytest.mark.parametrize("changed", [False, True], ids=["current", "game_input"])
+async def test_duplex_rechecks_role_result_after_waiting_for_socket(monkeypatch, plugin, changed):
+    from config.prompts.prompts_task_tools import QUERY_TOOL_NAME
+    from main_logic.role_runtime import action_confirm
+    from main_logic.role_runtime.runtime import get_runtime
+    from tests.unit.test_role_native_query_input import _game_message
+    from tests.unit.test_role_query_voice_order import _voice_query_manager
+
+    socket = Socket()
+    client, _ = setup(monkeypatch, socket)
+    manager = _voice_query_manager(monkeypatch, asyncio.Event(), asyncio.Event(), "1" if plugin else None)
+    manager.session = client
+    owner = get_runtime(manager)
+    if plugin:
+        monkeypatch.setattr(action_confirm, "is_remote_backend_deployment", lambda: False)
+        manager.websocket = AsyncMock(_neko_action_scope="scope")
+        name, args, result = "weather", {}, {"weather": "SUNNY"}
+        execute = AsyncMock(return_value=result)
+        manager.tool_registry.register(ToolDefinition(
+            name, "Weather", handler=execute, metadata={"source": "plugin:fixture"},
+        ))
+    else:
+        name, args, result = QUERY_TOOL_NAME, {"question": "task status", "id": "B"}, {"value": "progress"}
+        execute = manager._post_to_task_system = AsyncMock(return_value=({"text": "progress"}, True))
+    client.set_tools([manager.tool_registry.get(name)])
+    client.on_tool_call = manager._make_tool_call_handler(client)
+    await client.connect("test")
+    conn = client.ws
+    writable = conn._writable
+
+    async def wait_for_socket():
+        # The tool is done, but direct game input can still supersede its result
+        # without changing the voice connection or starting another voice turn.
+        execute.assert_awaited_once()
+        await _game_message(monkeypatch, manager, {"data": "Let's play!"} if changed else None)
+        return await writable()
+
+    monkeypatch.setattr(conn, "_writable", wait_for_socket)
+    try:
+        conn.dialogue.transcript({"delta": "check", "start_ms": 0, "end_ms": 10}, user=True)
+        await conn.dialogue.commit_input()
+        event = SimpleNamespace(name=name, call_id="original", arguments=args)
+        conn._function_call(event)
+        tasks = tuple(client._tool_tasks)
+        if plugin:
+            await until(lambda: manager.websocket.send_json.await_count or not client._tool_tasks)
+            execute.assert_not_called()
+            card = manager.websocket.send_json.await_args.args[0]
+            assert await action_confirm.answer(
+                card["task_id"], {"question_id": card["question_id"], "choice": "yes"},
+                {"Lan": manager}, action_scope="scope",
+            ) == "applied"
+        await asyncio.wait_for(asyncio.gather(*tasks), 2)
+        conn._function_call(event)
+        await asyncio.sleep(0)
+        execute.assert_awaited_once()
+        if changed:
+            result = {"error": "plugin_outcome_unknown" if plugin else "task_query_unavailable", "retry": False}
+        assert socket.sent == [{
+            "event_type": "function_result", "name": name, "call_id": "original",
+            "result": result, "is_error": changed,
+        }]
+    finally:
+        await client.close()
+        await owner.aclose()
 
 
 @pytest.mark.asyncio
@@ -1903,3 +1984,18 @@ async def test_duplex_duplicate_checks_own_asr_choice_without_restarting(
     assert manager.session is session and manager.is_active
     assert manager._asr_route_mode == "native"
     manager._start_independent_asr_if_enabled.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_blank_caption_still_closes_a_duplex_utterance(monkeypatch):
+    """A tool call waits for the utterance, so a blank one may not leave it open."""
+    client, _ = setup(monkeypatch, Socket())
+    await client.connect(client.instructions)
+    dialogue = client.ws.dialogue
+    try:
+        dialogue.transcript({"delta": " ", "start_ms": 0, "end_ms": 100}, user=True)
+        assert not dialogue.input_ready.is_set()
+        await dialogue.commit_input()
+        assert dialogue.input_ready.is_set() and not dialogue.recent.text()
+    finally:
+        await client.close()

@@ -1224,9 +1224,14 @@
     }
 
     .dg-thumb-actions {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+      display: flex;
+      flex-wrap: wrap;
       gap: 6px;
+    }
+
+    .dg-thumb-actions .dg-button {
+      flex: 1 1 120px;
+      white-space: nowrap;
     }
 
     .dg-thumb-preview svg {

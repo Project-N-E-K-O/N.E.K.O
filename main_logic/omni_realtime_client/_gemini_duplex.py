@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass
 from contextlib import AsyncExitStack, suppress
 import time
 
 from ._live_dialogue import LiveDialogue
-from ._shared import ToolCall, ToolDefinition, logger, normalize_gemini_tts_voice
+from ._shared import ToolCall, ToolDefinition, ToolResult, logger, normalize_gemini_tts_voice
 from ._transport_contract import (
     RealtimeTransportCapabilities, RealtimeTransportKind, WebSocketRealtimeTransportAdapter,
 )
@@ -21,6 +24,20 @@ _ZERO = bytes(3200)
 _LEAD = 0.250
 _PCM_PER_SECOND = 48000  # 24 kHz mono PCM16 output
 _MAX_QUEUED = 30 * _PCM_PER_SECOND
+_MAX_UNSENT_RECEIPTS = 8
+_MAX_RECEIPT_BYTES = 16 * 1024
+
+
+@dataclass(frozen=True)
+class _UnsentReceipt:
+    leg: asyncio.Event
+    interaction: str
+    owner: object
+    name: str
+    arguments: str
+    payload: str
+    reply_epoch: int | None
+    delivery_check: Callable[[], ToolResult | None] | None
 
 
 def _client(api_key):
@@ -110,12 +127,19 @@ class DuplexConnection:
         self.last_frame = 0.0
         self.last_route = None
         self.gap_bytes = 0
-        self.dialogue = LiveDialogue(client, self.current, output_caption=lambda *_: None)
+        self.dialogue = LiveDialogue(
+            client, self.current, output_caption=lambda *_: None, on_reply_end=self._retire_reply,
+            blank_ends_input=True,
+        )
         self.dialogue.timeline.shared_media_clock = False
         self.streams = {}
         self.queue = deque()
         self.queued_bytes = 0
         self.calls = set()
+        # Failed writes only. Retain no handler, images, or full ToolResult.
+        self._unsent = {}
+        self._reply_epoch = 0
+        self._interrupted_through = -1
         self.tools_paused = False
         self.tools = {
             tool.name: tool for tool in client._tool_definitions
@@ -277,32 +301,81 @@ class DuplexConnection:
     def _function_call(self, event):
         call_id = getattr(event, "call_id", None)
         name = getattr(event, "name", None)
-        if not isinstance(call_id, str) or not call_id or call_id in self.calls:
+        if not isinstance(call_id, str) or not call_id or not isinstance(name, str) or not name:
             return
-        if not isinstance(name, str) or not name:
+        if call_id in self.calls:
+            pending = self._unsent.get(call_id)
+            if pending is None or pending.leg is self._leg_ending or name != pending.name:
+                return
+            args = getattr(event, "arguments", None)
+            try:
+                requested = json.dumps({} if args is None else args, sort_keys=True, allow_nan=False)
+            except (TypeError, ValueError, RecursionError):
+                return
+            # A different request sharing the ID cannot consume a valid retry.
+            if requested == pending.arguments:
+                del self._unsent[call_id]
+                self.client._create_tool_task(self._resend_receipt(pending), call_ids=(call_id,))
             return
         self.calls.add(call_id)
         owner = self.client._capture_tool_task_owner(self)
         self.client._create_tool_task(
-            self._answer_tool(owner, call_id, name, getattr(event, "arguments", None)),
+            self._answer_tool(owner, call_id, name, getattr(event, "arguments", None), self._reply_epoch),
             call_ids=(call_id,),
         )
 
-    async def _answer_tool(self, owner, call_id, name, args):
+    def _registered(self, name):
+        return name in self.tools and any(
+            t.name == name and _same_tool(self.tools[name], t)
+            for t in self.client._tool_definitions
+        )
+
+    def _retire_reply(self, *, interrupted: bool):
+        # Both boundaries expire cached and queued retries. Only an actual
+        # interruption also invalidates first sends from earlier quiet gaps.
+        if interrupted:
+            self._interrupted_through = self._reply_epoch
+        self._reply_epoch += 1
+        self._unsent = {key: item for key, item in self._unsent.items() if item.reply_epoch is None}
+
+    def _reply_expired(self, epoch, *, first_send=False):
+        if epoch is None:
+            return False
+        if self.dialogue.muted or epoch <= self._interrupted_through:
+            return True
+        return not first_send and epoch != self._reply_epoch
+
+    async def _resend_receipt(self, pending: _UnsentReceipt):
+        async with self.send_lock:
+            if (not await self._writable() or pending.interaction != self.id or self.tools_paused
+                    or self._reply_expired(pending.reply_epoch) or not self._registered(pending.name)
+                    or not self.client._tool_task_owner_is_current(pending.owner)):
+                return
+            # The provider requested this exact call again. Never replay a
+            # stale body. Only an attempted action still bound to this role
+            # and tool may substitute its no-retry status for the result.
+            replacement = pending.delivery_check() if pending.delivery_check is not None else None
+            receipt = json.loads(pending.payload)
+            if replacement is not None:
+                if not replacement.silent_receipt:
+                    return
+                receipt["is_error"], receipt["result"] = _tool_receipt(replacement, withhold=True)
+            await self.socket.send(receipt)
+            if self.current() and not self.dialogue.muted and self.client._tool_task_owner_is_current(pending.owner):
+                self.client._note_live_result_sent()
+
+    async def _answer_tool(self, owner, call_id, name, args, reply_epoch=None):
+        if reply_epoch is None:
+            reply_epoch = self._reply_epoch
+
         def valid():
             return (self.current() and not self._receive_ended.is_set()
                     and self.client._tool_task_owner_is_current(owner))
 
-        def registered():
-            return name in self.tools and any(
-                t.name == name and _same_tool(self.tools[name], t)
-                for t in self.client._tool_definitions
-            )
-
         def allowed(candidate):
             return (
                 candidate == name and valid() and not self.dialogue.muted
-                and not self.tools_paused and registered()
+                and not self.tools_paused and self._registered(name)
             )
 
         failed, result = True, {"error": "tool unavailable", "retry": False}
@@ -331,15 +404,44 @@ class DuplexConnection:
         async with self.send_lock:
             if not await self._writable() or not valid():
                 return
+            temporary_epoch = None
             if self.tools_paused:
                 failed, result = True, {"error": "tools paused after stop", "stop": True, "retry": False}
+            elif never_ran and reply is not None and reply.is_error and isinstance(reply.output, dict):
+                # Return only the two local admission outcomes. Never forward
+                # arbitrary diagnostics or treat an unexecuted call as replayable.
+                reason = reply.output.get("error")
+                if reason in ("action_not_confirmed", "one_confirmation_per_turn"):
+                    result = {"error": reason, "retry": False}
             elif reply is not None and not never_ran:
-                expired = self.dialogue.muted and (reply.expires_with_reply or reply.screen_evidence)
-                failed, result = _tool_receipt(reply, withhold=expired or not registered())
-            await self.socket.send({
+                if reply.expires_with_reply or reply.screen_evidence:
+                    temporary_epoch = reply_epoch
+                failed, result = _tool_receipt(
+                    reply.for_delivery(),
+                    withhold=self._reply_expired(temporary_epoch, first_send=True) or not self._registered(name),
+                )
+            receipt = {
                 "event_type": "function_result", "call_id": call_id,
                 "name": name, "is_error": failed, "result": result,
-            })
+            }
+            try:
+                await self.socket.send(receipt)
+            except Exception:
+                if (reply is not None and not never_ran and valid() and not self.tools_paused
+                        and not self._reply_expired(temporary_epoch) and self._registered(name)):
+                    # Freeze exactly the wire payload while still holding the
+                    # old leg. Never replay across interactions or new turns.
+                    with suppress(TypeError, ValueError, RecursionError):
+                        original = json.dumps(args, sort_keys=True, allow_nan=False)
+                        encoded = json.dumps(receipt, ensure_ascii=False, allow_nan=False)
+                        if len(original) + len(encoded.encode("utf-8")) <= _MAX_RECEIPT_BYTES:
+                            if len(self._unsent) >= _MAX_UNSENT_RECEIPTS:
+                                self._unsent.pop(next(iter(self._unsent)))
+                            self._unsent[call_id] = _UnsentReceipt(
+                                self._leg_ending, self.id, owner, name, original, encoded,
+                                temporary_epoch, reply.delivery_check,
+                            )
+                raise
             if valid() and not self.dialogue.muted:
                 self.client._note_live_result_sent()
 
@@ -471,13 +573,14 @@ class DuplexConnection:
         finally:
             self._end_receive()
             self._clear_playback()
-            tasks = [task for task in (pending, self._admission) if task is not None]
+            tasks = list(filter(None, (pending, self._admission)))
             self._admission = None
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
     def _end_receive(self):
+        self._unsent.clear()
         self._receive_ended.set()
         self._leg_ending.set()
 
@@ -509,6 +612,7 @@ class DuplexConnection:
 
     def interrupt(self, *, pause_tools=True):
         if pause_tools:
+            self._unsent.clear()
             self.tools_paused = True
             self.client.note_user_turn_started()
         else:

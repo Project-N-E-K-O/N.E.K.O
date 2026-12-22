@@ -1854,6 +1854,15 @@ async def test_finalize_messenger_output_catches_pass_after_intent_label_strip()
     assert res_normal.result is None
     assert res_normal.response_text == "Pass me the jasmine tea when you take a break!"
 
+    # Silence, not None: None would hand the round to the legacy model.
+    res_tool_call = await generation._finalize_messenger_phase2_output(
+        mgr=mgr,
+        proactive_sid="sid-pass-strip",
+        character_name="Yui",
+        raw_text="[CHAT]recall_memory(query='x')",
+    )
+    assert res_tool_call.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_GENERATION_EMPTY
+
 
 @pytest.mark.asyncio
 async def test_text_only_messenger_with_legacy_vision_runs_text_only_and_preserves_legacy_fallback_screenshot(

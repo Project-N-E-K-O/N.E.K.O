@@ -25,6 +25,20 @@ from ._collaborator import SessionCollaborator
 from ._shared import logger
 
 
+def _note_wait_bubble(host, call: ToolCall) -> None:
+    """Record who lit the "…" bubble: one call, or nobody once it is shared.
+
+    A background lookup that ends without a reply may only put out a bubble
+    it alone is waiting under (``main_logic.live_lookup``).
+    """
+    shared = (
+        getattr(host, "_tool_wait_bubble", False) is True
+        or getattr(host, "_focus_thinking_active", False) is True
+    )
+    host._tool_wait_bubble_call = None if shared else call.call_id
+    host._tool_wait_bubble = True
+
+
 class ToolDispatchCoordinator(SessionCollaborator):
     """Tool invocation, result routing and registry synchronization."""
 
@@ -41,6 +55,10 @@ class ToolDispatchCoordinator(SessionCollaborator):
         host = self._host
 
         async def _handle(call: ToolCall) -> ToolResult:
+            if getattr(session, "_is_gemini_duplex", False) is True:
+                from main_logic.duplex_tools import dispatch
+
+                return await dispatch(host, session, call)
             return await host._on_tool_call(call, invoking_session=session)
 
         return _handle
@@ -123,11 +141,12 @@ class ToolDispatchCoordinator(SessionCollaborator):
             # is now, whatever a session swap opens while it waits.
             arrival_turn = str(getattr(call.reply_owner, "speech_id", "") or "") or fallback_turn_id
             arrival_owner = host._toolkit_turn_owner(arrival_turn)
-        from main_logic.role_runtime.settings import enabled as role_runtime_enabled
+        from main_logic.role_runtime import settings
 
-        use_runtime = role_runtime_enabled()
+        use_runtime = settings.enabled()
         invoke_plugin = None
         invoke_query = None
+        native_query_guard = None
         action = None
         if use_runtime:
             initial_tool = host.tool_registry.get(call.name)
@@ -146,13 +165,18 @@ class ToolDispatchCoordinator(SessionCollaborator):
                         call.mark_never_ran()
                         return ToolResult(call.call_id, call.name, {"error": "tool_unavailable", "retry": False}, is_error=True)
             elif builtin and call.name == bridge.QUERY_TOOL_NAME:
-                from main_logic.role_runtime.execution import capture_query
+                from main_logic.role_runtime import execution
 
-                invoke_query = capture_query(host, turn_session, call)
+                if include_offline_only or settings.full_enabled():
+                    invoke_query = execution.capture_query(host, turn_session, call, native=not include_offline_only)
+                else:
+                    # Keep native queries on the original transport by default. The
+                    # client already cancels its tools on a new utterance.
+                    native_query_guard = execution.guard_native_query(host, turn_session, call)
             else:
                 from main_logic.role_runtime.plugin_call import capture
 
-                invoke_plugin = capture(host, turn_session, call)
+                invoke_plugin = capture(host, turn_session, call, native=not include_offline_only)
         # A captured plugin only acts on admission. Other tools still count
         # at turn close, but keep their own removable mark while the holder
         # may change. A rejected call must not undo another tool's action.
@@ -206,7 +230,7 @@ class ToolDispatchCoordinator(SessionCollaborator):
             # She called a tool before saying anything this turn: the chat
             # shows the "…" bubble until her first words arrive
             # (send_character_response clears it) or the turn ends.
-            host._tool_wait_bubble = True
+            _note_wait_bubble(host, call)
             try:
                 await light_bubble(True)
             except asyncio.CancelledError:
@@ -324,7 +348,7 @@ class ToolDispatchCoordinator(SessionCollaborator):
 
             async def show_waiting():
                 if pending and turn_open() and not getattr(host, "_turn_has_spoken", False):
-                    host._tool_wait_bubble = True
+                    _note_wait_bubble(host, call)
                     await light_bubble(True)
 
             def mark_plugin_action():
@@ -411,7 +435,13 @@ class ToolDispatchCoordinator(SessionCollaborator):
             if recalled_ids:
                 result.recalled_memory_ids = tuple(recalled_ids)
         else:
+            if native_query_guard is not None and (declined := native_query_guard()) is not None:
+                return declined
             result = await host.tool_registry.execute(call)
+            if native_query_guard is not None:
+                if (declined := native_query_guard()) is not None:
+                    return declined
+                result.delivery_check = native_query_guard
         if call.name == bridge.TOOLKIT_TOOL_NAME and builtin_toolkit and not builtin_screen_reader and host._toolkit_result_expires(call, include_offline_only=include_offline_only):
             result.expires_with_reply = True
         def capture_rejection():

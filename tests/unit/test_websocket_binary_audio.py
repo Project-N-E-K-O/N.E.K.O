@@ -4206,6 +4206,7 @@ async def test_incompatible_duplex_duplicate_and_failure_cleanup_leave_recorder_
     operation = manager._start_operation = StartOperation(
         manager, 1, object(), "first", "audio", asyncio.get_running_loop().time() + 3, asyncio.current_task(),
     )
+    operation.duplex_expected = True
     if route in ("selecting", "connecting"):
         manager.session = None
     if route == "selecting":
@@ -4244,7 +4245,7 @@ async def test_incompatible_duplex_duplicate_and_failure_cleanup_leave_recorder_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("control", ["end_session", "pause_session", "hard_mute", "disconnect", "cleanup"])
+@pytest.mark.parametrize("control", ["end_session", "pause_session", "capture_end", "disconnect", "cleanup"])
 async def test_pending_voice_selection_does_not_block_socket_controls(monkeypatch, control):
     from types import SimpleNamespace
 
@@ -4253,16 +4254,20 @@ async def test_pending_voice_selection_does_not_block_socket_controls(monkeypatc
     manager = _ProtocolManager()
     manager.websocket_lock = asyncio.Lock()
     manager._starting_session_count = 1
+    if control == "cleanup":
+        # Someone still records, so giving up here ends nothing.
+        manager._voice_lease_connection_id = "recorder"
     manager._starting_input_mode = "audio"
     manager.session = None
     operation = manager._start_operation = StartOperation(
         manager, 1, object(), "first", "audio", asyncio.get_running_loop().time() + 15,
         asyncio.current_task(),
     )
+    operation.duplex_expected = True
     start = {"action": "start_session", "request_id": "other", "input_type": "audio",
              "independent_asr_enabled": True}
-    if control == "hard_mute":
-        message = {"action": "voice_input_control", "event": "hard_mute", "lease_generation": 2}
+    if control == "capture_end":
+        message = {"action": "voice_input_control", "event": "capture_end", "lease_generation": 2}
     elif control == "cleanup":
         message = {"action": "end_session", "failed_start_request_id": "other"}
     else:
@@ -4308,7 +4313,7 @@ async def test_pending_voice_selection_does_not_block_socket_controls(monkeypatc
         assert "start_session" not in kinds
         if control in ("end_session", "pause_session"):
             assert "end_session" in kinds
-        elif control == "hard_mute":
+        elif control == "capture_end":
             assert "control" in kinds
         else:
             assert "begin" not in kinds and "end_session" not in kinds
@@ -4338,6 +4343,7 @@ async def test_pending_voice_selection_rechecks_owner_before_claim(monkeypatch, 
         manager, 1, object(), "first", "audio", asyncio.get_running_loop().time() + 15,
         asyncio.current_task(),
     )
+    operation.duplex_expected = True
     start = {"action": "start_session", "input_type": "audio", "request_id": "other",
              "independent_asr_enabled": True}
     burst = [start]
@@ -4383,7 +4389,7 @@ async def test_pending_voice_selection_rechecks_owner_before_claim(monkeypatch, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("boundary", ["selection", "route", "authorization", "already_selected"])
+@pytest.mark.parametrize("boundary", ["selection", "route", "authorization"])
 @pytest.mark.parametrize("outcome", ["success", "failed", "replaced", "swapped", "lost_window", "denied"])
 async def test_duplicate_voice_start_settled_during_admission(monkeypatch, boundary, outcome):
     """A settled duplicate must get one result, never a fresh connection."""
@@ -4406,6 +4412,7 @@ async def test_duplicate_voice_start_settled_during_admission(monkeypatch, bound
         manager, 1, object(), "first", "audio", asyncio.get_running_loop().time() + 15,
         asyncio.current_task(),
     )
+    operation.duplex_expected = True
     socket = _TwoPhaseWebSocket([{
         "action": "start_session", "input_type": "audio", "request_id": "other",
         "independent_asr_enabled": True,
@@ -4443,11 +4450,9 @@ async def test_duplicate_voice_start_settled_during_admission(monkeypatch, bound
         return websocket_router.RouteClaim.UNCLAIMED, None
 
     async def authorize(_connection):
-        await settle("already_selected" if boundary == "already_selected" else "authorization")
+        await settle("authorization")
         return outcome != "denied"
 
-    if boundary == "already_selected":
-        operation.select_voice_target(SimpleNamespace(_is_gemini_duplex=False))
     monkeypatch.setattr(operation.voice_target_ready, "wait", select)
     monkeypatch.setattr(websocket_router, "route_external_start_session", route)
     manager._ensure_voice_input_session_authorized = authorize
@@ -4476,6 +4481,45 @@ async def test_duplicate_voice_start_settled_during_admission(monkeypatch, bound
     finally:
         socket.release.set()
         await endpoint
+
+
+class _VoiceStartSocket(_TwoPhaseWebSocket):
+    """Admission grants control independently of the voice start result."""
+
+    async def receive(self) -> dict:
+        if not self._delivered:
+            self.admission_scope = getattr(self, "_neko_action_scope", None)
+        return await super().receive()
+
+    def has_start_result(self) -> bool:
+        return any(json.loads(raw)["type"] in ("session_started", "session_failed") for raw in self.sent_text)
+
+    def replies(self) -> list[dict]:
+        from uuid import UUID
+
+        from config.session_settings import role_runtime_enabled
+
+        frames = [json.loads(raw) for raw in self.sent_text]
+        if role_runtime_enabled():
+            scope = UUID(self.admission_scope)
+            assert scope.version == 4 and scope.hex == self.admission_scope
+            grant, *frames = frames
+            assert grant == {
+                "type": "terminal_control", "event": "action_scope", "action_scope": self.admission_scope,
+            }
+        else:
+            assert self.admission_scope is None
+        return frames
+
+    def assert_failure(self, request_id: str, *, incompatible: bool = False) -> None:
+        failed, *rest = self.replies()
+        assert failed == {"type": "session_failed", "input_mode": "audio", "request_id": request_id}
+        if incompatible:
+            status, = rest
+            assert status["type"] == "status"
+            assert json.loads(status["message"])["code"] == "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED"
+        else:
+            assert not rest
 
 
 @pytest.mark.asyncio
@@ -4527,6 +4571,7 @@ async def test_duplex_duplicate_resolves_asr_before_moving_microphone(
         manager, 1, object(), "first", "audio", asyncio.get_running_loop().time() + 5,
         asyncio.current_task(),
     )
+    operation.duplex_expected = True
     target = SimpleNamespace(_is_gemini_duplex=True)
     if not selecting:
         operation.select_voice_target(target)
@@ -4542,7 +4587,7 @@ async def test_duplex_duplicate_resolves_asr_before_moving_microphone(
     if handshake is not None:
         request["independent_asr_enabled"] = handshake
     cleanup = [{"action": "end_session", "failed_start_request_id": "other"}] if persisted == "cancel" else []
-    socket = _TwoPhaseWebSocket([request], cleanup)
+    socket = _VoiceStartSocket([request], cleanup)
     session_ids, _ = _install_protocol_endpoint(monkeypatch, manager=manager, websocket=socket)
     ack = AsyncMock()
     manager.session_start_guard_coordinator = SimpleNamespace(acknowledge_duplicate=ack)
@@ -4564,7 +4609,7 @@ async def test_duplex_duplicate_resolves_asr_before_moving_microphone(
                     proceed.set()
                     await asyncio.shield(reader)
             assert manager._voice_lease_connection_id == "recorder"
-            assert not socket.sent_text
+            assert socket.replies() == []
             ack.assert_not_awaited()
             return
         if not reject:
@@ -4581,19 +4626,19 @@ async def test_duplex_duplicate_resolves_asr_before_moving_microphone(
             manager._connection_record = lambda client: record if client is target else None
             operation.finished.set()
         async with asyncio.timeout(2):
-            while not (socket.sent_text or ack.await_count or any(k == "start_session" for k, _ in manager.calls)):
+            while not (socket.has_start_result() or ack.await_count
+                       or any(k == "start_session" for k, _ in manager.calls)):
                 await asyncio.sleep(0.001)
         assert not any(k == "start_session" for k, _ in manager.calls)
         if reject:
             assert manager._voice_lease_connection_id == "recorder"
             assert not any(k in ("begin", "authorize", "asr_handshake") for k, _ in manager.calls)
-            frames = [json.loads(raw) for raw in socket.sent_text]
-            assert frames[0]["type"] == "session_failed" and frames[0]["request_id"] == "other"
-            assert "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED" in frames[1]["message"]
+            socket.assert_failure("other", incompatible=True)
             ack.assert_not_awaited()
         else:
             assert manager._voice_lease_connection_id == "recorder"
             ack.assert_awaited_once()
+            assert socket.replies() == []
             assert ack.await_args.kwargs["inflight_operation"] is operation
         if isinstance(handshake, bool):
             settings.assert_not_awaited()
@@ -4665,20 +4710,20 @@ async def test_duplex_duplicate_keeps_recorder_until_original_is_ready(monkeypat
              "lease_generation": 1, "hard_muted": False, "focus_suppressed": False, "engaged": True},
             {"action": "stream_data", "input_type": "audio", "data": [0, 0]},
         ])
-    socket = _TwoPhaseWebSocket(requests, cleanup)
+    socket = _VoiceStartSocket(requests, cleanup)
     _install_protocol_endpoint(monkeypatch, manager=manager, websocket=socket)
     endpoint = asyncio.create_task(websocket_router.websocket_endpoint(socket, "Lan"))
     try:
         async with asyncio.timeout(2):
             while not (waiting.is_set() or any(k == "begin" for k, _ in manager.calls)
-                       or manager.send_session_failed.await_count or socket.sent_text):
+                       or manager.send_session_failed.await_count or socket.has_start_result()):
                 await asyncio.sleep(0.001)
         if case == "cancelled":
             socket.release.set()
             await endpoint
         if case == "timeout":
             async with asyncio.timeout(2):
-                while not socket.sent_text:
+                while not socket.has_start_result():
                     await asyncio.sleep(0.005)
         if case == "changed":
             await _drain_until(lambda: socket._delivered == len(requests))
@@ -4697,23 +4742,24 @@ async def test_duplex_duplicate_keeps_recorder_until_original_is_ready(monkeypat
         if case != "cancelled":
             async with asyncio.timeout(2):
                 while not (manager.send_session_started.await_count or manager.send_session_failed.await_count
-                           or socket.sent_text):
+                           or socket.has_start_result()):
                     await asyncio.sleep(0.001)
         assert not any(k == "start_session" for k, _ in manager.calls)
         if case in ("late", "changed"):
             manager.send_session_started.assert_not_awaited()
-            assert [json.loads(s) for s in socket.sent_text] == [{
+            assert socket.replies() == [{
                 "type": "session_started", "input_mode": "audio", "request_id": "other",
-                "microphone_route": "native",
+                "microphone_route": "native", "duplex_handoff": True,
             }]
             # No capture from the receiving window yet.
             assert manager._voice_lease_connection_id == "recorder"
         else:
             manager.send_session_started.assert_not_awaited()
             assert manager._voice_lease_connection_id == "recorder"
-            if case != "cancelled":
-                failures = [json.loads(s) for s in socket.sent_text if json.loads(s)["type"] == "session_failed"]
-                assert [event["request_id"] for event in failures] == ["other"]
+            if case == "cancelled":
+                assert socket.replies() == []
+            else:
+                socket.assert_failure("other")
         assert before_finish == "recorder"
         manager._rerun_route_for_deduped_start.assert_not_awaited()
         manager.send_session_failed.assert_not_awaited()
@@ -4725,14 +4771,11 @@ async def test_duplex_duplicate_keeps_recorder_until_original_is_ready(monkeypat
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("route", "case"), [
-    *(("duplex", case) for case in (
-        "cancel", "capture_failed", "timeout", "wrong_id", "renewed", "other_owner",
-        "active_conflict", "active_join", "activated", "slow_route", "disconnected",
-    )),
-    *((route, case) for route in ("native", "independent") for case in ("capture_failed", "activated", "timeout")),
+@pytest.mark.parametrize("case", [
+    "cancel", "capture_failed", "timeout", "wrong_id", "renewed", "other_owner",
+    "active_conflict", "active_join", "activated", "slow_route", "disconnected",
 ])
-async def test_voice_handoff_preserves_original_until_ack_and_scopes_cleanup(monkeypatch, route, case):
+async def test_voice_handoff_preserves_original_until_ack_and_scopes_cleanup(monkeypatch, case):
     from types import SimpleNamespace
     from unittest.mock import Mock
 
@@ -4742,15 +4785,14 @@ async def test_voice_handoff_preserves_original_until_ack_and_scopes_cleanup(mon
 
     manager = _ProtocolManager()
     manager.websocket_lock = asyncio.Lock()
-    duplex = route == "duplex"
-    manager.core_api_type = "gemini" if duplex else "qwen"
+    manager.core_api_type = "gemini"
     manager._starting_session_count = 0 if case.startswith("active_") else 1
     manager._starting_input_mode = "audio"
     manager._voice_lease_connection_id = "recorder"
-    manager._asr_route_mode = "native" if duplex else route
+    manager._asr_route_mode = "native"
     manager._rerun_route_for_deduped_start = AsyncMock(return_value=True)
     manager.is_active = True
-    client = manager.session = SimpleNamespace(_is_gemini_duplex=duplex, _connection_generation=1)
+    client = manager.session = SimpleNamespace(_is_gemini_duplex=True, _connection_generation=1)
     manager._read_asr_config = lambda: SimpleNamespace(slot_may_override=False)
     manager.session_start_guard_coordinator = SessionStartGuardCoordinator(ManagerSessionStartGuardHost(manager))
     manager.request_end_session = Mock(wraps=manager.request_end_session)
@@ -4766,7 +4808,7 @@ async def test_voice_handoff_preserves_original_until_ack_and_scopes_cleanup(mon
     if not manager._starting_session_count:
         operation.finished.set()
     start = {"action": "start_session", "input_type": "audio", "request_id": "second",
-             "independent_asr_enabled": not duplex or case == "active_conflict"}
+             "independent_asr_enabled": case == "active_conflict"}
     failure = {"action": "end_session", "failed_start_request_id": "wrong" if case == "wrong_id" else "second"}
     if case not in ("timeout", "cancel"):
         failure["capture_failed"] = True
@@ -4776,7 +4818,7 @@ async def test_voice_handoff_preserves_original_until_ack_and_scopes_cleanup(mon
     if case in ("capture_failed", "activated", "timeout"):
         # Waiting for device permission counts as engaged, not as capturing.
         after.insert(0, {**_ENGAGED_LEASE_SYNC_MESSAGE, "owner": "none"})
-    socket = _TwoPhaseWebSocket([start], after)
+    socket = _VoiceStartSocket([start], after)
     _install_protocol_endpoint(monkeypatch, manager=manager, websocket=socket)
     entered, release = asyncio.Event(), asyncio.Event()
     original_send = socket.send_text
@@ -4818,22 +4860,26 @@ async def test_voice_handoff_preserves_original_until_ack_and_scopes_cleanup(mon
             manager._starting_session_count = 0
             operation.finished.set()
         async with asyncio.timeout(1.5):
-            while not (socket.sent_text or entered.is_set() or any(k == "start_session" for k, _ in manager.calls)):
+            while not (socket.has_start_result() or entered.is_set()
+                       or any(k == "start_session" for k, _ in manager.calls)):
                 await asyncio.sleep(0.002)
         assert not any(k == "start_session" for k, _ in manager.calls)
         if case == "renewed":
             client._connection_generation += 1
         if case == "other_owner":
             manager._voice_lease_connection_id = "successor"
+        replies = socket.replies()
         if case == "cancel":
-            assert not socket.sent_text
+            assert replies == []
         elif case in ("active_conflict", "slow_route"):
-            assert json.loads(socket.sent_text[0])["type"] == "session_failed"
+            socket.assert_failure("second", incompatible=case == "active_conflict")
         else:
-            assert json.loads(socket.sent_text[0])["type"] == "session_started"
+            started, = replies
+            assert started["type"] == "session_started" and started["request_id"] == "second"
         socket.release.set()
         async with asyncio.timeout(2):
             await asyncio.shield(endpoint)
+        assert socket.replies() == replies
         if case in ("capture_failed", "activated", "timeout"):
             assert not any(k == "control" and value.get("owner") == "none" for k, value in manager.calls)
         if case == "capture_failed":
@@ -4855,8 +4901,7 @@ async def test_voice_handoff_preserves_original_until_ack_and_scopes_cleanup(mon
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("duplex", [True, False])
-async def test_delayed_start_keeps_control_frames_out_until_ack(monkeypatch, duplex):
+async def test_delayed_start_keeps_control_frames_out_until_ack(monkeypatch):
     from types import SimpleNamespace
 
     from main_logic.core.session_records import StartOperation
@@ -4867,11 +4912,11 @@ async def test_delayed_start_keeps_control_frames_out_until_ack(monkeypatch, dup
     manager._voice_lease_connection_id = "original"
     manager._starting_session_count = 1
     manager._starting_input_mode = "audio"
-    manager._asr_route_mode = "native" if duplex else "blocked"
+    manager._asr_route_mode = "native"
     manager._read_asr_config = lambda: SimpleNamespace(slot_may_override=False)
-    manager.core_api_type = "gemini" if duplex else "qwen"
+    manager.core_api_type = "gemini"
     manager.is_active = True
-    manager.session = SimpleNamespace(_is_gemini_duplex=duplex)
+    manager.session = SimpleNamespace(_is_gemini_duplex=True)
     manager.session_start_guard_coordinator = SessionStartGuardCoordinator(ManagerSessionStartGuardHost(manager))
     manager._rerun_route_for_deduped_start = AsyncMock(return_value=True)
     manager.send_session_started = AsyncMock()
@@ -4884,7 +4929,7 @@ async def test_delayed_start_keeps_control_frames_out_until_ack(monkeypatch, dup
     manager._connection_record = lambda _session: record
     socket = _TwoPhaseWebSocket([
         {"action": "start_session", "input_type": "audio", "request_id": "second",
-         "independent_asr_enabled": not duplex},
+         "independent_asr_enabled": False},
     ], [_ENGAGED_LEASE_SYNC_MESSAGE, _PCM_MESSAGE, {"action": "ping"}])
     _install_protocol_endpoint(monkeypatch, manager=manager, websocket=socket)
     first_wait, entering, proceed, closing = (asyncio.Event() for _ in range(4))
@@ -4924,8 +4969,7 @@ async def test_delayed_start_keeps_control_frames_out_until_ack(monkeypatch, dup
             while not any(json.loads(raw)["type"] == "pong" for raw in socket.sent_text):
                 await asyncio.sleep(0)
             assert not any(k in ("control", "stream_data") for k, _ in manager.calls)
-            if duplex:
-                assert manager._voice_lease_connection_id == "original"
+            assert manager._voice_lease_connection_id == "original"
             proceed.set()
             while not (manager.send_session_started.await_count or
                        any(json.loads(raw)["type"] == "session_started" for raw in socket.sent_text)):
@@ -4945,6 +4989,9 @@ async def test_delayed_start_keeps_control_frames_out_until_ack(monkeypatch, dup
 async def test_failed_voice_request_cancels_only_replacement_before_install(monkeypatch, phase):
     from tests.unit.session_handoff_harness import ProviderClient, drain_manager, make_full_manager
 
+    from main_logic.core import client_bootstrap
+
+    monkeypatch.setattr(client_bootstrap, "duplex_selected", AsyncMock(return_value=True))
     manager, created, clients = await make_full_manager(monkeypatch)
     manager._init_session_lifecycle_state()
     old = manager.session = ProviderClient()

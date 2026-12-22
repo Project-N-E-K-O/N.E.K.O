@@ -793,7 +793,7 @@ def _try_acquire_file_lock(
     a peer's freshly created lock is not removed on an outdated ``stat()``.
     """
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    for _ in range(2):
+    for attempt in range(2):
         try:
             fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         except PermissionError:
@@ -802,7 +802,11 @@ def _try_acquire_file_lock(
             # only while the lockfile exists so an unwritable directory fails fast.
             if lock_path.exists():
                 return False
-            raise
+            # The peer may have deleted it between the two calls. Try once more;
+            # an unwritable directory is denied again.
+            if attempt:
+                raise
+            continue
         except FileExistsError:
             try:
                 if (time.time() - lock_path.stat().st_mtime) <= stale_sec:

@@ -135,10 +135,15 @@ class _ResponseMixin(
     def _ensure_response_arbiter(self) -> RealtimeResponseArbiter:
         arbiter = getattr(self, "_response_arbiter", None)
         if arbiter is None:
+            from ._transport import _TransportMixin
+
             trace_enabled = bool(getattr(self, "_wire_trace_enabled", False))
             wire_trace = getattr(self, "_wire_trace", None)
+            # Lightweight hosts can inject a single-argument sender.
+            guarded = getattr(self.send_event, "__func__", None) is _TransportMixin.send_event
             arbiter = RealtimeResponseArbiter(
                 self.send_event,
+                guarded_send_event=self.send_event if guarded else None,
                 abort_transport=getattr(self, "_abort_failed_transport", None),
                 fail_open=response_arbiter_fail_open_enabled(),
                 on_stuck_release=getattr(self, "_on_arbiter_stuck_release", None),

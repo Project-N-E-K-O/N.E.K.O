@@ -172,7 +172,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
     // 上传状态行里的成功、失败、警告：图标（登记表 check-circle / x-circle / warning）和字分两段，
     // 不再往文字里拼 ✓ ✗ ⚠（兜底文案里带的这几个符号在这里去掉）
-    const setUploadStatusMessage = (text, icon) => {
+    // 「正在上传」会一直留到传完，要传 i18nKey：键留在文字上，中途切语言才会重译，换下一条或清空时随这段字一起没了
+    const setUploadStatusMessage = (text, icon, i18nKey) => {
         if (!uploadStatus) return;
         const message = String(text == null ? '' : text).replace(/^\s*[✓✗⚠]\uFE0F?\s*/, '');
         uploadStatus.replaceChildren();
@@ -181,6 +182,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         const textSpan = document.createElement('span');
         textSpan.textContent = message;
+        if (i18nKey) textSpan.setAttribute('data-i18n', i18nKey);
         uploadStatus.append(textSpan);
     };
     const modelTypeSelect = document.getElementById('model-type-select');
@@ -791,9 +793,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                 defaultTextKey: 'live2d.pngtuberStatePreview',
                 iconAlt: window.i18next?.t('live2d.pngtuberStatePreview') || '状态预览',
                 iconAltKey: 'live2d.pngtuberStatePreview',
-                maxVisualWidth: 12,
                 alwaysShowDefault: true,
                 shouldSkipOption: (option) => !option.value,
+                getText: (option) => option.textContent, // 「状态 N」的译文带编号，不能用默认那种只按键重译的取法
             });
         }
     }
@@ -1309,7 +1311,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     showStatus(t('live2d.modelListLoaded', '模型列表加载成功'));
                 }
             } else {
-                modelSelect.innerHTML = `<option value="">${t('live2d.noModelsFound', '未找到可用模型')}</option>`;
+                modelSelect.innerHTML = `<option value="" data-i18n="live2d.noModelsFound">${t('live2d.noModelsFound', '未找到可用模型')}</option>`;
                 updateLive2DModelDropdown();
                 updateLive2DModelSelectButtonText();
                 if (showLoadedStatus) {
@@ -1532,7 +1534,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (isCurrentPreview()) {
                 console.error('[PNGTuber] preview failed:', error);
                 const message = error && error.message ? error.message : String(error || 'Unknown error');
-                showStatus(`PNGTuber 模型加载失败: ${message}`, 3000);
+                showStatus(t('live2d.pngtuberLoadFailed', `PNGTuber 模型加载失败: ${message}`, { error: message }), 3000);
             }
             return false;
         } finally {
@@ -1587,7 +1589,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             pngtuberContainer.classList.remove('hidden');
             pngtuberContainer.style.display = 'block';
         }
-        showStatus(`已加载PNGTuber模型: ${committedName}`, 2000);
+        showStatus(t('live2d.pngtuberLoaded', `已加载PNGTuber模型: ${committedName}`, { name: committedName }), 2000);
 
         if (options.markDirty) {
             window.hasUnsavedChanges = true;
@@ -1970,7 +1972,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                 });
                 if (!pngtuberConfig || !pngtuberConfig.idle_image) {
-                    const errorMsg = 'PNGTuber模型配置无效，无法保存。请重新导入或选择模型。';
+                    const errorMsg = t('live2d.pngtuberConfigInvalid', 'PNGTuber模型配置无效，无法保存。请重新导入或选择模型。');
                     showStatus(errorMsg, 5000);
                     throw new Error(errorMsg);
                 }
@@ -3454,7 +3456,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     modelSelect.disabled = false;
                     if (live2dModelSelectBtn) live2dModelSelectBtn.disabled = false;
                 } else {
-                    modelSelect.innerHTML = '<option value="">未找到PNGTuber模型</option>';
+                    modelSelect.innerHTML = `<option value="" data-i18n="live2d.pngtuberNoModels">${t('live2d.pngtuberNoModels', '未找到PNGTuber模型')}</option>`;
                 }
                 updateLive2DModelDropdown();
                 window.pngtuberOptionalSelector?.syncOptions({ notifyChange: false, acknowledgeLoaded: true });
@@ -3531,14 +3533,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     function updatePNGTuberStatePreviewButtonText() {
-        if (!pngtuberStatePreviewSelectBtn) return;
-        let textSpan = document.getElementById('pngtuber-state-preview-select-text');
-        if (!textSpan) {
-            textSpan = pngtuberStatePreviewSelectBtn.querySelector('span');
+        if (pngtuberStatePreviewManager) {
+            pngtuberStatePreviewManager.updateButtonText();
         }
-        if (!textSpan) return;
-        textSpan.textContent = '状态预览';
-        textSpan.setAttribute('data-text', '状态预览');
     }
 
     async function fetchPNGTuberLayeredMetadata(pngtuberConfig) {
@@ -3570,7 +3567,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         return Array.from({ length: count }, (_, index) => {
             const state = sourceStates[index] || {};
             const name = state.name || state.label || state.display_name || state.displayName;
-            return name ? String(name) : `状态 ${index + 1}`;
+            return name ? String(name) : '';
         });
     }
 
@@ -3590,9 +3587,17 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         labels.forEach((label, index) => {
             const option = document.createElement('option');
-            option.value = String(index + 1);
-            option.textContent = label;
-            option.dataset.stateNumber = String(index + 1);
+            const number = index + 1;
+            option.value = String(number);
+            if (label) {
+                option.textContent = label;
+            } else {
+                // 工程里没起名的状态用「状态 N」；带上 data-i18n，切语言时跟着重译
+                option.textContent = t('live2d.pngtuberStateNumber', `状态 ${number}`, { number });
+                option.setAttribute('data-i18n', 'live2d.pngtuberStateNumber');
+                option.setAttribute('data-i18n-params', JSON.stringify({ number }));
+            }
+            option.dataset.stateNumber = String(number);
             pngtuberStatePreviewSelect.appendChild(option);
         });
         pngtuberStatePreviewSection.style.display = 'flex';
@@ -3624,7 +3629,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (pngtuberTalkPreviewBtn) {
         pngtuberTalkPreviewBtn.addEventListener('click', () => {
             if (!window.pngtuberManager || typeof window.pngtuberManager.setSpeaking !== 'function') {
-                showStatus('PNGTuber 模型尚未加载', 2000);
+                showStatus(t('live2d.pngtuberNotLoaded', 'PNGTuber 模型尚未加载'), 2000);
                 return;
             }
             if (pngtuberTalkPreviewTimer) clearTimeout(pngtuberTalkPreviewTimer);
@@ -7309,12 +7314,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             const ext = file.name.toLowerCase();
             const isZip = ext.endsWith('.zip');
             if (!ext.endsWith('.pmx') && !ext.endsWith('.pmd') && !isZip) {
-                showStatus('请选择 .pmx、.pmd 或 .zip 文件', 3000);
+                showStatus(t('live2d.mmdModel.selectFile', '请选择 .pmx、.pmd 或 .zip 文件'), 3000);
                 mmdFileUpload.value = '';
                 return;
             }
 
-            showStatus('正在上传MMD模型...', 0);
+            showStatus(t('live2d.mmdModel.uploading', '正在上传MMD模型...'), 0);
             setControlsDisabled(true);
             try {
                 const formData = new FormData();
@@ -7326,7 +7331,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 });
                 const result = await response.json();
                 if (result.success) {
-                    showStatus(`MMD模型 ${result.filename || file.name} 上传成功`, 2000);
+                    const uploadedName = result.filename || file.name;
+                    showStatus(t('live2d.mmdModel.uploadSuccess', `MMD模型 ${uploadedName} 上传成功`, { name: uploadedName }), 2000);
                     if (currentModelType === 'live3d') {
                         // 保存当前选中值，loadLive3DModels 会重建 vrmModelSelect
                         const prevValue = vrmModelSelect ? vrmModelSelect.value : '';
@@ -7347,7 +7353,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
             } catch (error) {
                 console.error('上传MMD模型失败:', error);
-                showStatus(`上传失败: ${error.message}`, 3000);
+                showStatus(t('live2d.uploadError', `上传失败: ${error.message}`, { error: error.message }), 3000);
             } finally {
                 setControlsDisabled(false);
                 mmdFileUpload.value = '';
@@ -7516,7 +7522,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const files = Array.from(e.target.files);
         if (files.length === 0) return;
 
-        uploadStatus.textContent = t('live2d.uploadingModel', '正在上传模型...');
+        setUploadStatusMessage(t('live2d.uploadingModel', '正在上传模型...'), null, 'live2d.uploadingModel');
         setUploadStatusTone('info');
         uploadBtn.disabled = true;
 
@@ -7597,7 +7603,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const selection = userModelSelectionGeneration, display = modelDisplaySwitchGeneration;
         const uploadCurrent = () => currentModelType === 'pngtuber' && selection === userModelSelectionGeneration && display === modelDisplaySwitchGeneration;
 
-        uploadStatus.textContent = '正在上传PNGTuber模型...';
+        setUploadStatusMessage(t('live2d.pngtuberUploading', '正在上传PNGTuber模型...'), null, 'live2d.pngtuberUploading');
         if (uploadStatus.dataset) uploadStatus.dataset.tone = 'info';
         uploadBtn.disabled = true;
 
@@ -7644,7 +7650,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         } catch (error) {
             console.error('上传PNGTuber模型失败:', error);
-            setUploadStatusMessage(`上传失败: ${error.message}`, 'x-circle');
+            setUploadStatusMessage(t('live2d.uploadError', `上传失败: ${error.message}`, { error: error.message }), 'x-circle');
             if (uploadStatus.dataset) uploadStatus.dataset.tone = 'error';
             setTimeout(() => { uploadStatus.textContent = ''; }, 5000);
         } finally {
@@ -7677,7 +7683,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         // 检查是否为 ZIP 包（MMD 模型 + 纹理）
         const zipFile = files.find(f => f.name.toLowerCase().endsWith('.zip'));
         if (zipFile) {
-            showStatus('正在上传MMD模型包（ZIP）...', 0);
+            showStatus(t('live2d.mmdModel.uploadingZip', '正在上传MMD模型包（ZIP）...'), 0);
             setControlsDisabled(true);
             try {
                 const formData = new FormData();
@@ -7688,14 +7694,16 @@ document.addEventListener('DOMContentLoaded', async () => {
                 });
                 const result = await response.json();
                 if (result.success) {
-                    showStatus(`${result.message}`, 3000);
+                    // 后端的 message 固定是中文，这里只取模型名
+                    const uploadedName = result.model_name || zipFile.name;
+                    showStatus(t('live2d.mmdModel.uploadSuccess', `MMD模型 ${uploadedName} 上传成功`, { name: uploadedName }), 3000);
                     await loadLive3DModels();
                 } else {
                     showStatus(t('live2d.uploadFailed', 'Upload failed: {{error}}', { error: legacyModelUploadError(result) }), 3000);
                 }
             } catch (error) {
                 console.error('上传MMD ZIP包失败:', error);
-                showStatus(`上传失败: ${error.message}`, 3000);
+                showStatus(t('live2d.uploadError', `上传失败: ${error.message}`, { error: error.message }), 3000);
             } finally {
                 setControlsDisabled(false);
                 vrmFileUpload.value = '';
@@ -7715,7 +7723,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             return;
         }
 
-        uploadStatus.textContent = t('live2d.uploadingVRMModel', '正在上传VRM模型...');
+        setUploadStatusMessage(t('live2d.uploadingVRMModel', '正在上传VRM模型...'), null, 'live2d.uploadingVRMModel');
         setUploadStatusTone('info');
         uploadBtn.disabled = true;
 
@@ -7758,7 +7766,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                 if (result.model_path && window.VRMOrientationDetector && window.vrmManager) {
                     try {
-                        uploadStatus.textContent = t('live2d.vrmUpload.detectingOrientation', '正在检测并修正模型朝向...');
+                        setUploadStatusMessage(t('live2d.vrmUpload.detectingOrientation', '正在检测并修正模型朝向...'), null, 'live2d.vrmUpload.detectingOrientation');
 
                         // 转换模型路径为URL格式
                         // result.model_path 可能是本地路径（如 C:/Users/.../file.vrm）
@@ -8856,7 +8864,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // 预览失败或加载期间用户又切走时不再误报成功
                 //（加载失败已有 previewPNGTuberConfig catch 分支的报错提示）。
                 if (previewed && currentModelType === 'pngtuber') {
-                    showStatus(`已加载角色 ${characterName} 的 PNGTuber 模型`, 2000);
+                    showStatus(t('live2d.pngtuberCharacterLoaded', `已加载角色 ${characterName} 的 PNGTuber 模型`, { name: characterName }), 2000);
                 }
                 return;
             }

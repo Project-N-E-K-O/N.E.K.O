@@ -40,6 +40,14 @@ function show(message: ChatMessage, presentation: 'card' | 'bubble' = 'card') {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('what a NekoPower commission asks, as a card of the chat', () => {
+  it.each(['card', 'bubble'] as const)('shows the complete role action in a scrollable %s', presentation => {
+    const question = 'plugin:notes / save\n' + JSON.stringify({ title: '海'.repeat(1600) + '-END' });
+    const view = show(ask({ id: 'long', kind: 'confirmation', category: 'tool_arguments', question }, {}, 'role-action:long'), presentation);
+    const details = view.at('.nekopower-ask-whole');
+    expect(details.textContent).toBe(question);
+    expect(details.tabIndex).toBe(0);
+  });
+
   it('renders structured permission wording with cutMark, role, and content_to from UI locale without consuming legacy lines', () => {
     const dict: Record<string, string> = {
       'agent.ask.permissions.cutMark': ' …[中间省略，未完整显示]… ',

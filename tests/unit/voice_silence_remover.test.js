@@ -25,6 +25,10 @@ function createHarness({ fetchImpl } = {}) {
       addEventListener() {},
       querySelector() { return null; },
       appendChild(child) { this.children.push(child); },
+      replaceChildren(...nodes) {
+        this.children = nodes;
+        this.textContent = nodes.map((node) => (typeof node === 'string' ? node : node.textContent)).join('');
+      },
       removeChild(child) {
         const idx = this.children.indexOf(child);
         if (idx >= 0) this.children.splice(idx, 1);
@@ -160,7 +164,11 @@ test('F0054: normalizes trimmed WAV filename extensions for upload and download'
     assert.equal(audioInput.files.length, 1);
     assert.equal(audioInput.files[0].name, expectedFilename);
     assert.equal(audioInput.files[0].type, 'audio/wav');
-    assert.ok(harness.elements.get('fileNameDisplay').textContent.endsWith(expectedFilename));
+    const display = harness.elements.get('fileNameDisplay');
+    assert.equal(display.textContent, `[已裁剪] ${expectedFilename}`);
+    // 只有标记那一段带翻译键，切语言时文件名不动
+    assert.equal(display.children[0].attributes.get('data-i18n'), 'voice.silenceModal.trimmedLabel');
+    assert.equal(display.children[1], ` ${expectedFilename}`);
 
     harness.context.downloadTrimmedAudio();
     assert.equal(harness.createdAnchors.at(-1).download, expectedFilename);

@@ -1748,14 +1748,14 @@ async def hybrid_recall(
     HTTP endpoint should call.
 
     Args:
-      lanlan_name: per-character data scope key
+      character_name: per-character data scope key
       query: natural-language query string from the model's
         ``recall_memory(query=...)`` arg
       fact_store: ``memory.facts.FactStore`` instance (memory_server's module-
         level global)
       reflection_engine: ``memory.reflection.ReflectionEngine`` instance
       config_manager: needed by ``collect_stop_names`` to derive the
-        master/lanlan name filter
+        master/character name filter
       time_window: optional ``(start, end)`` naive time interval (from the
         joint "semantic + time" recall where ``recall_memory(query=...,
         time=...)`` supplies both). When given, the candidate pool is

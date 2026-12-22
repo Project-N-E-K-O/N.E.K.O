@@ -24,7 +24,7 @@ A Live model carries the conversation happening now. A relationship lasts longer
 These four roles describe work shared by code and models. The implementation uses three Python services. Live refers to real-time voice and vision models as a category. Interruption, tool use and context updates vary by provider.
 
 ::: tip Source preview
-The new role runtime is off by default. Set `NEKO_ROLE_RUNTIME=1` and restart. Independent reasoning also needs `NEKO_DELIBERATION=1` and a configured decision source. Model calls may cost extra. [Setup and rollback](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/design/role-runtime-preview.zh-CN.md) · [Independent reasoning](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/design/role-deliberation.zh-CN.md) (Chinese)
+The role runtime is on by default. Set `NEKO_ROLE_RUNTIME=0` and restart to turn it off. Independent reasoning needs an explicit `NEKO_ROLE_RUNTIME=1`, `NEKO_DELIBERATION=1` and a configured decision source. Model calls may cost extra. [Setup and rollback](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/design/role-runtime-preview.zh-CN.md) · [Independent reasoning](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/design/role-deliberation.zh-CN.md) (Chinese)
 :::
 
 [About N.E.K.O.](/about)

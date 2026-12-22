@@ -131,7 +131,7 @@ class FactStore(
         self._shared_state = state
         self._config_manager = _facts_facade.get_config_manager()
         self._time_indexed = time_indexed_memory
-        self._facts: dict[str, list[dict]] = state.facts  # {lanlan_name: [fact, ...]}
+        self._facts: dict[str, list[dict]] = state.facts  # {character_name: [fact, ...]}
         self._locks: dict[str, threading.Lock] = state.locks  # Per-character file locks.
         self._locks_guard = state.locks_guard  # Protect the _locks dictionary itself.
         self._persist_alocks: dict[str, _facts_facade.asyncio.Lock] = state.persist_alocks

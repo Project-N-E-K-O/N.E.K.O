@@ -731,6 +731,9 @@ def test_storage_dir_sync_failure_retries_only_fsync_without_replaying_deltas(
     sync_calls = []
 
     def flaky_fsync_dir(path):
+        # The patch covers the whole process: another thread may be writing a file elsewhere.
+        if path != tracker._storage_path.parent:
+            return
         sync_calls.append(path)
         if len(sync_calls) <= 2:
             raise OSError(errno.EIO, "directory sync failed")
@@ -785,6 +788,9 @@ async def test_periodic_save_loop_retries_pending_dir_sync_and_unread_queue_whil
     sync_calls = []
 
     def flaky_fsync_dir(path):
+        # The patch covers the whole process: another thread may be writing a file elsewhere.
+        if path != tracker._storage_path.parent:
+            return
         sync_calls.append(path)
         if len(sync_calls) == 1:
             raise OSError(errno.EIO, "directory sync failed")
@@ -1304,6 +1310,9 @@ def test_unsent_queue_dir_sync_error_defers_send_and_reuses_batch_seq(tracker_fa
     sync_calls = []
 
     def flaky_fsync_dir(path):
+        # The patch covers the whole process: another thread may be writing a file elsewhere.
+        if path != tracker._unsent_queue_path.parent:
+            return real_fsync_dir(path)
         sync_calls.append(path)
         if sync_should_fail:
             raise OSError(errno.EIO, "directory sync failed")

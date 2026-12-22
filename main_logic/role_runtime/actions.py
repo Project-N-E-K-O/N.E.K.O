@@ -131,7 +131,10 @@ class Ticket:
             return "quiet"
         if self.source == "activity":
             return None
-        if view["mode"] not in (None, "leisure") or view["initiative"] == "quiet":
+        # Nothing ends "play with me" once it is said. By default a running game
+        # or video already holds back openings, so the request alone must not.
+        open_modes = (None, "leisure") if settings.full_enabled() else (None, "leisure", "game")
+        if view["mode"] not in open_modes or view["initiative"] == "quiet":
             return "quiet"
         return view["initiative"] if view["mode"] == "leisure" else None
 

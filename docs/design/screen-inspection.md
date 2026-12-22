@@ -64,7 +64,7 @@ Historical three-tool revision (not the compact revision): fourteen live prompts
 ## Automated checks
 
 ```sh
-uv run pytest -q tests/unit/test_screen_inspection.py tests/unit/test_screen_inspection_streaming.py tests/frontend/test_screen_inspection_bridge.py
+uv run pytest -q tests/unit/test_screen_inspection.py tests/unit/test_screen_inspection_streaming.py
 node tests/frontend/screen_inspection.mjs
 ```
 
