@@ -1246,7 +1246,7 @@ def test_app_auto_goodbye_visual_tiers_progress_without_retriggering_goodbye():
 
 
 def test_auto_goodbye_phase5_regression_boundaries():
-    """Keep negative cross-file guards from the retired phase5 boundary suite; positive assertions live in test_avatar_ui_buttons_split.py, test_react_chat_idle_dock_static.py, and desktop_window_gravity.test.cjs."""
+    """Keep negative cross-file guards and cat-playground return-ball drag bridge guards from the retired phase5 boundary suite; other positive assertions live in test_avatar_ui_buttons_split.py and test_react_chat_idle_dock_static.py."""
     from tests.static_app_parts import read_path_or_parts
 
     root = PROJECT_ROOT
@@ -1271,6 +1271,14 @@ def test_auto_goodbye_phase5_regression_boundaries():
     assert "action: 'idle_return_ball_state'" in app_ui
     assert "returnSessionButton.click()" not in app_ui
     assert "start_session" not in app_ui
+
+    # The native return-ball drag must stay off while the cat playground is active or pending.
+    bridge_start = app_ui.index("function isIdleCat1PlaygroundActiveForReturnBallDesktopBridge()")
+    bridge_end = app_ui.index("function canPostIdleReturnBallDesktopState()", bridge_start)
+    bridge_block = app_ui[bridge_start:bridge_end]
+    assert "__nekoIdleCat1PlaygroundDropState" in bridge_block
+    assert "btn.__nekoIdleCat1PlaygroundPendingEntry" in bridge_block
+    assert "if (rt.isIdleCat1PlaygroundActiveForReturnBallDesktopBridge()) return;" in app_ui
 
     # Auto-goodbye only syncs silence without running departure side effects.
     for forbidden in (

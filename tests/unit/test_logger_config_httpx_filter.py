@@ -335,9 +335,6 @@ import importlib
 import sys
 
 
-import utils.logger_config as logger_config
-
-
 @pytest.mark.unit
 @pytest.mark.parametrize("module_name", ["app.agent_server._shared", "app.memory_server._shared"])
 @pytest.mark.parametrize("logger_name", ["httpx2", "httpx"])
@@ -357,7 +354,8 @@ def test_service_logging_setup_installs_httpx_filter(monkeypatch, module_name, l
     # The re-run must not set logging up again: that would close and replace the
     # service's handlers and write the start banner to the user's log directory.
     monkeypatch.setattr(
-        logger_config, "setup_logging", lambda *args, **kwargs: (original.logger, original.log_config)
+        "utils.logger_config.setup_logging",
+        lambda *args, **kwargs: (original.logger, original.log_config),
     )
     monkeypatch.delitem(sys.modules, module_name)
     importlib.import_module(module_name)

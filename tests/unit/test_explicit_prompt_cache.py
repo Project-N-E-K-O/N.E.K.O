@@ -504,6 +504,39 @@ def test_inject_cache_control_trailing_system_notice_does_not_steal_breakpoint()
     assert out[3] == {"role": "system", "content": "你已断开连接"}
 
 
+def test_inject_cache_control_fallback_parts_and_unmarkable_content() -> None:
+    """Default mode falls back to the last message, marks only the last text part, and no-ops on unmarkable content."""
+    from utils.llm_client import _inject_cache_control
+
+    eph = {"type": "ephemeral"}
+    image = {"type": "image_url", "image_url": {"url": "x"}}
+
+    # No system message: fall back to the last message.
+    out = _inject_cache_control([{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}])
+    assert out[0] == {"role": "user", "content": "a"}
+    assert out[1]["content"] == [{"type": "text", "text": "b", "cache_control": eph}]
+
+    # Parts list: only the last text part is marked.
+    parts = [{"type": "text", "text": "p1"}, image, {"type": "text", "text": "p2"}]
+    out = _inject_cache_control([{"role": "system", "content": parts}])
+    assert out[0]["content"] == [*parts[:2], {"type": "text", "text": "p2", "cache_control": eph}]
+
+    # Nothing markable: return the input unchanged.
+    for msgs in (
+        [],
+        [{"role": "user", "content": [image]}],
+        [{"role": "system", "content": [image]}],
+        [{"role": "system", "content": ""}],
+        [{"role": "system", "content": None}, {"role": "user", "content": "u"}],
+    ):
+        assert _inject_cache_control(msgs) is msgs
+
+    # Non-dict members are kept as they are.
+    out = _inject_cache_control([{"role": "system", "content": "s"}, None, {"role": "user", "content": "u"}])
+    assert out[0]["content"] == [{"type": "text", "text": "s", "cache_control": eph}]
+    assert out[1] is None
+
+
 def test_cache_conversation_honors_skip_cache_write_override() -> None:
     """skip_cache_write skips stamping BP2 on a disposable tail user turn."""
     from utils.llm_client import ChatOpenAI, _inject_cache_control
