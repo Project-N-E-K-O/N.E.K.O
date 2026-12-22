@@ -199,6 +199,7 @@ def test_a_cmd_npm_wrote_is_started_as_the_script_it_runs_with_node(tmp_path: Pa
         command_for(str(spaced / "plain.cmd"))
 
 
+@pytest.mark.skipif(os.name != "nt", reason="cmd.exe is Windows'")
 def test_a_cmd_npm_did_not_write_is_started_through_cmd_exe(tmp_path: Path) -> None:
     _startable_in(tmp_path)
     other = tmp_path / "plain.cmd"
