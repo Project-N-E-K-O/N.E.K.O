@@ -90,7 +90,7 @@ class RuntimeEventsMixin:
             session.text_size = 0
             for start in range(0, len(text), TASK_AGENT_EVENT_TEXT_MAX_CHARS):
                 rows.append(("text", {"text": text[start : start + TASK_AGENT_EVENT_TEXT_MAX_CHARS]}))
-        outputs: list[tuple[str, str]] = []
+        outputs: list[tuple[str, str, bool]] = []
         for call_id, parts in session.updates.items():
             text = "".join(parts)
             # Of long output the end is what shows where the tool stands.
@@ -116,7 +116,8 @@ class RuntimeEventsMixin:
                 )
             )
             if kept:
-                outputs.append((call_id, text))
+                # Whether it opens the whole: one that does not is added only where what came before it is.
+                outputs.append((call_id, text, before == 0))
         session.updates.clear()
         session.update_names.clear()
         if ending:
@@ -125,12 +126,14 @@ class RuntimeEventsMixin:
             try:
                 await self._ledger.append_events(session.commission_id, rows)
             except BaseException:
-                self._forgo_wholes(session, [text for _call_id, text in outputs])
+                self._forgo_wholes(session, [text for _call_id, text, _opens in outputs])
                 raise
-        for call_id, text in outputs:
+        for call_id, text, opens in outputs:
             directory = await self._journal_dir(session)
             if directory is not None:
-                self.journal_texts.put(directory, session.commission_id, session.call_seqs[call_id], "output", text, append=True)
+                self.journal_texts.put(
+                    directory, session.commission_id, session.call_seqs[call_id], "output", text, append=True, opens=opens
+                )
 
     # -- the journal of the session (``nekopower.host.journal``) ------------
     #

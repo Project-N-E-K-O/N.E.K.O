@@ -236,12 +236,15 @@ class SteeringMixin:
             self._said_while_handed[commission_id].append(outbound)
             await self._ledger.append_event(commission_id, "told", _told_payload(queued=True))
             return True
+        # Taken as an answer, it is the answer to the question the user saw where that is said:
+        # to no other that waits by the time it is given (``answer``).
+        answers = seen_question if isinstance(seen_question, str) else None
         if session is not None and self._runtime_of(session) is not None and session.awaiting_prompt:
             if human and seen_question is not _NOT_SAID and session.question_id != seen_question:
                 # Asked meanwhile: not what the user answered.
                 return False
             if human:
-                return await self.answer(commission_id, text, replied_in_chat=True)
+                return await self.answer(commission_id, text, question_id=answers, replied_in_chat=True)
             # Non-human inter-agent messages must never answer a user prompt;
             # queue them so they are steered once the user answers and work resumes.
             self._notes.setdefault(commission_id, []).append(outbound)
@@ -259,7 +262,7 @@ class SteeringMixin:
         if session is None and commission.status == "waiting_user":
             # Its session was closed while it waited (an idle runtime exits).
             if human:
-                return await self.answer(commission_id, text, replied_in_chat=True)
+                return await self.answer(commission_id, text, question_id=answers, replied_in_chat=True)
             self._notes.setdefault(commission_id, []).append(outbound)
             await self._ledger.append_event(commission_id, "told", _told_payload(queued=True))
             return True

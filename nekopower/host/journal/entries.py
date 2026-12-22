@@ -529,6 +529,9 @@ class _Builder:
             entry["detail"] = detail
         if call_id:
             self.calls[call_id] = entry
+            # A call's id may be given again: what was left out of an earlier one's whole is not of this one.
+            self.broken.discard(call_id)
+            self.output.pop(call_id, None)
 
     def _on_tool_update(self, row: Row, payload: Mapping[str, Any]) -> None:
         call = self.calls.get(str(payload.get("tool_call_id") or ""))

@@ -2470,7 +2470,8 @@ class SessionsMixin:
                 "UPDATE sessions SET name = ?, adhoc = 0 WHERE id = ?",
                 (self._free_name(conn, session.lanlan_name, f"{session.name} (past)"), session.id),
             )
-            self._session_changed(conn, session.id, "name")
+            # No list holds it from here on (``Agent.session_id`` is the new one): gone, for a page that shows it.
+            self._session_changed(conn, session.id, "name", "gone")
             made = self._insert_session(
                 conn,
                 {

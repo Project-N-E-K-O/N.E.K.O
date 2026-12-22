@@ -317,6 +317,21 @@ def test_output_a_piece_of_which_was_left_out_of_the_whole_is_not_said_to_be_who
     assert tool["result_full"] is None and tool["result"] == "x" * 0 + tool["result"][-4000:] and tool["result"].endswith("y")
 
 
+def test_a_call_whose_id_is_given_again_is_whole_or_not_by_its_own_pieces():
+    rows = _rows(
+        ("turn_start", {}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {"command": "make"}}),
+        ("tool_update", {"tool_call_id": "a", "tool_name": "bash", "text": "x" * 4000, "offset": 0, "kept": False}),
+        ("tool_end", {"tool_call_id": "a", "tool_name": "bash", "text": "done"}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {"command": "make again"}}),
+        ("tool_update", {"tool_call_id": "a", "tool_name": "bash", "text": "z" * 4000, "offset": 0, "kept": True}),
+        ("tool_update", {"tool_call_id": "a", "tool_name": "bash", "text": "w" * 4000, "offset": 4000, "kept": True}),
+    )
+    first, second = _by_type(normalize(_facts(), rows), "tool")
+    assert first["result_full"] is None
+    assert second["result_full"] is not None and "x" not in second["result"]
+
+
 def test_a_whole_is_read_back_as_it_was_written_and_a_full_directory_is_counted_before_anything_is_taken(tmp_path, monkeypatch):
     import asyncio
 
@@ -368,3 +383,31 @@ def test_a_whole_is_read_back_as_it_was_written_and_a_full_directory_is_counted_
             texts.close()
 
     asyncio.run(go())
+
+
+async def test_a_whole_that_could_not_be_written_is_none_and_nothing_is_added_to_it(tmp_path, monkeypatch):
+    from nekopower.host.journal import fulltext
+    from nekopower.host.journal.fulltext import FullTexts
+
+    texts = FullTexts()
+    try:
+        session = tmp_path / "s1"
+        failing = {"left": 1}
+        real_open = open
+
+        def flaky(*args: Any, **kwargs: Any) -> Any:
+            if failing["left"]:
+                failing["left"] -= 1
+                raise OSError("the disk said no")
+            return real_open(*args, **kwargs)
+
+        monkeypatch.setattr(fulltext, "open", flaky, raising=False)
+        texts.put(session, CID, 3, "output", "first ", append=True, opens=True)
+        texts.put(session, CID, 3, "output", "second", append=True, opens=False)
+        assert await texts.read(session, CID, 3, "output", 0) is None
+        # Pieces of a whole written as they come are read back whole.
+        texts.put(session, CID, 4, "output", "first ", append=True, opens=True)
+        texts.put(session, CID, 4, "output", "second", append=True, opens=False)
+        assert (await texts.read(session, CID, 4, "output", 0))["text"] == "first second"
+    finally:
+        texts.close()

@@ -2288,6 +2288,24 @@ class MessagingMixin:
         kept_files = (*TRANSCRIPT_NAMES, SYSTEM_FILE, DSH_SESSION_NAME)
         from nekopower.host.journal.fulltext import JOURNAL_DIR_NAME
 
+        def _same_file_in(directory: Path, found: os.stat_result) -> bool:
+            # Whether a file of a directory is the file found (by device and number). Blocking;
+            # only one of its size is asked about.
+            try:
+                with os.scandir(directory) as items:
+                    for item in items:
+                        try:
+                            if not item.is_file(follow_symlinks=False) or item.stat(follow_symlinks=False).st_size != found.st_size:
+                                continue
+                            other = os.stat(item.path)
+                        except OSError:
+                            continue  # Gone since: not the same file.
+                        if (other.st_dev, other.st_ino) == (found.st_dev, found.st_ino):
+                            return True
+            except OSError:
+                return False  # No journal there.
+            return False
+
         def look() -> tuple[bool, bool, bool, bool, bool, bool]:
             # Whether the path is in another session's own directory,
             # whether it is in another session's host-allocated ad-hoc task directory,
@@ -2338,6 +2356,9 @@ class MessagingMixin:
                                 record = (other.st_dev, other.st_ino) == (found.st_dev, found.st_ino)
                             except OSError:
                                 pass  # The record is not there: not the same file.
+                    if found is not None and not record and session_dir:
+                        # Or a whole kept in its journal, under a second name.
+                        record = _same_file_in(Path(session_dir) / JOURNAL_DIR_NAME, found)
             # A directory whose files would be read: not one that is
             # written to, which searches nothing. (Asked once, and only
             # where it is gone by: it costs a call, and every file a task
@@ -2447,15 +2468,37 @@ class MessagingMixin:
         under the lock a commission is placed under and a task agent is
         dismissed under (``Families.placing``): not dismissed between the
         look and the filing.
+
+        Done as a task of its own (``_spawn``): whoever asked may be gone
+        before it is (a page closed), and what is filed is handed over, or
+        put down as failed, all the same, not left half way.
         """
+        return await asyncio.shield(self._spawn(self._commission_in_session(session_id, text, still_wanted, room_to_work)))
+
+    async def _commission_in_session(
+        self,
+        session_id: str,
+        text: str,
+        still_wanted: Callable[[], bool] | None,
+        room_to_work: Callable[[Any], Awaitable[bool]] | None,
+    ) -> str:
+        """``commission_in_session``, as the task it is done in."""
         async with self.families.placing:
             commission = await self._file_in_session(session_id, text, still_wanted)
         try:
             handed = await self.submit(commission, still_wanted=still_wanted, room_to_work=room_to_work)
         except BaseException:
             # Not left waiting for its turn with nothing to start it (the session would be busy for good):
-            # put down as failed, and what failed is told as before.
-            await asyncio.shield(self._ledger.transition(commission.id, "failed", reason=_NOT_HANDED_OVER, only_from=("queued",)))
+            # put down as failed, and what failed is told as before. Out of the queue first, with
+            # nothing awaited: nothing starts it from there once it is failed.
+            queued = commission.id in self._queue
+            if queued:
+                self._queue.remove(commission.id)
+            moved = await asyncio.shield(
+                self._ledger.transition(commission.id, "failed", reason=_NOT_HANDED_OVER, only_from=("queued",))
+            )
+            if queued and moved.applied:
+                self._discard_unplaced(commission.id)
             raise
         if not handed:
             stands = await self._ledger.get(commission.id)

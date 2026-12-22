@@ -154,6 +154,39 @@ async def test_an_answer_with_then_stop_stops_the_run_that_asked_and_says_so(age
     assert (await client.post(f"/console/commissions/{cid}/answer", json={"text": "x", "then_stop": "yes"}, headers=HEADERS)).status_code == 400
 
 
+async def test_an_answer_with_then_stop_is_stopped_all_the_same_where_the_page_goes_away_between_the_two(agency):
+    client, host, llm = agency
+    llm.turns.extend(
+        [[call("ask_user_question", {"questions": [{"id": "q1", "question": "Go on?", "options": [{"label": "yes"}, {"label": "no"}]}]}), finish("tool_calls")]]
+    )
+    sid = await _session(client)
+    cid = (await client.post(f"/console/sessions/{sid}/commissions", json={"text": "tidy"}, headers=HEADERS)).json()["commission_id"]
+    asking = await wait_status(host, cid, "waiting_user")
+    answer = host.answer
+    answered, release = asyncio.Event(), asyncio.Event()
+
+    async def held(*args: Any, **kwargs: Any) -> bool:
+        taken = await answer(*args, **kwargs)
+        answered.set()
+        await release.wait()
+        return taken
+
+    host.answer = held
+    posting = asyncio.ensure_future(
+        client.post(
+            f"/console/commissions/{cid}/answer",
+            json={"text": "no", "question_id": asking.question()["id"], "then_stop": True},
+            headers=HEADERS,
+        )
+    )
+    await answered.wait()
+    posting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await posting
+    release.set()
+    assert (await wait_status(host, cid, "cancelled", "done", "failed")).status == "cancelled"
+
+
 async def test_a_stop_that_names_a_run_stops_that_one_and_no_later(agency):
     client, host, llm = agency
     gate = asyncio.Event()

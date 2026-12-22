@@ -554,15 +554,20 @@ class TaskBrain:
         return await self._disk_gate.shortage() if self._disk_gate is not None else None
 
     async def room_to_work(self, commission: Commission) -> bool:
-        """``_room_to_work``, for work that comes in other than through her (the agency)."""
-        return await self._room_to_work(commission)
+        """``_room_to_work``, for work that comes in other than through her (the agency).
 
-    async def _room_to_work(self, commission: Commission) -> bool:
+        Without room it is put down as failed, why with it, and she is not
+        told: it is told of to nobody (``delivery`` ``silent``), and the user
+        reads what became of it where they said it.
+        """
+        return await self._room_to_work(commission, tell=False)
+
+    async def _room_to_work(self, commission: Commission, *, tell: bool = True) -> bool:
         """Whether the disks a commission is to work on have room, once it is known where that is.
 
         Its project is only settled as it is handed to a task agent, after
         the sentence was taken. Without room it is put down as what nothing
-        can do, and she is told why.
+        can do, and she is told why (unless ``tell`` is False).
         """
         if self._disk_gate is None:
             return True
@@ -579,9 +584,11 @@ class TaskBrain:
         )
         if short is None:
             return True
-        await self._overturn_no_capability(
-            commission, f"too little room on {short.disk}", reason=short.reason, words=short.words()
-        )
+        why = f"too little room on {short.disk}"
+        if not tell:
+            await self._ledger.transition(commission.id, "failed", reason=f"nothing can do this: {why}")
+            return False
+        await self._overturn_no_capability(commission, why, reason=short.reason, words=short.words())
         return False
 
     async def _no_capability_reason(self) -> str:

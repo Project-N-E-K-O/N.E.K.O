@@ -28,6 +28,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from nekopower.host.ledger import JOURNAL_ONLY_EVENT_TYPES
 from nekopower.host.runtimes import RUNTIME_BUILTIN
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say, think, usage
@@ -703,3 +705,82 @@ async def test_the_list_of_those_put_away_goes_on_past_a_page_of_messengers(host
         assert before is None or page["next"] < before
         before = page["next"]
     assert sorted(seen) == sorted(kept) and messenger.id not in seen and pages == 4
+
+
+async def test_a_session_left_for_a_new_one_on_recall_is_gone_for_a_page_that_shows_it(hosts, tmp_path):
+    from nekopower.host.journal import stream
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Shop"))["session_id"]
+    await host.ledger.dismiss_agent(sid)
+    hub = await host.journal_hub()
+    listener = await hub.connect([], None)
+    made, _agent, changed = await host.ledger.recall_agent(sid, into={"kind": "line", "project": "Blog", "workdir": None, "seat": ""})
+    assert changed and made.id != sid
+    await asyncio.sleep(stream.GATHER_SECONDS * 3)
+    told = []
+    while not listener.queue.empty():
+        told.append(listener.queue.get_nowait())
+    assert any(note.event == "sessions" and sid in (note.data.get("gone") or ()) for note in told)
+    assert sid not in [row["id"] for row in (await host.sessions_listing(archived=True))["sessions"]]
+
+
+async def test_work_handed_to_a_session_by_a_page_that_closes_meanwhile_is_handed_over_all_the_same(hosts, tmp_path, monkeypatch):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([[say("On it."), *_report("ready", "sorted")]]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    manager = host.task_agents
+    submit = manager.submit
+    reached = asyncio.Event()
+
+    async def slow(*args: Any, **kwargs: Any) -> bool:
+        reached.set()
+        await asyncio.sleep(0.2)
+        return await submit(*args, **kwargs)
+
+    monkeypatch.setattr(manager, "submit", slow)
+    asking = asyncio.ensure_future(host.commission_in_session(sid, "sort the list by weight"))
+    await reached.wait()
+    asking.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asking
+    [filed] = await host.ledger.select(session_id=sid)
+    assert (await wait_status(host, filed.id, "done", "failed")).status == "done"
+
+
+async def test_work_queued_and_then_not_handed_over_is_out_of_the_queue_before_it_is_failed(hosts, tmp_path, monkeypatch):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    manager = host.task_agents
+    # No place free: it is queued.
+    monkeypatch.setattr(manager, "_max_concurrent", 0)
+
+    def broken(_commission: Any) -> bool:
+        raise RuntimeError("could not look")
+
+    monkeypatch.setattr(manager, "_try_carry_on", broken)
+    with pytest.raises(RuntimeError):
+        await host.commission_in_session(sid, "sort the list by weight")
+    [filed] = await host.ledger.select(session_id=sid)
+    assert filed.status == "failed" and filed.id not in manager._queue
+
+
+async def test_a_sentence_said_seeing_a_question_answers_that_one_where_its_session_was_closed_meanwhile(hosts, tmp_path, monkeypatch):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    commission, _created = await host.ledger.create(
+        lanlan_name="Lan", title="tidy", dispatch_text="tidy", source="console", session_id=sid, lang="en"
+    )
+    await host.ledger.update(commission.id, route="task_agent")
+    await host.ledger.transition(commission.id, "working")
+    ask = {"kind": "question", "id": "q1", "question": "Go on?", "options": ["yes", "no"]}
+    await host.ledger.transition(commission.id, "waiting_user", reason="test", pending_question=json.dumps(ask))
+    given: list[dict[str, Any]] = []
+
+    async def answer(commission_id: str, text: str, choice: Any = None, **kwargs: Any) -> bool:
+        given.append({"text": text, **kwargs})
+        return True
+
+    monkeypatch.setattr(host.task_agents, "answer", answer)
+    # No session of it is open (it waited, and its runtime went idle): what is said is the answer to q1 and no other.
+    assert await host.task_agents.tell(commission.id, "go on", seen_question="q1")
+    assert given and given[0]["question_id"] == "q1"

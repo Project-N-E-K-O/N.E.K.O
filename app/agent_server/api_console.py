@@ -100,6 +100,15 @@ def _note_passed_on(task: "asyncio.Future[Any]") -> None:
         logger.warning(
             "a sentence added to an answer could not be passed on (exc_type=%s)", type(task.exception()).__name__
         )
+
+
+def _stop_after_answer_done(task: "asyncio.Future[Any]") -> None:
+    _notes_on_their_way.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        logger.warning(
+            "an answer and the stop that was to follow it did not both go through (exc_type=%s)",
+            type(task.exception()).__name__,
+        )
 # The longest words a page may look for in what was said.
 _QUERY_LIMIT = 500
 
@@ -1729,19 +1738,33 @@ def build_console_router(
                 picked = build_answers(asked.get("questions") or [], "", selected)["answers"]
                 if not any(answer["selected"] for answer in picked):
                     raise _refuse(400, "bad_text", field="selected")
-        if not await host.answer(commission_id, text, choice=choice, question_id=question_id, selected=selected):
-            # It asked nothing, or what it asked was answered or withdrawn meanwhile.
-            raise _refuse(409, "not_taken")
         if then_stop:
-            # The run that asked is the one stopped: the answer to its question was just taken. What
-            # goes wrong from here is no failure of the request: the answer is in, and the page is told
-            # that the work was not stopped, to be stopped once more.
-            stopped = await stop_and_say(host, commission_id)
+
+            async def answered_then_stopped() -> dict[str, Any] | None:
+                if not await host.answer(commission_id, text, choice=choice, question_id=question_id, selected=selected):
+                    return None
+                # The run that asked is the one stopped: the answer to its question was just taken.
+                return await stop_and_say(host, commission_id)
+
+            # Both, or the answer alone where it is not taken: as a task of its own, kept referenced, so
+            # that a page that goes away between the two (the request cancelled) leaves no answer in
+            # without the stop that was to follow it.
+            doing = asyncio.ensure_future(answered_then_stopped())
+            _notes_on_their_way.add(doing)
+            doing.add_done_callback(_stop_after_answer_done)
+            stopped = await asyncio.shield(doing)
+            if stopped is None:
+                raise _refuse(409, "not_taken")
+            # What goes wrong after the answer is no failure of the request: the answer is in, and the
+            # page is told that the work was not stopped, to be stopped once more.
             reply: dict[str, Any] = {"success": True, "stopped": stopped["stopped"]}
             if note:
                 # Nobody is there to be told it any more.
                 reply["note_taken"] = False
             return reply
+        if not await host.answer(commission_id, text, choice=choice, question_id=question_id, selected=selected):
+            # It asked nothing, or what it asked was answered or withdrawn meanwhile.
+            raise _refuse(409, "not_taken")
         if not note:
             return {"success": True}
         # The answer is in whatever becomes of this: a note nothing took is said, and is no error.

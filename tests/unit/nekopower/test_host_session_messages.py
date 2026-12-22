@@ -2189,6 +2189,13 @@ async def test_a_record_is_not_read_as_a_file_under_another_name_either(hosts, t
     alias = Path(place.workdir) / "notes.txt"
     os.link(record, alias)
     assert await ruling(alias) == {"allow": False, "reason": words.SESSION_RECORD_READ_REFUSED}
+    # The same of a whole kept in its journal.
+    journal = Path(place.session_dir) / "journal"
+    journal.mkdir(parents=True, exist_ok=True)
+    (journal / "c-8-text.txt").write_text("a long thought", encoding="utf-8")
+    (journal / "c-9-text.txt").write_text("another thought", encoding="utf-8")
+    os.link(journal / "c-9-text.txt", Path(place.workdir) / "thought.txt")
+    assert await ruling(Path(place.workdir) / "thought.txt") == {"allow": False, "reason": words.SESSION_RECORD_READ_REFUSED}
     # Nor is it written under a second name that lies in a folder of the user's the
     # other session works in, whatever the settings allow for that folder.
     project = tmp_path / "a project of the user"

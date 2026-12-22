@@ -132,8 +132,16 @@ class FullTexts:
             else:
                 self._unwritten.pop(key)
 
-    def put(self, session_dir: Path | str, commission_id: str, seq: int, field: str, text: str, *, append: bool = False) -> None:
-        """Write the whole of ``field`` of a row, or add to it (``append``), on the writing thread; never waited for."""
+    def put(
+        self, session_dir: Path | str, commission_id: str, seq: int, field: str, text: str, *, append: bool = False, opens: bool = True
+    ) -> None:
+        """Write the whole of ``field`` of a row, or add to it (``append``), on the writing thread; never waited for.
+
+        A piece added that does not open the whole (``opens`` False) is added
+        only to a file that is there: where what came before it was not
+        written, no whole is kept from there on. A whole that could not be
+        written is not left in part: none is kept of it, and it reads as such.
+        """
         if field not in FIELDS:
             raise ValueError(f"no whole is kept of {field!r}")
         target = Path(session_dir) / JOURNAL_DIR_NAME / name_of(commission_id, seq, field)
@@ -153,11 +161,19 @@ class FullTexts:
                     # Added to piece by piece (the output of a call as it runs): no longer than one whole may be.
                     if target.stat().st_size + len(text.encode("utf-8", "surrogatepass")) > JOURNAL_FULL_TEXT_MAX_BYTES:
                         return
+                elif append and not opens:
+                    # What came before it is not there (not written, or cleaned away): no whole from here on.
+                    return
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with open(target, "a" if append else "w", encoding="utf-8", errors="surrogatepass", newline="") as out:
                     out.write(text)
             except OSError:
                 logger.warning("the whole of a journal row could not be kept; its preview stays", exc_info=True)
+                # Not left in part: none is kept of it, and nothing is added to it from here on.
+                try:
+                    target.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
         try:
             self._pool().submit(write)
