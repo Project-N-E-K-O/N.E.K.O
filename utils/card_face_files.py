@@ -237,9 +237,14 @@ def write_card_asset_beside_leftover(
         raise
     # On case-insensitive filesystems the write already replaced the leftover,
     # whichever of the two spellings the entry ends up with.
-    entries = os.listdir(canonical.parent)
-    if canonical.name in entries and current.name in entries:
-        current.unlink()
+    # The new file is in place and wins every lookup, so a failed cleanup must
+    # not be reported as a failed write.
+    try:
+        entries = os.listdir(canonical.parent)
+        if canonical.name in entries and current.name in entries:
+            current.unlink()
+    except OSError as exc:
+        logger.warning("could not remove leftover card face file %s: %s", current.name, exc)
     logger.info("leftover card face file kept as a backup: %s -> %s", current.name, backup.name)
     return canonical
 

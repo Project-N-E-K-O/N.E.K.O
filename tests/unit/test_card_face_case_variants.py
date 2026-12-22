@@ -222,6 +222,17 @@ def test_leftover_stays_readable_until_the_import_write_is_done(tmp_path):
     assert (tmp_path / "YUI.json").read_bytes() == b"leftover"
 
 
+@pytest.mark.unit
+def test_failed_leftover_cleanup_does_not_fail_the_import_write(tmp_path, monkeypatch):
+    (tmp_path / "YUI.json").write_bytes(b"leftover")
+    canonical = tmp_path / "Yui.json"
+    monkeypatch.setattr(Path, "unlink", MagicMock(side_effect=PermissionError("read-only")))
+
+    written = write_card_asset_beside_leftover(canonical, "Yui", ["Yui"], lambda path: path.write_bytes(b"new"))
+    assert written == canonical
+    assert resolve_card_asset_path(canonical, "Yui", ["Yui"]).read_bytes() == b"new"
+
+
 def _fs_ignores_case(directory: Path) -> bool:
     probe = directory / ".case-probe-a"
     probe.write_bytes(b"")
