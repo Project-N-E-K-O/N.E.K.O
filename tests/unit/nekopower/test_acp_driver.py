@@ -1325,11 +1325,13 @@ async def test_a_process_that_goes_while_a_stopped_turn_is_noted_is_told_gone_wi
     position = len(driver.events.events)
     # Stopped at the time limit; while what it took is written, and the user is asked for more, the process goes.
     await driver.runtime.prompt("s1", "!sleep 30", opening=True)
+    # Both under way: the user is asked for more, and what the turn took is being written.
     await asyncio.wait_for(writing.wait(), 10)
+    await asyncio.wait_for(asked.wait(), 10)
     driver.runtime._sessions["s1"].process.connection.kill()
     try:
         ended = await driver.events.wait_ended("s1", 5, start=position)
-        assert ended["reason"] == "error" and asked.is_set()
+        assert ended["reason"] == "error"
     finally:
         answered.set()
 
