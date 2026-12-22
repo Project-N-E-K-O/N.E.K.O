@@ -9515,6 +9515,21 @@ def test_queued_retraction_keeps_the_highest_attempt_and_survives_a_stale_comple
     assert store.pending_retract_intents(character_id="character_" + "2" * 32) == []
 
 
+def test_carried_retraction_still_orders_by_a_readable_revision(tmp_path):
+    """A damaged range must not drop the obligation while ``revision`` still bounds the attempt."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    receipt = _unresolved_receipt(store, "carried_range_session", attempt=2)
+
+    assert store._carried_retractions({**receipt, "archive_through_revision": "?"}) == [{
+        "archive_request_id": receipt["archive_request_id"],
+        "archive_attempt": 2,
+        "archive_through_revision": 1,
+    }]
+    # Nothing names the version any more: the obligation is dropped instead of guessed.
+    assert store._carried_retractions({**receipt, "archive_through_revision": "?", "revision": "?"}) == []
+
+
 def test_story_forget_drains_queued_retractions(tmp_path, monkeypatch):
     store = NumericV2ArchiveStore(tmp_path / "theater")
     calls = []

@@ -714,13 +714,13 @@ class NumericV2ArchiveStore:
             else 0
         )
         staged = self._staged_archive_path(str(previous.get("receipt_id") or "")).is_file()
-        through = previous.get("archive_through_revision", previous.get("revision"))
-        if (
-            request_id
-            and (attempt > 0 or staged)
-            and isinstance(through, int)
-            and not isinstance(through, bool)
-        ):
+        # Both fields are written from the same Session revision and ``update`` changes neither, so
+        # whichever one is still readable bounds what this attempt could have sent. Reading them with
+        # ``dict.get`` only fell back when the range was *missing*: a damaged range beside a readable
+        # ``revision`` dropped the obligation and left the landed write unretracted, while the direct
+        # retraction of the same receipt already falls back through ``receipt.get(...) or revision``.
+        through = self._confirmation_revision(previous)
+        if request_id and (attempt > 0 or staged) and through is not None:
             prior = carried.get(request_id)
             carried[request_id] = {
                 "archive_request_id": request_id,
