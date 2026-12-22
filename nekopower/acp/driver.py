@@ -1838,6 +1838,9 @@ class AcpRuntime:
                         # The turn went wrong and is over: what would go on from it of itself (a
                         # result that comes late) does not; whether it is tried again is the host's.
                         session.stopped_upto = session.turn
+                        if session.meter is not None:
+                            # What it took, this turn included, for a session taken up later.
+                            await self._note_turn(session)
                         break
                     # Stopped by the driver at a limit, and it answered the stop with
                     # an error, not ``cancelled``: as if it had said that.

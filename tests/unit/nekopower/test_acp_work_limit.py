@@ -163,4 +163,5 @@ async def test_an_agent_that_goes_while_the_user_is_asked_for_more_leaves_no_que
     kept = await host.ledger.get(commission_id)
     # Not left at a question nobody can answer usefully: it failed with its run.
     assert (kept.status, kept.question()) == ("failed", None)
+    assert kept.status_reason == "the runtime process exited"
     await let_go(host)

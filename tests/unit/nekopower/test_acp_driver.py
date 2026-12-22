@@ -1459,3 +1459,17 @@ async def test_nobody_is_asked_for_more_for_an_agent_that_went_while_it_was_bein
     assert (await driver.events.wait_ended("s1", 10, start=position))["reason"] == "error"
     await asyncio.sleep(0.5)
     assert asked == []
+
+
+async def test_what_a_turn_that_went_wrong_took_is_kept(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 60)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    asked, budget = _budget([])
+    driver = agent(HostCallbacks(budget=budget))
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    await driver.run("s1", "one", opening=True)
+    assert (await driver.run("s1", "!fail out of sorts"))["reason"] == "error"
+    # Kept before the end is told: a session taken up for the same work goes on from it.
+    note = json.loads(Path(spec.session_dir, NOTE_FILE).read_text(encoding="utf-8"))
+    assert note["work"]["messages"] == 2
