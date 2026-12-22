@@ -13961,3 +13961,87 @@ def test_quarantine_reports_failure_when_the_staged_copy_survives_a_vanished_tar
     monkeypatch.undo()
     assert store.quarantine_unverifiable_staged_archive({"receipt_id": receipt_id}) is True
     assert not staged_path.exists()
+
+
+def test_cleanup_quarantines_the_body_of_a_receipt_that_reads_as_a_non_object(tmp_path):
+    """Valid JSON that is not an object names no story: its staged copy must be set aside, not deleted."""  # noqa: DOCSTRING_CJK
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session = SimpleNamespace(
+        story_package_id="story_non_object_receipt_body",
+        session_id="non_object_receipt_body",
+        revision=2,
+        catgirl_binding={
+            "character_id": "character_non_object_body",
+            "catgirl_name": "小葵",
+        },
+        player_address="哥哥",
+        opening_performance={"performance": "你来了。"},
+        performance_history=(),
+    )
+    receipt = store.create_or_get(session)
+    store.stage_public_archive(receipt=receipt, title="待发布", session=session, ending=None)
+    receipt = store.update(receipt, status="written")
+    receipt_id = str(receipt["receipt_id"])
+    receipt_path = store._receipt_path(receipt_id)
+    staged_path = store._staged_archive_path(receipt_id)
+    staged_before = staged_path.read_bytes()
+    receipt_path.write_text("[]", encoding="utf-8")
+
+    result = store.cleanup_receipts(set())
+
+    # The staged body is the only copy of a confirmed save: a receipt that cannot name its story must
+    # not be the reason it goes, so it takes the same quarantine path as one that fails to parse.
+    assert result["receipts_removed"] == 1
+    assert not receipt_path.exists()
+    assert not staged_path.exists()
+    quarantined = [
+        path
+        for path in store.public_archive_quarantine_root.glob("unverifiable-*staged-theater_end_*.json")
+        if receipt_id in path.name
+    ]
+    assert quarantined, sorted(store.public_archive_quarantine_root.iterdir())
+    assert quarantined[0].read_bytes() == staged_before
+
+
+def test_archive_retry_refuses_to_publish_a_recovery_blocked_story(tmp_path, monkeypatch):
+    """A written retry must not publish a cold archive of a story awaiting delete rollback."""  # noqa: DOCSTRING_CJK
+
+    from services.theater import numeric_v2_maintenance
+
+    monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {})
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    original_commit = NumericV2ArchiveStore.commit_staged_public_archive
+    fail_commit = {"value": True}
+
+    def flaky_commit(self, receipt, **kwargs):
+        if fail_commit["value"]:
+            raise PermissionError("cold archive storage is busy")
+        return original_commit(self, receipt, **kwargs)
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    monkeypatch.setattr(NumericV2ArchiveStore, "commit_staged_public_archive", flaky_commit)
+    with _client(tmp_path, monkeypatch) as client:
+        payload = _ended_archive_payload(client)
+        first = client.post("/api/theater-numeric/session/archive", json=payload)
+        assert first.status_code == 502, first.text
+        receipt_id = payload["end_receipt_id"]
+        assert store.has_pending_public_archive(store.load(receipt_id))
+        key = str((tmp_path / "theater").resolve())
+        numeric_v2_maintenance._RECOVERY_BLOCKED_STORIES[key] = frozenset({payload["story_id"]})
+        fail_commit["value"] = False
+        retried = client.post("/api/theater-numeric/session/archive", json=payload)
+
+    assert retried.status_code == 422, retried.text
+    assert retried.json()["reason"] == "numeric_story_recovery_pending"
+    # Refused, not answered as written: the receipt and its staged copy stay for recovery.
+    assert store.has_staged_public_archive(receipt_id)
+    assert store._read(store._public_archive_path(payload["session_id"])) is None

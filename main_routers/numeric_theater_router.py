@@ -2839,6 +2839,14 @@ async def archive_numeric_session(request: Request):
             if await asyncio.to_thread(store.pending_forget, receipt["story_id"], receipt.get("character_id", "")):
                 return _error("numeric_theater_memory_forget_pending", 409)
             if receipt.get("status") == "written":
+                # Publishing a cold archive discloses the story's performance again, and every other
+                # story entry point refuses a story whose interrupted delete could not be rolled back
+                # (``_assert_story_recovered``). The retry must not become the one route that writes it
+                # back, so answer like those routes and keep the receipt and staged copy for recovery.
+                if numeric_v2_story_recovery_pending(
+                    _numeric_root(config_manager), str(receipt.get("story_id") or ""),
+                ):
+                    raise NumericV2PackageError("numeric_story_recovery_pending")
                 receipt_id = str(receipt.get("receipt_id") or "")
                 public_pending = False
                 try:

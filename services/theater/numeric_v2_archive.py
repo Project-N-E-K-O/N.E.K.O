@@ -3494,6 +3494,12 @@ class NumericV2ArchiveStore:
                 # staged body below is set aside instead of being deleted on the strength of a broken file.
                 damaged_receipt_ids.add(receipt_path.stem)
                 receipt = None
+            else:
+                if receipt is None and receipt_path.is_file():
+                    # Valid JSON that is not an object names no story either: like a receipt that fails
+                    # to parse it cannot prove its staged copy may go, so the body takes the same
+                    # quarantine path instead of being deleted beside the broken receipt.
+                    damaged_receipt_ids.add(receipt_path.stem)
             if blocked(receipt):
                 kept_receipt_ids.add(receipt_path.stem)
                 continue
