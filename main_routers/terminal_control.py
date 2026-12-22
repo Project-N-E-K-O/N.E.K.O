@@ -336,7 +336,10 @@ def reset_for_tests() -> None:
         _stop_cycle_timers(roster)
         for terminal in roster.terminals:
             # Detach the queue as well: a cancel alone can be lost, see _pump.
-            _stop_pump(terminal)
+            # Not _stop_pump: a sync fixture calls this with no running loop.
+            terminal.queue = None
+            if terminal.pump is not None:
+                terminal.pump.cancel()
     _rosters.clear()
 
 
