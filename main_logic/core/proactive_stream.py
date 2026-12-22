@@ -692,7 +692,7 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
             except Exception:
                 delay = 0.0
             if delay <= 0.0:
-                host._fire_task(host.trigger_agent_callbacks())
+                self.callbacks.wake()
             else:
                 self.callbacks.schedule_retry(host.pending_agent_callbacks, delay)
 
@@ -728,10 +728,10 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
         try:
             return bridge.asyncio.get_running_loop().call_later(
                 max(0.0, float(delay)),
-                self.callbacks.wake_from_timer,
+                self.callbacks.wake,
             )
         except RuntimeError:
-            host._fire_task(host.trigger_agent_callbacks())
+            self.callbacks.wake()
             return None
 
     def _can_release_proactive(self) -> bool:

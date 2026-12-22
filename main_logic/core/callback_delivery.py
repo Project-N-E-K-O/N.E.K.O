@@ -29,9 +29,9 @@ from .callback_voice import VoiceCallbackAttempt
 # the reply had no audio or the browser is gone.
 _VOICE_TAIL_AUDIO_WAIT_S = 12.0
 
-# Set in the task a retry timer starts. A reconnect may open a session for the
-# rest of a split batch, a timer may not.
-_woken_by_timer: ContextVar[bool] = ContextVar("callback_woken_by_timer", default=False)
+# Set by every wake-up from inside the core. Only a page that connects, which
+# triggers delivery directly, may open a session for the rest of a split batch.
+_woken_internally: ContextVar[bool] = ContextVar("callback_woken_internally", default=False)
 
 
 class CallbackDelivery:
@@ -328,7 +328,7 @@ class CallbackDelivery:
         # path (manager release / reconnect redelivery / turn-end retry),
         # instead of streaming into a possibly-None / about-to-be-swapped
         # session at release time (Codex P2).
-        await host.trigger_agent_callbacks()
+        await self._trigger_internally()
 
     @staticmethod
     def _delivery_ids(callbacks: list) -> set:
@@ -444,10 +444,10 @@ class CallbackDelivery:
         else:
             self._host._schedule_proactive_retry(delay)
 
-    def wake_from_timer(self) -> None:
+    def wake(self) -> None:
         """Look at the queue, unless that would open a session just for leftovers.
 
-        Decided only now: since the timer was set, the session may have closed
+        A timer decides only when it fires: meanwhile the session may have closed
         and an ordinary notice may have joined the rest of a split batch. That
         rest waits for the next session, which looks at the queue when it starts.
         """
@@ -455,14 +455,14 @@ class CallbackDelivery:
         host._purge_undeliverable_callbacks()
         if host.session is None and self.only_split_tail(host.pending_agent_callbacks):
             return
-        host._fire_task(self._trigger_from_timer())
+        host._fire_task(self._trigger_internally())
 
-    async def _trigger_from_timer(self) -> None:
-        token = _woken_by_timer.set(True)
+    async def _trigger_internally(self) -> None:
+        token = _woken_internally.set(True)
         try:
             await self._host.trigger_agent_callbacks()
         finally:
-            _woken_by_timer.reset(token)
+            _woken_internally.reset(token)
 
     def forget_tails(self) -> None:
         """The part before the rest belongs to a session that is over. Timers stay:
@@ -505,7 +505,7 @@ class CallbackDelivery:
 
         def wake() -> None:
             self._voice_tail_timer = None
-            self.wake_from_timer()
+            self.wake()
 
         self._voice_tail_timer = asyncio.get_running_loop().call_later(delay, wake)
 
@@ -729,8 +729,8 @@ class CallbackDelivery:
         host = self._host
         callbacks_snapshot = host.filter_deliverable_callbacks(callbacks_snapshot)
         # Checked again right before a session could be opened: it may have closed,
-        # or the ordinary notice may be gone, since the timer fired.
-        leftovers = _woken_by_timer.get() and host.session is None and self.only_split_tail(callbacks_snapshot)
+        # or the ordinary notice may be gone, since the wake-up.
+        leftovers = _woken_internally.get() and host.session is None and self.only_split_tail(callbacks_snapshot)
         if not callbacks_snapshot or leftovers or self._output_blocked():
             await host.state.fire(bridge.SessionEvent.PROACTIVE_DONE)
             host.proactive_manager.release_inflight_noop()

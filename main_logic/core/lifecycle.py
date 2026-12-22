@@ -1957,7 +1957,7 @@ class LifecycleMixin:
             from .live_swap import schedule_passive_delivery
 
             schedule_passive_delivery(self)
-            self._fire_task(self.trigger_agent_callbacks())
+            ProactiveDeliveryCoordinator.for_manager(self).callbacks.wake()
         return None
 
 

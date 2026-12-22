@@ -1081,7 +1081,7 @@ class ReplyTurnCoordinator(SessionCollaborator):
 
         # After each turn: deliver any queued agent task callbacks via LLM rephrase
         if host.pending_agent_callbacks:
-            host._fire_task(host.trigger_agent_callbacks())
+            ProactiveDeliveryCoordinator.for_manager(host).callbacks.wake()
 
         # Flush any non-interrupting stickers queued during this turn once TTS
         # generation is also complete (or immediately when TTS is disabled/unused).

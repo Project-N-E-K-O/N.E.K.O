@@ -78,7 +78,7 @@ def _wakes(manager) -> bool:
     """Whether a retry timer that fires now looks at the queue."""
     fired = []
     manager._fire_task = lambda task: (fired.append(task), task.close())
-    proactive.ProactiveDeliveryCoordinator.for_manager(manager).callbacks.wake_from_timer()
+    proactive.ProactiveDeliveryCoordinator.for_manager(manager).callbacks.wake()
     return bool(fired)
 
 
@@ -598,7 +598,7 @@ async def test_only_a_reconnect_opens_a_session_for_the_rest_alone(woken_by):
     if woken_by == "reconnect":
         await manager.trigger_agent_callbacks()
     else:
-        delivery.wake_from_timer()
+        delivery.wake()
         if woken_by == "timer, notice withdrawn":
             newer[DELIVERY_RETRACTED_KEY] = True
         await tasks[0]
@@ -622,6 +622,46 @@ async def test_a_timer_tells_the_rest_while_the_session_is_open():
     cues = [_cue(str(i)) for i in range(4)]
     _queue(manager, cues)
     assert await manager.trigger_agent_callbacks() is True
-    proactive.ProactiveDeliveryCoordinator.for_manager(manager).callbacks.wake_from_timer()
+    proactive.ProactiveDeliveryCoordinator.for_manager(manager).callbacks.wake()
     await tasks[0]
     assert _told(session, cues) == [[0, 1, 2], [3]]
+
+
+@pytest.mark.parametrize("woken_by", ["end of playback", "end of a reply", "a released notice"])
+async def test_no_wake_up_from_inside_opens_a_session_for_the_rest_alone(woken_by):
+    """The session closes, or the notice is withdrawn, between the wake-up and the claim."""
+    session = _Session()
+    manager = _manager(session)
+    manager.proactive_manager.min_gap_s = 0.0
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+    assert await manager.trigger_agent_callbacks() is True
+    state = SimpleNamespace()
+    state.CONNECTED = state
+    manager.websocket = SimpleNamespace(client_state=state)
+    manager.start_session = AsyncMock()
+    tasks = []
+    manager._fire_task = tasks.append
+
+    if woken_by == "a released notice":
+        manager.session = None
+        newer = _cue("newer", 50)
+        claim = manager.state.try_start_proactive
+
+        async def withdraw(**kwargs):
+            newer[DELIVERY_RETRACTED_KEY] = True
+            return await claim(**kwargs)
+
+        manager.state.try_start_proactive = withdraw
+        await manager._deliver_proactive_batch([newer])
+    else:
+        if woken_by == "end of playback":
+            manager.on_voice_playback_signal(playing=True)
+            manager.on_voice_playback_signal(playing=False)
+        else:
+            await manager._finalize_turn_after_emit()
+        assert len(tasks) == 1
+        manager.session = None
+        await tasks[0]
+    manager.start_session.assert_not_awaited()
+    assert manager.pending_agent_callbacks == cues[3:]
