@@ -1327,5 +1327,7 @@ def test_auto_goodbye_phase5_regression_boundaries():
     assert "deferred" not in auto_goodbye
     assert "if(task.type==='reminder')" not in compact
     assert 'if(task.type==="reminder")' not in compact
+    assert "if(task.type=='reminder')" not in compact
+    assert 'if(task.type=="reminder")' not in compact
     assert "case'reminder'" not in compact
     assert 'case"reminder"' not in compact
