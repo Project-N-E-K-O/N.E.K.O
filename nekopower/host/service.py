@@ -1114,6 +1114,11 @@ class NekoPowerHost:
         )
         if short_of_room:
             raise ValueError("no_room")
+        if not self._agency_takes_work():
+            # Switched off as it was being started: put down as stopped before it began, and so said.
+            stands = await self.ledger.get(commission_id)
+            if stands is not None and stands.status == "cancelled" and stands.started_at is None:
+                raise ValueError("switched_off")
         return commission_id
 
     async def team_tasks(self, session_id: str, known_revision: str | None = None) -> dict[str, Any] | None:

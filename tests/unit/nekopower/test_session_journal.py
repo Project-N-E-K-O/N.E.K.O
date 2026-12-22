@@ -951,3 +951,22 @@ async def test_work_said_in_the_agency_is_put_down_as_stopped_where_nekopower_is
     again = await host.commission_in_session(mine, "again")
     begun = await wait_status(host, again, "working", "done", timeout=5.0)
     assert begun.started_at is not None
+
+
+
+async def test_work_said_in_the_agency_and_switched_off_as_it_is_started_is_refused_as_switched_off(hosts, tmp_path, monkeypatch):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([[say("begun"), finish()]]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    gateway = host.task_agents._gateway
+    start = gateway.start
+
+    async def switched_off_meanwhile() -> Any:
+        # Filed and handed over, and being set up: NekoPower is switched off now.
+        host._enabled_switch = lambda: False
+        return await start()
+
+    monkeypatch.setattr(gateway, "start", switched_off_meanwhile)
+    with pytest.raises(ValueError, match="switched_off"):
+        await host.commission_in_session(sid, "sort the list by weight")
+    [filed] = await host.ledger.select(session_id=sid)
+    assert filed.status == "cancelled" and filed.started_at is None
