@@ -13,7 +13,7 @@
 # limitations under the License.
 
 """
-This module forwards lanlan's messages to all related servers, including:
+This module forwards the character's messages to all related servers, including:
 1. Bullet Server: listens to real-time content and interacts with live-stream chat (danmaku).
 2. Memory Server: summarizes and analyzes conversation history and converts it into persistent memory.
 Note that the cross server is a one-way forwarder and never sends anything back to the main process. If a backchannel is needed, a dedicated bidirectional connection still has to be established.

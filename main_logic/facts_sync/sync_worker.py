@@ -5,7 +5,7 @@ Design notes:
   ``NEKO_SOCIAL_BASE_URL`` is configured.
 - Each batch contains at most 50 facts to match the server contract.
 - A sweep runs every five minutes. Each character stores synced hashes in
-  ``memory/<lanlan>/facts_sync_state.json`` to avoid duplicate POSTs.
+  ``memory/<character>/facts_sync_state.json`` to avoid duplicate POSTs.
 - Private facts, redacted facts, and low-importance facts are filtered locally
   before upload.
 - Network and non-2xx HTTP failures leave hashes pending for the next sweep;

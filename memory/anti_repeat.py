@@ -108,7 +108,7 @@ _SCHEMA_VERSION = 1
 
 # Normalize empty / None character names to this key, consistent with ``memory/user_directives.py``'s
 # sink fallback and ``main_logic/core.py``'s ``_directives_key``:
-# proactive corpus must still persist without lanlan_name, or BM25 regeneration / soft
+# proactive corpus must still persist without character_name, or BM25 regeneration / soft
 # hints silently fail for that session (codex P2).
 _DEFAULT_KEY = "default"
 
@@ -170,7 +170,7 @@ def _ngrams(text: str) -> List[str]:
 
     ``stop_names`` uses ``collect_stop_names(config_manager)`` — required; a
     zero-argument call would TypeError, get silently swallowed by the outer except,
-    and stop names would stay empty forever, letting master/lanlan names seep into
+    and stop names would stay empty forever, letting master/character names seep into
     the ngram set and pollute BM25 (entity names appearing every turn get a high DF
     that suppresses their IDF, which indirectly protects part of it, but irrelevant
     nickname 2/3-grams would still flood the corpus)."""
@@ -437,7 +437,7 @@ class AntiRepeatCorpus(CharacterSidecarStoreBase):
         - After insertion, pop the oldest once the window exceeds ``ANTI_REPEAT_BG_WINDOW``
         - Empty names normalize to ``_DEFAULT_KEY`` (consistent with the
           user_directives sink / injection path); otherwise BM25 / soft hints would
-          break entirely under an empty lanlan_name config (codex P2)
+          break entirely under an empty character_name config (codex P2)
         """  # noqa: DOCSTRING_CJK
         staged = self._record_in_memory(name, text, is_proactive=is_proactive, now=now)
         if staged is None:

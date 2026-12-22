@@ -372,6 +372,8 @@ class VoiceCallbackAttempt:
                 return False
             # The card coordinator owns delivery and reconnect retries from
             # here. Retire only these cards' voice copies before yielding.
+            for cb in self._callbacks:
+                cb["_duplex_card_role"] = (host.lanlan_name, getattr(host, "_window_initial_uid", None))
             card_ids = self._delivery._delivery_ids(self._callbacks)
             self._delivery._drop_paired_extras(card_ids)
             return await self._standalone()

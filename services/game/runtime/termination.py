@@ -238,7 +238,7 @@ async def _start_watch_speech_takeover(
 def is_game_route_locked(
     character_name: str, *, active_state_fn: Callable[..., dict | None], route_states: dict
 ) -> bool:
-    """True while a game route occupies ``lanlan_name``'s slot.
+    """True while a game route occupies ``character_name``'s slot.
 
     The exit flow flips ``game_route_active`` off first and releases the
     session takeover only after cancelling route speech and pushing the window
@@ -271,21 +271,21 @@ async def finalize_game_routes_for_character(
     takeover and closes the LLM session.
 
     Concurrency (codex P2 follow-up): the snapshot + iterate + finalize
-    block runs under the per-``lanlan_name`` supersede lock (the same OUTER
+    block runs under the per-``character_name`` supersede lock (the same OUTER
     lock ``game_route_start`` takes). Without it, a concurrent
-    ``/route/start`` for the same ``lanlan_name`` can activate a NEW route
+    ``/route/start`` for the same ``character_name`` can activate a NEW route
     AFTER we snapshot ``_game_route_states`` and escape cleanup — the
     character switch then completes with an old-character route still
     active (takeover, session, heartbeat all live), defeating B8's
     "immediate teardown on switch" guarantee. Holding the supersede lock
     across the whole sweep forces any concurrent ``/route/start`` for the
-    same ``lanlan_name`` to land strictly before (in which case our
+    same ``character_name`` to land strictly before (in which case our
     snapshot includes it) or strictly after (in which case our cleanup
     completed first and the new route is intentional post-switch state
     the caller can deal with separately).
 
-    Lock ordering: OUTER ``_route_supersede_locks[lanlan_name]`` then
-    INNER ``_route_state_locks[(lanlan, game_type)]`` per iteration.
+    Lock ordering: OUTER ``_route_supersede_locks[character_name]`` then
+    INNER ``_route_state_locks[(character, game_type)]`` per iteration.
     Same direction as ``game_route_start`` — no deadlock window.
 
     Returns the number of routes finalized.
@@ -479,7 +479,7 @@ async def _complete_game_end_from_payload(
             # B1: serialize against /route/start supersede + heartbeat sweep
             # finalize. ``_finalize_game_route_state`` itself dedupes via the
             # state-attached ``_exit_task``, but ``/route/start`` scans across
-            # all game types for this lanlan. Take the same per-lanlan OUTER
+            # all game types for this character. Take the same per-character OUTER
             # supersede lock before the per-(character, game_type) INNER lock so a
             # late badminton end cannot clear the takeover for a freshly
             # started soccer route.

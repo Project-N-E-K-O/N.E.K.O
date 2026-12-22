@@ -4557,6 +4557,7 @@ export function init(): void {
     window.startScreenSharing = startScreenSharingSupersedingSourceSwitch;
     window.stopScreenSharing = stopScreenSharing;
     window.isScreenSharingStartPending = isScreenSharingStartPending;
+    window.isManualScreenSharing = () => manualScreenShareRunning;
     window.selectScreenSource = selectScreenSource;
     window.getScreenSourceDisplayName = getScreenSourceDisplayName;
     window.captureCanvasFrame = captureCanvasFrame;

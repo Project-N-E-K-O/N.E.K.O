@@ -463,7 +463,7 @@ def _badminton_end_payload_completed_round(data: dict) -> bool:
 
 
 def _badminton_score_session_key_from_payload(data: dict) -> tuple[str, str, str] | None:
-    """Extract ``(lanlan_name, session_id, mode)`` for an eligible scoring payload."""
+    """Extract ``(character_name, session_id, mode)`` for an eligible scoring payload."""
     session_id = _normalize_short_text(data.get("session_id"), max_chars=120)
     character_name = _normalize_short_text(data.get("lanlan_name"), max_chars=80)
     if not session_id or not character_name:
