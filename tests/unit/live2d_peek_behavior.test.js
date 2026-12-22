@@ -1402,7 +1402,7 @@ test('a stalled manual request releases the queue without aborting its own confi
 });
 
 for (const switchAt of ['position', 'character', 'other window changes role', 'never',
-    'role changed before click', 'named URL', 'lookup failed']) {
+    'role changed before click', 'named URL', 'lookup failed', 'empty role', 'VRM during PUT', 'MMD during PUT']) {
     test(`manual Live2D save binds only its original preview (switch at ${switchAt})`, async () => {
         const source = fs.readFileSync(path.join(projectRoot, 'static/js/model_manager/page-controller.js'), 'utf8');
         const bridge = fs.readFileSync(path.join(projectRoot, 'static/js/model_manager/page-bridge.js'), 'utf8');
@@ -1411,10 +1411,15 @@ for (const switchAt of ['position', 'character', 'other window changes role', 'n
         const binding = source.indexOf('async function saveModelToCharacter(');
         const handler = source.indexOf('let savingInProgress = false;');
         const writes = [];
-        const cached = ['role changed before click', 'named URL', 'lookup failed'].includes(switchAt);
+        const missingRole = switchAt === 'lookup failed' || switchAt === 'empty role';
+        const changedDuringPut = switchAt.endsWith('during PUT');
+        const cached = missingRole || ['role changed before click', 'named URL'].includes(switchAt);
         let role = cached ? 'another' : 'original';
         let lookups = 0;
         let remembered, restoredFor;
+        const positions = [];
+        const notifications = [];
+        const messages = [];
         let save, cleared = false, offered = false;
         const preview = name => `/workshop/42/${name}.model3.json`;
         const changePreview = () => {
@@ -1423,14 +1428,16 @@ for (const switchAt of ['position', 'character', 'other window changes role', 'n
             context.window.live2dManager._lastLoadedModelPath = preview('B');
         };
         const context = {
-            console: testConsole, URLSearchParams, document: { getElementById: () => null },
+            console: testConsole, URLSearchParams,
+            document: { getElementById: id => id.endsWith('-light-slider') ? { value: '1' } : null },
             window: {
                 location: { search: switchAt === 'named URL' ? '?lanlan_name=original' : '' },
                 _modelManagerCharacterName: cached ? 'original' : '',
                 _modelManagerParameterEditedSinceSave: true,
                 live2dManager: {
                     _lastLoadedModelPath: preview('A'),
-                    async saveUserPreferences() {
+                    async saveUserPreferences(path) {
+                        positions.push(path);
                         if (switchAt === 'position') changePreview();
                         if (switchAt === 'other window changes role') role = 'another';
                         return true;
@@ -1443,20 +1450,26 @@ for (const switchAt of ['position', 'character', 'other window changes role', 'n
             live2dModelLoadGeneration: 1, live2dPreviewStillCurrent: gen => context.live2dModelLoadGeneration === gen,
             live2DPreferencePath: info => info.path, captureSettingsSnapshot: () => ({}),
             captureModelManagerSaveContext: state => state,
-            isModelManagerSaveContextCurrent: state => state.modelInfo === context.currentModelInfo,
+            isModelManagerSaveContextCurrent: state => state.modelType === context.currentModelType
+                && state.modelInfo === context.currentModelInfo,
             rememberModelManagerCharacterNameFallback(name) { remembered = name; },
             async restorePendingParameterEditorSaveState() { restoredFor = remembered; return true; },
             RequestHelper: { async fetchJson(url, init) {
                 if (url === '/api/config/page_config') {
                     lookups++;
                     if (switchAt === 'character') changePreview();
-                    return { success: switchAt !== 'lookup failed', lanlan_name: role };
+                    return { success: switchAt !== 'lookup failed', lanlan_name: switchAt === 'empty role' ? '' : role };
                 }
                 writes.push([url, JSON.parse(init.body).live2d]);
+                if (changedDuringPut) {
+                    context.currentModelType = 'live3d';
+                    context.currentLive3dSubType = switchAt.startsWith('MMD') ? 'mmd' : 'vrm';
+                }
                 return { success: true };
             } },
             createModelSaveResult: (status, message) => ({ status, message }),
-            t: key => key, showStatus() {}, showModelManagerToast() {}, notifyModelManagerCardSaved() {},
+            t: key => key, showStatus() {}, showModelManagerToast(key) { messages.push(key); },
+            notifyModelManagerCardSaved(name) { notifications.push(name); },
             clearPendingParameterEditorSaveState() { cleared = true; },
             async offerCardFaceAfterModelSave() { offered = true; }
         };
@@ -1465,7 +1478,7 @@ for (const switchAt of ['position', 'character', 'other window changes role', 'n
             + '\n' + source.slice(binding, source.indexOf('\n    }', binding) + 6)
             + '\n' + source.slice(handler, source.indexOf('\n    });', handler) + 8), context);
         await save();
-        const saved = !['position', 'character', 'lookup failed'].includes(switchAt);
+        const saved = !missingRole && !['position', 'character'].includes(switchAt);
         const target = switchAt === 'role changed before click' ? 'another' : 'original';
         assert.deepEqual(writes, saved ? [[`/api/characters/catgirl/l2d/${target}`, preview('A')]] : []);
         assert.equal(lookups, switchAt === 'named URL' ? 0 : 1);
@@ -1475,9 +1488,15 @@ for (const switchAt of ['position', 'character', 'other window changes role', 'n
             assert.equal(await context.resolveModelManagerCharacterName(), target);
         }
         if (switchAt === 'role changed before click') assert.equal(restoredFor, target);
-        if (switchAt === 'lookup failed') assert.equal(context.window._modelManagerCharacterName, 'original');
-        assert.equal(cleared, saved);
-        assert.equal(offered, saved);
+        if (missingRole) {
+            assert.deepEqual(positions, [preview('A')]);
+            assert.equal(messages.at(-1), 'live2d.positionSavedModelFailed');
+            assert.deepEqual(notifications, []);
+            assert.equal(context.window._modelManagerCharacterName, 'original');
+            assert.equal(remembered, undefined);
+        }
+        assert.equal(cleared, saved && !changedDuringPut);
+        assert.equal(offered, saved && !changedDuringPut);
         assert.equal(context.savePositionBtn.disabled, undefined);
     });
 }
@@ -1572,6 +1591,19 @@ for (const scenario of ['success', 'failure', 'other model', 'older editor']) {
         h.manager.currentModel.x = 700;
         await h.manager._savePositionAfterInteraction();
         assert.equal(h.writes.at(-1), 700);
+    });
+}
+
+for (const editorSuccess of [true, false]) {
+    test(`queued reset respects a newer layout only after confirmation (success: ${editorSuccess})`, async () => {
+        const h = createLayoutWindows({ editorSuccess });
+        await h.manager._savePositionAfterInteraction();
+        const reset = h.manager.resetModelPosition();
+        assert.equal(h.manager.currentModel.x, 500);
+        assert.equal(await h.saveEditor(), editorSuccess);
+        h.finishHome();
+        await reset;
+        assert.deepEqual(h.writes, editorSuccess ? [1556, 800] : [1556, 800, 500]);
     });
 }
 
