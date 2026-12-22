@@ -6624,11 +6624,25 @@ document.addEventListener('DOMContentLoaded', async () => {
             || (live2dPreviewStillCurrent(loadGeneration) && currentModelInfo === previewInfo));
 
         try {
-            // 未指定角色的窗口也要在位置请求排队前固定目标，和后续卡面流程共用同一角色。
-            const live2dSave = previewType === 'live2d'
-                ? { characterName: await resolveModelManagerCharacterName(), isCurrentPreview }
-                : null;
-            if (!isCurrentPreview()) return;
+            let live2dSave = null;
+            if (previewType === 'live2d') {
+                // 具名链接沿用指定角色，未指定时每次点击都重新查询，再固定本次保存目标。
+                const characterName = await getCharacterName();
+                if (!isCurrentPreview()) return;
+                if (!characterName?.trim()) {
+                    const message = t('live2d.cannotSaveNoCharacter', '无法保存：未指定角色名称');
+                    showStatus(message, 2000);
+                    showModelManagerToast(message, 2600, 'warning');
+                    return;
+                }
+                if (window._modelManagerCharacterName && window._modelManagerCharacterName !== characterName) {
+                    window._modelManagerParameterEditedSinceSave = false;
+                    window._modelManagerParameterSaveNoticeShown = false;
+                }
+                window._modelManagerCharacterName = characterName;
+                rememberModelManagerCharacterNameFallback(characterName);
+                live2dSave = { characterName, isCurrentPreview };
+            }
             const parameterEditedSinceSave = window._modelManagerParameterEditedSinceSave === true
                 || await restorePendingParameterEditorSaveState(savePositionBtn, { currentModelInfo });
             if (!isCurrentPreview()) return;

@@ -1401,15 +1401,20 @@ test('a stalled manual request releases the queue without aborting its own confi
     assert.equal(await manual, true);
 });
 
-for (const switchAt of ['position', 'character', 'other window changes role', 'never']) {
+for (const switchAt of ['position', 'character', 'other window changes role', 'never',
+    'role changed before click', 'named URL', 'lookup failed']) {
     test(`manual Live2D save binds only its original preview (switch at ${switchAt})`, async () => {
         const source = fs.readFileSync(path.join(projectRoot, 'static/js/model_manager/page-controller.js'), 'utf8');
         const bridge = fs.readFileSync(path.join(projectRoot, 'static/js/model_manager/page-bridge.js'), 'utf8');
         const resolveRole = bridge.indexOf('async function resolveModelManagerCharacterName(');
+        const getRole = source.indexOf('async function getCharacterName(');
         const binding = source.indexOf('async function saveModelToCharacter(');
         const handler = source.indexOf('let savingInProgress = false;');
         const writes = [];
-        let role = 'original';
+        const cached = ['role changed before click', 'named URL', 'lookup failed'].includes(switchAt);
+        let role = cached ? 'another' : 'original';
+        let lookups = 0;
+        let remembered, restoredFor;
         let save, cleared = false, offered = false;
         const preview = name => `/workshop/42/${name}.model3.json`;
         const changePreview = () => {
@@ -1418,15 +1423,20 @@ for (const switchAt of ['position', 'character', 'other window changes role', 'n
             context.window.live2dManager._lastLoadedModelPath = preview('B');
         };
         const context = {
-            console: testConsole, document: { getElementById: () => null },
-            window: { _modelManagerParameterEditedSinceSave: true, live2dManager: {
-                _lastLoadedModelPath: preview('A'),
-                async saveUserPreferences() {
-                    if (switchAt === 'position') changePreview();
-                    if (switchAt === 'other window changes role') role = 'another';
-                    return true;
+            console: testConsole, URLSearchParams, document: { getElementById: () => null },
+            window: {
+                location: { search: switchAt === 'named URL' ? '?lanlan_name=original' : '' },
+                _modelManagerCharacterName: cached ? 'original' : '',
+                _modelManagerParameterEditedSinceSave: true,
+                live2dManager: {
+                    _lastLoadedModelPath: preview('A'),
+                    async saveUserPreferences() {
+                        if (switchAt === 'position') changePreview();
+                        if (switchAt === 'other window changes role') role = 'another';
+                        return true;
+                    }
                 }
-            } },
+            },
             savePositionBtn: { addEventListener(_, callback) { save = callback; } },
             currentModelType: 'live2d', currentLive3dSubType: '', currentModelFiles: {},
             currentModelInfo: { name: 'A', path: preview('A') }, live2dModel: createModel(),
@@ -1434,10 +1444,14 @@ for (const switchAt of ['position', 'character', 'other window changes role', 'n
             live2DPreferencePath: info => info.path, captureSettingsSnapshot: () => ({}),
             captureModelManagerSaveContext: state => state,
             isModelManagerSaveContextCurrent: state => state.modelInfo === context.currentModelInfo,
-            async getCharacterName() { if (switchAt === 'character') changePreview(); return role; },
-            rememberModelManagerCharacterNameFallback() {},
+            rememberModelManagerCharacterNameFallback(name) { remembered = name; },
+            async restorePendingParameterEditorSaveState() { restoredFor = remembered; return true; },
             RequestHelper: { async fetchJson(url, init) {
-                if (url === '/api/config/page_config') return { success: true, lanlan_name: await context.getCharacterName() };
+                if (url === '/api/config/page_config') {
+                    lookups++;
+                    if (switchAt === 'character') changePreview();
+                    return { success: switchAt !== 'lookup failed', lanlan_name: role };
+                }
                 writes.push([url, JSON.parse(init.body).live2d]);
                 return { success: true };
             } },
@@ -1447,11 +1461,21 @@ for (const switchAt of ['position', 'character', 'other window changes role', 'n
             async offerCardFaceAfterModelSave() { offered = true; }
         };
         vm.runInNewContext(bridge.slice(resolveRole, bridge.indexOf('\n}', resolveRole) + 2)
+            + '\n' + source.slice(getRole, source.indexOf('\n    }', getRole) + 6)
             + '\n' + source.slice(binding, source.indexOf('\n    }', binding) + 6)
             + '\n' + source.slice(handler, source.indexOf('\n    });', handler) + 8), context);
         await save();
-        const saved = switchAt === 'never' || switchAt === 'other window changes role';
-        assert.deepEqual(writes, saved ? [['/api/characters/catgirl/l2d/original', preview('A')]] : []);
+        const saved = !['position', 'character', 'lookup failed'].includes(switchAt);
+        const target = switchAt === 'role changed before click' ? 'another' : 'original';
+        assert.deepEqual(writes, saved ? [[`/api/characters/catgirl/l2d/${target}`, preview('A')]] : []);
+        assert.equal(lookups, switchAt === 'named URL' ? 0 : 1);
+        if (saved) {
+            assert.equal(context.window._modelManagerCharacterName, target);
+            assert.equal(remembered, target);
+            assert.equal(await context.resolveModelManagerCharacterName(), target);
+        }
+        if (switchAt === 'role changed before click') assert.equal(restoredFor, target);
+        if (switchAt === 'lookup failed') assert.equal(context.window._modelManagerCharacterName, 'original');
         assert.equal(cleared, saved);
         assert.equal(offered, saved);
         assert.equal(context.savePositionBtn.disabled, undefined);
@@ -1604,6 +1628,47 @@ test('a confirmed layout wins a same-millisecond tie between independent rendere
     await pending;
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(h.writes, [800]);
+});
+
+test('an older renderer cannot lower the confirmed sequence during an overlapping confirmation', async () => {
+    const h = createLayoutWindows();
+    const path = h.manager._lastLoadedModelPath;
+    const key = 'neko.live2d.savedLayout:' + path;
+    const shared = h.coreWindow.localStorage;
+    let tail = Promise.resolve();
+    const locks = {
+        request(name, _options, callback) {
+            assert.equal(name, key);
+            tail = tail.then(callback);
+            return tail;
+        }
+    };
+    h.coreWindow.navigator = h.editor.coreWindow.navigator = { locks };
+    const first = h.manager._beginLive2DLayoutWrite(path);
+    const pending = h.manager._beginLive2DLayoutWrite(path);
+    const latest = h.editor.manager._beginLive2DLayoutWrite(path);
+    const newestId = shared.getItem('neko.live2d.layoutSequence');
+    let overlapping;
+    h.coreWindow.localStorage = {
+        ...shared,
+        setItem(name, value) {
+            // The editor confirms after the first renderer read its previous value.
+            if (name === key) overlapping = latest.confirm();
+            shared.setItem(name, value);
+        }
+    };
+    await first.confirm();
+    await overlapping;
+    assert.equal(shared.getItem(key), newestId);
+    assert.equal(pending.superseded(), true);
+});
+
+test('denied Web Locks still allow the editor to confirm its layout through shared storage', async () => {
+    const h = createLayoutWindows();
+    h.editor.coreWindow.navigator = { locks: { async request() { throw new Error('denied'); } } };
+    const old = h.manager._beginLive2DLayoutWrite(h.manager._lastLoadedModelPath);
+    assert.equal(await h.saveEditor(), true);
+    assert.equal(old.superseded(), true);
 });
 
 test('a delayed parameter mirror does not retire a newer home drag waiting for its display', async () => {

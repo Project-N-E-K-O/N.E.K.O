@@ -1341,11 +1341,24 @@ class Live2DManager {
         };
         const id = Math.max(Date.now() * 1000, read(sequenceKey) + 1, read(savedKey) + 1);
         write(sequenceKey, id);
+        const publish = () => {
+            if (read(savedKey) < id) write(savedKey, id);
+        };
         return {
             // 两个渲染进程可能同时读到相同计数器。序号相同时以已确认的保存为准。
             superseded: () => read(savedKey) >= id,
-            confirm: () => {
-                if (read(savedKey) < id) write(savedKey, id);
+            confirm: async () => {
+                if (read(savedKey) >= id) return;
+                // 仅在比较和更新同一模型的已保存序号时加锁，网络请求不占用锁。
+                try {
+                    const locks = window.navigator?.locks;
+                    if (locks?.request) {
+                        const signal = window.AbortSignal?.timeout?.(1000);
+                        await locks.request(savedKey, { signal }, publish);
+                        return;
+                    }
+                } catch (_) { /* 不支持跨窗口锁或等待超时时，沿用存储检查。 */ }
+                publish();
             }
         };
     }
@@ -1407,13 +1420,13 @@ class Live2DManager {
                 // 偏好接口落盘后才返回 200，失败返回 4xx/5xx。尽早让其他窗口淘汰旧位置。
                 if (response.status === 200 && !response.redirected &&
                     response.headers?.get('content-type')?.includes('application/json')) {
-                    layout.confirm();
+                    await layout.confirm();
                 }
                 return response;
             };
             const readResult = async response => {
                 const result = await response.json();
-                if (result.success) layout.confirm();
+                if (result.success) await layout.confirm();
                 return result.success;
             };
             // 参数编辑器直接提交，等待确认后再通知主页重载。
