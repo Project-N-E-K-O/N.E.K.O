@@ -66,6 +66,7 @@ from utils.card_face_files import (
     normalize_card_asset_path,
     normalize_card_face_files,
     roster_loader,
+    set_aside_card_asset_variant,
 )
 from fastapi import APIRouter, Request, File, UploadFile, Form
 from fastapi.responses import JSONResponse, Response
@@ -1407,8 +1408,10 @@ async def import_character_card(
             # Write card-face metadata sidecar with origin=imported
             try:
                 _config_manager.ensure_card_faces_directory()
+                # The character is new: a file differing only in case is a leftover,
+                # kept as a backup rather than overwritten.
                 meta_path = await to_thread_through_cancellation(
-                    normalize_card_asset_path,
+                    set_aside_card_asset_variant,
                     _config_manager.card_face_meta_path(character_name), character_name,
                     list(characters['猫娘'].keys()),
                 )
@@ -1453,7 +1456,7 @@ async def import_character_card(
                 if card_image is not None and card_image.filename:
                     face_path = _config_manager.card_faces_dir / f"{character_name}.png"
                     # Only a face stored under the exact name counts as local artwork;
-                    # a file differing only in case is replaced by the carrier PNG.
+                    # a leftover differing only in case is backed up, not overwritten.
                     existing_face = await asyncio.to_thread(
                         card_face_path, _config_manager, character_name,
                         list(characters['猫娘'].keys()),
@@ -1499,7 +1502,7 @@ async def import_character_card(
                                     logger.warning(f"[导入角色卡] 重编码后的卡面图 ({len(valid_png)} bytes) 超过最大限制 ({MAX_CARD_FACE_SIZE} bytes)，跳过保存")
                                 else:
                                     face_path = await to_thread_through_cancellation(
-                                        normalize_card_asset_path, face_path, character_name,
+                                        set_aside_card_asset_variant, face_path, character_name,
                                         list(characters['猫娘'].keys()),
                                     )
                                     await to_thread_through_cancellation(face_path.write_bytes, valid_png)
@@ -1587,18 +1590,19 @@ def _detect_card_origin_from_character(catgirl_data: dict) -> str:
     return 'self'
 
 
-def _list_card_asset_files(faces_dir, suffix: str) -> list[str]:
-    """Names of the regular files in ``faces_dir`` ending in ``suffix`` (case-insensitive)."""
+def _list_card_asset_files(faces_dir, suffix: str) -> tuple[list[str], list[str]]:
+    """Names of the files in ``faces_dir`` ending in ``suffix`` (case-insensitive), and which are symlinks."""
     suffix_key = card_asset_key(suffix)
     with os.scandir(faces_dir) as entries:
         # Dot-prefixed entries are kept: legacy character names may start with
         # a dot (``.Carol.png``), and Path.glob('*.png') listed them as well.
-        return [
-            entry.name
+        files = [
+            entry
             for entry in entries
             if card_asset_key(entry.name).endswith(suffix_key)
             and entry.is_file()
         ]
+        return [entry.name for entry in files], [entry.name for entry in files if entry.is_symlink()]
 
 
 @router.get('/card-faces')
@@ -1613,8 +1617,8 @@ async def list_card_faces():
         characters = await _config_manager.aload_characters()
         valid_names = list(characters.get('猫娘', {}).keys())
         if faces_dir.exists():
-            png_files = await asyncio.to_thread(_list_card_asset_files, faces_dir, '.png')
-            owners = match_card_asset_files(png_files, valid_names, '.png')
+            png_files, png_links = await asyncio.to_thread(_list_card_asset_files, faces_dir, '.png')
+            owners = match_card_asset_files(png_files, valid_names, '.png', exact_only=png_links)
             # Report the character's own spelling, so the frontend can request
             # the face by name even when the file on disk differs in case.
             names.extend(name for name in valid_names if name in owners)
@@ -1657,8 +1661,8 @@ async def list_card_metas():
         valid_names = list((characters.get('猫娘', {}) or {}).keys())
         # Read sidecars only for valid characters
         if faces_dir.exists():
-            json_files = await asyncio.to_thread(_list_card_asset_files, faces_dir, '.json')
-            owners = match_card_asset_files(json_files, valid_names, '.json')
+            json_files, json_links = await asyncio.to_thread(_list_card_asset_files, faces_dir, '.json')
+            owners = match_card_asset_files(json_files, valid_names, '.json', exact_only=json_links)
             claimed = set(owners.values())
             meta_leftovers = [f for f in json_files if f not in claimed and is_card_rename_leftover(f)]
             if meta_leftovers:

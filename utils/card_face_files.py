@@ -33,6 +33,7 @@ from __future__ import annotations
 import os
 import unicodedata
 from collections.abc import Callable, Iterable
+from datetime import datetime
 from pathlib import Path
 
 from utils.logger_config import get_module_logger
@@ -76,13 +77,21 @@ def match_card_asset_files(
     file_names: Iterable[str],
     character_names: Iterable[str],
     suffix: str,
+    exact_only: Iterable[str] = (),
 ) -> dict[str, str]:
     """Map each character name to the on-disk file name that holds its asset.
 
     ``file_names`` are bare directory entry names; only those ending in
     ``suffix`` (compared case-insensitively) are considered. Characters
     without a matching file are left out of the result.
+
+    ``exact_only`` lists entries that no character may adopt as a variant.
+    Callers pass symlinks: following one would read, or on saving overwrite,
+    whatever file it points to. A link under the exact name keeps working.
+    This only decides adoption: on a case-insensitive filesystem the OS itself
+    opens such a link when asked for the character's exact name.
     """
+    exact_only = set(exact_only)
     suffix_key = card_asset_key(suffix)
     files = [
         str(file_name)
@@ -98,7 +107,7 @@ def match_card_asset_files(
     loose_files: dict[str, list[str]] = {}
     seekers: dict[str, list[str]] = {}
     for file_name in files:
-        if file_name not in exact_owned:
+        if file_name not in exact_owned and file_name not in exact_only:
             loose_files.setdefault(card_asset_key(file_name), []).append(file_name)
     for name in names:
         exact = f"{name}{suffix}"
@@ -153,7 +162,11 @@ def resolve_card_asset_path(
     if canonical.name in entries:
         return canonical
     target_key = card_asset_key(canonical.name)
-    related = [entry for entry in entries if card_asset_key(entry) == target_key]
+    # Same rule as the listing endpoints: regular files only, links by exact name.
+    related = [
+        entry for entry in entries
+        if card_asset_key(entry) == target_key and (canonical.parent / entry).is_file()
+    ]
     if not related:
         return canonical
     names = _load_names(character_names)
@@ -161,7 +174,8 @@ def resolve_card_asset_path(
     # a request must not claim an unowned leftover file.
     if names is None or name not in names:
         return canonical
-    matched = match_card_asset_files(related, names, suffix).get(name)
+    links = [entry for entry in related if (canonical.parent / entry).is_symlink()]
+    matched = match_card_asset_files(related, names, suffix, exact_only=links).get(name)
     return canonical.parent / matched if matched else canonical
 
 
@@ -190,6 +204,29 @@ def normalize_card_asset_path(
     except OSError as exc:
         logger.warning("could not rename card face file %s -> %s: %s", current, canonical, exc)
         return current
+    return canonical
+
+
+def set_aside_card_asset_variant(
+    canonical: Path,
+    name: str,
+    character_names: CharacterNames = None,
+) -> Path:
+    """Move ``name``'s case-variant file to a backup name, then return ``canonical``.
+
+    For importing a card: the character is new, so the variant is a leftover
+    that nobody asked to replace. The backup keeps it, under the suffix the
+    character rename uses for conflicts. Raises ``OSError`` when the file cannot
+    be moved, so that the caller does not write over it.
+    """
+    canonical = Path(canonical)
+    current = resolve_card_asset_path(canonical, name, character_names)
+    if current.name == canonical.name:
+        return canonical
+    stamp = datetime.now().strftime("%Y%m%d%H%M%S%f")
+    backup = current.with_name(f"{current.name}.conflict-{stamp}.bak")
+    current.rename(backup)
+    logger.info("leftover card face file kept as a backup: %s -> %s", current.name, backup.name)
     return canonical
 
 

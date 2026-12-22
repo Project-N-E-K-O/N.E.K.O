@@ -38,6 +38,7 @@ from utils.card_face_files import (
     match_card_asset_files,
     normalize_card_asset_path,
     resolve_card_asset_path,
+    set_aside_card_asset_variant,
 )
 from utils.cloudsave_runtime import bootstrap_local_cloudsave_environment
 from utils.config_manager import ConfigManager, ensure_catgirl_character_id
@@ -190,6 +191,18 @@ def test_delete_co_owner_check_survives_case_blind_path_equality(tmp_path, monke
     assert crud._find_card_asset_co_owner_sync(
         cm, "Yui", faces / "Yui.png", is_meta=False, existing_names=["Yui", "Mio"],
     ) == "Mio"
+
+
+@pytest.mark.unit
+def test_set_aside_failure_leaves_the_leftover_alone(tmp_path, monkeypatch):
+    def refuse(*_args, **_kwargs):
+        raise PermissionError("locked")
+
+    (tmp_path / "YUI.png").write_bytes(b"leftover")
+    monkeypatch.setattr(Path, "rename", refuse)
+    with pytest.raises(OSError):
+        set_aside_card_asset_variant(tmp_path / "Yui.png", "Yui", ["Yui"])
+    assert os.listdir(tmp_path) == ["YUI.png"]
 
 
 def _fs_ignores_case(directory: Path) -> bool:
@@ -437,6 +450,45 @@ def test_unsaved_case_variant_is_listed_and_served_under_character_name(stage, c
 
 
 @pytest.mark.unit
+@case_sensitive_only
+@pytest.mark.parametrize("kind", ["symlink", "directory"])
+def test_only_regular_files_are_adopted_as_case_variants(stage, kind):
+    cm, cards, faces = stage.cm, stage.cards, stage.faces
+    _only_characters(cm, "Yui", "Mio")
+    (faces / "Mio.png").write_bytes(b"mio")
+    (faces / "Mio.json").write_text(json.dumps({"origin": "self", "author": "mio"}), encoding="utf-8")
+    for suffix in (".png", ".json"):
+        if kind == "symlink":
+            os.symlink(faces / f"Mio{suffix}", faces / f"YUI{suffix}")
+        else:
+            (faces / f"YUI{suffix}").mkdir()
+
+    # The list and the single reads must agree that Yui has nothing.
+    assert _body(asyncio.run(cards.list_card_faces()))["names"] == ["Mio"]
+    assert _body(asyncio.run(cards.list_card_metas()))["metas"]["Yui"]["author"] != "mio"
+    assert _status(asyncio.run(cards.get_card_face("Yui"))) == 404
+    assert _body(asyncio.run(cards.get_card_meta("Yui")))["meta"]["author"] != "mio"
+
+    response = asyncio.run(cards.put_card_face("Yui", image=_png_upload()))
+    assert _status(response) == 200 and "partial_success" not in _body(response), _body(response)
+    assert (faces / "Yui.png").read_bytes().startswith(b"\x89PNG")
+    assert (faces / "Mio.png").read_bytes() == b"mio"
+    assert json.loads((faces / "Mio.json").read_text(encoding="utf-8"))["author"] == "mio"
+    assert {"YUI.png", "YUI.json"} <= set(os.listdir(faces))
+
+
+@pytest.mark.unit
+@case_sensitive_only
+def test_symlink_under_the_exact_name_keeps_working(stage):
+    cm, cards, faces = stage.cm, stage.cards, stage.faces
+    _only_characters(cm, "Yui", "Mio")
+    (faces / "Mio.png").write_bytes(b"mio")
+    os.symlink(faces / "Mio.png", faces / "Yui.png")
+    assert _body(asyncio.run(cards.list_card_faces()))["names"] == ["Yui", "Mio"]
+    assert _status(asyncio.run(cards.get_card_face("Yui"))) == 200
+
+
+@pytest.mark.unit
 def test_put_card_meta_normalizes_case_variant_sidecar(stage):
     cm, cards, faces = stage.cm, stage.cards, stage.faces
     _only_characters(cm, "Yui")
@@ -680,12 +732,13 @@ def _nekocfg(name: str) -> bytes:
 
 
 @pytest.mark.unit
-@case_sensitive_only
 @pytest.mark.parametrize("own_face", [False, True], ids=["case-variant-only", "exact-face-present"])
-def test_import_saves_carrier_png_over_case_variant_but_keeps_exact_face(stage, own_face):
+def test_import_backs_up_case_variant_and_keeps_exact_face(stage, own_face):
     from PIL import Image
 
     cm, cards, faces = stage.cm, stage.cards, stage.faces
+    if own_face and _fs_ignores_case(faces):
+        pytest.skip("needs a case-sensitive filesystem")
     _only_characters(cm, "Keep")
     (faces / "YUI.png").write_bytes(b"stale")
     (faces / "YUI.json").write_text(json.dumps({"author": "stale"}), encoding="utf-8")
@@ -709,10 +762,15 @@ def test_import_saves_carrier_png_over_case_variant_but_keeps_exact_face(stage, 
     if own_face:
         assert (faces / "Yui.png").read_bytes() == b"own"
         # The case variant is not Yui's file while Yui has its own; it stays untouched.
-        assert _files(faces) == ["YUI.png", "Yui.json", "Yui.png"]
+        assert (faces / "YUI.png").read_bytes() == b"stale"
+        assert not list(faces.glob("*.png.conflict-*"))
     else:
         assert (faces / "Yui.png").read_bytes().startswith(b"\x89PNG")
-        assert _files(faces) == ["Yui.json", "Yui.png"]
+        assert "YUI.png" not in os.listdir(faces)
+        [face_backup] = faces.glob("YUI.png.conflict-*.bak")
+        assert face_backup.read_bytes() == b"stale"
+    [meta_backup] = faces.glob("YUI.json.conflict-*.bak")
+    assert json.loads(meta_backup.read_text(encoding="utf-8")) == {"author": "stale"}
 
 
 @pytest.mark.unit
