@@ -96,7 +96,7 @@ describe('a question in the place of the input', () => {
     await sendAnswer('c-2', given, ask, (key_) => key_)
     if (andStop) stopped()
   }
-  const card = (ask: BoardAsk, more: Record<string, unknown> = {}) => show(AskCard, { row, ask, commission: 'c-2', quiet: 0, answer: answer(ask), ...more })
+  const card = (ask: BoardAsk, more: Record<string, unknown> = {}) => show(AskCard, { row, ask, commission: 'c-2', quiet: 0, stopping: false, answer: answer(ask), ...more })
 
   it('shows a command whole, one lit answer, and the rest behind a word', async () => {
     const { host } = card(permission)

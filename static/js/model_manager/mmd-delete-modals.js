@@ -30,6 +30,16 @@
             else element.removeAttribute('data-i18n-params');
         }
 
+        function showDeleteResult(message, successCount, failCount, unconfirmedCount) {
+            if (unconfirmedCount) {
+                const warning = t('live2d.deleteUnconfirmed', '有 {{count}} 项删除结果未确认，请先核对列表。', { count: unconfirmedCount });
+                showStatusFn([message, warning].filter(Boolean).join(' '), 5000, 'warning');
+            } else if (message) {
+                const tone = !successCount ? 'error' : failCount ? 'warning' : 'ok';
+                showStatusFn(message, 3000, tone);
+            }
+        }
+
         // ======================== MMD 模型删除 ========================
 
         const deleteMMDModelBtn = doc.getElementById('delete-mmd-model-btn');
@@ -180,6 +190,7 @@
 
             let successCount = 0;
             let failCount = 0;
+            let unconfirmedCount = 0;
 
             for (const modelUrl of selectedDeleteMMDModels) {
                 try {
@@ -195,6 +206,10 @@
                         failCount++;
                     }
                 } catch (error) {
+                    if (error?.writeUnconfirmed) {
+                        unconfirmedCount++;
+                        continue;
+                    }
                     console.error(`删除 MMD 模型出错: ${modelUrl}`, error);
                     failCount++;
                 }
@@ -205,14 +220,15 @@
             await loadMMDUserModels();
             await loadMMDModels();
 
+            let msg = '';
             if (successCount > 0) {
-                const msg = failCount > 0
+                msg = failCount > 0
                     ? t('live2d.mmdModel.deletePartialSuccess', `成功删除 ${successCount} 个MMD模型，${failCount} 个失败`, { count: successCount, failed: failCount })
                     : t('live2d.mmdModel.deleteSuccess', `成功删除 ${successCount} 个MMD模型`, { count: successCount });
-                showStatusFn(msg, 3000, failCount > 0 ? 'warning' : 'ok');
             } else if (failCount > 0) {
-                showStatusFn(t('live2d.mmdModel.deleteFailed', `删除失败: ${failCount} 个模型`, { count: failCount }), 3000, 'error');
+                msg = t('live2d.mmdModel.deleteFailed', `删除失败: ${failCount} 个模型`, { count: failCount });
             }
+            showDeleteResult(msg, successCount, failCount, unconfirmedCount);
             if (generation === deleteMMDModelModalGeneration) {
                 focusController?.syncDeleteModalFocusAfterConfirm(deleteMMDModelModal);
             }
@@ -345,6 +361,7 @@
 
             let successCount = 0;
             let failCount = 0;
+            let unconfirmedCount = 0;
 
             for (const animUrl of selectedDeleteMMDAnimations) {
                 try {
@@ -366,6 +383,10 @@
                         failCount++;
                     }
                 } catch (error) {
+                    if (error?.writeUnconfirmed) {
+                        unconfirmedCount++;
+                        continue;
+                    }
                     console.error(`删除 VMD 动画出错: ${animUrl}`, error);
                     failCount++;
                 }
@@ -394,14 +415,15 @@
                 }
             }
 
+            let msg = '';
             if (successCount > 0) {
-                const msg = failCount > 0
+                msg = failCount > 0
                     ? t('live2d.mmdAnimation.deletePartialSuccess', '成功删除 {{count}} 个VMD动画，{{failed}} 个失败', { count: successCount, failed: failCount })
                     : t('live2d.mmdAnimation.deleteSuccess', '成功删除 {{count}} 个VMD动画', { count: successCount });
-                showStatusFn(msg, 3000, failCount > 0 ? 'warning' : 'ok');
             } else if (failCount > 0) {
-                showStatusFn(t('live2d.mmdAnimation.deleteFailed', '删除失败: {{count}} 个动画', { count: failCount }), 3000, 'error');
+                msg = t('live2d.mmdAnimation.deleteFailed', '删除失败: {{count}} 个动画', { count: failCount });
             }
+            showDeleteResult(msg, successCount, failCount, unconfirmedCount);
             if (generation === deleteMMDAnimationModalGeneration) {
                 focusController?.syncDeleteModalFocusAfterConfirm(deleteMMDAnimationModal);
             }
