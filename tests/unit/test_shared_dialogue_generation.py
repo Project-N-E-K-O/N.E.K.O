@@ -158,3 +158,29 @@ def test_desktop_and_independent_dialogue_share_tools_classifier(message, expect
     assert desktop._ToolingMixin._classify_openai_tools_refusal is classify_tools_refusal
     assert headless.classify_tools_refusal is classify_tools_refusal
     assert classify_tools_refusal(RuntimeError(message)) == expected
+
+
+@pytest.mark.parametrize("fail_before_chunk", [False, True])
+async def test_shared_desktop_stream_consumes_card_once_at_delivery(fail_before_chunk):
+    consume = Mock()
+    card = desktop.CardProjection(preview=Mock(return_value="card"), consume=consume,
+                                  cache_guard=Mock(return_value=None))
+
+    async def provider(*args, **kwargs):
+        consume.assert_not_called()
+        if fail_before_chunk:
+            raise RuntimeError("delivery uncertain")
+        yield "first"
+        consume.assert_called_once_with()
+        yield "second"
+
+    stream = session(provider)._astream_declining_tools(lambda _: [], {}, card=card)
+    if fail_before_chunk:
+        with pytest.raises(RuntimeError, match="delivery uncertain"):
+            await anext(stream)
+    else:
+        assert await anext(stream) == "first"
+        consume.assert_called_once_with()
+        assert await anext(stream) == "second"
+        await stream.aclose()
+    consume.assert_called_once_with()

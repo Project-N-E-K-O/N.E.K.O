@@ -72,7 +72,7 @@ class MentionsMixin:
         """After a proactive delivery, scan which persona entries the response mentioned.
 
         Core logic: mentioned > SUPPRESS_MENTION_LIMIT times within 5 hours → suppress.
-        Stop-names are stripped before ``_is_mentioned``, so master/lanlan being
+        Stop-names are stripped before ``_is_mentioned``, so master/character being
         called once per turn doesn't mark every unrelated fact as mentioned.
         """
         persona = self.ensure_persona(name)

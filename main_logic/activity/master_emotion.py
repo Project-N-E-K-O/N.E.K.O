@@ -245,7 +245,7 @@ def reading_from_decision(answers, *, now: float, source: str) -> Optional[Maste
     )
 
 
-# Per-lanlan registry of live trackers, so an out-of-band caller — the
+# Per-character registry of live trackers, so an out-of-band caller — the
 # cross-server analyze_request publisher at turn_end — can read the latest
 # ``external_intent`` without holding the session / core handle. A
 # ``WeakValueDictionary`` so a torn-down session's tracker auto-evicts (no leak
@@ -308,7 +308,7 @@ class MasterEmotionTracker:
         self._last_attempt_at: float = 0.0
         self._seq: int = 0
         # Register so the cross-server analyze_request publisher can read the
-        # latest external_intent by lanlan_name without the core/session handle.
+        # latest external_intent by character_name without the core/session handle.
         with _TRACKERS_BY_CHARACTER_LOCK:
             _TRACKERS_BY_CHARACTER[character_name] = self
 

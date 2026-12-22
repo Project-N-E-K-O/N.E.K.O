@@ -814,7 +814,7 @@ def get_directive_extraction_speakers(lang: str = "zh") -> tuple:
 #   {items}     —— bullet list
 #   {n} -> entry count, supporting singular/plural grammar in some languages.
 #
-# Rendering: UserDirectivesManager.render_prompt_block(lanlan_name, lang).
+# Rendering: UserDirectivesManager.render_prompt_block(name, lang).
 
 USER_DIRECTIVES_PROMPT_BLOCK = {
     'zh': (

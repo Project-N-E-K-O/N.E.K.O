@@ -1592,7 +1592,7 @@ class SynthesisMixin:
     ) -> bool:
         """Attach a skipped fact batch to the impression that covers it.
 
-        Caller MUST hold ``self._get_alock(lanlan_name)``. A persona target
+        Caller MUST hold ``self._get_alock(character_name)``. A persona target
         also takes the persona lock (reflection -> persona, the order the
         promotion path already uses). Audit only: evidence is untouched.
         Returns False when the target is no longer an eligible impression,

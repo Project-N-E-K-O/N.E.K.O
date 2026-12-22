@@ -697,7 +697,7 @@ _text_user_message_hooks: list[
 def register_text_user_message_hook(
     fn: Callable[[str, str], Optional[Dict[str, Any]]],
 ) -> None:
-    """Subscribe to text user-message events: ``fn(lanlan_name, text) -> dict?``.
+    """Subscribe to text user-message events: ``fn(character_name, text) -> dict?``.
 
     First hook returning a truthy value wins; later hooks are skipped.
     Dedupes on identity (see ``register_user_utterance_sink`` rationale).

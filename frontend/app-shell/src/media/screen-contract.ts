@@ -156,6 +156,7 @@ interface ScreenGlobals {
     startScreenSharing(): Promise<void>;
     stopScreenSharing(forceRelease?: boolean): Promise<void>;
     isScreenSharingStartPending(): boolean;
+    isManualScreenSharing(): boolean;
     selectScreenSource(sourceId: SourceId, name?: string, displayName?: string, index?: number | null, options?: { force?: boolean }): Promise<void>;
     getScreenSourceDisplayName(source: ScreenSource, index?: number | null): string;
     captureCanvasFrame(video: HTMLVideoElement, quality?: number, detectBlack?: boolean, fullResolution?: boolean): CanvasFrame | null;

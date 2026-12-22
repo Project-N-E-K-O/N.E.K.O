@@ -1,7 +1,6 @@
 import json
 import re
 import shutil
-import subprocess
 import textwrap
 from pathlib import Path
 
@@ -21,9 +20,6 @@ APP_AUDIO_CAPTURE_PATH = resolve_migrated_part_path(Path(__file__).resolve().par
 APP_BUTTONS_PATH = resolve_migrated_part_path(Path(__file__).resolve().parents[2] / "static" / "app" / "app-buttons.js")
 TEMPLATES_DIR = Path(__file__).resolve().parents[2] / "templates"
 GAME_ROUTE_SYNC_PATH = Path(__file__).resolve().parents[2] / "frontend/app-shell/src/foundation/game-route-sync.ts"
-APP_GAME_VOICE_CONTROL_PATH = (
-    resolve_migrated_part_path(Path(__file__).resolve().parents[2] / "static" / "app" / "app-game-voice-control.js")
-)
 
 def test_game_route_close_events_require_matching_generation_when_one_is_active():
     source = read_websocket_source()
@@ -769,24 +765,5 @@ def _code_only(js: str) -> str:
 LOCALES_PATH = Path(__file__).resolve().parents[2] / "static" / "locales"
 
 WEBSOCKET_ROUTER_PATH = Path(__file__).resolve().parents[2] / "main_routers" / "websocket_router.py"
-
-ASR_REGISTRY_META_PATH = Path(__file__).resolve().parents[2] / "main_logic" / "asr_client" / "_registry_meta.py"
-
-def _run_settings_node_harness(script: str) -> subprocess.CompletedProcess[str]:
-    node_path = shutil.which("node")
-    if not node_path:
-        pytest.skip("node is not installed; skipping app-settings harness test")
-    # run_node_script writes the script to a temp file: node -e would put the
-    # whole harness on the command line, which Windows refuses past 32767
-    # characters and which encodes under the locale codec rather than UTF-8.
-    return run_node_script(
-        node_path,
-        script,
-        cwd=str(Path(__file__).resolve().parents[2]),
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=60,
-    )
 
 pytestmark = pytest.mark.frontend_contract

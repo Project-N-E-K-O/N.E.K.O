@@ -973,7 +973,7 @@ async def resolve_char_tag(
     *,
     config_manager_getter: Callable[[], Any] | None = None,
 ) -> str:
-    """Return the stable ``character_uid`` of ``lanlan_name`` (the ``char_tag`` of §4.7).
+    """Return the stable ``character_uid`` of ``character_name`` (the ``char_tag`` of §4.7).
 
     A character still missing one gets it through the PR-01 backfill
     (``abackfill_character_uids``); the name itself is never used, so the

@@ -227,6 +227,79 @@ test('reuses a valid layered snapshot and its measured bounds for every render',
     assert.deepEqual(calls[0].slice(1, 5), [5, 5, 50, 70]);
 });
 
+async function loadMMDPreview(mode, idleAnimation, overrides = {}) {
+    const calls = [];
+    const manager = {
+        renderer: {},
+        async loadModel() { calls.push('model'); },
+        async loadAnimation(path, options) {
+            calls.push(path);
+            if (path === '/missing.vmd') throw new Error('missing motion');
+            if (overrides.loadAnimation) return overrides.loadAnimation(path, options);
+            return { name: path };
+        },
+        playAnimation(mode) { calls.push(`play:${mode}`); },
+        pauseAnimation() { calls.push('pause'); }
+    };
+    const start = cardMakerSource.indexOf('    async function loadMMDIdle');
+    const end = cardMakerSource.indexOf('    async function loadPNGTuberModel', start);
+    const loadModel = vm.runInNewContext(cardMakerSource.slice(start, end) + '\nloadMMDModel', {
+        window: { mmdManager: manager, mmdModuleLoaded: true },
+        isEmbedMode: mode === 'embed',
+        async fetch(url) { calls.push(url); return { ok: false }; },
+        AbortController,
+        setTimeout: overrides.setTimeout || setTimeout,
+        clearTimeout: overrides.clearTimeout || clearTimeout,
+        waitForCondition() {},
+        resizeModelRendererForCard() {},
+        centerThreeCamera() { calls.push('center'); },
+        frameMMDModelForEmbed() { calls.push('frame'); }
+    });
+    await loadModel('/model.pmx', idleAnimation);
+    return calls;
+}
+
+test('MMD maker plays the page config idle without fetching character profiles', async () => {
+    const calls = await loadMMDPreview('maker', '/idle.vmd');
+    assert.deepEqual(calls, ['model', '/idle.vmd', 'play:idle', 'center']);
+});
+
+test('MMD card export plays the bundled idle when the selected motion is missing or fails', async () => {
+    const fallback = '/static/mmd/animation/wait03.vmd';
+    assert.deepEqual(await loadMMDPreview('export'), ['model', fallback, 'play:idle', 'center']);
+    const calls = await loadMMDPreview('export', '/missing.vmd');
+    assert.deepEqual(calls, ['model', '/missing.vmd', fallback, 'play:idle', 'center']);
+});
+
+test('MMD embed keeps the first idle frame paused before measuring the model', async () => {
+    const calls = await loadMMDPreview('embed', '/idle.vmd');
+    assert.deepEqual(calls, ['model', '/idle.vmd', 'pause', 'frame']);
+});
+
+test('MMD preview stops waiting for stalled motions and ignores late results', async () => {
+    for (const idle of ['/idle.vmd', '/missing.vmd']) {
+        let finish, signal;
+        const stall = (url, options) => {
+            signal = options?.signal;
+            return new Promise(resolve => { finish = resolve; });
+        };
+        const calls = await loadMMDPreview('maker', idle, {
+            // Expire the single deadline after all immediately available responses.
+            setTimeout: setImmediate,
+            clearTimeout: clearImmediate,
+            loadAnimation: stall
+        });
+        assert.equal(signal.aborted, true);
+        const expected = ['model', idle];
+        if (idle === '/missing.vmd') expected.push('/static/mmd/animation/wait03.vmd');
+        expected.push('center');
+        assert.deepEqual(calls, expected);
+        finish({ name: 'late' });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(calls, expected);
+    }
+});
+
 test('does not clear a newer model context when an older save completes', async () => {
     const bridge = fs.readFileSync('static/js/model_manager/page-bridge.js', 'utf8');
     const start = bridge.indexOf('function captureModelManagerSaveContext(currentState = {}) {');

@@ -510,7 +510,7 @@ class SignalsMixin:
           scoped (group/member) facts take the simplified pipeline and are
           written with ``signal_processed=True``; any stray non-legacy row is
           defensively dequeued before batching. The caller
-          must call ``amark_signal_processed(lanlan_name, batch_fact_ids)`` only
+          must call ``amark_signal_processed(character_name, batch_fact_ids)`` only
           after every returned signal has been applied successfully via
           aapply_signal. If dispatch fails, the next idle sees those facts still
           at signal_processed=False and retries them (CodeRabbit fingerprint
