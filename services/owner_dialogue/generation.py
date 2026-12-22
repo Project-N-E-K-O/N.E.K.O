@@ -23,6 +23,10 @@ async def generate_reply(config, messages, *, recall, check):
         **client_config, streaming=True, max_retries=0,
         max_completion_tokens=dialogue_output_tokens(context_window),
         timeout=limits.DIALOGUE_TIMEOUT_SECONDS)
+    async def before_cache_retry():
+        await check()
+        return True
+
     try:
         # At most one recall round and one final text request. No plugins/tasks.
         for turn in range(2):
@@ -40,7 +44,7 @@ async def generate_reply(config, messages, *, recall, check):
                 await check()
                 received_any = False
                 try:
-                    async with GenerationStream(client, request_messages, overrides=overrides) as stream:  # noqa: LLM_INPUT_BUDGET  # budget_dialogue_messages includes tools and reserves output
+                    async with GenerationStream(client, request_messages, overrides=overrides, before_cache_retry=before_cache_retry) as stream:  # noqa: LLM_INPUT_BUDGET  # budget_dialogue_messages includes tools and reserves output
                         async for chunk in stream:
                             received_any = True  # Even an empty/usage chunk forbids retry.
                             if chunk.finish_reason:

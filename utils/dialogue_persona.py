@@ -15,7 +15,7 @@ async def configured_character_persona(name: str, language: str | None = None) -
     from utils.config_manager import get_config_manager
     from utils.language_utils import get_global_language_full
 
-    prompt = await get_config_manager(migrate=False).aget_dialogue_character_prompt(name)
+    prompt, gender = await get_config_manager(migrate=False).aget_dialogue_character_persona(name)
     if not isinstance(prompt, str) or not prompt.strip():
         raise ValueError("character_persona_unavailable")
     language = language or get_global_language_full()
@@ -25,7 +25,7 @@ async def configured_character_persona(name: str, language: str | None = None) -
     prompt = prompt.replace("{MASTER_NAME}", owner_label).replace("{LANLAN_NAME}", name)
     with prompt_character(name):
         return build_character_dialogue_prompt(
-            name, prompt, language=language, task_mode="unavailable",
+            name, prompt, language=language, task_mode="unavailable", gender=gender,
         )
 
 

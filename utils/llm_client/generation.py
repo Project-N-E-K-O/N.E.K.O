@@ -6,7 +6,7 @@ helper never starts a desktop session or polls a permission/status callback.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 
@@ -17,10 +17,12 @@ class GenerationIdleTimeout(TimeoutError):
 class GenerationStream:
     def __init__(self, client: Any, messages: Any, *,
                  overrides: Mapping[str, Any] | None = None,
-                 first_chunk_timeout: float = 0, chunk_idle_timeout: float = 0):
+                 first_chunk_timeout: float = 0, chunk_idle_timeout: float = 0,
+                 before_cache_retry: Callable[[], Awaitable[bool]] | None = None):
         self._client = client
         self._messages = messages
         self._overrides = dict(overrides or {})
+        self._before_cache_retry = before_cache_retry
         self._first_timeout = first_chunk_timeout
         self._idle_timeout = chunk_idle_timeout
         self._iterator = None
@@ -41,8 +43,11 @@ class GenerationStream:
             raise StopAsyncIteration
         if self._iterator is None:
             # Callers enforce generation/token budgets; no extra retry or model fallback.
+            overrides = dict(self._overrides)
+            if self._before_cache_retry is not None:
+                overrides["before_cache_retry"] = self._before_cache_retry
             self._iterator = self._client.astream(  # noqa: LLM_INPUT_BUDGET  # caller budgets checked at GenerationStream construction
-                self._messages, **self._overrides
+                self._messages, **overrides
             ).__aiter__()
         timeout = self._idle_timeout if self._received else self._first_timeout
         budget = asyncio.timeout(timeout if timeout > 0 else None)

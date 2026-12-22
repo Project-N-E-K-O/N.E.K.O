@@ -612,8 +612,8 @@ class CharactersMixin:
         """The caller holds the character lifecycle lock across this write."""
         return await get_mutation_service(self).run_async(self.repair_invalid_page_current)
 
-    def get_dialogue_character_prompt(self, name: str) -> str:
-        """Project only the selected durable card's instructions and persona preset.
+    def get_dialogue_character_persona(self, name: str) -> tuple[str, str]:
+        """Project instructions and gender together from one durable card snapshot.
 
         Never return the owner's card, memory paths, recent history or directives.
         Do not silently substitute the current/default character when this card
@@ -627,9 +627,17 @@ class CharactersMixin:
         card = profiles.get(name) if isinstance(profiles, dict) else None
         if not isinstance(card, dict):
             raise ValueError("character_config_not_authoritative")
-        return _append_persona_guidance_to_prompt(
+        prompt = _append_persona_guidance_to_prompt(
             _resolve_effective_character_prompt(card), card,
         )
+        return prompt, get_character_gender_kind(card)
+
+    async def aget_dialogue_character_persona(self, name: str) -> tuple[str, str]:
+        return await asyncio.to_thread(self.get_dialogue_character_persona, name)
+
+    def get_dialogue_character_prompt(self, name: str) -> str:
+        """Keep the text-only projection for existing callers."""
+        return self.get_dialogue_character_persona(name)[0]
 
     async def aget_dialogue_character_prompt(self, name: str) -> str:
         return await asyncio.to_thread(self.get_dialogue_character_prompt, name)

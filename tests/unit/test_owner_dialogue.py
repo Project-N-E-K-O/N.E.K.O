@@ -227,8 +227,8 @@ async def test_attestation_cannot_elevate_linked_accounts(identity_pool):
 async def test_character_template_resolves_names_without_owner_profile(language, owner_label, monkeypatch):
     from utils.dialogue_persona import configured_character_persona
     import utils.config_manager as config
-    manager = SimpleNamespace(aget_dialogue_character_prompt=AsyncMock(
-        return_value='{LANLAN_NAME} speaks to {MASTER_NAME}; literal {"example": 1}'))
+    manager = SimpleNamespace(aget_dialogue_character_persona=AsyncMock(
+        return_value=('{LANLAN_NAME} speaks to {MASTER_NAME}; literal {"example": 1}', '')))
     monkeypatch.setattr(config, "get_config_manager", lambda **kwargs: manager)
     prompt = await configured_character_persona("TestCat", language=language)
     assert f"TestCat speaks to {owner_label}" in prompt
@@ -249,7 +249,7 @@ async def test_configured_persona_uses_requested_character_gender(language, gend
         {"Selected": selected_gender, "Requested": gender}, "Selected",
     ))
     card = 'literal ⟦she|he⟧ / {"key": 1}'
-    manager = SimpleNamespace(aget_dialogue_character_prompt=AsyncMock(return_value=card))
+    manager = SimpleNamespace(aget_dialogue_character_persona=AsyncMock(return_value=(card, gender)))
     monkeypatch.setattr(config, "get_config_manager", lambda **kwargs: manager)
     with _gender.prompt_character("Selected"):
         prompt = await configured_character_persona("Requested", language=language)
@@ -257,7 +257,7 @@ async def test_configured_persona_uses_requested_character_gender(language, gend
     expected = _gender.gendered(SESSION_INIT_PROMPT[language], gender).format(name="Requested")
     assert prompt == expected + card + PLATFORM_DIALOGUE_BOUNDARY
     assert expected != _gender.gendered(SESSION_INIT_PROMPT[language], selected_gender).format(name="Requested")
-    manager.aget_dialogue_character_prompt.assert_awaited_once_with("Requested")
+    manager.aget_dialogue_character_persona.assert_awaited_once_with("Requested")
 
 
 async def test_configured_persona_restores_character_context_after_render_error(monkeypatch):
@@ -266,7 +266,7 @@ async def test_configured_persona_restores_character_context_after_render_error(
     from utils import dialogue_persona
 
     monkeypatch.setattr(_gender, "_recorded", ({"Selected": "female", "Requested": "male"}, "Selected"))
-    manager = SimpleNamespace(aget_dialogue_character_prompt=AsyncMock(return_value="card"))
+    manager = SimpleNamespace(aget_dialogue_character_persona=AsyncMock(return_value=("card", "male")))
     monkeypatch.setattr(config, "get_config_manager", lambda **kwargs: manager)
 
     def fail_render(*args, **kwargs):
@@ -746,3 +746,66 @@ async def test_legacy_account_incarnation_backfill_is_preserved_on_write(identit
     after = trust_store.trust_snapshot().profile("example:owner")
     assert after["incarnation"] == before["incarnation"]
     assert after["is_owner_dm"] is True
+
+
+@pytest.mark.parametrize("language", ["es", "pt"])
+@pytest.mark.parametrize("gender", ["male", "female", ""])
+@pytest.mark.parametrize("warm", [False, True])
+async def test_persona_reads_durable_gender_without_desktop_initialization(
+    tmp_path, monkeypatch, language, gender, warm,
+):
+    from contextlib import nullcontext
+    from config.prompts import _gender
+    from config.prompts.prompts_sys import SESSION_INIT_PROMPT
+    import utils.config_manager as config
+    from utils.config_manager import characters
+    from utils.config_manager.reserved_schema import CHARACTER_ID_PREFIX
+    from utils.dialogue_persona import configured_character_persona
+
+    recorded = ({"Requested": "female" if gender == "male" else "male"}, "Requested") if warm else ({}, "")
+    monkeypatch.setattr(_gender, "_recorded", recorded)
+    card_text = 'literal ⟦she|he⟧ / {"key": 1}'
+    path = tmp_path / "characters.json"
+    path.write_text(json.dumps({"当前猫娘": "Requested", "猫娘": {"Requested": {
+        "性别": {"male": "男", "female": "女", "": "custom"}[gender],
+        "_reserved": {"character_id": CHARACTER_ID_PREFIX + "1" * 32, "system_prompt": card_text},
+    }}}), encoding="utf-8")
+    original = path.read_bytes()
+    reads = []
+
+    class Manager(characters.CharactersMixin):
+        def get_config_path(self, filename):
+            assert filename == "characters.json"
+            return path
+
+        get_runtime_config_path = get_config_path
+
+        def _load_page_character_registry(self, name):
+            reads.append(threading.get_ident())
+            return super()._load_page_character_registry(name)
+
+        def load_characters(self, **kwargs):
+            pytest.fail("Read-only persona must not migrate configuration")
+
+        def save_characters(self, *args, **kwargs):
+            pytest.fail("Read-only persona must not save configuration")
+
+    manager = Manager()
+    monkeypatch.setattr(characters, "get_mutation_service", lambda _: SimpleNamespace(
+        characters_reload_lock=nullcontext))
+
+    def get_manager(*, migrate):
+        assert migrate is False
+        return manager
+
+    monkeypatch.setattr(config, "get_config_manager", get_manager)
+    result = await configured_character_persona("Requested", language=language)
+    expected = _gender.gendered(SESSION_INIT_PROMPT[language], gender).format(name="Requested")
+    assert result == expected + card_text + PLATFORM_DIALOGUE_BOUNDARY
+    assert len(reads) == 1
+    assert reads[0] != threading.get_ident()
+    assert _gender._recorded is recorded
+    assert path.read_bytes() == original
+    assert manager.get_dialogue_character_prompt("Requested") == card_text
+    assert await manager.aget_dialogue_character_prompt("Requested") == card_text
+    assert path.read_bytes() == original

@@ -5,9 +5,10 @@ The caller must authorize and append any contextual data separately.
 """
 from typing import Literal
 
+from config.prompts._gender import gendered
 from config.prompts.prompts_sys import (
     SESSION_INIT_NO_NEKOPOWER, SESSION_INIT_PROMPT, SESSION_INIT_PROMPT_AGENT,
-    _loc, normalize_sys_prompt_locale,
+    _pick_locale, normalize_sys_prompt_locale,
 )
 
 TaskMode = Literal["enabled", "disabled", "unavailable"]
@@ -35,18 +36,24 @@ PLATFORM_DIALOGUE_BOUNDARY = (
 
 def build_character_dialogue_prompt(
     name: str, character_prompt: str, *, language: str | None = None,
-    task_mode: TaskMode = "unavailable",
+    task_mode: TaskMode = "unavailable", gender: str | None = None,
 ) -> str:
     """Build the same identity prefix; task availability is supplied by trusted code."""
     lang = normalize_sys_prompt_locale(language)
+
+    def localized(table):
+        # Explicit durable-card gender avoids relying on desktop initialization.
+        # None preserves the desktop caller's current character context.
+        return gendered(_pick_locale(table, lang), gender)
+
     # Callers render their own character card; never reinterpret placeholders
     # in an already-rendered desktop persona (including literal user examples).
     if task_mode == "enabled":
-        return _loc(SESSION_INIT_PROMPT_AGENT, lang).format(name=name) + character_prompt
+        return localized(SESSION_INIT_PROMPT_AGENT).format(name=name) + character_prompt
     if task_mode == "disabled":
-        return (_loc(SESSION_INIT_PROMPT, lang).format(name=name)
-                + _loc(SESSION_INIT_NO_NEKOPOWER, lang) + character_prompt)
+        return (localized(SESSION_INIT_PROMPT).format(name=name)
+                + localized(SESSION_INIT_NO_NEKOPOWER) + character_prompt)
     if task_mode == "unavailable":
-        return (_loc(SESSION_INIT_PROMPT, lang).format(name=name)
+        return (localized(SESSION_INIT_PROMPT).format(name=name)
                 + character_prompt + PLATFORM_DIALOGUE_BOUNDARY)
     raise ValueError("invalid_dialogue_task_mode")

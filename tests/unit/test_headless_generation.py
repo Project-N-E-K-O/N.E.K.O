@@ -22,14 +22,19 @@ class Client:
         self.responses = iter(responses)
         self.requests = []
         self.closed_streams = 0
+        self.retry_callbacks = []
         self.aclose = AsyncMock()
 
-    async def astream(self, messages, **kwargs):
+    async def astream(self, messages, *, before_cache_retry=None, **kwargs):
+        self.retry_callbacks.append(before_cache_retry)
         self.requests.append((list(messages), kwargs))
         try:
             for item in next(self.responses):
                 if isinstance(item, BaseException):
                     raise item
+                if callable(item):
+                    await item(before_cache_retry)
+                    continue
                 yield item
         finally:
             self.closed_streams += 1
@@ -471,4 +476,45 @@ async def test_dialogue_generation_checks_snapshot_after_budgeting(monkeypatch, 
     assert client.closed_streams == turn
     assert memory.recall.await_count == turn
     memory.cache.assert_not_awaited()
+    client.aclose.assert_awaited_once()
+
+
+@pytest.mark.parametrize("path", ["initial", "after_recall", "plain_text"])
+@pytest.mark.parametrize("outcome", ["allowed", "denied", "error", "cancelled"])
+async def test_cache_retry_rechecks_access_and_closes_resources(monkeypatch, path, outcome):
+    check = AsyncMock()
+    errors = {"denied": PermissionError("revoked"),
+              "error": RuntimeError("authorization unavailable"),
+              "cancelled": asyncio.CancelledError()}
+    error = errors.get(outcome)
+    retry_checks = []
+
+    async def retry(callback):
+        assert callback is not None
+        before = check.await_count
+        check.side_effect = error
+        try:
+            assert await callback() is True
+        finally:
+            retry_checks.append(check.await_count - before)
+
+    responses = [[retry, chunk("answer")]]
+    if path == "after_recall":
+        responses.insert(0, [chunk(calls=[call()])])
+    elif path == "plain_text":
+        responses.insert(0, [RuntimeError("model does not support tools")])
+    client = Client(responses)
+    monkeypatch.setattr(generation, "create_chat_llm_async", AsyncMock(return_value=client))
+    recall = AsyncMock(return_value="memory")
+    if error is None:
+        assert await generation.generate_reply({}, [], recall=recall, check=check) == "answer"
+    else:
+        with pytest.raises(type(error)) as caught:
+            await generation.generate_reply({}, [], recall=recall, check=check)
+        assert caught.value is error
+    assert retry_checks == [1]
+    assert len(client.requests) == client.closed_streams == (1 if path == "initial" else 2)
+    assert all(callback is not None for callback in client.retry_callbacks)
+    assert all("before_cache_retry" not in wire for _, wire in client.requests)
+    assert recall.await_count == (1 if path == "after_recall" else 0)
     client.aclose.assert_awaited_once()
