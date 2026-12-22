@@ -8534,6 +8534,110 @@ def test_restart_backfills_by_the_version_a_damaged_range_hides_behind_its_revis
         assert saved_line in json.dumps(published, ensure_ascii=False)
 
 
+def test_restart_backfills_the_newest_confirmation_a_published_pointer_does_not_cover(tmp_path, monkeypatch):
+    """Publishing the pointer's copy must not stand in for covering the newest confirmed version."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    scope = {"story_id": "numeric_v2_contract", "session_id": "pointer_publish_newer_confirmation"}
+    saved_line = "这段第 1 版已经保存的对白。"
+    with _client(tmp_path, monkeypatch) as client:
+        assert client.post("/api/theater-numeric/session/start", json=scope).status_code == 200
+        first_end = client.post("/api/theater-numeric/session/end", json={
+            **scope, "base_revision": 0, "base_lifecycle_revision": 0,
+        }).json()
+        first_archived = client.post("/api/theater-numeric/session/archive", json={
+            **scope,
+            "revision": 0,
+            "end_receipt_id": first_end["end_receipt_id"],
+            "archive_request_id": first_end["archive_request_id"],
+        })
+        assert first_archived.status_code == 200, first_archived.text
+        # A crash between the memory write and its staged copy's publication leaves the written
+        # receipt still holding the copy it staged: restore that state from the published body.
+        staged_copy = store._read(store._public_archive_path(scope["session_id"]))
+        store._write(store._staged_archive_path(first_end["end_receipt_id"]), staged_copy)
+        resumed = client.post("/api/theater-numeric/session/resume", json={
+            **scope,
+            "base_revision": 0,
+            "base_lifecycle_revision": first_end["session"]["lifecycle_revision"],
+        })
+        assert resumed.status_code == 200, resumed.text
+        assert client.post("/api/theater-numeric/session/input", json={
+            **scope,
+            "client_turn_id": "saved_beside_a_published_pointer",
+            "base_revision": 0,
+            "message": saved_line,
+        }).status_code == 200
+        second_end = client.post("/api/theater-numeric/session/end", json={
+            **scope,
+            "base_revision": 1,
+            "base_lifecycle_revision": resumed.json()["session"]["lifecycle_revision"],
+        }).json()
+        second_archived = client.post("/api/theater-numeric/session/archive", json={
+            **scope,
+            "revision": 1,
+            "end_receipt_id": second_end["end_receipt_id"],
+            "archive_request_id": second_end["archive_request_id"],
+        })
+        assert second_archived.status_code == 200, second_archived.text
+        second_receipt = store.load(second_end["end_receipt_id"])
+        assert second_receipt["status"] == "written"
+        assert second_receipt["archive_through_revision"] == 1
+        # The pointer still names the revision-0 receipt, which kept the copy it staged after its
+        # memory write landed; the revision-1 receipt has neither a staged copy nor a visible copy.
+        # The restart therefore publishes revision 0 and leaves ``pending_written_archive`` at True;
+        # skipping the backfill for that reason deletes the revision-1 receipt along with the old
+        # Session, and the turn it had already saved with it.
+        pointer_receipt_id = "theater_end_" + hashlib.sha1(b"pointer_publish_revision_zero").hexdigest()
+        store._write(store._receipt_path(pointer_receipt_id), {
+            "schema": "neko.theater.numeric.v2.receipt",
+            "receipt_id": pointer_receipt_id,
+            "session_id": scope["session_id"],
+            "story_id": second_receipt["story_id"],
+            "character_id": second_receipt["character_id"],
+            "catgirl_name": second_receipt["catgirl_name"],
+            "revision": 0,
+            "archive_through_revision": 0,
+            "status": "written",
+            "opening_performed_at": str(second_receipt.get("opening_performed_at") or ""),
+        })
+        store._write(store._staged_archive_path(pointer_receipt_id), {
+            "schema": "neko.theater.numeric.v2.public-archive",
+            "story_id": second_receipt["story_id"],
+            "session_id": scope["session_id"],
+            "character_id": second_receipt["character_id"],
+            "catgirl_name": second_receipt["catgirl_name"],
+            "revision": 0,
+            "opening": {"performed_at": str(second_receipt.get("opening_performed_at") or "")},
+            "turns": [],
+        })
+        store.discard_staged_public_archive(second_receipt["receipt_id"])
+        store._public_archive_path(scope["session_id"]).unlink()
+        store._write(store._session_path(scope["session_id"]), {
+            "receipt_id": pointer_receipt_id,
+            "archived_through_revision": 0,
+        })
+
+        restarted = client.post("/api/theater-numeric/session/start", json={
+            "story_id": scope["story_id"], "session_id": "pointer_publish_target", "replace_existing": True,
+        })
+
+        assert restarted.status_code == 200, restarted.text
+        published = store._read(store._public_archive_path(scope["session_id"]))
+        assert published["revision"] == 1
+        assert saved_line in json.dumps(published, ensure_ascii=False)
+
+
 def test_written_receipt_retry_publishes_its_staged_copy_after_its_pointer_moved(tmp_path, monkeypatch):
     """A non-pointed written receipt finishes its own publication instead of answering "already written" forever."""
 

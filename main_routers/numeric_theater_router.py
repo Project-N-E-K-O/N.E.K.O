@@ -1725,10 +1725,9 @@ async def _start_numeric_session(request: Request):
                                 "Numeric v2 重新开始前隔离了无法核验的暂存冷档: %s",
                                 staged_receipt.get("receipt_id"),
                             )
-                            # This copy was the only cold copy of its confirmed version. The pointer
-                            # receipt published above leaves ``pending_written_archive`` stale, and
-                            # skipping the legacy backfill for that reason would delete the receipt
-                            # without any archive covering its revision.
+                            # This copy was the only cold copy of its confirmed version. Its receipt
+                            # is already written, so no later scan would publish it; the backfill
+                            # below is what covers that version from the Session snapshot.
                             pending_written_archive = False
                             continue
                         publish_result = await archive_store.acommit_staged_public_archive(
@@ -1743,13 +1742,18 @@ async def _start_numeric_session(request: Request):
                                 staged_receipt.get("receipt_id"),
                             )
                             return _error("numeric_public_archive_pending", 503)
-                if not pending_written_archive and not forget_pending:
+                if not forget_pending:
                     session_revision = getattr(existing.session, "revision", None)
-                    # A pre-upgrade receipt has no staged copy: backfill from the Session snapshot
-                    # truncated at the revision that receipt itself confirmed. Treating a confirmed
-                    # older receipt as "nothing to archive" would delete the only full copy with the
-                    # old Session, and archiving the whole newer snapshot would persist turns the
-                    # player never recorded (review 6429177309).
+                    # A receipt with no staged copy cannot publish itself: backfill from the Session
+                    # snapshot truncated at the revision that receipt itself confirmed. Publishing the
+                    # pointer's staged copy above does not prove the newest confirmation is visible --
+                    # the pointer may name an older receipt, and then the visible copy stops at that
+                    # revision while the newer one (written, its staged copy consumed before the crash)
+                    # has nothing left to publish. Skipping here would delete that receipt with the old
+                    # Session and drop the turns it already saved. Treating a confirmed older receipt as
+                    # "nothing to archive" would delete the only full copy with the old Session, and
+                    # archiving the whole newer snapshot would persist turns the player never recorded
+                    # (review 6429177309).
                     try:
                         legacy_receipt = await asyncio.to_thread(
                             archive_store.newest_written_receipt_for_session,
