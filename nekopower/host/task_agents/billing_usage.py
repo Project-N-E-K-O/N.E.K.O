@@ -1862,9 +1862,12 @@ class BillingUsageMixin:
         many messages it was sent (``nekopower/acp/limits.py``), and asks
         this when either reaches the limit, as the tokens of a commission
         are asked about (``_cb_budget``). ``work`` is ``{"measure": "time"
-        or "messages", "used": seconds or messages, "more": as many again}``.
+        or "messages", "used": seconds or messages, "more": as many again}``,
+        or ``{"opening": True}`` before the message that opens a commission is
+        sent: one the user allowed no more is stopped there, and not given a
+        fresh allowance by being opened again in a session begun anew.
 
-        The user is asked once, the same way. Allowed: the answer is empty,
+        The user is asked once, the same way. Allowed: the answer is ``{"allow": True}``,
         and the runtime allows as much again. Refused, or with nobody to
         ask: the task agent is told to hand over what it has (``notice``),
         in the one turn it is given for that; asked again after that, the
@@ -1883,7 +1886,11 @@ class BillingUsageMixin:
         if not await self._hydrate_wind_up_left(commission_id, session):
             return None
         if session.wind_up_left is not None:
+            # More was refused: as for each request asked about, so for an opening sent again.
             return await self._wind_up_step(session, work=True)
+        if work.get("opening") is True:
+            # A commission opened (again, in a session begun anew): nothing was refused of it.
+            return {"allow": True}
         measure = work.get("measure")
         if measure not in ("time", "messages"):
             return None

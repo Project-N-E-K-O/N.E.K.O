@@ -162,11 +162,24 @@ class _Given(str):
     number: int
     human: bool
     images: tuple[Any, ...] = ()
+    # It opens a commission (``prompt(opening=True)``).
+    opening: bool = False
 
     def __new__(cls, text: str, number: int, human: bool = True) -> "_Given":
         made = super().__new__(cls, text)
         made.number = number
         made.human = human
+        return made
+
+
+class _Own(str):
+    """A text the driver sends of itself, and the turn it goes on from (``AcpSession.turn``); not numbered."""
+
+    origin: int
+
+    def __new__(cls, text: str, origin: int) -> "_Own":
+        made = super().__new__(cls, text)
+        made.origin = origin
         return made
 
 
@@ -234,6 +247,11 @@ class AcpSession:
     winding_up: bool = False
     # The turn under way was stopped by the driver, to go on in the next (once the user answered, or to hand over in).
     cut: bool = False
+    # The turn under way, or the last one: counted from 1 as each is sent.
+    turn: int = 0
+    # Up to which turn the session was stopped (``abort``): what the driver would send of itself
+    # to go on from one of those (a result that came in late) is not sent.
+    stopped_upto: int = 0
     # The steps of each plan of the session, by its id.
     plans: dict[str, list[dict[str, str]]] = field(default_factory=dict)
     # Calls the host refused.
@@ -325,7 +343,8 @@ class AcpRuntime:
         from nekopower.dsh.host_tools import HostTools
 
         self._tools = HostTools(
-            self._host, offered=OFFERED_TOOLS, call_seconds=self._tool_call_seconds, on_late=self._on_late_result,
+            self._host, offered=OFFERED_TOOLS, call_seconds=self._tool_call_seconds,
+            stamp=self._turn_of, on_late=self._on_late_result,
         )
         self._endpoint = LocalEndpoint(forwarder=None, tools=self._tools)
 
@@ -655,14 +674,24 @@ class AcpRuntime:
             ),
         )
 
-    def _on_late_result(self, session_id: str, tool: str, text: str) -> None:
-        """A call of one of the host's tools ended after its caller was told it goes on: its result is sent."""
+    def _turn_of(self, session_id: str) -> int:
+        session = self._sessions.get(session_id)
+        return session.turn if session is not None else 0
+
+    def _on_late_result(self, session_id: str, tool: str, text: str, origin: int | None) -> None:
+        """A call of one of the host's tools ended after its caller was told it goes on: its result is sent.
+
+        ``origin`` is the turn the call was made in. Where the session was
+        stopped since, it is not sent (``_queue_own``): the agent is not set
+        going again by it.
+        """
         from config.prompts.prompts_nekopower_acp import ACP_TOOL_LATE_RESULT
 
         session = self._sessions.get(session_id)
         if session is None or session.closing is not None or self._shutdowns:
             return
-        self._queue_own(session, ACP_TOOL_LATE_RESULT.replace("<<TOOL>>", tool).replace("<<RESULT>>", text))
+        text = ACP_TOOL_LATE_RESULT.replace("<<TOOL>>", tool).replace("<<RESULT>>", text)
+        self._queue_own(session, text, origin=origin if origin is not None else session.turn, what=tool)
 
     # -- processes --------------------------------------------------------
 
@@ -1168,7 +1197,20 @@ class AcpRuntime:
             process.connection.notify("session/cancel", {"sessionId": session.agent_id})
 
     async def _admit(self, session: AcpSession) -> bool:
-        """Whether the next message may be sent to the session; counts it where it may."""
+        """Whether what is queued may be sent to the session as its next turn; counts it where it may.
+
+        What goes in is let in by where it comes from. What the driver says of
+        itself goes on from a turn, and was not queued where that turn was
+        stopped (``_queue_own``). A commission's opening, which the host sends
+        again when it takes a commission up in a session begun anew, is let in
+        on the host's word: whether the user refused it more is the host's to
+        say (it keeps that), and a commission that was is not given a fresh
+        allowance by being opened again. The rest is counted against the
+        limits (``limits.py``).
+        """
+        if self._limits_work() and any(isinstance(text, _Given) and text.opening for text in session.queue):
+            if not await self._opening_allowed(session):
+                return False
         meter = session.meter
         if meter is None:
             return True
@@ -1187,6 +1229,18 @@ class AcpRuntime:
         if meter.over(asyncio.get_running_loop().time(), sending=True) is not None:
             return False
         meter.messages += 1
+        return True
+
+    async def _opening_allowed(self, session: AcpSession) -> bool:
+        """Ask the host whether a commission that is opened may be worked on: one the user allowed no more is not."""
+        try:
+            reply = await self._host.call(session.id, "budget", {"work": {"opening": True}})
+        except Exception:  # noqa: BLE001 - nothing said against it: the limits hold as ever
+            logger.warning("asking about a %s commission's standing failed", self._name, exc_info=True)
+            return True
+        if isinstance(reply, Mapping) and reply.get("stop") is True:
+            await self.abort(session.id)
+            return False
         return True
 
     # -- sessions ---------------------------------------------------------
@@ -1449,6 +1503,7 @@ class AcpRuntime:
         # text that is dropped before the agent has it leaves its number unused.
         session.given += 1
         given = self._given_type(text, session.given, human)
+        given.opening = opening
         if images:
             given.images = tuple(images)
         self._mark_given(session, given, human=human, opening=opening)
@@ -1457,14 +1512,27 @@ class AcpRuntime:
             session.aborting = False
             session.run = asyncio.ensure_future(self._run(session))
 
-    def _queue_own(self, session: AcpSession, text: str) -> None:
+    def _queue_own(self, session: AcpSession, text: str, *, origin: int | None = None, what: str = "") -> None:
         """Queue a text the driver sends of itself (a late result, the word to go on or to hand over).
 
         Not numbered: the host numbers what it sends, and counts the agent's
         ``taken`` against that. A text of the driver's own taking a number
         would make every later one of the host's look taken one too early.
+
+        ``origin``: for what came of an earlier turn (a late result), that turn.
+        One that goes on from a turn the session was stopped in, or before it,
+        is not sent, and that is told (``notice``): a stopped session is set
+        going again only by what the host sends it. Without one it belongs to
+        the turn being let in now (the word to go on, or to hand over).
         """
-        session.queue.append(text)
+        if origin is not None and origin <= session.stopped_upto:
+            logger.info("%s session %s was stopped: what came of %s late is not sent", self._name, session.id, what)
+            self._emit_raw(session, {
+                "type": "notice", "code": "late_result_dropped", "level": "info",
+                "params": {"tool": what}, "detail": f"{what} finished after the session was stopped; its result was not sent",
+            })
+            return
+        session.queue.append(_Own(text, session.turn if origin is None else origin))
         if session.run is None:
             session.aborting = False
             session.run = asyncio.ensure_future(self._run(session))
@@ -1507,6 +1575,7 @@ class AcpRuntime:
                     work = self._first_message(session, work)
                 try:
                     session.human_in_turn = any(isinstance(text, _Given) and text.human for text in texts)
+                    session.turn += 1
                     session.in_turn = True
                     session.cut = False
                     self._back_at_work(session)
@@ -1633,6 +1702,8 @@ class AcpRuntime:
         if session is None:
             return
         session.queue.clear()
+        # Whatever would go on from this turn of itself does not (``_queue_own``).
+        session.stopped_upto = session.turn
         if session.run is None or session.process is None:
             return
         session.aborting = True
