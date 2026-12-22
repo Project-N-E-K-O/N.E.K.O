@@ -2,6 +2,33 @@
 (function (root) {
     'use strict';
 
+    // 状态栏文字的唯一写法。模板里那一格带着「正在初始化」的 data-i18n，不换掉的话
+    // 语言包晚到或切语言时会被重译回去。文字是 modelManagerText 翻译出来的，就把键一起
+    // 写上，切语言就跟着换；拼出来的文字没有键，去掉 data-i18n，保持原样。
+    // 参数里会有文件名和报错原文，重译时也只能按纯文本写（data-i18n-plain）。
+    function writeModelManagerStatusText(textSpan, message) {
+        if (!textSpan) return;
+        const text = String(message ?? '');
+        textSpan.textContent = text;
+        textSpan.title = text;
+        textSpan.setAttribute('data-i18n-plain', '');
+        const source = text ? root._nekoModelManagerTranslations?.get(text) : null;
+        if (source) textSpan.setAttribute('data-i18n', source.key);
+        else textSpan.removeAttribute('data-i18n');
+        if (source?.params && Object.keys(source.params).length > 0) {
+            textSpan.setAttribute('data-i18n-params', JSON.stringify(source.params));
+        } else {
+            textSpan.removeAttribute('data-i18n-params');
+        }
+    }
+
+    // 重译只换正文；悬停提示在这里跟上（派发 localechange 时正文已经换好）。脚本加载时就
+    // 注册：页面初始化中途失败时，写在状态栏里的失败原因也要跟着换。
+    root.addEventListener?.('localechange', () => {
+        const textSpan = root.document?.getElementById('status-text');
+        if (textSpan?.title) textSpan.title = textSpan.textContent;
+    });
+
     function createModelManagerStatusNotifications({
         window = root, document = window.document, t, getCurrentModelInfo,
     }) {
@@ -61,11 +88,7 @@
             }
             window._nekoModelManagerStatusSeq = (window._nekoModelManagerStatusSeq || 0) + 1;
             const { textSpan } = ensureStatusDom();
-            const safeText = String(text ?? '');
-            if (textSpan) {
-                textSpan.textContent = safeText;
-                textSpan.title = safeText;
-            }
+            writeModelManagerStatusText(textSpan, text);
             if (tone) {
                 setStatusDotTone(tone);
             }
@@ -184,8 +207,9 @@
         };
     }
 
+    root.writeModelManagerStatusText = writeModelManagerStatusText;
     root.createModelManagerStatusNotifications = createModelManagerStatusNotifications;
     if (typeof module !== 'undefined' && module.exports) {
-        module.exports = { createModelManagerStatusNotifications };
+        module.exports = { createModelManagerStatusNotifications, writeModelManagerStatusText };
     }
 })(typeof window !== 'undefined' ? window : globalThis);

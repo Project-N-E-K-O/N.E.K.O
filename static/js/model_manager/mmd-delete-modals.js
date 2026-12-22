@@ -76,17 +76,17 @@
             }
         }
 
-        function showMMDModelListMessage(key, fallback) {
+        function showListMessage(list, key, fallback) {
             const message = doc.createElement('div');
             message.className = 'empty-message';
             setLocalizedText(message, key, fallback);
-            mmdUserModelList.innerHTML = '';
-            mmdUserModelList.appendChild(message);
+            list.innerHTML = '';
+            list.appendChild(message);
         }
 
         async function loadMMDUserModels() {
             if (!mmdUserModelList) return;
-            showMMDModelListMessage('common.loading', '加载中...');
+            showListMessage(mmdUserModelList, 'common.loading', '加载中...');
 
             try {
                 const data = await requestHelper.fetchJson('/api/model/mmd/models');
@@ -94,7 +94,7 @@
                 const userModels = models.filter(m => m.location === 'user');
 
                 if (userModels.length === 0) {
-                    showMMDModelListMessage('live2d.mmdModel.noUserModels', '暂无可删除的用户MMD模型');
+                    showListMessage(mmdUserModelList, 'live2d.mmdModel.noUserModels', '暂无可删除的用户MMD模型');
                     return;
                 }
 
@@ -149,7 +149,7 @@
                 });
             } catch (error) {
                 console.error('加载MMD用户模型列表失败:', error);
-                showMMDModelListMessage('common.loadFailed', '加载失败');
+                showListMessage(mmdUserModelList, 'common.loadFailed', '加载失败');
             }
         }
 
@@ -254,22 +254,25 @@
         function updateConfirmDeleteMMDAnimationButton() {
             if (confirmDeleteMMDAnimationBtn) {
                 confirmDeleteMMDAnimationBtn.disabled = selectedDeleteMMDAnimations.size === 0;
-                confirmDeleteMMDAnimationBtn.textContent = selectedDeleteMMDAnimations.size > 0
-                    ? t('live2d.mmdAnimation.deleteSelectedCount', '删除选中 ({{count}})', { count: selectedDeleteMMDAnimations.size })
-                    : t('live2d.mmdAnimation.deleteSelected', '删除选中');
+                const count = selectedDeleteMMDAnimations.size;
+                if (count > 0) {
+                    setLocalizedText(confirmDeleteMMDAnimationBtn, 'live2d.mmdAnimation.deleteSelectedCount', `删除选中 (${count})`, { count });
+                } else {
+                    setLocalizedText(confirmDeleteMMDAnimationBtn, 'live2d.mmdAnimation.deleteSelected', '删除选中');
+                }
             }
         }
 
         async function loadMMDUserAnimations() {
             if (!mmdUserAnimationList) return;
-            mmdUserAnimationList.innerHTML = `<div class="empty-message">${t('common.loading', '加载中...')}</div>`;
+            showListMessage(mmdUserAnimationList, 'common.loading', '加载中...');
 
             try {
                 const data = await requestHelper.fetchJson('/api/model/mmd/animations/list');
                 const animations = (data.success && Array.isArray(data.animations)) ? data.animations : [];
 
                 if (animations.length === 0) {
-                    mmdUserAnimationList.innerHTML = `<div class="empty-message">${t('live2d.mmdAnimation.noUserAnimations', '暂无可删除的用户VMD动画')}</div>`;
+                    showListMessage(mmdUserAnimationList, 'live2d.mmdAnimation.noUserAnimations', '暂无可删除的用户VMD动画');
                     return;
                 }
 
@@ -309,7 +312,7 @@
                 });
             } catch (error) {
                 console.error('加载VMD动画列表失败:', error);
-                mmdUserAnimationList.innerHTML = `<div class="empty-message">${t('common.loadFailed', '加载失败')}</div>`;
+                showListMessage(mmdUserAnimationList, 'common.loadFailed', '加载失败');
             }
         }
 
@@ -331,7 +334,7 @@
 
             if (confirmDeleteMMDAnimationBtn) {
                 confirmDeleteMMDAnimationBtn.disabled = true;
-                confirmDeleteMMDAnimationBtn.textContent = t('live2d.mmdAnimation.deleting', '删除中...');
+                setLocalizedText(confirmDeleteMMDAnimationBtn, 'live2d.mmdAnimation.deleting', '删除中...');
             }
 
             // 保存当前选择的动画URL，用于删除后恢复或重置
