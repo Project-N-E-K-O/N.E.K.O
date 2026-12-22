@@ -5670,6 +5670,87 @@ def test_commit_refuses_a_staged_copy_from_another_performance(tmp_path):
     assert not store._public_archive_path(session.session_id).exists()
 
 
+def test_commit_refuses_a_staged_copy_reaching_past_the_confirmed_revision(tmp_path):
+    """The published revision and the watermark come from the staged body, so it must not exceed the receipt."""
+
+    def raise_revision(staged):
+        staged["revision"] = 5
+
+    store, receipt, session, staged_path = _stage_and_break(tmp_path, raise_revision)
+
+    result = store.commit_staged_public_archive(receipt)
+
+    assert result.status == "not_pointed"
+    assert staged_path.is_file()
+    assert not store._public_archive_path(session.session_id).exists()
+
+
+def test_commit_still_publishes_a_pre_upgrade_receipt_without_a_version(tmp_path):
+    """Receipts written before the version fields existed keep the identity checks as their only bound."""
+
+    store, receipt, session, staged_path = _stage_and_break(tmp_path, lambda staged: None)
+    legacy_receipt = {
+        key: value
+        for key, value in receipt.items()
+        if key not in {"revision", "archive_through_revision"}
+    }
+
+    result = store.commit_staged_public_archive(legacy_receipt)
+
+    assert result.status == "complete"
+    assert not staged_path.exists()
+    assert store._public_archive_path(session.session_id).is_file()
+
+
+def _unverifiable_confirmation(tmp_path, suffix: str):
+    """A written receipt whose staged copy and cold archive are both gone, i.e. its save is unrecoverable."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session = SimpleNamespace(
+        story_package_id=f"story_orphan_{suffix}",
+        session_id=f"session_orphan_{suffix}",
+        revision=3,
+        catgirl_binding={
+            "character_id": f"character_orphan_{suffix}",
+            "catgirl_name": "小葵",
+            "player_address": "哥哥",
+        },
+        opening_performance={"performance": "开场。"},
+        opening_performed_at="2026-12-21T10:00:00+00:00",
+        performance_history=(),
+    )
+    receipt = store.update(store.create_or_get(session), status="written")
+    assert not store._staged_archive_path(receipt["receipt_id"]).exists()
+    assert not store._public_archive_path(session.session_id).exists()
+    return store, session, receipt
+
+
+def test_restart_keeps_a_confirmation_nothing_can_verify(tmp_path):
+    """Deleting this receipt would erase the player's last record of a save no archive can prove."""
+
+    store, session, receipt = _unverifiable_confirmation(tmp_path, "restart")
+
+    store.delete_session_receipts(session.session_id, session=session)
+
+    orphan = store.root / f"orphaned-{receipt['receipt_id']}.json"
+    assert orphan.is_file()
+    assert store.load(receipt["receipt_id"]) is None
+    assert not store._session_path(session.session_id).exists()
+
+
+def test_cleanup_keeps_a_pointerless_confirmation_nothing_can_verify(tmp_path):
+    """Startup cleanup must keep the same record when the Session pointer is already gone."""
+
+    store, session, receipt = _unverifiable_confirmation(tmp_path, "cleanup")
+    store._session_path(session.session_id).unlink()
+
+    store.cleanup_receipts(set())
+
+    orphan = store.root / f"orphaned-{receipt['receipt_id']}.json"
+    assert orphan.is_file()
+    assert store.load(receipt["receipt_id"]) is None
+
+
 def test_public_archive_backfill_tolerates_a_retention_marker_failure(tmp_path, monkeypatch):
     """Retention cleanup runs after the archive is written, so its failure must not fail a restart backfill."""
 

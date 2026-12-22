@@ -378,7 +378,21 @@ class NumericV2ArchiveStore:
             str(receipt.get("catgirl_name") or ""),
         ):
             return False
-        return cls._same_performance(staged, str(receipt.get("opening_performed_at") or ""))
+        if not cls._same_performance(staged, str(receipt.get("opening_performed_at") or "")):
+            return False
+        # The commit takes both the published revision and the confirmation watermark from the
+        # staged body. A version this receipt never confirmed must not be credited as saved, and a
+        # version field that cannot be ordered against the receipt proves nothing either. Pre-upgrade
+        # receipts carry no orderable number and keep relying on the identity checks above.
+        through_revision = receipt.get("archive_through_revision", receipt.get("revision"))
+        if not isinstance(through_revision, int) or isinstance(through_revision, bool):
+            return True
+        staged_revision = staged.get("revision")
+        return bool(
+            isinstance(staged_revision, int)
+            and not isinstance(staged_revision, bool)
+            and 0 <= staged_revision <= through_revision
+        )
 
     @staticmethod
     def _read(path: Path) -> dict[str, Any] | None:
@@ -1616,6 +1630,40 @@ class NumericV2ArchiveStore:
         # and this receipt is then the only record that memory confirmed exactly that version.
         return archive_revision >= through_revision
 
+    def _holds_unverifiable_confirmation(self, receipt: Mapping[str, Any]) -> bool:
+        """Whether this written receipt is the last record of a save nothing else can prove.
+
+        The staged copy is gone and no cold archive exists for its Session, so no scan, rebuild or
+        backfill can tell how far memory was confirmed. Deleting the receipt then erases the player's
+        only record of what was saved; keeping it among the active receipts instead would let a
+        pointer-less recovery adopt a Session that no longer exists.
+        """
+
+        if str(receipt.get("status") or "") != "written":
+            return False
+        receipt_id = str(receipt.get("receipt_id") or "").strip()
+        session_id = str(receipt.get("session_id") or "").strip()
+        if not receipt_id or not session_id:
+            return False
+        if self.has_staged_public_archive(receipt_id):
+            return False
+        return not self._public_archive_path(session_id).is_file()
+
+    def _orphan_confirmation_receipt(self, path: Path) -> bool:
+        """Move a surviving confirmation out of every receipt scan, keeping its bytes.
+
+        The ``orphaned-`` prefix keeps it out of ``theater_end_*.json`` scans, pointer recovery and
+        staged-copy cleanup: it is an audit record for a later manual recovery, not a live receipt.
+        """
+
+        target = path.with_name(f"orphaned-{path.name}")
+        try:
+            os.replace(path, target)
+        except OSError:
+            logger.warning("Numeric v2 cannot set aside an unverifiable save confirmation", exc_info=True)
+            return False
+        return True
+
     def _has_pending_forget(self, story_id: str, character_id: str) -> bool:
         """Whether an interrupted forget owns this story/character scope."""
 
@@ -2770,6 +2818,16 @@ class NumericV2ArchiveStore:
                     str(receipt.get("receipt_id") or ""),
                 )
                 continue
+            if self._holds_unverifiable_confirmation(receipt):
+                # No staged copy and no visible archive: the replacement cannot publish this save
+                # and nothing can rebuild it, so the receipt is the last record of what was
+                # confirmed. Keep it as an orphan rather than deleting the player's only proof.
+                if self._orphan_confirmation_receipt(path):
+                    logger.warning(
+                        "Numeric v2 重新开始保留了无法核验的保存确认: %s",
+                        str(receipt.get("receipt_id") or ""),
+                    )
+                    continue
             # The replacement session has no successor receipt to inherit these.
             self.queue_retractions(receipt)
             try:
@@ -2927,6 +2985,16 @@ class NumericV2ArchiveStore:
                 # only remaining full performance, so keep it (and the receipt) for the retry.
                 kept_receipt_ids.add(receipt_path.stem)
                 continue
+            if self._holds_unverifiable_confirmation(receipt or {}):
+                # Same evidence as the restart path: a written receipt with neither a staged copy
+                # nor a visible archive is the last record of the player's confirmed save, so keep
+                # it out of the active scans instead of deleting it as an ownerless leftover.
+                if self._orphan_confirmation_receipt(receipt_path):
+                    logger.warning(
+                        "Numeric v2 启动清理保留了无法核验的保存确认: %s",
+                        receipt_path.stem,
+                    )
+                    continue
             # Queued before the receipt (and, below, its staged copy) is removed.
             self.queue_retractions(receipt, skip_request_ids=carried_request_ids)
             try:
