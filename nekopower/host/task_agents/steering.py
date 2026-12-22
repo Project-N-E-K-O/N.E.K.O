@@ -291,7 +291,7 @@ class SteeringMixin:
                 await asyncio.wait([called_off])
                 return await self.tell(
                     commission_id, outbound, still_wanted=still_wanted, recorded=recorded, human=human,
-                    allow_queue=allow_queue,
+                    allow_queue=allow_queue, seen_question=seen_question,
                 )
             # One that ended in a copy carried it on in is taken up in the
             # session itself, told what came of it in the copy.
@@ -340,7 +340,7 @@ class SteeringMixin:
                 # ends the commission once it looks: this sentence, said
                 # after that, is not added to what goes down with it.
                 await asyncio.wait([called_off])
-                return await self.tell(commission_id, outbound, still_wanted=still_wanted, human=human)
+                return await self.tell(commission_id, outbound, still_wanted=still_wanted, human=human, seen_question=seen_question)
             # Not started yet, or its session not yet given its work: it goes
             # along with the work when that is given.
             self._notes.setdefault(commission_id, []).append(outbound)
@@ -356,7 +356,7 @@ class SteeringMixin:
                 # in now this would start a run of a commission that is done. Said to it as it
                 # stands once that is written (done, this is work of its own).
                 await self._landing_end_written(commission_id)
-                return await self.tell(commission_id, outbound, still_wanted=still_wanted, human=human)
+                return await self.tell(commission_id, outbound, still_wanted=still_wanted, human=human, seen_question=seen_question)
             await self._ledger.append_event(commission_id, "told", _told_payload())
             if commission_id in self._said_while_handed:
                 # Its leader handed it over while that was written.
@@ -372,7 +372,8 @@ class SteeringMixin:
                 # Stuck meanwhile (what it changed was left for the user, say): taken up again
                 # with this, as what is said to any that is stuck. It is on record already.
                 return await self.tell(
-                    commission_id, outbound, still_wanted=still_wanted, recorded=True, human=human
+                    commission_id, outbound, still_wanted=still_wanted, recorded=True, human=human,
+                    seen_question=seen_question,
                 )
             if stands is not None and stands.status in ENDED_STATUSES:
                 # Over: steered in, it would start a run in a session that is about to be closed.

@@ -1834,9 +1834,10 @@ def build_console_router(
     async def stop_and_say(host: Any, commission_id: str) -> dict[str, Any]:
         """Stop a commission's work; say how it stands, and whether it was stopped and what worked on it told to close.
 
-        ``stopped`` true: it is down as stopped, and closing what worked on it
-        raised nothing. A runtime in a process of its own is told to close,
-        not waited for: that it is gone is not what this says.
+        ``stopped`` true: it is down as stopped, closing what worked on it
+        raised nothing, and the plugin server took the cancel of every run of
+        it. A runtime in a process of its own is told to close, not waited
+        for: that it is gone is not what this says.
 
         Raises ``LookupError`` for one not on record. Where closing what
         worked on it fails, it is down as stopped all the same (written
@@ -1844,7 +1845,8 @@ def build_console_router(
         it once more closes what is left.
         """
         try:
-            stopped = await host.abort(commission_id, reason="stopped")
+            # Also where the plugin server did not take the cancel of a run of it: not stopped, then.
+            stopped = await host.abort(commission_id, reason="stopped", all_told=True)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - told as not stopped; stopped once more, what is left is closed

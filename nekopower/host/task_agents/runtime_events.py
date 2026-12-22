@@ -191,13 +191,6 @@ class RuntimeEventsMixin:
             for text in texts:
                 self.journal_texts.forgo(directory, text)
 
-    async def _keep_whole(self, session: _Session, seq: int, field: str, text: str, *, append: bool = False) -> bool:
-        """Keep the whole of a text of the row ``seq`` (``FullTexts``), not waited for; whether it is kept."""
-        if not text or not await self._may_keep(session, text):
-            return False
-        self.journal_texts.put(await self._journal_dir(session), session.commission_id, seq, field, text, append=append)
-        return True
-
     @staticmethod
     def _journal_view(event: dict[str, Any], payload: dict[str, Any]) -> None:
         """Put in the row of a call what the journal shows of it (``_subject``, ``_detail``, ``_steps`` of a list)."""
@@ -235,8 +228,20 @@ class RuntimeEventsMixin:
         session.thought_seq, session.thought = None, []
         shown = head(whole, PREVIEW_UNITS)
         size = units(whole)
-        kept = size > units(shown) and await self._keep_whole(session, seq, "text", whole)
-        await self._journal_row(session, "thinking_end", {"of": seq, "text": shown, "size": size, "full": bool(kept)})
+        kept = size > units(shown) and await self._may_keep(session, whole)
+        try:
+            written = await self._journal_row(session, "thinking_end", {"of": seq, "text": shown, "size": size, "full": bool(kept)})
+        except asyncio.CancelledError:
+            if kept:
+                self._forgo_wholes(session, [whole])
+            raise
+        if not kept:
+            return
+        if written is None:
+            # Its row is not on record: nothing reads the whole, which is not kept.
+            self._forgo_wholes(session, [whole])
+            return
+        self.journal_texts.put(await self._journal_dir(session), session.commission_id, seq, "text", whole)
 
     async def _journal_wholes(self, session: _Session, kind: str, event: dict[str, Any], payload: dict[str, Any]) -> list[tuple[str, str]]:
         """Mark in the row of a call what of it is kept whole, and return that: ``(field, text)``."""

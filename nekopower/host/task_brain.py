@@ -1856,7 +1856,9 @@ class TaskBrain:
 
     # -- acting on an existing commission ---------------------------------
 
-    async def abort(self, commission_id: str, *, reason: str = "stopped", notify: bool = True) -> Commission | None:
+    async def abort(
+        self, commission_id: str, *, reason: str = "stopped", notify: bool = True, all_told: bool = False
+    ) -> Commission | None:
         """Stop a commission. Returns it as it is afterwards, or None if unknown.
 
         The status is set first, so nothing that is still running can change
@@ -1870,11 +1872,15 @@ class TaskBrain:
         left as it was, but for what may still be going of it
         (``_end_what_is_left``): stopping it again is how what failed to end
         at its stop is tried again.
+
+        ``all_told``: a cancel the plugin server did not take is raised as
+        well, for a caller that says whether the work was stopped (the
+        agency); else it is passed over, as before.
         """
         after, _moved, failed = await self._stop(commission_id, reason=reason, notify=notify)
         # (A cancel the plugin server did not take is asked again by the next
         # stop, as before; the board shows the status as it is.)
-        if failed is not None and not isinstance(failed, _CancelNotTaken):
+        if failed is not None and (all_told or not isinstance(failed, _CancelNotTaken)):
             raise failed
         return after
 

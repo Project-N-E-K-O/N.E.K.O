@@ -154,6 +154,9 @@ class Hub:
         # Rows were written while nobody was connected, and were left alone: where they end
         # is read as somebody connects (``connect``).
         self._behind = False
+        # One connection is set up at a time: one that comes after another, where nothing was worked out,
+        # does not move where it is worked out from past what that one was told.
+        self._connecting = asyncio.Lock()
         self._woken = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         # Work of its own on its way, held until done (a task nobody holds may be collected meanwhile).
@@ -216,6 +219,11 @@ class Hub:
         where rows were written while nobody was connected (they were not
         worked out).
         """
+        async with self._connecting:
+            return await self._connect(sessions, after)
+
+    async def _connect(self, sessions: Iterable[str], after: int | None) -> Listener:
+        """``connect``, one at a time."""
         if self._behind:
             top = await self._ledger.run(
                 lambda conn: int(conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0])

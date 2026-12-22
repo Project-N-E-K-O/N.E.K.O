@@ -786,8 +786,8 @@ async def test_a_sentence_said_seeing_a_question_answers_that_one_where_its_sess
     assert given and given[0]["question_id"] == "q1"
 
 
-async def test_a_session_cleared_now_has_what_was_handed_to_be_written_into_its_journal_written_before(hosts, tmp_path, monkeypatch):
-    import time as _time
+async def test_a_session_cleared_now_has_what_was_handed_to_be_written_into_its_journal_written_before(hosts, tmp_path):
+    import threading
 
     from nekopower.host.journal import fulltext
 
@@ -795,16 +795,87 @@ async def test_a_session_cleared_now_has_what_was_handed_to_be_written_into_its_
     sid = (await host.open_session("Lan", "Moving"))["session_id"]
     session = await host.ledger.get_session(sid)
     directory = Path(host.task_agents.session_dir_of(session))
-    real_open = open
-
-    def slow(*args: Any, **kwargs: Any) -> Any:
-        # The writing thread is behind (a slow disk).
-        _time.sleep(0.3)
-        return real_open(*args, **kwargs)
-
-    monkeypatch.setattr(fulltext, "open", slow, raising=False)
-    host.task_agents.journal_texts.put(directory, "c0ffee0000000009", 3, "result", "a long result")
-    assert await host.space_keeper.clear_session(sid)
-    await host.task_agents.journal_texts.written_out()
+    texts = host.task_agents.journal_texts
+    # The writing thread is behind (a slow disk): what is handed to it waits there.
+    held = threading.Event()
+    texts._pool().submit(held.wait)
+    texts.put(directory, "c0ffee0000000009", 3, "result", "a long result")
+    clearing = asyncio.ensure_future(host.space_keeper.clear_session(sid))
+    # Cleared now, had it not waited for it; then the write would bring the directory back.
+    await asyncio.sleep(0.3)
+    held.set()
+    assert await clearing
+    await texts.written_out()
     # Written before it was cleared, and cleared with the rest: not brought back after.
     assert not (directory / fulltext.JOURNAL_DIR_NAME).exists()
+
+
+async def test_a_long_thought_whose_row_could_not_be_written_is_not_kept_whole(hosts, tmp_path, monkeypatch):
+    from nekopower.host.journal import fulltext
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([[think("x" * 6000), say("done"), *_report("ready", "ok")]]))
+    append = host.ledger.append_event
+
+    async def failing(commission_id: str, kind: str, payload: Any = None) -> int:
+        if kind == "thinking_end":
+            raise RuntimeError("the disk said no")
+        return await append(commission_id, kind, payload)
+
+    monkeypatch.setattr(host.ledger, "append_event", failing)
+    done = await _over(host, await _dispatch(host, "tidy the notes"))
+    texts = host.task_agents.journal_texts
+    await texts.written_out()
+    directory = Path(host.task_agents.session_dir_of(await host.ledger.get_session(done.session_id)))
+    journal = directory / fulltext.JOURNAL_DIR_NAME
+    assert not journal.exists() or not list(journal.glob("*-text.txt"))
+    # What was taken for it is given back.
+    assert texts._used.get(str(directory), 0) == 0
+
+
+async def test_one_who_connects_after_another_does_not_move_where_that_one_is_told_from(hosts, tmp_path, monkeypatch):
+    from nekopower.host.journal import stream
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([_thinks_says_and_looks(), _report("ready", "tidied")]))
+    hub = await host.journal_hub()
+    seen = await hub.connect([], None)
+    hub.disconnect(seen)
+    done = await _over(host, await _dispatch(host, "tidy the notes"))
+    await asyncio.sleep(stream.GATHER_SECONDS * 3)
+    run = host.ledger.run
+    # Where the pages stand: they read all there was (nothing was worked out while nobody was connected).
+    last = await run(lambda conn: int(conn.execute("SELECT MAX(rowid) FROM events").fetchone()[0]))
+    first_read, first_on, second_on = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    looked: list[int] = []
+
+    async def held_run(work: Any) -> Any:
+        # Only where a page that connects reads where the rows stand.
+        if "COALESCE(MAX(rowid), 0)" not in str(getattr(getattr(work, "__code__", None), "co_consts", ())):
+            return await run(work)
+        looked.append(1)
+        if len(looked) == 1:
+            found = await run(work)
+            first_read.set()
+            await first_on.wait()
+            return found
+        await second_on.wait()
+        return await run(work)
+
+    monkeypatch.setattr(host.ledger, "run", held_run)
+    first = asyncio.ensure_future(hub.connect([done.session_id], last))
+    await first_read.wait()
+    # A second page connects while the first has read where the rows stand.
+    second = asyncio.ensure_future(hub.connect([done.session_id], last))
+    await asyncio.sleep(0.02)
+    first_on.set()
+    one = await first
+    # A row is written once the first is among those told, and the second reads after it.
+    await host.ledger.append_event(done.id, "notice", {"code": "lesson", "level": "info"})
+    written = await run(lambda conn: int(conn.execute("SELECT MAX(rowid) FROM events").fetchone()[0]))
+    second_on.set()
+    await second
+    await asyncio.sleep(stream.GATHER_SECONDS * 3)
+    told = []
+    while not one.queue.empty():
+        told.append(one.queue.get_nowait())
+    # The row written while the second connected is told to the first, or the first is told it missed something.
+    assert any(note.event == "gap" or (note.row is not None and note.row >= written) for note in told)

@@ -800,9 +800,9 @@ class NekoPowerHost:
 
     # -- what the commission board uses -----------------------------------
 
-    async def abort(self, commission_id: str, *, reason: str = "stopped") -> Commission | None:
+    async def abort(self, commission_id: str, *, reason: str = "stopped", all_told: bool = False) -> Commission | None:
         self._first_use()
-        return await self.brain.abort(commission_id, reason=reason)
+        return await self.brain.abort(commission_id, reason=reason, all_told=all_told)
 
     async def tell(self, commission_id: str, text: str, **seen: Any) -> bool:
         """Pass a sentence of the user's on; ``seen_question`` as ``SteeringMixin.tell`` takes it."""
@@ -1061,6 +1061,9 @@ class NekoPowerHost:
         self.task_agents.journal_hub = None
         if hub is not None:
             await hub.close()
+
+    async def _close_journal_texts(self) -> None:
+        # After the task agents: what their last events keep whole is handed over before this.
         self.task_agents.journal_texts.close()
 
     async def sessions_listing(self, *, archived: bool = False, before: int | None = None) -> dict[str, Any]:
@@ -3740,6 +3743,7 @@ class NekoPowerHost:
             # What is being added to dsh is stopped and undone before dsh itself goes.
             ("plugins of dsh", self._dsh_driver.close_plugins),
             ("task_agents", self.task_agents.shutdown),
+            ("journal full texts", self._close_journal_texts),
             ("built-in tools", self._release_builtins),
             ("gateway", self.gateway.stop),
             ("plugin runs", self.runner.aclose),

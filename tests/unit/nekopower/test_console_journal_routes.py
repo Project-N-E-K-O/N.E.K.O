@@ -320,7 +320,7 @@ async def test_a_stop_that_could_not_close_what_worked_fails_as_before_and_says_
     cid = (await client.post(f"/console/sessions/{sid}/commissions", json={"text": "one"}, headers=HEADERS)).json()["commission_id"]
     await wait_status(host, cid, "working")
 
-    async def half_stopped(commission_id: str, *, reason: str = "stopped") -> Any:
+    async def half_stopped(commission_id: str, *, reason: str = "stopped", **_more: Any) -> Any:
         # Down as stopped first, as the host does; then closing what worked on it fails.
         await host.ledger.transition(commission_id, "cancelled", reason=reason)
         raise RuntimeError("the familiar did not close")
@@ -332,6 +332,35 @@ async def test_a_stop_that_could_not_close_what_worked_fails_as_before_and_says_
         gate.set()
     assert stopped.status_code == 500
     assert stopped.json()["detail"] == {"code": "stop_unclosed", "status": "cancelled"}
+
+
+async def test_a_stop_whose_cancel_the_plugin_server_did_not_take_is_not_said_to_be_stopped(agency, monkeypatch):
+    from nekopower.host.task_brain import _CancelNotTaken
+
+    client, host, llm = agency
+    gate = asyncio.Event()
+
+    async def held() -> None:
+        await gate.wait()
+
+    llm.turns.extend([[held, say("ok"), finish()]])
+    sid = await _session(client)
+    cid = (await client.post(f"/console/sessions/{sid}/commissions", json={"text": "one"}, headers=HEADERS)).json()["commission_id"]
+    await wait_status(host, cid, "working")
+
+    async def not_taken(commission_id: str, *, reason: str, notify: bool) -> Any:
+        moved = await host.ledger.transition(commission_id, "cancelled", reason=reason)
+        return moved.commission, True, _CancelNotTaken("the plugin server did not take the cancel of every run")
+
+    monkeypatch.setattr(host.brain, "_stop", not_taken)
+    try:
+        stopped = await client.post(f"/console/commissions/{cid}/stop", headers=HEADERS)
+    finally:
+        gate.set()
+    assert stopped.status_code == 500
+    assert stopped.json()["detail"] == {"code": "stop_unclosed", "status": "cancelled"}
+    # Everywhere else it is passed over, as before.
+    assert (await host.brain.abort(cid, reason="from the board")).status == "cancelled"
 
 
 async def test_the_plugin_server_waits_for_the_first_line_no_longer_than_for_any(monkeypatch):
