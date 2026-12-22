@@ -244,7 +244,13 @@ def test_popover_labels_wrap_on_touch() -> None:
     """A tap on a popover cell already uses the tool, so touch has to show the whole name at rest."""
     styles = _strip_comments(read_chat_styles())
     touch = "".join(re.findall(r"@media \(hover: none\) \{(.*?)\n\}", styles, re.S))
-    for label in (r"\.compact-tool-pop-cells \.compact-tool-pop-cell-label", r"\.compact-plugin-pop-status"):
-        rule = re.search(label + r" \{([^}]*)\}", touch)
+    # Unscoped on purpose: the games and the plugin quick actions sit in different grids but share this label.
+    for label in (r"\.compact-tool-pop-cell-label", r"\.compact-plugin-pop-status"):
+        rule = re.search(r"\n\s*" + label + r" \{([^}]*)\}", touch)
         assert rule, label
         assert "white-space: normal" in rule.group(1) and "overflow-wrap: anywhere" in rule.group(1)
+    # Without this a short popover squeezes the rows back to one line and wrapped names land on the next row.
+    assert re.search(r"\.compact-plugin-qa-grid \{\s*grid-auto-rows: max-content;", touch)
+    # Same specificity as the resting one-line rule, so the touch rule has to come after it.
+    rules = re.findall(r"\n\s*\.compact-tool-pop-cell-label \{([^}]*)\}", styles)
+    assert "white-space: nowrap" in rules[0] and "white-space: normal" in rules[-1]

@@ -105,23 +105,6 @@
   gap: 2px;
 }
 
-/* 触屏没有悬停，滚不起来，点一下又直接用了：名字放不下就折行显示全；一格折了行，图标仍和旁边的对齐。
-   行距收紧、上下各补 .1em：只有一行时和原来一样高 */
-@media (hover: none) {
-  .compact-tool-pop-cells .compact-tool-pop-cell {
-    justify-content: flex-start;
-  }
-
-  .compact-tool-pop-cells .compact-tool-pop-cell-label {
-    overflow: visible;
-    overflow-wrap: anywhere;
-    padding-block: .1em;
-    line-height: 1.3;
-    text-align: center;
-    white-space: normal;
-  }
-}
-
 @media (max-width: 356px) {
   .compact-tool-pop-cells {
     grid-template-columns: repeat(2, minmax(64px, 1fr));
@@ -164,6 +147,29 @@
   letter-spacing: var(--nk-type-note-track);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 触屏没有悬停，滚不起来，点一下又直接用了：格子里的名字（小游戏、插件的快捷动作）放不下就折行显示全；
+   一格折了行，图标仍和旁边的对齐。行距收紧、上下各补 .1em：只有一行时和原来一样高 */
+@media (hover: none) {
+  /* 面板高度不够时，每排不能被压回一行字的高度，否则折下去的字会叠到下一排上；多出来的靠滚动看 */
+  .compact-tool-pop-cells,
+  .compact-plugin-qa-grid {
+    grid-auto-rows: max-content;
+  }
+
+  .compact-tool-pop-cell {
+    justify-content: flex-start;
+  }
+
+  .compact-tool-pop-cell-label {
+    overflow: visible;
+    overflow-wrap: anywhere;
+    padding-block: .1em;
+    line-height: 1.3;
+    text-align: center;
+    white-space: normal;
+  }
 }
 
 .compact-tool-pop-cell:hover {
