@@ -1,3 +1,4 @@
+const { FakeClassList, createStyle } = require('./_desktop_window_runtime_harness.cjs');
 const { expandInitDomains } = require('../support/shell-template.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -29,26 +30,6 @@ function sourceBetween(partName, startMarker, endMarker) {
     ? extractFunctionSource(source, '_pauseNekoIdleCat1JourneyForGravity') + '\n'
     : '';
   return gravityHelper + source.slice(start, end);
-}
-
-class FakeClassList {
-  constructor() { this.values = new Set(); }
-  add(...names) { names.forEach((name) => this.values.add(name)); }
-  remove(...names) { names.forEach((name) => this.values.delete(name)); }
-  contains(name) { return this.values.has(name); }
-  toggle(name, force) {
-    const active = force === undefined ? !this.values.has(name) : !!force;
-    if (active) this.values.add(name); else this.values.delete(name);
-    return active;
-  }
-}
-
-function createStyle(initial = {}) {
-  return Object.assign({
-    setProperty(name, value) { this[name] = String(value); },
-    removeProperty(name) { delete this[name]; },
-    getPropertyValue(name) { return this[name] || ''; },
-  }, initial);
 }
 
 function createRuntime(options = {}) {

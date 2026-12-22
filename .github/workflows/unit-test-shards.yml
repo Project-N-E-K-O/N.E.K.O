@@ -273,6 +273,11 @@ jobs:
         run: >-
           node --test
           tests/frontend/desktop_window_gravity.test.cjs
+          tests/frontend/desktop_window_edge_peek.test.cjs
+          tests/frontend/desktop_window_top_edge_perch.test.cjs
+          tests/frontend/desktop_window_door_walk.test.cjs
+          tests/frontend/desktop_window_interactions.test.cjs
+          tests/frontend/edge_peek_controller.test.cjs
           tests/frontend/desktop_window_sensing_cat1.test.cjs
           tests/frontend/cat_happy_independent_action.test.cjs
           tests/frontend/cat_emotion_reaction.test.cjs

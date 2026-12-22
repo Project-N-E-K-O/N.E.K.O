@@ -1343,3 +1343,57 @@ def test_unsent_queue_dir_sync_error_defers_send_and_reuses_batch_seq(tracker_fa
     assert tracker._pending_batch_seq is None
     assert not tracker._unsent_queue_path.exists()
 
+
+@pytest.mark.unit
+def test_token_extraction_all_providers():
+    """Verify cached token extraction across all supported provider usage shapes."""
+    from utils.token_tracker import _extract_cached_tokens
+
+    test_cases = {
+        "qwen/openai": {
+            "prompt_tokens": 10000,
+            "completion_tokens": 100,
+            "prompt_tokens_details": {"cached_tokens": 9000},
+        },
+        "glm/step": {
+            "prompt_tokens": 10000,
+            "completion_tokens": 100,
+            "cached_tokens": 9000,
+        },
+        "silicon/kimi": {
+            "prompt_tokens": 10000,
+            "completion_tokens": 100,
+            "prompt_cache_hit_tokens": 9000,
+        },
+        "gemini": {
+            "prompt_tokens": 10000,
+            "completion_tokens": 100,
+            "cached_content_token_count": 9000,
+        },
+    }
+    for provider_name, usage_dict in test_cases.items():
+        cached = _extract_cached_tokens(usage_dict)
+        assert cached == 9000, f"{provider_name}: got {cached}, expected 9000"
+
+
+@pytest.mark.unit
+def test_cache_hit_rate_scenarios():
+    """Verify cache hit rate calculation across edge and representative ratios."""
+    from utils.token_tracker import calculate_cache_hit_rate
+
+    scenarios = [
+        (2911, 2888),
+        (10000, 9000),
+        (10000, 5000),
+        (10000, 1000),
+        (10000, 0),
+        (0, 0),
+    ]
+    for prompt_tokens, cached_tokens in scenarios:
+        hit_rate = calculate_cache_hit_rate(prompt_tokens, cached_tokens)
+        assert 0.0 <= hit_rate <= 1.0, (
+            f"({prompt_tokens}, {cached_tokens}): hit_rate {hit_rate} out of range"
+        )
+        expected = (cached_tokens / prompt_tokens) if prompt_tokens > 0 else 0.0
+        assert abs(hit_rate - expected) < 1e-9
+

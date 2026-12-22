@@ -3550,3 +3550,47 @@ def test_companion_answer_during_a_cancel_goes_into_the_new_form(mock_page: Page
     held[1].fulfill(json={"success": True})
     mock_page.evaluate("() => window.companionAnswering")
     assert (trait.input_value(), hobby.input_value()) == ("活泼", "画画")
+
+
+@pytest.mark.frontend
+def test_character_card_manager_loads_and_creates_and_deletes_card(mock_page: Page, running_server: str):
+    """Smoke check that /character_card_manager loads, creates a new card, and cleans it up."""
+    import re
+    import time
+
+    test_name = f"TestCatgirl_Auto_{int(time.time())}"
+    mock_page.goto(f"{running_server}/character_card_manager")
+    mock_page.wait_for_load_state("networkidle")
+    expect(mock_page).to_have_title(re.compile("角色卡管理|Character Card Manager"))
+    mock_page.wait_for_selector("#chara-cards-container")
+
+    try:
+        mock_page.locator(".chara-add-btn").click()
+        mock_page.wait_for_selector("#catgirl-form-new")
+        mock_page.fill("#catgirl-form-new input[name='档案名']", test_name)
+        mock_page.locator("#save-button").click()
+
+        new_card = mock_page.locator(f".card-name:text-is('{test_name}')")
+        try:
+            expect(new_card).to_be_visible(timeout=7000)
+        except AssertionError:
+            mock_page.reload()
+            mock_page.wait_for_load_state("networkidle")
+            new_card = mock_page.locator(f".card-name:text-is('{test_name}')")
+            expect(new_card).to_be_visible(timeout=5000)
+    finally:
+        new_card = mock_page.locator(f".card-name:text-is('{test_name}')")
+        card_item = mock_page.locator(
+            ".chara-card-item",
+            has=mock_page.locator(f".card-name:text-is('{test_name}')"),
+        )
+        delete_btn = card_item.locator(".delete-btn")
+        if delete_btn.count() > 0 and delete_btn.is_visible():
+            delete_btn.click()
+            mock_page.wait_for_selector(".modal-dialog", timeout=3000)
+            danger_btn = mock_page.locator(".modal-footer .modal-btn-danger")
+            if danger_btn.count() > 0 and danger_btn.is_visible():
+                danger_btn.click()
+            else:
+                mock_page.locator(".modal-footer button").last.click()
+            expect(new_card).not_to_be_visible(timeout=5000)

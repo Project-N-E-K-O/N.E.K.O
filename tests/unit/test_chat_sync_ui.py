@@ -11,7 +11,7 @@ from tests.chat_styles import read_chat_styles
 from tests.helpers.flat_domain_source import flat_domain_source
 from tests.node_harness import run_node_script
 from tests.static_app_parts import resolve_migrated_part_path
-from tests.support.websocket_source_harness import read_websocket_js, read_websocket_source
+from tests.support.websocket_source_harness import _block_after, read_websocket_js, read_websocket_source
 from tests.support.shell_template import expand_init_domains
 
 
@@ -964,7 +964,6 @@ def test_late_candidate_role_change_preserves_the_new_role_model_in_chromium(pre
 
 def _history_dispatcher_body() -> str:
     # Drive the real ownership fence + table lookup in both browser and PC tests.
-    from tests.unit.test_app_websocket_static_routes import _block_after
 
     source = read_websocket_js()
     dispatch = _block_after(source, "return function dispatchMessage(event, _thisSocket) {")
@@ -1032,7 +1031,6 @@ def test_memory_refresh_keeps_context_reset_and_manual_notices(silent, recording
 
 def test_pc_pet_ipc_bridge_delivers_hint_without_backfilling_full_chat_history():
     """Keep both PC chat targets and stale-host filtering without replacing bubbles."""
-    from tests.unit.test_app_websocket_static_routes import _block_after
 
     pc_override = os.environ.get("NEKO_PC_ROOT")
     pc = Path(pc_override).resolve() if pc_override else ROOT.parent / "N.E.K.O.-PC"
@@ -1207,7 +1205,6 @@ def test_capsule_history_is_not_restored_or_reordered_by_sync_events(trigger, cl
 
 @pytest.mark.parametrize('original_id', [None, 'a' * 32])
 def test_voice_transcript_uses_the_pre_sync_merge_window(original_id):
-    from tests.unit.test_app_websocket_static_routes import _block_after
 
     source = read_websocket_source()
     handler = _block_after(source, "user_transcript(response) {")

@@ -24,9 +24,10 @@ from main_logic.core.callback_voice import VoiceCallbackAttempt
 from tests.unit.test_proactive_callback_delivery import _queue
 from tests.unit.test_proactive_sm_integration import _make_mgr, _make_voice_sess
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = pytest.mark.unit
 
 
+@pytest.mark.asyncio
 async def test_sid_rotation_swap_retries_once_on_the_successor_without_another_trigger():
     first, next_session = _make_voice_sess(), _make_voice_sess()
     first.stream_image = AsyncMock()
@@ -66,6 +67,7 @@ async def test_sid_rotation_swap_retries_once_on_the_successor_without_another_t
     assert not manager.pending_agent_callbacks and not manager.pending_extra_replies
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["disconnect", "reset", "reset_and_swap"])
 async def test_sid_rotation_does_not_restart_a_retired_conversation(change):
     first = _make_voice_sess()
@@ -89,6 +91,7 @@ async def test_sid_rotation_does_not_restart_a_retired_conversation(change):
     assert not ack.done() and not first.inject_calls
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stage", ["render", "selection", "cancel"])
 async def test_unsent_description_rejection_hooks_are_detached_on_failure(monkeypatch, stage):
     session = _make_voice_sess()
@@ -113,3 +116,34 @@ async def test_unsent_description_rejection_hooks_are_detached_on_failure(monkey
     assert not session.inject_calls and not ack.done()
     assert manager.pending_agent_callbacks == [callback]
     assert manager.pending_extra_replies == [extra]
+
+
+# ---------------------------------------------------------------------------
+# Merged from test_proactive_voice_backoff_static.py
+# ---------------------------------------------------------------------------
+
+# Static contracts for voice proactive no-response accounting.
+
+from pathlib import Path
+
+from tests.static_app_parts import read_path_or_parts
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_user_reset_during_pending_voice_proactive_is_preserved():
+    proactive = read_path_or_parts(ROOT / "static/app/app-proactive.js")
+    state = (ROOT / "frontend/app-shell/src/foundation/app-state.ts").read_text(encoding="utf-8")
+
+    assert "_voiceProactiveBackoffResetVersion: 0" in state
+    assert "var voiceResetVersion = S._voiceProactiveBackoffResetVersion || 0;" in proactive
+    assert (
+        "(S._voiceProactiveBackoffResetVersion || 0) === voiceResetVersion"
+        in proactive
+    )
+    assert (
+        "S._voiceProactiveBackoffResetVersion =\n"
+        "            (S._voiceProactiveBackoffResetVersion || 0) + 1;"
+        in proactive
+    )
