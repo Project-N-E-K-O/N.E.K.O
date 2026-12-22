@@ -27,6 +27,7 @@ from functools import cache
 from config.prompts.prompts_sys import (
     _loc,
     PLUGIN_CALLBACK_GUIDANCE,
+    PLUGIN_CALLBACK_GUIDANCE_SPEECH_ONLY,
     SYSTEM_NOTIFICATION_TASK_ACTIVE,
     SYSTEM_NOTIFICATION_TASK_PASSIVE,
     SYSTEM_NOTIFICATION_EVENT_ACTIVE,
@@ -355,12 +356,14 @@ def _plugin_callback_guidance_token_budget() -> int:
     # The shared tokenizer caches its encoder or fallback for this process.
     from utils.tokenize import count_tokens
 
-    return max(count_tokens(line + "\n\n") for line in PLUGIN_CALLBACK_GUIDANCE.values())
+    lines = list(PLUGIN_CALLBACK_GUIDANCE.values()) + list(PLUGIN_CALLBACK_GUIDANCE_SPEECH_ONLY.values())
+    return max(count_tokens(line + "\n\n") for line in lines)
 
 
-def _plugin_callback_guidance(callbacks: list, lang: str) -> str:
+def _plugin_callback_guidance(callbacks: list, lang: str, *, speech_only: bool = False) -> str:
     if any(cb.get("source_kind") == "plugin" for cb in callbacks):
-        return _loc(PLUGIN_CALLBACK_GUIDANCE, lang) + "\n\n"
+        table = PLUGIN_CALLBACK_GUIDANCE_SPEECH_ONLY if speech_only else PLUGIN_CALLBACK_GUIDANCE
+        return _loc(table, lang) + "\n\n"
     return ""
 
 
@@ -517,12 +520,11 @@ def _build_callback_instruction(
             # the joined output is clean.
             parts.append(header.rstrip())
     rendered = "\n\n".join(parts)
-    # On a speech-only turn, the guidance "合适的台词可以照说" would contradict
-    # the speech-only header "别照念原文" — drop the generic guidance here and
-    # let the speech-only header be the only wording (plugin pushes declared
-    # speech_only are retold in her own words, per docs/plugins/push-message).
-    if include_plugin_guidance and not speech_only:
-        rendered = _plugin_callback_guidance(callbacks, lang) + rendered
+    # On a speech-only turn use the speech-only guidance (own voice; backstage
+    # notes stay background-only) — the generic guidance's "合适的台词可以照说"
+    # would contradict the speech-only header's "别照念原文".
+    if include_plugin_guidance:
+        rendered = _plugin_callback_guidance(callbacks, lang, speech_only=speech_only) + rendered
     # Total input budget: many callbacks accumulating must not blow up the turn.
     from utils.tokenize import count_tokens, truncate_to_tokens
     from config import AGENT_CALLBACK_TOTAL_MAX_TOKENS

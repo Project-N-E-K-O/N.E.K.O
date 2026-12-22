@@ -537,6 +537,21 @@ PLUGIN_CALLBACK_GUIDANCE = {
     'pt': '======[Aviso do sistema] Traga para a conversa a situação apresentada pelo plugin. Você pode usar as falas que combinam com a personagem do jeito que foram escritas. Use as notas de bastidores para entender a cena e fale diretamente como a personagem.======',
 }
 
+# Same guidance for speech-only turns: keep "backstage notes are for
+# understanding only and are not said out loud" (the generic guidance above
+# has it), but drop "say suitable lines as written" — a speech-only push is
+# retold in her own words (see SYSTEM_NOTIFICATION_PLUGIN_SPEECH_ONLY_ACTIVE).
+PLUGIN_CALLBACK_GUIDANCE_SPEECH_ONLY = {
+    'zh': '======[系统通知] 把插件提供的情境接进对话。用角色自己的口吻自然地讲出来，别照念原文；后台备注只用来理解情境，不要说出去，开口直接说角色的对白。======',
+    'zh-TW': '======[系統通知] 把外掛提供的情境接進對話。用角色自己的口吻自然地講出來，別照念原文；幕後備註只用來理解情境，不要說出去，開口直接說角色的對白。======',
+    'en': '======[System Notice] Bring the situation from the plugin into the conversation. Say it naturally in your own voice, not read out word for word; use backstage notes only to understand the scene, do not say them aloud, and speak directly as the character.======',
+    'ja': '======[システム通知] プラグインが示した場面を会話に取り入れてください。原文を読み上げず、自分の口調で自然に伝えてください。裏方の注記は場面を理解するために使い、口に出さず、会話では役になりきって台詞を話してください。======',
+    'ko': '======[시스템 알림] 플러그인이 제공한 상황을 대화에 자연스럽게 이어 가세요. 원문을 읽지 말고 자신의 말투로 자연스럽게 전하세요. 비공개 메모는 상황을 이해하는 데만 쓰고 말로 하지 마세요. 상대에게는 캐릭터로서 직접 말하세요.======',
+    'ru': '======[Системное уведомление] Вплетите ситуацию от плагина в разговор. Говорите своим голосом, не зачитывайте текст; служебные заметки — только чтобы понять сцену, не произносите их, говорите от лица персонажа.======',
+    'es': '======[Aviso del sistema] Integra en la conversación la situación que ofrece el complemento. Dilo con tu propia voz, sin leer el texto tal cual; las notas internas son solo para entender la escena, no las digas, y habla como el personaje.======',
+    'pt': '======[Aviso do sistema] Traga para a conversa a situação apresentada pelo plugin. Fale com a sua própria voz, sem ler o texto literalmente; as notas de bastidores são só para entender a cena, não as diga, e fale como a personagem.======',
+}
+
 # -- Backward-compatible aliases --
 # Old names kept so references to them keep resolving. New code uses the
 # TASK_/EVENT_ prefixes above to expose origin explicitly. No code or test in
