@@ -11361,6 +11361,33 @@ def test_repair_unordered_written_receipts_adopts_its_own_staged_version(tmp_pat
     assert store.has_staged_public_archive(receipt_id) is True
 
 
+def test_cleanup_keeps_the_pointer_of_a_confirmation_nothing_can_verify(tmp_path):
+    """With the pointer still present, cleanup must not delete the receipt before reaching the keep branch."""
+
+    store, session, receipt = _unverifiable_confirmation(tmp_path, "pointer")
+
+    store.cleanup_receipts(set())
+
+    orphan = store.root / f"orphaned-{receipt['receipt_id']}.json"
+    assert orphan.is_file()
+    assert store.load(receipt["receipt_id"]) is None
+    pointer = store._read(store._session_path(session.session_id))
+    assert pointer["receipt_id"] == receipt["receipt_id"]
+
+
+def test_forgetting_a_story_removes_its_set_aside_confirmations(tmp_path):
+    """The orphan record keeps the story id and character name, so explicit deletion must take it along."""
+
+    store, session, receipt = _unverifiable_confirmation(tmp_path, "forget")
+    store.delete_session_receipts(session.session_id, session=session)
+    orphan = store.root / f"orphaned-{receipt['receipt_id']}.json"
+    assert orphan.is_file()
+
+    store.delete_receipts(story_id=session.story_package_id, character_id="character_orphan_forget")
+
+    assert not orphan.exists()
+
+
 def test_repair_unordered_written_receipts_propagates_staged_io_errors_in_strict_mode(tmp_path, monkeypatch):
     """A staged copy that is unreadable right now must not be reported as one that is damaged."""
 

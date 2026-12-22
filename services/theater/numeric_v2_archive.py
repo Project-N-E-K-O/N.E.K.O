@@ -29,6 +29,8 @@ _RECEIPT_LOCKS: WeakValueDictionary[str, threading.Lock] = WeakValueDictionary()
 _RECEIPT_LOCKS_GUARD = threading.Lock()
 PUBLIC_ARCHIVES_PER_STORY_CHARACTER = 5
 _RECEIPT_ID_RE = re.compile(r"^theater_end_[0-9a-f]{40}$")
+# Set-aside save confirmations: monthly scans ignore them, explicit deletion still owns them.
+_ORPHANED_RECEIPT_PREFIX = "orphaned-"
 # Public cold archives that fail schema checks are moved here at startup. It is
 # never trimmed; explicit character deletes, story forgets and package deletes
 # erase the quarantined files that belong to their scope.
@@ -1656,7 +1658,7 @@ class NumericV2ArchiveStore:
         staged-copy cleanup: it is an audit record for a later manual recovery, not a live receipt.
         """
 
-        target = path.with_name(f"orphaned-{path.name}")
+        target = path.with_name(f"{_ORPHANED_RECEIPT_PREFIX}{path.name}")
         try:
             os.replace(path, target)
         except OSError:
@@ -2717,6 +2719,31 @@ class NumericV2ArchiveStore:
                 pass
         return removed
 
+    def _orphaned_receipt_paths(self, *, raise_on_io_error: bool = False) -> list[Path]:
+        """Set-aside save confirmations, which still belong to their story and character.
+
+        They must never re-enter pointer recovery or staged cleanup, so they are not part of the
+        active receipt scans; explicit deletion ("forget this story", deleting a character) does own
+        their story id, character name and performance record, so it takes them along.
+        """
+
+        if not self.root.is_dir():
+            return []
+        if raise_on_io_error:
+            try:
+                with os.scandir(self.root) as entries:
+                    names = [
+                        entry.name
+                        for entry in entries
+                        if entry.is_file()
+                        and entry.name.startswith(_ORPHANED_RECEIPT_PREFIX)
+                        and entry.name.endswith(".json")
+                    ]
+            except OSError as exc:
+                raise NumericV2ArchiveError("numeric_end_receipt_read_failed") from exc
+            return sorted(self.root / name for name in names)
+        return sorted(self.root.glob(f"{_ORPHANED_RECEIPT_PREFIX}*.json"))
+
     def receipt_paths_for_scope(
         self,
         *,
@@ -2733,7 +2760,11 @@ class NumericV2ArchiveStore:
         if not self.root.is_dir():
             return []
         paths: set[Path] = set()
-        for path in self._receipt_scan_paths(raise_on_io_error=raise_on_io_error):
+        candidates = [
+            *self._receipt_scan_paths(raise_on_io_error=raise_on_io_error),
+            *self._orphaned_receipt_paths(raise_on_io_error=raise_on_io_error),
+        ]
+        for path in candidates:
             try:
                 receipt = self._read(path)
             except NumericV2ArchiveError:
@@ -2942,6 +2973,19 @@ class NumericV2ArchiveStore:
                 # memory was confirmed, so the pointer and it both survive the cleanup.
                 kept_receipt_ids.add(receipt_id)
                 continue
+            if self._holds_unverifiable_confirmation(receipt or {}):
+                # The pointer still claims this Session, but neither a staged copy nor a cold
+                # archive exists: the receipt is the last record of the confirmed save. Keep the
+                # pointer too and set the record aside, exactly like the pointer-less branch below.
+                if receipt is not None and self._orphan_confirmation_receipt(
+                    self._receipt_path(receipt_id)
+                ):
+                    logger.warning(
+                        "Numeric v2 启动清理保留了带指针的无法核验保存确认: %s",
+                        receipt_id,
+                    )
+                    kept_receipt_ids.add(receipt_id)
+                    continue
             try:
                 pointer_path.unlink()
                 pointers_removed += 1
