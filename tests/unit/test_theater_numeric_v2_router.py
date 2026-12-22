@@ -14045,3 +14045,201 @@ def test_archive_retry_refuses_to_publish_a_recovery_blocked_story(tmp_path, mon
     # Refused, not answered as written: the receipt and its staged copy stay for recovery.
     assert store.has_staged_public_archive(receipt_id)
     assert store._read(store._public_archive_path(payload["session_id"])) is None
+
+
+def _prepare_pending_delete_transaction(tmp_path, story_id):
+    """Leave a prepared delete transaction on disk, as a restart after an interrupted delete does."""
+
+    from services.theater import numeric_v2_maintenance as maintenance
+
+    transaction = tmp_path / "theater" / "numeric_v2" / "delete_transactions" / "tx_pending_delete"
+    transaction.mkdir(parents=True, exist_ok=True)
+    (transaction / "manifest.json").write_text(
+        json.dumps(
+            {
+                "schema": maintenance.DELETE_TRANSACTION_SCHEMA,
+                "story_id": story_id,
+                "state": "prepared",
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_written_retry_refuses_a_delete_still_prepared_on_disk(tmp_path, monkeypatch):
+    """The first written retry after a restart must see a pending delete without a recovery pass."""  # noqa: DOCSTRING_CJK
+
+    from services.theater import numeric_v2_maintenance
+
+    monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {})
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    original_commit = NumericV2ArchiveStore.commit_staged_public_archive
+    fail_commit = {"value": True}
+
+    def flaky_commit(self, receipt, **kwargs):
+        if fail_commit["value"]:
+            raise PermissionError("cold archive storage is busy")
+        return original_commit(self, receipt, **kwargs)
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    monkeypatch.setattr(NumericV2ArchiveStore, "commit_staged_public_archive", flaky_commit)
+    with _client(tmp_path, monkeypatch) as client:
+        payload = _ended_archive_payload(client)
+        first = client.post("/api/theater-numeric/session/archive", json=payload)
+        assert first.status_code == 502, first.text
+        receipt_id = payload["end_receipt_id"]
+        assert store.has_pending_public_archive(store.load(receipt_id))
+        # Simulate a restart: nothing was recovered into memory yet, while the interrupted delete of
+        # this story is still prepared on disk.
+        numeric_v2_maintenance._RECOVERY_BLOCKED_STORIES.clear()
+        _prepare_pending_delete_transaction(tmp_path, payload["story_id"])
+        fail_commit["value"] = False
+        retried = client.post("/api/theater-numeric/session/archive", json=payload)
+
+        assert retried.status_code == 422, retried.text
+        assert retried.json()["reason"] == "numeric_story_recovery_pending"
+        assert store.has_staged_public_archive(receipt_id)
+        assert store._read(store._public_archive_path(payload["session_id"])) is None
+        # A transaction that is only waiting for its directory cleanup no longer blocks the publish.
+        manifest_path = (
+            tmp_path / "theater" / "numeric_v2" / "delete_transactions"
+            / "tx_pending_delete" / "manifest.json"
+        )
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["state"] = "rolled_back"
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+        published = client.post("/api/theater-numeric/session/archive", json=payload)
+
+    assert published.status_code == 200, published.text
+    assert published.json()["status"] == "already_written"
+    assert store.has_staged_public_archive(receipt_id) is False
+
+
+def test_recovery_barrier_treats_an_unsettled_transaction_state_as_pending(tmp_path):
+    """Only a settled delete transaction may let a later publish of that story through."""  # noqa: DOCSTRING_CJK
+
+    from services.theater import numeric_v2_maintenance as maintenance
+
+    (tmp_path / "theater").mkdir()
+    _prepare_pending_delete_transaction(tmp_path, "story_unknown_state")
+    manifest_path = (
+        tmp_path / "theater" / "numeric_v2" / "delete_transactions"
+        / "tx_pending_delete" / "manifest.json"
+    )
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["state"] = "prepared-but-unsettled"
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+
+    root = tmp_path / "theater"
+    assert maintenance.numeric_v2_story_recovery_pending(root, "story_unknown_state")
+    assert not maintenance.numeric_v2_story_recovery_pending(root, "another_story")
+
+
+def test_written_retry_rechecks_recovery_state_under_the_publish_locks(tmp_path, monkeypatch):
+    """A delete prepared while the retry waits for the locks must still stop the publish."""  # noqa: DOCSTRING_CJK
+
+    from services.theater import numeric_v2_maintenance
+
+    monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {})
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    original_commit = NumericV2ArchiveStore.commit_staged_public_archive
+    fail_commit = {"value": True}
+
+    def flaky_commit(self, receipt, **kwargs):
+        if fail_commit["value"]:
+            raise PermissionError("cold archive storage is busy")
+        return original_commit(self, receipt, **kwargs)
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    def block_while_waiting(self, receipt):
+        # The first read happens before the locks are taken, so preparing the delete here models one
+        # that started after the barrier was already consulted once.
+        _prepare_pending_delete_transaction(tmp_path, str(receipt.get("story_id") or ""))
+        return True
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    monkeypatch.setattr(NumericV2ArchiveStore, "commit_staged_public_archive", flaky_commit)
+    with _client(tmp_path, monkeypatch) as client:
+        payload = _ended_archive_payload(client)
+        first = client.post("/api/theater-numeric/session/archive", json=payload)
+        assert first.status_code == 502, first.text
+        receipt_id = payload["end_receipt_id"]
+        assert store.has_pending_public_archive(store.load(receipt_id))
+        monkeypatch.setattr(NumericV2ArchiveStore, "has_pending_public_archive", block_while_waiting)
+        fail_commit["value"] = False
+        retried = client.post("/api/theater-numeric/session/archive", json=payload)
+
+    assert retried.status_code == 422, retried.text
+    assert retried.json()["reason"] == "numeric_story_recovery_pending"
+    assert store.has_staged_public_archive(receipt_id)
+    assert store._read(store._public_archive_path(payload["session_id"])) is None
+
+
+def test_failed_delete_rollback_registers_the_story_for_the_process(tmp_path, monkeypatch):
+    """A rollback this process cannot finish must block the story before the lock is released."""  # noqa: DOCSTRING_CJK
+
+    from services.theater import numeric_v2_maintenance
+    from services.theater.numeric_v2_store import NumericV2StoreError
+
+    monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {})
+    root = tmp_path / "theater"
+    transaction_dir = root / "numeric_v2" / "delete_transactions" / "tx_rollback_failed"
+    transaction_dir.mkdir(parents=True)
+    manifest = {
+        "story_id": "story_delete_rollback",
+        "quarantined_archive_files": [],
+        "quarantined_session_files": [],
+    }
+
+    def fail_restore(*args, **kwargs):
+        raise OSError("rollback storage is busy")
+
+    def fail_delete(*args, **kwargs):
+        raise OSError("session storage is busy")
+
+    monkeypatch.setattr(
+        numeric_v2_maintenance,
+        "_prepare_delete_transaction",
+        lambda *args, **kwargs: (transaction_dir, transaction_dir / "manifest.json", manifest),
+    )
+    monkeypatch.setattr(numeric_v2_maintenance, "_delete_numeric_v2_sessions_unlocked", fail_delete)
+    monkeypatch.setattr(numeric_v2_maintenance, "_restore_delete_transaction", fail_restore)
+    with pytest.raises(NumericV2StoreError) as excinfo:
+        numeric_v2_maintenance._delete_story_files(
+            root, SimpleNamespace(), "story_delete_rollback",
+        )
+
+    assert "numeric_story_delete_rollback_failed" in str(excinfo.value)
+    # The transaction directory is settled right after the failure, so nothing on disk remembers the
+    # story; the in-memory barrier is what keeps a later publish of its cold archive closed.
+    assert numeric_v2_maintenance.numeric_v2_story_recovery_pending(root, "story_delete_rollback")
+    assert not numeric_v2_maintenance.numeric_v2_story_recovery_pending(root, "another_story")
+
+    # The once-per-root maintenance pass runs later in the same process; its recovery result must
+    # merge with (not replace) a block that already failed here.
+    (root / "numeric_v2" / "packages").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(
+        numeric_v2_maintenance, "recover_numeric_v2_delete_transactions", lambda theater_root: set(),
+    )
+    numeric_v2_maintenance._MAINTAINED_ROOTS.discard(str(root.resolve()))
+    numeric_v2_maintenance.maintain_numeric_v2_storage_once(
+        root, NumericV2PackageRegistry(root / "numeric_v2" / "packages"),
+        character_ids_by_name={},
+    )
+    assert numeric_v2_maintenance.numeric_v2_story_recovery_pending(root, "story_delete_rollback")

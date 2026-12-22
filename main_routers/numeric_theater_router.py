@@ -2843,6 +2843,8 @@ async def archive_numeric_session(request: Request):
                 # story entry point refuses a story whose interrupted delete could not be rolled back
                 # (``_assert_story_recovered``). The retry must not become the one route that writes it
                 # back, so answer like those routes and keep the receipt and staged copy for recovery.
+                # The barrier also reads a delete transaction still prepared on disk, so the first
+                # retry after a restart sees it even before this process ran its recovery pass.
                 if numeric_v2_story_recovery_pending(
                     _numeric_root(config_manager), str(receipt.get("story_id") or ""),
                 ):
@@ -2871,6 +2873,12 @@ async def archive_numeric_session(request: Request):
                                     return _error("numeric_theater_memory_forget_pending", 409)
                                 if receipt.get("status") != "written":
                                     return _error("numeric_archive_state_changed", 409)
+                                # A delete prepared or failed while this request waited must not
+                                # hand the publish through: re-read the barrier under the locks.
+                                if numeric_v2_story_recovery_pending(
+                                    _numeric_root(config_manager), str(receipt.get("story_id") or ""),
+                                ):
+                                    raise NumericV2PackageError("numeric_story_recovery_pending")
                                 # A written receipt's summary is already durable, but publishing its
                                 # staged cold archive is a new disclosure of that character's
                                 # performance. Re-check the receipt character's admission just like

@@ -267,10 +267,32 @@ def _read_story_session_slots_or_quarantine(index_path: Path) -> dict[str, dict[
 
 
 def numeric_v2_story_recovery_pending(theater_root: Path, story_id: str) -> bool:
-    """True while this process could not roll back an interrupted delete of ``story_id``."""
+    """True while an interrupted delete of ``story_id`` still lacks a completed rollback."""
 
-    key = str(Path(theater_root).resolve())
-    return str(story_id or "").strip() in _RECOVERY_BLOCKED_STORIES.get(key, frozenset())
+    story_id = str(story_id or "").strip()
+    if not story_id:
+        return False
+    root = Path(theater_root)
+    if story_id in _RECOVERY_BLOCKED_STORIES.get(str(root.resolve()), frozenset()):
+        return True
+    # The set above is filled once per process, so a delete prepared before this process started, or
+    # one whose rollback failed after that pass, is still on disk in its prepared transaction. Reading
+    # it here keeps the answer true without replaying the whole cold-start audit on a save retry.
+    transactions = root / "numeric_v2" / "delete_transactions"
+    if not transactions.is_dir():
+        return False
+    for manifest_path in transactions.glob("*/manifest.json"):
+        try:
+            payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            continue
+        if not isinstance(payload, dict) or payload.get("schema") != DELETE_TRANSACTION_SCHEMA:
+            continue
+        if payload.get("state") in _SETTLED_DELETE_TRANSACTION_STATES:
+            continue
+        if str(payload.get("story_id") or "").strip() == story_id:
+            return True
+    return False
 
 
 def recover_numeric_v2_delete_transactions(theater_root: Path) -> set[str]:
@@ -686,6 +708,10 @@ def _delete_story_files(theater_root: Path, registry: NumericV2PackageRegistry, 
         try:
             _restore_delete_transaction(transaction_dir, manifest, theater_root)
         except Exception as rollback_exc:
+            # This process can no longer restore the story, and the transaction directory is about
+            # to be settled: register the story before the delete lock is released so that every
+            # later publish in this process still fails closed.
+            _register_recovery_blocked(theater_root, story_id)
             raise NumericV2StoreError("numeric_story_delete_rollback_failed") from rollback_exc
         # rmtree may silently leave the manifest behind (e.g. a Windows share
         # violation); settle it first so startup recovery never replays it.
@@ -699,6 +725,16 @@ def _delete_story_files(theater_root: Path, registry: NumericV2PackageRegistry, 
     _supersede_pending_delete_transactions(theater_root, story_id, transaction_dir)
     shutil.rmtree(transaction_dir, ignore_errors=True)
     return len(deleted)
+
+
+def _register_recovery_blocked(theater_root: Path, story_id: str) -> None:
+    """Add one story to this process's recovery barrier; callers hold the story's delete lock."""
+
+    story_id = str(story_id or "").strip()
+    if not story_id:
+        return
+    key = str(Path(theater_root).resolve())
+    _RECOVERY_BLOCKED_STORIES[key] = _RECOVERY_BLOCKED_STORIES.get(key, frozenset()) | {story_id}
 
 
 def _quarantine_session(path: Path, quarantine_root: Path, reason: str) -> None:
@@ -924,7 +960,10 @@ def maintain_numeric_v2_storage_once(
             if assert_writable is not None:
                 assert_writable()
             blocked_stories = frozenset(recover_numeric_v2_delete_transactions(theater_root))
-            _RECOVERY_BLOCKED_STORIES[key] = blocked_stories
+            # A rollback that already failed in this process is only recorded in memory; keep it.
+            _RECOVERY_BLOCKED_STORIES[key] = (
+                blocked_stories | _RECOVERY_BLOCKED_STORIES.get(key, frozenset())
+            )
             # Finish character purges a previous process committed but could not
             # complete, before the audit rebuilds the session index without them.
             purge_result = recover_character_purge_intents(
