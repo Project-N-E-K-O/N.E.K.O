@@ -1215,6 +1215,30 @@ def test_an_ending_in_hiragana_is_not_taken_for_a_name(description, kind, names,
     assert _settled(description, kind, names) == asked
 
 
+@pytest.mark.parametrize(
+    ("description", "dms", "tasks", "asked"),
+    [
+        ("佐藤ともみのDM", ("田中ともみ",), ("もみ",), None),
+        ("佐藤ともみのDM", ("田中ともみ", "もみ"), (), None),
+        ("佐藤ともみのDM", ("ともみ", "Alex"), ("もみ",), None),
+        ("佐藤ともみのDM", ("佐藤ともみ", "田中ともみ"), ("もみ",), "佐藤ともみ"),
+        ("佐藤ともみのDM", ("佐藤ともみ", "もみ"), (), "佐藤ともみ"),
+        ("LanとさくらのDM", ("さくら", "田中ともみ"), ("もみ",), "さくら"),
+    ],
+)
+def test_two_readings_of_a_name_never_lead_to_someone_else(description, dms, tasks, asked):
+    from types import SimpleNamespace
+
+    def candidate(kind: str, name: str) -> Any:
+        title, chat, platform = (name, "", "") if kind == "task" else ("", name, "telegram")
+        card = SimpleNamespace(name="", title=title, duty="", summary="", project="", lanlan_name="Lan", last_active_at=1.0)
+        return main_ask.Candidate(session=card, kind=kind, platform=platform, chat=chat, lately=())
+
+    pool = [candidate("dm", name) for name in dms] + [candidate("task", name) for name in tasks]
+    chosen = main_ask.settle(main_ask.rank(description, pool))
+    assert (None if chosen is None else chosen.chat or chosen.session.title) == asked
+
+
 @pytest.mark.parametrize("title", ["さん", "ちゃん", "くん", "さま"])
 @pytest.mark.parametrize("wanted", ["田中", "サクラ", "Bob", "ひまり"])
 @pytest.mark.parametrize("other", ["鈴木", "モモ", "Alice", "ゆきお"])
