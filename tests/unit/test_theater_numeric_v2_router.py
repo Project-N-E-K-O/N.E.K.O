@@ -11143,3 +11143,134 @@ def test_restart_keeps_a_confirmed_staged_copy_whose_version_cannot_be_ordered(t
         assert store.has_staged_public_archive(corrupt["receipt_id"]) is True
         # The replaced Session's own pointer receipt still has no consumers.
         assert store.load(own["receipt_id"]) is None
+
+
+def _write_unordered_receipt(
+    store,
+    *,
+    session_id,
+    story_id,
+    character_id,
+    receipt_seed,
+    catgirl_name="小禾",
+    opening_performed_at="2026-12-20T10:00:00+00:00",
+    staged_revision=3,
+):
+    """A written receipt whose version fields are corrupted, plus the matching staged copy."""
+
+    receipt_id = "theater_end_" + hashlib.sha1(receipt_seed.encode()).hexdigest()
+    store._write(store._receipt_path(receipt_id), {
+        "schema": "neko.theater.numeric.v2.receipt",
+        "receipt_id": receipt_id,
+        "session_id": session_id,
+        "story_id": story_id,
+        "character_id": character_id,
+        "catgirl_name": catgirl_name,
+        "revision": "?",
+        "archive_through_revision": "?",
+        "status": "written",
+        "opening_performed_at": opening_performed_at,
+    })
+    store._write(store._staged_archive_path(receipt_id), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": story_id,
+        "session_id": session_id,
+        "story_title": "合同剧本",
+        "character_id": character_id,
+        "catgirl_name": catgirl_name,
+        "player_name": "你",
+        "revision": staged_revision,
+        "episode_status": "paused",
+        "ending": {},
+        "opening": {"performed_at": opening_performed_at, "performance": "", "parts": []},
+        "turns": [],
+    })
+    return receipt_id
+
+
+def test_repair_unordered_written_receipts_adopts_its_own_staged_version(tmp_path):
+    """The lost version of a confirmed receipt is rebuilt from its own staged copy, not guessed."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    receipt_id = _write_unordered_receipt(
+        store,
+        session_id="repair_source",
+        story_id="story_repair",
+        character_id="char_repair",
+        receipt_seed="repair-own",
+    )
+
+    repaired, unrepairable = store.repair_unordered_written_receipts("repair_source")
+
+    assert [item["receipt_id"] for item in repaired] == [receipt_id]
+    assert unrepairable == []
+    stored = store.load(receipt_id)
+    assert stored["revision"] == 3
+    assert stored["archive_through_revision"] == 3
+    assert stored["status"] == "written"
+    # Keeping the staged copy alive is now a recovery path rather than leftover storage.
+    assert store.has_staged_public_archive(receipt_id) is True
+
+
+def test_repair_unordered_written_receipts_ignores_another_performances_staged_copy(tmp_path):
+    """A staged copy of another story must not donate its version to this receipt."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    receipt_id = _write_unordered_receipt(
+        store,
+        session_id="repair_foreign",
+        story_id="story_repair",
+        character_id="char_repair",
+        receipt_seed="repair-foreign",
+    )
+    staged = store._read(store._staged_archive_path(receipt_id))
+    staged["story_id"] = "story_elsewhere"
+    store._write(store._staged_archive_path(receipt_id), staged)
+
+    repaired, unrepairable = store.repair_unordered_written_receipts("repair_foreign")
+
+    assert repaired == []
+    assert unrepairable == [receipt_id]
+    stored = store.load(receipt_id)
+    assert stored["revision"] == "?"
+    assert stored["archive_through_revision"] == "?"
+    assert store.has_staged_public_archive(receipt_id) is True
+
+
+def test_restart_publishes_a_receipt_whose_version_was_rebuilt_from_its_staged_copy(tmp_path, monkeypatch):
+    """A repairable pending copy is published by the restart instead of being kept forever."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    scope = {"story_id": "numeric_v2_contract", "session_id": "repair_restart_source"}
+    with _client(tmp_path, monkeypatch) as client:
+        assert client.post("/api/theater-numeric/session/start", json=scope).status_code == 200
+        ended = client.post("/api/theater-numeric/session/end", json={
+            **scope, "base_revision": 0, "base_lifecycle_revision": 0,
+        })
+        assert ended.status_code == 200, ended.text
+        own = store.load(ended.json()["end_receipt_id"])
+        assert own is not None
+        corrupt_id = _write_unordered_receipt(
+            store,
+            session_id=scope["session_id"],
+            story_id=scope["story_id"],
+            character_id=str(own["character_id"]),
+            receipt_seed="repair-restart",
+            catgirl_name=str(own["catgirl_name"]),
+            opening_performed_at=str(own["opening_performed_at"]),
+            staged_revision=int(own["revision"]),
+        )
+
+        restarted = client.post("/api/theater-numeric/session/start", json={
+            "story_id": scope["story_id"],
+            "session_id": "repair_restart_target",
+            "replace_existing": True,
+        })
+
+        assert restarted.status_code == 200, restarted.text
+        public = store._read(store._public_archive_path(scope["session_id"]))
+        assert public is not None
+        # The rebuilt boundary is what gets published, so the confirmed version becomes durable.
+        assert public["revision"] == int(own["revision"])
+        assert public["confirmed_revision"] == int(own["revision"])
+        assert store.has_staged_public_archive(corrupt_id) is False

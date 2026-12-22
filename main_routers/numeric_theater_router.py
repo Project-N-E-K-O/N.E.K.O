@@ -1534,6 +1534,36 @@ async def _start_numeric_session(request: Request):
             await _assert_numeric_writable(config_manager, "sessions")
             if existing is not None:
                 archive_store = _archive_store(config_manager)
+                # A written receipt whose version fields were corrupted can never be ordered, so
+                # keeping its staged copy alive would leave the confirmed version unpublished for
+                # good. Rebuild the number from that same staged copy first: it is the projection of
+                # the same version and is accepted only for this Session's story, character and
+                # opening. Receipts whose staged copy cannot prove the boundary stay untouched.
+                try:
+                    repaired, unrepairable = await asyncio.to_thread(
+                        archive_store.repair_unordered_written_receipts,
+                        existing.session.session_id,
+                        session=existing.session,
+                        raise_on_io_error=True,
+                    )
+                except (NumericV2ArchiveError, OSError) as exc:
+                    logger.warning(
+                        "Numeric v2 重新开始前重建回执版本字段失败: %s",
+                        existing.session.session_id,
+                        exc_info=True,
+                    )
+                    return _error(_archive_scan_reason(exc), 503)
+                if repaired:
+                    logger.warning(
+                        "Numeric v2 重新开始前按暂存副本重建了 %d 条回执的版本字段: %s",
+                        len(repaired),
+                        existing.session.session_id,
+                    )
+                if unrepairable:
+                    logger.warning(
+                        "Numeric v2 重新开始遇到版本字段无法重建的回执: %s",
+                        ", ".join(unrepairable),
+                    )
                 previous_receipt = await archive_store.aload_for_session(
                     existing.session.session_id
                 )

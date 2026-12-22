@@ -1591,6 +1591,96 @@ class NumericV2ArchiveStore:
             # An unreadable intent still means a forget was started; never publish past it.
             return True
 
+    def repair_unordered_written_receipts(
+        self,
+        session_id: str,
+        *,
+        session: Any | None = None,
+        raise_on_io_error: bool = False,
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        """Rebuild the version fields of written receipts from their own staged copy.
+
+        A receipt whose ``revision``/``archive_through_revision`` was corrupted can never enter the
+        publishing order, so keeping its staged copy alive is not recovery on its own. The staged
+        copy is a projection of the same confirmed version and carries the Session's revision at
+        staging time, and it is accepted only when it describes this receipt's own Session, story,
+        character and opening, so adopting its number restores the lost boundary instead of guessing.
+
+        Returns the repaired receipts and the ids that stayed unordered: their staged copy is gone,
+        unreadable, or belongs to another performance, and only a manual repair can resolve those.
+        """  # noqa: DOCSTRING_CJK
+
+        normalized_session_id = str(session_id or "").strip()
+        if not normalized_session_id or not self.root.is_dir():
+            return [], []
+        repaired: list[dict[str, Any]] = []
+        unrepairable: list[str] = []
+        for path in self._receipt_scan_paths(raise_on_io_error=raise_on_io_error):
+            try:
+                receipt = self._read(path)
+            except NumericV2ArchiveError as exc:
+                if raise_on_io_error and isinstance(exc.__cause__, OSError):
+                    raise
+                continue
+            if (
+                receipt is None
+                or str(receipt.get("session_id") or "") != normalized_session_id
+                or str(receipt.get("status") or "") != "written"
+                or (session is not None and not self._same_receipt_owner(receipt, session, normalized_session_id))
+            ):
+                continue
+            through_revision = receipt.get(
+                "archive_through_revision",
+                receipt.get("revision"),
+            )
+            if isinstance(through_revision, int) and not isinstance(through_revision, bool):
+                continue
+            receipt_id = str(receipt.get("receipt_id") or "")
+            if not receipt_id:
+                continue
+            try:
+                staged = self._read(self._staged_archive_path(receipt_id))
+            except NumericV2ArchiveError:
+                staged = None
+            staged_revision = (staged or {}).get("revision")
+            if (
+                not isinstance(staged, Mapping)
+                or not isinstance(staged_revision, int)
+                or isinstance(staged_revision, bool)
+                or staged_revision < 0
+                or str(staged.get("session_id") or "") != normalized_session_id
+                or str(staged.get("story_id") or "") != str(receipt.get("story_id") or "")
+                or not self._matches_character(
+                    receipt,
+                    str(staged.get("character_id") or ""),
+                    str(staged.get("catgirl_name") or ""),
+                )
+                or not self._same_performance(
+                    receipt,
+                    str(
+                        (staged.get("opening") or {}).get("performed_at")
+                        if isinstance(staged.get("opening"), Mapping)
+                        else ""
+                    ),
+                )
+            ):
+                # Guessing a boundary from another performance's copy would publish turns this
+                # receipt never confirmed; keep it unordered and let a manual repair decide.
+                if receipt_id not in unrepairable:
+                    unrepairable.append(receipt_id)
+                continue
+            repaired_receipt = dict(receipt)
+            repaired_receipt["revision"] = int(staged_revision)
+            repaired_receipt["archive_through_revision"] = int(staged_revision)
+            self._write(self._receipt_path(receipt_id), repaired_receipt)
+            logger.warning(
+                "Numeric v2 按暂存副本重建了回执版本字段: %s -> %s",
+                receipt_id,
+                int(staged_revision),
+            )
+            repaired.append(repaired_receipt)
+        return repaired, unrepairable
+
     def list_unpublished_written_receipts(
         self,
         session_id: str,
