@@ -367,7 +367,7 @@ function isModelManagerSaveContextCurrent(context, currentState = {}) {
         && snapshotsEqual(context.settingsSnapshot, currentSnapshot);
 }
 
-// 仅当本页确实保存过配置时，才触发主界面重载（避免退出就把主界面模型/位置”复位”）
+// 仅当本页确实保存过配置时，才向角色卡标记保存成功。主页刷新还可来自回执丢失后核对过的绑定。
 Object.assign(window, {
     _modelManagerHasSaved: false,
     _modelManagerReloadCharacterName: '',

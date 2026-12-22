@@ -1835,9 +1835,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     window.stageModelManagerPNGTuberPlacement = stageModelManagerPNGTuberPlacement;
 
-    async function saveModelToCharacter(modelName, itemId, { characterName, isCurrentPreview }) {
+    async function saveModelToCharacter(modelName, itemId, { characterName, positionPath, isCurrentPreview }) {
         const savingModelType = currentModelType;
         let effectiveLive3dSubType = currentLive3dSubType || '';
+        let reloadTarget;
 
         function decodeMaybeUrlComponent(value) {
             if (typeof value !== 'string') return value;
@@ -2080,6 +2081,11 @@ document.addEventListener('DOMContentLoaded', async () => {
             const saveMmdSettings = savingModelType === 'live3d' && effectiveLive3dSubType === 'mmd';
             // 模型与光照分别提交。各自发送时记录对应控件，不用回执到达时的值覆盖。
             const submittedSettings = savingModelType === 'live3d' ? captureSettingsSnapshot() : null;
+            // 回执丢失后只核对本次提交的模型，不能再读取可能已经切换的预览。
+            reloadTarget = {
+                characterName, modelType: savingModelType, subType: effectiveLive3dSubType,
+                path: positionPath || modelData.vrm || modelData.mmd || modelData.pngtuber?.idle_image
+            };
             console.log('[Live2D Save] Sending request to server...');
             const modelResult = await RequestHelper.fetchJson(
                 `/api/characters/catgirl/l2d/${encodeURIComponent(characterName)}`,
@@ -2224,7 +2230,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         } catch (error) {
             if (error?.writeUnconfirmed) {
                 const message = t('live2d.modelSaveUnconfirmed', '无法确认模型绑定结果，请核对后再试。');
-                return createModelSaveResult('unconfirmed', message, { error });
+                return createModelSaveResult('unconfirmed', message, { error, reloadTarget });
             }
             console.error('保存模型设置失败:', error);
             const errorMessage = t('live2d.saveFailed', `保存失败: ${error.message}`, { error: error.message });
@@ -6621,13 +6627,39 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     let savingInProgress = false;
-    let needsReloadCharacterLookup = false;
+    let pendingModelReload = null;
 
-    function recordModelManagerSave(characterName) {
+    function recordModelManagerSave(characterName, positionPath) {
         window._modelManagerHasSaved = true;
-        // 本次只确认了位置时，正常退出仍要重查角色，直接关窗则保留上一次已确认的通知。
-        needsReloadCharacterLookup = !characterName?.trim();
-        if (!needsReloadCharacterLookup) window._modelManagerReloadCharacterName = characterName;
+        if (characterName?.trim()) {
+            window._modelManagerReloadCharacterName = characterName;
+            pendingModelReload = null;
+        } else if (!window._modelManagerReloadCharacterName) {
+            // 仅位置成功时保留已有通知目标。首次保存没有目标，退出时再按路径核对。
+            pendingModelReload = { modelType: 'live2d', path: positionPath };
+        }
+    }
+
+    async function resolvePendingModelReload() {
+        const target = pendingModelReload;
+        if (!target?.path) return;
+        const { characterName, modelType, subType, path } = target;
+        const query = characterName ? `?lanlan_name=${encodeURIComponent(characterName)}` : '';
+        try {
+            const config = await RequestHelper.fetchJson('/api/config/page_config' + query);
+            if (pendingModelReload !== target || !config?.success || !config.lanlan_name?.trim()
+                || (characterName && config.lanlan_name !== characterName) || config.model_type !== modelType
+                || (modelType === 'live3d' && config.live3d_sub_type !== subType)) return;
+            // page_config 对本地 VRM 路径做 URL 编码，MMD 保留文件名原文。
+            const encodedVrm = modelType === 'live3d' && subType === 'vrm'
+                && /^\/(?:user_vrm|static\/vrm|workshop)\//.test(path);
+            if ((encodedVrm ? decodeURIComponent(config.model_path) : config.model_path) !== path) return;
+            // 只确认主页需要刷新。当前绑定匹配无法证明这次 PUT 成功，不能清除未保存状态。
+            window._modelManagerReloadCharacterName = config.lanlan_name;
+            pendingModelReload = null;
+        } catch {
+            // 断线时保留核对目标，正常退出可重试读取。
+        }
     }
 
     savePositionBtn.addEventListener('click', async () => {
@@ -6670,7 +6702,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const scale = { x: live2dModel.scale.x, y: live2dModel.scale.y };
                 const characterLookup = getCharacterName();
                 positionSuccess = await window.live2dManager.saveUserPreferences(path, position, scale);
-                if (positionSuccess) recordModelManagerSave();
+                if (positionSuccess) recordModelManagerSave(null, path);
+                saveTarget.positionPath = path;
                 const characterName = await characterLookup;
                 if (positionSuccess && characterName?.trim()) recordModelManagerSave(characterName);
                 // 缺少角色时保留空目标，不能用旧缓存绑定或通知。
@@ -6768,6 +6801,11 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
                 showStatus(message, 4000);
                 showModelManagerToast(message, 4000, 'warning');
+                const target = modelSaveResult.details.reloadTarget;
+                if (target && target.characterName !== window._modelManagerReloadCharacterName && isModelManagerPopupWindow()) {
+                    pendingModelReload = target;
+                    void resolvePendingModelReload();
+                }
                 return;
             }
 
@@ -7022,18 +7060,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         }
 
-        // 如果是弹出窗口：只有在本页确实保存过设置时才刷新主界面模型
-        // 否则不触发重载，避免“退出即复位/回默认模型”
-        if (isModelManagerPopupWindow() && window._modelManagerHasSaved) {
-            if (needsReloadCharacterLookup) {
-                const resolvedName = await getCharacterName();
-                if (needsReloadCharacterLookup && resolvedName?.trim()) recordModelManagerSave(resolvedName);
-            }
-
+        if (isModelManagerPopupWindow()) {
+            if (pendingModelReload) await resolvePendingModelReload();
             if (window._modelManagerReloadCharacterName?.trim()) {
                 sendMessageToMainPage('reload_model', { lanlan_name: window._modelManagerReloadCharacterName });
-            } else {
-                console.warn('[模型管理] lanlan_name 为空，跳过 reload_model 通知以避免主界面过滤失败');
             }
         }
     }
@@ -7047,7 +7077,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 return false;
             }
             await prepareModelManagerExit();
-            if (isModelManagerPopupWindow() && window._modelManagerHasSaved) {
+            if (isModelManagerPopupWindow() && window._modelManagerReloadCharacterName) {
                 await new Promise(resolve => setTimeout(resolve, 100));
             }
             return true;

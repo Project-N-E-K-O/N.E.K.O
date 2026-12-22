@@ -1558,6 +1558,20 @@ function installModelSaveHandler(context) {
         + '\n' + source.slice(exit, source.indexOf('\n    }', exit) + 6), context);
 }
 
+function captureModelReloads(context) {
+    const reloads = [];
+    Object.assign(context, {
+        isFullscreen: () => false, isModelManagerPopupWindow: () => true,
+        notifyCardMakerFallbackOwnerClosing() {}, isModelManagerSettingsWaiting: () => false,
+        sendMessageToMainPage(type, data) { reloads.push([type, data.lanlan_name]); }
+    });
+    let unload;
+    context.window.opener = {};
+    context.window.addEventListener = (_, listener) => { unload = listener; };
+    vm.runInNewContext(fs.readFileSync(path.join(projectRoot, 'static/js/model_manager/window-lifecycle.js'), 'utf8'), context);
+    return { reloads, unload };
+}
+
 for (const switchAt of ['position', 'character', 'restore', 'failed position', 'other window changes role', 'never',
     'role changed before click', 'named URL', 'lookup failed', 'empty role', 'stalled role body', 'stalled error body',
     'stalled binding body',
@@ -1694,34 +1708,34 @@ for (const switchAt of ['position', 'character', 'restore', 'failed position', '
             assert.equal(context.window._modelManagerCharacterName, 'original');
             assert.equal(remembered, undefined);
         }
-        const reloads = [];
-        Object.assign(context, {
-            isFullscreen: () => false, isModelManagerPopupWindow: () => true,
-            notifyCardMakerFallbackOwnerClosing() {}, isModelManagerSettingsWaiting: () => false,
-            sendMessageToMainPage(type, data) { reloads.push([type, data.lanlan_name]); },
-            getCharacterName: async () => 'retried'
-        });
-        let unload;
-        context.window.opener = {};
-        context.window.addEventListener = (_, listener) => { unload = listener; };
-        vm.runInNewContext(fs.readFileSync(path.join(projectRoot, 'static/js/model_manager/window-lifecycle.js'), 'utf8'), context);
+        const { reloads, unload } = captureModelReloads(context);
         unload();
         assert.deepEqual(reloads, positionSaved && !missingRole ? [['reload_model', target]] : []);
         reloads.length = 0;
+        if (missingRole) {
+            context.pageConfig = { success: true, lanlan_name: 'retried', model_type: 'live2d', model_path: preview('B') };
+            vm.runInNewContext('RequestHelper.fetchJson = async () => pageConfig', context);
+            await context.prepareModelManagerExit();
+            assert.deepEqual(reloads, []);
+            context.pageConfig.model_path = preview('A');
+        }
         await context.prepareModelManagerExit();
         assert.deepEqual(reloads, positionSaved ? [['reload_model', missingRole ? 'retried' : target]] : []);
         if (switchAt === 'never') {
-            // 再保存时只确认了位置。关闭浏览器窗口仍需投递上次确认的刷新目标。
+            // 再次保存只确认了位置，退出前切到另一角色不能覆盖上次已确认的刷新目标。
             context.getCharacterName = async () => '';
             await save();
             assert.equal(messages.at(-1), 'live2d.positionSavedModelFailed');
             assert.deepEqual(notifications, [target]);
             assert.equal(writes.length, 1);
             reloads.length = 0;
+            context.getCharacterName = async () => 'new target';
+            role = 'new target';
             unload();
             await context.prepareModelManagerExit();
             assert.deepEqual(reloads, [['reload_model', target], ['reload_model', target]]);
-            context.getCharacterName = async () => 'new target';
+            assert.equal(lookups, 1);
+            await save();
             await context.prepareModelManagerExit();
             assert.deepEqual(reloads.at(-1), ['reload_model', 'new target']);
         }
@@ -1732,13 +1746,54 @@ for (const switchAt of ['position', 'character', 'restore', 'failed position', '
     });
 }
 
+test('late PNGTuber binding readback cannot replace a newer confirmed reload recipient', async () => {
+    const idle = '/user_pngtuber/idle.png';
+    const requests = [];
+    let save, finishReadback;
+    const context = {
+        console: testConsole, URLSearchParams, document: { getElementById: () => null },
+        window: { location: { search: '?lanlan_name=A%26B' }, _modelManagerParameterEditedSinceSave: true },
+        savePositionBtn: { addEventListener(_, fn) { save = fn; } },
+        currentModelType: 'pngtuber', currentLive3dSubType: '', live2dModelLoadGeneration: 0,
+        currentModelInfo: { name: 'preview', pngtuber: { idle_image: idle } }, modelSelect: null,
+        optionalPNGTuberSelectionReadyToSave: () => true, mergePNGTuberConfigForSave: (_, config) => config,
+        RequestHelper: { async fetchJson(url, init) {
+            requests.push(url);
+            if (init?.method === 'PUT') {
+                if (requests.length === 1) throw Object.assign(new Error('offline'), { writeUnconfirmed: true });
+                return { success: true };
+            }
+            return new Promise(resolve => { finishReadback = resolve; });
+        } },
+        createModelSaveResult: (status, message, details) => ({ status, message, details }),
+        t: key => key, showStatus() {}, showModelManagerToast() {}, notifyModelManagerCardSaved() {},
+        clearPendingParameterEditorSaveState() {}, async offerCardFaceAfterModelSave() {}
+    };
+    installModelSaveHandler(context);
+    const { reloads, unload } = captureModelReloads(context);
+    await save();
+    assert.deepEqual(requests, ['/api/characters/catgirl/l2d/A%26B', '/api/config/page_config?lanlan_name=A%26B']);
+    context.window.location.search = '?lanlan_name=C';
+    await save();
+    assert.equal(requests.at(-1), '/api/characters/catgirl/l2d/C');
+    finishReadback({ success: true, lanlan_name: 'A&B', model_type: 'pngtuber', model_path: idle });
+    await new Promise(resolve => setImmediate(resolve));
+    unload();
+    await context.prepareModelManagerExit();
+    assert.deepEqual(reloads, [['reload_model', 'C'], ['reload_model', 'C']]);
+});
+
 for (const kind of ['vrm', 'mmd']) {
     const stages = ['never', 'role', 'PUT', 'reselect', 'programmatic', 'edit after send', 'edit before send', 'edit back',
-        'settings rejected', 'empty response', 'binding timeout', 'settings timeout'];
+        'settings rejected', 'empty response', 'binding timeout', 'binding timeout committed',
+        'binding timeout offline', 'binding timeout other type', 'binding timeout other role', 'settings timeout'];
     if (kind === 'mmd') stages.push('settings load');
     for (const stage of stages) {
         test(`manual ${kind} save only reads settings for its own preview (switch at ${stage})`, async () => {
-            const model = kind === 'vrm' ? '/user_vrm/a.vrm' : '/user_mmd/a.pmx';
+            const model = kind === 'vrm' ? '/user_vrm/a b.vrm' : '/user_mmd/a%20b.pmx';
+            const bindingTimeout = stage.startsWith('binding timeout');
+            const readbacks = [];
+            let cardNotifications = 0;
             const writes = [];
             const messages = [];
             const slider = { value: '1' };
@@ -1765,9 +1820,21 @@ for (const kind of ['vrm', 'mmd']) {
                         if (stage === 'role') change();
                         return { success: true, lanlan_name: 'original' };
                     }
+                    if (url.startsWith('/api/config/page_config?') && !init?.method) {
+                        readbacks.push(url);
+                        if (stage === 'binding timeout offline' && readbacks.length === 1) throw new Error('offline');
+                        return {
+                            success: true, lanlan_name: stage === 'binding timeout other role' ? 'elsewhere' : 'original',
+                            model_type: 'live3d', live3d_sub_type: stage === 'binding timeout other type' ? 'other' : kind,
+                            model_path: stage === 'binding timeout' ? '/old' : model.replace(' ', '%20')
+                        };
+                    }
                     writes.push(url);
-                    if ((stage === 'binding timeout' && writes.length === 1) ||
-                        (stage === 'settings timeout' && writes.length === 2)) {
+                    if (bindingTimeout && writes.length === 1) {
+                        change();
+                        throw Object.assign(new Error('timeout'), { writeUnconfirmed: true });
+                    }
+                    if (stage === 'settings timeout' && writes.length === 2) {
                         throw Object.assign(new Error('timeout'), { writeUnconfirmed: true });
                     }
                     if (writes.length === 1 && ['PUT', 'programmatic', 'reselect'].includes(stage)) change();
@@ -1791,12 +1858,14 @@ for (const kind of ['vrm', 'mmd']) {
                     result = { status, message, details };
                     return result;
                 },
-                t: key => key, showStatus() {}, notifyModelManagerCardSaved() {},
+                t: key => key, showStatus() {}, notifyModelManagerCardSaved() { cardNotifications++; },
                 showModelManagerToast(key, _, level) { messages.push([key, level]); },
                 clearPendingParameterEditorSaveState() { cleared = true; }, async offerCardFaceAfterModelSave() {}
             };
             installModelSaveHandler(context);
+            const { reloads, unload } = captureModelReloads(context);
             await save();
+            if (bindingTimeout) await new Promise(resolve => setImmediate(resolve));
             const expected = stage === 'role' ? [] : ['/api/characters/catgirl/l2d/original'];
             const success = stage === 'never' || stage.startsWith('edit ');
             const failed = stage === 'settings rejected' || stage === 'empty response';
@@ -1804,8 +1873,21 @@ for (const kind of ['vrm', 'mmd']) {
                 expected.push('/api/characters/catgirl/original/' + (kind === 'vrm' ? 'lighting' : 'mmd_settings'));
             }
             assert.deepEqual(writes, expected);
-            const unbound = stage === 'role' || stage === 'binding timeout';
-            assert.equal(context.window._modelManagerReloadCharacterName, unbound ? undefined : 'original');
+            const unbound = stage === 'role' || bindingTimeout;
+            const matched = stage === 'binding timeout committed';
+            assert.equal(context.window._modelManagerReloadCharacterName, unbound && !matched ? undefined : 'original');
+            if (bindingTimeout) {
+                assert.deepEqual(readbacks, ['/api/config/page_config?lanlan_name=original']);
+                assert.equal(Boolean(context.window._modelManagerHasSaved), false);
+                assert.equal(context.window._savedModelSnapshot, undefined);
+                assert.equal(cardNotifications, 0);
+                unload();
+                assert.deepEqual(reloads, matched ? [['reload_model', 'original']] : []);
+                reloads.length = 0;
+                await context.prepareModelManagerExit();
+                assert.deepEqual(reloads, matched || stage === 'binding timeout offline' ? [['reload_model', 'original']] : []);
+                assert.deepEqual(writes, expected);
+            }
             if (success) {
                 assert.equal(result.details.settingsSkipped, false);
                 assert.equal(messages.at(-1)[1], 'success');
@@ -1817,7 +1899,7 @@ for (const kind of ['vrm', 'mmd']) {
                 assert.equal(context.window._savedModelSnapshot?.[key], String(submitted));
             } else if (stage === 'role') {
                 assert.equal(messages.at(-1)[1], 'error');
-            } else if (stage.endsWith('timeout')) {
+            } else if (bindingTimeout || stage === 'settings timeout') {
                 assert.equal(result.status, unbound ? 'unconfirmed' : 'partial');
                 if (!unbound) {
                     assert.equal(result.details.settingsUnconfirmed, true);
