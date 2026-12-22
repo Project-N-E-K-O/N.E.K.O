@@ -787,7 +787,7 @@ test('continuous peek moves advance on each cursor reply and keep the latest ful
     assert.equal(pending.length, 0);
 });
 
-function startPeekReleaseWithWheel(releaseX, width = 100) {
+function startPeekReleaseWithWheel(releaseX, width = 100, { zoomBeforeRelease = false } = {}) {
     const displays = [
         { id: 'a', bounds: { x: 1, y: 1, width: 1706, height: 1066 } },
         { id: 'b', bounds: { x: 1707, y: 1, width: 1706, height: 1066 } }
@@ -837,10 +837,11 @@ function startPeekReleaseWithWheel(releaseX, width = 100) {
         return true;
     };
     manager.setupWheelZoom(model);
-    send('pointerup', releaseX, 344);
     const wheel = deltaY => manager.pixi_app.view.lastWheelListener({
         clientX: 1607, clientY: 457, deltaY, preventDefault() {}
     });
+    if (zoomBeforeRelease) wheel(-100);
+    send('pointerup', releaseX, 344);
     const reply = async () => {
         finish({ screenX: releaseX + 1468, screenY: 458 });
         await new Promise(resolve => setImmediate(resolve));
@@ -962,6 +963,41 @@ test('wheel debounce before the peek cursor reply ignores the new theater camera
     assert.deepEqual(saves[1].slice(1), [437, 1.08]);
     assert.equal(manager._live2DReleaseGeometry, null);
 });
+
+for (const phase of ['before cursor reply', 'after settlement', 'after blur']) {
+    test(`wheel queued before pointerup ignores theater bounds when the timer runs ${phase}`, async () => {
+        const drag = startPeekReleaseWithWheel(140, 100, { zoomBeforeRelease: true });
+        const manager = drag.window.live2dManager;
+        delete manager._checkAndPerformSnap;
+        const saves = [];
+        manager.saveUserPreferences = async (_, position, scale) => {
+            saves.push([position.x, position.y, scale.x]);
+            return true;
+        };
+        assert.equal(drag.model.scale.x, 1.08);
+        if (phase === 'after blur') drag.send('blur', 140, 344);
+        if (phase !== 'before cursor reply') {
+            await drag.reply();
+            await drag.settle();
+            assert.equal(manager._live2DReleaseGeometry, null);
+        }
+        drag.bodyClasses.add('neko-gal-curtain-on');
+        drag.model.getBounds = () => ({ x: 5000, y: 3000, width: 25, height: 60 });
+        const timer = drag.runSnap();
+        await new Promise(resolve => setImmediate(resolve));
+        await drag.settle();
+        await timer;
+        if (phase === 'before cursor reply') {
+            await drag.reply();
+            await drag.settle();
+        }
+        const wheel = [1587, 437, 1.08];
+        const release = [1607 - 20 * 1.08, 457 - 20 * 1.08, 1.08];
+        const expected = phase === 'after blur' ? [wheel] : phase === 'after settlement' ? [release] : [wheel, release];
+        assert.deepEqual(saves, expected);
+        assert.deepEqual([drag.model.x, drag.model.y, drag.model.scale.x], expected.at(-1));
+    });
+}
 
 test('a new drag supersedes the pending settlement after a peek display switch', async () => {
     const drag = startPeekReleaseWithWheel(300);

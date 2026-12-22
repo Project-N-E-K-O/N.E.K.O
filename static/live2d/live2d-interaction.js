@@ -2260,7 +2260,8 @@ Live2DManager.prototype._settleLive2DDragTerminal = async function (model, optio
             (!trackWheel || wheelGeneration === (this._live2DWheelZoomGeneration || 0));
         const zoomed = trackWheel && options.wheelZoomGeneration !== wheelGeneration;
         const wheelSnapCompleted = zoomed && !switched && !this._snapCheckTimer;
-        if (zoomed && this._snapCheckTimer) {
+        // 松手结算接管吸附和保存，松手前排队的滚轮也不能再次改写最终落点。
+        if (trackWheel && this._snapCheckTimer) {
             clearTimeout(this._snapCheckTimer);
             this._snapCheckTimer = null;
         }
@@ -2648,6 +2649,9 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
                         regions: getLive2DModelGeometryRegions(this, model)
                     };
                     this._live2DReleaseGeometry = releaseGeometry;
+                    // 滚轮可能先于松手排队。即使回包前失焦，防抖也要沿用这次松手的桌面区域。
+                    const wheel = this._live2DPendingWheelSave;
+                    if (wheel?.model === model && wheel.isCurrent?.()) wheel.releaseGeometry = releaseGeometry;
                     end = await releasePoint;
                     if (pendingPeekRelease !== release) return;
                     pendingPeekRelease = null;
@@ -4083,7 +4087,9 @@ Live2DManager.prototype._debouncedSnapCheck = function () {
         // 统一复用现有吸附流程（含守卫、动画、保存）
         // _checkSnapRequired 会根据 overflow 方向计算最近边缘，
         // 无论模型是部分出界还是完全消失都能正确处理
-        const snapped = await this._checkAndPerformSnap(model, { isCurrentSettlement, releaseGeometry });
+        const snapped = await this._checkAndPerformSnap(model, {
+            isCurrentSettlement, releaseGeometry: pending?.releaseGeometry ?? releaseGeometry
+        });
         if (!snapped && isCurrentSettlement()) {
             // 未触发吸附（模型在合理范围内），仅保存缩放后的位置
             await this._savePositionAfterInteraction({ isCurrentSettlement, layoutWrite: pending?.layoutWrite });
