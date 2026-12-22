@@ -90,18 +90,21 @@ const commission = computed(() => row.value?.commission?.id ?? '')
 const draft = computed({ get: () => store.drafts[session] ?? '', set: (text) => { store.drafts[session] = text } })
 const aside = computed(() => (store.aside?.session === session ? store.aside : null))
 const said = ref('')
-const inHand = computed(() => (busy.value ? commission.value : ''))
+const toStop = computed(() => (busy.value || row.value?.commission?.status === 'cancelled' ? commission.value : ''))
 /**
  * What is known of stopping what is in hand. Another one with each thing taken in hand, the same commission taken up again
- * included: a reply that comes late goes where it was asked for, and says nothing of what the button stops by then. At rest it
- * is in hand still: what was to be stopped, and was not, wakes up again.
+ * included, also when it only made room for another: a reply that comes late goes where it was asked for, and says nothing of
+ * what the button stops by then. At rest it is in hand still: what was to be stopped, and was not, wakes up again. Put down as
+ * stopped, which is for good, it is the same one too: the host writes that first and closes what works on it afterwards, and
+ * says so when that failed, before or after the row has changed.
  */
-const hold = computed(() => shallowReactive({ commission: inHand.value, stopping: false, unstopped: '' }))
-const wrong = computed(() => [said.value, hold.value.unstopped].filter(Boolean).join(' '))
+const hold = computed(() => shallowReactive({ commission: toStop.value, stopping: false, unstopped: '', goesOn: false }))
+// That it can be stopped once more is said only as long as it can.
+const wrong = computed(() => [said.value, hold.value.unstopped, busy.value && hold.value.goesOn && t('ask.notStopped')].filter(Boolean).join(' '))
 /** Something else is done: what went wrong before that is over. */
 function letGo(of = hold.value) {
   said.value = ''
-  of.unstopped = ''
+  Object.assign(of, { unstopped: '', goesOn: false })
 }
 
 // -- a question takes the place of the input -------------------------------------------------------
@@ -136,7 +139,7 @@ async function answer(what: GivenAnswer, andStop: boolean) {
     if (latest()) {
       letGo(held)
       if (done?.note_taken === false) said.value = tt('power.ask.noteLost')
-      if (andStop && !done?.stopped) held.unstopped = t('ask.notStopped')
+      held.goesOn = andStop && !done?.stopped
       given.value = mine
     }
   } catch (failure) {
@@ -192,7 +195,7 @@ async function back(id: number) {
 // -- stop, and call back ---------------------------------------------------------------------------
 async function stop() {
   const held = hold.value
-  if (!held.commission || held.stopping) return
+  if (!busy.value || held.stopping) return
   letGo()
   held.stopping = true
   try {

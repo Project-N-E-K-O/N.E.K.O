@@ -52,18 +52,18 @@ async function replies(page: Page) {
       Reflect.apply(open, this, given)
     }
   })
-  return async (route: Route, json?: Record<string, unknown>) => {
+  return async (route: Route, json?: Record<string, unknown>, status = json ? 200 : 409) => {
     const { pathname } = new URL(route.request().url())
     const through = () => page.evaluate((path) => (window as unknown as { through: Record<string, number> }).through[path] ?? 0, pathname)
     const before = await through()
-    await route.fulfill(json ? { json } : { status: 409, json: { detail: { code: 'not_taken' } } })
+    await route.fulfill({ status, json: json ?? { detail: { code: 'not_taken' } } })
     await expect.poll(through).toBe(before + 1)
   }
 }
 /** What the row says of what is in hand, changed from elsewhere. Named after it: the page has taken the row once it goes by that name. */
-async function inHand(page: Page, id: string, status: 'working' | 'blocked' | 'resting' | 'waiting_user' = 'working', ask: unknown = null) {
+async function inHand(page: Page, id: string, status: 'working' | 'blocked' | 'cancelled' | 'resting' | 'waiting_user' = 'working', ask: unknown = null) {
   const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
-  const state = status === 'blocked' ? 'idle' : status === 'resting' ? 'asleep' : status
+  const state = status === 'blocked' || status === 'cancelled' ? 'idle' : status === 'resting' ? 'asleep' : status
   Object.assign(row, { name: `${id} ${status}`, state, ask, commission: { ...row.commission, id, status }, rev: mock.state.cursor += 1 })
   mock.push('sessions', { sessions: [row] })
   await expect(page.locator('.head__title')).toHaveText(row.name)
@@ -795,6 +795,29 @@ test('stuck, and taken up again under the same name: what is known of stopping i
   await expect(said).toHaveCount(0)
 })
 
+for (const first of ['row', 'reply'] as const) {
+  test(`put down as stopped, and what works on it could not be closed: it says so, the ${first} first`, async ({ page }) => {
+    mock.set('working')
+    await open(page)
+    const reply = await replies(page)
+    const held: Route[] = []
+    await page.route('**/stop', (route) => { held.push(route) })
+    const said = page.locator('.session__draft.is-bad')
+    const { id } = mock.state.sessions.find((each) => each.id === 's-xiaodi')!.commission
+    await page.getByTestId('composer-stop').click()
+    await expect.poll(() => held.length).toBe(1)
+    const failed = () => reply(held[0]!, { detail: 'Internal Server Error' }, 500)
+    if (first === 'reply') await failed()
+    await inHand(page, id, 'cancelled')
+    if (first === 'row') await failed()
+    await expect(page.getByTestId('composer-stop')).toHaveCount(0)
+    await expect(said).toContainText('出了点问题')
+    // Of that one only.
+    await inHand(page, 'c-next')
+    await expect(said).toHaveCount(0)
+  })
+}
+
 test('that the next thing did not stop stays said when an answer to the one before arrives', async ({ page }) => {
   mock.set('asking')
   await open(page)
@@ -875,6 +898,17 @@ test('refused and to be stopped: it says so when it did not stop, and can be sto
   await page.getByTestId('composer-stop').click()
   await expect(page.locator('.session__draft.is-bad')).toHaveCount(0)
   await expect.poll(stops).toEqual(['/console/commissions/c-2/stop'])
+})
+
+test('refused, and it did not stop, then stopped from elsewhere: that it can be stopped once more is not said any longer', async ({ page }) => {
+  mock.set('asking')
+  await open(page)
+  await notStopped(page)
+  await page.getByTestId('ask-more').click()
+  await page.locator('[data-answer="stop"]').click()
+  await expect(page.locator('.session__draft.is-bad')).toContainText('没能让它停下')
+  await inHand(page, mock.state.sessions.find((each) => each.id === 's-xiaodi')!.commission.id, 'cancelled')
+  await expect(page.locator('.session__draft.is-bad')).toHaveCount(0)
 })
 
 test('a word in passing does not answer a question that was not on the screen yet', async ({ page }) => {
