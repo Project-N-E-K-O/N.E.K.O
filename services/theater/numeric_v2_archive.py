@@ -719,7 +719,18 @@ class NumericV2ArchiveStore:
         # ``dict.get`` only fell back when the range was *missing*: a damaged range beside a readable
         # ``revision`` dropped the obligation and left the landed write unretracted, while the direct
         # retraction of the same receipt already falls back through ``receipt.get(...) or revision``.
-        through = self._confirmation_revision(previous)
+        #
+        # A negative number names no version and the retract endpoint refuses it (it requires
+        # ``>= 0``), so such a field counts as damaged too: carrying it would persist an obligation
+        # that can never be delivered and block every later save and skip of its successors.
+        # ``_confirmation_revision`` deliberately stays as it is: other paths keep their own handling
+        # of a negative value and must not inherit this endpoint's constraint.
+        through = None
+        for key in ("archive_through_revision", "revision"):
+            value = previous.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                through = value
+                break
         if request_id and (attempt > 0 or staged) and through is not None:
             prior = carried.get(request_id)
             carried[request_id] = {
@@ -2031,13 +2042,23 @@ class NumericV2ArchiveStore:
             ):
                 continue
             through_revision = receipt.get("archive_through_revision")
-            through_ordered = isinstance(through_revision, int) and not isinstance(
-                through_revision, bool
+            through_ordered = (
+                isinstance(through_revision, int)
+                and not isinstance(through_revision, bool)
+                and through_revision >= 0
             )
             revision = receipt.get("revision")
-            revision_ordered = isinstance(revision, int) and not isinstance(revision, bool)
+            revision_ordered = (
+                isinstance(revision, int) and not isinstance(revision, bool) and revision >= 0
+            )
             if through_ordered and revision_ordered:
                 continue
+            # A negative number never names a version: ``_unorderable_confirmed_revision`` and
+            # ``_invalid_staged_revision`` already refuse to order one, so such a field counts as
+            # damaged here as well and the version falls through to the field that survived.
+            # A negative number never names a version: ``_unorderable_confirmed_revision`` and
+            # ``_invalid_staged_revision`` already refuse to order one, so such a field counts as
+            # damaged here as well and the version falls through to the field that survived.
             # Both fields were written from the same Session revision, so whichever one survived is
             # the boundary the player confirmed. The staged copy may fill in the damaged sibling
             # only at that same version: adopting a later copy would promote turns this receipt

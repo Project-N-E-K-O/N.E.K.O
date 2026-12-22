@@ -9526,6 +9526,9 @@ def test_carried_retraction_still_orders_by_a_readable_revision(tmp_path):
         "archive_attempt": 2,
         "archive_through_revision": 1,
     }]
+    # A negative number names no version and the retract endpoint refuses it: the obligation is
+    # dropped instead of carried into a queue entry that can never be delivered.
+    assert store._carried_retractions({**receipt, "archive_through_revision": "?", "revision": -1}) == []
     # Nothing names the version any more: the obligation is dropped instead of guessed.
     assert store._carried_retractions({**receipt, "archive_through_revision": "?", "revision": "?"}) == []
 
@@ -12672,7 +12675,9 @@ def test_repair_rebuilds_a_damaged_revision_from_the_readable_range(tmp_path):
     assert stored["archive_through_revision"] == 2
 
 
-def _damaged_range_receipt(store, *, session_id, story_id, character_id, name, revision, staged_revision):
+def _damaged_range_receipt(
+    store, *, session_id, story_id, character_id, name, revision, staged_revision, through="?"
+):
     """A written receipt whose readable ``revision`` sits beside a damaged range."""
 
     receipt_id = "theater_end_" + hashlib.sha1(name.encode()).hexdigest()
@@ -12684,7 +12689,7 @@ def _damaged_range_receipt(store, *, session_id, story_id, character_id, name, r
         "character_id": character_id,
         "catgirl_name": "小禾",
         "revision": revision,
-        "archive_through_revision": "?",
+        "archive_through_revision": through,
         "status": "written",
         "opening_performed_at": "",
     })
@@ -12699,6 +12704,42 @@ def _damaged_range_receipt(store, *, session_id, story_id, character_id, name, r
         "turns": [],
     })
     return receipt_id
+
+
+def test_repair_treats_a_negative_version_field_as_unreadable(tmp_path):
+    """A negative number names no version, so it must neither pin nor block the repair."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    negative_revision = _damaged_range_receipt(
+        store,
+        session_id="repair_negative",
+        story_id="story_repair_negative",
+        character_id="char_repair_negative",
+        name="repair-negative-revision",
+        revision=-1,
+        staged_revision=1,
+    )
+    negative_range = _damaged_range_receipt(
+        store,
+        session_id="repair_negative",
+        story_id="story_repair_negative",
+        character_id="char_repair_negative",
+        name="repair-negative-range",
+        revision=2,
+        staged_revision=2,
+        through=-1,
+    )
+
+    repaired, unrepairable = store.repair_unordered_written_receipts("repair_negative")
+
+    assert sorted(item["receipt_id"] for item in repaired) == sorted([negative_revision, negative_range])
+    assert unrepairable == []
+    restored = store.load(negative_revision)
+    assert restored["revision"] == 1
+    assert restored["archive_through_revision"] == 1
+    pinned = store.load(negative_range)
+    assert pinned["revision"] == 2
+    assert pinned["archive_through_revision"] == 2
 
 
 def test_repair_refuses_to_widen_the_boundary_a_readable_revision_proves(tmp_path):
