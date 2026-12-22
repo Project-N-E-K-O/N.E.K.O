@@ -38,6 +38,63 @@ async def test_enable_uses_one_notice_not_a_second_connection(case):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("screen", [True, False], ids=["screen", "music"])
+@pytest.mark.parametrize("after_gap", ["normal", "write_failed", "interrupted", "new_turn", "withdrawn"])
+async def test_duplex_slow_first_result_after_spoken_acknowledgement(monkeypatch, screen, after_gap):
+    socket = Socket()
+    client, _ = setup(monkeypatch, socket)
+    started, release = asyncio.Event(), asyncio.Event()
+    evidence = {"screen": "blue"} if screen else {"track": "blue"}
+
+    async def inspect(call):
+        started.set()
+        await release.wait()
+        return ToolResult(call.call_id, call.name, evidence, screen_evidence=screen, expires_with_reply=not screen)
+
+    client.set_tools([ToolDefinition("toolkit", "query")])
+    client.on_tool_call = AsyncMock(side_effect=inspect)
+    client.on_response_done = AsyncMock()
+    await client.connect("test")
+    conn = client.ws
+    now = 10.0
+    conn.dialogue.clock = lambda: now
+    try:
+        conn.dialogue.transcript({"delta": "check", "start_ms": 0, "end_ms": 1}, user=True)
+        await conn.dialogue.commit_input()
+        conn.dialogue.transcript({"delta": "checking", "start_ms": 2, "end_ms": 3}, user=False)
+        await conn._pump()
+        conn._function_call(SimpleNamespace(name="toolkit", call_id="one", arguments={}))
+        await asyncio.wait_for(started.wait(), 2)
+        now += conn.dialogue.QUIET_S + 0.1
+        await conn._pump()
+        client.on_response_done.assert_awaited_once()
+        if after_gap == "interrupted":
+            conn.dialogue.discard_output()
+        elif after_gap == "new_turn":
+            client.note_user_turn_started()
+        elif after_gap == "withdrawn":
+            client.set_tools([])
+        send = AsyncMock(side_effect=ConnectionError() if after_gap == "write_failed" else None)
+        socket.send = send
+        release.set()
+        await asyncio.gather(*tuple(client._tool_tasks), return_exceptions=True)
+        client.on_tool_call.assert_awaited_once()
+        assert not conn._unsent
+        if after_gap == "new_turn":
+            send.assert_not_awaited()
+            return
+        send.assert_awaited_once()
+        result = send.await_args.args[0]["result"]
+        if after_gap in ("normal", "write_failed"):
+            assert result == evidence
+        else:
+            assert result == {"status": "tool_returned", "result_withheld": True, "retry": False}
+    finally:
+        release.set()
+        await client.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["repeat", "different_args", "same_socket", "withdraw", "next_turn", "stop",
                                   "second_failure", "normal_write", "mismatch_then_match", "taken",
                                   "taken_before_error", "expired_with_reply", "interrupted",

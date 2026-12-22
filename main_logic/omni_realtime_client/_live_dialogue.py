@@ -412,16 +412,16 @@ class LiveDialogue:
             return ""
         return self.recent.text()
 
-    def _end_reply(self):
-        # Expire reply-only results before a host callback can yield to a
-        # pending write. Interruptions may also precede the first output.
+    def _end_reply(self, *, interrupted: bool):
+        # Notify the transport before a host callback can yield to a pending
+        # write. A quiet gap alone does not cancel a lookup still in progress.
         self.speaking = False
         if self.on_reply_end is not None:
-            self.on_reply_end()
+            self.on_reply_end(interrupted=interrupted)
 
     def discard_output(self):
         """A server interruption ends output only. Keep the incoming utterance."""
-        self._end_reply()
+        self._end_reply(interrupted=True)
         self.close_observation("cancelled")
         self.assistant = _Transcript()
         self.play_until = 0.0
@@ -488,7 +488,7 @@ class LiveDialogue:
         self.deadline = None
         if not self.current() or revision != self.revision or not self.speaking:
             return
-        self._end_reply()
+        self._end_reply(interrupted=False)
         if self.has_audio and not self.muted and client.on_audio_done:
             await client.on_audio_done()
         self.has_audio = self.has_text = False

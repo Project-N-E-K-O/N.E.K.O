@@ -136,6 +136,7 @@ class DuplexConnection:
         # Failed writes only. Retain no handler, images, or full ToolResult.
         self._unsent = {}
         self._reply_epoch = 0
+        self._interrupted_through = -1
         self.tools_paused = False
         self.tools = {
             tool.name: tool for tool in client._tool_definitions
@@ -326,14 +327,20 @@ class DuplexConnection:
             for t in self.client._tool_definitions
         )
 
-    def _retire_reply(self):
-        # Both completion and interruption end this reply, not necessarily
-        # the user turn. Keep ordinary same-turn outcomes.
+    def _retire_reply(self, *, interrupted: bool):
+        # Both boundaries expire cached and queued retries. Only an actual
+        # interruption also invalidates first sends from earlier quiet gaps.
+        if interrupted:
+            self._interrupted_through = self._reply_epoch
         self._reply_epoch += 1
         self._unsent = {key: item for key, item in self._unsent.items() if item.reply_epoch is None}
 
-    def _reply_expired(self, epoch):
-        return epoch is not None and (self.dialogue.muted or epoch != self._reply_epoch)
+    def _reply_expired(self, epoch, *, first_send=False):
+        if epoch is None:
+            return False
+        if self.dialogue.muted or epoch <= self._interrupted_through:
+            return True
+        return not first_send and epoch != self._reply_epoch
 
     async def _resend_receipt(self, pending: _UnsentReceipt):
         async with self.send_lock:
@@ -398,7 +405,7 @@ class DuplexConnection:
                 if reply.expires_with_reply or reply.screen_evidence:
                     temporary_epoch = reply_epoch
                 failed, result = _tool_receipt(
-                    reply, withhold=self._reply_expired(temporary_epoch) or not self._registered(name),
+                    reply, withhold=self._reply_expired(temporary_epoch, first_send=True) or not self._registered(name),
                 )
             receipt = {
                 "event_type": "function_result", "call_id": call_id,
