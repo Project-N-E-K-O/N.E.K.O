@@ -160,6 +160,7 @@ function createHarness({
     return {
         Live2DManager,
         rafQueue,
+        flushLive2DWheelSave: context.flushLive2DWheelSave,
         bodyClasses,
         window: context.window,
         controls,
@@ -321,13 +322,14 @@ function createCoreHarness({
     bodyClasses = new Set(),
     getComputedStyle = null,
     fetch,
+    timers = { setTimeout, clearTimeout },
     physicalCropState = null
 } = {}) {
     const context = {
         console,
         fetch,
-        setTimeout, AbortController,
-        clearTimeout,
+        setTimeout: timers.setTimeout, AbortController,
+        clearTimeout: timers.clearTimeout,
         PIXI: {
             live2d: {
                 Live2DModel: function Live2DModel() {}
@@ -1206,8 +1208,8 @@ test('a late display lookup cannot enqueue a stale preference after a newer one'
     assert.deepEqual(positions, [1544]);
 });
 
-function createPositionSaveHarness(fetch) {
-    const { window, Live2DManager } = createCoreHarness({ fetch });
+function createPositionSaveHarness(fetch, timers) {
+    const { window, Live2DManager } = createCoreHarness({ fetch, timers });
     const interaction = createHarness();
     const manager = new Live2DManager();
     manager._savePositionAfterInteraction = interaction.Live2DManager.prototype._savePositionAfterInteraction;
@@ -1237,6 +1239,37 @@ test('preference writes for a model finish in order even if the first request fa
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(positions, [1556, 1544]);
 });
+
+for (const phase of ['request', 'response body']) {
+    test(`a stalled preference ${phase} times out before the queued reset`, async () => {
+        const timers = new Set();
+        const positions = [];
+        const { manager } = createPositionSaveHarness(async (_, request) => {
+            positions.push(JSON.parse(request.body).position.x);
+            if (positions.length > 1) return { json: async () => ({ success: true }) };
+            const hang = () => new Promise((_, reject) => {
+                request.signal?.addEventListener('abort', () => reject(request.signal.reason));
+            });
+            return phase === 'request' ? hang() : { json: hang };
+        }, {
+            setTimeout(callback, ms) {
+                const timer = { callback, ms };
+                timers.add(timer);
+                return timer;
+            },
+            clearTimeout(timer) { timers.delete(timer); }
+        });
+        await manager._savePositionAfterInteraction();
+        await new Promise(resolve => setImmediate(resolve));
+        const reset = manager.resetModelPosition();
+        assert.deepEqual(positions, [1556]);
+        assert.deepEqual([...timers].map(timer => timer.ms), [5000]);
+        [...timers][0].callback();
+        await reset;
+        assert.deepEqual(positions, [1556, 500]);
+        assert.equal(timers.size, 0);
+    });
+}
 
 test('reset saves after queued drag positions and before a subsequent drag', async () => {
     const writes = [];
@@ -1326,6 +1359,55 @@ test('reset retires a wheel snapshot before a cancelled drag can flush it', asyn
     await drag.runSnap();
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(positions, [500]);
+});
+
+test('reset at unchanged scale invalidates a delayed peek release before placement', async () => {
+    const { window, model, send, settlements } = startPowerSavePeekDrag();
+    const manager = window.live2dManager;
+    const core = createCoreHarness({ innerWidth: 7000, innerHeight: 7000 });
+    core.window.nekoDesktopLive2dDefaultPosition = () => ({ x: 500, y: 400 });
+    manager.pixi_app = { renderer: { screen: core.window.screen } };
+    model.anchor = { set() {} };
+    model.scale.set = value => { model.scale.x = model.scale.y = value; };
+    model.scale.set(0.5);
+    let finish;
+    window.electronScreen = { getCursorPoint: () => new Promise(resolve => { finish = resolve; }) };
+    send('pointerup', 130, 350);
+    await core.Live2DManager.prototype.resetModelPosition.call(manager);
+    assert.equal(model.scale.x, 0.5);
+    finish({ screenX: 1598, screenY: 464 });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual([model.x, model.y], [500, 400]);
+    assert.deepEqual(settlements, []);
+});
+
+test('a cancelled drag during the wheel snap save retains the animation endpoint', async () => {
+    const drag = startPeekReleaseWithWheel(140);
+    const manager = drag.window.live2dManager;
+    manager._checkAndPerformSnap = async () => false;
+    await drag.reply();
+    await drag.settle();
+    delete manager._checkAndPerformSnap;
+    manager._checkSnapRequired = async () => ({ startX: 1587, startY: 437, targetX: 1500, targetY: 430 });
+    let finishLookup;
+    const lookup = new Promise(resolve => { finishLookup = resolve; });
+    drag.window.electronScreen.getCurrentDisplay = () => lookup;
+    const saves = [];
+    manager.saveUserPreferences = async (_, position, scale) => {
+        saves.push([position.x, position.y, scale.x]);
+        return true;
+    };
+    drag.wheel(-100);
+    const snapping = drag.runSnap();
+    await waitForQueuedFrame(drag);
+    flushNextFrame(drag);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual([drag.model.x, drag.model.y], [1500, 430]);
+    cancelMovedDrag(drag, 1300);
+    finishLookup(null);
+    await snapping;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(saves, [[1500, 430, 1.08]]);
 });
 
 test('peek drag coalesces cursor reads and ignores an outstanding sample after cancellation', async () => {
@@ -3444,6 +3526,43 @@ async function createPeekResizeHarness() {
     manager.isLive2DPeekActive = () => clears.length === 0;
     manager.clearLive2DPeek = reason => clears.push(reason);
     return { window, manager, clears };
+}
+
+for (const phase of ['debounce', 'display lookup', 'handoff']) {
+    test(`a real resize during wheel ${phase} keeps saved coordinates and scale in the resized viewport`, async () => {
+        const { window, manager } = await createPeekResizeHarness();
+        const interaction = createHarness({ timers: { setTimeout: fn => fn, clearTimeout() {} } });
+        const { _debouncedSnapCheck, _savePositionAfterInteraction } = interaction.Live2DManager.prototype;
+        manager._savePositionAfterInteraction = _savePositionAfterInteraction;
+        manager._checkAndPerformSnap = async () => false;
+        manager._lastLoadedModelPath = 'peek.model3.json';
+        const model = manager.currentModel;
+        manager.pixi_app.renderer.resize(1200, 900);
+        model.x = 600;
+        model.y = 360;
+        model.scale.x = model.scale.y = 1.08;
+        const saves = [];
+        manager.saveUserPreferences = async (_, position, scale, params, display, viewport) => {
+            saves.push([position.x, position.y, scale.x, scale.y, viewport.width, viewport.height]);
+            return true;
+        };
+        let finish;
+        const lookup = new Promise(resolve => { finish = resolve; });
+        interaction.window.electronScreen = { getCurrentDisplay: () => lookup };
+        _debouncedSnapCheck.call(manager);
+        if (phase === 'display lookup') void manager._snapCheckTimer();
+        if (phase === 'handoff') interaction.flushLive2DWheelSave(manager, model);
+        await new Promise(resolve => setImmediate(resolve));
+        window.innerWidth = 1000;
+        window.innerHeight = 750;
+        manager._screenChangeHandler();
+        assert.deepEqual([model.x, model.y], [500, 300]);
+        if (phase === 'debounce') interaction.flushLive2DWheelSave(manager, model);
+        finish(null);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(saves, [[500, 300, model.scale.x, model.scale.y, 1000, 750]]);
+        assertClose(model.scale.x, 0.9, 'resized scale');
+    });
 }
 
 for (const phase of ['prepare', 'commit']) {

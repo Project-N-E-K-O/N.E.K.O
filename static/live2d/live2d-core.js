@@ -552,6 +552,14 @@ class Live2DManager {
                         const areaRatio = Math.sqrt(wRatio * hRatio);
                         this.currentModel.scale.x *= areaRatio;
                         this.currentModel.scale.y *= areaRatio;
+                        // 只在模型也缩放时调整滚轮快照。后续手势可能已移动模型，不能直接抄当前位置。
+                        const pending = this._live2DPendingWheelSave;
+                        if (pending?.model === this.currentModel && pending.screenOrigin === this._live2DModelCoordinateScreenOrigin) {
+                            pending.position.x *= wRatio;
+                            pending.position.y *= hRatio;
+                            pending.scale.x *= areaRatio;
+                            pending.scale.y *= areaRatio;
+                        }
                     }
                     console.log('[Live2D Core] renderer 已 resize:', { reason, prevW, prevH, newW, newH });
                 };
@@ -1359,13 +1367,21 @@ class Live2DManager {
             const writes = this._live2DPositionWrites ??= new Map();
             const send = async () => {
                 if (window.isViewerMode) return false;
-                const response = await fetch('/api/config/preferences', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body
-                });
-                const result = await response.json();
-                return result.success;
+                // 从实际发送开始计时，超时也覆盖响应体读取，避免阻塞后续复位或保存。
+                const controller = new AbortController();
+                const timeoutId = setTimeout(() => controller.abort(), 5000);
+                try {
+                    const response = await fetch('/api/config/preferences', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body,
+                        signal: controller.signal
+                    });
+                    const result = await response.json();
+                    return result.success;
+                } finally {
+                    clearTimeout(timeoutId);
+                }
             };
             const previous = writes.get(modelPath) || Promise.resolve();
             const write = previous.then(send, send);

@@ -2506,7 +2506,10 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
             crop.queuedMove = sample;
             return null;
         }
+        // 复位可能保持相同倍率。迟到的采样不能再用复位前的抓取点移动模型。
+        const dragGeneration = this._live2DDragGeneration;
         const isCurrent = () =>
+            this._live2DDragGeneration === dragGeneration &&
             (releasing ? pendingPeekRelease === crop : peekDragCrop === crop && this._isDraggingModel) &&
             this.currentModel === model && !model.destroyed && this._isModelReadyForInteraction &&
             !isLive2DHostModelDragActive();
@@ -3869,6 +3872,13 @@ Live2DManager.prototype._savePositionAfterInteraction = async function (options 
         !Number.isFinite(scale.x) || !Number.isFinite(scale.y)) {
         console.warn('位置或缩放数据无效，跳过保存');
         return;
+    }
+
+    // 吸附或贴边后，补存也应使用最终位置。与本次查询共享快照，使真实 resize 能同步调整它。
+    if (pendingWheel?.model === model && !pendingWheel.saving && !options.positionSnapshot &&
+        !this._pendingDisplaySwitch && pendingWheel.screenOrigin === this._live2DModelCoordinateScreenOrigin) {
+        pendingWheel.position = position;
+        pendingWheel.scale = scale;
     }
 
     // 显示器查询可能逆序返回。只有更新的快照实际入队后，才丢弃迟到的旧快照。
