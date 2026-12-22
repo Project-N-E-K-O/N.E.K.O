@@ -14,7 +14,7 @@
 
 - [OpenAI Realtime](https://developers.openai.com/api/docs/guides/realtime-conversations#function-calling) 和[千问实时语音](https://www.alibabacloud.com/help/en/model-studio/client-events)的原厂预设支持将写入工具结果和请求续答分开。整批插件因用户另行输入而过期时，只有每项都已尝试执行、仍属于原角色和原会话、工具未换且原始调用编号一一对应，才按原编号各写一次 `plugin_outcome_unknown` 和 `retry: false`。不发送旧正文，不请求续答，不重跑插件。状态会留在当前服务端会话中。
 - 上述规则仅限非直播的原厂实时语音地址。兼容代理、经典 Gemini 和未确认能静默写入的服务仍会在首次写出前丢弃整批过期结果，避免服务收到回执就自动开口。全是过期查询的批次也不发送。切换会话、角色重载或无法核对调用编号时，不补发静默回执。
-- 同批仍有有效结果时，按原顺序配对，过期插件只回未知状态。需要显式请求续答的线路若已写出首项，会在原轮次仍有效时补齐配对。若整批都已过期，不再请求续答。
+- 同批仍有有效结果时，客户端按原顺序配对。过期的插件调用若在执行前就被拒绝（例如调用编号重复），返回 `plugin_unavailable`。若已尝试执行但无法确认结果，返回 `plugin_outcome_unknown`。两种回执都带 `retry: false`。需要显式请求续答的线路若已写出首项，会在原轮次仍有效时补齐配对。若整批都已过期，不再请求续答。
 - Gemini Live Duplex 按调用编号逐条返回。原连接和工具轮次仍有效、仅插件结果过期时，随原调用返回未知状态。不会跨轮补发。
 
 用 `uv run pytest tests/unit/test_plugin_turn_partition.py` 检查合成工具与角色的回执、切换、取消及默认回退。测试使用本地替身，不覆盖真实插件服务。
