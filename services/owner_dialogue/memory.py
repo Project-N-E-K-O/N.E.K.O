@@ -51,7 +51,11 @@ class OwnerMemoryClient:
         # Shared rendering bounds entries and the whole block; tokenization
         # stays off-loop, before the complete dialogue request is budgeted.
         block = await asyncio.to_thread(render_recall_block, response.json().get("results"))
-        return block.text
+        if block.text:
+            return block.text
+        from config._runtime import resolve_global_language
+        from config.prompts.prompts_memory import RECALL_MEMORY_TOOL_NO_RESULT, _loc
+        return _loc(RECALL_MEMORY_TOOL_NO_RESULT, resolve_global_language())
 
     async def cache(self, character, account_id, text, reply):
         # Standard /cache queues the existing extraction pipeline. Never call facts directly.

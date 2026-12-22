@@ -518,3 +518,58 @@ async def test_cache_retry_rechecks_access_and_closes_resources(monkeypatch, pat
     assert all("before_cache_retry" not in wire for _, wire in client.requests)
     assert recall.await_count == (1 if path == "after_recall" else 0)
     client.aclose.assert_awaited_once()
+
+
+@pytest.mark.parametrize("unsupported_at", [None, 0, 1])
+async def test_parallel_recall_executes_and_replays_only_first(monkeypatch, unsupported_at):
+    calls = [call(arguments='{"query":"first"}'),
+             {**call(arguments='{"query":"second"}'), "index": 1, "id": "call-2"}]
+    if unsupported_at is not None:
+        calls[unsupported_at]["function"]["name"] = "execute_task"
+    client = Client([[chunk(calls=calls)], [chunk("answer")]])
+    monkeypatch.setattr(generation, "create_chat_llm_async", AsyncMock(return_value=client))
+    recall = AsyncMock(return_value="first memory")
+    if unsupported_at is not None:
+        with pytest.raises(ValueError, match="unsupported_dialogue_tool"):
+            await generation.generate_reply({}, [], recall=recall, check=AsyncMock())
+        recall.assert_not_awaited()
+        assert len(client.requests) == client.closed_streams == 1
+    else:
+        assert await generation.generate_reply({}, [], recall=recall, check=AsyncMock()) == "answer"
+        recall.assert_awaited_once_with("first")
+        replay, result = client.requests[1][0][-2:]
+        assert replay["tool_calls"] == [{k: v for k, v in calls[0].items() if k != "index"}]
+        assert result == {"role": "tool", "tool_call_id": "call-1", "content": "first memory"}
+        assert client.requests[1][1]["tool_choice"] == "none"
+        assert len(client.requests) == client.closed_streams == 2
+    client.aclose.assert_awaited_once()
+
+
+@pytest.mark.parametrize("path", ["after_recall", "plain_text"])
+async def test_parallel_recall_rejected_in_final_text_request(monkeypatch, path):
+    calls = [call(), {**call(), "index": 1, "id": "call-2"}]
+    first = chunk(calls=[call()]) if path == "after_recall" else RuntimeError("model does not support tools")
+    client = Client([[first], [chunk(calls=calls)]])
+    monkeypatch.setattr(generation, "create_chat_llm_async", AsyncMock(return_value=client))
+    recall = AsyncMock(return_value="memory")
+    with pytest.raises(ValueError, match="unsupported_dialogue_tool"):
+        await generation.generate_reply({}, [], recall=recall, check=AsyncMock())
+    assert recall.await_count == (1 if path == "after_recall" else 0)
+    assert len(client.requests) == client.closed_streams == 2
+    client.aclose.assert_awaited_once()
+
+
+@pytest.mark.parametrize("path", ["initial", "after_recall", "plain_text"])
+async def test_reply_filters_tool_markup_but_keeps_visible_text(monkeypatch, path):
+    responses = [[chunk('before default_api:recall_memory{query: "birthday"} after')]]
+    if path == "after_recall":
+        responses.insert(0, [chunk(calls=[call()])])
+    elif path == "plain_text":
+        responses.insert(0, [RuntimeError("model does not support tools")])
+    client = Client(responses)
+    monkeypatch.setattr(generation, "create_chat_llm_async", AsyncMock(return_value=client))
+    recall = AsyncMock(return_value="memory")
+    result = await generation.generate_reply({}, [], recall=recall, check=AsyncMock())
+    assert result.split() == ["before", "after"]
+    assert recall.await_count == (1 if path == "after_recall" else 0)
+    client.aclose.assert_awaited_once()

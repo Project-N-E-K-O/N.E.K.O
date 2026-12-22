@@ -92,7 +92,7 @@ async def test_memory_uses_standard_routes_and_decodable_cache(monkeypatch):
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         mem = OwnerMemoryClient(client)
         assert await mem.context("cat") == "plain context"
-        assert await mem.recall("cat", "q") == ""
+        assert await mem.recall("cat", "q")
         await mem.cache("cat", "example:owner", "hello", "reply")
     assert [r.url.path for r in seen] == ["/new_dialog/cat", "/query_memory/cat", "/cache/cat"]
     payload = json.loads(seen[-1].content)
@@ -151,10 +151,13 @@ async def test_memory_recall_bounds_real_rendered_hits():
 
 
 @pytest.mark.parametrize("payload", [{}, {"results": []}, {"results": None}])
-async def test_memory_recall_empty_results(payload):
+@pytest.mark.parametrize("language", ["en", "zh", "zh-TW", "ja", "ko", "ru", "es", "pt"])
+async def test_memory_recall_empty_results(payload, language, monkeypatch):
+    from config.prompts.prompts_memory import RECALL_MEMORY_TOOL_NO_RESULT
+    monkeypatch.setattr("config._runtime.resolve_global_language", lambda: language)
     mem = OwnerMemoryClient()
     mem.request = AsyncMock(return_value=SimpleNamespace(json=lambda: payload))
-    assert await mem.recall("cat", "q") == ""
+    assert await mem.recall("cat", "q") == RECALL_MEMORY_TOOL_NO_RESULT[language]
 
 
 @pytest.mark.parametrize("identity", ["internal", "local", None])
@@ -780,9 +783,9 @@ async def test_persona_reads_durable_gender_without_desktop_initialization(
 
         get_runtime_config_path = get_config_path
 
-        def _load_page_character_registry(self, name):
+        def _load_page_character_registry(self, name, **kwargs):
             reads.append(threading.get_ident())
-            return super()._load_page_character_registry(name)
+            return super()._load_page_character_registry(name, **kwargs)
 
         def load_characters(self, **kwargs):
             pytest.fail("Read-only persona must not migrate configuration")
@@ -809,3 +812,49 @@ async def test_persona_reads_durable_gender_without_desktop_initialization(
     assert manager.get_dialogue_character_prompt("Requested") == card_text
     assert await manager.aget_dialogue_character_prompt("Requested") == card_text
     assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("invalid", ["missing_id", "invalid_id", "duplicate_id", "nonruntime_path"])
+def test_persona_fails_closed_without_migrating_registry(tmp_path, monkeypatch, invalid):
+    from contextlib import nullcontext
+    from utils.config_manager import characters
+    from utils.config_manager.reserved_schema import CHARACTER_ID_PREFIX
+
+    card = {"_reserved": {"character_id": CHARACTER_ID_PREFIX + "1" * 32,
+                          "system_prompt": "persona"}}
+    profiles = {"Requested": card}
+    if invalid == "missing_id":
+        card["_reserved"].pop("character_id")
+    elif invalid == "invalid_id":
+        card["_reserved"]["character_id"] = "invalid"
+    elif invalid == "duplicate_id":
+        profiles["Other"] = card
+    path = tmp_path / "characters.json"
+    path.write_text(json.dumps({"当前猫娘": "Requested", "猫娘": profiles}), encoding="utf-8")
+    original = path.read_bytes()
+
+    class Manager(characters.CharactersMixin):
+        def get_config_path(self, filename):
+            return path
+
+        def get_runtime_config_path(self, filename):
+            return tmp_path / "runtime.json" if invalid == "nonruntime_path" else path
+
+        def load_characters(self, **kwargs):
+            pytest.fail("Read-only persona must not migrate configuration")
+
+        def save_characters(self, *args, **kwargs):
+            pytest.fail("Read-only persona must not save configuration")
+
+    monkeypatch.setattr(characters, "get_mutation_service", lambda _: SimpleNamespace(
+        characters_reload_lock=nullcontext))
+    with pytest.raises(ValueError, match="character_config_not_authoritative"):
+        Manager().get_dialogue_character_persona("Requested")
+    assert path.read_bytes() == original
+
+
+async def test_memory_recall_request_failure_is_not_reported_as_no_results():
+    mem = OwnerMemoryClient()
+    mem.request = AsyncMock(side_effect=RuntimeError("memory unavailable"))
+    with pytest.raises(RuntimeError, match="memory unavailable"):
+        await mem.recall("cat", "q")

@@ -549,7 +549,7 @@ class CharactersMixin:
 
     # --- Character metadata helpers ---
 
-    def _load_page_character_registry(self, target_name, *, repair_current=False):
+    def _load_page_character_registry(self, target_name, *, repair_current=False, allow_migration=True):
         # Page reads need the selected persisted card, not a successful
         # rewrite of every legacy card. Other authoritative readers still
         # require the full registry and its generated identities on disk.
@@ -559,6 +559,8 @@ class CharactersMixin:
         )):
             if repair_current:
                 return None
+            if not allow_migration:
+                raise ValueError("character_config_not_authoritative")
             return self.load_characters(require_authoritative=True)
         with get_mutation_service(self).characters_reload_lock():
             with open(path, 'r', encoding='utf-8') as stream:
@@ -590,6 +592,8 @@ class CharactersMixin:
                 return None
             identity = identifiers.get(selected)
             if not identity or uses[identity] != 1:
+                if not allow_migration:
+                    raise ValueError("character_config_not_authoritative")
                 # A selected identity that is itself legacy or ambiguous
                 # still needs the original write-fenced migration.
                 return self.load_characters(require_authoritative=True)
@@ -619,10 +623,11 @@ class CharactersMixin:
         Do not silently substitute the current/default character when this card
         is deleted, ambiguous or unreadable. This is the same prompt projection
         used by get_character_data, not an external-platform persona override.
+        Unlike page reads, never migrate or write the registry on this path.
         """
         if not isinstance(name, str) or not name.strip():
             raise ValueError("character_config_not_authoritative")
-        registry = self._load_page_character_registry(name)
+        registry = self._load_page_character_registry(name, allow_migration=False)
         profiles = registry.get("猫娘")
         card = profiles.get(name) if isinstance(profiles, dict) else None
         if not isinstance(card, dict):

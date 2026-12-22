@@ -8,6 +8,7 @@ from utils.llm_client import create_chat_llm_async, ChatOpenAI
 from utils.llm_client.generation import GenerationStream
 from utils.llm_client.thinking import strip_thinking_segments
 from utils.llm_client.tool_support import classify_tools_refusal
+from utils.llm_tool_leak_filter import strip_tool_call_leaks
 from .budget import budget_dialogue_messages, dialogue_context_window, dialogue_output_tokens
 
 _RECALL = {"type": "function", "function": {
@@ -71,11 +72,14 @@ async def generate_reply(config, messages, *, recall, check):
             # The shared desktop stripper intentionally keeps unmatched opens.
             # Buffered independent replies must not publish a length-cut thought.
             content = re.split(r"<think(?:ing)?\s*>", content, maxsplit=1, flags=re.IGNORECASE)[0].strip()
+            content = strip_tool_call_leaks(content, tool_names={"recall_memory"}).strip()
             calls = ChatOpenAI.collect_tool_calls(deltas)
             if not calls:
                 return content
-            if plain_text or turn or len(calls) != 1 or calls[0].name != "recall_memory":
+            if plain_text or turn or any(call.name != "recall_memory" for call in calls):
                 raise ValueError("unsupported_dialogue_tool")
+            # Providers may emit parallel recalls. Keep the one-recall budget
+            # and replay only the call actually executed, after checking all names.
             call = calls[0]
             args = json.loads(call.arguments)
             if not isinstance(args, dict) or set(args) != {"query"} or not isinstance(args["query"], str) or not 0 < len(args["query"]) <= 2000:

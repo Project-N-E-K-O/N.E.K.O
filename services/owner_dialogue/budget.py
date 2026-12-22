@@ -2,8 +2,10 @@
 
 This is a local admission/trimming policy, not provider context discovery. The
 configured window overrides the fallback for smaller or larger custom models.
-Counting includes wire metadata and tool schemas, with extra framing/tokenizer
-slack; mandatory input that cannot fit is rejected rather than silently changed.
+Counting includes explicit message metadata and tool schemas, with extra
+framing/tokenizer slack. Provider-private replay added later is not measured;
+this is not a guarantee that the final provider payload fits. In this layer,
+mandatory input that cannot fit is rejected rather than silently changed.
 """
 from copy import deepcopy
 import json
