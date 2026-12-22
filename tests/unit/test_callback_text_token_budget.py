@@ -274,3 +274,51 @@ async def test_a_batch_held_back_after_the_split_stays_ahead_of_newer_notices(bl
     assert await manager.trigger_agent_callbacks() is False
     assert session.called_with == []
     assert manager.pending_agent_callbacks == [*cues, newer]
+
+
+@pytest.mark.parametrize("moment", ["before the claim", "during the hint", "during the reply", "provider failure"])
+async def test_the_last_part_is_woken_again_only_when_the_user_cut_it_off(moment):
+    """By then nothing is split off any more, so the part itself has to be remembered."""
+    session = _Session()
+    manager = _manager(session)
+    manager.topic_hook_delivery_allowed = lambda: True
+    manager.send_topic_hint = AsyncMock(return_value=True)
+    manager.send_cancel_topic_hint = AsyncMock()
+    cues = [_cue(str(i)) for i in range(3)] + [_cue("topic", channel="topic_hook", source_kind="topic")]
+    _queue(manager, cues)
+    assert await manager.trigger_agent_callbacks() is True
+    assert manager.pending_agent_callbacks == cues[3:]
+    manager._schedule_proactive_retry.reset_mock()
+
+    preempt = manager.state.mark_user_input_preempt
+    session._delivered = False
+    if moment == "before the claim":
+        manager._retract_unavailable_topic_hook_snapshots = lambda _cues: preempt()
+    elif moment == "during the hint":
+        manager.send_topic_hint.side_effect = lambda **_kwargs: preempt() or True
+    elif moment == "during the reply":
+        session.during = preempt
+    assert await manager.trigger_agent_callbacks() is False
+    assert manager.pending_agent_callbacks == cues[3:]
+    assert manager._schedule_proactive_retry.call_count == (0 if moment == "provider failure" else 1)
+
+
+async def test_a_topic_hook_held_back_as_voice_starts_goes_back_to_its_pool():
+    session = _Session()
+    manager = _manager(session)
+    allowed = True
+    manager.topic_hook_delivery_allowed = lambda: allowed
+    manager.send_topic_hint = AsyncMock(return_value=True)
+    topic = _cue("topic", channel="topic_hook", source_kind="topic")
+    cues = [_cue(str(i)) for i in range(3)] + [topic]
+
+    async def voice_starts(**_kwargs):
+        nonlocal allowed
+        allowed = False
+        manager._takeover_active = True
+
+    manager.send_cancel_topic_hint = AsyncMock(side_effect=voice_starts)
+    _queue(manager, cues)
+    assert await manager.trigger_agent_callbacks() is False
+    assert topic[DELIVERY_ACK_FUTURE_KEY].result() is False
+    assert manager.pending_agent_callbacks == cues[:3]

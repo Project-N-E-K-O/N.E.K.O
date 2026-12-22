@@ -26,7 +26,7 @@ from .callback_voice import VoiceCallbackAttempt
 class CallbackDelivery:
     """Share the manager's live queues across voice, text and passive delivery."""
 
-    __slots__ = ("_host", "_takeover_wait", "_text_claimed", "_tail_waiting")
+    __slots__ = ("_host", "_takeover_wait", "_text_claimed", "_tail_waiting", "_turn_taken")
 
     def __init__(self, host: Any) -> None:
         self._host = host
@@ -34,6 +34,8 @@ class CallbackDelivery:
         self._text_claimed = False
         # The rest of a batch split over several text turns is still queued.
         self._tail_waiting = False
+        # The current text turn stopped because someone else took it over.
+        self._turn_taken = False
 
     def submit_proactive_callback(
         self,
@@ -413,6 +415,8 @@ class CallbackDelivery:
             if overflow:
                 text_snapshot.extend(overflow)
                 host._proactive_turn_overflow = []
+            # The sweep at voice start cannot see a topic hook checked out here.
+            host._retract_unavailable_topic_hook_snapshots(text_snapshot)
             survivors = self._current_callbacks(text_snapshot)
             if overflow:
                 # As after a failed split turn: ahead of what arrived meanwhile.
@@ -591,7 +595,8 @@ class CallbackDelivery:
         # AFTER the exception path restores callbacks_snapshot and the queue
         # keeps the order the cues arrived in.
         host._proactive_turn_overflow = []
-        self._tail_waiting = False
+        resuming_tail = self._tail_waiting
+        self._tail_waiting = self._turn_taken = False
         try:
             auto_start = not isinstance(host.session, bridge.OmniOfflineClient)
             if auto_start:
@@ -629,14 +634,22 @@ class CallbackDelivery:
                 host.pending_agent_callbacks = _restored + _overflow + [
                     cb for cb in host.pending_agent_callbacks if id(cb) not in snapshot_ids
                 ]
-                if not _restored:
-                    self._tail_waiting = True
             host._proactive_turn_overflow = []
-            await host.state.fire(bridge.SessionEvent.PROACTIVE_DONE)
             # A prefix that went back to the queue brings its own wake-up or
             # waits for the next event. The tail waits with it: a retry here
-            # would ask a failing provider again every few seconds.
-            if _overflow and not _restored:
+            # would ask a failing provider again every few seconds. Losing the
+            # turn is no failure, and the user's turn may end without a reply
+            # that would look at the queue.
+            if _restored:
+                _wake_tail = bool(_overflow or resuming_tail) and (
+                    self._turn_taken or host.state.is_proactive_preempted()
+                )
+            else:
+                _wake_tail = bool(_overflow)
+            if _wake_tail:
+                self._tail_waiting = True
+            await host.state.fire(bridge.SessionEvent.PROACTIVE_DONE)
+            if _wake_tail:
                 # Nothing else re-drives a deferred tail on the TEXT path: the
                 # manager's queue is already empty and, unlike voice, no
                 # response.done / voice_play_end arrives to re-fire trigger. So
@@ -683,11 +696,7 @@ class CallbackDelivery:
         host.pending_agent_callbacks.extend(callbacks_snapshot)
         callbacks_snapshot.clear()
         host.proactive_manager.release_inflight_noop()
-        if getattr(host, "_proactive_turn_overflow", None):
-            # Nothing failed here, and the user's turn may end without a reply
-            # that would look at the queue.
-            self._tail_waiting = True
-            self._retry_tail()
+        self._turn_taken = True
         return True
 
     def _render_text_batch(self, callbacks: list, *, truncate: bool = True) -> tuple[Any, str]:
