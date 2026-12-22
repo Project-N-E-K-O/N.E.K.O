@@ -53,19 +53,24 @@ async def _game_message(monkeypatch, manager, message):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("phase, message, superseded", [
-    ("wait_bubble", {"data": "Let's focus on the match instead."}, True),
-    ("registry", {"data": "Let's play!", "source": "react-chat-window"}, True),
-    ("registry", None, False),
-    ("registry", {"data": "  "}, False),
-    ("registry", {"data": "Drop prompt", "source": "avatar-drop"}, False),
+@pytest.mark.parametrize("provider, phase, mode, message, superseded", [
+    ("raw", "wait_bubble", None, {"data": "Let's focus on the match instead."}, True),
+    ("openai", "registry", None, {"data": "Let's play!", "source": "react-chat-window"}, True),
+    ("proxy", "registry", None, {"data": "Let's play!"}, True),
+    ("qwen", "wait_bubble", "1", {"data": "Let's play!"}, True),
+    ("proxy", "registry", "1", {"data": "Let's play!"}, True),
+    ("openai", "wait_bubble", "0", {"data": "Let's play!"}, False),
+    ("proxy", "registry", "0", {"data": "Let's play!"}, False),
+    ("proxy", "registry", "1", None, False),
+    ("raw", "registry", None, None, False),
+    ("raw", "registry", None, {"data": "  "}, False),
+    ("raw", "registry", None, {"data": "Drop prompt", "source": "avatar-drop"}, False),
 ])
-async def test_game_input_during_native_query(monkeypatch, phase, message, superseded):
+async def test_game_input_during_native_query(monkeypatch, provider, phase, mode, message, superseded):
     started, release = asyncio.Event(), asyncio.Event()
-    manager = _voice_query_manager(monkeypatch, started, release, None)
-    client = manager.session = OmniRealtimeClient(
-        "wss://example.invalid/realtime", "test-key", model="gpt-realtime", api_type="gpt",
-        get_host_turn_id=manager.read_current_speech_id,
+    manager = _voice_query_manager(monkeypatch, started, release, mode)
+    client = manager.session = _native_tool_client(
+        provider, get_host_turn_id=manager.read_current_speech_id,
         on_input_transcript_with_route=manager.handle_input_transcript,
     )
     owner = get_runtime(manager)
@@ -84,42 +89,56 @@ async def test_game_input_during_native_query(monkeypatch, phase, message, super
     try:
         async with asyncio.timeout(4):
             socket.feed({"type": "input_audio_buffer.speech_started", "item_id": "B"})
+            if provider != "proxy":
+                socket.feed({"type": "input_audio_buffer.speech_stopped", "item_id": "B"})
+            socket.feed({"type": "response.created", "response": {"id": "r1"}})
             socket.feed({
-                **_raw_tool_event("lookup-b"), "name": QUERY_TOOL_NAME,
+                **_raw_tool_event("lookup-b", "r1"), "name": QUERY_TOOL_NAME,
                 "arguments": json.dumps({"question": "task status", "id": "B"}),
             })
             await started.wait()
+            socket.feed({"type": "response.done", "response": {"id": "r1", "status": "completed"}})
             respond = await _game_message(monkeypatch, manager, message)
             if message and message["data"].strip():
                 respond.assert_awaited_once()
                 assert respond.await_args.args[2]["kind"] == "user-text"
-                assert owner.input_revision == 1
+                if owner is not None:
+                    assert owner.input_revision == 1
             else:
                 respond.assert_not_called()
                 assert owner.input_revision == 0
             assert manager.session is client
             release.set()
-            await _wait_for_tool_tasks(client)
+            await wait_task_set_empty(client._tool_tasks)
+            assert manager._post_to_task_system.await_count == int(phase == "registry" or not superseded)
+            arbiter = client._response_arbiter
+            if superseded:
+                # Even an error item would start a reply on the automatic proxy.
+                assert socket.sent == []
+                await arbiter.wait_until_idle(timeout=1)
+                successor = await arbiter.enqueue(source="proactive")
+                await successor.sent
+                assert [e["type"] for e in socket.sent] == ["response.create"]
+                assert not successor.started.done()
+            else:
+                events = ["conversation.item.create"]
+                if provider != "proxy":
+                    events.append("response.create")
+                assert [e["type"] for e in socket.sent] == events
+                item = socket.sent[0]["item"]
+                assert item["type"] == "function_call_output" and item["call_id"] == "lookup-b"
+                assert item["output"] == "progress on task B"
             socket.feed({"type": "response.created", "response": {"id": "followup"}})
             socket.feed({"type": "response.done", "response": {"id": "followup"}})
-            await client._response_arbiter.wait_until_idle(timeout=1)
+            if superseded:
+                await successor.done
+            await arbiter.wait_until_idle(timeout=1)
     finally:
         release.set()
         socket.finish()
         await asyncio.wait_for(receive, 2)
-        await owner.aclose()
-
-    outputs = [
-        event["item"] for event in socket.sent
-        if event["type"] == "conversation.item.create" and event["item"]["type"] == "function_call_output"
-    ]
-    assert [item["call_id"] for item in outputs] == ["lookup-b"]
-    if superseded:
-        assert outputs[0]["output"] != "progress on task B"
-        assert json.loads(outputs[0]["output"]) == {"error": "task_query_unavailable", "retry": False}
-    else:
-        assert outputs[0]["output"] == "progress on task B"
-    assert manager._post_to_task_system.await_count == (1 if phase == "registry" else 0)
+        if owner is not None:
+            await owner.aclose()
 
 
 @pytest.mark.unit
@@ -128,6 +147,7 @@ async def test_game_input_during_native_query(monkeypatch, phase, message, super
     ("raw", "queued", None, True), ("raw", "item", None, True), ("raw", "continuation", None, True),
     ("proxy", "item", None, True), ("raw", "item", "1", True),
     ("openai", "item", None, True), ("qwen", "item", None, True),
+    ("raw", "error", None, True), ("proxy", "error", "1", True),
     ("raw", "mixed", None, True), ("proxy", "mixed", None, True),
     ("raw", "second", None, True), ("proxy", "second", None, True),
     ("raw", "second", "1", True), ("raw", "second", "0", True),
@@ -147,8 +167,14 @@ async def test_game_input_after_native_lookup(monkeypatch, provider, phase, mode
     two_queries = phase in ("second", "retired")
     if phase == "queued":
         arbiter.pause_dispatch("blocked")
-    elif phase in ("item", "mixed"):
+    elif phase in ("item", "mixed", "error"):
         client._send_semaphore = gate
+        if phase == "error":
+            async def fail_lookup(*_):
+                started.set()
+                raise RuntimeError("synthetic lookup failure")
+
+            manager._post_to_task_system.side_effect = fail_lookup
         if phase == "mixed":
             run = client.on_tool_call
 
@@ -526,6 +552,55 @@ async def test_unwritten_proxy_item_does_not_hold_server_voice(cause, vad):
         gate.release.set()
         await arbiter.shutdown()
         await asyncio.gather(sender, return_exceptions=True)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", [None, "1"])
+async def test_game_input_during_gemini_query_suppresses_only_the_stale_error(monkeypatch, mode):
+    from google.genai import types
+
+    monkeypatch.setattr(_gemini_support, "types", types)
+    started, release = asyncio.Event(), asyncio.Event()
+    manager = _voice_query_manager(monkeypatch, started, release, mode)
+
+    async def unavailable(*_):
+        started.set()
+        await release.wait()
+        raise RuntimeError("synthetic lookup failure")
+
+    manager._post_to_task_system = AsyncMock(side_effect=unavailable)
+    client = manager.session = OmniRealtimeClient(
+        "wss://example.invalid/realtime", "test-key", model="gemini-live", api_type="gemini",
+    )
+    owner = get_runtime(manager)
+    provider = client.ws = client._gemini_session = _GeminiSession()
+    client._on_connection_attached()
+    client.on_tool_call = manager._make_tool_call_handler(client)
+
+    async def query(key):
+        await client._process_gemini_response(types.LiveServerMessage(tool_call={"function_calls": [
+            {"id": key, "name": QUERY_TOOL_NAME, "args": {"question": "task status", "id": key}},
+        ]}), provider_session=provider, connection_generation=client._connection_generation)
+
+    try:
+        async with asyncio.timeout(4):
+            await query("B")
+            await started.wait()
+            await _game_message(monkeypatch, manager, {"data": "Let's play!"})
+            release.set()
+            await wait_task_set_empty(client._tool_tasks)
+            # A Gemini function response alone resumes generation.
+            assert not provider.tool_responses and not provider.client_contents
+            await query("C")
+            await wait_task_set_empty(client._tool_tasks)
+            [[current]] = provider.tool_responses
+            assert current.id == "C" and current.response == {"error": "RuntimeError: synthetic lookup failure"}
+            assert not provider.client_contents
+            assert manager._post_to_task_system.await_count == 2
+    finally:
+        release.set()
+        await owner.aclose()
 
 
 @pytest.mark.unit

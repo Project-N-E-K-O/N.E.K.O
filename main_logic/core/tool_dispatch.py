@@ -441,8 +441,7 @@ class ToolDispatchCoordinator(SessionCollaborator):
             if native_query_guard is not None:
                 if (declined := native_query_guard()) is not None:
                     return declined
-                if not result.is_error:
-                    result.delivery_check = native_query_guard
+                result.delivery_check = native_query_guard
         if call.name == bridge.TOOLKIT_TOOL_NAME and builtin_toolkit and not builtin_screen_reader and host._toolkit_result_expires(call, include_offline_only=include_offline_only):
             result.expires_with_reply = True
         def capture_rejection():

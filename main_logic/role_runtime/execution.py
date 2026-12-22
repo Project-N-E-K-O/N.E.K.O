@@ -155,11 +155,26 @@ def _query_view(result):
     return {"text": text} if len(text) <= 1024 else {"length": len(text)}
 
 
-def _query_unavailable(call):
+def _query_unavailable(call, *, delivery_check=None):
     return ToolResult(
         call_id=call.call_id, name=call.name, is_error=True,
         output={"error": "task_query_unavailable", "retry": False},
+        delivery_check=delivery_check,
     )
+
+
+def _query_input_check(owner, call):
+    """Even a refusal can trigger speech. A new direct input retires it too."""
+    revision = owner.direct_input_revision if owner is not None else None
+
+    def check():
+        if owner is not None and owner.direct_input_revision != revision:
+            # A fresh replacement preserves mixed-batch pairing and lets
+            # the transport recognize an entirely expired batch.
+            return _query_unavailable(call)
+        return None
+
+    return check
 
 
 def guard_native_query(manager, session, call):
@@ -167,16 +182,15 @@ def guard_native_query(manager, session, call):
     scope = actions.capture(manager, call.name, scope="session")
     # A routed input can supersede the tool without a new speech start.
     # A late transcript alone cannot establish a new turn.
-    owner = scope.owner
-    direct_input = owner.direct_input_revision if owner is not None else None
+    check_input = _query_input_check(scope.owner, call)
     tool = manager.tool_registry.get(call.name)
 
     def check():
         if (getattr(manager, "session", None) is session
                 and manager.tool_registry.get(call.name) is tool and scope.current()
-                and (owner is None or owner.direct_input_revision == direct_input)):
+                and check_input() is None):
             return None
-        return _query_unavailable(call)
+        return _query_unavailable(call, delivery_check=check_input)
 
     return check
 
@@ -206,6 +220,7 @@ def capture_query(manager, session, call, *, native=False):
     capture = getattr(type(session), "capture_voice_tool", None)
     voice_tool = capture(session, call) if callable(capture) else None
     live = _capture_current(host, current, voice_tool=voice_tool)
+    check_input = _query_input_check(host, call) if native else None
 
     async def invoke():
         result = await _read_turn(
@@ -214,8 +229,8 @@ def capture_query(manager, session, call, *, native=False):
             pending={"detail": isinstance(call.arguments, dict) and "id" in call.arguments},
         )
         if result is None:
-            return await decline()
-        if native and not result.is_error:
+            return _query_unavailable(call, delivery_check=check_input)
+        if native:
             result.delivery_check = lambda: None if live() else _query_unavailable(call)
         return result
 
