@@ -11361,8 +11361,8 @@ def test_repair_unordered_written_receipts_adopts_its_own_staged_version(tmp_pat
     assert store.has_staged_public_archive(receipt_id) is True
 
 
-def test_cleanup_keeps_the_pointer_of_a_confirmation_nothing_can_verify(tmp_path):
-    """With the pointer still present, cleanup must not delete the receipt before reaching the keep branch."""
+def test_cleanup_drops_a_pointer_whose_confirmation_is_set_aside(tmp_path):
+    """The set-aside receipt keeps its bytes; the pointer must not survive as a dangling receipt id."""
 
     store, session, receipt = _unverifiable_confirmation(tmp_path, "pointer")
 
@@ -11371,8 +11371,7 @@ def test_cleanup_keeps_the_pointer_of_a_confirmation_nothing_can_verify(tmp_path
     orphan = store.root / f"orphaned-{receipt['receipt_id']}.json"
     assert orphan.is_file()
     assert store.load(receipt["receipt_id"]) is None
-    pointer = store._read(store._session_path(session.session_id))
-    assert pointer["receipt_id"] == receipt["receipt_id"]
+    assert not store._session_path(session.session_id).exists()
 
 
 def test_forgetting_a_story_removes_its_set_aside_confirmations(tmp_path):
@@ -11506,3 +11505,249 @@ def test_restart_publishes_a_receipt_whose_version_was_rebuilt_from_its_staged_c
         assert public["revision"] == int(own["revision"])
         assert public["confirmed_revision"] == int(own["revision"])
         assert store.has_staged_public_archive(corrupt_id) is False
+
+
+def test_cleanup_quarantines_an_unreadable_set_aside_confirmation(tmp_path):
+    """One damaged set-aside record must not fail every strict scan that enumerates it."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    store.root.mkdir(parents=True, exist_ok=True)
+    damaged = store.root / f"orphaned-theater_end_{hashlib.sha1(b'damaged-orphan').hexdigest()}.json"
+    damaged.write_text("{not json", encoding="utf-8")
+
+    store.cleanup_receipts(set())
+
+    assert not damaged.exists()
+    quarantined = sorted(store.public_archive_quarantine_root.glob("*orphaned-*.json"))
+    assert [path for path in quarantined if "invalid-" in path.name]
+    # The bytes are kept, and the scope-wide scans below no longer trip over the file.
+    assert "not json" in quarantined[0].read_text(encoding="utf-8")
+    assert store.delete_receipts(character_id="character_missing") == 0
+
+
+def test_restart_quarantines_a_staged_archive_it_can_never_publish(tmp_path, monkeypatch):
+    """A staged copy that cannot be published must not make the restart impossible."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    original_commit = NumericV2ArchiveStore.commit_staged_public_archive
+    fail_commit = {"value": True}
+
+    def flaky_commit(self, receipt, **kwargs):
+        if fail_commit["value"]:
+            raise NumericV2ArchiveError("numeric_end_receipt_write_failed")
+        return original_commit(self, receipt, **kwargs)
+
+    monkeypatch.setattr(NumericV2ArchiveStore, "commit_staged_public_archive", flaky_commit)
+    scope = {"story_id": "numeric_v2_contract", "session_id": "unverifiable_staged_source"}
+    with _client(tmp_path, monkeypatch) as client:
+        assert client.post("/api/theater-numeric/session/start", json=scope).status_code == 200
+        ended = client.post("/api/theater-numeric/session/end", json={
+            **scope, "base_revision": 0, "base_lifecycle_revision": 0,
+        })
+        assert ended.status_code == 200, ended.text
+        receipt_id = str(ended.json()["end_receipt_id"])
+        archived = client.post("/api/theater-numeric/session/archive", json={
+            **scope,
+            "revision": 0,
+            "end_receipt_id": receipt_id,
+            "archive_request_id": ended.json()["archive_request_id"],
+        })
+        assert archived.status_code == 502, archived.text
+        assert store.has_staged_public_archive(receipt_id) is True
+        store._staged_archive_path(receipt_id).write_text("{broken", encoding="utf-8")
+        fail_commit["value"] = False
+
+        restarted = client.post("/api/theater-numeric/session/start", json={
+            "story_id": scope["story_id"],
+            "session_id": "unverifiable_staged_target",
+            "replace_existing": True,
+        })
+
+        assert restarted.status_code == 200, restarted.text
+        assert store.has_staged_public_archive(receipt_id) is False
+        quarantined = sorted(store.public_archive_quarantine_root.glob("*staged-*.json"))
+        assert [path for path in quarantined if "unverifiable-" in path.name]
+
+
+def test_restart_quarantines_an_unverifiable_staged_receipt_beyond_the_pointer(tmp_path, monkeypatch):
+    """A damaged staged copy that outlives the pointer must not abort the replacement either."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    scope = {"story_id": "numeric_v2_contract", "session_id": "unverifiable_beyond_pointer_source"}
+    with _client(tmp_path, monkeypatch) as client:
+        assert client.post("/api/theater-numeric/session/start", json=scope).status_code == 200
+        ended = client.post("/api/theater-numeric/session/end", json={
+            **scope, "base_revision": 0, "base_lifecycle_revision": 0,
+        })
+        assert ended.status_code == 200, ended.text
+        own = store.load(ended.json()["end_receipt_id"])
+        assert own is not None
+        broken = dict(own)
+        broken["receipt_id"] = "theater_end_" + hashlib.sha1(b"unverifiable-beyond").hexdigest()
+        broken["status"] = "written"
+        broken["revision"] = 1
+        broken["archive_through_revision"] = 1
+        store._write(store._receipt_path(broken["receipt_id"]), broken)
+        store._write(store._staged_archive_path(broken["receipt_id"]), {
+            "schema": "neko.theater.numeric.v2.public-archive",
+            "story_id": scope["story_id"],
+            "session_id": scope["session_id"],
+            "character_id": str(own["character_id"]),
+            "revision": 1,
+            "turns": [],
+        })
+        store._staged_archive_path(broken["receipt_id"]).write_text("{broken", encoding="utf-8")
+
+        monkeypatch.setattr(NumericV2ArchiveStore, "has_pending_public_archive", lambda self, candidate: False)
+        monkeypatch.setattr(
+            NumericV2ArchiveStore,
+            "list_unpublished_written_receipts",
+            lambda self, session_id, character_id, session=None, raise_on_io_error=False: [broken],
+        )
+
+        restarted = client.post("/api/theater-numeric/session/start", json={
+            "story_id": scope["story_id"],
+            "session_id": "unverifiable_beyond_pointer_target",
+            "replace_existing": True,
+        })
+
+        assert restarted.status_code == 200, restarted.text
+        assert store.has_staged_public_archive(broken["receipt_id"]) is False
+        quarantined = sorted(store.public_archive_quarantine_root.glob("*staged-*.json"))
+        assert [candidate for candidate in quarantined if "unverifiable-" in candidate.name]
+
+
+def test_deleting_a_session_keeps_its_confirmation_when_setting_it_aside_fails(tmp_path, monkeypatch):
+    """A failed set-aside move must not be followed by deleting the only confirmation left."""
+
+    store, session, receipt = _unverifiable_confirmation(tmp_path, "rename_fail")
+
+    def failing_replace(source, target):
+        raise PermissionError("held by another process")
+
+    monkeypatch.setattr(numeric_v2_archive.os, "replace", failing_replace)
+
+    store.delete_session_receipts(session.session_id, session=session)
+    assert store.load(receipt["receipt_id"]) is not None
+    assert not (store.root / f"orphaned-{receipt['receipt_id']}.json").exists()
+
+
+def test_forgetting_a_story_erases_a_set_aside_confirmation_made_after_it_was_frozen(tmp_path):
+    """The frozen delete list names the active file; a later restart renames it out of reach."""
+
+    store, session, receipt = _unverifiable_confirmation(tmp_path, "forget_retry")
+    pending = store.prepare_forget(
+        story_id=session.story_package_id,
+        character_id="character_orphan_forget_retry",
+        legacy_catgirl_name="小葵",
+    )
+    assert f"{receipt['receipt_id']}.json" in pending["receipt_files"]
+    store.delete_session_receipts(session.session_id, session=session)
+    orphan = store.root / f"orphaned-{receipt['receipt_id']}.json"
+    assert orphan.is_file()
+
+    store.delete_forget_files(pending)
+
+    assert not orphan.exists()
+
+
+def test_set_aside_confirmation_does_not_claim_its_sessions_pointer_or_staged_copy(tmp_path):
+    """The record was already shown unverifiable, so its Session id may belong to another performance."""
+
+    store, session, receipt = _unverifiable_confirmation(tmp_path, "scope_orphan")
+    store.delete_session_receipts(session.session_id, session=session)
+    orphan = store.root / f"orphaned-{receipt['receipt_id']}.json"
+    assert orphan.is_file()
+    store._write(store._session_path(session.session_id), {
+        "schema": "neko.theater.numeric.v2.session-pointer",
+        "session_id": session.session_id,
+        "receipt_id": receipt["receipt_id"],
+    })
+
+    paths = store.receipt_paths_for_scope(
+        story_id=session.story_package_id,
+        character_id="character_orphan_scope_orphan",
+        legacy_catgirl_name="小葵",
+    )
+
+    assert orphan in paths
+    assert store._session_path(session.session_id) not in paths
+
+
+def test_renaming_a_character_refreshes_its_set_aside_confirmations(tmp_path):
+    """The set-aside record outlives the rename, so a later delete must match its new name."""
+
+    store, session, receipt = _unverifiable_confirmation(tmp_path, "binding_orphan")
+    store.delete_session_receipts(session.session_id, session=session)
+
+    store.update_character_binding(
+        character_id="character_orphan_binding_orphan",
+        legacy_catgirl_name="小葵",
+        catgirl_name="新名字",
+    )
+
+    orphan = store.root / f"orphaned-{receipt['receipt_id']}.json"
+    assert store._read(orphan)["catgirl_name"] == "新名字"
+
+
+def test_set_aside_confirmation_supplies_its_session_id_to_the_scope(tmp_path):
+    """Quarantined archives are attributed by Session id, which only the set-aside record still names."""
+
+    store, session, receipt = _unverifiable_confirmation(tmp_path, "scope_ids")
+    store.delete_session_receipts(session.session_id, session=session)
+
+    assert store._scope_session_ids(
+        story_id=session.story_package_id,
+        character_id="character_orphan_scope_ids",
+        legacy_catgirl_name="小葵",
+    ) == {session.session_id}
+
+
+def test_repair_does_not_adopt_a_staged_version_past_the_session_revision(tmp_path):
+    """A staged copy newer than the Session snapshot belongs to another state, not this confirmation."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    receipt_id = _write_unordered_receipt(
+        store,
+        session_id="repair_past_session",
+        story_id="story_repair",
+        character_id="char_repair",
+        receipt_seed="repair-past-session",
+        staged_revision=999,
+    )
+    session = SimpleNamespace(
+        session_id="repair_past_session",
+        story_package_id="story_repair",
+        revision=3,
+        catgirl_binding={"character_id": "char_repair", "catgirl_name": "小禾"},
+        opening_performed_at="2026-12-20T10:00:00+00:00",
+    )
+
+    repaired, unrepairable = store.repair_unordered_written_receipts(
+        "repair_past_session",
+        session=session,
+    )
+
+    assert repaired == []
+    assert unrepairable == [receipt_id]
+    assert store.load(receipt_id)["revision"] == "?"

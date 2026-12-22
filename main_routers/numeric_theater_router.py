@@ -1593,6 +1593,41 @@ async def _start_numeric_session(request: Request):
                 ) is not None
                 pointer_receipt_id = ""
                 if pending_written_archive and not forget_pending:
+                    try:
+                        staged_verdict = await asyncio.to_thread(
+                            archive_store.staged_archive_verdict,
+                            previous_receipt,
+                        )
+                    except (NumericV2ArchiveError, OSError) as exc:
+                        # An unreadable staged copy may be readable on retry; abort instead of
+                        # treating it as damaged and replacing the Session without it.
+                        logger.warning(
+                            "Numeric v2 重新开始前检查暂存冷档失败: %s",
+                            existing.session.session_id,
+                            exc_info=True,
+                        )
+                        return _error(_archive_scan_reason(exc), 503)
+                    if staged_verdict == "unverifiable":
+                        # The staged copy itself can never be published (damaged body, read-contract
+                        # failure, or another story/character/performance/version). Blocking here
+                        # would leave the player unable to restart at all, so the copy moves aside
+                        # with its bytes intact and the restart falls through to the backfill below.
+                        quarantined = await archive_store.mutate(
+                            archive_store.quarantine_unverifiable_staged_archive,
+                            previous_receipt,
+                        )
+                        if not quarantined:
+                            logger.warning(
+                                "Numeric v2 重新开始前无法隔离无法核验的暂存冷档: %s",
+                                existing.session.session_id,
+                            )
+                            return _error("numeric_public_archive_pending", 503)
+                        logger.warning(
+                            "Numeric v2 重新开始前隔离了无法核验的暂存冷档: %s",
+                            previous_receipt.get("receipt_id"),
+                        )
+                        pending_written_archive = False
+                if pending_written_archive and not forget_pending:
                     # Publish the written receipt's own staged copy before replacing the Session;
                     # rewriting it from the newer Session snapshot would disagree with the summary
                     # already stored in memory. A failure keeps the old Session, receipt and staged
@@ -1637,6 +1672,36 @@ async def _start_numeric_session(request: Request):
                         if str(staged_receipt.get("receipt_id") or "") == pointer_receipt_id:
                             # Already published above; a second attempt would only report the same
                             # pending state and make one guard hide the other.
+                            continue
+                        try:
+                            staged_verdict = await asyncio.to_thread(
+                                archive_store.staged_archive_verdict,
+                                staged_receipt,
+                            )
+                        except (NumericV2ArchiveError, OSError) as exc:
+                            logger.warning(
+                                "Numeric v2 重新开始前检查待发布暂存冷档失败: %s",
+                                staged_receipt.get("receipt_id"),
+                                exc_info=True,
+                            )
+                            return _error(_archive_scan_reason(exc), 503)
+                        if staged_verdict == "unverifiable":
+                            # Same rule as the pointer receipt: a copy that can never be published
+                            # must not abort the restart, but it stays out of the active scans.
+                            quarantined = await archive_store.mutate(
+                                archive_store.quarantine_unverifiable_staged_archive,
+                                staged_receipt,
+                            )
+                            if not quarantined:
+                                logger.warning(
+                                    "Numeric v2 重新开始前无法隔离无法核验的暂存冷档: %s",
+                                    staged_receipt.get("receipt_id"),
+                                )
+                                return _error("numeric_public_archive_pending", 503)
+                            logger.warning(
+                                "Numeric v2 重新开始前隔离了无法核验的暂存冷档: %s",
+                                staged_receipt.get("receipt_id"),
+                            )
                             continue
                         publish_result = await archive_store.acommit_staged_public_archive(
                             staged_receipt,
