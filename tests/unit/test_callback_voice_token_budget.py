@@ -296,3 +296,25 @@ async def test_the_rest_may_use_a_new_session_once_this_one_fails_to_take_it(clo
     assert manager.pending_agent_callbacks == [cues[3]] and manager.pending_extra_replies == [mirror]
     assert not _tail(manager).is_voice_tail(mirror)
     manager._schedule_proactive_retry.assert_called_once_with(2.0)
+
+
+async def test_a_duplex_session_keeps_the_whole_batch_for_one_that_can_say_it(clock):
+    """Gemini Duplex takes no proactive text, so nothing may count as told or be retried here."""
+    session = _make_voice_sess()
+    session._is_gemini_duplex = True
+    manager = _manager(session)
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+
+    assert await manager.trigger_agent_callbacks() is False
+    await asyncio.sleep(0.01)
+    assert session.injected == []
+    assert _acked(cues) == [False] * 4
+    assert manager.pending_agent_callbacks == cues
+    assert len(manager.pending_extra_replies) == 4
+    assert _tail(manager)._voice_tail_timer is None
+
+    manager.session = capable = _make_voice_sess()
+    assert await manager.trigger_agent_callbacks() is True
+    assert _told(capable, cues) == [[0, 1, 2]]
+    _tail(manager).forget_voice_tail()
