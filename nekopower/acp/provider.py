@@ -176,12 +176,12 @@ class AcpKindDriver:
 
         What the agent keeps of the session is in its own data, which the host
         does not touch; without the note that session is never taken up again.
+        Raises ``OSError`` where the note is there and could not be removed:
+        the session is then not taken for cleared, and the next attempt finds it.
         """
         try:
             (Path(session_dir) / NOTE_FILE).unlink()
         except FileNotFoundError:
-            return False
-        except OSError:
             return False
         return True
 

@@ -302,6 +302,10 @@ def test_forgetting_a_session_removes_the_hosts_note_of_it(tmp_path: Path) -> No
     assert driver.forget_session(tmp_path) is False
     (tmp_path / "acp-session.json").write_text("{}", encoding="utf-8")
     assert driver.forget_session(tmp_path) is True and not (tmp_path / "acp-session.json").exists()
+    # There, and it cannot be removed: said so, not taken for nothing there.
+    (tmp_path / "acp-session.json").mkdir()
+    with pytest.raises(OSError):
+        driver.forget_session(tmp_path)
 
 
 async def test_an_agent_is_given_the_hosts_environment_without_its_internal_secrets(tmp_path: Path) -> None:
