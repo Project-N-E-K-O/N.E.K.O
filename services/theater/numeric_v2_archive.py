@@ -446,6 +446,24 @@ class NumericV2ArchiveStore:
         return value if isinstance(value, dict) else None
 
     @staticmethod
+    def _invalid_staged_revision(archive: Mapping[str, Any]) -> bool:
+        """Whether a staged body carries a revision no ordering step or reader can trust.
+
+        Pre-upgrade copies may carry no revision at all; those stay permissive. A present value has
+        to be a non-negative integer: strings and booleans never compare equal to a revision, and a
+        negative number would be persisted as the confirmation watermark.
+        """
+
+        if "revision" not in archive:
+            return False
+        revision = archive.get("revision")
+        return not (
+            isinstance(revision, int)
+            and not isinstance(revision, bool)
+            and revision >= 0
+        )
+
+    @staticmethod
     def _valid_public_archive_payload(payload: Mapping[str, Any] | None) -> bool:
         """Return whether a public archive payload names its story, session and owner."""
         return bool(
@@ -1405,6 +1423,12 @@ class NumericV2ArchiveStore:
             # cold copy is consumed. Keep the staged copy and the receipt untouched so the retry can
             # still run once the stage is repaired.
             return _CommitResult(0, status="not_pointed")
+        if self._invalid_staged_revision(archive):
+            # A revision that is not a non-negative integer cannot be ordered against the visible
+            # archive: the branches below would treat it as a fresh or same version, overwriting a
+            # readable copy or writing the bogus number as ``confirmed_revision``. Keep the staged
+            # copy for a manual repair, exactly like an unusable body.
+            return _CommitResult(0, status="not_pointed")
         if not self._receipt_matches_staged(receipt, archive):
             # Publishing is authorized by the receipt but the body comes from the staged copy. A
             # copy of another story, character or performance would be written under this
@@ -1620,17 +1644,25 @@ class NumericV2ArchiveStore:
             return "unverifiable"
         if str(staged.get("session_id") or "") != str(receipt.get("session_id") or ""):
             return "unverifiable"
-        staged_revision = staged.get("revision")
-        if (
-            isinstance(staged_revision, int)
-            and not isinstance(staged_revision, bool)
-            and isinstance(session_revision, int)
-            and not isinstance(session_revision, bool)
-            and staged_revision > session_revision
-        ):
-            # The receipt's own version may be unorderable, so the identity check cannot bound this
-            # copy. Committing it would persist its revision as the confirmation watermark.
-            return "unverifiable"
+        if "revision" in staged:
+            staged_revision = staged.get("revision")
+            if not (
+                isinstance(staged_revision, int)
+                and not isinstance(staged_revision, bool)
+                and staged_revision >= 0
+            ):
+                # A string, boolean or negative number cannot be ordered against the visible archive,
+                # so neither the commit's comparisons nor this cap would bound it; the commit would
+                # overwrite a valid copy or persist the bogus number as the confirmation watermark.
+                return "unverifiable"
+            if (
+                isinstance(session_revision, int)
+                and not isinstance(session_revision, bool)
+                and staged_revision > session_revision
+            ):
+                # The receipt's own version may be unorderable, so the identity check cannot bound
+                # this copy either. Committing it would persist a version this Session never reached.
+                return "unverifiable"
         return "publishable" if self._receipt_matches_staged(receipt, staged) else "unverifiable"
 
     def quarantine_unverifiable_staged_archive(self, receipt: Mapping[str, Any]) -> bool:

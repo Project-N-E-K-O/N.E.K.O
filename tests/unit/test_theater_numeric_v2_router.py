@@ -10672,6 +10672,96 @@ def test_staged_verdict_refuses_a_copy_past_the_session_revision(tmp_path):
     assert store.staged_archive_verdict(receipt, session_revision=3) == "unverifiable"
 
 
+@pytest.mark.parametrize("bad_revision", ["3", True, -1])
+def test_staged_verdict_and_commit_refuse_an_invalid_staged_revision(tmp_path, bad_revision):
+    """A revision that cannot be ordered must neither be published nor become the watermark."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    receipt_id = _write_unordered_receipt(
+        store,
+        session_id="invalid_revision_session",
+        story_id="story_invalid_revision",
+        character_id="char_invalid_revision",
+        receipt_seed=f"invalid-revision-{bad_revision}",
+        staged_revision=bad_revision,
+    )
+    receipt = store.load(receipt_id)
+
+    assert store.staged_archive_verdict(receipt, session_revision=3) == "unverifiable"
+
+    result = store.commit_staged_public_archive(receipt)
+
+    assert result.status == "not_pointed"
+    assert store.has_staged_public_archive(receipt_id)
+    assert not store._public_archive_path("invalid_revision_session").exists()
+
+
+def test_restart_does_not_publish_a_negative_staged_revision(tmp_path, monkeypatch):
+    """A pointer receipt whose version was lost must not let a negative staged version overwrite."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    scope = {"story_id": "numeric_v2_contract", "session_id": "negative_revision_source"}
+    with _client(tmp_path, monkeypatch) as client:
+        assert client.post("/api/theater-numeric/session/start", json=scope).status_code == 200
+        ended = client.post("/api/theater-numeric/session/end", json={
+            **scope, "base_revision": 0, "base_lifecycle_revision": 0,
+        }).json()
+        receipt = store.load(ended["end_receipt_id"])
+        archive_path = store._public_archive_path(scope["session_id"])
+        store._write(archive_path, {
+            "schema": "neko.theater.numeric.v2.public-archive",
+            "story_id": scope["story_id"],
+            "session_id": scope["session_id"],
+            "character_id": str(receipt["character_id"]),
+            "revision": 0,
+            "confirmed_revision": 0,
+            "opening": {"performed_at": str(receipt.get("opening_performed_at") or "")},
+            "turns": [],
+        })
+        receipt["revision"] = "?"
+        receipt["archive_through_revision"] = "?"
+        receipt["status"] = "written"
+        store._write(store._receipt_path(receipt["receipt_id"]), receipt)
+        staged_path = store._staged_archive_path(receipt["receipt_id"])
+        store._write(staged_path, {
+            "schema": "neko.theater.numeric.v2.public-archive",
+            "story_id": scope["story_id"],
+            "session_id": scope["session_id"],
+            "character_id": str(receipt["character_id"]),
+            "revision": -1,
+            "opening": {"performed_at": str(receipt.get("opening_performed_at") or "")},
+            "turns": [],
+        })
+
+        restarted = client.post("/api/theater-numeric/session/start", json={
+            "story_id": scope["story_id"], "session_id": "negative_revision_target", "replace_existing": True,
+        })
+
+        assert restarted.status_code == 200, restarted.text
+        assert not staged_path.exists()
+        quarantined = sorted(store.public_archive_quarantine_root.glob(f"*{staged_path.name}"))
+        assert quarantined
+        assert '"revision": -1' in quarantined[0].read_text(encoding="utf-8")
+        published = store._read(archive_path)
+        assert published is not None
+        assert published["revision"] == 0
+        assert published.get("confirmed_revision") in (None, 0)
+        for archive_file in store.public_archive_root.glob("*.json"):
+            written = store._read(archive_file) or {}
+            assert written.get("revision", 0) >= 0
+            assert written.get("confirmed_revision", 0) >= 0
+
+
 def test_forget_retry_aborts_when_the_quarantine_listing_fails(tmp_path, monkeypatch):
     """A listing failure must not complete a forget that still owns a quarantined copy."""
 
