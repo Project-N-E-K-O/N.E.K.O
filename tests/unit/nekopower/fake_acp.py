@@ -24,6 +24,7 @@ the shapes the agents of the catalog take (design ``02``, section 12):
 * ``FAKE_ACP_ECHO_SECONDS``: how long a prompt without steps takes.
 * ``FAKE_ACP_IGNORE_CANCEL=1``: it does not stop a turn when told to.
 * ``FAKE_ACP_CANCEL_ERROR=1``: a turn it is told to stop ends in an error, not ``cancelled``.
+* ``FAKE_ACP_EXIT_SECONDS``: how long it takes to exit once its input ends.
 
 What a prompt does is scripted by the prompt itself. Each line that starts
 with ``!`` is a step, carried out in order::
@@ -491,6 +492,7 @@ def main() -> None:
     for session in list(_sessions.values()):
         for service in session["services"].values():
             service.close()
+    time.sleep(float(os.environ.get("FAKE_ACP_EXIT_SECONDS") or 0))
     record("exit")
 
 

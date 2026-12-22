@@ -1080,3 +1080,23 @@ async def test_the_turn_to_hand_over_in_has_the_time_given_for_it_and_no_more(tm
     ended = await driver.run("s1", "!sleep 30", timeout=10)
     assert asked == ["messages", "time"] and ended["reason"] == "aborted"
 
+
+async def test_shutting_down_ends_a_process_no_longer_given_sessions_with_the_rest(tmp_path: Path, agent) -> None:
+    # Slow to exit: shutting down is done only once it did.
+    driver = agent(FAKE_ACP_SESSIONS="resume", FAKE_ACP_EXIT_SECONDS="1")
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    spec = make_spec(tmp_path / "a")
+    await driver.started(spec)
+    await driver.started(make_spec(tmp_path / "b", "s2"))
+    position = len(driver.events.events)
+    await driver.runtime.close("s1")
+    await driver.events.wait_for(lambda e: e["type"] == "ended" and e["reason"] == "closed", start=position)
+    old = driver.runtime._sessions["s2"].process
+    # A new process for the session taken up again; the old one still has the other.
+    await driver.started(spec)
+    assert driver.launches == 2 and old.connection.alive
+    await driver.runtime.shutdown()
+    # Exited before shutting down is done, as the listed one is.
+    assert old.connection.returncode is not None and driver.runtime.process_ids == []
+

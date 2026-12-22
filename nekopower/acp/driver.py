@@ -2010,6 +2010,10 @@ class AcpRuntime:
             for session in list(self._sessions.values()):
                 # One whose process never came up, or was gone before it was closed.
                 await asyncio.shield(self._close_session(session))
+            if self._retiring:
+                # Ended by those closes: one no longer listed that the last of them was in, say
+                # (replaced for holding a session it was not let go of, ``unreleased``).
+                await asyncio.gather(*list(self._retiring), return_exceptions=True)
             await self._endpoint.stop()
             await self._shutdown_done()
         finally:
