@@ -206,7 +206,8 @@ async function stop() {
   if (left) answering.value = left
   try {
     await stopCommission(held.commission)
-    if (left) given.value = left
+    // Late, when the next question was answered as well: that one is not to come back.
+    if (left && answering.value === left) given.value = left
     if (!store.live) await store.loadSessions()
   } catch (failure) {
     held.unstopped = describe(failure)

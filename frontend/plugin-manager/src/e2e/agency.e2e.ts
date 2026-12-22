@@ -1011,6 +1011,31 @@ test('a question let go of by the cross, and it could not be stopped: the questi
   await expect(card(page).locator('[data-option="厨房"]')).toBeEnabled()
 })
 
+test('a stop by the cross that is confirmed late does not bring back the next question, which was answered as well', async ({ page }) => {
+  mock.set('working')
+  await open(page)
+  await asksWhich(page)
+  const reply = await replies(page)
+  const stopping: Route[] = []
+  const answering: Route[] = []
+  await page.route('**/stop', (route) => { stopping.push(route) })
+  await page.route('**/answer', (route) => { answering.push(route) })
+  await page.getByTestId('ask-stop').click()
+  await expect.poll(() => stopping.length).toBe(1)
+  // Stopped, and the next thing in hand asks as well, before the host says so.
+  await inHand(page, 'c-next', 'waiting_user', { id: 'q-next', kind: 'questions', questions: [{ id: 'when', question: '什么时候搬？', options: [{ value: '今天', label: '今天' }, { value: '明天', label: '明天' }] }] })
+  await expect(card(page)).toContainText('什么时候搬？')
+  await card(page).locator('[data-option="今天"]').click()
+  await page.getByTestId('ask-main').click()
+  await expect.poll(() => answering.length).toBe(1)
+  await reply(answering[0]!, { success: true })
+  // The row still has it.
+  await expect(card(page)).toHaveCount(0)
+  await reply(stopping[0]!, { status: 'cancelled' })
+  await expect(card(page)).toHaveCount(0)
+  await expect(field(page)).toBeVisible()
+})
+
 test('asked for leave, there is no cross: refusing can stop it', async ({ page }) => {
   mock.set('asking')
   await open(page)
