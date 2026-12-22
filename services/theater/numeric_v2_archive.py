@@ -3382,17 +3382,37 @@ class NumericV2ArchiveStore:
                     raise
                 pointer = None
             receipt_id = str((pointer or {}).get("receipt_id") or "")
+            receipt_unreadable = False
             try:
                 receipt = self.load(receipt_id) if receipt_id else None
             except NumericV2ArchiveError as exc:
                 if isinstance(exc.__cause__, OSError):
                     raise
                 receipt = None
+                receipt_unreadable = True
             session_id = str((receipt or {}).get("session_id") or "")
             if blocked(receipt):
                 # Leave a recovery-blocked story exactly as it is.
                 kept_receipt_ids.add(receipt_id)
                 continue
+            if receipt_unreadable and blocked_stories:
+                # A receipt that no longer parses cannot say whose story it belongs to, and the pointer is
+                # the only record of the watermark that story was confirmed through. The receipt loop
+                # below keeps such a receipt beside its staged body, so keep the pointer with them:
+                # removing it here would strip a blocked story of its confirmation watermark while
+                # leaving the pair it belongs to untouched. A body that cannot be read proves nothing
+                # either, so it keeps the pointer as well.
+                staged_path = self._staged_archive_path(receipt_id)
+                if staged_path.is_file():
+                    try:
+                        staged = self._read(staged_path)
+                    except NumericV2ArchiveError as exc:
+                        if isinstance(exc.__cause__, OSError):
+                            raise
+                        staged = None
+                    if staged is None or blocked(staged):
+                        kept_receipt_ids.add(receipt_id)
+                        continue
             if receipt is not None and session_id in normalized_active:
                 kept_receipt_ids.add(receipt_id)
                 carried_request_ids.update(
@@ -3525,7 +3545,9 @@ class NumericV2ArchiveStore:
                                 raise
                             # It may belong to a recovery-blocked story: leave the pair untouched.
                             continue
-                        if blocked(staged):
+                        if staged is None or blocked(staged):
+                            # A body that is not a JSON object cannot name its story: it may still belong
+                            # to a recovery-blocked one, so keep the receipt and the body beside it.
                             continue
                     if not self.quarantine_unverifiable_staged_archive({"receipt_id": receipt_path.stem}):
                         logger.warning(
@@ -3554,7 +3576,7 @@ class NumericV2ArchiveStore:
                 except NumericV2ArchiveError:
                     # Unreadable now: it may belong to a blocked story, keep it.
                     continue
-                if blocked(staged):
+                if staged is None or blocked(staged):
                     continue
             if receipt_id in damaged_receipt_ids:
                 # The receipt loop above either moved this copy aside or kept it beside the receipt whose

@@ -13716,6 +13716,116 @@ def test_cleanup_removes_a_damaged_receipt_whose_staged_body_is_already_gone(tmp
     assert not receipt_path.exists()
 
 
+def test_cleanup_keeps_a_blocked_story_pointer_whose_receipt_no_longer_parses(tmp_path):
+    """A blocked story keeps its pointer watermark even when only the staged body names it."""  # noqa: DOCSTRING_CJK
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session = SimpleNamespace(
+        story_package_id="story_blocked_pointer_damaged_receipt",
+        session_id="blocked_pointer_damaged_receipt",
+        revision=2,
+        catgirl_binding={
+            "character_id": "character_blocked_pointer",
+            "catgirl_name": "小葵",
+        },
+        player_address="哥哥",
+        opening_performance={"performance": "你来了。"},
+        performance_history=(),
+    )
+    receipt = store.create_or_get(session)
+    store.stage_public_archive(receipt=receipt, title="待发布", session=session, ending=None)
+    receipt = store.update(receipt, status="written")
+    receipt_id = str(receipt["receipt_id"])
+    receipt_path = store._receipt_path(receipt_id)
+    staged_path = store._staged_archive_path(receipt_id)
+    pointer_path = store._session_path(session.session_id)
+    assert pointer_path.is_file()
+    pointer_before = pointer_path.read_bytes()
+    store._receipt_path(receipt_id).write_text("{damaged", encoding="utf-8")
+
+    result = store.cleanup_receipts(set(), skip_story_ids={session.story_package_id})
+
+    # The staged body still names the blocked story, so the receipt and body survive; the pointer is
+    # the only record of the watermark that story was confirmed through and has to survive with them.
+    assert result["receipts_removed"] == 0
+    assert result["pointers_removed"] == 0
+    assert receipt_path.is_file()
+    assert staged_path.is_file()
+    assert pointer_path.is_file()
+    assert pointer_path.read_bytes() == pointer_before
+
+
+def test_cleanup_keeps_a_staged_body_that_is_not_an_object_for_a_blocked_story(tmp_path):
+    """A staged body that is valid JSON but not an object may still belong to a blocked story."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session = SimpleNamespace(
+        story_package_id="story_blocked_non_object_body",
+        session_id="blocked_non_object_body",
+        revision=2,
+        catgirl_binding={
+            "character_id": "character_blocked_non_object",
+            "catgirl_name": "小葵",
+        },
+        player_address="哥哥",
+        opening_performance={"performance": "你来了。"},
+        performance_history=(),
+    )
+    receipt = store.create_or_get(session)
+    store.stage_public_archive(receipt=receipt, title="待发布", session=session, ending=None)
+    receipt = store.update(receipt, status="written")
+    receipt_id = str(receipt["receipt_id"])
+    receipt_path = store._receipt_path(receipt_id)
+    staged_path = store._staged_archive_path(receipt_id)
+    assert staged_path.is_file()
+    # A truncated rewrite can leave valid JSON that is not an object; the story it belonged to can no
+    # longer be read, which is exactly why it must not be treated as an unowned leftover.
+    staged_path.write_text("[]", encoding="utf-8")
+    store._receipt_path(receipt_id).write_text("{damaged", encoding="utf-8")
+    store._session_path(session.session_id).unlink()
+
+    result = store.cleanup_receipts(set(), skip_story_ids={session.story_package_id})
+
+    assert result["receipts_removed"] == 0
+    assert receipt_path.is_file()
+    assert staged_path.is_file()
+    assert staged_path.read_text(encoding="utf-8") == "[]"
+
+
+def test_cleanup_keeps_a_non_object_staged_body_without_a_receipt_for_a_blocked_story(tmp_path):
+    """An orphan body that cannot name its story may still belong to a blocked one."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session = SimpleNamespace(
+        story_package_id="story_blocked_readable_receipt",
+        session_id="blocked_readable_receipt",
+        revision=2,
+        catgirl_binding={
+            "character_id": "character_blocked_readable_receipt",
+            "catgirl_name": "小葵",
+        },
+        player_address="哥哥",
+        opening_performance={"performance": "你来了。"},
+        performance_history=(),
+    )
+    receipt = store.create_or_get(session)
+    store.stage_public_archive(receipt=receipt, title="待发布", session=session, ending=None)
+    receipt = store.update(receipt, status="written")
+    receipt_id = str(receipt["receipt_id"])
+    staged_path = store._staged_archive_path(receipt_id)
+    assert staged_path.is_file()
+    staged_path.write_text("[]", encoding="utf-8")
+    # Without its receipt nothing but the body can name the story, and it no longer can: a recovery
+    # rollback may still be waiting on this story, so the body is not an unowned leftover.
+    store._receipt_path(receipt_id).unlink()
+
+    result = store.cleanup_receipts(set(), skip_story_ids={session.story_package_id})
+
+    assert result["receipts_removed"] == 0
+    assert staged_path.is_file()
+    assert staged_path.read_text(encoding="utf-8") == "[]"
+
+
 def test_cleanup_keeps_a_damaged_receipt_whose_body_belongs_to_a_blocked_story(tmp_path):
     """A recovery-blocked story keeps its receipt and staged body exactly as they are."""  # noqa: DOCSTRING_CJK
 
