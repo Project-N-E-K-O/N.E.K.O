@@ -1596,6 +1596,21 @@ for (const switchAt of ['position', 'character', 'restore', 'failed position', '
         reloads.length = 0;
         await context.prepareModelManagerExit();
         assert.deepEqual(reloads, positionSaved ? [['reload_model', missingRole ? 'retried' : target]] : []);
+        if (switchAt === 'never') {
+            // 再保存时只确认了位置。关闭浏览器窗口仍需投递上次确认的刷新目标。
+            context.getCharacterName = async () => '';
+            await save();
+            assert.equal(messages.at(-1), 'live2d.positionSavedModelFailed');
+            assert.deepEqual(notifications, [target]);
+            assert.equal(writes.length, 1);
+            reloads.length = 0;
+            unload();
+            await context.prepareModelManagerExit();
+            assert.deepEqual(reloads, [['reload_model', target], ['reload_model', target]]);
+            context.getCharacterName = async () => 'new target';
+            await context.prepareModelManagerExit();
+            assert.deepEqual(reloads.at(-1), ['reload_model', 'new target']);
+        }
         assert.equal(cleared, saved && !changedDuringPut);
         assert.equal(offered, saved && !changedDuringPut);
         assert.equal(Boolean(context.window._savedModelSnapshot), saved && !changedDuringPut);
@@ -2313,6 +2328,43 @@ test('a curtain raised after pointerup preserves the pending peek release', asyn
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(settlements, [[1577, 443, 1598, 464]]);
 });
+
+for (const cropped of [true, false]) {
+    test(`a moving theater stage cannot shift the saved peek release (cropped event: ${cropped})`, async () => {
+        const bounds = { x: 1, y: 1, width: 1706, height: 1066 };
+        const drag = startPowerSavePeekDrag({ currentDisplay: { id: 'a', bounds }, width: 100 });
+        const { window, model, send, bodyClasses } = drag;
+        const manager = window.live2dManager;
+        delete manager._settleLive2DDragTerminal;
+        window.innerWidth = bounds.width;
+        window.innerHeight = bounds.height;
+        manager._lastLoadedModelPath = 'peek.model3.json';
+        const saved = [];
+        manager.saveUserPreferences = async (_, position) => { saved.push([position.x, position.y]); return true; };
+        const stage = model.parent = {
+            x: 0, y: 0, scale: 1,
+            toLocal(p) { return { x: (p.x - this.x) / this.scale, y: (p.y - this.y) / this.scale }; }
+        };
+        model.toGlobal = p => ({ x: stage.x + (model.x + p.x) * stage.scale, y: stage.y + (model.y + p.y) * stage.scale });
+        model.getBounds = () => ({
+            ...model.toGlobal({ x: 0, y: 0 }), width: 100 * stage.scale, height: 600 * stage.scale
+        });
+        let finish;
+        window.electronScreen.getCursorPoint = () => new Promise(resolve => { finish = resolve; });
+        send('pointerup', cropped ? 130 : 1350, cropped ? 350 : 463);
+        bodyClasses.add('neko-gal-curtain-on');
+        Object.assign(stage, { x: 1800, y: 100, scale: 0.66 });
+        finish({ screenX: cropped ? 1598 : 1351, screenY: 464 });
+        await new Promise(resolve => setImmediate(resolve));
+        for (let n = 0; n < 5 && drag.rafQueue.length; n++) {
+            flushNextFrame(drag, 16 + 500 * n);
+            await new Promise(resolve => setImmediate(resolve));
+        }
+        const expected = [cropped ? 1577 : 1330, 443];
+        assert.deepEqual([model.x, model.y], expected);
+        assert.deepEqual(saved, [expected]);
+    });
+}
 
 for (const hideBeforeReply of [false, true]) {
     test(`curtain blocks a pending peek move even if hidden before reply: ${hideBeforeReply}`, async () => {

@@ -6623,6 +6623,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     let savingInProgress = false;
+    let needsReloadCharacterLookup = false;
+
+    function recordModelManagerSave(characterName) {
+        window._modelManagerHasSaved = true;
+        // 本次只确认了位置时，正常退出仍要重查角色，直接关窗则保留上一次已确认的通知。
+        needsReloadCharacterLookup = !characterName?.trim();
+        if (!needsReloadCharacterLookup) window._modelManagerReloadCharacterName = characterName;
+    }
 
     savePositionBtn.addEventListener('click', async () => {
         if (savingInProgress) return;
@@ -6664,13 +6672,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const scale = { x: live2dModel.scale.x, y: live2dModel.scale.y };
                 const characterLookup = getCharacterName();
                 positionSuccess = await window.live2dManager.saveUserPreferences(path, position, scale);
-                // 位置按模型路径独立落盘。角色未确认时退出要重新查询，不能沿用旧角色。
-                if (positionSuccess) {
-                    window._modelManagerHasSaved = true;
-                    window._modelManagerReloadCharacterName = '';
-                }
+                if (positionSuccess) recordModelManagerSave();
                 const characterName = await characterLookup;
-                if (positionSuccess && characterName?.trim()) window._modelManagerReloadCharacterName = characterName;
+                if (positionSuccess && characterName?.trim()) recordModelManagerSave(characterName);
                 // 缺少角色时保留空目标，不能用旧缓存绑定或通知。
                 if (isCurrentPreview() && characterName?.trim()) {
                     if (window._modelManagerCharacterName && window._modelManagerCharacterName !== characterName) {
@@ -6752,10 +6756,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             const modelPartialAndPositionFailedMessage = `${partialMessage}；${positionSaveFailedSuffix}`;
             const modelSavedAtLeastPartially = modelStatus === 'ok' || modelStatus === 'partial';
 
-            if (modelSavedAtLeastPartially) {
-                window._modelManagerHasSaved = true;
-                window._modelManagerReloadCharacterName = modelSaveResult.details.characterName;
-            }
+            if (modelSavedAtLeastPartially) recordModelManagerSave(modelSaveResult.details.characterName);
             if (hasCharacterTarget && (positionSuccess || modelSavedAtLeastPartially)) {
                 notifyModelManagerCardSaved(window._modelManagerReloadCharacterName);
             }
@@ -7014,8 +7015,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         // 如果是弹出窗口：只有在本页确实保存过设置时才刷新主界面模型
         // 否则不触发重载，避免“退出即复位/回默认模型”
         if (isModelManagerPopupWindow() && window._modelManagerHasSaved) {
-            if (!window._modelManagerReloadCharacterName?.trim()) {
-                window._modelManagerReloadCharacterName = await getCharacterName();
+            if (needsReloadCharacterLookup) {
+                const resolvedName = await getCharacterName();
+                if (needsReloadCharacterLookup && resolvedName?.trim()) recordModelManagerSave(resolvedName);
             }
 
             if (window._modelManagerReloadCharacterName?.trim()) {
