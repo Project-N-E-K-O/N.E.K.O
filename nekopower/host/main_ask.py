@@ -225,42 +225,67 @@ def _kana_words(text: str) -> frozenset[str]:
 
     ``content_tokens`` drops every pair of hiragana as a particle, and with it
     a name written so. A run of hiragana is dropped here only when all of it
-    is a known function word, with at most a particle on either side. Of any
-    other, the particles and forms of address at its end are taken off, but
-    never down to one character: there are names that look like particles.
-    What is taken for a name by mistake costs a list of candidates.
+    is a known function word, with at most a particle on either side. Any
+    other is taken for a name, without what follows it (``_kana_name``). What
+    is taken for one by mistake costs a list of candidates.
     """
     from config.prompts.prompts_task_tools import (
+        ASK_ROUTE_KANA_BOUND_NOUNS,
         ASK_ROUTE_KANA_DEMONSTRATIVES,
         ASK_ROUTE_KANA_ENDINGS,
         ASK_ROUTE_KANA_PARTICLES,
-        ASK_ROUTE_KANA_TITLES,
         ASK_ROUTE_KANA_WORDS,
     )
     from nekopower.host.selection import token_set
 
-    def says_nothing(run: str) -> bool:
+    def says_nothing(run: str, known: tuple[str, ...]) -> bool:
         # A demonstrative goes before a noun, so with a particle after it it is no demonstrative.
         return (
             run in ASK_ROUTE_KANA_ENDINGS
             or run in ASK_ROUTE_KANA_DEMONSTRATIVES
-            or run in ASK_ROUTE_KANA_WORDS
-            or (run[-1] in ASK_ROUTE_KANA_PARTICLES and run[:-1] in ASK_ROUTE_KANA_WORDS)
+            or run in known
+            or (run[-1] in ASK_ROUTE_KANA_PARTICLES and run[:-1] in known)
         )
 
-    after = (*ASK_ROUTE_KANA_ENDINGS, *ASK_ROUTE_KANA_TITLES, *ASK_ROUTE_KANA_PARTICLES)
     words: set[str] = set()
     for match in re.finditer("[ぁ-ゖー]{2,}", text):
         run = match.group()
         attached = match.start() > 0 and not text[match.start() - 1].isspace()
-        if says_nothing(run) or (attached and run[0] in ASK_ROUTE_KANA_PARTICLES and says_nothing(run[1:])):
+        known = ASK_ROUTE_KANA_WORDS + (ASK_ROUTE_KANA_BOUND_NOUNS if attached else ())
+        if says_nothing(run, known) or (
+            attached and run[0] in ASK_ROUTE_KANA_PARTICLES and says_nothing(run[1:], known)
+        ):
             continue
         if attached and run[0] == "の" and len(run) > 2:
             run = run[1:]
-        while tail := next((item for item in after if run.endswith(item) and len(run) - len(item) >= 2), ""):
-            run = run[: -len(tail)]
-        words |= token_set(run)
+        words |= token_set(_kana_name(run))
     return frozenset(words)
+
+
+def _kana_name(run: str) -> str:
+    """Return a run of hiragana without the form of address and the particles that end it.
+
+    A form of address shows where the name ends, whatever particles follow.
+    Without one a name may itself end like a particle, so only one that is
+    hardly part of a name, or else a single character, is taken off: cut
+    further, two names that begin alike would no longer be told apart. At
+    least two characters are left.
+    """
+    from config.prompts.prompts_task_tools import (
+        ASK_ROUTE_KANA_ENDINGS,
+        ASK_ROUTE_KANA_LONG_ENDINGS,
+        ASK_ROUTE_KANA_PARTICLES,
+        ASK_ROUTE_KANA_TITLES,
+    )
+
+    for title in ASK_ROUTE_KANA_TITLES:
+        name, found, rest = run.rpartition(title)
+        if found and len(name) >= 2 and (not rest or rest in ASK_ROUTE_KANA_ENDINGS + ASK_ROUTE_KANA_PARTICLES):
+            return name
+    for ending in ASK_ROUTE_KANA_LONG_ENDINGS + ASK_ROUTE_KANA_PARTICLES:
+        if run.endswith(ending) and len(run) - len(ending) >= 2:
+            return run[: -len(ending)]
+    return run
 
 
 def own_words(description: str, platforms: set[str]) -> frozenset[str]:

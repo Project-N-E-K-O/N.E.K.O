@@ -1052,7 +1052,13 @@ async def test_the_only_group_on_a_platform_is_asked_however_it_is_put(host, mon
         ("このみの個別チャット", {"この", "のみ"}),
         ("このはグループ", {"この"}),
         ("QQのあのグループ", set()),
-        ("ももとのDM", {"もも"}),
+        ("ゆきともの作業", {"ゆき", "きと", "とも", "の作", "作業"}),
+        ("さくらさんからのDM", {"さく", "くら"}),
+        ("さくらについてのDM", {"さく", "くら"}),
+        ("あのグループのこと", set()),
+        ("グループのことで", set()),
+        ("ことのDM", {"こと"}),
+        ("ももとのDM", {"もも", "もと"}),
         ("あのグループ", set()),
         ("さっきのグループ", set()),
         ("いまやってるタスク", set()),
@@ -1093,6 +1099,28 @@ async def test_what_is_left_of_a_name_in_hiragana_is_not_taken_for_another(host,
     answer = await host.ask_task_agent(description, "?", lang="ja")
 
     assert answer.status == main_ask.CANDIDATES and copy.calls == []
+
+
+async def test_a_phrase_about_a_group_is_not_the_name_of_one(host, monkeypatch):
+    copy = _stand_in(host, monkeypatch)
+    for index, name in enumerate(("ことり", "Alex")):
+        await _chat(host, platform="telegram", chat_type="group", chat_id=f"g-{index}", shown_as=name)
+
+    answer = await host.ask_task_agent("あのグループのこと", "?", lang="ja")
+
+    assert answer.status == main_ask.CANDIDATES and copy.calls == []
+
+
+async def test_names_in_hiragana_that_begin_alike_are_told_apart(host, monkeypatch):
+    from types import SimpleNamespace
+
+    def session(name: str, title: str) -> Any:
+        card = SimpleNamespace(name=name, title=title, duty="", summary="", project="", lanlan_name="Lan", last_active_at=1.0)
+        return main_ask.Candidate(session=card, kind="task", platform="", chat="", lately=())
+
+    meant, other = session("ゆきとも", ""), session("ゆきお", "作業")
+    assert main_ask.settle(main_ask.rank("ゆきともの作業", [meant, other])) is not other
+    assert main_ask.settle(main_ask.rank("ゆきともの", [meant, other])) is meant
 
 
 def test_a_long_run_of_particles_takes_no_time():

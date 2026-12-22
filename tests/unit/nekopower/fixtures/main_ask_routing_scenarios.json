@@ -64,6 +64,8 @@
     {"lang": "ja", "say": "ひまわりのグループ", "expect": null},
     {"lang": "ja", "say": "みんなのグループ", "expect": null},
     {"lang": "ja", "say": "telegramのDM", "expect": "alex"},
+    {"lang": "ja", "say": "あのグループのこと", "expect": null},
+    {"lang": "ja", "say": "ゆきともの作業", "expect": null},
     {"lang": "en", "say": "the telegram chat", "expect": "alex"}
   ]
 }

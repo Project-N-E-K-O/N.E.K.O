@@ -454,15 +454,19 @@ ASK_ROUTE_NEUTRAL_WORDS = (
 # candidates, never a wrong session; one that is also a name would lose that name.
 ASK_ROUTE_KANA_DEMONSTRATIVES = ('あの', 'その', 'この', 'どの')
 ASK_ROUTE_KANA_WORDS = (
-    'うち', 'わたし', 'いま', 'いつも', 'やつ', 'ほう', 'ところ',
+    'うち', 'わたし', 'いま', 'いつも',
     'やってる', 'やっている', 'いまやってる', 'いまやっている', 'してる', 'している', 'してた', 'していた',
 )
-# Only at the end of a run, or as the whole of it.
-ASK_ROUTE_KANA_ENDINGS = (
-    'について', 'から', 'まで', 'での', 'との', 'への', 'には', 'では', 'とは', 'にも', 'でも',
-    'のは', 'のが', 'のを', 'のに', 'ので', 'のも',
-)
+# These say nothing only after the word they go with; at the start they may be a name (こと).
+ASK_ROUTE_KANA_BOUND_NOUNS = ('やつ', 'ほう', 'ところ', 'こと', 'もの', 'なか')
 ASK_ROUTE_KANA_PARTICLES = ('の', 'と', 'は', 'が', 'を', 'に', 'で', 'へ', 'も')
+# Particles of more than one character: on their own, or after a name with a form of address.
+ASK_ROUTE_KANA_ENDINGS = (
+    'について', 'から', 'まで', 'についての', 'からの', 'までの', 'での', 'との', 'への',
+    'には', 'では', 'とは', 'にも', 'でも', 'のは', 'のが', 'のを', 'のに', 'ので', 'のも',
+)
+# Of those, the ones a name hardly ends in: taken off a name without a form of address too.
+ASK_ROUTE_KANA_LONG_ENDINGS = ('についての', 'について', 'からの', 'までの', 'から', 'まで')
 ASK_ROUTE_KANA_TITLES = ('さん', 'ちゃん', 'くん', 'さま')
 
 # Other names of chat platforms users call them by, by the platform's own key. Plain Latin
