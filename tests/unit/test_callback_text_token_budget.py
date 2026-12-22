@@ -14,7 +14,7 @@ import pytest
 
 from config import AGENT_CALLBACK_TOTAL_MAX_TOKENS
 from main_logic.core.callback_render import _build_callback_instruction, split_callbacks_by_instruction_budget
-from main_logic.proactive_delivery import DELIVERY_ACK_FUTURE_KEY
+from main_logic.proactive_delivery import DELIVERY_ACK_FUTURE_KEY, ProactiveDeliveryManager
 from tests.unit.test_proactive_sm_integration import _FakeOmniOffline, _make_mgr
 from utils.tokenize import count_tokens
 
@@ -204,3 +204,49 @@ async def test_a_batch_the_user_cut_off_before_the_prompt_is_woken_again():
     session._is_responding = True
     assert await manager.trigger_agent_callbacks() is False
     assert manager._schedule_proactive_retry.call_count == 2
+
+
+async def test_a_leftover_wake_up_does_not_shorten_the_pause_between_parts():
+    session = _Session()
+    manager = _manager(session)
+    pacing = ProactiveDeliveryManager(deliver=AsyncMock(), min_gap_s=2.0)
+    pacing._now = lambda: now
+    pacing._schedule_pump = MagicMock()
+    manager.proactive_manager = pacing
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+    now = 100.0
+    assert await manager.trigger_agent_callbacks() is True
+    pacing.on_playback_end()
+    manager._schedule_proactive_retry.reset_mock()
+
+    now = 101.5
+    assert await manager.trigger_agent_callbacks() is False
+    assert _told(session, cues) == [[0, 1, 2]]
+    manager._schedule_proactive_retry.assert_called_once_with(0.5)
+    now = 102.0
+    assert await manager.trigger_agent_callbacks() is True
+    assert _told(session, cues) == [[0, 1, 2], [3]]
+
+
+async def test_a_parked_topic_hook_is_not_left_for_a_voice_session():
+    """Voice may start while the first part is spoken. The topic pool then retries it later."""
+    session = _Session()
+    manager = _manager(session)
+    allowed = True
+    manager.topic_hook_delivery_allowed = lambda: allowed
+    manager.send_topic_hint = AsyncMock(return_value=True)
+    manager.send_cancel_topic_hint = AsyncMock()
+    topic = _cue("topic", channel="topic_hook", source_kind="topic")
+    cues = [_cue(str(i)) for i in range(3)] + [topic, _cue("last", 50)]
+    _queue(manager, cues)
+
+    def voice_starts():
+        nonlocal allowed
+        allowed = False
+
+    session.during = voice_starts
+    assert await manager.trigger_agent_callbacks() is True
+    assert topic[DELIVERY_ACK_FUTURE_KEY].result() is False
+    manager._purge_undeliverable_callbacks()
+    assert manager.pending_agent_callbacks == cues[4:]

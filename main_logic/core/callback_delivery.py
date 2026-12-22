@@ -378,11 +378,17 @@ class CallbackDelivery:
             return False
         if isinstance(host.session, bridge.OmniRealtimeClient):
             return await self._deliver_voice_callbacks()
-        if self._tail_waiting and host._is_voice_playing():
-            # Do not talk over the first part of the batch. voice_play_end
-            # wakes this too, but a browser that is gone never sends it.
-            self._retry_tail()
-            return False
+        if self._tail_waiting:
+            if host._is_voice_playing():
+                # Do not talk over the first part of the batch. voice_play_end
+                # wakes this too, but a browser that is gone never sends it.
+                self._retry_tail()
+                return False
+            # A wake-up left over from an earlier part can come at any time.
+            gap = host.proactive_manager.gap_remaining_s
+            if gap > 0:
+                host._schedule_proactive_retry(gap)
+                return False
         return await self._claim_text_callbacks(proactive_cbs)
 
     def _retry_tail(self) -> None:
@@ -614,6 +620,8 @@ class CallbackDelivery:
             _overflow = getattr(host, "_proactive_turn_overflow", None)
             _restored = [cb for cb in host.pending_agent_callbacks if id(cb) in snapshot_ids]
             if _overflow:
+                # The sweep at voice start cannot see a topic hook parked here.
+                host._retract_unavailable_topic_hook_snapshots(_overflow)
                 host.pending_agent_callbacks = _restored + _overflow + [
                     cb for cb in host.pending_agent_callbacks if id(cb) not in snapshot_ids
                 ]
