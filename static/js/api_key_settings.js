@@ -41,7 +41,7 @@ const MODEL_TYPES = ['conversation', 'memory', 'recognition', 'omni', 'agent', '
 // 'chat_template' = llama.cpp / vLLM / SGLang (thinking switch in chat_template_kwargs).
 const API_PROTOCOL_MODEL_TYPES = ['conversation', 'memory', 'recognition', 'decision', 'agent', 'agentAdvanced', 'agentSmall', 'gameMain', 'gameSummary', 'gameRecognition'];
 const API_PROTOCOL_OPTIONS = [
-    ['', 'api.apiProtocolOpenAI', 'OpenAI-compatible (default, no rewriting)'],
+    ['', 'api.apiProtocolOpenAI', 'OpenAI-compatible (default)'],
     ['anthropic', 'api.apiProtocolAnthropic', 'Anthropic Messages'],
     ['gemini', 'api.apiProtocolGemini', 'Google Gemini (native)'],
     ['dashscope', 'api.apiProtocolDashscope', 'Alibaba Cloud Bailian (DashScope)'],

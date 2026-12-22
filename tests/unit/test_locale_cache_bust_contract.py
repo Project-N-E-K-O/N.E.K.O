@@ -961,6 +961,9 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-21-duplex-handoffs",
         "2026-12-22-untranslated-model-manager-text",
         "2026-12-22-model-manager-text-duplex-merge",
+        "2026-12-22-single-line-labels",
+        "2026-12-22-single-line-labels-merge",
+        "2026-12-22-leftover-chinese-text",
     }
 )
 

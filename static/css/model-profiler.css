@@ -358,10 +358,11 @@
   color: var(--nk-danger);
 }
 
-/* 一项一整行：名称、数值、评级三列上下对齐（两项并排时名称会被挤成一个字一行） */
+/* 一项一整行：名称、数值、评级三列上下对齐（两项并排时名称会被挤成一个字一行）。
+   数值和评级按字给宽，名称放不下时省略，鼠标移上去滚动看全 */
 .profiler-rating-grid {
   display: grid;
-  grid-template-columns: minmax(min-content, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 4px 8px;
 }
 
@@ -375,6 +376,16 @@
   border: 1px solid color-mix(in srgb, var(--nk-line) 48%, transparent);
   background: var(--nk-surface-2);
   font: 400 var(--nk-fs-xs)/1.25 var(--nk-font);
+}
+
+/* 中文以外的名称和评级都更长：两侧和列间省几个像素给名称，日文界面里的英文名称也不拉开字距 */
+:root:not(:lang(zh)) .profiler-rating-grid {
+  column-gap: 6px;
+}
+
+:root:not(:lang(zh)) .profiler-rating-item {
+  padding-inline: 5px;
+  letter-spacing: normal;
 }
 
 .profiler-rating-item.profiler-rating-low {
@@ -396,7 +407,9 @@
 .profiler-rating-label {
   color: var(--nk-ink-2);
   min-width: 0;
-  overflow-wrap: break-word;
+  overflow-x: clip;   /* 只裁横向：行高紧，hidden 会把 p、g 的尾巴切掉 */
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .profiler-rating-value {
@@ -407,6 +420,7 @@
 
 .profiler-rating-tag {
   text-align: right;
+  white-space: nowrap;
 }
 
 /* ── 占位与提示 ── */

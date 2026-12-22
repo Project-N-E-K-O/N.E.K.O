@@ -2888,7 +2888,7 @@ describe('App', () => {
     });
     Object.defineProperty(shortInner!, 'scrollWidth', {
       configurable: true,
-      value: 184,
+      value: 180,
     });
 
     fireEvent.mouseEnter(options[1]);
@@ -2898,6 +2898,17 @@ describe('App', () => {
     fireEvent.focus(options[1]);
 
     expect(options[1]).not.toHaveAttribute('data-composer-option-marquee');
+
+    // A single pixel over already shows an ellipsis, so it has to scroll as well.
+    Object.defineProperty(shortInner!, 'scrollWidth', {
+      configurable: true,
+      value: 181,
+    });
+
+    fireEvent.mouseEnter(options[1]);
+
+    expect(options[1]).toHaveAttribute('data-composer-option-marquee', 'true');
+    expect(options[1].style.getPropertyValue('--composer-option-marquee-distance')).toBe('2px');
   });
 
   it('places compact galgame options below the surface when there is enough viewport space', async () => {

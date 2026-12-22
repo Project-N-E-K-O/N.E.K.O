@@ -1845,9 +1845,10 @@ body.nk-standalone-page.character-card-manager-page {
   transition: width var(--nk-t-base) var(--nk-ease);
 }
 
+/* 每颗一行；有一颗的动作名放不下要折两行时，几颗一起按最高的那颗排，不会一高两矮 */
 .workshop-card .card-actions {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-auto-rows: 1fr;
   gap: var(--nk-s-2);
   margin-top: auto;
   padding-top: var(--nk-s-2);
@@ -1856,7 +1857,7 @@ body.nk-standalone-page.character-card-manager-page {
 
 .workshop-card .card-actions .nk-btn {
   width: 100%;
-  /* 卡片只有这么宽，字母语言的动作名放不下一行时折行，别冲出胶囊 */
+  /* 译文都按一行写；卡片再窄、再长的动作名就折行，别冲出胶囊，也别截断 */
   height: auto;
   min-height: 40px;
   padding-block: 8px;
@@ -1978,8 +1979,10 @@ body.nk-standalone-page.character-card-manager-page {
   position: absolute;
   inset-inline: var(--nk-s-2);
   bottom: var(--nk-s-2);
-  display: flex;
-  flex-wrap: wrap;
+  /* 上下两颗，一样宽（跟着字长的那颗走）、一样高（一颗折行另一颗也按两行的高度） */
+  display: grid;
+  grid-template-columns: fit-content(100%);
+  grid-auto-rows: 1fr;
   gap: 6px;
   justify-content: center;
   opacity: 0;
@@ -2007,16 +2010,21 @@ body.nk-standalone-page.character-card-manager-page {
   opacity: 0;
 }
 
+/* 封面够宽时字一行写全；窄窗口的封面只有一百来像素宽，字折成两行，不截断 */
 .catgirl-panel-card-action.nk-btn {
   height: auto;
   min-height: 28px;
-  max-width: 100%;
   padding: 4px 10px;
   font-size: var(--nk-fs-xs);
   line-height: 1.25;
   white-space: normal;
   text-align: center;
   background: var(--nk-surface-solid);
+}
+
+/* 韩文折行时按词断，别把一个词拆到两行 */
+.catgirl-panel-card-action.nk-btn:lang(ko) {
+  word-break: keep-all;
 }
 
 /* 封面正下方角色铭牌：优雅 22px 衬线大字 + 紧随其侧的轻巧改名铅笔圆钮 */
@@ -3470,7 +3478,9 @@ body.nk-standalone-page.character-card-manager-page {
   min-width: 0;
   font: var(--nk-type-row, 500 15px/1.4 system-ui, sans-serif);
   color: var(--nk-ink, #222222);
-  overflow-wrap: break-word;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .character-chat-sync-choice {
@@ -5062,6 +5072,21 @@ body.nk-standalone-page.character-card-manager-page {
     flex-shrink: 0;
   }
 
+  /* 封面这么窄，两边的留白让一点给字，长的动作名才只折两行 */
+  .catgirl-panel-card-actions {
+    inset-inline: var(--nk-s-1);
+  }
+
+  .catgirl-panel-card-action.nk-btn {
+    padding-inline: 6px;
+  }
+
+  /* 上面这一条横着排：名字先占够自己的宽度，别被右边的来源、作者挤成一个字 */
+  .card-nameplate {
+    flex: 0 0 auto;
+    max-width: 45%;
+  }
+
   .character-card-top-row,
   .character-card-bottom-row {
     grid-template-columns: 1fr;
@@ -5166,6 +5191,6 @@ body.nk-standalone-page.character-card-manager-page {
   }
 
   .catgirl-panel-card-action.nk-btn {
-    padding-inline: 6px;
+    padding-inline: 4px;
   }
 }
