@@ -849,23 +849,36 @@ for (const first of ['row', 'reply'] as const) {
 test('put down as stopped, and not closed: it can be stopped until the next thing is in hand, not only until one is sent', async ({ page }) => {
   mock.set('working')
   await open(page)
+  const reply = await replies(page)
   await page.route('**/stop', async (route) => {
     await route.fetch()
     await route.fulfill({ status: 500, json: { detail: 'Internal Server Error' } })
   })
-  await page.route('**/commissions', (route) => route.abort())
+  const held: Route[] = []
+  await page.route('**/commissions', (route) => { held.push(route) })
   const said = page.locator('.session__draft.is-bad')
   const stop = page.getByTestId('composer-stop')
+  const still = async () => {
+    await expect(said).toContainText('出了点问题')
+    await expect(stop).toBeEnabled()
+  }
   await stop.click()
-  await expect(said).toContainText('出了点问题')
+  await still()
+  // The row has changed as well: what is sent now is a new thing to do, not a word in passing.
+  await expect(field(page)).toHaveAttribute('placeholder', '给猫小弟交代一件事')
   await field(page).fill('那先贴标签')
   await field(page).press('Enter')
+  await expect.poll(() => held.length).toBe(1)
+  await reply(held[0]!)
   await expect(page.getByText('放回输入框')).toBeVisible()
-  await expect(said).toContainText('出了点问题')
-  await expect(stop).toBeEnabled()
-  await page.unroute('**/commissions')
+  await still()
   await page.getByText('放回输入框').click()
   await field(page).press('Enter')
+  await expect.poll(() => held.length).toBe(2)
+  // Taken, and not in hand yet.
+  await reply(held[1]!, { commission_id: 'c-next' })
+  await still()
+  await inHand(page, 'c-next')
   await expect(said).toHaveCount(0)
   await expect(stop).toBeEnabled()
 })
