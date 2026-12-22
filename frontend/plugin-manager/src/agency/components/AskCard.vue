@@ -9,6 +9,7 @@
       <h2 class="ask__title">{{ title }}</h2>
       <span v-if="pages > 1" class="ask__aside nk-num" data-testid="ask-page">{{ page + 1 }} / {{ pages }}</span>
       <span v-else-if="row.asks_behind > 0" class="ask__aside" data-testid="ask-behind">{{ n('ask.behind', row.asks_behind) }}</span>
+      <button v-if="look !== 'permit' || fromHost" type="button" class="nk-winbtn ask__x" :disabled="held" :aria-label="t('composer.stop')" :title="t('composer.stop')" data-testid="ask-stop" @click="emit('stop')"><NekoIcon :icon="iconX" :size="14" /></button>
     </header>
 
     <div v-if="hasBody" class="ask__body">
@@ -81,7 +82,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref, shallowReactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { iconArrowRight, iconChevDown, iconChevRight, iconEdit, iconWarning } from 'virtual:neko-icons'
+import { iconArrowRight, iconChevDown, iconChevRight, iconEdit, iconWarning, iconX } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import type { BoardAsk } from '@/api/console'
 import { choiceLabel, describeAnswerError, formatSettingValue, settingConflictText, settingFieldLabel, settingKeyLabel } from '@/components/power/ask'
@@ -99,16 +100,18 @@ import { useWords } from '../words'
  * `quiet`: how long the keys are let go by at first, in milliseconds: the user was typing when it came.
  * `answer`: gives the answer, and has the work stopped with it where that was asked for as well; fails when the
  * answer was not taken. It is the page's to do: that it is answered may be pushed before the host's own reply
- * is here, and then this card is gone already.
+ * is here, and then this card is gone already. `stop`: no answer, the work is to stop. Where a familiar asks for leave,
+ * refusing can stop it as well, and there is no cross.
  */
-const props = defineProps<{ row: SessionRow; ask: BoardAsk; commission: string; quiet: number; answer: (given: GivenAnswer, andStop: boolean) => Promise<void> }>()
+const props = defineProps<{ row: SessionRow; ask: BoardAsk; commission: string; quiet: number; stopping: boolean; answer: (given: GivenAnswer, andStop: boolean) => Promise<void> }>()
+const emit = defineEmits<{ stop: [] }>()
 const { t, n, has } = useWords()
 const { t: tt, te } = useI18n()
 
 /** The questions an answer to which is on its way: none waits for another. */
 const going = shallowReactive(new Set<string>())
 const mine = () => props.ask.id ?? ''
-const busy = computed(() => (going.has(mine()) ? 'answer' : ''))
+const busy = computed(() => (props.stopping || going.has(mine()) ? 'answer' : ''))
 const error = ref('')
 const form = useAskForm({ ask: () => props.ask, busy: () => busy.value, place: () => props.commission, answer: (given) => void give(given), atOnce: false })
 const {
@@ -317,6 +320,8 @@ defineExpose({ focus: () => card.value?.focus({ preventScroll: true }) })
   background: var(--nk-surface-solid); box-shadow: var(--nk-shadow-2);
 }
 .ask__head { display: flex; align-items: center; gap: 10px; }
+.ask__x { flex: none; margin: -6px -8px -6px auto; }
+.ask__aside + .ask__x { margin-inline-start: 0; }
 .ask__title { min-width: 0; margin: 0; color: var(--nk-ink); font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); overflow-wrap: anywhere; }
 .ask__aside { flex: none; margin-inline-start: auto; color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .ask__body { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: 10px; max-height: min(46vh, 420px); margin: 8px -18px 0 0; padding: 0 18px 0 38px; overflow-y: auto; }

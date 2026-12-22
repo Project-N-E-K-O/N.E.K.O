@@ -16,7 +16,7 @@
             <button type="button" class="nk-winbtn aside__x" :aria-label="t('composer.letGo')" @click="store.aside = null"><NekoIcon :icon="iconX" :size="14" /></button>
           </div>
           <div ref="shell" class="session__shell">
-            <AskCard v-if="question" :key="commission" :row="row" :ask="question" :commission="commission" :quiet="quiet" :answer="answer" />
+            <AskCard v-if="question" :key="commission" :row="row" :ask="question" :commission="commission" :quiet="quiet" :stopping="hold.stopping" :answer="answer" @stop="stop" />
             <p v-else-if="elsewhere" class="session__elsewhere" role="status" data-testid="ask-elsewhere">{{ elsewhere }}</p>
             <div v-else-if="row.archived" class="session__elsewhere" data-testid="archived-note">
               <span>{{ t('composer.archived') }}</span>
@@ -201,11 +201,16 @@ async function stop() {
   if (!stoppable.value || held.stopping) return
   letGo()
   Object.assign(held, { stopping: true, unstopped: '' })
+  // The question it waits on goes with it, whichever comes first, the push or the reply: it was not answered elsewhere.
+  const left = question.value?.id ?? ''
+  if (left) answering.value = left
   try {
     await stopCommission(held.commission)
+    if (left) given.value = left
     if (!store.live) await store.loadSessions()
   } catch (failure) {
     held.unstopped = describe(failure)
+    if (left && answering.value === left) answering.value = ''
   } finally {
     held.stopping = false
   }

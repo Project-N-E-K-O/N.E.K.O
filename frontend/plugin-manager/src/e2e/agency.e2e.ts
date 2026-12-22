@@ -965,6 +965,59 @@ test('refused and to be stopped: it says so when it did not stop, and can be sto
   await expect.poll(stops).toEqual(['/console/commissions/c-2/stop'])
 })
 
+/** It asks which of two: nothing that could be refused. */
+async function asksWhich(page: Page) {
+  const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
+  await inHand(page, row.commission.id, 'waiting_user', { id: 'q-which', kind: 'questions', questions: [{ id: 'which', question: '先搬哪一批？', options: [{ value: '厨房', label: '厨房' }, { value: '书房', label: '书房' }] }] })
+  await expect(card(page)).toContainText('先搬哪一批？')
+  return row.commission.id as string
+}
+for (const first of ['row', 'reply'] as const) {
+  test(`a question let go of by the cross: the work stops, nothing is answered, and it was not answered elsewhere, the ${first} first`, async ({ page }) => {
+    mock.set('working')
+    await open(page)
+    const id = await asksWhich(page)
+    const reply = await replies(page)
+    const held: Route[] = []
+    await page.route('**/stop', (route) => { held.push(route) })
+    await page.evaluate(() => {
+      const seen = window as unknown as { elsewhere: boolean }
+      seen.elsewhere = false
+      new MutationObserver(() => { seen.elsewhere ||= Boolean(document.querySelector('[data-testid="ask-elsewhere"]')) }).observe(document.body, { subtree: true, childList: true })
+    })
+    await page.getByTestId('ask-stop').click()
+    await expect(page.getByTestId('ask-stop')).toBeDisabled()
+    await expect.poll(() => held.map((route) => new URL(route.request().url()).pathname)).toEqual([expect.stringContaining(`/console/commissions/${id}/stop`)])
+    if (first === 'reply') await reply(held[0]!, { status: 'cancelled' })
+    else await inHand(page, id, 'cancelled')
+    await expect(card(page)).toHaveCount(0)
+    if (first === 'reply') await inHand(page, id, 'cancelled')
+    else await reply(held[0]!, { status: 'cancelled' })
+    await expect(field(page)).toBeVisible()
+    await expect(page.getByTestId('composer-stop')).toHaveCount(0)
+    expect(await page.evaluate(() => (window as unknown as { elsewhere: boolean }).elsewhere)).toBe(false)
+    expect(answers()).toEqual([])
+  })
+}
+
+test('a question let go of by the cross, and it could not be stopped: the question stays, and can be answered or stopped', async ({ page }) => {
+  mock.set('working')
+  await open(page)
+  await asksWhich(page)
+  await page.route('**/stop', (route) => route.abort())
+  await page.getByTestId('ask-stop').click()
+  await expect(page.locator('.session__draft.is-bad')).toContainText('没有回应')
+  await expect(page.getByTestId('ask-stop')).toBeEnabled()
+  await expect(card(page).locator('[data-option="厨房"]')).toBeEnabled()
+})
+
+test('asked for leave, there is no cross: refusing can stop it', async ({ page }) => {
+  mock.set('asking')
+  await open(page)
+  await expect(card(page)).toBeVisible()
+  await expect(page.getByTestId('ask-stop')).toHaveCount(0)
+})
+
 test('a word in passing does not answer a question that was not on the screen yet', async ({ page }) => {
   mock.set('asking')
   const row = structuredClone(mock.state.sessions[0])
