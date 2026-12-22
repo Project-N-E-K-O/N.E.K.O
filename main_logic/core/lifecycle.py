@@ -76,6 +76,7 @@ from .callback_render import (
 # those names here: a from-import snapshots the value at import time and the
 # facade patch would no longer reach this module's methods.
 from main_logic import core as _core_facade
+from .proactive_stream import ProactiveDeliveryCoordinator
 from .session_records import SessionIdentity, discard_buffered_inputs, start_phase
 from .tts_records import register_signal_loop
 from .multimodal_turn import (
@@ -1956,7 +1957,7 @@ class LifecycleMixin:
             from .live_swap import schedule_passive_delivery
 
             schedule_passive_delivery(self)
-            self._fire_task(self.trigger_agent_callbacks())
+            ProactiveDeliveryCoordinator.for_manager(self).callbacks.wake()
         return None
 
 
@@ -3001,7 +3002,12 @@ class LifecycleMixin:
             # If extra hints need injection, instruct the model to ignore the previous message and include all hints in the next response to the user.
             # Live delivers notifications through the active callback queue.
             # Priming a replacement is not proof that a notification was spoken.
-            if self.pending_extra_replies and getattr(self.pending_session, "_is_openai_live", False) is not True:
+            # The rest of a split voice batch waits until she has finished the part
+            # before it, which this swap does not. Its callbacks follow by themselves,
+            # and so do those of newer notices, which must not overtake it.
+            _callbacks = ProactiveDeliveryCoordinator.for_manager(self).callbacks
+            _swap_extras = _callbacks.ahead_of_voice_tail(self.pending_extra_replies)
+            if _swap_extras and getattr(self.pending_session, "_is_openai_live", False) is not True:
                 _lang = normalize_sys_prompt_locale(self.user_language)
                 from config import AGENT_CALLBACK_TOTAL_MAX_TOKENS
                 # Budget-aware selection (mirror of the text-mode drain): render
@@ -3009,7 +3015,7 @@ class LifecycleMixin:
                 # dropping it after clearing the queue.
                 _selected, _deferred = call_select_callbacks_within_token_budget(
                     _select_callbacks_within_token_budget,
-                    list(self.pending_extra_replies),
+                    _swap_extras,
                     AGENT_CALLBACK_TOTAL_MAX_TOKENS,
                     character_name=getattr(self, "lanlan_name", "") or "",
                     master_name=getattr(self, "master_name", "") or "",
