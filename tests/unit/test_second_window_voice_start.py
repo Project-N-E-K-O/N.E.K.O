@@ -210,6 +210,37 @@ async def test_ordinary_failed_window_ends_the_voice_session(stage, phase, devic
     await until(lambda: stage.manager._starting_session_count == 0 and not running(stage))
 
 
+@pytest.mark.asyncio
+async def test_ordinary_start_is_not_mistaken_for_the_duplex_session_it_replaces(stage, monkeypatch):
+    """The user picked another model. The old session is still closing."""
+    manager, config = stage.manager, stage.manager._config_manager
+    before = dict(config.core), dict(config.model)
+    stage.choose_duplex()
+    stage.a.task = stage.open_window(stage.a)
+    stage.a.start(independent=False)
+    await until(lambda: stage.clients)
+    await stage.finish_start(stage.a)
+    old = manager.session
+    old._is_gemini_duplex = True
+    config.core, config.model = before
+    monkeypatch.setattr(lifecycle.OmniRealtimeClient, "_is_gemini_duplex", False)
+    owner = manager._voice_lease_connection_id
+    async with manager.lock:  # The old session cannot be put away yet.
+        stage.a.push(action="pause_session")
+        stage.a.start(independent=False, request_id="a2")
+        await until(lambda: manager._starting_session_count > 0)
+        stage.b.task = stage.open_window(stage.b)
+        stage.b.start(independent=False)
+        await until(lambda: manager._voice_lease_connection_id not in (None, owner))
+        assert manager.session is old and not stage.b.got("session_failed")
+    await until(lambda: len(stage.clients) == 2)
+    stage.clients[1].allow_connect.set()
+    await until(lambda: running(stage))
+    stage.b.sync(1)
+    stage.b.speak()
+    await until(lambda: stage.heard == ["b"])
+
+
 def break_lookup(stage, monkeypatch, how):
     """Settings answer with an error, or never answer at all."""
     async def broken(*_args, **_kwargs):
@@ -377,6 +408,8 @@ async def test_duplex_window_learns_that_the_recorder_stopped_voice(stage, first
     # More frames are already on their way before the page hears that.
     stage.b.speak()
     stage.b.sync(3)
+    stage.b.speak()
+    stage.b.fail()
     stage.b.speak()
     await answered(stage.b)
     assert not stage.heard and stage.manager._voice_lease_connection_id == owner

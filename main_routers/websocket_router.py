@@ -923,16 +923,21 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     waiting_request_id = None
     waiting_handoff = False
     capture_handoff = None
-    refused_handoff = None
+    # Set once voice was over before this window could capture.
+    capture_refused = False
     # The start this request joined instead of creating. Once its recorder is
     # gone, nobody else can clean it up, so a failure here may.
     joined_start = None
 
     def _voice_is_duplex(manager):
         """Waiting, handoff and scoped cleanup are Duplex rules. Ordinary voice has none."""
+        operation = getattr(manager, "_start_operation", None)
+        if operation is not None and not operation.finished.is_set():
+            # The installed session may be the one that this start replaces.
+            return operation.uses_duplex
         return (
             getattr(getattr(manager, "session", None), "_is_gemini_duplex", False) is True
-            or getattr(getattr(manager, "_start_operation", None), "uses_duplex", False) is True
+            or getattr(operation, "uses_duplex", False) is True
         )
 
     async def _take_capture_handoff():
@@ -940,14 +945,15 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
 
         An offer can go stale while the browser opens the device: the recorder
         leaves, or the connection renews. The ordinary claim rules decide from
-        there. A refused offer stays refused until this window asks again, so
-        the frames it already sent cannot claim the microphone.
+        there. A refusal lasts until this window starts voice again, so the
+        frames it already sent cannot claim the microphone.
         """
-        nonlocal capture_handoff, joined_start, refused_handoff
-        if capture_handoff is None:
-            return True
-        if capture_handoff is refused_handoff:
+        nonlocal capture_handoff, joined_start, capture_refused
+        if capture_refused:
             return False
+        offered, capture_handoff = capture_handoff, None
+        if offered is None:
+            return True
         # What a completed handoff owes the session when a later step fails
         # is still undecided. Leave that as it is.
         joined_start = None
@@ -957,10 +963,9 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
              and (getattr(manager, "_starting_input_mode", None) or "audio") == "audio")
             or (manager.is_active and manager.session is not None and manager.input_mode == "audio")
         ):
-            capture_handoff = None
             return True
         # The recorder stopped voice meanwhile. This page still believes it records.
-        refused_handoff = capture_handoff
+        capture_refused = True
         await websocket.send_text(json.dumps(WsEventType.SESSION_ENDED_BY_SERVER.frame(input_mode="audio")))
         return False
 
@@ -1921,6 +1926,8 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
 
             if action in ("start_session", "pause_session") or (action == "goodbye_state" and message.get("active")):
                 capture_handoff = joined_start = None
+            if action == "start_session" and message.get("input_type", "audio") == "audio":
+                capture_refused = False
 
             if action in ("start_session", "stream_data", "avatar_interaction"):
                 if _terminals.input_blocked(_terminal, message):
@@ -2043,6 +2050,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 joining_duplex = (
                     input_type == "audio" and getattr(current_mgr, "is_active", False)
                     and getattr(getattr(current_mgr, "session", None), "_is_gemini_duplex", False) is True
+                    and _voice_is_duplex(current_mgr)
                     and getattr(current_mgr, "_voice_lease_connection_id", None)
                     and not _owns_voice_connection()
                 )
