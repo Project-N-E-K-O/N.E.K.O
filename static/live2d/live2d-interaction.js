@@ -3896,7 +3896,7 @@ Live2DManager.prototype._savePositionAfterInteraction = async function (options 
     // 显示器查询可能逆序返回。只有更新的快照实际入队后，才丢弃迟到的旧快照。
     const saveSequence = (this._live2DPositionSaveSequence || 0) + 1;
     this._live2DPositionSaveSequence = saveSequence;
-    const layoutWrite = this._beginLive2DLayoutWrite?.(modelPath);
+    const layoutWrite = options.layoutWrite || this._beginLive2DLayoutWrite?.(modelPath);
     const isCurrent = () => !window.isViewerMode && isCurrentSettlement() && !model.destroyed &&
         this.currentModel === model && this._lastLoadedModelPath === modelPath &&
         saveSequence >= (this._live2DLastQueuedPositionSave || 0);
@@ -3998,7 +3998,8 @@ function flushLive2DWheelSave(manager, model) {
     if (!isCurrentSettlement()) return;
     pending.saving = true;
     void manager._savePositionAfterInteraction({
-        positionSnapshot: { ...pending.position }, scaleSnapshot: { ...pending.scale }, isCurrentSettlement
+        positionSnapshot: { ...pending.position }, scaleSnapshot: { ...pending.scale },
+        layoutWrite: pending.layoutWrite, isCurrentSettlement
     });
 }
 
@@ -4014,14 +4015,21 @@ Live2DManager.prototype._debouncedSnapCheck = function () {
     const dragGeneration = this._live2DDragGeneration;
     const wheelGeneration = this._live2DWheelZoomGeneration;
     const screenOrigin = this._live2DModelCoordinateScreenOrigin;
-    this._live2DPendingWheelSave = model && !this._pendingDisplaySwitch ? {
-        model, screenOrigin,
-        position: { x: model.x, y: model.y },
-        scale: { x: model.scale.x, y: model.scale.y }
-    } : null;
+    const modelPath = this._lastLoadedModelPath;
     const isCurrentSettlement = () => this._snapCheckTimer === timer && this.currentModel === model && !model.destroyed &&
+        this._lastLoadedModelPath === modelPath &&
         this._live2DDragGeneration === dragGeneration && this._live2DWheelZoomGeneration === wheelGeneration &&
         !this._pendingDisplaySwitch && this._live2DModelCoordinateScreenOrigin === screenOrigin;
+    // 防抖结束前也可能退出。保存滚轮当时的位置和序号，避免混入后续拖动或覆盖较新的保存。
+    const pending = model && !this._pendingDisplaySwitch && !window.isViewerMode ? {
+        model, modelPath, screenOrigin,
+        position: { x: model.x, y: model.y },
+        scale: { x: model.scale.x, y: model.scale.y },
+        display: this._getSettledLive2DDisplay?.(),
+        layoutWrite: modelPath ? this._beginLive2DLayoutWrite?.(modelPath) : null,
+        isCurrent: isCurrentSettlement
+    } : null;
+    this._live2DPendingWheelSave = pending;
     const timer = setTimeout(async () => {
         if (!model || !isCurrentSettlement()) return;
         if (this._isSnapping && this._live2DActiveSnapAnimation?.isCurrentSettlement?.() !== false) return;
@@ -4032,11 +4040,12 @@ Live2DManager.prototype._debouncedSnapCheck = function () {
         const snapped = await this._checkAndPerformSnap(model, { isCurrentSettlement });
         if (!snapped && isCurrentSettlement()) {
             // 未触发吸附（模型在合理范围内），仅保存缩放后的位置
-            await this._savePositionAfterInteraction({ isCurrentSettlement });
+            await this._savePositionAfterInteraction({ isCurrentSettlement, layoutWrite: pending?.layoutWrite });
         }
         if (isCurrentSettlement()) this._snapCheckTimer = null;
     }, 300);  // 300ms 防抖，等待连续滚轮操作结束
     this._snapCheckTimer = timer;
+    this._syncPositionPageHide?.();
 };
 
 // 多屏幕支持：检测模型是否移出当前屏幕并切换到新屏幕
@@ -4417,8 +4426,8 @@ Live2DManager.prototype.cleanupEventListeners = function () {
 
     // 清理待保存的位置和缩放后吸附检测定时器
     this._live2DPositionLookups?.clear();
-    this._syncPositionPageHide?.();
     this._live2DPendingWheelSave = null;
+    this._syncPositionPageHide?.();
     if (this._snapCheckTimer) {
         clearTimeout(this._snapCheckTimer);
         this._snapCheckTimer = null;

@@ -2086,6 +2086,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             const main = document.getElementById('main-light-slider');
             const saveLighting = savingModelType === 'live3d' && effectiveLive3dSubType === 'vrm' && Boolean(ambient && main);
             const saveMmdSettings = savingModelType === 'live3d' && effectiveLive3dSubType === 'mmd';
+            // 模型与光照分别提交。各自发送时记录对应控件，不用回执到达时的值覆盖。
+            const submittedSettings = savingModelType === 'live3d' ? captureSettingsSnapshot() : null;
             console.log('[Live2D Save] Sending request to server...');
             const modelResult = await RequestHelper.fetchJson(
                 `/api/characters/catgirl/l2d/${encodeURIComponent(characterName)}`,
@@ -2137,6 +2139,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
 
                 try {
+                    Object.assign(submittedSettings, captureVrmLightingSnapshot());
                     lightingResult = await RequestHelper.fetchJson(
                         `/api/characters/catgirl/${encodeURIComponent(characterName)}/lighting`,
                         {
@@ -2167,6 +2170,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                         if (collected.rendering) {
                             existing.rendering = Object.assign(existing.rendering || {}, collected.rendering);
                         }
+                        Object.assign(submittedSettings, captureMmdLightingSnapshot());
                         mmdSettingsResult = await RequestHelper.fetchJson(
                             `/api/characters/catgirl/${encodeURIComponent(characterName)}/mmd_settings`,
                             {
@@ -2209,6 +2213,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     lightingFailed,
                     mmdSettingsFailed,
                     settingsSkipped: (saveLighting && !lightingResult) || (saveMmdSettings && !mmdSettingsResult),
+                    submittedSettings,
                     modelSaved: true,
                     lightingError: lightingResult && lightingResult.error,
                     mmdSettingsError: mmdSettingsResult && mmdSettingsResult.error,
@@ -6730,6 +6735,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                 notifyModelManagerCardSaved(saveContext.characterName);
             }
 
+            if (modelStatus === 'ok' && modelSaveResult.details?.submittedSettings) {
+                saveContext.settingsSnapshot = modelSaveResult.details.submittedSettings;
+            }
             const saveContextStillCurrent = isModelManagerSaveContextCurrent(saveContext, {
                 modelType: currentModelType,
                 live3dSubType: currentLive3dSubType,
@@ -6761,9 +6769,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                     const message = modelMessage || t('live2d.settingsSaved', '模型设置保存成功!');
                     showStatus(message, 2000);
                     showModelManagerToast(message, 2600, 'success');
-                    if (saveContextStillCurrent) {
-                        window.hasUnsavedChanges = false;
-                        window._savedModelSnapshot = captureSettingsSnapshot();
+                    if (isCurrentPreview()) {
+                        window._savedModelSnapshot = { ...saveContext.settingsSnapshot };
+                        window.hasUnsavedChanges = !saveContextStillCurrent;
                     }
                 } else if (modelStatus === 'partial') {
                     showStatus(partialMessage, 3000);

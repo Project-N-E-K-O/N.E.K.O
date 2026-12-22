@@ -1278,6 +1278,44 @@ for (const phase of ['request', 'response body']) {
     });
 }
 
+for (const next of ['none', 'newer drag']) {
+    test(`a slow reset keeps its transfer until superseded after the queue deadline: ${next}`, async () => {
+        const positions = [];
+        let timer, signal, deliver;
+        const { manager } = createPositionSaveHarness(async (_, request) => {
+            const x = JSON.parse(request.body).position.x;
+            if (x === 500) {
+                signal = request.signal;
+                await new Promise((resolve, reject) => {
+                    deliver = resolve;
+                    signal.addEventListener('abort', () => reject(signal.reason));
+                });
+            }
+            positions.push(x);
+            return { json: async () => ({ success: true }) };
+        }, {
+            setTimeout(fn, ms) {
+                if (ms === 0) return setTimeout(fn, 0);
+                timer = fn;
+                return fn;
+            },
+            clearTimeout(fn) { if (timer === fn) timer = null; }
+        });
+        const reset = manager.resetModelPosition();
+        await new Promise(resolve => setImmediate(resolve));
+        timer();
+        assert.equal(signal.aborted, false);
+        if (next === 'newer drag') {
+            await manager.saveUserPreferences(manager._lastLoadedModelPath,
+                { x: 700, y: 400 }, manager.currentModel.scale, null, null, null, undefined, { autoSave: true });
+            assert.equal(signal.aborted, true);
+        } else deliver();
+        await reset;
+        assert.deepEqual(positions, next === 'none' ? [500] : [700]);
+        assert.equal(timer, null);
+    });
+}
+
 test('reset saves after queued drag positions and before a subsequent drag', async () => {
     const writes = [];
     let finishFirst;
@@ -1537,14 +1575,16 @@ for (const switchAt of ['position', 'character', 'other window changes role', 'n
 }
 
 for (const kind of ['vrm', 'mmd']) {
-    const stages = ['never', 'role', 'PUT', 'reselect', 'programmatic'];
+    const stages = ['never', 'role', 'PUT', 'reselect', 'programmatic', 'edit after send', 'edit before send', 'edit back'];
     if (kind === 'mmd') stages.push('settings load');
     for (const stage of stages) {
         test(`manual ${kind} save only reads settings for its own preview (switch at ${stage})`, async () => {
             const model = kind === 'vrm' ? '/user_vrm/a.vrm' : '/user_mmd/a.pmx';
             const writes = [];
             const messages = [];
-            let save, result;
+            const slider = { value: '1' };
+            const sliderId = kind === 'vrm' ? 'ambient-light-slider' : 'mmd-ambient-intensity-slider';
+            let save, result, submitted, cleared = false;
             const change = () => {
                 if (stage !== 'programmatic') context.userModelSelectionGeneration++;
                 if (stage !== 'reselect') context.currentLive3dSubType = kind === 'vrm' ? 'mmd' : 'vrm';
@@ -1552,22 +1592,34 @@ for (const kind of ['vrm', 'mmd']) {
             };
             const context = {
                 console: testConsole, URLSearchParams,
-                document: { getElementById: id => id.endsWith('-light-slider') ? { value: '1' } : null },
+                document: { getElementById: id => id === sliderId ? slider : id.endsWith('-light-slider') ? { value: '1' } : null },
                 window: { location: { search: '' }, _modelManagerParameterEditedSinceSave: true },
                 savePositionBtn: { addEventListener(_, fn) { save = fn; } },
                 currentModelType: 'live3d', currentLive3dSubType: kind, live2dModelLoadGeneration: 0,
                 currentModelInfo: { path: model, type: kind },
                 vrmModelSelect: { value: model, options: [] }, vrmAnimationSelect: null, mmdAnimationSelect: null,
                 getSelectedIdleAnimations: () => [], localStorage: { getItem: () => null },
-                collectMmdSettings: () => ({ lighting: { ambient: 1 } }),
+                collectMmdSettings: () => ({ lighting: { ambientIntensity: Number(slider.value) } }),
                 _mmdSettingsLoadPromise: stage === 'settings load' ? { then(resolve) { change(); resolve(); } } : null,
-                RequestHelper: { async fetchJson(url) {
+                RequestHelper: { async fetchJson(url, init) {
                     if (url === '/api/config/page_config') {
                         if (stage === 'role') change();
                         return { success: true, lanlan_name: 'original' };
                     }
                     writes.push(url);
                     if (writes.length === 1 && ['PUT', 'programmatic', 'reselect'].includes(stage)) change();
+                    if (writes.length === 1 && ['edit before send', 'edit back'].includes(stage)) {
+                        slider.value = '2';
+                        context.window.hasUnsavedChanges = true;
+                    }
+                    if (writes.length === 2) {
+                        const lighting = JSON.parse(init.body).lighting;
+                        submitted = lighting.ambient ?? lighting.ambientIntensity;
+                        if (stage === 'edit after send' || stage === 'edit back') {
+                            slider.value = stage === 'edit back' ? '1' : '3';
+                            context.window.hasUnsavedChanges = true;
+                        }
+                    }
                     return { success: true };
                 } },
                 createModelSaveResult(status, message, details) {
@@ -1576,15 +1628,24 @@ for (const kind of ['vrm', 'mmd']) {
                 },
                 t: key => key, showStatus() {}, notifyModelManagerCardSaved() {},
                 showModelManagerToast(key, _, level) { messages.push([key, level]); },
-                clearPendingParameterEditorSaveState() {}, async offerCardFaceAfterModelSave() {}
+                clearPendingParameterEditorSaveState() { cleared = true; }, async offerCardFaceAfterModelSave() {}
             };
             installModelSaveHandler(context);
             await save();
             const expected = stage === 'role' ? [] : ['/api/characters/catgirl/l2d/original'];
-            if (stage === 'never') expected.push('/api/characters/catgirl/original/' + (kind === 'vrm' ? 'lighting' : 'mmd_settings'));
+            const sent = stage === 'never' || stage.startsWith('edit ');
+            if (sent) expected.push('/api/characters/catgirl/original/' + (kind === 'vrm' ? 'lighting' : 'mmd_settings'));
             assert.deepEqual(writes, expected);
-            if (stage === 'role' || stage === 'never') {
-                assert.equal(messages.at(-1)[1], stage === 'role' ? 'error' : 'success');
+            if (sent) {
+                assert.equal(messages.at(-1)[1], 'success');
+                assert.equal(submitted, ['edit before send', 'edit back'].includes(stage) ? 2 : 1);
+                const dirty = String(submitted) !== slider.value;
+                assert.equal(context.window.hasUnsavedChanges, dirty);
+                assert.equal(cleared, !dirty);
+                const key = kind === 'vrm' ? 'ambient' : 'mmdAmbientIntensity';
+                assert.equal(context.window._savedModelSnapshot?.[key], String(submitted));
+            } else if (stage === 'role') {
+                assert.equal(messages.at(-1)[1], 'error');
             } else {
                 assert.equal(result.status, 'partial');
                 assert.equal(result.details.modelSaved, true);
@@ -1593,7 +1654,7 @@ for (const kind of ['vrm', 'mmd']) {
                     kind === 'vrm' ? 'live2d.modelSavedLightingFailed' : 'live2d.modelSavedMmdSettingsFailed', 'warning'
                 ]);
             }
-            assert.equal(Boolean(context.window._savedModelSnapshot), stage === 'never');
+            assert.equal(Boolean(context.window._savedModelSnapshot), sent);
         });
     }
 }
@@ -1717,6 +1778,66 @@ for (const scenario of ['drag', 'reset', 'cancelled request', 'superseded', 'vie
         hide();
         if (scenario === 'cached') expected.push([900, false], [500, false]);
         assert.deepEqual(requests, expected);
+    });
+}
+
+for (const scenario of ['wheel', 'queued', 'manual', 'reset', 'new model', 'switch', 'viewer', 'cached', 'superseded']) {
+    test(`pagehide saves the last valid wheel snapshot during debounce: ${scenario}`, async () => {
+        const writes = [];
+        const events = new EventTarget();
+        let release, runTimer;
+        const { manager, coreWindow } = createPositionSaveHarness(async (_, request) => {
+            const body = JSON.parse(request.body);
+            writes.push([body.position.x, body.scale.x, Boolean(request.keepalive)]);
+            if (body.position.x === 1556) await new Promise(resolve => { release = resolve; });
+            return { json: async () => ({ success: true }) };
+        });
+        const interaction = createHarness({ timers: {
+            setTimeout(fn) { runTimer = fn; return fn; }, clearTimeout() { runTimer = null; }
+        } });
+        manager._debouncedSnapCheck = interaction.Live2DManager.prototype._debouncedSnapCheck;
+        manager._checkAndPerformSnap = async () => false;
+        coreWindow.addEventListener = events.addEventListener.bind(events);
+        coreWindow.removeEventListener = events.removeEventListener.bind(events);
+        const expected = [];
+        if (scenario === 'queued') {
+            await manager._savePositionAfterInteraction();
+            manager.currentModel.x = 900;
+            await manager._savePositionAfterInteraction();
+            expected.push([1556, 1, false]);
+        }
+        manager.currentModel.x = 720;
+        manager.currentModel.scale.set(1.2);
+        manager._debouncedSnapCheck();
+        manager.currentModel.x = 680;
+        manager.currentModel.scale.set(1.3);
+        manager._debouncedSnapCheck();
+        if (scenario !== 'cached') {
+            manager.currentModel.x = 150;
+            manager.currentModel.scale.set(0.5);
+        }
+        if (scenario === 'new model') manager.currentModel = createModel();
+        if (scenario === 'switch') manager._live2DModelCoordinateScreenOrigin = { x: 1000, y: 0 };
+        if (scenario === 'viewer') coreWindow.isViewerMode = true;
+        if (scenario === 'superseded') await manager._beginLive2DLayoutWrite(manager._lastLoadedModelPath).confirm();
+        if (scenario === 'reset') {
+            await manager.resetModelPosition();
+            expected.push([500, manager.currentModel.scale.x, false]);
+        }
+        if (scenario === 'manual') {
+            await manager.saveUserPreferences(manager._lastLoadedModelPath, { x: 600, y: 400 }, { x: 1, y: 1 });
+            expected.push([600, 1, false]);
+        }
+        events.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: scenario === 'cached' }));
+        if (scenario === 'wheel' || scenario === 'queued') expected.push([680, 1.3, true]);
+        assert.deepEqual(writes, expected);
+        release?.();
+        if (scenario === 'cached') {
+            await runTimer();
+            expected.push([680, 1.3, false]);
+        }
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(writes, expected);
     });
 }
 

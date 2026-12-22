@@ -252,15 +252,8 @@ function _getSelectedIdleAnimationsGlobal(containerId) {
         .filter(Boolean);
 }
 
-// 采集当前所有可保存设置的快照（模型选择 + 打光 + 待机动作）
-function captureSettingsSnapshot() {
-    const modelSelect = document.getElementById('model-select');
-    const vrmModelSelect = document.getElementById('vrm-model-select');
+function captureVrmLightingSnapshot() {
     return {
-        modelType: typeof currentModelType !== 'undefined' ? currentModelType : '',
-        live2d: modelSelect ? modelSelect.value : '',
-        live3d: vrmModelSelect ? vrmModelSelect.value : '',
-        // VRM 打光
         ambient: document.getElementById('ambient-light-slider')?.value ?? '',
         mainLight: document.getElementById('main-light-slider')?.value ?? '',
         fillLight: document.getElementById('fill-light-slider')?.value ?? '',
@@ -270,7 +263,11 @@ function captureSettingsSnapshot() {
         exposure: document.getElementById('exposure-slider')?.value ?? '',
         toneMapping: document.getElementById('tonemapping-select')?.value ?? '',
         outlineWidth: document.getElementById('vrm-outline-width-slider')?.value ?? '',
-        // MMD 打光
+    };
+}
+
+function captureMmdLightingSnapshot() {
+    return {
         mmdAmbientIntensity: document.getElementById('mmd-ambient-intensity-slider')?.value ?? '',
         mmdAmbientColor: document.getElementById('mmd-ambient-color-picker')?.value ?? '',
         mmdDirectionalIntensity: document.getElementById('mmd-directional-intensity-slider')?.value ?? '',
@@ -278,6 +275,19 @@ function captureSettingsSnapshot() {
         mmdExposure: document.getElementById('mmd-exposure-slider')?.value ?? '',
         mmdToneMapping: document.getElementById('mmd-tonemapping-select')?.value ?? '',
         mmdOutline: String(document.getElementById('mmd-outline-toggle')?.checked ?? false),
+    };
+}
+
+// 采集当前所有可保存设置的快照（模型选择 + 打光 + 待机动作）
+function captureSettingsSnapshot() {
+    const modelSelect = document.getElementById('model-select');
+    const vrmModelSelect = document.getElementById('vrm-model-select');
+    return {
+        modelType: typeof currentModelType !== 'undefined' ? currentModelType : '',
+        live2d: modelSelect ? modelSelect.value : '',
+        live3d: vrmModelSelect ? vrmModelSelect.value : '',
+        ...captureVrmLightingSnapshot(),
+        ...captureMmdLightingSnapshot(),
         // 待机动作（多选，序列化为 JSON 数组）
         live2dIdleAnimation: document.getElementById('motion-select')?.value ?? '',
         idleAnimation: JSON.stringify(_getSelectedIdleAnimationsGlobal('vrm-idle-animation-multiselect')),

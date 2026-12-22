@@ -1365,7 +1365,7 @@ class Live2DManager {
     }
 
     _syncPositionPageHide() {
-        if (!this._live2DPositionLookups?.size && !this._live2DPositionWrites?.size) {
+        if (!this._live2DPendingWheelSave && !this._live2DPositionLookups?.size && !this._live2DPositionWrites?.size) {
             if (this._onPositionPageHide) {
                 window.removeEventListener?.('pagehide', this._onPositionPageHide, true);
                 this._onPositionPageHide = null;
@@ -1375,12 +1375,13 @@ class Live2DManager {
         if (this._onPositionPageHide) return;
         this._onPositionPageHide = event => {
             if (event.persisted) return; // 往返缓存恢复后继续处理原队列。
-            const lookups = this._live2DPositionLookups;
-            if (lookups?.size) {
+            const pending = new Set(this._live2DPositionLookups);
+            const wheel = this._live2DPendingWheelSave;
+            if (wheel?.layoutWrite && !wheel.saving) pending.add(wheel);
+            if (pending.size) {
                 // 退出时无需再等显示器 IPC，沿用采集落点时已确认的屏幕信息。
-                const pending = Array.from(lookups).reverse();
-                lookups.clear();
-                for (const snapshot of pending) {
+                this._live2DPositionLookups?.clear();
+                for (const snapshot of [...pending].sort((a, b) => b.layoutWrite.id - a.layoutWrite.id)) {
                     if (!snapshot.isCurrent() || !isValidModelPreferences(snapshot.scale, snapshot.position)) continue;
                     void this.saveUserPreferences(snapshot.modelPath, snapshot.position, snapshot.scale,
                         null, snapshot.display, this.pixi_app?.renderer?.screen, undefined,
@@ -1388,6 +1389,9 @@ class Live2DManager {
                     break;
                 }
             }
+            this._live2DPendingWheelSave = null;
+            clearTimeout(this._snapCheckTimer);
+            this._snapCheckTimer = null;
             for (const queue of this._live2DPositionWrites?.values() || []) {
                 if (queue.leaving) continue;
                 queue.leaving = true;
@@ -1475,6 +1479,7 @@ class Live2DManager {
             // 等待显示器的快照可能比已排队的手动保存更早，退出时按采集顺序选取。
             if (layout.id > queue.latestId) {
                 queue.latestId = layout.id;
+                queue.expiredTransfer?.abort();
                 queue.flush = () => {
                     if (!window.isViewerMode && !layout.superseded()) {
                         exitWrite = post(undefined, true).then(readResult).catch(() => false);
@@ -1498,13 +1503,24 @@ class Live2DManager {
                     }
                     return;
                 }
-                // 从实际发送开始计时，超时也覆盖响应体读取，避免阻塞后续复位或保存。
+                // 队列最多等 5 秒。若还没收到响应头且没有新布局，让最后一次传输继续，
+                // 避免慢连接上取消尚未送达的拖动或复位。新布局入队时再中止超时的传输。
                 const controller = new AbortController();
-                const timeoutId = setTimeout(() => controller.abort(), 5000);
+                let receivedHeaders = false;
+                let timeoutId = setTimeout(() => {
+                    if (receivedHeaders || queue.latestId > layout.id || queue.leaving) controller.abort();
+                    else queue.expiredTransfer = controller;
+                }, 5000);
                 try {
-                    return await readResult(await post(controller.signal));
+                    const response = await post(controller.signal);
+                    receivedHeaders = true;
+                    if (queue.expiredTransfer === controller) {
+                        timeoutId = setTimeout(() => controller.abort(), 5000);
+                    }
+                    return await readResult(response);
                 } finally {
                     clearTimeout(timeoutId);
+                    if (queue.expiredTransfer === controller) queue.expiredTransfer = null;
                 }
             };
             const write = queue.tail.then(send, async () => {
