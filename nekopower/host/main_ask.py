@@ -258,7 +258,14 @@ def _kana_words(text: str) -> frozenset[str]:
             continue
         if attached and run[0] == "の" and len(run) > 2:
             run = run[1:]
-        words |= token_set(_kana_name(run))
+        for demonstrative in ASK_ROUTE_KANA_DEMONSTRATIVES:
+            if run.startswith(demonstrative) and run[len(demonstrative) :].startswith(ASK_ROUTE_KANA_BOUND_NOUNS):
+                run, attached = run[len(demonstrative) :], True
+                break
+        found = token_set(_kana_name(run))
+        noun = next((item for item in ASK_ROUTE_KANA_BOUND_NOUNS if attached and run.startswith(item)), "")
+        # Whatever follows it, such a noun is no evidence of a name that begins like it.
+        words |= found - token_set(noun)
     return frozenset(words)
 
 

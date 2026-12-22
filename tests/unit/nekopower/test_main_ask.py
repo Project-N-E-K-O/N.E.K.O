@@ -1058,6 +1058,8 @@ async def test_the_only_group_on_a_platform_is_asked_however_it_is_put(host, mon
         ("あのグループのこと", set()),
         ("グループのことで", set()),
         ("ことのDM", {"こと"}),
+        ("グループのことについて", set()),
+        ("QQのことりのDM", {"とり"}),
         ("ももとのDM", {"もも", "もと"}),
         ("あのグループ", set()),
         ("さっきのグループ", set()),
@@ -1101,14 +1103,25 @@ async def test_what_is_left_of_a_name_in_hiragana_is_not_taken_for_another(host,
     assert answer.status == main_ask.CANDIDATES and copy.calls == []
 
 
-async def test_a_phrase_about_a_group_is_not_the_name_of_one(host, monkeypatch):
+@pytest.mark.parametrize(
+    ("description", "asked"),
+    [
+        ("あのグループのこと", False), ("グループのことについて", False), ("グループのことでの", False),
+        ("あのことのグループ", False), ("さっきのグループのことだけど", False), ("ことりのグループ", True),
+        ("telegramのことりのグループ", True),
+    ],
+)
+async def test_a_phrase_about_a_group_is_not_the_name_of_one(host, monkeypatch, description, asked):
     copy = _stand_in(host, monkeypatch)
-    for index, name in enumerate(("ことり", "Alex")):
+    chats = [
         await _chat(host, platform="telegram", chat_type="group", chat_id=f"g-{index}", shown_as=name)
+        for index, name in enumerate(("ことり", "Alex"))
+    ]
 
-    answer = await host.ask_task_agent("あのグループのこと", "?", lang="ja")
+    answer = await host.ask_task_agent(description, "?", lang="ja")
 
-    assert answer.status == main_ask.CANDIDATES and copy.calls == []
+    assert answer.status == (main_ask.ANSWERED if asked else main_ask.CANDIDATES), answer
+    assert [call["session_id"] for call in copy.calls] == ([chats[0].id] if asked else [])
 
 
 async def test_names_in_hiragana_that_begin_alike_are_told_apart(host, monkeypatch):
