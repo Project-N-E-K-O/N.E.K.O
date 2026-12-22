@@ -52,7 +52,8 @@ function createFakeElement(tag = 'div', props = {}) {
         hidden: Boolean(props.hidden),
         isConnected: true,
         textContent: props.textContent || '',
-        innerHTML: '',
+        get innerHTML() { return this._innerHTML || ''; },
+        set innerHTML(value) { this._innerHTML = String(value); this.children.length = 0; },
         title: '',
         src: '',
         tabIndex: 0,
@@ -75,6 +76,10 @@ function createFakeElement(tag = 'div', props = {}) {
         },
         setAttribute(k, v) { attrs[k] = String(v); },
         getAttribute(k) { return Object.hasOwn(attrs, k) ? attrs[k] : null; },
+        removeAttribute(k) { delete attrs[k]; },
+        append(...nodes) {
+            nodes.forEach((n) => { if (typeof n === 'string') this.textContent += n; else this.appendChild(n); });
+        },
         getClientRects() { return this.hidden ? [] : [{ width: 10, height: 10 }]; },
         appendChild(child) {
             child.parentElement = this;
@@ -443,6 +448,101 @@ test('mmd-delete-modals protects bound MMD model, deletes selected user models, 
     assert.equal(playMmdAnimationBtn.disabled, true);
     assert.equal(animListReloaded, 1);
     assert.ok(statusCalls.length >= 2);
+});
+
+test('mmd delete modal takes every visible string from the locale pack and leaves keys for later language changes', async () => {
+    const win = loadSubmodulesInVm();
+    const locale = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, 'static/locales/ru.json'), 'utf8'));
+    const translate = (key, params = {}) => String(key.split('.').reduce((node, part) => node?.[part], locale) ?? key)
+        .replace(/\{\{(\w+)\}\}/g, (_, name) => String(params[name] ?? ''));
+    const han = /[\u4e00-\u9fff]/;
+    const list = createFakeElement('div', { id: 'mmd-user-model-list' });
+    const confirmBtn = createFakeElement('button', { id: 'confirm-delete-mmd-btn' });
+    const doc = createFakeDocument({ 'mmd-user-model-list': list, 'confirm-delete-mmd-btn': confirmBtn });
+    const user = (name) => ({ name, filename: `${name}.pmx`, url: `/user_mmd/${name}.pmx`, location: 'user', size: 2048 });
+    let models = [user('active'), user('first'), user('second')];
+    const confirms = [];
+    const statuses = [];
+    const modals = win.createModelManagerMmdDeleteModals({
+        document: doc,
+        window: win,
+        requestHelper: {
+            async fetchJson(url, opts = {}) {
+                if (url === '/api/model/mmd/models') {
+                    if (!models) throw new Error('offline');
+                    return { success: true, models };
+                }
+                return { success: JSON.parse(opts.body).url !== '/user_mmd/second.pmx' };
+            },
+        },
+        showConfirm: async (message, title) => {
+            confirms.push(message, title);
+            return true;
+        },
+        showStatus: (message) => statuses.push(message),
+        t: (key, fallback, params) => translate(key, params),
+        getMmdModelSelect: () => createFakeElement('select', { value: '/user_mmd/active.pmx' }),
+    });
+
+    const loading = modals.loadMMDUserModels();
+    assert.equal(list.children[0].getAttribute('data-i18n'), 'common.loading');
+    assert.equal(list.children[0].textContent, locale.common.loading);
+    await loading;
+
+    const [checkbox, , label] = list.children[0].children;
+    assert.equal(checkbox.title, locale.live2d.cannotDeleteBoundModel);
+    assert.equal(checkbox.getAttribute('data-i18n-title'), 'live2d.cannotDeleteBoundModel');
+    assert.equal(label.children[0].textContent, locale.live2d.modelInUse);
+    assert.equal(label.children[0].getAttribute('data-i18n'), 'live2d.modelInUse');
+
+    for (const row of list.children.slice(1)) {
+        row.children[0].checked = true;
+        row.children[0].dispatchEvent({ type: 'change' });
+    }
+    assert.equal(confirmBtn.textContent, translate('live2d.mmdModel.deleteSelectedCount', { count: 2 }));
+    // updatePageTexts rewrites data-i18n nodes on a language change; without the params the count would be lost.
+    assert.equal(confirmBtn.getAttribute('data-i18n'), 'live2d.mmdModel.deleteSelectedCount');
+    assert.equal(confirmBtn.getAttribute('data-i18n-params'), '{"count":2}');
+
+    await modals.deleteSelectedMMDModels();
+    assert.equal(confirmBtn.getAttribute('data-i18n'), 'live2d.mmdModel.deleteSelected');
+    assert.equal(confirmBtn.getAttribute('data-i18n-params'), null);
+    assert.equal(confirms.length, 2);
+    assert.deepEqual(statuses, [translate('live2d.mmdModel.deletePartialSuccess', { count: 1, failed: 1 })]);
+
+    models = [];
+    await modals.loadMMDUserModels();
+    assert.equal(list.children[0].textContent, locale.live2d.mmdModel.noUserModels);
+    models = null;
+    await modals.loadMMDUserModels();
+    assert.equal(list.children[0].textContent, locale.common.loadFailed);
+
+    for (const text of [...confirms, ...statuses]) assert.doesNotMatch(text, han);
+});
+
+test('upload progress keeps its locale key until the next message replaces it', () => {
+    const source = fs.readFileSync(path.join(MODEL_MANAGER_DIR, 'page-controller.js'), 'utf8').replace(/\r\n/g, '\n');
+    const start = source.indexOf('    const setUploadStatusMessage = (');
+    const end = source.indexOf('\n    };\n', start);
+    assert.ok(start > 0 && end > start);
+    const uploadStatus = createFakeElement('div');
+    uploadStatus.replaceChildren = () => { uploadStatus.children.length = 0; };
+    const setMessage = vm.runInNewContext(`${source.slice(start, end)}\n    }; setUploadStatusMessage`, {
+        uploadStatus, window: {}, document: createFakeDocument(),
+    });
+
+    setMessage('正在上传模型...', null, 'live2d.uploadingModel');
+    assert.equal(uploadStatus.children[0].getAttribute('data-i18n'), 'live2d.uploadingModel');
+    setMessage('✗ locked', 'x-circle');
+    assert.equal(uploadStatus.children.length, 1);
+    assert.equal(uploadStatus.children[0].textContent, 'locked');
+    assert.equal(uploadStatus.children[0].getAttribute('data-i18n'), null);
+
+    // 四条「进行中」提示都带键，没有哪条还在直接写文字
+    for (const key of ['live2d.uploadingModel', 'live2d.pngtuberUploading', 'live2d.uploadingVRMModel', 'live2d.vrmUpload.detectingOrientation']) {
+        assert.ok(source.includes(`null, '${key}');`), key);
+    }
+    assert.doesNotMatch(source, /uploadStatus\.textContent = t\(/);
 });
 
 test('vrm-expression-controls populates expressions and toggles play/stop state with live getters', () => {
