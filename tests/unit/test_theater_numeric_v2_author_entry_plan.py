@@ -145,7 +145,6 @@ import pytest
 from services.theater import numeric_v2_actor as actor, numeric_v2_context as context
 from services.theater.numeric_v2_runtime import TurnRequestV2
 from tests.utils.theater_prompt import prompt_payload
-from tests.unit.test_theater_numeric_v2_author_entry_plan import _case
 
 
 def _evidence_scope_payload(messages):

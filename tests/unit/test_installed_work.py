@@ -190,7 +190,6 @@ from main_logic.proactive_chat.attention import Opportunity
 from main_logic.role_runtime import runtime
 from main_logic.self_settings import service
 from main_logic.self_settings.registry import SETTING_SPECS
-from tests.unit.test_installed_work import _say
 from tests.unit.test_self_settings import isolated_env
 
 

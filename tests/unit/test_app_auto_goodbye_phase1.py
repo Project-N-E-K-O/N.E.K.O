@@ -1246,7 +1246,7 @@ def test_app_auto_goodbye_visual_tiers_progress_without_retriggering_goodbye():
 
 
 def test_auto_goodbye_phase5_regression_boundaries():
-    """Keep negative cross-file guards from the retired phase5 boundary suite."""
+    """Keep negative cross-file guards from the retired phase5 boundary suite; positive assertions live in test_avatar_ui_buttons_split.py, test_react_chat_idle_dock_static.py, and desktop_window_gravity.test.cjs."""
     from tests.static_app_parts import read_path_or_parts
 
     root = PROJECT_ROOT

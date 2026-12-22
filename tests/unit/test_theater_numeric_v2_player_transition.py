@@ -206,7 +206,6 @@ import json
 import pytest
 
 from services.theater.numeric_v2_evaluator import _build_transition_judge_messages
-from tests.unit.test_theater_numeric_v2_player_transition import initiation_case
 
 
 @pytest.mark.parametrize("recover,narration", [(False, ""), (True, ""), (True, "灯光微暗。")])
@@ -238,7 +237,6 @@ from tests.utils.theater_prompt import prompt_payload
 import pytest
 from services.theater import numeric_v2_evaluator as ev, numeric_v2_workflow as workflow
 from services.theater.numeric_v2_runtime import NumericV2Runtime, TurnRequestV2
-from tests.unit.test_theater_numeric_v2_player_transition import initiation_case
 from tests.unit.test_theater_numeric_v2_runtime import _binding
 from tests.unit.test_theater_numeric_v2_transition_history import _candidate
 

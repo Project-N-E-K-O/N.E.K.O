@@ -326,7 +326,6 @@ from dataclasses import replace
 import pytest
 
 from services.theater import numeric_v2_workflow as workflow
-from tests.unit.test_theater_numeric_v2_display_suggestions import CHOICES, _review
 
 
 @pytest.mark.parametrize('text', ['家书原文：愿你平安。', '航行记录：所有人员生还。'])

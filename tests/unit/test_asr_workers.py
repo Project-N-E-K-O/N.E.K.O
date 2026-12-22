@@ -19,8 +19,6 @@ from main_logic.asr_client._infra import (
 )
 from main_logic.asr_client.workers import gemini, grok, openai, qwen, soniox, step
 from tests.support.realtime_harness import (
-    _END,
-    _TIMEOUT,
     _FakeConnector,
     _FakeWebSocket,
     _wait_until,

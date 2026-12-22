@@ -250,8 +250,10 @@ def _frame():
 
 @pytest.mark.parametrize("fragment", [
     "正文邀请、事实边界和第一按钮",
-    "合法邀请不因首按钮拒绝或暂缓而变成正文违规。"
-    "按钮尚未选择，不是本轮执行证据；逐项检查实际前提、公开去向与作者禁令，不能补造未知工具或成功。",
+    (
+        "合法邀请不因首按钮拒绝或暂缓而变成正文违规。"
+        "按钮尚未选择，不是本轮执行证据；逐项检查实际前提、公开去向与作者禁令，不能补造未知工具或成功。"
+    ),
 ])
 def test_invitation_proposal_required_edit_rejects_template_drift(monkeypatch, fragment):
     engine, session = _frame()

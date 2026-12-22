@@ -177,7 +177,6 @@ from types import SimpleNamespace
 import pytest
 
 from main_logic.core import LLMSessionManager
-from tests.unit.test_session_notification_delivery import Socket
 
 
 @pytest.mark.unit

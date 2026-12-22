@@ -3654,7 +3654,6 @@ from copy import deepcopy
 import pytest
 
 from services.theater_workshop.sdk.generation.numeric_v2 import NumericV2Generator
-from .test_numeric_v2_generation import _generation_setup, _idea_outline
 
 
 @pytest.mark.parametrize("target_index", [1, 4])

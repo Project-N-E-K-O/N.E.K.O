@@ -182,7 +182,6 @@ async def test_explicit_stale_provider_end_preserves_live_connection_and_input()
 import asyncio
 from unittest.mock import AsyncMock
 import pytest
-from tests.unit.test_session_handoff_lifecycle import make_manager
 from main_logic.core import LLMSessionManager
 
 
@@ -230,7 +229,6 @@ import asyncio
 import pytest
 
 from main_logic import cross_server
-from tests.unit.test_session_handoff_lifecycle import make_manager
 
 
 @pytest.mark.unit

@@ -487,6 +487,23 @@ def test_inject_cache_control_skips_tool_and_assistant_roles_and_is_idempotent()
     assert kept[3]["content"][0]["cache_control"] == {"type": "ephemeral"}
 
 
+def test_inject_cache_control_trailing_system_notice_does_not_steal_breakpoint() -> None:
+    """Trailing system notices must not steal BP1 from the leading stable system block."""
+    from utils.llm_client import _inject_cache_control
+
+    msgs = [
+        {"role": "system", "content": "BIG STABLE SYSTEM PROMPT"},
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "a"},
+        {"role": "system", "content": "你已断开连接"},
+    ]
+    out = _inject_cache_control(msgs)
+    assert out[0]["content"] == [
+        {"type": "text", "text": "BIG STABLE SYSTEM PROMPT", "cache_control": {"type": "ephemeral"}}
+    ]
+    assert out[3] == {"role": "system", "content": "你已断开连接"}
+
+
 def test_cache_conversation_honors_skip_cache_write_override() -> None:
     """skip_cache_write skips stamping BP2 on a disposable tail user turn."""
     from utils.llm_client import ChatOpenAI, _inject_cache_control

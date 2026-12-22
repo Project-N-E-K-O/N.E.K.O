@@ -3487,11 +3487,11 @@ def test_intention_evidence_does_not_turn_future_actions_into_completed_results(
 # Departure metadata reflects the same hard gates used in Runtime settlement.
 
 from services.theater.numeric_v2_runtime import NumericV2Engine, TurnRequestV2
-from tests.unit.test_theater_numeric_v2_runtime import _binding, _opening
-from tests.unit.test_theater_numeric_v2_unified_pacing import story_for
 
 
 def test_automatic_departure_exposes_the_first_unmet_gate_without_persisting_it():
+    from tests.unit.test_theater_numeric_v2_unified_pacing import story_for
+
     story = story_for("检修间")
     source = story["nodes"][0]
     route = source["route_gates"][1]

@@ -2250,11 +2250,6 @@ from pathlib import Path
 import pytest
 
 from config.prompts import prompts_proactive as P
-from tests.unit.test_proactive_messenger_switch import (
-    _CHARACTER_DATA,
-    _build_service_harness,
-    _invoke_proactive,
-)
 
 LANGUAGES = (
     ("zh-CN", "zh"),

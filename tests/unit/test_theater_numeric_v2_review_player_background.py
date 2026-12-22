@@ -252,9 +252,6 @@ import json
 import pytest
 
 from services.theater.numeric_v2_runtime import NumericV2Engine
-from tests.unit.test_theater_numeric_v2_review_player_background import (
-    MESSAGE, _case, _data, _review_messages,
-)
 
 
 ROLE = "作者给定初始动机：林雨想保留旧记录的原件，可随真实经历改变；但不要求周宁交出私人物品，也不表示已经得到许可。"

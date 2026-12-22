@@ -1142,8 +1142,6 @@ import asyncio
 
 import pytest
 
-from tests.unit.test_voice_live_sessions import open_client
-
 
 @pytest.mark.asyncio
 async def test_close_reclaims_reader_without_waiting_for_host_task(monkeypatch):
