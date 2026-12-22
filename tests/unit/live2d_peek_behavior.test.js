@@ -2468,7 +2468,7 @@ test('a newer editor layout supersedes a position still awaiting its display loo
     assert.deepEqual(h.writes, [800]);
 });
 
-test('a confirmed layout wins a same-millisecond tie between independent renderers', async () => {
+test('without Web Locks a confirmed layout wins a same-millisecond tie between independent renderers', async () => {
     const h = createLayoutWindows({ clock: class extends Date { static now() { return 1700000000000; } } });
     // The editor reads the counter before the home window's increment becomes visible.
     const shared = h.coreWindow.localStorage;
@@ -2487,6 +2487,41 @@ test('a confirmed layout wins a same-millisecond tie between independent rendere
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(h.writes, [800]);
 });
+
+for (const editorFirst of [true, false]) {
+    test(`same-tick layout reservations keep the later capture (editor first: ${editorFirst})`, async () => {
+        const h = createLayoutWindows({
+            delayEditor: editorFirst,
+            clock: class extends Date { static now() { return 1700000000000; } }
+        });
+        const shared = h.coreWindow.localStorage;
+        const second = editorFirst ? h.coreWindow : h.editor.coreWindow;
+        const sequenceKey = 'neko.live2d.layoutSequence';
+        // Both renderers read the same counter before either synchronous increment becomes visible.
+        second.localStorage = {
+            ...shared,
+            getItem: key => key === sequenceKey ? null : shared.getItem(key)
+        };
+        let tail = Promise.resolve();
+        const locks = { request(_key, _options, callback) {
+            tail = tail.then(callback);
+            return tail;
+        } };
+        h.coreWindow.navigator = h.editor.coreWindow.navigator = { locks };
+        let finishLookup;
+        h.window.electronScreen = { getCurrentDisplay: () => new Promise(resolve => { finishLookup = resolve; }) };
+        const earlier = editorFirst ? h.saveEditor() : null;
+        const drag = h.manager._savePositionAfterInteraction();
+        const editor = earlier || h.saveEditor();
+        assert.equal(shared.getItem(sequenceKey), '1700000000000000');
+        if (editorFirst) h.finishEditor();
+        assert.equal(await editor, true);
+        finishLookup(null);
+        await drag;
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(h.writes, editorFirst ? [800, 1556] : [800]);
+    });
+}
 
 test('an older renderer cannot lower the confirmed sequence during an overlapping confirmation', async () => {
     const h = createLayoutWindows();
@@ -4905,6 +4940,28 @@ for (const phase of ['prepare', 'commit']) {
         manager._screenChangeHandler();
         assert.equal(clears.length, 1);
         assert.match(clears[0], /^viewport-changed:/);
+    });
+}
+
+for (const change of ['screen width', 'screen height', 'device pixel ratio']) {
+    test(`a 1 CSS px crop resize still updates the renderer when ${change} changes`, async () => {
+        const { window, manager, clears } = await createPeekResizeHarness();
+        const renderer = manager.pixi_app.renderer;
+        const virtualBounds = { width: window.innerWidth - 1, height: window.innerHeight };
+        window.__nekoNiriPetPhysicalCrop = { getLayoutState: () => ({ enabled: true, virtualBounds }) };
+        window.innerWidth--;
+        if (change === 'screen width') window.screen.width++;
+        if (change === 'screen height') window.screen.height++;
+        if (change === 'device pixel ratio') window.devicePixelRatio = 1.25;
+        assert.equal(renderer.resolution, 1.5);
+        const previousWidth = renderer.screen.width;
+        manager._screenChangeHandler();
+        const resolution = change === 'device pixel ratio' ? 1.25 : 1.5;
+        assert.equal(renderer.resolution, resolution);
+        assert.notEqual(renderer.screen.width, previousWidth);
+        assertClose(renderer.screen.width, Math.round(virtualBounds.width * resolution) / resolution, 'resized width');
+        // The crop still owns the virtual viewport, so resizing must preserve the peek anchor.
+        assert.deepEqual(clears, []);
     });
 }
 

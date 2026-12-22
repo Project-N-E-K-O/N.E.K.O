@@ -1331,6 +1331,7 @@ class Live2DManager {
         if (window.isViewerMode) return null;
         const sequenceKey = 'neko.live2d.layoutSequence';
         const savedKey = 'neko.live2d.savedLayout:' + modelPath;
+        const reservedKey = 'neko.live2d.reservedLayout:' + modelPath;
         const local = this._live2DLayoutVersions ??= new Map();
         const read = key => {
             const current = local.get(key) || 0;
@@ -1344,27 +1345,37 @@ class Live2DManager {
             local.set(key, value);
             try { window.localStorage?.setItem(key, String(value)); } catch (_) {}
         };
-        const id = Math.max(Date.now() * 1000, read(sequenceKey) + 1, read(savedKey) + 1);
+        // 本窗口排队和 pagehide 必须同步取得序号，不能等待跨窗口锁。
+        const id = Math.max(Date.now() * 1000, read(sequenceKey) + 1, read(savedKey) + 1, read(reservedKey) + 1);
         write(sequenceKey, id);
+        const withLayoutLock = async (action, fallback) => {
+            try {
+                const locks = window.navigator?.locks;
+                if (locks?.request) {
+                    const signal = window.AbortSignal?.timeout?.(1000);
+                    await locks.request(savedKey, { signal }, action);
+                    return;
+                }
+            } catch (_) { /* 不支持跨窗口锁或等待超时时，沿用同步序号。 */ }
+            fallback?.();
+        };
+        // 两个窗口可能读到同一计数器。采集时就按模型申请锁，避免按网络回执顺序编号。
+        // 预留序号只用于排序，不能让未成功的保存淘汰其他窗口的布局。
+        let order = id;
+        const ready = withLayoutLock(() => {
+            order = Math.max(id, read(reservedKey) + 1);
+            write(reservedKey, order);
+        });
         const publish = () => {
-            if (read(savedKey) < id) write(savedKey, id);
+            if (read(savedKey) < order) write(savedKey, order);
         };
         return {
-            // 两个渲染进程可能同时读到相同计数器。序号相同时以已确认的保存为准。
-            id,
-            superseded: () => read(savedKey) >= id,
+            id, ready,
+            // 无锁回退时仍可能同号，保留已经确认的布局。
+            superseded: () => read(savedKey) >= order,
             confirm: async () => {
-                if (read(savedKey) >= id) return;
-                // 仅在比较和更新同一模型的已保存序号时加锁，网络请求不占用锁。
-                try {
-                    const locks = window.navigator?.locks;
-                    if (locks?.request) {
-                        const signal = window.AbortSignal?.timeout?.(1000);
-                        await locks.request(savedKey, { signal }, publish);
-                        return;
-                    }
-                } catch (_) { /* 不支持跨窗口锁或等待超时时，沿用存储检查。 */ }
-                publish();
+                await ready;
+                if (read(savedKey) < order) await withLayoutLock(publish, publish);
             }
         };
     }
@@ -1505,6 +1516,7 @@ class Live2DManager {
             }
             let manualResponse;
             const send = async () => {
+                if (!queue.leaving && layout.superseded()) await layout.ready;
                 if (queue.leaving) return exitWrite ?? false;
                 if (queue.latestId === layout.id) queue.flush = null;
                 if (window.isViewerMode || layout.superseded()) return false;
@@ -5722,6 +5734,7 @@ class Live2DManager {
         this._live2DPendingReset = reset;
         this._syncPositionPageHide();
         await this._live2DDisplaySwitchIdlePromise;
+        if (layoutWrite?.superseded()) await layoutWrite.ready;
         if (this._live2DPendingReset !== reset) return;
         this._live2DPendingReset = null;
         this._syncPositionPageHide();
