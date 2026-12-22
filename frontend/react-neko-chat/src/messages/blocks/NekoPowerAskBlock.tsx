@@ -598,6 +598,8 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
   // Shown whole from the start where "once" alone allows all of it: the Python packages a
   // familiar's plugin locks, asked about each time (one approval installs every one of them).
   const packages = (block.question as { category?: unknown }).category === 'plugin_dependencies';
+  const showToolArguments = view.shape === 'confirmation' && block.taskId.startsWith('role-action:')
+    && (block.question as { category?: unknown }).category === 'tool_arguments';
   const defaultWholeOpen = open && (view.requireWholeBeforeApprove || packages) && Boolean(view.whole);
   const [wholeOpen, setWholeOpen] = useState(defaultWholeOpen);
   useEffect(() => { setWholeOpen(defaultWholeOpen); }, [draftKey, defaultWholeOpen]);
@@ -730,7 +732,9 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
       }) : (
         <>
           {/* What an approval is asked for is drawn whole where nothing here opens all of it; structured setting cards render their own localized header/diffs below. */}
-          {!hasStructuredSettingCard ? (
+          {showToolArguments ? (
+            <pre className="nekopower-ask-whole" tabIndex={0}>{view.line}</pre>
+          ) : !hasStructuredSettingCard ? (
             <p className={`nekopower-ask-line${view.shape === 'permission' && !(needsWhole && view.whole) ? ' nekopower-ask-line-whole' : ''}`}>{view.line}</p>
           ) : null}
           {view.cwd ? <p className="nekopower-ask-cwd" data-ask-cwd="true">{i18n('agent.ask.cwd', 'In folder')} {view.cwd}</p> : null}

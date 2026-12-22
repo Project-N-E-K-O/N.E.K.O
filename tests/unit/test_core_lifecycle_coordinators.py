@@ -112,6 +112,7 @@ class _PureStartGuardHost:
         self.reload_generation = 0
         self.reload_pending = False
         self.voice_lease_connection_id = "lease-1"
+        self.duplex_conflict = False
         self.input_cache_lock = asyncio.Lock()
         self.stage2_lifecycle: _FakeStage2Lifecycle | None = None
         self.asyncio_module: Any = asyncio
@@ -193,6 +194,9 @@ class _PureStartGuardHost:
 
     def is_reload_pending(self) -> bool:
         return self.reload_pending
+
+    async def duplex_asr_conflict(self, handshake: bool | None) -> bool:
+        return self.duplex_conflict
 
     def get_voice_lease_connection_id(self) -> str:
         return self.voice_lease_connection_id

@@ -795,7 +795,20 @@ class ToolCallingMixin:
         held = getattr(self, "_nekopower_renewal", None)
         if held is not None and held[0] == count:
             return held[1]
-        task = self._fire_task(self._renew_once_dropped())
+        session = getattr(self, "session", None)
+        if getattr(session, "_is_gemini_duplex", False) is True:
+            # The interaction's tools are immutable. Panel and card share
+            # one notice, without starting a second paid connection.
+            async def deferred():
+                if (self.session is session and self.is_active and self._nekopower_master_on()
+                        and getattr(self, "_nekopower_on_count", 0) == count
+                        and getattr(session, "waiting_for_voice_activation", False) is not True):
+                    await self.send_status('{"code":"GEMINI_DUPLEX_TOOLS_DEFERRED"}')
+                return False
+
+            task = self._fire_task(deferred())
+        else:
+            task = self._fire_task(self._renew_once_dropped())
         self._nekopower_renewal = (count, task)
         return task
 
@@ -1248,10 +1261,12 @@ class ToolCallingMixin:
         self._fire_task(self._sync_tools_to_active_session())
 
     async def _handle_public_knowledge_call(self, arguments: dict) -> str:
+        live = getattr(getattr(self, "session", None), "_is_openai_live", False) is True
         return await public_knowledge.query_public_knowledge(
             arguments,
             memory_server_port=self.memory_server_port,
             language=self.user_language,
+            max_tokens=public_knowledge.LIVE_REPLY_MAX_TOKENS if live else None,
         )
 
     async def _handle_recall_memory_call(self, arguments: dict) -> str:

@@ -9,7 +9,7 @@ async function waitFor(predicate, diagnostics=()=> '') {
   }
 }
 
-async function fixture(confirm, afterDownload=false, usage=null, discover=null, ui=undefined, failures={}) {
+async function fixture(confirm, afterDownload=false, usage=null, discover=null, ui=undefined, options={}) {
   const elements = new Map();
   globalThis.document = {createElement(){return {};},getElementById(id) {
     if (!elements.has(id)) elements.set(id,{value:'',textContent:'',disabled:false,children:[],replaceChildren(){this.children=[];},append(child){this.children.push(child);}});
@@ -29,9 +29,9 @@ async function fixture(confirm, afterDownload=false, usage=null, discover=null, 
     speech:{onState(){}},voice:{onState(){},onTranscript(){}},events:{on(name,fn){handlers[name]=fn;}},
     media:{async mount(options){record=options.onEvent;return {async play(){},dispose(){}};},async request(action,payload) {
       calls.push({action,payload});
-      if(action==='character'){if(failures.character)throw Error('character down');return {lanlan_name:'cat'};}
+      if(action==='character'){if(options.character)throw Error('character down');return options.lookup ?? {lanlan_name:'cat'};}
       if(action==='history'){
-        if(failures.history>0){failures.history--;throw Error('history down');}
+        if(options.history>0){options.history--;throw Error('history down');}
         return {analyses:usage?[{job:'selected',version:'v',status:'ready'}]:[],watches};
       }
       if(action==='watches')return {watches};
@@ -50,9 +50,57 @@ async function fixture(confirm, afterDownload=false, usage=null, discover=null, 
       throw Error(action);
     }}
   };
-  await run(game,'cat',ui);
+  const boot = run(game,options.name ?? 'cat',ui);
+  if(options.duringBoot)await options.duringBoot(game,elements);
+  await boot;
   return {game,elements,calls,prompts,handlers,record:event=>record(event)};
 }
+// The library can render before /character returns. A late reply must not move
+// heartbeats away from a route already opened for a different default role.
+for (const mode of ['manual', 'automatic', 'explicit', 'lookup-failed', 'closed', 'stopped']) {
+  let resolveName, rejectName, finishAvatar;
+  const lookup = new Promise((resolve,reject)=>{resolveName=resolve;rejectName=reject;});
+  const starts = [];
+  const name = mode==='explicit' ? 'Fern' : '';
+  const {calls,handlers}=await fixture(false,false,{total_tokens:1},null,undefined,{
+    name,lookup,
+    async duringBoot(game,elements) {
+      const mounting=new Promise(resolve=>{finishAvatar=resolve;});
+      game.avatar={mount:()=>mounting};
+      game.dispose=()=>{game.disposed=true;};
+      game.runtime.start=async ({lanlan_name})=>{
+        starts.push(lanlan_name || 'Pine');
+        game.runtime.state='running';
+        return {ok:true};
+      };
+      await waitFor(()=>elements.get('history')?.children.length);
+      await elements.get('history').children[0].onclick();
+      let play;
+      if(mode==='automatic' || mode==='stopped') {
+        const toggle=elements.get('automatic-enabled');
+        toggle.checked=true;toggle.onchange();
+        await new Promise(resolve=>setTimeout(resolve,0));
+      } else play=elements.get('play').onclick();
+      if(mode==='closed')await window.nekoBeforeWindowClose();
+      if(mode==='stopped')await elements.get('watch-stop').onclick();
+      assert.deepEqual(starts,name ? ['Fern'] : [],mode);
+      if(mode==='lookup-failed')rejectName(Error('character down'));
+      else resolveName({lanlan_name:'Fern',model_type:'vrm',vrm_path:'/avatar'});
+      if(mode!=='closed' && mode!=='stopped') {
+        await waitFor(()=>elements.get('play').hidden);
+        assert.deepEqual(starts,[mode==='lookup-failed' ? 'Pine' : 'Fern'],mode);
+      }
+      finishAvatar({});
+      await play;
+    },
+  });
+  handlers['runtime-inactive']();
+  assert.equal(calls.filter(call=>call.action==='character').length,1,mode);
+  if(mode==='closed' || mode==='stopped')assert.deepEqual(starts,[],mode);
+  if(mode==='closed')assert.ok(!calls.some(call=>call.action==='watches'),'no refresh after close');
+}
+console.log('watch-together scene: early Play and automatic start share the role lookup; exit cancels both');
+
 const cancel = await fixture(false);
 cancel.elements.get('url').value='BV1GJ411x7h7';
 await cancel.elements.get('prepare').onsubmit({preventDefault(){}});

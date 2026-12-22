@@ -22,7 +22,7 @@ class Socket {
     sent: string[] = [];
     url: string;
     onopen!: () => void;
-    onclose!: () => void;
+    onclose!: (event?: {code: number}) => void;
     onmessage!: (event: { data: unknown }) => void;
     _nekoDroppedTurnTerminal?: boolean;
     _nekoDroppedClosedGameSessionIds?: Record<string, boolean>;
@@ -335,6 +335,183 @@ describe.each(['/', '/chat', '/chat_full'])('WebSocket in %s', pathname => {
         for (const tick of intervals.values()) tick();
         expect(JSON.parse(socket.sent.at(-1)!)).toEqual({ action: 'ping' });
         expect(errors).not.toHaveBeenCalled();
+    });
+
+    it('passes a Duplex handoff only to the acknowledged audio restart', () => {
+        const { host, state, activate, timeouts } = renderer(pathname);
+        Object.assign(host, {
+            sessionStartNotificationIsRetired: () => false,
+            sessionStartClaimSeq: () => 1,
+            sessionStartsSince: () => false,
+        });
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.open();
+        const accepted = vi.fn();
+        Object.assign(state, {
+            sessionStartedResolver: accepted, _pendingSessionStartMode: 'audio',
+            _pendingSessionStartRequestId: 'active',
+        });
+        const frame = { type: 'session_started', input_mode: 'audio', microphone_route: 'native', duplex_handoff: true };
+        socket.deliver({ ...frame, request_id: 'stale' });
+        for (const timer of timeouts.values()) if (timer.delay === 500) timer.fn();
+        expect(accepted).not.toHaveBeenCalled();
+        socket.deliver({ ...frame, request_id: 'active' });
+        for (const timer of timeouts.values()) if (timer.delay === 500) timer.fn();
+        expect(accepted).toHaveBeenCalledExactlyOnceWith('audio', true);
+    });
+
+    it.each([false, true])('settles an old audio ack without clearing a newer text start (Duplex %s)', duplex => {
+        const { host, state, activate, timeouts } = renderer(pathname);
+        Object.assign(host, {
+            sessionStartNotificationIsRetired: () => false,
+            sessionStartClaimSeq: () => 1,
+            sessionStartsSince: () => true,
+        });
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.open();
+        const audio = vi.fn();
+        const text = vi.fn();
+        const slot = Object.assign(state, {
+            sessionStartedResolver: audio, _pendingSessionStartMode: 'audio', _pendingSessionStartRequestId: 'A',
+        });
+        socket.deliver({
+            type: 'session_started', request_id: 'A', input_mode: 'audio', microphone_route: 'native',
+            ...(duplex ? { duplex_handoff: true } : {}),
+        });
+        Object.assign(slot, {
+            sessionStartedResolver: text, _pendingSessionStartMode: 'text', _pendingSessionStartRequestId: 'B',
+        });
+        for (const timer of timeouts.values()) if (timer.delay === 500) timer.fn();
+        expect(audio.mock.calls).toEqual([duplex ? ['audio', true] : ['audio']]);
+        expect(text).not.toHaveBeenCalled();
+        expect(slot.sessionStartedResolver).toBe(text);
+        expect(slot._pendingSessionStartMode).toBe('text');
+        expect(slot._pendingSessionStartRequestId).toBe('B');
+    });
+
+    it('renders the deferred Duplex capability once as a local toast', () => {
+        const { host, state, activate } = renderer(pathname);
+        const toast = vi.fn();
+        Object.assign(host, { showStatusToast: toast });
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.open();
+        toast.mockClear();
+        socket.deliver({ type: 'status', message: JSON.stringify({ code: 'GEMINI_DUPLEX_TOOLS_DEFERRED' }) });
+        expect(toast).toHaveBeenCalledExactlyOnceWith('errors.GEMINI_DUPLEX_TOOLS_DEFERRED', 5000);
+    });
+
+    it('keeps the failed voice start id on cleanup and leaves manual stops unscoped', () => {
+        const { host, state, activate } = renderer(pathname);
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.open();
+        socket.send(JSON.stringify({ action: 'end_session', failed_start_request_id: 'window-b-1' }));
+        expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({
+            action: 'end_session', failed_start_request_id: 'window-b-1',
+        });
+        socket.send(JSON.stringify({ action: 'end_session' }));
+        expect(JSON.parse(socket.sent.at(-1)!)).not.toHaveProperty('failed_start_request_id');
+    });
+
+    it.each(['capture', 'screen', 'duplex-screen', 'duplex-denied', 'duplex-ended', 'duplex-ended-error', 'takeover'])('scopes microphone restart cleanup to the %s phase', async phase => {
+        const takeover = phase === 'takeover';
+        const { host, state, activate, timeouts } = renderer(pathname);
+        const mic = Object.assign(state, { isRecording: true, screenCaptureStream: null as object | null });
+        let displaced = false;
+        const stopped = vi.fn();
+        const toast = vi.fn();
+        const keepMic = phase === 'duplex-screen' || phase === 'duplex-denied';
+        const ended = phase === 'duplex-ended' || phase === 'duplex-ended-error';
+        const startScreenSharing = vi.fn(async () => {
+            displaced = takeover;
+            if (ended) {
+                toast.mockClear();
+                mic.isRecording = false;
+                if (phase === 'duplex-ended') return;
+            }
+            if (phase === 'duplex-denied') return;
+            throw new Error('screen failed');
+        });
+        Object.assign(host, {
+            sessionStartClaimSeq: () => 1,
+            sessionStartsSince: () => false,
+            sessionStartSuperseded: () => displaced,
+            supersededByAudioStart: () => displaced,
+            voiceStartEpochIsCurrent: () => true,
+            sessionStartIsCurrent: () => !displaced,
+            sessionStartRequestId: () => 'restart-id',
+            showStatusToast: toast,
+            claimSessionStart: (_mode: string, resolve: (mode: string, handoff: boolean) => void) => {
+                resolve('audio', keepMic || ended || takeover);
+                return resolve;
+            },
+            releaseSessionStart: vi.fn(),
+            startMicCapture: async () => {
+                if (phase === 'capture') {
+                    mic.isRecording = false;
+                    throw new Error('microphone unavailable');
+                }
+                mic.isRecording = true;
+                mic.screenCaptureStream = {};
+                return true;
+            },
+            startScreenSharing,
+            isManualScreenSharing: () => false,
+            stopRecording: (options?: { notifyServer?: boolean }) => {
+                // The capture module returns early after isRecording is reset.
+                if (mic.isRecording && options?.notifyServer === false) stopped();
+                mic.isRecording = false;
+            },
+        });
+        activate();
+        host.connectWebSocket();
+        const socket = state.socket!;
+        socket.open();
+        Object.assign(state, { _conversationLanguageHydration: Promise.resolve() });
+        socket.deliver({ type: 'status', message: JSON.stringify({ code: 'CHARACTER_DISCONNECTED' }) });
+        const restart = [...timeouts.values()].find(timer => timer.delay === 7500);
+        expect(restart).toBeDefined();
+        socket.sent.length = 0;
+        await restart!.fn();
+        expect(startScreenSharing).toHaveBeenCalledTimes(phase === 'capture' ? 0 : 1);
+        expect(stopped).toHaveBeenCalledTimes(phase === 'screen' ? 1 : 0);
+        expect(mic.isRecording).toBe(takeover || keepMic);
+        if (keepMic) expect(toast).toHaveBeenCalledWith('errors.GEMINI_DUPLEX_SCREEN_RESUME_FAILED', 5000);
+        const ends = socket.sent.map(frame => JSON.parse(frame)).filter(msg => msg.action === 'end_session');
+        if (ended) expect(toast).not.toHaveBeenCalled();
+        expect(ends).toHaveLength(takeover || keepMic || ended ? 0 : 1);
+        if (!takeover && !keepMic && !ended) {
+            expect(ends[0].failed_start_request_id).toBe('restart-id');
+            expect(ends[0].capture_failed).toBe(phase === 'capture' ? true : undefined);
+        }
+    });
+
+    it('keeps the pinned UID through reconnect and reconciles a rejected binding before retrying', async () => {
+        const { host, state, activate, timeouts } = renderer(pathname);
+        activate();
+        const role = { pinnedName: '猫', pinnedUid: '', recover: vi.fn(async () => true) };
+        Object.assign(host, { nekoWindowRole: role });
+        host.connectWebSocket();
+        expect(state.socket).toBeNull();
+        role.pinnedUid = 'a'.repeat(32);
+        host.connectWebSocket();
+        const first = state.socket!;
+        expect(new URL(first.url).searchParams.get('character_uid')).toBe(role.pinnedUid);
+        host.connectWebSocket();
+        first.onclose({ code: 4409 });
+        expect(role.recover).not.toHaveBeenCalled();
+        const second = state.socket!;
+        second.onclose({ code: 4409 });
+        await [...timeouts.values()].find(timer => timer.delay === 3000)!.fn();
+        expect(role.recover).toHaveBeenCalledOnce();
+        expect(state.socket).toBe(second);
     });
 
     it('routes synchronously, relays unknown visit frames and preserves per-window ownership', () => {

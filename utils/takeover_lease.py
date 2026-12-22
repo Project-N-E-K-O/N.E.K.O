@@ -917,7 +917,7 @@ class TakeoverLeaseRegistry:
         *,
         now: float | None = None,
     ) -> dict | None:
-        """Return the live, non-expired icebreaker route state dict for ``lanlan_name``, or ``None``."""
+        """Return the live, non-expired icebreaker route state dict for ``character_name``, or ``None``."""
         ice_key = self._icebreaker_key(character_name)
         if not ice_key:
             return None
@@ -1888,7 +1888,7 @@ class TakeoverLeaseRegistry:
         session_scope: Optional[tuple[str, str, int]] = None,
         isolated: bool = False,
     ) -> TakeoverLease:
-        """Acquire a takeover lease for ``lanlan_name``.
+        """Acquire a takeover lease for ``character_name``.
 
         Enforces:
         - ``BARRIER`` blocks all new ``EXCLUSIVE`` acquisitions.
@@ -2600,7 +2600,7 @@ class TakeoverLeaseRegistry:
         return released
 
     def has_barrier(self, character_name: str, *, legacy_only: bool = False) -> bool:
-        """True iff a CHARACTER_MUTATION barrier currently holds ``lanlan_name``."""
+        """True iff a CHARACTER_MUTATION barrier currently holds ``character_name``."""
         key = self._exact_key(character_name)
         with self._lock:
             if legacy_only:
@@ -2634,7 +2634,7 @@ class TakeoverLeaseRegistry:
         kind: TakeoverKind | str | None = None,
         now: float | None = None,
     ) -> TakeoverLease | None:
-        """Return the current live EXCLUSIVE lease for ``lanlan_name``, or ``None``."""
+        """Return the current live EXCLUSIVE lease for ``character_name``, or ``None``."""
         current = time.monotonic() if now is None else now
         filter_kind = normalize_takeover_kind(kind) if kind is not None else None
         key = (
@@ -2663,7 +2663,7 @@ class TakeoverLeaseRegistry:
         now: float | None = None,
         theater_ttl_seconds: float = THEATER_ACTIVITY_TTL_SECONDS,
     ) -> bool:
-        """Return True if ``lanlan_name`` has an active takeover lease of ``kind`` (or any EXCLUSIVE)."""
+        """Return True if ``character_name`` has an active takeover lease of ``kind`` (or any EXCLUSIVE)."""
         resolved = normalize_takeover_kind(kind) if kind is not None else None
         if resolved is TakeoverKind.CHARACTER_MUTATION:
             return self.has_barrier(character_name)
@@ -2682,7 +2682,7 @@ class TakeoverLeaseRegistry:
         now: float | None = None,
         explicit_only: bool = False,
     ) -> bool:
-        """Return True when ``lanlan_name``'s slot is locked by a barrier or another EXCLUSIVE lease.
+        """Return True when ``character_name``'s slot is locked by a barrier or another EXCLUSIVE lease.
 
         ``THEATER`` (``SHARED_TTL``) never locks out ``EXCLUSIVE`` routes,
         preserving production coexistence semantics.
@@ -2774,7 +2774,7 @@ class TakeoverLeaseRegistry:
         now: float | None = None,
         theater_ttl_seconds: float = THEATER_ACTIVITY_TTL_SECONDS,
     ) -> tuple[TakeoverKind, ...]:
-        """Return active kinds for ``lanlan_name`` ordered by descending priority."""
+        """Return active kinds for ``character_name`` ordered by descending priority."""
         kinds: list[TakeoverKind] = []
         if self.has_barrier(character_name):
             kinds.append(TakeoverKind.CHARACTER_MUTATION)
@@ -2798,7 +2798,7 @@ class TakeoverLeaseRegistry:
         now: float | None = None,
         ttl_seconds: float = THEATER_ACTIVITY_TTL_SECONDS,
     ) -> TakeoverLease | None:
-        """Return the current live, non-expired THEATER lease for ``(lanlan_name, owner_id)``."""
+        """Return the current live, non-expired THEATER lease for ``(character_name, owner_id)``."""
         key = self._theater_key(character_name)
         if not key:
             return None
@@ -2823,7 +2823,7 @@ class TakeoverLeaseRegistry:
         *,
         owner_id: str = "",
     ) -> Optional[tuple[str, str, int]]:
-        """Return the ``(story_id, session_id, lifecycle)`` bound to ``(lanlan_name, owner_id)``."""
+        """Return the ``(story_id, session_id, lifecycle)`` bound to ``(character_name, owner_id)``."""
         key = self._theater_key(character_name)
         if not key:
             return None
@@ -3020,15 +3020,15 @@ class TakeoverLeaseRegistry:
     ) -> bool:
         """Return True if a live non-expired theater lease with generation > ``after_generation`` exists.
 
-        When ``owner_id`` (``activity_claim_id``) is non-empty and ``lanlan_name``
-        is provided, restricts inspection to ``lanlan_name`` and any active
+        When ``owner_id`` (``activity_claim_id``) is non-empty and ``character_name``
+        is provided, restricts inspection to ``character_name`` and any active
         rename-lineage successor tracked in ``_theater_claim_lineages`` (which
         stays anchored to the live successor even after the retired name's
         5x-TTL replay tombstone expires) so unrelated companion characters
         sharing the same claim cannot keep a stale fence alive. When
-        ``owner_id`` is non-empty and ``lanlan_name`` is empty, scans all
+        ``owner_id`` is non-empty and ``character_name`` is empty, scans all
         characters holding ``owner_id``. When ``owner_id`` is empty, inspects
-        ``lanlan_name`` and any matching legacy rename target. Optional
+        ``character_name`` and any matching legacy rename target. Optional
         ``exclude_lease_ids`` omits caller-owned live handles (such as
         router-reacquired leases) from keeping a stale ``REVOKED`` handle
         fenced.
@@ -3148,7 +3148,7 @@ class TakeoverLeaseRegistry:
         *,
         owner_id: str = "",
     ) -> tuple[str, ...]:
-        """Return all active non-expired rename target character names for ``(lanlan_name, owner_id)``."""
+        """Return all active non-expired rename target character names for ``(character_name, owner_id)``."""
         key = self._theater_key(character_name)
         claim = str(owner_id or "").strip()
         if not key or not claim:
@@ -3541,10 +3541,10 @@ class TakeoverLeaseRegistry:
         now: float | None = None,
         ttl_seconds: float = THEATER_ACTIVITY_TTL_SECONDS,
     ) -> int:
-        """Release all theater leases (claimed and legacy) held for ``lanlan_name``.
+        """Release all theater leases (claimed and legacy) held for ``character_name``.
 
         Records per-``(character, claim_id)`` tombstones (including for indexed
-        claims that already expired on ``lanlan_name``) so delayed responses
+        claims that already expired on ``character_name``) so delayed responses
         carrying the retired name cannot resurrect it, while intentionally
         omitting claim-wide tombstones so open theater windows can continue
         using their ``activity_claim_id`` under the renamed character.
@@ -4327,7 +4327,7 @@ class TakeoverLeaseRegistry:
         ttl_seconds: float = THEATER_ACTIVITY_TTL_SECONDS,
         include_isolated: bool = False,
     ) -> bool:
-        """Record active theater driving for ``lanlan_name`` (legacy + claim-aware)."""
+        """Record active theater driving for ``character_name`` (legacy + claim-aware)."""
         key = self._theater_key(character_name)
         if key:
             self._preflush_expired_theater_slot(
@@ -4437,7 +4437,7 @@ class TakeoverLeaseRegistry:
         now: float | None = None,
         ttl_seconds: float = THEATER_ACTIVITY_TTL_SECONDS,
     ) -> bool:
-        """Return True while ``lanlan_name`` has a live non-expired theater claim or legacy signal."""
+        """Return True while ``character_name`` has a live non-expired theater claim or legacy signal."""
         key = self._theater_key(character_name)
         current = time.monotonic() if now is None else now
         hooks: list[Callable[[], None]] = []

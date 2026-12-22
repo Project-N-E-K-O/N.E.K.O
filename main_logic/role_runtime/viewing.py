@@ -88,6 +88,8 @@ class Viewing:
         self._clock = clock
         self.media = MediaSession(clock=clock)
         self._watch: str | None = None
+        self._last_sequence = 0
+        self._watch_current: Callable[[], bool] | None = None
         self._ended_at: float | None = None
         self._replay_confirmed_at: float | None = None
         self._position: tuple[float, str, float] | None = None
@@ -116,11 +118,21 @@ class Viewing:
         self.stop_sharing()
         self.clear_local_source()
 
-    def clear_local_source(self, identifier: str | None = None):
+    def clear_local_source(self, identifier: str | None = None, *, current: Callable[[], bool] | None = None):
         """Retire only local playback. An ending report is not a new selection."""
+        if self._watch != identifier:
+            self._last_sequence = 0
         self._watch = identifier
+        self._watch_current = current
         self._ended_at = self._replay_confirmed_at = self._position = self._shown = None
         self.media.clear()
+
+    def _still_selected(self) -> bool:
+        # The SDK can retire a scene without ever sending a final exit event.
+        if self._watch_current is not None and not self._watch_current():
+            self.clear_local_source()
+            return False
+        return True
 
     def revoke(self):
         self._reset()
@@ -149,7 +161,8 @@ class Viewing:
     def selection_snapshot(self) -> tuple[int, Invitation | None]:
         return self._browser_choice, self.invitation
 
-    def selected(self, identifier: str, *, started: tuple[int, Invitation | None] | None = None) -> bool:
+    def selected(self, identifier: str, *, started: tuple[int, Invitation | None] | None = None,
+                 current: Callable[[], bool] | None = None) -> bool:
         """Return false only when newer browser playback superseded this pick."""
         choice, invitation = started if started is not None else self.selection_snapshot()
         if self._browser_observed > choice:
@@ -162,12 +175,16 @@ class Viewing:
             self.browser.close()
         # A newer invitation or ready channel can still be declined. Keep
         # this local movie until the browser's first actual playback sample.
-        self.clear_local_source(identifier)
+        self.clear_local_source(identifier, current=current)
         return True
 
-    def record(self, identifier: str, kind: str, position: float, observed: float):
+    def record(self, identifier: str, kind: str, position: float, observed: float, *, sequence: int | None = None):
         """After record_watch succeeds. Ignore stale writes and unconfirmed audio."""
-        if not self.owner.current() or not identifier or self._watch != identifier:
+        if not self.owner.current() or not identifier or self._watch != identifier or not self._still_selected():
+            return
+        # Several writes can share a monotonic clock tick. Publish only
+        # successful observations, independent of worker completion order.
+        if sequence is not None and sequence <= self._last_sequence:
             return
         if self._position is not None and observed < self._position[0]:
             return
@@ -177,10 +194,12 @@ class Viewing:
             self.clear_local_source()
         elif kind == "ended":
             # Replay reuses the watch ID. A trailing progress event is not a replay.
-            self.clear_local_source(identifier)
+            self.clear_local_source(identifier, current=self._watch_current)
             self._ended_at = observed
+            if sequence is not None:
+                self._last_sequence = sequence
         elif kind in {"play", "pause", "seek", "progress", "rate"}:
-            if self._ended_at is not None and (kind != "play" or observed <= self._ended_at):
+            if self._ended_at is not None and (kind != "play" or (sequence is None and observed == self._ended_at)):
                 return
             if self._replay_confirmed_at is not None and observed < self._replay_confirmed_at:
                 return
@@ -194,6 +213,8 @@ class Viewing:
                         self._replay_confirmed_at = now
                 self._ended_at = None
                 self._position = (observed, kind, position)
+                if sequence is not None:
+                    self._last_sequence = sequence
 
     def captions(self, *, position_s=0.0, rate=1.0) -> Playback:
         """Start an already selected local caption stream, not a caption source."""
@@ -250,12 +271,13 @@ class Viewing:
                 return _context(last_displayed_video_quip=shown.line, scope="personal_reaction_only")
 
             return read
-        if self._position is not None and self._replay_confirmed_at is None and _POSITION.fullmatch(text):
+        if (self._position is not None and self._replay_confirmed_at is None
+                and _POSITION.fullmatch(text) and self._still_selected()):
             sample = self._position
 
             def position():
                 observed, kind, seconds = sample
-                if (not turn.current() or self._position is not sample
+                if (not turn.current() or self._position is not sample or not self._still_selected()
                         or self._clock() - observed >= _POSITION_TTL):
                     return None
                 return _context(last_reported_video_position_s=seconds, event=kind,

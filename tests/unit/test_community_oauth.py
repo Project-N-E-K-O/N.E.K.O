@@ -3003,12 +3003,30 @@ def test_try_acquire_file_lock_treats_existing_permission_error_as_contention(
     """Windows-style PermissionError while lockfile exists is treated as lock contention instead of failing immediately."""
     lock_path = tmp_path / "busy.refresh.lock"
     lock_path.write_text(json.dumps({"token": "peer:1", "created_at": time.time()}), encoding="utf-8")
+    real_open = os.open
 
     def raise_perm(*_args, **_kwargs):
         raise PermissionError("sharing violation")
 
     monkeypatch.setattr(C.os, "open", raise_perm)
     assert C._try_acquire_file_lock(lock_path, "me:2", stale_sec=35.0) is False
+
+
+    # Denied while the peer was deleting it: gone by the time we look, so the lock is free.
+    def denied_while_deleting(*args, **kwargs):
+        if lock_path.exists():
+            lock_path.unlink()
+            raise PermissionError("delete pending")
+        return real_open(*args, **kwargs)
+
+    monkeypatch.setattr(C.os, "open", denied_while_deleting)
+    assert C._try_acquire_file_lock(lock_path, "me:2", stale_sec=35.0) is True
+
+    # Nothing there and still denied: the directory is not writable.
+    lock_path.unlink()
+    monkeypatch.setattr(C.os, "open", raise_perm)
+    with pytest.raises(PermissionError):
+        C._try_acquire_file_lock(lock_path, "me:2", stale_sec=35.0)
 
 
 @pytest.mark.unit

@@ -974,6 +974,16 @@ progress.wt-progress:indeterminate::-webkit-progress-bar {
   flex: none;
 }
 
+/* display.mjs measures the dock: when the row would wrap, these two keep only their icons (label moves to the tooltip) */
+.wt-dock.is-tight .wt-icon-btn {
+  width: 34px;
+  padding: 0;
+}
+
+.wt-dock.is-tight .wt-icon-btn__label {
+  display: none;
+}
+
 /* Stop stays hidden only on a completely idle empty stage */
 .stage:not(:has(#automatic-enabled:checked, #video[controls], #prep-card:not([hidden]), #title:not(:empty))) #watch-stop {
   display: none;
@@ -1181,6 +1191,7 @@ main.wt:has(#title:empty):not(:has(#automatic-enabled:checked)) .upnext {
 
 .wt-finder-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -1401,6 +1412,7 @@ main.wt:has(#title:empty):not(:has(#automatic-enabled:checked)) .upnext {
 
 .pager {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   justify-content: flex-end;
   margin-top: 6px;

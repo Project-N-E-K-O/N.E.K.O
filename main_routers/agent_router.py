@@ -1575,6 +1575,10 @@ async def proxy_commission_answer(
         result = await action_confirm.answer(
             commission_id, payload, _confirmation_managers(), action_scope=action_scope,
         )
+        if result == "pending":
+            # The user's answer is final. Only the task service can confirm
+            # acceptance later, so the window must not offer a resubmission.
+            return JSONResponse({"success": True, "applied": False, "pending": True}, status_code=202)
         if result in ("applied", "declined"):
             return {"success": True, "applied": result == "applied"}
         return JSONResponse(

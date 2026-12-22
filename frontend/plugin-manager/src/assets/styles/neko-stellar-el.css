@@ -64,6 +64,14 @@
   animation-name: nk-rise, var(--nk-rise-extra, none); animation-duration: var(--nk-t-base), var(--nk-t-glow);
   animation-timing-function: var(--nk-ease), ease-out; animation-fill-mode: backwards;
 }
+/* 确认框（和标了 dialog-fit 的对话框）：宽度跟着底下那排按钮走，平时 420px，按钮的字长了才放宽，最多 560px。
+   标题和正文写成 width: 0 + min-width: 100%，自己不参与定宽，说明再长框也不会变宽；再放不下就折行，行间留 10px。 */
+:root :is(.el-message-box, .el-dialog.dialog-fit) { width: fit-content; min-width: min(420px, 100%); max-width: min(560px, 100%); }
+:root .el-message-box > :is(.el-message-box__header, .el-message-box__content),
+:root .dialog-fit > :is(.el-dialog__header, .el-dialog__body) { box-sizing: border-box; width: 0; min-width: 100%; }
+:root .dialog-fit > .el-dialog__footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; }
+:root :is(.el-message-box__btns, .dialog-fit > .el-dialog__footer) { gap: 10px 12px; }
+:root :is(.el-message-box__btns, .dialog-fit > .el-dialog__footer) > .el-button { margin-left: 0; }
 :root :is(.el-dialog__title, .el-message-box__title) { font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); color: var(--nk-ink); }
 @keyframes nk-pm-dropdown-in { from { opacity: 0; translate: 0 var(--nk-drop-shift, -8px); } }
 :root .el-popper.is-light { background: var(--nk-surface-solid); border: 1px solid var(--nk-line-strong); border-radius: var(--nk-r-ctl); box-shadow: var(--nk-shadow-2); color: var(--nk-ink); }
@@ -73,7 +81,8 @@
 :root .el-dropdown-menu__item { border-radius: var(--nk-r-row); color: var(--nk-ink-2); font-weight: 400; }
 :root .el-dropdown-menu__item:not(.is-disabled):hover { background: var(--nk-primary-soft); color: var(--nk-ink); }
 :root .el-message { border-radius: var(--nk-r-pill); background: var(--nk-surface-solid); border: var(--nk-stroke) solid var(--nk-line-strong); box-shadow: var(--nk-shadow-2); color: var(--nk-ink); }
-:root .el-message__content { color: var(--nk-ink); font-weight: 500; font-size: var(--nk-fs-sm); }
+/* 折成两行时行距 1.5；上下各收回多出来的 .25em，只有一行的提示和原来一样高 */
+:root .el-message__content { color: var(--nk-ink); font-weight: 500; font-size: var(--nk-fs-sm); line-height: 1.5; margin-block: -.25em; text-wrap: pretty; }
 :root .el-message--success .el-message__icon { color: var(--nk-ok); }
 :root .el-message--warning .el-message__icon { color: var(--nk-warn); }
 :root .el-message--error .el-message__icon { color: var(--nk-danger); }

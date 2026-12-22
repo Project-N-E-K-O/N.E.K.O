@@ -31,6 +31,14 @@ class StartOperation:
     children: set = field(default_factory=set)
     pending_inputs: tuple = ()
     previous_session: object = None
+    # Overlapping voice requests must know the model before taking the mic.
+    # A slot or a saved preference can require independent ASR even on old clients.
+    native_audio_only: bool | None = None
+    voice_target_ready: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def select_voice_target(self, client):
+        self.native_audio_only = getattr(client, "_is_gemini_duplex", False) is True
+        self.voice_target_ready.set()
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -57,6 +65,29 @@ class SessionIdentity:
             and self.generation == getattr(manager, "_session_generation", None)
             and self.connection_generation == getattr(self.session, "_connection_generation", None)
         )
+
+
+@dataclass(frozen=True, slots=True)
+class VoiceHandoff:
+    """One window's accepted microphone start, before local capture commits."""
+
+    request_id: str
+    operation: StartOperation
+    identity: SessionIdentity
+    recorder: str
+
+    def current(self, manager) -> bool:
+        if not (
+            self.operation is getattr(manager, "_start_operation", None)
+            and self.operation.valid and self.operation.finished.is_set()
+            and self.identity.is_current(manager) and manager.is_active
+            and manager.input_mode == "audio"
+            and manager._voice_lease_connection_id == self.recorder
+            and not getattr(manager, "_reload_pending", False)
+        ):
+            return False
+        record = manager._connection_record(self.identity.session)
+        return record is not None and not record.retired and record.operation is self.operation
 
 
 @dataclass(slots=True, eq=False)

@@ -74,7 +74,7 @@ async def _game_route_start_impl(game_type: str, request: Request):
     route_instance_id = route_instance_ids[0] if route_instance_ids else ""
     # Allow only one active game route per character at a time: before starting, end all other active
     # routes (old same-game sessions, different game_type, and future cross-game coexistence). Otherwise
-    # is_game_route_active(lanlan_name) / _get_active_game_route_state(lanlan_name)
+    # is_game_route_active(character_name) / _get_active_game_route_state(character_name)
     # queries without game_type return whichever route appears first in dict iteration order,
     # making text/voice input ownership nondeterministic.
     #
@@ -88,16 +88,16 @@ async def _game_route_start_impl(game_type: str, request: Request):
     # benefit.
     #
     # Cross-game_type concurrency (CodeRabbit follow-up):
-    # The per-(lanlan, game_type) route lock alone is too narrow for the
+    # The per-(character, game_type) route lock alone is too narrow for the
     # supersede scan, which iterates `_game_route_states` for ANY active
-    # route belonging to `lanlan_name` regardless of `game_type`. Two
-    # concurrent /route/start calls for SAME lanlan_name but DIFFERENT
+    # route belonging to `character_name` regardless of `game_type`. Two
+    # concurrent /route/start calls for SAME character_name but DIFFERENT
     # game_type acquire different per-key locks, so each scan misses the
     # other's pending activation and both end up activating in parallel,
     # breaking the "one active game route per character" invariant.
     #
-    # Fix: take the per-lanlan_name supersede lock as the OUTER lock
-    # before the per-(lanlan, game_type) route lock. Acquisition order
+    # Fix: take the per-character_name supersede lock as the OUTER lock
+    # before the per-(character, game_type) route lock. Acquisition order
     # (documented in `utils/game_route_state.py`) is OUTER->INNER; only
     # the start-flow goes outer->inner, never the other direction, so no
     # deadlock with lifecycle paths, which use the same OUTER->INNER order.

@@ -81,25 +81,6 @@ def pytest_configure(config: pytest.Config) -> None:
     real_data_write_guard.register(config)
 
 
-def pytest_addoption(parser: pytest.Parser) -> None:
-    parser.addoption(
-        "--run-plugin-e2e",
-        action="store_true",
-        default=False,
-        help="run plugin e2e tests (requires browser + running UI server)",
-    )
-
-
-def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    if config.getoption("--run-plugin-e2e"):
-        return
-
-    skip_marker = pytest.mark.skip(reason="needs --run-plugin-e2e to run")
-    for item in items:
-        if "plugin_e2e" in item.keywords:
-            item.add_marker(skip_marker)
-
-
 @pytest.fixture(autouse=True)
 def _isolate_plugin_runtime_root(
     monkeypatch: pytest.MonkeyPatch,

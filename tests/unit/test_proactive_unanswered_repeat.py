@@ -1846,6 +1846,7 @@ async def test_regen_bm25_block_records_its_own_reason_and_fragment(monkeypatch)
         ("[CHAT]\n[Screen]\n", None, "PASS_DUPLICATE"),
         ('[CHAT]{"source":"[PASS]","text":"Let\'s chat."}', None, "PASS_DUPLICATE"),
         ('[CHAT]{"text":"a\\uff5cb\\uff5cc"}', None, "PASS_DUPLICATE"),
+        ("[CHAT]recall_memory(query='x')", None, "PASS_DUPLICATE"),
     ],
 )
 async def test_guard_phase2_bm25_regen_strips_screen_tag_leaks(

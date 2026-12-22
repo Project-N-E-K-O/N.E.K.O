@@ -34,20 +34,9 @@ def unavailable(manager) -> bool:
 def _identity(manager) -> str | None:
     if not settings.enabled() or _retired(manager):
         return None
-    profiles = getattr(manager, "character_basic_config", None)
-    name = getattr(manager, "lanlan_name", None)
-    if not isinstance(profiles, dict) or not isinstance(name, str) or not name:
-        return None
-    from utils.config_manager.reserved_schema import get_character_uid
+    from .window import unique_uid
 
-    profile = profiles.get(name)
-    uid = get_character_uid(profile) if isinstance(profile, dict) else None
-    if not uid or any(
-        other_name != name and isinstance(other, dict) and get_character_uid(other) == uid
-        for other_name, other in profiles.items()
-    ):
-        return None
-    return uid
+    return unique_uid(getattr(manager, "character_basic_config", None), getattr(manager, "lanlan_name", None))
 
 
 class SessionScope:

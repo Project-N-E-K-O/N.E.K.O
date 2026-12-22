@@ -62,7 +62,7 @@ interface OptionalKeys {
     focus_charge: 'at_ms';
     topic_hint: 'author';
     sticker_deferred: 'request_id';
-    session_started: 'request_id' | 'session_epoch' | 'microphone_route';
+    session_started: 'request_id' | 'session_epoch' | 'microphone_route' | 'duplex_handoff';
     session_failed: 'message';
     status: 'request_id' | 'turn_id' | 'message_key';
     system: 'request_id';

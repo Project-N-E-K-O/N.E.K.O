@@ -56,7 +56,7 @@ logger = get_module_logger(__name__)
 class ExternalRouteKind:
     """Callables one kind of external route plugs into the shared hijack points.
 
-    ``route_voice_transcript`` receives ``(lanlan_name, transcript, **route_kwargs)``
+    ``route_voice_transcript`` receives ``(character_name, transcript, **route_kwargs)``
     exactly as the independent ASR consumer passes them, so a kind can register
     its pre-existing handler object unchanged. ``current_instance`` (required)
     returns an opaque id of the route instance currently active for the
@@ -125,7 +125,7 @@ def _kind_is_locked(spec: ExternalRouteKind, character_name: str) -> bool:
 
 
 def get_active_external_route(character_name: str) -> ExternalRouteKind | None:
-    """Return the kind whose route currently owns ``lanlan_name``'s input."""
+    """Return the kind whose route currently owns ``character_name``'s input."""
     for spec in _registered_kinds():
         if spec.is_active(character_name):
             return spec
@@ -164,7 +164,7 @@ def same_external_route_owner(
 
 
 def is_external_route_active(character_name: str) -> bool:
-    """True iff some registered kind currently owns ``lanlan_name``'s input."""
+    """True iff some registered kind currently owns ``character_name``'s input."""
     return get_active_external_route(character_name) is not None
 
 
@@ -235,7 +235,7 @@ def is_route_slot_taken(
     kind: str,
     takeover_owner: str | None = None,
 ) -> bool:
-    """True when something other than ``kind`` occupies ``lanlan_name``'s slot.
+    """True when something other than ``kind`` occupies ``character_name``'s slot.
 
     Shared by every place that decides whether a route of ``kind`` may start:
     another registered kind still locks the slot, or the session takeover is
@@ -276,7 +276,7 @@ async def _offer_to_current_owner(
     what: str,
     stale_claim_unsettles: bool = False,
 ) -> tuple[ExternalRouteKind | None, Any]:
-    """Run ``offer`` against the route that owns ``lanlan_name`` until it sticks.
+    """Run ``offer`` against the route that owns ``character_name`` until it sticks.
 
     ``offer(spec)`` returns ``(result, final)``. A final result stands as is.
     Otherwise the handler may have suspended, and an answer from a route
@@ -400,7 +400,7 @@ async def route_external_start_session(
     character_name: str,
     message: dict,
 ) -> tuple[RouteClaim, ExternalRouteKind | None]:
-    """Let the route owning ``lanlan_name`` decide a session start.
+    """Let the route owning ``character_name`` decide a session start.
 
     ``(UNCLAIMED, None)``: no route owns the character, or the owner declined;
     the ordinary start runs. ``(UNCLAIMED, spec)``: the owner has no
@@ -464,7 +464,7 @@ async def route_external_page_signal(character_name: str, message: dict) -> bool
 
 
 async def finalize_external_routes_for_character(character_name: str) -> int:
-    """Finalize every kind's routes for ``lanlan_name`` (character switch).
+    """Finalize every kind's routes for ``character_name`` (character switch).
 
     Each kind only waits for its own state flip, not for its whole exit flow.
     A failing kind is logged and skipped so the remaining kinds still run.

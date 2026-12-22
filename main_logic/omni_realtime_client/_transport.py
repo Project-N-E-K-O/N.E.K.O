@@ -913,7 +913,7 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
         """Handle user interruption of the current response."""
         if connection_still_ours is not None and not connection_still_ours():
             return
-        if getattr(self, "_is_openai_live", False) is True:
+        if getattr(self, "_continuous_voice", False) is True:
             await self.cancel_response(send_guard=connection_still_ours)
             return
         if not self._is_responding:
