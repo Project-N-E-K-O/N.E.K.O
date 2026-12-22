@@ -11571,6 +11571,43 @@ def test_restart_keeps_a_confirmed_staged_copy_whose_version_cannot_be_ordered(t
         assert store.load(own["receipt_id"]) is None
 
 
+def test_takeover_refuses_a_staged_revision_beyond_the_session(tmp_path):
+    """A copy claiming a version the Session never reached must not be published by the takeover."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session = SimpleNamespace(
+        story_package_id="story_takeover_cap",
+        session_id="session_takeover_cap",
+        revision=3,
+        catgirl_binding={
+            "character_id": "character_takeover_cap",
+            "catgirl_name": "小禾",
+            "player_address": "你",
+        },
+        opening_performance={"performance": "你来了。"},
+        opening_performed_at="2026-12-20T10:00:00+00:00",
+        performance_history=(),
+    )
+    receipt = store.create_or_get(session)
+    store.stage_public_archive(receipt=receipt, title="接管上限", session=session, ending=None)
+    receipt = store.update(receipt, status="written")
+    store._write(store._receipt_path(receipt["receipt_id"]), {
+        **receipt,
+        "revision": "?",
+        "archive_through_revision": "?",
+    })
+    staged_path = store._staged_archive_path(receipt["receipt_id"])
+    staged = store._read(staged_path)
+    staged["revision"] = 999
+    store._write(staged_path, staged)
+
+    recovered = store.create_or_get(session)
+
+    assert recovered["receipt_id"] == receipt["receipt_id"]
+    assert staged_path.is_file()
+    assert not store._public_archive_path(session.session_id).exists()
+
+
 def _write_unordered_receipt(
     store,
     *,

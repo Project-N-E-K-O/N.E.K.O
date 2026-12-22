@@ -446,6 +446,20 @@ class NumericV2ArchiveStore:
         return value if isinstance(value, dict) else None
 
     @staticmethod
+    def _staged_revision_beyond_session(
+        archive: Mapping[str, Any],
+        session_revision: int | None,
+    ) -> bool:
+        """Whether a staged copy reaches past the revision its Session actually recorded."""
+
+        revision = archive.get("revision")
+        if not isinstance(revision, int) or isinstance(revision, bool):
+            return False
+        if not isinstance(session_revision, int) or isinstance(session_revision, bool):
+            return False
+        return revision > session_revision
+
+    @staticmethod
     def _invalid_staged_revision(archive: Mapping[str, Any]) -> bool:
         """Whether a staged body carries a revision no ordering step or reader can trust.
 
@@ -826,7 +840,10 @@ class NumericV2ArchiveStore:
                     # reads of the real ended Session are not blocked by the cold-archive error.
                     # Retention pruning has its own retry marker and never blocks takeover.
                     try:
-                        commit_result = self.commit_staged_public_archive(existing)
+                        commit_result = self.commit_staged_public_archive(
+                            existing,
+                            session_revision=int(session.revision),
+                        )
                     except (NumericV2ArchiveError, OSError):
                         logger.warning(
                             "Numeric v2 keeps a written receipt pending publication before successor takeover: %s",
@@ -949,7 +966,10 @@ class NumericV2ArchiveStore:
                             # consumed: if writing the successor fails, the retry must not declare the range that
                             # this publication just put into memory again.
                             self._restore_session_pointer(unpublished)
-                            commit_result = self.commit_staged_public_archive(unpublished)
+                            commit_result = self.commit_staged_public_archive(
+                                unpublished,
+                                session_revision=int(session.revision),
+                            )
                         except (NumericV2ArchiveError, OSError):
                             # Handing the pointer to the successor would strand this confirmed
                             # version: its own retry is then a non-owner and only reports
@@ -1406,6 +1426,7 @@ class NumericV2ArchiveStore:
         receipt: Mapping[str, Any],
         *,
         allow_non_pointed: bool = False,
+        session_revision: int | None = None,
     ) -> _CommitResult:
         """After memory-service success, atomically publish the pending archive and enforce retention."""  # noqa: DOCSTRING_CJK
 
@@ -1428,6 +1449,11 @@ class NumericV2ArchiveStore:
             # archive: the branches below would treat it as a fresh or same version, overwriting a
             # readable copy or writing the bogus number as ``confirmed_revision``. Keep the staged
             # copy for a manual repair, exactly like an unusable body.
+            return _CommitResult(0, status="not_pointed")
+        if self._staged_revision_beyond_session(archive, session_revision):
+            # ``_receipt_matches_staged`` only caps a copy whose receipt still carries an orderable
+            # version. Callers that know the Session (the takeover branch does) pass it so a copy
+            # reaching past the recorded performance cannot claim a version it never reached.
             return _CommitResult(0, status="not_pointed")
         if not self._receipt_matches_staged(receipt, archive):
             # Publishing is authorized by the receipt but the body comes from the staged copy. A
@@ -1655,11 +1681,7 @@ class NumericV2ArchiveStore:
                 # so neither the commit's comparisons nor this cap would bound it; the commit would
                 # overwrite a valid copy or persist the bogus number as the confirmation watermark.
                 return "unverifiable"
-            if (
-                isinstance(session_revision, int)
-                and not isinstance(session_revision, bool)
-                and staged_revision > session_revision
-            ):
+            if self._staged_revision_beyond_session(staged, session_revision):
                 # The receipt's own version may be unorderable, so the identity check cannot bound
                 # this copy either. Committing it would persist a version this Session never reached.
                 return "unverifiable"
@@ -2139,11 +2161,13 @@ class NumericV2ArchiveStore:
         receipt: Mapping[str, Any],
         *,
         allow_non_pointed: bool = False,
+        session_revision: int | None = None,
     ) -> int:
         return await self.mutate(
             self.commit_staged_public_archive,
             receipt,
             allow_non_pointed=allow_non_pointed,
+            session_revision=session_revision,
         )
 
     async def adiscard_staged_public_archive(self, receipt_id: str) -> None:
