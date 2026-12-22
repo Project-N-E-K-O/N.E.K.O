@@ -4066,10 +4066,12 @@ Live2DManager.prototype._debouncedSnapCheck = function () {
     const releaseGeometry = geometry?.model === model && geometry?.dragGeneration === dragGeneration ? geometry : null;
     const screenOrigin = this._live2DModelCoordinateScreenOrigin;
     const modelPath = this._lastLoadedModelPath;
-    const isCurrentSettlement = () => this._snapCheckTimer === timer && this.currentModel === model && !model.destroyed &&
+    const isCurrentLayout = () => this.currentModel === model && !model.destroyed &&
         this._lastLoadedModelPath === modelPath &&
         this._live2DDragGeneration === dragGeneration && this._live2DWheelZoomGeneration === wheelGeneration &&
         !this._pendingDisplaySwitch && this._live2DModelCoordinateScreenOrigin === screenOrigin;
+    // 松手会取消滚轮吸附。新落点登记前，退出时仍可补存最近一次有效的滚轮快照。
+    const isCurrentSettlement = () => this._snapCheckTimer === timer && isCurrentLayout();
     // 防抖结束前也可能退出。保存滚轮当时的位置和序号，避免混入后续拖动或覆盖较新的保存。
     const pending = model && !this._pendingDisplaySwitch && !window.isViewerMode ? {
         model, modelPath, screenOrigin,
@@ -4077,7 +4079,7 @@ Live2DManager.prototype._debouncedSnapCheck = function () {
         scale: { x: model.scale.x, y: model.scale.y },
         display: this._getSettledLive2DDisplay?.(),
         layoutWrite: modelPath ? this._beginLive2DLayoutWrite?.(modelPath) : null,
-        isCurrent: isCurrentSettlement
+        isCurrent: isCurrentLayout
     } : null;
     this._live2DPendingWheelSave = pending;
     const timer = setTimeout(async () => {

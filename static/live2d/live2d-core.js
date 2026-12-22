@@ -1389,6 +1389,8 @@ class Live2DManager {
                     break;
                 }
             }
+            // 验证退出快照后再结束本次拖动，防止迟到的吸附查询在补存后再次提交。
+            this._live2DDragGeneration = (this._live2DDragGeneration || 0) + 1;
             this._live2DPendingWheelSave = null;
             clearTimeout(this._snapCheckTimer);
             this._snapCheckTimer = null;

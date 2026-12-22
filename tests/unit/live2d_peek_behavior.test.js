@@ -1990,6 +1990,44 @@ for (const scenario of ['wheel', 'queued', 'manual', 'reset', 'new model', 'swit
     });
 }
 
+for (const persisted of [false, true]) {
+    test(`pagehide during release snap lookup preserves the wheel zoom (persisted=${persisted})`, async () => {
+        const events = new EventTarget();
+        const writes = [];
+        const { manager, coreWindow } = createPositionSaveHarness(async (_, request) => {
+            const { position, scale } = JSON.parse(request.body);
+            writes.push([position.x, scale.x, Boolean(request.keepalive)]);
+            return { json: async () => ({ success: true }) };
+        });
+        coreWindow.addEventListener = events.addEventListener.bind(events);
+        coreWindow.removeEventListener = events.removeEventListener.bind(events);
+        const { Live2DManager } = createHarness({ stealthModeEnabled: false });
+        for (const method of ['_debouncedSnapCheck', '_settleLive2DDragTerminal', '_checkAndPerformSnap']) {
+            manager[method] = Live2DManager.prototype[method];
+        }
+        let finishLookup;
+        manager._checkAndSwitchDisplay = async () => false;
+        manager._checkSnapRequired = () => new Promise(resolve => { finishLookup = resolve; });
+        manager._isModelReadyForInteraction = true;
+        manager._live2DWheelZoomGeneration = 1;
+        manager.currentModel.x = 320;
+        manager.currentModel.scale.set(1.08);
+        manager._debouncedSnapCheck();
+        manager.currentModel.x = 330;
+        const settling = manager._settleLive2DDragTerminal(manager.currentModel, { wheelZoomGeneration: 1 });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(typeof finishLookup, 'function');
+        assert.equal(manager._snapCheckTimer, null);
+        events.dispatchEvent(Object.assign(new Event('pagehide'), { persisted }));
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(writes, persisted ? [] : [[320, 1.08, true]]);
+        finishLookup(null);
+        await settling;
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(writes, persisted ? [[330, 1.08, false]] : [[320, 1.08, true]]);
+    });
+}
+
 for (const scenario of ['only lookup', 'queued', 'newer cancelled', 'reset', 'manual', 'new model',
     'destroyed', 'viewer', 'new path', 'superseded', 'cached']) {
     test(`pagehide checks pending display queries before saving the final layout: ${scenario}`, async () => {
