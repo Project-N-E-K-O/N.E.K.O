@@ -1138,7 +1138,11 @@ class AcpRuntime:
             self._back_at_work(session)
 
     def _wind_up(self, session: AcpSession, notice: str) -> None:
-        """The user allowed no more: stop the turn, and give the session one more to hand over in."""
+        """The user allowed no more: stop the turn, and give the session one more to hand over in.
+
+        Nothing queued is dropped: a result that came in late, or what the
+        user said meanwhile, is part of what it hands over from.
+        """
         from config.nekopower_settings import ACP_WORK_WIND_UP_SECONDS
 
         meter = session.meter
@@ -1147,7 +1151,7 @@ class AcpRuntime:
             now = asyncio.get_running_loop().time()
             meter.allow_more("time", now, float(ACP_WORK_WIND_UP_SECONDS))
             meter.allow_more("messages", now, 1)
-        session.queue.clear()
+        # What is queued goes with it (a late result, what the user said): the notice is last, as the turn's last word.
         self._queue_own(session, notice)
         process = session.process
         if session.in_turn and process is not None and process.connection.alive:

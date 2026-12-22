@@ -552,8 +552,9 @@ async def test_refused_the_commission_hands_over_in_one_more_turn(tmp_path: Path
     await driver.run("s1", "one", opening=True)
     await driver.run("s1", "two")
     texts = [row["text"] for row in driver.record("session/prompt")]
-    # Not "two": the turn it hands over in.
-    assert texts[-1] == "[From the host] Hand over now." and "two" not in texts
+    # The turn it hands over in: what the user said goes with it, and the notice is its last word.
+    assert texts[-1] == "two\n\n[From the host] Hand over now."
+    assert [event["inputs"] for event in driver.events.of("taken")] == [1, 2]
     position = len(driver.events.events)
     await driver.runtime.prompt("s1", "three")
     ended = await driver.events.wait_ended("s1", start=position)
@@ -691,3 +692,16 @@ async def test_what_a_call_showed_before_its_last_update_is_told_at_its_end(tmp_
     await driver.run("s1", _call(kind="edit", locations=["a.txt"], ask=False, diff=["a.txt", "one\n", "one\ntwo\n"], end_bare=True))
     (end,) = driver.events.of("tool_end")
     assert end["files"][0]["path"] == "a.txt" and "changed a.txt" in end["text"]
+
+
+async def test_what_is_queued_goes_into_the_turn_it_hands_over_in(tmp_path: Path, agent) -> None:
+    from nekopower.acp.driver import AcpSession
+
+    driver = agent(HostCallbacks())
+    session = AcpSession(make_spec(tmp_path), asyncio.get_running_loop().create_future())
+    # A run under way (it is the one that sends what is queued).
+    session.run = asyncio.get_running_loop().create_future()
+    session.queue.append("[From the host] The result of your earlier call of web_search ...")
+    driver.runtime._wind_up(session, "[From the host] Hand over now.")
+    assert session.queue == ["[From the host] The result of your earlier call of web_search ...", "[From the host] Hand over now."]
+    session.run.cancel()
