@@ -110,17 +110,8 @@ def _without_spaces(path: Path) -> Path:
 
 @pytest.fixture
 def tmp_path(tmp_path: Path) -> Path:
-    """Where the test programs go: by a name without spaces.
-
-    A ``.cmd`` that npm did not write is started through cmd.exe, which takes
-    no path with spaces (``command_for``, as it is to be); a user's temporary
-    directory may have them. Where it has, and no short name to go by
-    (they can be switched off), these programs cannot be started there at all.
-    """
-    path = _without_spaces(tmp_path)
-    if os.name == "nt" and " " in str(path):
-        pytest.skip("the temporary directory has spaces and no short name: cmd.exe cannot start a program there")
-    return path
+    """Where the test programs go: by a name without spaces where there is one (``_program``)."""
+    return _without_spaces(tmp_path)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="short names are Windows'")
@@ -137,7 +128,15 @@ def test_a_directory_with_spaces_is_gone_to_by_its_short_name(tmp_path: Path) ->
 
 
 def _program(directory: Path, name: str, says: str) -> None:
-    """A program that says its version, for the platform the tests run on."""
+    """A program that says its version, for the platform the tests run on.
+
+    A ``.cmd`` that npm did not write is started through cmd.exe, which takes
+    no path with spaces (``command_for``, as it is to be); a user's temporary
+    directory may have them, and no short name to go by (they can be
+    switched off). A test that starts one there is skipped: it cannot be.
+    """
+    if os.name == "nt" and " " in str(directory):
+        pytest.skip("the temporary directory has spaces and no short name: cmd.exe cannot start a program there")
     directory.mkdir(parents=True, exist_ok=True)
     if os.name == "nt":
         (directory / f"{name}.cmd").write_text(f"@echo {says}\r\n", encoding="ascii")

@@ -1013,8 +1013,11 @@ class DshRuntime(AcpRuntime):
                 process.free_slots.append(session.slot)
             session.slot = -1
 
-    def _close_failed(self, process: acp.AcpProcess) -> None:
-        # dsh goes on in the process: the slot of the session it did not let go of is held back (``_forget``).
+    def _hold_process(self, process: acp.AcpProcess) -> None:
+        # dsh goes on in the process: the slot of a session it did not let go of is held back (``_forget``).
+        del process
+
+    def _let_go_of(self, process: acp.AcpProcess) -> None:
         del process
 
     def _hold_back(self, session: acp.AcpSession) -> Any:

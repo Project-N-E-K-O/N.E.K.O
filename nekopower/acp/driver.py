@@ -150,15 +150,20 @@ class AcpProcess:
     by_agent_id: dict[str, "AcpSession"] = field(default_factory=dict)
     # No new session is given to it: it is being ended, or has gone.
     retiring: bool = False
-    # It holds a session it could not be told to let go of (the agent has no command to close
-    # one, or closing it failed: ``_close_failed``): no new session is given to it, since taking
-    # that one up again in it would find it there still. It is ended once the others it has are
-    # closed.
-    unreleased: bool = False
+    # How many sessions it may hold that are no session of ours: it has no command to close one,
+    # closing one failed, or is not answered yet (``_hold_process``). While there is one, no new
+    # session is given to it, since taking that one up again in it would find it there still;
+    # one that holds sessions that way for good is ended once the others it has are closed.
+    holding: int = 0
     idle_since: float | None = None
     watcher: asyncio.Task[None] | None = None
     # What is used of the agent, from its answer to ``initialize``; None for a subclass that reads it itself.
     agent: "Negotiated | None" = None
+
+    @property
+    def unreleased(self) -> bool:
+        """Whether it may hold a session that is none of ours (``holding``)."""
+        return self.holding > 0
 
 
 class _Given(str):
@@ -773,8 +778,12 @@ class AcpRuntime:
                     # Nobody is in it and it was started otherwise than one
                     # would be now: the next session gets one as it is now.
                     await self._retire(process)
+            replaced = self._processes.get(key)
             process = await self._start_process(key)
             self._processes[key] = process
+            if replaced is not None and replaced is not process:
+                # One given no new session (``unreleased``): it ends once it has none.
+                self._end_if_done(replaced)
             return process
 
     async def _start_process(self, key: Hashable) -> AcpProcess:
@@ -1396,9 +1405,12 @@ class AcpRuntime:
             held = self._hold_back(session)
             self._forget(session, let_go=False)
             if not self._can_close(process):
-                # It keeps it (``unreleased``): told now, before another session is given to the process.
-                process.unreleased = True
+                # It keeps it: told now, before another session is given to the process.
+                process.holding += 1
                 self._end_if_done(process)
+            else:
+                # Not given another session before the agent said it let this one go (``_close_quietly``).
+                self._hold_process(process)
             task = asyncio.ensure_future(self._close_quietly(process, session.agent_id, held))
             self._closing_quietly.add(task)
             task.add_done_callback(self._closing_quietly.discard)
@@ -1412,19 +1424,24 @@ class AcpRuntime:
         try:
             await process.connection.request("session/close", {"sessionId": agent_id}, timeout=self._timeouts().close)
         except (AcpError, asyncio.TimeoutError):
-            # The agent may still hold the session: what is held back stays out of use.
-            self._close_failed(process)
+            # The agent may still hold the session: what is held back stays out of use, and so
+            # does the process (held since ``_abandon``).
             self._end_if_done(process)
             return
+        self._let_go_of(process)
         self._give_back(process, held)
 
-    def _close_failed(self, process: AcpProcess) -> None:
-        """The agent did not confirm that it let a session go: it may hold it still.
+    def _hold_process(self, process: AcpProcess) -> None:
+        """The agent may hold a session that is none of ours (it did not confirm that it let it go, or not yet).
 
-        The process is given no new session (``unreleased``), and ends with
-        its last one: taking that session up again in it would find it there.
+        The process is given no new session (``unreleased``) until it does
+        (``_let_go_of``): taking that session up again in it would find it there.
         """
-        process.unreleased = True
+        process.holding += 1
+
+    def _let_go_of(self, process: AcpProcess) -> None:
+        """The agent said it let a session go that it was held for (``_hold_process``)."""
+        process.holding = max(0, process.holding - 1)
 
     async def _session(self, session_id: str, command: str, serial: int | None = None) -> AcpSession | None:
         session = self._sessions.get(session_id)
@@ -2025,11 +2042,11 @@ class AcpRuntime:
                     except (AcpError, asyncio.TimeoutError) as exc:
                         # The agent may still hold the session; see ``_forget``.
                         let_go = False
-                        self._close_failed(process)
+                        self._hold_process(process)
                         logger.warning("closing %s session %s failed: %s", self._name, session.id, exc)
                 else:
                     # Without a command to close it, the agent keeps it.
-                    process.unreleased = True
+                    process.holding += 1
                     if session.run is not None:
                         # Its turn is at least stopped.
                         process.connection.notify("session/cancel", {"sessionId": session.agent_id})
@@ -2052,9 +2069,14 @@ class AcpRuntime:
 
         One that held a single session (``OwnProcess``) and has none left; one
         that holds sessions it was not let go of (``unreleased``), which is
-        given no new ones, once its last other session is gone.
+        given no new ones, once its last other session is gone; one that
+        another took the place of, once it has none.
         """
-        if process.sessions or process.retiring or not (isinstance(process.key, OwnProcess) or process.unreleased):
+        if process.sessions or process.retiring:
+            return
+        if not (
+            isinstance(process.key, OwnProcess) or process.unreleased or self._processes.get(process.key) is not process
+        ):
             return
         process.retiring = True
         if self._processes.get(process.key) is process:

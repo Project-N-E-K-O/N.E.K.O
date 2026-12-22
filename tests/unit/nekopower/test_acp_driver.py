@@ -1328,3 +1328,68 @@ async def test_a_process_that_goes_while_a_stopped_turn_is_noted_is_told_gone_wi
         assert ended["reason"] == "error" and asked.is_set()
     finally:
         answered.set()
+
+
+async def test_a_session_given_up_is_not_taken_up_in_its_process_before_the_agent_let_it_go(tmp_path: Path, agent) -> None:
+    # It closes a session it is told to, a while after.
+    driver = agent(FAKE_ACP_CLOSE_SECONDS="1.5")
+    note = driver.runtime._note
+    calls: list[int] = []
+
+    async def note_failing_the_second_time(session: Any) -> None:
+        calls.append(1)
+        if len(calls) == 2:
+            raise OSError("the disk is full")
+        await note(session)
+
+    driver.runtime._note = note_failing_the_second_time
+    spec = make_spec(tmp_path)
+    assert (await driver.started(spec))["type"] == "started"
+    await driver.runtime.shutdown()
+    # Taken up, and given up part way: the agent is told to close it, and has not answered yet.
+    assert (await driver.started(spec))["type"] == "error"
+    given_up_in = driver.runtime._processes["shared"]
+    # Opened again meanwhile: not in that process, where it is still there, and with what was said.
+    again = await driver.started(spec)
+    assert again["type"] == "started" and again["resumed"] is True
+    # Once the agent let it go, the process it was given up in has nothing left to do: it ends.
+    for _ in range(100):
+        if given_up_in.connection.returncode is not None:
+            break
+        await asyncio.sleep(0.05)
+    assert given_up_in.connection.returncode is not None
+
+
+async def test_a_process_another_took_the_place_of_ends_with_its_last_session(tmp_path: Path, agent) -> None:
+    driver = agent(FAKE_ACP_CLOSE_SECONDS="1.0")
+    note = driver.runtime._note
+    calls: list[int] = []
+
+    async def note_failing_the_third_time(session: Any) -> None:
+        calls.append(1)
+        if len(calls) == 3:
+            raise OSError("the disk is full")
+        await note(session)
+
+    driver.runtime._note = note_failing_the_third_time
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    first, other = make_spec(tmp_path / "a"), make_spec(tmp_path / "b", "s2")
+    await driver.started(first)
+    await driver.runtime.close("s1")
+    await driver.events.wait_for(lambda e: e["type"] == "ended" and e["reason"] == "closed")
+    await driver.started(other)
+    # Taken up and given up part way, while the other session is in the same process.
+    assert (await driver.started(first))["type"] == "error"
+    old = driver.runtime._processes["shared"]
+    assert (await driver.started(first))["type"] == "started" and driver.launches == 2
+    # The agent lets it go a while after; the other session is closed later still: the old process ends with it.
+    await asyncio.sleep(1.5)
+    position = len(driver.events.events)
+    await driver.runtime.close("s2")
+    await driver.events.wait_for(lambda e: e["type"] == "ended" and e["reason"] == "closed", start=position)
+    for _ in range(100):
+        if old.connection.returncode is not None:
+            break
+        await asyncio.sleep(0.05)
+    assert old.connection.returncode is not None
