@@ -600,11 +600,11 @@ class NumericV2ArchiveStore:
         receipt_id = str(receipt.get("receipt_id") or "")
         if not receipt_id or str(pointer.get("receipt_id") or "") != receipt_id:
             return None
-        completed_revision = receipt.get(
-            "archive_through_revision",
-            receipt.get("revision"),
-        )
-        if not isinstance(completed_revision, int) or isinstance(completed_revision, bool):
+        # Same field-wise order as selection and recovery: ``dict.get`` only falls back on a
+        # missing key, so a damaged range beside a readable revision would report "nothing to
+        # backfill" and leave the pointer behind the confirmation memory already holds.
+        completed_revision = NumericV2ArchiveStore._confirmation_revision(receipt)
+        if completed_revision is None:
             return None
         current_revision = pointer.get("archived_through_revision", -1)
         if not isinstance(current_revision, int) or isinstance(current_revision, bool):

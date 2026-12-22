@@ -12994,3 +12994,37 @@ def test_numeric_rebuild_credits_the_written_receipt_it_selected(tmp_path):
         "receipt_id": rebuilt["receipt_id"],
         "archived_through_revision": 2,
     }
+
+def test_numeric_written_pointer_reconciles_by_a_readable_revision(tmp_path):
+    """A crash between the receipt and pointer writes must still repair a damaged range."""  # noqa: DOCSTRING_CJK
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session = SimpleNamespace(
+        story_package_id="story_reconcile_damaged_range",
+        session_id="reconcile_damaged_range_session",
+        revision=1,
+        catgirl_binding={
+            "character_id": "character_reconcile_damaged",
+            "catgirl_name": "小葵",
+        },
+        player_address="哥哥",
+        opening_performance={"performance": "你来了。"},
+        performance_history=(),
+    )
+    receipt = dict(store.update(store.create_or_get(session), status="written"))
+    receipt_id = str(receipt["receipt_id"])
+    receipt["archive_through_revision"] = "?"
+    store._write(store._receipt_path(receipt_id), receipt)
+    # The pointer never advanced past the crash: only the receipt itself knows the confirmation.
+    store._write(store._session_path(session.session_id), {
+        "receipt_id": receipt_id,
+        "archived_through_revision": 0,
+    })
+
+    rebuilt = store.create_or_get(session)
+
+    assert rebuilt["receipt_id"] == receipt_id
+    assert store._read(store._session_path(session.session_id)) == {
+        "receipt_id": receipt_id,
+        "archived_through_revision": 1,
+    }
