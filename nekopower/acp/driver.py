@@ -277,6 +277,9 @@ class AcpSession:
     # Set while the session waits between turns for results it was told come later (``_await_late``):
     # stopping or closing it ends the wait.
     waking: asyncio.Future[None] | None = None
+    # Its process went while a run of it was under way, and the run tells of the end once it kept
+    # what the commission took (``_on_process_gone``).
+    gone: bool = False
     # The steps of each plan of the session, by its id.
     plans: dict[str, list[dict[str, str]]] = field(default_factory=dict)
     # Calls the host refused.
@@ -839,10 +842,20 @@ class AcpRuntime:
             if session.closing is not None and not session.closing.done():
                 # Its close is waiting for the agent's answer and announces the end itself.
                 continue
-            self._emit(
-                session,
-                protocol.EndedEvent(session_id=session.id, reason="error", error=protocol.PROCESS_EXITED_ERROR),
-            )
+            if session.meter is not None and session.run is not None and not session.run.done():
+                # Its run keeps what the commission took first, and then tells of the end: a
+                # session taken up as soon as it is told finds the count as it is, and nothing
+                # of the old one is written over it.
+                session.gone = True
+                self._wake(session)
+                continue
+            self._tell_gone(session)
+
+    def _tell_gone(self, session: AcpSession) -> None:
+        self._emit(
+            session,
+            protocol.EndedEvent(session_id=session.id, reason="error", error=protocol.PROCESS_EXITED_ERROR),
+        )
 
     async def _watch_idle(self, process: AcpProcess) -> None:
         """End a process whose sessions have all been idle for a while."""
@@ -1656,7 +1669,7 @@ class AcpRuntime:
         with it. Not counted as work: the agent is not at it.
         """
         late = self._tools.late(session.id)
-        if not late or session.queue or session.aborting or session.closing is not None or session.winding_up:
+        if not late or session.queue or session.aborting or session.closing is not None or session.winding_up or session.gone:
             # (Its turn to hand over in is over: the host settles the commission now.)
             return
         session.waking = asyncio.get_running_loop().create_future()
@@ -1716,7 +1729,7 @@ class AcpRuntime:
         session.reply_open = False
         self._run_starting(session)
         try:
-            while session.queue and not session.aborting and session.closing is None:
+            while session.queue and not session.aborting and session.closing is None and not session.gone:
                 if not await self._admit(session):
                     if not session.aborting:
                         reason = "aborted"
@@ -1754,12 +1767,8 @@ class AcpRuntime:
                         session.prompt_calls.clear()
                         session.turns += 1
                 except AcpClosed:
-                    # The process is gone; that is announced where it was noticed. What this
-                    # commission took, this turn included, is kept for the session taken up
-                    # later (not for one being closed: nothing of it is kept then).
-                    if session.meter is not None and session.closing is None:
-                        await self._note_briefed(session)
-                    return
+                    # The process is gone: announced where it was noticed, or below (``gone``).
+                    break
                 except AcpError as exc:
                     if not (
                         session.cut and not session.aborting and session.closing is None and process.connection.alive
@@ -1806,6 +1815,14 @@ class AcpRuntime:
             finally:
                 session.runs += 1
                 session.run = None
+        if session.gone:
+            # What this commission took, the turn it went in included, is kept for the session
+            # taken up later, and then the end is told (not for one being closed: nothing of it
+            # is kept then, and its close tells of the end).
+            if session.closing is None:
+                await self._note_briefed(session)
+                self._tell_gone(session)
+            return
         if session.closing is not None or self._sessions.get(session.id) is not session:
             return
         if session.aborting and reason == "completed":

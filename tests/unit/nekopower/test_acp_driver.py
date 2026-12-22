@@ -1157,19 +1157,23 @@ async def test_what_a_turn_took_is_kept_when_the_process_goes_in_it(tmp_path: Pa
     monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
     asked, budget = _budget([])
     driver = agent(HostCallbacks(budget=budget))
+    note = driver.runtime._note_briefed
+
+    async def slow_note(session: Any) -> None:
+        # Written slowly: the end is told only once it is.
+        await asyncio.sleep(0.3)
+        await note(session)
+
+    driver.runtime._note_briefed = slow_note
     spec = make_spec(tmp_path)
     await driver.started(spec)
     await driver.run("s1", "one", opening=True)
-    session = driver.runtime._sessions["s1"]
     assert (await driver.run("s1", "!crash"))["reason"] == "error"
-    # Written once the turn's run has seen the process go, a moment after the end is told
-    # (not read meanwhile: on Windows a file that is open cannot be replaced).
-    for _ in range(100):
-        if session.run is None:
-            break
-        await asyncio.sleep(0.05)
-    note = json.loads(Path(spec.session_dir, NOTE_FILE).read_text(encoding="utf-8"))
-    assert note["work"]["messages"] == 2
+    kept = json.loads(Path(spec.session_dir, NOTE_FILE).read_text(encoding="utf-8"))
+    assert kept["work"]["messages"] == 2
+    # Taken up as soon as the end is told: it goes on from that count.
+    assert (await driver.started(spec))["resumed"] is True
+    assert driver.runtime._sessions["s1"].meter.messages == 2
 
 
 async def test_after_the_turn_to_hand_over_in_a_late_result_is_waited_for_by_nobody(tmp_path: Path, agent, monkeypatch) -> None:
