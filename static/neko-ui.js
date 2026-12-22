@@ -2226,6 +2226,7 @@
         const card = hoverScrollCard(target);
         if (!card) return near;
         if (near && near !== card && card.contains(near)) {
+            if (near === hoverScroll.host) return near;   // 正盯着的那段：暂时变短了也留着，过一会儿可能又变长
             const wanted = hoverScrollFind(card);
             if (hoverScrollFind(near).some((el) => !wanted.includes(el))) return near;
         }

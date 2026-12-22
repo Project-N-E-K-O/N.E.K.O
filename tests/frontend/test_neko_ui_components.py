@@ -1625,6 +1625,15 @@ def test_a_marked_card_scrolls_its_name_and_a_two_line_name_becomes_one_line(pag
     page.hover("#card .about")
     page.wait_for_timeout(500)
     assert page.evaluate(moved, "#card .name") == 0 and page.evaluate(moved, "#card .about") > 10
+    # It turns short for a moment while the pointer moves about inside it, then long again: still its turn.
+    about = page.locator("#card .about").inner_html()
+    page.evaluate("() => { document.querySelector('#card .about').innerHTML = '<b>Sav</b><i>ing</i>'; }")
+    page.hover("#card .about i")
+    page.hover("#card .about b")
+    page.evaluate("() => { document.querySelector('#card .about i').textContent = 'ing what it does, in a sentence that does not fit'; }")
+    page.wait_for_timeout(600)
+    assert page.evaluate(moved, "#card .name") == 0 and page.evaluate(moved, "#card .about") > 10
+    page.evaluate("(html) => { document.querySelector('#card .about').innerHTML = html; }", about)
 
     inline = "() => { const { style } = document.getElementById('label'); return Object.fromEntries([...style].map((key) => [key, style.getPropertyValue(key)])); }"
     style = page.evaluate(inline)

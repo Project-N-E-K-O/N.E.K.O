@@ -73,10 +73,14 @@ function fitNames() {
   if (!row) return
   delete row.dataset.names
   const titles = [...row.querySelectorAll<HTMLElement>('.authoring-stepper__title')]
+  // A name being scrolled (hover or focus) has its width and indent set on it by neko-ui.js: measured without them.
+  const scrolling = titles.map((title) => title.style.cssText)
+  titles.forEach((title) => { title.style.cssText = '' })
   const fits = titles.every((title) => (
     title.scrollWidth <= title.clientWidth
     && title.clientHeight <= Number.parseFloat(getComputedStyle(title).lineHeight) * 2.5
   ))
+  titles.forEach((title, index) => { title.style.cssText = scrolling[index] ?? '' })
   // Without a width (the names are hidden in a narrow window) every one of them "fits".
   if (!fits) row.dataset.names = 'one-line'
 }

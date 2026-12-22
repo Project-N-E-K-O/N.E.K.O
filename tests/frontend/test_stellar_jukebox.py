@@ -600,6 +600,17 @@ def test_jukebox_css_and_templates_follow_stellar_source_contracts():
         assert "/static/neko-ui.js" in tpl_text
 
 
+def test_jukebox_song_names_can_be_swiped_on_touch():
+    """Touch has no hover: a cut-off name is swiped, and drops the ellipsis (its hidden tail is never painted) meanwhile."""
+    shell = (ROOT / "static/jukebox/jukebox/shell.js").read_text(encoding="utf-8")
+    touch = re.search(r"@media \(hover: none\) \{\s*\.jukebox-table tr:not\(:has\(:focus-visible\)\) \.song-text \{([^}]*)\}", shell)
+    assert touch, "the song list lost its touch rule"
+    assert "overflow-x: auto" in touch.group(1)
+    assert "text-overflow: clip" in touch.group(1)
+    assert "animation-timeline: scroll(self inline)" in touch.group(1)
+    assert "@keyframes jukebox-song-swipe-reveal" in shell
+
+
 @pytest.mark.frontend
 @pytest.mark.parametrize(
     ("theme", "palette"),

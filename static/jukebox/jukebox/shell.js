@@ -1655,6 +1655,24 @@ Object.assign(window.Jukebox, {
         text-overflow: ellipsis;
       }
 
+      /* 触屏没有悬停：在字上左右滑动看全。省略号后面的字浏览器不画，所以只在没滑动时留省略号，一滑就撤掉。
+         接了键盘时，焦点所在的那一行仍然自己滚 */
+      @media (hover: none) {
+        .jukebox-table tr:not(:has(:focus-visible)) .song-text {
+          overflow-x: auto;
+          overscroll-behavior-x: contain;
+          scrollbar-width: none;
+          text-overflow: clip;
+          animation-name: jukebox-song-swipe-reveal;
+          animation-timeline: scroll(self inline);
+        }
+      }
+
+      @keyframes jukebox-song-swipe-reveal {
+        from { text-overflow: ellipsis; }
+        1%, to { text-overflow: clip; }
+      }
+
       .jukebox-table td.song-name {
         color: rgba(28, 48, 68, 0.94);
         font-weight: 650;
