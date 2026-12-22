@@ -50,12 +50,12 @@ def _strip_comments(css: str) -> str:
 
 
 def _rules(css: str) -> list[tuple[str, str]]:
-    """Return (selector, body) pairs, descending into @media and @supports blocks."""
+    """Return (selector, body) pairs, descending into @media blocks."""
     css = _strip_comments(css)
     rules: list[tuple[str, str]] = []
-    for media_body in re.findall(r"@(?:media|supports)[^{]*\{((?:[^{}]*\{[^{}]*\})*)\s*\}", css):
+    for media_body in re.findall(r"@media[^{]*\{((?:[^{}]*\{[^{}]*\})*)\s*\}", css):
         rules.extend(_rules(media_body))
-    css = re.sub(r"@(?:media|supports)[^{]*\{(?:[^{}]*\{[^{}]*\})*\s*\}", "", css)
+    css = re.sub(r"@media[^{]*\{(?:[^{}]*\{[^{}]*\})*\s*\}", "", css)
     for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
         rules.append((" ".join(selector.split()), body))
     return rules
@@ -196,3 +196,61 @@ def test_new_line_icons_live_in_the_shared_icon_set() -> None:
 def test_chat_template_no_longer_pins_the_full_input_shell_border() -> None:
     template = CHAT_TEMPLATE_PATH.read_text(encoding="utf-8")
     assert not re.search(r"\.composer-input-shell\s*\{[^}]*!important", template)
+
+
+def test_reply_options_keep_to_one_line_and_scroll_on_hover() -> None:
+    """A long suggested reply is cut with an ellipsis and scrolls while hovered; it never wraps, in either chat form."""
+    styles = _strip_comments(read_chat_styles())
+    text_rules = [
+        (selector, body)
+        for selector, body in _rules(styles)
+        if re.search(r"\.composer-galgame-option-text(?:-inner)?$", selector)
+    ]
+    assert any("white-space: nowrap" in body and "text-overflow: ellipsis" in body for _, body in text_rules)
+    for selector, body in text_rules:
+        assert "white-space: normal" not in body and "line-clamp" not in body, selector
+    # The full window has no scroll of its own: the page-wide one must not skip its options.
+    skip = (ROOT / "static" / "neko-ui.js").read_text(encoding="utf-8").split("const HOVER_SCROLL_SKIP =", 1)[1].split(";", 1)[0]
+    skipped = [part.strip() for part in "".join(re.findall(r"'([^']*)'", skip)).split(",")]
+    assert ".composer-galgame-option" not in skipped
+
+
+def test_reply_options_drop_the_ellipsis_while_swiped_on_touch() -> None:
+    """Chromium never paints what an ellipsis replaced, so a swiped option must clip instead or it reveals blank space."""
+    styles = _strip_comments(read_chat_styles())
+    touch = [body for body in re.findall(r"@media \(hover: none\) \{(.*?)\n\}", styles, re.S) if ".composer-galgame-option-text" in body]
+    assert len(touch) == 1
+    # An option focused from a keyboard keeps scrolling by itself, which needs the base rules.
+    assert len(re.findall(r"\.composer-galgame-option:not\(:focus-visible\) \.composer-galgame-option-text(?:-inner)? \{", touch[0])) == 2
+    assert touch[0].count("{") == 2
+    rule = re.search(r"\.composer-galgame-option-text \{([^}]*)\}", touch[0]).group(1)
+    assert "overflow-x: auto" in rule
+    # The resting value is clip, so a browser without scroll timelines still shows the whole text.
+    assert "text-overflow: clip" in rule
+    # Longhands only: a CSS minifier may fold the timeline into the shorthand, which Chromium then rejects.
+    assert "animation-name: composer-option-swipe-reveal" in rule and "animation-timeline: scroll(self inline)" in rule
+    assert "animation:" not in rule
+
+
+def test_tool_tray_names_get_a_third_line_on_touch() -> None:
+    """Hover scrolling never runs on touch, so the tray keeps the roomier wrapping there."""
+    styles = _strip_comments(read_chat_styles())
+    touch = re.findall(r"@media \(hover: none\) \{\s*\.compact-tool-tray-label \{([^}]*)\}\s*\}", styles)
+    assert len(touch) == 1
+    assert "-webkit-line-clamp: 3" in touch[0] and "overflow-wrap: anywhere" in touch[0]
+
+
+def test_popover_labels_wrap_on_touch() -> None:
+    """A tap on a popover cell already uses the tool, so touch has to show the whole name at rest."""
+    styles = _strip_comments(read_chat_styles())
+    touch = "".join(re.findall(r"@media \(hover: none\) \{(.*?)\n\}", styles, re.S))
+    # Unscoped on purpose: the games and the plugin quick actions sit in different grids but share this label.
+    for label in (r"\.compact-tool-pop-cell-label", r"\.compact-plugin-pop-status"):
+        rule = re.search(r"\n\s*" + label + r" \{([^}]*)\}", touch)
+        assert rule, label
+        assert "white-space: normal" in rule.group(1) and "overflow-wrap: anywhere" in rule.group(1)
+    # Without this a short popover squeezes the rows back to one line and wrapped names land on the next row.
+    assert re.search(r"\.compact-plugin-qa-grid \{\s*grid-auto-rows: max-content;", touch)
+    # Same specificity as the resting one-line rule, so the touch rule has to come after it.
+    rules = re.findall(r"\n\s*\.compact-tool-pop-cell-label \{([^}]*)\}", styles)
+    assert "white-space: nowrap" in rules[0] and "white-space: normal" in rules[-1]

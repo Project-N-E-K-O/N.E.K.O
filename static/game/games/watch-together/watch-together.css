@@ -92,6 +92,7 @@ main.wt-main {
   padding: var(--nk-s-5) var(--nk-s-6) var(--nk-s-4);
   display: grid;
   grid-template-columns: minmax(0, 1fr) clamp(324px, 27vw, 376px);
+  transition: none;   /* with reduced motion the columns would still show their old width while the dock is being fitted (display.mjs) */
   gap: var(--nk-s-5);
   align-items: start;
 }
@@ -974,7 +975,39 @@ progress.wt-progress:indeterminate::-webkit-progress-bar {
   flex: none;
 }
 
-/* display.mjs measures the dock: when the row would wrap, these two keep only their icons (label moves to the tooltip) */
+/* display.mjs measures the dock. When the row would wrap, it closes up a little and the word "Speed" goes first
+   (the list beside it reads "1×") */
+.wt-dock.is-measuring,
+.wt-dock.is-measuring * {
+  transition: none !important;
+}
+
+.wt-dock.is-snug {
+  gap: 10px 8px;
+}
+
+.wt-dock.is-snug .wt-icon-btn {
+  padding: 0 10px;
+}
+
+.wt-dock.is-snug .wt-rate-wrap > span:first-child {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* Still a little too wide for both labels: take back the empty spacer's second gap and some more button padding */
+.wt-dock.is-squeezed > .spacer {
+  margin-inline-start: -8px;
+}
+
+.wt-dock.is-squeezed .wt-icon-btn {
+  padding: 0 8px;
+}
+
+/* The two labels do not both fit in full: both buttons keep only their icons (label moves to the tooltip) */
 .wt-dock.is-tight .wt-icon-btn {
   width: 34px;
   padding: 0;

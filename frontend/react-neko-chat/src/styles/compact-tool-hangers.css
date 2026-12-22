@@ -603,7 +603,7 @@
 
 /* 一句话放不下就折成两行，不省略：怎么放下道具写在后半句。
    上下内边距收小：两行也只有一行那么高（44），候选面板给提示条留的位置照样够 */
-.compact-tool-float .compact-tool-hint { padding-block: 4px; }
+.compact-tool-float .compact-tool-hint { padding-block: 3px; }
 .compact-tool-hint .nk-toast__dot { flex: none; }
 .compact-tool-hint-text { min-width: 0; line-height: 1.35; overflow-wrap: anywhere; text-wrap: balance; }
 .compact-tool-hint-text:lang(ja) { word-break: auto-phrase; }
@@ -660,6 +660,7 @@
 }
 
 .compact-tool-tray-note { padding: 0 var(--nk-s-1) var(--nk-s-1); color: var(--nk-hang-label-ink, var(--nk-ink-ice)); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
+/* 每一格一样宽，自带的工具、自己做的道具和插件都排在同一套格子里 */
 .compact-tool-tray-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(54px, 1fr)); gap: 2px; }
 /* 中文名字短，54 一格就够；别的语言名字长，一格放宽到 60 以上，一排少放一颗，相邻的名字隔开一点 */
 :root:not(:lang(zh)) .compact-tool-tray-grid { grid-template-columns: repeat(auto-fill, minmax(60px, 1fr)); column-gap: 6px; }
@@ -686,7 +687,8 @@
 .compact-chat-surface-shell > .compact-tool-hang .compact-tool-tray-orb .compact-tool-orb-art { width: 20px; height: 20px; }
 .compact-chat-surface-shell > .compact-tool-hang .compact-tool-tray-orb .compact-tool-photo { width: 23px; height: 23px; }
 
-/* 名字放不下就折行，最多三行（自己起的名字、插件名可能很长）。行距收紧、上下各补 .1em：只有一行时和原来一样高 */
+/* 名字最多两行，只在词之间断。两行还放不下的（自己起的名字、插件名）末尾省略，指针移到这一格上时排成一行滚动着看全
+   （标签上的 data-nk-hover-line，样式库的悬停滚动）。行距收紧、上下各补 .1em：只有一行时和单行的字一样高 */
 .compact-tool-tray-label {
   display: -webkit-box;
   max-width: 100%;
@@ -696,17 +698,23 @@
   font: var(--nk-type-note);
   line-height: 1.3;
   letter-spacing: var(--nk-type-note-track);
-  overflow-wrap: anywhere;
   text-align: center;
+  /* 一个词比格子还宽时，那一行也出省略号 */
+  text-overflow: ellipsis;
   /* 两行长短匀一点，别让最后一个字单独掉下去 */
   text-wrap: balance;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 /* 日文去掉字距：五个假名（じゃんけん）正好一行，不会把最后一个字挤到下一行 */
 .compact-tool-tray-label:lang(ja) { letter-spacing: 0; word-break: auto-phrase; }
 .compact-tool-tray-label:lang(ko) { word-break: keep-all; }
+/* 触屏没有悬停，滚不起来：多给一行，词太长就从中间断，名字尽量直接显示全。
+   三行时一格比 96 高，靠格子上的 data-nk-hover-row 才算「一行」，接了键盘聚焦到它时照样滚 */
+@media (hover: none) {
+  .compact-tool-tray-label { -webkit-line-clamp: 3; line-clamp: 3; overflow-wrap: anywhere; }
+}
 :root:not(:lang(zh)) .compact-tool-tray-cell { padding-inline: 0; }
 
 .compact-tool-tray-cell:hover { background-color: var(--nk-primary-soft); }
