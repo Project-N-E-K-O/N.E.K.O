@@ -1976,16 +1976,19 @@ class TaskBrain:
                 failed = exc if failed is None or isinstance(failed, _CancelNotTaken) else failed
         return failed
 
-    async def tell(self, commission_id: str, text: str, *, still_wanted: Callable[[], bool] | None = None) -> bool:
+    async def tell(
+        self, commission_id: str, text: str, *, still_wanted: Callable[[], bool] | None = None, **seen: Any
+    ) -> bool:
         """Pass a sentence on to a commission. Only a task agent can take one.
 
         ``still_wanted`` is asked before a commission that is over is taken
         up again with it, after whatever that had to wait for, up to where
-        it is given its work.
+        it is given its work. ``seen_question`` is passed on as it is
+        (``SteeringMixin.tell``).
         """
         if self._task_agents is None:
             return False
-        return await self._task_agents.tell(commission_id, text, still_wanted=still_wanted)
+        return await self._task_agents.tell(commission_id, text, still_wanted=still_wanted, **seen)
 
     async def answer(
         self,

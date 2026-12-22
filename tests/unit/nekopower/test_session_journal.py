@@ -1,0 +1,415 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The journal of a session, read and pushed as the agency reads it (``nekopower.host.journal``).
+
+docs/design/nekopower-agency/03-session-journal-and-stream.md, section 13. A host
+with the built-in runtime and scripted models does the work; what it wrote is read
+back through ``NekoPowerHost.journal`` and the rows of the sessions, and followed
+through the hub that pushes it. What it reads is held to the fixtures the agency's
+own tests use (``frontend/plugin-manager/src/agency/fixtures``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+from nekopower.host.ledger import JOURNAL_ONLY_EVENT_TYPES
+from nekopower.host.runtimes import RUNTIME_BUILTIN
+from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say, think, usage
+from tests.unit.nekopower.host_fakes import wait_status, wait_until
+from tests.unit.nekopower.test_host_dsh_wiring import Installation, _dispatch, _host, _report, hosts  # noqa: F401
+
+FIXTURES = Path(__file__).resolve().parents[3] / "frontend" / "plugin-manager" / "src" / "agency" / "fixtures"
+
+
+def _fixture(name: str) -> dict[str, Any]:
+    return json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
+
+
+def _builtin(hosts_: list[Any], tmp_path: Any, llm: Any) -> Any:
+    return _host(hosts_, tmp_path, llm, Installation(), default=RUNTIME_BUILTIN)
+
+
+async def _over(host: Any, commission_id: str) -> Any:
+    done = await wait_status(host, commission_id, "done", "failed", "blocked")
+    await wait_until(lambda: not host.task_agents.running, what="the session being released")
+    await host.task_agents.settle()
+    return done
+
+
+def _thinks_says_and_looks() -> list[Any]:
+    return [
+        think("Look first, "), think("then say."), say("Hello "), say("there."),
+        call("glob", {"pattern": "*.md"}), usage(100), finish("tool_calls"),
+    ]
+
+
+async def test_a_session_of_the_builtin_runtime_reads_back_with_its_thoughts_calls_and_use(hosts, tmp_path):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([_thinks_says_and_looks(), _report("ready", "tidied")]))
+    done = await _over(host, await _dispatch(host, "tidy the notes"))
+    page = await host.journal.page(done.session_id, before=None, limit=80)
+    assert [entry["type"] for entry in page["entries"]] == ["turn", "brief", "thinking", "reply", "tool", "report"]
+    assert page["before"] is None
+    turn, brief, thought, reply, tool, report = page["entries"]
+    # Of the two requests, the one the script says what it used of.
+    assert (turn["end"], turn["usage"]) == ("done", {"requests": 1, "tokens": 110})
+    assert (brief["from"], brief["text"]) == ("character", "tidy the notes")
+    assert thought["text"] == "Look first, then say." and thought["ended_at"] is not None
+    assert reply["text"] == "Hello there."
+    assert (tool["call_id"], tool["tool_kind"], tool["state"], tool["subject"]) == ("call-1", "search", "ok", "*.md")
+    assert report["status"] == "done"
+    outline = await host.journal.outline(done.session_id)
+    assert len(outline["turns"]) == 1 and outline["between"] == []
+    assert outline["turns"][0]["kinds"] == {"thinking": 1, "search": 1}
+    assert outline["turns"][0]["rev"] == max(entry["rev"] for entry in page["entries"])
+    # What it read is what the agency's fixtures are made of, field for field.
+    shown = {entry["type"]: set(entry) for entry in page["entries"]}
+    for fixture in _fixture("journal-builtin")["entries"]:
+        if fixture["type"] in shown:
+            assert set(fixture) - shown[fixture["type"]] <= {"files", "links", "count", "exit_code", "detail", "reason", "code", "name", "child", "choice", "answer"}, fixture["type"]
+
+
+async def test_the_rows_of_the_sessions_have_the_fields_of_the_fixture_and_say_how_new_they_are(hosts, tmp_path):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([_thinks_says_and_looks(), _report("ready", "tidied")]))
+    done = await _over(host, await _dispatch(host, "tidy the notes"))
+    listed = await host.sessions_listing()
+    row = next(item for item in listed["sessions"] if item["id"] == done.session_id)
+    assert set(_fixture("sessions")["sessions"][0]) <= set(row)
+    assert set(_fixture("sessions")["sessions"][0]["commission"]) <= set(row["commission"])
+    assert row["unread"] is True and row["cursor"] > 0 and row["read_cursor"] == 0
+    assert listed["cursor"] >= row["rev"] >= row["cursor"]
+    assert row["commission"]["run"] == (await host.ledger.events(done.id))[0].seq or row["commission"]["run"] > 0
+    # Read to the end: nothing unread any more, and the row is newer for it.
+    assert await host.mark_read(done.session_id, row["cursor"])
+    again = next(item for item in (await host.sessions_listing())["sessions"] if item["id"] == done.session_id)
+    assert again["unread"] is False and again["rev"] > row["rev"] and again["read_cursor"] == row["cursor"]
+    # Never back.
+    assert await host.mark_read(done.session_id, 1)
+    assert (await host.ledger.get_session(done.session_id)).read_cursor == row["cursor"]
+
+
+async def test_a_session_that_never_took_work_is_newer_once_renamed_and_its_row_is_on_record(hosts, tmp_path):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    made = await host.open_session("Lan", "Shop site")
+    sid = made["session_id"]
+    before = (await host.sessions_listing())["sessions"]
+    row = next(item for item in before if item["id"] == sid)
+    await host.ledger.rename_agent(sid, "Shop cat")
+    after = next(item for item in (await host.sessions_listing())["sessions"] if item["id"] == sid)
+    assert after["name"] == "Shop cat" and after["rev"] > row["rev"]
+    # Of no journal: its cursor stays where it was (nothing new to read).
+    assert after["cursor"] == row["cursor"] == 0
+
+
+async def test_work_handed_to_a_session_in_the_agency_is_hers_to_find_and_told_by_nobody(hosts, tmp_path):
+    llm = ScriptedLLM([[say("On it."), *_report("ready", "sorted")]])
+    host = _builtin(hosts, tmp_path, llm)
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    cid = await host.commission_in_session(sid, "sort the list by weight")
+    commission = await host.ledger.get(cid)
+    assert (commission.source, commission.delivery, commission.session_id) == ("console", "silent", sid)
+    assert commission.title == "sort the list by weight" and commission.lanlan_name == "Lan"
+    # Hers: among what she is asked about.
+    assert cid in {item.id for item in await host.ledger.select(lanlan_name="Lan")}
+    await _over(host, cid)
+    brief = next(entry for entry in (await host.journal.page(sid, before=None, limit=80))["entries"] if entry["type"] == "brief")
+    assert (brief["from"], brief["human"], brief["text"]) == ("user", True, "sort the list by weight")
+
+
+async def test_work_is_not_handed_to_a_session_that_is_at_something(hosts, tmp_path):
+    gate = asyncio.Event()
+
+    async def held() -> None:
+        await gate.wait()
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([[held, say("done"), finish()]]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    first = await host.commission_in_session(sid, "one")
+    await wait_status(host, first, "working")
+    try:
+        await host.commission_in_session(sid, "two")
+    except ValueError as exc:
+        assert str(exc) == "session_busy"
+    else:
+        raise AssertionError("a busy session took more work")
+    finally:
+        gate.set()
+    try:
+        await host.commission_in_session("no-such-session", "x")
+    except LookupError:
+        pass
+    else:
+        raise AssertionError("a session not on record took work")
+
+
+async def test_a_long_text_is_kept_whole_and_read_back_by_its_row_and_by_nobody_else(hosts, tmp_path):
+    content = "line of the list\n" * 500
+    llm = ScriptedLLM([[call("write", {"file_path": "big.txt", "content": content}), finish("tool_calls")], _report("ready", "w")])
+    host = _builtin(hosts, tmp_path, llm)
+    done = await _over(host, await _dispatch(host, "write the list"))
+    tool = next(entry for entry in (await host.journal.page(done.session_id, before=None, limit=80))["entries"] if entry["type"] == "tool")
+    ref = tool["args_full"]
+    assert ref is not None and ref["field"] == "args" and ref["size"] > 4000 and len(tool["args"]) <= 4000
+    await wait_until(lambda: _kept(host, done, ref), what="the whole being written")
+    whole = await host.journal.content(done.session_id, ref["commission"], ref["seq"], "args", 0)
+    assert whole is not None and whole["size"] == ref["size"]
+    assert json.loads(whole["text"] if whole["next"] is None else whole["text"] + "")["content"] == content
+    other = (await host.open_session("Lan", "Other"))["session_id"]
+    assert await host.journal.content(other, ref["commission"], ref["seq"], "args", 0) is None
+    assert await host.journal.content(done.session_id, ref["commission"], ref["seq"], "../../x", 0) is None
+
+
+async def _kept(host: Any, done: Any, ref: dict[str, Any]) -> bool:
+    return await host.journal.content(done.session_id, ref["commission"], ref["seq"], "args", 0) is not None
+
+
+async def test_since_gives_what_changed_and_never_parts_one_row(hosts, tmp_path):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([_thinks_says_and_looks(), _report("ready", "tidied")]))
+    done = await _over(host, await _dispatch(host, "tidy the notes"))
+    everything = await host.journal.changes(done.session_id, since=0, limit=500)
+    assert everything["next"] is None
+    revs = [entry["rev"] for entry in everything["entries"]]
+    assert revs == sorted(revs)
+    since, seen = 0, []
+    while since is not None:
+        page = await host.journal.changes(done.session_id, since=since, limit=1)
+        seen.extend(page["entries"])
+        assert page["next"] is None or page["next"] > since
+        since = page["next"]
+    assert sorted(entry["id"] for entry in seen) == sorted(entry["id"] for entry in everything["entries"])
+    # Pages back: what begins at one row is never parted either.
+    before, pages = None, []
+    while True:
+        page = await host.journal.page(done.session_id, before=before, limit=1)
+        pages.append(page["entries"])
+        if page["before"] is None:
+            break
+        assert before is None or page["before"] < before
+        before = page["before"]
+    assert sorted(entry["id"] for chunk in pages for entry in chunk) == sorted(entry["id"] for entry in everything["entries"])
+
+
+async def test_the_old_readers_of_a_commission_never_see_the_rows_of_the_journal(hosts, tmp_path):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([_thinks_says_and_looks(), _report("ready", "tidied")]))
+    done = await _over(host, await _dispatch(host, "tidy the notes"))
+    events = await host.ledger.events(done.id)
+    assert not {event.type for event in events} & set(JOURNAL_ONLY_EVENT_TYPES)
+    # They were written all the same.
+    written = await host.ledger.run(
+        lambda conn: {row[0] for row in conn.execute("SELECT type FROM events WHERE commission_id = ?", (done.id,))}
+    )
+    assert {"turn_start", "reply_start", "thinking", "thinking_end"} <= written
+    calls = await host.ledger.latest_tool_calls(done.id)
+    assert [item["tool_name"] for item in calls] == ["report", "glob"]
+
+
+def test_what_the_builtin_runtime_puts_out_is_as_it_was_where_nothing_new_is_said():
+    from nekopower.runtime import protocol
+
+    assert set(protocol.dump(protocol.ToolStartEvent(session_id="s", tool_call_id="a", tool_name="read"))) == {
+        "type", "session_id", "seq", "tool_call_id", "tool_name", "args",
+    }
+    assert set(protocol.dump(protocol.ToolEndEvent(session_id="s", tool_call_id="a", tool_name="read", is_error=False, text=""))) == {
+        "type", "session_id", "seq", "tool_call_id", "tool_name", "is_error", "text",
+    }
+    assert set(protocol.dump(protocol.CompactedEvent(session_id="s"))) == {
+        "type", "session_id", "seq", "count", "tokens_before", "staged",
+    }
+    told = protocol.dump(protocol.ToolStartEvent(session_id="s", tool_call_id="a", tool_name="x", tool_kind="edit", title="t"))
+    assert (told["tool_kind"], told["title"]) == ("edit", "t")
+    assert protocol.parse_event({"type": "thinking", "session_id": "s", "delta": "hm"}).delta == "hm"
+    assert protocol.parse_event({"type": "plan", "session_id": "s", "steps": [{"text": "a"}]}).steps[0].status == "pending"
+    assert protocol.parse_event({"type": "notice", "session_id": "s", "code": "helpers"}).level == "info"
+
+
+async def test_what_changes_is_pushed_numbered_by_its_row_and_told_again_to_one_that_comes_back(hosts, tmp_path):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([_thinks_says_and_looks(), _report("ready", "tidied")]))
+    hub = await host.journal_hub()
+    listener = hub.connect([], None)
+    cid = await _dispatch(host, "tidy the notes")
+    done = await _over(host, cid)
+    await wait_until(lambda: _caught_up(host, hub), what="the hub catching up")
+    listener_for = hub.connect([done.session_id], 0)
+    notes = []
+    while not listener_for.queue.empty():
+        notes.append(listener_for.queue.get_nowait())
+    items = [note for note in notes if note.event == "item"]
+    assert {note.data["entry"]["type"] for note in items} >= {"turn", "brief", "thinking", "reply", "tool", "report"}
+    # Of the notes of one row only the last is numbered, and the numbers only grow.
+    numbered = [note.row for note in notes if note.row is not None]
+    assert numbered == sorted(numbered) and len(numbered) == len(set(numbered))
+    for at, note in enumerate(notes[:-1]):
+        if note.row is None:
+            assert any(later.row is not None for later in notes[at + 1 :])
+    assert any(note.event == "sessions" for note in notes)
+    # One that follows no session is told no entries; every one is told of the sessions.
+    told_all = []
+    while not listener.queue.empty():
+        told_all.append(listener.queue.get_nowait())
+    assert not [note for note in told_all if note.event == "item"]
+    assert [note for note in told_all if note.event == "sessions"]
+    # Back from the middle of a row: that row is told again whole.
+    middle = numbered[len(numbered) // 2]
+    back = hub.connect([done.session_id], middle - 1)
+    again = []
+    while not back.queue.empty():
+        again.append(back.queue.get_nowait())
+    assert again and again[-1].row == numbered[-1]
+    # Back from before what is kept: told it missed something.
+    hub._forgotten = middle
+    gone = hub.connect([done.session_id], 1)
+    assert gone.queue.get_nowait().event == "gap"
+
+
+async def _caught_up(host: Any, hub: Any) -> bool:
+    top = await host.ledger.run(lambda conn: int(conn.execute("SELECT MAX(rowid) FROM events").fetchone()[0]))
+    return hub.last >= top
+
+
+async def test_a_piece_of_a_reply_is_pushed_as_it_is_said_with_where_it_goes(hosts, tmp_path):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([[think("hm"), say("Hello "), say("🐱 there."), finish()]]))
+    hub = await host.journal_hub()
+    pieces: list[dict[str, Any]] = []
+    original = hub.delta
+    hub.delta = lambda data: (pieces.append(data), original(data))  # type: ignore[method-assign]
+    hub.connect([], None)
+    done = await _over(host, await _dispatch(host, "say hello"))
+    replies = [piece for piece in pieces if piece["type"] == "reply"]
+    assert [(piece["offset"], piece["text"]) for piece in replies] == [(0, "Hello "), (6, "🐱 there.")]
+    entry = next(item for item in (await host.journal.page(done.session_id, before=None, limit=50))["entries"] if item["type"] == "reply")
+    assert {piece["entry"] for piece in replies} == {entry["id"]}
+    assert all(piece["session"] == done.session_id and piece["commission"] == done.id for piece in pieces)
+    thought = next(piece for piece in pieces if piece["type"] == "thinking")
+    assert thought["turn"] is not None and thought["turn"].startswith(done.id + "/")
+
+
+async def test_a_stuck_commission_taken_up_by_the_builtin_one_brings_a_new_turn_after_the_outline_was_read(hosts, tmp_path):
+    installation = Installation()
+    host = _host(hosts, tmp_path, ScriptedLLM([[say("done here"), finish()]]), installation, default=RUNTIME_BUILTIN)
+    sid = (await host.open_session("Lan", "Moving", runtime="dsh"))["session_id"]
+    # Asked for by name, and gone by the time it is given work.
+    installation.is_installed = False
+    cid = await host.commission_in_session(sid, "sort it by weight")
+    await wait_status(host, cid, "blocked")
+    await wait_until(lambda: not host.task_agents.running, what="the session being released")
+    first = await host.journal.outline(sid)
+    (stuck,) = first["turns"]
+    assert stuck["end"] == "blocked" and stuck["brief"] == "sort it by weight"
+    turn = next(entry for entry in (await host.journal.page(sid, before=None, limit=50))["entries"] if entry["type"] == "turn")
+    assert turn["code"] == "runtime_not_installed"
+    row = next(item for item in (await host.sessions_listing())["sessions"] if item["id"] == sid)
+    assert row["commission"]["stuck_on_runtime"]["code"] == "runtime_not_installed" and row["last_failed"] is True
+    assert await host.give_to_builtin(cid)
+    await _over(host, cid)
+    again = await host.journal.outline(sid)
+    assert len(again["turns"]) == 2 and again["turns"][1]["end"] == "done"
+    assert again["turns"][1]["rev"] > stuck["rev"]
+    changed = await host.journal.changes(sid, since=stuck["rev"], limit=100)
+    assert {entry["turn"] for entry in changed["entries"]} >= {again["turns"][1]["turn"]}
+
+
+async def test_a_question_answered_is_told_to_every_connection_before_the_row_of_its_session(hosts, tmp_path):
+    questions = [{"id": "q1", "question": "Which folder?", "options": [{"label": "Desktop"}, {"label": "Downloads"}]}]
+    llm = ScriptedLLM([[call("ask_user_question", {"questions": questions}, "call-q"), finish("tool_calls")], [say("ok"), finish()]])
+    host = _builtin(hosts, tmp_path, llm)
+    hub = await host.journal_hub()
+    one, other = hub.connect([], None), hub.connect([], None)
+    cid = await _dispatch(host, "tidy the desktop")
+    asking = await wait_status(host, cid, "waiting_user")
+    # Answered after the pages were told it was put (one answered before that is told as answered alone).
+    await wait_until(lambda: _caught_up(host, hub), what="the hub catching up")
+    assert await host.answer(cid, "", choice=None, question_id=asking.question()["id"], selected={"q1": ["Desktop"]})
+    await _over(host, cid)
+    await wait_until(lambda: _caught_up(host, hub), what="the hub catching up")
+    for listener in (one, other):
+        notes = []
+        while not listener.queue.empty():
+            notes.append(listener.queue.get_nowait())
+        asks = [note for note in notes if note.event == "ask"]
+        assert [note.data["state"] for note in asks][:2] == ["open", "answered"], [note.data for note in asks]
+        assert asks[0].data["ask"]["id"] == asking.question()["id"]
+        # Before the row of its session that has it no more.
+        over = notes.index(asks[1])
+        later = [note for note in notes[over:] if note.event == "sessions"]
+        assert later and all(row["ask"] is None for row in later[0].data["sessions"] if row["id"] == asking.session_id)
+
+
+def test_a_connection_too_slow_to_take_what_is_told_is_told_it_missed_something():
+    from nekopower.host.journal.stream import QUEUE, Listener, Note
+
+    async def go() -> None:
+        listener = Listener(frozenset({"s"}))
+        for at in range(QUEUE + 5):
+            listener.put(Note("item", {"session": "s", "entry": {}}, at + 1, "s"))
+        assert listener.missed
+        told = await listener.next(0.1)
+        assert told is not None and told.event == "gap" and listener.queue.empty()
+        listener.put(Note("delta", {"session": "other"}, None, "other"))
+        assert listener.queue.empty()
+
+    asyncio.run(go())
+
+
+async def test_what_a_runtime_of_another_kind_says_of_itself_is_heard_out(tmp_path, monkeypatch):
+    """A runtime that says the kind of its calls, what they changed, its plan and its notices: as an ACP one will."""
+    from nekopower import runtime_drivers
+    from tests.unit.nekopower.test_host_third_runtime import Third
+
+    class Saying(Third):
+        def create(self, on_event: Any, host: Any) -> Any:
+            def said(event: dict[str, Any]) -> None:
+                kind = event.get("type")
+                if kind == "tool_start":
+                    event = {**event, "tool_kind": "edit", "title": "Edit the header", "locations": [{"path": "a.html", "line": 3}]}
+                elif kind == "tool_end":
+                    event = {
+                        **event, "exit_code": 0,
+                        "files": [{"path": "a.html", "status": "modified", "added": 2, "deleted": 1, "patch": "@@ -1 +1,2 @@"}],
+                    }
+                elif kind == "text":
+                    sid = event["session_id"]
+                    on_event({"type": "plan", "session_id": sid, "seq": 0, "steps": [{"text": "edit", "status": "in_progress"}]})
+                    on_event({"type": "notice", "session_id": sid, "seq": 0, "code": "mode_changed", "level": "warn", "params": {"mode": "auto"}})
+                on_event(event)
+
+            return super().create(said, host)
+
+    llm = ScriptedLLM([[say("Fixing."), call("glob", {"pattern": "*.html"}), finish("tool_calls")], _report("ready", "fixed")])
+    third = Saying(lambda spec: llm)
+    shipped = runtime_drivers.shipped_drivers
+    monkeypatch.setattr(runtime_drivers, "shipped_drivers", lambda *args, **more: (*shipped(*args, **more), third))
+    made: list[Any] = []
+    host = _host(made, tmp_path, llm, Installation(), default=RUNTIME_BUILTIN)
+    try:
+        sid = (await host.open_session("Lan", "Shop site", runtime="third"))["session_id"]
+        cid = await host.commission_in_session(sid, "fix the header")
+        done = await _over(host, cid)
+        assert done.runtime == "third"
+        entries = (await host.journal.page(sid, before=None, limit=50))["entries"]
+        plan = next(entry for entry in entries if entry["type"] == "plan")
+        assert plan["steps"] == [{"text": "edit", "status": "in_progress"}]
+        notice = next(entry for entry in entries if entry["type"] == "notice")
+        assert (notice["code"], notice["level"], notice["params"]) == ("mode_changed", "warn", {"mode": "auto"})
+        tool = next(entry for entry in entries if entry["type"] == "tool")
+        assert (tool["tool_kind"], tool["subject"], tool["exit_code"]) == ("edit", "Edit the header", 0)
+        assert tool["files"] == [{"path": "a.html", "status": "modified", "added": 2, "deleted": 1, "patch": "@@ -1 +1,2 @@"}]
+        # Nothing of it reaches what reads the commission otherwise.
+        assert not {event.type for event in await host.ledger.events(cid)} & {"plan", "notice"}
+    finally:
+        for each in made:
+            await each.shutdown()

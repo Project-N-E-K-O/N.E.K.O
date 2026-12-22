@@ -61,6 +61,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from nekopower.host.disk_space import disk_level
+from nekopower.host.journal.fulltext import JOURNAL_DIR_NAME
 from nekopower.host.ledger import ACTIVE_STATUSES, TREE_STATES_LEFT
 from nekopower.host.paths import (
     DEFAULT_PROJECT,
@@ -1930,6 +1931,21 @@ class StorageManager:
                                 sess_outputs_bytes = ostats.bytes
                             has_outputs = True
                             sess_skip.add(_OUTPUTS_NAME)
+                        # The whole of the long texts of its journal: of its record, and gone with it.
+                        journal_dir = sess_path / JOURNAL_DIR_NAME
+                        try:
+                            journal_is_dir = journal_dir.is_dir() and not _is_reparse_link(journal_dir)
+                        except OSError:
+                            journal_is_dir = False
+                        if journal_is_dir:
+                            if over_budget or time.monotonic() > deadline:
+                                transcript_whole = False
+                            else:
+                                jstats = measure_dir(journal_dir, item_deadline())
+                                transcript_whole = transcript_whole and jstats.whole
+                                sess_record_bytes += jstats.bytes
+                            has_record = True
+                            sess_skip.add(JOURNAL_DIR_NAME)
 
                         # Account for other session files (e.g. dsh-session.json) without double-counting.
                         if over_budget or time.monotonic() > deadline:

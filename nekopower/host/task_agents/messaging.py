@@ -2406,3 +2406,56 @@ class MessagingMixin:
         if holds or aliased:
             return {"allow": False, "reason": SESSION_RECORD_SEARCH_REFUSED}
         return PermissionDecision(True).to_json()
+
+    async def commission_in_session(
+        self, session_id: str, text: str, *, still_wanted: Callable[[], bool] | None = None
+    ) -> str:
+        """File what the user said to one session in the agency as a commission of it, and hand it over. Returns its id.
+
+        Not through the task brain: the user named the session. As a note of
+        another session is filed for it (``_hand_over_notes``): its session,
+        the one it goes on from, the project and directory of the session;
+        from the user (source ``console``), and told of when it is done to
+        nobody (``delivery`` ``silent``): the user reads it where they said
+        it. She finds it among hers when she is asked. No model is asked:
+        the title is the beginning of what was said.
+
+        Raises ``LookupError`` for a session not on record, and
+        ``ValueError`` with a code: ``session_busy`` while a commission is
+        under way in it, ``not_taking_work`` for one that takes no work.
+        ``still_wanted`` is asked before it is filed and again before it
+        is started (``submit``): False leaves it unfiled, or stops it.
+        """
+        from config.nekopower_settings import COMMISSION_TITLE_MAX_TOKENS, DISPATCH_TEXT_MAX_TOKENS
+        from utils.tokenize import truncate_to_tokens
+
+        target = await self._ledger.get_session(session_id)
+        if target is None or target.status == "cleared":
+            raise LookupError(session_id)
+        if not await self._ledger.session_alive(target) or await self._ledger.shelved(target):
+            raise ValueError("not_taking_work")
+        if await self._ledger.under_way_in([target.id]):
+            raise ValueError("session_busy")
+        opened = await self._ledger.opened_last(target.id)
+        last = (await self._ledger.get(opened) if opened else None) or await self._ledger.last_commission(target.id)
+        words = " ".join(text.split())
+        commission = await self._ledger.create_if_wanted(
+            wanted=still_wanted or (lambda: True),
+            lanlan_name=target.lanlan_name,
+            title=truncate_to_tokens(words, COMMISSION_TITLE_MAX_TOKENS),
+            dispatch_text=truncate_to_tokens(text, DISPATCH_TEXT_MAX_TOKENS),
+            user_text=text,
+            source="console",
+            route="task_agent",
+            session_id=target.id,
+            continues=last.id if last is not None else None,
+            project=target.project,
+            workdir=target.workdir,
+            conversation_id=last.conversation_id if last is not None else None,
+            lang=last.lang if last is not None else None,
+            delivery="silent",
+        )
+        if commission is None:
+            raise ValueError("not_taking_work")
+        await self.submit(commission, still_wanted=still_wanted)
+        return commission.id

@@ -1248,7 +1248,7 @@ class SchedulingMixin:
                     # It was looked at when the runtime was named (``runtime_refusal``): its
                     # preset or its model was changed since, or the preset names the runtime
                     # itself. (Of one that is not there, that is the reason: ``choose``.)
-                    raise RuntimeUnavailable(where.name, RUNTIME_REFUSALS[unfit])
+                    raise RuntimeUnavailable(where.name, RUNTIME_REFUSALS[unfit], unfit)
             from nekopower.host.role_models import is_free_key
 
             model = await self._model_of(config)
@@ -1502,7 +1502,9 @@ class SchedulingMixin:
                 # says why in an event, which came or is on its way.
                 if refusal is not None:
                     # It was asked for by name: nothing else takes its place.
-                    raise RuntimeUnavailable(where.name, await self._said_of_refused_start(where.name, refusal))
+                    raise RuntimeUnavailable(
+                        where.name, await self._said_of_refused_start(where.name, refusal), "runtime_not_started"
+                    )
                 # The reason is recorded there (``_on_error``). The runtime
                 # does not hold the commission, so the built-in one takes it
                 # here and now, as when it could not be made ready (starting

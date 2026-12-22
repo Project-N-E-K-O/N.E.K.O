@@ -900,6 +900,16 @@ TASK_AGENT_EVENT_TEXT_MAX_CHARS = 4000
 """Size of one stored ``text`` or ``tool_update`` event row (display only,
 never sent to a model). Longer runs of output are split into several rows."""
 
+JOURNAL_FULL_TEXT_MAX_BYTES = 4 * 1024 * 1024
+"""The longest text (UTF-8) of a session's journal that is kept whole in the
+session's ``journal/`` directory, beside the preview its row keeps: the
+arguments or the result of a call, its output while it runs, a thought.
+Longer ones keep the preview only. Display only, never sent to a model."""
+
+JOURNAL_SESSION_MAX_BYTES = 64 * 1024 * 1024
+"""How much one session's ``journal/`` directory may hold. Beyond it what
+comes keeps its preview only. Removed with the session's transcript."""
+
 TASK_AGENT_CHILD_RESULT_MAX_TOKENS = 3000
 """Cap on a child task agent's result when it is handed back to its parent."""
 

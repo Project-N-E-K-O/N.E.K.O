@@ -263,6 +263,14 @@ class TaskAgentManager(
             dsh_factory=dsh_runtime_factory,
         )
         self._sessions: dict[str, _Session] = {}
+        # The journal of the sessions (``nekopower.host.journal``): where the whole of a long text is
+        # kept, where each session keeps it, and whoever is told what is said as it is said (a
+        # ``journal.stream.Hub``, set by whoever shows it; None while nobody does).
+        from nekopower.host.journal.fulltext import FullTexts
+
+        self.journal_texts = FullTexts()
+        self._journal_dirs: dict[str, Any] = {}
+        self.journal_hub: Any = None
         # Event callbacks and active pre-request budget states for 1:1 silent dialogue sessions driven by ``ChannelService``.
         self._dialogue_listeners: dict[str, Callable[[dict[str, Any]], None]] = {}
         self._dialogue_active: set[str] = set()

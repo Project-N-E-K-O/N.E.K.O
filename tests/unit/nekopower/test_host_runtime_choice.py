@@ -149,12 +149,12 @@ async def test_a_commission_whose_runtime_does_not_come_up_is_stuck_and_the_user
     host = _host(hosts, tmp_path, llm, installation)
     made = await host.open_session("Lan", "Shop site", runtime=RUNTIME_DSH)
     if stage == "gone":
-        installation.is_installed, reason = False, "dsh is not installed"
+        installation.is_installed, reason, code = False, "dsh is not installed", "runtime_not_installed"
     elif stage == "not ready":
-        reason = "dsh did not load the permission guard"
+        reason, code = "dsh did not load the permission guard", "runtime_not_started"
         host.fake.behaviour["not_ready"] = DshUnavailable(reason)
     else:
-        reason = "dsh refused the session: no such directory"
+        reason, code = "dsh refused the session: no such directory", "runtime_not_started"
         host.fake.behaviour["refuses"] = reason
 
     commission_id = await _dispatch(host, "fix the header of the shop site")
@@ -164,8 +164,9 @@ async def test_a_commission_whose_runtime_does_not_come_up_is_stuck_and_the_user
     # Not a word went to a model, and nothing took its place.
     assert llm.requests == [] and await _fallbacks(host, commission_id) == []
     assert "dsh" in stuck.status_reason and reason in stuck.status_reason
-    assert await _events(host, commission_id, "runtime_unavailable") == [{"wanted": RUNTIME_DSH, "reason": reason}]
-    assert (await host.commission_detail(commission_id))["stuck_on_runtime"] == {"wanted": RUNTIME_DSH, "reason": reason}
+    # With why, by a code the page has words for (journal-contract 3.6).
+    assert await _events(host, commission_id, "runtime_unavailable") == [{"wanted": RUNTIME_DSH, "reason": reason, "code": code}]
+    assert (await host.commission_detail(commission_id))["stuck_on_runtime"] == {"wanted": RUNTIME_DSH, "reason": reason, "code": code}
     # She is told that it is stuck and on what.
     (told,) = await outbox(host, "task_result")
     assert told.payload["status"] == "blocked" and reason in told.payload["summary"]
@@ -603,7 +604,7 @@ async def test_the_console_makes_a_familiar_for_a_runtime_and_gives_a_stuck_comm
         await wait_status(host, commission_id, "blocked")
         await _at_rest(host)
         detail = (await client.get(f"/console/commissions/{commission_id}")).json()
-        assert detail["stuck_on_runtime"] == {"wanted": RUNTIME_DSH, "reason": "dsh is not installed"}
+        assert detail["stuck_on_runtime"] == {"wanted": RUNTIME_DSH, "reason": "dsh is not installed", "code": "runtime_not_installed"}
 
         assert (await client.post("/console/commissions/nobody/use-builtin")).status_code == 404
         assert (await client.post(f"/console/commissions/{commission_id}/use-builtin")).json() == {"success": True}

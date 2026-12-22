@@ -165,6 +165,7 @@ class CommissionsMixin:
                     "UPDATE sessions SET name = ? WHERE id = ?",
                     (self._free_name(conn, lanlan_name, f"{bound_session.name} (past)"), bound_session.id),
                 )
+                self._session_changed(conn, bound_session.id, "name")
             keep_title = bound_session is not None and rotate and (
                 bool(bound_session.title) or bound_session.title_by == "user"
             )
@@ -717,6 +718,12 @@ class CommissionsMixin:
             # Never what it would do or with what (``question_text``).
             moved["question"], moved["question_kind"] = _ledger_facade.question_text(asked)
         self._event(conn, commission_id, "status", moved)
+        if status == "waiting_user" and asked:
+            # The question as the journal shows it, as it is put: what it is about, and its id. The
+            # only way a commission comes to ask (``ask_view`` never keeps what it would be given).
+            from nekopower.host.journal.kinds import ask_view
+
+            self._event(conn, commission_id, "asked", ask_view(asked))
         if status in ENDED_STATUSES:
             # What it asked to be woken for goes with it, in the same
             # transaction: nothing wakes a commission that is over, and

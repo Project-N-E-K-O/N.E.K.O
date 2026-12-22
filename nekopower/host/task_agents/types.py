@@ -354,6 +354,19 @@ class _Session:
     text_size: int = 0
     updates: dict[str, list[str]] = field(default_factory=dict)
     update_names: dict[str, str] = field(default_factory=dict)
+    # What the journal of the session is told as the run goes (``nekopower.host.journal``):
+    # the turn under way (the id of its entry, from its ``turn_start`` row), the reply being
+    # said (the id of its entry, from its ``reply_start`` row, and how long it is so far), the
+    # thought being had (the sequence number of its ``thinking`` row, and its words so far),
+    # each call by the sequence number of its ``tool_start`` row, and how much output each sent
+    # so far. Lengths in UTF-16 code units. Never anything a model is given.
+    turn_id: str | None = None
+    reply_id: str | None = None
+    reply_size: int = 0
+    thought_seq: int | None = None
+    thought: list[str] = field(default_factory=list)
+    call_seqs: dict[str, int] = field(default_factory=dict)
+    output_sizes: dict[str, int] = field(default_factory=dict)
     # Locally allocated audit references for native todo/goal events of this run.
     control_calls: dict[str, tuple[call_audit.Call, str]] = field(default_factory=dict)
     # Input number -> pending audit and (for a stand-alone steer) its original envelope.
@@ -989,6 +1002,18 @@ def _lies_in(
     return False
 
 
+# That a caller did not say which question the user saw (``SteeringMixin.tell``).
+_NOT_SAID: Any = object()
+# What ends the thought a session was having (``RuntimeEventsMixin._end_thought``): anything it
+# puts out but more of it.
+_ENDS_A_THOUGHT: frozenset[str] = frozenset(
+    {
+        "text", "tool_start", "tool_update", "tool_end", "report", "usage", "plan", "notice", "ended", "error",
+        "compacted", "model_fallback",
+    }
+)
+
+
 def _shows_run_at_work(event: dict[str, Any]) -> bool:
     """Whether a session event shows a run at work on what it was given.
 
@@ -998,7 +1023,7 @@ def _shows_run_at_work(event: dict[str, Any]) -> bool:
     kind = event.get("type")
     if kind == "ended":
         return event.get("reason") == "completed"
-    return kind in ("text", "tool_start", "tool_update", "tool_end", "report", "usage", "host_request")
+    return kind in ("text", "thinking", "plan", "tool_start", "tool_update", "tool_end", "report", "usage", "host_request")
 
 
 def _in_builtin(session_dir: Any) -> bool:

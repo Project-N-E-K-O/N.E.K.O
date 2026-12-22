@@ -479,6 +479,88 @@ async def archive_familiar_project(project: str) -> tuple[bool, str]:
     return False, str(code or f"http_{answer.status_code}")
 
 
+# What is pushed of the journals (``/console/stream``) is passed on as it comes, for as long as
+# the page is there: no time is set for reading it. The agent process sends a line every 15
+# seconds while it has nothing to tell; nothing for three of those, and it is taken for gone
+# (closed here, and the browser connects anew).
+_STREAM_TIMEOUT = httpx.Timeout(None, connect=3.0)
+_STREAM_SILENCE_SECONDS = 45.0
+_EVENT_STREAM = "text/event-stream"
+
+
+def _last_event_id(raw: str | None) -> str | None:
+    """The number a browser says it had last, as it is passed on: digits alone, or nothing."""
+    said = (raw or "").strip()
+    return said if said and said.isascii() and said.isdigit() and len(said) <= 19 else None
+
+
+@router.get("/stream", dependencies=[Depends(require_plugin_token_bootstrap_access)])
+async def stream_console(request: Request) -> Response:
+    """Pass on what the agent process pushes of the journals and the sessions, a piece as it comes.
+
+    Not through ``_forward``, which reads an answer whole and takes it for
+    JSON: this answer does not end. Only an event stream is passed on; any
+    other answer is an agent that cannot be reached, as is one that says
+    nothing for ``_STREAM_SILENCE_SECONDS``. ``Last-Event-ID``, which the
+    browser sends as it connects anew, goes on with it: without it the
+    agent process would not know where to go on from. The page gone, the
+    connection to the agent process is closed; that one gone, so is this.
+    A read: passed on with the backend away from the user too.
+    """
+    client = _http()
+    headers = {TOKEN_HEADER: csrf_token(), "Accept": _EVENT_STREAM}
+    last = _last_event_id(request.headers.get("last-event-id"))
+    if last is not None:
+        headers["Last-Event-ID"] = last
+    asked = client.build_request(
+        "GET",
+        _console_url("stream"),
+        params=list(request.query_params.multi_items()),
+        headers=headers,
+        timeout=_STREAM_TIMEOUT,
+    )
+    try:
+        answer = await client.send(asked, stream=True)
+    except httpx.HTTPError as exc:
+        logger.warning("the agent process did not answer the console stream (exc_type=%s)", type(exc).__name__)
+        raise HTTPException(502, {"code": "agent_unreachable"}) from None
+    if answer.status_code >= 400:
+        try:
+            raw = await answer.aread()
+        except httpx.HTTPError:
+            raise HTTPException(502, {"code": "agent_unreachable"}) from None
+        finally:
+            await answer.aclose()
+        try:
+            import json as _json
+
+            content = _json.loads(raw.decode("utf-8")) if raw else {}
+        except ValueError:
+            raise HTTPException(502, {"code": "agent_unreachable"}) from None
+        return JSONResponse(content, status_code=answer.status_code)
+    if _normalize_content_type(answer.headers.get("content-type")) != _EVENT_STREAM:
+        await answer.aclose()
+        raise HTTPException(502, {"code": "agent_unreachable"})
+
+    async def relay():
+        pieces = answer.aiter_raw()
+        try:
+            while True:
+                try:
+                    piece = await asyncio.wait_for(pieces.__anext__(), _STREAM_SILENCE_SECONDS)
+                except (StopAsyncIteration, asyncio.TimeoutError, httpx.HTTPError):
+                    return
+                yield piece
+        finally:
+            await answer.aclose()
+
+    return StreamingResponse(
+        relay(),
+        media_type=_EVENT_STREAM,
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Content-Type-Options": "nosniff"},
+    )
+
+
 @router.get("/{path:path}", dependencies=[Depends(require_plugin_token_bootstrap_access)])
 async def read_console(request: Request, path: str) -> Response:
     """Read something of the task agents for a console page."""

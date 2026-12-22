@@ -1,0 +1,286 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""What rows of the ledger come to as entries of a journal (``nekopower.host.journal.entries``), without a host.
+
+docs/design/nekopower-agency/03-session-journal-and-stream.md 13, "归一" and
+"配对和边界"; and the lengths a page counts (``journal.text``) and the kinds of
+calls (``journal.kinds``).
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from nekopower.host.journal import kinds
+from nekopower.host.journal.entries import Child, Facts, Row, normalize
+from nekopower.host.journal.text import head, tail, units
+
+CID = "c0ffee0000000001"
+
+
+def _facts(**more: Any) -> Facts:
+    values: dict[str, Any] = {"id": CID, "source": "dispatch", "dispatch_text": "tidy the notes", "status": "working"}
+    values.update(more)
+    return Facts(**values)
+
+
+def _rows(*items: tuple[str, dict[str, Any]], start: int = 100) -> list[Row]:
+    return [Row(start + at, at + 1, 1000.0 + at, kind, payload) for at, (kind, payload) in enumerate(items)]
+
+
+def _by_type(made: Any, kind: str) -> list[dict[str, Any]]:
+    return [entry for entry in made.entries if entry["type"] == kind]
+
+
+def test_lengths_are_counted_as_a_page_counts_them():
+    assert units("ab") == 2
+    assert units("猫") == 1
+    # Outside the basic plane: two, as JavaScript's length says.
+    assert units("🐱") == 2 and len("🐱") == 1
+    assert head("a🐱b", 2) == "a"  # never half of a pair
+    assert head("a🐱b", 3) == "a🐱"
+    assert tail("a🐱b", 2) == "b"
+    assert tail("a🐱b", 3) == "🐱b"
+
+
+def test_tools_go_by_kind_and_not_by_name():
+    assert kinds.tool_kind("bash") == "shell"
+    assert kinds.tool_kind("glob") == "search"
+    assert kinds.tool_kind("something_new") == "other"
+    assert kinds.tool_kind("anything", "edit") == "edit"
+    assert kinds.tool_kind("anything", "not a kind") == "other"
+    assert kinds.tool_kind("browser_click") == "plugin"
+    assert kinds.subject_of("shell", {"command": "python wind.py"}) == "python wind.py"
+    assert kinds.subject_of("read", {"file_path": "notes/a.md"}) == "notes/a.md"
+    assert kinds.subject_of("edit", {"path": "x"}, title="Edit the header") == "Edit the header"
+
+
+def test_a_request_for_approval_is_said_by_its_command_alone():
+    view = kinds.ask_view(
+        {"id": "q1", "kind": "permission", "category": "run_command", "detail": {"command": "rm -r old/", "cwd": "D:/x"}}
+    )
+    assert view == {"kind": "permission", "tool_kind": "shell", "summary": "rm -r old/", "question_id": "q1"}
+    asked = kinds.ask_view({"id": "q2", "kind": "questions", "questions": [{"question": "Which one?"}]})
+    assert asked["summary"] == "Which one?" and asked["tool_kind"] is None
+
+
+def test_a_run_comes_to_a_turn_with_what_was_said_thought_and_done_in_it():
+    rows = _rows(
+        ("created", {"source": "dispatch"}),
+        ("status", {"from": "queued", "to": "working"}),
+        ("turn_start", {}),
+        ("opened", {"session_id": "s"}),
+        ("thinking", {}),
+        ("thinking_end", {"of": 5, "text": "first look", "size": 10, "full": False}),
+        ("reply_start", {}),
+        ("text", {"text": "Hello "}),
+        ("text", {"text": "there."}),
+        ("usage", {"input": 100, "output": 10, "total_tokens": 110}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {"command": "ls"}}),
+        ("tool_update", {"tool_call_id": "a", "tool_name": "bash", "text": "one\n", "offset": 0}),
+        ("tool_end", {"tool_call_id": "a", "tool_name": "bash", "is_error": False, "text": "one\ntwo\n", "exit_code": 0}),
+        ("tool_start", {"tool_call_id": "r", "tool_name": "report", "args": {"status": "ready"}}),
+        ("report", {"status": "ready", "summary": "done it"}),
+        ("status", {"from": "working", "to": "done"}),
+        ("tool_end", {"tool_call_id": "r", "tool_name": "report", "is_error": False, "text": "ok"}),
+        ("ended", {"reason": "completed"}),
+    )
+    made = normalize(_facts(status="done"), rows)
+    assert [entry["type"] for entry in made.entries] == ["turn", "brief", "thinking", "reply", "tool", "report"]
+    turn = made.entries[0]
+    assert turn["id"] == f"{CID}/3" and turn["end"] == "done" and turn["rev"] == rows[-1].rowid
+    assert turn["usage"] == {"requests": 1, "tokens": 110}
+    # The turn begins no later than what it was told.
+    brief = made.entries[1]
+    assert brief["cursor"] >= turn["cursor"] and brief["turn"] == turn["id"]
+    assert (brief["from"], brief["human"], brief["text"]) == ("character", False, "tidy the notes")
+    thought = made.entries[2]
+    assert (thought["text"], thought["full"], thought["rev"]) == ("first look", None, rows[5].rowid)
+    reply = made.entries[3]
+    assert reply["id"] == f"{CID}:7" and reply["text"] == "Hello there." and reply["rev"] == rows[8].rowid
+    tool = made.entries[4]
+    assert (tool["tool_kind"], tool["state"], tool["subject"], tool["exit_code"]) == ("shell", "ok", "ls", 0)
+    assert tool["result"] == "one\ntwo\n" and tool["rev"] == rows[12].rowid
+    # The report is told by its entry, not by the call that made it.
+    assert made.entries[5]["status"] == "done"
+    outline = made.outlines[0]
+    assert outline["kinds"] == {"thinking": 1, "shell": 1} and outline["has_reply"] and outline["rev"] == turn["rev"]
+    assert made.rev == turn["rev"]
+
+
+def test_a_call_without_an_end_is_interrupted_with_its_turn_and_one_without_a_start_is_passed_over():
+    rows = _rows(
+        ("turn_start", {}),
+        ("tool_end", {"tool_call_id": "late", "tool_name": "read", "is_error": False, "text": "x"}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "read", "args": {"path": "a.md"}}),
+        ("ended", {"reason": "aborted"}),
+    )
+    made = normalize(_facts(), rows)
+    tool = _by_type(made, "tool")
+    assert len(tool) == 1 and tool[0]["state"] == "interrupted" and tool[0]["rev"] == rows[-1].rowid
+    assert _by_type(made, "turn")[0]["end"] == "stopped"
+
+
+def test_a_turn_without_its_end_goes_on_and_one_the_host_left_ends_as_the_commission_did():
+    open_turn = normalize(_facts(), _rows(("turn_start", {}), ("reply_start", {}), ("text", {"text": "hi"})))
+    assert _by_type(open_turn, "turn")[0]["end"] is None
+    left = normalize(
+        _facts(status="failed"),
+        _rows(("turn_start", {}), ("status", {"from": "working", "to": "failed", "reason": "the host process ended"})),
+    )
+    turn = _by_type(left, "turn")[0]
+    assert turn["end"] == "failed" and turn["reason"] == "the host process ended"
+
+
+def test_a_question_is_answered_or_withdrawn_in_its_entry():
+    asked = ("asked", {"question_id": "q1", "kind": "permission", "tool_kind": "shell", "summary": "rm -r old/"})
+    answered = normalize(
+        _facts(), _rows(("turn_start", {}), asked, ("tool_answered", {"question_kind": "permission", "choice": "once"}))
+    )
+    ask = _by_type(answered, "ask")[0]
+    assert (ask["state"], ask["choice"], ask["tool_kind"], ask["summary"]) == ("answered", "once", "shell", "rm -r old/")
+    withdrawn = normalize(_facts(), _rows(("turn_start", {}), asked, ("question_withdrawn", {"question": "x"})))
+    ask = _by_type(withdrawn, "ask")[0]
+    assert ask["state"] == "withdrawn" and ask["rev"] > ask["cursor"]
+
+
+def test_a_commission_that_never_got_to_work_has_a_turn_stuck_with_its_code():
+    rows = _rows(
+        ("created", {"source": "console"}),
+        ("runtime_unavailable", {"wanted": "dsh", "reason": "dsh is not installed", "code": "runtime_not_installed"}),
+        ("status", {"from": "queued", "to": "blocked", "reason": "stuck"}),
+    )
+    made = normalize(_facts(source="console", dispatch_text="sort it by weight", status="blocked"), rows)
+    assert [entry["type"] for entry in made.entries] == ["turn", "brief"]
+    turn, brief = made.entries
+    assert (turn["end"], turn["code"], turn["reason"]) == ("blocked", "runtime_not_installed", "dsh is not installed")
+    assert turn["cursor"] == brief["cursor"]  # the same row: the turn first
+    assert (brief["from"], brief["human"], brief["text"]) == ("user", True, "sort it by weight")
+    # Taken up again: a turn of its own after it.
+    again = normalize(
+        _facts(source="console", dispatch_text="sort it by weight"),
+        [*rows, *_rows(("runtime_changed", {"runtime": "builtin"}), ("turn_start", {}), ("reply_start", {}), start=200)],
+    )
+    assert [entry["type"] for entry in again.entries if entry["type"] == "turn"] == ["turn", "turn"]
+    assert again.outlines[-1]["end"] is None
+
+
+def test_what_was_said_between_runs_is_what_the_next_turn_was_started_with():
+    rows = _rows(
+        ("turn_start", {}),
+        ("ended", {"reason": "completed"}),
+        ("told", {"text": "and the kitchen", "resumed": True}),
+        ("woken", {"wake_ids": [1]}),
+        ("turn_start", {}),
+        ("reply_start", {}),
+    )
+    made = normalize(_facts(), rows)
+    turns = _by_type(made, "turn")
+    told = _by_type(made, "brief")[0]
+    assert told["turn"] == turns[1]["id"] and turns[1]["cursor"] == told["cursor"]
+    assert (told["from"], told["human"]) == ("user", True)
+    woken = _by_type(made, "notice")[0]
+    assert woken["code"] == "woken" and woken["turn"] is None
+
+
+def test_a_started_task_agent_is_on_the_call_that_started_it_and_makes_it_newer():
+    child = Child("k1", "s-child", "Worker", "worker", "worker", "builtin", "done", rev=900)
+    rows = _rows(
+        ("turn_start", {}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "subagent", "args": {"description": "count the boxes"}}),
+        ("subagent_started", {"name": "Worker", "commission_id": "k1"}),
+    )
+    made = normalize(_facts(), rows, {"k1": child})
+    tool = _by_type(made, "tool")[0]
+    assert tool["child"] == {
+        "session_id": "s-child", "name": "Worker", "preset": "worker", "avatar": "worker", "runtime": "builtin", "state": "done",
+    }
+    assert tool["rev"] == 900 and made.outlines[0]["rev"] == 900
+
+
+def test_a_runtime_of_another_kind_is_heard_out_by_what_it_says():
+    rows = _rows(
+        ("turn_start", {}),
+        ("plan", {"steps": [{"text": "look", "status": "completed"}, {"text": "write", "status": "pending"}]}),
+        ("notice", {"code": "mode_changed", "level": "warn", "params": {"mode": "auto"}, "detail": "mode auto"}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "fs/write", "tool_kind": "edit", "title": "Edit main.py", "args": {}}),
+        (
+            "tool_end",
+            {
+                "tool_call_id": "a", "tool_name": "fs/write", "is_error": False, "text": "", "denied": False,
+                "files": [{"path": "main.py", "status": "modified", "added": 3, "deleted": 1, "patch": "@@"}],
+            },
+        ),
+        ("tool_start", {"tool_call_id": "b", "tool_name": "fs/rm", "tool_kind": "edit", "args": {"path": "x"}}),
+        ("tool_end", {"tool_call_id": "b", "tool_name": "fs/rm", "is_error": True, "text": "no", "denied": True}),
+    )
+    made = normalize(_facts(), rows)
+    plan = _by_type(made, "plan")[0]
+    assert plan["steps"] == [{"text": "look", "status": "completed"}, {"text": "write", "status": "pending"}]
+    notice = _by_type(made, "notice")[0]
+    assert (notice["code"], notice["level"], notice["params"]) == ("mode_changed", "warn", {"mode": "auto"})
+    first, second = _by_type(made, "tool")
+    assert (first["tool_kind"], first["subject"], first["files"][0]["added"]) == ("edit", "Edit main.py", 3)
+    assert second["state"] == "denied"
+    # Two calls on two things: two of a kind (one thing done twice is counted once).
+    assert made.outlines[0]["files_changed"] == 1 and made.outlines[0]["kinds"]["edit"] == 2
+
+
+def test_a_long_text_is_a_preview_with_where_its_whole_is():
+    rows = _rows(
+        ("turn_start", {}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": "{...", "_full": {"args": 9000}}),
+        ("tool_end", {"tool_call_id": "a", "tool_name": "bash", "is_error": False, "text": "head…", "_tail": "…tail", "_full": {"result": 50000}}),
+        ("thinking", {}),
+        ("thinking_end", {"of": 4, "text": "begins", "size": 7000, "full": True}),
+    )
+    made = normalize(_facts(), rows)
+    tool = _by_type(made, "tool")[0]
+    assert tool["args_full"] == {"commission": CID, "seq": 2, "field": "args", "size": 9000}
+    assert tool["result_full"] == {"commission": CID, "seq": 2, "field": "result", "size": 50000}
+    # Of a command, how its output ends.
+    assert tool["result"] == "…tail"
+    assert _by_type(made, "thinking")[0]["full"] == {"commission": CID, "seq": 4, "field": "text", "size": 7000}
+
+
+def test_the_output_of_a_call_still_running_says_where_it_stands_in_all_of_it():
+    rows = _rows(
+        ("turn_start", {}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {"command": "make"}}),
+        ("tool_update", {"tool_call_id": "a", "tool_name": "bash", "text": "x" * 4000, "offset": 6000}),
+    )
+    tool = _by_type(normalize(_facts(), rows), "tool")[0]
+    assert tool["state"] == "running" and len(tool["result"]) == 4000
+    assert tool["result_full"] == {"commission": CID, "seq": 2, "field": "output", "size": 10000}
+
+
+def test_a_question_is_over_as_of_the_row_its_commission_stops_waiting_and_its_answer_comes_after():
+    rows = _rows(
+        ("turn_start", {}),
+        ("asked", {"question_id": "q1", "kind": "report", "summary": "Which file?"}),
+        ("status", {"from": "working", "to": "waiting_user"}),
+        ("status", {"from": "waiting_user", "to": "working"}),
+        ("answered", {"text": "the second"}),
+    )
+    leaving = normalize(_facts(), rows[:4])
+    ask = _by_type(leaving, "ask")[0]
+    # Over at the row that took the question off its commission: never after the row of its session.
+    assert (ask["state"], ask["rev"]) == ("answered", rows[3].rowid)
+    ask = _by_type(normalize(_facts(), rows), "ask")[0]
+    assert (ask["state"], ask["answer"], ask["rev"]) == ("answered", "the second", rows[4].rowid)
+    # No brief of its own: the answer is the question's.
+    assert not _by_type(normalize(_facts(), rows), "brief")
+    stopped = normalize(_facts(status="cancelled"), [*rows[:3], *_rows(("status", {"from": "waiting_user", "to": "cancelled"}), start=200)])
+    assert _by_type(stopped, "ask")[0]["state"] == "withdrawn"

@@ -64,6 +64,7 @@ from typing import Any
 
 from nekopower.host import call_audit
 from nekopower.host.decision import TIER_ARCHIVE, TIER_CONSOLIDATE, TIER_REVIEW
+from nekopower.host.journal.fulltext import JOURNAL_DIR_NAME
 from nekopower.host.ledger import ACTIVE_STATUSES, CARD_FIELDS, ENDED_STATUSES, Commission, Ledger, LedgerEvent, Session
 from nekopower.host.paths import (
     DEFAULT_PROJECT,
@@ -88,6 +89,7 @@ from nekopower.host.space import (
     _shown,
     redact,
 )
+
 
 logger = logging.getLogger(__name__)
 
@@ -2591,7 +2593,18 @@ class SpaceKeeper:
         except OSError:
             failed = True
             logger.warning("the system snapshot of an old session could not be removed", exc_info=True)
-        outputs = directory / _OUTPUTS_NAME
+        for kept_dir in (_OUTPUTS_NAME, JOURNAL_DIR_NAME):
+            outputs = directory / kept_dir
+            removed, failed, freed = SpaceKeeper._remove_kept_dir(outputs, measure_fn, removed, failed, freed)
+        if failed:
+            return _NOT_REMOVED, freed
+        return (_REMOVED if removed else _NOTHING), freed
+
+    @staticmethod
+    def _remove_kept_dir(
+        outputs: Path, measure_fn: Any, removed: bool, failed: bool, freed: int
+    ) -> tuple[bool, bool, int]:
+        """Remove a directory a session's record keeps beside its transcript (tool output, the whole of its journal's texts)."""
         try:
             if outputs.is_dir() and not outputs.is_symlink():
                 out_before = 0
@@ -2616,9 +2629,7 @@ class SpaceKeeper:
         except OSError:
             failed = True
             logger.warning("old tool output could not be removed", exc_info=True)
-        if failed:
-            return _NOT_REMOVED, freed
-        return (_REMOVED if removed else _NOTHING), freed
+        return removed, failed, freed
 
     @staticmethod
     def _clean_session(directory: Path, session_id: str) -> str:

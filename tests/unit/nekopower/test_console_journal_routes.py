@@ -1,0 +1,275 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The routes of the agency over a real host (``app/agent_server/api_console.py``), and the plugin server passing the stream on.
+
+docs/design/nekopower-agency/03-session-journal-and-stream.md 13, "转发" and "派活";
+and what the agency sends beside what it always did (``question_id`` with a sentence,
+``then_stop`` with an answer, ``run`` with a stop): without it, as it always was.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Any
+
+import httpx2 as httpx
+import pytest
+from fastapi import FastAPI, HTTPException
+from starlette.requests import Request
+
+from app.agent_server.api_console import TOKEN_HEADER, build_console_router
+from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
+from tests.unit.nekopower.host_fakes import make_host, scripted_runtime, wait_status, wait_until
+from tests.unit.nekopower.test_host_dsh_wiring import Installation
+
+TOKEN = "token-of-this-launch"
+HEADERS = {TOKEN_HEADER: TOKEN}
+
+
+async def a_model() -> dict[str, Any]:
+    return {"model": "agent-model", "base_url": "http://models.test/v1", "api_key": "k"}
+
+
+@pytest.fixture
+async def agency(tmp_path: Path) -> Any:
+    """``(client, host, llm)``: a client of the routes, the host behind them, the model its sessions talk to."""
+    llm = ScriptedLLM([])
+    host = make_host(
+        tmp_path, None, task_agent_model=a_model, runtime_factory=scripted_runtime(lambda spec: llm),
+        dsh=Installation(installed=False),
+    )
+
+    async def get_host() -> Any:
+        return host
+
+    app = FastAPI()
+    app.include_router(build_console_router(get_host, lambda: TOKEN))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://agent.test") as client:
+        yield client, host, llm
+    await host.shutdown()
+
+
+async def _session(client: httpx.AsyncClient, name: str = "Moving") -> str:
+    made = await client.post("/console/familiars", json={"name": name, "lanlan_name": "Lan"}, headers=HEADERS)
+    assert made.status_code == 200, made.text
+    return made.json()["session_id"]
+
+
+async def test_work_is_handed_in_the_agency_and_read_back_through_the_routes(agency):
+    client, host, llm = agency
+    llm.turns.extend([[say("On it."), finish()]])
+    sid = await _session(client)
+    listed = (await client.get("/console/sessions", headers=HEADERS)).json()
+    assert listed["success"] and listed["next"] is None and isinstance(listed["cursor"], int)
+    assert sid in {row["id"] for row in listed["sessions"]}
+    handed = await client.post(f"/console/sessions/{sid}/commissions", json={"text": "sort it by weight"}, headers=HEADERS)
+    assert handed.status_code == 200, handed.text
+    cid = handed.json()["commission_id"]
+    await wait_status(host, cid, "done", "failed", "blocked")
+    await wait_until(lambda: not host.task_agents.running, what="the session being released")
+    outline = (await client.get(f"/console/sessions/{sid}/journal/outline", headers=HEADERS)).json()
+    assert [turn["commission"] for turn in outline["turns"]] == [cid] and outline["turns"][0]["from"] == "user"
+    page = (await client.get(f"/console/sessions/{sid}/journal", params={"limit": 80}, headers=HEADERS)).json()
+    assert [entry["type"] for entry in page["entries"]][:2] == ["turn", "brief"] and page["before"] is None
+    changes = (await client.get(f"/console/sessions/{sid}/journal", params={"since": 0}, headers=HEADERS)).json()
+    assert {entry["id"] for entry in changes["entries"]} == {entry["id"] for entry in page["entries"]}
+    read = await client.post(f"/console/sessions/{sid}/read", json={"cursor": max(e["rev"] for e in page["entries"])}, headers=HEADERS)
+    assert read.json() == {"success": True}
+    # Refused as the agency has words for it.
+    assert (await client.get("/console/sessions/nobody/journal", headers=HEADERS)).json()["detail"]["code"] == "no_session"
+    assert (await client.post(f"/console/sessions/{sid}/read", json={"cursor": "x"}, headers=HEADERS)).status_code == 400
+    assert (await client.post(f"/console/sessions/{sid}/commissions", json={"text": " "}, headers=HEADERS)).status_code == 400
+    missing = await client.get(
+        f"/console/sessions/{sid}/journal/content", params={"commission": cid, "seq": 1, "field": "result"}, headers=HEADERS
+    )
+    assert missing.status_code == 404 and missing.json()["detail"]["code"] == "no_full_text"
+    # None of it without the token of this launch.
+    assert (await client.get("/console/sessions")).status_code == 403
+
+
+async def test_a_session_at_work_is_told_more_instead_of_handed_more(agency):
+    client, host, llm = agency
+    gate = asyncio.Event()
+
+    async def held() -> None:
+        await gate.wait()
+
+    llm.turns.extend([[held, say("ok"), finish()]])
+    sid = await _session(client)
+    first = (await client.post(f"/console/sessions/{sid}/commissions", json={"text": "one"}, headers=HEADERS)).json()
+    await wait_status(host, first["commission_id"], "working")
+    busy = await client.post(f"/console/sessions/{sid}/commissions", json={"text": "two"}, headers=HEADERS)
+    gate.set()
+    assert busy.status_code == 409 and busy.json()["detail"]["code"] == "session_busy"
+
+
+async def test_a_sentence_said_with_no_question_seen_is_no_answer_to_one_and_without_it_as_before(agency):
+    client, host, llm = agency
+    llm.turns.extend(
+        [[call("ask_user_question", {"questions": [{"id": "q1", "question": "Which file?", "options": [{"label": "a"}, {"label": "b"}]}]}), finish("tool_calls")]]
+    )
+    sid = await _session(client)
+    cid = (await client.post(f"/console/sessions/{sid}/commissions", json={"text": "tidy"}, headers=HEADERS)).json()["commission_id"]
+    asking = await wait_status(host, cid, "waiting_user")
+    question = asking.question()
+    assert question is not None
+    # The user saw no question: not taken, and nothing of it is on record.
+    refused = await client.post(f"/console/commissions/{cid}/tell", json={"text": "the second", "question_id": None}, headers=HEADERS)
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "not_taken"
+    assert not [event for event in await host.ledger.events(cid) if event.type in ("told", "answered", "tool_answered")]
+    assert (await host.ledger.get(cid)).status == "waiting_user"
+    # Said of the question the user saw: taken, as it always was without the field.
+    taken = await client.post(f"/console/commissions/{cid}/tell", json={"text": "the second", "question_id": question["id"]}, headers=HEADERS)
+    assert taken.status_code == 200
+
+
+async def test_an_answer_with_then_stop_stops_the_run_that_asked_and_says_so(agency):
+    client, host, llm = agency
+    llm.turns.extend(
+        [[call("ask_user_question", {"questions": [{"id": "q1", "question": "Go on?", "options": [{"label": "yes"}, {"label": "no"}]}]}), finish("tool_calls")]]
+    )
+    sid = await _session(client)
+    cid = (await client.post(f"/console/sessions/{sid}/commissions", json={"text": "tidy"}, headers=HEADERS)).json()["commission_id"]
+    asking = await wait_status(host, cid, "waiting_user")
+    answered = await client.post(
+        f"/console/commissions/{cid}/answer",
+        json={"text": "no", "question_id": asking.question()["id"], "then_stop": True},
+        headers=HEADERS,
+    )
+    assert answered.status_code == 200 and answered.json() == {"success": True, "stopped": True}
+    assert (await host.ledger.get(cid)).status == "cancelled"
+    assert (await client.post(f"/console/commissions/{cid}/answer", json={"text": "x", "then_stop": "yes"}, headers=HEADERS)).status_code == 400
+
+
+async def test_a_stop_that_names_a_run_stops_that_one_and_no_later(agency):
+    client, host, llm = agency
+    gate = asyncio.Event()
+
+    async def held() -> None:
+        await gate.wait()
+
+    llm.turns.extend([[held, say("ok"), finish()]])
+    sid = await _session(client)
+    cid = (await client.post(f"/console/sessions/{sid}/commissions", json={"text": "one"}, headers=HEADERS)).json()["commission_id"]
+    await wait_status(host, cid, "working")
+    row = next(item for item in (await client.get("/console/sessions", headers=HEADERS)).json()["sessions"] if item["id"] == sid)
+    run = row["commission"]["run"]
+    assert isinstance(run, int)
+    late = await client.post(f"/console/commissions/{cid}/stop", json={"run": run + 10_000}, headers=HEADERS)
+    assert late.status_code == 409 and (await host.ledger.get(cid)).status == "working"
+    stopped = await client.post(f"/console/commissions/{cid}/stop", json={"run": run}, headers=HEADERS)
+    gate.set()
+    assert stopped.status_code == 200 and stopped.json() == {"success": True, "status": "cancelled", "stopped": True}
+    # Without a run, as it always was.
+    assert (await client.post("/console/commissions/nobody/stop", headers=HEADERS)).status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# The plugin server passes the stream on (``plugin/server/routes/console_proxy.py``)
+# ---------------------------------------------------------------------------
+
+
+class _Upstream(httpx.AsyncByteStream):
+    """An event stream that sends one piece, waits until it is let go on, sends another and ends."""
+
+    def __init__(self, go_on: asyncio.Event) -> None:
+        self.go_on = go_on
+        self.closed = False
+
+    async def __aiter__(self) -> Any:
+        yield b"id: 7\nevent: sessions\ndata: {}\n\n"
+        await self.go_on.wait()
+        yield b": still here\n\n"
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+def _request(headers: dict[str, str], query: bytes = b"session=s1&after=3") -> Request:
+    return Request(
+        {
+            "type": "http", "method": "GET", "path": "/console/stream", "query_string": query,
+            "headers": [(name.lower().encode(), value.encode()) for name, value in headers.items()],
+        }
+    )
+
+
+async def test_the_plugin_server_passes_the_stream_on_a_piece_as_it_comes_with_where_the_browser_was(monkeypatch):
+    from plugin.server.routes import console_proxy
+
+    go_on = asyncio.Event()
+    upstream = _Upstream(go_on)
+    asked: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        return httpx.Response(200, headers={"content-type": "text/event-stream; charset=utf-8"}, stream=upstream)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    monkeypatch.setattr(console_proxy, "_http", lambda: client)
+    monkeypatch.setattr(console_proxy, "csrf_token", lambda: "t")
+    response = await console_proxy.stream_console(_request({"Last-Event-ID": "42"}))
+    assert response.media_type == "text/event-stream" and response.headers["cache-control"] == "no-cache"
+    (sent,) = asked
+    assert sent.headers["last-event-id"] == "42" and sent.headers[TOKEN_HEADER] == "t"
+    assert sent.url.params.get_list("session") == ["s1"] and sent.url.params["after"] == "3"
+    pieces = response.body_iterator
+    # The first piece is passed on while the agent process has not said its next.
+    first = await asyncio.wait_for(pieces.__anext__(), 2.0)
+    assert first.startswith(b"id: 7\n")
+    go_on.set()
+    assert await pieces.__anext__() == b": still here\n\n"
+    with pytest.raises(StopAsyncIteration):
+        await pieces.__anext__()
+    # The agent process went away: so does the page's connection, and the one to it is closed.
+    assert upstream.closed
+
+
+async def test_the_plugin_server_closes_a_stream_that_says_nothing_for_too_long(monkeypatch):
+    from plugin.server.routes import console_proxy
+
+    upstream = _Upstream(asyncio.Event())
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=upstream))
+    )
+    monkeypatch.setattr(console_proxy, "_http", lambda: client)
+    monkeypatch.setattr(console_proxy, "csrf_token", lambda: "t")
+    monkeypatch.setattr(console_proxy, "_STREAM_SILENCE_SECONDS", 0.05)
+    response = await console_proxy.stream_console(_request({}, b""))
+    pieces = response.body_iterator
+    await pieces.__anext__()
+    with pytest.raises(StopAsyncIteration):
+        await asyncio.wait_for(pieces.__anext__(), 2.0)
+    assert upstream.closed
+
+
+async def test_the_plugin_server_passes_on_no_answer_that_is_not_an_event_stream(monkeypatch):
+    from plugin.server.routes import console_proxy
+
+    replies = iter(
+        [
+            httpx.Response(200, json={"not": "a stream"}),
+            httpx.Response(403, json={"detail": {"code": "forbidden"}}),
+        ]
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: next(replies)))
+    monkeypatch.setattr(console_proxy, "_http", lambda: client)
+    monkeypatch.setattr(console_proxy, "csrf_token", lambda: "t")
+    with pytest.raises(HTTPException) as refused:
+        await console_proxy.stream_console(_request({"Last-Event-ID": "not a number"}))
+    assert refused.value.status_code == 502
+    told = await console_proxy.stream_console(_request({}))
+    assert told.status_code == 403

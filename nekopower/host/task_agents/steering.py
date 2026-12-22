@@ -36,6 +36,7 @@ from nekopower.host.runtimes import RUNTIME_BUILTIN
 from .lifecycle import ActiveSetFence
 from .types import (
     logger,
+    _NOT_SAID,
     _SHUT_DOWN_REASON,
     _STOPPED_MEANWHILE_REASON,
     _WOKEN_REASON,
@@ -55,6 +56,7 @@ from .types import (
 # from-import those names here: a from-import snapshots the value at
 # import time and the facade patch would silently miss this module.
 from nekopower.host import task_agents as _task_agents_facade
+
 
 
 class SteeringMixin:
@@ -180,8 +182,14 @@ class SteeringMixin:
         recorded: bool = False,
         human: bool = True,
         allow_queue: bool = True,
+        seen_question: Any = _NOT_SAID,
     ) -> bool:
         """Pass a sentence on to a commission's task agent. Returns whether it was delivered.
+
+        ``seen_question``, where given, is the question the user saw as they
+        said it (its id; None for none): the sentence is not taken where the
+        commission waits on another one, for it would be taken for the answer
+        to that. Not given, a sentence said while it waits is its answer.
 
         ``recorded``: it is on record as said already (it was being
         passed on as the commission came to be stuck, and takes it up
@@ -202,6 +210,10 @@ class SteeringMixin:
             return False
         if not allow_queue and commission.status not in ("blocked", "failed"):
             return False
+        if seen_question is not _NOT_SAID:
+            asked = commission.question() if commission.status == "waiting_user" else None
+            if (asked.get("id") if asked else None) != seen_question:
+                return False
         outbound = (
             text
             if human or isinstance(text, (_Handed, _Unsaid, _Found, _NonHumanNote))
@@ -225,6 +237,9 @@ class SteeringMixin:
             await self._ledger.append_event(commission_id, "told", _told_payload(queued=True))
             return True
         if session is not None and self._runtime_of(session) is not None and session.awaiting_prompt:
+            if human and seen_question is not _NOT_SAID and session.question_id != seen_question:
+                # Asked meanwhile: not what the user answered.
+                return False
             if human:
                 return await self.answer(commission_id, text, replied_in_chat=True)
             # Non-human inter-agent messages must never answer a user prompt;
