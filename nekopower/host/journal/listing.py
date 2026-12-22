@@ -301,11 +301,16 @@ async def _cards_by_id(host: Any, session_ids: list[str]) -> tuple[list[Any], li
     import asyncio
 
     from nekopower.host.board import card_of
-    from nekopower.host.ledger import AGENT_KINDS
+    from nekopower.host.ledger import AGENT_KINDS, SESSION_KIND_DIALOGUE
     from nekopower.host.paths import DEFAULT_PROJECT
 
     found = await host.ledger.get_sessions(session_ids)
-    sessions = [session for session in found.values() if session.kind in AGENT_KINDS and session.status != "cleared"]
+    # The same sessions the list has: of task agents, and none of a dialogue (a messenger's, never listed).
+    sessions = [
+        session
+        for session in found.values()
+        if session.kind in AGENT_KINDS and session.kind != SESSION_KIND_DIALOGUE and session.status != "cleared"
+    ]
     if not sessions:
         return [], []
     store = host.task_agents.templates

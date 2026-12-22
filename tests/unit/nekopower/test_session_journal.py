@@ -545,3 +545,14 @@ def test_a_long_plan_stays_a_plan_in_its_row():
     steps = [{"text": f"step {at} " + "x" * 80, "status": "pending"} for at in range(100)]
     row = RuntimeEventsMixin._compact({"type": "plan", "session_id": "s", "steps": steps})
     assert isinstance(row["steps"], list) and len(row["steps"]) == 100 and row["steps"][0]["status"] == "pending"
+
+
+async def test_a_messenger_session_is_pushed_no_more_than_it_is_listed(hosts, tmp_path):
+    from nekopower.host.journal import listing
+    from nekopower.host.ledger import SESSION_KIND_DIALOGUE
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    made = await host.ledger.create_session(name="Messenger", lanlan_name="Lan", kind=SESSION_KIND_DIALOGUE, status="idle")
+    await host.ledger.update_session(made.id, status="closed")
+    assert made.id not in {row["id"] for row in (await host.sessions_listing())["sessions"]}
+    assert await listing.rows(host, [made.id]) == {}
