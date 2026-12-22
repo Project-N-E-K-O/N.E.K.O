@@ -915,3 +915,36 @@ async def test_work_said_in_the_agency_that_waits_for_a_place_is_not_begun_once_
     gate.set()
     ended = await wait_status(host, waiting, "cancelled", "done", "failed")
     assert ended.status == "cancelled" and ended.started_at is None
+
+
+
+async def test_work_said_in_the_agency_is_put_down_as_stopped_where_nekopower_is_switched_off_as_it_is_set_up(hosts, tmp_path, monkeypatch):
+    gate = asyncio.Event()
+
+    async def held() -> None:
+        await gate.wait()
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([[held, say("done"), finish()], [say("begun"), finish()]]))
+    busy = (await host.open_session("Lan", "Kitchen"))["session_id"]
+    mine = (await host.open_session("Lan", "Moving"))["session_id"]
+    first = await host.commission_in_session(busy, "one")
+    await wait_status(host, first, "working")
+    monkeypatch.setattr(host.task_agents, "_max_concurrent", 1)
+    waiting = await host.commission_in_session(mine, "sort the list by weight")
+    assert (await host.ledger.get(waiting)).status == "queued"
+    gateway = host.task_agents._gateway
+    start = gateway.start
+
+    async def switched_off_meanwhile() -> Any:
+        # It has its place, and its run is being set up: NekoPower is switched off now.
+        host._enabled_switch = lambda: False
+        return await start()
+
+    monkeypatch.setattr(gateway, "start", switched_off_meanwhile)
+    gate.set()
+    ended = await wait_status(host, waiting, "cancelled", "done", "failed", timeout=5.0)
+    assert ended.status == "cancelled" and ended.started_at is None
+    # Its session is not busy for good: it takes work again once NekoPower is on.
+    host._enabled_switch = lambda: True
+    await wait_until(lambda: not host.task_agents.running, what="the place being given back")
+    assert await host.commission_in_session(mine, "again")

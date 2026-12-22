@@ -1356,7 +1356,9 @@ class SchedulingMixin:
                 # as it was. What it was to be told goes with the stop.
                 if outcome is not None:
                     outcome[:] = ["unwanted"]
-                if commission.source == "cron" and commission.status not in ENDED_STATUSES:
+                # (What the user said in the agency has nobody to take it up again once its
+                # request is answered: left queued and out of the queue, its session would be busy for good.)
+                if commission.source in ("cron", "console") and commission.status not in ENDED_STATUSES:
                     await abandon_unwanted_start()
                 elif commission.status == "queued":
                     # A PR repair has a worktree reservation to give back. Other
