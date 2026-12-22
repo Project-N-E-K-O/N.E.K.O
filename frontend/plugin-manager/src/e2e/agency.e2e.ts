@@ -37,12 +37,20 @@ async function listen(page: Page) {
   })
   return () => page.evaluate(() => (window as unknown as { said: string[] }).said)
 }
-/** The next thing is in hand, handed over from elsewhere. Named after it: the page has taken the row once it goes by that name. */
-async function inHand(page: Page, id: string) {
+/** What the row says of what is in hand, changed from elsewhere. Named after it: the page has taken the row once it goes by that name. */
+async function inHand(page: Page, id: string, status: 'working' | 'blocked' | 'waiting_user' = 'working', ask: unknown = null) {
   const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
-  Object.assign(row, { name: `手上是 ${id}`, state: 'working', ask: null, commission: { ...row.commission, id, status: 'working' }, rev: mock.state.cursor += 1 })
+  const state = status === 'blocked' ? 'idle' : status
+  Object.assign(row, { name: `${id} ${status}`, state, ask, commission: { ...row.commission, id, status }, rev: mock.state.cursor += 1 })
   mock.push('sessions', { sessions: [row] })
   await expect(page.locator('.head__title')).toHaveText(row.name)
+}
+/** The host takes the answer, and what was asked goes on: `more` is what it says of that. */
+async function notStopped(page: Page, more: Record<string, unknown> = {}) {
+  await page.route('**/answer', async (route) => {
+    const reply = await route.fetch({ postData: JSON.stringify({ ...route.request().postDataJSON(), then_stop: undefined }) })
+    await route.fulfill({ response: reply, json: { ...await reply.json(), ...more } })
+  })
 }
 const stops = () => mock.state.calls.filter((call) => call.path.endsWith('/stop')).map((call) => call.path)
 const answers = () => mock.state.calls.filter((call) => call.path.endsWith('/answer')).map((call) => call.body)
@@ -670,10 +678,7 @@ test('refused with a word, and stopped, is one answer: that the word did not arr
 test('refused with a word, and it did not stop: both are said', async ({ page }) => {
   mock.set('asking')
   await open(page)
-  await page.route('**/answer', async (route) => {
-    const reply = await route.fetch()
-    await route.fulfill({ response: reply, json: { ...await reply.json(), note_taken: false, stopped: false } })
-  })
+  await notStopped(page, { note_taken: false, stopped: false })
   await page.getByTestId('ask-more').click()
   await page.getByTestId('ask-note').fill('先别删')
   await page.locator('[data-answer="stop"]').click()
@@ -687,9 +692,9 @@ test('refused with a word, and it did not stop: both are said', async ({ page })
 test('two being stopped at once: neither waits for the other, nor can be stopped twice', async ({ page }) => {
   mock.set('working')
   await open(page)
-  const held: string[] = []
+  const held: Route[] = []
   // The host goes on putting away what the first one left behind.
-  await page.route('**/stop', (route) => { held.push(new URL(route.request().url()).pathname.split('/').slice(-2)[0]!) })
+  await page.route('**/stop', (route) => { held.push(route) })
   const first = mock.state.sessions.find((each) => each.id === 's-xiaodi')!.commission.id
   const stop = page.getByTestId('composer-stop')
   await stop.click()
@@ -698,18 +703,17 @@ test('two being stopped at once: neither waits for the other, nor can be stopped
   await expect(stop).toBeEnabled()
   await stop.click()
   await expect(stop).toBeDisabled()
-  await inHand(page, first)
+  await expect.poll(() => held.map((route) => new URL(route.request().url()).pathname.split('/').at(-2))).toEqual([first, 'c-next'])
+  // The first one's reply is not the second one's.
+  await held[0]!.fulfill({ json: { status: 'cancelled' } })
+  await page.waitForTimeout(300)
   await expect(stop).toBeDisabled()
-  await expect.poll(() => held).toEqual([first, 'c-next'])
 })
 
 test('that it did not stop is said of what is in hand only: not beside a button that would stop the next thing', async ({ page }) => {
   mock.set('asking')
   await open(page)
-  await page.route('**/answer', async (route) => {
-    const reply = await route.fetch()
-    await route.fulfill({ response: reply, json: { ...await reply.json(), note_taken: false, stopped: false } })
-  })
+  await notStopped(page, { note_taken: false, stopped: false })
   await page.getByTestId('ask-more').click()
   await page.getByTestId('ask-note').fill('先别删')
   await page.locator('[data-answer="stop"]').click()
@@ -732,11 +736,73 @@ test('that it did not stop is said of what is in hand only: not beside a button 
   await expect.poll(() => held.length).toBe(2)
   await inHand(page, 'c-after')
   await held[1]!.abort()
-  // Seen where it belongs, so it was taken: and then not beside the other.
-  await inHand(page, 'c-next')
-  await expect(said).toContainText('没有回应')
-  await inHand(page, 'c-after')
+  // Time for the page to take it: what is not to be there cannot be waited for.
+  await page.waitForTimeout(300)
   await expect(said).toHaveCount(0)
+  await expect(stop).toBeEnabled()
+})
+
+test('stuck, and taken up again under the same name: what is known of stopping it the first time is not said of the second', async ({ page }) => {
+  mock.set('working')
+  await open(page)
+  const held: Route[] = []
+  await page.route('**/stop', (route) => { held.push(route) })
+  const said = page.locator('.session__draft.is-bad')
+  const stop = page.getByTestId('composer-stop')
+  await stop.click()
+  await expect.poll(() => held.length).toBe(1)
+  await held[0]!.abort()
+  await expect(said).toContainText('没有回应')
+  const { id } = mock.state.sessions.find((each) => each.id === 's-xiaodi')!.commission
+  // It did stop by itself: there is nothing left that goes on.
+  await inHand(page, id, 'blocked')
+  await expect(said).toHaveCount(0)
+  await inHand(page, id)
+  await expect(said).toHaveCount(0)
+  // Nor when that comes back only once it is taken up again: and that one can be stopped.
+  await stop.click()
+  await expect.poll(() => held.length).toBe(2)
+  await inHand(page, id, 'blocked')
+  await inHand(page, id)
+  await expect(stop).toBeEnabled()
+  await held[1]!.abort()
+  // Time for the page to take it: what is not to be there cannot be waited for.
+  await page.waitForTimeout(300)
+  await expect(said).toHaveCount(0)
+})
+
+test('that the next thing did not stop stays said when an answer to the one before arrives', async ({ page }) => {
+  mock.set('asking')
+  await open(page)
+  const answered: Route[] = []
+  await page.route('**/answer', (route) => { answered.push(route) })
+  await page.route('**/stop', (route) => route.abort())
+  await page.getByTestId('ask-main').click()
+  await expect.poll(() => answered.length).toBe(1)
+  await inHand(page, 'c-next')
+  await page.getByTestId('composer-stop').click()
+  const said = page.locator('.session__draft.is-bad')
+  await expect(said).toContainText('没有回应')
+  await answered[0]!.fulfill({ json: { success: true } })
+  await page.waitForTimeout(300)
+  await expect(said).toContainText('没有回应')
+})
+
+test('that it did not stop is said beside what was typed, when a question came meanwhile', async ({ page }) => {
+  mock.set('asking')
+  const { ask, commission } = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
+  await open(page)
+  await inHand(page, commission.id)
+  await field(page).fill('顺便把箱子')
+  const held: Route[] = []
+  await page.route('**/stop', (route) => { held.push(route) })
+  await page.getByTestId('composer-stop').click()
+  await expect.poll(() => held.length).toBe(1)
+  await inHand(page, commission.id, 'waiting_user', ask)
+  await expect(page.getByTestId('draft-kept')).toContainText('顺便把箱子')
+  await held[0]!.abort()
+  await expect(page.locator('.session__draft.is-bad')).toContainText('没有回应')
+  await expect(page.getByTestId('draft-kept')).toContainText('顺便把箱子')
 })
 
 test('a line after the last turn does not take its place: what can be done about it is still there', async ({ page }) => {
@@ -776,10 +842,8 @@ test('left before its end was on the screen, a conversation is not taken for rea
 test('refused and to be stopped: it says so when it did not stop, and can be stopped still', async ({ page }) => {
   mock.set('asking')
   await open(page)
-  // One that takes the answer and does not know the rest of it.
-  await page.route('**/answer', async (route) => {
-    await route.fulfill({ response: await route.fetch({ postData: JSON.stringify({ ...route.request().postDataJSON(), then_stop: undefined }) }) })
-  })
+  // One that does not know the rest of it.
+  await notStopped(page)
   await page.getByTestId('ask-more').click()
   await page.locator('[data-answer="stop"]').click()
   await expect(card(page)).toHaveCount(0)

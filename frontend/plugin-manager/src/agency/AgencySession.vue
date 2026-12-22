@@ -24,14 +24,14 @@
             </div>
             <!-- Kept while a question stands in its place: what was typed stays typed. -->
             <ComposerBox
-              v-show="!question && !elsewhere && !row.archived" ref="composer" v-model="draft" :name="row.name" :busy="busy" :abilities="abilities" :stopping="stopping.has(commission)"
+              v-show="!question && !elsewhere && !row.archived" ref="composer" v-model="draft" :name="row.name" :busy="busy" :abilities="abilities" :stopping="hold.stopping"
               @send="send" @stop="stop" @typed="typedAt = Date.now()"
             />
           </div>
+          <p v-if="wrong" class="session__draft is-bad" role="status">{{ wrong }}</p>
           <p v-if="(question || elsewhere) && draft.trim()" class="session__draft" data-testid="draft-kept"><NekoIcon :icon="iconEdit" :size="14" /><span>{{ t('composer.kept') }}<em>{{ t('composer.quoted', { text: draft.trim() }) }}</em></span></p>
-          <p v-else-if="wrong" class="session__draft is-bad" role="status">{{ wrong }}</p>
-          <UnderBar v-else-if="!question && !elsewhere" :row="row" :abilities="abilities" />
-          <div v-else class="session__under" />
+          <UnderBar v-else-if="!wrong && !question && !elsewhere" :row="row" :abilities="abilities" />
+          <div v-else-if="!wrong" class="session__under" />
         </div>
       </div>
     </div>
@@ -90,13 +90,17 @@ const commission = computed(() => row.value?.commission?.id ?? '')
 const draft = computed({ get: () => store.drafts[session] ?? '', set: (text) => { store.drafts[session] = text } })
 const aside = computed(() => (store.aside?.session === session ? store.aside : null))
 const said = ref('')
-/** The commissions that did not stop, and what is said of each: only while it is in hand, for the button beside it stops what is. */
-const unstopped = shallowReactive(new Map<string, string>())
-const wrong = computed(() => [said.value, unstopped.get(commission.value)].filter(Boolean).join(' '))
+const inHand = computed(() => (busy.value ? commission.value : ''))
+/**
+ * What is known of stopping what is in hand. Another one with each thing taken in hand, the same commission taken up again
+ * included: a reply that comes late goes where it was asked for, and says nothing of what the button stops by then.
+ */
+const hold = computed(() => shallowReactive({ commission: inHand.value, stopping: false, unstopped: '' }))
+const wrong = computed(() => [said.value, hold.value.unstopped].filter(Boolean).join(' '))
 /** Something else is done: what went wrong before that is over. */
-function letGo() {
+function letGo(of = hold.value) {
   said.value = ''
-  unstopped.clear()
+  of.unstopped = ''
 }
 
 // -- a question takes the place of the input -------------------------------------------------------
@@ -119,6 +123,7 @@ let clearing: ReturnType<typeof setTimeout> | null = null
 async function answer(what: GivenAnswer, andStop: boolean) {
   const ask = question.value
   const of = commission.value
+  const held = hold.value
   if (!ask) return
   const mine = ask.id ?? ''
   answering.value = mine
@@ -128,9 +133,9 @@ async function answer(what: GivenAnswer, andStop: boolean) {
     // To stop it as well is one thing with the answer: the host knows which run it was that asked.
     const done = await answerCommission(of, { ...answerBody(what, ask), ...(andStop && { then_stop: true }) })
     if (latest()) {
-      letGo()
+      letGo(held)
       if (done?.note_taken === false) said.value = tt('power.ask.noteLost')
-      if (andStop && !done?.stopped) unstopped.set(of, t('ask.notStopped'))
+      if (andStop && !done?.stopped) held.unstopped = t('ask.notStopped')
       given.value = mine
     }
   } catch (failure) {
@@ -184,20 +189,18 @@ async function back(id: number) {
 }
 
 // -- stop, and call back ---------------------------------------------------------------------------
-/** The commissions that are being stopped: none waits for another. */
-const stopping = shallowReactive(new Set<string>())
 async function stop() {
-  const of = commission.value
-  if (!of || stopping.has(of)) return
+  const held = hold.value
+  if (!held.commission || held.stopping) return
   letGo()
-  stopping.add(of)
+  held.stopping = true
   try {
-    await stopCommission(of)
+    await stopCommission(held.commission)
     if (!store.live) await store.loadSessions()
   } catch (failure) {
-    unstopped.set(of, describe(failure))
+    held.unstopped = describe(failure)
   } finally {
-    stopping.delete(of)
+    held.stopping = false
   }
 }
 const recalling = ref(false)
