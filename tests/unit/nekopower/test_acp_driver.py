@@ -687,6 +687,8 @@ async def test_both_limits_are_looked_at_before_a_message_is_sent(tmp_path: Path
     asked, budget = _budget([None, None])
     driver = agent(HostCallbacks(budget=budget))
     session = AcpSession(make_spec(tmp_path), asyncio.get_running_loop().create_future())
+    # One of the runtime's own: what it is let do is for it alone (``_past``).
+    driver.runtime._sessions[session.id] = session
     # A commission taken up with both used up.
     session.meter = WorkMeter(seconds_allowed=10, messages_allowed=3, seconds_step=10, messages_step=3, seconds=10, messages=3)
     assert await driver.runtime._admit(session)
@@ -713,6 +715,8 @@ async def test_what_is_queued_goes_into_the_turn_it_hands_over_in(tmp_path: Path
 
     driver = agent(HostCallbacks())
     session = AcpSession(make_spec(tmp_path), asyncio.get_running_loop().create_future())
+    # One of the runtime's own: what it is let do is for it alone (``_past``).
+    driver.runtime._sessions[session.id] = session
     # A run under way (it is the one that sends what is queued).
     session.run = asyncio.get_running_loop().create_future()
     session.queue.append("[From the host] The result of your earlier call of web_search ...")
@@ -1393,3 +1397,42 @@ async def test_a_process_another_took_the_place_of_ends_with_its_last_session(tm
             break
         await asyncio.sleep(0.05)
     assert old.connection.returncode is not None
+
+
+async def test_an_answer_that_comes_after_the_process_went_is_for_nobody(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 1)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    asked, answered = asyncio.Event(), asyncio.Event()
+    questions: list[int] = []
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["work"].get("standing"):
+            return {"allow": True}
+        questions.append(1)
+        if len(questions) == 1:
+            # The old session's question: answered (no more) only once it is gone and taken up anew.
+            asked.set()
+            await answered.wait()
+            return {"stop": True}
+        return {"allow": True}
+
+    driver = agent(HostCallbacks(budget=budget))
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    await driver.run("s1", "one", opening=True)
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", "two")
+    await asyncio.wait_for(asked.wait(), 10)
+    driver.runtime._sessions["s1"].process.connection.kill()
+    assert (await driver.events.wait_ended("s1", 5, start=position))["reason"] == "error"
+    # Taken up anew, and at work, when the old answer comes.
+    assert (await driver.started(spec))["resumed"] is True
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", "!sleep 1.5")
+    await asyncio.sleep(0.5)
+    answered.set()
+    # The old session's answer stops nothing of the new one, nor sets the old one going.
+    ended = await driver.events.wait_ended("s1", 10, start=position)
+    assert ended["reason"] == "completed"
+    await asyncio.sleep(0.5)
+    assert [row["text"] for row in driver.record("session/prompt")] == ["one", "!sleep 1.5"]

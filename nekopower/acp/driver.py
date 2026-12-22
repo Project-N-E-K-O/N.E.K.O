@@ -1241,6 +1241,10 @@ class AcpRuntime:
                 logger.warning("asking whether a %s commission may go on failed", self._name, exc_info=True)
                 reply = {}
             reply = reply if isinstance(reply, Mapping) else {}
+            if self._past(session):
+                # Its process went, or it was given up, while the user was asked: the answer
+                # is for nobody now (another session of the same id may be at work).
+                return False
             if session.aborting or session.closing is not None or (cut and session.stopped_upto >= asked_in):
                 # Stopped, or closed, while the user was asked: nothing more is sent.
                 return False
@@ -1343,6 +1347,9 @@ class AcpRuntime:
         except Exception:  # noqa: BLE001 - not known to be allowed: not sent
             logger.warning("asking about a %s commission's standing failed; it is not sent", self._name, exc_info=True)
             reply = None
+        if self._past(session):
+            # Its process went, or it was given up, meanwhile: the answer is for nobody now.
+            return False
         if session.aborting or session.closing is not None:
             # Stopped, or closed, while the host was asked: nothing comes of its answer, and the next send asks again.
             self._let_count_go(session)
@@ -1361,6 +1368,14 @@ class AcpRuntime:
         self._let_count_go(session)
         await self.abort(session.id)
         return False
+
+    def _past(self, session: AcpSession) -> bool:
+        """Whether a session is no longer this runtime's to act for: its process went, or it was forgotten.
+
+        Anything done for it by id from then on would be done to the session of
+        that id now, which may be another one (taken up meanwhile).
+        """
+        return session.gone or self._sessions.get(session.id) is not session
 
     @staticmethod
     def _let_count_go(session: AcpSession) -> None:
@@ -1686,6 +1701,9 @@ class AcpRuntime:
         going again only by what the host sends it. Without one it belongs to
         the turn being let in now (the word to go on, or to hand over).
         """
+        if self._past(session):
+            logger.info("%s session %s is over: what the driver would send of itself is not sent", self._name, session.id)
+            return
         if what and session.winding_up and not any(getattr(text, "last", False) for text in session.queue):
             # It handed over, or is at it: what comes of a call late goes to nobody now.
             self._not_sent(session, what)
