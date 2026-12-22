@@ -370,6 +370,7 @@ function isModelManagerSaveContextCurrent(context, currentState = {}) {
 // 仅当本页确实保存过配置时，才触发主界面重载（避免退出就把主界面模型/位置”复位”）
 Object.assign(window, {
     _modelManagerHasSaved: false,
+    _modelManagerReloadCharacterName: '',
     _modelManagerCharacterName: new URLSearchParams(window.location.search).get('lanlan_name') || '',
     _modelManagerModelChangedSinceSave: false,
     _modelManagerLoadedFallbackModel: false,

@@ -2523,8 +2523,9 @@ Live2DManager.prototype.setupDragAndDrop = function (model) {
             const { point, confirmedFullscreen } = await resolveLive2DPeekDragPoint(crop, sample.local, releasing);
             if (!releasing) crop.sampling = false;
             if (!isCurrent()) return null;
-            if (isCurtainBlockingDrag()) {
-                if (!releasing) galDragBlocked = true;
+            // 松手时已确认本次拖动未被幕布拦截，之后升起的幕布不应取消结算。
+            if (!releasing && isCurtainBlockingDrag()) {
+                galDragBlocked = true;
                 return null;
             }
             if (releasing) {

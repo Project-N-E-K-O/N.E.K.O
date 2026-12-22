@@ -1451,15 +1451,17 @@ function installModelSaveHandler(context) {
     const getRole = source.indexOf('async function getCharacterName(');
     const binding = source.indexOf('async function saveModelToCharacter(');
     const handler = source.indexOf('let savingInProgress = false;');
+    const exit = source.indexOf('async function prepareModelManagerExit(');
     context.userModelSelectionGeneration = context.modelDisplaySwitchGeneration = 0;
     vm.runInNewContext(bridge.slice(resolveRole, bridge.indexOf('\n}', resolveRole) + 2)
         + '\n' + bridge.slice(snapshot, bridge.indexOf('\n}', check) + 2)
         + '\n' + source.slice(getRole, source.indexOf('\n    }', getRole) + 6)
         + '\n' + source.slice(binding, source.indexOf('\n    }', binding) + 6)
-        + '\n' + source.slice(handler, source.indexOf('\n    });', handler) + 8), context);
+        + '\n' + source.slice(handler, source.indexOf('\n    });', handler) + 8)
+        + '\n' + source.slice(exit, source.indexOf('\n    }', exit) + 6), context);
 }
 
-for (const switchAt of ['position', 'character', 'other window changes role', 'never',
+for (const switchAt of ['position', 'character', 'restore', 'failed position', 'other window changes role', 'never',
     'role changed before click', 'named URL', 'lookup failed', 'empty role', 'stalled role body',
     'settings during PUT', 'VRM during PUT', 'MMD during PUT']) {
     test(`manual Live2D save binds only its original preview (switch at ${switchAt})`, async () => {
@@ -1467,6 +1469,8 @@ for (const switchAt of ['position', 'character', 'other window changes role', 'n
         const missingRole = ['lookup failed', 'empty role', 'stalled role body'].includes(switchAt);
         const changedDuringPut = switchAt.endsWith('during PUT');
         const cached = missingRole || ['role changed before click', 'named URL'].includes(switchAt);
+        const switched = ['position', 'character', 'restore', 'failed position'].includes(switchAt);
+        const positionSaved = switchAt !== 'failed position';
         let role = cached ? 'another' : 'original';
         let lookups = 0;
         let remembered, restoredFor;
@@ -1487,14 +1491,14 @@ for (const switchAt of ['position', 'character', 'other window changes role', 'n
             window: {
                 location: { search: switchAt === 'named URL' ? '?lanlan_name=original' : '' },
                 _modelManagerCharacterName: cached ? 'original' : '',
-                _modelManagerParameterEditedSinceSave: true,
+                _modelManagerParameterEditedSinceSave: switchAt !== 'restore',
                 live2dManager: {
                     _lastLoadedModelPath: preview('A'),
                     async saveUserPreferences(path) {
                         positions.push(path);
-                        if (switchAt === 'position') changePreview();
+                        if (switchAt === 'position' || !positionSaved) changePreview();
                         if (switchAt === 'other window changes role') role = 'another';
-                        return true;
+                        return positionSaved;
                     }
                 }
             },
@@ -1504,7 +1508,11 @@ for (const switchAt of ['position', 'character', 'other window changes role', 'n
             live2dModelLoadGeneration: 1, live2dPreviewStillCurrent: gen => context.live2dModelLoadGeneration === gen,
             live2DPreferencePath: info => info.path,
             rememberModelManagerCharacterNameFallback(name) { remembered = name; },
-            async restorePendingParameterEditorSaveState() { restoredFor = remembered; return true; },
+            async restorePendingParameterEditorSaveState() {
+                restoredFor = remembered;
+                if (switchAt === 'restore') changePreview();
+                return true;
+            },
             RequestHelper: { async fetchJson(url, init) {
                 if (url === '/api/config/page_config') {
                     lookups++;
@@ -1520,7 +1528,7 @@ for (const switchAt of ['position', 'character', 'other window changes role', 'n
                 }
                 return { success: true };
             } },
-            createModelSaveResult: (status, message) => ({ status, message }),
+            createModelSaveResult: (status, message, details) => ({ status, message, details }),
             t: key => key, showStatus() {}, showModelManagerToast(key) { messages.push(key); },
             notifyModelManagerCardSaved(name) { notifications.push(name); },
             clearPendingParameterEditorSaveState() { cleared = true; },
@@ -1546,27 +1554,48 @@ for (const switchAt of ['position', 'character', 'other window changes role', 'n
         if (switchAt === 'stalled role body') {
             await new Promise(resolve => setImmediate(resolve));
             assert.deepEqual(positions, [preview('A')]);
+            assert.equal(context.window._modelManagerHasSaved, true);
             assert.equal(deadline?.ms, 10000);
             deadline.fn();
         }
         await saving;
-        const saved = !missingRole && !['position', 'character'].includes(switchAt);
+        const saved = !missingRole && !switched;
         const target = switchAt === 'role changed before click' ? 'another' : 'original';
         assert.deepEqual(writes, saved ? [[`/api/characters/catgirl/l2d/${target}`, preview('A')]] : []);
         assert.equal(lookups, switchAt === 'named URL' ? 0 : 1);
+        assert.equal(Boolean(context.window._modelManagerHasSaved), positionSaved);
         if (saved) {
+            assert.deepEqual(notifications, [target]);
             assert.equal(context.window._modelManagerCharacterName, target);
             assert.equal(remembered, target);
             assert.equal(await context.resolveModelManagerCharacterName(), target);
         }
         if (switchAt === 'role changed before click') assert.equal(restoredFor, target);
-        if (missingRole) {
+        if (missingRole || switched) {
             assert.deepEqual(positions, [preview('A')]);
-            assert.equal(messages.at(-1), 'live2d.positionSavedModelFailed');
+            assert.equal(messages.at(-1), positionSaved ? 'live2d.positionSavedModelFailed' : 'live2d.saveFailedGeneral');
             assert.deepEqual(notifications, []);
+        }
+        if (missingRole) {
             assert.equal(context.window._modelManagerCharacterName, 'original');
             assert.equal(remembered, undefined);
         }
+        const reloads = [];
+        Object.assign(context, {
+            isFullscreen: () => false, isModelManagerPopupWindow: () => true,
+            notifyCardMakerFallbackOwnerClosing() {}, isModelManagerSettingsWaiting: () => false,
+            sendMessageToMainPage(type, data) { reloads.push([type, data.lanlan_name]); },
+            getCharacterName: async () => 'retried'
+        });
+        let unload;
+        context.window.opener = {};
+        context.window.addEventListener = (_, listener) => { unload = listener; };
+        vm.runInNewContext(fs.readFileSync(path.join(projectRoot, 'static/js/model_manager/window-lifecycle.js'), 'utf8'), context);
+        unload();
+        assert.deepEqual(reloads, positionSaved && !missingRole ? [['reload_model', target]] : []);
+        reloads.length = 0;
+        await context.prepareModelManagerExit();
+        assert.deepEqual(reloads, positionSaved ? [['reload_model', missingRole ? 'retried' : target]] : []);
         assert.equal(cleared, saved && !changedDuringPut);
         assert.equal(offered, saved && !changedDuringPut);
         assert.equal(Boolean(context.window._savedModelSnapshot), saved && !changedDuringPut);
@@ -1575,7 +1604,8 @@ for (const switchAt of ['position', 'character', 'other window changes role', 'n
 }
 
 for (const kind of ['vrm', 'mmd']) {
-    const stages = ['never', 'role', 'PUT', 'reselect', 'programmatic', 'edit after send', 'edit before send', 'edit back'];
+    const stages = ['never', 'role', 'PUT', 'reselect', 'programmatic', 'edit after send', 'edit before send', 'edit back',
+        'settings rejected', 'empty response'];
     if (kind === 'mmd') stages.push('settings load');
     for (const stage of stages) {
         test(`manual ${kind} save only reads settings for its own preview (switch at ${stage})`, async () => {
@@ -1613,6 +1643,8 @@ for (const kind of ['vrm', 'mmd']) {
                         context.window.hasUnsavedChanges = true;
                     }
                     if (writes.length === 2) {
+                        if (stage === 'settings rejected') return { success: false };
+                        if (stage === 'empty response') return null;
                         const lighting = JSON.parse(init.body).lighting;
                         submitted = lighting.ambient ?? lighting.ambientIntensity;
                         if (stage === 'edit after send' || stage === 'edit back') {
@@ -1633,10 +1665,13 @@ for (const kind of ['vrm', 'mmd']) {
             installModelSaveHandler(context);
             await save();
             const expected = stage === 'role' ? [] : ['/api/characters/catgirl/l2d/original'];
-            const sent = stage === 'never' || stage.startsWith('edit ');
-            if (sent) expected.push('/api/characters/catgirl/original/' + (kind === 'vrm' ? 'lighting' : 'mmd_settings'));
+            const success = stage === 'never' || stage.startsWith('edit ');
+            const failed = stage === 'settings rejected' || stage === 'empty response';
+            if (success || failed) expected.push('/api/characters/catgirl/original/' + (kind === 'vrm' ? 'lighting' : 'mmd_settings'));
             assert.deepEqual(writes, expected);
-            if (sent) {
+            assert.equal(context.window._modelManagerReloadCharacterName, stage === 'role' ? undefined : 'original');
+            if (success) {
+                assert.equal(result.details.settingsSkipped, false);
                 assert.equal(messages.at(-1)[1], 'success');
                 assert.equal(submitted, ['edit before send', 'edit back'].includes(stage) ? 2 : 1);
                 const dirty = String(submitted) !== slider.value;
@@ -1649,12 +1684,14 @@ for (const kind of ['vrm', 'mmd']) {
             } else {
                 assert.equal(result.status, 'partial');
                 assert.equal(result.details.modelSaved, true);
-                assert.equal(result.details.settingsSkipped, true);
-                assert.deepEqual(messages.at(-1), [
-                    kind === 'vrm' ? 'live2d.modelSavedLightingFailed' : 'live2d.modelSavedMmdSettingsFailed', 'warning'
-                ]);
+                assert.equal(result.details.settingsSkipped, !failed);
+                assert.equal(result.details.lightingFailed, failed && kind === 'vrm');
+                assert.equal(result.details.mmdSettingsFailed, failed && kind === 'mmd');
+                const failure = kind === 'vrm' ? 'live2d.modelSavedLightingFailed' : 'live2d.modelSavedMmdSettingsFailed';
+                assert.deepEqual(messages.at(-1), [failed ? failure : 'live2d.modelSavedSettingsSkipped', 'warning']);
+                assert.equal(cleared, false);
             }
-            assert.equal(Boolean(context.window._savedModelSnapshot), sent);
+            assert.equal(Boolean(context.window._savedModelSnapshot), success);
         });
     }
 }
@@ -1910,6 +1947,51 @@ test('display fallback ignores unsettled coordinates and a display switch in pro
     manager._pendingDisplaySwitch = false;
     assert.deepEqual({ ...manager._getSettledLive2DDisplay() }, { screenX: -1000, screenY: 0 });
 });
+
+for (const takeover of ['none', 'drag', 'wheel', 'model']) {
+    test(`reset during a screen move respects the final window origin and any newer input: ${takeover}`, async () => {
+        const first = { id: 'a', bounds: { x: 0, y: 0, width: 1000, height: 800 } };
+        const second = { id: 'b', bounds: { x: 1000, y: 0, width: 1000, height: 800 } };
+        const currentDisplay = { ...first };
+        const desktop = createHarness({ currentDisplay });
+        const writes = [];
+        const { manager } = createPositionSaveHarness(async (_, request) => {
+            writes.push(JSON.parse(request.body));
+            return { json: async () => ({ success: true }) };
+        });
+        const model = manager.currentModel;
+        const screen = desktop.window.electronScreen;
+        manager._getSettledLive2DDisplay = desktop.Live2DManager.prototype._getSettledLive2DDisplay;
+        manager.getModelDrawableScreenRects = desktop.Live2DManager.prototype.getModelDrawableScreenRects;
+        manager._live2DDragGeneration = 1;
+        screen.getAllDisplays = async () => [first, second];
+        let finish;
+        screen.moveWindowToDisplay = () => new Promise(resolve => { finish = resolve; });
+        const switching = desktop.Live2DManager.prototype._checkAndSwitchDisplay.call(manager, model, {
+            releaseScreenPoint: { x: 1100, y: 150 },
+            isCurrentSettlement: () => manager.currentModel === model && manager._live2DDragGeneration === 1
+        });
+        await new Promise(resolve => setImmediate(resolve));
+        const reset = manager.resetModelPosition();
+        if (takeover === 'drag') manager._live2DDragGeneration++;
+        if (takeover === 'wheel') manager._live2DWheelZoomGeneration = 1;
+        if (takeover === 'model') manager.currentModel = createModel({ x: 230 });
+        Object.assign(currentDisplay, second, { screenX: 1000, screenY: 0 });
+        finish({ success: true, windowBounds: second.bounds });
+        await new Promise(resolve => setImmediate(resolve));
+        if (desktop.rafQueue.length) flushNextFrame(desktop, 16);
+        await Promise.all([switching, reset]);
+        if (takeover === 'none') {
+            assert.deepEqual([model.x, model.y], [500, 400]);
+            assert.equal(writes.length, 1);
+            assert.deepEqual(writes[0].position, { x: 500, y: 400 });
+            assert.deepEqual(writes[0].display, { screenX: 1000, screenY: 0 });
+        } else {
+            assert.deepEqual(writes, []);
+            assert.equal(manager.currentModel.x, takeover === 'model' ? 230 : 556);
+        }
+    });
+}
 
 for (const scenario of ['exit', 'failed lookup', 'reset']) {
     test(`a cross-display layout keeps its confirmed display origin during a pending lookup: ${scenario}`, async () => {
@@ -2219,6 +2301,17 @@ test('peek drag coalesces cursor reads and ignores an outstanding sample after c
     assert.equal(pending.length, 1);
     assert.deepEqual([model.x, model.y], [1587, 437]);
     assert.deepEqual(settlements, []);
+});
+
+test('a curtain raised after pointerup preserves the pending peek release', async () => {
+    const { window, send, settlements, bodyClasses } = startPowerSavePeekDrag();
+    let finish;
+    window.electronScreen = { getCursorPoint: () => new Promise(resolve => { finish = resolve; }) };
+    send('pointerup', 130, 350);
+    bodyClasses.add('neko-gal-curtain-on');
+    finish({ screenX: 1598, screenY: 464 });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(settlements, [[1577, 443, 1598, 464]]);
 });
 
 for (const hideBeforeReply of [false, true]) {

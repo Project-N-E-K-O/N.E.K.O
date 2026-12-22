@@ -2106,10 +2106,11 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
 
             let lightingResult = null;
+            let settingsSkipped = (saveLighting || saveMmdSettings) && !isCurrentPreview();
 
             // 4. 如果是 VRM/Live3D 模式且当前子类型为 VRM，单独保存光照设置
             // PUT 返回时预览可能已切换，不能让旧请求保存新预览的设置。
-            if (saveLighting && isCurrentPreview()) {
+            if (saveLighting && !settingsSkipped) {
                 const fillSlider = document.getElementById('fill-light-slider');
                 const rimSlider = document.getElementById('rim-light-slider');
                 const topSlider = document.getElementById('top-light-slider');
@@ -2158,12 +2159,13 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             // 5. 如果是 MMD 模式，保存MMD专属设置
             let mmdSettingsResult = null;
-            if (saveMmdSettings && isCurrentPreview()) {
+            if (saveMmdSettings && !settingsSkipped) {
                 try {
                     if (_mmdSettingsLoadPromise) {
                         await _mmdSettingsLoadPromise;
+                        settingsSkipped = !isCurrentPreview();
                     }
-                    if (isCurrentPreview()) {
+                    if (!settingsSkipped) {
                         const collected = collectMmdSettings();
                         const existing = JSON.parse(localStorage.getItem('mmdSettings') || '{}');
                         if (collected.lighting) existing.lighting = collected.lighting;
@@ -2191,11 +2193,12 @@ document.addEventListener('DOMContentLoaded', async () => {
                 : modelName;
             let saveMessage;
             // 预览切换后跳过的附加设置也未保存，模型绑定成功只能算部分成功。
-            const lightingFailed = saveLighting && !lightingResult?.success;
-            const mmdSettingsFailed = saveMmdSettings && !mmdSettingsResult?.success;
+            const lightingFailed = saveLighting && !settingsSkipped && !lightingResult?.success;
+            const mmdSettingsFailed = saveMmdSettings && !settingsSkipped && !mmdSettingsResult?.success;
+            const partial = settingsSkipped || lightingFailed || mmdSettingsFailed;
 
-            if (lightingFailed && mmdSettingsFailed) {
-                saveMessage = t('live2d.modelSavedLightingFailed', `已保存模型设置，光照和MMD设置保存失败`, { name: modelDisplayName });
+            if (settingsSkipped) {
+                saveMessage = t('live2d.modelSavedSettingsSkipped', '模型已保存。预览已切换，附加设置未保存。');
             } else if (mmdSettingsFailed) {
                 saveMessage = t('live2d.modelSavedMmdSettingsFailed', `已保存模型设置，MMD设置保存失败`, { name: modelDisplayName });
             } else if (lightingFailed) {
@@ -2205,14 +2208,15 @@ document.addEventListener('DOMContentLoaded', async () => {
             } else {
                 saveMessage = t('live2d.modelSettingsSaved', `已保存模型设置`, { name: modelDisplayName });
             }
-            showStatus(saveMessage, mmdSettingsFailed || lightingFailed ? 3000 : 2000);
+            showStatus(saveMessage, partial ? 3000 : 2000);
             return createModelSaveResult(
-                mmdSettingsFailed || lightingFailed ? 'partial' : 'ok',
+                partial ? 'partial' : 'ok',
                 saveMessage,
                 {
+                    characterName,
                     lightingFailed,
                     mmdSettingsFailed,
-                    settingsSkipped: (saveLighting && !lightingResult) || (saveMmdSettings && !mmdSettingsResult),
+                    settingsSkipped,
                     submittedSettings,
                     modelSaved: true,
                     lightingError: lightingResult && lightingResult.error,
@@ -6653,14 +6657,17 @@ document.addEventListener('DOMContentLoaded', async () => {
                 const path = live2DPreferencePath(previewInfo);
                 const position = { x: live2dModel.x, y: live2dModel.y };
                 const scale = { x: live2dModel.scale.x, y: live2dModel.scale.y };
-                const [characterName, saved] = await Promise.all([
-                    getCharacterName(),
-                    window.live2dManager.saveUserPreferences(path, position, scale)
-                ]);
-                if (!isCurrentPreview()) return;
-                positionSuccess = saved;
+                const characterLookup = getCharacterName();
+                positionSuccess = await window.live2dManager.saveUserPreferences(path, position, scale);
+                // 位置按模型路径独立落盘。角色未确认时退出要重新查询，不能沿用旧角色。
+                if (positionSuccess) {
+                    window._modelManagerHasSaved = true;
+                    window._modelManagerReloadCharacterName = '';
+                }
+                const characterName = await characterLookup;
+                if (positionSuccess && characterName?.trim()) window._modelManagerReloadCharacterName = characterName;
                 // 缺少角色时保留空目标，不能用旧缓存绑定或通知。
-                if (characterName?.trim()) {
+                if (isCurrentPreview() && characterName?.trim()) {
                     if (window._modelManagerCharacterName && window._modelManagerCharacterName !== characterName) {
                         window._modelManagerParameterEditedSinceSave = false;
                         window._modelManagerParameterSaveNoticeShown = false;
@@ -6671,9 +6678,19 @@ document.addEventListener('DOMContentLoaded', async () => {
                 saveTarget.characterName = characterName;
             }
             const hasCharacterTarget = previewType !== 'live2d' || Boolean(saveTarget.characterName?.trim());
-            const parameterEditedSinceSave = hasCharacterTarget && (window._modelManagerParameterEditedSinceSave === true
-                || await restorePendingParameterEditorSaveState(savePositionBtn, { currentModelInfo }));
-            if (!isCurrentPreview()) return;
+            const parameterEditedSinceSave = isCurrentPreview() && hasCharacterTarget
+                && (window._modelManagerParameterEditedSinceSave === true
+                    || await restorePendingParameterEditorSaveState(savePositionBtn, { currentModelInfo }));
+            if (!isCurrentPreview()) {
+                if (previewType === 'live2d') {
+                    const message = positionSuccess
+                        ? t('live2d.positionSavedModelFailed', '位置保存成功，模型设置保存失败!')
+                        : t('live2d.saveFailedGeneral', '保存失败!');
+                    showStatus(message, 2000);
+                    showModelManagerToast(message, 3200, positionSuccess ? 'warning' : 'error');
+                }
+                return;
+            }
             // Live3D模式下，即使模型未加载，只要有选择的模型就可以保存
             if (currentModelType === 'live3d') {
                 const selectedModelPath = vrmModelSelect ? vrmModelSelect.value : null;
@@ -6730,9 +6747,12 @@ document.addEventListener('DOMContentLoaded', async () => {
             const modelPartialAndPositionFailedMessage = `${partialMessage}；${positionSaveFailedSuffix}`;
             const modelSavedAtLeastPartially = modelStatus === 'ok' || modelStatus === 'partial';
 
-            if (hasCharacterTarget && (positionSuccess || modelSavedAtLeastPartially)) {
+            if (modelSavedAtLeastPartially) {
                 window._modelManagerHasSaved = true;
-                notifyModelManagerCardSaved(saveContext.characterName);
+                window._modelManagerReloadCharacterName = modelSaveResult.details.characterName;
+            }
+            if (hasCharacterTarget && (positionSuccess || modelSavedAtLeastPartially)) {
+                notifyModelManagerCardSaved(window._modelManagerReloadCharacterName);
             }
 
             if (modelStatus === 'ok' && modelSaveResult.details?.submittedSettings) {
@@ -6989,20 +7009,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         // 如果是弹出窗口：只有在本页确实保存过设置时才刷新主界面模型
         // 否则不触发重载，避免“退出即复位/回默认模型”
         if (isModelManagerPopupWindow() && window._modelManagerHasSaved) {
-            // 发送前确保 lanlan_name 已解析并缓存，避免主界面按角色过滤时因空值丢弃消息
-            if (!window._modelManagerCharacterName || window._modelManagerCharacterName.trim() === '') {
-                try {
-                    const resolvedCharacterName = await getCharacterName();
-                    if (resolvedCharacterName && resolvedCharacterName.trim() !== '') {
-                        window._modelManagerCharacterName = resolvedCharacterName;
-                    }
-                } catch (e) {
-                    console.warn('[模型管理] 获取 lanlan_name 失败，跳过缓存:', e);
-                }
+            if (!window._modelManagerReloadCharacterName?.trim()) {
+                window._modelManagerReloadCharacterName = await getCharacterName();
             }
 
-            if (window._modelManagerCharacterName && window._modelManagerCharacterName.trim() !== '') {
-                sendMessageToMainPage('reload_model', { lanlan_name: window._modelManagerCharacterName || '' });
+            if (window._modelManagerReloadCharacterName?.trim()) {
+                sendMessageToMainPage('reload_model', { lanlan_name: window._modelManagerReloadCharacterName });
             } else {
                 console.warn('[模型管理] lanlan_name 为空，跳过 reload_model 通知以避免主界面过滤失败');
             }

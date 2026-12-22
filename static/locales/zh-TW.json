@@ -2522,6 +2522,7 @@
         "modelSavedLightingAndMmdFailed": "已儲存模型設定，光照和 MMD 設定儲存失敗",
         "modelSavedLightingFailed": "已儲存模型設定，光照設定儲存失敗",
         "modelSavedMmdSettingsFailed": "已儲存模型設定，MMD 設定儲存失敗",
+        "modelSavedSettingsSkipped": "模型已儲存。預覽已切換，附加設定未儲存。",
         "partialSaveWarning": "已儲存模型設定，但部分設定儲存失敗",
         "modelSettingsSavedWithLighting": "已儲存模型和光照設定",
         "vrmModuleTimeout": "VRM 模組載入逾時，請重新整理頁面後再試",

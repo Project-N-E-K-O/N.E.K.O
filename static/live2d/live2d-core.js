@@ -5689,6 +5689,17 @@ class Live2DManager {
         }
 
         try {
+            // 换屏回执会按窗口原点差平移模型，等它完成后再用目标窗口计算复位位置。
+            // 等待期间的下一次拖动、缩放或模型切换优先于这次复位。
+            if (this._live2DDisplaySwitchIdlePromise) {
+                const model = this.currentModel;
+                const dragGeneration = this._live2DDragGeneration;
+                const wheelGeneration = this._live2DWheelZoomGeneration;
+                await this._live2DDisplaySwitchIdlePromise;
+                if (this.currentModel !== model || model.destroyed || !this.pixi_app ||
+                    this._live2DDragGeneration !== dragGeneration ||
+                    this._live2DWheelZoomGeneration !== wheelGeneration) return;
+            }
             let resetViewport = null;
             if (isMobileWidth()) {
                 this.currentModel.anchor.set(0.5, 0.1);
