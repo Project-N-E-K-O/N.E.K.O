@@ -7940,7 +7940,11 @@ def test_archive_publish_failure_after_written_reports_written_status(
 
 
 def test_archive_retry_does_not_publish_a_staged_revision_it_cannot_order(tmp_path, monkeypatch):
-    """A written receipt whose watermark was damaged must not publish an unorderable staged version."""
+    """A written receipt whose version fields are both damaged must answer the client's own version.
+
+    The retry sends the revision the page already holds: with nothing readable on the receipt it
+    still gets idempotent success and a pending flag, and the unorderable staged copy is kept.
+    """
 
     store = NumericV2ArchiveStore(tmp_path / "theater")
     original_commit = NumericV2ArchiveStore.commit_staged_public_archive
@@ -7978,7 +7982,7 @@ def test_archive_retry_does_not_publish_a_staged_revision_it_cannot_order(tmp_pa
         fail_commit["value"] = False
         retried = client.post(
             "/api/theater-numeric/session/archive",
-            json={**payload, "revision": "?"},
+            json=payload,
         )
 
     assert retried.status_code == 200, retried.text

@@ -2785,19 +2785,27 @@ async def _validated_receipt(
     # The client holds the version the receipt was written for. Order it the way publication
     # does: a readable range is authoritative, and ``revision`` is the fallback for receipts that
     # never carried one, so a damaged sibling field does not reject an honest retry.
-    through_revision = receipt.get("archive_through_revision")
-    if isinstance(through_revision, int) and not isinstance(through_revision, bool):
-        expected_revision = through_revision
-    else:
-        # An unreadable range proves nothing about the order, so the version field is the only
-        # value the client can legitimately hold.
-        expected_revision = receipt.get("revision")
+    expected_revision = None
+    for key in ("archive_through_revision", "revision"):
+        value = receipt.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            expected_revision = value
+            break
     for field, value in (
         ("story_id", str(payload.get("story_id") or "").strip()),
         ("session_id", str(payload.get("session_id") or "").strip()),
     ):
         if receipt.get(field) != value:
             raise NumericV2ArchiveError("numeric_end_receipt_mismatch")
+    if expected_revision is None:
+        # Nothing on the receipt can read the version, so no client value can be compared against
+        # it. A written receipt only answers "already written" and reports whether its staged copy
+        # is still unpublished; rejecting the honest retry here would leave that copy pending
+        # forever. Pending receipts still need a version to publish or skip at, so they keep the
+        # mismatch.
+        if receipt.get("status") != "written":
+            raise NumericV2ArchiveError("numeric_end_receipt_mismatch")
+        return receipt
     if payload.get("revision") != expected_revision:
         raise NumericV2ArchiveError("numeric_end_receipt_mismatch")
     return receipt
