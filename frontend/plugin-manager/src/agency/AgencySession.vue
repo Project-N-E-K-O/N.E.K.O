@@ -155,7 +155,8 @@ async function answer(what: GivenAnswer, andStop: boolean) {
   }
   if (!store.live) void store.loadSessions()
 }
-watch(question, (now, before) => {
+watch([question, commission], ([now, by], [before, was]) => {
+  if (now === before) return
   const glide = shell.value && glideOf(shell.value)
   if (now && !before) quiet.value = Date.now() - typedAt.value < TYPED_LATELY_MS ? DEAF_MS : 0
   // Gone without an answer from here: from another window, from the small window on the main page, or by her.
@@ -163,10 +164,13 @@ watch(question, (now, before) => {
     const settled = store.settled.get(session)
     const same = settled?.question_id === before.id ? settled : null
     const choice = same?.choice ?? ''
+    // Put down as stopped, or something else in hand by now: it may have gone with the work, and only the host can say that it was answered.
+    const went = by !== was || row.value?.commission?.status === 'cancelled'
     elsewhere.value = same?.state === 'withdrawn' ? t('ask.withdrawn')
-      : choice && has(`ask.choices.${choice}`) ? t('ask.elsewhereWith', { choice: t(`ask.choices.${choice}`) }) : t('ask.elsewhere')
+      : choice && has(`ask.choices.${choice}`) ? t('ask.elsewhereWith', { choice: t(`ask.choices.${choice}`) })
+        : same || !went ? t('ask.elsewhere') : ''
     if (clearing) clearTimeout(clearing)
-    clearing = setTimeout(() => {
+    clearing = elsewhere.value === '' ? null : setTimeout(() => {
       const from = shell.value && glideOf(shell.value)
       elsewhere.value = ''
       void grow(from)

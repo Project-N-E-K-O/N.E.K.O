@@ -1,5 +1,5 @@
 <template>
-  <!-- In the place of the input: what it asks, whole, and the ways to answer. It cannot be put away, only answered or left. -->
+  <!-- In the place of the input: what it asks, whole, and the ways to answer. It cannot be put away, only answered, left, or stopped with the work. -->
   <section
     ref="card" class="ask nk-shell-enter" tabindex="-1" :aria-label="title" :data-shape="look" data-testid="ask-card"
     @keydown="onKey"
@@ -113,7 +113,8 @@ const going = shallowReactive(new Set<string>())
 const mine = () => props.ask.id ?? ''
 const busy = computed(() => (props.stopping || going.has(mine()) ? 'answer' : ''))
 const error = ref('')
-const form = useAskForm({ ask: () => props.ask, busy: () => busy.value, place: () => props.commission, answer: (given) => void give(given), atOnce: false })
+// The place is the conversation's, whatever asks there: a second press on the cross is not to stop the next thing in hand, unseen.
+const form = useAskForm({ ask: () => props.ask, busy: () => busy.value, place: () => props.row.id, answer: (given) => void give(given), atOnce: false })
 const {
   reply, held, planOpen, planText, planBlocked, isPlanOptionBlocked, questionText, lines, whole, settingChange, isSelfSetting, permissionOptions,
   facts, warning, fromHost, topic, hint, shape, questions, isPicked, pick, mayChoose, confirm,
