@@ -422,6 +422,12 @@ class NumericV2ArchiveStore:
         # staged body. A version this receipt never confirmed must not be credited as saved, and a
         # version field that cannot be ordered against the receipt proves nothing either. Pre-upgrade
         # receipts carry no orderable number and keep relying on the identity checks above.
+        #
+        # A copy *below* the confirmed revision is as unusable as one above it: publishing it would
+        # credit the receipt's whole range while the archive holds only a prefix of the dialogue, and
+        # a restart that publishes the pointer receipt skips the backfill that would have rebuilt the
+        # missing tail from the Session snapshot. Refusing keeps the copy for quarantine (restart
+        # treats it as unverifiable and backfills at the confirmed revision) instead.
         through_revision = receipt.get("archive_through_revision", receipt.get("revision"))
         if not isinstance(through_revision, int) or isinstance(through_revision, bool):
             return True
@@ -429,7 +435,7 @@ class NumericV2ArchiveStore:
         return bool(
             isinstance(staged_revision, int)
             and not isinstance(staged_revision, bool)
-            and 0 <= staged_revision <= through_revision
+            and staged_revision == through_revision
         )
 
     @staticmethod
@@ -476,6 +482,24 @@ class NumericV2ArchiveStore:
             and not isinstance(revision, bool)
             and revision >= 0
         )
+
+    @staticmethod
+    def _unorderable_confirmed_revision(receipt: Mapping[str, Any]) -> bool:
+        """Whether a receipt carries a confirmation watermark no ordering step can compare.
+
+        Pre-upgrade receipts record neither field and stay permissive. A present value has to be a
+        non-negative integer: a string or boolean proves nothing about which version this receipt
+        confirmed, and ``_receipt_matches_staged`` has to stay permissive for the legacy shape, so
+        publishing under such a receipt would credit a version it never reached.
+        """
+
+        for key in ("revision", "archive_through_revision"):
+            if key not in receipt:
+                continue
+            value = receipt.get(key)
+            if not (isinstance(value, int) and not isinstance(value, bool) and value >= 0):
+                return True
+        return False
 
     @staticmethod
     def _valid_public_archive_payload(payload: Mapping[str, Any] | None) -> bool:
@@ -1449,6 +1473,13 @@ class NumericV2ArchiveStore:
             # archive: the branches below would treat it as a fresh or same version, overwriting a
             # readable copy or writing the bogus number as ``confirmed_revision``. Keep the staged
             # copy for a manual repair, exactly like an unusable body.
+            return _CommitResult(0, status="not_pointed")
+        if self._unorderable_confirmed_revision(receipt):
+            # A receipt whose watermark cannot be ordered cannot authorize any staged version:
+            # ``_receipt_matches_staged`` stays permissive for pre-upgrade receipts, so a damaged
+            # receipt paired with a staged copy reaching past the recorded performance (for example
+            # revision 999 in a three-turn Session) would publish that number as the confirmed
+            # revision. Keep the staged copy for a manual repair, exactly like an unusable body.
             return _CommitResult(0, status="not_pointed")
         if self._staged_revision_beyond_session(archive, session_revision):
             # ``_receipt_matches_staged`` only caps a copy whose receipt still carries an orderable

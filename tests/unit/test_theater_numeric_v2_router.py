@@ -7939,6 +7939,174 @@ def test_archive_publish_failure_after_written_reports_written_status(
     assert body["archive_public_pending"] is expected_pending
 
 
+def test_archive_retry_does_not_publish_a_staged_revision_it_cannot_order(tmp_path, monkeypatch):
+    """A written receipt whose watermark was damaged must not publish an unorderable staged version."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    original_commit = NumericV2ArchiveStore.commit_staged_public_archive
+    fail_commit = {"value": True}
+
+    def flaky_commit(self, receipt, **kwargs):
+        if fail_commit["value"]:
+            raise PermissionError("cold archive storage is busy")
+        return original_commit(self, receipt, **kwargs)
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    monkeypatch.setattr(NumericV2ArchiveStore, "commit_staged_public_archive", flaky_commit)
+    with _client(tmp_path, monkeypatch) as client:
+        payload = _ended_archive_payload(client)
+        first = client.post("/api/theater-numeric/session/archive", json=payload)
+        assert first.status_code == 502, first.text
+        receipt_id = payload["end_receipt_id"]
+        staged_path = store._staged_archive_path(receipt_id)
+        staged = json.loads(staged_path.read_text(encoding="utf-8"))
+        staged["revision"] = 999
+        staged_path.write_text(json.dumps(staged), encoding="utf-8")
+        damaged = store.load(receipt_id)
+        damaged["revision"] = "?"
+        damaged["archive_through_revision"] = "?"
+        store._write(store._receipt_path(receipt_id), damaged)
+
+        fail_commit["value"] = False
+        retried = client.post(
+            "/api/theater-numeric/session/archive",
+            json={**payload, "revision": "?"},
+        )
+
+    assert retried.status_code == 200, retried.text
+    body = retried.json()
+    assert body["status"] == "already_written"
+    assert body["archive_status"] == "written"
+    assert body["archive_public_pending"] is True
+    assert store.has_staged_public_archive(receipt_id), "refusal consumed the staged copy"
+    assert store._read(store._public_archive_path(payload["session_id"])) is None
+    assert json.loads(staged_path.read_text(encoding="utf-8"))["revision"] == 999
+
+
+def test_archive_retry_refuses_a_staged_revision_beyond_the_orderable_receipt(tmp_path, monkeypatch):
+    """An orderable revision with an unorderable range must not authorize a staged version past it."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    original_commit = NumericV2ArchiveStore.commit_staged_public_archive
+    fail_commit = {"value": True}
+
+    def flaky_commit(self, receipt, **kwargs):
+        if fail_commit["value"]:
+            raise PermissionError("cold archive storage is busy")
+        return original_commit(self, receipt, **kwargs)
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    monkeypatch.setattr(NumericV2ArchiveStore, "commit_staged_public_archive", flaky_commit)
+    with _client(tmp_path, monkeypatch) as client:
+        payload = _ended_archive_payload(client)
+        first = client.post("/api/theater-numeric/session/archive", json=payload)
+        assert first.status_code == 502, first.text
+        receipt_id = payload["end_receipt_id"]
+        staged_path = store._staged_archive_path(receipt_id)
+        staged = json.loads(staged_path.read_text(encoding="utf-8"))
+        staged["revision"] = 999
+        staged_path.write_text(json.dumps(staged), encoding="utf-8")
+        damaged = store.load(receipt_id)
+        assert damaged["revision"] == 0
+        damaged["archive_through_revision"] = "?"
+        store._write(store._receipt_path(receipt_id), damaged)
+
+        fail_commit["value"] = False
+        retried = client.post("/api/theater-numeric/session/archive", json=payload)
+
+    assert retried.status_code == 200, retried.text
+    body = retried.json()
+    assert body["status"] == "already_written"
+    assert body["archive_public_pending"] is True
+    assert store.has_staged_public_archive(receipt_id), "refusal consumed the staged copy"
+    assert store._read(store._public_archive_path(payload["session_id"])) is None
+    assert json.loads(staged_path.read_text(encoding="utf-8"))["revision"] == 999
+
+
+def test_archive_retry_does_not_publish_a_staged_copy_below_the_confirmed_revision(tmp_path, monkeypatch):
+    """A copy shorter than the confirmed range would credit turns whose dialogue it no longer holds."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    original_commit = NumericV2ArchiveStore.commit_staged_public_archive
+    fail_commit = {"value": True}
+
+    def flaky_commit(self, receipt, **kwargs):
+        if fail_commit["value"]:
+            raise PermissionError("cold archive storage is busy")
+        return original_commit(self, receipt, **kwargs)
+
+    async def post(url, **kwargs):
+        return SimpleNamespace(
+            status_code=200,
+            is_success=True,
+            content=b"{}",
+            json=lambda: {"status": "cached", "count": 1},
+        )
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: SimpleNamespace(post=post))
+    monkeypatch.setattr(NumericV2ArchiveStore, "commit_staged_public_archive", flaky_commit)
+    scope = {"story_id": "numeric_v2_contract", "session_id": "below_confirmed_revision"}
+    with _client(tmp_path, monkeypatch) as client:
+        assert client.post("/api/theater-numeric/session/start", json=scope).status_code == 200
+        turn = client.post("/api/theater-numeric/session/input", json={
+            **scope,
+            "client_turn_id": "below_confirmed_turn",
+            "base_revision": 0,
+            "message": "先说一句，再看这一版能不能存。",
+        })
+        assert turn.status_code == 200, turn.text
+        ended = client.post("/api/theater-numeric/session/end", json={
+            **scope, "base_revision": 1, "base_lifecycle_revision": 0,
+        })
+        assert ended.status_code == 200, ended.text
+        ended_body = ended.json()
+        payload = {
+            **scope,
+            "revision": 1,
+            "end_receipt_id": ended_body["end_receipt_id"],
+            "archive_request_id": ended_body["archive_request_id"],
+        }
+        first = client.post("/api/theater-numeric/session/archive", json=payload)
+        assert first.status_code == 502, first.text
+        receipt_id = payload["end_receipt_id"]
+        staged_path = store._staged_archive_path(receipt_id)
+        staged = json.loads(staged_path.read_text(encoding="utf-8"))
+        assert staged["revision"] == 1
+        staged["revision"] = 0
+        staged_path.write_text(json.dumps(staged), encoding="utf-8")
+        receipt = store.load(receipt_id)
+        assert receipt["archive_through_revision"] == 1
+
+        assert store.staged_archive_verdict(receipt, session_revision=1) == "unverifiable"
+
+        fail_commit["value"] = False
+        retried = client.post("/api/theater-numeric/session/archive", json=payload)
+
+    assert retried.status_code == 200, retried.text
+    body = retried.json()
+    assert body["status"] == "already_written"
+    assert body["archive_public_pending"] is True
+    assert store.has_staged_public_archive(receipt_id), "refusal consumed the staged copy"
+    assert store._read(store._public_archive_path(scope["session_id"])) is None
+    assert json.loads(staged_path.read_text(encoding="utf-8"))["revision"] == 0
+
+
 def test_resumed_end_returns_previous_written_receipt_when_cold_archive_publish_fails(tmp_path, monkeypatch):
     """A cold-archive retry failure must not hide the real ended Session or its old retryable receipt."""
 
