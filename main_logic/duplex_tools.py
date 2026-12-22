@@ -65,14 +65,14 @@ async def dispatch(host, session, call):
     # Do not let post-turn recovery file a second task for this same input,
     # including when the user declines or no local controller is available.
     host._live_plugin_proposal_serial = getattr(host, "_user_turn_serial", None)
+    if not settings.full_enabled():
+        return declined()
     if call.name == DISPATCH_TOOL_NAME and tool.metadata.get("source") == "builtin":
         # Held after an external chat answered: say so now instead of asking
         # the user to confirm what the handler would then refuse.
         held = host._dispatch_held_reply()
         if held is not None:
             return ToolResult(call.call_id, call.name, held)
-    if not settings.enabled():
-        return declined()
     owner = runtime.get_runtime(host)
     if owner is None:
         return declined()
@@ -98,7 +98,7 @@ async def dispatch(host, session, call):
     result = None
 
     def current():
-        return (valid() and settings.enabled() and owner.current() and owner.input_revision == revision
+        return (valid() and settings.full_enabled() and owner.current() and owner.input_revision == revision
                 and owner.reload_generation == generation and host.lanlan_name == role
                 and controller.current(host) and live_plugin._binding(tool) == binding)
 

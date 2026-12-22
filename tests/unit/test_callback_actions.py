@@ -49,6 +49,73 @@ def _quiet(manager):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["legacy", "active", "reloading", "retired", "install_failed"])
+async def test_silent_callback_keeps_role_guards_except_on_legacy_hosts(monkeypatch, state):
+    from unittest.mock import Mock
+
+    from main_logic.proactive_delivery import CALLBACK_ACTION_KEY, CALLBACK_EXPIRES_AT_KEY
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    install = Mock(side_effect=RuntimeError("synthetic failure") if state == "install_failed" else None)
+    monkeypatch.setattr(composition, "install", install)
+    mgr = _make_mgr(_Session())
+    if state != "legacy":
+        mgr.character_basic_config = {"Test": {"_reserved": {"character_uid": "b" * 32}}}
+    if state == "reloading":
+        mgr._reload_pending = True
+    elif state == "retired":
+        runtime.retire(mgr)
+    mgr.goodbye_silent = True
+    cue = {"status": "completed", "summary": "queued"}
+    try:
+        mgr.submit_proactive_callback(cue)
+        mgr.proactive_manager.submit.assert_not_called()
+        mirror, = mgr.pending_extra_replies
+        assert install.call_count == int(state in {"active", "install_failed"})
+        if state == "legacy":
+            assert CALLBACK_ACTION_KEY not in cue and CALLBACK_ACTION_KEY not in mirror
+            assert CALLBACK_EXPIRES_AT_KEY not in cue and mirror[CALLBACK_EXPIRES_AT_KEY] is None
+            assert mgr.filter_deliverable_callbacks([cue]) == [cue]
+            return
+
+        action = cue[CALLBACK_ACTION_KEY]
+        assert mirror[CALLBACK_ACTION_KEY] is action
+        assert mirror[CALLBACK_EXPIRES_AT_KEY] == cue[CALLBACK_EXPIRES_AT_KEY]
+        if state == "active":
+            assert action.owner is mgr._role_runtime and action.current()
+            runtime.interrupt(mgr)
+        elif state == "reloading":
+            mgr._reload_pending = False
+        assert not action.current()
+        assert mgr.filter_deliverable_callbacks([cue]) == []
+    finally:
+        await runtime.close_all([mgr])
+
+
+@pytest.mark.asyncio
+async def test_legacy_host_keeps_results_and_reminders_until_reload(monkeypatch):
+    monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
+    mgr = _make_mgr(_Session())
+    mgr.proactive_manager = queue = ProactiveDeliveryManager(deliver=mgr._deliver_proactive_batch, ttl_s=1)
+    now = 100
+    queue._now = lambda: now
+    optional = _cue("topic_hook")
+    owed = [_cue("task_agent", origin="task_result"), _alarm()]
+    for cue in [optional, *owed]:
+        mgr.submit_proactive_callback(cue)
+
+    now += 2
+    queue._drop_stale()
+    queue.reset_gate()
+    queued = queue.drain_pending()
+    assert queued == owed
+    assert optional[DELIVERY_ACK_FUTURE_KEY].result() is False
+    assert not any(cb[DELIVERY_ACK_FUTURE_KEY].done() for cb in owed)
+    mgr._reload_generation = 1
+    assert mgr.filter_deliverable_callbacks(queued) == []
+
+
+@pytest.mark.asyncio
 async def test_queue_ttl_expires_only_optional_openings_not_owed_callbacks(manager):
     mgr = manager
     mgr.proactive_manager = queue = ProactiveDeliveryManager(deliver=mgr._deliver_proactive_batch, ttl_s=1)
@@ -470,3 +537,48 @@ async def test_wrapped_writer_keeps_only_the_confirmed_delta(manager, monkeypatc
     assert "Second part." not in _saved_text(client)
     ack = update[DELIVERY_ACK_FUTURE_KEY]
     assert (ack.done() and ack.result()) is bool(expected)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("change", ["next_line", "game", "work", "resting"])
+async def test_default_keeps_the_documented_wait_for_plugin_pushes(manager, monkeypatch, explicit, change):
+    """docs/plugins/push-message.md: only 90 busy seconds drop a push. Resting has no limit."""
+    from main_logic import proactive_delivery
+    from tests.fake_clock import patch_module_clock
+
+    if not explicit:
+        monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+    now = 100.0
+    patch_module_clock(monkeypatch, proactive_delivery, monotonic=lambda: now)
+    manager.proactive_manager = ProactiveDeliveryManager(deliver=manager._deliver_proactive_batch)
+    push, alarm = _cue("plugin:feed"), _alarm()
+    manager.goodbye_silent = change == "resting"
+    if change in ("game", "work"):
+        runtime.get_runtime(manager).component("work").read()["mode"] = change
+    for cue in (push, alarm):
+        manager.submit_proactive_callback(cue)
+    if change == "next_line":
+        runtime.interrupt(manager)
+    if change == "resting":
+        now += 120
+        manager.goodbye_silent = False
+        waiting = manager.pending_agent_callbacks
+    else:
+        waiting = manager.proactive_manager.drain_pending()
+    kept = manager.filter_deliverable_callbacks(list(waiting))
+    assert kept == ([alarm] if explicit else [push, alarm])
+
+
+@pytest.mark.asyncio
+async def test_default_still_drops_a_plugin_push_after_ninety_busy_seconds(manager, monkeypatch):
+    monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+    manager.proactive_manager = queue = ProactiveDeliveryManager(deliver=manager._deliver_proactive_batch)
+    now = 100.0
+    queue._now = lambda: now
+    push = _cue("plugin:feed")
+    manager.submit_proactive_callback(push)
+    now += 91
+    queue._drop_stale()
+    assert not queue.drain_pending()
+    assert push[DELIVERY_ACK_FUTURE_KEY].result() is False

@@ -272,6 +272,12 @@ class _ResponseGeminiQuarantineMixin:
         """
         from . import _responses as _responses_facade
 
+        interruption = getattr(self, "_gemini_tool_wait_interruption", None)
+
+        def check_interruption():
+            if interruption is not getattr(self, "_gemini_tool_wait_interruption", None):
+                raise RuntimeError("Gemini proactive inject was superseded by an interruption")
+
         current = _responses_facade.asyncio.current_task()
         loop = _responses_facade.asyncio.get_running_loop()
         deadline = loop.time() + _responses_facade._GEMINI_PROACTIVE_TOOL_SETTLE_SECONDS
@@ -303,12 +309,14 @@ class _ResponseGeminiQuarantineMixin:
                     _responses_facade._GEMINI_PROACTIVE_TOOL_SETTLE_SECONDS,
                 )
                 await self._abandon_tool_calls_for_gemini_proactive(pending)
+                check_interruption()
                 return False
             await _responses_facade.asyncio.wait(
                 pending,
                 timeout=min(poll_interval, remaining),
                 return_when=_responses_facade.asyncio.FIRST_COMPLETED,
             )
+            check_interruption()
             poll_interval = min(
                 poll_interval * 2, self._TOOL_BATCH_POLL_CEILING_S
             )

@@ -24,7 +24,7 @@
 四个名字描述职责，程序与模型可以分担。底层由三个 Python 服务协作。不同供应商支持的打断、工具和上下文更新方式各有差异，Live 指实时语音与视觉模型这一类能力。
 
 ::: tip 源码版试用
-新角色运行时默认关闭。设置 `NEKO_ROLE_RUNTIME=1` 后重启。独立判断还需启用 `NEKO_DELIBERATION=1` 并配置判断来源。模型调用可能单独计费。[试用与回退](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/design/role-runtime-preview.zh-CN.md) · [独立判断](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/design/role-deliberation.zh-CN.md)
+角色运行时默认开启。要关闭，设置 `NEKO_ROLE_RUNTIME=0` 后重启。独立判断需要明确设置 `NEKO_ROLE_RUNTIME=1` 和 `NEKO_DELIBERATION=1`，并配置判断来源。模型调用可能单独计费。[试用与回退](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/design/role-runtime-preview.zh-CN.md) · [独立判断](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/design/role-deliberation.zh-CN.md)
 :::
 
 [关于 N.E.K.O.](/zh-CN/about)

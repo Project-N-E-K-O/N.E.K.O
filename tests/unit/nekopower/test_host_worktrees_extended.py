@@ -867,6 +867,22 @@ async def test_one_off_pr_followup_inherits_context_taint_before_opening(
         await host.shutdown()
 
 
+async def _reached(event: asyncio.Event, pending: asyncio.Task[Any], what: str, timeout: float = 10) -> None:
+    """Wait for ``event``, which ``pending`` is to set off on its way; fails with what ``pending`` came to when it ends without."""
+    waiting = asyncio.create_task(event.wait())
+    try:
+        await asyncio.wait({waiting, pending}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        waiting.cancel()
+    if event.is_set():
+        return
+    if not pending.done():
+        pytest.fail(f"{what} did not happen within {timeout}s, and what was to set it off is still under way")
+    ended = pending.result()  # (Raises what it ended with.)
+    came_to = f"{ended.status_code} {ended.text}" if isinstance(ended, httpx.Response) else repr(ended)
+    pytest.fail(f"{what} did not happen: what was to set it off ended with {came_to}")
+
+
 async def _exercise_project_pr_delivery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, final_pr_state: str, repair: str,
 ) -> None:
@@ -1273,7 +1289,7 @@ async def _exercise_project_pr_delivery(
                         starting.setattr(host.task_agents, "_choose_runtime", pause_queued_start)
                         pending = asyncio.create_task(start_next())
                         try:
-                            await asyncio.wait_for(choosing_queued.wait(), timeout=10)
+                            await _reached(choosing_queued, pending, "the queued repair choosing its runtime")
                             assert tree.commission_id not in host.task_agents._queue
                         finally:
                             starting.setattr(host, "_task_agents_enabled", lambda: False)
@@ -1322,7 +1338,7 @@ async def _exercise_project_pr_delivery(
                         before_prompt.setattr(host.task_agents, "_pay_first_request", pause_payment)
                         pending = asyncio.create_task(poll())
                         try:
-                            await asyncio.wait_for(before_payment.wait(), timeout=10)
+                            await _reached(before_payment, pending, "the automatic repair paying for its first request")
                             assert (await host.ledger.get(tree.commission_id)).status == "working"
                         finally:
                             before_prompt.setattr(host, "_task_agents_enabled", lambda: False)
@@ -1361,7 +1377,7 @@ async def _exercise_project_pr_delivery(
                     ) -> None:
                         pending = asyncio.create_task(poll())
                         try:
-                            await asyncio.wait_for(ready.wait(), timeout=10)
+                            await _reached(ready, pending, "the automatic repair getting to where it is stopped")
                             async with host.stopping_everything():
                                 pass
                         finally:
@@ -1579,7 +1595,7 @@ async def _exercise_project_pr_delivery(
                     request_cancelled.setattr(host.ledger, "update_tree", pause_activation)
                     repair_request = asyncio.create_task(client.post(repair_url, headers=headers))
                     try:
-                        await asyncio.wait_for(active_written.wait(), timeout=10)
+                        await _reached(active_written, repair_request, "the worktree being taken up again for the repair")
                         active_tree, = await host.worktrees(project="Demo")
                         assert (active_tree["state"], active_tree["pr_url"]) == ("active", pr_url)
                         repair_request.cancel()
@@ -1899,6 +1915,86 @@ async def test_pr_worktree_shutdown_persists_pending_repair_head(
         assert saved is not None and saved.pr_last_auto_repair_head == head
     finally:
         await restarted.shutdown()
+
+
+async def test_pr_status_refresh_does_not_refuse_a_repair_the_user_asks_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host = make_host(tmp_path, decision_llm=FakeDecisionLLM())
+    workdir = tmp_path / "review-worktree"
+    workdir.mkdir()
+    pr_url, head = "https://github.com/acme/demo/pull/27", "b" * 40
+    checks = "checksFailed"
+    requests: list[asyncio.Task[None]] = []
+    told: list[str] = []
+    ask = False
+
+    async def status(_url: str) -> dict[str, Any]:
+        return {
+            "url": pr_url, "number": 27, "state": "open", "checks": checks, "auto_repair_checks_failed": False,
+            "head": {
+                "repository": "github.com/acme/demo", "branch": "nekopower/review-worktree",
+                "base_branch": "main", "commit": head,
+            },
+        }
+
+    async def no_feedback(_url: str, _head: str, *, trusted_only: bool = False) -> tuple[str, ...]:
+        return ()
+
+    async def delivered(_handle: Any, _url: str, _head: str) -> bool:
+        # The refresh asks this last before it writes why the pull request needs work, and nothing
+        # here lets go of the loop: the user's request gets its turn once that write is under way.
+        if ask and not requests:
+            requests.append(asyncio.create_task(host.repair_worktree_pr("review-worktree")))
+        return True
+
+    async def tell(commission_id: str, *_args: Any, **_kwargs: Any) -> bool:
+        told.append(commission_id)
+        return True
+
+    async def opened(_row: Any, *, reopen: bool = False) -> object:
+        return object()
+
+    try:
+        commission, _ = await host.ledger.create(
+            lanlan_name="Lan", title="Fix CI", dispatch_text="Fix CI", user_text="Fix CI",
+            source="task_agent", route="task_agent", workdir=str(workdir),
+        )
+        for reached in ("working", "blocked"):
+            assert (await host.ledger.transition(commission.id, reached)).applied
+        tree = await host.ledger.add_tree(
+            id="review-worktree", project_dir=str(tmp_path), path=str(workdir), workdir=str(workdir),
+            commission_id=commission.id, state="pr_open", pr_repository="github.com/acme/demo",
+            pr_url=pr_url, pr_base_branch="main",
+        )
+        manager = host.task_agents.worktrees
+        monkeypatch.setattr(manager, "pull_request_status", status)
+        monkeypatch.setattr(manager, "pull_request_review_feedback", no_feedback)
+        monkeypatch.setattr(manager, "is_delivered_pr_head", delivered)
+        monkeypatch.setattr(host.task_agents, "_handle_of", opened)
+        monkeypatch.setattr(host.task_agents, "tell", tell)
+
+        # The other way round the refresh gives way: a decision being carried out keeps the row as it read it.
+        async with host.task_agents._tree_in_hand(tree.id, ("pr_open",)) as in_hand:
+            await host.task_agents.refresh_pr_worktrees()
+            assert await host.ledger.get_tree(tree.id) == in_hand
+        await host.task_agents.refresh_pr_worktrees()
+        noted = await host.ledger.get_tree(tree.id)
+        assert (noted.state, noted.reason) == ("pr_open", "pr_checks_failed")
+        checks = "checksPending"
+        await host.task_agents.refresh_pr_worktrees()
+        assert not (await host.ledger.get_tree(tree.id)).reason
+        # One read before that is out of date by now: nothing is written over the row.
+        assert not await host.ledger.record_pr_reason(noted, "pr_review_feedback")
+        assert not (await host.ledger.get_tree(tree.id)).reason
+
+        checks, ask = "checksFailed", True
+        await host.task_agents.refresh_pr_worktrees()
+        await asyncio.wait_for(requests[0], timeout=10)
+        assert told == [commission.id]
+    finally:
+        await asyncio.gather(*requests, return_exceptions=True)
+        await host.shutdown()
 
 
 async def test_console_land_route_supports_branch_and_rejects_bad_strategy(tmp_path: Path) -> None:
@@ -3731,7 +3827,7 @@ async def test_round14_greptile_followup_fixes(tmp_path: Path, monkeypatch: pyte
         mp.setattr(_copy_trees, "stage_copy_landing", slow_stage)
         merge_task = asyncio.create_task(mgr.merge_back(wt_copy))
         try:
-            await asyncio.wait_for(staging_started.wait(), timeout=10.0)
+            await _reached(staging_started, merge_task, "the copy being staged for landing")
             merge_task.cancel()
             allow_stage_finish.set()
             with pytest.raises(asyncio.CancelledError):

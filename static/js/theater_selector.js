@@ -110,16 +110,20 @@
         window.addEventListener('resize', syncStatusOverflow);
         syncStatusOverflow();
     }
-    function setFeedback(text, isError) {
+    // 和 setStatus 一样留下 data-i18n：剧本列表加载失败常早于语言包到位，之后由 updatePageTexts 重译。
+    // 清空传 ''。
+    function setFeedback(key, fallback, isError) {
         var node = $('theater-inline-feedback');
         if (!node) return;
         if (feedbackClearTimer) { window.clearTimeout(feedbackClearTimer); feedbackClearTimer = 0; }
-        if (text) {
+        if (key) {
             node.dataset.tone = isError ? 'error' : 'info';
-            node.textContent = text;
+            node.textContent = t(key, fallback);
+            node.setAttribute('data-i18n', key);
             node.hidden = false;
             return;
         }
+        node.removeAttribute('data-i18n');
         if (node.hidden) {
             node.textContent = '';
             node.dataset.tone = 'info';
@@ -161,7 +165,7 @@
         if (state.pendingEnd !== receipt) return;
         selectStory(String(receipt.story_id)).catch(function () {
             setStatus('theater.failed', '出错了');
-            setFeedback(t('theater.sessionLoadFailed', '演绎进度读取失败，请重试。'), true);
+            setFeedback('theater.sessionLoadFailed', '演绎进度读取失败，请重试。', true);
         });
     }
     function setBusy(busy) {
@@ -316,7 +320,7 @@
             button.append(title, meta);
             button.addEventListener('click', function () {
                 selectStory(button.dataset.storyId).catch(function () {
-                    setFeedback(t('theater.sessionLoadFailed', '演绎进度读取失败，请重试。'), true);
+                    setFeedback('theater.sessionLoadFailed', '演绎进度读取失败，请重试。', true);
                 });
             });
             button.addEventListener('keydown', function (event) {
@@ -327,7 +331,7 @@
                 if (next) {
                     next.focus();
                     selectStory(next.dataset.storyId).catch(function () {
-                        setFeedback(t('theater.sessionLoadFailed', '演绎进度读取失败，请重试。'), true);
+                        setFeedback('theater.sessionLoadFailed', '演绎进度读取失败，请重试。', true);
                     });
                 }
             });
@@ -489,7 +493,7 @@
             });
         } catch (_) {
             if (state.storyId === viewStoryId && viewCharacterEpoch === characterEpoch) {
-                setFeedback(t('theater.performanceArchiveLoadFailed', '演绎记录读取失败，请重试。'), true);
+                setFeedback('theater.performanceArchiveLoadFailed', '演绎记录读取失败，请重试。', true);
             }
         } finally { setBusy(false); }
     }
@@ -709,7 +713,7 @@
                         renderActions();
                     }
                     setStatus('theater.ready', '就绪');
-                    if (selectedStory().forget_pending) setFeedback(t('theater.storyMemoryForgetFailed', '剧本记忆删除失败，请重试。'), true);
+                    if (selectedStory().forget_pending) setFeedback('theater.storyMemoryForgetFailed', '剧本记忆删除失败，请重试。', true);
                     syncStoryUrl(storyId);
                     return true;
                 }
@@ -752,7 +756,7 @@
                         detailRendered = true;
                     }
                     setStatus('theater.failed', '出错了');
-                    setFeedback(t('theater.sessionLoadFailed', '演绎进度读取失败，请重试。'), true);
+                    setFeedback('theater.sessionLoadFailed', '演绎进度读取失败，请重试。', true);
                     return false;
                 }
                 activeSettled = true;
@@ -805,7 +809,7 @@
                     state.archives = [];
                     renderMemoryArchives();
                     setStatus('theater.failed', '出错了');
-                    setFeedback(t('theater.sessionLoadFailed', '演绎进度读取失败，请重试。'), true);
+                    setFeedback('theater.sessionLoadFailed', '演绎进度读取失败，请重试。', true);
                     return false;
                 }
                 // 若仅因续演/开局尝试推进了选择代次且请求已失败，先向 /active 核对服务端事实再决定是否补发待归档询问。
@@ -815,20 +819,20 @@
                     && canPromptPendingMemory(selectionCharacterEpoch, storyId, loadedSessionId)
                 ) {
                     reverifyAndPromptPendingMemory(selectionCharacterEpoch, storyId, loadedSessionId, storySelectionEpoch).catch(function () {
-                        setFeedback(t('theater.sessionLoadFailed', '演绎进度读取失败，请重试。'), true);
+                        setFeedback('theater.sessionLoadFailed', '演绎进度读取失败，请重试。', true);
                     });
                 }
                 // 归档请求返回期间可能已经切换剧本；旧选择不能覆盖详情或地址栏。
                 if (state.storyId !== storyId || selectionCharacterEpoch !== characterEpoch || selectionEpoch !== storySelectionEpoch) return;
                 setStatus('theater.ready', '就绪');
-                if (loadWarning) setFeedback(t('theater.sessionLoadFailed', '演绎进度读取失败，请重试。'), true);
+                if (loadWarning) setFeedback('theater.sessionLoadFailed', '演绎进度读取失败，请重试。', true);
                 var url = new URL(window.location.href);
                 if (url.searchParams.get('story_id') !== storyId) {
                     url.searchParams.set('story_id', storyId);
                     window.history.replaceState(null, '', url.toString());
                 }
                 if (state.pendingEnd && state.pendingEnd.story_id === storyId) maybePromptMemory().catch(function () {
-                    setFeedback(t('theater.sessionLoadFailed', '演绎进度读取失败，请重试。'), true);
+                    setFeedback('theater.sessionLoadFailed', '演绎进度读取失败，请重试。', true);
                 });
                 return true;
             } finally {
@@ -1050,7 +1054,7 @@
             window.close();
             return;
         }
-        setFeedback(t('theater.connectNekoFailed', '无法连接 N.E.K.O 本体，请保持本体开启后重试。'), true);
+        setFeedback('theater.connectNekoFailed', '无法连接 N.E.K.O 本体，请保持本体开启后重试。', true);
         setStatus('theater.failed', '出错了');
     }
     async function startSession(replaceExisting) {
@@ -1110,7 +1114,7 @@
         } catch (_) {
             if (startCharacterEpoch !== characterEpoch || startStoryId !== state.storyId || startSelectionEpoch !== storySelectionEpoch) return;
             startFailed = true;
-            setFeedback(t('theater.startFailed', '启动演出失败，请重试。'), true);
+            setFeedback('theater.startFailed', '启动演出失败，请重试。', true);
             setStatus('theater.failed', '出错了');
         } finally {
             setBusy(false);
@@ -1120,7 +1124,7 @@
                 && canPromptPendingMemory(startCharacterEpoch, startStoryId, previousSessionId)
             ) {
                 reverifyAndPromptPendingMemory(startCharacterEpoch, startStoryId, previousSessionId, startSelectionEpoch).catch(function () {
-                    setFeedback(t('theater.sessionLoadFailed', '演绎进度读取失败，请重试。'), true);
+                    setFeedback('theater.sessionLoadFailed', '演绎进度读取失败，请重试。', true);
                 });
             }
         }
@@ -1154,7 +1158,7 @@
         } catch (_) {
             if (continueCharacterEpoch !== characterEpoch || continueStoryId !== state.storyId || continueSelectionEpoch !== storySelectionEpoch) return;
             continueFailed = true;
-            setFeedback(t('theater.continueFailed', '继续演出失败，请重试。'), true);
+            setFeedback('theater.continueFailed', '继续演出失败，请重试。', true);
             setStatus('theater.failed', '出错了');
         } finally {
             setBusy(false);
@@ -1164,7 +1168,7 @@
                 && canPromptPendingMemory(continueCharacterEpoch, continueStoryId, continueSessionId)
             ) {
                 reverifyAndPromptPendingMemory(continueCharacterEpoch, continueStoryId, continueSessionId, continueSelectionEpoch).catch(function () {
-                    setFeedback(t('theater.sessionLoadFailed', '演绎进度读取失败，请重试。'), true);
+                    setFeedback('theater.sessionLoadFailed', '演绎进度读取失败，请重试。', true);
                 });
             }
         }
@@ -1209,17 +1213,13 @@
             renderDetail();
             setStatus('theater.paused', '已退出');
             if (!result.end_receipt_id) {
-                setFeedback(t('theater.storyMemoryForgetFailed', '剧本记忆删除失败，请重试。'), true);
+                setFeedback('theater.storyMemoryForgetFailed', '剧本记忆删除失败，请重试。', true);
             }
             await maybePromptMemory();
         } catch (_) {
             // HTTP 已返回时显示业务失败；只有 fetch 没有拿到响应才归为本地服务连接问题。
-            setFeedback(
-                endResponseReceived
-                    ? t('theater.endStateFailed', '当前演绎状态无法结束，请返回剧本页后重试。')
-                    : t('theater.endConnectionFailed', '无法连接 N.E.K.O 本地服务，请确认程序仍在运行后重试。'),
-                true
-            );
+            if (endResponseReceived) setFeedback('theater.endStateFailed', '当前演绎状态无法结束，请返回剧本页后重试。', true);
+            else setFeedback('theater.endConnectionFailed', '无法连接 N.E.K.O 本地服务，请确认程序仍在运行后重试。', true);
         } finally { setBusy(false); }
     }
     // “开始”同时承担首次创建和结束后再次开局；只有后者需要替换确认。
@@ -1279,7 +1279,7 @@
             postMessage({ action: 'theater:story-deleted', story_id: deletedStoryId });
             await loadStories(deletedStoryId);
             setStatus('theater.storyDeleted', '剧本已删除');
-        } catch (_) { setFeedback(t('theater.storyDeleteFailed', '剧本删除失败，请重试。'), true); }
+        } catch (_) { setFeedback('theater.storyDeleteFailed', '剧本删除失败，请重试。', true); }
         finally { setBusy(false); }
     }
     async function toggleArchivePin(archive) {
@@ -1296,7 +1296,7 @@
             if (!result.ok) throw new Error('pin_failed');
             await loadMemoryArchives(state.storyId);
         } catch (_) {
-            setFeedback(t('theater.memoryPinFailed', '收藏状态更新失败，请重试。'), true);
+            setFeedback('theater.memoryPinFailed', '收藏状态更新失败，请重试。', true);
         } finally { setBusy(false); }
     }
     async function forgetStoryMemory() {
@@ -1326,9 +1326,9 @@
             state.archives = [];
             state.pendingEnd = null;
             await loadStories(targetStoryId);
-            setFeedback(t('theater.storyMemoryForgotten', '已忘记该剧本的演绎记忆。'));
+            setFeedback('theater.storyMemoryForgotten', '已忘记该剧本的演绎记忆。');
         } catch (_) {
-            setFeedback(t('theater.storyMemoryForgetFailed', '剧本记忆删除失败，请重试。'), true);
+            setFeedback('theater.storyMemoryForgetFailed', '剧本记忆删除失败，请重试。', true);
         } finally { setBusy(false); }
     }
     async function importStory(file) {
@@ -1339,8 +1339,8 @@
             var result = await requestJson(api.importStory, { method: 'POST', body: payload });
             if (!result.ok) throw new Error(result.reason || 'import_failed');
             await loadStories(String(result.package.story_id || ''));
-            setFeedback(t('theater.importStorySuccess', '剧本导入成功。'));
-        } catch (_) { setFeedback(t('theater.importStoryInvalid', '剧本格式未通过 Numeric v2 校验。'), true); }
+            setFeedback('theater.importStorySuccess', '剧本导入成功。');
+        } catch (_) { setFeedback('theater.importStoryInvalid', '剧本格式未通过 Numeric v2 校验。', true); }
         finally { $('theater-import-input').value = ''; setBusy(false); }
     }
     // 记忆询问只消费服务端结束回执，不接收浏览器自行拼接的演绎正文。
@@ -1393,7 +1393,7 @@
                 hideModal();
                 if (remember) {
                     await loadMemoryArchives(receipt.story_id);
-                    setFeedback(t('theater.memorySaved', '本次演绎已记下。'));
+                    setFeedback('theater.memorySaved', '本次演绎已记下。');
                 }
                 break;
             }
@@ -1402,7 +1402,7 @@
             // 处理旧回执期间若收到更新回执，释放串行闸门后继续消费新事实。
             if (state.pendingEnd && state.pendingEnd !== receipt) {
                 maybePromptMemory().catch(function () {
-                    setFeedback(t('theater.memorySaveFailed', '演绎记录写入失败，请稍后重试。'), true);
+                    setFeedback('theater.memorySaveFailed', '演绎记录写入失败，请稍后重试。', true);
                 });
             }
         }
@@ -1413,7 +1413,7 @@
         try { result = await requestJson(api.memoryStories); } catch (_) { result = {ok: false}; }
         if (characterEpoch !== expectedCharacterEpoch || memoryListEpoch !== expectedListEpoch) return;
         if (!result.ok || result.character_id !== state.characterId) {
-            setFeedback(t('theater.memoryStoryListFailed', '保留的剧本记忆暂时无法读取，请重新加载。'), true);
+            setFeedback('theater.memoryStoryListFailed', '保留的剧本记忆暂时无法读取，请重新加载。', true);
             return;
         }
         (result.stories || []).forEach(function (story) {
@@ -1427,7 +1427,7 @@
             if (preferred && state.storyId !== preferredStoryId) await selectStory(preferredStoryId, true);
             else if (!state.storyId && state.stories.length) await selectStory(String(state.stories[0].story_id), true);
         }
-        if (result.memory_available === false) setFeedback(t('theater.memoryStoryListFailed', '保留的剧本记忆暂时无法读取，请重新加载。'), true);
+        if (result.memory_available === false) setFeedback('theater.memoryStoryListFailed', '保留的剧本记忆暂时无法读取，请重新加载。', true);
     }
     async function loadStories(preferredStoryId, expectedCharacterEpoch) {
         var listEpoch = ++memoryListEpoch;
@@ -1459,7 +1459,7 @@
         } else setStatus('theater.ready', '就绪');
         // Memory-server reads do not delay starting an installed story.
         loadMemoryStories(storiesCharacterEpoch, listEpoch, requestedStoryId, initialSelectionEpoch, initialManualSelectionEpoch).catch(function () {
-            if (memoryListEpoch === listEpoch) setFeedback(t('theater.memoryStoryListFailed', '保留的剧本记忆暂时无法读取，请重新加载。'), true);
+            if (memoryListEpoch === listEpoch) setFeedback('theater.memoryStoryListFailed', '保留的剧本记忆暂时无法读取，请重新加载。', true);
         });
         return true;
     }
@@ -1500,7 +1500,7 @@
             loadStories(selectedStoryId, switchCharacterEpoch).catch(function () {
                 if (switchCharacterEpoch !== characterEpoch) return;
                 setStatus('theater.failed', '出错了');
-                setFeedback(t('theater.storyListFailed', '剧本列表加载失败，请重新加载。'), true);
+                setFeedback('theater.storyListFailed', '剧本列表加载失败，请重新加载。', true);
             });
         }
     }
@@ -1612,7 +1612,7 @@
         $('theater-end-btn').addEventListener('click', endSession);
         $('theater-delete-btn').addEventListener('click', deleteStory);
         $('theater-forget-memory-btn').addEventListener('click', forgetStoryMemory);
-        loadStories().catch(function () { setStatus('theater.failed', '出错了'); setFeedback(t('theater.storyListFailed', '剧本列表加载失败，请重新加载。'), true); });
+        loadStories().catch(function () { setStatus('theater.failed', '出错了'); setFeedback('theater.storyListFailed', '剧本列表加载失败，请重新加载。', true); });
         postMessage({ action: 'theater:selector-ready' });
     });
 })();

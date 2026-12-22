@@ -48,7 +48,7 @@ async def test_append_and_reopen(archive, tmp_path, monkeypatch, setting):
     else:
         monkeypatch.setenv("NEKO_ROLE_RUNTIME", setting)
     await manager.update_history([HumanMessage("third")], name, compress=False)
-    expected = rows if setting == "1" else messages_to_dict(messages_from_dict(rows))
+    expected = rows if setting in (None, "1") else messages_to_dict(messages_from_dict(rows))
     assert _read(path) == expected + messages_to_dict([HumanMessage("third")])
     reopened, _, _ = _make_manager(tmp_path)
     assert [m.content for m in reopened.get_recent_history(name)] == [
