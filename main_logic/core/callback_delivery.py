@@ -19,18 +19,21 @@ from contextlib import contextmanager
 from typing import Any, Optional
 
 from ._shared import logger
+from .callback_render import split_callbacks_by_instruction_budget
 from .callback_voice import VoiceCallbackAttempt
 
 
 class CallbackDelivery:
     """Share the manager's live queues across voice, text and passive delivery."""
 
-    __slots__ = ("_host", "_takeover_wait", "_text_claimed")
+    __slots__ = ("_host", "_takeover_wait", "_text_claimed", "_tail_waiting")
 
     def __init__(self, host: Any) -> None:
         self._host = host
         self._takeover_wait: tuple[asyncio.AbstractEventLoop, set[str]] | None = None
         self._text_claimed = False
+        # The rest of a batch split over several text turns is still queued.
+        self._tail_waiting = False
 
     def submit_proactive_callback(
         self,
@@ -375,7 +378,16 @@ class CallbackDelivery:
             return False
         if isinstance(host.session, bridge.OmniRealtimeClient):
             return await self._deliver_voice_callbacks()
+        if self._tail_waiting and host._is_voice_playing():
+            # Do not talk over the first part of the batch. voice_play_end
+            # wakes this too, but a browser that is gone never sends it.
+            self._retry_tail()
+            return False
         return await self._claim_text_callbacks(proactive_cbs)
+
+    def _retry_tail(self) -> None:
+        host = self._host
+        host._schedule_proactive_retry(max(0.5, host.proactive_manager.min_gap_s))
 
     def _output_blocked(self, *, text_snapshot: list | None = None) -> bool:
         """Keep callbacks queued while ordinary output is muted."""
@@ -391,10 +403,10 @@ class CallbackDelivery:
         if text_snapshot is not None:
             # The text claim checked out these cues. Restore the whole batch
             # before collecting wake IDs or committing cards for silence.
-            overflow = getattr(host, "_proactive_image_overflow", None)
+            overflow = getattr(host, "_proactive_turn_overflow", None)
             if overflow:
                 text_snapshot.extend(overflow)
-                host._proactive_image_overflow = []
+                host._proactive_turn_overflow = []
             survivors = self._current_callbacks(text_snapshot)
             host.pending_agent_callbacks.extend(survivors)
             text_snapshot.clear()
@@ -530,6 +542,10 @@ class CallbackDelivery:
                 "[%s] trigger_agent_callbacks: SM denied claim (phase=%s), re-queuing",
                 host.lanlan_name, host.state.phase.value,
             )
+            if self._tail_waiting:
+                # This was its only wake-up. Whoever holds the turn may not
+                # look at the queue when done.
+                self._retry_tail()
             return False
 
         # A takeover can end while we are still retracting a visible hint.
@@ -560,11 +576,12 @@ class CallbackDelivery:
         ]
 
         delivered = False
-        # Image-budget overflow parked by _deliver_agent_callbacks_text. It is
+        # What one turn cannot carry, parked by _fit_text_turn. It is
         # re-queued in the finally below rather than at the split, so it lands
         # AFTER the exception path restores callbacks_snapshot and the queue
         # keeps the order the cues arrived in.
-        host._proactive_image_overflow = []
+        host._proactive_turn_overflow = []
+        self._tail_waiting = False
         try:
             auto_start = not isinstance(host.session, bridge.OmniOfflineClient)
             if auto_start:
@@ -591,13 +608,22 @@ class CallbackDelivery:
                 raise
         finally:
             # Runs after the except-path restore above, so the deferred tail
-            # lands behind the prefix it was split from either way.
-            _overflow = getattr(host, "_proactive_image_overflow", None)
-            if _overflow:
+            # lands behind the prefix it was split from either way. With the
+            # prefix gone it is the oldest, ahead of what arrived meanwhile:
+            # a steady stream of new cues must not keep pushing it back.
+            _overflow = getattr(host, "_proactive_turn_overflow", None)
+            _prefix_restored = any(id(cb) in snapshot_ids for cb in host.pending_agent_callbacks)
+            if _overflow and _prefix_restored:
                 host.pending_agent_callbacks.extend(_overflow)
-            host._proactive_image_overflow = []
+            elif _overflow:
+                host.pending_agent_callbacks[:0] = _overflow
+                self._tail_waiting = True
+            host._proactive_turn_overflow = []
             await host.state.fire(bridge.SessionEvent.PROACTIVE_DONE)
-            if _overflow:
+            # A prefix that went back to the queue brings its own wake-up or
+            # waits for the next event. The tail waits with it: a retry here
+            # would ask a failing provider again every few seconds.
+            if _overflow and not _prefix_restored:
                 # Nothing else re-drives a deferred tail on the TEXT path: the
                 # manager's queue is already empty and, unlike voice, no
                 # response.done / voice_play_end arrives to re-fire trigger. So
@@ -620,8 +646,7 @@ class CallbackDelivery:
         snapshot.clear()
         if before_output:
             host.proactive_manager.release_inflight_noop()
-        # Image overflow already gets a wake after PROACTIVE_DONE.
-        if survivors and not getattr(host, "_proactive_image_overflow", None):
+        if survivors:
             host._schedule_proactive_retry(max(0.5, host.proactive_manager.min_gap_s))
 
     async def _stop_if_preempted(
@@ -646,6 +671,48 @@ class CallbackDelivery:
         callbacks_snapshot.clear()
         host.proactive_manager.release_inflight_noop()
         return True
+
+    def _render_text_batch(self, callbacks: list, *, truncate: bool = True) -> tuple[Any, str]:
+        """Return the tools a text turn on exactly this batch may use, and its prompt."""
+        from . import proactive as bridge
+
+        host = self._host
+        # Preserve the full language code until callback rendering.
+        _lang = bridge.normalize_language_code(host.user_language, format='full')
+        tool_scope = bridge.push_scope(callbacks, getattr(host, "tool_registry", None))
+        return tool_scope, bridge._build_callback_instruction(
+            callbacks,
+            lang=_lang,
+            character_name=host.lanlan_name,
+            master_name=host.master_name,
+            passive=False,
+            spoken=bridge.ProactiveMixin._is_spoken_callback_delivery(host),
+            tool_scope=tool_scope.kind,
+            truncate=truncate,
+        )
+
+    def _fit_text_turn(self, callbacks: list) -> list:
+        """Keep the oldest cues one turn can carry whole and park the rest.
+
+        Only what is kept gets acknowledged. Whatever the prompt's own limit cut
+        off afterwards would count as delivered without her ever seeing it.
+        """
+        from . import proactive as bridge
+
+        host = self._host
+        taken, over_images = bridge.split_callbacks_by_image_budget(callbacks)
+        taken, over_text = split_callbacks_by_instruction_budget(
+            taken, lambda batch, truncate: self._render_text_batch(batch, truncate=truncate)[1],
+        )
+        overflow = over_text + over_images
+        if overflow:
+            # Restored after the prefix on failure, preserving FIFO order.
+            host._proactive_turn_overflow = overflow + (getattr(host, "_proactive_turn_overflow", None) or [])
+            logger.info(
+                "[%s] proactive turn budget: delivering %d cb(s), deferring %d (text) + %d (images) to the next turn",
+                host.lanlan_name, len(taken), len(over_text), len(over_images),
+            )
+        return taken
 
     async def _deliver_agent_callbacks_text(self, callbacks_snapshot: list) -> bool:
         """Hold the proactive write lock from speech-id claim through text publication."""
@@ -726,19 +793,8 @@ class CallbackDelivery:
                 active_callbacks
             )
             # Split before checking the teaser: a topic hook can be deferred
-            # to the next image budget even if it remains otherwise eligible.
-            active_callbacks, _image_overflow = bridge.split_callbacks_by_image_budget(
-                active_callbacks
-            )
-            if _image_overflow:
-                # Restore this tail after the prefix on failure, preserving FIFO order.
-                host._proactive_image_overflow = list(_image_overflow)
-                logger.info(
-                    "[%s] proactive image budget: delivering %d cb(s), deferring %d to the next turn",
-                    host.lanlan_name,
-                    len(active_callbacks),
-                    len(_image_overflow),
-                )
+            # to the next turn's budget even if it remains otherwise eligible.
+            active_callbacks = self._fit_text_turn(active_callbacks)
             callbacks_snapshot[:] = active_callbacks
             if topic_hint_sent and not any(
                 isinstance(cb, dict) and cb.get("channel") == "topic_hook"
@@ -748,8 +804,9 @@ class CallbackDelivery:
                 topic_hint_sent = False
                 # No topic hook survived the split. The cancellation write
                 # still yielded, so recheck expiry for the other callbacks.
-                active_callbacks = host.filter_deliverable_callbacks(
-                    active_callbacks
+                # Fewer callbacks can get another header, so fit them again.
+                active_callbacks = self._fit_text_turn(
+                    host.filter_deliverable_callbacks(active_callbacks)
                 )
                 callbacks_snapshot[:] = active_callbacks
                 if await self._stop_if_preempted(
@@ -823,18 +880,7 @@ class CallbackDelivery:
         for _cb in active_callbacks:
             if isinstance(_cb, dict):
                 _proactive_images.extend(_cb.get("media_images") or [])
-        # Preserve the full language code until callback rendering.
-        _lang = bridge.normalize_language_code(host.user_language, format='full')
-        tool_scope = bridge.push_scope(active_callbacks, getattr(host, "tool_registry", None))
-        instruction = bridge._build_callback_instruction(
-            active_callbacks,
-            lang=_lang,
-            character_name=host.lanlan_name,
-            master_name=host.master_name,
-            passive=False,
-            spoken=bridge.ProactiveMixin._is_spoken_callback_delivery(host),
-            tool_scope=tool_scope.kind,
-        )
+        tool_scope, instruction = self._render_text_batch(active_callbacks)
         coordinator = bridge.ProactiveDeliveryCoordinator.for_manager(host)
         action = coordinator.callback_attempt(active_callbacks)
         if action is not None and (coordinator.callback_input_busy(active_callbacks) or not action.claim()):

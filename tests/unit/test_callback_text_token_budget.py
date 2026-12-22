@@ -1,0 +1,180 @@
+"""A batch of notices too long for one proactive text turn is told over several.
+
+The renderer caps the whole instruction. Handing it more than fits used to cut
+the tail off while the delivery still acknowledged every notice, so what was cut
+was never told. Only the notices that fit may go out now. The rest stay queued,
+unacknowledged, and follow once she has finished speaking.
+"""
+from __future__ import annotations
+
+import asyncio
+from unittest.mock import MagicMock
+
+import pytest
+
+from config import AGENT_CALLBACK_TOTAL_MAX_TOKENS
+from main_logic.core.callback_render import _build_callback_instruction, split_callbacks_by_instruction_budget
+from main_logic.proactive_delivery import DELIVERY_ACK_FUTURE_KEY
+from tests.unit.test_proactive_sm_integration import _FakeOmniOffline, _make_mgr
+from utils.tokenize import count_tokens
+
+pytestmark = pytest.mark.unit
+
+_LANGS = ["zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"]
+
+
+class _Session(_FakeOmniOffline):
+    """Records each prompt. ``during`` runs while the reply is being spoken."""
+
+    during = None
+
+    async def prompt_ephemeral(self, instruction, *, on_committed=None, on_committed_text=None, **_kwargs):
+        if self.during is not None:
+            self.during()
+        return await super().prompt_ephemeral(
+            instruction, on_committed=on_committed, on_committed_text=on_committed_text,
+        )
+
+
+def _text(name: str, tokens: int) -> str:
+    """A notice of about ``tokens`` tokens whose last word shows it arrived whole."""
+    return "river " * (tokens - 8) + f"END-{name}"
+
+
+def _cue(name: str, tokens: int = 930, *, speech_only: bool = False, **fields) -> dict:
+    text = _text(name, tokens)
+    return {
+        "origin": "event", "status": "completed", "summary": text, "detail": text,
+        "source_kind": "plugin", "source_name": "demo", "delivery_mode": "proactive",
+        "plugin_push": True, "drop_tool_calls": speech_only, **fields,
+    }
+
+
+def _queue(manager, cues) -> None:
+    for cue in cues:
+        cue[DELIVERY_ACK_FUTURE_KEY] = asyncio.get_running_loop().create_future()
+        manager.enqueue_agent_callback(cue)
+
+
+def _told(session, cues) -> list[list[int]]:
+    """For each prompt, the notices that reached it whole."""
+    return [
+        [i for i, cue in enumerate(cues) if cue["summary"] in prompt]
+        for prompt in session.called_with
+    ]
+
+
+def _manager(session, *, lang: str = "en"):
+    manager = _make_mgr(session=session)
+    manager.user_language = lang
+    manager.proactive_manager.min_gap_s = 2.0
+    manager._schedule_proactive_retry = MagicMock()
+    return manager
+
+
+@pytest.mark.parametrize("speech_only", [False, True])
+async def test_every_notice_of_a_long_batch_is_told_once(speech_only):
+    session = _Session()
+    manager = _manager(session)
+    cues = [_cue(str(i), speech_only=speech_only) for i in range(4)]
+    _queue(manager, cues)
+
+    assert await manager.trigger_agent_callbacks() is True
+    assert _told(session, cues) == [[0, 1, 2]]
+    assert [cue[DELIVERY_ACK_FUTURE_KEY].done() for cue in cues] == [True, True, True, False]
+    assert manager.pending_agent_callbacks == [cues[3]]
+    assert [extra["summary"] for extra in manager.pending_extra_replies] == [cues[3]["summary"]]
+    manager._schedule_proactive_retry.assert_called_once_with(2.0)
+
+    assert await manager.trigger_agent_callbacks() is True
+    assert _told(session, cues) == [[0, 1, 2], [3]]
+    assert all(cue[DELIVERY_ACK_FUTURE_KEY].result() is True for cue in cues)
+    assert manager.pending_agent_callbacks == manager.pending_extra_replies == []
+    manager._schedule_proactive_retry.assert_called_once()
+
+
+@pytest.mark.parametrize("lang", _LANGS)
+@pytest.mark.parametrize("scope", ["open", "speech_only"])
+def test_the_split_counts_everything_around_the_notices(lang, scope):
+    """Header, guidance and closing line all take room: probe each size around the cap."""
+    def render(batch, truncate=True):
+        return _build_callback_instruction(
+            batch, lang=lang, character_name="Yui", master_name="Alex", tool_scope=scope, truncate=truncate,
+        )
+
+    sizes = set()
+    for last in range(800, 1000, 10):
+        cues = [_cue(str(i), last if i == 2 else 990) for i in range(3)]
+        taken, rest = split_callbacks_by_instruction_budget(cues, render)
+        assert taken + rest == cues
+        prompt = render(taken)
+        assert all(cue["summary"] in prompt for cue in taken)
+        assert count_tokens(prompt) <= AGENT_CALLBACK_TOTAL_MAX_TOKENS
+        # No more turns than needed: the next notice really would not fit.
+        assert not rest or render(cues) != render(cues, truncate=False)
+        sizes.add(len(taken))
+    assert sizes == {2, 3}, "the probe has to cross the cap"
+
+
+async def test_a_notice_over_the_budget_alone_goes_out_cut_and_only_once():
+    session = _Session()
+    manager = _manager(session)
+    cues = [_cue("big", output_hint=_text("hint", 4000)), _cue("next", 50)]
+    _queue(manager, cues)
+
+    assert await manager.trigger_agent_callbacks() is True
+    assert _told(session, cues) == [[0]]
+    assert count_tokens(session.called_with[0]) == AGENT_CALLBACK_TOTAL_MAX_TOKENS
+    assert await manager.trigger_agent_callbacks() is True
+    assert _told(session, cues) == [[0], [1]]
+    assert manager.pending_agent_callbacks == []
+
+
+async def test_the_rest_comes_before_notices_that_arrived_meanwhile():
+    session = _Session()
+    manager = _manager(session)
+    cues = [_cue(str(i)) for i in range(5)]
+    _queue(manager, cues[:4])
+
+    def arrive():
+        session.during = None
+        _queue(manager, cues[4:])
+
+    session.during = arrive
+    assert await manager.trigger_agent_callbacks() is True
+    assert manager.pending_agent_callbacks == cues[3:]
+
+
+async def test_a_failed_turn_keeps_the_whole_batch_in_order_without_retrying_by_itself():
+    """Otherwise a provider that is down gets the same request every few seconds."""
+    session = _Session(delivered=False)
+    manager = _manager(session)
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+
+    assert await manager.trigger_agent_callbacks() is False
+    assert manager.pending_agent_callbacks == cues
+    manager._schedule_proactive_retry.assert_not_called()
+
+
+@pytest.mark.parametrize("busy", ["speaking", "turn taken"])
+async def test_the_rest_waits_for_its_turn_and_still_comes(busy):
+    session = _Session()
+    manager = _manager(session)
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+    assert await manager.trigger_agent_callbacks() is True
+    manager._schedule_proactive_retry.reset_mock()
+
+    if busy == "speaking":
+        manager.on_voice_playback_signal(playing=True)
+    else:
+        session._is_responding = True
+    assert await manager.trigger_agent_callbacks() is False
+    assert _told(session, cues) == [[0, 1, 2]]
+    # Nothing else is sure to wake it again.
+    manager._schedule_proactive_retry.assert_called_once_with(2.0)
+
+    manager._voice_playback_active = session._is_responding = False
+    assert await manager.trigger_agent_callbacks() is True
+    assert _told(session, cues) == [[0, 1, 2], [3]]
