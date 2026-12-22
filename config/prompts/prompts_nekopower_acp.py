@@ -78,3 +78,11 @@ ACP_TOOL_LATE_RESULT = (
     "\n"
     "<<RESULT>>"
 )
+
+# What a task agent is told when its turn was stopped because its commission
+# reached the time it may work, and the user then allowed more: the message of
+# the turn it goes on in (``nekopower/acp/limits.py``).
+ACP_WORK_GO_ON = (
+    "[From the host] Your last turn was stopped while the user was asked whether this commission may take "
+    "more time, and the user allowed it. Go on with the work where you left off."
+)

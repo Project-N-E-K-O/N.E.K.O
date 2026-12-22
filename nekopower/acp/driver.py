@@ -232,8 +232,8 @@ class AcpSession:
     limit_asked: asyncio.Future[None] | None = None
     # The user allowed no more: the session has the turn it hands over in, and no other.
     winding_up: bool = False
-    # The turn under way was stopped by the driver to hand over in the next.
-    cut_for_wind_up: bool = False
+    # The turn under way was stopped by the driver, to go on in the next (once the user answered, or to hand over in).
+    cut: bool = False
     # The steps of each plan of the session, by its id.
     plans: dict[str, list[dict[str, str]]] = field(default_factory=dict)
     # Calls the host refused.
@@ -516,7 +516,10 @@ class AcpRuntime:
 
     def _mark_given(self, session: AcpSession, given: _Given, *, human: bool, opening: bool) -> None:
         """Note what a text is to a session as it is queued. A new commission begins with an opening."""
-        if opening and self._limits_work():
+        if self._limits_work() and (opening or session.meter is None):
+            # A commission begins with its opening; one gone on with in a session
+            # that has no count of it (taken up anew, its note unreadable) begins
+            # a count here, rather than none.
             from nekopower.acp.limits import WorkMeter
 
             if session.clock is not None:
@@ -942,7 +945,7 @@ class AcpRuntime:
                 )
 
     async def _on_request(self, process: AcpProcess, method: str, params: dict[str, Any]) -> dict[str, Any] | None:
-        from nekopower.acp.permissions import CANCELLED, answer, request_of
+        from nekopower.acp.permissions import CANCELLED, answer, requests_of
 
         if method != "session/request_permission":
             raise AcpError(METHOD_NOT_FOUND, f"{method} is not supported")
@@ -950,7 +953,7 @@ class AcpRuntime:
         options = params.get("options")
         call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
         call_id = str(call.get("toolCallId") or "")
-        if session is None or session.aborting or session.closing is not None:
+        if session is None or self._stopping(session):
             return dict(CANCELLED)
         task = asyncio.current_task()
         assert task is not None
@@ -969,24 +972,25 @@ class AcpRuntime:
             while session.limit_asked is not None and not session.limit_asked.done():
                 # The commission waits for the user to say whether it may go on.
                 await asyncio.shield(session.limit_asked)
-            if session.aborting or session.closing is not None:
+            if self._stopping(session):
                 return dict(CANCELLED)
-            request = request_of(facts, session.spec.workdir)
-            if request is None:
-                return answer(options, True)
-            if "decide_permission" not in self._host.capabilities:
-                if request.get("default") != "allow" and call_id:
-                    session.denied.add(call_id)
-                return answer(options, request.get("default") == "allow")
-            reply = await self._host.call(session.id, "decide_permission", request)
-            if session.aborting or session.closing is not None:
-                return dict(CANCELLED)
-            allowed = reply.get("allow") is True
+            # Allowed only if every one of them is: a call that touches several files is asked about for each.
+            allowed = True
+            for request in requests_of(facts, session.spec.workdir):
+                if "decide_permission" not in self._host.capabilities:
+                    allowed = request.get("default") == "allow"
+                else:
+                    reply = await self._host.call(session.id, "decide_permission", request)
+                    if self._stopping(session):
+                        return dict(CANCELLED)
+                    allowed = reply.get("allow") is True
+                if not allowed:
+                    break
             if not allowed and call_id:
                 session.denied.add(call_id)
             return answer(options, allowed)
         except asyncio.CancelledError:
-            if session.aborting or session.closing is not None:
+            if self._stopping(session):
                 # The run was stopped while the user was being asked.
                 return dict(CANCELLED)
             raise
@@ -998,6 +1002,11 @@ class AcpRuntime:
             self._back_at_work(session)
 
     # -- how much work a commission takes ---------------------------------
+
+    @staticmethod
+    def _stopping(session: AcpSession) -> bool:
+        """Whether the turn under way is being stopped: what it asks is answered ``cancelled``."""
+        return session.aborting or session.closing is not None or session.cut
 
     def _limits_work(self) -> bool:
         """Whether how long a commission works and how many messages it gets are limited (``limits.py``)."""
@@ -1033,8 +1042,12 @@ class AcpRuntime:
                     # Not at work (being asked) counts nothing: looked at again a while later.
                     await asyncio.sleep(max(0.05, left if left > 0 else _IDLE_POLL_SECONDS))
                     continue
-                await self._limit_reached(session, "time")
-                return
+                # From here this is no longer the session's clock: the turn it goes on
+                # in, once the user answered, winds one of its own.
+                if session.clock is asyncio.current_task():
+                    session.clock = None
+                if not await self._limit_reached(session, "time"):
+                    return
         finally:
             if session.clock is asyncio.current_task():
                 session.clock = None
@@ -1042,11 +1055,15 @@ class AcpRuntime:
     async def _limit_reached(self, session: AcpSession, measure: "Measure") -> bool:
         """Ask the host whether a commission that reached a limit may go on; returns whether it may.
 
-        Asked once at a time; while the user is asked, the session is not at
-        work and what the agent asks about waits. Allowed, it gets as much
-        again. Refused, the turn under way is stopped and the session is
-        given one more to hand over what it has (``_wind_up``).
+        The agent cannot be paused: a turn under way is stopped before the
+        user is asked, so that it does nothing meanwhile, and nothing more is
+        sent until the answer is in. Allowed, it gets as much again and is
+        told to go on (``ACP_WORK_GO_ON``) where a turn was stopped. Refused,
+        it is given one more turn to hand over what it has (``_wind_up``).
+        Asked once at a time.
         """
+        from config.prompts.prompts_nekopower_acp import ACP_WORK_GO_ON
+
         meter = session.meter
         if meter is None:
             return True
@@ -1056,31 +1073,42 @@ class AcpRuntime:
             return not session.winding_up and session.closing is None and not session.aborting
         asked = session.limit_asked = loop.create_future()
         meter.rest(loop.time())
+        process = session.process
+        cut = session.in_turn and process is not None and process.connection.alive
+        if cut:
+            session.cut = True
+            for task in list(session.asks):
+                task.cancel()
+            process.connection.notify("session/cancel", {"sessionId": session.agent_id})
         try:
-            reply = await self._host.call(session.id, "budget", {
-                "work": {
-                    "measure": measure,
-                    "used": meter.used(measure, loop.time()),
-                    "more": meter.step(measure),
-                },
-            })
-        except Exception:  # noqa: BLE001 - nobody to ask: the commission goes on, as with no limit set
-            logger.warning("asking whether a %s commission may go on failed", self._name, exc_info=True)
-            reply = {}
+            try:
+                reply = await self._host.call(session.id, "budget", {
+                    "work": {
+                        "measure": measure,
+                        "used": meter.used(measure, loop.time()),
+                        "more": meter.step(measure),
+                    },
+                })
+            except Exception:  # noqa: BLE001 - nobody to ask: the commission goes on, as with no limit set
+                logger.warning("asking whether a %s commission may go on failed", self._name, exc_info=True)
+                reply = {}
+            reply = reply if isinstance(reply, Mapping) else {}
+            if reply.get("stop") is True:
+                await self.abort(session.id)
+                return False
+            notice = reply.get("notice")
+            if isinstance(notice, str) and notice:
+                self._wind_up(session, notice)
+                return False
+            meter.allow_more(measure, loop.time())
+            if cut:
+                self._queue(session, ACP_WORK_GO_ON, human=False)
+            return True
         finally:
+            # Only now: what was queued above is there when the run looks.
             if not asked.done():
                 asked.set_result(None)
-        reply = reply if isinstance(reply, Mapping) else {}
-        if reply.get("stop") is True:
-            await self.abort(session.id)
-            return False
-        notice = reply.get("notice")
-        if isinstance(notice, str) and notice:
-            self._wind_up(session, notice)
-            return False
-        meter.allow_more(measure, loop.time())
-        self._back_at_work(session)
-        return True
+            self._back_at_work(session)
 
     def _wind_up(self, session: AcpSession, notice: str) -> None:
         """The user allowed no more: stop the turn, and give the session one more to hand over in."""
@@ -1096,7 +1124,7 @@ class AcpRuntime:
         self._queue(session, notice, human=False)
         process = session.process
         if session.in_turn and process is not None and process.connection.alive:
-            session.cut_for_wind_up = True
+            session.cut = True
             for task in list(session.asks):
                 task.cancel()
             process.connection.notify("session/cancel", {"sessionId": session.agent_id})
@@ -1300,6 +1328,11 @@ class AcpRuntime:
                 raise self.Unavailable(f"{self._name} created a session without an id")
             session.agent_id = agent_id
         process.by_agent_id[session.agent_id] = session
+        if resumed and known is not None and self._limits_work():
+            from nekopower.acp.limits import WorkMeter
+
+            # The commission under way goes on with what it took so far.
+            session.meter = WorkMeter.from_json(known.get("work"))
         await self._session_opened(session, answer)
         # Told what the host tells this commission when it began, if the agent
         # took its first message then. It may not have: the session can have
@@ -1347,6 +1380,7 @@ class AcpRuntime:
             "version": launch_version,
             "briefed": session.briefed,
             "previous": list(session.previous),
+            **({"work": session.meter.to_json(asyncio.get_running_loop().time())} if session.meter is not None else {}),
         }
 
     async def _note(self, session: AcpSession) -> None:
@@ -1417,7 +1451,7 @@ class AcpRuntime:
                 try:
                     session.human_in_turn = any(isinstance(text, _Given) and text.human for text in texts)
                     session.in_turn = True
-                    session.cut_for_wind_up = False
+                    session.cut = False
                     self._back_at_work(session)
                     try:
                         answer = await process.connection.request(
@@ -1449,10 +1483,18 @@ class AcpRuntime:
                     session.briefed = True
                     await self._note_briefed(session)
                 stop_reason = str(answer.get("stopReason") or "") if isinstance(answer, dict) else ""
-                if session.cut_for_wind_up and not session.aborting and session.queue:
-                    # Stopped by the driver, to hand over in the turn queued.
-                    session.cut_for_wind_up = False
-                    continue
+                if session.meter is not None:
+                    # What it took so far, for a session that is taken up in another process.
+                    await self._note_briefed(session)
+                if session.cut and not session.aborting:
+                    # Stopped by the driver: it goes on with what is queued once the user answered.
+                    if session.limit_asked is not None and not session.limit_asked.done():
+                        await asyncio.shield(session.limit_asked)
+                    session.cut = False
+                    if session.queue and not session.aborting and session.closing is None:
+                        continue
+                    reason = "aborted"
+                    break
                 if session.aborting or stop_reason == "cancelled":
                     reason = "aborted"
                     break

@@ -21,6 +21,7 @@ the shapes the agents of the catalog take (design ``02``, section 12):
   the default) or ``queue``.
 * ``FAKE_ACP_MODES``: the modes it has, the one it starts in first.
 * ``FAKE_ACP_AUTH=required``: every ``session/new`` fails as not signed in.
+* ``FAKE_ACP_ECHO_SECONDS``: how long a prompt without steps takes.
 
 What a prompt does is scripted by the prompt itself. Each line that starts
 with ``!`` is a step, carried out in order::
@@ -232,6 +233,8 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
     steps = [line[1:].strip() for line in text.splitlines() if line.startswith("!")]
     said: list[str] = []
     if not steps:
+        # ``FAKE_ACP_ECHO_SECONDS``: a turn without steps takes that long (a cancel ends it).
+        cancel.wait(float(os.environ.get("FAKE_ACP_ECHO_SECONDS") or 0))
         reply = f"echo: {text}"
         said.append(reply)
         update(session_id, {"sessionUpdate": "agent_message_chunk", "messageId": uuid.uuid4().hex, "content": {"type": "text", "text": reply}})

@@ -61,6 +61,35 @@ class WorkMeter:
         seconds, messages = max(0.0, float(ACP_WORK_LIMIT_SECONDS or 0)), max(0, int(ACP_WORK_LIMIT_MESSAGES or 0))
         return cls(seconds_allowed=seconds, messages_allowed=messages, seconds_step=seconds, messages_step=messages)
 
+    def to_json(self, now: float) -> dict[str, float]:
+        """What is kept of it in a session's note, for the commission to go on with in another process."""
+        return {
+            "seconds": round(self.worked(now), 3),
+            "messages": self.messages,
+            "seconds_allowed": self.seconds_allowed,
+            "messages_allowed": self.messages_allowed,
+            "seconds_step": self.seconds_step,
+            "messages_step": self.messages_step,
+        }
+
+    @classmethod
+    def from_json(cls, kept: object) -> "WorkMeter":
+        """A meter as a note kept it; one as the settings allow where nothing readable was kept."""
+        fresh = cls.from_settings()
+        if not isinstance(kept, dict):
+            return fresh
+        try:
+            return cls(
+                seconds_allowed=float(kept["seconds_allowed"]),
+                messages_allowed=int(kept["messages_allowed"]),
+                seconds_step=float(kept["seconds_step"]),
+                messages_step=int(kept["messages_step"]),
+                seconds=max(0.0, float(kept["seconds"])),
+                messages=max(0, int(kept["messages"])),
+            )
+        except (KeyError, TypeError, ValueError):
+            return fresh
+
     @property
     def limits_time(self) -> bool:
         return self.seconds_allowed > 0

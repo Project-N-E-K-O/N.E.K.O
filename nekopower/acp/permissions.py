@@ -53,8 +53,6 @@ CANCELLED: dict[str, Any] = {"outcome": {"outcome": "cancelled"}}
 _UNASKED_KINDS = frozenset({"think", "switch_mode"})
 _READ_KINDS = frozenset({"read", "search"})
 _WRITE_KINDS = frozenset({"edit", "delete", "move"})
-# The longest command shown to whoever is asked, in characters; it is a bound on memory, not on a model's input.
-_COMMAND_MAX_CHARS = 8_000
 
 
 def _option_of(options: Any, kind: str) -> str | None:
@@ -116,7 +114,10 @@ class CallFacts:
 
 
 def command_of(raw_input: Any) -> str | None:
-    """Return the command a call runs, as it is given in its input, or None where it gives none."""
+    """Return the command a call runs, whole, as it is given in its input, or None where it gives none.
+
+    Never cut: what is checked and shown is what runs.
+    """
     if isinstance(raw_input, str):
         return raw_input.strip() or None
     if not isinstance(raw_input, Mapping):
@@ -124,9 +125,9 @@ def command_of(raw_input: Any) -> str | None:
     for key in ("command", "cmd", "commandLine"):
         value = raw_input.get(key)
         if isinstance(value, str) and value.strip():
-            return value.strip()[:_COMMAND_MAX_CHARS]
+            return value.strip()
         if isinstance(value, Sequence) and not isinstance(value, str) and value and all(isinstance(part, str) for part in value):
-            return shlex.join(value)[:_COMMAND_MAX_CHARS]
+            return shlex.join(value)
     return None
 
 
@@ -141,8 +142,14 @@ def _cwd_of(raw_input: Any, workdir: Path) -> str:
     return str(workdir)
 
 
-def request_of(facts: CallFacts, workdir: str) -> dict[str, Any] | None:
-    """Return what the host is asked about a call (``decide_permission``), or None for one that is let pass."""
+def requests_of(facts: CallFacts, workdir: str) -> list[dict[str, Any]]:
+    """Return what the host is asked about a call (``decide_permission``): one request each; none for one that is let pass.
+
+    A call that reads or writes several files is asked about once for each
+    of them, and allowed only if every one is: the host rules on one path at
+    a time (the files task agents keep, the worktrees, other sessions'
+    records), and one path standing for all would let the others by.
+    """
     from nekopower.runtime.permissions import (
         PermissionRequest,
         default_permission_decision,
@@ -156,30 +163,23 @@ def request_of(facts: CallFacts, workdir: str) -> dict[str, Any] | None:
     base = Path(workdir)
     shown = {"agent_tool": facts.shown_name, "kind": kind}
     if kind in _UNASKED_KINDS:
-        return None
+        return []
     if kind in _READ_KINDS or kind in _WRITE_KINDS:
         writes = kind in _WRITE_KINDS
         tool = "write" if writes else ("grep" if kind == "search" else "read")
         if not facts.locations:
             # Where it reads or writes is not said: as if it were outside.
-            request = PermissionRequest(tool, "outside_write" if writes else "outside_read", workdir)
+            requests = [PermissionRequest(tool, "outside_write" if writes else "outside_read", workdir)]
         else:
-            paths = [resolve_path(base, path) for path in facts.locations]
-            outside = [path for path in paths if not is_inside(path, base)]
-            # The first outside the working directory, where one is: that decides the category.
-            path = outside[0] if outside else paths[0]
-            sensitive = next((reason for reason in (is_sensitive_write_path(item) for item in paths) if reason), None)
-            if outside:
-                category = "outside_write" if writes else "outside_read"
-            else:
-                category = "workdir_files"
-            request = PermissionRequest(
-                tool, category, workdir, path=str(path), high_risk_reason=sensitive if writes else None
-            )
-        payload = {**request.to_json(), "default": default_permission_decision(request)}
-        if len(facts.locations) > 1:
-            payload["paths"] = [str(resolve_path(base, path)) for path in facts.locations]
-        return {**payload, **shown}
+            requests = []
+            for path in dict.fromkeys(resolve_path(base, location) for location in facts.locations):
+                if is_inside(path, base):
+                    category = "workdir_files"
+                else:
+                    category = "outside_write" if writes else "outside_read"
+                sensitive = is_sensitive_write_path(path) if writes else None
+                requests.append(PermissionRequest(tool, category, workdir, path=str(path), high_risk_reason=sensitive))
+        return [{**request.to_json(), "default": default_permission_decision(request), **shown} for request in requests]
     if kind == "execute":
         command = command_of(facts.raw_input) or facts.title or ""
         shell = "pwsh" if os.name == "nt" else "bash"
@@ -187,15 +187,15 @@ def request_of(facts: CallFacts, workdir: str) -> dict[str, Any] | None:
             shell, "run_command", workdir, command=command, cwd=_cwd_of(facts.raw_input, base),
             high_risk_reason=is_destructive_command(command, shell=shell) if command else None,
         )
-        return {**request.to_json(), "default": default_permission_decision(request), **shown}
+        return [{**request.to_json(), "default": default_permission_decision(request), **shown}]
     arguments = facts.raw_input if isinstance(facts.raw_input, Mapping) else (
         {"input": facts.raw_input} if facts.raw_input is not None else {}
     )
-    return {
+    return [{
         "tool": facts.shown_name,
         "category": "other",
         "arguments": dict(arguments),
         "workdir": workdir,
         "default": "ask",
         **shown,
-    }
+    }]

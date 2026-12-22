@@ -21,8 +21,9 @@ tool service (``NEKO_ACP_BRIDGE_URL``, with the session's token in
 ``NEKO_ACP_BRIDGE_TOKEN``), and writes the answer, if there is one, as a
 line to its standard output. It knows no tool and keeps nothing.
 
-Messages are handled side by side, each on a thread of its own: a call of a
-tool may take a while, and the agent may ask something else meanwhile.
+Messages are handled side by side, each on a thread of its own, sixteen at
+most: a call of a tool may take a while, and the agent may ask something else
+meanwhile.
 
 It imports nothing of the host, so that it starts fast and alone, and is
 run with ``-I``: nothing of the directory it is started in is imported.
@@ -43,6 +44,8 @@ URL_VARIABLE = "NEKO_ACP_BRIDGE_URL"
 TOKEN_VARIABLE = "NEKO_ACP_BRIDGE_TOKEN"
 # How long one message may take at the host, in seconds; a call of a tool is answered well before.
 _POST_SECONDS = 600.0
+# How many messages are handled at once; the next line is read only once one of them is through.
+_AT_ONCE = 16
 _INTERNAL_ERROR = -32603
 
 
@@ -77,6 +80,7 @@ class Bridge:
         self._token = token
         self._output = output
         self._lock = threading.Lock()
+        self._slots = threading.BoundedSemaphore(_AT_ONCE)
 
     def _write(self, message: Any) -> None:
         line = json.dumps(message, ensure_ascii=False).encode("utf-8") + b"\n"
@@ -85,7 +89,13 @@ class Bridge:
             self._output.flush()
 
     def handle(self, raw: bytes) -> None:
-        """Pass one line on, and write what comes back."""
+        """Pass one line on, and write what comes back; gives its slot back when through."""
+        try:
+            self._handle(raw)
+        finally:
+            self._slots.release()
+
+    def _handle(self, raw: bytes) -> None:
         try:
             message = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
@@ -118,6 +128,8 @@ class Bridge:
         for raw in lines:
             if not raw.strip():
                 continue
+            # At most so many at once: a host that is slow holds the agent's next message back.
+            self._slots.acquire()
             thread = threading.Thread(target=self.handle, args=(raw,), daemon=True)
             thread.start()
             threads.append(thread)

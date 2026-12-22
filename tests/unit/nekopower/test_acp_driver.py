@@ -394,6 +394,30 @@ async def test_a_call_is_classified_by_its_kind_and_where_it_reads_or_writes(tmp
     assert payload["agent_tool"]
 
 
+async def test_a_call_that_touches_several_files_is_asked_about_each_and_refused_if_one_is(tmp_path: Path, agent) -> None:
+    asked, decide = _deciding({"outside_write": False})
+    driver = agent(HostCallbacks(decide_permission=decide))
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    outside = str(tmp_path / "elsewhere" / "x.txt")
+    await driver.run("s1", _call(kind="edit", locations=["a.txt", outside, "b.txt"]))
+    # The second is refused: the call is, and the third is not asked about.
+    assert [(item["category"], Path(item["path"]).name) for item in asked] == [("workdir_files", "a.txt"), ("outside_write", "x.txt")]
+    assert [row["outcome"] for row in driver.record("call")] == ["reject_once"]
+    (end,) = driver.events.of("tool_end")
+    assert end["denied"] is True
+
+
+async def test_a_long_command_is_asked_about_whole(tmp_path: Path, agent) -> None:
+    asked, decide = _deciding()
+    driver = agent(HostCallbacks(decide_permission=decide))
+    await driver.started(make_spec(tmp_path))
+    command = "echo " + "x" * 9000 + " && rm -rf /"
+    await driver.run("s1", _call(kind="execute", rawInput={"command": command}))
+    (payload,) = asked
+    assert payload["command"] == command and payload["high_risk_reason"]
+
+
 @pytest.mark.parametrize("kind", ["think", "switch_mode"])
 async def test_a_thought_or_a_change_of_mode_is_let_pass(tmp_path: Path, agent, kind) -> None:
     asked, decide = _deciding()
@@ -554,6 +578,61 @@ async def test_the_time_a_commission_works_is_limited_and_waiting_for_the_user_i
     assert driver.record("session/cancel")
     assert driver.record("session/prompt")[-1]["text"] == "[From the host] Hand over now."
     assert ended["reason"] == "completed"
+
+
+async def test_at_the_time_limit_the_turn_is_stopped_before_the_user_is_asked_and_goes_on_once_allowed(
+    tmp_path: Path, agent, monkeypatch
+) -> None:
+    from config.prompts.prompts_nekopower_acp import ACP_WORK_GO_ON
+
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0.5)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 0)
+    cancels_when_asked: list[int] = []
+    replies = [None, {"notice": "[From the host] Hand over now."}]
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        await asyncio.sleep(0.3)
+        cancels_when_asked.append(len(driver.record("session/cancel")))
+        return replies.pop(0) or {}
+
+    # A turn of the agent's own (the one it goes on in) takes longer than the time left.
+    driver = agent(HostCallbacks(budget=budget), FAKE_ACP_ECHO_SECONDS="2")
+    await driver.started(make_spec(tmp_path))
+    ended = await driver.run("s1", "!sleep 30", timeout=30, opening=True)
+    # Stopped before each question; asked again in the turn it went on in, after the allowance.
+    assert cancels_when_asked == [1, 2]
+    texts = [row["text"] for row in driver.record("session/prompt")]
+    assert texts[1:] == [ACP_WORK_GO_ON, "[From the host] Hand over now."]
+    assert ended["reason"] == "completed"
+
+
+async def test_a_commission_taken_up_in_another_process_goes_on_with_what_it_took(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 2)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    asked, budget = _budget([None])
+    driver = agent(HostCallbacks(budget=budget))
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    await driver.run("s1", "one", opening=True)
+    await driver.run("s1", "two")
+    await driver.runtime.shutdown()
+    note = json.loads(Path(spec.session_dir, NOTE_FILE).read_text(encoding="utf-8"))
+    assert note["work"]["messages"] == 2
+    assert (await driver.started(spec))["resumed"] is True
+    await driver.run("s1", "three")
+    assert asked == [{"measure": "messages", "used": 2.0, "more": 2.0}]
+
+
+async def test_a_commission_gone_on_with_in_a_session_begun_anew_is_counted_still(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 1)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    asked, budget = _budget([None])
+    driver = agent(HostCallbacks(budget=budget), FAKE_ACP_SESSIONS="close")
+    await driver.started(make_spec(tmp_path))
+    # No opening: a commission that was under way before.
+    await driver.run("s1", "one")
+    await driver.run("s1", "two")
+    assert [item["measure"] for item in asked] == ["messages"]
 
 
 async def test_a_kind_that_reports_its_tokens_is_not_limited_by_time_or_messages(tmp_path: Path, agent, monkeypatch) -> None:

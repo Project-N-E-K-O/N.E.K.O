@@ -194,3 +194,28 @@ def test_the_bridge_needs_its_address_and_token(tmp_path: Path) -> None:
     env = {key: value for key, value in os.environ.items() if not key.startswith("NEKO_ACP_BRIDGE")}
     done = subprocess.run([*command], input=b"", capture_output=True, env=env, timeout=30, check=False)
     assert done.returncode == 2 and b"NEKO_ACP_BRIDGE_URL" in done.stderr
+
+
+def test_the_bridge_handles_only_so_many_messages_at_once(monkeypatch) -> None:
+    import io
+    import threading
+    import time
+
+    from nekopower.acp import bridge
+
+    monkeypatch.setattr(bridge, "_AT_ONCE", 2)
+    running, most, lock = [0], [0], threading.Lock()
+
+    def slow_post(url: str, token: str, body: bytes) -> tuple[int, bytes]:
+        with lock:
+            running[0] += 1
+            most[0] = max(most[0], running[0])
+        time.sleep(0.2)
+        with lock:
+            running[0] -= 1
+        return 202, b""
+
+    monkeypatch.setattr(bridge, "_post", slow_post)
+    lines = [b'{"jsonrpc": "2.0", "method": "notifications/x"}\n'] * 6
+    bridge.Bridge("http://127.0.0.1:1/tools/mcp", "t", io.BytesIO()).relay_lines(iter(lines))
+    assert most[0] == 2 and running[0] == 0
