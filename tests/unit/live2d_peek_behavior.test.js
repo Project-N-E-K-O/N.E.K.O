@@ -1309,7 +1309,7 @@ test('a late display lookup cannot enqueue a stale preference after a newer one'
     assert.deepEqual(positions, [1544]);
 });
 
-function createPositionSaveHarness(fetch, timers, clock) {
+function createPositionSaveHarness(fetch, timers, clock, defaultPosition = () => ({ x: 500, y: 400 })) {
     const { window, Live2DManager } = createCoreHarness({ fetch, timers, clock });
     const interaction = createHarness();
     const manager = new Live2DManager();
@@ -1319,7 +1319,7 @@ function createPositionSaveHarness(fetch, timers, clock) {
     manager.currentModel.scale.set = value => { manager.currentModel.scale.x = manager.currentModel.scale.y = value; };
     manager.pixi_app = { renderer: { screen: { width: 1000, height: 800 } } };
     manager._lastLoadedModelPath = 'peek.model3.json';
-    window.nekoDesktopLive2dDefaultPosition = () => ({ x: 500, y: 400 });
+    if (defaultPosition) window.nekoDesktopLive2dDefaultPosition = defaultPosition;
     return { manager, window: interaction.window, coreWindow: window };
 }
 
@@ -1560,11 +1560,13 @@ function installModelSaveHandler(context) {
 
 for (const switchAt of ['position', 'character', 'restore', 'failed position', 'other window changes role', 'never',
     'role changed before click', 'named URL', 'lookup failed', 'empty role', 'stalled role body', 'stalled error body',
+    'stalled binding body',
     'settings during PUT', 'VRM during PUT', 'MMD during PUT']) {
     test(`manual Live2D save binds only its original preview (switch at ${switchAt})`, async () => {
         const writes = [];
-        const stalledBody = switchAt === 'stalled role body' || switchAt === 'stalled error body';
-        const missingRole = stalledBody || ['lookup failed', 'empty role'].includes(switchAt);
+        const stalledBinding = switchAt === 'stalled binding body';
+        const stalledBody = stalledBinding || switchAt === 'stalled role body' || switchAt === 'stalled error body';
+        const missingRole = !stalledBinding && (stalledBody || ['lookup failed', 'empty role'].includes(switchAt));
         const changedDuringPut = switchAt.endsWith('during PUT');
         const cached = missingRole || ['role changed before click', 'named URL'].includes(switchAt);
         const switched = ['position', 'character', 'restore', 'failed position'].includes(switchAt);
@@ -1587,7 +1589,7 @@ for (const switchAt of ['position', 'character', 'restore', 'failed position', '
             console: testConsole, URLSearchParams,
             document: { getElementById: id => id === 'motion-select' ? motion : id.endsWith('-light-slider') ? { value: '1' } : null },
             window: {
-                location: { search: switchAt === 'named URL' ? '?lanlan_name=original' : '' },
+                location: { search: switchAt === 'named URL' || stalledBinding ? '?lanlan_name=original' : '' },
                 _modelManagerCharacterName: cached ? 'original' : '',
                 _modelManagerParameterEditedSinceSave: switchAt !== 'restore',
                 live2dManager: {
@@ -1640,9 +1642,10 @@ for (const switchAt of ['position', 'character', 'restore', 'failed position', '
                 modelManagerText(key) { timeoutKey = key; return key; },
                 setTimeout(fn, ms) { deadline = { fn, ms }; return deadline; },
                 clearTimeout() { deadline = null; },
-                async fetch(url, { signal }) {
+                async fetch(url, { signal, method }) {
                     lookups++;
-                    const ok = switchAt === 'stalled role body';
+                    if (stalledBinding) writes.push([url, method]);
+                    const ok = switchAt !== 'stalled error body';
                     return { ok, status: ok ? 200 : 500, headers: { get: () => 'application/json' }, json: () =>
                         new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason))) };
                 }
@@ -1662,6 +1665,13 @@ for (const switchAt of ['position', 'character', 'restore', 'failed position', '
         if (stalledBody) {
             assert.equal(timeoutKey, 'modelManager.requestTimedOut');
             assert.equal(deadline, null);
+        }
+        if (stalledBinding) {
+            assert.deepEqual(writes, [['/api/characters/catgirl/l2d/original', 'PUT']]);
+            assert.equal(messages.at(-1), 'live2d.positionSavedModelUnconfirmed');
+            assert.equal(context.window._modelManagerReloadCharacterName, 'original');
+            assert.equal(cleared || offered || Boolean(context.window._savedModelSnapshot), false);
+            return;
         }
         const saved = !missingRole && !switched;
         const target = switchAt === 'role changed before click' ? 'another' : 'original';
@@ -1724,7 +1734,7 @@ for (const switchAt of ['position', 'character', 'restore', 'failed position', '
 
 for (const kind of ['vrm', 'mmd']) {
     const stages = ['never', 'role', 'PUT', 'reselect', 'programmatic', 'edit after send', 'edit before send', 'edit back',
-        'settings rejected', 'empty response'];
+        'settings rejected', 'empty response', 'binding timeout', 'settings timeout'];
     if (kind === 'mmd') stages.push('settings load');
     for (const stage of stages) {
         test(`manual ${kind} save only reads settings for its own preview (switch at ${stage})`, async () => {
@@ -1756,6 +1766,10 @@ for (const kind of ['vrm', 'mmd']) {
                         return { success: true, lanlan_name: 'original' };
                     }
                     writes.push(url);
+                    if ((stage === 'binding timeout' && writes.length === 1) ||
+                        (stage === 'settings timeout' && writes.length === 2)) {
+                        throw Object.assign(new Error('timeout'), { writeUnconfirmed: true });
+                    }
                     if (writes.length === 1 && ['PUT', 'programmatic', 'reselect'].includes(stage)) change();
                     if (writes.length === 1 && ['edit before send', 'edit back'].includes(stage)) {
                         slider.value = '2';
@@ -1786,9 +1800,12 @@ for (const kind of ['vrm', 'mmd']) {
             const expected = stage === 'role' ? [] : ['/api/characters/catgirl/l2d/original'];
             const success = stage === 'never' || stage.startsWith('edit ');
             const failed = stage === 'settings rejected' || stage === 'empty response';
-            if (success || failed) expected.push('/api/characters/catgirl/original/' + (kind === 'vrm' ? 'lighting' : 'mmd_settings'));
+            if (success || failed || stage === 'settings timeout') {
+                expected.push('/api/characters/catgirl/original/' + (kind === 'vrm' ? 'lighting' : 'mmd_settings'));
+            }
             assert.deepEqual(writes, expected);
-            assert.equal(context.window._modelManagerReloadCharacterName, stage === 'role' ? undefined : 'original');
+            const unbound = stage === 'role' || stage === 'binding timeout';
+            assert.equal(context.window._modelManagerReloadCharacterName, unbound ? undefined : 'original');
             if (success) {
                 assert.equal(result.details.settingsSkipped, false);
                 assert.equal(messages.at(-1)[1], 'success');
@@ -1800,6 +1817,15 @@ for (const kind of ['vrm', 'mmd']) {
                 assert.equal(context.window._savedModelSnapshot?.[key], String(submitted));
             } else if (stage === 'role') {
                 assert.equal(messages.at(-1)[1], 'error');
+            } else if (stage.endsWith('timeout')) {
+                assert.equal(result.status, unbound ? 'unconfirmed' : 'partial');
+                if (!unbound) {
+                    assert.equal(result.details.settingsUnconfirmed, true);
+                    assert.equal(result.details.lightingFailed || result.details.mmdSettingsFailed, false);
+                }
+                const key = unbound ? 'live2d.modelSaveUnconfirmed' : 'live2d.modelSavedSettingsUnconfirmed';
+                assert.deepEqual(messages.at(-1), [key, 'warning']);
+                assert.equal(cleared, false);
             } else {
                 assert.equal(result.status, 'partial');
                 assert.equal(result.details.modelSaved, true);
@@ -2105,7 +2131,7 @@ test('display fallback ignores unsettled coordinates and a display switch in pro
     assert.deepEqual({ ...manager._getSettledLive2DDisplay() }, { screenX: -1000, screenY: 0 });
 });
 
-for (const takeover of ['none', 'drag', 'wheel', 'model']) {
+for (const takeover of ['none', 'drag', 'wheel', 'model', 'newer save']) {
     test(`reset during a screen move respects the final window origin and any newer input: ${takeover}`, async () => {
         const first = { id: 'a', bounds: { x: 0, y: 0, width: 1000, height: 800 } };
         const second = { id: 'b', bounds: { x: 1000, y: 0, width: 1000, height: 800 } };
@@ -2133,6 +2159,7 @@ for (const takeover of ['none', 'drag', 'wheel', 'model']) {
         if (takeover === 'drag') manager._live2DDragGeneration++;
         if (takeover === 'wheel') manager._live2DWheelZoomGeneration = 1;
         if (takeover === 'model') manager.currentModel = createModel({ x: 230 });
+        if (takeover === 'newer save') await manager._beginLive2DLayoutWrite(manager._lastLoadedModelPath).confirm();
         Object.assign(currentDisplay, second, { screenX: 1000, screenY: 0 });
         finish({ success: true, windowBounds: second.bounds });
         await new Promise(resolve => setImmediate(resolve));
@@ -2192,6 +2219,41 @@ for (const scenario of ['exit', 'queued', 'cached', 'drag', 'wheel', 'model', 'p
         await new Promise(resolve => setImmediate(resolve));
         if (scenario === 'cached') expected.push([500, 400, scale, 1000, 1000, false]);
         assert.deepEqual(writes, expected);
+        if (scenario === 'newer save') {
+            assert.deepEqual([manager.currentModel.x, manager.currentModel.y, manager.currentModel.scale.x], [1556, 120, 1]);
+        }
+    });
+}
+
+for (const [mode, width, height] of [['smaller window', 900, 600], ['larger window', 1000, 800],
+    ['cropped', 1600, 900], ['return ball', 1000, 800]]) {
+    test(`exit during a screen move resets position, scale and viewport together: ${mode}`, async () => {
+        const events = new EventTarget();
+        const writes = [];
+        const { manager, coreWindow } = createPositionSaveHarness(async (_, request) => {
+            writes.push(JSON.parse(request.body));
+            return { json: async () => ({ success: true }) };
+        }, undefined, undefined, null);
+        coreWindow.addEventListener = events.addEventListener.bind(events);
+        coreWindow.removeEventListener = events.removeEventListener.bind(events);
+        coreWindow.__NEKO_IS_ELECTRON_PET__ = true;
+        [coreWindow.innerWidth, coreWindow.innerHeight] = mode === 'smaller window' ? [900, 600]
+            : mode === 'larger window' ? [1500, 1200] : [100, 100];
+        if (mode === 'cropped') {
+            coreWindow.__nekoNiriPetPhysicalCrop = { getLayoutState: () => ({ enabled: true, virtualBounds: { width, height } }) };
+        }
+        Object.assign(manager.currentModel, { width: 200, height: 300 });
+        let finish;
+        manager._pendingDisplaySwitch = true;
+        manager._live2DDisplaySwitchIdlePromise = new Promise(resolve => { finish = resolve; });
+        const reset = manager.resetModelPosition();
+        events.dispatchEvent(new Event('pagehide'));
+        finish();
+        await reset;
+        assert.equal(writes.length, 1);
+        assert.deepEqual(writes[0].viewport, { width, height });
+        assert.deepEqual(writes[0].position, { x: width - 70, y: height - 75 });
+        assert.equal(writes[0].scale.x, Math.min(width * 0.6, height * 0.75) / 7000);
     });
 }
 

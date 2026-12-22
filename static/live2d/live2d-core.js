@@ -19,7 +19,7 @@ const { Live2DModel } = PIXI.live2d;
 // Desktop default/reset position: the renderer is screen-sized even when the
 // window is smaller, so clamp the anchor-based model bounds to the visible
 // viewport instead of using a fixed fraction of the renderer size.
-window.nekoDesktopLive2dDefaultPosition = function nekoDesktopLive2dDefaultPosition(model, renderer) {
+function getLive2DDesktopDefaultViewport(renderer) {
     const screen = renderer && renderer.screen;
     const rendererW = Number(screen && screen.width);
     const rendererH = Number(screen && screen.height);
@@ -42,6 +42,11 @@ window.nekoDesktopLive2dDefaultPosition = function nekoDesktopLive2dDefaultPosit
         : (Number.isFinite(rendererH) && rendererH > 0
             ? (windowIsReturnBall ? rendererH : Math.min(rendererH, Number(window.innerHeight) || rendererH))
             : Number(window.innerHeight) || Number(window.screen.height) || 1));
+    return { width: viewportW, height: viewportH };
+}
+
+window.nekoDesktopLive2dDefaultPosition = function nekoDesktopLive2dDefaultPosition(model, renderer) {
+    const { width: viewportW, height: viewportH } = getLive2DDesktopDefaultViewport(renderer);
     const anchorX = 0.65;
     const anchorY = 0.75;
     const modelW = Math.max(Number(model && model.width) || 0, 0);
@@ -5707,11 +5712,12 @@ class Live2DManager {
         const modelPath = this._lastLoadedModelPath;
         const dragGeneration = this._live2DDragGeneration;
         const wheelGeneration = this._live2DWheelZoomGeneration;
+        const layoutWrite = modelPath ? this._beginLive2DLayoutWrite(modelPath) : null;
         const reset = {
-            layoutWrite: modelPath ? this._beginLive2DLayoutWrite(modelPath) : null,
+            layoutWrite,
             isCurrent: () => this.currentModel === model && !model.destroyed && this.pixi_app &&
                 this._lastLoadedModelPath === modelPath && this._live2DDragGeneration === dragGeneration &&
-                this._live2DWheelZoomGeneration === wheelGeneration
+                this._live2DWheelZoomGeneration === wheelGeneration && !layoutWrite?.superseded()
         };
         this._live2DPendingReset = reset;
         this._syncPositionPageHide();
@@ -5740,10 +5746,12 @@ class Live2DManager {
                 this.currentModel.y = viewportHeight * 0.28;
             } else {
                 this.currentModel.anchor.set(0.65, 0.75);
+                // 换屏中退出时 renderer 可能尚未 resize，倍率和保存的视口必须与默认落点一致。
+                if (this._pendingDisplaySwitch) resetViewport = getLive2DDesktopDefaultViewport(this.pixi_app.renderer);
                 const scale = Math.min(
                     0.5,
-                    (window.innerHeight * 0.75) / 7000,
-                    (window.innerWidth * 0.6) / 7000
+                    ((resetViewport?.height ?? window.innerHeight) * 0.75) / 7000,
+                    ((resetViewport?.width ?? window.innerWidth) * 0.6) / 7000
                 );
                 this.currentModel.scale.set(scale);
                 const defaultPosition = window.nekoDesktopLive2dDefaultPosition(this.currentModel, this.pixi_app.renderer);

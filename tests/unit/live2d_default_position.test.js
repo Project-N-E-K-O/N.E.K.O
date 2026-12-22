@@ -17,7 +17,7 @@ const CORE_SOURCE = fs.readFileSync(
 );
 
 function loadDefaultPosition() {
-    const start = CORE_SOURCE.indexOf('window.nekoDesktopLive2dDefaultPosition = function');
+    const start = CORE_SOURCE.indexOf('function getLive2DDesktopDefaultViewport(');
     assert.notEqual(start, -1, 'helper not found in live2d-core.js');
     const end = CORE_SOURCE.indexOf('\n};', start);
     assert.notEqual(end, -1, 'helper end not found');

@@ -278,9 +278,10 @@ const RequestHelper = {
     async fetchJson(url, options = {}, timeout = 10000) {
         const controller = new AbortController();
         const id = setTimeout(() => controller.abort(), timeout);
+        let response;
 
         try {
-            const response = await fetch(url, {
+            response = await fetch(url, {
                 ...options,
                 signal: controller.signal
             });
@@ -320,7 +321,10 @@ const RequestHelper = {
             return data;
         } catch (error) {
             if (error.name === 'AbortError') {
-                throw new Error(modelManagerText('modelManager.requestTimedOut', '请求超时，请检查后端服务'));
+                const timeoutError = new Error(modelManagerText('modelManager.requestTimedOut', '请求超时，请检查后端服务'));
+                // 绑定接口的 200 响应也可能包含 success: false，仅读到响应头无法确认写入结果。
+                timeoutError.writeUnconfirmed = options.method === 'PUT' && (!response || response.ok);
+                throw timeoutError;
             }
             throw error;
         } finally {

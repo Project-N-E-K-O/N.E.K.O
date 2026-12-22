@@ -2145,7 +2145,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     );
                 } catch (e) {
                     console.warn('保存光照设置失败:', e);
-                    lightingResult = { success: false, error: e.message };
+                    lightingResult = { success: false, error: e.message, unconfirmed: e.writeUnconfirmed };
                 }
             }
 
@@ -2176,7 +2176,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                 } catch (e) {
                     console.warn('保存MMD设置失败:', e);
-                    mmdSettingsResult = { success: false, error: e.message };
+                    mmdSettingsResult = { success: false, error: e.message, unconfirmed: e.writeUnconfirmed };
                 }
             }
 
@@ -2185,12 +2185,15 @@ document.addEventListener('DOMContentLoaded', async () => {
                 : modelName;
             let saveMessage;
             // 预览切换后跳过的附加设置也未保存，模型绑定成功只能算部分成功。
-            const lightingFailed = saveLighting && !settingsSkipped && !lightingResult?.success;
-            const mmdSettingsFailed = saveMmdSettings && !settingsSkipped && !mmdSettingsResult?.success;
-            const partial = settingsSkipped || lightingFailed || mmdSettingsFailed;
+            const settingsUnconfirmed = Boolean(lightingResult?.unconfirmed || mmdSettingsResult?.unconfirmed);
+            const lightingFailed = saveLighting && !settingsSkipped && !settingsUnconfirmed && !lightingResult?.success;
+            const mmdSettingsFailed = saveMmdSettings && !settingsSkipped && !settingsUnconfirmed && !mmdSettingsResult?.success;
+            const partial = settingsSkipped || settingsUnconfirmed || lightingFailed || mmdSettingsFailed;
 
             if (settingsSkipped) {
                 saveMessage = t('live2d.modelSavedSettingsSkipped', '模型已保存。预览已切换，附加设置未保存。');
+            } else if (settingsUnconfirmed) {
+                saveMessage = t('live2d.modelSavedSettingsUnconfirmed', '模型已保存。附加设置保存超时，请核对后再试。');
             } else if (mmdSettingsFailed) {
                 saveMessage = t('live2d.modelSavedMmdSettingsFailed', `已保存模型设置，MMD设置保存失败`, { name: modelDisplayName });
             } else if (lightingFailed) {
@@ -2209,6 +2212,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     lightingFailed,
                     mmdSettingsFailed,
                     settingsSkipped,
+                    settingsUnconfirmed,
                     submittedSettings,
                     modelSaved: true,
                     lightingError: lightingResult && lightingResult.error,
@@ -2218,6 +2222,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             );
 
         } catch (error) {
+            if (error?.writeUnconfirmed) {
+                const message = t('live2d.modelSaveUnconfirmed', '保存超时，无法确认模型绑定结果。请核对后再试。');
+                return createModelSaveResult('unconfirmed', message, { error });
+            }
             console.error('保存模型设置失败:', error);
             const errorMessage = t('live2d.saveFailed', `保存失败: ${error.message}`, { error: error.message });
             showStatus(errorMessage, 3000);
@@ -6749,6 +6757,18 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (modelSavedAtLeastPartially) recordModelManagerSave(modelSaveResult.details.characterName);
             if (hasCharacterTarget && (positionSuccess || modelSavedAtLeastPartially)) {
                 notifyModelManagerCardSaved(window._modelManagerReloadCharacterName);
+            }
+
+            if (modelStatus === 'unconfirmed') {
+                let message = modelMessage;
+                if (savingModelType === 'live2d') {
+                    message = positionSuccess
+                        ? t('live2d.positionSavedModelUnconfirmed', '位置已保存。模型绑定超时，请核对后再试。')
+                        : `${modelMessage} ${positionSaveFailedSuffix}`;
+                }
+                showStatus(message, 4000);
+                showModelManagerToast(message, 4000, 'warning');
+                return;
             }
 
             if (modelStatus === 'ok' && modelSaveResult.details?.submittedSettings) {
