@@ -968,8 +968,8 @@ class SessionsMixin:
         """Note why a tracked pull request needs work, or that it no longer does; False when its row was written since ``tree`` was read."""
         return await self.run(lambda conn: conn.execute(
             "UPDATE worktrees SET reason = ?, updated_at = ? "
-            "WHERE id = ? AND state = ? AND pr_url = ? AND updated_at = ?",
-            (reason, self._clock(), tree.id, TREE_WAITING_FOR_PR, tree.pr_url, tree.updated_at),
+            "WHERE id = ? AND state = ? AND pr_url = ? AND reason = ? AND updated_at = ?",
+            (reason, self._clock(), tree.id, TREE_WAITING_FOR_PR, tree.pr_url, tree.reason, tree.updated_at),
         ).rowcount > 0)
 
     async def record_project_pr(self, tree: Tree, pr_url: str, *, interrupted_start: bool = False) -> None:
