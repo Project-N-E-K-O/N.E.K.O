@@ -363,9 +363,7 @@ async def test_the_rest_waits_for_the_audio_tts_still_owes(monkeypatch, audio_do
     manager._schedule_proactive_retry.reset_mock()
 
     speech_id = manager.current_speech_id
-    manager.use_tts = manager._tts_completion_supported = manager._tts_audio_output_supported = True
-    manager.tts_thread = SimpleNamespace(is_alive=lambda: True)
-    manager._tts_replay_speech_id, manager._tts_audio_done_speech_id = speech_id, None
+    _owe_audio(manager)
     now += 30
     assert await manager.trigger_agent_callbacks() is False
     assert manager.current_speech_id == speech_id
@@ -377,6 +375,77 @@ async def test_the_rest_waits_for_the_audio_tts_still_owes(monkeypatch, audio_do
         # A worker that broke never reports the end. The rest must not wait for good.
         now += manager._VOICE_PLAYBACK_STALE_S
     assert await manager.trigger_agent_callbacks() is True
+    assert _told(session, cues) == [[0, 1, 2], [3]]
+
+
+def _owe_audio(manager) -> None:
+    """TTS has yet to deliver the audio of the reply that was just written."""
+    manager.use_tts = manager._tts_completion_supported = manager._tts_audio_output_supported = True
+    manager.tts_thread = SimpleNamespace(is_alive=lambda: True)
+    manager._tts_replay_speech_id, manager._tts_audio_done_speech_id = manager.current_speech_id, None
+
+
+@pytest.mark.parametrize("seen", ["writing", "writing and voicing"])
+async def test_a_reply_in_between_gets_the_full_wait_for_its_audio(monkeypatch, seen):
+    """The limit is for a broken worker. It must not count from the part before that reply."""
+    now = 1000.0
+    monkeypatch.setattr(proactive, "time", SimpleNamespace(time=lambda: 10.0 ** 9, monotonic=lambda: now))
+    session = _Session()
+    manager = _manager(session)
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+    assert await manager.trigger_agent_callbacks() is True
+
+    now += manager._VOICE_PLAYBACK_STALE_S + 5
+    manager.current_speech_id = "user"
+    session._is_responding = True
+    if seen == "writing and voicing":
+        _owe_audio(manager)
+    assert await manager.trigger_agent_callbacks() is False
+    session._is_responding = False
+    _owe_audio(manager)
+    now += 30
+    manager._schedule_proactive_retry.reset_mock()
+    assert await manager.trigger_agent_callbacks() is False
+    assert manager.current_speech_id == "user"
+    manager._schedule_proactive_retry.assert_called_once_with(2.0)
+
+    now += manager._VOICE_PLAYBACK_STALE_S
+    assert await manager.trigger_agent_callbacks() is True
+    assert _told(session, cues) == [[0, 1, 2], [3]]
+
+
+@pytest.mark.parametrize("part", ["first", "last"])
+@pytest.mark.parametrize("then", ["the user's turn", "its audio"])
+async def test_a_part_put_back_because_the_user_started_talking_keeps_waiting(monkeypatch, part, then):
+    session = _Session()
+    manager = _manager(session)
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+    if part == "last":
+        assert await manager.trigger_agent_callbacks() is True
+    told = _told(session, cues)
+    left = list(manager.pending_agent_callbacks)
+
+    with monkeypatch.context() as patch:
+        refused = SimpleNamespace(claim=lambda: False)
+        patch.setattr(proactive.ProactiveDeliveryCoordinator, "callback_attempt", lambda *_args: refused)
+        assert await manager.trigger_agent_callbacks() is False
+    assert _told(session, cues) == told
+    assert manager.pending_agent_callbacks == left
+
+    manager._schedule_proactive_retry.reset_mock()
+    if then == "the user's turn":
+        session._is_responding = True
+    else:
+        _owe_audio(manager)
+    assert await manager.trigger_agent_callbacks() is False
+    assert _told(session, cues) == told
+    manager._schedule_proactive_retry.assert_called_once_with(2.0)
+
+    session._is_responding = manager.use_tts = False
+    while manager.pending_agent_callbacks:
+        assert await manager.trigger_agent_callbacks() is True
     assert _told(session, cues) == [[0, 1, 2], [3]]
 
 

@@ -410,6 +410,13 @@ class CallbackDelivery:
             # The rest expired or was withdrawn. Other notices do not wait for it.
             self._tail_since = None
         if self._tail_since is not None:
+            if (
+                host.state.phase is not bridge.ProactivePhase.IDLE
+                or bridge.session_reply_in_progress(host.session)
+            ):
+                # Someone else talks now. The wait for the audio starts over
+                # once that reply is complete, as it does in a voice session.
+                self._tail_since = bridge.time.monotonic()
             # A new speech id drops the audio TTS still owes for the last one.
             # Give up on that after a while: a broken worker never says it is done.
             generating = (
@@ -832,6 +839,8 @@ class CallbackDelivery:
         snapshot.clear()
         if before_output:
             host.proactive_manager.release_inflight_noop()
+        # The user took over before anything was said, so the rest is owed again.
+        self._not_asked = True
         if survivors:
             self.schedule_retry(survivors + parked, max(0.5, host.proactive_manager.min_gap_s))
 
