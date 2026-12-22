@@ -694,12 +694,7 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
             if delay <= 0.0:
                 host._fire_task(host.trigger_agent_callbacks())
             else:
-                try:
-                    bridge.asyncio.get_running_loop().call_later(
-                        delay, lambda: host._fire_task(host.trigger_agent_callbacks())
-                    )
-                except RuntimeError:
-                    host._fire_task(host.trigger_agent_callbacks())
+                self.callbacks.schedule_retry(host.pending_agent_callbacks, delay)
 
     def _is_voice_playing(self) -> bool:
         """Time-bounded read of the playback gate. Auto-clears a stuck

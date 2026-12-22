@@ -16,7 +16,7 @@ import pytest
 from config import AGENT_CALLBACK_TOTAL_MAX_TOKENS
 from main_logic.core import proactive
 from main_logic.core.callback_render import _build_callback_instruction, split_callbacks_by_instruction_budget
-from main_logic.proactive_delivery import DELIVERY_ACK_FUTURE_KEY, ProactiveDeliveryManager
+from main_logic.proactive_delivery import DELIVERY_ACK_FUTURE_KEY, DELIVERY_RETRACTED_KEY, ProactiveDeliveryManager
 from tests.unit.test_proactive_sm_integration import _FakeOmniOffline, _make_mgr
 from utils.tokenize import count_tokens
 
@@ -413,3 +413,71 @@ async def test_closing_the_session_does_not_reopen_one_for_the_rest(closed):
     manager.session = session
     assert await manager.trigger_agent_callbacks() is True
     assert _told(session, cues) == [[0, 1, 2], [3]]
+
+
+async def test_a_timer_from_the_end_of_playback_goes_with_the_session():
+    """She falls silent, the wake-up for the rest is on its way, and the user closes the chat."""
+    session = _Session()
+    manager = _manager(session)
+    manager.proactive_manager.drain_pending.return_value = []
+    del manager._schedule_proactive_retry
+    manager.proactive_manager.min_gap_s = 0.02
+    fired = []
+    manager._fire_task = lambda task: (fired.append(task), task.close())
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+    assert await manager.trigger_agent_callbacks() is True
+    manager.on_voice_playback_signal(playing=True)
+    manager.on_voice_playback_signal(playing=False)
+
+    manager.session = None
+    manager._reset_proactive_gate()
+    await asyncio.sleep(0.1)
+    assert fired == []
+    assert manager.pending_agent_callbacks == cues[3:]
+
+
+async def test_the_end_of_playback_still_wakes_an_ordinary_notice():
+    manager = _manager(_Session())
+    cues = [_cue("only", 50)]
+    _queue(manager, cues)
+    manager.on_voice_playback_signal(playing=False)
+    manager._schedule_proactive_retry.assert_called_once_with(2.0)
+    manager.proactive_manager.drain_pending.return_value = []
+    manager._reset_proactive_gate()
+    manager._schedule_proactive_retry.return_value.cancel.assert_not_called()
+
+
+async def test_other_notices_do_not_wait_for_a_rest_that_was_withdrawn():
+    session = _Session()
+    manager = _manager(session)
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+    assert await manager.trigger_agent_callbacks() is True
+    cues[3][DELIVERY_RETRACTED_KEY] = True
+    newer = _cue("newer", 50)
+    _queue(manager, [newer])
+    manager._is_tts_generating = lambda: True
+
+    assert await manager.trigger_agent_callbacks() is True
+    assert _told(session, [newer]) == [[], [0]]
+
+
+async def test_the_last_part_keeps_its_place_however_often_it_fails():
+    session = _Session()
+    manager = _manager(session)
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+    assert await manager.trigger_agent_callbacks() is True
+
+    newer = []
+
+    def fail():
+        newer.append(_cue(f"newer{len(newer)}", 50))
+        _queue(manager, newer[-1:])
+        raise RuntimeError("provider down")
+
+    session.during = fail
+    for _ in range(3):
+        assert await manager.trigger_agent_callbacks() is False
+        assert manager.pending_agent_callbacks == [cues[3], *newer]

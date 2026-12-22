@@ -232,7 +232,8 @@ async def test_a_rejected_part_goes_back_before_the_rest_and_waits_for_no_audio(
     assert _told(session, cues) == [[0, 1, 2], [0, 1, 2]]
 
 
-async def test_a_rejected_last_part_goes_back_before_a_newer_notice(clock):
+@pytest.mark.parametrize("failed_before", [False, True])
+async def test_a_rejected_last_part_goes_back_before_a_newer_notice(clock, failed_before):
     """Nothing is split off any more by then, so the part itself has to be remembered."""
     session = _make_voice_sess()
     reject = []
@@ -241,6 +242,9 @@ async def test_a_rejected_last_part_goes_back_before_a_newer_notice(clock):
         session.injected.append(text)
         reject.append(on_rejected)
 
+    async def fail(*_args, **_kwargs):
+        raise RuntimeError("send failed")
+
     session.inject_text_and_request_response = inject
     manager = _manager(session)
     cues = [_cue(str(i)) for i in range(4)]
@@ -248,6 +252,10 @@ async def test_a_rejected_last_part_goes_back_before_a_newer_notice(clock):
     assert await manager.trigger_agent_callbacks() is True
     await asyncio.sleep(0.01)
     _speak(manager, clock)
+    if failed_before:
+        session.inject_text_and_request_response = fail
+        assert await manager.trigger_agent_callbacks() is False
+        session.inject_text_and_request_response = inject
     assert await manager.trigger_agent_callbacks() is True
     assert _told(session, cues) == [[0, 1, 2], [3]]
 
@@ -255,6 +263,52 @@ async def test_a_rejected_last_part_goes_back_before_a_newer_notice(clock):
     _queue(manager, [newer])
     reject[1]("response_already_active")
     assert manager.pending_agent_callbacks == [cues[3], newer]
+    # A hot swap reads the mirrors in this order.
+    assert [extra["summary"] for extra in manager.pending_extra_replies] == [cues[3]["summary"], newer["summary"]]
+
+
+@pytest.mark.parametrize("closed", ["before the send fails", "after the send failed"])
+async def test_closing_the_session_ends_the_retry_of_the_last_part(clock, closed):
+    session = _make_voice_sess()
+    manager = _manager(session)
+    manager.proactive_manager.drain_pending.return_value = []
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+    assert await manager.trigger_agent_callbacks() is True
+    _speak(manager, clock)
+
+    def close():
+        manager.session = None
+        manager._reset_proactive_gate()
+
+    async def fail(*_args, **_kwargs):
+        if closed == "before the send fails":
+            close()
+        raise RuntimeError("send failed")
+
+    session.inject_text_and_request_response = fail
+    assert await manager.trigger_agent_callbacks() is False
+    if closed == "before the send fails":
+        manager._schedule_proactive_retry.assert_not_called()
+    else:
+        close()
+        manager._schedule_proactive_retry.return_value.cancel.assert_called_once_with()
+    assert manager.pending_agent_callbacks == cues[3:]
+
+
+async def test_other_notices_do_not_wait_for_a_rest_that_was_withdrawn(clock):
+    session = _make_voice_sess()
+    manager = _manager(session)
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+    assert await manager.trigger_agent_callbacks() is True
+    cues[3][DELIVERY_RETRACTED_KEY] = True
+    newer = _cue("newer", 50)
+    _queue(manager, [newer])
+
+    assert await manager.trigger_agent_callbacks() is True
+    assert _told(session, [newer]) == [[], [0]]
+    assert _tail(manager)._voice_tail_timer is None
 
 
 async def test_the_rest_is_woken_when_the_first_part_is_withdrawn_meanwhile(clock):

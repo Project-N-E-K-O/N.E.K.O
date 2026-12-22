@@ -16,7 +16,7 @@
 from typing import TYPE_CHECKING, Any
 
 from ._shared import logger
-from .callback_render import split_callbacks_by_instruction_budget
+from .callback_render import has_split_tail, mark_split_tail, split_callbacks_by_instruction_budget
 
 if TYPE_CHECKING:
     from .callback_delivery import CallbackDelivery
@@ -29,12 +29,10 @@ class VoiceCallbackAttempt:
         "_delivery", "_host", "_session", "_language", "_callbacks", "_extras",
         "_committed", "_rejected", "_acknowledged", "_retired", "_media_done",
         "_media_unsafe", "_native_owners", "_generation", "_retry_scheduled",
-        "_coordinator", "_action", "_deferred", "_resuming_tail",
+        "_coordinator", "_action", "_deferred",
     )
 
-    def __init__(
-        self, delivery: "CallbackDelivery", session: Any, callbacks: list, *, resuming_tail: bool = False,
-    ) -> None:
+    def __init__(self, delivery: "CallbackDelivery", session: Any, callbacks: list) -> None:
         from . import proactive as bridge
 
         self._delivery = delivery
@@ -56,7 +54,6 @@ class VoiceCallbackAttempt:
         self._coordinator = bridge.ProactiveDeliveryCoordinator.for_manager(host)
         self._action = None
         self._deferred: list = []
-        self._resuming_tail = resuming_tail
 
     def _finish_action(self, outcome: str) -> None:
         # A provider can both reject asynchronously and fail the send.
@@ -76,8 +73,11 @@ class VoiceCallbackAttempt:
         host = self._host
         if self._retry_scheduled or host._get_task_outcome_generation() != self._generation:
             return
+        batch = self._callbacks + self._deferred
+        if host.session is None and has_split_tail(batch):
+            return  # Closed meanwhile: do not open a session just for the leftovers.
         self._retry_scheduled = True
-        host._schedule_proactive_retry(host.proactive_manager.min_gap_s)
+        self._delivery.schedule_retry(batch, host.proactive_manager.min_gap_s)
 
     def _retry_after_handoff(self) -> None:
         # A hot swap does not drain pending callbacks. Teardown has no
@@ -170,19 +170,22 @@ class VoiceCallbackAttempt:
                 existing_cb_ids.add(cb_id)
             else:
                 existing_cb_obj_ids.add(id(cb))
-        if self._deferred or self._resuming_tail:
-            # The rest of the batch never left the queue and is younger, and so
-            # is whatever arrived after the batch.
-            host.pending_agent_callbacks[:0] = restored
-        else:
-            host.pending_agent_callbacks.extend(restored)
+        restored_extras = []
         for extra in self._extras:
             extra_id = extra.get("_callback_delivery_id")
             if extra_id not in retry_ids:
                 continue
             if extra_id and extra_id in existing_extra_ids:
                 continue
-            host.pending_extra_replies.append(extra)
+            restored_extras.append(extra)
+        if self._deferred or has_split_tail(retry_snapshot):
+            # The rest of the batch never left the queue and is younger, and so
+            # is whatever arrived after the batch.
+            host.pending_agent_callbacks[:0] = restored
+            host.pending_extra_replies[:0] = restored_extras
+        else:
+            host.pending_agent_callbacks.extend(restored)
+            host.pending_extra_replies.extend(restored_extras)
 
     def _reject(self, error_msg: str, *, media: bool = False) -> bool:
         if self._rejected or self._acknowledged:
@@ -392,6 +395,7 @@ class VoiceCallbackAttempt:
         )
         self._deferred = over_text + over_images
         if self._deferred:
+            mark_split_tail(self._deferred)
             self._callbacks[:] = taken
             logger.info(
                 "[%s] proactive turn budget (voice): delivering %d cb(s), deferring %d (text) + %d (images) to the next turn",

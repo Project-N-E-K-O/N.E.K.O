@@ -568,6 +568,23 @@ def split_callbacks_by_instruction_budget(callbacks: list, render) -> tuple[list
     return callbacks[:low], callbacks[low:]
 
 
+_SPLIT_TAIL_KEY = "_split_batch_tail"
+
+
+def mark_split_tail(callbacks: list) -> None:
+    """Note on each cue that the turn its batch went out in had no room for it.
+
+    Kept on the cue because it outlives any one attempt: however often it fails,
+    it stays ahead of what arrived later, and no session is opened just for it.
+    """
+    for cb in callbacks:
+        cb[_SPLIT_TAIL_KEY] = True
+
+
+def has_split_tail(callbacks: list) -> bool:
+    return any(cb.get(_SPLIT_TAIL_KEY) for cb in callbacks)
+
+
 def _format_voice_swap_item(
     entry: dict,
     lang: str,

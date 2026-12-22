@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from typing import Any, Optional
 
 from ._shared import logger
-from .callback_render import split_callbacks_by_instruction_budget
+from .callback_render import has_split_tail, mark_split_tail, split_callbacks_by_instruction_budget
 from .callback_voice import VoiceCallbackAttempt
 
 
@@ -355,7 +355,7 @@ class CallbackDelivery:
         host = self._host
         if not bridge.ProactiveDeliveryCoordinator.for_manager(host).callback_input_busy(callbacks):
             return False
-        host._schedule_proactive_retry(max(0.5, host.proactive_manager.min_gap_s))
+        self.schedule_retry(callbacks, max(0.5, host.proactive_manager.min_gap_s))
         return True
 
     def _active_proactive_callbacks(self) -> list:
@@ -396,6 +396,9 @@ class CallbackDelivery:
             return False
         if isinstance(host.session, bridge.OmniRealtimeClient):
             return await self._deliver_voice_callbacks()
+        if self._tail_since is not None and not has_split_tail(proactive_cbs):
+            # The rest expired or was withdrawn. Other notices do not wait for it.
+            self._tail_since = None
         if self._tail_since is not None:
             # A new speech id drops the audio TTS still owes for the last one.
             # Give up on that after a while: a broken worker never says it is done.
@@ -421,6 +424,14 @@ class CallbackDelivery:
     def _arm_tail(self, delay: float) -> None:
         self._cancel_tail_timer()
         self._tail_timer = self._host._schedule_proactive_retry(delay)
+
+    def schedule_retry(self, callbacks: list, delay: float) -> None:
+        """Look at the queue again later, unless the session is closed before that
+        and these cues include the rest of a split batch."""
+        if has_split_tail(callbacks):
+            self._arm_tail(delay)
+        else:
+            self._host._schedule_proactive_retry(delay)
 
     def _cancel_tail_timer(self) -> None:
         timer, self._tail_timer = self._tail_timer, None
@@ -516,7 +527,7 @@ class CallbackDelivery:
             # The sweep at voice start cannot see a topic hook checked out here.
             host._retract_unavailable_topic_hook_snapshots(text_snapshot)
             survivors = self._current_callbacks(text_snapshot)
-            if overflow:
+            if overflow or has_split_tail(survivors):
                 # As after a failed split turn: ahead of what arrived meanwhile.
                 host.pending_agent_callbacks[:0] = survivors
             else:
@@ -568,10 +579,11 @@ class CallbackDelivery:
         self._takeover_wait = None
         if host.is_goodbye_silent():
             return
-        if not waiting.isdisjoint(self._delivery_ids(self._active_proactive_callbacks())):
+        active = self._active_proactive_callbacks()
+        if not waiting.isdisjoint(self._delivery_ids(active)):
             # The normal trigger rechecks expiry, ownership and playback after
             # the gap. No timer runs while a controller holds the session.
-            host._schedule_proactive_retry(host.proactive_manager.min_gap_s)
+            self.schedule_retry(active, host.proactive_manager.min_gap_s)
 
     async def _deliver_voice_callbacks(self) -> bool:
         """Re-read the session and queue after waiting, then hold the lock through pruning."""
@@ -601,6 +613,10 @@ class CallbackDelivery:
                     if not proactive_cbs:
                         host.proactive_manager.release_inflight_noop()
                         return False
+            if self._voice_tail is not None and self._voice_tail[1].isdisjoint(self._delivery_ids(proactive_cbs)):
+                # The rest expired, was withdrawn or replaced. Other notices do
+                # not wait for the part before it.
+                self.forget_voice_tail()
             # Playback-aware gate: ``_voice_playback_active`` is True
             # between the FRONTEND's voice_play_start and voice_play_end,
             # i.e. while buffered audio is still AUDIBLY playing — which
@@ -637,21 +653,16 @@ class CallbackDelivery:
                     # cancelled turn). The callback has already left the
                     # pacing manager, so arm its own wake-up at the exact
                     # activity-window boundary instead of waiting forever.
-                    host._schedule_proactive_retry(
-                        recent_activity_remaining
-                    )
+                    self.schedule_retry(proactive_cbs, recent_activity_remaining)
                 elif self._voice_tail is not None:
                     self._wake_voice_tail()
                 return False
             if self._voice_tail_must_wait():
                 return False
             # From here this attempt decides what is left over.
-            resuming_tail = self._voice_tail is not None
             self.forget_voice_tail()
 
-            return await VoiceCallbackAttempt(
-                self, voice_sess, proactive_cbs, resuming_tail=resuming_tail,
-            ).deliver()
+            return await VoiceCallbackAttempt(self, voice_sess, proactive_cbs).deliver()
 
     async def _claim_text_callbacks(self, callbacks_snapshot: list) -> bool:
         """Claim the text turn, leaving passive and newly arrived cues in place."""
@@ -705,7 +716,7 @@ class CallbackDelivery:
         # AFTER the exception path restores callbacks_snapshot and the queue
         # keeps the order the cues arrived in.
         host._proactive_turn_overflow = []
-        resuming_tail = self._tail_since is not None
+        resuming_tail = has_split_tail(callbacks_snapshot)
         self._tail_since = None
         self._turn_taken = False
         try:
@@ -782,11 +793,12 @@ class CallbackDelivery:
             return  # Takeover owns the wake, silence waits for ordinary input.
         survivors = self._current_callbacks(snapshot)
         host.pending_agent_callbacks.extend(survivors)
+        parked = getattr(host, "_proactive_turn_overflow", None) or []
         snapshot.clear()
         if before_output:
             host.proactive_manager.release_inflight_noop()
         if survivors:
-            host._schedule_proactive_retry(max(0.5, host.proactive_manager.min_gap_s))
+            self.schedule_retry(survivors + parked, max(0.5, host.proactive_manager.min_gap_s))
 
     async def _stop_if_preempted(
         self, callbacks_snapshot: list, proactive_sid: str, *, stage: str, cancel_hint: bool = False,
@@ -846,6 +858,7 @@ class CallbackDelivery:
         )
         overflow = over_text + over_images
         if overflow:
+            mark_split_tail(overflow)
             # Restored after the prefix on failure, preserving FIFO order.
             host._proactive_turn_overflow = overflow + (getattr(host, "_proactive_turn_overflow", None) or [])
             logger.info(
