@@ -97,6 +97,22 @@ def test_the_handshake_reads_what_is_declared_and_takes_away_what_the_catalog_wi
     assert not (bare.resume or bare.load or bare.close or bare.http or bare.images)
 
 
+@pytest.fixture
+def tmp_path(tmp_path: Path) -> Path:
+    """Where the test programs go: on Windows by its short name where the long one has spaces.
+
+    A ``.cmd`` that npm did not write is started through cmd.exe, which takes
+    no path with spaces (``command_for``); a user's temporary directory may have them.
+    """
+    if os.name == "nt" and " " in str(tmp_path):
+        import ctypes
+
+        buffer = ctypes.create_unicode_buffer(32768)
+        if ctypes.windll.kernel32.GetShortPathNameW(str(tmp_path), buffer, len(buffer)):
+            return Path(buffer.value)
+    return tmp_path
+
+
 def _program(directory: Path, name: str, says: str) -> None:
     """A program that says its version, for the platform the tests run on."""
     directory.mkdir(parents=True, exist_ok=True)

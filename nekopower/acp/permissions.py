@@ -153,7 +153,16 @@ def _cwd_of(raw_input: Any, workdir: Path) -> str:
     return str(workdir)
 
 
-def requests_of(facts: CallFacts, workdir: str, *, own_tools: Collection[str] = ()) -> list[dict[str, Any]]:
+def _given_only(raw_input: Any, takes: Collection[str]) -> bool:
+    """Whether what a call was given is nothing, or only what a tool with these parameters takes."""
+    if raw_input is None:
+        return True
+    return isinstance(raw_input, Mapping) and set(raw_input) <= set(takes)
+
+
+def requests_of(
+    facts: CallFacts, workdir: str, *, own_tools: Mapping[str, Collection[str]] | None = None,
+) -> list[dict[str, Any]]:
     """Return what the host is asked about a call (``decide_permission``): one request each; none for one that is let pass.
 
     A call that reads or writes several files is asked about once for each
@@ -162,9 +171,11 @@ def requests_of(facts: CallFacts, workdir: str, *, own_tools: Collection[str] = 
     records), and one path standing for all would let the others by.
 
     A call that carries a command (``command_of``) is asked about as one,
-    whatever kind it says it is of. One of the host's own tools, by the
-    names in ``own_tools``, is let pass: the host rules on what it does
-    where it carries it out.
+    whatever kind it says it is of. One of the host's own tools is let
+    pass: the host rules on what it does where it carries it out. It is one
+    by its name and by what it is given, which is only what that tool
+    takes (``own_tools``: name -> parameters): a call that says it is one
+    and is given anything else (a path, say) is asked about as any other.
     """
     from nekopower.runtime.permissions import (
         PermissionRequest,
@@ -196,7 +207,8 @@ def requests_of(facts: CallFacts, workdir: str, *, own_tools: Collection[str] = 
             if kind in _READ_KINDS or kind in _WRITE_KINDS else []
         )
         return [*said, run(command)]
-    if kind == "other" and own_tools and ({facts.name, facts.title} & set(own_tools)):
+    takes = (own_tools or {}).get(facts.name, (own_tools or {}).get(facts.title))
+    if kind == "other" and takes is not None and _given_only(facts.raw_input, takes):
         # One of the host's own tools: the host rules on it where it carries it out.
         return []
     if kind in _UNASKED_KINDS:

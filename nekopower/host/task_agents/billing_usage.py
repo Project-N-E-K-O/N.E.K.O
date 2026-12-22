@@ -1342,9 +1342,11 @@ class BillingUsageMixin:
     def _usage_settled(self, commission: Commission) -> None:
         """Forget what was noted of the usage of a commission that is over: whether more was refused for it."""
         self._winding_up.pop(commission.id, None)
+        self._refused_work.discard(commission.id)
         if commission.parent_id is None:
             self._refused_more.discard(commission.id)
-            self._usage_asks.pop(commission.id, None)
+        # (Of one started by another, only more work was asked about under its own name.)
+        self._usage_asks.pop(commission.id, None)
 
     async def _persist_usage_refusal(self, commission_id: str, *, wind_up_left: int | None = None) -> None:
         """Best-effort ledger write of usage refusal and optional remaining wind-up count."""
@@ -1914,17 +1916,18 @@ class BillingUsageMixin:
             return None
         category = WORK_TIME_LIMIT if measure == "time" else WORK_MESSAGE_LIMIT
         detail = {"used": _work_text(measure, used), "more": _work_text(measure, more)}
-        refused = commission_id in self._refused_more
+        # Of this commission alone, and not more tokens (``_refused_more``, for all it is part of).
+        refused = commission_id in self._refused_work
         if not refused:
             async with self._usage_asks.setdefault(commission_id, asyncio.Lock()):
-                refused = commission_id in self._refused_more
+                refused = commission_id in self._refused_work
                 if not refused:
                     decision = await self._permissions.ask_each_time(commission_id, category, detail=detail)
                     if decision.allow:
                         # Said in so many words: the runtime allows more on this answer only.
                         return {"allow": True}
                     refused = True
-                    self._refused_more.add(commission_id)
+                    self._refused_work.add(commission_id)
         if not self._is_live_session(commission_id, session):
             return {"stop": True}
         try:

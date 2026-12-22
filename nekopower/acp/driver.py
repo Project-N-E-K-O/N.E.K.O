@@ -704,16 +704,21 @@ class AcpRuntime:
             ),
         )
 
-    def _own_tool_names(self) -> frozenset[str]:
-        """The names an agent may give a call of the host's own tools (each kind spells an MCP tool its way)."""
+    def _own_tools(self, session: AcpSession) -> dict[str, frozenset[str]]:
+        """The host's own tools a session is offered: each name an agent may give a call of one, and what it may be given.
+
+        Each kind spells an MCP tool its way. What it is given is what the
+        tool takes, by its parameters (``permissions.requests_of``).
+        """
         from config.prompts.prompts_nekopower_dsh import HOST_SERVICE
 
-        return frozenset(
-            name
-            for tool in OFFERED_TOOLS
+        return {
+            name: keys
+            for tool, keys in self._tools.parameters(session.id).items()
+            if tool in OFFERED_TOOLS
             for name in (f"mcp__{HOST_SERVICE}__{tool}", f"{HOST_SERVICE}.{tool}", f"{HOST_SERVICE}_{tool}",
                          f"{HOST_SERVICE}/{tool}", f"{HOST_SERVICE}__{tool}")
-        )
+        }
 
     def _turn_of(self, session_id: str) -> int:
         session = self._sessions.get(session_id)
@@ -1068,7 +1073,7 @@ class AcpRuntime:
                 return dict(CANCELLED)
             # Allowed only if every one of them is: a call that touches several files is asked about for each.
             allowed = True
-            for request in requests_of(facts, session.spec.workdir, own_tools=self._own_tool_names()):
+            for request in requests_of(facts, session.spec.workdir, own_tools=self._own_tools(session)):
                 if "decide_permission" not in self._host.capabilities:
                     allowed = request.get("default") == "allow"
                 else:
@@ -1311,6 +1316,10 @@ class AcpRuntime:
         except Exception:  # noqa: BLE001 - not known to be allowed: not sent
             logger.warning("asking about a %s commission's standing failed; it is not sent", self._name, exc_info=True)
             reply = None
+        if session.aborting or session.closing is not None:
+            # Stopped, or closed, while the host was asked: nothing comes of its answer, and the next send asks again.
+            self._let_count_go(session)
+            return False
         if isinstance(reply, Mapping) and reply.get("stop") is not True:
             if reply.get("allow") is True:
                 if opening or session.meter is None:
@@ -1322,12 +1331,17 @@ class AcpRuntime:
                     self._fresh_count(session, at_limit=True)
                 self._wind_up(session, notice)
                 return True
+        self._let_count_go(session)
+        await self.abort(session.id)
+        return False
+
+    @staticmethod
+    def _let_count_go(session: AcpSession) -> None:
+        """Let go of a commission's count, so that the host is asked again before anything else is sent."""
         if session.clock is not None:
             session.clock.cancel()
             session.clock = None
         session.meter = None
-        await self.abort(session.id)
-        return False
 
     # -- sessions ---------------------------------------------------------
 
@@ -1363,6 +1377,10 @@ class AcpRuntime:
             # What is held back is given to another session only once the agent let this one go.
             held = self._hold_back(session)
             self._forget(session, let_go=False)
+            if not self._can_close(process):
+                # It keeps it (``unreleased``): told now, before another session is given to the process.
+                process.unreleased = True
+                self._end_if_done(process)
             task = asyncio.ensure_future(self._close_quietly(process, session.agent_id, held))
             self._closing_quietly.add(task)
             task.add_done_callback(self._closing_quietly.discard)
@@ -1615,6 +1633,10 @@ class AcpRuntime:
         going again only by what the host sends it. Without one it belongs to
         the turn being let in now (the word to go on, or to hand over).
         """
+        if what and session.winding_up and not any(getattr(text, "last", False) for text in session.queue):
+            # It handed over, or is at it: what comes of a call late goes to nobody now.
+            self._not_sent(session, what)
+            return
         if origin is not None and origin <= session.stopped_upto:
             if what:
                 self._not_sent(session, what)
@@ -1634,7 +1656,8 @@ class AcpRuntime:
         with it. Not counted as work: the agent is not at it.
         """
         late = self._tools.late(session.id)
-        if not late or session.queue or session.aborting or session.closing is not None:
+        if not late or session.queue or session.aborting or session.closing is not None or session.winding_up:
+            # (Its turn to hand over in is over: the host settles the commission now.)
             return
         session.waking = asyncio.get_running_loop().create_future()
         try:
@@ -1649,15 +1672,15 @@ class AcpRuntime:
             session.waking.set_result(None)
 
     def _not_sent(self, session: AcpSession, what: str) -> None:
-        """Tell that the late result of the host's tool ``what`` is not sent: the session was stopped first.
+        """Tell that the late result of the host's tool ``what`` is not sent: the session was stopped, or handed over, first.
 
         The call itself is done, and what it did stands where the host keeps
         it; only its result does not reach the agent.
         """
-        logger.info("%s session %s was stopped: what came of %s late is not sent", self._name, session.id, what)
+        logger.info("%s session %s is past it: what came of %s late is not sent", self._name, session.id, what)
         self._emit_raw(session, {
             "type": "notice", "code": "late_result_dropped", "level": "info",
-            "params": {"tool": what}, "detail": f"{what} finished after the session was stopped; its result was not sent",
+            "params": {"tool": what}, "detail": f"{what} finished late; its result was not sent",
         })
 
     def _drop_queue(self, session: AcpSession, *, told: bool = True) -> None:
@@ -1731,7 +1754,11 @@ class AcpRuntime:
                         session.prompt_calls.clear()
                         session.turns += 1
                 except AcpClosed:
-                    # The process is gone; that is announced where it was noticed.
+                    # The process is gone; that is announced where it was noticed. What this
+                    # commission took, this turn included, is kept for the session taken up
+                    # later (not for one being closed: nothing of it is kept then).
+                    if session.meter is not None and session.closing is None:
+                        await self._note_briefed(session)
                     return
                 except AcpError as exc:
                     if not (
@@ -1969,18 +1996,24 @@ class AcpRuntime:
             self._forget(session, let_go=let_go)
             self._emit(session, protocol.EndedEvent(session_id=session.id, reason="closed"))
             closed.set_result(None)
-            process = session.process
-            if process is not None and not process.sessions and not process.retiring and (
-                isinstance(process.key, OwnProcess) or process.unreleased
-            ):
-                # A process that held this session only has nothing left to do; one that holds
-                # sessions it was not let go of is not given new ones, and ends with its last.
-                process.retiring = True
-                if self._processes.get(process.key) is process:
-                    del self._processes[process.key]
-                task = asyncio.ensure_future(self._retire(process))
-                self._retiring.add(task)
-                task.add_done_callback(self._retiring.discard)
+            if session.process is not None:
+                self._end_if_done(session.process)
+
+    def _end_if_done(self, process: AcpProcess) -> None:
+        """End a process that has nothing left to do.
+
+        One that held a single session (``OwnProcess``) and has none left; one
+        that holds sessions it was not let go of (``unreleased``), which is
+        given no new ones, once its last other session is gone.
+        """
+        if process.sessions or process.retiring or not (isinstance(process.key, OwnProcess) or process.unreleased):
+            return
+        process.retiring = True
+        if self._processes.get(process.key) is process:
+            del self._processes[process.key]
+        task = asyncio.ensure_future(self._retire(process))
+        self._retiring.add(task)
+        task.add_done_callback(self._retiring.discard)
 
     async def shutdown(self) -> None:
         """Close every session and end every process. Afterwards the runtime can be used again."""

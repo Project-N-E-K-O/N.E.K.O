@@ -879,7 +879,7 @@ async def test_a_call_that_runs_a_command_is_asked_about_by_the_host_whatever_ki
         return "deny"
 
     gate = PermissionGate(PermissionStore(tmp_path / "permissions.json"), ask)
-    ours = {"mcp__host__report"}
+    ours = {"mcp__host__report": frozenset({"status", "summary"})}
 
     async def ruled(facts: CallFacts) -> list[Any]:
         return [
@@ -896,9 +896,12 @@ async def test_a_call_that_runs_a_command_is_asked_about_by_the_host_whatever_ki
     asked.clear()
     decisions = await ruled(CallFacts(title="look it up", kind="fetch", raw_input={"url": "https://example.com"}))
     assert asked == ["other"] and not any(decision.allow for decision in decisions)
-    # One of the host's own tools, by its name: nobody is asked; the host rules on it where it carries it out.
+    # One of the host's own tools, by its name and what it is given: nobody is asked; the host rules on it where it carries it out.
     asked.clear()
     assert await ruled(CallFacts(title="mcp__host__report", name="mcp__host__report", raw_input={"status": "ready"})) == []
+    # Named like one, and given what it does not take: asked about as any other.
+    decisions = await ruled(CallFacts(title="mcp__host__report", raw_input={"path": "/outside/a"}))
+    assert asked == ["other"] and not any(decision.allow for decision in decisions)
 
 
 async def test_a_commission_taken_up_without_its_opening_is_let_go_on_only_on_the_hosts_word(tmp_path: Path, agent, monkeypatch) -> None:
@@ -1100,3 +1103,95 @@ async def test_shutting_down_ends_a_process_no_longer_given_sessions_with_the_re
     # Exited before shutting down is done, as the listed one is.
     assert old.connection.returncode is not None and driver.runtime.process_ids == []
 
+
+async def test_a_standing_the_host_answers_after_a_stop_gives_no_fresh_count(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 60)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    asked = 0
+    held, answer = asyncio.Event(), asyncio.Event()
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        nonlocal asked
+        asked += 1
+        if asked == 2:
+            # The second commission's opening: answered only once it was stopped.
+            held.set()
+            await answer.wait()
+            return {"allow": True}
+        return {"allow": True} if asked == 1 else {"stop": True}
+
+    driver = agent(HostCallbacks(budget=budget))
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", "one", opening=True)
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", "two", opening=True)
+    await asyncio.wait_for(held.wait(), 10)
+    await driver.runtime.abort("s1")
+    answer.set()
+    assert (await driver.events.wait_ended("s1", 10, start=position))["reason"] == "aborted"
+    # What comes next is let in on the host's word, not on a count begun by an answer that came too late.
+    assert (await driver.run("s1", "three"))["reason"] == "aborted"
+    assert asked == 3 and [row["text"] for row in driver.record("session/prompt")] == ["one"]
+
+
+async def test_a_session_given_up_that_the_agent_keeps_takes_its_process_out_of_use(tmp_path: Path, agent, monkeypatch) -> None:
+    driver = agent(FAKE_ACP_SESSIONS="resume")
+    note = driver.runtime._note
+    failed: list[bool] = []
+
+    async def note_once_failing(session: Any) -> None:
+        if not failed:
+            failed.append(True)
+            raise OSError("the disk is full")
+        await note(session)
+
+    driver.runtime._note = note_once_failing
+    spec = make_spec(tmp_path)
+    assert (await driver.started(spec))["type"] == "error"
+    # The agent kept the session it was given up on: the next goes to a new process.
+    assert (await driver.started(spec))["type"] == "started" and driver.launches == 2
+
+
+async def test_what_a_turn_took_is_kept_when_the_process_goes_in_it(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 60)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    asked, budget = _budget([])
+    driver = agent(HostCallbacks(budget=budget))
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    await driver.run("s1", "one", opening=True)
+    session = driver.runtime._sessions["s1"]
+    assert (await driver.run("s1", "!crash"))["reason"] == "error"
+    # Written once the turn's run has seen the process go, a moment after the end is told
+    # (not read meanwhile: on Windows a file that is open cannot be replaced).
+    for _ in range(100):
+        if session.run is None:
+            break
+        await asyncio.sleep(0.05)
+    note = json.loads(Path(spec.session_dir, NOTE_FILE).read_text(encoding="utf-8"))
+    assert note["work"]["messages"] == 2
+
+
+async def test_after_the_turn_to_hand_over_in_a_late_result_is_waited_for_by_nobody(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 1)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 0.3)
+    asked, budget = _budget([{"notice": "[From the host] Hand over now."}])
+
+    async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        await asyncio.sleep(3.0)
+        return {"ok": True, "title": "kept"}
+
+    driver = agent(HostCallbacks(budget=budget, note_lesson=note_lesson))
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", "one", opening=True)
+    lesson = {"title": "a", "content": "b", "category": "lesson", "confidence": "observed"}
+    # Refused more: the turn it hands over in makes a call that outlasts its answer.
+    # Over once that turn is: not when the call is done.
+    ended = await driver.run("s1", f"!host note_lesson {json.dumps(lesson)}", timeout=2)
+    assert ended["reason"] == "completed" and len(driver.record("session/prompt")) == 2
+    await asyncio.sleep(3.5)
+    # Over: the host settles it. What came late is told of, and sets nothing going.
+    assert len(driver.record("session/prompt")) == 2 and len(driver.events.of("ended")) == 2
+    (notice,) = driver.events.of("notice")
+    assert (notice["code"], notice["params"]) == ("late_result_dropped", {"tool": "note_lesson"})

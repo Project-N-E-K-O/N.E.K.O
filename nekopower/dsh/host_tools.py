@@ -240,6 +240,16 @@ class HostTools:
         self._offers[session_id] = offer
         return list(offer.tools)
 
+    def parameters(self, session_id: str) -> dict[str, frozenset[str]]:
+        """Return each tool a session is offered, by name, with the names of what it takes."""
+        offer = self._offers.get(session_id)
+        if offer is None:
+            return {}
+        return {
+            name: frozenset((tool.parameters or {}).get("properties", {}) or {})
+            for name, tool in offer.tools.items()
+        }
+
     def late(self, session_id: str) -> list[asyncio.Task[Any]]:
         """Return the calls of a session that its caller was told go on, and that are not done."""
         offer = self._offers.get(session_id)
@@ -440,7 +450,11 @@ class HostTools:
         self, session_id: str, name: str, offer: _Offer | None, done: asyncio.Future[Any], origin: Any = None,
     ) -> None:
         """Hand the result of a call that outlasted its answer to ``on_late``, while its session is still the one that made it."""
-        if self._on_late is None or done.cancelled() or (offer is not None and self._offers.get(session_id) is not offer):
+        if self._on_late is None or done.cancelled():
+            return
+        if offer is not None and self._offers.get(session_id) is not offer:
+            # Closed (and maybe opened again) since: not for the session there now.
+            logger.info("session %s was closed: what came of %s late is not sent", session_id, name)
             return
         error = done.exception()
         if isinstance(error, ToolError):
