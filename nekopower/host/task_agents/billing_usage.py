@@ -1926,7 +1926,6 @@ class BillingUsageMixin:
                     if decision.allow:
                         # Said in so many words: the runtime allows more on this answer only.
                         return {"allow": True}
-                    refused = True
                     self._refused_work.add(commission_id)
         if not self._is_live_session(commission_id, session):
             return {"stop": True}
