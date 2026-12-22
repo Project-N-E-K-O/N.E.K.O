@@ -988,6 +988,10 @@ class _GeminiMixin:
             self.note_user_turn_started()
             return
 
+        # Keep the abandoned work's scope, but invalidate any notification
+        # already waiting for tools before it can interrupt the user.
+        self._gemini_tool_wait_interruption = object()
+
         # Retire live calls and their collectors together, even if a handler
         # ignores cancellation. Call IDs can be absent or reused.
         retired = self._retired_tool_task_registry()

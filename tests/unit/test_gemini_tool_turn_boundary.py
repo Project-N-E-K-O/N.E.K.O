@@ -127,7 +127,16 @@ async def test_gemini_notification_abandons_delivery_not_user_work(gemini, monke
             started.clear()
             await receive(call="current")
             await asyncio.wait_for(started.wait(), timeout=2)
-        if boundary == "close":
+            monkeypatch.setattr(_responses, "_GEMINI_PROACTIVE_TOOL_SETTLE_SECONDS", 5)
+            waiting = asyncio.create_task(client.inject_text_and_request_response("Next notification"))
+            await asyncio.sleep(0)  # Park the inject in the wait for the current tool.
+            assert not waiting.done()
+            await receive(interrupted=True)
+            await receive(interrupted=True)
+            with pytest.raises(RuntimeError, match="superseded"):
+                await asyncio.wait_for(waiting, timeout=2)
+            assert session.client_contents == [True]
+        elif boundary == "close":
             await client.close()
         else:
             await receive(
@@ -317,6 +326,28 @@ async def _pending_lookup(client, receive, name):
     finally:
         release.set()
         await _wait_for_tool_tasks(client)
+
+
+async def test_gemini_interruption_during_abandoned_receipt_allows_later_retry(gemini, monkeypatch):
+    from main_logic.omni_realtime_client import _responses
+
+    monkeypatch.setattr(_responses, "_GEMINI_PROACTIVE_TOOL_SETTLE_SECONDS", 0)
+    client, session, receive = gemini
+    send = session.send_tool_response
+
+    async def interrupt_during_receipt(**kwargs):
+        await send(**kwargs)
+        await receive(interrupted=True)
+
+    monkeypatch.setattr(session, "send_tool_response", interrupt_during_receipt)
+    async with _pending_lookup(client, receive, "user"):
+        with pytest.raises(RuntimeError, match="superseded"):
+            await client.inject_text_and_request_response("Notification")
+        assert not session.client_contents
+    [[reply]] = session.tool_responses
+    assert reply.id == "user" and reply.response["abandoned"] is True
+    await client.inject_text_and_request_response("Notification")
+    assert session.client_contents == [True]
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
