@@ -29,7 +29,7 @@
             />
           </div>
           <p v-if="(question || elsewhere) && draft.trim()" class="session__draft" data-testid="draft-kept"><NekoIcon :icon="iconEdit" :size="14" /><span>{{ t('composer.kept') }}<em>{{ t('composer.quoted', { text: draft.trim() }) }}</em></span></p>
-          <p v-else-if="said" class="session__draft is-bad" role="status">{{ said }}</p>
+          <p v-else-if="wrong" class="session__draft is-bad" role="status">{{ wrong }}</p>
           <UnderBar v-else-if="!question && !elsewhere" :row="row" :abilities="abilities" />
           <div v-else class="session__under" />
         </div>
@@ -90,6 +90,14 @@ const commission = computed(() => row.value?.commission?.id ?? '')
 const draft = computed({ get: () => store.drafts[session] ?? '', set: (text) => { store.drafts[session] = text } })
 const aside = computed(() => (store.aside?.session === session ? store.aside : null))
 const said = ref('')
+/** The commissions that did not stop, and what is said of each: only while it is in hand, for the button beside it stops what is. */
+const unstopped = shallowReactive(new Map<string, string>())
+const wrong = computed(() => [said.value, unstopped.get(commission.value)].filter(Boolean).join(' '))
+/** Something else is done: what went wrong before that is over. */
+function letGo() {
+  said.value = ''
+  unstopped.clear()
+}
 
 // -- a question takes the place of the input -------------------------------------------------------
 const TYPED_LATELY_MS = 1500
@@ -120,7 +128,9 @@ async function answer(what: GivenAnswer, andStop: boolean) {
     // To stop it as well is one thing with the answer: the host knows which run it was that asked.
     const done = await answerCommission(of, { ...answerBody(what, ask), ...(andStop && { then_stop: true }) })
     if (latest()) {
-      said.value = [done?.note_taken === false && tt('power.ask.noteLost'), andStop && !done?.stopped && t('ask.notStopped')].filter(Boolean).join(' ')
+      letGo()
+      if (done?.note_taken === false) said.value = tt('power.ask.noteLost')
+      if (andStop && !done?.stopped) unstopped.set(of, t('ask.notStopped'))
       given.value = mine
     }
   } catch (failure) {
@@ -164,8 +174,7 @@ async function grow(glide: Glide | null) {
 onBeforeUnmount(() => { if (clearing) clearTimeout(clearing) })
 
 function send(text: string, how: Say | 'start') {
-  // What went wrong before that is over.
-  said.value = ''
+  letGo()
   void store.say(session, text, how)
 }
 async function back(id: number) {
@@ -180,13 +189,13 @@ const stopping = shallowReactive(new Set<string>())
 async function stop() {
   const of = commission.value
   if (!of || stopping.has(of)) return
-  said.value = ''
+  letGo()
   stopping.add(of)
   try {
     await stopCommission(of)
     if (!store.live) await store.loadSessions()
   } catch (failure) {
-    said.value = describe(failure)
+    unstopped.set(of, describe(failure))
   } finally {
     stopping.delete(of)
   }
@@ -194,7 +203,7 @@ async function stop() {
 const recalling = ref(false)
 async function recall() {
   recalling.value = true
-  said.value = ''
+  letGo()
   try {
     const back = await recallFamiliar(session)
     await Promise.all([store.loadSessions(), store.loadArchived()])

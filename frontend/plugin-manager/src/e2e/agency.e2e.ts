@@ -37,6 +37,13 @@ async function listen(page: Page) {
   })
   return () => page.evaluate(() => (window as unknown as { said: string[] }).said)
 }
+/** The next thing is in hand, handed over from elsewhere. Named after it: the page has taken the row once it goes by that name. */
+async function inHand(page: Page, id: string) {
+  const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
+  Object.assign(row, { name: `手上是 ${id}`, state: 'working', ask: null, commission: { ...row.commission, id, status: 'working' }, rev: mock.state.cursor += 1 })
+  mock.push('sessions', { sessions: [row] })
+  await expect(page.locator('.head__title')).toHaveText(row.name)
+}
 const stops = () => mock.state.calls.filter((call) => call.path.endsWith('/stop')).map((call) => call.path)
 const answers = () => mock.state.calls.filter((call) => call.path.endsWith('/answer')).map((call) => call.body)
 
@@ -683,24 +690,53 @@ test('two being stopped at once: neither waits for the other, nor can be stopped
   const held: string[] = []
   // The host goes on putting away what the first one left behind.
   await page.route('**/stop', (route) => { held.push(new URL(route.request().url()).pathname.split('/').slice(-2)[0]!) })
-  const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
-  const first = row.commission.id
+  const first = mock.state.sessions.find((each) => each.id === 's-xiaodi')!.commission.id
   const stop = page.getByTestId('composer-stop')
-  // Named after what it has in hand: the page has taken the row once it goes by that name.
-  const inHand = async (id: string) => {
-    Object.assign(row, { name: `手上是 ${id}`, commission: { ...row.commission, id }, rev: mock.state.cursor += 1 })
-    mock.push('sessions', { sessions: [row] })
-    await expect(page.locator('.head__title')).toHaveText(row.name)
-  }
   await stop.click()
   await expect(stop).toBeDisabled()
-  await inHand('c-next')
+  await inHand(page, 'c-next')
   await expect(stop).toBeEnabled()
   await stop.click()
   await expect(stop).toBeDisabled()
-  await inHand(first)
+  await inHand(page, first)
   await expect(stop).toBeDisabled()
-  expect(held).toEqual([first, 'c-next'])
+  await expect.poll(() => held).toEqual([first, 'c-next'])
+})
+
+test('that it did not stop is said of what is in hand only: not beside a button that would stop the next thing', async ({ page }) => {
+  mock.set('asking')
+  await open(page)
+  await page.route('**/answer', async (route) => {
+    const reply = await route.fetch()
+    await route.fulfill({ response: reply, json: { ...await reply.json(), note_taken: false, stopped: false } })
+  })
+  await page.getByTestId('ask-more').click()
+  await page.getByTestId('ask-note').fill('先别删')
+  await page.locator('[data-answer="stop"]').click()
+  const said = page.locator('.session__draft.is-bad')
+  await expect(said).toContainText('没能让它停下')
+  await inHand(page, 'c-next')
+  // The word that did not arrive is still to be known.
+  await expect(said).toContainText('补的那句没送到')
+  await expect(said).not.toContainText('没能让它停下')
+  // The same where stopping it failed, also when that comes back once something else is in hand.
+  const held: Route[] = []
+  await page.route('**/stop', (route) => { held.push(route) })
+  const stop = page.getByTestId('composer-stop')
+  await stop.click()
+  await expect.poll(() => held.length).toBe(1)
+  await held[0]!.abort()
+  await expect(said).toContainText('没有回应')
+  await stop.click()
+  await expect(said).toHaveCount(0)
+  await expect.poll(() => held.length).toBe(2)
+  await inHand(page, 'c-after')
+  await held[1]!.abort()
+  // Seen where it belongs, so it was taken: and then not beside the other.
+  await inHand(page, 'c-next')
+  await expect(said).toContainText('没有回应')
+  await inHand(page, 'c-after')
+  await expect(said).toHaveCount(0)
 })
 
 test('a line after the last turn does not take its place: what can be done about it is still there', async ({ page }) => {
