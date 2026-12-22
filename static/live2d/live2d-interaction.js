@@ -3923,24 +3923,18 @@ Live2DManager.prototype._savePositionAfterInteraction = async function (options 
     this._live2DLastQueuedPositionSave = saveSequence;
     if (this._live2DPendingWheelSave === pendingWheel) this._live2DPendingWheelSave = null;
 
-    // 同一路径的偏好按提交顺序写入。网络等待不阻塞交互，也不阻塞其他模型。
-    const writes = this._live2DPositionWrites ??= new Map();
-    const previous = writes.get(modelPath) || Promise.resolve();
-    const write = previous.then(async () => {
-        try {
-            const success = await this.saveUserPreferences(modelPath, position, scale, null, displayInfo, viewportInfo);
+    // 保存队列由 saveUserPreferences 统一管理，交互无需等待网络响应。
+    this.saveUserPreferences(modelPath, position, scale, null, displayInfo, viewportInfo)
+        .then(success => {
             if (success) {
                 console.debug('模型位置和缩放已自动保存');
             } else {
                 console.warn('自动保存位置失败');
             }
-        } catch (error) {
+        })
+        .catch(error => {
             console.error('自动保存位置时出错:', error);
-        } finally {
-            if (writes.get(modelPath) === write) writes.delete(modelPath);
-        }
-    });
-    writes.set(modelPath, write);
+        });
     return true;
 };
 

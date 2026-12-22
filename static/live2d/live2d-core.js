@@ -1354,15 +1354,27 @@ class Live2DManager {
                 };
             }
 
-            const response = await fetch('/api/config/preferences', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify(preferences)
-            });
-            const result = await response.json();
-            return result.success;
+            // 拖动、复位和手动保存按模型路径共用队列。入队时固定参数，避免等待期间被修改。
+            const body = JSON.stringify(preferences);
+            const writes = this._live2DPositionWrites ??= new Map();
+            const send = async () => {
+                if (window.isViewerMode) return false;
+                const response = await fetch('/api/config/preferences', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body
+                });
+                const result = await response.json();
+                return result.success;
+            };
+            const previous = writes.get(modelPath) || Promise.resolve();
+            const write = previous.then(send, send);
+            writes.set(modelPath, write);
+            try {
+                return await write;
+            } finally {
+                if (writes.get(modelPath) === write) writes.delete(modelPath);
+            }
         } catch (error) {
             console.error("保存偏好失败:", error);
             return false;
@@ -5540,6 +5552,15 @@ class Live2DManager {
             }
 
             console.log('模型位置已复位到初始状态');
+
+            // 复位前尚在等待显示器、滚轮防抖或吸附的旧位置不能再入队。
+            this._live2DPositionSaveSequence = (this._live2DPositionSaveSequence || 0) + 1;
+            this._live2DLastQueuedPositionSave = this._live2DPositionSaveSequence;
+            this._live2DDragGeneration = (this._live2DDragGeneration || 0) + 1;
+            this._live2DPendingWheelSave = null;
+            this._live2DActiveSnapAnimation?.cancel();
+            clearTimeout(this._snapCheckTimer);
+            this._snapCheckTimer = null;
 
             // 复位后自动保存位置；手机端沿用本次复位的 viewport，避免坐标与元数据基准不一致。
             if (this._lastLoadedModelPath) {

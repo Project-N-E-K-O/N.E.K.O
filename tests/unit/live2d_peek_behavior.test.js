@@ -320,10 +320,12 @@ function createCoreHarness({
     elementsById = {},
     bodyClasses = new Set(),
     getComputedStyle = null,
+    fetch,
     physicalCropState = null
 } = {}) {
     const context = {
         console,
+        fetch,
         setTimeout, AbortController,
         clearTimeout,
         PIXI: {
@@ -1204,18 +1206,28 @@ test('a late display lookup cannot enqueue a stale preference after a newer one'
     assert.deepEqual(positions, [1544]);
 });
 
-test('preference writes for a model finish in order even if the first request fails', async () => {
-    const { Live2DManager } = createHarness();
+function createPositionSaveHarness(fetch) {
+    const { window, Live2DManager } = createCoreHarness({ fetch });
+    const interaction = createHarness();
     const manager = new Live2DManager();
+    manager._savePositionAfterInteraction = interaction.Live2DManager.prototype._savePositionAfterInteraction;
     manager.currentModel = createModel({ x: 1556 });
+    manager.currentModel.anchor = { set() {} };
+    manager.currentModel.scale.set = value => { manager.currentModel.scale.x = manager.currentModel.scale.y = value; };
+    manager.pixi_app = { renderer: { screen: { width: 1000, height: 800 } } };
     manager._lastLoadedModelPath = 'peek.model3.json';
+    window.nekoDesktopLive2dDefaultPosition = () => ({ x: 500, y: 400 });
+    return { manager, window: interaction.window };
+}
+
+test('preference writes for a model finish in order even if the first request fails', async () => {
     const positions = [];
     let rejectFirst;
-    manager.saveUserPreferences = async (_, position) => {
-        positions.push(position.x);
+    const { manager } = createPositionSaveHarness(async (_, request) => {
+        positions.push(JSON.parse(request.body).position.x);
         if (positions.length === 1) return new Promise((_, reject) => { rejectFirst = reject; });
-        return true;
-    };
+        return { json: async () => ({ success: true }) };
+    });
     await manager._savePositionAfterInteraction();
     manager.currentModel.x = 1544;
     await manager._savePositionAfterInteraction();
@@ -1224,6 +1236,96 @@ test('preference writes for a model finish in order even if the first request fa
     rejectFirst(new Error('first request failed'));
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(positions, [1556, 1544]);
+});
+
+test('reset saves after queued drag positions and before a subsequent drag', async () => {
+    const writes = [];
+    let finishFirst;
+    const { manager } = createPositionSaveHarness(async (_, request) => {
+        writes.push(JSON.parse(request.body));
+        if (writes.length === 1) await new Promise(resolve => { finishFirst = resolve; });
+        return { json: async () => ({ success: true }) };
+    });
+    await manager._savePositionAfterInteraction();
+    manager.currentModel.x = 1544;
+    await manager._savePositionAfterInteraction();
+    const reset = manager.resetModelPosition();
+    assert.equal(manager.currentModel.x, 500);
+    const resetScale = manager.currentModel.scale.x;
+    manager.currentModel.x = 620;
+    await manager._savePositionAfterInteraction();
+    assert.deepEqual(writes.map(w => w.position.x), [1556]);
+    finishFirst();
+    await reset;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(writes.map(w => [w.position.x, w.scale.x]), [
+        [1556, 1], [1544, 1], [500, resetScale], [620, resetScale]
+    ]);
+    assert.deepEqual(writes[2].viewport, { width: 1000, height: 800 });
+});
+
+test('reset invalidates a delayed display lookup for the pre-reset position', async () => {
+    const positions = [];
+    const { manager, window } = createPositionSaveHarness(async (_, request) => {
+        positions.push(JSON.parse(request.body).position.x);
+        return { json: async () => ({ success: true }) };
+    });
+    let finishLookup;
+    window.electronScreen = { getCurrentDisplay: () => new Promise(resolve => { finishLookup = resolve; }) };
+    const pending = manager._savePositionAfterInteraction();
+    await manager.resetModelPosition();
+    finishLookup(null);
+    await pending;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(positions, [500]);
+});
+
+test('manual preference saves retain the queued parameters without blocking a different model', async () => {
+    const writes = [];
+    let finishFirst;
+    const { manager } = createPositionSaveHarness(async (_, request) => {
+        writes.push(JSON.parse(request.body));
+        if (writes.length === 1) await new Promise(resolve => { finishFirst = resolve; });
+        return { json: async () => ({ success: true }) };
+    });
+    await manager._savePositionAfterInteraction();
+    const position = { x: 700, y: 480 };
+    const parameters = { ParamAngleX: 10 };
+    const manual = manager.saveUserPreferences(manager._lastLoadedModelPath, position,
+        manager.currentModel.scale, parameters, null, null, 'replace');
+    position.x = 123;
+    parameters.ParamAngleX = 99;
+    const other = manager.saveUserPreferences('other.model3.json', position, manager.currentModel.scale);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(writes.map(w => w.model_path), ['peek.model3.json', 'other.model3.json']);
+    finishFirst();
+    assert.equal(await other, true);
+    assert.equal(await manual, true);
+    assert.equal(writes[2].position.x, 700);
+    assert.deepEqual(writes[2].parameters, { ParamAngleX: 10 });
+    assert.equal(writes[2].parameters_mode, 'replace');
+});
+
+test('reset retires a wheel snapshot before a cancelled drag can flush it', async () => {
+    const drag = startPeekReleaseWithWheel(140);
+    const manager = drag.window.live2dManager;
+    await drag.reply();
+    await drag.settle();
+    drag.wheel(-100);
+    const core = createCoreHarness();
+    core.window.nekoDesktopLive2dDefaultPosition = () => ({ x: 500, y: 400 });
+    drag.model.anchor = { set() {} };
+    manager.pixi_app.renderer = { screen: { width: 1000, height: 800 } };
+    const positions = [];
+    manager.saveUserPreferences = async (_, position) => {
+        positions.push(position.x);
+        return true;
+    };
+    await core.Live2DManager.prototype.resetModelPosition.call(manager);
+    cancelMovedDrag(drag, 1300);
+    await drag.runSnap();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(positions, [500]);
 });
 
 test('peek drag coalesces cursor reads and ignores an outstanding sample after cancellation', async () => {
