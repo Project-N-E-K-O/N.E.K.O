@@ -105,7 +105,7 @@
             if (options.length === 0) {
                 const emptyState = document.createElement('div');
                 emptyState.className = 'api-provider-dropdown-empty';
-                emptyState.textContent = window.t ? window.t('api.noOptionsAvailable') : '暂无可选项';
+                emptyState.textContent = window.t ? window.t('api.noOptionsAvailable', '暂无可选项') : '暂无可选项';
                 menuScroll.appendChild(emptyState);
                 return;
             }

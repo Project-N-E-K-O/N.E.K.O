@@ -1077,18 +1077,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // 翻译辅助函数：简化翻译调用并处理错误
     function t(key, fallback, params = {}) {
-        try {
-            if (window.t && typeof window.t === 'function') {
-                const translated = window.t(key, params);
-                // i18next 在缺失 key 时通常会直接返回 key 本身，这里统一回退到 fallback
-                if (translated && translated !== key) {
-                    return translated;
-                }
-            }
-        } catch (e) {
-            console.error(`[i18n] Translation failed for key "${key}":`, e);
-        }
-        return fallback;
+        return modelManagerText(key, fallback, params);
     }
 
     let currentModelInfo = null;
@@ -1263,7 +1252,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     try {
         if (!window.live2dManager) {
-            throw new Error('Live2DManager 未初始化');
+            throw new Error(t('modelManager.live2dManagerMissing', 'Live2D 管理器没有加载成功，请刷新页面重试'));
         }
         await window.live2dManager.ensurePIXIReady('live2d-canvas', 'live2d-container');
         showStatus(t('live2d.pixiInitialized', 'PIXI 初始化完成'));
@@ -1284,6 +1273,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (typeof code === 'string' && code.startsWith('model_workshop_')) {
             return t('modelWorkshop.stateUnavailable', 'Model installation state unavailable');
         }
+        if (typeof code === 'string' && code.startsWith('model_file_')) return describeModelFileError(result);
         return result?.error || t('modelWorkshop.importFailed', 'Model import failed');
     }
 
@@ -1921,9 +1911,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                             modelName = ModelPathHelper.normalizeModelPath(filename, 'model');
                         }
                     } else {
-                        const errorMsg = t('live2d.vrmModelPathInvalid', '模型路径无效，无法保存。请重新选择模型。');
+                        const errorMsg = t('live2d.vrmModelPathInvalid', '模型路径无效，无法保存。请重新选择模型。', { name: characterName });
                         showStatus(errorMsg, 5000);
-                        throw new Error('模型路径无效: ' + modelName);
+                        throw new Error(errorMsg);
                     }
                 }
             }
@@ -2092,7 +2082,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             console.log('[Live2D Save] Server response:', modelResult);
 
             if (!modelResult.success) {
-                throw new Error(modelResult.error || '保存模型设置失败');
+                throw new Error(modelResult.error || t('live2d.saveModelSettingsFailed', '保存模型设置失败'));
             }
 
             let lightingResult = null;
@@ -2845,7 +2835,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
 
                     if (typeof window.VRMManager === 'undefined') {
-                        throw new Error('VRM 模块加载超时或失败，请检查网络并刷新。');
+                        throw new Error(t('live2d.vrmModuleTimeout', 'VRM 模块加载超时，请刷新页面重试'));
                     }
 
                     // 创建或复用实例
@@ -2888,7 +2878,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     await vrmManager.initThreeJS('vrm-canvas', 'vrm-container', savedLightingConfig);
                     // 再次验证初始化是否成功
                     if (!vrmManager.scene || !vrmManager.camera || !vrmManager.renderer) {
-                        throw new Error('场景初始化后仍缺少必要组件');
+                        throw new Error(t('modelManager.sceneIncomplete', '3D 场景没有准备好，请刷新页面重试'));
                     }
                     // 同步光照值到 UI 滑块
                     if (savedLightingConfig) {
@@ -3868,7 +3858,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
 
                     if (typeof window.VRMManager === 'undefined') {
-                        throw new Error('VRM 模块加载超时，请刷新页面重试。');
+                        throw new Error(t('live2d.vrmModuleTimeout', 'VRM 模块加载超时，请刷新页面重试'));
                     }
 
                     vrmManager = window.vrmManager || new window.VRMManager();
@@ -3904,7 +3894,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     if (!isCurrentSelection()) return;
                     // 再次验证初始化是否成功
                     if (!vrmManager.scene || !vrmManager.camera || !vrmManager.renderer) {
-                        throw new Error('场景初始化后仍缺少必要组件');
+                        throw new Error(t('modelManager.sceneIncomplete', '3D 场景没有准备好，请刷新页面重试'));
                     }
                     console.log('[模型管理] VRM 场景初始化成功');
                 } catch (initError) {
@@ -5974,7 +5964,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             // 检查 API 是否返回错误（例如模型目录不存在）
             if (filesData.success === false) {
-                throw new Error(filesData.error || '获取模型文件列表失败');
+                throw new Error(filesData.error || t('live2d.modelFilesFetchFailed', '无法获取模型文件列表'));
             }
 
             // 确保字段存在，防止 undefined 访问导致 TypeError
@@ -7205,7 +7195,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                         }
                     }
                 } else if (live2dPreviewStillCurrent(loadGeneration)) {
-                    showStatus(t('live2d.uploadMotionFailed', `上传失败: ${result.error}`, { error: result.error }), 3000);
+                    const uploadError = legacyModelUploadError(result);
+                    showStatus(t('live2d.uploadMotionFailed', `上传失败: ${uploadError}`, { error: uploadError }), 3000);
                 }
             } catch (error) {
                 console.error('上传动作文件失败:', error);
@@ -7251,7 +7242,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                         showStatus(t('live2d.reloadVRMAnimationsFailed', '文件上传成功，但重新加载动作列表失败'), 3000);
                     }
                 } else {
-                    showStatus(t('live2d.uploadVRMAnimationFailed', `上传失败: ${result.error}`, { error: result.error }), 3000);
+                    const uploadError = legacyModelUploadError(result);
+                    showStatus(t('live2d.uploadVRMAnimationFailed', `上传失败: ${uploadError}`, { error: uploadError }), 3000);
                 }
             } catch (error) {
                 console.error('上传VRM动作文件失败:', error);
@@ -7383,7 +7375,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     
                     showStatus(t('live2d.mmdAnimation.uploadSuccess', 'VMD动画 {{name}} 上传成功', { name: result.filename || file.name }), 2000);
                 } else {
-                    showStatus(t('live2d.mmdAnimation.uploadFailed', '上传失败: {{error}}', { error: result.error }), 3000);
+                    const uploadError = legacyModelUploadError(result);
+                    showStatus(t('live2d.mmdAnimation.uploadFailed', `上传失败: ${uploadError}`, { error: uploadError }), 3000);
                 }
             } catch (error) {
                 console.error('上传VMD动画失败:', error);
@@ -7461,7 +7454,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                         }
                     }
                 } else if (live2dPreviewStillCurrent(loadGeneration)) {
-                    showStatus(t('live2d.uploadExpressionFailed', `上传失败: ${result.error}`, { error: result.error }), 3000);
+                    const uploadError = legacyModelUploadError(result);
+                    showStatus(t('live2d.uploadExpressionFailed', `上传失败: ${uploadError}`, { error: uploadError }), 3000);
                 }
             } catch (error) {
                 console.error('上传表情文件失败:', error);
@@ -7501,7 +7495,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             const result = await response.json();
 
             if (result.success) {
-                setUploadStatusMessage(t('live2d.uploadSuccess', `${result.message}`, { message: result.message }), 'check-circle');
+                // 后端的 message 固定是中文，这里只取模型名
+                setUploadStatusMessage(t('live2d.modelUploaded', `模型 ${result.model_name} 上传成功`, { name: result.model_name }), 'check-circle');
                 setUploadStatusTone('success');
 
                 // 重新加载模型列表
@@ -7602,7 +7597,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 }
                 setTimeout(() => { uploadStatus.textContent = ''; }, 3000);
             } else {
-                setUploadStatusMessage(result.error, 'x-circle');
+                setUploadStatusMessage(legacyModelUploadError(result), 'x-circle');
                 if (uploadStatus.dataset) uploadStatus.dataset.tone = 'error';
                 setTimeout(() => { uploadStatus.textContent = ''; }, 5000);
             }
@@ -7717,7 +7712,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             const result = await response.json();
 
             if (result.success) {
-                setUploadStatusMessage(t('live2d.uploadVRMSuccess', `${result.message}`, { message: result.message }), 'check-circle');
+                setUploadStatusMessage(t('live2d.modelUploaded', `模型 ${result.model_name} 上传成功`, { name: result.model_name }), 'check-circle');
                 setUploadStatusTone('success');
 
                 // 【新增】在上传成功后，先检测并修正模型朝向，然后再添加到列表
@@ -7839,11 +7834,19 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
+    function showUserModelListMessage(key, fallback) {
+        const message = document.createElement('div');
+        message.className = 'empty-message';
+        setModelManagerLocalizedText(message, key, fallback);
+        userModelList.innerHTML = '';
+        userModelList.appendChild(message);
+    }
+
     async function loadUserModels(generation = deleteModelModalGeneration) {
         const isCurrent = () => generation === deleteModelModalGeneration && deleteModelModal?.classList.contains('show');
         if (!isCurrent()) return;
         try {
-            userModelList.innerHTML = '<div class="empty-message">' + t('live2d.loadingModels', '加载中...') + '</div>';
+            showUserModelListMessage('live2d.loadingModels', '加载中...');
 
             // 并行加载 Live2D、VRM、MMD、PNGTuber 用户模型
             const [live2dResult, vrmResult, mmdResult, pngtuberResult] = await Promise.all([
@@ -7925,7 +7928,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
 
             if (allUserModels.length === 0) {
-                userModelList.innerHTML = '<div class="empty-message">' + t('live2d.noUserModels', '暂无可删除的用户模型') + '</div>';
+                showUserModelListMessage('live2d.noUserModels', '暂无可删除的用户模型');
                 return;
             }
 
@@ -7966,6 +7969,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (isBound) {
                     checkbox.disabled = true;
                     checkbox.title = t('live2d.cannotDeleteBoundModel', '无法删除当前正在使用的模型');
+                    checkbox.setAttribute('data-i18n-title', 'live2d.cannotDeleteBoundModel');
                 }
 
                 const typeBadge = document.createElement('span');
@@ -7984,7 +7988,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (isBound) {
                     boundBadge = document.createElement('span');
                     boundBadge.className = 'mm-bound-badge';
-                    boundBadge.textContent = t('live2d.modelInUse', '使用中');
+                    setModelManagerLocalizedText(boundBadge, 'live2d.modelInUse', '使用中');
                 }
 
                 const pawmark = document.createElement('i');
@@ -8015,7 +8019,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         } catch (error) {
             if (!isCurrent()) return;
             console.error('Failed to load user models:', error);
-            userModelList.innerHTML = '<div class="empty-message">' + t('live2d.loadModelsFailed', '加载模型失败') + '</div>';
+            showUserModelListMessage('live2d.loadModelsFailed', '加载模型失败');
         }
     }
 
@@ -8023,7 +8027,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (confirmDeleteBtn) {
             confirmDeleteBtn.disabled = selectedDeleteModels.size === 0;
             const count = selectedDeleteModels.size || 0;
-            confirmDeleteBtn.textContent = t('live2d.deleteSelected', '删除选中 ({{count}})', { count: count });
+            setModelManagerLocalizedText(confirmDeleteBtn, 'live2d.deleteSelected', `删除选中 (${count})`, { count });
         }
     }
 
@@ -8101,7 +8105,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
 
         confirmDeleteBtn.disabled = true;
-        confirmDeleteBtn.textContent = t('live2d.deleting', '删除中...');
+        setModelManagerLocalizedText(confirmDeleteBtn, 'live2d.deleting', '删除中...');
 
         let successCount = 0;
         let failCount = 0;
@@ -8157,7 +8161,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     successCount++;
                 } else {
                     console.error(`Failed to delete model ${modelId}:`, result && result.error);
-                    if (result && result.error) lastErrorMessage = String(result.error);
+                    if (result && result.error) lastErrorMessage = describeModelFileError(result);
                     failCount++;
                 }
             } catch (error) {
@@ -9162,11 +9166,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     window._nekoModelManagerStatusSeq = (window._nekoModelManagerStatusSeq || 0) + 1;
     const _statusEl = document.getElementById('status');
     if (_statusEl) _statusEl.dataset.tone = 'error';
-    const _s = document.getElementById('status-text');
-    if (_s) {
-      _s.textContent = `初始化失败: ${_fatalError.message}`;
-      _s.title = _s.textContent;
-    }
+    window.writeModelManagerStatusText?.(
+      document.getElementById('status-text'),
+      modelManagerText('modelManager.initFailedStatus', `初始化失败: ${_fatalError.message}`, { error: _fatalError.message })
+    );
   }
 });
 

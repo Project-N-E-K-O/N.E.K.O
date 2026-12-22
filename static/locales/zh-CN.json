@@ -2321,7 +2321,7 @@
         "modelSavedPositionFailed": "模型设置保存成功，位置保存失败!",
         "positionSaveFailedSuffix": "位置保存失败",
         "saveFailedGeneral": "保存失败!",
-        "uploadSuccess": "成功: {{message}}",
+        "modelUploaded": "模型 {{name}} 上传成功",
         "uploadFailed": "失败: {{error}}",
         "uploadError": "上传失败: {{error}}",
         "uploadingMotion": "正在上传动作文件...",
@@ -2352,7 +2352,6 @@
         "vrmModelLoaded": "VRM 模型 {{model}} 加载成功",
         "vrmModelLoadFailed": "加载 VRM 模型失败: {{error}}。您仍可以保存模型设置。",
         "uploadingVRMModel": "正在上传 VRM 模型...",
-        "uploadVRMSuccess": "成功: {{message}}",
         "uploadVRMFailed": "失败: {{error}}",
         "uploadVRMError": "上传失败: {{error}}",
         "waitingVRMLoader": "正在初始化 VRM 管理器...",
@@ -6094,6 +6093,48 @@
         }
     },
     "modelManager": {
+        "initErrorStatus": "初始化错误: {{error}}",
+        "asyncErrorStatus": "异步错误: {{error}}",
+        "initFailedStatus": "初始化失败: {{error}}",
+        "live2dManagerMissing": "Live2D 管理器没有加载成功，请刷新页面重试",
+        "sceneIncomplete": "3D 场景没有准备好，请刷新页面重试",
+        "requestFailed": "网络请求失败 (HTTP {{status}})",
+        "requestTimedOut": "请求超时，请检查后端服务",
+        "fileError": {
+            "no_file": "没有选择文件",
+            "invalid_name": "文件名或模型名称无效",
+            "invalid_path": "文件路径无效",
+            "wrong_format": "文件必须是 {{formats}} 格式",
+            "already_exists": "{{name}} 已存在，请先删除或重命名",
+            "unreachable_name_taken": "{{name}} 与用户 VRM 文件夹中无法访问的条目 {{entry}} 同名（可能是指向无权限位置或文件夹外的链接），请在该文件夹中手动删除这个条目后再上传",
+            "too_large": "文件过大，最大允许 {{max_mb}}MB",
+            "package_too_large": "模型包过大，最大允许 {{max_mb}}MB",
+            "folder_unavailable": "无法创建或打开存放模型的文件夹",
+            "save_failed": "保存文件失败: {{detail}}",
+            "invalid_json": "文件内容不是有效的 JSON",
+            "model_missing": "模型不存在",
+            "config_missing": "没有找到 {{formats}} 文件",
+            "multiple_models": "上传的文件里有多个 {{formats}} 文件，请只保留一个",
+            "needs_folder": "模型文件必须放在模型自己的文件夹里",
+            "invalid_zip": "ZIP 文件无效或已损坏",
+            "zip_too_many_files": "ZIP 里有 {{files}} 个文件，超过上限 {{max_files}}",
+            "zip_too_large": "ZIP 解压后有 {{size_mb}}MB，超过上限 {{max_mb}}MB",
+            "no_model_in_zip": "ZIP 里没有找到 .pmx 或 .pmd 模型文件",
+            "reserved_name": "「{{name}}」是保留名称，不能用作模型文件夹",
+            "builtin_protected": "只能删除自己导入的模型，内置模型不能删除",
+            "protected_folder": "模型 {{name}} 在受 Windows 安全策略保护的文件夹里，无法自动删除。请在文件资源管理器中手动删除: {{folder}}",
+            "delete_failed": "删除失败，文件夹还在: {{folder}}",
+            "pngtuber_wrong_type": "model.json 里的 model_type 必须是 pngtuber",
+            "pngtuber_idle_missing": "PNGTuber 模型缺少待机图（idle_image）",
+            "pngtuber_image_path_invalid": "{{field}} 的路径无效: {{file}}",
+            "pngtuber_image_format": "{{field}} 的图片格式不支持: {{file}}",
+            "pngtuber_image_missing": "{{field}} 引用的文件不存在: {{file}}",
+            "pngtuber_multiple_saves": "有多个 PNGTuber Plus .save 文件，不知道该导入哪一个。请只保留一个，或把要导入的放在根目录并命名为 {{expected}}。找到的文件: {{files}}",
+            "pngtuber_remix_failed": "识别到 PNGTubeRemix 模型，但转换失败: {{detail}}",
+            "pngtuber_veadotube_unsupported": "识别到 veadotube 模型，但暂不支持这个版本的格式",
+            "pngtuber_images_only": "只找到图片，没有 model.json 或 PNGTuber 工程文件。请改用两张图导入，或补上待机和说话的配置",
+            "pngtuber_project_missing": "文件夹根目录里没有 model.json，也没有 .save、.pngRemix、.veadomini 或 .veado 工程文件"
+        },
         "vrmLoadingDependencies": "[VRM] 开始加载依赖模块",
         "broadcastChannelInitialized": "[CrossPageComm] model_manager BroadcastChannel 已初始化",
         "broadcastChannelUnavailable": "[CrossPageComm] BroadcastChannel 不可用，将使用 localStorage 后备方案",
@@ -7510,6 +7551,7 @@
         "unlocked": "成就解锁: {{description}}"
     },
     "cardExport": {
+        "defaultCardFaceUploadTimeout": "默认卡面上传超时，请稍后重试",
         "title": "卡面制作",
         "loadingModel": "正在加载模型，加载完成后才能保存或关闭",
         "selectCharacter": "选择角色",
@@ -8844,6 +8886,10 @@
         }
     },
     "visit": {
+        "catWorld": {
+            "questionBlock": "共享问号块",
+            "yarnBall": "共享毛线球"
+        },
         "catScene": {
             "title": "猫猫串门",
             "active": "正在串门",
@@ -9680,6 +9726,18 @@
             },
             "petAway": "她现在不在桌面上，这些设置要等她回来才能改",
             "petAwaySome": "她现在不在桌面上，其余的设置要等她回来才能改"
+        }
+    },
+    "forgeDrop": {
+        "ticketLabel": "{{rarity}} 锻造券，{{reason}}，持有 {{count}} 张",
+        "reason": {
+            "careerFirst": "生涯第一张锻造券",
+            "emotion_combo": "喵现在超开心～",
+            "5rounds": "陪喵聊了好一会儿",
+            "idle": "喵一直在等你回来",
+            "minigame": "陪喵玩了小游戏",
+            "like_daily": "每日点赞奖励",
+            "other": "一个小小的奇遇"
         }
     }
 }
