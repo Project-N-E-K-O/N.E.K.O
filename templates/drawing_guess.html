@@ -1889,6 +1889,11 @@
       .dg-side {
         grid-template-rows: minmax(220px, auto) 12px minmax(280px, auto);
       }
+
+      /* The page scrolls here, so a round's two cards stack as well once a save button would not fit. */
+      .dg-summary-grid {
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+      }
     }
 
     @media (prefers-reduced-motion: reduce) {
