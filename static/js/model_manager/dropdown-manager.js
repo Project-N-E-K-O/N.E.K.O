@@ -71,29 +71,6 @@ class DropdownManager {
         return option;
     }
 
-    static getVisualWidth(str) {
-        let width = 0;
-        for (const char of str) {
-            width += char.charCodeAt(0) > 127 ? 2 : 1;
-        }
-        return width;
-    }
-
-    static truncateText(text, maxVisualWidth) {
-        if (!text || DropdownManager.getVisualWidth(text) <= maxVisualWidth) {
-            return text;
-        }
-        let truncated = '';
-        let currentWidth = 0;
-        for (const char of text) {
-            const charWidth = char.charCodeAt(0) > 127 ? 2 : 1;
-            if (currentWidth + charWidth > maxVisualWidth - 3) break;
-            truncated += char;
-            currentWidth += charWidth;
-        }
-        return truncated + '...';
-    }
-
     constructor(config) {
         this.config = {
             buttonId: config.buttonId,
@@ -212,13 +189,12 @@ class DropdownManager {
             }
         }
 
-        const maxVisualWidth = this.config.maxVisualWidth || 13;
-        const displayText = DropdownManager.truncateText(text, maxVisualWidth);
         const hasFullTextLabel = !!(fullText && fullText !== defaultText);
         const accessibleLabel = hasFullTextLabel ? fullText : this.getIconAltText();
 
-        this.textSpan.textContent = displayText;
-        this.textSpan.setAttribute('data-text', displayText);
+        // 放整句，放不下时由 .round-stroke-text 按按钮的实际宽度省略；按字数截会把俄文、韩文这些窄字多截掉一半
+        this.textSpan.textContent = text;
+        this.textSpan.setAttribute('data-text', text);
 
         if (this.button) {
             this.button.title = accessibleLabel;
@@ -408,8 +384,11 @@ class DropdownManager {
         this.button?.parentElement?.classList.add('is-open');
         this.button?.setAttribute('aria-expanded', 'true');
         // 侧栏会裁切、会滚：菜单画到最上层，按按钮上下剩的高度封顶
+        // 宽度跟着选项走，最窄和按钮一样
+        this.dropdown.style.minWidth = `${this.button?.getBoundingClientRect().width || 0}px`;
         this._stopFloat = window.NekoUI?.floatMenu?.(this.dropdown, this.button, {
             maxHeight: 228,
+            width: 'own',
             onLost: () => this.hideDropdown()
         }) || null;
 
@@ -452,6 +431,7 @@ class DropdownManager {
         this._stopFloat = null;
         if (this.dropdown) {
             this.dropdown.style.display = 'none';
+            this.dropdown.style.minWidth = '';
             this.dropdown.classList.remove('has-scrollbar');
         }
         this.button?.parentElement?.classList.remove('is-open');

@@ -702,6 +702,7 @@ export function createStatusHandlers(
 
                     setTimeout(async function () {
                         var restartStartOwner: unknown | null = null;
+                        var openingMicrophone = false;
 
                         // Every point where this flow resumes from an await asks the
                         // same question, and asking only part of it is how round
@@ -833,7 +834,10 @@ export function createStatusHandlers(
                                     window.sessionTimeoutId = null;
 
                                     if (S.socket && S.socket.readyState === WebSocket.OPEN) {
-                                        S.socket.send(JSON.stringify({ action: 'end_session' }));
+                                        S.socket.send(JSON.stringify({
+                                            action: 'end_session',
+                                            failed_start_request_id: window.sessionStartRequestId(restartStartOwner)
+                                        }));
                                         console.log(window.t('console.autoRestartTimeoutEndSession'));
                                     }
                                     var timeoutMsg = (window.t && window.t('app.sessionTimeout')) || '\u542F\u52A8\u8D85\u65F6\uFF0C\u670D\u52A1\u5668\u53EF\u80FD\u7E41\u5FD9\uFF0C\u8BF7\u7A0D\u540E\u624B\u52A8\u91CD\u8BD5';
@@ -909,6 +913,7 @@ export function createStatusHandlers(
                                 return;
                             }
                             var microphoneStarted = false;
+                            openingMicrophone = true;
                             if (typeof window.startMicCapture === 'function') {
                                 microphoneStarted = await window.startMicCapture();
                             }
@@ -923,6 +928,7 @@ export function createStatusHandlers(
                                 microphoneStartCancelled.microphoneStartCancelled = true;
                                 throw microphoneStartCancelled;
                             }
+                            openingMicrophone = false;
                             if (S.screenCaptureStream != null) {
                                 if (typeof window.startScreenSharing === 'function') await window.startScreenSharing();
                             }
@@ -974,8 +980,18 @@ export function createStatusHandlers(
                             // release alone left all of that unguarded.
                             if (restartMustStandDown()) return;
 
+                            // Screen sharing can fail after microphone capture committed.
+                            // Release the local tracks before resetting the recording flag,
+                            // without sending an unscoped pause to the server.
+                            if (S.isRecording && typeof window.stopRecording === 'function') {
+                                window.stopRecording({ notifyServer: false });
+                            }
                             if (S.socket && S.socket.readyState === WebSocket.OPEN) {
-                                S.socket.send(JSON.stringify({ action: 'end_session' }));
+                                S.socket.send(JSON.stringify({
+                                    action: 'end_session',
+                                    failed_start_request_id: window.sessionStartRequestId(restartStartOwner),
+                                    ...(openingMicrophone ? { capture_failed: true } : {})
+                                }));
                                 console.log(window.t('console.autoRestartFailedEndSession'));
                             }
 

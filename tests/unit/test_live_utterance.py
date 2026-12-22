@@ -1417,6 +1417,87 @@ async def test_pending_chat_cannot_bridge_a_game_even_with_quiet_audio(monkeypat
         await client.close()
 
 
+_GAME = ("game", "1", "a")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("old, new", [(None, _GAME), (_GAME, None), (_GAME, ("game", "2", "b"))])
+@pytest.mark.parametrize("case", ["one_noise", "two_noises", "soft_edges"])
+async def test_noise_before_a_source_change_does_not_cost_the_next_sentence(monkeypatch, old, new, case):
+    client, _ = await open_client(monkeypatch)
+    route = old
+    client.get_input_route_identity = lambda: route
+    receive = client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    client.on_live_intent = AsyncMock(return_value="chat")
+    live = client.ws
+    try:
+        await _pcm(client, 1, loud=True)  # A cough or a click, never transcribed.
+        frames = 1
+        if case == "two_noises":
+            await _pcm(client, 9, loud=False)
+            await _pcm(client, 1, loud=True)
+            frames += 10
+        await _pcm(client, 8, loud=False)
+        route = new
+        await _pcm(client, 10, loud=False)
+        begin = (frames + 18) * 100
+        await _pcm(client, 24, loud=True)
+        await _pcm(client, 9, loud=False)
+        first, last = begin + 100, begin + 2200
+        if case == "soft_edges":
+            # The server hears a quieter onset and tail than the local detector.
+            first, last = begin - 200, begin + 2500
+        await live.handle(caption("first ", first))
+        await live.handle(caption("sentence", last))
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        receive.assert_awaited_once()
+        assert receive.await_args.args == ("first sentence",)
+        assert receive.await_args.kwargs["source_game_route_identity"] == new
+        client.on_live_intent.assert_awaited_once_with("first sentence")
+
+        # The noise is settled as well: it owns no later caption.
+        await live.handle(caption("late", 0))
+        await live.dialogue.commit_input()
+        receive.assert_awaited_once()
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("old, new", [(None, _GAME), (_GAME, None)])
+@pytest.mark.parametrize("case", ["short", "speech", "near", "early", "queued"])
+async def test_an_old_recording_that_could_own_the_caption_still_blocks_it(monkeypatch, old, new, case):
+    client, _ = await open_client(monkeypatch)
+    route = old
+    client.get_input_route_identity = lambda: route
+    receive = client.on_input_transcript_with_route = AsyncMock(return_value=True)
+    client.on_live_intent = AsyncMock(return_value="chat")
+    live = client.ws
+    try:
+        old_frames, gap = (16 if case == "speech" else 1), (10 if case == "near" else 18)
+        await _pcm(client, old_frames, loud=True)
+        await _pcm(client, 4, loud=False)
+        route = new
+        await _pcm(client, gap - 4, loud=False)
+        begin = (old_frames + gap) * 100
+        await _pcm(client, 24, loud=True)
+        await _pcm(client, 9, loud=False)
+        first = begin - 900 if case == "early" else begin + 100
+        last = first + 500 if case == "short" else begin + 2200
+        await live.handle(caption("maybe ", first))
+        await live.handle(caption("old", last))
+        if case == "queued":
+            # A third source is on its way; the snapshot no longer explains either.
+            client._input_route_identity = ("game", "3", "c")
+        await live.dialogue.commit_input()
+        await asyncio.gather(*live.pending)
+        receive.assert_not_awaited()
+        client.on_live_intent.assert_not_awaited()
+    finally:
+        await client.close()
+
+
 async def _soft_pcm(client, frames=8):
     # Non-silent PCM below the local speech threshold, with a server transcript.
     for _ in range(frames):

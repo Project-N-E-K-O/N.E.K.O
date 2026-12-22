@@ -2304,6 +2304,13 @@ window.addEventListener('localechange', () => {
 document.addEventListener('input', (event) => {
     if (event.target && event.target.id === 'ttsVoiceId') updateTtsVoiceFallbackHint();
 });
+// 占位文字是一句说明，框窄时会用省略号收尾：框空着的时候，鼠标停上去能看到整句
+document.addEventListener('pointerover', (event) => {
+    const input = event.target;
+    if (!input || input.tagName !== 'INPUT' || !input.closest('.field-row, .key-book-row')) return;
+    if (input.placeholder && !input.value) input.title = input.placeholder;
+    else input.removeAttribute('title');
+});
 
 /**
  * 在 key 输入框旁添加"前往管理簿"快捷按钮（如果还没有）
@@ -2323,7 +2330,7 @@ function ensureKeyBookLink(input, providerKey = '') {
         link.className = 'key-book-shortcut';
         link.setAttribute('data-i18n', 'api.goToKeyBook');
         link.textContent = window.t ? window.t('api.goToKeyBook') : '前往管理簿';
-        link.style.cssText = 'font-size: 0.85em; color: var(--nk-primary-ink); cursor: pointer; margin-left: 8px; white-space: nowrap;';
+        link.style.cssText = 'font-size: 0.85em; color: var(--nk-primary-ink); cursor: pointer; white-space: nowrap;';
         link.addEventListener('click', (e) => {
             e.preventDefault();
             expandAndScrollToKeyBook({ providerKey: link.dataset.providerKey || '' });
@@ -6312,9 +6319,6 @@ function initConnectivityLights() {
         btnText.setAttribute('data-i18n', 'connectivity.testCustom');
         testButton.appendChild(btnText);
 
-        // 插入到 custom-api-container 顶部
-        customApiContainer.insertBefore(testButton, customApiContainer.firstChild);
-
         // ===== Issue 3: Summary lights row next to test button =====
         const summaryRow = document.createElement('span');
         summaryRow.className = 'connectivity-summary-row';
@@ -6342,12 +6346,12 @@ function initConnectivityLights() {
         btnWrapper.className = 'connectivity-test-btn-wrapper';
         btnWrapper.style.display = 'flex';
 
-        // Move button into wrapper (replace its position)
         testButton.style.marginBottom = '0';
-        customApiContainer.removeChild(testButton);
         btnWrapper.appendChild(testButton);
         btnWrapper.appendChild(summaryRow);
-        customApiContainer.insertBefore(btnWrapper, customApiContainer.firstChild);
+        // 和「清空」同在最上面那一行里，排在它前面：一行放不下时由那一行折行，两样不会叠在一起
+        const actionsRow = customApiContainer.querySelector('.custom-api-actions') || customApiContainer;
+        actionsRow.insertBefore(btnWrapper, actionsRow.firstChild);
 
         // 根据 enableCustomApi 状态显示/隐藏
         if (enableCustomApiCheckbox) {

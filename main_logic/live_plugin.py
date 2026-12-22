@@ -194,6 +194,23 @@ def bind_live_plugin(host, session):
             # previous reply. Reserve this input serial, not a shared mark.
             host._live_plugin_proposal_serial = serial
             offered = False
+
+            def without_card():
+                if host._live_plugin_proposal_serial == serial:
+                    host._live_plugin_proposal_serial = None
+                if getattr(host, "_live_plugin_unchecked_serial", None) == serial:
+                    # The reply ended first and its check was held back for a
+                    # card. The user may be taking the request back in newer
+                    # speech, which then belongs to that turn's own check.
+                    host._live_plugin_unchecked_serial = None
+                    if current() and host._user_turn_serial == serial:
+                        host.sync_message_queue.put({
+                            "type": "system", "data": "turn check", "user_turn_serial": serial,
+                        })
+
+            async def undelivered():
+                without_card()
+
             try:
                 async with asyncio.timeout(6):
                     proposal = await _select(text, tools, valid)
@@ -225,12 +242,13 @@ def bind_live_plugin(host, session):
                     return True
 
                 offered = action_confirm.offer(
-                    owner, question, dispatch, current=same_tool, controller=controller,
+                    owner, question, dispatch, current=same_tool, on_unavailable=undelivered,
+                    controller=controller,
                 )
                 return offered
             finally:
-                if not offered and host._live_plugin_proposal_serial == serial:
-                    host._live_plugin_proposal_serial = None
+                if not offered:
+                    without_card()
 
         return propose
 

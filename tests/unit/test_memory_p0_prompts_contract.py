@@ -260,8 +260,8 @@ def test_history_review_prompt_preserves_placeholders_tags_and_watermarks(lang):
 @pytest.mark.parametrize(
     ("lang", "point3_tag", "forbid_delete_phrase", "pronoun_word"),
     [
-        ("es", "Punto3", "NO debes eliminarlo", "pronombres"),
-        ("pt", "Ponto3", "NÃO deve removê-lo", "pronomes"),
+        ("es", "Punto3", "NO debes eliminarlas", "pronombres"),
+        ("pt", "Ponto3", "NÃO deve removê-las", "pronomes"),
     ],
 )
 def test_history_review_es_pt_point3_protects_prior_memo_and_pronouns(

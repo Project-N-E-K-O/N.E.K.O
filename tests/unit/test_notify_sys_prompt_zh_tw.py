@@ -26,6 +26,7 @@ import pytest
 
 import memory.anti_repeat as anti_repeat_module
 import memory.user_directives as user_directives_module
+from config.prompts._gender import gendered
 from config.prompts.prompts_sys import (
     AGENT_TASKS_HEADER,
     AGENT_TASKS_NOTICE,
@@ -120,9 +121,9 @@ def brief_requests(monkeypatch):
 def _expected_prompt(key: str, *, agent_enabled: bool) -> str:
     if not agent_enabled:
         # NekoPower off (the owner here has no switches at all): the opening says she cannot act.
-        return SESSION_INIT_PROMPT[key].format(name=NAME) + SESSION_INIT_NO_NEKOPOWER[key] + PERSONA
+        return gendered(SESSION_INIT_PROMPT[key]).format(name=NAME) + SESSION_INIT_NO_NEKOPOWER[key] + PERSONA
     return (
-        SESSION_INIT_PROMPT_AGENT[key].format(name=NAME)
+        gendered(SESSION_INIT_PROMPT_AGENT[key]).format(name=NAME)
         + PERSONA
         + AGENT_TASKS_HEADER[key]
         + "\n".join(f"  {line}" for line in BRIEF_LINES)

@@ -1957,6 +1957,18 @@
         ]);
     }
 
+    // 雷达两侧的维度名有多长，按字母数估（一个汉字、假名、谚文算 1.7 个字母）；上下两个居中写，不往两边伸。
+    function radarSideLabelLength(dimensions) {
+        const middle = dimensions.length / 2;
+        return dimensions.reduce(function (longest, dim, i) {
+            if (i === 0 || i === middle) return longest;
+            const letters = Array.from(tr('memory.dim_' + dim.key, dim.key)).reduce(function (sum, char) {
+                return sum + (char.codePointAt(0) >= 0x1100 ? 1.7 : 1);
+            }, 0);
+            return Math.max(longest, letters);
+        }, 0);
+    }
+
     // 4. 维度一节：左边雷达看形状，右边按条数从多到少排一列看数；标题行右端是「刻进心里的了解」的条数。
     function renderDimsSection(imprint) {
         const dimensions = imprint.dimensions || [];
@@ -1975,7 +1987,7 @@
                 ])
             ),
             el('div', { className: 'imprint-dims' }, [
-                el('div', { className: 'imprint-radar-wrap' }, [renderRadarSvg(dimensions)]),
+                el('div', { className: 'imprint-radar-wrap', style: '--radar-label: ' + radarSideLabelLength(dimensions) }, [renderRadarSvg(dimensions)]),
                 el('ol', { className: 'imprint-dims-list' }, ranked.map(function (dim) {
                     const share = Math.max(0, Math.min(1, Number(dim.ratio || 0)));
                     return el('li', { className: 'imprint-dims-row' }, [

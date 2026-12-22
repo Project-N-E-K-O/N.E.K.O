@@ -441,6 +441,7 @@ class _TransportIngressMixin:
         captured_at: float | None = None,
         raise_on_error: bool = False,
         require_output_commit: bool = False,
+        send_guard=None,
     ) -> bool | None:
         """Stream raw audio data to the API.
 
@@ -452,8 +453,8 @@ class _TransportIngressMixin:
         frame. ``None`` preserves the legacy locally-buffered result for DSP or
         resampler frames that did not produce a provider write yet.
 
-        ``require_output_commit`` is an activation-only receipt contract.  The
-        ordinary microphone path deliberately keeps the BASE return value of
+        Activation and Duplex microphone ingress request an explicit receipt.
+        Other ordinary microphone paths keep the BASE return value of
         ``None`` even when the transport reports a definitive result.
         """
         from . import _transport as _transport_facade
@@ -578,7 +579,8 @@ class _TransportIngressMixin:
                 raise_on_error=raise_on_error,
                 require_output_commit=require_output_commit,
                 **({"ingress_route_identity": ingress_route_identity}
-                   if getattr(self, "_is_openai_live", False) is True else {}),
+                   if getattr(self, "_continuous_voice", False) is True else {}),
+                **({"send_guard": send_guard} if send_guard is not None else {}),
             )
 
     async def _stream_audio_websocket(

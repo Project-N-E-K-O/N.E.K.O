@@ -7,7 +7,7 @@
       </span>
       <span class="words">
         <span class="name">
-          {{ shownName }}
+          <span class="given">{{ shownName }}</span>
           <span class="state">{{ stateLabel }}</span>
         </span>
         <span class="sub">
@@ -71,8 +71,10 @@ const line = computed(() => props.card.doing || props.card.duty)
 .face { position: relative; display: block; flex: none; width: 42px; height: 42px; }
 .face--lead { width: 54px; height: 54px; }
 .words { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
-.name { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-weight: 500; }
-.state { flex: none; font-size: var(--nk-fs-xs); font-weight: 500; color: var(--nk-ink-2); }
+/* The state goes under the name where the two do not fit beside each other; the name keeps room for a few characters a line. */
+.name { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 8px; font-weight: 500; }
+.given { flex: 1 1 4em; min-width: 0; overflow-wrap: anywhere; }
+.state { flex: 0 1 auto; font-size: var(--nk-fs-xs); font-weight: 500; color: var(--nk-ink-2); }
 .sub { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .title { font-size: var(--nk-fs-xs); color: var(--nk-ink-2); }
 .line { font-size: var(--nk-fs-xs); line-height: 1.5; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }

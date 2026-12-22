@@ -40,7 +40,7 @@ const colorVar = computed(() => {
   font-weight: 500;
   letter-spacing: var(--nk-type-note-track);
   line-height: 1.4;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   min-width: 0;
 }
 

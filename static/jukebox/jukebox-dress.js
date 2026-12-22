@@ -53,6 +53,12 @@
   var SLEEVE_MIN_HEIGHT = 521;
   var SLEEVE_MIN_HEIGHT_CALIBRATING = 660;
 
+  // 标题栏里给状态胶囊至少留这么宽，不够就把「管理/导入」收成只剩图标。
+  // 按固定宽度比、不按眼下那句话的长短比：不然一开始播放，按钮就跟着变样
+  var STATUS_MIN_ROOM = 96;
+  // 按钮收成图标以后，状态胶囊连这么宽都分不到，就另起一行
+  var STATUS_NARROW_ROOM = 64;
+
   function hookJukebox(jukebox) {
       if (!jukebox || jukebox._stellarHooked) return;
       jukebox._stellarHooked = true;
@@ -71,12 +77,13 @@
       after(['renderList', 'updateSongSortLockControls'], function(v) { v.nowPlaying(); });
       after(['_updateProgressDisplay', '_updateProgressDisplayFromSlider'], function(v) { v.progress(); });
       after(['initVolumeSlider', 'toggleMute', 'updateVolumeDisplay', 'updateSpeakerIcon'], function(v) { v.volume(); });
-      after(['refreshLocale'], function(v) { v.notice(); v.nowPlaying(); });
-      after(['showError'], function() {
+      after(['refreshLocale'], function(v) { v.notice(); v.nowPlaying(); v.header(); });
+      after(['showError'], function(v) {
           var status = document.getElementById('jukebox-status-text');
           if (!status) return;
           status.style.color = '';
           status.classList.add('is-error');
+          v.header();
       });
   }
 
@@ -87,6 +94,50 @@
       var header = container.querySelector('.jukebox-header');
       if (header) {
           header.classList.add('nk-titlebar');
+      }
+
+      var headerLeft = container.querySelector('.jukebox-header-left');
+      var titleEl = headerLeft && headerLeft.querySelector('h3');
+      var headerStatus = headerLeft && headerLeft.querySelector('.jukebox-status-text');
+
+      function statusClipped() {
+          return headerStatus.scrollWidth > headerStatus.clientWidth || headerStatus.scrollHeight > headerStatus.clientHeight;
+      }
+
+      function statusRoom() {
+          return headerLeft.clientWidth - titleEl.offsetWidth - (parseFloat(getComputedStyle(headerLeft).columnGap) || 0);
+      }
+
+      function syncHeaderRoom() {
+          if (!header || !titleEl || !headerStatus) return;
+          header.classList.remove('is-tight', 'is-narrow');
+          var isError = headerStatus.classList.contains('is-error');
+          var tight = statusRoom() < STATUS_MIN_ROOM || (isError && statusClipped());
+          header.classList.toggle('is-tight', tight);
+          // 按钮收成图标还是挤（浮层拖到很窄）：标题小一号，状态挪到标题下面一行。报错要读全，两行放不下就挪
+          header.classList.toggle('is-narrow', tight && (statusRoom() < STATUS_NARROW_ROOM || (isError && statusClipped())));
+          syncSettingsName(tight);
+      }
+
+      // 只剩图标时，提示和朗读名用按钮上原来那几个字：Jukebox.manager 在不少语言里只有「管理」，看不出能导入
+      function syncSettingsName(iconOnly) {
+          var button = header.querySelector('.jukebox-settings');
+          var label = button && button.querySelector('.jukebox-settings-label');
+          if (!label || typeof window.t !== 'function') return;
+          var name = iconOnly ? label.textContent.trim() : window.t('Jukebox.manager', '点歌台管理与导入');
+          if (button.dataset.tooltip === name) return;
+          button.dataset.tooltip = name;
+          button.setAttribute('aria-label', name);
+          if (window.Jukebox && typeof window.Jukebox.refreshTooltip === 'function') {
+              window.Jukebox.refreshTooltip(button);
+          }
+      }
+
+      if (headerStatus && window.Jukebox && typeof window.Jukebox.showTooltip === 'function') {
+          headerStatus.addEventListener('mouseenter', function() {
+              if (statusClipped()) window.Jukebox.showTooltip(headerStatus, function() { return headerStatus.textContent.trim(); });
+          });
+          headerStatus.addEventListener('mouseleave', function() { window.Jukebox.hideTooltip(); });
       }
 
       var settingsBtn = container.querySelector('.jukebox-settings');
@@ -237,17 +288,30 @@
       function syncSleeveRoom() {
           // 点歌台关掉时这块面板会从页面上摘走，尺寸变成 0 也会走到这里：不再看着它，好让它被回收
           if (room && !container.isConnected) { room.disconnect(); room = null; return; }
+          syncHeaderRoom();
           if (!controlsRow) return;
           var calibration = container.querySelector('.jukebox-calibration-panel');
           var minHeight = calibration && calibration.offsetHeight ? SLEEVE_MIN_HEIGHT_CALIBRATING : SLEEVE_MIN_HEIGHT;
           controlsRow.classList.toggle('has-sleeve', controlsRow.offsetWidth >= SLEEVE_MIN_WIDTH && container.clientHeight >= minHeight);
       }
       var room = null;
+      // 挪到下一帧再量：在观察回调里直接改标题栏的宽度，浏览器会报 ResizeObserver loop
+      var roomFrame = 0;
+      function queueSleeveRoom() {
+          if (roomFrame) return;
+          roomFrame = requestAnimationFrame(function() {
+              roomFrame = 0;
+              syncSleeveRoom();
+          });
+      }
       if (typeof ResizeObserver === 'function') {
-          room = new ResizeObserver(syncSleeveRoom);
+          room = new ResizeObserver(queueSleeveRoom);
           room.observe(container);
           var calibrationSection = container.querySelector('.jukebox-calibration-section');
           if (calibrationSection) room.observe(calibrationSection);
+          // 置顶钮是后来才露出来的，标题栏右边会变宽
+          var headerButtons = container.querySelector('.jukebox-header-buttons');
+          if (headerButtons) room.observe(headerButtons);
       }
 
       function syncProgressFill() {
@@ -310,6 +374,7 @@
               statusEl.classList.remove('is-error');
               statusEl.style.color = '';
           }
+          syncHeaderRoom();
       }
 
       var progressSlider = document.getElementById('jukebox-progress-slider');
@@ -329,10 +394,12 @@
           progress: syncProgressFill,
           volume: syncVolumeFill,
           notice: syncNoticePreview,
+          header: syncHeaderRoom,
           clearError: clearStatusError
       };
       hookJukebox(window.Jukebox);
       syncNowPlaying();
+      syncHeaderRoom();
   }
 
   // 管理面板（manager.js 的 create 建出来的那一块）：页签、关闭钮、导出和删除按钮、上传条

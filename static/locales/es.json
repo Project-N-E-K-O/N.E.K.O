@@ -788,6 +788,7 @@
         "ERROR_1007_ARREARS": "Nota: Error 1007 detectado. Lo más probable es que esto se deba a un saldo insuficiente.",
         "IMAGE_BLOCKED": "Contenido de imagen bloqueado por el sistema de revisión. Pruebe con una imagen o contenido diferente.",
         "TURN_IMAGES_TRIMMED": "Demasiadas imágenes en este mensaje: algunas se redujeron u omitieron ({{original_count}} → {{final_count}} enviadas).",
+        "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED": "Gemini Live Duplex requiere entrada de voz nativa. Desactiva el reconocimiento de voz independiente y vacía el campo de reconocimiento de voz, o cambia de modelo de voz.",
         "LIVE_PLAINTEXT_CONNECTION": "GPT-Live usa ws:// sin cifrar. Tu clave de API, tu audio y los resultados de tus consultas podrían quedar expuestos. Se recomienda usar wss://.",
         "SERVER_BUSY_THROTTLE": "Servidor ocupado, ajustando automáticamente la velocidad de envío...",
         "ASR_INGRESS_BACKPRESSURE": "El procesamiento de voz está ocupado. Vuelve a decirlo.",
@@ -3968,6 +3969,7 @@
         "useRecommended": "Usar ruta recomendada"
     },
     "character": {
+        "pinnedRoleUnavailable": "No se pudo verificar el personaje original de esta ventana. Vuelve a elegirlo en las fichas de personaje.",
         "openInNewWindow": "Abrir en una ventana nueva",
         "moliliMasterTitle":  "Tu identidad",
         "moliliMasterDetected": "Tú en Molili: {{fields}}",
