@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from config.api_profiles import DEFAULT_CORE_API_PROFILES
 from main_logic.omni_realtime_client import (
     CLIENT_ITEM_ID_MAX_LENGTH,
     OmniRealtimeClient,
@@ -91,6 +92,53 @@ def test_item_ack_event_names_follow_the_route(api_type, realtime_url, accepts_a
     assert (ITEM_ADDED_EVENT_TYPE in capabilities.item_ack_event_types) is (
         accepts_added
     )
+
+
+@pytest.mark.parametrize(
+    ("api_type", "profile"),
+    [("openai", "openai"), ("gpt", "openai"), ("qwen", "qwen"), ("qwen_intl", "qwen_intl")],
+)
+def test_silent_tool_receipts_require_the_selected_realtime_endpoint(api_type, profile):
+    endpoint = DEFAULT_CORE_API_PROFILES[profile]["CORE_URL"]
+    capabilities = resolve_realtime_protocol_capabilities(api_type, endpoint)
+
+    assert capabilities.supports_silent_tool_receipts
+    assert not capabilities.responds_to_conversation_items
+    assert not resolve_realtime_protocol_capabilities(
+        api_type, endpoint, livestream_mode=True
+    ).supports_silent_tool_receipts
+    for other in (None, "wss://proxy.example.invalid/realtime", endpoint + "/proxy"):
+        assert not resolve_realtime_protocol_capabilities(
+            api_type, other
+        ).supports_silent_tool_receipts
+
+
+@pytest.mark.parametrize(
+    ("api_type", "profile"),
+    [
+        (None, "openai"),
+        ("unknown", "qwen"),
+        ("qwen", "qwen_intl"),
+        ("qwen_intl", "qwen"),
+        ("openai", "qwen"),
+        ("qwen", "openai"),
+        ("free", "free"),
+        ("glm", "glm"),
+        ("step", "step"),
+        ("grok", "grok"),
+        ("gemini", "gemini"),
+    ],
+)
+def test_client_never_infers_silent_receipts_from_a_model_or_address(api_type, profile):
+    preset = DEFAULT_CORE_API_PROFILES[profile]
+    client = OmniRealtimeClient(
+        preset.get("CORE_URL", ""),
+        "test-key",
+        model=preset["CORE_MODEL"],
+        api_type=api_type,
+    )
+
+    assert not client._realtime_protocol_capabilities.supports_silent_tool_receipts
 
 
 async def _discard(_event):

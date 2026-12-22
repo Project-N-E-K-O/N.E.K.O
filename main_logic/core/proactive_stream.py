@@ -89,11 +89,21 @@ class ProactiveDeliveryCoordinator(SessionCollaborator):
         from main_logic.role_runtime.actions import capture
 
         source = _callback_source(callback)
-        if source == "ambient":
-            limit_callback_freshness(callback)
-        callback[CALLBACK_ACTION_KEY] = capture(
+        if source == "ambient" and callback.get("plugin_push") and not settings.full_enabled():
+            # Plugins were promised that a push waits while she is resting and
+            # survives the user's next line. By default the pacing queue alone
+            # decides, with the deadlines documented for ``push_message``.
+            return
+        action = capture(
             self._host, "callback", source=source, scope="turn" if source == "ambient" else "role",
         )
+        if source == "ambient":
+            # Only optional openings on a live legacy host keep the original TTL.
+            # Results and reminders still need a ticket to survive TTL and check reloads.
+            if action.owner is None and action.current():
+                return
+            limit_callback_freshness(callback)
+        callback[CALLBACK_ACTION_KEY] = action
 
     def callback_input_busy(self, callbacks) -> bool:
         """Only observe speech here. The release filter already checked each ticket."""
