@@ -597,9 +597,9 @@ class TimeIndexedMemory:
         engine_admission_check: Callable[[str], bool] | None = None,
         on_engine_opened: Callable[["TimeIndexedMemory"], None] | None = None,
     ):
-        self.engines = {}  # Store {lanlan_name: engine}
-        self.db_paths = {} # Store {lanlan_name: db_path}
-        self._engine_readonly_flags = {}  # Store {lanlan_name: bool}
+        self.engines = {}  # Store {character_name: engine}
+        self.db_paths = {} # Store {character_name: db_path}
+        self._engine_readonly_flags = {}  # Store {character_name: bool}
         self._writable_bootstrapped = set()  # Store characters whose writable initialization is complete.
         # One reentrant lock per character serializes engine initialization and release. See _get_engine_lock.
         self._engine_locks: dict[str, threading.RLock] = {}
@@ -610,7 +610,7 @@ class TimeIndexedMemory:
         self._state_guard = threading.Lock()
         self._inflight_engine_opens: int = 0
         self._on_engine_opened = on_engine_opened
-        # {lanlan_name: {connection_string}}: pools whose dispose failed and still hold file handles.
+        # {character_name: {connection_string}}: pools whose dispose failed and still hold file handles.
         # Track by connection string rather than deriving from current db_path: rebuilding after path drift overwrites db_path,
         # making the failed pool's key impossible to recover afterward.
         self._undisposed_pools: dict[str, set[str]] = {}
@@ -909,7 +909,7 @@ class TimeIndexedMemory:
     async def _aensure_engine_exists(self, character_name: str, db_path: str | None = None) -> bool:
         """Async version: offload the blocking engine creation to the thread pool.
 
-        There used to be an early short-circuit here — ``if lanlan_name in self.engines and lanlan_name in self.db_paths:
+        There used to be an early short-circuit here — ``if character_name in self.engines and character_name in self.db_paths:
         return True`` — keeping the cache-hit check outside the sync
         implementation. That path bypassed the path-drift self-check newly added
         to ``_ensure_engine_exists`` (dispose & rebuild when the cached db_path
@@ -1567,7 +1567,7 @@ class TimeIndexedMemory:
 
         The per-character engine lock is held for the WHOLE read, not just for
         acquisition: the schema probe and every paging query go through
-        ``self.engines[lanlan_name]``, and ``dispose_engine`` takes the same
+        ``self.engines[character_name]``, and ``dispose_engine`` takes the same
         lock, so releasing it after acquisition would let a concurrent disposal
         pull the engine out from under a read already in flight — surfacing as
         ``RuntimeError("latest assistant history read failed")``. The work is
@@ -2424,7 +2424,7 @@ class TimeIndexedMemory:
     def rebuild_fact_index(
         self, character_name: str, facts: list[dict],
     ) -> int:
-        """Atomically rebuild ``facts_fts_v2`` for ``lanlan_name`` from ``facts``.
+        """Atomically rebuild ``facts_fts_v2`` for ``character_name`` from ``facts``.
 
         Used after snapshot restore so restored, un-archived, or reverted facts
         immediately match the on-disk ``facts.json`` state for near-duplicate

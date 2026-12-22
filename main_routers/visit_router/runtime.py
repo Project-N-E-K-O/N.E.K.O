@@ -268,7 +268,7 @@ def set_runtime_deps(deps: Optional[RuntimeDeps]) -> None:
 # ═════════════════════════════════════════════════════════════════════
 
 _runtimes: dict[str, "VisitRuntime"] = {}
-"""lanlan_name → the visit runtime of that character (one visit per character, OD-03)."""
+"""character_name → the visit runtime of that character (one visit per character, OD-03)."""
 
 _by_visit: dict[str, "VisitRuntime"] = {}
 """visit_id → runtime, while it is registered (``is_visit_live``)."""
@@ -281,7 +281,7 @@ _visit_bg_tasks: dict[str, set[asyncio.Task]] = {}
 
 
 def get_runtime(character_name: str) -> Optional["VisitRuntime"]:
-    """The runtime of ``lanlan_name`` (active or still running its exit flow), or None."""
+    """The runtime of ``character_name`` (active or still running its exit flow), or None."""
     return _runtimes.get(str(character_name or ""))
 
 

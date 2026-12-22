@@ -55,6 +55,10 @@ class ToolDispatchCoordinator(SessionCollaborator):
         host = self._host
 
         async def _handle(call: ToolCall) -> ToolResult:
+            if getattr(session, "_is_gemini_duplex", False) is True:
+                from main_logic.duplex_tools import dispatch
+
+                return await dispatch(host, session, call)
             return await host._on_tool_call(call, invoking_session=session)
 
         return _handle

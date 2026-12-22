@@ -139,7 +139,7 @@ def _close_chat_clients_best_effort(
             pass
 
 def set_active_character(master_name: str, character_name: str) -> "contextvars.Token":
-    """Set ``(master_name, lanlan_name)`` on the active async context so
+    """Set ``(master_name, character_name)`` on the active async context so
     subsequent ``ChatOpenAI._params`` invocations on this task substitute
     ``{MASTER_NAME}`` / ``{LANLAN_NAME}`` placeholders in messages before
     the leak check + wire send. Returns a token; pass to

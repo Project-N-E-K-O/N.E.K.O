@@ -789,6 +789,8 @@
         "ERROR_1007_ARREARS": "Nota: Error 1007 detectado. Lo más probable es que esto se deba a un saldo insuficiente.",
         "IMAGE_BLOCKED": "Contenido de imagen bloqueado por el sistema de revisión. Pruebe con una imagen o contenido diferente.",
         "TURN_IMAGES_TRIMMED": "Demasiadas imágenes en este mensaje: algunas se redujeron u omitieron ({{original_count}} → {{final_count}} enviadas).",
+        "GEMINI_DUPLEX_TOOLS_DEFERRED": "Las nuevas herramientas de NekoPower estarán disponibles cuando vuelvas a despertarme o reinicies el chat de voz.",
+        "GEMINI_DUPLEX_SCREEN_RESUME_FAILED": "No se pudo reanudar la pantalla compartida. El micrófono sigue encendido.",
         "GEMINI_DUPLEX_NATIVE_ASR_REQUIRED": "Gemini Live Duplex requiere entrada de voz nativa. Desactiva el reconocimiento de voz independiente y vacía el campo de reconocimiento de voz, o cambia de modelo de voz.",
         "LIVE_PLAINTEXT_CONNECTION": "GPT-Live usa ws:// sin cifrar. Tu clave de API, tu audio y los resultados de tus consultas podrían quedar expuestos. Se recomienda usar wss://.",
         "SERVER_BUSY_THROTTLE": "Servidor ocupado, ajustando automáticamente la velocidad de envío...",

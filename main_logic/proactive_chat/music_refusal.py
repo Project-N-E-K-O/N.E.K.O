@@ -39,7 +39,7 @@ MUSIC_REFUSAL_COOLDOWN_SECONDS = 20 * 60
 # Enough to dedupe retries of recent cards; older cards cannot extend a streak.
 _MAX_TRACKED_CARDS = 32
 
-# lanlan_name -> card id -> (latest decision, streak epoch at first decision).
+# character_name -> card id -> (latest decision, streak epoch at first decision).
 # Keyed by card so a retry from another window is not a second card, and a
 # changed choice replaces the earlier one in place.
 _music_card_choices: dict[str, dict[str, tuple[str, int]]] = {}
@@ -59,7 +59,7 @@ def reset_music_card_skips(character_name: str) -> None:
 
 
 def enter_music_refusal_cooldown(character_name: str, reason: str, *, now: float | None = None) -> float:
-    """Pause music recommendations for ``lanlan_name``; returns the deadline."""
+    """Pause music recommendations for ``character_name``; returns the deadline."""
     until = _now(now) + MUSIC_REFUSAL_COOLDOWN_SECONDS
     _music_refusal_cooldown_until[character_name] = until
     reset_music_card_skips(character_name)
@@ -73,7 +73,7 @@ def enter_music_refusal_cooldown(character_name: str, reason: str, *, now: float
 
 
 def is_music_refusal_cooldown_active(character_name: str, *, now: float | None = None) -> bool:
-    """Return whether a refusal cooldown currently blocks music for ``lanlan_name``."""
+    """Return whether a refusal cooldown currently blocks music for ``character_name``."""
     until = _music_refusal_cooldown_until.get(character_name)
     if until is None:
         return False

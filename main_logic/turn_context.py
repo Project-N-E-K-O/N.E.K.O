@@ -340,7 +340,97 @@ def _render_turn_context(results: dict[str, dict | None], language: str) -> Turn
     )
 
 
-def with_task_note(manager, turn_context, session, user_text, *, speech_id=None):
+async def prepare_duplex_cards(manager, session):
+    """One optional, bounded text-only projection of cards shown during Duplex."""
+    cards = getattr(getattr(manager, "_task_outcome", None), "duplex_cards", None)
+    if not isinstance(cards, dict) or not cards or not isinstance(session, OmniOfflineClient):
+        return None
+
+    import json
+    from main_logic.omni_offline_client._turn_context import CardProjection, _advice_envelope
+    from main_logic.proactive_delivery import callback_is_expired
+    from utils.tokenize import count_tokens
+
+    snapshot = tuple(reversed(cards.items()))
+    turn = getattr(manager, "_user_turn_serial", None)
+    reader = object()
+    locale = getattr(manager, "user_language", None)
+
+    def render():
+        # Include a fresh localized reference envelope even when a shorter
+        # one can be shared with existing advice. No cost on empty turns.
+        before, after = _advice_envelope("", locale, card_only=True)
+        allowance = max(0, 128 - count_tokens(before) - count_tokens(after) - 2)
+        rows = []
+        for key, card in snapshot:
+            row = {"status": fence_safe(card["status"]), "summary": fence_safe(card["summary"])}
+            text = json.dumps({"task_card": row}, ensure_ascii=False, separators=(",", ":"))
+            cost = count_tokens("\n" + text)
+            rows.append((key, card, text if row["summary"].strip() else "", cost))
+        return rows, allowance
+
+    try:
+        rows, allowance = await asyncio.to_thread(render)
+    except Exception:
+        # A malformed card cannot block an ordinary chat.
+        return None
+
+    def current():
+        return (manager.session is session and getattr(manager, "_reload_pending", False) is not True
+                and getattr(getattr(manager, "_task_outcome", None), "duplex_cards", None) is cards
+                and getattr(manager, "_user_turn_serial", None) == turn
+                and getattr(manager, "user_language", None) == locale)
+
+    included = []
+
+    def consume():
+        included.clear()
+        if current():
+            for key, card in snapshot:
+                if cards.get(key) is card:
+                    cards.pop(key)
+
+    def eligible(card):
+        role = (manager.lanlan_name, getattr(manager, "_window_initial_uid", None))
+        return card["role"] == role and not callback_is_expired(card)
+
+    def cache_guard():
+        # Bind the exact rows sent, not a future preview or cards omitted for
+        # lack of room. Rebuilding a request can produce a different subset.
+        if not included:
+            return None
+        sent = tuple(included)
+        included.clear()
+        return lambda: current() and all(
+            cards.get(key) is card and card.get("_reader") is reader and eligible(card)
+            for key, card in sent
+        )
+
+    def preview(room):
+        included.clear()
+        if not current():
+            return ""
+        lines = []
+        budget = allowance
+        for key, card, text, cost in rows:
+            # A cancelled build may never reach its fallback. Only this
+            # turn's original reader can use a card once previewed.
+            if cards.get(key) is not card or card.setdefault("_reader", reader) is not reader:
+                continue
+            if not text or not eligible(card):
+                continue
+            size = len(text.encode("utf-8")) + 1
+            if cost <= budget and size <= room:
+                included.append((key, card))
+                lines.append(text)
+                room -= size
+                budget -= cost
+        return "\n".join(lines)
+
+    return CardProjection(preview, consume, cache_guard)
+
+
+def with_task_note(manager, turn_context, session, user_text, *, speech_id=None, card_reader=None):
     """``turn_context`` for a turn of the user's in a ``session`` that carries
     the task tools; unchanged when it does not.
 
@@ -351,6 +441,11 @@ def with_task_note(manager, turn_context, session, user_text, *, speech_id=None)
     """
     if not isinstance(session, OmniOfflineClient) or not str(user_text or "").strip():
         return turn_context
+    if card_reader is not None:
+        turn_context = replace(
+            turn_context or TurnContext(), read_card=card_reader,
+            advice_locale=getattr(manager, "user_language", None),
+        )
     tool = manager.tool_registry.get(DISPATCH_TOOL_NAME) if session.offers_tool(DISPATCH_TOOL_NAME) else None
     if tool is None or tool.metadata.get("source") != "builtin":
         # No task tools, or a plugin holds the name: not what the note is about.
