@@ -126,8 +126,8 @@ def test_each_kind_of_push_gets_its_own_wording(lang):
     assert tail not in push
     assert _sentence(SYSTEM_NOTIFICATION_PLUGIN_SPEECH_ONLY_ACTIVE, lang) in speech
     assert speech.endswith("\n" + tail)
-    # The generic plugin guidance ("合适的台词可以照说") would contradict the
-    # speech-only header; speech-only turns get their own guidance instead
+    # The generic plugin guidance ("合适的台词可以照说") would pull her
+    # back to repeating the push; speech-only turns get their own guidance instead
     # (own voice; backstage notes stay background-only).
     from config.prompts.prompts_sys import PLUGIN_CALLBACK_GUIDANCE, PLUGIN_CALLBACK_GUIDANCE_SPEECH_ONLY
 

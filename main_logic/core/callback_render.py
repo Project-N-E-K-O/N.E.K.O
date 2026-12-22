@@ -522,7 +522,7 @@ def _build_callback_instruction(
     rendered = "\n\n".join(parts)
     # On a speech-only turn use the speech-only guidance (own voice; backstage
     # notes stay background-only) — the generic guidance's "合适的台词可以照说"
-    # would contradict the speech-only header's "别照念原文".
+    # would pull her back to repeating the push as it is.
     if include_plugin_guidance:
         rendered = _plugin_callback_guidance(callbacks, lang, speech_only=speech_only) + rendered
     # Total input budget: many callbacks accumulating must not blow up the turn.
