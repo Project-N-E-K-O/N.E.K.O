@@ -19,7 +19,15 @@ from config.prompts import prompts_nekopower_brain as brain_texts
 from nekopower.host.conversation import RecentConversation
 from nekopower.host.task_agents.types import _WORK_REASON
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish
-from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, let_go, make_host, scripted_runtime, wait_status
+from tests.unit.nekopower.host_fakes import (
+    FakeDecisionLLM,
+    fake_model,
+    let_go,
+    make_host,
+    scripted_runtime,
+    wait_status,
+    wait_until,
+)
 
 
 @pytest.fixture
@@ -98,3 +106,63 @@ def test_the_question_and_the_notice_are_written_in_every_language() -> None:
             assert "{used}" in texts[category] and "{more}" in texts[category]
             assert texts[category].format(used="4", more="4")
     assert set(brain_texts.WORK_LIMIT_STOPPED_TEXT) == set(brain_texts.USAGE_LIMIT_STOPPED_TEXT)
+
+
+async def test_an_agent_that_goes_while_the_user_is_asked_for_more_leaves_no_question_behind(hosts, tmp_path, monkeypatch) -> None:
+    """The question the host asks the user at a limit is taken back when the agent's process goes (the run ends in an error)."""
+    import os
+    import sys
+
+    from config import nekopower_settings
+    from nekopower import runtime_drivers
+    from nekopower.acp.catalog import Detect, Kind
+    from nekopower.acp.driver import AcpLaunch
+    from nekopower.acp.provider import AcpKindDriver
+
+    fake = Path(__file__).with_name("fake_acp.py")
+    home = tmp_path / "agent-home"
+
+    class FakeKind(AcpKindDriver):
+        """A kind of the catalog whose program is the fake agent."""
+
+        def installed(self) -> bool:
+            return True
+
+        def launch(self) -> Any:
+            # Its answer takes longer than the time the commission may work.
+            return AcpLaunch(argv=(sys.executable, str(fake)), env={"FAKE_ACP_HOME": str(home), "FAKE_ACP_ECHO_SECONDS": "30"})
+
+    kind = Kind(id="fake", display="Fake", detect=Detect(names=("fake-acp",)), usage="none")
+    driver = FakeKind(kind, environment={**os.environ, "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"})
+    shipped = runtime_drivers.shipped_drivers
+    monkeypatch.setattr(runtime_drivers, "shipped_drivers", lambda *args, **more: (*shipped(*args, **more), driver))
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0.5)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 0)
+    host = _host(hosts, tmp_path, ScriptedLLM([]))
+    await host.open_session("Lan", "Shop site", runtime="fake")
+    commission_id = (await host.dispatch("fix the header of the shop site", lanlan_name="Lan", lang="en")).commission_id
+    waiting = await wait_status(host, commission_id, "waiting_user", timeout=30)
+    assert waiting.question()["category"] == "work_time_limit"
+    # The user has not answered when the agent's process goes.
+    runtime = host.task_agents.runtime_instance("fake")
+    session_id = host.task_agents._sessions[commission_id].session_id
+    runtime._sessions[session_id].process.connection.kill()
+
+    async def moved_on() -> bool:
+        commission = await host.ledger.get(commission_id)
+        return commission is not None and commission.status != "waiting_user"
+
+    await wait_until(moved_on, timeout=20, what="the commission leaving its question")
+    kept = await host.ledger.get(commission_id)
+    # Not left at a question nobody can answer usefully: it failed with its run.
+    assert (kept.status, kept.question()) == ("failed", None)
+
+    def asking_over() -> bool:
+        lock = host.task_agents._usage_asks.get(commission_id)
+        return lock is None or not lock.locked()
+
+    # The host's asking is over (a moment after: it hears the question was taken back), holding no next one up,
+    # and nothing of it is left as the user's refusal once the commission is over.
+    await wait_until(asking_over, timeout=5, what="the host's asking being over")
+    assert commission_id not in host.task_agents._refused_work
+    await let_go(host)
