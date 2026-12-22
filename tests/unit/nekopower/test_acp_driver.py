@@ -1436,3 +1436,24 @@ async def test_an_answer_that_comes_after_the_process_went_is_for_nobody(tmp_pat
     assert ended["reason"] == "completed"
     await asyncio.sleep(0.5)
     assert [row["text"] for row in driver.record("session/prompt")] == ["one", "!sleep 1.5"]
+
+
+async def test_nobody_is_asked_for_more_for_an_agent_that_went_while_it_was_being_stopped(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0.5)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 0)
+    asked, budget = _budget([])
+    # Slow to stop when told: it is still at its turn when it goes.
+    driver = agent(HostCallbacks(budget=budget), FAKE_ACP_IGNORE_CANCEL="1")
+    await driver.started(make_spec(tmp_path))
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", "!sleep 30", opening=True)
+    # Told to stop at the limit (and not stopping yet).
+    for _ in range(200):
+        if driver.record("ignored-cancel"):
+            break
+        await asyncio.sleep(0.05)
+    assert driver.record("ignored-cancel")
+    driver.runtime._sessions["s1"].process.connection.kill()
+    assert (await driver.events.wait_ended("s1", 10, start=position))["reason"] == "error"
+    await asyncio.sleep(0.5)
+    assert asked == []

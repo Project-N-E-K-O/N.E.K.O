@@ -1229,6 +1229,9 @@ class AcpRuntime:
                     await self._note_briefed(session)
                     await asyncio.to_thread(process.connection.kill)
                     return False
+            if self._past(session):
+                # Its process went while it was being stopped: nobody is asked about it.
+                return False
             try:
                 reply = await self._host.call(session.id, "budget", {
                     "work": {
