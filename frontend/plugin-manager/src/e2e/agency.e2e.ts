@@ -686,18 +686,19 @@ test('two being stopped at once: neither waits for the other, nor can be stopped
   const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
   const first = row.commission.id
   const stop = page.getByTestId('composer-stop')
-  const inHand = (id: string) => {
-    Object.assign(row, { commission: { ...row.commission, id }, rev: mock.state.cursor += 1 })
+  // Named after what it has in hand: the page has taken the row once it goes by that name.
+  const inHand = async (id: string) => {
+    Object.assign(row, { name: `手上是 ${id}`, commission: { ...row.commission, id }, rev: mock.state.cursor += 1 })
     mock.push('sessions', { sessions: [row] })
+    await expect(page.locator('.head__title')).toHaveText(row.name)
   }
   await stop.click()
   await expect(stop).toBeDisabled()
-  inHand('c-next')
+  await inHand('c-next')
   await expect(stop).toBeEnabled()
   await stop.click()
   await expect(stop).toBeDisabled()
-  inHand(first)
-  await page.waitForTimeout(200)
+  await inHand(first)
   await expect(stop).toBeDisabled()
   expect(held).toEqual([first, 'c-next'])
 })

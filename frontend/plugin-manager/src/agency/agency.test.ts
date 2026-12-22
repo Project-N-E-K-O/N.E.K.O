@@ -419,6 +419,27 @@ describe('what came of a step', () => {
     expect([...host.querySelectorAll('a')].map((link) => link.getAttribute('href'))).toEqual(['https://e.test/a'])
     expect(host.querySelectorAll('li')).toHaveLength(4)
   })
+  it('is said beside the changes: why an edit failed, what a command wrote; of an edit that went well they say it all', async () => {
+    const files = [{ path: 'a.md', status: 'modified', added: 1, deleted: 1, patch: '@@ -1 +1 @@\n-旧的一行\n+新的一行\n' }]
+    const edit = { ...base, tool_kind: 'edit', state: 'failed', args: '{"path": "a.md"}', result: 'ERROR: text not found', files, links: undefined } as ToolEntry
+    const { host, set } = show(StepDetail, { entry: edit })
+    expect(host.textContent).toContain('ERROR: text not found')
+    expect(get(host, 'step-diff')!.textContent).toContain('新的一行')
+    await set({ entry: { ...edit, state: 'ok', result: 'The file has been updated.' } })
+    expect(get(host, 'step-output')).toBeNull()
+    expect(get(host, 'step-diff')).not.toBeNull()
+    await set({ entry: { ...edit, tool_kind: 'shell', state: 'ok', args: 'python tidy.py', result: '排好了 14 箱' } })
+    expect(get(host, 'step-output')!.textContent).toContain('排好了 14 箱')
+    expect(get(host, 'step-diff')).not.toBeNull()
+  })
+  it('is said beside the links where a search of the web broke off', async () => {
+    const web = { ...base, tool_kind: 'web', state: 'failed', args: '搬家', result: '连接断了', files: [], links: [{ title: '一篇', url: 'https://e.test/a' }] } as ToolEntry
+    const { host, set } = show(StepDetail, { entry: web })
+    expect(host.textContent).toContain('连接断了')
+    expect(host.querySelectorAll('li')).toHaveLength(1)
+    await set({ entry: { ...web, state: 'ok' } })
+    expect(get(host, 'step-output')).toBeNull()
+  })
   it('is read whole of the session the page is of, once it is finished: until then it still changes', async () => {
     const full = { commission: 'c-1', seq: 7, field: 'result', size: 900 }
     vi.mocked(getWhole).mockResolvedValue({ text: '全文', next: null, size: 900 })
