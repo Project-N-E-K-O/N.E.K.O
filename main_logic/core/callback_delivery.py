@@ -16,6 +16,7 @@
 import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Optional
 
 from ._shared import logger
@@ -27,6 +28,10 @@ from .callback_voice import VoiceCallbackAttempt
 # Speech can start well after the provider finished the reply, or never, when
 # the reply had no audio or the browser is gone.
 _VOICE_TAIL_AUDIO_WAIT_S = 12.0
+
+# Set in the task a retry timer starts. A reconnect may open a session for the
+# rest of a split batch, a timer may not.
+_woken_by_timer: ContextVar[bool] = ContextVar("callback_woken_by_timer", default=False)
 
 
 class CallbackDelivery:
@@ -450,7 +455,14 @@ class CallbackDelivery:
         host._purge_undeliverable_callbacks()
         if host.session is None and self.only_split_tail(host.pending_agent_callbacks):
             return
-        host._fire_task(host.trigger_agent_callbacks())
+        host._fire_task(self._trigger_from_timer())
+
+    async def _trigger_from_timer(self) -> None:
+        token = _woken_by_timer.set(True)
+        try:
+            await self._host.trigger_agent_callbacks()
+        finally:
+            _woken_by_timer.reset(token)
 
     def forget_tails(self) -> None:
         """The part before the rest belongs to a session that is over. Timers stay:
@@ -716,7 +728,10 @@ class CallbackDelivery:
 
         host = self._host
         callbacks_snapshot = host.filter_deliverable_callbacks(callbacks_snapshot)
-        if not callbacks_snapshot or self._output_blocked():
+        # Checked again right before a session could be opened: it may have closed,
+        # or the ordinary notice may be gone, since the timer fired.
+        leftovers = _woken_by_timer.get() and host.session is None and self.only_split_tail(callbacks_snapshot)
+        if not callbacks_snapshot or leftovers or self._output_blocked():
             await host.state.fire(bridge.SessionEvent.PROACTIVE_DONE)
             host.proactive_manager.release_inflight_noop()
             return False

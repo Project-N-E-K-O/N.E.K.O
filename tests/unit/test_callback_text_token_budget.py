@@ -560,3 +560,68 @@ async def test_an_ordinary_notice_that_waits_with_the_rest_outlives_the_session(
     assert not timer.cancelled()
     assert _wakes(manager) is True
     timer.cancel()
+
+
+@pytest.mark.parametrize("woken_by", ["timer, notice withdrawn", "timer, closed during the claim", "timer", "reconnect"])
+async def test_only_a_reconnect_opens_a_session_for_the_rest_alone(woken_by):
+    """What the timer saw can change before its task gets as far as opening one."""
+    session = _Session()
+    manager = _manager(session)
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+    assert await manager.trigger_agent_callbacks() is True
+    state = SimpleNamespace()
+    state.CONNECTED = state
+    manager.websocket = SimpleNamespace(client_state=state)
+
+    async def start(*_args, **_kwargs):
+        manager.session = session
+
+    manager.start_session = AsyncMock(side_effect=start)
+    newer = _cue("newer", 50)
+    tasks = []
+    manager._fire_task = tasks.append
+    delivery = proactive.ProactiveDeliveryCoordinator.for_manager(manager).callbacks
+    if woken_by == "timer, closed during the claim":
+        claim = manager.state.try_start_proactive
+
+        async def close(**kwargs):
+            manager.session = None
+            return await claim(**kwargs)
+
+        manager.state.try_start_proactive = close
+    else:
+        manager.session = None
+        if woken_by != "reconnect":
+            _queue(manager, [newer])
+
+    if woken_by == "reconnect":
+        await manager.trigger_agent_callbacks()
+    else:
+        delivery.wake_from_timer()
+        if woken_by == "timer, notice withdrawn":
+            newer[DELIVERY_RETRACTED_KEY] = True
+        await tasks[0]
+    if woken_by in ("timer", "reconnect"):
+        manager.start_session.assert_awaited_once()
+        assert manager.pending_agent_callbacks == []
+    else:
+        manager.start_session.assert_not_awaited()
+        assert manager.pending_agent_callbacks == cues[3:]
+        # The next session still gets it.
+        manager.session = session
+        assert await manager.trigger_agent_callbacks() is True
+        assert _told(session, cues) == [[0, 1, 2], [3]]
+
+
+async def test_a_timer_tells_the_rest_while_the_session_is_open():
+    session = _Session()
+    manager = _manager(session)
+    tasks = []
+    manager._fire_task = tasks.append
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+    assert await manager.trigger_agent_callbacks() is True
+    proactive.ProactiveDeliveryCoordinator.for_manager(manager).callbacks.wake_from_timer()
+    await tasks[0]
+    assert _told(session, cues) == [[0, 1, 2], [3]]

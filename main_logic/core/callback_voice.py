@@ -515,7 +515,11 @@ class VoiceCallbackAttempt:
             and id(cb) not in voice_obj_ids
         ]
         self._delivery._drop_paired_extras(delivered_ids)
-        self._delivery.defer_voice_tail(self._deferred, sent_at)
+        if host.session is self._session:
+            self._delivery.defer_voice_tail(self._deferred, sent_at)
+        elif self._deferred:
+            # A successor does not wait for audio of the session before it.
+            self._delivery.schedule_retry(self._deferred, host.proactive_manager.min_gap_s)
         logger.info(
             "[%s] trigger_agent_callbacks: voice proactive inject sent (n=%d)",
             host.lanlan_name, len(callbacks),

@@ -361,6 +361,7 @@ async def test_closing_the_session_opens_none_for_the_rest(clock, closed, newer)
     manager = _manager(session)
     manager.proactive_manager.drain_pending.return_value = []
     manager.proactive_manager.min_gap_s = 0.0
+    del manager._schedule_proactive_retry
     cues = [_cue(str(i)) for i in range(4)]
     _queue(manager, cues)
     inject = session.inject_text_and_request_response
@@ -489,3 +490,23 @@ async def test_a_failed_first_part_is_retried_after_the_session_closed(clock):
     assert await manager.trigger_agent_callbacks() is False
     assert manager.pending_agent_callbacks == cues
     manager._schedule_proactive_retry.assert_called_once_with(2.0)
+
+
+async def test_a_successor_does_not_wait_for_audio_of_the_session_before_it(clock):
+    session, successor = _make_voice_sess(), _make_voice_sess()
+    manager = _manager(session)
+    cues = [_cue(str(i)) for i in range(4)]
+    _queue(manager, cues)
+    inject = session.inject_text_and_request_response
+
+    async def swapped_meanwhile(*args, **kwargs):
+        await inject(*args, **kwargs)
+        manager.session = successor
+
+    session.inject_text_and_request_response = swapped_meanwhile
+    assert await manager.trigger_agent_callbacks() is True
+    assert manager.pending_agent_callbacks == cues[3:]
+    # Nothing else is sure to look at the queue again.
+    manager._schedule_proactive_retry.assert_called_once_with(2.0)
+    assert await manager.trigger_agent_callbacks() is True
+    assert _told(successor, cues) == [[3]]
