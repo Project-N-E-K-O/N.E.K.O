@@ -12843,6 +12843,90 @@ def test_repair_refuses_to_widen_the_boundary_a_readable_revision_proves(tmp_pat
     assert fixed["archive_through_revision"] == 1
 
 
+def _negative_range_published_receipt(store, *, session_id, story_id, character_id, name, revision=1):
+    """A pending receipt whose range is a negative number beside the revision it really holds."""
+
+    receipt_id = "theater_end_" + hashlib.sha1(name.encode()).hexdigest()
+    store._write(store._receipt_path(receipt_id), {
+        "schema": "neko.theater.numeric.v2.receipt",
+        "receipt_id": receipt_id,
+        "session_id": session_id,
+        "story_id": story_id,
+        "character_id": character_id,
+        "catgirl_name": "小禾",
+        "revision": revision,
+        "archive_through_revision": -1,
+        "status": "pending",
+        "archive_request_id": f"theater_archive_{name}",
+        "archive_from_revision": 1,
+        "include_opening": True,
+        "opening_performed_at": "",
+    })
+    store._write(store._staged_archive_path(receipt_id), {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": story_id,
+        "session_id": session_id,
+        "character_id": character_id,
+        "catgirl_name": "小禾",
+        "revision": revision,
+        "opening": {},
+        "turns": [],
+    })
+    return receipt_id
+
+
+def test_successor_does_not_reclaim_a_range_a_negative_field_hid(tmp_path):
+    """Publication orders by the readable revision, so the watermark and handover must credit it too."""
+
+    store = NumericV2ArchiveStore(tmp_path / "theater")
+    session_id = "negative_range_handover"
+    receipt_id = _negative_range_published_receipt(
+        store,
+        session_id=session_id,
+        story_id="story_negative_handover",
+        character_id="char_negative_handover",
+        name="negative-handover",
+    )
+    store._write(store._session_path(session_id), {
+        "receipt_id": receipt_id,
+        "archived_through_revision": -1,
+    })
+
+    written = store.update(
+        store.load(receipt_id),
+        status="written",
+        archive_request_id="theater_archive_negative-handover",
+        archive_attempt=1,
+    )
+
+    # Marking the receipt written credits the version the publication gate ordered it by, not the
+    # negative range: otherwise the successor inherits `archived_through_revision=-1`.
+    assert store._read(store._session_path(session_id))["archived_through_revision"] == 1
+    assert store.commit_staged_public_archive(written, session_revision=1).status == "complete"
+
+    # The same credit after an interruption between the receipt write and the watermark pointer.
+    store._write(store._session_path(session_id), {
+        "receipt_id": receipt_id,
+        "archived_through_revision": -1,
+    })
+    assert store.reconcile_written_receipt(store.load(receipt_id)) is True
+    assert store._read(store._session_path(session_id))["archived_through_revision"] == 1
+
+    successor = store.create_or_get(SimpleNamespace(
+        story_package_id="story_negative_handover",
+        session_id=session_id,
+        revision=2,
+        catgirl_binding={"character_id": "char_negative_handover", "catgirl_name": "小禾"},
+        opening_performance={"performance": "开场。"},
+        opening_performed_at="",
+        performance_history=(),
+    ))
+
+    assert successor["receipt_id"] != receipt_id
+    assert successor["archive_from_revision"] == 2
+    assert successor["include_opening"] is False
+
+
 def test_archive_retry_rejects_a_version_the_receipt_never_confirmed(tmp_path, monkeypatch):
     """Ordering by the readable range must still refuse a version the client made up."""
 
