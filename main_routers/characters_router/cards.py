@@ -66,7 +66,7 @@ from utils.card_face_files import (
     normalize_card_asset_path,
     normalize_card_face_files,
     roster_loader,
-    set_aside_card_asset_variant,
+    write_card_asset_beside_leftover,
 )
 from fastapi import APIRouter, Request, File, UploadFile, Form
 from fastapi.responses import JSONResponse, Response
@@ -86,7 +86,7 @@ from utils.config_manager import (
     set_reserved,
 )
 from utils.asyncio_executor import to_thread_through_cancellation
-from utils.file_utils import atomic_write_json_async, read_json_async
+from utils.file_utils import atomic_write_bytes, atomic_write_json_async, read_json_async
 from utils.frontend_utils import (
     is_user_imported_model,
     is_valid_live2d_model_name as _is_valid_live2d_model_name,
@@ -1408,13 +1408,6 @@ async def import_character_card(
             # Write card-face metadata sidecar with origin=imported
             try:
                 _config_manager.ensure_card_faces_directory()
-                # The character is new: a file differing only in case is a leftover,
-                # kept as a backup rather than overwritten.
-                meta_path = await to_thread_through_cancellation(
-                    set_aside_card_asset_variant,
-                    _config_manager.card_face_meta_path(character_name), character_name,
-                    list(characters['猫娘'].keys()),
-                )
                 imported_author = ''
                 imported_created_at = ''
                 if isinstance(metadata, dict):
@@ -1431,7 +1424,14 @@ async def import_character_card(
                     'created_at': created_at,
                     'updated_at': now_iso,
                 }
-                await to_thread_through_cancellation(_write_card_meta, meta_path, meta)
+                # The character is new: a file differing only in case is a leftover,
+                # kept as a backup rather than overwritten.
+                await to_thread_through_cancellation(
+                    write_card_asset_beside_leftover,
+                    _config_manager.card_face_meta_path(character_name), character_name,
+                    list(characters['猫娘'].keys()),
+                    lambda path: _write_card_meta(path, meta),
+                )
             except Exception as meta_err:
                 logger.warning(f"[导入角色卡] 写入卡面元数据失败: {meta_err}")
                 partial_result = {
@@ -1502,10 +1502,10 @@ async def import_character_card(
                                     logger.warning(f"[导入角色卡] 重编码后的卡面图 ({len(valid_png)} bytes) 超过最大限制 ({MAX_CARD_FACE_SIZE} bytes)，跳过保存")
                                 else:
                                     face_path = await to_thread_through_cancellation(
-                                        set_aside_card_asset_variant, face_path, character_name,
+                                        write_card_asset_beside_leftover, face_path, character_name,
                                         list(characters['猫娘'].keys()),
+                                        lambda path: atomic_write_bytes(path, valid_png),
                                     )
-                                    await to_thread_through_cancellation(face_path.write_bytes, valid_png)
                                     logger.info(f"[导入角色卡] 已将载体 PNG 存为卡面: {face_path}")
                             except Exception as pil_err:
                                 logger.warning(f"[导入角色卡] 卡面图 PNG 处理失败，跳过保存: {pil_err}")

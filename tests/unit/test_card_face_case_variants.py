@@ -29,7 +29,7 @@ import os
 import threading
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -38,7 +38,7 @@ from utils.card_face_files import (
     match_card_asset_files,
     normalize_card_asset_path,
     resolve_card_asset_path,
-    set_aside_card_asset_variant,
+    write_card_asset_beside_leftover,
 )
 from utils.cloudsave_runtime import bootstrap_local_cloudsave_environment
 from utils.config_manager import ConfigManager, ensure_catgirl_character_id
@@ -200,9 +200,22 @@ def test_set_aside_failure_leaves_the_leftover_alone(tmp_path, monkeypatch):
 
     (tmp_path / "YUI.png").write_bytes(b"leftover")
     monkeypatch.setattr(Path, "rename", refuse)
+    write = MagicMock()
     with pytest.raises(OSError):
-        set_aside_card_asset_variant(tmp_path / "Yui.png", "Yui", ["Yui"])
+        write_card_asset_beside_leftover(tmp_path / "Yui.png", "Yui", ["Yui"], write)
+    write.assert_not_called()
     assert os.listdir(tmp_path) == ["YUI.png"]
+
+
+@pytest.mark.unit
+def test_failed_import_write_puts_the_leftover_back(tmp_path):
+    (tmp_path / "YUI.png").write_bytes(b"leftover")
+    with pytest.raises(OSError):
+        write_card_asset_beside_leftover(
+            tmp_path / "Yui.png", "Yui", ["Yui"], MagicMock(side_effect=OSError("disk full")),
+        )
+    assert os.listdir(tmp_path) == ["YUI.png"]
+    assert (tmp_path / "YUI.png").read_bytes() == b"leftover"
 
 
 def _fs_ignores_case(directory: Path) -> bool:
@@ -707,8 +720,73 @@ def test_workshop_preview_refresh_renames_case_variant_face(tmp_path):
     Image.new("RGBA", (1024, 1024), (4, 5, 6, 255)).save(preview)
 
     assert workshop_router._ensure_workshop_card_face_from_preview(config_mgr, "Yui", str(preview), {}) is True
-    assert _files(faces) == ["Yui.json", "Yui.png"]
+    # The sidecar is not written, so it keeps its name and is still found.
+    assert _files(faces) == ["YUI.json", "Yui.png"]
     assert workshop_router._has_workshop_card_face_marker(faces / "Yui.png")
+    # The next scan sees a finished Workshop face and does not render it again.
+    assert workshop_router._ensure_workshop_card_face_from_preview(config_mgr, "Yui", str(preview), {}) is False
+
+
+@pytest.mark.unit
+@case_sensitive_only
+@pytest.mark.parametrize(("face", "sidecar"), [("Yui", "YUI"), ("YUI", "Yui")], ids=["stale-sidecar", "stray-face"])
+def test_workshop_refresh_ignores_a_sidecar_spelled_unlike_the_face(tmp_path, face, sidecar):
+    from PIL import Image
+
+    from main_routers import workshop_router
+
+    config_mgr = _WorkshopConfigManager(tmp_path, ["Yui"])
+    faces = config_mgr.card_faces_dir
+    faces.mkdir(parents=True)
+    Image.new("RGBA", (900, 900), (1, 2, 3, 255)).save(faces / f"{face}.png")
+    custom = (faces / f"{face}.png").read_bytes()
+    (faces / f"{sidecar}.json").write_text(json.dumps({"origin": "steam"}), encoding="utf-8")
+    preview = tmp_path / "preview.png"
+    Image.new("RGBA", (1024, 1024), (4, 5, 6, 255)).save(preview)
+
+    assert workshop_router._ensure_workshop_card_face_from_preview(config_mgr, "Yui", str(preview), {}) is False
+    assert (faces / f"{face}.png").read_bytes() == custom
+
+
+@pytest.mark.unit
+def test_workshop_refresh_recovers_after_a_broken_preview(tmp_path):
+    from PIL import Image
+
+    from main_routers import workshop_router
+
+    config_mgr = _WorkshopConfigManager(tmp_path, ["Yui"])
+    faces = config_mgr.card_faces_dir
+    faces.mkdir(parents=True)
+    Image.new("RGBA", (900, 900), (1, 2, 3, 255)).save(faces / "YUI.png")
+    (faces / "YUI.json").write_text(json.dumps({"origin": "steam"}), encoding="utf-8")
+    preview = tmp_path / "preview.png"
+    preview.write_bytes(b"not an image")
+
+    with pytest.raises(OSError):
+        workshop_router._ensure_workshop_card_face_from_preview(config_mgr, "Yui", str(preview), {})
+    assert _files(faces) == ["YUI.json", "YUI.png"]
+    Image.new("RGBA", (1024, 1024), (4, 5, 6, 255)).save(preview)
+    assert workshop_router._ensure_workshop_card_face_from_preview(config_mgr, "Yui", str(preview), {}) is True
+    assert _files(faces) == ["YUI.json", "Yui.png"]
+
+
+@pytest.mark.unit
+def test_workshop_missing_face_does_not_move_an_existing_sidecar(tmp_path):
+    from PIL import Image
+
+    from main_routers import workshop_router
+
+    config_mgr = _WorkshopConfigManager(tmp_path, ["Yui"])
+    faces = config_mgr.card_faces_dir
+    faces.mkdir(parents=True)
+    imported = json.dumps({"origin": "imported", "author": "a"})
+    (faces / "YUI.json").write_text(imported, encoding="utf-8")
+    preview = tmp_path / "preview.png"
+    Image.new("RGBA", (1024, 1024), (4, 5, 6, 255)).save(preview)
+
+    assert workshop_router._ensure_workshop_card_face_from_preview(config_mgr, "Yui", str(preview), {"author": "b"}) is True
+    assert _files(faces) == ["YUI.json", "Yui.png"]
+    assert (faces / "YUI.json").read_text(encoding="utf-8") == imported
 
 
 class _FakeUpload:

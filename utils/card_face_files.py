@@ -207,25 +207,34 @@ def normalize_card_asset_path(
     return canonical
 
 
-def set_aside_card_asset_variant(
+def write_card_asset_beside_leftover(
     canonical: Path,
     name: str,
-    character_names: CharacterNames = None,
+    character_names: CharacterNames,
+    write: Callable[[Path], object],
 ) -> Path:
-    """Move ``name``'s case-variant file to a backup name, then return ``canonical``.
+    """Move ``name``'s case-variant file to a backup name, ``write`` ``canonical`` and return it.
 
     For importing a card: the character is new, so the variant is a leftover
     that nobody asked to replace. The backup keeps it, under the suffix the
-    character rename uses for conflicts. Raises ``OSError`` when the file cannot
-    be moved, so that the caller does not write over it.
+    character rename uses for conflicts. When the file cannot be moved nothing
+    is written; when ``write`` fails the leftover gets its name back. ``write``
+    must not leave a partial file behind.
     """
     canonical = Path(canonical)
     current = resolve_card_asset_path(canonical, name, character_names)
     if current.name == canonical.name:
+        write(canonical)
         return canonical
     stamp = datetime.now().strftime("%Y%m%d%H%M%S%f")
     backup = current.with_name(f"{current.name}.conflict-{stamp}.bak")
     current.rename(backup)
+    try:
+        write(canonical)
+    except BaseException:
+        if not os.path.lexists(canonical):
+            backup.rename(current)
+        raise
     logger.info("leftover card face file kept as a backup: %s -> %s", current.name, backup.name)
     return canonical
 
