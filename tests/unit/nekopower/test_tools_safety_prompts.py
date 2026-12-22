@@ -1829,3 +1829,24 @@ def test_cc_verbatim_prompts_tools_compaction_and_inspector_alignment() -> None:
     assert "Verify at runtime" in inspector
     assert "NOT VERIFIED" in inspector
     assert "skill" not in inspector.lower()
+
+
+def test_a_script_handed_to_a_shell_is_looked_at_as_the_command_it_is() -> None:
+    import base64
+    import shlex
+
+    # What a shell is told to run (Codex, say, wraps each command so) is as risky as run directly.
+    for wrapped in (
+        "/bin/zsh -lc 'rm -rf ~'",
+        'bash -c "rm -rf ~"',
+        shlex.join(["bash", "-lc", "rm -rf ~"]),
+        "cd /tmp && sudo bash -c 'rm -rf /'",
+        "sh -c \"bash -lc 'rm -rf ~'\"",
+        "powershell.exe -Command 'Remove-Item -Recurse -Force ~'",
+        r'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -c "Remove-Item -Recurse -Force ~"',
+        "pwsh -EncodedCommand " + base64.b64encode("Remove-Item -Recurse -Force ~".encode("utf-16-le")).decode(),
+    ):
+        assert is_destructive_command(wrapped) is not None, wrapped
+    # And what is harmless stays so.
+    for harmless in ("bash -lc 'ls -la'", "zsh -lc 'git status'", "pwsh -Command Get-ChildItem", "bash script.sh"):
+        assert is_destructive_command(harmless) is None, harmless

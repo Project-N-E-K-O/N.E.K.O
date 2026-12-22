@@ -539,8 +539,78 @@ def _destructive_segment_reason(command: str, *, shell: str | None = None) -> st
     return None
 
 
-def is_destructive_command(command: str, *, shell: str | None = None) -> str | None:
-    """Return a concise risk reason for irreversible destructive or pipe-to-shell commands, else None."""
+# Shells a command may hand a script to (``bash -lc '...'``, ``pwsh -Command ...``): the script is looked at too.
+_POSIX_SHELLS: frozenset[str] = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "fish"})
+_POWERSHELLS: frozenset[str] = frozenset({"pwsh", "powershell"})
+_PWSH_SCRIPT_FLAGS: frozenset[str] = frozenset({"-command", "-c"})
+_PWSH_ENCODED_FLAGS: frozenset[str] = frozenset({"-encodedcommand", "-ec", "-e"})
+# How many shells inside one another a script is looked for in.
+_WRAPPED_DEPTH = 3
+
+
+def _program_name(token: str) -> str:
+    """A program as a command line names it, without its directory or ``.exe``, lower-cased."""
+    name = re.split(r"[\\/]", _strip_outer_quotes(token.strip()))[-1].lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def _decoded_pwsh(encoded: str) -> str | None:
+    import base64
+    import binascii
+
+    try:
+        return base64.b64decode(_strip_outer_quotes(encoded), validate=True).decode("utf-16-le")
+    except (binascii.Error, ValueError, UnicodeDecodeError):
+        return None
+
+
+def _wrapped_scripts(command: str) -> list[tuple[str, str]]:
+    """Return the scripts a command hands a shell it starts, each with that shell's dialect.
+
+    ``sh``/``bash``/``zsh``... given a flag with ``c`` in it (``-c``,
+    ``-lc``) run the next word; ``pwsh``/``powershell`` given
+    ``-Command``/``-c`` run the rest of the line, given
+    ``-EncodedCommand`` the next word decoded. The shell may be named by its
+    path, and come anywhere in the line (after ``cd x &&``, ``sudo``...).
+    The line is read both ways it splits, quoted as POSIX and as Windows.
+    """
+    found: list[tuple[str, str]] = []
+    for posix in (True, False):
+        try:
+            tokens = shlex.split(command, posix=posix)
+        except ValueError:
+            continue
+        for index, token in enumerate(tokens):
+            name = _program_name(token)
+            rest = tokens[index + 1 :]
+            if name in _POSIX_SHELLS:
+                for at, arg in enumerate(rest):
+                    flag = _strip_outer_quotes(arg)
+                    if not flag.startswith("-") or flag.startswith("--"):
+                        break
+                    if "c" in flag[1:] and at + 1 < len(rest):
+                        found.append((_strip_outer_quotes(rest[at + 1]), "bash"))
+                        break
+            elif name in _POWERSHELLS:
+                for at, arg in enumerate(rest):
+                    flag = _strip_outer_quotes(arg).lower()
+                    if flag in _PWSH_SCRIPT_FLAGS and at + 1 < len(rest):
+                        found.append((_strip_outer_quotes(" ".join(rest[at + 1 :])), "pwsh"))
+                        break
+                    if flag in _PWSH_ENCODED_FLAGS and at + 1 < len(rest):
+                        decoded = _decoded_pwsh(rest[at + 1])
+                        if decoded:
+                            found.append((decoded, "pwsh"))
+                        break
+    return found
+
+
+def is_destructive_command(command: str, *, shell: str | None = None, _depth: int = 0) -> str | None:
+    """Return a concise risk reason for irreversible destructive or pipe-to-shell commands, else None.
+
+    A script the command hands a shell it starts is looked at as well
+    (``_wrapped_scripts``): ``zsh -lc 'rm -rf ~'`` is ``rm -rf ~``.
+    """
     text = command.strip()
     if not text:
         return None
@@ -550,6 +620,11 @@ def is_destructive_command(command: str, *, shell: str | None = None) -> str | N
     for pattern, reason in _DESTRUCTIVE_COMMAND_PATTERNS:
         if pattern.search(text):
             return reason
+    if _depth < _WRAPPED_DEPTH:
+        for script, dialect in _wrapped_scripts(text):
+            reason = is_destructive_command(script, shell=dialect, _depth=_depth + 1)
+            if reason is not None:
+                return reason
     return None
 
 

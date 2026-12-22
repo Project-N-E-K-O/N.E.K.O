@@ -866,10 +866,12 @@ async def test_an_opening_the_host_could_not_rule_on_is_not_sent(tmp_path: Path,
     driver = agent(HostCallbacks(budget=budget))
     await driver.started(make_spec(tmp_path))
     ended = await driver.run("s1", "the commission, opened again", opening=True)
-    assert driver.record("session/prompt") == [] and ended["reason"] == "aborted"
+    # Not sent; and told as the fault it is, not as a stop.
+    assert driver.record("session/prompt") == [] and ended["reason"] == "error"
+    assert "could not say" in ended["error"] and "the ledger could not be read" in ended["error"]
     # Nor anything sent after it: it was given no fresh count by the opening it could not send.
     ended = await driver.run("s1", "and go on")
-    assert driver.record("session/prompt") == [] and ended["reason"] == "aborted"
+    assert driver.record("session/prompt") == [] and ended["reason"] == "error"
 
 
 async def test_a_call_that_runs_a_command_is_asked_about_by_the_host_whatever_kind_it_says(tmp_path: Path) -> None:
@@ -1036,9 +1038,9 @@ async def test_after_the_host_could_not_say_nothing_is_sent_without_asking_it_ag
     await driver.started(make_spec(tmp_path))
     await driver.run("s1", "one", opening=True)
     # Another commission opened in the session: the host cannot say whether it may be worked on.
-    assert (await driver.run("s1", "two", opening=True))["reason"] == "aborted"
+    assert (await driver.run("s1", "two", opening=True))["reason"] == "error"
     # What comes next is not let in on the count of the commission before: the host is asked again.
-    assert (await driver.run("s1", "three"))["reason"] == "aborted"
+    assert (await driver.run("s1", "three"))["reason"] == "error"
     assert [row["text"] for row in driver.record("session/prompt")] == ["one"] and answers == []
 
 
@@ -1473,3 +1475,52 @@ async def test_what_a_turn_that_went_wrong_took_is_kept(tmp_path: Path, agent, m
     # Kept before the end is told: a session taken up for the same work goes on from it.
     note = json.loads(Path(spec.session_dir, NOTE_FILE).read_text(encoding="utf-8"))
     assert note["work"]["messages"] == 2
+
+
+async def test_a_command_an_agent_wraps_in_a_shell_is_asked_about_where_commands_are_allowed(tmp_path: Path) -> None:
+    from nekopower.acp.permissions import CallFacts, requests_of
+    from nekopower.host.permissions import PermissionGate, PermissionStore
+
+    asked: list[str] = []
+
+    async def ask(commission_id: str, question: Any) -> str:
+        asked.append(question.category)
+        return "deny"
+
+    store = PermissionStore(tmp_path / "permissions.json")
+    await store.set_mode("run_command", "allow")
+    gate = PermissionGate(store, ask)
+
+    async def ruled(raw_input: Any) -> list[Any]:
+        facts = CallFacts(title="run", kind="execute", raw_input=raw_input)
+        return [await gate.check_native("c", request["category"], detail=request) for request in requests_of(facts, str(tmp_path))]
+
+    # Commands are allowed; one that deletes the home directory is asked about all the same, wrapped or not.
+    for raw_input in ({"command": "/bin/zsh -lc 'rm -rf ~'"}, {"command": ["bash", "-lc", "rm -rf ~"]}):
+        asked.clear()
+        assert not any(decision.allow for decision in await ruled(raw_input)) and asked == ["run_command"]
+    asked.clear()
+    assert all(decision.allow for decision in await ruled({"command": ["bash", "-lc", "ls -la"]})) and asked == []
+
+
+async def test_allowed_more_after_handing_over_once_it_is_at_work_again(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 1)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 0.3)
+    # Refused more once (it hands over), then allowed more (a new round of the same commission).
+    asked, budget = _budget([{"notice": "[From the host] Hand over now."}, None])
+
+    async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        await asyncio.sleep(1.0)
+        return {"ok": True, "title": "kept"}
+
+    driver = agent(HostCallbacks(budget=budget, note_lesson=note_lesson))
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", "one", opening=True)
+    await driver.run("s1", "two")
+    lesson = {"title": "a", "content": "b", "category": "lesson", "confidence": "observed"}
+    # At work again: a call that outlasts its answer has its result waited for and sent, as ever.
+    ended = await driver.run("s1", f"!host note_lesson {json.dumps(lesson)}")
+    assert ended["reason"] == "completed"
+    assert driver.record("session/prompt")[-1]["text"].startswith("[From the host] The result of your earlier call of note_lesson")
+    assert driver.events.of("notice") == []

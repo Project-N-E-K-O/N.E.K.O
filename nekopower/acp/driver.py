@@ -182,6 +182,10 @@ class _Given(str):
         return made
 
 
+class _HostUnsure(Exception):
+    """The host could not say whether a commission may be worked on (``_standing``): the run ends in an error saying so."""
+
+
 class _Own(str):
     """A text the driver sends of itself, and the turn it goes on from (``AcpSession.turn``); not numbered.
 
@@ -1260,6 +1264,8 @@ class AcpRuntime:
                 await self.abort(session.id)
                 return False
             meter.allow_more(measure, loop.time())
+            # Allowed more (a new round, say, after a refusal before): it is at work again, not handing over.
+            session.winding_up = False
             if cut:
                 self._queue_own(session, ACP_WORK_GO_ON, origin=asked_in)
             return True
@@ -1343,13 +1349,19 @@ class AcpRuntime:
         (``notice``), with nothing more of its count. Where the host could not
         say (it failed, or said nothing), nothing is sent: what the user said
         may be on record where it could not be read. Its count is then let
-        go of, so that it is asked again before anything else is sent.
+        go of, so that it is asked again before anything else is sent. Where
+        the asking failed, the run ends in an error that says so
+        (``_HostUnsure``); where it said nothing, the session is stopped.
         """
         try:
             reply = await self._host.call(session.id, "budget", {"work": {"standing": True}})
-        except Exception:  # noqa: BLE001 - not known to be allowed: not sent
+        except Exception as exc:  # noqa: BLE001 - not known to be allowed: not sent
             logger.warning("asking about a %s commission's standing failed; it is not sent", self._name, exc_info=True)
-            reply = None
+            if self._past(session) or session.aborting or session.closing is not None:
+                return False
+            self._let_count_go(session)
+            # A fault, and told as one: not a stop the user or the host made.
+            raise _HostUnsure(f"the host could not say whether the commission may be worked on: {exc}") from exc
         if self._past(session):
             # Its process went, or it was given up, meanwhile: the answer is for nobody now.
             return False
@@ -1791,7 +1803,14 @@ class AcpRuntime:
         self._run_starting(session)
         try:
             while session.queue and not session.aborting and session.closing is None and not session.gone:
-                if not await self._admit(session):
+                try:
+                    admitted = await self._admit(session)
+                except _HostUnsure as exc:
+                    # Nothing is sent, and what was queued goes with the run (it is not tried again of itself).
+                    reason, error = "error", str(exc)
+                    self._drop_queue(session)
+                    break
+                if not admitted:
                     if not session.aborting:
                         reason = "aborted"
                     break
