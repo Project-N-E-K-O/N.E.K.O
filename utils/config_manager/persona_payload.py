@@ -367,7 +367,7 @@ def _append_persona_guidance_to_prompt(prompt_text: str, character_payload: dict
         from_preset = bool(preset_id and guidance)
     elif preset_id:
         # Resolve using the current global language and stored prompt_version at runtime
-        # so the persona prompt follows language changes, like the base LANLAN prompt.
+        # so the persona prompt follows language changes, like the base character prompt.
         # Fall back to the stored string only if code removed preset_id.
         try:
             from utils.persona_presets import get_persona_prompt_guidance

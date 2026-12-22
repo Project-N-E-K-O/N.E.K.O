@@ -379,12 +379,12 @@ async def _record_source_used(
 
 
 # --- Recent proactive-chat records buffer ---
-# {lanlan_name: deque([(timestamp, message), ...], maxlen=10)}
+# {character_name: deque([(timestamp, message), ...], maxlen=10)}
 _proactive_chat_history: dict[str, deque] = {}
 
 
 # --- Recent proactive material-identifier deduplication buffer (for ANTI_REPEAT_EXEMPT_SOURCE_TAGS) ---
-# {lanlan_name: {source_tag: deque([(timestamp, material_key), ...], maxlen=N)}}
+# {character_name: {source_tag: deque([(timestamp, material_key), ...], maxlen=N)}}
 # Material-push channels (MUSIC/MEME) bypass dialogue-level repetition checks and deduplicate the material itself:
 # MUSIC checks track (title|artist), MEME search keywords. Allow when current material differs from recent material;
 # only similar material falls back to dialogue checks (MEME still blocks verbatim repetition with fresh material; see
@@ -399,8 +399,8 @@ _PROACTIVE_MATERIAL_HISTORY_MAX = 10
 # --- Persist per-character successful proactive delivery count + whether ever invited ---
 # Single-file schema:
 #   {"version": 2,
-#    "totals": {<lanlan_name>: <int>, ...},
-#    "ever_delivered": {<lanlan_name>: true, ...}}
+#    "totals": {<character_name>: <int>, ...},
+#    "ever_delivered": {<character_name>: true, ...}}
 # Retain across restarts; one file for both data sets simplifies maintenance.
 #
 # - totals: force mini-game invitation on a new user's Nth proactive delivery (N=NEW_USER_FORCE_AT)
@@ -556,7 +556,7 @@ def _record_proactive_chat(character_name: str, message: str, channel: str = "")
     - append the record (timestamp, message content, channel) to the given model's queue in _proactive_chat_history
     - if the queue is full, the oldest record is popped automatically, keeping the length within maxlen (default 10)
     args:
-    - lanlan_name: model name
+    - character_name: model name
     - message: chat content
     - channel: source channel (optional, default '')
     """

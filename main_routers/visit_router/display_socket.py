@@ -346,7 +346,7 @@ async def replay_chips(websocket: Any, character_name: str) -> None:
 
 
 async def _pending_debriefs(character_name: str) -> list[dict]:
-    """``state.json`` of every visit of ``lanlan_name`` whose chips are still owed (oldest id first)."""
+    """``state.json`` of every visit of ``character_name`` whose chips are still owed (oldest id first)."""
     from main_logic.visit import local_chars
     from main_logic.visit.spool import STATE_SUFFIX, VisitSpool
     from main_routers.visit_router import runtime

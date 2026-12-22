@@ -257,7 +257,7 @@ class SurfacingMixin:
         persona._apply_record_mentions.
 
         ``stop_names`` are stripped before ``_is_mentioned``, so the
-        ever-present master/lanlan + nicknames don't get unrelated reflections
+        ever-present master/character + nicknames don't get unrelated reflections
         judged as mentioned.
         """
         return record_mentions(

@@ -736,18 +736,18 @@ class CharacterLifecycleGate:
     # ── Lifecycle phase & admission predicates ───────────────────────────
 
     def is_publication_held(self, character_name: str) -> bool:
-        """Return whether ``lanlan_name`` is currently under a publication hold."""
+        """Return whether ``character_name`` is currently under a publication hold."""
         if self._publication_held_binding is not None:
             checker = self._publication_held_binding.get()
             return bool(checker(character_name))
         return self._get_task_registry().is_publication_held(character_name)
 
     def is_retired(self, character_name: str) -> bool:
-        """Return whether ``lanlan_name`` is currently retired from derived tasks."""
+        """Return whether ``character_name`` is currently retired from derived tasks."""
         return self._get_task_registry().is_retired(character_name)
 
     def is_publication_admitted(self, character_name: str) -> bool:
-        """Return whether new writes may open storage for ``lanlan_name``."""
+        """Return whether new writes may open storage for ``character_name``."""
         return not self.is_publication_held(character_name)
 
     def _check_publication_admitted(self, character_name: str) -> bool:
@@ -757,7 +757,7 @@ class CharacterLifecycleGate:
         return self.is_publication_admitted(character_name)
 
     def is_periodic_write_admitted(self, character_name: str) -> bool:
-        """Return whether optional/periodic writes are admitted for ``lanlan_name``."""
+        """Return whether optional/periodic writes are admitted for ``character_name``."""
         if self._periodic_write_admitted_binding is not None:
             checker = self._periodic_write_admitted_binding.get()
             return bool(checker(character_name))
@@ -820,7 +820,7 @@ class CharacterLifecycleGate:
 
     @contextmanager
     def releasing_character(self, character_name: str) -> Iterator[None]:
-        """Mark ``lanlan_name`` as actively draining/releasing within this block."""
+        """Mark ``character_name`` as actively draining/releasing within this block."""
         self._releasing_counts[character_name] = (
             self._releasing_counts.get(character_name, 0) + 1
         )

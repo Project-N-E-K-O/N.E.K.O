@@ -5,7 +5,7 @@ NEKO-PC Electron forge-dropper. NEKO no longer decides drops, calls the cloud
 directly, or broadcasts ``card_drop_available`` automatically from this module.
 
 Hooks:
-- ``on_text_message(lanlan_name, text) -> None`` is now a compatibility no-op.
+- ``on_text_message(character_name, text) -> None`` is now a compatibility no-op.
 - ``on_utterance(bucket, event) -> None`` remains a placeholder for future
   emotion-triggered rules.
 """

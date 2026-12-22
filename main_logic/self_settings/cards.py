@@ -118,7 +118,7 @@ def _is_expired(card: PendingSettingCard, current_time: float) -> bool:
 
 
 def make_task_id(character_name: str, question_id: str) -> str:
-    """Build the canonical ``self-settings:<lanlan_name>:<question_id>`` identifier."""
+    """Build the canonical ``self-settings:<character_name>:<question_id>`` identifier."""
     return f"{TASK_ID_PREFIX}{character_name or ''}:{question_id}"
 
 
@@ -128,7 +128,7 @@ def is_task_id(task_id: Any) -> bool:
 
 
 def parse_task_id(task_id: str) -> tuple[str, str]:
-    """Split a self-settings task id into ``(lanlan_name, question_id)``."""
+    """Split a self-settings task id into ``(character_name, question_id)``."""
     if not is_task_id(task_id):
         return "", ""
     rest = task_id[len(TASK_ID_PREFIX):]
@@ -304,7 +304,7 @@ def card_frame(card: PendingSettingCard) -> dict[str, Any]:
 
 
 def card_frames_for(character_name: str, *, now: float | None = None) -> list[dict[str, Any]]:
-    """Return WebSocket frames for every waiting card belonging to ``lanlan_name``."""
+    """Return WebSocket frames for every waiting card belonging to ``character_name``."""
     current_time = _now(now)
     withdraw_expired(now=now)
     target = character_name or ""
@@ -367,7 +367,7 @@ def withdraw(character_name: str, question_id: str) -> PendingSettingCard | None
 
 
 def withdraw_for_setting(character_name: str, setting_key: str) -> list[PendingSettingCard]:
-    """Remove all waiting cards for ``(lanlan_name, setting_key)`` and cancel their expiry timers."""
+    """Remove all waiting cards for ``(character_name, setting_key)`` and cancel their expiry timers."""
     target_char = character_name or ""
     removed: list[PendingSettingCard] = []
     for task_id, existing in list(_cards.items()):
@@ -698,7 +698,7 @@ async def _settle_accepted_card(
         summary=summary,
         notes=notes,
     ).strip()
-    # Re-resolve manager AFTER apply: persona_preset replaces session_manager[lanlan_name]
+    # Re-resolve manager AFTER apply: persona_preset replaces session_manager[character_name]
     # with a fresh manager holding reload_pending=True.
     _deliver_callback(
         claimed.lanlan_name,

@@ -79,8 +79,8 @@ from utils.recent_file import capture_recent_generation
 
 
 # Global variables managing correction tasks.
-correction_tasks = {}  # {lanlan_name: asyncio.Task}
-correction_cancel_flags = {}  # {lanlan_name: asyncio.Event}
+correction_tasks = {}  # {character_name: asyncio.Task}
+correction_cancel_flags = {}  # {character_name: asyncio.Event}
 # Weekly introspection runs (refine_loops). Registered here, under the review
 # spawn lock, so a character rename / delete cancels and drains a run that is
 # waiting on the model instead of letting it write to the released identity.

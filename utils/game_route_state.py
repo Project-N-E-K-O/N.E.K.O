@@ -38,18 +38,18 @@ from weakref import WeakValueDictionary
 from utils.takeover_lease import get_takeover_lease_registry
 
 
-# Tuple key (not a `f"{lanlan}:{game_type}"` string):
+# Tuple key (not a `f"{character}:{game_type}"` string):
 #
 # 1. String-concatenation with a `:` delimiter collides on inputs like
-#    ``("a:b", "c")`` vs ``("a", "b:c")`` — a lanlan_name containing ``:``
+#    ``("a:b", "c")`` vs ``("a", "b:c")`` — a character_name containing ``:``
 #    silently maps to the wrong slot.
-# 2. The prefix-style ``startswith(f"{lanlan}:")`` lookup over a stringified
-#    key would also false-match: lanlan_name "Lan" prefix-matches "Lan2"'s
+# 2. The prefix-style ``startswith(f"{character}:")`` lookup over a stringified
+#    key would also false-match: character_name "Lan" prefix-matches "Lan2"'s
 #    composite key. Iterating tuples and comparing the first element by
 #    equality is unambiguous.
 #
 # Same-character supersede invariant: the router enforces that at most one
-# active route per ``(lanlan_name, game_type)`` exists; ``/route/start`` for
+# active route per ``(character_name, game_type)`` exists; ``/route/start`` for
 # a new ``session_id`` finalizes the previous one before activating. So
 # session_id intentionally does NOT enter the key — adding it would let two
 # pages of the same character + game co-exist and break that invariant.
@@ -90,7 +90,7 @@ def game_route_identity_mismatch_reason(
     return None
 
 
-# Per-(lanlan_name, game_type) ``asyncio.Lock`` registry.
+# Per-(character_name, game_type) ``asyncio.Lock`` registry.
 #
 # Used by ``main_routers/game_router`` to serialize lifecycle transitions
 # (``/route/start`` finalize of any prior route, heartbeat-timeout sweep
@@ -108,13 +108,13 @@ _route_state_locks: WeakValueDictionary[_RouteStateKey, "asyncio.Lock"] = (
 )
 
 
-# Per-``lanlan_name`` supersede lock registry.
+# Per-``character_name`` supersede lock registry.
 #
 # OUTER lock (acquired BEFORE ``_route_state_locks``) for the
 # lifecycle flows that scan or finalize a character's active route across
 # game types (start supersede, explicit end, and heartbeat expiry). Without
 # this outer lock, two concurrent
-# ``/route/start`` calls for the SAME ``lanlan_name`` but DIFFERENT
+# ``/route/start`` calls for the SAME ``character_name`` but DIFFERENT
 # ``game_type`` acquire DIFFERENT per-(character, game_type) locks, so each
 # scan misses the other's pending activation and both end up activating
 # in parallel, breaking the "one active game route per character"
@@ -122,11 +122,11 @@ _route_state_locks: WeakValueDictionary[_RouteStateKey, "asyncio.Lock"] = (
 #
 # Lock acquisition order (callers MUST follow to avoid deadlock):
 #
-#   1. ``_route_supersede_locks[lanlan_name]``          (OUTER)
-#   2. ``_route_state_locks[(lanlan_name, game_type)]`` (INNER)
+#   1. ``_route_supersede_locks[character_name]``          (OUTER)
+#   2. ``_route_state_locks[(character_name, game_type)]`` (INNER)
 #
 # A code path that already holds an INNER lock must NOT then try to
-# acquire the OUTER lock for the same lanlan_name.
+# acquire the OUTER lock for the same character_name.
 _route_supersede_locks: WeakValueDictionary[str, "asyncio.Lock"] = (
     WeakValueDictionary()
 )
@@ -150,12 +150,12 @@ def _get_route_lock(character_name: str, game_type: str) -> "asyncio.Lock":
 
 
 def _get_supersede_lock(character_name: str) -> "asyncio.Lock":
-    """Return (and lazily create) the per-``lanlan_name`` supersede lock.
+    """Return (and lazily create) the per-``character_name`` supersede lock.
 
     OUTER in the lock-ordering rule documented on
     ``_route_supersede_locks``. Sync-init reasoning identical to
     ``_get_route_lock``: dict ``get`` + ``setdefault`` happen without
-    ``await``, so a single Lock instance per lanlan_name wins regardless
+    ``await``, so a single Lock instance per character_name wins regardless
     of how many coroutines race into this helper.
     """
     key = str(character_name or "")
@@ -214,7 +214,7 @@ def _get_active_game_route_state(
 
 
 def is_game_route_active(character_name: str, game_type: str | None = None) -> bool:
-    """True iff a game route for (lanlan_name, [game_type]) is currently active."""
+    """True iff a game route for (character_name, [game_type]) is currently active."""
     return _get_active_game_route_state(character_name, game_type) is not None
 
 

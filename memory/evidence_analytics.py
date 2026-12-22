@@ -158,7 +158,7 @@ def funnel_counts(
     since: datetime,
     until: datetime,
 ) -> dict:
-    """Linear-scan `events.ndjson` for `lanlan_name`, aggregate per-stage
+    """Linear-scan `events.ndjson` for `character_name`, aggregate per-stage
     counts within the [since, until] inclusive window.
 
     Returns a dict with all 10 buckets defined in RFC §3.10.2:

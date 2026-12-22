@@ -264,7 +264,7 @@ _svc.ports.install(_svc.DebriefPorts(
 
 def _parse_choice(payload: Mapping[str, Any]) -> tuple[Optional[str], Optional[str], Optional[int],
                                                         Optional[str], Optional[str]]:
-    """``(visit_id, choice, seq, lanlan_name, error code)``; ``lanlan_name`` is the requesting page's character."""
+    """``(visit_id, choice, seq, character_name, error code)``; ``character_name`` is the requesting page's character."""
     from main_routers.visit_router.http import _valid_name
     from utils.visit_wire import VISIT_ID_RE
 

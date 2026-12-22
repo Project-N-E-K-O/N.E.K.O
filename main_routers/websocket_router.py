@@ -506,7 +506,7 @@ async def _decline_ordinary_input_for_theater(websocket, character_name: str, in
         logger.debug("[%s] theater input decline notice failed: %s", character_name, exc)
 
 
-# lanlan_name -> in-flight task ending an ordinary voice session because PCM
+# character_name -> in-flight task ending an ordinary voice session because PCM
 # kept arriving mid-theater; the frames that follow in the same burst must not
 # schedule a second teardown.
 _theater_voice_end_tasks: dict[str, asyncio.Task] = {}
@@ -715,7 +715,7 @@ _ws_disconnect_time: dict[str, float] = {}
 # allowing refresh/multiwindow farming. Increment/decrement within one loop has no await and is naturally atomic.
 _ws_active_count: dict[str, int] = {}
 # Per-character registry of the socket that last claimed the manager-wide
-# voice connection identity: lanlan_name -> (session uuid, websocket). Used
+# voice connection identity: character_name -> (session uuid, websocket). Used
 # at disconnect time so a departing current socket can hand the global
 # identity (and the manager websocket) back to a still-open recording socket
 # instead of tearing the shared session down under it. The owning socket
@@ -768,7 +768,7 @@ def _sanitize_dims(d, value_max: int) -> dict:
 def _handle_ws_telemetry(message: dict, *, character_name: str) -> None:
     """Forward frontend WS telemetry messages to utils.instrument.
 
-    The ``lanlan_name`` parameter is kept only for logging / context and is **not**
+    The ``character_name`` parameter is kept only for logging / context and is **not**
     written as a telemetry dim — it is a user-defined character name; putting it
     in a dim would leak raw user strings into the telemetry DB and explode
     metric_key cardinality. If a character dimension is needed, the business side
