@@ -176,15 +176,18 @@ class _Own(str):
     """A text the driver sends of itself, and the turn it goes on from (``AcpSession.turn``); not numbered.
 
     ``last``: it is the turn's last word, whatever was queued after it (the word to hand over).
+    ``what``: the host's tool whose late result it carries, if it carries one.
     """
 
     origin: int
     last: bool
+    what: str
 
-    def __new__(cls, text: str, origin: int, last: bool = False) -> "_Own":
+    def __new__(cls, text: str, origin: int, last: bool = False, what: str = "") -> "_Own":
         made = super().__new__(cls, text)
         made.origin = origin
         made.last = last
+        made.what = what
         return made
 
 
@@ -701,6 +704,7 @@ class AcpRuntime:
 
         session = self._sessions.get(session_id)
         if session is None or session.closing is not None or self._shutdowns:
+            logger.info("%s session %s is over: what came of %s late is not sent", self._name, session_id, tool)
             return
         text = ACP_TOOL_LATE_RESULT.replace("<<TOOL>>", tool).replace("<<RESULT>>", text)
         self._queue_own(session, text, origin=origin if origin is not None else session.turn, what=tool)
@@ -1543,16 +1547,36 @@ class AcpRuntime:
         the turn being let in now (the word to go on, or to hand over).
         """
         if origin is not None and origin <= session.stopped_upto:
-            logger.info("%s session %s was stopped: what came of %s late is not sent", self._name, session.id, what)
-            self._emit_raw(session, {
-                "type": "notice", "code": "late_result_dropped", "level": "info",
-                "params": {"tool": what}, "detail": f"{what} finished after the session was stopped; its result was not sent",
-            })
+            self._not_sent(session, what)
             return
-        session.queue.append(_Own(text, session.turn if origin is None else origin, last))
+        session.queue.append(_Own(text, session.turn if origin is None else origin, last, what))
         if session.run is None:
             session.aborting = False
             session.run = asyncio.ensure_future(self._run(session))
+
+    def _not_sent(self, session: AcpSession, what: str) -> None:
+        """Tell that the late result of the host's tool ``what`` is not sent: the session was stopped first.
+
+        The call itself is done, and what it did stands where the host keeps
+        it; only its result does not reach the agent.
+        """
+        logger.info("%s session %s was stopped: what came of %s late is not sent", self._name, session.id, what)
+        self._emit_raw(session, {
+            "type": "notice", "code": "late_result_dropped", "level": "info",
+            "params": {"tool": what}, "detail": f"{what} finished after the session was stopped; its result was not sent",
+        })
+
+    def _drop_queue(self, session: AcpSession, *, told: bool = True) -> None:
+        """Drop what is queued for the session; a late result among it is told of (``_not_sent``), or logged where ``told`` is not."""
+        dropped, session.queue = session.queue, []
+        for text in dropped:
+            what = getattr(text, "what", "")
+            if not what:
+                continue
+            if told:
+                self._not_sent(session, what)
+            else:
+                logger.info("%s session %s is closed: what came of %s late is not sent", self._name, session.id, what)
 
     def _say_taken(self, session: AcpSession, numbers: list[int]) -> None:
         """Say of the texts with these numbers that the agent has them in its conversation; one ``taken`` each."""
@@ -1656,7 +1680,7 @@ class AcpRuntime:
             # Stopped, whatever the agent answered the stop with (an error
             # leaves the reason at that). What was queued when it was
             # stopped is dropped with it.
-            session.queue.clear()
+            self._drop_queue(session)
         session.aborting = False
         self._emit(
             session,
@@ -1718,7 +1742,7 @@ class AcpRuntime:
         session = await self._session(session_id, "abort")
         if session is None:
             return
-        session.queue.clear()
+        self._drop_queue(session)
         # Whatever would go on from this turn of itself does not (``_queue_own``).
         session.stopped_upto = session.turn
         if session.run is None or session.process is None:
@@ -1802,7 +1826,7 @@ class AcpRuntime:
         close_seconds = self._timeouts().close
         let_go = True
         try:
-            session.queue.clear()
+            self._drop_queue(session, told=False)
             session.aborting = True
             for task in list(session.asks):
                 task.cancel()

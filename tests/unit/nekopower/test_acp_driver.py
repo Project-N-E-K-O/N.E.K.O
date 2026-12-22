@@ -774,3 +774,26 @@ def test_the_word_to_hand_over_is_the_last_of_its_turn_whatever_was_queued_after
 
     queued = ["what the user said", _Own("[From the host] Hand over now.", 3, last=True), _Own("a late result", 3)]
     assert _in_order(queued) == ["what the user said", "a late result", "[From the host] Hand over now."]
+
+
+async def test_a_late_result_waiting_when_the_session_is_stopped_is_told_of_not_lost(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 0.3)
+
+    async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        await asyncio.sleep(0.6)
+        return {"ok": True, "title": "kept"}
+
+    driver = agent(HostCallbacks(note_lesson=note_lesson))
+    await driver.started(make_spec(tmp_path))
+    lesson = {"title": "a", "content": "b", "category": "lesson", "confidence": "observed"}
+    # The call outlasts its answer and ends while the turn goes on: its result waits for the next turn.
+    await driver.runtime.prompt("s1", f"!host note_lesson {json.dumps(lesson)}\n!sleep 30")
+    await asyncio.sleep(1.5)
+    assert len(driver.runtime._sessions["s1"].queue) == 1
+    # Stopped (the user, or a limit the user would not raise): it is not sent, and that is told.
+    await driver.runtime.abort("s1")
+    await asyncio.sleep(0.5)
+    assert len(driver.record("session/prompt")) == 1
+    (notice,) = driver.events.of("notice")
+    assert (notice["code"], notice["params"]) == ("late_result_dropped", {"tool": "note_lesson"})
+
