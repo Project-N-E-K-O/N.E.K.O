@@ -468,18 +468,20 @@ def _should_refresh_workshop_card_face(face_path: Path, meta_path: Path) -> bool
     return not _is_workshop_card_face_normalized(face_path)
 
 
-def _sidecar_vouching_for_face(config_mgr, face_path: Path, meta_path: Path) -> Path:
-    """Sidecar that may decide whether ``face_path`` can be replaced.
+def _sidecars_allow_face_refresh(config_mgr, face_path: Path, meta_path: Path) -> bool:
+    """Decide whether ``face_path`` can be replaced when its sidecar may be spelled differently.
 
     Picture and sidecar are looked up separately, so their names can differ in
     case (custom ``Yui.png`` next to a stale ``YUI.json``) and need not belong
-    together. Only the sidecar spelled like the picture vouches for it, unless
-    the picture itself carries the Workshop marker.
+    together. Both the sidecar spelled like the picture and the one selected for
+    the character must allow the replacement; for the usual exact names they are
+    the same file.
     """
     own_meta_path = config_mgr.card_face_meta_path(face_path.stem)
-    if own_meta_path.exists() or not _has_workshop_card_face_marker(face_path):
-        return own_meta_path
-    return meta_path
+    return (
+        _should_refresh_workshop_card_face(face_path, own_meta_path)
+        and _should_refresh_workshop_card_face(face_path, meta_path)
+    )
 
 
 def _render_workshop_card_face_image(img):
@@ -581,9 +583,7 @@ def _ensure_workshop_card_face_from_preview(
     roster = roster_loader(config_mgr)
     face_path = card_face_path(config_mgr, chara_name, roster)
     meta_path = card_meta_path(config_mgr, chara_name, roster)
-    if not _should_refresh_workshop_card_face(
-        face_path, _sidecar_vouching_for_face(config_mgr, face_path, meta_path),
-    ):
+    if not _sidecars_allow_face_refresh(config_mgr, face_path, meta_path):
         return False
 
     from PIL import Image as PILImage

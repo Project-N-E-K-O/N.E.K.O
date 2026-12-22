@@ -764,6 +764,30 @@ def test_workshop_refresh_ignores_a_sidecar_spelled_unlike_the_face(tmp_path, fa
 
 
 @pytest.mark.unit
+@case_sensitive_only
+@pytest.mark.parametrize("origin", ["self", "imported", "molili"])
+def test_workshop_refresh_respects_the_characters_own_sidecar(tmp_path, origin):
+    from PIL import Image
+
+    from main_routers import workshop_router
+
+    config_mgr = _WorkshopConfigManager(tmp_path, ["Yui"])
+    faces = config_mgr.card_faces_dir
+    faces.mkdir(parents=True)
+    Image.new("RGBA", (900, 900), (1, 2, 3, 255)).save(faces / "YUI.png")
+    custom = (faces / "YUI.png").read_bytes()
+    # The stale sidecar is spelled like the picture, but the character uses Yui.json.
+    (faces / "YUI.json").write_text(json.dumps({"origin": "steam"}), encoding="utf-8")
+    (faces / "Yui.json").write_text(json.dumps({"origin": origin}), encoding="utf-8")
+    preview = tmp_path / "preview.png"
+    Image.new("RGBA", (1024, 1024), (4, 5, 6, 255)).save(preview)
+
+    assert workshop_router._ensure_workshop_card_face_from_preview(config_mgr, "Yui", str(preview), {}) is False
+    assert (faces / "YUI.png").read_bytes() == custom
+    assert _files(faces) == ["YUI.json", "YUI.png", "Yui.json"]
+
+
+@pytest.mark.unit
 def test_workshop_refresh_recovers_after_a_broken_preview(tmp_path):
     from PIL import Image
 
