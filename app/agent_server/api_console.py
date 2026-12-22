@@ -1208,7 +1208,8 @@ def build_console_router(
         """Hand a session that has nothing in hand what the user wrote, as a commission of its own. No model is asked.
 
         One that is at something is told more instead (``/commissions/{id}/tell``):
-        409 ``session_busy``. ``not_taking_work`` for one put away.
+        409 ``session_busy``. ``not_taking_work`` for one put away; ``no_room``
+        where a disk it would work on is too full (on record as failed).
         """
         text = text_of(payload or {}, "text", required=True)
         if not text.strip():
@@ -1220,7 +1221,7 @@ def build_console_router(
             raise _refuse(404, "no_session") from None
         except ValueError as exc:
             code = str(exc)
-            raise _refuse(409, code if code in ("session_busy", "not_taking_work") else "not_taken") from None
+            raise _refuse(409, code if code in ("session_busy", "not_taking_work", "no_room") else "not_taken") from None
         return {"success": True, "commission_id": commission_id}
 
     @router.get("/stream")

@@ -655,7 +655,9 @@ async def test_work_said_in_the_agency_without_room_fails_there_and_she_is_not_t
     host = _host(hosts, tmp_path, lambda spec: ScriptedLLM([_report()]))
     sid = (await host.open_session("Lan", "Moving"))["session_id"]
     disks.data = 2 * GIB
-    cid = await host.commission_in_session(sid, "sort the list by weight")
-    ended = await host.ledger.get(cid)
+    # The user is told, as what they sent is refused: not she, and not by nothing.
+    with pytest.raises(ValueError, match="no_room"):
+        await host.commission_in_session(sid, "sort the list by weight")
+    (ended,) = await host.ledger.select(session_id=sid)
     assert ended.status == "failed" and ended.status_reason == "nothing can do this: too little room on C:"
     assert await outbox(host, "correction") == []

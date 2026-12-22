@@ -1079,14 +1079,27 @@ class NekoPowerHost:
 
         Raises ``LookupError`` for a session that is not on record, and
         ``ValueError`` with a code: ``session_busy`` while a commission is
-        under way in it (the user says more to that one instead), and
-        ``not_taking_work`` for one that takes none (put away, or no more).
+        under way in it (the user says more to that one instead),
+        ``not_taking_work`` for one that takes none (put away, or no more),
+        and ``no_room`` where a disk it is to work on is too full (it is on
+        record as failed, and she is not told: the user is, by this).
         No model is asked: its title is the beginning of what was said.
         """
         self._first_use()
-        return await self.task_agents.commission_in_session(
-            session_id, text, still_wanted=lambda: not self._shut_down, room_to_work=self.brain.room_to_work
+        short_of_room = False
+
+        async def room_to_work(commission: Any) -> bool:
+            nonlocal short_of_room
+            room = await self.brain.room_to_work(commission)
+            short_of_room = not room
+            return room
+
+        commission_id = await self.task_agents.commission_in_session(
+            session_id, text, still_wanted=lambda: not self._shut_down, room_to_work=room_to_work
         )
+        if short_of_room:
+            raise ValueError("no_room")
+        return commission_id
 
     async def team_tasks(self, session_id: str, known_revision: str | None = None) -> dict[str, Any] | None:
         """Return the task list the leader ``session_id`` shares with its team; see ``board.read_team_tasks``.
