@@ -3886,11 +3886,16 @@ Live2DManager.prototype._savePositionAfterInteraction = async function (options 
     const saveSequence = (this._live2DPositionSaveSequence || 0) + 1;
     this._live2DPositionSaveSequence = saveSequence;
     const layoutWrite = this._beginLive2DLayoutWrite?.(modelPath);
+    const isCurrent = () => !window.isViewerMode && isCurrentSettlement() && !model.destroyed &&
+        this.currentModel === model && this._lastLoadedModelPath === modelPath &&
+        saveSequence >= (this._live2DLastQueuedPositionSave || 0);
     // 获取当前窗口所在显示器的信息（用于多屏幕位置恢复）
     let displayInfo = null;
     if (window.electronScreen && window.electronScreen.getCurrentDisplay) {
         const lookups = this._live2DPositionLookups ??= new Set();
+        Object.assign(snapshot, { modelPath, layoutWrite, isCurrent });
         lookups.add(snapshot);
+        this._syncPositionPageHide?.();
         try {
             const currentDisplay = await window.electronScreen.getCurrentDisplay();
             console.debug('currentDisplay', currentDisplay);
@@ -3920,12 +3925,12 @@ Live2DManager.prototype._savePositionAfterInteraction = async function (options 
             }
         } catch (error) {
             console.warn('获取显示器信息失败:', error);
-        } finally {
-            lookups.delete(snapshot);
         }
+        // 若已在退出时处理或清理，迟到的 IPC 结果不能再次入队。
+        if (!lookups.delete(snapshot)) return false;
+        this._syncPositionPageHide?.();
     }
-    if (!isCurrentSettlement() || this.currentModel !== model || this._lastLoadedModelPath !== modelPath ||
-        saveSequence < (this._live2DLastQueuedPositionSave || 0)) return false;
+    if (!isCurrent()) return false;
 
     // 使用渲染器逻辑尺寸作为归一化基准（renderer 不再自动 resize，尺寸与稳定屏幕分辨率等价）
     let viewportInfo = null;
@@ -4401,6 +4406,7 @@ Live2DManager.prototype.cleanupEventListeners = function () {
 
     // 清理待保存的位置和缩放后吸附检测定时器
     this._live2DPositionLookups?.clear();
+    this._syncPositionPageHide?.();
     this._live2DPendingWheelSave = null;
     if (this._snapCheckTimer) {
         clearTimeout(this._snapCheckTimer);
@@ -4425,7 +4431,7 @@ Live2DManager.prototype.cleanupEventListeners = function () {
 
     // 清理页面卸载监听器（如果存在）
     if (this._unloadListener) {
-        window.removeEventListener('beforeunload', this._unloadListener);
+        window.removeEventListener('pagehide', this._unloadListener);
         this._unloadListener = null;
     }
 
@@ -4439,14 +4445,17 @@ Live2DManager.prototype.cleanupEventListeners = function () {
 Live2DManager.prototype.setupUnloadCleanup = function () {
     // 避免重复绑定
     if (this._unloadListener) {
-        window.removeEventListener('beforeunload', this._unloadListener);
+        window.removeEventListener('pagehide', this._unloadListener);
     }
 
-    this._unloadListener = () => {
+    this._unloadListener = event => {
+        if (event.persisted) return;
+        // 在清除滚轮和拖动状态前验证仍在查询显示器的落点。
+        this._onPositionPageHide?.(event);
         this.cleanupEventListeners();
     };
 
-    window.addEventListener('beforeunload', this._unloadListener);
+    window.addEventListener('pagehide', this._unloadListener);
 
     console.debug('[Live2D] 已设置页面卸载时的自动清理');
 };

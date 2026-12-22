@@ -1346,6 +1346,7 @@ class Live2DManager {
         };
         return {
             // 两个渲染进程可能同时读到相同计数器。序号相同时以已确认的保存为准。
+            id,
             superseded: () => read(savedKey) >= id,
             confirm: async () => {
                 if (read(savedKey) >= id) return;
@@ -1361,6 +1362,40 @@ class Live2DManager {
                 publish();
             }
         };
+    }
+
+    _syncPositionPageHide() {
+        if (!this._live2DPositionLookups?.size && !this._live2DPositionWrites?.size) {
+            if (this._onPositionPageHide) {
+                window.removeEventListener?.('pagehide', this._onPositionPageHide, true);
+                this._onPositionPageHide = null;
+            }
+            return;
+        }
+        if (this._onPositionPageHide) return;
+        this._onPositionPageHide = event => {
+            if (event.persisted) return; // 往返缓存恢复后继续处理原队列。
+            const lookups = this._live2DPositionLookups;
+            if (lookups?.size) {
+                // 退出时无法再等待显示器 IPC。把最新有效落点交给同一队列，不猜测显示器。
+                const pending = Array.from(lookups).reverse();
+                lookups.clear();
+                for (const snapshot of pending) {
+                    if (!snapshot.isCurrent() || !isValidModelPreferences(snapshot.scale, snapshot.position)) continue;
+                    void this.saveUserPreferences(snapshot.modelPath, snapshot.position, snapshot.scale,
+                        null, null, this.pixi_app?.renderer?.screen, undefined,
+                        { layoutWrite: snapshot.layoutWrite, autoSave: true });
+                    break;
+                }
+            }
+            for (const queue of this._live2DPositionWrites?.values() || []) {
+                if (queue.leaving) continue;
+                queue.leaving = true;
+                queue.flush?.();
+            }
+            this._syncPositionPageHide();
+        };
+        window.addEventListener('pagehide', this._onPositionPageHide, true);
     }
 
     // 保存用户偏好
@@ -1435,29 +1470,21 @@ class Live2DManager {
 
             // 同一模型的位置按顺序提交，防止较早的拖动写在手动保存之后。
             const writes = this._live2DPositionWrites ??= new Map();
-            if (!writes.size) {
-                // 离开页面时停止出队，只发送每个模型最后一笔尚未发出的布局。
-                this._onPositionPageHide = event => {
-                    if (event.persisted) return; // 往返缓存恢复后继续处理原队列。
-                    for (const queue of writes.values()) {
-                        if (queue.leaving) continue;
-                        queue.leaving = true;
-                        queue.flush?.();
+            const queue = writes.get(modelPath) || { tail: Promise.resolve(), latestId: 0 };
+            let exitWrite;
+            // 等待显示器的快照可能比已排队的手动保存更早，退出时按采集顺序选取。
+            if (layout.id > queue.latestId) {
+                queue.latestId = layout.id;
+                queue.flush = () => {
+                    if (!window.isViewerMode && !layout.superseded()) {
+                        exitWrite = post(undefined, true).then(readResult).catch(() => false);
                     }
                 };
-                window.addEventListener('pagehide', this._onPositionPageHide, true);
             }
-            const queue = writes.get(modelPath) || { tail: Promise.resolve() };
-            let exitWrite;
-            queue.flush = () => {
-                if (!window.isViewerMode && !layout.superseded()) {
-                    exitWrite = post(undefined, true).then(readResult).catch(() => false);
-                }
-            };
             let manualResponse;
             const send = async () => {
                 if (queue.leaving) return exitWrite ?? false;
-                if (queue.tail === write) queue.flush = null;
+                if (queue.latestId === layout.id) queue.flush = null;
                 if (window.isViewerMode || layout.superseded()) return false;
                 // 手动保存只让队列等待响应头，最多 5 秒。按钮仍等待原请求的实际结果。
                 if (!autoSave) {
@@ -1488,15 +1515,13 @@ class Live2DManager {
             });
             queue.tail = write;
             writes.set(modelPath, queue);
+            this._syncPositionPageHide();
             let result;
             try {
                 result = await write;
             } finally {
                 if (queue.tail === write) writes.delete(modelPath);
-                if (!writes.size) {
-                    window.removeEventListener?.('pagehide', this._onPositionPageHide, true);
-                    this._onPositionPageHide = null;
-                }
+                this._syncPositionPageHide();
             }
             return manualResponse ? await readResult(await manualResponse) : result;
         } catch (error) {

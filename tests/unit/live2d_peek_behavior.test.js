@@ -1543,10 +1543,12 @@ for (const kind of ['vrm', 'mmd']) {
         test(`manual ${kind} save only reads settings for its own preview (switch at ${stage})`, async () => {
             const model = kind === 'vrm' ? '/user_vrm/a.vrm' : '/user_mmd/a.pmx';
             const writes = [];
-            let save;
+            const messages = [];
+            let save, result;
             const change = () => {
                 if (stage !== 'programmatic') context.userModelSelectionGeneration++;
                 if (stage !== 'reselect') context.currentLive3dSubType = kind === 'vrm' ? 'mmd' : 'vrm';
+                if (stage === 'programmatic') context.document.getElementById = () => null;
             };
             const context = {
                 console: testConsole, URLSearchParams,
@@ -1568,8 +1570,12 @@ for (const kind of ['vrm', 'mmd']) {
                     if (writes.length === 1 && ['PUT', 'programmatic', 'reselect'].includes(stage)) change();
                     return { success: true };
                 } },
-                createModelSaveResult: (status, message) => ({ status, message }),
-                t: key => key, showStatus() {}, showModelManagerToast() {}, notifyModelManagerCardSaved() {},
+                createModelSaveResult(status, message, details) {
+                    result = { status, message, details };
+                    return result;
+                },
+                t: key => key, showStatus() {}, notifyModelManagerCardSaved() {},
+                showModelManagerToast(key, _, level) { messages.push([key, level]); },
                 clearPendingParameterEditorSaveState() {}, async offerCardFaceAfterModelSave() {}
             };
             installModelSaveHandler(context);
@@ -1577,6 +1583,16 @@ for (const kind of ['vrm', 'mmd']) {
             const expected = stage === 'role' ? [] : ['/api/characters/catgirl/l2d/original'];
             if (stage === 'never') expected.push('/api/characters/catgirl/original/' + (kind === 'vrm' ? 'lighting' : 'mmd_settings'));
             assert.deepEqual(writes, expected);
+            if (stage === 'role' || stage === 'never') {
+                assert.equal(messages.at(-1)[1], stage === 'role' ? 'error' : 'success');
+            } else {
+                assert.equal(result.status, 'partial');
+                assert.equal(result.details.modelSaved, true);
+                assert.equal(result.details.settingsSkipped, true);
+                assert.deepEqual(messages.at(-1), [
+                    kind === 'vrm' ? 'live2d.modelSavedLightingFailed' : 'live2d.modelSavedMmdSettingsFailed', 'warning'
+                ]);
+            }
             assert.equal(Boolean(context.window._savedModelSnapshot), stage === 'never');
         });
     }
@@ -1701,6 +1717,61 @@ for (const scenario of ['drag', 'reset', 'cancelled request', 'superseded', 'vie
         hide();
         if (scenario === 'cached') expected.push([900, false], [500, false]);
         assert.deepEqual(requests, expected);
+    });
+}
+
+for (const scenario of ['only lookup', 'queued', 'newer cancelled', 'reset', 'manual', 'new model',
+    'destroyed', 'viewer', 'new path', 'superseded', 'cached']) {
+    test(`pagehide checks pending display queries before saving the final layout: ${scenario}`, async () => {
+        const requests = [];
+        const events = new EventTarget();
+        let release;
+        const { manager, coreWindow, window } = createPositionSaveHarness(async (_, request) => {
+            const body = JSON.parse(request.body);
+            requests.push([body.position.x, Boolean(request.keepalive), body.viewport?.width, body.display?.screenX]);
+            if (body.position.x === 1556) await new Promise(resolve => { release = resolve; });
+            return { json: async () => ({ success: true }) };
+        });
+        coreWindow.addEventListener = events.addEventListener.bind(events);
+        coreWindow.removeEventListener = events.removeEventListener.bind(events);
+        const expected = [];
+        if (['queued', 'manual', 'reset'].includes(scenario)) {
+            await manager._savePositionAfterInteraction();
+            manager.currentModel.x = 900;
+            await manager._savePositionAfterInteraction();
+            expected.push([1556, false, 1000, undefined]);
+        }
+        const lookups = [];
+        window.electronScreen = { getCurrentDisplay: () => new Promise(resolve => lookups.push(resolve)) };
+        manager.currentModel.x = 720;
+        const waiting = [manager._savePositionAfterInteraction()];
+        let current = true;
+        manager.currentModel.x = 650;
+        waiting.push(manager._savePositionAfterInteraction({ isCurrentSettlement: () => current }));
+        await new Promise(resolve => setImmediate(resolve));
+        manager.currentModel.x = 300;
+        if (scenario === 'newer cancelled') current = false;
+        if (scenario === 'new model') manager.currentModel = createModel();
+        if (scenario === 'destroyed') manager.currentModel.destroyed = true;
+        if (scenario === 'viewer') coreWindow.isViewerMode = window.isViewerMode = true;
+        if (scenario === 'new path') manager._lastLoadedModelPath = 'another.model3.json';
+        if (scenario === 'reset') waiting.push(manager.resetModelPosition());
+        if (scenario === 'manual') waiting.push(manager.saveUserPreferences(manager._lastLoadedModelPath,
+            { x: 600, y: 400 }, manager.currentModel.scale));
+        if (scenario === 'superseded') await manager._beginLive2DLayoutWrite(manager._lastLoadedModelPath).confirm();
+        events.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: scenario === 'cached' }));
+        if (scenario === 'manual') expected.push([600, true, undefined, undefined]);
+        if (scenario === 'reset') expected.push([500, true, 1000, undefined]);
+        if (scenario === 'newer cancelled') expected.push([720, true, 1000, undefined]);
+        if (['only lookup', 'queued'].includes(scenario)) expected.push([650, true, 1000, undefined]);
+        assert.deepEqual(requests, expected);
+        for (const finish of lookups.reverse()) finish({ screenX: 1920, screenY: 0 });
+        release?.();
+        await Promise.all(waiting);
+        await new Promise(resolve => setImmediate(resolve));
+        if (scenario === 'cached') expected.push([650, false, 1000, 1920]);
+        assert.deepEqual(requests, expected);
+        assert.equal(manager._live2DPositionLookups.size, 0);
     });
 }
 

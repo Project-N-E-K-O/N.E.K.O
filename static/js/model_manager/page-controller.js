@@ -2081,6 +2081,11 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             
             // 3. 使用【专用模型接口】保存模型设置（包含光照和待机动作）
+            // 以提交时的预览为准，返回后控件可能已经切换或移除。
+            const ambient = document.getElementById('ambient-light-slider');
+            const main = document.getElementById('main-light-slider');
+            const saveLighting = savingModelType === 'live3d' && effectiveLive3dSubType === 'vrm' && Boolean(ambient && main);
+            const saveMmdSettings = savingModelType === 'live3d' && effectiveLive3dSubType === 'mmd';
             console.log('[Live2D Save] Sending request to server...');
             const modelResult = await RequestHelper.fetchJson(
                 `/api/characters/catgirl/l2d/${encodeURIComponent(characterName)}`,
@@ -2099,14 +2104,10 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
 
             let lightingResult = null;
-            const ambient = document.getElementById('ambient-light-slider');
-            const main = document.getElementById('main-light-slider');
 
             // 4. 如果是 VRM/Live3D 模式且当前子类型为 VRM，单独保存光照设置
             // PUT 返回时预览可能已切换，不能让旧请求保存新预览的设置。
-            const saveLive3dSettings = savingModelType === 'live3d' && isCurrentPreview();
-            const saveLighting = saveLive3dSettings && effectiveLive3dSubType !== 'mmd' && Boolean(ambient && main);
-            if (saveLighting) {
+            if (saveLighting && isCurrentPreview()) {
                 const fillSlider = document.getElementById('fill-light-slider');
                 const rimSlider = document.getElementById('rim-light-slider');
                 const topSlider = document.getElementById('top-light-slider');
@@ -2154,7 +2155,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             // 5. 如果是 MMD 模式，保存MMD专属设置
             let mmdSettingsResult = null;
-            if (saveLive3dSettings && effectiveLive3dSubType === 'mmd') {
+            if (saveMmdSettings && isCurrentPreview()) {
                 try {
                     if (_mmdSettingsLoadPromise) {
                         await _mmdSettingsLoadPromise;
@@ -2185,8 +2186,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                 ? modelName.split(/[\\/]/).pop().replace(/\.(vrm|pmx|pmd)$/i, '') 
                 : modelName;
             let saveMessage;
-            const lightingFailed = saveLighting && (!lightingResult || !lightingResult.success);
-            const mmdSettingsFailed = mmdSettingsResult && !mmdSettingsResult.success;
+            // 预览切换后跳过的附加设置也未保存，模型绑定成功只能算部分成功。
+            const lightingFailed = saveLighting && !lightingResult?.success;
+            const mmdSettingsFailed = saveMmdSettings && !mmdSettingsResult?.success;
 
             if (lightingFailed && mmdSettingsFailed) {
                 saveMessage = t('live2d.modelSavedLightingFailed', `已保存模型设置，光照和MMD设置保存失败`, { name: modelDisplayName });
@@ -2206,6 +2208,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 {
                     lightingFailed,
                     mmdSettingsFailed,
+                    settingsSkipped: (saveLighting && !lightingResult) || (saveMmdSettings && !mmdSettingsResult),
                     modelSaved: true,
                     lightingError: lightingResult && lightingResult.error,
                     mmdSettingsError: mmdSettingsResult && mmdSettingsResult.error,
