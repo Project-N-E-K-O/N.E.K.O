@@ -5602,6 +5602,74 @@ def test_numeric_public_archive_stage_can_commit_or_discard(tmp_path):
     assert not store._staged_archive_path(receipt["receipt_id"]).exists()
 
 
+def _stage_and_break(tmp_path, breaker):
+    """Stage a normal receipt and let the caller damage the staged copy the way a mixed-up stage would."""
+
+    store = NumericV2ArchiveStore(tmp_path)
+    session = SimpleNamespace(
+        story_package_id="story_commit_guard",
+        session_id="session_commit_guard",
+        revision=2,
+        catgirl_binding={
+            "character_id": "character_commit_guard",
+            "catgirl_name": "小葵",
+            "player_address": "哥哥",
+        },
+        opening_performance={"performance": "你来了。"},
+        opening_performed_at="2026-12-20T10:00:00+00:00",
+        performance_history=(),
+    )
+    receipt = store.create_or_get(session)
+    store.stage_public_archive(receipt=receipt, title="提交守卫", session=session, ending=None)
+    staged_path = store._staged_archive_path(receipt["receipt_id"])
+    staged = store._read(staged_path)
+    breaker(staged)
+    store._write(staged_path, staged)
+    return store, receipt, session, staged_path
+
+
+def test_commit_refuses_a_staged_copy_the_read_path_would_reject(tmp_path):
+    """A payload the listing/detail paths refuse must not consume the only cold copy as published."""
+
+    store, receipt, session, staged_path = _stage_and_break(tmp_path, lambda staged: staged.pop("schema"))
+
+    result = store.commit_staged_public_archive(receipt)
+
+    assert result.status == "not_pointed"
+    assert staged_path.is_file()
+    assert not store._public_archive_path(session.session_id).exists()
+
+
+def test_commit_refuses_a_staged_copy_from_another_character(tmp_path):
+    """The retry authorizes from the receipt, so a staged body of another character must not ship."""
+
+    def swap_character(staged):
+        staged["character_id"] = "character_someone_else"
+
+    store, receipt, session, staged_path = _stage_and_break(tmp_path, swap_character)
+
+    result = store.commit_staged_public_archive(receipt)
+
+    assert result.status == "not_pointed"
+    assert staged_path.is_file()
+    assert not store._public_archive_path(session.session_id).exists()
+
+
+def test_commit_refuses_a_staged_copy_from_another_performance(tmp_path):
+    """Same story and character, another opening clock: publishing would credit turns nobody performed."""
+
+    def swap_opening(staged):
+        staged["opening"]["performed_at"] = "2026-12-19T10:00:00+00:00"
+
+    store, receipt, session, staged_path = _stage_and_break(tmp_path, swap_opening)
+
+    result = store.commit_staged_public_archive(receipt)
+
+    assert result.status == "not_pointed"
+    assert staged_path.is_file()
+    assert not store._public_archive_path(session.session_id).exists()
+
+
 def test_public_archive_backfill_tolerates_a_retention_marker_failure(tmp_path, monkeypatch):
     """Retention cleanup runs after the archive is written, so its failure must not fail a restart backfill."""
 

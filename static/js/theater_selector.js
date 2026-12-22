@@ -667,7 +667,10 @@
         castOptionsEpoch += 1;
         castSaveInFlight = false;
         var failed = false;
-        var failureText = '';
+        // 失败提示按核对结果选键：翻译已加载时 t() 会忽略 fallback，
+        // 只用失败键会把「已重新读取服务端设置」说成「保存失败」。
+        var failureKey = 'theater.castOptionsSaveFailed';
+        var failureFallback = '登台角色设置保存失败，请重试。';
         var bindingRestored = (submittedEnabled ? submittedCharacterId : '') !== (previousEnabled ? previousCharacterId : '');
         try {
             if (outcome === 'uncertain') {
@@ -696,7 +699,8 @@
                     failed = state.castEnabled !== submittedEnabled
                         || String(state.castCharacterId || '') !== submittedCharacterId;
                     if (failed && verified === 'reloaded') {
-                        failureText = t('theater.castSaveOutcomeReset', '登台角色设置未确认，已重新读取服务端设置。');
+                        failureKey = 'theater.castSaveOutcomeReset';
+                        failureFallback = '登台角色设置未确认，已重新读取服务端设置。';
                     }
                 } finally {
                     if (castSaveVerification === pendingVerification) castSaveVerification = null;
@@ -750,11 +754,7 @@
         } finally {
             castCharacterReloadDeferred = false;
             // 重载会清空反馈，失败提示必须在重载之后才显示，否则用户只看得到选择回退。
-            if (failed) setFeedback(
-                'theater.castOptionsSaveFailed',
-                failureText || '登台角色设置保存失败，请重试。',
-                true
-            );
+            if (failed) setFeedback(failureKey, failureFallback, true);
             setBusy(false);
         }
     }

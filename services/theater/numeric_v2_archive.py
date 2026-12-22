@@ -355,6 +355,31 @@ class NumericV2ArchiveStore:
         stored = str(opening.get("performed_at") or "").strip() if isinstance(opening, Mapping) else ""
         return not expected or not stored or stored == expected
 
+    @classmethod
+    def _receipt_matches_staged(
+        cls,
+        receipt: Mapping[str, Any],
+        staged: Mapping[str, Any],
+    ) -> bool:
+        """Whether a staged copy still belongs to the receipt that authorizes publishing it.
+
+        The retry path decides from the receipt whether publishing is allowed at all, while the
+        commit writes the staged body. If the two were swapped or edited independently, the body of
+        another character or performance would be published under this confirmation. Fields the
+        receipt never recorded (pre-upgrade receipts) stay permissive, exactly like the scans.
+        """
+
+        story = str(receipt.get("story_id") or "").strip()
+        if story and story != str(staged.get("story_id") or "").strip():
+            return False
+        if not cls._matches_character(
+            staged,
+            str(receipt.get("character_id") or ""),
+            str(receipt.get("catgirl_name") or ""),
+        ):
+            return False
+        return cls._same_performance(staged, str(receipt.get("opening_performed_at") or ""))
+
     @staticmethod
     def _read(path: Path) -> dict[str, Any] | None:
         try:
@@ -1322,6 +1347,17 @@ class NumericV2ArchiveStore:
         session_id = str(receipt.get("session_id") or "")
         if str(archive.get("session_id") or "") != session_id:
             raise NumericV2ArchiveError("numeric_end_receipt_mismatch")
+        if not self._valid_public_archive_payload(archive):
+            # The listing and detail paths refuse a payload without schema, story, session and owner,
+            # so publishing it would hand the player an archive no read path accepts while the only
+            # cold copy is consumed. Keep the staged copy and the receipt untouched so the retry can
+            # still run once the stage is repaired.
+            return _CommitResult(0, status="not_pointed")
+        if not self._receipt_matches_staged(receipt, archive):
+            # Publishing is authorized by the receipt but the body comes from the staged copy. A
+            # copy of another story, character or performance would be written under this
+            # confirmation and reported as saved; keep both sides as they are instead.
+            return _CommitResult(0, status="not_pointed")
         staged_opening = archive.get("opening")
         staged_opening_performed_at = (
             str(staged_opening.get("performed_at") or "") if isinstance(staged_opening, Mapping) else ""
