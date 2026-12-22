@@ -60,6 +60,10 @@
     {"lang": "zh", "say": "QQ公司群", "expect": null},
     {"lang": "zh", "say": "discord 公告", "expect": null},
     {"lang": "ja", "say": "Discordのグループチャット", "expect": "raid"},
+    {"lang": "ja", "say": "さくらの個別チャット", "expect": null},
+    {"lang": "ja", "say": "ひまわりのグループ", "expect": null},
+    {"lang": "ja", "say": "みんなのグループ", "expect": null},
+    {"lang": "ja", "say": "telegramのDM", "expect": "alex"},
     {"lang": "en", "say": "the telegram chat", "expect": "alex"}
   ]
 }

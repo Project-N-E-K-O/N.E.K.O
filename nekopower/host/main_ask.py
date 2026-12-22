@@ -220,6 +220,49 @@ def description_tokens(description: str, platforms: set[str]) -> frozenset[str]:
     return frozenset(content_tokens(description)) | cue_tokens(description, platforms)
 
 
+def _kana_words(text: str) -> frozenset[str]:
+    """Return the words of a text written in hiragana alone that are more than function words.
+
+    ``content_tokens`` drops every pair of hiragana as a particle, and with it
+    a name written so. A run of hiragana is dropped here only when all of it
+    is a known function word, with at most a particle on either side. Of any
+    other, the particles and forms of address at its end are taken off, but
+    never down to one character: there are names that look like particles.
+    What is taken for a name by mistake costs a list of candidates.
+    """
+    from config.prompts.prompts_task_tools import (
+        ASK_ROUTE_KANA_DEMONSTRATIVES,
+        ASK_ROUTE_KANA_ENDINGS,
+        ASK_ROUTE_KANA_PARTICLES,
+        ASK_ROUTE_KANA_TITLES,
+        ASK_ROUTE_KANA_WORDS,
+    )
+    from nekopower.host.selection import token_set
+
+    def says_nothing(run: str) -> bool:
+        # A demonstrative goes before a noun, so with a particle after it it is no demonstrative.
+        return (
+            run in ASK_ROUTE_KANA_ENDINGS
+            or run in ASK_ROUTE_KANA_DEMONSTRATIVES
+            or run in ASK_ROUTE_KANA_WORDS
+            or (run[-1] in ASK_ROUTE_KANA_PARTICLES and run[:-1] in ASK_ROUTE_KANA_WORDS)
+        )
+
+    after = (*ASK_ROUTE_KANA_ENDINGS, *ASK_ROUTE_KANA_TITLES, *ASK_ROUTE_KANA_PARTICLES)
+    words: set[str] = set()
+    for match in re.finditer("[ぁ-ゖー]{2,}", text):
+        run = match.group()
+        attached = match.start() > 0 and not text[match.start() - 1].isspace()
+        if says_nothing(run) or (attached and run[0] in ASK_ROUTE_KANA_PARTICLES and says_nothing(run[1:])):
+            continue
+        if attached and run[0] == "の" and len(run) > 2:
+            run = run[1:]
+        while tail := next((item for item in after if run.endswith(item) and len(run) - len(item) >= 2), ""):
+            run = run[: -len(tail)]
+        words |= token_set(run)
+    return frozenset(words)
+
+
 def own_words(description: str, platforms: set[str]) -> frozenset[str]:
     """Return the words of a description that say more than which kind of session, or which platform.
 
@@ -227,7 +270,8 @@ def own_words(description: str, platforms: set[str]) -> frozenset[str]:
     conversation (``ASK_ROUTE_NEUTRAL_WORDS``): a person's or a group's name,
     a subject. Taken out of the text and not of its tokens, so that no piece
     of such a word is left over (Japanese "group" is several pairs of
-    characters), and a word with an ending goes with its ending.
+    characters), and a word with an ending goes with its ending. A name in
+    hiragana counts too (``_kana_words``).
     """
     from config.prompts.prompts_task_tools import (
         ASK_ROUTE_CUES,
@@ -261,7 +305,10 @@ def own_words(description: str, platforms: set[str]) -> frozenset[str]:
                     while end < len(description) and same(description[end]):
                         end += 1
             gone[start:end] = [True] * (end - start)
-    return content_tokens("".join(" " if out else char for char, out in zip(description, gone, strict=True)))
+    left = "".join(" " if out else char for char, out in zip(description, gone, strict=True))
+    # Marked and not blank there: what follows a word taken out is still attached to it.
+    marked = "".join("|" if out else char for char, out in zip(description, gone, strict=True))
+    return content_tokens(left) | _kana_words(marked)
 
 
 def candidate_tokens(candidate: Candidate) -> frozenset[str]:
@@ -305,6 +352,7 @@ def rank(description: str, candidates: list[Candidate]) -> list[Ranked]:
     words = description_tokens(description, platforms)
     required = cue_tokens(description, platforms)
     own = own_words(description, platforms)
+    words |= own  # a name in hiragana is no content token
     # A character's name is in what is known of all her sessions: "YUI's chat with Bob" is
     # not matched by YUI alone. Where it is all the description says, it does tell them apart.
     own = own - token_set("\n".join(candidate.session.lanlan_name for candidate in candidates)) or own

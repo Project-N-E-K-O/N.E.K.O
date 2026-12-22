@@ -1831,7 +1831,11 @@ class SessionsMixin:
             checks: tuple[tuple[str, tuple[Any, ...]], ...] = (
                 ("SELECT 1 FROM commissions WHERE session_id = ? LIMIT 1", (session.id,)),
                 ("SELECT 1 FROM sessions WHERE parent_id = ? OR forked_from = ? LIMIT 1", (session.id, session.id)),
-                ("SELECT 1 FROM messages WHERE from_session = ? OR to_session = ? LIMIT 1", (session.id, session.id)),
+                (
+                    # Not the count of a question the main dialogue asked it (``main_ask``): nothing was sent to it.
+                    "SELECT 1 FROM messages WHERE (from_session = ? OR to_session = ?) AND kind != 'main_ask' LIMIT 1",
+                    (session.id, session.id),
+                ),
                 ("SELECT 1 FROM wake_requests WHERE session_id = ? LIMIT 1", (session.id,)),
                 ("SELECT 1 FROM worktrees WHERE session_id = ? LIMIT 1", (session.id,)),
                 ("SELECT 1 FROM cron_jobs WHERE session_id = ? LIMIT 1", (session.id,)),

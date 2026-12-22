@@ -421,11 +421,11 @@ ASK_TOOL_SESSION_KINDS = {
 # may describe a session in.
 ASK_ROUTE_CUES = {
     'group': (
-        '群', 'グループ', '그룹', '단톡', '단체', r'\bgroups?\b', r'групп', r'\bgrupos?\b', r'\bgrupal\b', r'\bgroupchats?\b', r'\bguild\b',
+        '群', 'グループ', '그룹', '단톡', '단체', r'(?<![a-z0-9])groups?(?![a-z0-9])', r'групп', r'\bgrupos?\b', r'\bgrupal\b', r'\bgroupchats?\b', r'\bguild\b',
         r'\bchannel\b', '频道', '頻道',
     ),
     'dm': (
-        '私聊', '私信', '私訊', '私人', '個別', '個チャ', 'ダイレクト', '개인', '갠톡', r'\bdms?\b', r'\bprivate\b',
+        '私聊', '私信', '私訊', '私人', '個別', '個チャ', 'ダイレクト', '개인', '갠톡', r'(?<![a-z0-9])dms?(?![a-z0-9])', r'\bprivate\b',
         r'\bdirect\b', r'личн', r'\bличк', r'\bprivad[oa]s?\b', r'\bdirect[oa]\b', r'\bdiret[oa]\b',
     ),
     'task': (
@@ -448,6 +448,22 @@ ASK_ROUTE_NEUTRAL_WORDS = (
     r'\bнаш', r'\bт(?:а|от|ой|ом|у)\b', r'\bпоследн',
     r'\bnuestr[oa]s?\b', r'\bnoss[oa]s?\b', r'\b[úu]ltim[oa]s?\b', r'\blá\b', r'\ballí\b',
 )
+
+# Function words in Japanese hiragana, for telling a name written in hiragana from them in a
+# description (nekopower/host/main_ask.py:_kana_words). One missing here costs a list of
+# candidates, never a wrong session; one that is also a name would lose that name.
+ASK_ROUTE_KANA_DEMONSTRATIVES = ('あの', 'その', 'この', 'どの')
+ASK_ROUTE_KANA_WORDS = (
+    'うち', 'わたし', 'いま', 'いつも', 'やつ', 'ほう', 'ところ',
+    'やってる', 'やっている', 'いまやってる', 'いまやっている', 'してる', 'している', 'してた', 'していた',
+)
+# Only at the end of a run, or as the whole of it.
+ASK_ROUTE_KANA_ENDINGS = (
+    'について', 'から', 'まで', 'での', 'との', 'への', 'には', 'では', 'とは', 'にも', 'でも',
+    'のは', 'のが', 'のを', 'のに', 'ので', 'のも',
+)
+ASK_ROUTE_KANA_PARTICLES = ('の', 'と', 'は', 'が', 'を', 'に', 'で', 'へ', 'も')
+ASK_ROUTE_KANA_TITLES = ('さん', 'ちゃん', 'くん', 'さま')
 
 # Other names of chat platforms users call them by, by the platform's own key. Plain Latin
 # ones are matched as whole words (nekopower/host/main_ask.py:_platform_patterns).

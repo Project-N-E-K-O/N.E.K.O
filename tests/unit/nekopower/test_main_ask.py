@@ -9,6 +9,7 @@ runs the real read-only copy against a fake model.
 
 from __future__ import annotations
 
+import time
 import asyncio
 import re
 from pathlib import Path
@@ -1039,10 +1040,65 @@ async def test_the_only_group_on_a_platform_is_asked_however_it_is_put(host, mon
         ("la sesión de la tarea", set()),
         ("the private chat with Bob", {"bob"}),
         ("回收站群", {"回收", "收站"}),
+        ("telegramのDM", set()),
+        # Names in hiragana, also those that begin or end like a particle.
+        ("さくらちゃんとの個別チャット", {"さく", "くら"}),
+        ("はなのグループ", {"はな"}),
+        ("QQのはなさんのDM", {"はな"}),
+        ("telegramのもも", {"もも"}),
+        ("telegram はるか", {"はる", "るか"}),
+        ("のあのグループ", {"のあ"}),
+        ("にこのグループ", {"にこ"}),
+        ("このみの個別チャット", {"この", "のみ"}),
+        ("このはグループ", {"この"}),
+        ("QQのあのグループ", set()),
+        ("ももとのDM", {"もも"}),
+        ("あのグループ", set()),
+        ("さっきのグループ", set()),
+        ("いまやってるタスク", set()),
+        ("QQのグループのやつ", set()),
     ],
 )
 def test_the_own_words_of_a_description_are_those_past_kinds_and_platforms(description, own):
     assert main_ask.own_words(description, {"discord", "qq", "telegram"}) == own
+
+
+@pytest.mark.parametrize(
+    ("description", "asked"),
+    [
+        ("さくらの個別チャット", True), ("さくらさんのDM", True),
+        ("ひまわりの個別チャット", False), ("はなの個別チャット", False), ("もものDM", False),
+        ("telegramのもも", False), ("DMのもと", False), ("にこの個別チャット", False), ("このはとのDM", False),
+    ],
+)
+async def test_a_name_in_hiragana_is_a_name(host, monkeypatch, description, asked):
+    copy = _stand_in(host, monkeypatch)
+    sakura = await _chat(host, platform="telegram", chat_type="dm", chat_id="u-1", shown_as="さくら")
+    await _chat(host, platform="telegram", chat_type="dm", chat_id="u-2", shown_as="Alex")
+
+    answer = await host.ask_task_agent(description, "?", lang="ja")
+
+    assert answer.status == (main_ask.ANSWERED if asked else main_ask.CANDIDATES), answer
+    assert [call["session_id"] for call in copy.calls] == ([sakura.id] if asked else [])
+
+
+@pytest.mark.parametrize(
+    ("description", "other"),
+    [("このみの個別チャット", "みのり"), ("そのかの個別チャット", "かのん"), ("このはの個別チャット", "はのん")],
+)
+async def test_what_is_left_of_a_name_in_hiragana_is_not_taken_for_another(host, monkeypatch, description, other):
+    copy = _stand_in(host, monkeypatch)
+    await _chat(host, platform="telegram", chat_type="dm", chat_id="u-1", shown_as=other)
+
+    answer = await host.ask_task_agent(description, "?", lang="ja")
+
+    assert answer.status == main_ask.CANDIDATES and copy.calls == []
+
+
+def test_a_long_run_of_particles_takes_no_time():
+    started = time.monotonic()
+    main_ask.own_words("ので" * 400 + "ぱ", {"qq"})
+    assert time.monotonic() - started < 2.0
 
 
 async def test_the_answer_says_which_chat_was_asked_inside_the_frame(host, monkeypatch):

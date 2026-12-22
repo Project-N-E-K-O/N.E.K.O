@@ -341,6 +341,17 @@ async def test_discard_unbriefed_session_guards_non_adhoc_and_referenced_session
         assert await ledger.discard_unbriefed_session(with_commission.id) is False
         assert await ledger.get_session(with_commission.id) is not None
 
+        # A question the main dialogue asked it (counted, then given back) sent it nothing: removed.
+        asked = await ledger.create_session(
+            name="Asked adhoc", lanlan_name="Lan", kind="line", project="Shop", workdir=str(tmp_path), adhoc=1
+        )
+        message_id, _refusal, _wait = await ledger.main_ask_record_and_check(
+            to_session=asked.id, question="?", max_per_hour=40
+        )
+        await ledger.void_main_ask(message_id, "failed")
+        assert await ledger.discard_unbriefed_session(asked.id) is True
+        assert await ledger.get_session(asked.id) is None
+
         # Ad-hoc member with a pending message attached is NOT removed.
         with_message = await ledger.create_session(
             name="Messaged adhoc", lanlan_name="Lan", kind="line", project="Shop", workdir=str(tmp_path), adhoc=1
