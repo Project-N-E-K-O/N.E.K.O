@@ -169,10 +169,17 @@ class Hub:
         """Begin with the ledger as it is now: what was written before is read, never told."""
         if self._task is not None:
             return
-        self._last = self._forgotten = await self._ledger.run(
-            lambda conn: int(conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0])
-        )
+        # Heard from before where the ledger ends is read: a row written in between is not missed
+        # (with nobody connected yet it leaves it behind, and the first to connect reads where rows end).
         self._unsubscribe = self._ledger.subscribe_rows(self._rows_written)
+        try:
+            self._last = self._forgotten = await self._ledger.run(
+                lambda conn: int(conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0])
+            )
+        except BaseException:
+            self._unsubscribe()
+            self._unsubscribe = None
+            raise
         self._task = asyncio.ensure_future(self._run())
 
     async def close(self) -> None:

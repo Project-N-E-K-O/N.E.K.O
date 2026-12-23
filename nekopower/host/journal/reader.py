@@ -109,14 +109,19 @@ def _marks(conn: sqlite3.Connection, session_id: str) -> list[_Mark]:
     ]
 
 
-def _rows(conn: sqlite3.Connection, commission_ids: list[str]) -> dict[str, list[Row]]:
+def _last_row(conn: sqlite3.Connection) -> int:
+    return int(conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0])
+
+
+def _rows(conn: sqlite3.Connection, commission_ids: list[str], upto: int) -> dict[str, list[Row]]:
     found: dict[str, list[Row]] = {cid: [] for cid in commission_ids}
     for start in range(0, len(commission_ids), 400):
         some = commission_ids[start : start + 400]
         marks = ", ".join("?" for _ in some)
         for row in conn.execute(
-            f"SELECT rowid, commission_id, seq, ts, type, payload FROM events WHERE commission_id IN ({marks}) ORDER BY rowid",
-            some,
+            f"SELECT rowid, commission_id, seq, ts, type, payload FROM events WHERE commission_id IN ({marks}) "
+            "AND rowid <= ? ORDER BY rowid",
+            (*some, upto),
         ):
             found[str(row["commission_id"])].append(
                 Row(int(row["rowid"]), int(row["seq"]), float(row["ts"]), str(row["type"]), _parsed(row["payload"]))
@@ -124,16 +129,17 @@ def _rows(conn: sqlite3.Connection, commission_ids: list[str]) -> dict[str, list
     return found
 
 
-def _children(conn: sqlite3.Connection, parent_ids: list[str]) -> dict[str, Child]:
+def _children(conn: sqlite3.Connection, parent_ids: list[str], upto: int) -> dict[str, Child]:
     found: dict[str, Child] = {}
     for start in range(0, len(parent_ids), 400):
         some = parent_ids[start : start + 400]
         marks = ", ".join("?" for _ in some)
         for row in conn.execute(
             "SELECT k.id, k.status, k.session_id, k.runtime, s.name, s.preset, s.runtime AS opened_in, "
-            "(SELECT COALESCE(MAX(e.rowid), 0) FROM events e WHERE e.commission_id = k.id AND e.type = 'status') AS rev "
+            "(SELECT COALESCE(MAX(e.rowid), 0) FROM events e WHERE e.commission_id = k.id AND e.type = 'status' "
+            "AND e.rowid <= ?) AS rev "
             f"FROM commissions k LEFT JOIN sessions s ON s.id = k.session_id WHERE k.parent_id IN ({marks})",
-            some,
+            (upto, *some),
         ):
             found[str(row["id"])] = Child(
                 commission_id=str(row["id"]),
@@ -197,14 +203,20 @@ class Journal:
 
     async def _commissions(self, session_id: str) -> tuple[list[_Mark], dict[str, Normalized], list[dict[str, Any]]]:
         """The commissions of a session with what each comes to, and the entries of the session itself."""
-        marks, between = await self._ledger.run(lambda conn: (_marks(conn, session_id), _between(conn, session_id)))
-        return marks, await self._ensure(marks), between
+        marks, between, upto = await self._ledger.run(
+            lambda conn: (_marks(conn, session_id), _between(conn, session_id), _last_row(conn))
+        )
+        return marks, await self._ensure(marks, upto), between
 
-    async def _ensure(self, marks: list[_Mark]) -> dict[str, Normalized]:
+    async def _ensure(self, marks: list[_Mark], upto: int) -> dict[str, Normalized]:
         """What each of these commissions comes to: as kept, or read and made anew where something newer is on record.
 
         What is kept bounds what is kept, never what is answered: what was kept is
-        taken before anything made now takes its place.
+        taken before anything made now takes its place. ``upto`` is the last row there
+        was when ``marks`` were read: what is read anew goes no further, so that all of
+        the answer is as of one moment (one kept is as of then; a row written since to
+        one kept, and one to one read anew, would leave the first older than the second
+        and never told).
         """
         made: dict[str, Normalized] = {}
         for mark in marks:
@@ -215,7 +227,7 @@ class Journal:
         if stale:
             ids = [mark.facts.id for mark in stale]
             rows, children, standing = await self._ledger.run(
-                lambda conn: (_rows(conn, ids), _children(conn, ids), _statuses(conn, ids))
+                lambda conn: (_rows(conn, ids, upto), _children(conn, ids, upto), _statuses(conn, ids))
             )
             # How each stands as of the rows read with it, not as of a moment before.
             stale = [
@@ -377,11 +389,12 @@ class Journal:
         return found
 
     async def _standing(self, session_id: str) -> dict[str, Any]:
-        def read(conn: sqlite3.Connection) -> tuple[int, list[_Mark], list[dict[str, Any]]]:
+        def read(conn: sqlite3.Connection) -> tuple[int, list[_Mark], list[dict[str, Any]], int]:
             row = conn.execute("SELECT read_cursor FROM sessions WHERE id = ?", (session_id,)).fetchone()
-            return (int(row["read_cursor"] or 0) if row is not None else 0), _marks(conn, session_id), _between(conn, session_id)
+            read_cursor = int(row["read_cursor"] or 0) if row is not None else 0
+            return read_cursor, _marks(conn, session_id), _between(conn, session_id), _last_row(conn)
 
-        read_cursor, marks, between = await self._ledger.run(read)
+        read_cursor, marks, between, upto = await self._ledger.run(read)
         # The newest first; one is made only as far as it can change the answer.
         marks.sort(key=lambda mark: max(mark.key), reverse=True)
         cursor = max([entry["rev"] for entry in between] + [0])
@@ -393,7 +406,7 @@ class Journal:
             # Nothing of one no newer than all of this can change the answer (a reply is as new as its rows).
             if newest <= cursor and newest <= read_cursor and latest is not None and newest <= said_at:
                 break
-            made = (await self._ensure([mark]))[mark.facts.id]
+            made = (await self._ensure([mark], upto))[mark.facts.id]
             cursor = max(cursor, made.rev)
             for turn in (entry for entry in made.entries if entry["type"] == "turn" and entry["end"] is not None):
                 if turn["end"] in ("done", "failed", "blocked") and turn["rev"] > read_cursor:

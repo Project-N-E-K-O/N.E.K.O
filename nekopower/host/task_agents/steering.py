@@ -48,7 +48,6 @@ from .types import (
     _Unsaid,
     _Found,
     _NonHumanNote,
-    answer_words,
     build_answers,
 )
 
@@ -904,8 +903,10 @@ class SteeringMixin:
                 if replied_in_chat:
                     built["replied_in_chat"] = True
                 resumed_text = render_answers(built)
-                # What the user said, for the journal: the text is what its runtime is given.
-                noted["said"] = answer_words({"text": text, "selected": selected}) if selected else text
+                # What the user said, for the journal (the text is what its runtime is given): what was
+                # picked as the options read (a page may hand back an option's value), then the words.
+                picked = [label for answer in built["answers"] for label in answer["selected"]] if selected else []
+                noted["said"] = "; ".join([*picked, *([text.strip()] if text.strip() else [])])
             await self._ledger.append_event(commission_id, "answered", {"text": resumed_text, "resumed": True, **noted})
             return await self._take_up_again(commission_id, resumed_text, same_round=True)
         finally:

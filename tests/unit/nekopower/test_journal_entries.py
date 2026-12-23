@@ -222,6 +222,30 @@ def test_a_commission_that_ended_before_it_got_to_work_has_a_turn_with_what_it_w
     assert (first["end"], first["reason"]) == ("failed", "the task agent could not be started: cannot start")
     assert (second["end"], second["code"]) == ("blocked", "runtime_not_installed")
     assert [(entry["text"], entry["turn"]) for entry in _by_type(again, "brief")] == [("sort the list", first["id"]), ("try again please", second["id"])]
+    # Taken up again with more said, and ending again before it got to work (the host shut down): a turn of its own.
+    ended_again = normalize(
+        _facts(source="console", dispatch_text="sort the list", status="cancelled"),
+        [*failed, *_rows(
+            ("told", {"text": "once more"}),
+            ("status", {"from": "failed", "to": "queued"}),
+            ("status", {"from": "queued", "to": "cancelled", "reason": "the host was shut down"}),
+            start=200,
+        )],
+    )
+    first, second = _by_type(ended_again, "turn")
+    assert (first["end"], second["end"]) == ("failed", "stopped")
+    assert [(entry["text"], entry["turn"]) for entry in _by_type(ended_again, "brief")] == [("sort the list", first["id"]), ("once more", second["id"])]
+    # Done, said more to and stopped while it waited for its next run: as it was, the turn it had is not touched.
+    waited = normalize(
+        _facts(status="cancelled"),
+        _rows(
+            ("turn_start", {}),
+            ("ended", {"reason": "completed"}),
+            ("status", {"from": "working", "to": "waiting_user"}),
+            ("status", {"from": "waiting_user", "to": "cancelled"}),
+        ),
+    )
+    assert [turn["end"] for turn in _by_type(waited, "turn")] == ["done"]
     # Done without a turn of its own (handled elsewhere): as it was, nothing made up for it.
     assert not _by_type(normalize(_facts(status="done"), _rows(("created", {}), ("status", {"from": "queued", "to": "done"}))), "turn")
 

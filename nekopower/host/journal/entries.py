@@ -222,6 +222,9 @@ class _Builder:
         # The turn of a commission that ended before it got to work, while it is its latest: what is
         # written of that after (why it could not start, that its run is over) is of this one.
         self.unstarted: dict[str, Any] | None = None
+        # Taken up again after it ended, with no turn since: ending again before it gets to work is
+        # a turn of its own.
+        self.reopened = False
 
     # -- making entries --------------------------------------------------
 
@@ -271,6 +274,7 @@ class _Builder:
         self.turn = turn
         self.reply = None
         self.unstarted = None
+        self.reopened = False
         return turn
 
     def _close_turn(self, row: Row, end: str, reason: str | None, code: str | None = None) -> None:
@@ -438,6 +442,8 @@ class _Builder:
             self.ending = None
             # Taken up again: what is written of it from here on is of another start.
             self.unstarted = None
+            if payload.get("from") in _ENDED:
+                self.reopened = True
             return
         reason = str(payload.get("reason") or "") if became in ("failed", "blocked") else None
         if self.turn is not None:
@@ -445,7 +451,7 @@ class _Builder:
             self.ending = (row, _END_OF_STATUS[became], reason)
             return
         last = self.last_turn
-        if last is None and became != "done":
+        if (last is None or self.reopened) and became != "done":
             # It ended before it got to work (could not be started, stopped while it waited, no room):
             # what it was given and how it ended are a turn all the same.
             self._turn_ended_at_once(row, _END_OF_STATUS[became], reason)

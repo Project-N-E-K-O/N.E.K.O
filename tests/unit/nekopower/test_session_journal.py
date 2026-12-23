@@ -756,8 +756,9 @@ async def test_an_answer_to_a_question_whose_session_closed_meanwhile_is_shown_a
         return True
 
     monkeypatch.setattr(host.task_agents, "_take_up_again", taken_up)
-    questions = [{"id": "a", "question": "Which colour?", "options": [{"label": "Blue"}, {"label": "Red"}]}]
-    for picked, typed, shown in (({"a": ["Blue"]}, "", "Blue"), (None, "blue please", "blue please")):
+    questions = [{"id": "a", "question": "Which colour?", "options": [{"label": "Blue", "value": "b1"}, {"label": "Red", "value": "r1"}]}]
+    # Picked on a page (which hands back the option's value, by where the question stands), or typed.
+    for picked, typed, shown in (({"0": ["b1"]}, "", "Blue"), (None, "blue please", "blue please")):
         commission, _created = await host.ledger.create(
             lanlan_name="Lan", title="paint", dispatch_text="paint", source="console", session_id=sid, lang="en"
         )
@@ -770,7 +771,7 @@ async def test_an_answer_to_a_question_whose_session_closed_meanwhile_is_shown_a
         )
         # Its runtime is given what it reads answers as, as before.
         (row,) = [event.payload for event in await host.ledger.events(commission.id) if event.type == "answered"]
-        assert row["text"] == taken[-1] and row["text"] != shown
+        assert row["text"] == taken[-1] and row["text"] != shown and "Blue" in taken[-1]
         entries = (await host.journal.page(sid, before=None, limit=50))["entries"]
         (asked,) = [entry for entry in entries if entry["type"] == "ask" and entry["commission"] == commission.id]
         assert asked["answer"] == shown
@@ -824,6 +825,73 @@ async def test_where_a_session_is_kept_is_asked_again_after_it_could_not_be_told
     held = SimpleNamespace(session_id=sid)
     assert await manager._journal_dir(held) is None
     assert await manager._journal_dir(held) == manager.session_dir_of(await get_session(sid))
+
+
+async def test_what_is_written_while_a_journal_is_read_is_in_that_answer_or_the_next_and_never_lost(hosts, tmp_path, monkeypatch):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    kept, read_anew = [
+        (await host.ledger.create(lanlan_name="Lan", title=title, dispatch_text=title, source="console", session_id=sid))[0]
+        for title in ("kept", "read anew")
+    ]
+    for item in (kept, read_anew):
+        await host.ledger.append_event(item.id, "told", {"text": f"{item.title}: first"})
+    seen = max(entry["rev"] for entry in (await host.journal.changes(sid, since=0, limit=100))["entries"])
+    # One of them has something new: it is read anew, the other is as it was kept.
+    await host.ledger.append_event(read_anew.id, "told", {"text": "read anew: second"})
+    ensure = host.journal._ensure
+
+    async def written_meanwhile(marks: Any, *args: Any) -> Any:
+        # Between what is on record being looked at and what is new being read: one row to each.
+        await host.ledger.append_event(kept.id, "told", {"text": "kept: meanwhile"})
+        await host.ledger.append_event(read_anew.id, "told", {"text": "read anew: meanwhile"})
+        monkeypatch.setattr(host.journal, "_ensure", ensure)
+        return await ensure(marks, *args)
+
+    monkeypatch.setattr(host.journal, "_ensure", written_meanwhile)
+    told: list[str] = []
+    for _ in range(3):
+        answer = (await host.journal.changes(sid, since=seen, limit=100))["entries"]
+        told.extend(entry["text"] for entry in answer if entry["type"] == "brief")
+        seen = max([seen, *(entry["rev"] for entry in answer)])
+    assert {"read anew: second", "kept: meanwhile", "read anew: meanwhile"} <= set(told)
+
+
+async def test_a_row_written_as_the_hub_starts_is_told_to_one_that_read_up_to_before_it(hosts, tmp_path, monkeypatch):
+    from nekopower.host.journal import listing, stream
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    commission, _created = await host.ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="console", session_id=sid)
+    run = host.ledger.run
+    written: list[int] = []
+    once: list[bool] = []
+
+    async def then_a_row(work: Any) -> Any:
+        found = await run(work)
+        if not once:
+            once.append(True)
+            # Right after where the ledger ends was read, as it starts.
+            await host.ledger.append_event(commission.id, "told", {"text": "said as it started"})
+            written.append(await run(lambda conn: int(conn.execute("SELECT MAX(rowid) FROM events").fetchone()[0])))
+        return found
+
+    hub = stream.Hub(host.ledger, host.journal, lambda ids: listing.rows(host, ids), host._question_of)
+    monkeypatch.setattr(host.ledger, "run", then_a_row)
+    await hub.start()
+    monkeypatch.setattr(host.ledger, "run", run)
+    try:
+        # A page that read up to before that row.
+        listener = await hub.connect([sid], written[0] - 1)
+        await asyncio.sleep(stream.GATHER_SECONDS * 3)
+        told = []
+        while not listener.queue.empty():
+            told.append(listener.queue.get_nowait())
+        assert any(note.event == "gap" for note in told) or any(
+            note.event == "item" and note.data["entry"]["commission"] == commission.id for note in told
+        )
+    finally:
+        await hub.close()
 
 
 async def test_the_list_of_those_put_away_goes_on_past_a_page_of_messengers(hosts, tmp_path, monkeypatch):
