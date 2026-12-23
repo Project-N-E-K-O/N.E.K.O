@@ -883,7 +883,9 @@ class UserStickerStore:
             if description is not None:
                 norm_desc = normalize_sticker_description(description)
                 rec["description"] = norm_desc or rec["label"]
-            rec["updatedAt"] = int(time.time() * 1000)
+            # Clients compare PATCH and catalog responses that may arrive out of
+            # order. Keep edits to this sticker ordered even within one millisecond.
+            rec["updatedAt"] = max(int(time.time() * 1000), rec["updatedAt"] + 1)
             self._write_manifest_locked(manifest)
             return self._project_custom_item(rec)
 

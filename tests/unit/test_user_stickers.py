@@ -249,6 +249,20 @@ def test_store_lists_only_5_builtin_cats_and_serves_trimmed_png(tmp_path):
         assert max(img.size) <= 256
 
 
+def test_sticker_edits_in_one_millisecond_keep_commit_order(tmp_path, monkeypatch):
+    cm = _make_config_manager(tmp_path)
+    store = UserStickerStore(cm)
+    monkeypatch.setattr("utils.user_sticker_store.time", SimpleNamespace(time=lambda: 1_800_000_000.0))
+    created = store.create_sticker(prepare_sticker_upload(_make_png()), label="猫", description="小猫")
+    sid = created["id"]
+    first = store.update_sticker(sid, label="困猫")
+    second = UserStickerStore(cm).update_sticker(sid, description="小猫在打哈欠")
+    assert created["updatedAt"] < first["updatedAt"] < second["updatedAt"]
+    saved = next(item for item in store.list_stickers()["items"] if item["id"] == sid)
+    assert saved == second
+    assert (saved["label"], saved["description"]) == ("困猫", "小猫在打哈欠")
+
+
 def test_store_crud_preserves_gif_animation_and_downscales_huge_static(tmp_path):
     cm = _make_config_manager(tmp_path)
     store = UserStickerStore(cm)
