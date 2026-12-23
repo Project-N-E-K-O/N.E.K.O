@@ -273,6 +273,23 @@ def _discard_staged_file(staged: Path, target: Path) -> None:
             raise
 
 
+def _same_content(left: Path, right: Path) -> bool:
+    """Tell this transaction's own copy apart from a file that merely shares the name."""
+
+    try:
+        if left.stat().st_size != right.stat().st_size:
+            return False
+        with open(left, "rb") as first, open(right, "rb") as second:
+            while True:
+                copied = first.read(65536)
+                if copied != second.read(65536):
+                    return False
+                if not copied:
+                    return True
+    except OSError:
+        return False
+
+
 def _publish_restored_file(staged: Path, target: Path) -> bool:
     """Give a fully written copy its final name, never replacing a file that appeared there."""
 
@@ -329,6 +346,11 @@ def _restore_missing_file(backup: Path, target: Path) -> None:
     # backup directory is removed right after: flush even a target an earlier attempt already
     # restored, so a retried rollback settles only after the copy on disk is durable.
     _flush_path_to_disk(target, directory=False)
+    # Flushing a read-only file has to widen its mode for the duration of the handle. A process
+    # that dies in that window leaves the copy writable, and every later attempt skips the copy
+    # branch; the same bytes this transaction backed up must still get their mode back.
+    if _same_content(backup, target):
+        shutil.copystat(backup, target)
     _flush_path_to_disk(target.parent, directory=True)
 
 

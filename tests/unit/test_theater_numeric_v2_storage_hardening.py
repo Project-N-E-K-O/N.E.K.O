@@ -1174,6 +1174,44 @@ def test_restore_applies_the_backup_mode_before_the_copy_takes_its_name(tmp_path
     assert target.stat().st_mode & 0o200 == 0
 
 
+def test_restore_repairs_the_mode_a_flush_left_widened(tmp_path):
+    """A crash inside the flush's widening window must not settle the copy writable (5027578972)."""
+
+    backup = tmp_path / "sessions" / "abc.json"
+    backup.parent.mkdir(parents=True)
+    backup.write_text('{"session_id": "abc"}', encoding="utf-8")
+    backup.chmod(0o444)
+    target = tmp_path / "restored" / "abc.json"
+    target.parent.mkdir(parents=True)
+    # What the retry sees after a crash between widening the mode and putting it back.
+    target.write_text('{"session_id": "abc"}', encoding="utf-8")
+    target.chmod(0o644)
+
+    numeric_v2_maintenance._restore_missing_file(backup, target)
+
+    assert target.read_text(encoding="utf-8") == '{"session_id": "abc"}'
+    assert target.stat().st_mode & 0o200 == 0, "the copy must get the backup's read-only mode back"
+
+
+def test_restore_leaves_a_newer_file_with_its_own_mode(tmp_path):
+    """Only this transaction's own bytes are repaired; a newer file keeps its own mode."""
+
+    backup = tmp_path / "sessions" / "abc.json"
+    backup.parent.mkdir(parents=True)
+    backup.write_text('{"session_id": "abc"}', encoding="utf-8")
+    backup.chmod(0o444)
+    target = tmp_path / "restored" / "abc.json"
+    target.parent.mkdir(parents=True)
+    target.write_text('{"newer": true}', encoding="utf-8")
+    target.chmod(0o600)
+
+    numeric_v2_maintenance._restore_missing_file(backup, target)
+
+    assert target.read_text(encoding="utf-8") == '{"newer": true}'
+    # Windows only models the write bit, so compare that: the backup's read-only mode must not land.
+    assert target.stat().st_mode & 0o200, "a newer file must keep its own mode"
+
+
 def test_restore_drops_a_read_only_copy_left_before_the_publish(tmp_path):
     """A read-only staging copy a lost publish left behind goes without widening the target."""
 
