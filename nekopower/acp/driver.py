@@ -1998,9 +1998,8 @@ class AcpRuntime:
         done, cut_off = self._tools.take_late(session.id)
         for tool, result, origin in done:
             self._owe(session, _late_result(tool, result, origin if origin is not None else session.turn), told=False)
-        if not cut_off:
-            return
-        # From here none of them can come in after all.
+        # From here none of them can come in after all; nor is the agent told of one more, its limit
+        # being up while the last note is written, that its result comes later.
         self._tools.close(session.id)
         for tool in cut_off:
             self._owe(session, _Own(ACP_TOOL_CUT_OFF.replace("<<TOOL>>", tool), session.turn, what=tool), told=False)

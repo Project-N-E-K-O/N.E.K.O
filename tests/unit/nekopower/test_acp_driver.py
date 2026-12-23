@@ -15,7 +15,6 @@ import json
 import os
 import sys
 import threading
-import time
 from pathlib import Path
 from typing import Any
 
@@ -2089,21 +2088,53 @@ async def test_shutting_down_waits_for_the_close_of_a_session_whose_process_went
 
 async def test_a_turn_given_up_on_and_the_last_note_are_waited_for_no_longer_than_one_close(tmp_path: Path, agent, monkeypatch) -> None:
     """The turn is given one to end by itself. What it is at once it is given up on (its own note here) may not leave the last one another."""
-    monkeypatch.setattr(nekopower_settings, "ACP_CLOSE_SECONDS", 2.0)
+    monkeypatch.setattr(nekopower_settings, "ACP_CLOSE_SECONDS", 0.5)
     driver = agent()
     await driver.started(make_spec(tmp_path))
     held, go_on = _next_note_held(monkeypatch)
+    wait, limits = asyncio.wait, []
+
+    async def wait_and_tell(tasks: Any, *, timeout: float | None = None, **how: Any) -> Any:
+        if timeout is not None:
+            limits.append(timeout)
+        return await wait(tasks, timeout=timeout, **how)
+
     position = len(driver.events.events)
     try:
         await driver.runtime.prompt("s1", "hello")
         assert await asyncio.to_thread(held.wait, 10)
-        begun = time.monotonic()
+        monkeypatch.setattr(asyncio, "wait", wait_and_tell)
         await driver.runtime.close("s1")
         ended = await driver.events.wait_for(lambda event: event["type"] == "ended", 15, start=position)
         assert ended["reason"] == "closed"
-        assert time.monotonic() - begun < 5
     finally:
         go_on.set()
+    by_itself, given_up_on, last_note = limits
+    assert by_itself == given_up_on == 0.5 and last_note < 0.25
+
+
+async def test_a_call_under_way_as_its_session_closes_is_not_told_that_its_result_comes_later(tmp_path: Path, agent, monkeypatch) -> None:
+    """Its limit may be up while the last note is written, which would say nothing of it: from then on it is told that the session is closed."""
+    driver, spec, _call_of_it = await _with_a_late_result(tmp_path, agent, monkeypatch, 60)
+    monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 5)
+    await driver.run("s1", "hello")
+    session = driver.runtime._sessions["s1"]
+    session.stopped_upto = session.turn
+    driver.runtime._on_late_result("s1", "note_lesson", "kept", session.turn)
+    held, go_on = _next_note_held(monkeypatch)
+    position = len(driver.events.events)
+    lesson = {"title": "a", "content": "b", "category": "lesson", "confidence": "observed"}
+    called = asyncio.ensure_future(driver.runtime._tools.call("s1", "note_lesson", lesson))
+    try:
+        await asyncio.sleep(0)
+        await driver.runtime.close("s1")
+        assert await asyncio.to_thread(held.wait, 10)
+        answer = await called
+    finally:
+        go_on.set()
+    assert answer["isError"] is True and "was closed" in answer["content"][0]["text"]
+    await driver.events.wait_for(lambda event: event["type"] == "ended", 10, start=position)
+    assert len(_noted(spec)["late"]) == 1
 
 
 def test_no_tool_an_outside_agent_is_offered_writes_its_text_to_a_file() -> None:
