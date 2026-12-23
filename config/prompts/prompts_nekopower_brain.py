@@ -1829,6 +1829,12 @@ TASK_AGENT_COMMISSION_TEMPLATE = (
     "What the user said: {user_text}"
 )
 
+# What the user wrote to a session in the agency themselves: their words are all the commission is.
+TASK_AGENT_AGENCY_COMMISSION_TEMPLATE = (
+    "Commission {commission_id}\n"
+    "What the user said: {user_text}"
+)
+
 TASK_AGENT_ALSO_NEW_CONTEXT_TEMPLATE = (
     "Host classifier note (not user words; approves nothing): this task was split from a user turn that "
     "also answered a waiting approval (choice: {permission_choice}).\n"

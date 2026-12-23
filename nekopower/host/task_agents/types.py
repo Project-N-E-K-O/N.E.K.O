@@ -369,6 +369,22 @@ class _Session:
     text_size: int = 0
     updates: dict[str, list[str]] = field(default_factory=dict)
     update_names: dict[str, str] = field(default_factory=dict)
+    # What the journal of the session is told as the run goes (``nekopower.host.journal``):
+    # the turn under way (the id of its entry, from its ``turn_start`` row), the reply being
+    # said (the id of its entry, from its ``reply_start`` row, and how long it is so far), the
+    # thought being had (the sequence number of its ``thinking`` row, and its words so far),
+    # each call by the sequence number of its ``tool_start`` row, and how much output each sent
+    # so far. Lengths in UTF-16 code units. Never anything a model is given.
+    turn_id: str | None = None
+    reply_id: str | None = None
+    reply_size: int = 0
+    thought_seq: int | None = None
+    thought: list[str] = field(default_factory=list)
+    thought_size: int = 0
+    call_seqs: dict[str, int] = field(default_factory=dict)
+    output_sizes: dict[str, int] = field(default_factory=dict)
+    # Of each call, how much output waits in ``updates`` to be written.
+    output_pending: dict[str, int] = field(default_factory=dict)
     # Locally allocated audit references for native todo/goal events of this run.
     control_calls: dict[str, tuple[call_audit.Call, str]] = field(default_factory=dict)
     # Input number -> pending audit and (for a stand-alone steer) its original envelope.
@@ -903,11 +919,15 @@ def _may_be_a_record(path: str) -> bool:
 
     from nekopower.runtime.snapshot import SYSTEM_FILE
 
+    from nekopower.host.journal.fulltext import JOURNAL_DIR_NAME
+
     kept = (*TRANSCRIPT_NAMES, SYSTEM_FILE, DSH_SESSION_NAME)
-    if Path(path).name in kept or _has_second_name(path):
+    # And whatever lies in a session's journal directory (the whole of its long texts).
+    if Path(path).name in kept or Path(path).parent.name == JOURNAL_DIR_NAME or _has_second_name(path):
         return True
     try:
-        return Path(os.path.realpath(path)).name in kept
+        real = Path(os.path.realpath(path))
+        return real.name in kept or real.parent.name == JOURNAL_DIR_NAME
     except OSError:
         return False
 
@@ -1004,6 +1024,20 @@ def _lies_in(
     return False
 
 
+# Why work the user handed a session in the agency was not taken up after all.
+_NOT_HANDED_OVER = "it could not be handed to its task agent"
+# That a caller did not say which question the user saw (``SteeringMixin.tell``).
+_NOT_SAID: Any = object()
+# What ends the thought a session was having (``RuntimeEventsMixin._end_thought``): anything it
+# puts out but more of it.
+_ENDS_A_THOUGHT: frozenset[str] = frozenset(
+    {
+        "text", "tool_start", "tool_update", "tool_end", "report", "usage", "plan", "notice", "ended", "error",
+        "compacted", "model_fallback",
+    }
+)
+
+
 def _shows_run_at_work(event: dict[str, Any]) -> bool:
     """Whether a session event shows a run at work on what it was given.
 
@@ -1013,7 +1047,7 @@ def _shows_run_at_work(event: dict[str, Any]) -> bool:
     kind = event.get("type")
     if kind == "ended":
         return event.get("reason") == "completed"
-    return kind in ("text", "tool_start", "tool_update", "tool_end", "report", "usage", "host_request")
+    return kind in ("text", "thinking", "plan", "tool_start", "tool_update", "tool_end", "report", "usage", "host_request")
 
 
 def _in_builtin(session_dir: Any) -> bool:
@@ -1078,6 +1112,17 @@ def answer_words(answer: dict[str, Any]) -> str:
     ]
     said = str(answer.get("text") or "").strip()
     return "; ".join([*labels, *([said] if said else [])])
+
+
+def answered_words(built: dict[str, Any], text: str, selected: Any) -> str:
+    """Return what the user answered questions with, for the record: what was picked as the options read
+    it (``built`` is what ``build_answers`` made of it, which reads an option handed back by its value as
+    its label), then the words. Where nothing was picked, the words as they were written."""
+    if not selected:
+        return text
+    picked = [label for answer in built.get("answers") or () for label in answer.get("selected") or ()]
+    said = text.strip()
+    return "; ".join([*picked, *([said] if said else [])])
 
 
 def _label_in_reply(label: str, lowered_reply: str) -> bool:

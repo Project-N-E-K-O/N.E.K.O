@@ -4787,6 +4787,9 @@ class TreeWork:
         first_by_preset: dict[str, str] = {}
         staggered_presets: set[str] = set()
         stagger_seconds = float(getattr(settings, "TEAM_START_STAGGER_SECONDS", 0.0) or 0.0)
+        # The call that starts them, as the journal goes by (``subagent_started``).
+        given_id = payload.get("tool_call_id")
+        called_by = given_id.strip() if isinstance(given_id, str) and given_id.strip() else None
         for part in parts:
             preset = part["preset"]
             if stagger_seconds > 0 and preset in first_by_preset and preset not in staggered_presets:
@@ -4805,7 +4808,7 @@ class TreeWork:
             try:
                 name, child = await self._start_child(
                     commission, name=part["name"], description=part["description"], prompt=part["brief"],
-                    preset=preset, workdir=home, chosen=chosen,
+                    preset=preset, workdir=home, chosen=chosen, tool_call_id=called_by,
                 )
             except RuntimeError as exc:
                 refused.append((str(part["name"] or part["description"]), str(exc)))

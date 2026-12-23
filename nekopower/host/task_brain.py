@@ -553,12 +553,21 @@ class TaskBrain:
         """Return the full disk that keeps any new work from beginning; the user is not told of it."""
         return await self._disk_gate.shortage() if self._disk_gate is not None else None
 
-    async def _room_to_work(self, commission: Commission) -> bool:
+    async def room_to_work(self, commission: Commission) -> bool:
+        """``_room_to_work``, for work that comes in other than through her (the agency).
+
+        Without room it is put down as failed, why with it, and she is not
+        told: it is told of to nobody (``delivery`` ``silent``), and the user
+        reads what became of it where they said it.
+        """
+        return await self._room_to_work(commission, tell=False)
+
+    async def _room_to_work(self, commission: Commission, *, tell: bool = True) -> bool:
         """Whether the disks a commission is to work on have room, once it is known where that is.
 
         Its project is only settled as it is handed to a task agent, after
         the sentence was taken. Without room it is put down as what nothing
-        can do, and she is told why.
+        can do, and she is told why (unless ``tell`` is False).
         """
         if self._disk_gate is None:
             return True
@@ -575,9 +584,11 @@ class TaskBrain:
         )
         if short is None:
             return True
-        await self._overturn_no_capability(
-            commission, f"too little room on {short.disk}", reason=short.reason, words=short.words()
-        )
+        why = f"too little room on {short.disk}"
+        if not tell:
+            await self._ledger.transition(commission.id, "failed", reason=f"nothing can do this: {why}")
+            return False
+        await self._overturn_no_capability(commission, why, reason=short.reason, words=short.words())
         return False
 
     async def _no_capability_reason(self) -> str:
@@ -1845,7 +1856,9 @@ class TaskBrain:
 
     # -- acting on an existing commission ---------------------------------
 
-    async def abort(self, commission_id: str, *, reason: str = "stopped", notify: bool = True) -> Commission | None:
+    async def abort(
+        self, commission_id: str, *, reason: str = "stopped", notify: bool = True, all_told: bool = False
+    ) -> Commission | None:
         """Stop a commission. Returns it as it is afterwards, or None if unknown.
 
         The status is set first, so nothing that is still running can change
@@ -1859,11 +1872,15 @@ class TaskBrain:
         left as it was, but for what may still be going of it
         (``_end_what_is_left``): stopping it again is how what failed to end
         at its stop is tried again.
+
+        ``all_told``: a cancel the plugin server did not take is raised as
+        well, for a caller that says whether the work was stopped (the
+        agency); else it is passed over, as before.
         """
         after, _moved, failed = await self._stop(commission_id, reason=reason, notify=notify)
         # (A cancel the plugin server did not take is asked again by the next
         # stop, as before; the board shows the status as it is.)
-        if failed is not None and not isinstance(failed, _CancelNotTaken):
+        if failed is not None and (all_told or not isinstance(failed, _CancelNotTaken)):
             raise failed
         return after
 
@@ -1976,16 +1993,19 @@ class TaskBrain:
                 failed = exc if failed is None or isinstance(failed, _CancelNotTaken) else failed
         return failed
 
-    async def tell(self, commission_id: str, text: str, *, still_wanted: Callable[[], bool] | None = None) -> bool:
+    async def tell(
+        self, commission_id: str, text: str, *, still_wanted: Callable[[], bool] | None = None, **seen: Any
+    ) -> bool:
         """Pass a sentence on to a commission. Only a task agent can take one.
 
         ``still_wanted`` is asked before a commission that is over is taken
         up again with it, after whatever that had to wait for, up to where
-        it is given its work.
+        it is given its work. ``seen_question`` is passed on as it is
+        (``SteeringMixin.tell``).
         """
         if self._task_agents is None:
             return False
-        return await self._task_agents.tell(commission_id, text, still_wanted=still_wanted)
+        return await self._task_agents.tell(commission_id, text, still_wanted=still_wanted, **seen)
 
     async def answer(
         self,
