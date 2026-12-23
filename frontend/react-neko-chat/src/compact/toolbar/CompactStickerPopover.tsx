@@ -274,10 +274,15 @@ export function CompactStickerPopoverContent({
       setDraftLabel('');
       setDraftDescription('');
       const createdLabel = result.item.label || i18n('chat.stickerFallbackLabel', 'Sticker');
-      const noticeText = result.visionStatus === 'ok'
-        ? i18n('chat.stickerAddedAutoVision', 'Added "{{label}}" (auto-captioned)', { label: createdLabel })
-        : i18n('chat.stickerAddedManual', 'Added "{{label}}"', { label: createdLabel });
-      onShowNotice('ok', noticeText, result.item.id);
+      if (result.visionStatus === 'ok' || result.visionStatus === 'manual') {
+        const noticeText = result.visionStatus === 'ok'
+          ? i18n('chat.stickerAddedAutoVision', 'Added "{{label}}" (auto-captioned)', { label: createdLabel })
+          : i18n('chat.stickerAddedManual', 'Added "{{label}}"', { label: createdLabel });
+        onShowNotice('ok', noticeText, result.item.id);
+      } else {
+        onShowNotice('warn', i18n('chat.stickerAddedWithoutVision',
+          'Sticker saved, but auto-captioning was incomplete. You can edit the meaning in Manage stickers.'), result.item.id);
+      }
       if (viewRef.current === 'add') {
         onChangeView('grid');
       }
@@ -794,7 +799,9 @@ export function CompactStickerPopoverContent({
                 onChangeView('manage', targetId);
               }}
             >
-              {i18n('chat.stickerEditTagShortcut', 'Edit tag')}
+              {notice.tone === 'warn'
+                ? i18n('chat.stickerEdit', 'Edit tag & meaning')
+                : i18n('chat.stickerEditTagShortcut', 'Edit tag')}
             </button>
           ) : null}
         </div>

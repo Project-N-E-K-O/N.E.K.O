@@ -26,6 +26,7 @@ from utils.legacy_vision import (
     mark_chat_image_refused,
 )
 from utils.sticker_vision import (
+    STICKER_VISION_SYSTEM_MAX_TOKENS,
     describe_sticker_image,
     is_sticker_vision_available,
     prepare_sticker_vision_data_url,
@@ -94,6 +95,10 @@ def test_sticker_prompts_cover_all_8_locales_and_respect_limits():
     ]
     for table in tables:
         assert expected_locales.issubset(table.keys())
+
+    assert len(prompts_sticker.STICKER_VISION_SYSTEM_PROMPT.encode("utf-8")) <= STICKER_VISION_SYSTEM_MAX_TOKENS
+    for prompt in prompts_sticker.STICKER_VISION_USER_PROMPTS.values():
+        assert len(prompt.encode("utf-8")) <= prompts_sticker.STICKER_VISION_USER_PROMPT_MAX_TOKENS
 
     # Every default & fallback label must be strictly < 7 characters.
     for loc, label in prompts_sticker.STICKER_FALLBACK_LABEL.items():
@@ -598,9 +603,17 @@ async def test_describe_sticker_image_parses_json_and_enforces_short_label(tmp_p
         vision_skipped=False,
     )
     captured_kwargs = {}
+    sent = []
 
     class _FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            pass
+
         async def ainvoke(self, messages, **kwargs):
+            sent.append(messages)
             return SimpleNamespace(
                 content='```json\n{"label": "超绝震惊大瞪眼", "description": "一只瞪圆双眼举起爪子表示不敢相信的橘猫，配文真的假的"}\n```'
             )
@@ -618,12 +631,36 @@ async def test_describe_sticker_image_parses_json_and_enforces_short_label(tmp_p
 
     result = await describe_sticker_image(cm, _make_animated_gif(frames=2), language="zh-CN", filename="shock.gif")
     assert result.status == "ok"
+    assert len(sent) == 1
+    system, user = sent[0]
+    assert system["role"] == "system"
+    assert system["content"].startswith("======以下为")
+    assert system["content"].splitlines()[-1].startswith("======以上为")
+    assert user["content"][0]["text"] == prompts_sticker.STICKER_VISION_USER_PROMPTS["zh"]
+    assert user["content"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
     assert result.label == "超绝震惊大瞪"
     assert len(result.label) < 7
     assert "不敢相信的橘猫" in result.description
     assert "temperature" not in captured_kwargs
     assert captured_kwargs["max_completion_tokens"] > 0
     assert captured_kwargs["timeout"] > 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", [
+    '{"label":"好耶","description":"  "}',
+    '{"label":null,"description":"小猫在欢呼"}',
+    '{"error":"invalid request"}',
+])
+async def test_incomplete_sticker_caption_is_not_reported_as_success(tmp_path, monkeypatch, content):
+    choice = ImageModelChoice(conversation={"model": "vision", "api_key": "k"}, legacy=None)
+    monkeypatch.setattr("utils.sticker_vision.resolve_image_model", lambda _cm: choice)
+    monkeypatch.setattr(
+        "utils.sticker_vision.run_image_call", AsyncMock(return_value=SimpleNamespace(content=content))
+    )
+    result = await describe_sticker_image(_make_config_manager(tmp_path), _make_png(), filename="123456.png")
+    assert result.status == "failed"
+    assert result.label and result.description
 
 
 @pytest.mark.asyncio
@@ -700,10 +737,11 @@ async def test_sticker_vision_respects_refusal_cache_legacy_route_and_total_time
 
 def test_sticker_router_end_to_end(tmp_path, monkeypatch):
     from main_routers import sticker_router
+    from main_routers.system_router import _shared as system_shared
 
     cm = _make_config_manager(tmp_path)
     monkeypatch.setattr(sticker_router, "get_config_manager", lambda: cm)
-    monkeypatch.setattr(sticker_router, "_validate_local_mutation_request", lambda _req: None)
+    monkeypatch.setattr(system_shared, "AUTOSTART_CSRF_TOKEN", "sticker-test-token")
     monkeypatch.setattr(sticker_router, "is_sticker_vision_available", lambda _cm: True)
 
     fake_vision = AsyncMock(
@@ -716,9 +754,9 @@ def test_sticker_router_end_to_end(tmp_path, monkeypatch):
     monkeypatch.setattr(sticker_router, "describe_sticker_image", fake_vision)
 
     app = FastAPI()
-    app.dependency_overrides[sticker_router.verify_local_access] = lambda: None
     app.include_router(sticker_router.router)
-    client = TestClient(app)
+    origin = "http://127.0.0.1:48911"
+    client = TestClient(app, base_url=origin, client=("127.0.0.1", 50000), headers={"Origin": origin})
 
     # GET /api/stickers
     r_list = client.get("/api/stickers?language=zh-CN")
@@ -728,10 +766,18 @@ def test_sticker_router_end_to_end(tmp_path, monkeypatch):
     assert body["visionAvailable"] is True
     assert len(body["items"]) == 5
 
+    # Same-origin uploads still need the token, before vision or storage runs.
+    upload = {"file": ("fish.png", _make_png(), "image/png")}
+    rejected = client.post("/api/stickers", files=upload)
+    assert rejected.status_code == 403
+    assert rejected.json()["error_code"] == "csrf_validation_failed"
+    fake_vision.assert_not_awaited()
+
     # POST /api/stickers triggers auto vision & saves <7 char label + full description
+    client.headers["X-CSRF-Token"] = "sticker-test-token"
     r_create = client.post(
         "/api/stickers",
-        files={"file": ("fish.png", _make_png(), "image/png")},
+        files=upload,
         data={"language": "zh-CN"},
     )
     assert r_create.status_code == 201

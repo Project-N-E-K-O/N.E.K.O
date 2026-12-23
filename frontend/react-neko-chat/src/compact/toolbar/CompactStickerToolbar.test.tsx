@@ -2,6 +2,7 @@ import type { FormEvent as ReactFormEvent } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CompactStickerPopoverContent } from './CompactStickerPopover';
+import { resetCachedToolbarCsrfTokenForTest } from './compactToolbarMutation';
 import {
   DEFAULT_STICKER_LIMITS,
   STICKER_BURST_MERGE_MS,
@@ -10,6 +11,9 @@ import {
   deleteUserSticker,
   fetchStickerCatalog,
   formatStickerErrorMessage,
+  updateUserSticker,
+  updateUserStickerPreferences,
+  uploadUserSticker,
   type UserStickerItem,
 } from './compactToolbarStickers';
 import {
@@ -153,6 +157,85 @@ describe('sticker schema, blocks, and previews', () => {
   it('clamps sticker short labels to <7 chars (max 6)', () => {
     expect(clampStickerLabel('  开心转圈圈呀呀  ')).toBe('开心转圈圈呀');
     expect(Array.from(clampStickerLabel('123456789')).length).toBe(6);
+  });
+});
+
+describe('sticker requests', () => {
+  afterEach(() => {
+    resetCachedToolbarCsrfTokenForTest();
+    vi.unstubAllGlobals();
+    delete window.nekoLocalMutationSecurity;
+  });
+
+  it('refreshes a rejected upload once and preserves the multipart file and fields', async () => {
+    const refreshToken = vi.fn();
+    window.nekoLocalMutationSecurity = {
+      getMutationHeaders: vi.fn()
+        .mockResolvedValueOnce({ 'X-CSRF-Token': 'old' })
+        .mockResolvedValueOnce({ 'X-CSRF-Token': 'new' }),
+      refreshToken,
+    };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ error_code: 'csrf_validation_failed' }, { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ ok: true, item: SAMPLE_ITEMS[1] }, { status: 201 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const file = new File(['png'], 'cat.png', { type: 'image/png' });
+    const result = await uploadUserSticker(file, { language: 'zh-CN' });
+    expect(result.item.id).toBe(SAMPLE_ITEMS[1].id);
+    expect(refreshToken).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    fetchMock.mock.calls.forEach(([url, init], index) => {
+      expect(url).toBe('/api/stickers');
+      expect(init).toMatchObject({ method: 'POST', credentials: 'same-origin' });
+      expect(init?.headers).toEqual({ 'X-CSRF-Token': index ? 'new' : 'old' });
+      const form = init?.body as FormData;
+      expect(form.get('file')).toMatchObject({ name: 'cat.png', type: 'image/png', size: file.size });
+      expect(form.get('auto_describe')).toBe('true');
+      expect(form.get('language')).toBe('zh-CN');
+    });
+  });
+
+  it('uses page_config without the host helper, preserving JSON headers and leaving GET alone', async () => {
+    const item = SAMPLE_ITEMS[1];
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ ok: true, items: [item] }))
+      .mockResolvedValueOnce(Response.json({ autostart_csrf_token: 'page-token' }))
+      .mockResolvedValueOnce(Response.json({ ok: true, item }))
+      .mockResolvedValueOnce(Response.json({ ok: true, items: [item] }))
+      .mockResolvedValueOnce(Response.json({ ok: true, deletedId: item.id }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await fetchStickerCatalog('en');
+    await updateUserSticker(item.id, { label: 'cat' });
+    await updateUserStickerPreferences({ order: [item.id] });
+    await deleteUserSticker(item.id);
+    const headers = { 'X-CSRF-Token': 'page-token' };
+    const jsonHeaders = { ...headers, 'Content-Type': 'application/json' };
+    expect(fetchMock.mock.calls).toMatchObject([
+      ['/api/stickers?language=en', { method: 'GET' }],
+      ['/api/config/page_config', { cache: 'no-store' }],
+      [`/api/stickers/${item.id}`, { method: 'PATCH', headers: jsonHeaders }],
+      ['/api/stickers/order', { method: 'PUT', headers: jsonHeaders }],
+      [`/api/stickers/${item.id}`, { method: 'DELETE', headers }],
+    ]);
+    expect(fetchMock.mock.calls[0][1]?.headers).toBeUndefined();
+  });
+
+  it.each([
+    ['csrf_validation_failed', 2],
+    ['local_access_required', 1],
+  ] as const)('bounds retries for 403 %s', async (code, attempts) => {
+    const refreshToken = vi.fn();
+    window.nekoLocalMutationSecurity = {
+      getMutationHeaders: () => ({ 'X-CSRF-Token': 'token' }),
+      refreshToken,
+    };
+    const fetchMock = vi.fn(async () => Response.json({ error_code: code }, { status: 403 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(deleteUserSticker('sticker-1')).rejects.toMatchObject({ code, status: 403 });
+    expect(fetchMock).toHaveBeenCalledTimes(attempts);
+    expect(refreshToken).toHaveBeenCalledTimes(attempts - 1);
   });
 });
 
@@ -369,9 +452,8 @@ describe('CompactStickerPopoverContent views', () => {
     await waitFor(() => expect(onDeleteSticker).toHaveBeenCalledWith(SAMPLE_ITEMS[1].id));
   });
 
-  it('notifies file picker active state before triggering native chooser and releases on cancel', () => {
-    const pickerStates: boolean[] = [];
-    const commonProps = {
+  function addStickerProps() {
+    return {
       items: SAMPLE_ITEMS,
       visibleItems: SAMPLE_ITEMS,
       customCount: 1,
@@ -396,10 +478,44 @@ describe('CompactStickerPopoverContent views', () => {
       onMoveSticker: vi.fn(async () => undefined),
       onToggleBuiltinHidden: vi.fn(async () => undefined),
       onShowNotice: vi.fn(),
-      onFilePickerActiveChange: (active: boolean) => pickerStates.push(active),
     };
+  }
 
-    const { container } = render(<CompactStickerPopoverContent {...commonProps} view="add" />);
+  it.each([
+    ['ok', 'ok', 'auto-captioned'],
+    ['manual', 'ok', 'Added'],
+    ['failed', 'warn', 'Sticker saved'],
+    ['unsupported', 'warn', 'Sticker saved'],
+    ['unavailable', 'warn', 'Sticker saved'],
+  ])('distinguishes saved stickers from successful recognition (%s)', async (visionStatus, tone, text) => {
+    vi.stubGlobal('URL', Object.assign(class extends URL {}, {
+      createObjectURL: () => 'blob:sticker',
+      revokeObjectURL: vi.fn(),
+    }));
+    const props = addStickerProps();
+    props.onUploadSticker.mockResolvedValue({ item: SAMPLE_ITEMS[1], visionStatus });
+    const { container, unmount } = render(<CompactStickerPopoverContent {...props} view="add" />);
+    try {
+      const file = new File(['png'], 'cat.png', { type: 'image/png' });
+      fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+      fireEvent.click(container.querySelector('[data-sticker-action="submit-upload"]')!);
+      await waitFor(() => expect(props.onShowNotice).toHaveBeenCalledWith(
+        tone, expect.stringContaining(text), SAMPLE_ITEMS[1].id,
+      ));
+      expect(props.onUploadSticker).toHaveBeenCalledWith(file, expect.objectContaining({ autoDescribe: true }));
+      expect(props.onChangeView).toHaveBeenCalledWith('grid');
+    } finally {
+      unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('notifies file picker active state before triggering native chooser and releases on cancel', () => {
+    const pickerStates: boolean[] = [];
+    const { container } = render(
+      <CompactStickerPopoverContent {...addStickerProps()} view="add"
+        onFilePickerActiveChange={active => pickerStates.push(active)} />
+    );
     const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]')!;
     const clickSpy = vi.spyOn(fileInput, 'click').mockImplementation(() => {});
 

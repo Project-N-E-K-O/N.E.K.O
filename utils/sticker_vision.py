@@ -42,7 +42,6 @@ from PIL import Image, ImageOps
 
 from config.prompts.prompts_sticker import (
     STICKER_VISION_SYSTEM_PROMPT,
-    STICKER_VISION_USER_PROMPT_MAX_TOKENS,
     get_sticker_fallback_label,
     get_sticker_vision_user_prompt,
     normalize_sticker_description,
@@ -64,7 +63,7 @@ logger = logging.getLogger(__name__)
 
 STICKER_VISION_TIMEOUT_SECONDS = 15
 STICKER_VISION_MAX_COMPLETION_TOKENS = 220
-STICKER_VISION_SYSTEM_MAX_TOKENS = 260
+STICKER_VISION_SYSTEM_MAX_TOKENS = 768  # Includes the closing line even with the byte-count fallback.
 STICKER_VISION_FRAME_MAX_EDGE_PX = 512
 
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL | re.IGNORECASE)
@@ -216,11 +215,7 @@ async def describe_sticker_image(
             STICKER_VISION_SYSTEM_PROMPT,
             STICKER_VISION_SYSTEM_MAX_TOKENS,
         )
-        bounded_user = await asyncio.to_thread(
-            truncate_to_tokens,
-            get_sticker_vision_user_prompt(language),
-            STICKER_VISION_USER_PROMPT_MAX_TOKENS,
-        )
+        bounded_user = await asyncio.to_thread(get_sticker_vision_user_prompt, language)
         client = await create_chat_llm_async(
             model=route_cfg["model"],
             api_key=route_cfg.get("api_key"),
@@ -247,7 +242,8 @@ async def describe_sticker_image(
                 ],
             },
         ]
-        return await client.ainvoke(messages, **invoke_kwargs)
+        async with client:
+            return await client.ainvoke(messages, **invoke_kwargs)
 
     try:
         async with asyncio.timeout(STICKER_VISION_TIMEOUT_SECONDS):
@@ -274,8 +270,15 @@ async def describe_sticker_image(
         logger.warning("[sticker-vision] unparseable JSON response (%dms)", elapsed_ms)
         return StickerVisionResult(label=fallback_label, description=fallback_label, status="failed")
 
-    label = normalize_sticker_label(parsed.get("label"), fallback=fallback_label) or fallback_label
-    description = normalize_sticker_description(parsed.get("description"), fallback=label) or label
+    label = normalize_sticker_label(parsed.get("label"))
+    description = normalize_sticker_description(parsed.get("description"))
+    if not label or not description:
+        logger.warning("[sticker-vision] incomplete caption (%dms)", elapsed_ms)
+        return StickerVisionResult(
+            label=label or fallback_label,
+            description=description or label or fallback_label,
+            status="failed",
+        )
     logger.info(
         "[sticker-vision] ok (%dms, label_len=%d, desc_len=%d)",
         elapsed_ms,

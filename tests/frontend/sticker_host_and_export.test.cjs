@@ -223,7 +223,47 @@ test('emote_maker exposes one-click save-to-stickers button targeting /api/stick
   assert.match(js, /stickerSaveInFlight/);
   assert.match(js, /sticker_limit_reached/);
   assert.match(js, /!data \|\| data\.ok !== true \|\| !data\.item/);
+  assert.match(js, /visionStatus !== 'ok' && visionStatus !== 'manual'\) \{\s*showToast\(t\('chat\.stickerAddedWithoutVision'\)\)/);
   assert.match(js, /interpolate\(t\('emoteMaker\.saveToStickersSuccessNamed'\),\s*\{\s*label\s*\}\)/);
+});
+
+test('standalone emote maker refreshes the token once without losing the exported file', async () => {
+  const uploads = [];
+  let configReads = 0;
+  const window = {};
+  const source = readRepo('static/js/emote_maker.js');
+  vm.runInNewContext(source.replace(/\}\)\(\);\s*$/, 'window.postSticker = postSticker; })();'), {
+    window,
+    document: {
+      querySelector: () => null,
+      createElement: () => ({ addEventListener() {} }),
+      body: { appendChild() {} },
+    },
+    AbortSignal,
+    async fetch(url, init) {
+      if (url === '/api/config/page_config') {
+        assert.equal(init.cache, 'no-store');
+        return Response.json({ autostart_csrf_token: ++configReads === 1 ? 'old' : 'new' });
+      }
+      assert.equal(url, '/api/stickers');
+      uploads.push(init);
+      return uploads.length === 1
+        ? Response.json({ error_code: 'csrf_validation_failed' }, { status: 403 })
+        : Response.json({ ok: true, item: { label: 'cat' } }, { status: 201 });
+    },
+  });
+  const form = new FormData();
+  form.append('file', new Blob(['gif'], { type: 'image/gif' }), 'cat.gif');
+  const { res, data } = await window.postSticker(form);
+  assert.equal(res.status, 201);
+  assert.equal(data.item.label, 'cat');
+  assert.equal(configReads, 2);
+  assert.deepEqual(uploads.map(init => init.headers['X-CSRF-Token']), ['old', 'new']);
+  for (const init of uploads) {
+    assert.equal(init.method, 'POST');
+    assert.equal(init.body, form);
+    assert.equal(init.headers['Content-Type'], undefined);
+  }
 });
 
 test('visit-chat captures recipient when creating optimistic sticker bubbles and uses it on submit', () => {

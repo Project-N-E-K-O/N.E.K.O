@@ -1,6 +1,7 @@
 // 紧凑聊天条表情包接口与共享状态工具：统一对接 /api/stickers（无末尾斜杠），
 // 提供 8 语错误映射、标签长度规则（< 7 字，上限 6 字）以及跨窗口/跨标签页入库刷新通知。
 import { i18n } from '../../i18n';
+import { toolbarMutationFetch } from './compactToolbarMutation';
 
 export const STICKER_LABEL_MAX_CHARS = 6;
 export const STICKER_DESCRIPTION_MAX_CHARS = 200;
@@ -131,6 +132,8 @@ export function formatStickerErrorMessage(code?: string, fallback?: string): str
       return i18n('chat.stickerErrManifestCorrupted', 'Sticker library needs recovery before saving');
     case 'maintenance_mode':
       return i18n('chat.stickerErrMaintenance', 'Cloud backup is busy; please try again shortly');
+    case 'csrf_validation_failed':
+      return i18n('chat.stickerErrVerification', 'Could not verify this request. Reload the page and try again.');
     default:
       return fallback || i18n('chat.stickerErrGeneric', 'Sticker request failed. Please try again');
   }
@@ -270,7 +273,7 @@ export async function uploadUserSticker(
   form.append('auto_describe', options.autoDescribe === false ? 'false' : 'true');
   form.append('language', options.language || getCurrentUiLanguage());
 
-  const response = await fetch('/api/stickers', {
+  const response = await toolbarMutationFetch('/api/stickers', {
     method: 'POST',
     credentials: 'same-origin',
     body: form,
@@ -294,7 +297,7 @@ export async function updateUserSticker(
   const body: Record<string, string> = {};
   if (typeof patch.label === 'string') body.label = clampStickerLabel(patch.label);
   if (typeof patch.description === 'string') body.description = patch.description.trim();
-  const response = await fetch(`/api/stickers/${encodeURIComponent(stickerId)}`, {
+  const response = await toolbarMutationFetch(`/api/stickers/${encodeURIComponent(stickerId)}`, {
     method: 'PATCH',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
@@ -310,7 +313,7 @@ export async function updateUserSticker(
 }
 
 export async function deleteUserSticker(stickerId: string): Promise<string> {
-  const response = await fetch(`/api/stickers/${encodeURIComponent(stickerId)}`, {
+  const response = await toolbarMutationFetch(`/api/stickers/${encodeURIComponent(stickerId)}`, {
     method: 'DELETE',
     credentials: 'same-origin',
   });
@@ -332,7 +335,7 @@ export async function updateUserStickerPreferences(patch: {
   };
   if (Array.isArray(patch.order)) body.order = patch.order;
   if (Array.isArray(patch.hiddenBuiltins)) body.hiddenBuiltins = patch.hiddenBuiltins;
-  const response = await fetch('/api/stickers/order', {
+  const response = await toolbarMutationFetch('/api/stickers/order', {
     method: 'PUT',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
