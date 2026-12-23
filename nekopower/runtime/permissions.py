@@ -706,6 +706,9 @@ def is_destructive_command(command: str, *, shell: str | None = None, _depth: in
 # braces, a line break, ``;``, ``|``, ``&``, or an option it comes after (``-c``, ``-Command``,
 # ``-EncodedCommand`` and what they are shortened to, ``/c``, ``/k``).
 _SHELL_PIECES_SPLIT_RE = re.compile(r"(?i)['\"`(){}\n;|&]|(?<!\S)(?:-c[a-z]*|-e[a-z]*|/c|/k)(?=\s|$)")
+# The same but for quotes: where the quotes are taken out instead, a command keeps a quoted target.
+_UNQUOTED_PIECES_SPLIT_RE = re.compile(r"(?i)[`(){}\n;|&]|(?<!\S)(?:-c[a-z]*|-e[a-z]*|/c|/k)(?=\s|$)")
+_QUOTES_RE = re.compile(r"['\"]")
 # A word that may be base64 after an option ``-e...`` (``-EncodedCommand``, ``-enc``, ``-ec``...).
 _PWSH_ENCODED_RE = re.compile(r"(?i)(?<!\S)-e[a-z]*\s+['\"]?([A-Za-z0-9+/=]{4,})")
 
@@ -717,20 +720,41 @@ def _shell_pieces_reason(command: str) -> str | None:
     apart (unpaired quotes, ``$(...)``, ``& {...}``, options shortened, a
     script after another one, shells within shells past the depth looked
     into). Where a shell is named anywhere in the line, the line is cut
-    wherever a script may begin or end, base64 after ``-e...`` decoded as
-    well, and each piece is looked at as a command of its own: a harmless
-    line asked about once in a while is the price.
+    wherever a script may begin or end, and each piece is looked at as a
+    command of its own: once cut at its quotes as well, and once with its
+    quotes taken out and cut where a shell is named instead (so that a
+    command keeps a quoted target: ``Remove-Item -Force "$HOME"``). Base64
+    after ``-e...`` is decoded, looked at whole as a PowerShell script
+    (``iwr ... | iex``), and cut the same ways. A harmless line asked about
+    once in a while is the price.
     """
     pieces = _SHELL_PIECES_SPLIT_RE.split(command)
     if not any(_program_name(word) in _ALL_SHELLS for piece in pieces for word in piece.split()):
         return None
+    texts = [command]
     for encoded in _PWSH_ENCODED_RE.findall(command):
         decoded = _decoded_pwsh(encoded)
         if decoded:
-            pieces.extend(_SHELL_PIECES_SPLIT_RE.split(decoded))
+            # Not looked into again: what it hands a shell in turn is in its pieces below.
+            reason = is_destructive_command(decoded, shell="pwsh", _depth=_WRAPPED_DEPTH)
+            if reason is not None:
+                return reason
+            texts.append(decoded)
+    cut: list[str] = []
+    for text in texts:
+        cut.extend(_SHELL_PIECES_SPLIT_RE.split(text))
+        for piece in _UNQUOTED_PIECES_SPLIT_RE.split(_QUOTES_RE.sub("", text)):
+            words: list[str] = []
+            for word in piece.split():
+                if _program_name(word) in _ALL_SHELLS:
+                    cut.append(" ".join(words))
+                    words = []
+                else:
+                    words.append(word)
+            cut.append(" ".join(words))
     # (Each piece a command of its own: ``;`` sets them apart. A line break would not: it would join a
     # piece that ends in a backslash to the next.)
-    return _destructive_segment_reason(";".join(pieces))
+    return _destructive_segment_reason(";".join(cut))
 
 
 def _has_git_hooks_segment(path: Path) -> bool:
