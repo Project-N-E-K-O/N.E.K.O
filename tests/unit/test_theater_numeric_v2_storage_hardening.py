@@ -725,7 +725,7 @@ def test_unreadable_delete_manifest_keeps_the_story_pending(tmp_path, monkeypatc
     """A manifest the file system refuses to read must not read as "nothing pending" (review 5025538382)."""
 
     monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {})
-    transaction = _pending_delete_transaction(tmp_path)
+    transaction = _pending_delete_transaction(tmp_path, name=f"story_pending-{'0' * 32}")
     # A directory in the manifest's place is an unreadable manifest on every platform, and reads the
     # same way a transient share violation does.
     (transaction / "manifest.json").mkdir(parents=True)
@@ -733,6 +733,8 @@ def test_unreadable_delete_manifest_keeps_the_story_pending(tmp_path, monkeypatc
     assert numeric_v2_maintenance.numeric_v2_story_recovery_pending(
         tmp_path, "story_pending",
     ) is True
+    # The directory is named for that story, so an unrelated story must stay publishable (5026624275).
+    assert numeric_v2_maintenance.numeric_v2_story_recovery_pending(tmp_path, "other_story") is False
 
 
 def test_unlistable_delete_transaction_directory_keeps_the_story_pending(tmp_path, monkeypatch):

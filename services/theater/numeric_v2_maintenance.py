@@ -347,13 +347,20 @@ def numeric_v2_story_recovery_pending(theater_root: Path, story_id: str) -> bool
     return _delete_transaction_on_disk_blocks(root / "numeric_v2" / "delete_transactions", story_id)
 
 
+def _delete_transaction_dir_names_story(transaction_dir: Path, story_id: str) -> bool:
+    """Whether ``transaction_dir`` is named for ``story_id``; every one is ``<story_id>-<uuid>``."""
+
+    return transaction_dir.name.startswith(f"{story_id}-")
+
+
 def _delete_transaction_on_disk_blocks(transactions: Path, story_id: str) -> bool:
     """Whether an unsettled delete transaction of ``story_id`` is readable under ``transactions``.
 
     Only a missing transaction directory and a manifest that cannot be parsed at all count as
-    "nothing pending". A directory that cannot be listed, or a manifest that cannot be read, fails
-    closed like an unsettled transaction does: publishing there would act as if the only backup of a
-    story were gone when the file system merely refused to say.
+    "nothing pending". A directory that cannot be listed fails closed like an unsettled transaction
+    does: publishing there would act as if the only backup of a story were gone when the file system
+    merely refused to say. A manifest that cannot be read blocks only the story its directory is named
+    for, exactly as startup recovery skips a manifest it cannot parse instead of blocking the root.
     """
 
     try:
@@ -375,6 +382,10 @@ def _delete_transaction_on_disk_blocks(transactions: Path, story_id: str) -> boo
             # Interrupted during the backup phase, before anything destructive: nothing to restore.
             continue
         except OSError:
+            if not _delete_transaction_dir_names_story(transaction_dir, story_id):
+                # Nothing in this directory can be about this story, and an unattributable manifest
+                # never blocks anybody here — startup recovery leaves it for a later pass too.
+                continue
             logger.warning(
                 "Numeric v2 cannot read the delete transaction %s; treating the story as pending",
                 manifest_path,
