@@ -304,9 +304,10 @@ def test_a_program_is_asked_its_version_with_nobodys_secrets(tmp_path: Path, mon
     kind = Kind(id="fake", display="Fake", detect=Detect(names=("fake-adapter",)),
                 requires=Requires(detect=Detect(names=("fake-cli",)), min_version="9.0.0"))
     secrets = {"OPENAI_API_KEY": "a", "Anthropic_Auth_Token": "b", "GITHUB_TOKEN": "c", "AWS_SECRET_ACCESS_KEY": "d",
-               "NEKO_INSTANCE_ACCESS_KEY": "e", "SHOP_PASSWORD": "f"}
+               "NEKO_INSTANCE_ACCESS_KEY": "e", "SHOP_PASSWORD": "f", "GITHUB_PAT": "g", "DB_PASS": "h", "MYSQL_PWD": "i",
+               "SSH_PASSPHRASE": "j", "DATABASE_URL": "k", "SENTRY_DSN": "l"}
     # What a version manager of Node finds its programs by stays: without it none would be started.
-    kept = {"VOLTA_HOME": "v", "FNM_MULTISHELL_PATH": "f", "NVM_HOME": "n", "KEYBOARD_LAYOUT": "de"}
+    kept = {"VOLTA_HOME": "v", "FNM_MULTISHELL_PATH": "f", "NVM_HOME": "n", "KEYBOARD_LAYOUT": "de", "PWD": "w", "OLDPWD": "o"}
     find(kind, search=[str(tmp_path / "bin")], environment={**os.environ, **secrets, **kept})
     assert len(given) == 2
     for environment in given:
@@ -438,7 +439,7 @@ async def test_with_the_switch_the_kinds_are_listed_by_the_names_a_page_shows(tm
     try:
         listed = (await host.runtimes())["runtimes"]
         assert [(item["name"], item.get("display")) for item in listed] == [
-            ("builtin", None), (RUNTIME_DSH, None), ("codex", "Codex"), ("claude-code", "Claude Code"), ("opencode", "OpenCode"),
+            ("builtin", None), (RUNTIME_DSH, "DeepSeek Harness"), ("codex", "Codex"), ("claude-code", "Claude Code"), ("opencode", "OpenCode"),
         ]
         assert listed[2]["capabilities"]["usage"] == "none" and listed[2]["capabilities"]["gateway"] is False
         assert (await host.set_default_runtime("codex"))["default"] == "codex"

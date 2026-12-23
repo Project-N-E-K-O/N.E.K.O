@@ -320,27 +320,35 @@ def scrub_sensitive_env(
     }
 
 
+# What names a secret in a variable of any program's, besides the internal tokens
+# (``GITHUB_PAT``, ``DB_PASS``, ``MYSQL_PWD``, ``SENTRY_DSN``). ``PWD`` alone is the shell's directory.
+_ANY_SECRET_ENV_TOKENS: tuple[str, ...] = (*INTERNAL_SENSITIVE_ENV_TOKENS, "PAT", "PASS", "PWD", "PASSPHRASE", "DSN")
+# Addresses that commonly have a password in them.
+_ANY_SECRET_ENV_NAMES: tuple[str, ...] = ("DATABASE_URL", "REDIS_URL", "MONGODB_URI", "MONGO_URL")
+
+
 def env_without_secrets(environ: Mapping[str, str]) -> dict[str, str]:
     """Return a copy of ``environ`` without any variable whose name says it holds a secret, whoever's it is.
 
     For a program that is only asked something about itself (its version, say)
-    and needs none of them. By the same names as the internal secrets, but
-    in every variable: ``OPENAI_API_KEY`` and ``GITHUB_TOKEN`` are left out
-    here. What a program needs to be started stays (its paths, a version
-    manager's own variables).
+    and needs none of them. By the same names as the internal secrets and
+    some more, but in every variable: ``OPENAI_API_KEY`` and ``GITHUB_TOKEN``
+    are left out here. By the name only: one that does not say so is kept.
+    What a program needs to be started stays (its paths, a version manager's
+    own variables).
     """
-    tokens = _normalize_env_names(INTERNAL_SENSITIVE_ENV_TOKENS)
+    tokens = _normalize_env_names(_ANY_SECRET_ENV_TOKENS)
     return {
         name: value
         for name, value in environ.items()
         if not _is_sensitive_env_name(
             name,
-            exact_names=_normalize_env_names(INTERNAL_SENSITIVE_ENV_NAMES),
+            exact_names=_normalize_env_names((*INTERNAL_SENSITIVE_ENV_NAMES, *_ANY_SECRET_ENV_NAMES)),
             # Every name begins with it.
             sensitive_prefixes=("",),
             sensitive_tokens=tokens,
             compound_suffixes=tuple(sorted(tokens & _COMPOUND_SENSITIVE_SUFFIXES)),
-            protected_names=_normalize_env_names(PROTECTED_USER_ENV_NAMES),
+            protected_names=_normalize_env_names((*PROTECTED_USER_ENV_NAMES, "PWD")),
             protected_prefixes=tuple(prefix.upper() for prefix in PROTECTED_USER_ENV_PREFIXES),
             extra_names=frozenset(),
         )
