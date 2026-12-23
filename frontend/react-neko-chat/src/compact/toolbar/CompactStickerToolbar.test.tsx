@@ -482,12 +482,16 @@ describe('CompactStickerPopoverContent views', () => {
   }
 
   it.each([
-    ['ok', 'ok', 'auto-captioned'],
-    ['manual', 'ok', 'Added'],
-    ['failed', 'warn', 'Sticker saved'],
-    ['unsupported', 'warn', 'Sticker saved'],
-    ['unavailable', 'warn', 'Sticker saved'],
-  ])('distinguishes saved stickers from successful recognition (%s)', async (visionStatus, tone, text) => {
+    ['ok', '', 'ok', 'auto-captioned'],
+    ['manual', 'My meaning', 'ok', 'Added'],
+    ['failed', '', 'warn', 'Sticker saved'],
+    ['unsupported', '', 'warn', 'Sticker saved'],
+    ['unavailable', '  ', 'warn', 'Sticker saved'],
+    ['unavailable', 'My meaning', 'ok', 'Added'],
+    ['unsupported', 'My meaning', 'ok', 'Added'],
+    ['failed', 'My meaning', 'ok', 'Added'],
+    ['ok', 'My meaning', 'ok', 'Added'],
+  ])('reports upload status %s with meaning "%s"', async (visionStatus, description, tone, text) => {
     vi.stubGlobal('URL', Object.assign(class extends URL {}, {
       createObjectURL: () => 'blob:sticker',
       revokeObjectURL: vi.fn(),
@@ -498,11 +502,15 @@ describe('CompactStickerPopoverContent views', () => {
     try {
       const file = new File(['png'], 'cat.png', { type: 'image/png' });
       fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+      fireEvent.change(container.querySelector('[data-sticker-input="description"]')!, { target: { value: description } });
       fireEvent.click(container.querySelector('[data-sticker-action="submit-upload"]')!);
       await waitFor(() => expect(props.onShowNotice).toHaveBeenCalledWith(
         tone, expect.stringContaining(text), SAMPLE_ITEMS[1].id,
       ));
-      expect(props.onUploadSticker).toHaveBeenCalledWith(file, expect.objectContaining({ autoDescribe: true }));
+      if (description.trim()) expect(props.onShowNotice.mock.calls[0][1]).not.toContain('auto-captioned');
+      expect(props.onUploadSticker).toHaveBeenCalledWith(file, expect.objectContaining({
+        autoDescribe: true, description: description.trim() || undefined,
+      }));
       expect(props.onChangeView).toHaveBeenCalledWith('grid');
     } finally {
       unmount();

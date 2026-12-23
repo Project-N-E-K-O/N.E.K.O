@@ -179,8 +179,10 @@ async def describe_sticker_image(
     *,
     language: str | None = None,
     filename: str | None = None,
+    require_label: bool = True,
+    require_description: bool = True,
 ) -> StickerVisionResult:
-    """Analyze a custom sticker image and return ``(label < 7 chars, description)``."""
+    """Analyze a sticker, requiring only fields the user left blank for success."""
     default_fb = get_sticker_fallback_label(language)
     fallback_label = fallback_label_from_filename(filename, default=default_fb) or default_fb
 
@@ -272,7 +274,7 @@ async def describe_sticker_image(
 
     label = normalize_sticker_label(parsed.get("label"))
     description = normalize_sticker_description(parsed.get("description"))
-    if not label or not description:
+    if (require_label and not label) or (require_description and not description):
         logger.warning("[sticker-vision] incomplete caption (%dms)", elapsed_ms)
         return StickerVisionResult(
             label=label or fallback_label,

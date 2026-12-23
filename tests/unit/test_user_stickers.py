@@ -735,7 +735,8 @@ async def test_sticker_vision_respects_refusal_cache_legacy_route_and_total_time
 # ── FastAPI router tests ────────────────────────────────────────────────────
 
 
-def test_sticker_router_end_to_end(tmp_path, monkeypatch):
+@pytest.fixture
+def sticker_client(tmp_path, monkeypatch):
     from main_routers import sticker_router
     from main_routers.system_router import _shared as system_shared
 
@@ -744,6 +745,43 @@ def test_sticker_router_end_to_end(tmp_path, monkeypatch):
     monkeypatch.setattr(system_shared, "AUTOSTART_CSRF_TOKEN", "sticker-test-token")
     monkeypatch.setattr(sticker_router, "is_sticker_vision_available", lambda _cm: True)
 
+    app = FastAPI()
+    app.include_router(sticker_router.router)
+    origin = "http://127.0.0.1:48911"
+    with TestClient(app, base_url=origin, client=("127.0.0.1", 50000), headers={"Origin": origin}) as client:
+        yield client
+
+
+@pytest.mark.parametrize(("form", "content", "status"), [
+    ({"label": "好耶"}, '{"description":"小猫在欢呼"}', "ok"),
+    ({"description": "小猫在欢呼"}, '{"label":"好耶","description":""}', "ok"),
+    ({"label": "好耶"}, '{"label":"其他"}', "failed"),
+    ({"description": "小猫在欢呼"}, '{"description":"其他"}', "failed"),
+])
+def test_sticker_upload_only_requires_missing_fields_from_vision(sticker_client, monkeypatch, form, content, status):
+    choice = ImageModelChoice(conversation={"model": "vision", "api_key": "k"}, legacy=None)
+    monkeypatch.setattr("utils.sticker_vision.resolve_image_model", lambda _cm: choice)
+    monkeypatch.setattr(
+        "utils.sticker_vision.run_image_call", AsyncMock(return_value=SimpleNamespace(content=content))
+    )
+    response = sticker_client.post(
+        "/api/stickers",
+        headers={"X-CSRF-Token": "sticker-test-token"},
+        files={"file": ("cat.png", _make_png(), "image/png")},
+        data=form,
+    )
+    assert response.status_code == 201
+    body = response.json()
+    assert body["visionStatus"] == body["item"]["visionStatus"] == status
+    expected = {"label": "好耶", "description": "小猫在欢呼"} if status == "ok" else form
+    for field, value in expected.items():
+        assert body["item"][field] == value
+
+
+def test_sticker_router_end_to_end(sticker_client, monkeypatch):
+    from main_routers import sticker_router
+
+    client = sticker_client
     fake_vision = AsyncMock(
         return_value=SimpleNamespace(
             label="递鱼干",
@@ -752,11 +790,6 @@ def test_sticker_router_end_to_end(tmp_path, monkeypatch):
         )
     )
     monkeypatch.setattr(sticker_router, "describe_sticker_image", fake_vision)
-
-    app = FastAPI()
-    app.include_router(sticker_router.router)
-    origin = "http://127.0.0.1:48911"
-    client = TestClient(app, base_url=origin, client=("127.0.0.1", 50000), headers={"Origin": origin})
 
     # GET /api/stickers
     r_list = client.get("/api/stickers?language=zh-CN")

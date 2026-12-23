@@ -274,11 +274,11 @@ export function CompactStickerPopoverContent({
       setDraftLabel('');
       setDraftDescription('');
       const createdLabel = result.item.label || i18n('chat.stickerFallbackLabel', 'Sticker');
-      if (result.visionStatus === 'ok' || result.visionStatus === 'manual') {
-        const noticeText = result.visionStatus === 'ok'
-          ? i18n('chat.stickerAddedAutoVision', 'Added "{{label}}" (auto-captioned)', { label: createdLabel })
-          : i18n('chat.stickerAddedManual', 'Added "{{label}}"', { label: createdLabel });
-        onShowNotice('ok', noticeText, result.item.id);
+      if (trimmedDesc || result.visionStatus === 'manual') {
+        onShowNotice('ok', i18n('chat.stickerAddedManual', 'Added "{{label}}"', { label: createdLabel }), result.item.id);
+      } else if (result.visionStatus === 'ok') {
+        onShowNotice('ok', i18n('chat.stickerAddedAutoVision',
+          'Added "{{label}}" (auto-captioned)', { label: createdLabel }), result.item.id);
       } else {
         onShowNotice('warn', i18n('chat.stickerAddedWithoutVision',
           'Sticker saved, but auto-captioning was incomplete. You can edit the meaning in Manage stickers.'), result.item.id);
