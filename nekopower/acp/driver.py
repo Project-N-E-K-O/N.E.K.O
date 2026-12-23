@@ -345,13 +345,14 @@ class AcpSession:
     # since the host last sent it anything (``_may_go_on_without``).
     refused_turns: int = 0
     # Results the agent was told come later, which it has not got: they go with the next text the
-    # host sends, and set nothing going themselves. Kept in the note as well (``_owe``).
+    # host sends, and set nothing going themselves. In the note as well from the next time it is written:
+    # till then a host that ends abruptly loses them (``_owe``).
     owed: list["_Own"] = field(default_factory=list)
     # What its commission had taken as its count was let go of (``_let_count_go``), for the note.
     took: dict[str, Any] | None = None
     # Its note is written once at a time, in order (``_note``).
     note_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    # Writing it failed last: it says what was so before, and is written again as the session ends.
+    # Writing it is not through, or failed last: it says what was so before, and is written again as the session ends.
     note_behind: bool = False
     # Nothing more is written of it: writing it was given up on as the session ended (``_note_last``).
     note_over: bool = False
