@@ -709,19 +709,20 @@ describe('CompactStickerPopoverContent views', () => {
   }
 
   it.each([
-    ['label', 'a  b'],
-    ['label', '「a b」'],
-    ['label', '(a b)'],
-    ['description', 'a  b'],
-    ['description', 'a\u00a0\tb'],
-  ] as const)('ignores a formatting-only %s draft %s before and after a refresh', (field, value) => {
+    ['label', 'a  b', 'a b'],
+    ['label', '「a b」', 'a b'],
+    ['label', '(a b)', 'a b'],
+    ['label', '(a ', '(a'],
+    ['description', 'a  b', 'a b'],
+    ['description', 'a\u00a0\tb', 'a b'],
+  ] as const)('ignores a formatting-only %s draft %s before and after a refresh', (field, value, original) => {
     const props = addStickerProps();
-    const item = { ...SAMPLE_ITEMS[1], [field]: 'a b' };
+    const item = { ...SAMPLE_ITEMS[1], [field]: original };
     const editor = (current: UserStickerItem) => <CompactStickerPopoverContent {...props}
       view="manage" initialEditId={item.id} items={[current]} />;
     const { container, rerender } = render(editor(item));
     const change = () => {
-      const input = screen.getByDisplayValue('a b');
+      const input = screen.getByDisplayValue(original);
       fireEvent.change(input, { target: { value } });
       expect((input as HTMLInputElement).value).toBe(value);
     };
@@ -736,6 +737,24 @@ describe('CompactStickerPopoverContent views', () => {
     expect(screen.queryByRole('alert')).toBeNull();
     save();
     expect(props.onEditSticker).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['(a', '(a'],
+    ['(a', 'other'],
+    ['other', '(a'],
+  ])('saves a real bracket change when the catalog label goes from %s to %s', async (original, latest) => {
+    const props = addStickerProps();
+    const item = SAMPLE_ITEMS[1];
+    const editor = (label: string) => <CompactStickerPopoverContent {...props}
+      view="manage" initialEditId={item.id} items={[{ ...item, label }]} />;
+    const { container, rerender } = render(editor(original));
+    fireEvent.change(screen.getByDisplayValue(original), { target: { value: 'a' } });
+    rerender(editor(latest));
+    expect(screen.getByDisplayValue('a')).toBeTruthy();
+    if (latest !== original) expect(screen.getByRole('alert').textContent).toContain(latest);
+    await act(async () => { fireEvent.click(container.querySelector('[data-sticker-manage-action="save-edit"]')!); });
+    expect(props.onEditSticker).toHaveBeenCalledWith(item.id, { label: 'a' });
   });
 
   it.each(['label', 'description'] as const)('keeps an explicitly retyped original %s after a refresh', async field => {

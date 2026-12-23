@@ -18,6 +18,7 @@ import {
   clampStickerLabel,
   clampStickerLabelDraft,
   formatStickerErrorMessage,
+  matchesStickerField,
   normalizeStickerField,
   resolveStickerDisplayLabel,
   trimStickerText,
@@ -39,8 +40,7 @@ function changeStickerField(current: string, value: string) {
 
 function resolveStickerDraft(field: 'label' | 'description', current: string, draft?: StickerFieldDraft) {
   if (!draft || draft.original === current) return draft;
-  const value = normalizeStickerField(field, draft.value);
-  if (value === normalizeStickerField(field, draft.original) || value === normalizeStickerField(field, current)) {
+  if (matchesStickerField(field, draft.value, draft.original) || matchesStickerField(field, draft.value, current)) {
     return undefined;
   }
   return draft;
@@ -346,24 +346,23 @@ export function CompactStickerPopoverContent({
   };
 
   const saveEdit = async (item: UserStickerItem) => {
-    const cleanLabel = clampStickerLabel(editLabel?.value ?? item.label, limits.maxLabelChars || STICKER_LABEL_MAX_CHARS);
-    const normalizedLabel = normalizeStickerField('label', cleanLabel);
-    if (!normalizedLabel) {
-      setEditError(formatStickerErrorMessage('label_empty'));
-      return;
-    }
     setEditError(null);
     setManageError(null);
     const patch: { label?: string; description?: string } = {};
-    if (editLabel && normalizedLabel !== normalizeStickerField('label', item.label)) patch.label = cleanLabel;
+    if (editLabel && !matchesStickerField('label', editLabel.value, item.label)) {
+      const cleanLabel = clampStickerLabel(editLabel.value, limits.maxLabelChars || STICKER_LABEL_MAX_CHARS);
+      if (!normalizeStickerField('label', cleanLabel)) {
+        setEditError(formatStickerErrorMessage('label_empty'));
+        return;
+      }
+      patch.label = cleanLabel;
+    }
     if (editDescription) {
       const cleanDesc = clampStickerDescription(
         trimStickerText(editDescription.value),
         limits.maxDescriptionChars || STICKER_DESCRIPTION_MAX_CHARS,
       );
-      if (normalizeStickerField('description', cleanDesc) !== normalizeStickerField('description', item.description)) {
-        patch.description = cleanDesc;
-      }
+      if (!matchesStickerField('description', cleanDesc, item.description)) patch.description = cleanDesc;
     }
     try {
       if (Object.keys(patch).length) await onEditSticker(item.id, patch);

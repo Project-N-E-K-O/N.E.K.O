@@ -109,14 +109,24 @@ export function clampStickerDescription(raw: string, maxChars = STICKER_DESCRIPT
   return Array.from(String(raw || '')).slice(0, maxChars).join('');
 }
 
+function normalizeStickerWhitespace(raw: string): string {
+  return raw.replace(/\p{Cs}/gu, '').replace(/[\p{Cc}\p{White_Space}]+/gu, ' ').replace(/^ | $/g, '');
+}
+
 // Mirror prompts_sticker.py for comparisons without rewriting the text while typing.
 export function normalizeStickerField(field: 'label' | 'description', raw: string): string {
   const limit = field === 'label' ? STICKER_LABEL_MAX_CHARS : STICKER_DESCRIPTION_MAX_CHARS;
-  let text = raw.replace(/\p{Cs}/gu, '').replace(/[\p{Cc}\p{White_Space}]+/gu, ' ').replace(/^ | $/g, '');
+  let text = normalizeStickerWhitespace(raw);
   if (field === 'label') {
     text = text.replace(/^["'“”‘’「」【】\[\]()]+|["'“”‘’「」【】\[\]()]+$/gu, '');
   }
   return Array.from(text).slice(0, limit).join('').replace(/^ +| +$/g, '');
+}
+
+export function matchesStickerField(field: 'label' | 'description', draft: string, stored: string): boolean {
+  // Removing wrappers twice can strip a literal bracket from a catalog label.
+  // Check whitespace-only edits first, then apply the write rules to the draft alone.
+  return normalizeStickerWhitespace(draft) === stored || normalizeStickerField(field, draft) === stored;
 }
 
 export function formatStickerErrorMessage(code?: string, fallback?: string): string {
