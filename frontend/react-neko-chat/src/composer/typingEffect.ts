@@ -135,12 +135,27 @@ export interface CaretBox {
   lineHeight: number;
 }
 
-/** 文本里第 position 个字符前的光标位置（视口坐标）。输入框不可见时返回 null。 */
+type Box = { left: number; top: number; right: number; bottom: number; width: number; height: number };
+
+/** 减掉元素身上正播着的 translate，得到它停下来时在哪。 */
+function withoutTranslate(element: HTMLElement): Box {
+  const { left, top, right, bottom, width, height } = element.getBoundingClientRect();
+  const [dx = 0, dy = 0] = (getComputedStyle(element).translate ?? '').split(' ').map((part) => parseFloat(part) || 0);
+  return { left: left - dx, top: top - dy, right: right - dx, bottom: bottom - dy, width, height };
+}
+
+/**
+ * 输入框最后停在哪。小窗多出一行时，输入框是先摆好、再用 translate 从下面滑上去的（约 0.36 秒），
+ * 特效放下后不会再跟着走：按滑到一半的位置放，就低了一整行。所以量位置一律用这个，同一次比较里也都是同一种坐标。
+ */
+const inputBox = (textarea: HTMLTextAreaElement): Box => withoutTranslate(textarea);
+
+/** 文本里第 position 个字符前的光标位置（视口坐标，按输入框停下来时算）。输入框不可见时返回 null。 */
 export function getCaretBox(textarea: HTMLTextAreaElement, position: number): CaretBox | null {
   const doc = textarea.ownerDocument;
   const view = doc.defaultView;
   if (!doc.body || !view) return null;
-  const rect = textarea.getBoundingClientRect();
+  const rect = inputBox(textarea);
   if (rect.width <= 0 || rect.height <= 0) return null;
 
   const computed = view.getComputedStyle(textarea);
@@ -159,10 +174,12 @@ export function getCaretBox(textarea: HTMLTextAreaElement, position: number): Ca
     overflow: 'hidden',
   });
 
-  mirror.textContent = textarea.value.slice(0, position);
+  const textBefore = textarea.value.slice(0, position);
+  mirror.textContent = textBefore;
   const marker = doc.createElement('span');
-  // 标记后面跟上剩余文本，换行位置才和真实输入框一致。
-  marker.textContent = textarea.value.slice(position) || '.';
+  // 标记后面跟上剩余文本，换行位置才和真实输入框一致。后面没有字时标记留空：放一个字的话，
+  // 这一行正好打满（比如行尾的空格）时它会被挤到下一行，光标其实还在这一行。只有刚换行（或还没有字）才要一个字把那一行撑出来。
+  marker.textContent = textarea.value.slice(position) || (textBefore && !textBefore.endsWith('\n') ? '' : '.');
   mirror.appendChild(marker);
   doc.body.appendChild(mirror);
   const markerLeft = marker.offsetLeft;
@@ -180,7 +197,7 @@ export function getCaretBox(textarea: HTMLTextAreaElement, position: number): Ca
 
 /** 光标所在的那一行还在输入框的可见范围里（输入框滚动后，滚出去的行上不放特效）。 */
 export function isCaretVisible(textarea: HTMLTextAreaElement, caret: CaretBox): boolean {
-  const rect = textarea.getBoundingClientRect();
+  const rect = inputBox(textarea);
   const middle = caret.top + caret.lineHeight / 2;
   return middle >= rect.top && middle <= rect.bottom;
 }
@@ -193,7 +210,7 @@ function getVisibleCaretBox(textarea: HTMLTextAreaElement, position: number): Ca
 
 /** 第一行看得见的字的上沿（输入框滚动后，就是输入框的上沿）。 */
 function getTextTop(textarea: HTMLTextAreaElement): number {
-  const rect = textarea.getBoundingClientRect();
+  const rect = inputBox(textarea);
   const computed = getComputedStyle(textarea);
   const inset = (parseFloat(computed.borderTopWidth) || 0) + (parseFloat(computed.paddingTop) || 0);
   return Math.max(rect.top, rect.top + inset - textarea.scrollTop);
@@ -330,6 +347,8 @@ export interface TypingEffectInstance {
   onSendStart?(): void;
   /** 消息发出去了（回车或点发送）。 */
   onSend?(): void;
+  /** 聊天条开始收起来了：挂着的收掉，不留在原处。没写的按 onSend 收。 */
+  onFold?(): void;
   /** 收掉还挂在屏幕上的常驻元素和计时器（关掉开关、换样式、卸载时）。 */
   dispose(): void;
 }
@@ -413,7 +432,7 @@ export function createGlowLineEffect(): TypingEffectInstance {
         const layer = ensureLayer(doc);
         // 从这次插入的第一个字起头；插入跨了行（自动换行、粘贴多行）就从光标前一小段起头。
         const startX = from && Math.abs(from.top - head.top) < 1 ? Math.min(from.x, head.x - 4) : head.x - 10;
-        tail = Math.max(startX, head.x - GLOW_TRAIL_MAX_PX, textarea.getBoundingClientRect().left);
+        tail = Math.max(startX, head.x - GLOW_TRAIL_MAX_PX, inputBox(textarea).left);
         lineTop = head.top;
         target = textarea;
         // 和播完就走的元素共用同一个上限。
@@ -561,7 +580,7 @@ export function createStarburstEffect(canPlay: () => boolean = () => true): Typi
     const tail = getVisibleCaretBox(textarea, sentenceEnd);
     if (!tail) return;
     const start = getCaretBox(textarea, findSentenceStart(textarea.value, sentenceEnd));
-    const rect = textarea.getBoundingClientRect();
+    const rect = inputBox(textarea);
     const left = start && Math.abs(start.top - tail.top) < 1
       ? start.x
       : rect.left + (parseFloat(getComputedStyle(textarea).paddingLeft) || 0);
@@ -756,16 +775,21 @@ function replayClass(element: HTMLElement, className: string): void {
   element.classList.add(className);
 }
 
+// 小窗多出一行时输入框往上滑的那个动画（App.tsx 里起的名字）。
+const ROW_SLIDE_ANIMATION_ID = 'compact-input-rows';
+
 // 每个输入框正在播的那次「沉一下」。
 const presses = new WeakMap<HTMLElement, Animation>();
 
 /**
  * 输入框沉一下再弹回来（沉得快、回得软；星辉回来时轻轻过头一点，晴窗没有回弹，停在原位）。上一下还没播完就从它现在的位置接着沉，
  * 打得再快也是连着的起伏，不会每按一下都跳回原位重来。用单独的 translate 属性，不覆盖元素自己的 transform。
+ * 小窗正在往上滑出新的一行时不沉：那也是动 translate，后起的会盖住先起的，字会先跳上去、又掉下来。
  */
 function press(textarea: HTMLTextAreaElement, dx: number, dy: number, duration: number): void {
   const target = textarea.closest<HTMLElement>('.composer-input-shell') ?? textarea;
   if (typeof target.animate !== 'function') return;
+  if (target.getAnimations?.().some((animation) => animation.id === ROW_SLIDE_ANIMATION_ID)) return;
   const running = presses.get(target);
   const current = running ? getComputedStyle(target).translate : '';
   running?.cancel();
@@ -786,12 +810,13 @@ function isPlainAscii(text: string): boolean {
   return true;
 }
 
-/** 输入框不动时在哪：正沉着的话把那一两 px 减掉，挂在它边上的计数和光才不跟着抖。 */
-function restingBox(element: HTMLElement): { left: number; top: number; right: number; width: number; height: number } {
-  const { left, top, right, width, height } = element.getBoundingClientRect();
-  if (presses.get(element)?.playState !== 'running') return { left, top, right, width, height };
-  const [dx = 0, dy = 0] = getComputedStyle(element).translate.split(' ').map((part) => parseFloat(part) || 0);
-  return { left: left - dx, top: top - dy, right: right - dx, width, height };
+/**
+ * 输入框（或包着它的外壳、外框）不动时在哪：正沉着、正往上滑的那一截减掉，挂在它边上的计数和光才不跟着抖。
+ * 外壳和外框自己可能本来就有 translate，只在正沉着的时候减。
+ */
+function restingBox(element: HTMLElement): Box {
+  if (element instanceof HTMLTextAreaElement) return inputBox(element);
+  return presses.get(element)?.playState === 'running' ? withoutTranslate(element) : element.getBoundingClientRect();
 }
 
 /** 发送时输入框往上一顶（像把消息推出去）。 */
@@ -895,7 +920,12 @@ export function createComboEffect(): TypingEffectInstance {
   const followBox = (textarea: HTMLTextAreaElement) => {
     resizeObserver?.disconnect();
     if (typeof ResizeObserver !== 'function') return;
-    resizeObserver = new ResizeObserver(anchorCounter);
+    resizeObserver = new ResizeObserver(() => {
+      const { width, height } = boxOf(textarea).getBoundingClientRect();
+      // 输入框没了（没经过收起就被拿掉）：连击就此断掉，不把计数和光留在原处。
+      if (width <= 0 || height <= 0) breakCombo();
+      else anchorCounter();
+    });
     resizeObserver.observe(boxOf(textarea));
     // 小窗的外框是慢慢长高的，输入框自己一步到位：光圈贴着外框，外框也要盯。
     if (frameOf(textarea) !== boxOf(textarea)) resizeObserver.observe(frameOf(textarea));
@@ -1102,6 +1132,7 @@ export function createComboEffect(): TypingEffectInstance {
     onCompositionUpdate: tap,
     onSendStart: clearTimer,
     onSend: settle,
+    onFold: breakCombo,
     dispose: () => {
       clearTimer();
       if (counter) removeItem(counter);
@@ -1160,19 +1191,6 @@ interface PawPrint {
   anchorX: number;
 }
 
-/**
- * 字最后停在哪：小窗的输入框多出一行时，是先摆好再用 translate 从下面滑上去的（约 0.36 秒），
- * 滑到一半量到的位置偏低，把还没滑完的那一截减掉。
- */
-function getRestingCaretBox(textarea: HTMLTextAreaElement, position: number): CaretBox | null {
-  const caret = getCaretBox(textarea, position);
-  return caret && { ...caret, top: caret.top - slideOffset(textarea) };
-}
-
-function slideOffset(textarea: HTMLTextAreaElement): number {
-  return parseFloat((getComputedStyle(textarea).translate ?? '').split(' ')[1]) || 0;
-}
-
 export function createPawEffect(canPlay: () => boolean = () => true): TypingEffectInstance {
   let lastAt = -Infinity;
   let step = 0;
@@ -1207,14 +1225,14 @@ export function createPawEffect(canPlay: () => boolean = () => true): TypingEffe
       layout = '';
       return;
     }
-    const caret = getRestingCaretBox(textarea, textarea.selectionEnd ?? textarea.value.length);
-    const top = textarea.getBoundingClientRect().top - slideOffset(textarea) - textarea.scrollTop;
+    const caret = getCaretBox(textarea, textarea.selectionEnd ?? textarea.value.length);
+    const top = inputBox(textarea).top - textarea.scrollTop;
     const next = `${Math.round(top)}|${caret ? Math.round(caret.top) : ''}`;
     const changed = next !== layout;
     layout = next;
     if (!changed) return;
     landed.forEach((print) => {
-      const now = getRestingCaretBox(textarea, print.anchor);
+      const now = getCaretBox(textarea, print.anchor);
       if (!now || Math.abs(now.top - print.lineTop) >= 1 || Math.abs(now.x - print.anchorX) >= 1) lift(print);
     });
   };
@@ -1235,8 +1253,7 @@ export function createPawEffect(canPlay: () => boolean = () => true): TypingEffe
     const now = Date.now();
     if (now - lastAt < PAW_MIN_GAP_MS) return;
     const position = textarea.selectionEnd ?? textarea.value.length;
-    if (!getVisibleCaretBox(textarea, position)) return;
-    const caret = getRestingCaretBox(textarea, position);
+    const caret = getVisibleCaretBox(textarea, position);
     if (!caret) return;
     if (now - lastAt >= PAW_RESTART_MS || lastLineTop === null || Math.abs(lastLineTop - caret.top) >= 1) {
       step = 0;
@@ -1272,7 +1289,7 @@ export function createPawEffect(canPlay: () => boolean = () => true): TypingEffe
     element.prepend(ground);
     step = (step + 1) % PAW_STEPS.length;
     const anchor = Math.max(0, textarea.value.slice(0, position).trimEnd().length - 1);
-    const above = getRestingCaretBox(textarea, anchor);
+    const above = getCaretBox(textarea, anchor);
     live().push({ element, textarea, position, x, lineTop: caret.top, anchor, anchorX: above?.x ?? caret.x });
   };
 
@@ -1436,7 +1453,7 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
     const restart = () => {
       queue = [];
       effect.dispose();
-      effect = createTypingEffect(style, canPlay);
+      effect = createEffect();
     };
     const refresh = () => {
       enabled = readTypingEffectEnabled();
@@ -1450,7 +1467,12 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
       if (enabled !== readTypingEffectEnabled() || style !== readTypingEffectStyle()) refresh();
       return enabled && !reducedMotion?.matches;
     }
-    let effect = createTypingEffect(style, canPlay);
+    // 到点才放的那些先问一句：问的时候才发现换了样式，这一个就已经被换下来了，不再放。
+    const createEffect = (): TypingEffectInstance => {
+      const created: TypingEffectInstance = createTypingEffect(style, () => canPlay() && effect === created);
+      return created;
+    };
+    let effect = createEffect();
     // 正放着的时候打开了「减少动态效果」：挂着的、等着的一起收掉。
     const handleMotionPreference = () => {
       if (reducedMotion?.matches) restart();
@@ -1568,6 +1590,16 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
       if (textarea && canPlay()) defer((fx) => fx.onScroll?.(textarea));
     };
 
+    // 聊天条往毛线球里收的那 1 秒左右输入框还在，外层一开始收就标上 inert。
+    const handleFold = () => {
+      if (!root.querySelector(INPUT_SELECTOR)?.closest('[inert]')) return;
+      queue = [];
+      if (effect.onFold) effect.onFold();
+      else effect.onSend?.();
+    };
+    const foldObserver = typeof MutationObserver === 'function' ? new MutationObserver(handleFold) : null;
+    foldObserver?.observe(root, { attributes: true, attributeFilter: ['inert'], subtree: true });
+
     const handleSend = () => {
       effect.onSendStart?.();
       defer((fx) => fx.onSend?.());
@@ -1591,6 +1623,7 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
       root.removeEventListener('scroll', handleScroll, { capture: true });
       reducedMotion?.removeEventListener?.('change', handleMotionPreference);
       window.removeEventListener(TYPING_EFFECT_CHANGED_EVENT, refresh);
+      foldObserver?.disconnect();
       if (frame !== null) window.cancelAnimationFrame(frame);
       queue = [];
       effect.dispose();

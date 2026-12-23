@@ -1021,6 +1021,24 @@ describe('combo', () => {
     expect(observed).toEqual([input, frame]);
   });
 
+  it('breaks the combo when the chat is folded away, instead of leaving the count behind', () => {
+    useFakeTimers();
+    let resized = () => {};
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resized = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    const { input, typeText } = setup();
+    typeText('a'.repeat(COMBO_GRADES[0].min));
+    resized();
+    expect(counter()).not.toBeNull();
+    input.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, toJSON: () => ({}) });
+    resized();
+    expect(counter()).toBeNull();
+    expect(document.querySelector(`.${TYPING_EFFECT_ITEM_CLASS}--aura:not(.${TYPING_EFFECT_LEAVING_CLASS})`)).toBeNull();
+  });
+
   it('climbs through the grades and slams on each grade up', () => {
     useFakeTimers();
     const { typeText } = setup();
@@ -1474,6 +1492,15 @@ describe('paw prints', () => {
     expect(count('paw')).toBe(0);
   });
 
+  it('drops no pause paw after the style was changed without an event', () => {
+    useFakeTimers();
+    const { typeChar } = setupStyle('paw');
+    typeChar('a');
+    setSetting(TYPING_EFFECT_STYLE_SETTING, 'combo');
+    vi.advanceTimersByTime(PAW_PAUSE_MS + 10);
+    expect(count('paw')).toBe(0);
+  });
+
   it('drops no pause paw after the setting was turned off without an event', () => {
     useFakeTimers();
     const { typeChar } = setupStyle('paw');
@@ -1668,6 +1695,105 @@ describe('music notes', () => {
   });
 });
 
+describe('while the compact input is still sliding up to a new line', () => {
+  const SLIDE_PX = 22;
+
+  // 输入框被 translate 推低 SLIDE_PX：量到的框和算出来的 translate 都变。
+  const slide = (input: HTMLTextAreaElement) => {
+    const box = input.getBoundingClientRect();
+    input.getBoundingClientRect = () => ({
+      ...box, y: box.y + SLIDE_PX, top: box.top + SLIDE_PX, bottom: box.bottom + SLIDE_PX, toJSON: () => ({}),
+    });
+    const real = window.getComputedStyle.bind(window);
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
+      const style = real(element, pseudo);
+      if (element === input) Object.defineProperty(style, 'translate', { configurable: true, value: `0px ${SLIDE_PX}px` });
+      return style;
+    });
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ['glow-line', 'trail'],
+    ['glow-line', 'tip'],
+    ['starburst', 'charge'],
+    ['paw', 'paw'],
+    ['notes', 'note'],
+    ['combo', 'combo'],
+    ['combo', 'crit'],
+  ])('%s places its %s where the words come to rest', (style, variant) => {
+    useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const place = (sliding: boolean) => {
+      const { input, typeChar, unmount } = setupStyle(style);
+      if (sliding) slide(input);
+      'abcd '.split('').forEach((ch) => typeChar(ch));
+      fire(input, new CompositionEvent('compositionend', { bubbles: true, data: '今天天气' }));
+      const [first] = items(variant);
+      const y = px(first, '--fx-y');
+      unmount();
+      document.querySelectorAll(`.${TYPING_EFFECT_LAYER_CLASS}`).forEach((node) => node.remove());
+      return y;
+    };
+    const resting = place(false);
+    expect(resting).not.toBeNaN();
+    expect(place(true)).toBeCloseTo(resting);
+  });
+
+  it('does not press the input on top of the slide, which moves the same property', () => {
+    useFakeTimers();
+    const { input, typeChar } = setupStyle('combo');
+    const animate = vi.fn(() => ({ cancel: vi.fn(), playState: 'running' }));
+    let running: Array<{ id: string }> = [{ id: 'compact-input-rows' }];
+    Object.defineProperty(input, 'animate', { configurable: true, value: animate });
+    Object.defineProperty(input, 'getAnimations', { configurable: true, value: () => running });
+    typeChar('a');
+    expect(animate).not.toHaveBeenCalled();
+    // 滑完了照常沉。
+    running = [];
+    typeChar('b');
+    expect(animate).toHaveBeenCalledOnce();
+  });
+});
+
+describe('when the chat bar starts folding into the yarn ball', () => {
+  // 一开始收，外层就标上 inert；输入框要等收完（约 1 秒）才拿掉。
+  const fold = async (input: HTMLTextAreaElement) => {
+    input.parentElement?.setAttribute('inert', '');
+    await act(async () => { await Promise.resolve(); });
+  };
+  const left = (variant: string) => items(variant).filter((item) => !item.classList.contains(TYPING_EFFECT_LEAVING_CLASS));
+
+  it.each([
+    ['glow-line', ['trail']],
+    ['starburst', ['charge']],
+    ['paw', ['paw']],
+    ['combo', ['combo', 'aura']],
+  ])('%s takes down what it left hanging', async (style, variants) => {
+    useFakeTimers();
+    const { container, input, typeChar } = setupStyle(style);
+    const bar = document.createElement('div');
+    input.parentElement?.insertBefore(bar, input);
+    bar.appendChild(input);
+    'abcdefg '.split('').forEach((ch) => typeChar(ch));
+    variants.forEach((variant) => expect(left(variant).length).toBeGreaterThan(0));
+    // 别处变成 inert（比如别的面板）不算。
+    const other = document.createElement('div');
+    container.querySelector('section')?.appendChild(other);
+    other.setAttribute('inert', '');
+    await act(async () => { await Promise.resolve(); });
+    variants.forEach((variant) => expect(left(variant).length).toBeGreaterThan(0));
+    await fold(input);
+    variants.forEach((variant) => expect(left(variant)).toHaveLength(0));
+    // 收着的时候也不会再到点冒出来。
+    vi.advanceTimersByTime(3000);
+    expect(count('burst')).toBe(0);
+  });
+});
+
 describe('keeping clear of the text', () => {
   const LINE_PX = 20;
 
@@ -1706,6 +1832,25 @@ describe('keeping clear of the text', () => {
     // 滚动后上一行已经滚出去了：上面没有看得见的字。
     input.scrollTop = 32;
     expect(hasLineAbove(input, { ...caret, top: 20 })).toBe(false);
+  });
+
+  it('measures a caret at the end of the text without needing room for one more character', () => {
+    // 行尾正好放得下空格：光标还在这一行，占位的字要是有宽度就会被挤到下一行。
+    const markers: string[] = [];
+    Object.defineProperty(HTMLSpanElement.prototype, 'offsetTop', {
+      configurable: true,
+      get(this: HTMLSpanElement) {
+        markers.push(this.textContent ?? '');
+        return 0;
+      },
+    });
+    const { unmount } = type('glow-line', 'ab', ' ');
+    expect(markers[0]).toBe('');
+    unmount();
+    // 最后是换行：空的占位撑不出新的一行，要有一个字。
+    markers.length = 0;
+    type('glow-line', 'ab\n', '\n');
+    expect(markers[0]).not.toBe('');
   });
 
   it('puts the word star under the gap after the word, on the glow line', () => {
