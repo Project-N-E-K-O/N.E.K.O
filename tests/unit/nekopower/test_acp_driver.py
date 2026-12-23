@@ -291,6 +291,24 @@ async def test_what_comes_while_a_turn_is_under_way_waits_for_the_next(tmp_path:
     assert [row["text"] for row in driver.record("session/prompt")][-1] == "one more"
 
 
+async def test_an_agent_that_stops_where_it_was_refused_is_told_to_go_on_without(tmp_path: Path, agent) -> None:
+    """Codex and OpenCode end their turn at a refusal: the commission would be put down as stopped, with no word of what is not done."""
+    from config.prompts.prompts_nekopower_acp import ACP_NOT_ALLOWED_GO_ON
+
+    async def refuse(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return {"allow": False}
+
+    driver = agent(HostCallbacks(decide_permission=refuse), FAKE_ACP_REFUSED_ENDS="1")
+    await driver.started(make_spec(tmp_path))
+    ended = await driver.run("s1", _call(kind="execute", rawInput={"command": "node --version"}))
+    assert [row["text"] for row in driver.record("session/prompt")][1:] == [ACP_NOT_ALLOWED_GO_ON]
+    # The word is the driver's own: the host's one text is what was taken.
+    assert (ended["reason"], ended["inputs"]) == ("completed", 1) and ACP_NOT_ALLOWED_GO_ON in ended["text"]
+    # It stops by itself in a later turn, with nothing refused in it: stopped, as before.
+    ended = await driver.run("s1", "!stop")
+    assert ended["reason"] == "aborted" and len(driver.record("session/prompt")) == 3
+
+
 async def test_a_stop_ends_the_turn(tmp_path: Path, agent) -> None:
     driver = agent()
     await driver.started(make_spec(tmp_path))

@@ -20,6 +20,7 @@ the shapes the agents of the catalog take (design ``02``, section 12):
 * ``FAKE_ACP_BUSY``: ``reject`` (a prompt while one is under way is refused,
   the default) or ``queue``.
 * ``FAKE_ACP_MODES``: the modes it has, the one it starts in first.
+* ``FAKE_ACP_REFUSED_ENDS=1``: it ends its turn as ``cancelled`` once a call is refused.
 * ``FAKE_ACP_AUTH=required``: every ``session/new`` fails as not signed in.
 * ``FAKE_ACP_ECHO_SECONDS``: how long a prompt without steps takes.
 * ``FAKE_ACP_FAIL_FIRST=1``: the first prompt without steps it is sent
@@ -50,6 +51,7 @@ with ``!`` is a step, carried out in order::
     !usage <used> <size>     how full its context is
     !sleep <seconds>         wait; a cancel ends it
     !until <file>            wait until that file is there (a minute at most); a cancel ends it
+    !stop                    it ends the turn as ``cancelled``, though nobody told it to
     !fail <message>          the prompt fails with that message
     !crash                   the process exits at once
 
@@ -267,6 +269,8 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
             update(session_id, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": rest}})
         elif verb == "think":
             update(session_id, {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": rest}})
+        elif verb == "stop":
+            return {"stopReason": "cancelled"}
         elif verb == "call":
             spec = json.loads(rest)
             call_id = spec.get("id") or f"call-{session_id[:4]}-{number}"
@@ -299,6 +303,8 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
                 update(session_id, {key: value for key, value in done.items() if key != "status"} | {"status": "in_progress"})
                 done = {"sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": done["status"]}
             update(session_id, done)
+            if done["status"] == "failed" and os.environ.get("FAKE_ACP_REFUSED_ENDS") == "1":
+                return {"stopReason": "cancelled"}
             if spec.get("after_end"):
                 update(session_id, {"sessionUpdate": "tool_call_update", "toolCallId": call_id,
                                     "content": [{"type": "content", "content": {"type": "text", "text": spec["after_end"]}}]})

@@ -295,6 +295,8 @@ class AcpSession:
     plans: dict[str, list[dict[str, str]]] = field(default_factory=dict)
     # Calls the host refused.
     denied: set[str] = field(default_factory=set)
+    # The turn it last refused one in.
+    refused_in: int = 0
     # What each call showed last, whole.
     shown: dict[str, str] = field(default_factory=dict)
     # The mode it is in, as it last said or was set to.
@@ -1115,8 +1117,10 @@ class AcpRuntime:
                     allowed = reply.get("allow") is True
                 if not allowed:
                     break
-            if not allowed and call_id:
-                session.denied.add(call_id)
+            if not allowed:
+                session.refused_in = session.turn
+                if call_id:
+                    session.denied.add(call_id)
             return answer(options, allowed)
         except asyncio.CancelledError:
             if self._stopping(session):
@@ -1899,6 +1903,14 @@ class AcpRuntime:
                     reason = "aborted"
                     break
                 if session.aborting or stop_reason == "cancelled":
+                    if not session.aborting and self._kind is not None and session.refused_in == session.turn:
+                        # Nobody stopped it: it ended the turn itself because something was not allowed.
+                        # Told so, it goes on without it or says what is left undone.
+                        from config.prompts.prompts_nekopower_acp import ACP_NOT_ALLOWED_GO_ON
+
+                        self._queue_own(session, ACP_NOT_ALLOWED_GO_ON, origin=session.turn)
+                        if session.queue:
+                            continue
                     reason = "aborted"
                     break
                 if not session.queue:

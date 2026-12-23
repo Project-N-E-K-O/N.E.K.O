@@ -86,3 +86,12 @@ ACP_WORK_GO_ON = (
     "[From the host] Your last turn was stopped while the user was asked whether this commission may take "
     "more time, and the user allowed it. Go on with the work where you left off."
 )
+
+# What a task agent is told where it ended its turn by itself because something
+# it asked about was not allowed (Codex and OpenCode do): it would otherwise
+# leave its commission there, with nobody told what was not done.
+ACP_NOT_ALLOWED_GO_ON = (
+    "[From the host] What you last asked to do was not allowed, and your turn ended there. Do not try the same "
+    "thing again. Go on with what can be done without it; if the work cannot be finished without it, report "
+    "`blocked` and say what was not allowed and what is left undone."
+)
