@@ -1150,7 +1150,7 @@
         "stickerDescInput": "Significado para ella (opcional)",
         "stickerDescPlaceholderVision": "Déjalo vacío para describirlo automáticamente",
         "stickerDescPlaceholderManual": "Describe la expresión para que capte el tono",
-        "stickerVisionAutoHint": "Al subirlo se analiza automáticamente y se añade una etiqueta corta (editable luego).",
+        "stickerVisionAutoHint": "Si falta la etiqueta o el significado, la imagen puede enviarse a un servicio externo de reconocimiento para completar el campo. Rellena ambos campos para omitir el análisis.",
         "stickerVisionUnavailableHint": "El modelo de visión no está configurado; puedes escribir una etiqueta corta o editarla luego.",
         "stickerCancel": "Cancelar",
         "stickerSave": "Guardar",

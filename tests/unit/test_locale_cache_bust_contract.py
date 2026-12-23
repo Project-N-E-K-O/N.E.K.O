@@ -974,6 +974,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-23-acp-work-limit-main-merge",
         "2026-12-23-sticker-upload-notices",
         "2026-12-23-sticker-upload-acp-merge",
+        "2026-12-23-sticker-edit-conflict",
     }
 )
 

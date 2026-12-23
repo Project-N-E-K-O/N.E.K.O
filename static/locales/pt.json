@@ -1150,7 +1150,7 @@
         "stickerDescInput": "Significado para ela (opcional)",
         "stickerDescPlaceholderVision": "Deixe vazio para legendar automaticamente",
         "stickerDescPlaceholderManual": "Descreva a expressão para ela entender o clima",
-        "stickerVisionAutoHint": "Ao enviar, a imagem é analisada e recebe um rótulo curto (editável depois).",
+        "stickerVisionAutoHint": "Se faltar a etiqueta ou o significado, a imagem pode ser enviada a um serviço externo de reconhecimento para preencher o que falta. Preencha os dois campos para pular a análise.",
         "stickerVisionUnavailableHint": "O modelo de visão não está configurado; você pode preencher um rótulo agora ou editar depois.",
         "stickerCancel": "Cancelar",
         "stickerSave": "Salvar",

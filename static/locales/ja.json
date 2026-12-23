@@ -1150,7 +1150,7 @@
         "stickerDescInput": "彼女に伝える意味（任意）",
         "stickerDescPlaceholderVision": "空欄なら画像認識で自動保存します",
         "stickerDescPlaceholderManual": "表情やノリを一言で書くと伝わりやすくなります",
-        "stickerVisionAutoHint": "追加時に自動で内容を認識し、短いタグを付けます（いつでも編集可能）。",
+        "stickerVisionAutoHint": "タグか意味が未入力の場合、自動補完のため画像が外部の画像認識サービスに送信されることがあります。両方を入力すると画像認識をスキップできます。",
         "stickerVisionUnavailableHint": "画像認識モデルが未設定です。短いタグを手入力するか後で編集できます。",
         "stickerCancel": "キャンセル",
         "stickerSave": "保存",

@@ -1150,7 +1150,7 @@
         "stickerDescInput": "給她的表情含義（選填）",
         "stickerDescPlaceholderVision": "留空會自動識圖儲存完整表情內容",
         "stickerDescPlaceholderManual": "寫一句表情氛圍或動作，方便她接梗",
-        "stickerVisionAutoHint": "上傳後會自動識圖儲存完整內容，並自動貼上極簡標籤（隨時可改）。",
+        "stickerVisionAutoHint": "若缺少標籤或含義，圖片可能會傳送給外部影像辨識服務來補齊內容。兩項都填妥即可略過辨識。",
         "stickerVisionUnavailableHint": "目前未設定識圖模型，可手動填個簡短標籤，之後也能在管理中修改。",
         "stickerCancel": "取消",
         "stickerSave": "儲存",

@@ -492,6 +492,8 @@ describe('sticker catalog recovery', () => {
     [1500, 'mine'],
     [2000, 'other'],
     [3000, 'other'],
+    [Number.MAX_SAFE_INTEGER, 'mine'],
+    [Number.MAX_SAFE_INTEGER + 1, 'mine'],
   ] as const)('preserves the freshest text when a PATCH races a GET dated %s and the next GET fails', async (time, expected) => {
     vi.stubGlobal('BroadcastChannel', undefined);
     const { result, fetchMock, catalog } = await setupRecovery('loaded');
@@ -1032,6 +1034,12 @@ describe('CompactStickerPopoverContent views', () => {
       }
     },
   );
+
+  it('explains before saving that either missing field can trigger external image analysis', () => {
+    const { container } = render(<CompactStickerPopoverContent {...addStickerProps()} view="add" />);
+    fireEvent.change(container.querySelector('[data-sticker-input="description"]')!, { target: { value: 'My meaning' } });
+    expect(screen.getByText(/tag or meaning.*external/i)).toBeTruthy();
+  });
 
   it.each([
     ['ok', '', 'ok', 'auto-captioned'],

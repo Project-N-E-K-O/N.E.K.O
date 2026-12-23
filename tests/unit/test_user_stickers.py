@@ -853,6 +853,7 @@ def sticker_client(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(("form", "content", "status", "label", "description"), [
+    ({"label": "好耶", "description": "小猫在欢呼"}, '{}', "manual", "好耶", "小猫在欢呼"),
     ({}, '{}', "failed", "cat", "cat"),
     ({"label": "好耶"}, '{"description":"小猫在欢呼"}', "ok", "好耶", "小猫在欢呼"),
     ({"description": "小猫在欢呼"}, '{"label":"好耶","description":""}', "ok", "好耶", "小猫在欢呼"),
@@ -864,9 +865,8 @@ def test_sticker_upload_only_requires_missing_fields_from_vision(
 ):
     choice = ImageModelChoice(conversation={"model": "vision", "api_key": "k"}, legacy=None)
     monkeypatch.setattr("utils.sticker_vision.resolve_image_model", lambda _cm: choice)
-    monkeypatch.setattr(
-        "utils.sticker_vision.run_image_call", AsyncMock(return_value=SimpleNamespace(content=content))
-    )
+    image_call = AsyncMock(return_value=SimpleNamespace(content=content))
+    monkeypatch.setattr("utils.sticker_vision.run_image_call", image_call)
     response = sticker_client.post(
         "/api/stickers",
         headers={"X-CSRF-Token": "sticker-test-token"},
@@ -874,6 +874,10 @@ def test_sticker_upload_only_requires_missing_fields_from_vision(
         data=form,
     )
     assert response.status_code == 201
+    if status == "manual":
+        image_call.assert_not_called()
+    else:
+        image_call.assert_awaited_once()
     body = response.json()
     assert body["visionStatus"] == body["item"]["visionStatus"] == status
     assert body["item"]["label"] == label

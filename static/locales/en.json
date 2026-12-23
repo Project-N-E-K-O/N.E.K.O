@@ -1150,7 +1150,7 @@
         "stickerDescInput": "Meaning for her (optional)",
         "stickerDescPlaceholderVision": "Leave blank to auto-caption with vision",
         "stickerDescPlaceholderManual": "Describe the vibe or expression so she gets it",
-        "stickerVisionAutoHint": "Uploading automatically captions the sticker and attaches a short tag (editable anytime).",
+        "stickerVisionAutoHint": "If the tag or meaning is missing, the image may be sent to an external vision service to fill it in. Fill in both fields to skip analysis.",
         "stickerVisionUnavailableHint": "Vision model is not configured; you can add a short tag now or edit it later.",
         "stickerCancel": "Cancel",
         "stickerSave": "Save",

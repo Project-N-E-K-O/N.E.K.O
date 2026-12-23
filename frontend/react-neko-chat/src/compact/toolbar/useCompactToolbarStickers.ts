@@ -472,8 +472,9 @@ export function useCompactToolbarStickers({
     const refreshed = catalogRevision !== latestCatalogRevisionRef.current;
     setItems(prev => prev.map(entry => {
       if (entry.id !== stickerId) return entry;
-      // A GET applied during the PATCH wins ties at the server's millisecond precision.
-      if (refreshed && entry.updatedAt >= updated.updatedAt) return entry;
+      // The store resets a timestamp it cannot safely increment. A pre-edit
+      // GET carrying that value cannot outrank the repaired PATCH timestamp.
+      if (refreshed && entry.updatedAt < Number.MAX_SAFE_INTEGER && entry.updatedAt >= updated.updatedAt) return entry;
       return updated;
     }));
     return updated;
