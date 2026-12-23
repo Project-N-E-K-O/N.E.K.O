@@ -437,3 +437,10 @@ async def test_the_plugin_server_closes_the_stream_it_passes_on_where_the_page_w
     with pytest.raises(Exception):  # noqa: B017 - whichever way the server says the page went
         await passed_on({"type": "http", "asgi": {"spec_version": "2.4"}}, nothing, gone)
     assert closed == [True] and begun == []
+
+
+def test_the_plugin_server_serves_the_stream_with_what_passes_it_on():
+    from plugin.server.routes import console_proxy
+
+    (route,) = [each for each in console_proxy.router.routes if getattr(each, "path", "").endswith("/stream")]
+    assert route.endpoint is console_proxy.stream_console and "GET" in route.methods

@@ -514,7 +514,6 @@ def _stream_http() -> httpx.AsyncClient:
     return _stream_client
 
 
-@router.get("/stream", dependencies=[Depends(require_plugin_token_bootstrap_access)])
 class _ClosingStream(StreamingResponse):
     """A stream that closes what it passes on however it ends: also where the page went before its first piece
     was asked for (a generator never begun runs no ``finally`` of its own, and the server does not close it)."""
@@ -530,6 +529,7 @@ class _ClosingStream(StreamingResponse):
             await self._close()
 
 
+@router.get("/stream", dependencies=[Depends(require_plugin_token_bootstrap_access)])
 async def stream_console(request: Request) -> Response:
     """Pass on what the agent process pushes of the journals and the sessions, a piece as it comes.
 
