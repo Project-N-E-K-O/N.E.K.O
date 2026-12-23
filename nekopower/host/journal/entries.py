@@ -88,8 +88,8 @@ _ENDED = frozenset({"done", "failed", "cancelled", "blocked"})
 _OUTPUT_KEPT_MAX = 4 * 1024 * 1024
 # Calls an entry of their own tells of already: a report, and a lesson noted.
 _TOLD_OTHERWISE = frozenset({"report", "note_lesson"})
-# Calls that start a task agent (a row of which, ``subagent_started``, says so); of them, the one that starts several.
-_STARTS_ONE = frozenset({"subagent", "start_team", "ask_session", "session_ask"})
+# Tools that start a task agent (a row, ``subagent_started``, says so); of them, the one that starts several.
+_STARTS_ONE = frozenset({"subagent", "start_team"})
 _STARTS_SEVERAL = frozenset({"start_team"})
 _DENIED_MARKS = ("permission denied",)
 
@@ -702,19 +702,18 @@ class _Builder:
 
     @staticmethod
     def _takes_child(entry: dict[str, Any]) -> bool:
-        """Whether a call may be the one that started a task agent: one that starts one, and has none yet."""
-        return entry["type"] == "tool" and entry["tool"] in _STARTS_ONE and (
-            "child" not in entry or entry["tool"] in _STARTS_SEVERAL
-        )
+        """Whether one more task agent may be on a call: it has none yet, or starts several."""
+        return "child" not in entry or entry["tool"] in _STARTS_SEVERAL
 
     def _on_subagent_started(self, row: Row, payload: Mapping[str, Any]) -> None:
         call_id = str(payload.get("tool_call_id") or "")
         if not call_id:
             # Not said which call started it (a row from before that was said): the earliest call at
-            # work that may have (calls side by side start theirs in the order they were made).
-            at_work = (entry for entry in self.entries if entry["type"] == "tool" and entry["state"] == "running")
-            holder = next((entry for entry in at_work if self._takes_child(entry)), None)
-            if holder is not None:
+            # work that may have (calls side by side start theirs in the order they were made). None of
+            # them for one that answers a question: it is asked with a tool that goes by another's name.
+            calls = (entry for entry in self.entries if entry["type"] == "tool" and entry["tool"] in _STARTS_ONE)
+            holder = next((entry for entry in calls if entry["state"] == "running" and self._takes_child(entry)), None)
+            if holder is not None and "asks" not in payload:
                 self._give_child(holder, row, payload)
             return
         holder = self.calls.get(call_id)

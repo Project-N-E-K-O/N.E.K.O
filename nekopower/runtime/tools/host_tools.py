@@ -537,7 +537,9 @@ def build_host_tools(
             question = str(args["question"])
             if not session or not question.strip():
                 raise ToolError("session and question must be non-empty strings")
-            return said(await ask_host("session_ask", {"session": session, "question": question}, call), "message")
+            # (With the call that asks: what is put on record of who answers goes with that call.)
+            payload = {"session": session, "question": question, "tool_call_id": call.id}
+            return said(await ask_host("session_ask", payload, call), "message")
 
         on_demand("sessions", "ask_session", ask_session)
 

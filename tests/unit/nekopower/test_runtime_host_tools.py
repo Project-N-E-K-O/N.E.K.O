@@ -754,7 +754,7 @@ async def test_the_session_tools_hand_on_what_the_model_asked_and_say_what_the_h
     ]
     assert sent == [("s1", {"to": "site", "message": "where is the build?", "notify_when_done": True})]
     assert woken == [("s1", {"delay_seconds": 900, "note": "is it up"})]
-    assert asked == [("s1", {"session": "site", "question": "which port does it use?"})]
+    assert asked == [("s1", {"session": "site", "question": "which port does it use?", "tool_call_id": "c6"})]
     # By the call each one ends: those that run side by side end in the order they finish.
     ends = {end["tool_call_id"]: end for end in events.of("tool_end")}
     assert {key: end["text"] for key, end in ends.items()} == {

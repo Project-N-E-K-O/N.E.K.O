@@ -399,6 +399,26 @@ def test_task_agents_are_on_the_calls_said_to_start_them_or_on_none():
         assert not any("child" in call for call in _by_type(normalize(_facts(), rows[:upto]), "tool")), upto
 
 
+def test_who_answers_a_question_is_on_the_call_that_asked_and_on_no_other():
+    ask = {"tool_name": "more_tools", "args": {"tool": "ask_session", "arguments": {}}}
+    calls = (
+        ("turn_start", {}),
+        ("tool_start", {"tool_call_id": "s", "tool_name": "subagent", "args": {"description": "count"}}),
+        ("tool_start", {"tool_call_id": "a", **ask}),
+        ("tool_start", {"tool_call_id": "b", **ask}),
+    )
+    # Side by side, on record the other way round than they were asked.
+    rows = _rows(
+        *calls,
+        ("subagent_started", {"name": "ask-2", "commission_id": "k2", "asks": "s2", "tool_call_id": "b"}),
+        ("subagent_started", {"name": "ask-1", "commission_id": "k1", "asks": "s1", "tool_call_id": "a"}),
+    )
+    assert [call.get("child", {}).get("name") for call in _by_type(normalize(_facts(), rows), "tool")] == [None, "ask-1", "ask-2"]
+    # A row from before it was said which call it was: on none, and not on one that started another.
+    rows = _rows(*calls, ("subagent_started", {"name": "ask-1", "commission_id": "k1", "asks": "s1"}))
+    assert not any("child" in call for call in _by_type(normalize(_facts(), rows), "tool"))
+
+
 def test_a_task_agent_is_not_on_an_earlier_call_whose_id_was_given_again():
     call = {"tool_call_id": "call_0", "tool_name": "subagent"}
     rows = _rows(

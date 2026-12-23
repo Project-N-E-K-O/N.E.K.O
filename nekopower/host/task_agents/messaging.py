@@ -2103,9 +2103,11 @@ class MessagingMixin:
                     await self._discard_copy(copy)
                     await not_asked()
                     return refusals["over"].format(name=target.name)
-                await self._ledger.append_event(
-                    caller.id, "subagent_started", {"name": child.name, "commission_id": child.id, "asks": target.id}
-                )
+                started = {"name": child.name, "commission_id": child.id, "asks": target.id}
+                if isinstance(payload.get("tool_call_id"), str) and payload["tool_call_id"].strip():
+                    # The call that asked, as the journal goes by.
+                    started["tool_call_id"] = payload["tool_call_id"].strip()
+                await self._ledger.append_event(caller.id, "subagent_started", started)
                 if action is not None:
                     action.require()
                 if await self.submit(child, wait=False, still_wanted=action.active if action is not None else None):
