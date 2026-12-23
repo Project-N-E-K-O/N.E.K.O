@@ -542,6 +542,9 @@ def _destructive_segment_reason(command: str, *, shell: str | None = None) -> st
 # Shells a command may hand a script to (``bash -lc '...'``, ``pwsh -Command ...``): the script is looked at too.
 _POSIX_SHELLS: frozenset[str] = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "fish"})
 _POWERSHELLS: frozenset[str] = frozenset({"pwsh", "powershell"})
+_CMD_SHELLS: frozenset[str] = frozenset({"cmd"})
+# Long options of a POSIX shell that take the word after them as their value.
+_POSIX_LONG_OPTIONS_WITH_VALUE: frozenset[str] = frozenset({"--rcfile", "--init-file"})
 _PWSH_SCRIPT_FLAGS: frozenset[str] = frozenset({"-command", "-c"})
 _PWSH_ENCODED_FLAGS: frozenset[str] = frozenset({"-encodedcommand", "-ec", "-e"})
 # What a word made only of these is: an operator between commands (``&&``, ``;``, ``|``...).
@@ -579,8 +582,10 @@ def _command_words(command: str, *, posix: bool) -> list[str]:
 def _wrapped_scripts(command: str) -> list[tuple[str, str]]:
     """Return the scripts a command hands a shell it starts, each with that shell's dialect, each once.
 
-    ``sh``/``bash``/``zsh``... given a flag with ``c`` in it (``-c``,
-    ``-lc``) run the next word; ``pwsh``/``powershell`` given
+    ``sh``/``bash``/``zsh``... given ``c`` among their options (``-c``,
+    ``-lc``, after ``--login`` or ``-o pipefail`` as well) run the first
+    word after the options; ``cmd`` given ``/c`` or ``/k`` runs the rest of
+    the line; ``pwsh``/``powershell`` given
     ``-Command``/``-c`` run the rest of the line, given
     ``-EncodedCommand`` the next word decoded. The shell may be named by its
     path, and come anywhere in the line (after ``cd x&&``, ``sudo``...).
@@ -602,17 +607,41 @@ def _wrapped_scripts(command: str) -> list[tuple[str, str]]:
             name = _program_name(tokens[index])
             index += 1
             if name in _POSIX_SHELLS:
-                at = index
+                # Its options come first (``--login``, ``-o pipefail``, ``+o history``, ``-lc``, ``--``);
+                # given ``c`` among them, the first word after them is the script it runs. The line is
+                # gone on with from where they end.
+                at, runs_script = index, False
                 while at < len(tokens):
                     flag = _strip_outer_quotes(tokens[at])
-                    if not flag.startswith("-") or flag.startswith("--"):
+                    if flag == "--":
+                        at += 1
                         break
-                    if "c" in flag[1:] and at + 1 < len(tokens):
-                        found.append((_strip_outer_quotes(tokens[at + 1]), "bash"))
-                        # Its script is the next word: the line goes on after it.
-                        index = at + 2
+                    if flag.startswith("--"):
+                        at += 2 if flag in _POSIX_LONG_OPTIONS_WITH_VALUE else 1
+                        continue
+                    if len(flag) < 2 or flag[0] not in "-+":
+                        break
+                    runs_script = runs_script or "c" in flag[1:]
+                    # ``-o name`` / ``-O name`` (an option of the shell's own, by name): the name is its value.
+                    at += 2 if ("o" in flag[1:] or "O" in flag[1:]) else 1
+                if runs_script and at < len(tokens) and not set(tokens[at]) <= _OPERATOR_CHARS:
+                    found.append((_strip_outer_quotes(tokens[at]), "bash"))
+                    # Its script is that word: the line goes on after it.
+                    at += 1
+                index = at
+            elif name in _CMD_SHELLS:
+                # ``cmd /d /s /c ...``: what comes after ``/c`` (or ``/k``) is what it runs, to the end of the line.
+                at = index
+                while at < len(tokens):
+                    word = _strip_outer_quotes(tokens[at])
+                    if set(word) <= _OPERATOR_CHARS or not word.startswith("/"):
+                        break
+                    if word.lower() in ("/c", "/k") and at + 1 < len(tokens):
+                        found.append((_strip_outer_quotes(" ".join(tokens[at + 1 :])), "cmd"))
+                        at = len(tokens)
                         break
                     at += 1
+                index = at
             elif name in _POWERSHELLS:
                 # Its options (``-ExecutionPolicy Bypass -Command ...``), up to the next command after
                 # ``&&``, ``;``, ``|``... The line is gone on with from there. (A word that names a
