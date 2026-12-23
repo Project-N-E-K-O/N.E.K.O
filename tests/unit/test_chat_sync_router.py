@@ -375,6 +375,25 @@ def test_model_status_reports_controlled_errors_without_waking(local_client, err
     assert runtime.calls == []
 
 
+def test_wipe_decision_forwards_only_a_pinned_explicit_choice(local_client):
+    client, runtime = local_client
+    path = f'/api/chat-sync/characters/{UID}/long-term-memory/wipe-decision'
+    answer = {'choice': 'keep', 'revision': 7, 'completedAt': 2000}
+    runtime.decide_long_term_wipe = AsyncMock(return_value={'accepted': True, 'applied': False})
+    for invalid in ({**answer, 'choice': 'later'}, {**answer, 'revision': '7'}, {**answer, 'extra': 1},
+                    {'choice': 'keep', 'revision': 7}):
+        assert client.post(path, json=invalid).status_code == 422
+    runtime.decide_long_term_wipe.assert_not_awaited()
+
+    response = client.post(path, json=answer)
+    assert response.status_code == 200 and response.json() == {'accepted': True, 'applied': False}
+    runtime.decide_long_term_wipe.assert_awaited_once_with(UID, 'keep', 7, 2000)
+
+    runtime.decide_long_term_wipe = AsyncMock(side_effect=ValueError('long_term_memory_wipe_changed'))
+    response = client.post(path, json=answer)
+    assert response.status_code == 409 and response.json() == {'detail': 'long_term_memory_wipe_changed'}
+
+
 @pytest.mark.parametrize('action', [[], {}, None, True, 1, '', 'unknown'])
 def test_model_action_rejects_invalid_types_without_resolving(local_client, action):
     client, runtime = local_client

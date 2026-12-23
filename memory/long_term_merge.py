@@ -708,6 +708,26 @@ def merge_documents(base, local, remote, completed_at, *, report=None, crossing_
     return result
 
 
+def rejecting_deletions(base_document, remote, *, aliases=()):
+    """The remote document as it would read had it not dropped rows of the base silently.
+
+    Used when the user keeps this device's memory: merged against the same
+    base, a reinstated row counts as untouched by the remote, so this device's
+    copy (or its own deletion) stands while every other remote change still
+    applies. Rows the remote explains stay gone: listed cold, a retired fact,
+    or a fallback reflection (``aliases``) that lives on under another id.
+    """
+    remote = coldened(upgraded(remote))
+    if base_document is None or base_document.get('lineage', 0) != remote.get('lineage', 0):
+        return remote
+    published = coldened(upgraded(base_document))
+    gone = {_key(row) for row in remote['entries']} | {_key(item) for item in remote.get('cold') or []}
+    gone |= {('fact', row['subject'], row['id']) for row in remote['evidence']['retirements']}
+    gone |= {('reflection', *alias) for alias in aliases}
+    kept = [deepcopy(row) for row in published['entries'] if _key(row) not in gone]
+    return {**remote, 'entries': [*remote['entries'], *kept]} if kept else remote
+
+
 def _merge_cold_item(ours, yours):
     """One row both lists name: the later status (the published one on a tie) and the later time."""
     chosen = ours if STATUS_RANK.get(ours['status'], 0) > STATUS_RANK.get(yours['status'], 0) else yours

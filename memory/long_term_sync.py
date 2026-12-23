@@ -55,11 +55,12 @@ class LongTermEvidenceCapacityExceeded(LongTermMemoryCapacityExceeded):
 LongTermArchiveSubjectUnavailable = cold_store.ColdArchiveSubjectUnavailable
 
 
-# Thresholds for the sync wipe / sudden-drop circuit breaker.
-# Any total wipe from non-empty local active memory (with at least one
-# unexplained removal) is blocked unless explicitly authorized. For partial
-# drops, require both an absolute floor and a high unexplained drop share so
-# normal single-item or small-batch deletions continue working smoothly.
+# Thresholds for the sync wipe / sudden-drop circuit breaker. Every count covers
+# only entries the confirmed base already holds: the publisher cannot know what
+# this device has not uploaded, so such entries must not dilute a loss.
+# An empty snapshot over a non-empty base (with at least one unexplained
+# removal) is blocked whatever the size. Partial drops need both an absolute
+# floor and a high unexplained share, so normal small deletions keep working.
 SYNC_WIPE_MASS_DROP_MIN_BEFORE = 5
 SYNC_WIPE_MASS_DROP_MIN_REMOVED = 5
 SYNC_WIPE_MASS_DROP_PERCENT = 70
@@ -804,11 +805,11 @@ def _schema_current(native):
     return (native.get('schema_version') or 1) >= MEMORY_SCHEMA_VERSION_CURRENT
 
 
-def _private_active_entry_keys(views, *, reflection_aliases=None):
-    """Collect active private learned entry keys ``(kind, subject, id)`` from native views."""
+def _private_active_entries(views, *, reflection_aliases=None):
+    """Map active private learned entry keys ``(kind, subject, id)`` of native views to their text."""
     from memory.facts import _is_cold_row
 
-    keys = set()
+    entries = {}
     persona = views.get('persona') if isinstance(views, dict) else None
     if isinstance(persona, dict):
         for subject in SUBJECTS:
@@ -827,7 +828,7 @@ def _private_active_entry_keys(views, *, reflection_aliases=None):
                 eid = _entry_id(subject, native)
                 if eid.startswith('retired:'):
                     continue
-                keys.add(('persona', subject, eid))
+                entries['persona', subject, eid] = text
 
     for field in ('facts', 'archive'):
         for row in (views.get(field) or ()) if isinstance(views, dict) else ():
@@ -841,7 +842,7 @@ def _private_active_entry_keys(views, *, reflection_aliases=None):
             text = row.get('text')
             if not isinstance(text, str) or not text.strip():
                 continue
-            keys.add(('fact', subject, _entry_id(subject, row)))
+            entries['fact', subject, _entry_id(subject, row)] = text
 
     for row in (views.get('reflections') or ()) if isinstance(views, dict) else ():
         if not isinstance(row, dict) or not private(row):
@@ -859,9 +860,9 @@ def _private_active_entry_keys(views, *, reflection_aliases=None):
             continue
         if reflection_aliases and (subject, eid) in reflection_aliases:
             eid = reflection_aliases[(subject, eid)]
-        keys.add(('reflection', subject, eid))
+        entries['reflection', subject, eid] = text
 
-    return keys
+    return entries
 
 
 def _permanently_suppressed_keys(views):
@@ -901,17 +902,32 @@ def summarize_sync_removals(
     *,
     merged=None,
     remote_document=None,
+    base_document=None,
     reflection_aliases=None,
 ):
     """Summarize which local active private learned entries a sync merge would remove.
 
     Separates explained transitions (moved to cold storage, permanently
     suppressed on disk, moved to dormant terminal history, or backed by
-    explicit fact retirement evidence) from silent omissions.
+    explicit fact retirement evidence) from silent omissions. ``lost`` are the
+    removed entries whose text is kept nowhere else on this device. The
+    ``baseline_*`` counts cover only entries of ``base_document``; without a
+    base both sides share, they cover every local entry. ``lost_texts`` is
+    private memory content and must never be logged.
     """
-    before_keys = _private_active_entry_keys(existing, reflection_aliases=reflection_aliases)
-    after_keys = _private_active_entry_keys(views)
+    before = _private_active_entries(existing, reflection_aliases=reflection_aliases)
+    before_keys = set(before)
+    after_keys = set(_private_active_entries(views))
     removed_keys = before_keys - after_keys
+    baseline_keys = before_keys
+    if base_document is not None and (
+            remote_document is None or base_document.get('lineage', 0) == remote_document.get('lineage', 0)):
+        aliases = reflection_aliases or {}
+        baseline_keys = before_keys & {
+            (row['kind'], row['subject'], aliases.get((row['subject'], row['id']), row['id'])
+             if row['kind'] == 'reflection' else row['id'])
+            for row in base_document['entries']
+        }
 
     cold_listed_keys = {
         (item['kind'], item['subject'], item['id'])
@@ -945,8 +961,16 @@ def summarize_sync_removals(
         if key[0] == 'fact' and (key[1], key[2]) in remote_retirements
     }
     unexplained_removed_keys = remaining - retired_keys
+    baseline_unexplained = unexplained_removed_keys & baseline_keys
 
     return {
+        'baseline_total': len(baseline_keys),
+        'baseline_unexplained_total': len(baseline_unexplained),
+        'baseline_by_kind': _count_by_kind(baseline_keys),
+        'baseline_kept_by_kind': _count_by_kind(baseline_keys & after_keys),
+        'baseline_unexplained_by_kind': _count_by_kind(baseline_unexplained),
+        'lost_total': len(remaining),
+        'lost_texts': sorted({before[key] for key in remaining}),
         'before_total': len(before_keys),
         'after_total': len(after_keys),
         'removed_total': len(removed_keys),
@@ -961,6 +985,7 @@ def summarize_sync_removals(
         'retired_total': len(retired_keys),
         'removed_keys': sorted(removed_keys),
         'unexplained_removed_keys': sorted(unexplained_removed_keys),
+        'reflection_aliases': reflection_aliases,
         'guard_reason': None,
         'explicit_clear': False,
     }
@@ -972,6 +997,7 @@ def check_sync_wipe_guard(
     *,
     merged=None,
     remote_document=None,
+    base_document=None,
     reflection_aliases=None,
     explicit_clear=False,
 ):
@@ -985,27 +1011,28 @@ def check_sync_wipe_guard(
         views,
         merged=merged,
         remote_document=remote_document,
+        base_document=base_document,
         reflection_aliases=reflection_aliases,
     )
-    before_total = summary['before_total']
-    after_total = summary['after_total']
-    unexplained_total = summary['unexplained_removed_total']
+    held_total = summary['baseline_total']
+    unexplained_total = summary['baseline_unexplained_total']
 
     guard_reason = None
-    if before_total > 0 and after_total == 0 and unexplained_total > 0:
+    if unexplained_total > 0 and remote_document is not None and not remote_document['entries']:
         guard_reason = 'total_wipe'
     elif (
-        before_total >= SYNC_WIPE_MASS_DROP_MIN_BEFORE
+        held_total >= SYNC_WIPE_MASS_DROP_MIN_BEFORE
         and unexplained_total >= SYNC_WIPE_MASS_DROP_MIN_REMOVED
-        and unexplained_total * 100 >= before_total * SYNC_WIPE_MASS_DROP_PERCENT
+        and unexplained_total * 100 >= held_total * SYNC_WIPE_MASS_DROP_PERCENT
     ):
         guard_reason = 'mass_drop'
     else:
         for kind in _ACTIVE_GUARD_KINDS:
+            held = summary['baseline_by_kind'][kind]
             if (
-                summary['before_by_kind'][kind] >= SYNC_WIPE_CATEGORY_MIN_BEFORE
-                and summary['after_by_kind'][kind] == 0
-                and summary['unexplained_removed_by_kind'][kind] >= SYNC_WIPE_CATEGORY_MIN_BEFORE
+                held >= SYNC_WIPE_CATEGORY_MIN_BEFORE
+                and summary['baseline_kept_by_kind'][kind] == 0
+                and summary['baseline_unexplained_by_kind'][kind] == held
             ):
                 guard_reason = f'category_wipe:{kind}'
                 break
@@ -2631,6 +2658,22 @@ def domain_filename(owner, uid, service_url):
     return f'{uid}-{hashlib.sha256(canonical([owner, service_url])).hexdigest()[:16]}'
 
 
+WIPE_CHOICES = ('apply', 'keep')
+
+
+def wipe_decision(payload):
+    """The user's answer to a blocked deletion, only when it names exactly this inbox."""
+    decision, binding, incoming = (payload.get(key) for key in ('wipeDecision', 'binding', 'head'))
+    if not all(isinstance(value, dict) for value in (decision, binding, incoming)):
+        return None
+    expected = {'ownerId': binding.get('owner_id'), 'characterSyncId': binding.get('character_uid'),
+                'bindingId': binding.get('binding_id'), 'generation': binding.get('generation'),
+                'revision': incoming.get('revision'), 'completedAt': incoming.get('completedAt')}
+    if decision.get('choice') not in WIPE_CHOICES or any(decision.get(key) != value for key, value in expected.items()):
+        return None
+    return decision['choice']
+
+
 class DesktopLongTermAdapter:
     """Main-process staging; only memory_server applies native learned views."""
 
@@ -2835,9 +2878,57 @@ class DesktopLongTermAdapter:
         from utils.file_utils import atomic_write_json
         if self.base_revision(binding, epoch) != expected_revision or remote['revision'] <= expected_revision:
             return False
-        atomic_write_json(self.incoming_path(binding['character_uid']), {
-            'binding': binding, 'epoch': list(epoch), 'head': remote, 'sessionFingerprint': session_fingerprint,
-        }, ensure_ascii=False)
+        staged = {'binding': binding, 'epoch': list(epoch), 'head': remote, 'sessionFingerprint': session_fingerprint}
+        waiting = self._read_incoming(binding['character_uid'])
+        if waiting and waiting.get('binding') == binding and waiting.get('head') == remote:
+            # The same revision fetched again for a renewed login keeps the user's answer.
+            if wipe_decision(waiting):
+                staged['wipeDecision'] = waiting['wipeDecision']
+        atomic_write_json(self.incoming_path(binding['character_uid']), staged, ensure_ascii=False)
+        return True
+
+    def _read_incoming(self, uid):
+        try:
+            value = json.loads(self.incoming_path(uid).read_text(encoding='utf-8'))
+        except (FileNotFoundError, ValueError):
+            return None
+        return value if isinstance(value, dict) else None
+
+    def wipe_prompt(self, binding):
+        """What the user is asked about: the waiting version and the answer already given, or None.
+
+        ``binding`` may carry display fields of the status report, so only the
+        fields that identify the grant are compared.
+        """
+        waiting = self._read_incoming(binding['character_uid'])
+        incoming, saved = ((waiting or {}).get(key) or {} for key in ('head', 'binding'))
+        if (type(incoming.get('revision')) is not int
+                or any(saved.get(key) != binding[key] for key in ('owner_id', 'character_uid', 'binding_id', 'generation'))):
+            return None
+        return {'revision': incoming['revision'], 'completedAt': incoming.get('completedAt'),
+                'choice': wipe_decision(waiting)}
+
+    def decide_wipe(self, binding, revision, completed_at, choice):
+        """Store the user's answer inside the exact inbox it is about, so a replay after a crash reads it too.
+
+        Call under the writer lock. A newer version replaces the inbox and with
+        it the answer, so an answer never reaches a version the user did not see.
+        """
+        from utils.file_utils import atomic_write_json
+        if choice not in WIPE_CHOICES:
+            raise ValueError('invalid_long_term_wipe_choice')
+        waiting = self._read_incoming(binding['character_uid'])
+        if not waiting or waiting.get('binding') != binding:
+            return False
+        incoming = waiting.get('head') or {}
+        if (incoming.get('revision'), incoming.get('completedAt')) != (revision, completed_at):
+            return False
+        waiting['wipeDecision'] = {
+            'choice': choice, 'ownerId': binding['owner_id'], 'characterSyncId': binding['character_uid'],
+            'bindingId': binding['binding_id'], 'generation': binding['generation'],
+            'revision': revision, 'completedAt': completed_at,
+        }
+        atomic_write_json(self.incoming_path(binding['character_uid']), waiting, ensure_ascii=False)
         return True
 
     def staged_revision(self, binding, epoch):

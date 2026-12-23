@@ -53,6 +53,15 @@ class ProfileResolveRequest(ProfileChoiceRequest):
     confirmRename: StrictBool = False
 
 
+class LongTermWipeDecision(BaseModel):
+    """Answer a blocked memory deletion for exactly the version shown in the local UI."""
+
+    model_config = ConfigDict(extra="forbid")
+    choice: Literal["apply", "keep"]
+    revision: StrictInt
+    completedAt: StrictInt
+
+
 class ProfileImportRequest(BaseModel):
     """Import only the exact server-owned version reviewed in the local UI."""
 
@@ -133,6 +142,8 @@ async def status(runtime: Runtime):
             "writerRecoveryRequired": binding.get("writerRecoveryRequired", False),
             # Fixed local codes: capacity, archive subject or inbox waiting states.
             "localMemoryDiagnostics": binding.get("localMemoryDiagnostics", []),
+            # Only while a blocked deletion waits for the user: which version it is about.
+            **({"longTermWipe": binding["longTermWipe"]} if binding.get("longTermWipe") else {}),
             # Profile revision hints contain no raw settings or credential data.
             "profile": binding.get("profile"),
         }
@@ -220,6 +231,18 @@ async def model_sync_action(character_uid: str, body: dict, runtime: Runtime):
         raise HTTPException(409, "chat_sync_binding_changed", headers={"Cache-Control": "no-store"}) from None
     runtime.wake_scheduler()
     return {"accepted": True}
+
+
+@router.post("/characters/{character_uid}/long-term-memory/wipe-decision")
+async def decide_long_term_wipe(character_uid: str, body: LongTermWipeDecision, runtime: Runtime):
+    """Follow or refuse a mass deletion another device published."""
+    await _character(character_uid)
+    try:
+        return await runtime.decide_long_term_wipe(character_uid, body.choice, body.revision, body.completedAt)
+    except ValueError as exc:
+        raise _error(exc) from None
+    except (OSError, sqlite3.Error):
+        raise _error(ValueError("chat_sync_unavailable")) from None
 
 
 @router.post("/characters/{character_uid}/profile/local")

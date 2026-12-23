@@ -12,11 +12,11 @@ import sqlite3
 import time
 from uuid import uuid4
 
-from memory.long_term_sync import DesktopLongTermAdapter, JOURNAL, LongTermMemoryRecoveryRequired, advance_view_generation, managed_path, view_files, export_document, import_document, read_views
+from memory.long_term_sync import DesktopLongTermAdapter, FILES, JOURNAL, SYNC_WIPE_MASS_DROP_MIN_REMOVED, LongTermMemoryRecoveryRequired, advance_view_generation, managed_path, view_files, export_document, import_document, read_views
 from memory.long_term_sync import LongTermArchiveSubjectUnavailable, LongTermMemoryCapacityExceeded, LongTermMemoryWipeBlocked, RetirementSubjectConflict, check_sync_wipe_guard, retirement_evidence, validate_retirement_subjects
 from memory.long_term_sync import LongTermEvidenceCapacityExceeded
-from memory.long_term_sync import accepted_upload_base, acknowledge_fact_votes, merge_reconciled_fact_votes
-from memory.long_term_merge import EVIDENCE_MAX, coldened, prune_cold, prune_evidence, same_content, upgraded
+from memory.long_term_sync import accepted_upload_base, acknowledge_fact_votes, merge_reconciled_fact_votes, wipe_decision
+from memory.long_term_merge import EVIDENCE_MAX, coldened, prune_cold, prune_evidence, rejecting_deletions, same_content, upgraded
 from utils.long_term_memory_protocol import MAX_ENTRIES, MAX_INTEGER
 from memory.recent import _await_recent_mutation_to_completion as _complete_file_commit
 from services.chat_sync.long_term_protocol import head
@@ -40,6 +40,10 @@ _extraction_captures = {}
 # Several extraction windows in a row publish one snapshot, not one each.
 EXTRACTION_CAPTURE_DELAY_SECONDS = 60
 _unpublished_after_apply = set()
+# Inboxes whose deletions wait for the user's answer: uid -> (inbox digest, view stamp).
+_wipe_waiting = {}
+# Captures parked until such an inbox is applied: uid -> force.
+_held_captures = {}
 
 
 @contextmanager
@@ -613,6 +617,13 @@ def _queue_capture_with_uid(name, uid, *, force=False, verify_uid=False):
                     continue
                 # Incorporate downloaded facts before timestamping a new local view.
                 await consume(resolved_uid)
+                if resolved_uid in _wipe_waiting and await asyncio.to_thread(
+                        _awaiting_wipe_decision, name, resolved_uid):
+                    # Only the user can unblock the inbox, so retrying on a timer is
+                    # useless. Applying the inbox queues this capture again.
+                    _hold_capture(resolved_uid, requested)
+                    delay = 0.2
+                    continue
                 async with _views_locked(name):
                     captured = await _complete_file_commit(_capture, name, requested, resolved_uid, True)
                 if captured is not None and name not in _capture_requests:
@@ -1002,23 +1013,72 @@ def resume_captures(characters):
             _queue_capture_with_uid(name, uid, force=force)
 
 
-def _is_explicit_clear_authorized(payload, binding, remote, *, allow_destructive_clear=False):
-    """Whether an incoming destructive clear/drop carries explicit local authorization."""
-    if allow_destructive_clear:
-        return True
-    approval = payload.get('explicitClearApproval')
-    return (
-        isinstance(approval, dict)
-        and approval.get('authorized') is True
-        and approval.get('ownerId') == binding['owner_id']
-        and approval.get('characterSyncId') == binding['character_uid']
-        and approval.get('revision') == remote['revision']
-        and approval.get('completedAt') == remote['completedAt']
-    )
+def _view_stamp(name, uid):
+    """Cheap identity of everything besides the inbox that decides whether a merge is blocked."""
+    directory = Path(runtime._config_manager.memory_dir) / name
+    paths = [directory / filename for filename in FILES.values()]
+    paths += sorted((directory / 'fact_archive').glob('*.json'))
+    paths += sorted(DesktopLongTermAdapter(runtime._config_manager).directory.glob(f'{uid}-*.json'))
+    stamps = []
+    for path in paths:
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        stamps.append((path.name, stat.st_mtime_ns, stat.st_size))
+    return tuple(stamps)
 
 
-def _prepare_merged_views(name, held, binding, base, remote, *, allow_destructive_clear=False):
-    """Run in-memory merge, import translation, capacity check, and wipe-protection guard."""
+def _awaiting_wipe_decision(name, uid):
+    """Whether this exact inbox is already known to need the user's answer.
+
+    Nothing but an answer, a newer revision or a change of the local views can
+    alter the outcome, so the merge is not repeated and not reported again.
+    """
+    known = _wipe_waiting.get(uid)
+    if known is None:
+        return False
+    try:
+        text = DesktopLongTermAdapter(runtime._config_manager).incoming_path(uid).read_text(encoding='utf-8')
+    except (OSError, ValueError):
+        _wipe_waiting.pop(uid, None)
+        return False
+    return known == (_inbox_digest(text), _view_stamp(name, uid))
+
+
+def _hold_capture(uid, force):
+    """Park a capture until the wipe question is settled; ``None`` never downgrades a real request."""
+    if force is None:
+        _held_captures.setdefault(uid, None)
+    else:
+        _held_captures[uid] = force or bool(_held_captures.get(uid))
+
+
+def _release_held_capture(name, uid):
+    if uid in _held_captures:
+        _queue_capture_with_uid(name, uid, force=_held_captures.pop(uid), verify_uid=True)
+
+
+def _prepare_merged_views(name, held, binding, base, remote, *, choice=None):
+    """Run in-memory merge, import translation, capacity check, and wipe-protection guard.
+
+    ``choice`` is the user's answer for this revision. ``apply`` lets a blocked
+    deletion through; ``keep`` merges again as if the publisher had not dropped
+    those entries, so they stay here and differ from the new base, and the next
+    capture publishes them like any other local addition.
+    """
+    try:
+        return _merge_views(name, held, binding, base, remote, remote['document'], explicit_clear=choice == 'apply')
+    except LongTermMemoryWipeBlocked as error:
+        if choice != 'keep':
+            raise
+        reinstated = rejecting_deletions(base['document'] if base else None, remote['document'],
+                                         aliases=error.summary.get('reflection_aliases') or ())
+    return _merge_views(name, held, binding, base, remote, reinstated)
+
+
+def _merge_views(name, held, binding, base, remote, incoming, *, explicit_clear=False):
+    """Merge ``incoming``: the published document, or the same one with its deletions rejected."""
     existing = _mergeable(held)
     source_evidence = _snapshot_source_evidence(name, existing, remote['document'])
     # What this device holds, the base both sides started from and the
@@ -1037,7 +1097,7 @@ def _prepare_merged_views(name, held, binding, base, remote, *, allow_destructiv
     repriced = {}
     report = {}
     merged = merge_reconciled_fact_votes(
-        current, existing, base, remote['document'], remote['completedAt'],
+        current, existing, base, incoming, remote['completedAt'],
         repriced=repriced, report=report,
     )
     if len(merged['entries']) > MAX_ENTRIES:
@@ -1050,7 +1110,7 @@ def _prepare_merged_views(name, held, binding, base, remote, *, allow_destructiv
         existing,
         merged=True,
         source_evidence=source_evidence,
-        published=remote['document'],
+        published=incoming,
         base_document=base_document,
         base_seeds=base_seeds,
         binding_key=vote_binding,
@@ -1062,9 +1122,10 @@ def _prepare_merged_views(name, held, binding, base, remote, *, allow_destructiv
         existing,
         views,
         merged=merged,
-        remote_document=remote['document'],
+        remote_document=incoming,
+        base_document=base_document,
         reflection_aliases=report.get('reflectionAliases'),
-        explicit_clear=allow_destructive_clear,
+        explicit_clear=explicit_clear,
     )
     return (
         existing,
@@ -1083,15 +1144,24 @@ def _prepare_merged_views(name, held, binding, base, remote, *, allow_destructiv
 
 
 def _create_pre_sync_delete_snapshot(name, directory, remote, removal_summary):
-    """Capture a browser safety snapshot before a sync merge removes local memory entries."""
+    """Capture a browser safety snapshot before a sync merge removes local memory text for good.
+
+    Entries that only move (cold storage, suppressed or dormant rows) keep
+    their text on this device and need no backup. A small deletion may share an
+    earlier backup that already holds everything it removes.
+    """
+    if not removal_summary['lost_total']:
+        return None
     from memory.analytics.snapshots import create_snapshot_sync
 
+    small = removal_summary['lost_total'] < SYNC_WIPE_MASS_DROP_MIN_REMOVED
     try:
         meta = create_snapshot_sync(
             name,
             label=f"Before sync delete (rev {remote['revision']})",
             reason='pre_sync_delete',
             memory_dir=directory.parent,
+            reuse_if_holds=removal_summary['lost_texts'] if small else (),
         )
     except OSError as error:
         raise ValueError('long_term_memory_save_failed') from error
@@ -1109,7 +1179,7 @@ def _create_pre_sync_delete_snapshot(name, directory, remote, removal_summary):
     return meta
 
 
-def _write_snapshot(name, payload, *, check_only=False, allow_destructive_clear=False):
+def _write_snapshot(name, payload, *, check_only=False):
     _recover_snapshot(name)
     fingerprint = payload.get('sessionFingerprint')
     if not isinstance(fingerprint, str) or not fingerprint:
@@ -1121,20 +1191,17 @@ def _write_snapshot(name, payload, *, check_only=False, allow_destructive_clear=
         return False
     try:
         with _session_guard(fingerprint):
-            return _write_snapshot_locked(
-                name,
-                payload,
-                check_only=check_only,
-                allow_destructive_clear=allow_destructive_clear,
-            )
+            return _write_snapshot_locked(name, payload, check_only=check_only)
     except LongTermMemoryWipeBlocked as error:
         binding = payload['binding']
         summary = error.summary
+        # The caller completes this mark with the inbox and views it checked.
+        _wipe_waiting[binding['character_uid']] = None
         logger.warning(
             '[LongTermSync] %s: blocked %s from remote revision %s '
             '(before=%d after=%d removed=%d unexplained=%d '
             'facts=%d->%d persona=%d->%d reflections=%d->%d); '
-            'local memory preserved for manual review',
+            'local memory preserved until the user decides',
             name,
             summary.get('guard_reason'),
             payload.get('head', {}).get('revision'),
@@ -1176,7 +1243,7 @@ def _write_snapshot(name, payload, *, check_only=False, allow_destructive_clear=
         raise
 
 
-def _write_snapshot_locked(name, payload, *, check_only=False, allow_destructive_clear=False):
+def _write_snapshot_locked(name, payload, *, check_only=False):
     from memory.archive_shards import fact_archive_replacement_paths
 
     writer = _authority()
@@ -1187,9 +1254,8 @@ def _write_snapshot_locked(name, payload, *, check_only=False, allow_destructive
     remote = head(payload['head'], binding['owner_id'], uid)
     if remote.get('document') is None:
         raise ValueError('invalid_long_term_memory')
-    explicit_clear = _is_explicit_clear_authorized(
-        payload, binding, remote, allow_destructive_clear=allow_destructive_clear,
-    )
+    # Read from the inbox itself, so replay after a crash sees the same answer.
+    choice = wipe_decision(payload)
     with writer.locked(blocking=False):
         try:
             writer.require_epoch(epoch)
@@ -1219,10 +1285,12 @@ def _write_snapshot_locked(name, payload, *, check_only=False, allow_destructive
                 if not applied:
                     fact_archive_replacement_paths(str(Path(runtime._config_manager.memory_dir) / name))
                     if own is None:
-                        _prepare_merged_views(
-                            name, held, binding, base, remote,
-                            allow_destructive_clear=explicit_clear,
-                        )
+                        *_, removal_summary = _prepare_merged_views(name, held, binding, base, remote, choice=choice)
+                        # Backed up before the event is journaled: a full disk then
+                        # leaves no event behind that every retry would repeat.
+                        assert_cloudsave_writable(runtime._config_manager, operation='sync', target=f'memory/{name}')
+                        _create_pre_sync_delete_snapshot(
+                            name, Path(runtime._config_manager.memory_dir) / name, remote, removal_summary)
             return True
         operation = f'download:{remote["revision"]}'
         if applied:
@@ -1257,10 +1325,7 @@ def _write_snapshot_locked(name, payload, *, check_only=False, allow_destructive
                 base_seeds,
                 views,
                 removal_summary,
-            ) = _prepare_merged_views(
-                name, held, binding, base, remote,
-                allow_destructive_clear=explicit_clear,
-            )
+            ) = _prepare_merged_views(name, held, binding, base, remote, choice=choice)
             acknowledge_fact_votes(views, remote['document'], repriced, base_document=base_document,
                                    retained_document=merged, scoped_withdrawals=withdrawals)
             # The base keeps the published entries as this device would export them,
@@ -1286,8 +1351,8 @@ def _write_snapshot_locked(name, payload, *, check_only=False, allow_destructive
                         unpublished |= key in withdrawals
             if unpublished:
                 _unpublished_after_apply.add(name)
-            if removal_summary['removed_total'] > 0:
-                _create_pre_sync_delete_snapshot(name, directory, remote, removal_summary)
+            # A replay may run long after the check that took the backup.
+            _create_pre_sync_delete_snapshot(name, directory, remote, removal_summary)
             # Journal every new shard and every retired file (including a
             # pre-migration flat source and its receipt) before publishing.
             # A retry after index failure restores the entire previous set.
@@ -1384,7 +1449,7 @@ def register_replay(reconciler, persona_manager=None, fact_store=None):
     reconciler.register(_EVENT, replay)
 
 
-async def consume(uid, *, allow_destructive_clear=False):
+async def consume(uid):
     adapter = DesktopLongTermAdapter(runtime._config_manager)
     path = adapter.incoming_path(uid)
 
@@ -1399,6 +1464,8 @@ async def consume(uid, *, allow_destructive_clear=False):
     if name is None:
         return False
     name = validate_character_name_param(name)
+    if uid in _wipe_waiting and await asyncio.to_thread(_awaiting_wipe_decision, name, uid):
+        return False
     if ((name in _capture_tasks and _capture_tasks[name] is not asyncio.current_task())
             or name in _capture_requests):
         return False
@@ -1430,11 +1497,15 @@ async def consume(uid, *, allow_destructive_clear=False):
                         return False
             # An inbox waiting for login, a binding or an epoch stays staged without
             # a journal entry; only an inbox that can apply now is journaled.
-            if not _write_snapshot(name, payload, check_only=True, allow_destructive_clear=allow_destructive_clear):
+            _wipe_waiting.pop(uid, None)
+            stamp = _view_stamp(name, uid)
+            if not _write_snapshot(name, payload, check_only=True):
+                if uid in _wipe_waiting:
+                    _wipe_waiting[uid] = (_inbox_digest(text), stamp)
                 return False
             applied = [False]
             def save(_name, frozen):
-                applied[0] = _write_snapshot(_name, frozen, allow_destructive_clear=allow_destructive_clear)
+                applied[0] = _write_snapshot(_name, frozen)
             # Journal a reference: the inbox outlives the event until it applies.
             runtime.event_log.record_and_save(name, _EVENT, {'characterSyncId': uid, 'inboxSha256': _inbox_digest(text)},
                 sync_load_view=lambda _: deepcopy(payload), sync_mutate_view=lambda _: None, sync_save_view=save)
@@ -1462,6 +1533,9 @@ async def consume(uid, *, allow_destructive_clear=False):
     if applied and name in _unpublished_after_apply:
         _unpublished_after_apply.discard(name)
         _publish_merge(name)
+    if uid not in _wipe_waiting:
+        # Applied, or no longer waiting for the user: ordinary retries take over.
+        _release_held_capture(name, uid)
     return applied
 
 
@@ -1515,3 +1589,5 @@ async def close():
     _capture_requests.clear()
     _capture_intents.clear()
     _extraction_captures.clear()
+    _wipe_waiting.clear()
+    _held_captures.clear()

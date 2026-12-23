@@ -525,6 +525,55 @@ def test_staged_long_term_memory_waits_without_masking_actual_failures(extra_err
     """.replace('LABELS', json.dumps(labels)).replace('EXTRA', json.dumps(extra_error)).replace('ENABLED', json.dumps(enabled)))
 
 
+@pytest.mark.parametrize('choice', ['keep', 'apply'])
+@pytest.mark.parametrize('outcome', ['applied', 'saved', 'version_changed'])
+def test_blocked_deletion_asks_once_per_version_and_sends_the_answer_for_it(choice, outcome):
+    labels = json.loads((ROOT / 'static/locales/en.json').read_text(encoding='utf-8'))['chatSync']
+    run_script(r"""(async()=>{
+        const labels=LABELS,choice=CHOICE,outcome=OUTCOME,posts=[];
+        window.t=(key,values={})=>labels[key.replace('chatSync.','')].replace(/{{(.*?)}}/g,(_,name)=>values[name]);
+        let wipe={revision:7,completedAt:2000,choice:null};
+        global.fetch=async(path,options)=>{
+            if(path.endsWith('/status'))return{ok:true,json:async()=>({characters:[{
+                displayName:'Neko',characterSyncId:original.characterSyncId,binding:{enabled:true,
+                    localMemoryDiagnostics:wipe?['long_term_memory_wipe_blocked','long_term_memory_incoming_pending']:[],
+                    ...(wipe?{longTermWipe:wipe}:{}),channelStatus:{long_term:{status:'waiting'}}}
+            }]})};
+            if(path.endsWith('/model-sync'))return{ok:true,json:async()=>({})};
+            assert.equal(path,'/api/chat-sync/characters/'+original.characterSyncId+'/long-term-memory/wipe-decision');
+            posts.push(JSON.parse(options.body));
+            if(outcome==='version_changed'){
+                wipe={revision:8,completedAt:3000,choice:null};
+                return{ok:false,json:async()=>({detail:'long_term_memory_wipe_changed'})};
+            }
+            wipe=outcome==='applied'?null:{...wipe,choice};
+            return{ok:true,json:async()=>({accepted:true,applied:outcome==='applied'})};
+        };
+        await window.nekoChatSync.openSettings();
+        const modal=body.children[0],label=choice==='keep'?labels.wipeKeep:labels.wipeApply;
+        const all=()=>modal.querySelectorAll('*'),button=()=>all().find(node=>node.textContent===label);
+        assert(all().some(node=>node.textContent===labels.wipeQuestion));
+        // A background read of the same version keeps the buttons the user may be focusing.
+        const first=button();
+        await intervals.find(item=>item.delay===5000).callback();
+        assert.equal(button(),first);
+        await first.events.click();
+        assert.deepEqual(posts,[{choice,revision:7,completedAt:2000}]);
+        const shown=modal.children.find(node=>node.className==='chat-sync-status').textContent;
+        if(outcome==='applied')assert.equal(button(),undefined);
+        if(outcome==='saved'){
+            assert(all().some(node=>node.textContent===labels.wipeChosen));
+            assert.equal(button().disabled,true);
+        }
+        if(outcome==='version_changed'){
+            assert(shown.includes(labels.errorLongTermWipeChanged));
+            await button().events.click();
+            assert.deepEqual(posts[1],{choice,revision:8,completedAt:3000});
+        }
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """.replace('LABELS', json.dumps(labels)).replace('CHOICE', json.dumps(choice)).replace('OUTCOME', json.dumps(outcome)))
+
+
 @pytest.mark.parametrize('action', ['recovery', 'cloud', 'retry'])
 @pytest.mark.parametrize('reset', ['next_action', 'reopen', 'character'])
 def test_action_failure_survives_polling_until_its_operation_or_context_changes(action, reset):
