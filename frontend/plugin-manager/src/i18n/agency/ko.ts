@@ -56,7 +56,7 @@ const messages: AgencyMessages = {
       none: { short: '묻지 않음', long: '무엇을 하든 먼저 묻지 않아요' },
     },
     hears: { now: '일하는 중에도 말을 들어요', later: '이 일을 끝낸 뒤에 말을 들어요' },
-    usage: { full: '얼마나 썼는지 보여요', context: '얼마나 기억하는지만 보여요', none: '얼마나 썼는지 안 보여요' },
+    usage: { full: '얼마나 썼는지 보여요', context: '얼마나 기억하는지만 보여요', none: '일마다 얼마나 썼는지 안 보여요' },
   },
   turn: {
     you: '나',

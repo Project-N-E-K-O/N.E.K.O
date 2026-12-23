@@ -3,33 +3,41 @@
     <SummonHead :title="title" :note="t('kinds.who.step', { n: step === 'who' ? 1 : step === 'what' && brought ? 3 : 2 })" @back="back" />
     <div v-if="row" class="summon__cols">
       <KindRoster v-if="step === 'who'" :rows="rows" :model-value="chosen" @update:model-value="choose" @take="take" />
-      <FamiliarForm v-else-if="step === 'what'" v-model="form" class="summon__form" />
-      <BringIn v-else :row="row" class="summon__form" @act="act" />
+      <FamiliarForm v-else-if="step === 'what'" :model-value="form" class="summon__form" :busy="busy" :presets="presets" @fill="fill" @pick="pick" />
+      <BringIn v-else :key="row.name" :row="row" :looking="looking" class="summon__form" @look="look" />
       <KindStage v-if="step === 'who'" :key="row.name" :row="row" :accounts="accounts" :account="account" @update:account="account = $event" @take="take" />
       <section v-else class="summon__one">
         <KindFigure :kind="row.name" :state="state" />
         <h2 :class="{ 'is-latin': kind.full }">{{ kind.full ?? t('kind.house') }}</h2>
         <p v-if="step === 'what' && using">{{ t('kinds.what.using', { account: using }) }}</p>
         <p v-else>{{ t(`kinds.about.${aboutOf(row.name)}`) }}</p>
-        <button v-if="step === 'what'" type="button" class="nk-btn nk-btn--primary" :disabled="!form.name.trim()" data-testid="summon-make"><span>{{ t('kinds.what.summon') }}</span></button>
+        <button v-if="step === 'what'" type="button" class="nk-btn nk-btn--primary" :disabled="!form.name.trim() || !!busy" :aria-busy="busy === 'make'" data-testid="summon-make" @click="make"><span>{{ t('kinds.what.summon') }}</span></button>
+        <p v-if="trouble" class="summon__trouble" role="alert" data-testid="summon-trouble">{{ trouble }}</p>
       </section>
     </div>
+    <p v-else-if="failure" class="summon__failed" role="status">{{ describeConsoleError(failure, tt, te) }}</p>
     <AgencyGuide v-if="row" class="summon__her" :say="say" small="(max-width: 1380px), (max-height: 700px)" />
   </div>
 </template>
 
 <script setup lang="ts">
 import './catalog'
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
+import { consoleErrorCode, draftFamiliar, getTemplates, makeFamiliar, pickDirectory } from '@/api/console'
+import type { FamiliarTemplate } from '@/api/console'
+import { describeConsoleError } from '@/components/power/powerFormat'
 import AgencyGuide from '../components/AgencyGuide.vue'
 import KindFigure from '../components/KindFigure.vue'
 import { kindOf } from '../kinds'
+import { useAgencyStore } from '../store'
 import { useWords } from '../words'
 import { accountName, bestOf, useAccounts } from './accounts'
 import type { KindAccount } from './accounts'
 import BringIn from './BringIn.vue'
 import { aboutOf } from './catalog'
+import { listKinds, readKind } from './client'
 import FamiliarForm from './FamiliarForm.vue'
 import KindRoster from './KindRoster.vue'
 import KindStage from './KindStage.vue'
@@ -39,14 +47,16 @@ import SummonHead from './SummonHead.vue'
 
 /** Who comes, what for, and, for one that was never here, how it gets here: one thing on the screen at a time. */
 const words = useWords()
-const { t } = words
+const { t, has } = words
+const { t: tt, te } = useI18n()
+const store = useAgencyStore()
 const route = useRoute()
 const router = useRouter()
 const rows = ref<KindRow[]>([])
 const chosen = ref(String(route.query.kind ?? ''))
 const account = ref<string | null>(null)
 const step = ref<'who' | 'what' | 'bring'>((route.query.step as 'what') ?? 'who')
-const form = reactive({ about: '', name: '', workdir: '', duty: '' })
+const form = reactive({ about: '', name: '', title: '', preset: 'general', duty: '', description: '', rules: '', workdir: '' })
 const row = computed(() => rows.value.find((each) => each.name === chosen.value) ?? rows.value[0])
 const kind = computed(() => kindOf(row.value?.name ?? 'builtin'))
 const state = computed(() => (row.value ? stateOf(row.value) : 'house'))
@@ -54,27 +64,83 @@ const { accounts, last } = useAccounts(computed(() => (row.value?.accounts ? row
 watch(accounts, (now) => { account.value = bestOf(now, last.value)?.id ?? null })
 const using = computed(() => { const one = accounts.value.find((each) => each.id === account.value); return one && accounts.value.length > 1 ? accountName(one, words) : '' })
 const title = computed(() => (step.value === 'who' ? t('kinds.who.title') : step.value === 'what' ? t('kinds.what.title') : t(state.value === 'signin' ? 'kinds.bring.signinTitle' : 'kinds.bring.title')))
-void fetch('/console/runtimes').then((answer) => answer.json()).then((view) => {
+const failure = ref<unknown>(null)
+void listKinds().then((view) => {
   rows.value = view.runtimes
-  choose(chosen.value || view.runtimes[0].name)
-})
+  if (!rows.value.some((each) => each.name === chosen.value)) choose(view.default)
+  // Sent here for one that cannot come after all: how it gets here is asked first.
+  if (step.value !== 'who') take()
+}, (error) => { failure.value = error })
 const choose = (name: string) => { chosen.value = name }
 /** It had to be asked to come first: that was the second step then. */
-const brought = ref(step.value === 'bring')
+const brought = ref(false)
 function take() {
   step.value = canCome(state.value) ? 'what' : 'bring'
   brought.value = step.value === 'bring'
+  trouble.value = ''
+  if (brought.value) void look()
 }
-/** Looked at anew by its name: the list may be half a minute old. Once it is there, on to what it comes for. */
-async function act(what: string) {
-  const name = row.value?.name
-  if (what !== 'check' || !name) return
-  const read = await fetch(`/console/runtimes/${encodeURIComponent(name)}`).then((answer) => (answer.ok ? answer.json() : null)).catch(() => null)
-  if (!read || name !== row.value?.name || step.value !== 'bring') return
-  rows.value = rows.value.map((each) => (each.name === name ? { ...each, ...read.runtime } : each))
-  if (canCome(state.value)) step.value = 'what'
+const looking = ref(false)
+/** Looked at anew by its name: the list may be half a minute old, and says nothing of how it is installed. Once it is there, on to what it comes for. */
+async function look() {
+  const name = row.value!.name
+  looking.value = true
+  const read = await readKind(name).catch(() => null)
+  looking.value = false
+  if (!read) return
+  rows.value = rows.value.map((each) => (each.name === name ? { ...each, ...read } : each))
+  if (name === row.value!.name && step.value === 'bring' && canCome(state.value)) step.value = 'what'
+}
+
+const templates = ref<Pick<FamiliarTemplate, 'name' | 'label'>[]>([])
+/** What it can be. Until the list is read, or when it cannot be, the one every familiar can be. */
+const presets = computed(() => (templates.value.length ? templates.value : [{ name: 'general', label: '' }]))
+void getTemplates().then((read) => { templates.value = read.templates.filter((each) => each.valid && each.name !== 'messenger') }, () => {})
+const busy = ref<'fill' | 'pick' | 'make' | null>(null)
+const trouble = ref('')
+let gone = false
+onBeforeUnmount(() => { gone = true })
+/** One thing at a time; what went wrong is said beside the button until the next is tried. */
+async function during<T>(what: 'fill' | 'pick' | 'make', does: () => Promise<T>): Promise<T | null> {
+  busy.value = what
+  trouble.value = ''
+  try {
+    return await does()
+  } catch (error) {
+    trouble.value = whyNot(error)
+    return null
+  } finally {
+    busy.value = null
+  }
+}
+function whyNot(error: unknown): string {
+  const code = consoleErrorCode(error)
+  if (code && has(`trouble.why.${code}`)) return t(`trouble.why.${code}`)
+  const reason = code === 'draft_failed' ? (error as { response?: { data?: { detail?: { reason?: string } } } }).response?.data?.detail?.reason : null
+  return reason && te(`power.home.drafts.${reason}`) ? tt(`power.home.drafts.${reason}`) : describeConsoleError(error, tt, te)
+}
+async function pick() {
+  const picked = await during('pick', () => pickDirectory(form.workdir.trim() || undefined))
+  if (picked?.path) form.workdir = picked.path
+}
+async function fill() {
+  const read = await during('fill', () => draftFamiliar(form.about.trim(), form.workdir.trim()))
+  // One that cannot be chosen here is left as it was.
+  if (read) Object.assign(form, { ...read.draft, preset: presets.value.some((each) => each.name === read.draft.preset) ? read.draft.preset : form.preset })
+}
+const DUTY_MOST = 200
+async function make() {
+  const { about, ...rest } = form
+  // What it was said to be for is not lost where nobody had the rest filled in.
+  const asked = { ...rest, name: form.name.trim(), workdir: form.workdir.trim(), duty: form.duty.trim() || about.trim().slice(0, DUTY_MOST), runtime: row.value!.name, account: account.value ?? undefined }
+  const made = await during('make', () => makeFamiliar(asked))
+  if (!made) return
+  await store.loadSessions()
+  // Whoever left meanwhile is not fetched back; it is in the list on the left.
+  if (!gone) void router.push({ name: 'AgencySession', params: { session: made.session_id } })
 }
 function back() {
+  trouble.value = ''
   if (step.value === 'who') void router.push({ name: 'Agency' })
   else step.value = 'who'
 }
@@ -105,6 +171,8 @@ const say = computed(() => {
 .summon__one h2.is-latin { letter-spacing: var(--nk-type-page-title-track); }
 .summon__one p { margin: 8px 0 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .06em); }
 .summon__one .nk-btn { margin-top: 26px; }
+.summon__one .summon__trouble { max-width: 280px; margin-top: 14px; color: var(--nk-danger); text-align: center; line-height: 1.6; }
+.summon__failed { margin: 56px 0 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .summon__her { position: absolute; right: 22px; bottom: 34px; --nk-guide-pet: 178px; --nk-guide-w: 240px; --nk-guide-font: var(--nk-fs-md); }
 .summon__her[data-nk-compact] { position: static; order: 1; max-width: 810px; margin-top: 20px; }
 .summon__her[data-nk-compact] + * { order: 2; }

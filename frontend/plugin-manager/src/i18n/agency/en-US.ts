@@ -62,7 +62,7 @@ const messages = {
       none: { short: 'Never asks', long: 'Does everything without asking you' },
     },
     hears: { now: 'You can put in a word while it works', later: 'Hears you once it is done with the task' },
-    usage: { full: 'You can see what it uses', context: 'You only see how much it remembers', none: 'You cannot see what it uses' },
+    usage: { full: 'You can see what it uses', context: 'You only see how much it remembers', none: 'You cannot see what each task uses' },
   },
   turn: {
     you: 'You',

@@ -1,0 +1,306 @@
+// @vitest-environment happy-dom
+import ElementPlus from 'element-plus'
+import { createPinia } from 'pinia'
+import { createApp, defineComponent, h, nextTick, reactive } from 'vue'
+import type { Component } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { draftFamiliar, getRuntime, getTemplates, installDsh, makeFamiliar, pickDirectory, setDefaultRuntime } from '@/api/console'
+import { i18n } from '@/i18n'
+import { openExternalUrl } from '@/utils/openExternal'
+import UnderBar from '../components/UnderBar.vue'
+import kinds from '../fixtures/kinds.json'
+import runtimes from '../fixtures/runtimes.json'
+import sessions from '../fixtures/sessions.json'
+import AccountList from '../kindpage/AccountList.vue'
+import KindPage from '../kindpage/KindPage.vue'
+import PartnerDrawer from '../partners/PartnerDrawer.vue'
+import { provideWords } from '../words'
+import { bestOf, spentUntil } from './accounts'
+import type { KindAccount } from './accounts'
+import BringIn from './BringIn.vue'
+import { listAccounts, listKinds, readKind, readPartners, writePartners } from './client'
+import { canCome, markFor, stateOf, toneOf } from './kindRow'
+import type { KindRow } from './kindRow'
+import SummonScreen from './SummonScreen.vue'
+
+const router = vi.hoisted(() => ({ push: vi.fn(), query: {} as Record<string, string> }))
+const loadSessions = vi.hoisted(() => vi.fn(async () => true))
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: router.push }), useRoute: () => ({ query: router.query }) }))
+vi.mock('../store', () => ({ useAgencyStore: () => ({ loadSessions }) }))
+vi.mock('@/utils/openExternal', () => ({ openExternalUrl: vi.fn() }))
+vi.mock('./client', () => ({ listKinds: vi.fn(), readKind: vi.fn(), listAccounts: vi.fn(), readPartners: vi.fn(), writePartners: vi.fn() }))
+vi.mock('@/api/console', async (load) => ({
+  ...(await load<typeof import('@/api/console')>()),
+  draftFamiliar: vi.fn(), getRuntime: vi.fn(), getTemplates: vi.fn(), installDsh: vi.fn(), makeFamiliar: vi.fn(), pickDirectory: vi.fn(), setDefaultRuntime: vi.fn(),
+}))
+
+const ROWS = [...runtimes.runtimes, ...kinds.runtimes] as unknown as KindRow[]
+const ACCOUNTS = kinds.accounts as unknown as Record<string, KindAccount[]>
+const INSTALLATION = kinds.installation as unknown as Record<string, NonNullable<KindRow['installation']>>
+const rowOf = (name: string, more: Partial<KindRow> = {}): KindRow => ({ ...ROWS.find((row) => row.name === name)!, installation: INSTALLATION[name] ?? null, ...more })
+const refusal = (code: string, more: Record<string, unknown> = {}) => ({ response: { status: 400, data: { detail: { code, ...more } } } })
+
+let unmount: (() => void) | null = null
+function show(component: Component, props: Record<string, unknown> = {}) {
+  const live = reactive(props)
+  const host = document.createElement('div')
+  document.body.append(host)
+  const app = createApp(defineComponent({ setup: () => { provideWords(); return () => h(component, live) } }))
+  app.use(i18n).use(createPinia()).use(ElementPlus).mount(host)
+  unmount = () => { app.unmount(); host.remove(); document.body.replaceChildren() }
+  return { host, live }
+}
+const at = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+const settle = async () => { for (let round = 0; round < 12; round += 1) await Promise.resolve(); await nextTick(); await nextTick() }
+async function press(id: string) { at(id)!.click(); await settle() }
+async function type(id: string, text: string) {
+  const found = at(id)!
+  const field = (found.matches('input, textarea') ? found : found.querySelector('input, textarea')) as HTMLInputElement
+  field.value = text
+  field.dispatchEvent(new Event('input', { bubbles: true }))
+  await settle()
+}
+async function choose(kind: string) { document.querySelector<HTMLElement>(`.tile[data-kind="${kind}"]`)!.click(); await settle() }
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  router.query = {}
+  vi.mocked(listKinds).mockResolvedValue({ default: 'builtin', runtimes: ROWS })
+  vi.mocked(readKind).mockImplementation(async (name) => rowOf(name))
+  vi.mocked(listAccounts).mockImplementation(async (name) => ({ accounts: ACCOUNTS[name] ?? [], default: 'own' }))
+  vi.mocked(getTemplates).mockResolvedValue({ templates: [{ name: 'general', valid: true }, { name: 'boss', valid: true }, { name: 'messenger', valid: true }] } as never)
+  vi.mocked(makeFamiliar).mockResolvedValue({ project: { name: '搬家' }, session_id: 's-new' } as never)
+})
+afterEach(() => { unmount?.(); unmount = null; vi.useRealTimers() })
+
+describe('how a kind stands', () => {
+  it('goes by the code of what is wrong with it, and is locked only where every sign-in was asked and none holds', () => {
+    expect(Object.fromEntries(ROWS.map((row) => [row.name, stateOf(row)]))).toEqual({
+      builtin: 'house', dsh: 'ready', codex: 'ready', 'claude-code': 'ready', codebuddy: 'signin', 'qwen-code': 'old', opencode: 'away',
+    })
+    const broken = (code: string) => stateOf(rowOf('codex', { installed: false, problem: { code, program: 'x', have: null, need: null } }))
+    expect(['runtime_version_unknown', 'runtime_node_too_old', 'runtime_not_started', 'runtime_not_installed'].map(broken)).toEqual(['unread', 'node', 'broken', 'away'])
+  })
+  it('lets one that did not start the last time be tried again: the host forgets it only once it has', () => {
+    const state = stateOf(rowOf('codex', { last_error: 'exit 1' }))
+    expect([state, canCome(state), toneOf(state), markFor(state)]).toEqual(['tripped', true, 'warn', null])
+  })
+})
+
+describe('which account to begin with', () => {
+  const [own, work, spare] = ACCOUNTS.codex as [KindAccount, KindAccount, KindAccount]
+  it('is one that is free before one with more left, and never one that is used up', () => {
+    expect(bestOf([own, work, spare])?.id).toBe('acc_work')
+    expect(bestOf([own, spare])?.id).toBe('own')
+    expect(bestOf([spare])).toBeNull()
+    expect(spentUntil(spare)?.at).toBe(spare.quota!.pools[0]!.meters[0]!.resets_at)
+  })
+  it('is the one used last where nothing is said of what is left, unless somebody works with it', () => {
+    const plain = (id: string, busy = false) => ({ ...own, id, quota: null, used_by: busy ? own.used_by : [] })
+    expect(bestOf([plain('a'), plain('b'), plain('c')], 'b')?.id).toBe('b')
+    expect(bestOf([plain('a'), plain('b', true), plain('c')], 'b')?.id).toBe('a')
+  })
+})
+
+describe('summoning one', () => {
+  it('of another program, with the account that was picked, and goes to it', async () => {
+    show(SummonScreen)
+    await settle()
+    await choose('codex')
+    document.querySelector<HTMLElement>('[data-account="own"]')!.click()
+    await settle()
+    await press('summon-take')
+    expect((at('summon-make') as HTMLButtonElement).disabled).toBe(true)
+    await type('summon-about', '  把清单按重量排好  ')
+    await type('summon-name', ' 搬家 ')
+    await press('summon-make')
+    expect(makeFamiliar).toHaveBeenCalledWith(expect.objectContaining({ name: '搬家', runtime: 'codex', account: 'own', preset: 'general', duty: '把清单按重量排好' }))
+    expect(loadSessions).toHaveBeenCalledTimes(1)
+    expect(router.push).toHaveBeenCalledWith({ name: 'AgencySession', params: { session: 's-new' } })
+  })
+  it('names no account for a kind that has none, and keeps what was written when it is refused', async () => {
+    vi.mocked(makeFamiliar).mockRejectedValueOnce(refusal('runtime_one_model'))
+    show(SummonScreen)
+    await settle()
+    await press('summon-take')
+    await type('summon-name', '搬家')
+    await press('summon-make')
+    expect(vi.mocked(makeFamiliar).mock.lastCall![0]).toMatchObject({ runtime: 'builtin', account: undefined })
+    expect(at('summon-trouble')!.textContent).toBe('它只能用统一的使魔模型，这一只单独设了一个')
+    expect(router.push).not.toHaveBeenCalled()
+    expect((at('summon-name')!.matches('input') ? at('summon-name') : at('summon-name')!.querySelector('input')) as HTMLInputElement).toHaveProperty('value', '搬家')
+  })
+  it('does not fetch back whoever left meanwhile', async () => {
+    let done = (_: unknown) => {}
+    vi.mocked(makeFamiliar).mockReturnValueOnce(new Promise((resolve) => { done = resolve }) as never)
+    show(SummonScreen)
+    await settle()
+    await press('summon-take')
+    await type('summon-name', '搬家')
+    await press('summon-make')
+    unmount!()
+    unmount = null
+    done({ project: { name: '搬家' }, session_id: 's-new' })
+    await settle()
+    expect(router.push).not.toHaveBeenCalled()
+  })
+  it('has the rest filled in, but for a role that cannot be chosen, and takes the folder that was picked', async () => {
+    vi.mocked(draftFamiliar).mockResolvedValue({ draft: { name: '搬家', title: '', preset: 'messenger', duty: '管清单', description: '', rules: '' } })
+    vi.mocked(pickDirectory).mockResolvedValue({ path: 'D:\\home' })
+    show(SummonScreen)
+    await settle()
+    await press('summon-take')
+    await type('summon-about', '管搬家清单')
+    await press('summon-pick')
+    await press('summon-fill')
+    expect(draftFamiliar).toHaveBeenCalledWith('管搬家清单', 'D:\\home')
+    await press('summon-make')
+    expect(makeFamiliar).toHaveBeenCalledWith(expect.objectContaining({ name: '搬家', preset: 'general', duty: '管清单', workdir: 'D:\\home' }))
+  })
+  it('says why nothing was filled in', async () => {
+    vi.mocked(draftFamiliar).mockRejectedValue(refusal('draft_failed', { reason: 'timeout' }))
+    show(SummonScreen)
+    await settle()
+    await press('summon-take')
+    await type('summon-about', '管搬家清单')
+    await press('summon-fill')
+    expect(at('summon-trouble')!.textContent).toBe(i18n.global.t('power.home.drafts.timeout'))
+  })
+  it('brings one that is not here first, and counts that as a step', async () => {
+    show(SummonScreen)
+    await settle()
+    await choose('opencode')
+    await press('summon-take')
+    expect(document.querySelector('.nk-chip')!.textContent).toBe('召唤使魔 · 第 2 步')
+    await press('bring-install')
+    expect(openExternalUrl).toHaveBeenCalledWith('https://opencode.ai/docs/')
+    await press('bring-check')
+    expect(at('summon-about')).toBeNull()
+    vi.mocked(readKind).mockResolvedValue(rowOf('opencode', { installed: true, problem: null }))
+    await press('bring-check')
+    expect(at('summon-about')).not.toBeNull()
+    expect(document.querySelector('.nk-chip')!.textContent).toBe('召唤使魔 · 第 3 步')
+  })
+  it('starts at what it is for when it was sent here for one, unless that one cannot come', async () => {
+    router.query = { kind: 'codex', step: 'what' }
+    show(SummonScreen)
+    await settle()
+    expect(at('summon-about')).not.toBeNull()
+    unmount!()
+    router.query = { kind: 'opencode', step: 'what' }
+    show(SummonScreen)
+    await settle()
+    expect(at('summon-about')).toBeNull()
+    expect(at('bring-install')).not.toBeNull()
+  })
+  it('says so when the kinds cannot be read', async () => {
+    vi.mocked(listKinds).mockRejectedValue({ response: { status: 502 } })
+    show(SummonScreen)
+    await settle()
+    expect(at('summon')!.textContent).toContain(i18n.global.t('power.errors.agent_unreachable'))
+  })
+})
+
+describe('bringing one here', () => {
+  it('hands over the command that signs in, with what is typed after it', async () => {
+    const writeText = vi.fn(async () => {})
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+    show(BringIn, { row: rowOf('codebuddy') })
+    expect(document.querySelector('[data-step="signin"]')!.textContent).toContain('/login')
+    await press('bring-signin')
+    expect(writeText).toHaveBeenCalledWith(INSTALLATION.codebuddy!.sign_in!.command)
+    expect(at('bring-signin')!.textContent).toBe('复制好了')
+    vi.unstubAllGlobals()
+  })
+  it('of an old one says from which version on, and asks for no sign-in', () => {
+    show(BringIn, { row: rowOf('qwen-code') })
+    expect([...document.querySelectorAll<HTMLElement>('[data-step]')].map((step) => step.dataset.step)).toEqual(['install', 'check'])
+    expect(document.querySelector('[data-step="install"]')!.textContent).toContain('1.2.0')
+  })
+  it('fetches the one that is ours, says how far it is, and goes on once it is there', async () => {
+    vi.useFakeTimers()
+    const dsh = (more: Record<string, unknown>) => ({ dsh: { supported: true, installed: false, downloading: false, download_bytes: 98_500_000, downloaded_bytes: null, last_error_code: null, ...more } }) as never
+    vi.mocked(getRuntime).mockResolvedValueOnce(dsh({}))
+    vi.mocked(installDsh).mockResolvedValue(dsh({ downloading: true }))
+    const onLook = vi.fn()
+    show(BringIn, { row: rowOf('dsh', { installed: false }), onLook })
+    await settle()
+    await press('bring-fetch')
+    expect(at('bring-fetch')).toBeNull()
+    vi.mocked(getRuntime).mockResolvedValueOnce(dsh({ downloading: true, downloaded_bytes: 9_850_000 }))
+    await vi.advanceTimersByTimeAsync(1500)
+    await settle()
+    expect(document.querySelector('[data-step="fetch"]')!.textContent).toContain('9.4 MB')
+    expect(onLook).not.toHaveBeenCalled()
+    vi.mocked(getRuntime).mockResolvedValueOnce(dsh({ installed: true }))
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(onLook).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('the page of a kind', () => {
+  it('has new work go to it first when it is told so', async () => {
+    vi.mocked(setDefaultRuntime).mockResolvedValue({ default: 'codex', runtimes: [] })
+    show(KindPage, { kind: 'codex' })
+    await settle()
+    await press('kind-default')
+    expect(setDefaultRuntime).toHaveBeenCalledWith('codex')
+    expect(at('kind-default')).toBeNull()
+    expect(document.querySelector('.kpage__default')).not.toBeNull()
+  })
+  it('says once what cannot be had of it, and whose twin a refused sign-in is', () => {
+    const ways = (name: string) => rowOf(name).accounts!
+    show(AccountList, { accounts: ACCOUNTS.codebuddy, ways: { ...ways('codebuddy'), key: false } })
+    expect(document.querySelector('.alist__head')!.textContent).toContain('这一种不报额度 · 它的登录是全机一份，分不开')
+    expect(at('account-add')).toBeNull()
+    unmount!()
+    show(AccountList, { accounts: ACCOUNTS['claude-code'], ways: ways('claude-code') })
+    expect(at('account-add')).not.toBeNull()
+    expect(document.querySelector('[data-state="refused"]')!.textContent).toContain('和「本机原来的登录」是同一个号')
+  })
+})
+
+describe('whom a familiar may call in', () => {
+  const mates = () => ({ ...structuredClone(kinds.partners['s-codex']), applies: 'next_commission' as const })
+  const ticks = () => [...document.querySelectorAll<HTMLElement>('.mates li')].filter((line) => line.classList.contains('is-in')).map((line) => line.dataset.kind)
+  async function tick(kind: string) { document.querySelector<HTMLInputElement>(`.mates li[data-kind="${kind}"] input[type="checkbox"]`)!.click(); await settle() }
+  it('is kept at each tick, the whole list at a time', async () => {
+    vi.mocked(readPartners).mockResolvedValue(mates())
+    vi.mocked(writePartners).mockResolvedValue(mates())
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    expect(ticks()).toEqual(['builtin', 'claude-code'])
+    // What is not on this computer is not offered.
+    expect(document.querySelector('.mates li[data-kind="opencode"]')).toBeNull()
+    await tick('codex')
+    expect(writePartners).toHaveBeenLastCalledWith('s-codex', [{ runtime: 'claude-code', note: '改前端的活给它' }, { runtime: 'builtin', note: '' }, { runtime: 'codex', note: '' }])
+    await tick('builtin')
+    expect(vi.mocked(writePartners).mock.lastCall![1].map((each) => each.runtime)).toEqual(['claude-code', 'codex'])
+  })
+  it('goes back to how it was when it could not be kept, and says so', async () => {
+    vi.mocked(readPartners).mockResolvedValue(mates())
+    vi.mocked(writePartners).mockRejectedValue({ response: { status: 502 } })
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    await tick('codex')
+    await settle()
+    expect(ticks()).toEqual(['builtin', 'claude-code'])
+    expect(document.querySelector('.mates__trouble')!.textContent).toBe(i18n.global.t('power.errors.agent_unreachable'))
+  })
+})
+
+describe('the card of a kind under the input', () => {
+  it('is put away by Escape, which means nothing else then', async () => {
+    show(UnderBar, { row: sessions.sessions[0], abilities: runtimes.runtimes[1]!.capabilities })
+    const heard = vi.fn()
+    document.body.addEventListener('keydown', heard)
+    const escape = async () => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await settle() }
+    await press('under-kind')
+    await vi.waitFor(() => expect(at('kind-card')).not.toBeNull())
+    await escape()
+    expect(heard).not.toHaveBeenCalled()
+    await escape()
+    expect(heard).toHaveBeenCalledTimes(1)
+    document.body.removeEventListener('keydown', heard)
+  })
+})

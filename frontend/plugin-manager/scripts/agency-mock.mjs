@@ -19,6 +19,7 @@ import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { answerKinds, kindsOf } from './agency-mock-kinds.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const DIST = resolve(HERE, '../dist')
@@ -53,6 +54,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
     state.scene = name
     const by = nowSeconds() - FIXTURES_NOW
     state.sessions = moved(read('sessions').sessions, by)
+    state.kinds = kindsOf(read, by)
     state.archived = moved(read('sessions-archived').sessions, by)
     const file = { asking: 'journal-dsh-asking', idle: 'journal-dsh-idle', stuck: 'journal-dsh-stuck' }[name] ?? 'journal-dsh'
     state.journals = new Map([
@@ -250,7 +252,8 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
       request.on('close', () => { clearInterval(beat); state.listeners.delete(listener) })
       return undefined
     }
-    if (path === '/console/runtimes') return json(read('runtimes'))
+    const ofKinds = answerKinds(state.kinds, request.method, path, body)
+    if (ofKinds) return json(...ofKinds)
     if (path === '/console/sessions') return json({ success: true, sessions: url.searchParams.get('archived') === 'true' ? state.archived : state.sessions, next: null, cursor: state.cursor })
     const session = /^\/console\/sessions\/([^/]+)\/(.+)$/.exec(path)
     if (session) {
@@ -339,7 +342,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
     if (path === '/console/templates') return json({ templates: [] })
     if (path === '/console/familiars' && request.method === 'POST') {
       const id = `s-new-${state.sessions.length}`
-      state.sessions.push({ ...clone(state.sessions[0] ?? moved(read('sessions').sessions[5], nowSeconds() - FIXTURES_NOW)), id, name: body.name, runtime: 'builtin', state: 'idle', project: body.name, commission: null, ask: null, doing: '', last_active_at: nowSeconds() })
+      state.sessions.push({ ...clone(state.sessions[0] ?? moved(read('sessions').sessions[5], nowSeconds() - FIXTURES_NOW)), id, name: body.name, runtime: body.runtime || state.kinds.default, state: 'idle', project: body.name, commission: null, ask: null, doing: '', last_active_at: nowSeconds() })
       return json({ project: { name: body.name }, session_id: id })
     }
     if (path === '/plugin/status') return json({ plugins: {} })

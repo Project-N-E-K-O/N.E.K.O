@@ -1,6 +1,6 @@
 <template>
   <div class="under">
-    <el-popover trigger="click" placement="top-start" :width="280" popper-class="agency-pop" :persistent="false">
+    <el-popover v-model:visible="opened" trigger="click" placement="top-start" :width="280" popper-class="agency-pop" :persistent="false">
       <template #reference><button type="button" class="plain" data-testid="under-kind"><span class="is-code" :style="{ color: kind.tag ? kindColor(row.runtime) : undefined }">{{ kindName }}</span><NekoIcon :icon="iconChevDown" class="plain__caret" /></button></template>
       <div class="card" data-testid="kind-card">
         <strong class="card__name">{{ kind.full ?? t('kind.house') }}</strong>
@@ -14,7 +14,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import { useEventListener } from '@vueuse/core'
 import { iconChart, iconChat, iconChevDown, iconFolder, iconShield } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import type { KindAbilities, SessionRow } from '../journal/types'
@@ -24,6 +25,14 @@ import { useWords } from '../words'
 /** Under the input, in small words: which kind of familiar it is, what it asks before doing, where it works. */
 const props = defineProps<{ row: SessionRow; abilities: KindAbilities | null }>()
 const { t } = useWords()
+const opened = ref(false)
+/** Escape puts the card away, and does nothing else then: not what it means to a question that stands above it. */
+useEventListener(window, 'keydown', (event) => {
+  if (event.key !== 'Escape' || !opened.value) return
+  event.stopPropagation()
+  if (document.activeElement?.closest('.agency-pop')) document.querySelector<HTMLElement>('[data-testid="under-kind"]')?.focus()
+  opened.value = false
+}, { capture: true })
 const kind = computed(() => kindOf(props.row.runtime))
 const kindName = computed(() => kind.value.short ?? t('kind.house'))
 /** Nothing is said of a kind of which it is not known. */

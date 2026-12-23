@@ -1,21 +1,22 @@
 <template>
   <ConsoleDrawer :model-value="modelValue" :title="t('kinds.partners.title')" :close-label="tt('common.close')" size="min(440px, calc(100vw - 48px))" testid="partners" @update:model-value="emit('update:modelValue', $event)">
     <template #sub>{{ t('kinds.partners.about', { name }) }}</template>
+    <p v-if="trouble" class="mates__trouble" role="alert">{{ trouble }}</p>
     <section v-for="group in groups" :key="group.id" class="mates" :data-group="group.id">
       <h3>{{ group.title }}</h3>
       <p v-if="group.id === 'outside'" class="mates__heed"><NekoIcon :icon="iconInfo" :size="16" /><span>{{ t('kinds.partners.outside') }}</span></p>
       <ul>
         <li v-for="each in group.rows" :key="each.name" :class="{ 'is-in': picked.has(each.name) }" :data-kind="each.name">
           <label class="mates__row">
-            <el-checkbox :model-value="picked.has(each.name)" :disabled="!canCome(stateOf(each))" @update:model-value="toggle(each.name)" />
+            <el-checkbox :model-value="picked.has(each.name)" :disabled="!mayHave || (!canCome(stateOf(each)) && !picked.has(each.name))" @update:model-value="toggle(each.name)" />
             <KindHead :kind="each.name" :state="stateOf(each)" />
             <span class="mates__text"><strong>{{ kindOf(each.name).full ?? t('kind.house') }}</strong><small>{{ canCome(stateOf(each)) ? t(`kinds.about.${aboutOf(each.name)}`) : stateWords(stateOf(each), words) }}</small></span>
           </label>
-          <label v-if="picked.has(each.name)" class="mates__note"><span>{{ t('kinds.partners.note') }}</span><el-input :model-value="picked.get(each.name)" :placeholder="t('kinds.partners.noteHint')" maxlength="120" @update:model-value="picked.set(each.name, $event)" /></label>
+          <label v-if="picked.has(each.name)" class="mates__note"><span>{{ t('kinds.partners.note') }}</span><el-input :model-value="picked.get(each.name)" :placeholder="t('kinds.partners.noteHint')" maxlength="120" @update:model-value="picked.set(each.name, $event)" @change="keep" /></label>
         </li>
       </ul>
     </section>
-    <p class="mates__from">{{ t('kinds.partners.from') }}</p>
+    <p v-if="groups.length" class="mates__from">{{ t(applies === 'resummon' ? 'kinds.partners.resummon' : 'kinds.partners.from') }}</p>
   </ConsoleDrawer>
 </template>
 
@@ -25,9 +26,12 @@ import { useI18n } from 'vue-i18n'
 import { iconInfo } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import ConsoleDrawer from '@/components/console/ConsoleDrawer.vue'
+import { describeConsoleError } from '@/components/power/powerFormat'
 import KindHead from '../components/KindHead.vue'
 import { kindOf } from '../kinds'
 import { aboutOf } from '../summon/catalog'
+import { listKinds, readPartners, writePartners } from '../summon/client'
+import type { Partners } from '../summon/client'
 import { canCome, isHere, isOurs, stateOf, stateWords } from '../summon/kindRow'
 import type { KindRow } from '../summon/kindRow'
 import { useWords } from '../words'
@@ -37,7 +41,7 @@ const props = defineProps<{ modelValue: boolean; session: string; name: string }
 const emit = defineEmits<{ 'update:modelValue': [open: boolean] }>()
 const words = useWords()
 const { t } = words
-const { t: tt } = useI18n()
+const { t: tt, te } = useI18n()
 const rows = ref<KindRow[]>([])
 /** What each that is ticked is there for, in the user's words. */
 const picked = reactive(new Map<string, string>())
@@ -47,16 +51,47 @@ const groups = computed(() => [
   { id: 'ours', title: t('kinds.partners.ours'), rows: rows.value.filter((row) => isOurs(row) && !always.value.includes(row.name)) },
   { id: 'outside', title: t('kinds.partners.outsideTitle'), rows: rows.value.filter((row) => !isOurs(row)) },
 ].filter((group) => group.rows.length))
-const toggle = (kind: string) => { if (!picked.delete(kind)) picked.set(kind, '') }
-const read = (path: string) => fetch(path).then((answer) => (answer.ok ? answer.json() : null)).catch(() => null)
-void Promise.all([read('/console/runtimes'), read(`/console/familiars/${encodeURIComponent(props.session)}/partners`)]).then(([kinds, mates]) => {
-  always.value = mates?.always ?? []
-  for (const each of mates?.partners ?? []) picked.set(each.runtime, each.note)
-  rows.value = (kinds?.runtimes ?? []).filter((each: KindRow) => isHere(stateOf(each)))
-})
+const mayHave = ref(false)
+const applies = ref<Partners['applies']>('next_commission')
+const trouble = ref('')
+const failed = (error: unknown) => { trouble.value = describeConsoleError(error, tt, te) }
+function take(mates: Partners) {
+  always.value = mates.always
+  mayHave.value = mates.may_have
+  applies.value = mates.applies
+  picked.clear()
+  for (const each of mates.partners) picked.set(each.runtime, each.note)
+}
+void Promise.all([listKinds(), readPartners(props.session)]).then(([kinds, mates]) => {
+  take(mates)
+  // One that was ticked and has gone since stays in sight: it can only be unticked where it is seen.
+  rows.value = kinds.runtimes.filter((each) => isHere(stateOf(each)) || picked.has(each.name))
+}, failed)
+function toggle(kind: string) {
+  if (!picked.delete(kind)) picked.set(kind, '')
+  void keep()
+}
+let writing: Promise<void> = Promise.resolve()
+let wanted = 0
+/** One after another, as the whole list goes over each time. What could not be kept is taken back, so that no tick stands for nothing. */
+function keep(): Promise<void> {
+  const mine = ++wanted
+  writing = writing.then(async () => {
+    if (mine !== wanted) return
+    try {
+      await writePartners(props.session, [...picked].map(([runtime, note]) => ({ runtime, note: note.trim() })))
+      trouble.value = ''
+    } catch (error) {
+      failed(error)
+      await readPartners(props.session).then((mates) => { if (mine === wanted) take(mates) }, () => {})
+    }
+  })
+  return writing
+}
 </script>
 
 <style scoped>
+.mates__trouble { margin: 0 4px 16px; color: var(--nk-danger); font: var(--nk-type-hint); line-height: 1.6; letter-spacing: var(--nk-type-hint-track); }
 .mates + .mates { margin-top: 24px; }
 .mates h3 { margin: 0 4px 6px; color: var(--nk-ink-2); font: var(--nk-type-group); letter-spacing: var(--nk-type-group-track); }
 .mates ul { margin: 0; padding: 0; list-style: none; }

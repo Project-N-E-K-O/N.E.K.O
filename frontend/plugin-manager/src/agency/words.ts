@@ -13,9 +13,19 @@ import pt from '@/i18n/agency/pt'
 import ru from '@/i18n/agency/ru'
 import zhCN from '@/i18n/agency/zh-CN'
 import zhTW from '@/i18n/agency/zh-TW'
+import kindsEnUS from '@/i18n/agency-kinds/en-US'
+import kindsEs from '@/i18n/agency-kinds/es'
+import kindsJa from '@/i18n/agency-kinds/ja'
+import kindsKo from '@/i18n/agency-kinds/ko'
+import kindsPt from '@/i18n/agency-kinds/pt'
+import kindsRu from '@/i18n/agency-kinds/ru'
 import kindsZhCN from '@/i18n/agency-kinds/zh-CN'
+import kindsZhTW from '@/i18n/agency-kinds/zh-TW'
 
-export const AGENCY_WORDS = { 'zh-CN': { ...zhCN, kinds: kindsZhCN }, 'zh-TW': zhTW, 'en-US': enUS, ja, ko, ru, es, pt } as const
+export const AGENCY_WORDS = {
+  'zh-CN': { ...zhCN, kinds: kindsZhCN }, 'zh-TW': { ...zhTW, kinds: kindsZhTW }, 'en-US': { ...enUS, kinds: kindsEnUS }, ja: { ...ja, kinds: kindsJa },
+  ko: { ...ko, kinds: kindsKo }, ru: { ...ru, kinds: kindsRu }, es: { ...es, kinds: kindsEs }, pt: { ...pt, kinds: kindsPt },
+} as const
 
 export interface Words {
   t: (key: string, values?: Record<string, unknown>) => string

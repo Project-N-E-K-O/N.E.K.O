@@ -16,7 +16,7 @@ export const nameOf = (row: KindRow) => kindOf(row.name).full ?? '家里的'
 export const isOurs = (row: KindRow) => row.name === 'builtin' || row.name === 'dsh'
 export function stateWords(row: KindRow, long = true): string {
   const words: Record<KindState, string> = {
-    house: '随时能来', ready: '能用', signin: '要先登录', broken: '起不来', old: long ? `版本太旧，要 ${row.problem?.need} 以上` : '版本太旧', unread: '读不出版本', node: '要先更新 Node', away: '没装', coming: '正在下载',
+    house: '随时能来', ready: '能用', tripped: '能用', signin: '要先登录', broken: '起不来', old: long ? `版本太旧，要 ${row.problem?.need} 以上` : '版本太旧', unread: '读不出版本', node: '要先更新 Node', away: '没装', coming: '正在下载',
   }
   return words[stateOf(row)]
 }

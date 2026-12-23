@@ -3,8 +3,7 @@
     <div class="a__main">
       <section class="a__top" :class="top === 'card' ? 'nk-card a__top--card' : 'a__top--bare'" data-part="top">
         <KindFigure v-if="now" :kind="now.name" :state="stateOf(now)" class="a__cat" />
-        <div class="a__who"><small>新活先交给</small><strong>{{ now ? nameOf(now) : '' }}</strong></div>
-        <span v-if="now" class="a__ok"><StateWord :row="now" /></span>
+        <div class="a__who"><small>新活先交给</small><strong>{{ now ? nameOf(now) : '' }}</strong><StateWord v-if="now" :row="now" class="a__ok" /></div>
         <el-popover trigger="click" placement="bottom-end" :width="320" popper-class="a-pop">
           <template #reference><el-button class="a__swap" round>换一种</el-button></template>
           <div class="a__picks" role="radiogroup" aria-label="新活先交给">
@@ -87,7 +86,7 @@ const away = computed(() => rows.value.filter((row) => !isOurs(row) && stateOf(r
 .a__top--card .a__cat { margin-top: 6px; }
 .a__top--bare { --fig: .92; height: 178px; padding-inline: 0 28px; }
 .a__top--bare .a__cat { margin-inline-start: -8px; align-self: flex-end; }
-.a__who { display: grid; gap: 4px; }
+.a__who { display: grid; grid-template-rows: 22px auto 22px; align-items: center; gap: 6px; }
 .a__who small { color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: calc(var(--nk-ls) * .14em); }
 .a__who strong { color: var(--nk-ink); font: var(--nk-fw-title) var(--nk-fs-2xl)/1.2 var(--nk-font-display); letter-spacing: calc(var(--nk-ls) * .16em); }
 .a__swap { margin-inline-start: auto; }

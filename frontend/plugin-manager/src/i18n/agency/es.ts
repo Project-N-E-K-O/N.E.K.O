@@ -56,7 +56,7 @@ const messages: AgencyMessages = {
       none: { short: 'No pregunta', long: 'Lo hace todo sin preguntarte' },
     },
     hears: { now: 'Te oye mientras trabaja', later: 'Te oye cuando termina la tarea' },
-    usage: { full: 'Ves cuánto gasta', context: 'Solo ves cuánto recuerda', none: 'No ves cuánto gasta' },
+    usage: { full: 'Ves cuánto gasta', context: 'Solo ves cuánto recuerda', none: 'No ves cuánto gasta cada tarea' },
   },
   turn: {
     you: 'Tú',

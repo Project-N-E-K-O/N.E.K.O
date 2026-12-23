@@ -1,11 +1,11 @@
 <template>
   <section class="alist">
     <header class="alist__head">
-      <h2>{{ t('kinds.page.parts.accounts') }}</h2><b class="nk-num">{{ accounts.length }}</b>
-      <button v-if="more" type="button" class="nk-btn nk-btn--secondary nk-btn--sm" data-testid="account-add" @click="emit('add')"><NekoIcon :icon="iconPlus" :size="15" /><span>{{ t('kinds.page.add') }}</span></button>
+      <h2>{{ t('kinds.page.parts.accounts') }}</h2><b class="nk-num">{{ accounts.length }}</b><small v-if="aside">{{ aside }}</small>
+      <button v-if="ways.subscription === 'many' || ways.key" type="button" class="nk-btn nk-btn--secondary nk-btn--sm" data-testid="account-add" @click="emit('add')"><NekoIcon :icon="iconPlus" :size="15" /><span>{{ t('kinds.page.add') }}</span></button>
     </header>
     <div class="nk-card alist__card">
-    <div v-if="accounts.some((each) => !stateWords(each))" class="alist__cols" aria-hidden="true"><span>{{ t('kinds.page.left') }}</span></div>
+    <div v-if="accounts.some((each) => !stateWords(each) && metersOf(each).length)" class="alist__cols" aria-hidden="true"><span>{{ t('kinds.page.left') }}</span></div>
     <ul class="alist__rows">
       <li v-for="each in accounts" :key="each.id" class="alist__row" :data-account="each.id" :data-state="each.state">
         <div class="alist__who">
@@ -29,19 +29,23 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { iconEdit, iconInfo, iconKey, iconPlus, iconRefresh, iconTrash } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import ActionMenu from '@/components/console/ActionMenu.vue'
 import LeftBar from '../components/LeftBar.vue'
 import { accountName, backWords, leftIn, metersOf, spentUntil, usingWords, windowWords } from '../summon/accounts'
 import type { KindAccount } from '../summon/accounts'
+import type { KindRow } from '../summon/kindRow'
 import { useWords } from '../words'
 
 /** The user's sign-ins in one kind: a line each. Signing in is done in its own program, never here. */
-const props = defineProps<{ accounts: readonly KindAccount[]; more: boolean }>()
+const props = defineProps<{ accounts: readonly KindAccount[]; ways: NonNullable<KindRow['accounts']> }>()
 const emit = defineEmits<{ add: []; act: [what: string, account: KindAccount] }>()
 const words = useWords()
 const { t } = words
+/** What cannot be had of this kind, said once and not on every line. */
+const aside = computed(() => [props.ways.quota === 'none' && t('kinds.account.noQuota'), props.ways.subscription === 'own_only' && t('kinds.page.ownOnly')].filter(Boolean).join(' · '))
 const aboutWords = (each: KindAccount) => [
   each.login === 'own' && each.name ? t('kinds.page.ownAccount') : each.login === 'key' ? t('kinds.page.byKey') : each.identity?.email,
   usingWords(each, words),
@@ -53,7 +57,7 @@ function stateWords(each: KindAccount): string {
   if (each.state === 'needs_login') return t(each.can.sign_in ? 'kinds.account.signin' : 'kinds.page.ownSignin')
   const twin = each.state === 'refused' ? props.accounts.find((one) => one.id === each.same_as) : null
   if (each.state === 'refused') return twin ? t('kinds.page.same', { name: accountName(twin, words) }) : t('kinds.account.signin')
-  return metersOf(each).length ? '' : t('kinds.account.unknown')
+  return metersOf(each).length || (each.state === 'ok' && props.ways.quota === 'none') ? '' : t('kinds.account.unknown')
 }
 /** Something for the user to do; not asked yet, or used up for now, is none. */
 const isAmiss = (each: KindAccount) => each.state !== 'unknown' && each.state !== 'ok'
@@ -69,7 +73,8 @@ const menuOf = (each: KindAccount) => [
 .alist__head { display: flex; align-items: center; gap: 10px; min-height: 34px; margin: 0 4px 12px; }
 .alist__head h2 { margin: 0; color: var(--nk-ink); font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
 .alist__head b { color: var(--nk-ink-3); font-size: var(--nk-fs-md); font-weight: 500; }
-.alist__head .nk-btn { margin-inline-start: auto; }
+.alist__head small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
+.alist__head .nk-btn { flex: none; margin-inline-start: auto; }
 .alist__card { padding: 6px 14px 4px 24px; }
 .alist__rows { margin: 0; padding: 0; list-style: none; }
 /* Above the numbers, once: that they are what is left, not what was used. */

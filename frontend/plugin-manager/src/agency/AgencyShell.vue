@@ -18,7 +18,6 @@
       </router-view>
     </main>
     <PartnerDrawer v-if="partnersAsked && row" v-model="partners" :key="row.id" :session="row.id" :name="row.name" />
-    <NewFamiliarDialog v-if="asked" v-model="summoning" @made="made" />
   </div>
 </template>
 
@@ -41,7 +40,6 @@ import { provideWords } from './words'
  * The agency's window: the familiars on the left, one's conversation (or the colony) beside them.
  * A window of its own, `neko_agency`, apart from the console, whose layout it does not share.
  */
-const NewFamiliarDialog = defineAsyncComponent(() => import('@/components/power/home/NewFamiliarDialog.vue'))
 const { t } = provideWords()
 const { t: tt } = useI18n()
 const store = useAgencyStore()
@@ -68,16 +66,7 @@ function fromHead(what: string) {
   partnersAsked.value = true
   partners.value = true
 }
-const asked = ref(false)
-const summoning = ref(false)
-function summon() {
-  asked.value = true
-  summoning.value = true
-}
-async function made(_project: string, session: string) {
-  await store.loadSessions()
-  open(session)
-}
+const summon = () => void router.push({ name: 'AgencySummon' })
 
 // Said only once it lasts: the first moments of a window have no connection yet.
 const LOST_AFTER_MS = 6000

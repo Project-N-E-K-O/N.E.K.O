@@ -13,7 +13,7 @@
           <div v-if="canCome(state)" class="kpage__go">
             <button type="button" class="nk-btn nk-btn--primary" data-testid="kind-summon" @click="emit('summon', row.name)"><span>{{ t('kinds.page.summon') }}</span></button>
             <span v-if="row.default" class="kpage__default"><i class="nk-star" />{{ t('kinds.page.isDefault') }}</span>
-            <button v-else type="button" class="nk-btn nk-btn--ghost" data-testid="kind-default"><span>{{ t('kinds.page.makeDefault') }}</span></button>
+            <button v-else type="button" class="nk-btn nk-btn--ghost" :disabled="choosing" data-testid="kind-default" @click="makeDefault"><span>{{ t('kinds.page.makeDefault') }}</span></button>
           </div>
         </div>
         <section v-if="facts.length" class="kpage__where">
@@ -29,31 +29,37 @@
       </section>
       <div class="kpage__low">
         <div>
-          <AccountList v-if="canCome(state) && accounts.length" :accounts="accounts" :more="row.accounts?.subscription === 'many' || !!row.accounts?.key" @add="adding = true" />
+          <AccountList v-if="canCome(state) && accounts.length" :accounts="accounts" :ways="row.accounts!" @add="adding = true" />
           <template v-else-if="!canCome(state)">
             <h2 class="kpage__title">{{ t(state === 'signin' ? 'kinds.bring.signinTitle' : 'kinds.bring.title') }}</h2>
-            <BringIn :row="row" />
+            <BringIn :key="row.name" :row="row" :looking="looking" @look="look" />
           </template>
         </div>
         <AgencyGuide class="kpage__her" :say="say" small="(max-width: 1240px), (max-height: 700px)" />
       </div>
       <AddAccountDialog v-model="adding" />
     </template>
+    <p v-else-if="failure" class="kpage__failed" role="status">{{ describeConsoleError(failure, tt, te) }}</p>
   </div>
 </template>
 
 <script setup lang="ts">
 import '../summon/catalog'
 import { computed, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { iconChart, iconChat, iconChevLeft, iconExternal, iconImage, iconRepeat, iconShield } from 'virtual:neko-icons'
+import { setDefaultRuntime } from '@/api/console'
 import NekoIcon from '@/components/common/NekoIcon.vue'
+import { describeConsoleError } from '@/components/power/powerFormat'
 import AgencyGuide from '../components/AgencyGuide.vue'
 import KindFigure from '../components/KindFigure.vue'
 import { kindOf } from '../kinds'
 import { useAccounts } from '../summon/accounts'
 import BringIn from '../summon/BringIn.vue'
 import { aboutOf } from '../summon/catalog'
+import { listKinds, readKind } from '../summon/client'
 import { canCome, isBroken, saidOfBroken, stateOf, stateWords, toneOf, whyWords } from '../summon/kindRow'
 import type { KindRow } from '../summon/kindRow'
 import { useWords } from '../words'
@@ -67,17 +73,42 @@ import AddAccountDialog from './AddAccountDialog.vue'
 const props = withDefaults(defineProps<{ kind: string; place?: 'agency' | 'console' }>(), { place: 'agency' })
 const emit = defineEmits<{ summon: [kind: string] }>()
 const words = useWords()
-const { t } = words
+const { t, n } = words
+const { t: tt, te } = useI18n()
 const router = useRouter()
 const row = ref<KindRow | null>(null)
 const adding = ref(false)
-const read = (path: string) => fetch(path).then((answer) => (answer.ok ? answer.json() : null)).catch(() => null)
-watch(() => props.kind, async (name) => {
-  const [list, one] = await Promise.all([read('/console/runtimes'), name === 'builtin' ? null : read(`/console/runtimes/${encodeURIComponent(name)}`)])
-  if (name !== props.kind) return
-  const found = list?.runtimes.find((each: KindRow) => each.name === name)
-  row.value = found ? { ...found, ...one?.runtime } : null
-}, { immediate: true })
+const failure = ref<unknown>(null)
+const looking = ref(false)
+/** The list has all of it but where its program is, which is asked for by its name; the one of the house has no program. */
+async function look() {
+  const name = props.kind
+  looking.value = true
+  try {
+    const [list, one] = await Promise.all([listKinds(), name === 'builtin' ? null : readKind(name)])
+    if (name !== props.kind) return
+    const found = list.runtimes.find((each) => each.name === name)
+    row.value = found ? { ...found, ...one } : null
+    failure.value = null
+  } catch (error) {
+    if (name === props.kind) failure.value = error
+  } finally {
+    looking.value = false
+  }
+}
+watch(() => props.kind, () => { row.value = null; void look() }, { immediate: true })
+const choosing = ref(false)
+async function makeDefault() {
+  choosing.value = true
+  try {
+    const list = await setDefaultRuntime(row.value!.name)
+    if (row.value) row.value = { ...row.value, default: list.default === row.value.name }
+  } catch (error) {
+    ElMessage.error(describeConsoleError(error, tt, te))
+  } finally {
+    choosing.value = false
+  }
+}
 const kind = computed(() => kindOf(row.value!.name))
 const name = computed(() => kind.value.full ?? t('kind.house'))
 const state = computed(() => stateOf(row.value!))
@@ -88,7 +119,7 @@ const facts = computed(() => {
   const all = [
     { id: 'version', name: t('kinds.page.version'), value: version ?? problem?.have },
     { id: 'needs', name: t('kinds.page.needs'), value: problem?.need },
-    { id: 'use', name: t('kinds.page.inUse'), value: sessions ? t('kinds.page.familiars', { count: sessions }) : '' },
+    { id: 'use', name: t('kinds.page.inUse'), value: sessions ? n('kinds.page.familiars', sessions) : '' },
     { id: 'path', name: t('kinds.page.path'), value: installation?.path },
     { id: 'help', name: t('kinds.page.help'), value: help?.replace(/^https:\/\//, '').split('/')[0], href: help },
   ]
@@ -102,7 +133,7 @@ const can = computed(() => {
     { icon: iconImage, words: t(able.images ? 'kinds.page.can.images' : 'kinds.page.can.noImages'), heed: false },
     ...(able.resume ? [{ icon: iconRepeat, words: t('kinds.page.can.resume'), heed: false }] : []),
     { icon: iconShield, words: t(`kind.asks.${able.asks_before}.long`), heed: able.asks_before !== 'every_tool' },
-    { icon: iconChat, words: t(able.steer_mid_turn ? 'kind.hears.now' : 'kinds.hearsLater'), heed: false },
+    { icon: iconChat, words: t(able.steer_mid_turn ? 'kind.hears.now' : 'kind.hears.later'), heed: false },
     { icon: iconChart, words: t(`kind.usage.${able.usage}`), heed: able.usage === 'none' },
   ]
   return [
@@ -135,6 +166,7 @@ const can = computed(() => {
 .kpage__can li { display: flex; align-items: center; gap: 9px; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); white-space: nowrap; }
 .kpage__can .is-heed li { color: var(--nk-warn); }
 .kpage__go { display: flex; align-items: center; gap: 18px; margin-top: 22px; }
+.kpage__failed { margin: 56px 0 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .kpage__default { display: inline-flex; align-items: center; gap: 8px; color: var(--nk-primary-ink); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .06em); }
 .kpage__where { margin-top: 4px; }
 .kpage__where h2, .kpage__title { display: flex; align-items: center; min-height: 34px; margin: 0 4px 10px; color: var(--nk-ink); font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }

@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue'
 import type { Ref } from 'vue'
 import type { Words } from '../words'
+import { listAccounts } from './client'
 
 export interface Meter { id: string; label: string; used_percent: number | null; window: string | null; resets_at: number | null; status: 'ok' | 'warning' | 'exceeded' | null }
 export interface KindAccount {
@@ -43,18 +44,18 @@ export function accountName(each: KindAccount, { t }: Pick<Words, 't'>): string 
   return each.name || t(each.login === 'own' ? 'kinds.page.ownAccount' : 'kinds.page.noName')
 }
 /** Who works with it now; of several, the one last moved and how many. */
-export function usingWords(each: KindAccount, { t }: Pick<Words, 't'>): string {
+export function usingWords(each: KindAccount, { t, n }: Pick<Words, 't' | 'n'>): string {
   const [first, ...more] = each.used_by
-  return !first ? '' : more.length ? t('kinds.account.usingMore', { name: first.name, count: more.length + 1 }) : t('kinds.account.using', { names: first.name })
+  return !first ? '' : more.length ? n('kinds.account.usingMore', more.length + 1, { name: first.name }) : t('kinds.account.using', { name: first.name })
 }
 /** When it is full again, from now on. */
-export function backWords(at: number, { t }: Pick<Words, 't'>, now = Date.now() / 1000): string {
+export function backWords(at: number, { n }: Pick<Words, 'n'>, now = Date.now() / 1000): string {
   const hours = Math.max(1, Math.round((at - now) / 3600))
-  return hours < 48 ? t('kinds.account.inHours', { count: hours }) : t('kinds.account.inDays', { count: Math.round(hours / 24) })
+  return hours < 48 ? n('kinds.account.inHours', hours) : n('kinds.account.inDays', Math.round(hours / 24))
 }
-export function windowWords(meter: Meter, { t }: Pick<Words, 't'>): string {
+export function windowWords(meter: Meter, { n }: Pick<Words, 'n'>): string {
   const hours = hoursOf(meter.window)
-  return !hours ? meter.label : hours < 24 ? t('kinds.account.windowHours', { count: hours }) : t('kinds.account.windowDays', { count: Math.round(hours / 24) })
+  return !hours ? meter.label : hours < 24 ? n('kinds.account.windowHours', hours) : n('kinds.account.windowDays', Math.round(hours / 24))
 }
 /** Read again with every other kind that is looked at. */
 export function useAccounts(kind: Ref<string | null>) {
@@ -63,7 +64,7 @@ export function useAccounts(kind: Ref<string | null>) {
   watch(kind, async (name) => {
     accounts.value = []
     if (!name) return
-    const read = await fetch(`/console/runtimes/${encodeURIComponent(name)}/accounts`).then((answer) => (answer.ok ? answer.json() : null)).catch(() => null)
+    const read = await listAccounts(name).catch(() => null)
     if (kind.value !== name) return
     last.value = read?.default ?? null
     accounts.value = read?.accounts ?? []

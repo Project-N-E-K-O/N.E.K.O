@@ -56,7 +56,7 @@ const messages: AgencyMessages = {
       none: { short: '做什麼都不問', long: '做什麼都不會先問你' },
     },
     hears: { now: '做到一半能插話', later: '做完這件事才聽得到' },
-    usage: { full: '用了多少看得見', context: '只看得見它記了多少', none: '用了多少看不見' },
+    usage: { full: '用了多少看得見', context: '只看得見它記了多少', none: '每件事用了多少看不見' },
   },
   turn: {
     you: '你',
