@@ -801,6 +801,62 @@ async def test_a_thought_cut_short_by_a_request_tried_again_is_not_run_on_into_t
     assert [entry["text"] for entry in entries if entry["type"] == "thinking"] == ["FIRST attempt half", "SECOND attempt whole."]
 
 
+async def test_a_redirect_its_runtime_refuses_is_not_in_the_journal_as_said_to_it(hosts, tmp_path):
+    gate = asyncio.Event()
+
+    async def held() -> None:
+        await gate.wait()
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([[say("Sorting."), held, *_report("ready", "sorted")]]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    cid = await host.commission_in_session(sid, "sort the list")
+    await wait_status(host, cid, "working")
+    core = host.task_agents._builtin_runtime.core
+    await wait_until(lambda: any(core.opened(each).running for each in core.session_ids), what="its run being at work")
+    (session,) = [core.opened(each) for each in core.session_ids]
+
+    async def refused() -> bool:
+        return any(event.type == "error" for event in await host.ledger.events(cid))
+
+    # Its conversation is being summed up: nothing can be redirected now.
+    session._compacting = True
+    try:
+        assert await host.redirect(cid, "do it otherwise")
+        await wait_until(refused, what="the redirect being refused")
+    finally:
+        session._compacting = False
+    gate.set()
+    await _over(host, cid)
+    entries = (await host.journal.page(sid, before=None, limit=50))["entries"]
+    assert [entry["end"] for entry in entries if entry["type"] == "turn"] == ["done"]
+    assert [entry["text"] for entry in entries if entry["type"] == "brief"] == ["sort the list"]
+    assert [entry["code"] for entry in entries if entry["type"] == "notice"] == ["runtime_error"]
+
+
+async def test_what_was_said_while_work_waited_for_a_place_comes_after_the_work_itself(hosts, tmp_path, monkeypatch):
+    gate = asyncio.Event()
+
+    async def held() -> None:
+        await gate.wait()
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([[held, *_report("ready", "one is done")], _report("ready", "sorted")]))
+    busy = (await host.open_session("Lan", "Kitchen"))["session_id"]
+    mine = (await host.open_session("Lan", "Moving"))["session_id"]
+    await wait_status(host, await host.commission_in_session(busy, "one"), "working")
+    # One place, and it is taken: what is said to the other session waits for it.
+    monkeypatch.setattr(host.task_agents, "_max_concurrent", 1)
+    waiting = await host.commission_in_session(mine, "sort the list")
+    assert (await host.ledger.get(waiting)).status == "queued"
+    for more in ("extra 1", "extra 2"):
+        assert await host.tell(waiting, more)
+    gate.set()
+    await _over(host, waiting)
+    entries = (await host.journal.page(mine, before=None, limit=50))["entries"]
+    assert [entry["text"] for entry in entries if entry["type"] == "brief"] == ["sort the list", "extra 1", "extra 2"]
+    (outline,) = (await host.journal.outline(mine))["turns"]
+    assert outline["brief"] == "sort the list"
+
+
 async def test_a_side_question_asked_while_it_waits_for_the_user_is_no_turn_of_its_work(hosts, tmp_path):
     llm = ScriptedLLM([_report("waiting", "Which list?"), [say("Waiting on you."), finish("stop")]])
     host = _builtin(hosts, tmp_path, llm)

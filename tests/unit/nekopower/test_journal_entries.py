@@ -304,7 +304,8 @@ def test_what_was_said_between_runs_is_what_the_next_turn_was_started_with():
     )
     made = normalize(_facts(), rows)
     turns = _by_type(made, "turn")
-    told = _by_type(made, "brief")[0]
+    given, told = _by_type(made, "brief")
+    assert (given["text"], given["turn"]) == ("tidy the notes", turns[0]["id"])
     assert told["turn"] == turns[1]["id"] and turns[1]["cursor"] == told["cursor"]
     assert (told["from"], told["human"]) == ("user", True)
     woken = _by_type(made, "notice")[0]
@@ -371,51 +372,56 @@ def test_a_task_agent_said_to_be_started_by_a_call_not_written_yet_is_on_that_ca
     assert "child" not in meanwhile and meanwhile["rev"] == rows[1].rowid
 
 
-def test_task_agents_said_to_be_started_by_calls_of_ids_never_written_are_on_those_at_work_then_in_order():
-    # As dsh names its calls to the host (by the number of the request), and as rows from before that was said.
-    for counter, weigher in (({"tool_call_id": "7"}, {"tool_call_id": "8"}), ({}, {})):
-        rows = _rows(
-            ("turn_start", {}),
-            ("tool_start", {"tool_call_id": "toolu_x", "tool_name": "subagent", "args": {"description": "count"}}),
-            ("tool_start", {"tool_call_id": "toolu_y", "tool_name": "subagent", "args": {"description": "weigh"}}),
-            ("subagent_started", {"name": "Counter", "commission_id": "k1", **counter}),
-            ("subagent_started", {"name": "Weigher", "commission_id": "k2", **weigher}),
-            ("tool_end", {"tool_call_id": "toolu_x", "tool_name": "subagent", "is_error": False, "text": "done"}),
-            ("ended", {"reason": "completed"}),
-        )
-        first, second = _by_type(normalize(_facts(), rows), "tool")
-        assert (first["child"]["name"], second["child"]["name"]) == ("Counter", "Weigher")
-        if counter:
-            # Said of a call never written: only once its turn is over, and as new as that.
-            assert first["rev"] == second["rev"] == rows[-1].rowid
-            meanwhile = _by_type(normalize(_facts(), rows[:-1]), "tool")
-            assert [("child" in call, call["rev"]) for call in meanwhile] == [(False, rows[5].rowid), (False, rows[2].rowid)]
-    # Its commission ended, its run not yet (it may be taken up again before it does): a turn that is
-    # shown as ended as it is read is not over, and none is put on a call of it yet.
-    blocked = _rows(
+def test_task_agents_are_on_the_calls_said_to_start_them_or_on_none():
+    calls = (
         ("turn_start", {}),
         ("tool_start", {"tool_call_id": "toolu_x", "tool_name": "subagent", "args": {"description": "count"}}),
+        ("tool_start", {"tool_call_id": "toolu_y", "tool_name": "subagent", "args": {"description": "weigh"}}),
+    )
+    ends = (("tool_end", {"tool_call_id": "toolu_x", "tool_name": "subagent", "is_error": False, "text": "done"}), ("ended", {"reason": "completed"}))
+    # Rows from before it was said which call it was: those at work then, in order.
+    rows = _rows(
+        *calls,
+        ("subagent_started", {"name": "Counter", "commission_id": "k1"}),
+        ("subagent_started", {"name": "Weigher", "commission_id": "k2"}),
+        *ends,
+    )
+    first, second = _by_type(normalize(_facts(), rows), "tool")
+    assert (first["child"]["name"], second["child"]["name"]) == ("Counter", "Weigher")
+    # As dsh names its calls to the host, by the number of the request: no call is of that id, and none is guessed.
+    rows = _rows(
+        *calls,
         ("subagent_started", {"name": "Counter", "commission_id": "k1", "tool_call_id": "7"}),
-        ("status", {"from": "working", "to": "blocked", "reason": "no room"}),
+        ("subagent_started", {"name": "Weigher", "commission_id": "k2", "tool_call_id": "8"}),
+        *ends,
     )
-    made = normalize(_facts(status="blocked"), blocked)
-    assert _by_type(made, "turn")[0]["end"] == "blocked"
-    assert "child" not in _by_type(made, "tool")[0]
-    over = normalize(_facts(status="blocked"), [*blocked, *_rows(("ended", {"reason": "aborted"}), start=200)])
-    assert _by_type(over, "tool")[0]["child"]["name"] == "Counter"
-    # Its host went away meanwhile: as the host starts again it is put on record as failed, and no
-    # end of its run ever comes. Its turn is over as of that row.
-    from nekopower.host.ledger import HOST_ENDED_REASON
+    for upto in range(3, len(rows) + 1):
+        assert not any("child" in call for call in _by_type(normalize(_facts(), rows[:upto]), "tool")), upto
 
-    gone = _rows(
-        *((row.type, row.payload) for row in blocked[:3]),
-        ("status", {"from": "working", "to": "failed", "reason": HOST_ENDED_REASON}),
+
+def test_a_task_agent_is_not_on_an_earlier_call_whose_id_was_given_again():
+    call = {"tool_call_id": "call_0", "tool_name": "subagent"}
+    rows = _rows(
+        ("turn_start", {}),
+        ("tool_start", {**call, "args": {"description": "count"}}),
+        ("tool_end", {**call, "is_error": True, "text": "no room"}),
+        # Written before the call it is of, which has the id of the one that is over.
+        ("subagent_started", {"name": "Weigher", "commission_id": "k2", "tool_call_id": "call_0"}),
+        ("tool_start", {**call, "args": {"description": "weigh"}}),
     )
-    made = normalize(_facts(status="failed"), gone)
-    turn, call = _by_type(made, "turn")[0], _by_type(made, "tool")[0]
-    assert (turn["end"], turn["reason"]) == ("failed", HOST_ENDED_REASON)
-    assert call["child"]["name"] == "Counter" and call["state"] == "interrupted" and call["rev"] == gone[-1].rowid
-    # Stopped: read after its status, and the call it was started by written late, before its run ends.
+    over, at_work = _by_type(normalize(_facts(), rows), "tool")
+    assert "child" not in over and at_work["child"]["name"] == "Weigher"
+    # Nor on a call of a later turn: what was left of a turn that is over is of none.
+    later = _rows(
+        *((row.type, row.payload) for row in rows[:4]),
+        ("ended", {"reason": "aborted"}),
+        ("turn_start", {}),
+        ("tool_start", {**call, "args": {"description": "sort"}}),
+    )
+    assert not any("child" in each for each in _by_type(normalize(_facts(), later), "tool"))
+
+
+def test_a_call_written_late_as_its_commission_is_stopped_has_the_task_agent_it_started():
     stopped = _rows(
         ("turn_start", {}),
         ("tool_start", {"tool_call_id": "a", "tool_name": "subagent", "args": {"description": "count"}}),
@@ -469,7 +475,92 @@ def test_what_the_user_redirected_it_with_begins_the_turn_after_the_one_it_ended
         _rows(("turn_start", {}), ("ended", {"reason": "completed"}), ("redirected", {"text": "and the kitchen"}), ("turn_start", {})),
     )
     turns = _by_type(idle, "turn")
-    assert [(entry["text"], entry["turn"]) for entry in _by_type(idle, "brief")] == [("and the kitchen", turns[1]["id"])]
+    assert [(entry["text"], entry["turn"]) for entry in _by_type(idle, "brief")] == [
+        ("tidy the notes", turns[0]["id"]), ("and the kitchen", turns[1]["id"]),
+    ]
+
+
+def test_what_it_was_redirected_with_and_its_runtime_refused_is_not_shown_as_said_to_it():
+    refused = ("error", {"command": "redirect", "message": "the conversation is being summed up; nothing can be redirected now"})
+    begun = (("turn_start", {}), ("opened", {}), ("redirected", {"text": "do it otherwise"}))
+    over = (("status", {"from": "working", "to": "done"}), ("ended", {"reason": "completed"}))
+    # Refused while a run was at work, which goes to its end: the one turn, and that it was refused.
+    made = normalize(_facts(status="done"), _rows(*begun, refused, *over))
+    assert [turn["end"] for turn in _by_type(made, "turn")] == ["done"]
+    assert [entry["text"] for entry in _by_type(made, "brief")] == ["tidy the notes"]
+    assert [entry["code"] for entry in _by_type(made, "notice")] == ["runtime_error"]
+    # Nor does it begin a turn that comes later; one said again after that, and taken, does.
+    again = (("redirected", {"text": "the short way"}), ("ended", {"reason": "aborted", "redirected": True}), ("turn_start", {}))
+    made = normalize(_facts(), _rows(*begun, refused, *again))
+    first, second = _by_type(made, "turn")
+    assert [(entry["text"], entry["turn"]) for entry in _by_type(made, "brief")] == [
+        ("tidy the notes", first["id"]), ("the short way", second["id"]),
+    ]
+    # Refused while none was at work: at no time shown, so that nothing is to be taken back.
+    idle = _rows(
+        ("turn_start", {}), ("ended", {"reason": "completed"}), ("redirected", {"text": "and the kitchen"}), refused, ("turn_start", {}),
+    )
+    for upto in (3, 4, 5):
+        made = normalize(_facts(), idle[:upto])
+        assert [entry["text"] for entry in _by_type(made, "brief")] == ["tidy the notes"], upto
+
+
+def test_what_it_was_redirected_with_is_not_lost_where_its_host_went_away_and_says_so_where_it_was_shut_down():
+    from nekopower.host.ledger import HOST_ENDED_REASON
+
+    begun = (("turn_start", {}), ("opened", {}), ("redirected", {"text": "do it otherwise"}))
+    # Gone before the run at work ended for it: put on record as failed as the host starts again.
+    gone = normalize(_facts(status="failed"), _rows(*begun, ("status", {"from": "working", "to": "failed", "reason": HOST_ENDED_REASON})))
+    # Shut down as it was redirected: its run ends for the redirect, and the next one is closed at once.
+    shut = normalize(
+        _facts(status="failed"),
+        _rows(
+            *begun,
+            ("status", {"from": "working", "to": "failed", "reason": "the host was shut down"}),
+            ("ended", {"reason": "aborted", "redirected": True}),
+            ("ended", {"reason": "closed"}),
+        ),
+    )
+    for made, reason in ((gone, HOST_ENDED_REASON), (shut, "the host was shut down")):
+        first, second = _by_type(made, "turn")
+        assert (first["end"], first["reason"]) == (second["end"], second["reason"]) == ("failed", reason)
+        assert [(entry["text"], entry["turn"]) for entry in _by_type(made, "brief")] == [
+            ("tidy the notes", first["id"]), ("do it otherwise", second["id"]),
+        ]
+
+
+def test_a_turn_begins_with_what_the_commission_was_given_and_then_what_was_said_in_the_order_it_was():
+    waited = _rows(
+        ("created", {"source": "dispatch"}),
+        ("told", {"text": "extra 1"}),
+        ("told", {"text": "extra 2"}),
+        ("turn_start", {}),
+        ("opened", {}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {"command": "ls"}}),
+    )
+    made = normalize(_facts(), waited)
+    assert [entry.get("text", entry["type"]) for entry in made.entries] == ["turn", "tidy the notes", "extra 1", "extra 2", "tool"]
+    assert made.outlines[0]["brief"] == "tidy the notes"
+    # Told of at one row, all of it: a page that puts what comes later after what is at the same place has it so too.
+    assert {entry["rev"] for entry in normalize(_facts(), waited[:4]).entries} == {waited[3].rowid}
+    assert [entry.get("text", entry["type"]) for entry in normalize(_facts(), waited[:4]).entries] == ["turn", "tidy the notes", "extra 1", "extra 2"]
+    # Redirected before more was said to it: in that order as well.
+    made = normalize(
+        _facts(),
+        _rows(
+            ("turn_start", {}),
+            ("redirected", {"text": "do it otherwise"}),
+            ("ended", {"reason": "aborted", "redirected": True}),
+            ("told", {"text": "extra 1"}),
+            ("told", {"text": "extra 2"}),
+            ("turn_start", {}),
+        ),
+    )
+    second = _by_type(made, "turn")[1]
+    assert [entry["text"] for entry in made.entries if entry["turn"] == second["id"] and entry["type"] == "brief"] == [
+        "do it otherwise", "extra 1", "extra 2",
+    ]
+    assert made.outlines[1]["brief"] == "do it otherwise"
 
 
 def test_taken_up_again_after_the_user_answered_and_failing_to_start_is_a_turn_of_its_own():
@@ -518,7 +609,7 @@ def test_what_a_copy_was_answered_is_on_its_question_and_not_said_again():
     )
     made = normalize(_facts(), rows)
     assert [(ask["state"], ask["answer"]) for ask in _by_type(made, "ask")] == [("answered", "Blue")]
-    assert [entry["text"] for entry in _by_type(made, "brief")] == []
+    assert [entry["text"] for entry in _by_type(made, "brief")] == ["tidy the notes"]
 
 
 def test_a_runtime_of_another_kind_is_heard_out_by_what_it_says():
@@ -592,7 +683,7 @@ def test_a_question_is_over_as_of_the_row_its_commission_stops_waiting_and_its_a
     ask = _by_type(normalize(_facts(), rows), "ask")[0]
     assert (ask["state"], ask["answer"], ask["rev"]) == ("answered", "the second", rows[4].rowid)
     # No brief of its own: the answer is the question's.
-    assert not _by_type(normalize(_facts(), rows), "brief")
+    assert [entry["text"] for entry in _by_type(normalize(_facts(), rows), "brief")] == ["tidy the notes"]
     stopped = normalize(_facts(status="cancelled"), [*rows[:3], *_rows(("status", {"from": "waiting_user", "to": "cancelled"}), start=200)])
     assert _by_type(stopped, "ask")[0]["state"] == "withdrawn"
 
