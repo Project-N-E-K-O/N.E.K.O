@@ -4897,6 +4897,7 @@ async def test_following_the_deletion_applies_only_the_answered_version_after_a_
     newer = {**payload['head'], 'revision': server.revision + 1}
     assert adapter.stage_remote(owner.binding, newer, epoch, base, payload['sessionFingerprint'])
     assert adapter.wipe_prompt(owner.binding) == {
+        'bindingId': owner.binding['binding_id'], 'generation': owner.binding['generation'],
         'revision': server.revision + 1, 'completedAt': incoming['completedAt'], 'choice': None}
     atomic_write_json(inbox, payload)
     assert adapter.stage_remote(owner.binding, payload['head'], epoch, base, payload['sessionFingerprint'])
@@ -4997,6 +4998,41 @@ async def test_an_answer_changed_before_the_files_are_written_wins(owner, monkey
 
 
 @pytest.mark.asyncio
+async def test_a_failed_deletion_costs_no_older_sync_backup(owner, monkeypatch):
+    from config import MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP
+    from memory.analytics.snapshots import create_snapshot_sync, list_snapshots
+
+    def kept():
+        return {snap['snapshot_id'] for snap in list_snapshots('Neko', memory_dir=owner.config.memory_dir)}
+
+    older = []
+    for index in range(MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP):
+        atomic_write_json(owner.directory / FILES['facts'], [native_fact('old', f'Older state {index}')])
+        older.append(create_snapshot_sync('Neko', reason='pre_sync_delete', memory_dir=owner.config.memory_dir)['snapshot_id'])
+    server, incoming = await _blocked_drop(owner)
+    assert owner.adapter.decide_wipe(owner.binding, server.revision, incoming['completedAt'], 'apply')
+
+    index_facts, failures = owner.native._replace_fact_index, []
+
+    def fail_once(*args):
+        if not failures:
+            failures.append(1)
+            raise OSError('index busy')
+        return index_facts(*args)
+
+    monkeypatch.setattr(owner.native, '_replace_fact_index', fail_once)
+    with pytest.raises(ValueError, match='^long_term_memory_save_failed$'):
+        await owner.native.consume(UID)
+    assert len(read_views(owner.directory)['facts']) == 10
+    after_failure = kept()
+    assert set(older) < after_failure
+
+    # The retry reuses the backup of the failed attempt; only its success rolls out the oldest one.
+    assert await owner.native.consume(UID) is True
+    assert kept() == after_failure - {older[0]}
+
+
+@pytest.mark.asyncio
 async def test_a_retraction_that_also_rewrites_the_text_is_backed_up(owner):
     """The dormant record keeps only the new wording, so the old one would be gone."""
     from memory.analytics.snapshots import list_snapshots
@@ -5055,10 +5091,15 @@ async def test_a_capture_waits_for_the_answer_without_a_retry_timer_and_then_run
 
     monkeypatch.setattr(owner.adapter, 'flush', native.consume)
     prompt = (await owner.runtime.status())['bindings'][0]['longTermWipe']
-    assert prompt == {'revision': server.revision, 'completedAt': incoming['completedAt'], 'choice': None}
-    with pytest.raises(ValueError, match='^long_term_memory_wipe_changed$'):
-        await owner.runtime.decide_long_term_wipe(UID, 'keep', prompt['revision'] + 1, prompt['completedAt'])
-    assert await owner.runtime.decide_long_term_wipe(UID, 'keep', prompt['revision'], prompt['completedAt']) == {
+    assert prompt == {'bindingId': grant[0], 'generation': grant[1], 'revision': server.revision,
+                      'completedAt': incoming['completedAt'], 'choice': None}
+    shown = {'binding_id': grant[0], 'generation': grant[1]}
+    # Another version, or the same version shown under an earlier grant of this role.
+    for revision, seen in ((prompt['revision'] + 1, shown), (prompt['revision'], {**shown, 'generation': grant[1] - 1})):
+        with pytest.raises(ValueError, match='^long_term_memory_wipe_changed$'):
+            await owner.runtime.decide_long_term_wipe(UID, 'keep', revision, prompt['completedAt'], **seen)
+    assert owner.adapter.wipe_prompt(owner.binding)['choice'] is None
+    assert await owner.runtime.decide_long_term_wipe(UID, 'keep', prompt['revision'], prompt['completedAt'], **shown) == {
         'accepted': True, 'applied': True}
     assert 'longTermWipe' not in (await owner.runtime.status())['bindings'][0]
     await asyncio.wait_for(native._capture_tasks['Neko'], 5)

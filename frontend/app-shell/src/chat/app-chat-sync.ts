@@ -4,7 +4,7 @@ type SyncBinding = {
     enabled?: boolean;
     writerRecoveryRequired?: boolean;
     localMemoryDiagnostics?: string[];
-    longTermWipe?: { revision: number; completedAt: number; choice?: 'apply' | 'keep' | null };
+    longTermWipe?: { bindingId: string; generation: number; revision: number; completedAt: number; choice?: 'apply' | 'keep' | null };
     channelStatus?: Record<string, SyncChannel>;
     profile?: { conflict?: boolean; dirty?: boolean; pending?: boolean; apply_pending?: boolean };
     pendingOriginals?: number;
@@ -255,7 +255,7 @@ export function init(): void {
     // Another device's version would delete most of the memory here. The user decides for exactly that version.
     function renderWipeChoice(name: string, epoch: number, wipe: SyncBinding['longTermWipe']) {
         const uid = activeUid;
-        const shown = wipe && uid ? JSON.stringify([epoch, uid, wipe.revision, wipe.completedAt, wipe.choice || null]) : '';
+        const shown = wipe && uid ? JSON.stringify([epoch, uid, wipe.bindingId, wipe.generation, wipe.revision, wipe.completedAt, wipe.choice || null]) : '';
         // An unchanged background read keeps focus and listeners.
         if ((wipePanel._shown || '') === shown) return;
         wipePanel._shown = shown;
@@ -279,7 +279,8 @@ export function init(): void {
                 button.disabled = true;
                 try {
                     await api('/characters/' + uid + '/long-term-memory/wipe-decision', 'POST',
-                        { choice: entry[0], revision: wipe.revision, completedAt: wipe.completedAt });
+                        { choice: entry[0], bindingId: wipe.bindingId, generation: wipe.generation,
+                            revision: wipe.revision, completedAt: wipe.completedAt });
                 } catch (error) {
                     if (current()) actionError = describeError(error);
                     button.disabled = false;

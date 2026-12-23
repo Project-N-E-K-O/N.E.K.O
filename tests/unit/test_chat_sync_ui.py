@@ -532,7 +532,8 @@ def test_blocked_deletion_asks_once_per_version_and_sends_the_answer_for_it(choi
     run_script(r"""(async()=>{
         const labels=LABELS,choice=CHOICE,outcome=OUTCOME,posts=[];
         window.t=(key,values={})=>labels[key.replace('chatSync.','')].replace(/{{(.*?)}}/g,(_,name)=>values[name]);
-        let wipe={revision:7,completedAt:2000,choice:null};
+        const grant={bindingId:'d'.repeat(32),generation:3};
+        let wipe={...grant,revision:7,completedAt:2000,choice:null};
         global.fetch=async(path,options)=>{
             if(path.endsWith('/status'))return{ok:true,json:async()=>({characters:[{
                 displayName:'Neko',characterSyncId:original.characterSyncId,binding:{enabled:true,
@@ -543,7 +544,9 @@ def test_blocked_deletion_asks_once_per_version_and_sends_the_answer_for_it(choi
             assert.equal(path,'/api/chat-sync/characters/'+original.characterSyncId+'/long-term-memory/wipe-decision');
             posts.push(JSON.parse(options.body));
             if(outcome==='version_changed'){
-                wipe={revision:8,completedAt:3000,choice:null};
+                // The same role was paused and enabled again while the answer was on its way.
+                grant.generation=5;
+                wipe={...grant,revision:7,completedAt:2000,choice:null};
                 return{ok:false,json:async()=>({detail:'long_term_memory_wipe_changed'})};
             }
             wipe=outcome==='applied'?null:{...wipe,choice};
@@ -558,7 +561,7 @@ def test_blocked_deletion_asks_once_per_version_and_sends_the_answer_for_it(choi
         await intervals.find(item=>item.delay===5000).callback();
         assert.equal(button(),first);
         await first.events.click();
-        assert.deepEqual(posts,[{choice,revision:7,completedAt:2000}]);
+        assert.deepEqual(posts,[{choice,bindingId:grant.bindingId,generation:3,revision:7,completedAt:2000}]);
         const shown=modal.children.find(node=>node.className==='chat-sync-status').textContent;
         if(outcome==='applied')assert.equal(button(),undefined);
         if(outcome==='saved'){
@@ -568,7 +571,7 @@ def test_blocked_deletion_asks_once_per_version_and_sends_the_answer_for_it(choi
         if(outcome==='version_changed'){
             assert(shown.includes(labels.errorLongTermWipeChanged));
             await button().events.click();
-            assert.deepEqual(posts[1],{choice,revision:8,completedAt:3000});
+            assert.deepEqual(posts[1],{choice,bindingId:grant.bindingId,generation:5,revision:7,completedAt:2000});
         }
     })().catch(error=>{console.error(error);process.exitCode=1;});
     """.replace('LABELS', json.dumps(labels)).replace('CHOICE', json.dumps(choice)).replace('OUTCOME', json.dumps(outcome)))

@@ -1176,6 +1176,7 @@ def _create_pre_sync_delete_snapshot(name, directory, remote, removal_summary):
             reason='pre_sync_delete',
             memory_dir=directory.parent,
             reuse_if_holds=removal_summary['lost_texts'] if small else (),
+            defer_rollout=True,
         )
     except OSError as error:
         raise ValueError('long_term_memory_save_failed') from error
@@ -1370,7 +1371,7 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
             if unpublished:
                 _unpublished_after_apply.add(name)
             # A replay may run long after the check that took the backup.
-            _create_pre_sync_delete_snapshot(name, directory, remote, removal_summary)
+            backup = _create_pre_sync_delete_snapshot(name, directory, remote, removal_summary)
             # Journal every new shard and every retired file (including a
             # pre-migration flat source and its receipt) before publishing.
             # A retry after index failure restores the entire previous set.
@@ -1411,6 +1412,10 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
             finally:
                 runtime.fact_store._facts.pop(name, None)
                 runtime.persona_manager._personas.pop(name, None)
+            if backup is not None:
+                # Only now is an older backup worth giving up for this one.
+                from memory.analytics.snapshots import finish_sync_delete_rollout
+                finish_sync_delete_rollout(name, backup['snapshot_id'], memory_dir=directory.parent)
         if existing is not held or report['localEvidenceDropped']:
             try:
                 # The oldest records this device held are gone, some perhaps never

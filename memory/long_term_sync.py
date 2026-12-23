@@ -2928,7 +2928,8 @@ class DesktopLongTermAdapter:
         if (type(incoming.get('revision')) is not int
                 or any(saved.get(key) != binding[key] for key in ('owner_id', 'character_uid', 'binding_id', 'generation'))):
             return None
-        return {'revision': incoming['revision'], 'completedAt': incoming.get('completedAt'),
+        return {'bindingId': binding['binding_id'], 'generation': binding['generation'],
+                'revision': incoming['revision'], 'completedAt': incoming.get('completedAt'),
                 'choice': wipe_decision(waiting)}
 
     def wipe_answer_changed(self, payload, choice):

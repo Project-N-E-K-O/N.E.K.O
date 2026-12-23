@@ -681,6 +681,27 @@ def test_small_sync_deletions_share_the_backup_that_already_holds_them(tmp_path)
     assert before_deleting(rows[0]["text"])["snapshot_id"] not in known
 
 
+def test_a_new_backup_survives_its_own_rollout_after_the_clock_is_set_back(tmp_path):
+    import config
+    from memory.analytics.snapshots import create_snapshot_sync, list_snapshots
+
+    char_dir = _seed_memory(tmp_path, "likes jazz", "drinks oolong")
+
+    def back_up(text):
+        _write_json(char_dir / "facts.json", [{"id": "f", "entity": "master", "text": text}])
+        return create_snapshot_sync(NAME, reason="pre_sync_delete", memory_dir=tmp_path)["snapshot_id"]
+
+    earlier = [back_up(f"state {index}") for index in range(config.MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP)]
+    for index, snapshot_id in enumerate(earlier):
+        meta_path = char_dir / "browser_snapshots" / snapshot_id / "meta.json"
+        meta = _read_json(meta_path)
+        meta["created_at"] = (datetime.now() + timedelta(hours=1, minutes=index)).isoformat()
+        _write_json(meta_path, meta)
+    latest = back_up("after the clock moved back")
+    kept = {snap["snapshot_id"] for snap in list_snapshots(NAME, memory_dir=tmp_path)}
+    assert kept == {latest, *earlier[1:]}
+
+
 def test_a_sync_backup_never_rolls_out_a_restore_point_of_another_bucket(tmp_path):
     from memory.analytics.snapshots import create_snapshot_sync, list_snapshots
 

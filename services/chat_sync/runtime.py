@@ -1964,11 +1964,18 @@ class DesktopChatSyncRuntime:
         except OSError:
             return None
 
-    async def decide_long_term_wipe(self, character_uid, choice, revision, completed_at):
-        """Save the user's answer for one waiting version, then let the memory owner act on it."""
+    async def decide_long_term_wipe(self, character_uid, choice, revision, completed_at, *, binding_id, generation):
+        """Save the user's answer for one waiting version, then let the memory owner act on it.
+
+        ``binding_id`` and ``generation`` are the grant the question was shown
+        under: a late answer must not settle the inbox of a later grant.
+        """
         binding = await asyncio.to_thread(self.state.binding, character_uid)
         if self.long_term_memory is None or not binding or not binding['enabled'] or not binding['binding_id']:
             raise ValueError('chat_sync_not_enabled')
+        if (binding['binding_id'], binding['generation']) != (binding_id, generation):
+            # save() below holds the writer lock and requires this same binding.
+            raise ValueError('long_term_memory_wipe_changed')
         settings = await asyncio.to_thread(self._service_settings)
         grant = {**binding, 'service_url': long_term_storage_origin(settings['service_url'])}
         adapter = self.long_term_memory.adapter

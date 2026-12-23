@@ -281,8 +281,14 @@ def _prune_old_snapshots_sync(
     auto_max_keep: int = MEMORY_BROWSER_AUTO_SNAPSHOT_MAX_KEEP,
     protect: Iterable[str] = (),
     bucket: str,
+    newest: str,
+    spare: int = 0,
 ) -> None:
     """Roll out the oldest snapshots of the bucket that just grew, and of no other.
+
+    ``newest`` is the backup the caller relies on. It always stays, even when
+    the clock was set back and its time sorts before the others. ``spare``
+    lets the bucket hold that many more for now.
 
     A directory without readable metadata is a leftover of an interrupted
     write, not a backup: it takes no quota slot from the real ones.
@@ -293,16 +299,28 @@ def _prune_old_snapshots_sync(
         return
     entries: list[tuple[str, Path]] = []
     for child, meta in _read_metas(root):
-        if meta and _snapshot_bucket(meta.get("reason")) == bucket:
+        if meta and child.name != newest and _snapshot_bucket(meta.get("reason")) == bucket:
             entries.append((str(meta.get("created_at") or "") or child.name, child))
     entries.sort(key=lambda pair: pair[0], reverse=True)
-    for _, stale_dir in entries[limit:]:
+    for _, stale_dir in entries[limit + spare - 1:]:
         if stale_dir.name in protected:
             continue
         try:
             shutil.rmtree(stale_dir, ignore_errors=True)
         except Exception as exc:
             logger.debug("[MemorySnapshots] failed to prune %s: %s", stale_dir, exc)
+
+
+def finish_sync_delete_rollout(character_name: str, snapshot_id: str, *, memory_dir: Path) -> None:
+    """Bring the sync-deletion bucket back to its quota once the deletion is on disk."""
+    try:
+        _prune_old_snapshots_sync(
+            _snapshots_root(Path(memory_dir) / character_name), MEMORY_BROWSER_SNAPSHOT_MAX_KEEP,
+            bucket="sync", newest=snapshot_id,
+        )
+    except OSError as exc:
+        # One backup too many is harmless; the next deletion rolls it out.
+        logger.debug("[MemorySnapshots] sync backup rollout deferred: %s", exc)
 
 
 def list_snapshots(
@@ -432,18 +450,22 @@ def create_snapshot_sync(
     auto_max_keep: int = MEMORY_BROWSER_AUTO_SNAPSHOT_MAX_KEEP,
     protect: Iterable[str] = (),
     reuse_if_holds: Iterable[str] = (),
+    defer_rollout: bool = False,
 ) -> dict[str, Any]:
     """Synchronously create a safety snapshot of core long-term memory JSON files.
 
     A ``pre_merge`` request within ``PRE_MERGE_REUSE_SECONDS`` of the previous
     one returns that snapshot instead of taking a new one. A
-    ``pre_sync_delete`` request reuses a recent snapshot when every live
-    managed file still matches it (ignoring vectors), so retries take no new
-    slot. With ``reuse_if_holds``, the texts a small deletion is about to
-    remove, it also reuses an earlier one from the last
-    ``SYNC_DELETE_REUSE_SECONDS`` that already holds all of them, so routine
-    deletions do not roll out the backup of a larger loss. ``protect`` names
-    snapshot ids pruning must leave alone (the one a restore is reading).
+    ``pre_sync_delete`` request reuses the last snapshot of the past
+    ``SYNC_DELETE_REUSE_SECONDS`` when every live managed file still matches
+    it (ignoring vectors), so retries take no new slot. ``defer_rollout``
+    keeps one snapshot over the quota until ``finish_sync_delete_rollout``,
+    so a write that fails afterwards costs no older backup. With
+    ``reuse_if_holds``, the texts a small deletion is about to remove, it also
+    reuses an earlier one from the same period that already holds all of them,
+    so routine deletions do not roll out the backup of a larger loss.
+    ``protect`` names snapshot ids pruning must leave alone (the one a restore
+    is reading).
     """
     base = Path(memory_dir) if memory_dir is not None else Path(get_config_manager().memory_dir)
     char_dir = base / character_name
@@ -469,7 +491,7 @@ def create_snapshot_sync(
         managed.append(relpath)
 
     if clean_reason == SYNC_DELETE_REASON:
-        recent = _recent_snapshot_meta(root, clean_reason, now, PRE_MERGE_REUSE_SECONDS)
+        recent = _recent_snapshot_meta(root, clean_reason, now, SYNC_DELETE_REUSE_SECONDS)
         if recent is not None and _snapshot_matches_live_files(char_dir, recent["snapshot_id"], managed):
             return recent
         holding = _snapshot_holding_texts(char_dir, root, now, reuse_if_holds)
@@ -510,7 +532,7 @@ def create_snapshot_sync(
         shutil.rmtree(snap_dir, ignore_errors=True)
         raise
     _prune_old_snapshots_sync(root, max_keep=max_keep, auto_max_keep=auto_max_keep, protect=protect,
-                              bucket=_snapshot_bucket(clean_reason))
+                              bucket=_snapshot_bucket(clean_reason), newest=snap_id, spare=int(defer_rollout))
     return meta
 
 

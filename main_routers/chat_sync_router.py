@@ -58,6 +58,8 @@ class LongTermWipeDecision(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     choice: Literal["apply", "keep"]
+    bindingId: StrictStr
+    generation: StrictInt
     revision: StrictInt
     completedAt: StrictInt
 
@@ -238,7 +240,8 @@ async def decide_long_term_wipe(character_uid: str, body: LongTermWipeDecision, 
     """Follow or refuse a mass deletion another device published."""
     await _character(character_uid)
     try:
-        return await runtime.decide_long_term_wipe(character_uid, body.choice, body.revision, body.completedAt)
+        return await runtime.decide_long_term_wipe(character_uid, body.choice, body.revision, body.completedAt,
+                                                   binding_id=body.bindingId, generation=body.generation)
     except ValueError as exc:
         raise _error(exc) from None
     except (OSError, sqlite3.Error):
