@@ -703,13 +703,23 @@ async def test_cancel_during_reload_failure_waits_for_one_rollback(stage):
 
 
 @pytest.mark.unit
-def test_defer_write_failure_without_published_paths_retries_missing_memory(tmp_path):
+@pytest.mark.parametrize("can_note", [True, False])
+def test_defer_write_failure_without_published_paths_requires_roster_evidence(tmp_path, can_note):
     cm, journal, root = _interrupted_rename(tmp_path)
     journal.advance("rolling_back")
-    with patch.object(journal_module, "_write_journal", side_effect=OSError("no space")):
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(journal_module, "_write_journal", side_effect=OSError("no space")))
+        if not can_note:
+            stack.enter_context(patch.object(Path, "touch", side_effect=OSError("cannot create note")))
         journal.defer_rollback([], roster_restored=True)
-    assert recover_pending_character_operations(cm)[0]["outcome"] == "rolled_back"
-    assert (root / "memory" / "Old" / "facts.json").read_bytes() == b"old"
+    reports = recover_pending_character_operations(cm)
+    if can_note:
+        assert reports[0]["outcome"] == "rolled_back"
+        assert (root / "memory" / "Old" / "facts.json").read_bytes() == b"old"
+    else:
+        assert reports == []
+        assert not (root / "memory" / "Old").exists()
+        assert list((root / BACKUP_ROOT_DIRNAME).glob("*/00/Old/facts.json"))
 
 
 @pytest.mark.unit
@@ -1035,6 +1045,45 @@ async def test_rollback_after_marker_write_failure_recovers_when_both_directorie
 
 
 # -- delete ---------------------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delete_again", [False, True])
+async def test_no_tombstone_and_failed_defer_write_preserve_roster_progress(stage, monkeypatch, delete_again):
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Keep")
+    _add_character(cm, "Old")
+    monkeypatch.setattr(crud, "is_cloudsave_disabled_due_to_local_state_unavailable", lambda: True)
+    write = journal_module._write_journal
+
+    def fail_defer(directory, payload):
+        if payload.get("deferred"):
+            raise OSError("no space for progress")
+        write(directory, payload)
+
+    with (
+        patch.object(crud, "notify_memory_server_reload", AsyncMock(return_value=False)),
+        patch.object(crud, "_restore_snapshot_paths", side_effect=OSError("files busy")),
+        patch.object(journal_module, "_write_journal", fail_defer),
+    ):
+        response = await crud.delete_catgirl("Old")
+    assert "memory restore failed" in json.loads(response.body)["error"]
+    assert "Old" in _roster_on_disk(cm)["猫娘"]
+    assert not (Path(cm.memory_dir) / "Old").exists()
+    assert "roster_restored" not in _journal(cm)
+    if delete_again:
+        assert (await crud.delete_catgirl("Old"))["success"]
+        assert "Old" not in _tombstoned(cm)
+        assert recover_pending_character_operations(cm)[0]["outcome"] == "abandoned"
+        assert "Old" not in _roster_on_disk(cm)["猫娘"]
+        assert not (Path(cm.memory_dir) / "Old").exists()
+        assert not (cm.card_faces_dir / "Old.png").exists()
+        assert _journal_dirs(cm)
+    else:
+        assert recover_pending_character_operations(cm)[0]["outcome"] == "rolled_back"
+        assert _facts(cm, "Old") == {"note": "history"}
+        assert (cm.card_faces_dir / "Old.png").read_bytes() == b"face-of-Old"
 
 
 @pytest.mark.unit

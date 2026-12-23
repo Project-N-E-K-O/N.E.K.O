@@ -77,6 +77,7 @@ JOURNAL_SCHEMA = "neko.character-operation.v1"
 _ROLLBACK_SCHEMA = "neko.character-operation.v2"
 _ROLLBACK_NOTE = "rollback.started"
 _INCOMPLETE_NOTE = "rollback.incomplete"
+_ROSTER_RESTORED_NOTE = "rollback.roster-restored"
 JOURNAL_FILENAME = "journal.json"
 BACKUP_ROOT_DIRNAME = ".rollback_tmp"
 # Directories created by this module carry the tag in their name. Directories
@@ -753,10 +754,14 @@ class CharacterOperationJournal:
                     not published and roster_restored and self._payload["step"] == STEP_ROLLING_BACK
                     and not any(record.get("restored") for record in records)
                 ):
-                    # No live copy was returned to writers. Keep a missing
-                    # original recoverable even if the progress write failed.
-                    _leave_deferred_note(self.path)
-                    return
+                    # There are no published paths to remember, but a later
+                    # deletion must still win even when tombstones are off.
+                    try:
+                        (self.path / _ROSTER_RESTORED_NOTE).touch()
+                        _flush_directory(self.path)
+                        return
+                    except OSError:
+                        pass  # Without evidence of roster restoration, stop replay below.
                 # Without a durable publication map a retry could replace
                 # files already returned to the application. Keep the backup
                 # for manual recovery, just as for an unwritable launch.
@@ -1422,6 +1427,8 @@ def _recover_directory(config_manager, directory: Path) -> dict[str, Any]:
     # happens next (a failure, an undecidable roster, the launcher dying
     # halfway), the following launch knows that this one started and that the
     # application may have run in between, and counts it.
+    if (directory / _ROSTER_RESTORED_NOTE).is_file():
+        payload.update(deferred=True, roster_restored=True)
     was_deferred = bool(payload.get("deferred")) or os.path.lexists(_deferred_note(directory))
     try:
         attempts = int(payload.get("recovery_attempts") or 0) + 1
