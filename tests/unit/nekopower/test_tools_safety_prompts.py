@@ -1947,7 +1947,7 @@ def test_a_line_of_shells_within_shells_is_gone_through_once(monkeypatch) -> Non
     def counted(command: str, **kwargs: object) -> str | None:
         looked_at.append(command)
         # (Fails at once where it would go on for minutes.)
-        assert len(looked_at) <= permissions._WRAPPED_DEPTH + 1, "looked into again and again"
+        assert len(looked_at) <= permissions._WRAPPED_DEPTH + 2, "looked into again and again"
         return segments(command, **kwargs)
 
     monkeypatch.setattr(permissions, "_destructive_segment_reason", counted)
@@ -1955,7 +1955,8 @@ def test_a_line_of_shells_within_shells_is_gone_through_once(monkeypatch) -> Non
     for shell in ("pwsh -c ", "cmd /c "):
         looked_at.clear()
         assert is_destructive_command("printf %s " + shell * 160 + "echo ok") is None
-        assert len(looked_at) <= permissions._WRAPPED_DEPTH + 1, shell
+        # (And once more, the whole line in pieces: _shell_pieces_reason.)
+        assert len(looked_at) <= permissions._WRAPPED_DEPTH + 2, shell
 
 
 def test_a_line_of_shells_with_no_script_is_gone_through_in_one_pass(monkeypatch) -> None:
@@ -1985,3 +1986,38 @@ def test_a_line_of_shells_with_no_script_is_gone_through_in_one_pass(monkeypatch
     looked_at.clear()
     # Still found where options with values come first.
     assert is_destructive_command("pwsh -ExecutionPolicy Bypass -Command Remove-Item -Recurse -Force ~") is not None
+
+
+def test_a_script_handed_to_a_shell_in_a_form_not_told_apart_is_caught_all_the_same() -> None:
+    import base64
+
+    from nekopower.runtime import permissions
+
+    encoded = base64.b64encode("Remove-Item -Recurse -Force ~".encode("utf-16-le")).decode()
+    for risky in (
+        # Options shortened, or left out.
+        f"powershell -NoProfile -enc {encoded}",
+        'powershell "Remove-Item -Recurse -Force ~"',
+        # A script after another one.
+        'pwsh -Command "npm test" && bash -lc "rm -rf ~"',
+        # Quotes that do not pair up: the line splits neither way.
+        "bash -lc 'rm -rf ~' # \"",
+        # Brackets, braces, $(...).
+        "bash -lc '(rm -rf ~)'",
+        "pwsh -Command '& {Remove-Item -Recurse -Force ~}'",
+        "echo \"$(bash -lc 'rm -rf ~')\"",
+        # Shells within shells past the depth looked into.
+        "pwsh -c " * (permissions._WRAPPED_DEPTH + 1) + "Remove-Item -Recurse -Force ~",
+    ):
+        assert is_destructive_command(risky) is not None, risky
+    for harmless in (
+        "bash -lc 'npm run build'",
+        "bash -lc 'rm -rf build'",
+        'pwsh -Command "npm test" && bash -lc "npm run build"',
+        "powershell -ExecutionPolicy Bypass -File build.ps1",
+        'git commit -m "use bash -c to run"',
+        "grep -e bash notes.txt",
+        # Where no shell is named, a quote is only a quote.
+        'git commit -m "rm -rf ~ is gone from the docs"',
+    ):
+        assert is_destructive_command(harmless) is None, harmless

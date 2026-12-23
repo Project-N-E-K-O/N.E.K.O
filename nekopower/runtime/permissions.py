@@ -549,6 +549,7 @@ _PWSH_SCRIPT_FLAGS: frozenset[str] = frozenset({"-command", "-c"})
 _PWSH_ENCODED_FLAGS: frozenset[str] = frozenset({"-encodedcommand", "-ec", "-e"})
 # What a word made only of these is: an operator between commands (``&&``, ``;``, ``|``...).
 _OPERATOR_CHARS: frozenset[str] = frozenset("();<>|&\n")
+_ALL_SHELLS: frozenset[str] = _POSIX_SHELLS | _POWERSHELLS | _CMD_SHELLS
 # How many shells inside one another a script is looked for in. Each script is shorter than the
 # line it is in, and each is gone through once (``_wrapped_scripts``): the depth only bounds the work.
 _WRAPPED_DEPTH = 8
@@ -696,7 +697,40 @@ def is_destructive_command(command: str, *, shell: str | None = None, _depth: in
             reason = is_destructive_command(script, shell=dialect, _depth=_depth + 1)
             if reason is not None:
                 return reason
+    if _depth == 0:
+        return _shell_pieces_reason(text)
     return None
+
+
+# What a script handed a shell may be set off by, however it is written: quotes, backticks, brackets,
+# braces, a line break, ``;``, ``|``, ``&``, or an option it comes after (``-c``, ``-Command``,
+# ``-EncodedCommand`` and what they are shortened to, ``/c``, ``/k``).
+_SHELL_PIECES_SPLIT_RE = re.compile(r"(?i)['\"`(){}\n;|&]|(?<!\S)(?:-c[a-z]*|-e[a-z]*|/c|/k)(?=\s|$)")
+# A word that may be base64 after an option ``-e...`` (``-EncodedCommand``, ``-enc``, ``-ec``...).
+_PWSH_ENCODED_RE = re.compile(r"(?i)(?<!\S)-e[a-z]*\s+['\"]?([A-Za-z0-9+/=]{4,})")
+
+
+def _shell_pieces_reason(command: str) -> str | None:
+    """What the checks above may miss in a line that names a shell: each piece of it looked at as a command.
+
+    Shells are handed scripts in more ways than ``_wrapped_scripts`` tells
+    apart (unpaired quotes, ``$(...)``, ``& {...}``, options shortened, a
+    script after another one, shells within shells past the depth looked
+    into). Where a shell is named anywhere in the line, the line is cut
+    wherever a script may begin or end, base64 after ``-e...`` decoded as
+    well, and each piece is looked at as a command of its own: a harmless
+    line asked about once in a while is the price.
+    """
+    pieces = _SHELL_PIECES_SPLIT_RE.split(command)
+    if not any(_program_name(word) in _ALL_SHELLS for piece in pieces for word in piece.split()):
+        return None
+    for encoded in _PWSH_ENCODED_RE.findall(command):
+        decoded = _decoded_pwsh(encoded)
+        if decoded:
+            pieces.extend(_SHELL_PIECES_SPLIT_RE.split(decoded))
+    # (Each piece a command of its own: ``;`` sets them apart. A line break would not: it would join a
+    # piece that ends in a backslash to the next.)
+    return _destructive_segment_reason(";".join(pieces))
 
 
 def _has_git_hooks_segment(path: Path) -> bool:
