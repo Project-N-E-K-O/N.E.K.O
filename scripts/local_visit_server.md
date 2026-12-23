@@ -232,8 +232,10 @@ $env:NEKO_USER_DATA_DIR = "D:\neko-visit-guest-userdata"
   `exp`=now+600。房间授权对象同时写在 `video` 和 `grants` 两个 claim 里：**LiveKit 服务端读的是 `video`**
   （见 [LiveKit Tokens & grants](https://docs.livekit.io/home/server/generating-tokens/)），`grants` 是同一对象
   的副本，用于对齐本任务描述的字段名；LiveKit 会忽略未知 claim。授权内容：
-  `{room: visit_id, roomJoin: true, canPublish: true, canSubscribe: true, canPublishData: true}`。
-  host/guest 相同——客户端自己按侧位决定是否发布视频（host 不发布视频、双方只发布 TTS 音频）。
+  `{room: visit_id, roomJoin: true, canPublish: true, canPublishSources: [...], canSubscribe: true, canPublishData: true}`。
+  其中 `canPublishSources` 在服务端独立于客户端限制媒体来源：host 只有 `["microphone"]`（只发 TTS 音频，
+  不能发布视频/屏幕共享），guest 为 `["microphone", "camera"]`（TTS 音频 + 自己的相机视频）。
+  取消邀请/房间到期不会踢掉已经连进 LiveKit 房间的参与者（不调用 LiveKit 管理 API），见第 8 节。
 
 ## 8. 已知边界
 

@@ -59,8 +59,11 @@
 
 注意：
 
-- 清单里只有 pid、没有对应 `*_token` 的旧记录视为**身份未知**：不会向该 PID 发信号，但 `stop` / `remove`（含 `--force`）/ `init --force` / `launch`（含 `--force`）都会拒绝，直到确认旧进程退出并从清单清掉这些字段；`status` 显示 `unverified`。停止写回清单时只清空仍与本次快照一致的字段，失败清理只作用于本次启动的 `instance_id`，避免并发启动的新记录被覆盖。
+- 清单里只有 pid、没有对应 `*_token` 的旧记录视为**身份未知**：不会向该 PID 发信号，但 `stop` / `remove`（含 `--force`）/ `init --force` / `launch`（含 `--force`）都会拒绝，直到确认旧进程退出并从清单清掉这些字段；`status` 显示 `unverified`。停止写回清单时只清空仍与本次快照一致的字段，失败清理只作用于本次启动的 `instance_id`，避免并发启动的新记录被覆盖；成功就绪写回实际端口 + Electron 配置也在同一清单锁内核对 `instance_id`，变了就放弃且不启动壳。
+- `init` 的目录切换由 `.rebuild-<name>.json` 日志保护：旧目录→备份、暂存→目标、清单提交都在清单锁内；下一条命令启动时自动恢复中断的重建（未提交回滚到备份，已提交清掉备份/暂存）。`remove` 删除目录失败会保留清单条目以便重试；`remove --force` 只接受本次停止清空的 `instance_id`（或相同 ID），并发的新 ID 拒绝。`profiles.json` 含关闭 token，POSIX 上以 `0600` 写；Windows 依赖 `%LOCALAPPDATA%` 的每用户 ACL（共享自定义 root 需自行限制）。
+- owner 读取 launcher stdout 的 `NEKO_EVENT storage_migration_restart`（`relaunch == "owner"`）作为存储重启委托信号，并兼容 `root_state.json` 的旧 restart 标记；否则迁移成功写回 `normal/completed` 时 owner 不会认领重启。
 - 启动不再无条件删除 `runtime/launcher.json`：旧记录可能属于活跃实例，由 launcher 取得单实例锁后自行清理/覆盖；就绪判断只接受带本次新 `NEKO_INSTANCE_ID` 的 `ready` 记录。
+- `local_visit_server.py` 的 LiveKit JWT 带 `canPublishSources`：host 仅 `microphone`（不能发布视频/屏幕共享），guest 为 `microphone` + `camera`；取消邀请/房间到期不会踢已入房连接（不调用 LiveKit 管理 API）。
 - 插件端口（48916）与 ZMQ 端口（48961-63）不随实例配置变化，由 launcher 自动回退到空闲端口（如 48919 / 48964-66）；后续可以把它们也纳入实例配置，避免后启动实例的端口不可预期。
 - 打包版：`launch` 目前面向源码 `.venv`；打包版需指向后端 exe 或由 launcher 直接支持 profile。
 - 每实例仍是完整后端（即使只加载一个角色）：多开前先评估内存。
@@ -76,7 +79,7 @@
 - 身份：默认两个本地用户 `local-dev-1`（uuid `1111…`，Mochi）与 `local-dev-2`（uuid `2222…`，Mint）；`--users` 可替换；
 - `visit_uid = HMAC-SHA256(server_secret, 用户 uuid)[:24]`；`vid = role 首字母 + '_' + sha256(visit_uid + '|' + visit_id)[:24]`；
 - 身份票用 `main_logic.visit.identity.mint_ticket`；`kid` 默认 `local1`（不能用保留的 `dev`）；host TTL 3000 s / guest 2400 s 等字段满足 `_parse_credentials` 的严格校验；
-- LiveKit JWT 为 HS256（`iss=api key`, `sub=vid`, `video`/`grants` 同对象），默认 `devkey`/`secret`（`livekit-server --dev` 的占位密钥）；
+- LiveKit JWT 为 HS256（`iss=api key`, `sub=vid`, `video`/`grants` 同对象），默认 `devkey`/`secret`（`livekit-server --dev` 的占位密钥）；`canPublishSources` 在服务端限制媒体来源：host 仅 `microphone`（只发 TTS、不能发视频），guest 为 `microphone` + `camera`；取消/到期不会踢已入房连接（不调 LiveKit 管理 API）；
 - 同账号自邀返回 403 `self_invite`；邀请码 10 位 base32、600 s。
 - **仅开发/本地**：固定 token、内存房间、无配额/封禁/跨区/限速，不调用 LiveKit API 删房；不要把固定 token 的服务暴露到局域网。转录上传只记完成回执、不保存正文，举报只记内存编号、不保存原因/证据；客户端会把回执当作已接管而清掉本地待传文件，需要保留时请接真实 Servers 或自行另存。指向它后其它社区功能（云存档等）会失败，只应在专门 profile 里使用。
 

@@ -84,6 +84,8 @@ def test_init_creates_trimmed_isolated_profile(tmp_path, capsys):
     assert profile["role"] == "BETA"
     assert profile["ports"]["MAIN_SERVER_PORT"] == 49611
     assert profile["character_uid"] == UID_B
+    assert profile["build_id"]
+    assert not list(root.glob(".rebuild-*"))
 
     data = Path(profile["data_root"])
     chars = _read_json(data / "config" / "characters.json")
@@ -279,7 +281,7 @@ def test_remove_force_stops_running_shell(tmp_path):
     try:
         token = mi._proc_start_token(shell.pid)
         mi.update_manifest(root, lambda m: m["profiles"]["beta"].update(
-            {"shell_pid": shell.pid, "shell_token": token}))
+            {"shell_pid": shell.pid, "shell_token": token, "instance_id": "side"}))
         with pytest.raises(SystemExit):
             mi.main(["--root", str(root), "remove", "beta"])
         assert (root / "beta").exists()
@@ -883,3 +885,233 @@ def test_init_force_invalid_source_does_not_stop_running_profile(tmp_path):
         assert mi._alive(running.pid, token)
     finally:
         _kill_quietly(running)
+
+
+# ── Review round 4: generation commit, remove/retry, rebuild recovery ───────
+
+def test_remove_rejects_new_launch_after_stop(tmp_path, monkeypatch):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    running = _spawn_sleeper()
+    try:
+        token = mi._proc_start_token(running.pid)
+        mi.update_manifest(root, lambda m: m["profiles"]["beta"].update(
+            {"instance_id": "old", "pid": running.pid, "pid_token": token}))
+
+        def fake_shutdown(profile, root, **kwargs):
+            mi.update_manifest(root, lambda m: m["profiles"]["beta"].update(
+                {"instance_id": "new", "pid": None, "pid_token": None}))
+            return True
+
+        monkeypatch.setattr(mi, "_shutdown_profile", fake_shutdown)
+        with pytest.raises(SystemExit) as exc:
+            mi.main(["--root", str(root), "remove", "beta", "--force"])
+        assert "profile changed while removing" in str(exc.value)
+        assert (root / "beta").exists()
+    finally:
+        _kill_quietly(running)
+
+
+def test_remove_keeps_manifest_when_directory_removal_fails(tmp_path, monkeypatch):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+
+    def failing_rmtree(path, *args, **kwargs):
+        target = Path(path)
+        if target.exists():
+            (target / "partial.txt").write_text("partial", encoding="utf-8")
+        raise OSError("file in use")
+
+    monkeypatch.setattr(mi.shutil, "rmtree", failing_rmtree)
+    with pytest.raises(SystemExit) as exc:
+        mi.main(["--root", str(root), "remove", "beta"])
+    assert "could not remove profile directory completely" in str(exc.value)
+    assert "beta" in _read_json(root / "profiles.json")["profiles"]
+    assert (root / "beta" / "partial.txt").is_file()
+
+
+def test_commit_launch_ready_checks_generation(tmp_path):
+    root = tmp_path / "instances"
+    user_data = root / "beta" / "userdata"
+    user_data.mkdir(parents=True)
+    old_ports = mi.ports_for_base(49611)
+    new_ports = mi.ports_for_base(49711)
+    (user_data / "core_config.txt").write_text(json.dumps({
+        "customPorts": old_ports, "marker": "keep",
+    }), encoding="utf-8")
+    mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+        "name": "beta", "instance_id": "B", "ports": old_ports,
+        "user_data_dir": str(user_data),
+    }}})
+
+    assert mi._commit_launch_ready(root, "beta", "A", new_ports) is None
+    saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+    assert saved["ports"] == old_ports
+    core = _read_json(user_data / "core_config.txt")
+    assert core["customPorts"] == old_ports and core["marker"] == "keep"
+
+    committed = mi._commit_launch_ready(root, "beta", "B", new_ports)
+    assert committed is not None and committed["ports"] == new_ports
+    assert _read_json(root / "profiles.json")["profiles"]["beta"]["ports"] == new_ports
+    assert _read_json(user_data / "core_config.txt")["customPorts"] == new_ports
+    assert _read_json(user_data / "port_config.json") == new_ports
+
+
+def test_recover_pending_rebuild_rolls_back_uncommitted_swap(tmp_path):
+    root = tmp_path / "instances"
+    target = root / "beta"
+    target.mkdir(parents=True)
+    (target / "old.txt").write_text("old", encoding="utf-8")
+    mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+        "name": "beta", "role": "BETA", "build_id": "old",
+        "ports": mi.ports_for_base(49611),
+    }}})
+    backup = root / ".beta.old-123"
+    os.replace(target, backup)
+    staging = root / ".beta.staging-123"
+    staging.mkdir()
+    (staging / "new.txt").write_text("new", encoding="utf-8")
+    os.replace(staging, target)
+    journal = mi._rebuild_journal_path(root, "beta")
+    mi.write_json(journal, {
+        "name": "beta", "target": str(target), "staging": str(staging),
+        "backup": str(backup), "new_entry": {"name": "beta", "build_id": "new"},
+    })
+
+    assert mi.main(["--root", str(root), "status"]) == 0
+    assert (root / "beta" / "old.txt").read_text(encoding="utf-8") == "old"
+    assert not (root / "beta" / "new.txt").exists()
+    assert not backup.exists() and not journal.exists()
+    assert _read_json(root / "profiles.json")["profiles"]["beta"]["build_id"] == "old"
+
+
+def test_recover_pending_rebuild_finishes_committed_cleanup(tmp_path):
+    root = tmp_path / "instances"
+    target = root / "beta"
+    target.mkdir(parents=True)
+    (target / "new.txt").write_text("new", encoding="utf-8")
+    backup = root / ".beta.old-456"
+    backup.mkdir()
+    (backup / "old.txt").write_text("old", encoding="utf-8")
+    journal = mi._rebuild_journal_path(root, "beta")
+    mi.write_json(journal, {
+        "name": "beta", "target": str(target), "staging": str(root / ".beta.staging-456"),
+        "backup": str(backup), "new_entry": {"name": "beta", "build_id": "new"},
+    })
+    mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+        "name": "beta", "role": "BETA", "build_id": "new",
+        "ports": mi.ports_for_base(49611),
+    }}})
+
+    assert mi.main(["--root", str(root), "status"]) == 0
+    assert (root / "beta" / "new.txt").read_text(encoding="utf-8") == "new"
+    assert not backup.exists() and not journal.exists()
+
+
+def test_recover_pending_rebuild_discards_uncommitted_new_profile(tmp_path):
+    root = tmp_path / "instances"
+    target = root / "alpha"
+    target.mkdir(parents=True)
+    (target / "new.txt").write_text("new", encoding="utf-8")
+    journal = mi._rebuild_journal_path(root, "alpha")
+    mi.write_json(journal, {
+        "name": "alpha", "target": str(target), "staging": str(root / ".alpha.staging-789"),
+        "backup": None, "new_entry": {"name": "alpha", "build_id": "new"},
+    })
+    mi.save_manifest(root, {"version": 1, "profiles": {}})
+
+    assert mi.main(["--root", str(root), "status"]) == 0
+    assert not target.exists()
+    assert not journal.exists()
+
+
+def test_choose_port_base_exhaustion_raises(monkeypatch):
+    monkeypatch.setattr(mi, "port_is_free", lambda port: False)
+    with pytest.raises(SystemExit) as exc:
+        mi.choose_port_base({"profiles": {}})
+    assert "no free port block" in str(exc.value)
+
+
+def test_manifest_permissions_are_private_on_posix(tmp_path):
+    if os.name != "posix":
+        pytest.skip("POSIX file modes only")
+    root = tmp_path / "instances"
+    mi.save_manifest(root, {"version": 1, "profiles": {}})
+    assert (root / "profiles.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_owner_relaunches_on_delegation_event_even_with_normal_root_state(tmp_path):
+    root = tmp_path / "instances"
+    data_root = tmp_path / "data"
+    (tmp_path / "launcher.py").write_text(
+        "import json, os, pathlib, time\n"
+        "runs = pathlib.Path(__file__).with_name('runs.txt')\n"
+        "n = int(runs.read_text()) if runs.exists() else 0\n"
+        "runs.write_text(str(n + 1))\n"
+        "if n == 0:\n"
+        "    time.sleep(1.0)\n"
+        "    state = pathlib.Path(os.environ['NEKO_STORAGE_SELECTED_ROOT']) / 'state'\n"
+        "    state.mkdir(parents=True, exist_ok=True)\n"
+        "    (state / 'root_state.json').write_text(json.dumps({\n"
+        "        'mode': 'normal',\n"
+        "        'last_migration_result': 'completed:test',\n"
+        "    }), encoding='utf-8')\n"
+        "    print('NEKO_EVENT ' + json.dumps({\n"
+        "        'event': 'storage_migration_restart',\n"
+        "        'payload': {'relaunch': 'owner'},\n"
+        "    }), flush=True)\n"
+        "    raise SystemExit(0)\n"
+        "time.sleep(120)\n",
+        encoding="utf-8",
+    )
+    mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+        "name": "beta", "role": "BETA", "ports": mi.ports_for_base(49611),
+        "data_root": str(data_root), "runtime_dir": str(tmp_path / "runtime"),
+        "user_data_dir": str(tmp_path / "userdata"),
+    }}})
+    code = (
+        "import sys, pathlib, types\n"
+        f"sys.path.insert(0, {str(SCRIPT.parent)!r})\n"
+        "import multi_instance as mi\n"
+        f"mi.REPO_ROOT = pathlib.Path({str(tmp_path)!r})\n"
+        "args = types.SimpleNamespace(root="
+        f"{str(root)!r}, name='beta', python=sys.executable, social_base=None, "
+        "livekit_dev_url=None, allow_cloudsave=False, instance_id='iid')\n"
+        "raise SystemExit(mi.cmd_owner(args))\n"
+    )
+    owner = subprocess.Popen([sys.executable, "-c", code])
+    runs = tmp_path / "runs.txt"
+    first_pid = None
+    try:
+        assert _wait_for(
+            lambda: runs.is_file() and runs.read_text() == "1"
+            and bool(_read_json(root / "profiles.json")["profiles"]["beta"].get("pid_token")),
+            timeout=15,
+        )
+        first = _read_json(root / "profiles.json")["profiles"]["beta"]
+        first_pid = first["pid"]
+
+        def second_ready():
+            if not runs.is_file() or runs.read_text() != "2":
+                return False
+            current = _read_json(root / "profiles.json")["profiles"]["beta"]
+            return (current.get("pid") != first_pid
+                    and mi._alive(current.get("pid"), current.get("pid_token")))
+
+        assert _wait_for(second_ready, timeout=15)
+        second = _read_json(root / "profiles.json")["profiles"]["beta"]
+        assert mi._shutdown_profile(dict(second), root) is True
+        assert owner.wait(timeout=10) is not None
+    finally:
+        _kill_quietly(owner)
+        current = _read_json(root / "profiles.json")["profiles"]["beta"]
+        if current.get("pid"):
+            token = mi._proc_start_token(current["pid"])
+            if token:
+                mi._terminate(current["pid"], token, group=False)
+        if first_pid:
+            token = mi._proc_start_token(first_pid)
+            if token:
+                mi._terminate(first_pid, token, group=False)

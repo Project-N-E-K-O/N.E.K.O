@@ -65,6 +65,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -90,6 +91,7 @@ ASSET_DIRS = ("live2d", "vrm", "mmd", "pngtuber", "character_cards", "card_faces
 PROCESS_FIELDS = (("owner_pid", "owner_token"), ("pid", "pid_token"), ("shell_pid", "shell_token"))
 GRACEFUL_SHUTDOWN_TIMEOUT = 50.0
 OWNER_MAX_RELAUNCHES = 5
+REBUILD_JOURNAL_PREFIX = ".rebuild-"
 
 # Local requests (health / runtime shutdown) must never go through an HTTP proxy.
 _LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -183,11 +185,22 @@ def load_manifest(root: Path) -> dict[str, Any]:
     return data
 
 
+def _restrict_file_permissions(path: Path, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
 def save_manifest(root: Path, data: dict[str, Any]) -> None:
     root.mkdir(parents=True, exist_ok=True)
     path = root / MANIFEST_NAME
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    # The manifest stores the runtime shutdown token; keep it owner-readable
+    # where the filesystem supports POSIX modes.  Windows relies on the
+    # per-user ACL inherited by the default %LOCALAPPDATA% profile root.
+    _restrict_file_permissions(tmp, 0o600)
     tmp.replace(path)
 
 
@@ -248,6 +261,115 @@ def _update_profile_fields(manifest: dict[str, Any], name: str, fields: dict[str
         return False
     profile.update(fields)
     return True
+
+
+def _rebuild_journal_path(root: Path, name: str) -> Path:
+    return root / f"{REBUILD_JOURNAL_PREFIX}{name}.json"
+
+
+def _recover_pending_rebuilds(root: Path) -> None:
+    """Finish or roll back an init whose process died during its swap.
+
+    The swap happens under the manifest lock: old directory → backup, staging
+    → profile directory, manifest commit, then journal removal.  If the process
+    dies between those steps, the journal left behind identifies the exact
+    directories involved.  Recovery under the lock either cleans up a committed
+    transaction (manifest already has the new build_id) or restores the old
+    backup, so no command ever sees a manifest that points at neither version.
+    """
+    root = Path(root).resolve()
+    if not root.is_dir():
+        return
+    with _manifest_lock(root):
+        journals = sorted(root.glob(f"{REBUILD_JOURNAL_PREFIX}*.json"))
+        if not journals:
+            return
+        manifest = load_manifest(root)
+        for journal_path in journals:
+            try:
+                journal = read_json(journal_path)
+            except (OSError, ValueError):
+                print(f"warning: unreadable rebuild journal: {journal_path}", file=sys.stderr)
+                continue
+            if not isinstance(journal, dict):
+                print(f"warning: malformed rebuild journal: {journal_path}", file=sys.stderr)
+                continue
+            name = str(journal.get("name") or "")
+            if not NAME_RE.fullmatch(name) or journal_path.name != f"{REBUILD_JOURNAL_PREFIX}{name}.json":
+                print(f"warning: rebuild journal has an unexpected name: {journal_path}", file=sys.stderr)
+                continue
+
+            def owned_path(raw: Any, prefix: str) -> Path | None:
+                if not raw:
+                    return None
+                try:
+                    path = Path(str(raw))
+                    if path.parent.resolve() != root.resolve():
+                        return None
+                except (OSError, RuntimeError, ValueError):
+                    return None
+                return path if path.name.startswith(prefix) else None
+
+            staging = owned_path(journal.get("staging"), f".{name}.staging-")
+            if staging is None:
+                print(f"warning: rebuild journal has no valid staging path: {journal_path}",
+                      file=sys.stderr)
+                continue
+            backup_raw = journal.get("backup")
+            backup = owned_path(backup_raw, f".{name}.old-") if backup_raw else None
+            if backup_raw and backup is None:
+                print(f"warning: rebuild journal has an invalid backup path: {journal_path}",
+                      file=sys.stderr)
+                continue
+
+            target = root / name
+            new_entry = journal.get("new_entry")
+            current = manifest["profiles"].get(name)
+            committed = (
+                isinstance(new_entry, dict)
+                and bool(new_entry.get("build_id"))
+                and isinstance(current, dict)
+                and current.get("build_id") == new_entry.get("build_id")
+            )
+            cleanup_ok = True
+            if committed:
+                for path in (staging, backup):
+                    if path is not None and path.exists():
+                        shutil.rmtree(path, ignore_errors=True)
+                        if path.exists():
+                            cleanup_ok = False
+                if cleanup_ok:
+                    try:
+                        journal_path.unlink()
+                    except OSError:
+                        pass
+                continue
+
+            rollback_error: OSError | None = None
+            if backup is not None and backup.exists():
+                if target.exists():
+                    shutil.rmtree(target, ignore_errors=True)
+                try:
+                    os.replace(backup, target)
+                except OSError as exc:
+                    rollback_error = exc
+            elif (current is None and target.exists()
+                  and staging is not None and not staging.exists()):
+                # A brand-new profile was installed but never committed.
+                shutil.rmtree(target, ignore_errors=True)
+            if rollback_error is not None:
+                print(f"warning: failed to recover interrupted rebuild of {name!r}: {rollback_error}",
+                      file=sys.stderr)
+                continue
+            if staging.exists():
+                shutil.rmtree(staging, ignore_errors=True)
+                if staging.exists():
+                    cleanup_ok = False
+            if cleanup_ok:
+                try:
+                    journal_path.unlink()
+                except OSError:
+                    pass
 
 
 def read_json(path: Path) -> Any:
@@ -663,13 +785,15 @@ def choose_port_base(manifest: dict[str, Any], *, ignore: str | None = None) -> 
         if name != ignore:
             occupied |= _profile_ports_used(profile)
     base = BASE_PORT
-    while True:
+    max_base = 65535 - max(PORT_DELTAS.values())
+    while base <= max_base:
         ports = ports_for_base(base)
         values = set(ports.values())
         if (base not in used and not (values & occupied)
                 and all(port_is_free(port) for port in values)):
             return base
         base += PORT_STRIDE
+    raise SystemExit("no free port block within 1..65535; pass --port-base explicitly")
 
 
 # ── Launcher record / readiness ──────────────────────────────────────────────
@@ -780,6 +904,21 @@ def _write_electron_ports(profile: dict[str, Any], ports: dict[str, int]) -> Non
     core["apiBaseUrl"] = f"http://localhost:{ports['MAIN_SERVER_PORT']}/"
     write_json(core_path, core)
     write_json(user_data / "port_config.json", ports)
+
+
+def _commit_launch_ready(
+    root: Path, name: str, instance_id: str, actual_ports: dict[str, int],
+) -> dict[str, Any] | None:
+    """Commit actual ports + Electron config only if this launch still owns the profile."""
+    with _manifest_lock(root):
+        manifest = load_manifest(root)
+        entry = manifest["profiles"].get(name)
+        if not isinstance(entry, dict) or str(entry.get("instance_id") or "") != str(instance_id):
+            return None
+        _write_electron_ports(entry, actual_ports)
+        entry["ports"] = actual_ports
+        save_manifest(root, manifest)
+        return dict(entry)
 
 
 def _stage_profile_dir(
@@ -914,6 +1053,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     root.mkdir(parents=True, exist_ok=True)
     staging = _stage_profile_dir(root, args.name, source, chars, uid, args)
     backup: Path | None = None
+    journal_path = _rebuild_journal_path(root, args.name)
     try:
         with _manifest_lock(root):
             manifest = load_manifest(root)
@@ -958,6 +1098,7 @@ def cmd_init(args: argparse.Namespace) -> int:
                 "data_root": str(prof_dir / "data"),
                 "runtime_dir": str(prof_dir / "runtime"),
                 "user_data_dir": str(prof_dir / "userdata"),
+                "build_id": uuid.uuid4().hex,
                 "instance_id": None,
                 "shutdown_token": None,
                 "stopping": False,
@@ -974,29 +1115,53 @@ def cmd_init(args: argparse.Namespace) -> int:
             if prof_dir.exists():
                 backup = root / f".{args.name}.old-{os.getpid()}"
                 if backup.exists():
-                    shutil.rmtree(backup)
-                try:
-                    os.replace(prof_dir, backup)
-                    os.replace(staging, prof_dir)
-                except OSError:
-                    if backup.exists() and not prof_dir.exists():
-                        os.replace(backup, prof_dir)
-                    raise
-            else:
-                os.replace(staging, prof_dir)
-            manifest["profiles"][args.name] = entry
+                    shutil.rmtree(backup, ignore_errors=True)
+                    if backup.exists():
+                        raise SystemExit(f"cannot clear stale backup directory: {backup}")
+
+            # Write the journal inside the same lock as the swap + manifest
+            # commit; a crash at any point leaves a record that the next
+            # command's recovery pass can roll back (or finish cleaning up).
+            write_json(journal_path, {
+                "name": args.name,
+                "target": str(prof_dir),
+                "staging": str(staging),
+                "backup": str(backup) if backup is not None else None,
+                "new_entry": entry,
+            })
             try:
+                if backup is not None:
+                    os.replace(prof_dir, backup)
+                os.replace(staging, prof_dir)
+                manifest["profiles"][args.name] = entry
                 save_manifest(root, manifest)
             except Exception:
-                shutil.rmtree(prof_dir, ignore_errors=True)
+                rollback_error: OSError | None = None
                 if backup is not None and backup.exists():
-                    os.replace(backup, prof_dir)
+                    if prof_dir.exists():
+                        shutil.rmtree(prof_dir, ignore_errors=True)
+                    try:
+                        os.replace(backup, prof_dir)
+                    except OSError as exc:
+                        rollback_error = exc
+                elif current is None and prof_dir.exists() and not staging.exists():
+                    shutil.rmtree(prof_dir, ignore_errors=True)
+                if rollback_error is None:
+                    try:
+                        journal_path.unlink()
+                    except OSError:
+                        pass
                 raise
     finally:
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
     if backup is not None and backup.exists():
         shutil.rmtree(backup, ignore_errors=True)
+    if not staging.exists() and not (backup is not None and backup.exists()):
+        try:
+            journal_path.unlink()
+        except OSError:
+            pass
 
     print(f"profile {args.name!r}: role={args.role} uid={uid or '-'}")
     print(f"  source   : {source}")
@@ -1078,6 +1243,36 @@ def _owner_stop_requested(root: Path, name: str) -> bool:
     return bool(entry and entry.get("stopping"))
 
 
+def _pump_launcher_stdout(stream: Any, state: dict[str, bool]) -> None:
+    """Forward launcher output to the owner's log and watch for a relaunch event."""
+    try:
+        while True:
+            raw = stream.readline()
+            if not raw:
+                break
+            try:
+                sys.stdout.write(raw)
+                sys.stdout.flush()
+            except Exception:
+                pass
+            stripped = raw.strip()
+            if not stripped.startswith("NEKO_EVENT "):
+                continue
+            try:
+                envelope = json.loads(stripped[len("NEKO_EVENT "):])
+            except ValueError:
+                continue
+            if not isinstance(envelope, dict):
+                continue
+            payload = envelope.get("payload")
+            if (envelope.get("event") == "storage_migration_restart"
+                    and isinstance(payload, dict)
+                    and payload.get("relaunch") == "owner"):
+                state["relaunch"] = True
+    except Exception:
+        pass
+
+
 def cmd_owner(args: argparse.Namespace) -> int:
     """Long-lived owner process for one profile's launcher (hidden command).
 
@@ -1115,10 +1310,12 @@ def cmd_owner(args: argparse.Namespace) -> int:
     rc = 0
     relaunches = 0
     while True:
+        state = {"relaunch": False}
         try:
             child = subprocess.Popen(
                 [_backend_python(args.python or None), "launcher.py"],
                 cwd=str(REPO_ROOT), env=env, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", bufsize=1,
             )
         except OSError as exc:
             print(f"_owner: failed to start launcher.py: {exc}", file=sys.stderr)
@@ -1130,12 +1327,24 @@ def cmd_owner(args: argparse.Namespace) -> int:
             "pid": child.pid,
             "pid_token": child_token,
         }))
+        reader = threading.Thread(
+            target=_pump_launcher_stdout, args=(child.stdout, state), daemon=True,
+        )
+        reader.start()
         rc = child.wait()
+        reader.join(timeout=2.0)
+        if reader.is_alive():
+            try:
+                child.stdout.close()
+            except Exception:
+                pass
+            reader.join(timeout=1.0)
         if _owner_stop_requested(root, args.name):
             break
-        if relaunches < OWNER_MAX_RELAUNCHES and _storage_restart_pending(profile.get("data_root")):
+        relaunch_due = state["relaunch"] or _storage_restart_pending(profile.get("data_root"))
+        if relaunches < OWNER_MAX_RELAUNCHES and relaunch_due:
             relaunches += 1
-            print(f"[multi-instance] storage restart requested; relaunching launcher ({relaunches})",
+            print(f"[multi-instance] storage restart delegated to owner; relaunching launcher ({relaunches})",
                   flush=True)
             time.sleep(0.5)
             continue
@@ -1291,16 +1500,20 @@ def cmd_launch(args: argparse.Namespace) -> int:
             rc = 1
             continue
         _record, actual_ports = result
-        update_manifest(root, lambda m: _update_profile_fields(m, name, {"ports": actual_ports}))
-        profile = load_manifest(root)["profiles"].get(name) or profile
-        profile["ports"] = actual_ports
         try:
-            _write_electron_ports(profile, actual_ports)
+            committed = _commit_launch_ready(root, name, instance_id, actual_ports)
         except OSError as exc:
-            print(f"{name}: failed to write Electron port config: {exc}", file=sys.stderr)
+            print(f"{name}: failed to commit ready ports: {exc}", file=sys.stderr)
             _cleanup_failed_launch(root, name, instance_id)
             rc = 1
             continue
+        if committed is None:
+            print(f"{name}: profile changed while launching; abandoning this launch",
+                  file=sys.stderr)
+            _cleanup_failed_launch(root, name, instance_id)
+            rc = 1
+            continue
+        profile = committed
         main_port = int(actual_ports["MAIN_SERVER_PORT"])
         print(f"{name}: backend ready (role={profile['role']}, main={main_port})")
         url = f"http://127.0.0.1:{main_port}/"
@@ -1408,21 +1621,42 @@ def cmd_remove(args: argparse.Namespace) -> int:
     if unverified:
         raise SystemExit(_unverified_message(args.name, unverified))
     live = _live_roles(profile)
+    stopped = False
     if live:
         if not args.force:
             raise SystemExit("profile is running; stop it first or pass --force")
         if not _shutdown_profile(dict(profile), root):
             raise SystemExit("could not stop the running profile; nothing removed")
+        stopped = True
+    snapshot_instance_id = profile.get("instance_id")
     with _manifest_lock(root):
         manifest = load_manifest(root)
         current = manifest["profiles"].get(args.name)
-        if current and _unverified_live_roles(current):
-            raise SystemExit(_unverified_message(args.name, _unverified_live_roles(current)))
+        if current:
+            unverified = _unverified_live_roles(current)
+            if unverified:
+                raise SystemExit(_unverified_message(args.name, unverified))
         if current and _live_roles(current):
             raise SystemExit("profile started again while removing; stop it first")
-        if current is not None and current.get("instance_id") != profile.get("instance_id"):
-            raise SystemExit("profile changed while removing; try again")
-        shutil.rmtree(root / args.name, ignore_errors=True)
+        if current is not None and current.get("instance_id") != snapshot_instance_id:
+            # A successful stop of *this* call clears instance_id to None.
+            # Any other non-None id is a concurrent new launch generation.
+            if not (stopped and current.get("instance_id") is None):
+                raise SystemExit("profile changed while removing; try again")
+        target = root / args.name
+        if target.exists():
+            try:
+                shutil.rmtree(target)
+            except OSError as exc:
+                if target.exists():
+                    raise SystemExit(
+                        f"could not remove profile directory completely: {target} ({exc}); "
+                        "manifest entry kept for retry"
+                    ) from exc
+        if target.exists():
+            raise SystemExit(
+                f"could not remove profile directory completely: {target}; manifest entry kept for retry"
+            )
         manifest["profiles"].pop(args.name, None)
         save_manifest(root, manifest)
     print(f"removed profile {args.name}")
@@ -1490,6 +1724,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    _recover_pending_rebuilds(Path(args.root).resolve())
     return int(args.func(args) or 0)
 
 

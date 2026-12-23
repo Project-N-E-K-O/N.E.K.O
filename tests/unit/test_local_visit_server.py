@@ -464,6 +464,9 @@ def test_livekit_jwt_is_hs256_with_room_grants(server):
             assert grants["room"] == VISIT_ID
             assert grants["roomJoin"] is True
             assert grants["canPublish"] is True
+            assert grants["canPublishSources"] == (
+                ["microphone", "camera"] if creds.role == "guest" else ["microphone"]
+            )
             assert grants["canSubscribe"] is True
             assert grants["canPublishData"] is True
 
@@ -710,6 +713,8 @@ def test_history_and_details_keep_stable_end_time_for_expired_room(tmp_path):
         details1 = client.get(f"/api/visit/details/{VISIT_ID}", headers=_headers(HOST_TOKEN)).json()
         assert len(history1) == 1
         assert history1[0]["ended_at"] == details1["ended_at"]
+        # guest bound at t=1000.0; the guest ticket TTL is 2400 s.
+        assert details1["ended_at"] == 3400.0
         assert details1["duration_s"] == int(history1[0]["ended_at"] - history1[0]["started_at"])
         now[0] += 5000
         history2 = client.get("/api/visit/history", headers=_headers(HOST_TOKEN)).json()["items"]

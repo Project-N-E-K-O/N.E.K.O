@@ -372,28 +372,36 @@ class VisitState:
         return uid
 
     # -- LiveKit grant ----------------------------------------------------
-    def livekit_token(self, *, vid: str, room: str, name: str, now: float) -> str:
+    def livekit_token(self, *, vid: str, room: str, name: str, now: float, role: str) -> str:
         return make_livekit_token(
             api_key=self.config.livekit_api_key,
             api_secret=self.config.livekit_api_secret,
-            vid=vid, room=room, name=name, now=now,
+            vid=vid, room=room, name=name, now=now, role=role,
         )
 
 
 def make_livekit_token(
     *, api_key: str, api_secret: str, vid: str, room: str, name: str, now: float,
+    role: str = "guest",
 ) -> str:
     """HS256 LiveKit access token (10 min).
 
     LiveKit reads room grants from the ``video`` claim.  ``grants`` carries the
     same object as well: the protocol description for this dev server talks
     about "grants", and LiveKit ignores unknown claims.
+
+    ``canPublishSources`` enforces the visit media contract independently of
+    the client: the host publishes only TTS audio (source ``microphone``) and
+    the guest publishes TTS audio plus its camera video.  Neither side can
+    publish an arbitrary screen share or a host video track.
     """
     iat = int(now)
+    sources = ["microphone", "camera"] if role == "guest" else ["microphone"]
     grants = {
         "room": room,
         "roomJoin": True,
         "canPublish": True,
+        "canPublishSources": sources,
         "canSubscribe": True,
         "canPublishData": True,
     }
@@ -523,7 +531,7 @@ def _credentials_payload(
         "vendor": {
             "livekit": {
                 "url": state.config.livekit_url,
-                "token": state.livekit_token(vid=vid, room=room.visit_id, name=display_name, now=now),
+                "token": state.livekit_token(vid=vid, room=room.visit_id, name=display_name, now=now, role=role),
                 "ttl_s": VENDOR_TTL_S,
             },
         },
