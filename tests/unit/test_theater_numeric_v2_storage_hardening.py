@@ -975,18 +975,18 @@ async def test_interrupted_restore_never_publishes_a_partial_target(tmp_path, mo
     monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {})
     story_id, _session_id, manifest_path, _manifest = await _prepared_interrupted_delete(tmp_path)
     package = tmp_path / "numeric_v2" / "packages" / f"{story_id}.json"
-    real_copy = numeric_v2_maintenance.shutil.copy2
+    real_copy = numeric_v2_maintenance.shutil.copyfile
     interrupted = {"count": 0}
 
     def break_the_package_copy(source, destination, *args, **kwargs):
-        real_copy(source, destination, *args, **kwargs)
+        result = real_copy(source, destination, *args, **kwargs)
         if Path(source).name == "package.json":
             interrupted["count"] += 1
             Path(destination).write_bytes(b"{")
             raise OSError(errno.EIO, "copy interrupted")
-        return Path(destination)
+        return result
 
-    monkeypatch.setattr(numeric_v2_maintenance.shutil, "copy2", break_the_package_copy)
+    monkeypatch.setattr(numeric_v2_maintenance.shutil, "copyfile", break_the_package_copy)
     blocked = numeric_v2_maintenance.recover_numeric_v2_delete_transactions(tmp_path)
 
     assert interrupted["count"] == 1
@@ -1049,6 +1049,41 @@ def test_restore_keeps_a_file_that_appears_while_the_copy_is_staged(tmp_path, mo
     numeric_v2_maintenance._restore_missing_file(backup, target)
 
     assert target.read_text(encoding="utf-8") == '{"newer": true}'
+    assert [path.name for path in target.parent.iterdir()] == ["abc.json"]
+
+
+def test_restore_drops_a_staging_copy_left_by_an_interrupted_attempt(tmp_path):
+    """A publish that died before dropping its copy must not keep the deleted body on disk."""
+
+    backup = tmp_path / "sessions" / "abc.json"
+    backup.parent.mkdir(parents=True)
+    backup.write_text('{"session_id": "abc"}', encoding="utf-8")
+    target = tmp_path / "restored" / "abc.json"
+    target.parent.mkdir(parents=True)
+    target.write_text('{"session_id": "abc"}', encoding="utf-8")
+    staged = target.parent / f".{target.name}.restore"
+    staged.write_text('{"session_id": "abc"}', encoding="utf-8")
+
+    numeric_v2_maintenance._restore_missing_file(backup, target)
+
+    assert [path.name for path in target.parent.iterdir()] == ["abc.json"]
+    assert target.read_text(encoding="utf-8") == '{"session_id": "abc"}'
+
+
+def test_restore_keeps_a_read_only_backup_read_only(tmp_path):
+    """The published copy keeps the backup's read-only protection, and staging still goes away."""
+
+    backup = tmp_path / "sessions" / "abc.json"
+    backup.parent.mkdir(parents=True)
+    backup.write_text('{"session_id": "abc"}', encoding="utf-8")
+    backup.chmod(0o444)
+    target = tmp_path / "restored" / "abc.json"
+    target.parent.mkdir(parents=True)
+
+    numeric_v2_maintenance._restore_missing_file(backup, target)
+
+    assert target.read_text(encoding="utf-8") == '{"session_id": "abc"}'
+    assert target.stat().st_mode & 0o200 == 0, "a read-only backup must stay read-only"
     assert [path.name for path in target.parent.iterdir()] == ["abc.json"]
 
 
