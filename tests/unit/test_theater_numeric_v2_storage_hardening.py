@@ -953,3 +953,35 @@ async def test_retried_rollback_flushes_a_target_it_did_not_restore(tmp_path, mo
     assert blocked == set()
     # The rollback succeeded, so the settled transaction directory is gone.
     assert not manifest_path.parent.exists()
+
+
+@pytest.mark.asyncio
+async def test_unsettled_recovery_never_reports_the_story_as_recovered(tmp_path, monkeypatch):
+    """A failed settling write keeps the prepared manifest, so the story must stay blocked (review 6471717091)."""
+
+    monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {})
+    story_id, _session_id, manifest_path, _manifest = await _prepared_interrupted_delete(tmp_path)
+    original_write = numeric_v2_maintenance._atomic_write_manifest
+    original_rmtree = numeric_v2_maintenance.shutil.rmtree
+
+    def refuse_the_settle(path, payload):
+        if Path(path) == manifest_path:
+            raise OSError(errno.EIO, "settle failed")
+        return original_write(path, payload)
+
+    def leave_the_directory_behind(path, *args, **kwargs):
+        if Path(path) == manifest_path.parent:
+            return
+        return original_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(numeric_v2_maintenance, "_atomic_write_manifest", refuse_the_settle)
+    monkeypatch.setattr(numeric_v2_maintenance.shutil, "rmtree", leave_the_directory_behind)
+    recovered = set()
+    blocked = numeric_v2_maintenance.recover_numeric_v2_delete_transactions(tmp_path, recovered)
+
+    # The rollback itself succeeded, so the story is not in the failed-rollback set ...
+    assert blocked == set()
+    # ... but nothing settled on disk, so it must not be reported as recovered either.
+    assert recovered == set()
+    assert json.loads(manifest_path.read_text(encoding="utf-8"))["state"] == "prepared"
+    assert numeric_v2_maintenance.numeric_v2_story_recovery_pending(tmp_path, story_id) is True

@@ -413,6 +413,7 @@ def recover_numeric_v2_delete_transactions(
         if not isinstance(payload, dict) or payload.get("schema") != DELETE_TRANSACTION_SCHEMA:
             continue
         state = payload.get("state")
+        restored_story = ""
         if state == "prepared":
             if not _manifest_paths_resolvable(payload, theater_root):
                 # A legacy absolute manifest from an unrecognised layout: restoring
@@ -439,8 +440,7 @@ def recover_numeric_v2_delete_transactions(
                     blocked.add(story_id)
                 continue
             story_id = str(payload.get("story_id") or "").strip()
-            if recovered is not None and story_id:
-                recovered.add(story_id)
+            restored_story = story_id
             # Cleanup can fail on Windows while another handle still holds the directory. Settle the
             # state first, so a story that is already restored stops blocking its own cold archives
             # instead of waiting for the next process start to notice.
@@ -461,7 +461,24 @@ def recover_numeric_v2_delete_transactions(
             )
             continue
         shutil.rmtree(transaction_dir, ignore_errors=True)
+        # Only a transaction that reads back as settled lets the story stop counting as blocked: when
+        # the settling write fails the prepared manifest survives, and the dispatcher reads that file,
+        # so an in-memory "recovered" would disagree with the barrier actually being enforced.
+        if restored_story and recovered is not None and _delete_transaction_settled(manifest_path):
+            recovered.add(restored_story)
     return blocked
+
+
+def _delete_transaction_settled(manifest_path: Path) -> bool:
+    """True once nothing on disk still asks a later pass to replay this transaction."""
+
+    if not manifest_path.is_file():
+        return True
+    try:
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return False
+    return isinstance(payload, dict) and payload.get("state") in _SETTLED_DELETE_TRANSACTION_STATES
 
 
 CHARACTER_PURGE_INTENT_SCHEMA = "neko.theater.character-purge.v1"
