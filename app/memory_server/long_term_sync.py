@@ -42,7 +42,7 @@ EXTRACTION_CAPTURE_DELAY_SECONDS = 60
 _unpublished_after_apply = set()
 # Inboxes whose deletions wait for the user's answer: uid -> (inbox digest, view stamp).
 _wipe_waiting = {}
-# Captures parked until such an inbox is applied: uid -> force.
+# Captures parked until such an inbox is applied: uid -> (grant, force).
 _held_captures = {}
 
 
@@ -621,7 +621,7 @@ def _queue_capture_with_uid(name, uid, *, force=False, verify_uid=False):
                         _awaiting_wipe_decision, name, resolved_uid):
                     # Only the user can unblock the inbox, so retrying on a timer is
                     # useless. Applying the inbox queues this capture again.
-                    _hold_capture(resolved_uid, requested)
+                    await _hold_capture(resolved_uid, requested)
                     delay = 0.2
                     continue
                 async with _views_locked(name):
@@ -1046,17 +1046,31 @@ def _awaiting_wipe_decision(name, uid):
     return known == (_inbox_digest(text), _view_stamp(name, uid))
 
 
-def _hold_capture(uid, force):
+def _grant_key(uid):
+    binding = _binding(uid)
+    return (binding['binding_id'], binding['generation']) if binding else None
+
+
+async def _hold_capture(uid, force):
     """Park a capture until the wipe question is settled; ``None`` never downgrades a real request."""
-    if force is None:
-        _held_captures.setdefault(uid, None)
-    else:
-        _held_captures[uid] = force or bool(_held_captures.get(uid))
+    grant = await asyncio.to_thread(_grant_key, uid)
+    held_grant, held = _held_captures.get(uid, (grant, None))
+    if held_grant == grant and held is not None:
+        force = bool(force) or held
+    _held_captures[uid] = (grant, force)
 
 
-def _release_held_capture(name, uid):
-    if uid in _held_captures:
-        _queue_capture_with_uid(name, uid, force=_held_captures.pop(uid), verify_uid=True)
+async def _release_held_capture(name, uid):
+    if uid not in _held_captures:
+        return
+    try:
+        current = await asyncio.to_thread(_grant_key, uid)
+    except (OSError, ValueError, sqlite3.Error):
+        return  # Still parked; the next consumed inbox tries again.
+    grant, force = _held_captures.pop(uid, (None, None))
+    # A request made under another grant must not publish for the current one;
+    # work that is still owed has its own durable mark.
+    _queue_capture_with_uid(name, uid, force=force if grant == current else None, verify_uid=True)
 
 
 def _prepare_merged_views(name, held, binding, base, remote, *, choice=None):
@@ -1065,15 +1079,15 @@ def _prepare_merged_views(name, held, binding, base, remote, *, choice=None):
     ``choice`` is the user's answer for this revision. ``apply`` lets a blocked
     deletion through; ``keep`` merges again as if the publisher had not dropped
     those entries, so they stay here and differ from the new base, and the next
-    capture publishes them like any other local addition.
+    capture publishes them like any other local addition. That holds even when
+    local changes made since the question leave too few deletions to block.
     """
-    try:
-        return _merge_views(name, held, binding, base, remote, remote['document'], explicit_clear=choice == 'apply')
-    except LongTermMemoryWipeBlocked as error:
-        if choice != 'keep':
-            raise
-        reinstated = rejecting_deletions(base['document'] if base else None, remote['document'],
-                                         aliases=error.summary.get('reflection_aliases') or ())
+    result = _merge_views(name, held, binding, base, remote, remote['document'], explicit_clear=choice is not None)
+    *_, summary = result
+    if choice != 'keep' or not summary['unexplained_removed_total']:
+        return result
+    reinstated = rejecting_deletions(base['document'] if base else None, remote['document'],
+                                     aliases=summary['reflection_aliases'] or ())
     return _merge_views(name, held, binding, base, remote, reinstated)
 
 
@@ -1264,6 +1278,10 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
         if _uid(name) != uid or _binding(uid) != binding:
             return False
         adapter = DesktopLongTermAdapter(runtime._config_manager)
+        if adapter.wipe_answer_changed(payload, choice):
+            # Answered again since this copy was read. The writer lock is held until
+            # the files are written, so a later answer cannot slip past this check.
+            return False
         local = adapter.read_local(binding, epoch) or {'base': None, 'pending': None, 'unseenRevision': False, 'sent': [], 'republish': False}
         base = local['base']
         applied = bool(base and base['revision'] == remote['revision'] and base['document'] == remote['document'])
@@ -1535,7 +1553,7 @@ async def consume(uid):
         _publish_merge(name)
     if uid not in _wipe_waiting:
         # Applied, or no longer waiting for the user: ordinary retries take over.
-        _release_held_capture(name, uid)
+        await _release_held_capture(name, uid)
     return applied
 
 

@@ -681,6 +681,18 @@ def test_small_sync_deletions_share_the_backup_that_already_holds_them(tmp_path)
     assert before_deleting(rows[0]["text"])["snapshot_id"] not in known
 
 
+def test_a_sync_backup_never_rolls_out_a_restore_point_of_another_bucket(tmp_path):
+    from memory.analytics.snapshots import create_snapshot_sync, list_snapshots
+
+    _seed_memory(tmp_path, "likes jazz", "drinks oolong")
+    oldest = create_snapshot_sync(NAME, reason="pre_restore", memory_dir=tmp_path, auto_max_keep=1)
+    # Restoring the oldest one protects it, so its bucket is one over the quota for now.
+    create_snapshot_sync(NAME, reason="pre_restore", memory_dir=tmp_path, auto_max_keep=1, protect=(oldest["snapshot_id"],))
+    create_snapshot_sync(NAME, reason="pre_sync_delete", memory_dir=tmp_path, auto_max_keep=1)
+    reasons = [snap["reason"] for snap in list_snapshots(NAME, memory_dir=tmp_path)]
+    assert sorted(reasons) == ["pre_restore", "pre_restore", "pre_sync_delete"]
+
+
 def test_failed_snapshot_leaves_no_directory_and_costs_no_manual_backup(tmp_path):
     from memory.analytics import snapshots
 

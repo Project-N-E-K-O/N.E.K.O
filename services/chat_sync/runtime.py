@@ -1989,15 +1989,21 @@ class DesktopChatSyncRuntime:
         if not await asyncio.to_thread(save):
             raise ValueError('long_term_memory_wipe_changed')
         applied = False
-        name = await self._recent_diagnostic_name(binding)
-        if name is None or self.profiles.adapter is None or not self.profiles.adapter.busy(name):
-            # During a conversation the saved answer waits for the next pass instead.
-            applied = await adapter.flush(character_uid)
-            if applied and self.history_changed:
-                presence = await self.session_presence_provider()
-                if presence:
-                    await self._notify_history_changed(binding, presence)
-        self.wake_scheduler()
+        try:
+            name = await self._recent_diagnostic_name(binding)
+            if name is None or self.profiles.adapter is None or not self.profiles.adapter.busy(name):
+                # During a conversation the saved answer waits for the next pass instead.
+                applied = await adapter.flush(character_uid)
+                if applied and self.history_changed:
+                    presence = await self.session_presence_provider()
+                    if presence:
+                        await self._notify_history_changed(binding, presence)
+        except (ValueError, OSError, sqlite3.Error):
+            # The answer is already durable: a failed wake or window notice must not
+            # be reported as a refused choice. The next pass acts on it.
+            pass
+        finally:
+            self.wake_scheduler()
         return {'accepted': True, 'applied': applied}
 
     def _quarantined_status(self):

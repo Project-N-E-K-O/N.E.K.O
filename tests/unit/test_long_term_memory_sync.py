@@ -4920,7 +4920,8 @@ async def test_a_replayed_event_still_carries_the_approval(owner):
         'characterSyncId': UID, 'inboxSha256': owner.native._inbox_digest(text)})
     assert await owner.replay.areconcile('Neko') == 1
     assert {row['id'] for row in read_views(owner.directory)['facts']} == {'f0', 'from-phone'}
-    # The inbox outlived the crash; the next wake only clears it.
+    # The inbox outlived the crash; it is too late to answer, and the next wake only clears it.
+    assert not owner.adapter.decide_wipe(owner.binding, server.revision, incoming['completedAt'], 'keep')
     assert await owner.native.consume(UID) is True
     assert not owner.adapter.incoming_path(UID).exists()
 
@@ -4955,6 +4956,69 @@ async def test_keeping_local_memory_rejects_only_the_silent_deletions_and_publis
 
 
 @pytest.mark.asyncio
+async def test_keep_holds_when_local_changes_leave_too_few_deletions_to_block(owner):
+    facts = [native_fact(f'f{i}', f'Fact {i}') for i in range(10)]
+    server = await _establish_synced_baseline(owner, facts=facts)
+    incoming = deepcopy(server.document)
+    incoming['completedAt'] += 10
+    incoming['entries'] = [row for row in incoming['entries'] if row['id'] in {'f0', 'f1'}]
+    server.publish(incoming)
+    assert (await server.exchange(owner))['changed']
+    assert await owner.native.consume(UID) is False
+
+    # While the question is open the user deletes four of them here: only four silent deletions are left.
+    atomic_write_json(owner.directory / FILES['facts'], [row for row in facts if row['id'] not in {'f2', 'f3', 'f4', 'f5'}])
+    assert owner.adapter.decide_wipe(owner.binding, server.revision, incoming['completedAt'], 'keep')
+    assert await owner.native.consume(UID) is True
+    assert {row['id'] for row in read_views(owner.directory)['facts']} == {'f0', 'f1', 'f6', 'f7', 'f8', 'f9'}
+
+
+@pytest.mark.asyncio
+async def test_an_answer_changed_before_the_files_are_written_wins(owner, monkeypatch):
+    server, incoming = await _blocked_drop(owner)
+    def answer(choice):
+        return owner.adapter.decide_wipe(owner.binding, server.revision, incoming['completedAt'], choice)
+
+    assert answer('apply')
+    log = owner.native.runtime.event_log
+    record, changed = log.record_and_save, []
+
+    def change_answer_first(*args, **kwargs):
+        if not changed:
+            changed.append(answer('keep'))
+        return record(*args, **kwargs)
+
+    monkeypatch.setattr(log, 'record_and_save', change_answer_first)
+    assert await owner.native.consume(UID) is False
+    assert changed == [True]
+    assert len(read_views(owner.directory)['facts']) == 10
+    assert await owner.native.consume(UID) is True
+    assert {row['id'] for row in read_views(owner.directory)['facts']} == {f'f{i}' for i in range(9)} | {'from-phone'}
+
+
+@pytest.mark.asyncio
+async def test_a_retraction_that_also_rewrites_the_text_is_backed_up(owner):
+    """The dormant record keeps only the new wording, so the old one would be gone."""
+    from memory.analytics.snapshots import list_snapshots
+
+    server = await _establish_synced_baseline(
+        owner, facts=[native_fact('f1', 'Original wording'), native_fact('f2', 'Lives near the park')])
+    incoming = deepcopy(server.document)
+    incoming['completedAt'] += 10
+    row = next(row for row in incoming['entries'] if row['id'] == 'f1')
+    row['text'] = 'Rewritten wording'
+    row['metadata']['status'] = 'retracted'
+    server.publish(incoming)
+    assert (await server.exchange(owner))['changed']
+    assert await owner.native.consume(UID) is True
+    views = read_views(owner.directory)
+    assert {row['id'] for row in views['facts']} == {'f2'}
+    assert [row['text'] for row in views['sync']['dormantEntries']] == ['Rewritten wording']
+    snap, = list_snapshots('Neko', memory_dir=owner.config.memory_dir)
+    assert snap['reason'] == 'pre_sync_delete'
+
+
+@pytest.mark.asyncio
 async def test_waiting_for_the_answer_neither_merges_again_nor_warns_again(owner, monkeypatch, caplog):
     await _blocked_drop(owner)
     merges, merge = [], owner.native._merge_views
@@ -4986,7 +5050,8 @@ async def test_a_capture_waits_for_the_answer_without_a_retry_timer_and_then_run
     await asyncio.wait_for(native._capture_tasks['Neko'], 5)
     await asyncio.sleep(0)
     assert 'Neko' not in native._capture_tasks and 'Neko' not in native._capture_requests
-    assert native._held_captures == {UID: True}
+    grant = (owner.binding['binding_id'], owner.binding['generation'])
+    assert native._held_captures == {UID: (grant, True)}
 
     monkeypatch.setattr(owner.adapter, 'flush', native.consume)
     prompt = (await owner.runtime.status())['bindings'][0]['longTermWipe']

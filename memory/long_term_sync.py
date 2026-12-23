@@ -888,6 +888,26 @@ def _permanently_suppressed_keys(views):
     return keys
 
 
+def _retained_inactive_texts(views):
+    """``(key, text)`` of private rows an import keeps outside the active views, on disk."""
+    texts = {((row['kind'], row['subject'], row['id']), row.get('text'))
+             for row in ((views.get('sync') or {}).get('dormantEntries') or ())
+             if isinstance(row, dict) and {'kind', 'subject', 'id'} <= row.keys()}
+    persona = views.get('persona') if isinstance(views.get('persona'), dict) else {}
+    rows = [('persona', subject, row) for subject in SUBJECTS
+            for row in (persona.get(subject) or {}).get('facts') or ()
+            if isinstance(row, dict) and is_permanently_suppressed(row)]
+    rows += [('reflection', row.get('entity'), row) for row in views.get('reflections') or ()
+             if isinstance(row, dict) and is_permanently_suppressed(row)]
+    # Shards this import adds; what was cold before is known only by its stub.
+    for view, kind in COLD_VIEWS.items():
+        for shard in (views.get(view) or {}).values():
+            rows += [(kind, row.get('entity_key' if kind == 'persona' else 'entity'), row)
+                     for row in shard if isinstance(row, dict)]
+    texts.update(((kind, subject, _entry_id(subject, row)), row.get('text')) for kind, subject, row in rows)
+    return texts
+
+
 def _count_by_kind(keys):
     counts = {kind: 0 for kind in _ACTIVE_GUARD_KINDS}
     for kind, _subject, _eid in keys:
@@ -962,6 +982,9 @@ def summarize_sync_removals(
     }
     unexplained_removed_keys = remaining - retired_keys
     baseline_unexplained = unexplained_removed_keys & baseline_keys
+    # An explained move may still replace the wording, so the text decides, not the key.
+    retained = _retained_inactive_texts(views)
+    lost_keys = {key for key in removed_keys if (key, before[key]) not in retained}
 
     return {
         'baseline_total': len(baseline_keys),
@@ -969,8 +992,8 @@ def summarize_sync_removals(
         'baseline_by_kind': _count_by_kind(baseline_keys),
         'baseline_kept_by_kind': _count_by_kind(baseline_keys & after_keys),
         'baseline_unexplained_by_kind': _count_by_kind(baseline_unexplained),
-        'lost_total': len(remaining),
-        'lost_texts': sorted({before[key] for key in remaining}),
+        'lost_total': len(lost_keys),
+        'lost_texts': sorted({before[key] for key in lost_keys}),
         'before_total': len(before_keys),
         'after_total': len(after_keys),
         'removed_total': len(removed_keys),
@@ -2908,6 +2931,15 @@ class DesktopLongTermAdapter:
         return {'revision': incoming['revision'], 'completedAt': incoming.get('completedAt'),
                 'choice': wipe_decision(waiting)}
 
+    def wipe_answer_changed(self, payload, choice):
+        """Whether the inbox still holds this version but with another answer. Call under the writer lock."""
+        try:
+            waiting = self._read_incoming(payload['binding']['character_uid'])
+        except OSError as error:
+            raise ValueError('long_term_memory_save_failed') from error
+        return bool(waiting and waiting.get('binding') == payload['binding'] and waiting.get('head') == payload['head']
+                    and wipe_decision(waiting) != choice)
+
     def decide_wipe(self, binding, revision, completed_at, choice):
         """Store the user's answer inside the exact inbox it is about, so a replay after a crash reads it too.
 
@@ -2922,6 +2954,9 @@ class DesktopLongTermAdapter:
             return False
         incoming = waiting.get('head') or {}
         if (incoming.get('revision'), incoming.get('completedAt')) != (revision, completed_at):
+            return False
+        if self.base_revision(binding, tuple(waiting.get('epoch') or ())) >= revision:
+            # Already applied and only waiting to be cleared: too late to answer.
             return False
         waiting['wipeDecision'] = {
             'choice': choice, 'ownerId': binding['owner_id'], 'characterSyncId': binding['character_uid'],

@@ -280,32 +280,29 @@ def _prune_old_snapshots_sync(
     *,
     auto_max_keep: int = MEMORY_BROWSER_AUTO_SNAPSHOT_MAX_KEEP,
     protect: Iterable[str] = (),
+    bucket: str,
 ) -> None:
-    """Roll out the oldest snapshots of every bucket on its own.
+    """Roll out the oldest snapshots of the bucket that just grew, and of no other.
 
     A directory without readable metadata is a leftover of an interrupted
     write, not a backup: it takes no quota slot from the real ones.
     """
     protected = set(protect)
-    limits = {"manual": max_keep, "auto": auto_max_keep, "sync": MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP}
-    buckets: dict[str, list[tuple[str, Path]]] = {name: [] for name in limits}
+    limit = {"manual": max_keep, "auto": auto_max_keep, "sync": MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP}[bucket]
+    if limit <= 0:
+        return
+    entries: list[tuple[str, Path]] = []
     for child, meta in _read_metas(root):
-        if not meta:
+        if meta and _snapshot_bucket(meta.get("reason")) == bucket:
+            entries.append((str(meta.get("created_at") or "") or child.name, child))
+    entries.sort(key=lambda pair: pair[0], reverse=True)
+    for _, stale_dir in entries[limit:]:
+        if stale_dir.name in protected:
             continue
-        created_at = str(meta.get("created_at") or "")
-        buckets[_snapshot_bucket(meta.get("reason"))].append((created_at or child.name, child))
-    for name, entries in buckets.items():
-        limit = limits[name]
-        if limit <= 0:
-            continue
-        entries.sort(key=lambda pair: pair[0], reverse=True)
-        for _, stale_dir in entries[limit:]:
-            if stale_dir.name in protected:
-                continue
-            try:
-                shutil.rmtree(stale_dir, ignore_errors=True)
-            except Exception as exc:
-                logger.debug("[MemorySnapshots] failed to prune %s: %s", stale_dir, exc)
+        try:
+            shutil.rmtree(stale_dir, ignore_errors=True)
+        except Exception as exc:
+            logger.debug("[MemorySnapshots] failed to prune %s: %s", stale_dir, exc)
 
 
 def list_snapshots(
@@ -512,7 +509,8 @@ def create_snapshot_sync(
         # Callers retry on their own; a failed attempt must leave nothing behind.
         shutil.rmtree(snap_dir, ignore_errors=True)
         raise
-    _prune_old_snapshots_sync(root, max_keep=max_keep, auto_max_keep=auto_max_keep, protect=protect)
+    _prune_old_snapshots_sync(root, max_keep=max_keep, auto_max_keep=auto_max_keep, protect=protect,
+                              bucket=_snapshot_bucket(clean_reason))
     return meta
 
 
