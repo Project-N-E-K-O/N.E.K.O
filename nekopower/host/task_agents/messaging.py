@@ -2473,8 +2473,11 @@ class MessagingMixin:
         Raises ``LookupError`` for a session not on record, and
         ``ValueError`` with a code: ``session_busy`` while a commission is
         under way in it, ``not_taking_work`` for one that takes no work.
-        ``still_wanted`` is asked before it is filed and again before it
-        is started (``submit``): False leaves it unfiled, or stops it.
+        ``still_wanted`` is asked before it is filed and again up to where
+        it is given its work (``submit``): False leaves it unfiled, or stops
+        it, and it is ``not_taking_work`` then too. So is one the host shuts
+        down on before that: what the user said reached no task agent, and
+        may be said again.
         ``room_to_work`` is the disk gate every work that comes in passes
         (``submit``), as her own does.
 
@@ -2499,11 +2502,20 @@ class MessagingMixin:
         """``commission_in_session``, as the task it is done in."""
         async with self.families.placing:
             commission = await self._file_in_session(session_id, text, still_wanted)
+        # What its start came to, where it got as far as one: whether it was called off (not wanted
+        # any more, or the host shutting down) before a task agent was given the work.
+        called_off: bool | None = None
+
+        async def on_launch_result(_sent: bool, retryable: bool) -> None:
+            nonlocal called_off
+            called_off = retryable
+
         try:
             # Asked again when it is started, from the queue as well: what is no longer wanted by then
             # (NekoPower switched off meanwhile) is not begun.
             handed = await self.submit(
-                commission, still_wanted=still_wanted, queued_still_wanted=still_wanted, room_to_work=room_to_work
+                commission, still_wanted=still_wanted, queued_still_wanted=still_wanted, room_to_work=room_to_work,
+                on_launch_result=on_launch_result,
             )
         except (Exception, asyncio.CancelledError):
             # Not left waiting for its turn with nothing to start it (the session would be busy for good):
@@ -2519,11 +2531,14 @@ class MessagingMixin:
                 self._discard_unplaced(commission.id)
             raise
         if not handed:
+            if called_off is None:
+                # It did not get as far as a start.
+                called_off = self._closed or (still_wanted is not None and not still_wanted())
             stands = await self._ledger.get(commission.id)
-            if stands is not None and (stands.status == "queued" or (self._closed and stands.started_at is None)):
-                # Nothing took it (the host is shutting down; one it shut down on as it was handed over is
-                # down as failed for that already): not left on record as taken. (One that was taken up and
-                # failed as it began was taken: said again, it would be done twice over.)
+            if stands is not None and (called_off or stands.status == "queued"):
+                # No task agent was given it: not left on record as taken. (Most are down as stopped, or as
+                # failed for the shutdown, already. One that was given its work, or whose start failed by
+                # itself, was taken: said again, it would be done twice over, or fail twice.)
                 await self._ledger.transition(commission.id, "cancelled", reason=_NOT_HANDED_OVER, only_from=("queued",))
                 raise ValueError("not_taking_work")
         return commission.id

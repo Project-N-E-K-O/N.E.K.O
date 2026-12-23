@@ -1101,8 +1101,8 @@ class NekoPowerHost:
         under way in it (the user says more to that one instead),
         ``not_taking_work`` for one that takes none (put away, or no more),
         ``switched_off`` while NekoPower or its task agents are switched off
-        (nothing is filed; switched off as it is handed over or set up, what
-        was filed is down as stopped before it began, the ledger's rows being
+        (nothing is filed; switched off before a task agent was given the
+        work, what was filed is down as stopped, the ledger's rows being
         kept), ``too_long`` for more than a task agent is given
         whole (``AGENCY_COMMISSION_TEXT_MAX_TOKENS``; nothing is filed), and
         ``no_room`` where a disk it is to work on is too full (it is on
@@ -1131,11 +1131,6 @@ class NekoPowerHost:
             raise
         if short_of_room:
             raise ValueError("no_room")
-        if not self._agency_takes_work():
-            # Switched off as it was being started: put down as stopped before it began, and so said.
-            stands = await self.ledger.get(commission_id)
-            if stands is not None and stands.status == "cancelled" and stands.started_at is None:
-                raise ValueError("switched_off")
         return commission_id
 
     async def team_tasks(self, session_id: str, known_revision: str | None = None) -> dict[str, Any] | None:
