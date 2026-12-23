@@ -306,6 +306,141 @@ def test_a_started_task_agent_is_on_the_call_that_started_it_and_makes_it_newer(
     assert tool["rev"] == 900 and made.outlines[0]["rev"] == 900
 
 
+def test_those_a_team_call_starts_are_all_on_it_and_none_on_a_call_that_starts_none():
+    sent = ("tool_start", {"tool_call_id": "m", "tool_name": "send_message", "args": {"to": "site", "message": "hi"}})
+    sent_end = ("tool_end", {"tool_call_id": "m", "tool_name": "send_message", "is_error": False, "text": "Queued."})
+    team = ("tool_start", {"tool_call_id": "t", "tool_name": "start_team", "args": {"parts": []}})
+    for said_by in ({"tool_call_id": "t"}, {}):
+        # Said which call started each, and (rows from before that was said) not.
+        rows = _rows(
+            ("turn_start", {}), sent, sent_end, team,
+            ("subagent_started", {"name": "A", "commission_id": "k1", **said_by}),
+            ("subagent_started", {"name": "B", "commission_id": "k2", **said_by}),
+        )
+        message, started = _by_type(normalize(_facts(), rows), "tool")
+        assert "child" not in message
+        assert started["child"]["name"] == "A" and [each["name"] for each in started["children"]] == ["A", "B"]
+    # Not said which: none on a call that starts none though it is still at work, nor on one that
+    # could have started one and is over.
+    rows = _rows(
+        ("turn_start", {}),
+        sent,
+        ("tool_start", {"tool_call_id": "f", "tool_name": "subagent", "args": {"description": "count"}}),
+        ("tool_end", {"tool_call_id": "f", "tool_name": "subagent", "is_error": True, "text": "no room"}),
+        team,
+        ("subagent_started", {"name": "A", "commission_id": "k1"}),
+    )
+    message, failed, started = _by_type(normalize(_facts(), rows), "tool")
+    assert "child" not in message and "child" not in failed and started["child"]["name"] == "A"
+
+
+def test_a_task_agent_said_to_be_started_by_a_call_not_written_yet_is_on_that_call_once_it_is():
+    rows = _rows(
+        ("turn_start", {}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "subagent", "args": {"description": "count the boxes"}}),
+        # Its row is written as the call is made; the call, as its runtime puts it out, a moment later.
+        ("subagent_started", {"name": "Weigher", "commission_id": "k2", "tool_call_id": "b"}),
+        ("tool_start", {"tool_call_id": "b", "tool_name": "subagent", "args": {"description": "weigh the boxes"}}),
+        ("subagent_started", {"name": "Counter", "commission_id": "k1", "tool_call_id": "a"}),
+    )
+    first, second = _by_type(normalize(_facts(), rows), "tool")
+    assert (first["child"]["name"], second["child"]["name"]) == ("Counter", "Weigher")
+    assert "children" not in first
+
+
+def test_task_agents_said_to_be_started_by_calls_of_ids_never_written_are_on_those_at_work_then_in_order():
+    # As dsh names its calls to the host (by the number of the request), and as rows from before that was said.
+    for counter, weigher in (({"tool_call_id": "7"}, {"tool_call_id": "8"}), ({}, {})):
+        rows = _rows(
+            ("turn_start", {}),
+            ("tool_start", {"tool_call_id": "toolu_x", "tool_name": "subagent", "args": {"description": "count"}}),
+            ("tool_start", {"tool_call_id": "toolu_y", "tool_name": "subagent", "args": {"description": "weigh"}}),
+            ("subagent_started", {"name": "Counter", "commission_id": "k1", **counter}),
+            ("subagent_started", {"name": "Weigher", "commission_id": "k2", **weigher}),
+            ("tool_end", {"tool_call_id": "toolu_x", "tool_name": "subagent", "is_error": False, "text": "done"}),
+        )
+        first, second = _by_type(normalize(_facts(), rows), "tool")
+        assert (first["child"]["name"], second["child"]["name"]) == ("Counter", "Weigher")
+
+
+def test_what_the_user_redirected_it_with_begins_the_turn_after_the_one_it_ended():
+    redirected = (
+        ("turn_start", {}),
+        ("opened", {}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {"command": "ls"}}),
+        ("redirected", {"text": "do it otherwise", "spare_background_jobs": True}),
+        ("ended", {"reason": "aborted", "redirected": True}),
+    )
+    made = normalize(_facts(), _rows(*redirected, ("turn_start", {}), ("reply_start", {}), ("text", {"text": "On it."})))
+    first, second = _by_type(made, "turn")
+    assert first["end"] == "stopped"
+    said = [entry for entry in _by_type(made, "brief") if entry["text"] == "do it otherwise"]
+    assert len(said) == 1 and (said[0]["from"], said[0]["human"]) == ("user", True)
+    assert said[0]["turn"] == second["id"] and said[0]["cursor"] == second["cursor"]
+    assert [entry["type"] for entry in made.entries if entry["turn"] == second["id"]] == ["turn", "brief", "reply"]
+    # Redirected to, a run that ended before it got to work is a turn with those words all the same.
+    stopped = normalize(_facts(), _rows(*redirected, ("ended", {"reason": "aborted"})))
+    turns = _by_type(stopped, "turn")
+    assert len(turns) == 2 and turns[1]["end"] == "stopped"
+    assert [entry["text"] for entry in _by_type(stopped, "brief") if entry["turn"] == turns[1]["id"]] == ["do it otherwise"]
+    # Said while no run was at work: what the next one is started with.
+    idle = normalize(
+        _facts(),
+        _rows(("turn_start", {}), ("ended", {"reason": "completed"}), ("redirected", {"text": "and the kitchen"}), ("turn_start", {})),
+    )
+    turns = _by_type(idle, "turn")
+    assert [(entry["text"], entry["turn"]) for entry in _by_type(idle, "brief")] == [("and the kitchen", turns[1]["id"])]
+
+
+def test_taken_up_again_after_the_user_answered_and_failing_to_start_is_a_turn_of_its_own():
+    rows = _rows(
+        ("turn_start", {}),
+        ("opened", {}),
+        ("report", {"status": "waiting", "summary": "Which list?"}),
+        ("status", {"from": "working", "to": "waiting_user"}),
+        ("asked", {"question_id": "q1", "kind": "report", "summary": "Which list?"}),
+        ("ended", {"reason": "completed"}),
+        ("status", {"from": "waiting_user", "to": "working"}),
+        ("answered", {"text": "the blue one"}),
+        ("status", {"from": "working", "to": "failed", "reason": "could not be started"}),
+    )
+    made = normalize(_facts(status="failed"), rows)
+    first, second = _by_type(made, "turn")
+    # The run that was over stays as it ended; the start after the answer is what failed.
+    assert first["end"] == "done" and "reason" not in first
+    assert (second["end"], second["reason"]) == ("failed", "could not be started")
+    assert _by_type(made, "ask")[0]["answer"] == "the blue one"
+
+
+def test_what_it_was_given_comes_before_a_question_asked_at_its_first_step():
+    rows = _rows(
+        ("turn_start", {}),
+        ("status", {"from": "queued", "to": "working"}),
+        # Written as it is asked, before what the run was given is noted.
+        ("asked", {"question_id": "q1", "kind": "questions", "summary": "Which list?"}),
+        ("opened", {}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "ask_user_question", "args": {}}),
+    )
+    made = normalize(_facts(), rows)
+    assert [entry["type"] for entry in made.entries] == ["turn", "brief", "ask", "tool"]
+    assert made.outlines[0]["first"] == made.entries[0]["cursor"]
+
+
+def test_what_a_copy_was_answered_is_on_its_question_and_not_said_again():
+    rows = _rows(
+        ("turn_start", {}),
+        ("asked", {"question_id": "q1", "kind": "questions", "summary": "Which colour?"}),
+        ("status", {"from": "working", "to": "waiting_user"}),
+        ("tool_answered", {"question_kind": "questions", "choice": "", "text": "Blue"}),
+        ("status", {"from": "waiting_user", "to": "working"}),
+        # Put on record to go back with the commission it is a copy for.
+        ("answered", {"text": "b1", "asked_by_tool": True, "said": "Blue"}),
+    )
+    made = normalize(_facts(), rows)
+    assert [(ask["state"], ask["answer"]) for ask in _by_type(made, "ask")] == [("answered", "Blue")]
+    assert [entry["text"] for entry in _by_type(made, "brief")] == []
+
+
 def test_a_runtime_of_another_kind_is_heard_out_by_what_it_says():
     rows = _rows(
         ("turn_start", {}),

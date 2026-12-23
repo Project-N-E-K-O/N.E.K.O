@@ -576,8 +576,9 @@ class RuntimeEventsMixin:
         if kind in _ENDS_A_THOUGHT and kind != "thinking":
             # The session puts out something else: the thought it was having is over.
             await self._end_thought(session)
-        if working and session.turn_id is None:
+        if working and session.turn_id is None and not event.get("ephemeral"):
             # The first sign of a run at work: a turn of the journal begins (before its opening is noted).
+            # Not what a side question used (``ask_ephemeral``): that is no run of its work.
             begun = await self._journal_row(session, "turn_start", {})
             if begun is not None:
                 session.turn_id = f"{session.commission_id}/{begun}"

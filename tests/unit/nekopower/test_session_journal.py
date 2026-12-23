@@ -710,6 +710,8 @@ async def test_what_passes_to_a_member_on_a_merge_is_new_there_read_and_pushed(h
     while not listener.queue.empty():
         told.append(listener.queue.get_nowait())
     assert any(note.event == "item" and note.data["entry"]["commission"] == waiting.id for note in told)
+    # The one merged is in no list any more: a page is told to drop it.
+    assert any(gone.id in note.data.get("gone", ()) for note in told if note.event == "sessions")
 
 
 async def test_what_the_user_writes_to_a_session_is_given_to_it_once_and_whole_and_nothing_of_the_main_dialogue(hosts, tmp_path, monkeypatch):
@@ -797,6 +799,32 @@ async def test_a_thought_cut_short_by_a_request_tried_again_is_not_run_on_into_t
     await wait_status(host, await host.commission_in_session(sid, "sort the list"), "done")
     entries = (await host.journal.page(sid, before=None, limit=50))["entries"]
     assert [entry["text"] for entry in entries if entry["type"] == "thinking"] == ["FIRST attempt half", "SECOND attempt whole."]
+
+
+async def test_a_side_question_asked_while_it_waits_for_the_user_is_no_turn_of_its_work(hosts, tmp_path):
+    llm = ScriptedLLM([_report("waiting", "Which list?"), [say("Waiting on you."), finish("stop")]])
+    host = _builtin(hosts, tmp_path, llm)
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    cid = await host.commission_in_session(sid, "sort the list")
+    await wait_status(host, cid, "waiting_user")
+
+    async def turns() -> list[Any]:
+        entries = (await host.journal.page(sid, before=None, limit=50))["entries"]
+        return [(entry["end"], entry["id"]) for entry in entries if entry["type"] == "turn"]
+
+    # Its run is over: it waits for the user with no run at work.
+    for _ in range(200):
+        before = await turns()
+        if before and before[-1][0] == "done":
+            break
+        await asyncio.sleep(0.02)
+    assert [end for end, _id in before] == ["done"]
+    answered = await host.task_agents.ask_ephemeral(cid, "what are you doing?")
+    assert "Waiting on you." in json.dumps(answered)
+    await host.task_agents.settle()
+    # What it used is counted; no run of its work began.
+    assert any(event.payload.get("ephemeral") for event in await host.ledger.events(cid) if event.type == "usage")
+    assert await turns() == before
 
 
 async def test_pieces_of_text_said_while_written_rows_wait_to_be_worked_out_wait_behind_one_of_those_at_most(hosts, tmp_path):
@@ -966,8 +994,14 @@ async def test_what_the_user_picked_for_a_copys_question_is_shown_as_the_options
     manager = host.task_agents
     questions = [{"id": "a", "question": "Which?", "options": [{"label": "Blue", "value": "b1"}, {"label": "Red", "value": "r1"}]}]
 
-    async def answered(*args: Any, **kwargs: Any) -> dict[str, Any]:
-        return {"text": "", "selected": {"0": ["b1"]}}
+    async def answered(commission_id: str, question: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        # What the host writes as it asks and is answered (``_ask``): the question, and its answer.
+        answer = {"text": "", "selected": {"0": ["b1"]}}
+        await host.ledger.append_event(commission_id, "asked", {"question_id": "q1", "kind": "questions", "summary": "Which?"})
+        await host.ledger.append_event(commission_id, "status", {"from": "working", "to": "waiting_user"})
+        await manager._note_tool_answer(commission_id, question, answer)
+        await host.ledger.append_event(commission_id, "status", {"from": "waiting_user", "to": "working"})
+        return answer
 
     monkeypatch.setattr(manager, "_at_work_in", lambda session_id: session_id)
     monkeypatch.setattr(manager, "_ask", answered)
@@ -981,8 +1015,10 @@ async def test_what_the_user_picked_for_a_copys_question_is_shown_as_the_options
     (row,) = [event.payload for event in await host.ledger.events(copy.id) if event.type == "answered"]
     # What goes back is as it was; what the journal shows is the option as it reads.
     assert (row["text"], row["said"]) == ("b1", "Blue")
-    briefs = [entry["text"] for entry in (await host.journal.page(sid, before=None, limit=50))["entries"] if entry["type"] == "brief"]
-    assert "Blue" in briefs and "b1" not in briefs
+    entries = (await host.journal.page(sid, before=None, limit=50))["entries"]
+    # Answered once, on its question: nothing the user said besides.
+    assert [entry["answer"] for entry in entries if entry["type"] == "ask"] == ["Blue"]
+    assert not {"Blue", "b1"} & {entry["text"] for entry in entries if entry["type"] == "brief"}
 
 
 async def test_the_agency_hands_no_work_to_a_messengers_conversation(hosts, tmp_path):

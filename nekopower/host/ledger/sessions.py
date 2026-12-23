@@ -2301,7 +2301,8 @@ class SessionsMixin:
                     conn, stays.id, "merged", {"from": gone.id, "to": stays.id, "name": gone.name, "by": by}
                 )
             self._session_changed(conn, stays.id, "merged")
-            self._session_changed(conn, gone.id, "merged")
+            # The one merged is in no list any more: a page drops it (as one dismissed).
+            self._session_changed(conn, gone.id, "merged", "gone")
             now = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (stays.id,)).fetchone())
             was = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (gone.id,)).fetchone())
             return now, was, passed

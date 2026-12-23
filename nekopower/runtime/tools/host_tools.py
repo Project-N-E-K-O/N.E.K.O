@@ -586,7 +586,8 @@ def build_host_tools(
                         "brief": str(part["brief"]),
                     }
                 )
-            payload = {"parts": wanted, "inspect": args.get("inspect") is True}
+            # The call that starts them: what is put on record of each goes with that call.
+            payload = {"parts": wanted, "inspect": args.get("inspect") is True, "tool_call_id": call.id}
             if ctx.tasks is not None and not ctx.tasks.shared:
                 # Require any deferred private-board clear or epoch reconciliation to finish
                 # before spawning teammates, then promote the board to shared mode BEFORE the

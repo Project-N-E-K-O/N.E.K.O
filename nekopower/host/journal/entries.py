@@ -88,6 +88,9 @@ _ENDED = frozenset({"done", "failed", "cancelled", "blocked"})
 _OUTPUT_KEPT_MAX = 4 * 1024 * 1024
 # Calls an entry of their own tells of already: a report, and a lesson noted.
 _TOLD_OTHERWISE = frozenset({"report", "note_lesson"})
+# Calls that start a task agent (a row of which, ``subagent_started``, says so); of them, the one that starts several.
+_STARTS_ONE = frozenset({"subagent", "start_team", "ask_session", "session_ask"})
+_STARTS_SEVERAL = frozenset({"start_team"})
 _DENIED_MARKS = ("permission denied",)
 
 
@@ -225,6 +228,14 @@ class _Builder:
         # Taken up again after it ended, with no turn since: ending again before it gets to work is
         # a turn of its own.
         self.reopened = False
+        # What the user redirected it with while a run was at work: that run ends for it, and the
+        # words begin the one after.
+        self.redirects: list[Row] = []
+        # A task agent started by a call not written yet, by that call's id (the host writes that it
+        # started one as the call is made, the call is written as its runtime puts it out): with the
+        # calls that could have started it when it was, should no call of that id come (a runtime
+        # that names its calls to the host otherwise than in what it puts out).
+        self.unclaimed: dict[str, list[tuple[Row, Mapping[str, Any], list[dict[str, Any]]]]] = {}
 
     # -- making entries --------------------------------------------------
 
@@ -242,13 +253,14 @@ class _Builder:
         self.entries.append(entry)
         return entry
 
-    def _brief(self, row: Row, who: str, human: bool, text: str, *, name: str = "") -> None:
+    def _brief(self, row: Row, who: str, human: bool, text: str, *, name: str = "") -> dict[str, Any]:
         values: dict[str, Any] = {"from": who, "human": human, "text": text}
         if name:
             values["name"] = name
         entry = self._entry("brief", row, **values)
         if self.turn is None:
             self.waiting.append(entry)
+        return entry
 
     def _open_turn(self, row: Row) -> dict[str, Any]:
         if self.turn is not None:
@@ -275,6 +287,12 @@ class _Builder:
         self.reply = None
         self.unstarted = None
         self.reopened = False
+        redirects, self.redirects = self.redirects, []
+        for said in redirects:
+            # What it was redirected with begins this turn (said while the one before was at work).
+            entry = self._brief(said, "user", True, str(said.payload.get("text") or ""))
+            entry["cursor"] = turn["cursor"]
+            _bump(entry, row.rowid)
         return turn
 
     def _close_turn(self, row: Row, end: str, reason: str | None, code: str | None = None) -> None:
@@ -369,11 +387,23 @@ class _Builder:
             return
         self.briefed = True
         who, human = _FROM_SOURCE.get(self.facts.source, ("host", False))
-        self._brief(row, who, human, self.facts.given, name=self.facts.filed_by)
+        entry = self._brief(row, who, human, self.facts.given, name=self.facts.filed_by)
+        if self.turn is not None:
+            # What it was given begins the turn it is given in, also where the host wrote something
+            # of that turn before it (a question asked at its first step is written as it is asked).
+            entry["cursor"] = self.turn["cursor"]
 
     def _on_told(self, row: Row, payload: Mapping[str, Any]) -> None:
         human = payload.get("human") is not False
         self._brief(row, "user" if human else "host", human, str(payload.get("text") or ""))
+
+    def _on_redirected(self, row: Row, payload: Mapping[str, Any]) -> None:
+        if self.turn is None:
+            # Said while no run was at work: given as anything said to it then is.
+            self._brief(row, "user", True, str(payload.get("text") or ""))
+            return
+        # The run at work ends for it: what was said begins the run after (``_open_turn``).
+        self.redirects.append(row)
 
     def _answered_one(self) -> dict[str, Any] | None:
         """The question an answer that comes now is the answer to: the one asked, or the one just left."""
@@ -390,6 +420,10 @@ class _Builder:
             ask["state"] = "answered"
             ask["answer"] = said
             _bump(ask, row.rowid)
+            return
+        if payload.get("asked_by_tool") is True:
+            # What a copy was answered, put on record to go back with the commission: the question
+            # it answers says so already (``tool_answered``); nothing the user said besides.
             return
         self._brief(row, "user", True, said)
 
@@ -442,7 +476,10 @@ class _Builder:
             self.ending = None
             # Taken up again: what is written of it from here on is of another start.
             self.unstarted = None
-            if payload.get("from") in _ENDED:
+            if payload.get("from") in _ENDED or (
+                payload.get("from") == "waiting_user" and self.turn is None and self.last_turn is not None
+            ):
+                # (Also after it waited for the user with its run over: a start of its own.)
                 self.reopened = True
             return
         reason = str(payload.get("reason") or "") if became in ("failed", "blocked") else None
@@ -471,9 +508,11 @@ class _Builder:
     def _on_ended(self, row: Row, payload: Mapping[str, Any]) -> None:
         reason = str(payload.get("reason") or "")
         if self.turn is None:
-            if reason != "error" or not (self.waiting or self.last_turn is None):
+            redirected_to = bool(self.redirects) and payload.get("redirected") is not True
+            if not redirected_to and (reason != "error" or not (self.waiting or self.last_turn is None)):
                 return
-            # A run that failed before it showed itself at work: a turn all the same.
+            # A run that failed before it showed itself at work, or one redirected to that ended so:
+            # a turn all the same (what it was redirected with is in it).
             self._open_turn(row)
         end = _END_OF_RUN.get(reason, "closed")
         said = str(payload.get("error") or "") if end == "failed" else None
@@ -574,6 +613,10 @@ class _Builder:
             # A call's id may be given again: what was left out of an earlier one's whole is not of this one.
             self.broken.discard(call_id)
             self.output.pop(call_id, None)
+            for started, said, _could in self.unclaimed.pop(call_id, ()):
+                # What it started, written before it was (``_on_subagent_started``).
+                if self._takes_child(entry):
+                    self._give_child(entry, started, said)
 
     def _on_tool_update(self, row: Row, payload: Mapping[str, Any]) -> None:
         call = self.calls.get(str(payload.get("tool_call_id") or ""))
@@ -622,30 +665,44 @@ class _Builder:
         self.output.pop(call["call_id"], None)
         _bump(call, row.rowid)
 
+    @staticmethod
+    def _takes_child(entry: dict[str, Any]) -> bool:
+        """Whether a call may be the one that started a task agent: one that starts one, and has none yet."""
+        return entry["type"] == "tool" and entry["tool"] in _STARTS_ONE and (
+            "child" not in entry or entry["tool"] in _STARTS_SEVERAL
+        )
+
+    def _could_start(self) -> list[dict[str, Any]]:
+        """The calls at work now that may have started a task agent, the earliest first."""
+        return [entry for entry in self.entries if entry["type"] == "tool" and entry["state"] == "running" and self._takes_child(entry)]
+
     def _on_subagent_started(self, row: Row, payload: Mapping[str, Any]) -> None:
-        child = self.children.get(str(payload.get("commission_id") or ""))
-        holder = self.calls.get(str(payload.get("tool_call_id") or ""))
-        if holder is None or holder["tool_kind"] != "agent" or "child" in holder:
-            # Not said which call started it (one call that starts several, or a row from before
-            # that was said): the latest call that starts one and has none yet.
-            holder = next(
-                (
-                    entry
-                    for entry in reversed(self.entries)
-                    if entry["type"] == "tool" and entry["tool_kind"] == "agent" and "child" not in entry
-                ),
-                None,
-            )
-        if holder is None:
+        call_id = str(payload.get("tool_call_id") or "")
+        holder = self.calls.get(call_id) if call_id else None
+        if holder is not None and self._takes_child(holder):
+            self._give_child(holder, row, payload)
             return
+        if call_id and holder is None:
+            # Its call is written a moment later, or never by that id: taken up then (``_on_tool_start``),
+            # or else by what could have started it now (``finish``).
+            self.unclaimed.setdefault(call_id, []).append((row, payload, self._could_start()))
+            return
+        # Not said which call started it (a row from before that was said): the earliest call at
+        # work that may have (calls side by side start theirs in the order they were made).
+        holder = next(iter(self._could_start()), None)
+        if holder is not None:
+            self._give_child(holder, row, payload)
+
+    def _give_child(self, holder: dict[str, Any], row: Row, payload: Mapping[str, Any]) -> None:
+        child = self.children.get(str(payload.get("commission_id") or ""))
         name = str(payload.get("name") or (child.name if child is not None else ""))
         if child is None:
-            holder["child"] = {
+            shown = {
                 "session_id": "", "name": name, "preset": "", "avatar": "",
                 "runtime": str(payload.get("runtime") or "builtin"), "state": "working",
             }
         else:
-            holder["child"] = {
+            shown = {
                 "session_id": child.session_id,
                 "name": child.name or name,
                 "preset": child.preset,
@@ -654,6 +711,10 @@ class _Builder:
                 "state": _CHILD_STATE.get(child.status, "working"),
             }
             _bump(holder, child.rev)
+        holder.setdefault("child", shown)
+        if holder["tool"] in _STARTS_SEVERAL:
+            # A call that starts several: every one of them, the first first (``child`` is the first).
+            holder.setdefault("children", []).append(shown)
         _bump(holder, row.rowid)
 
     def _on_report(self, row: Row, payload: Mapping[str, Any]) -> None:
@@ -704,6 +765,15 @@ class _Builder:
     # -- the end ---------------------------------------------------------
 
     def finish(self) -> Normalized:
+        left = sorted((item for items in self.unclaimed.values() for item in items), key=lambda item: item[0].rowid)
+        self.unclaimed.clear()
+        for started, said, could in left:
+            # No call of the id it was said to be started by (dsh names a call to the host by the
+            # number of its request, not as it puts the call out): of those at work when it was
+            # started, the earliest that has none yet.
+            holder = next((entry for entry in could if self._takes_child(entry)), None)
+            if holder is not None:
+                self._give_child(holder, started, said)
         if self.turn is not None and self.ending is not None:
             # Its run never said it ended (the host went away): it ended as the commission did.
             self._close_turn(*self.ending)
