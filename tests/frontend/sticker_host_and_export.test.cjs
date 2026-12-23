@@ -227,12 +227,10 @@ test('emote_maker exposes one-click save-to-stickers button targeting /api/stick
   assert.match(js, /interpolate\(t\('emoteMaker\.saveToStickersSuccessNamed'\),\s*\{\s*label\s*\}\)/);
 });
 
-test('standalone emote maker refreshes the token once without losing the exported file', async () => {
-  const uploads = [];
-  let configReads = 0;
+function loadStandaloneEmoteMaker(fetch) {
   const window = {};
   const source = readRepo('static/js/emote_maker.js');
-  vm.runInNewContext(source.replace(/\}\)\(\);\s*$/, 'window.postSticker = postSticker; })();'), {
+  vm.runInNewContext(source.replace(/\}\)\(\);\s*$/, 'window.postSticker = postSticker; window.translate = t; })();'), {
     window,
     document: {
       querySelector: () => null,
@@ -240,17 +238,35 @@ test('standalone emote maker refreshes the token once without losing the exporte
       body: { appendChild() {} },
     },
     AbortSignal,
-    async fetch(url, init) {
-      if (url === '/api/config/page_config') {
-        assert.equal(init.cache, 'no-store');
-        return Response.json({ autostart_csrf_token: ++configReads === 1 ? 'old' : 'new' });
-      }
-      assert.equal(url, '/api/stickers');
-      uploads.push(init);
-      return uploads.length === 1
-        ? Response.json({ error_code: 'csrf_validation_failed' }, { status: 403 })
-        : Response.json({ ok: true, item: { label: 'cat' } }, { status: 201 });
-    },
+    fetch,
+  });
+  return window;
+}
+
+test('standalone emote maker falls back to readable sticker notices until translations load', () => {
+  const window = loadStandaloneEmoteMaker();
+  const { chat } = JSON.parse(readRepo('static/locales/zh-CN.json'));
+  for (const key of ['stickerErrVerification', 'stickerAddedWithoutVision']) {
+    window.t = name => name;
+    assert.equal(window.translate(`chat.${key}`), chat[key]);
+    window.t = () => 'translated';
+    assert.equal(window.translate(`chat.${key}`), 'translated');
+  }
+});
+
+test('standalone emote maker refreshes the token once without losing the exported file', async () => {
+  const uploads = [];
+  let configReads = 0;
+  const window = loadStandaloneEmoteMaker(async (url, init) => {
+    if (url === '/api/config/page_config') {
+      assert.equal(init.cache, 'no-store');
+      return Response.json({ autostart_csrf_token: ++configReads === 1 ? 'old' : 'new' });
+    }
+    assert.equal(url, '/api/stickers');
+    uploads.push(init);
+    return uploads.length === 1
+      ? Response.json({ error_code: 'csrf_validation_failed' }, { status: 403 })
+      : Response.json({ ok: true, item: { label: 'cat' } }, { status: 201 });
   });
   const form = new FormData();
   form.append('file', new Blob(['gif'], { type: 'image/gif' }), 'cat.gif');

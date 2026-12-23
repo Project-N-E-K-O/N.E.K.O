@@ -431,6 +431,8 @@
         'emoteMaker.partSettings': '模板设置',
         'emoteMaker.transparentBackground': '透明背景',
         'emoteMaker.exportSuccess': 'PNG 已导出',
+        'chat.stickerErrVerification': '请求验证失败，请刷新页面后重试。',
+        'chat.stickerAddedWithoutVision': '表情已保存，自动识图未完成。可在表情管理中补充含义。',
         'emoteMaker.reset': '重置'
     };
 
