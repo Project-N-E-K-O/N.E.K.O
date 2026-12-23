@@ -537,6 +537,27 @@ def test_the_word_that_it_stopped_over_refusals_is_written_in_every_language() -
         assert "{title}" in text and "{turns}" in text
 
 
+async def test_one_that_hands_over_without_a_report_is_put_down_at_the_limit_it_came_to(hosts, tmp_path, monkeypatch) -> None:
+    """Not at one of tokens, which its runtime does not count."""
+    from config import nekopower_settings
+
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0.5)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 0)
+    # Each turn takes longer than that, and ends with some words and no report.
+    home = _fake_kind(tmp_path, monkeypatch, FAKE_ACP_ECHO_SECONDS="2")
+    host = _host(hosts, tmp_path, ScriptedLLM([]))
+    await host.open_session("Lan", "Shop site", runtime="fake")
+    commission_id = (await host.dispatch("fix the header of the shop site", lanlan_name="Lan", lang="en")).commission_id
+    waiting = await wait_status(host, commission_id, "waiting_user", timeout=30)
+    assert waiting.question()["category"] == "work_time_limit"
+    assert await host.answer(commission_id, "no", choice="deny")
+    blocked = await wait_status(host, commission_id, "blocked", timeout=30)
+    # Its last words are what it handed over.
+    assert _prompts(home)[-1] == brain_texts.TASK_AGENT_WORK_WIND_UP and "echo:" in blocked.result_summary
+    assert blocked.status_reason == _WORK_REASON
+    await let_go(host)
+
+
 async def test_an_agent_refused_again_and_again_comes_to_the_limit_of_messages(hosts, tmp_path, monkeypatch) -> None:
     """Where it may go on after any number of them, each word to go on is a message counted: it does not go round for ever."""
     from config import nekopower_settings
