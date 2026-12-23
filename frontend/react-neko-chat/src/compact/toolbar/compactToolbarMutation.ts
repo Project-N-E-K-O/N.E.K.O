@@ -43,6 +43,7 @@ async function resolveMutationCsrfHeaders(forceRefresh: boolean): Promise<Record
 type ToolbarMutationInit = {
   method: 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   onCsrfFailure?: 'retry' | 'refresh-only';
+  beforeSend?: () => void;
   credentials?: RequestCredentials;
   headers?: Record<string, string>;
   body?: string | FormData;
@@ -50,10 +51,11 @@ type ToolbarMutationInit = {
 
 export async function toolbarMutationFetch(
   url: string,
-  { onCsrfFailure = 'retry', ...init }: ToolbarMutationInit,
+  { onCsrfFailure = 'retry', beforeSend, ...init }: ToolbarMutationInit,
 ): Promise<Response> {
   const send = async (forceRefresh: boolean) => {
     const csrfHeaders = await resolveMutationCsrfHeaders(forceRefresh);
+    beforeSend?.();
     return fetch(url, { ...init, headers: { ...init.headers, ...csrfHeaders } });
   };
   const response = await send(false);

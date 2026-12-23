@@ -18,6 +18,7 @@ import {
   clampStickerLabel,
   clampStickerLabelDraft,
   formatStickerErrorMessage,
+  normalizeStickerField,
   resolveStickerDisplayLabel,
   trimStickerText,
   type UserStickerItem,
@@ -29,19 +30,20 @@ import type { CompactStickerNotice } from './useCompactToolbarStickers';
 
 export type CompactStickerPopoverView = 'grid' | 'add' | 'manage';
 
-// Untouched fields follow the catalog. Only keep a snapshot when typing starts.
+// Each keystroke belongs to the catalog value visible at the time of that edit.
 type StickerFieldDraft = { original: string; value: string };
 
-function changeStickerField(current: string, draft: StickerFieldDraft | undefined, value: string) {
-  return value === current ? undefined : { original: draft?.original ?? current, value };
+function changeStickerField(current: string, value: string) {
+  return value === current ? undefined : { original: current, value };
 }
 
-function resolveStickerDraft(current: string, draft?: StickerFieldDraft) {
-  // Preserve spaces while typing. After a refresh, compare the same cleaned text
-  // that PATCH sends so a whitespace-only edit cannot overwrite a newer value.
+function resolveStickerDraft(field: 'label' | 'description', current: string, draft?: StickerFieldDraft) {
   if (!draft || draft.original === current) return draft;
-  const value = trimStickerText(draft.value);
-  return value === trimStickerText(draft.original) || value === trimStickerText(current) ? undefined : draft;
+  const value = normalizeStickerField(field, draft.value);
+  if (value === normalizeStickerField(field, draft.original) || value === normalizeStickerField(field, current)) {
+    return undefined;
+  }
+  return draft;
 }
 
 export type CompactStickerPopoverContentProps = {
@@ -185,8 +187,8 @@ export function CompactStickerPopoverContent({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const editingItem = editingId ? items.find(item => item.id === editingId) : undefined;
-  const editLabel = editingItem && resolveStickerDraft(editingItem.label, editLabelDraft);
-  const editDescription = editingItem && resolveStickerDraft(editingItem.description, editDescriptionDraft);
+  const editLabel = editingItem && resolveStickerDraft('label', editingItem.label, editLabelDraft);
+  const editDescription = editingItem && resolveStickerDraft('description', editingItem.description, editDescriptionDraft);
   const editConflict = (editLabel && editLabel.original !== editingItem?.label)
     || (editDescription && editDescription.original !== editingItem?.description);
 
@@ -345,20 +347,23 @@ export function CompactStickerPopoverContent({
 
   const saveEdit = async (item: UserStickerItem) => {
     const cleanLabel = clampStickerLabel(editLabel?.value ?? item.label, limits.maxLabelChars || STICKER_LABEL_MAX_CHARS);
-    if (!cleanLabel) {
+    const normalizedLabel = normalizeStickerField('label', cleanLabel);
+    if (!normalizedLabel) {
       setEditError(formatStickerErrorMessage('label_empty'));
       return;
     }
     setEditError(null);
     setManageError(null);
     const patch: { label?: string; description?: string } = {};
-    if (editLabel && cleanLabel !== item.label) patch.label = cleanLabel;
+    if (editLabel && normalizedLabel !== normalizeStickerField('label', item.label)) patch.label = cleanLabel;
     if (editDescription) {
       const cleanDesc = clampStickerDescription(
         trimStickerText(editDescription.value),
         limits.maxDescriptionChars || STICKER_DESCRIPTION_MAX_CHARS,
       );
-      if (cleanDesc !== item.description) patch.description = cleanDesc;
+      if (normalizeStickerField('description', cleanDesc) !== normalizeStickerField('description', item.description)) {
+        patch.description = cleanDesc;
+      }
     }
     try {
       if (Object.keys(patch).length) await onEditSticker(item.id, patch);
@@ -739,7 +744,7 @@ export function CompactStickerPopoverContent({
                         }
                       }}
                       onChange={event => setEditLabelDraft(changeStickerField(
-                        item.label, editLabel, clampStickerLabelDraft(event.target.value, maxLabelChars),
+                        item.label, clampStickerLabelDraft(event.target.value, maxLabelChars),
                       ))}
                     />
                     <textarea
@@ -752,7 +757,7 @@ export function CompactStickerPopoverContent({
                       disabled={mutating}
                       aria-label={i18n('chat.stickerDescInput', 'Meaning for her (optional)')}
                       onChange={event => setEditDescriptionDraft(changeStickerField(
-                        item.description, editDescription, clampStickerDescription(event.target.value, maxDescChars),
+                        item.description, clampStickerDescription(event.target.value, maxDescChars),
                       ))}
                     />
                     {editConflict ? (

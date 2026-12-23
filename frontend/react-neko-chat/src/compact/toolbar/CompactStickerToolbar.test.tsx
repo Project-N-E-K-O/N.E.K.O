@@ -11,6 +11,7 @@ import {
   deleteUserSticker,
   fetchStickerCatalog,
   formatStickerErrorMessage,
+  normalizeStickerField,
   updateUserSticker,
   updateUserStickerPreferences,
   uploadUserSticker,
@@ -157,6 +158,14 @@ describe('sticker schema, blocks, and previews', () => {
   it('clamps sticker short labels to <7 chars (max 6)', () => {
     expect(clampStickerLabel('  开心转圈圈呀呀  ')).toBe('开心转圈圈呀');
     expect(Array.from(clampStickerLabel('123456789')).length).toBe(6);
+  });
+
+  it('collapses whitespace for both fields and removes surrounding quotes only from labels', () => {
+    const raw = '  【“a\u0001 \u3000b”】  ';
+    expect(normalizeStickerField('label', raw)).toBe('a b');
+    expect(normalizeStickerField('description', raw)).toBe('【“a b”】');
+    expect(normalizeStickerField('label', '😀\ud800123456')).toBe('😀12345');
+    expect(normalizeStickerField('description', '😀'.repeat(201))).toBe('😀'.repeat(200));
   });
 });
 
@@ -357,6 +366,38 @@ describe('sticker catalog recovery', () => {
     expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'GET', 'GET']);
     await act(async () => { await result.current.toggleBuiltinHidden(SAMPLE_ITEMS[0].id); });
     expect(JSON.parse(fetchMock.mock.calls[3][1]!.body as string).hiddenBuiltins).toEqual(['other', SAMPLE_ITEMS[0].id]);
+  });
+
+  it.each([
+    ['visibility', 'failed'],
+    ['order', 'complete'],
+    ['edit', 'complete'],
+  ])('cancels a queued %s write if a cross-window refresh is %s before token resolution', async (action, phase) => {
+    const { result, fetchMock, catalog } = await setupRecovery('loaded');
+    let release!: () => void;
+    const headers = new Promise<Record<string, string>>(resolve => {
+      release = () => resolve({ 'X-CSRF-Token': 'current' });
+    });
+    window.nekoLocalMutationSecurity = { getMutationHeaders: () => headers, refreshToken: vi.fn() };
+    const current = { ...catalog, hiddenBuiltins: ['other'] };
+    if (phase === 'failed') fetchMock.mockRejectedValueOnce(new TypeError('offline'));
+    fetchMock.mockImplementation(async () => Response.json(current));
+    let queued!: Promise<unknown>;
+    act(() => {
+      const request = action === 'edit' ? result.current.editSticker(SAMPLE_ITEMS[1].id, { label: 'cat' })
+        : action === 'order' ? result.current.moveSticker(SAMPLE_ITEMS[0].id, 1)
+          : result.current.toggleBuiltinHidden(SAMPLE_ITEMS[0].id);
+      queued = request.catch(error => error);
+    });
+    await act(async () => { window.dispatchEvent(new Event('neko:stickers-updated')); });
+    if (phase === 'complete') expect(result.current.hiddenBuiltins).toEqual(['other']);
+    await act(async () => {
+      release();
+      expect(await queued).toMatchObject({ code: 'catalog_stale' });
+    });
+    expect(fetchMock.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true);
+    expect(result.current.mutating).toBe(false);
+    expect(result.current.hiddenBuiltins).toEqual(['other']);
   });
 
   it('does not let a preference response clear a pending refresh from the update notification', async () => {
@@ -666,6 +707,52 @@ describe('CompactStickerPopoverContent views', () => {
       onShowNotice: vi.fn(),
     };
   }
+
+  it.each([
+    ['label', 'a  b'],
+    ['label', '「a b」'],
+    ['label', '(a b)'],
+    ['description', 'a  b'],
+    ['description', 'a\u00a0\tb'],
+  ] as const)('ignores a formatting-only %s draft %s before and after a refresh', (field, value) => {
+    const props = addStickerProps();
+    const item = { ...SAMPLE_ITEMS[1], [field]: 'a b' };
+    const editor = (current: UserStickerItem) => <CompactStickerPopoverContent {...props}
+      view="manage" initialEditId={item.id} items={[current]} />;
+    const { container, rerender } = render(editor(item));
+    const change = () => {
+      const input = screen.getByDisplayValue('a b');
+      fireEvent.change(input, { target: { value } });
+      expect((input as HTMLInputElement).value).toBe(value);
+    };
+    const save = () => fireEvent.click(container.querySelector('[data-sticker-manage-action="save-edit"]')!);
+    change();
+    save();
+    expect(props.onEditSticker).not.toHaveBeenCalled();
+    fireEvent.click(container.querySelector('[data-sticker-manage-action="edit"]')!);
+    change();
+    rerender(editor({ ...item, [field]: 'new' }));
+    expect(screen.getByDisplayValue('new')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    save();
+    expect(props.onEditSticker).not.toHaveBeenCalled();
+  });
+
+  it.each(['label', 'description'] as const)('keeps an explicitly retyped original %s after a refresh', async field => {
+    const props = addStickerProps();
+    const item = SAMPLE_ITEMS[1];
+    const editor = (current: UserStickerItem) => <CompactStickerPopoverContent {...props}
+      view="manage" initialEditId={item.id} items={[current]} />;
+    const { container, rerender } = render(editor(item));
+    const input = screen.getByDisplayValue(item[field]);
+    fireEvent.change(input, { target: { value: 'mine' } });
+    rerender(editor({ ...item, [field]: 'other' }));
+    expect(screen.getByRole('alert')).toBeTruthy();
+    fireEvent.change(input, { target: { value: item[field] } });
+    expect(screen.getByDisplayValue(item[field])).toBe(input);
+    await act(async () => { fireEvent.click(container.querySelector('[data-sticker-manage-action="save-edit"]')!); });
+    expect(props.onEditSticker).toHaveBeenCalledWith(item.id, { [field]: item[field] });
+  });
 
   it('shows a concurrent change to the same field without replacing the draft or submitting untouched fields', () => {
     const props = addStickerProps();

@@ -419,17 +419,25 @@ export function useCompactToolbarStickers({
     return done;
   }, [enabled, refresh]);
 
-  const runCatalogUpdate = useCallback(async <T,>(update: () => Promise<T>): Promise<T> => {
+  const runCatalogUpdate = useCallback(async <T,>(update: (beforeSend: () => void) => Promise<T>): Promise<T> => {
+    // A newer GET can finish while the token is loading, clearing the stale flag
+    // without making an already constructed PATCH or PUT current.
+    const read = catalogAbortRef.current;
+    const ensureCurrent = () => {
+      if (staleCatalogRef.current) throw staleCatalogRef.current;
+      if (read !== catalogAbortRef.current || read?.signal.aborted) {
+        throw new StickerApiError('catalog_stale', formatStickerErrorMessage(), 0);
+      }
+    };
     setMutating(true);
     try {
-      // After a failed read this action can only refresh, never submit its old snapshot.
-      if (staleCatalogRef.current) throw staleCatalogRef.current;
-      return await update();
+      ensureCurrent();
+      return await update(ensureCurrent);
     } catch (error) {
       if (error instanceof StickerApiError && (
         (error.status === 403 && error.code === 'csrf_validation_failed')
         || error.code === 'manifest_corrupted'
-        || error.code === 'catalog_stale'
+        || (error.code === 'catalog_stale' && staleCatalogRef.current)
       )) {
         staleCatalogRef.current = error;
         await recoverCatalog();
@@ -443,8 +451,8 @@ export function useCompactToolbarStickers({
   const editSticker = useCallback(async (
     stickerId: string,
     patch: { label?: string; description?: string },
-  ) => runCatalogUpdate(async () => {
-    const updated = await updateUserSticker(stickerId, patch);
+  ) => runCatalogUpdate(async beforeSend => {
+    const updated = await updateUserSticker(stickerId, patch, beforeSend);
     setItems(prev => prev.map(entry => (entry.id === stickerId ? updated : entry)));
     return updated;
   }), [runCatalogUpdate]);
@@ -461,7 +469,7 @@ export function useCompactToolbarStickers({
   }, []);
 
   const savePreferences = useCallback((patch: { order?: string[]; hiddenBuiltins?: string[] }) => (
-    runCatalogUpdate(async () => applyCatalog(await updateUserStickerPreferences(patch)))
+    runCatalogUpdate(async beforeSend => applyCatalog(await updateUserStickerPreferences(patch, beforeSend)))
   ), [applyCatalog, runCatalogUpdate]);
 
   const moveSticker = useCallback(async (stickerId: string, delta: -1 | 1) => {

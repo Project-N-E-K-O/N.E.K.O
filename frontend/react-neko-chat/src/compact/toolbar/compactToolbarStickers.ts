@@ -109,6 +109,16 @@ export function clampStickerDescription(raw: string, maxChars = STICKER_DESCRIPT
   return Array.from(String(raw || '')).slice(0, maxChars).join('');
 }
 
+// Mirror prompts_sticker.py for comparisons without rewriting the text while typing.
+export function normalizeStickerField(field: 'label' | 'description', raw: string): string {
+  const limit = field === 'label' ? STICKER_LABEL_MAX_CHARS : STICKER_DESCRIPTION_MAX_CHARS;
+  let text = raw.replace(/\p{Cs}/gu, '').replace(/[\p{Cc}\p{White_Space}]+/gu, ' ').replace(/^ | $/g, '');
+  if (field === 'label') {
+    text = text.replace(/^["'“”‘’「」【】\[\]()]+|["'“”‘’「」【】\[\]()]+$/gu, '');
+  }
+  return Array.from(text).slice(0, limit).join('').replace(/^ +| +$/g, '');
+}
+
 export function formatStickerErrorMessage(code?: string, fallback?: string): string {
   switch (code) {
     case 'image_too_large':
@@ -300,12 +310,14 @@ export async function uploadUserSticker(
 export async function updateUserSticker(
   stickerId: string,
   patch: { label?: string; description?: string },
+  beforeSend?: () => void,
 ): Promise<UserStickerItem> {
   const body: Record<string, string> = {};
   if (typeof patch.label === 'string') body.label = clampStickerLabel(patch.label);
   if (typeof patch.description === 'string') body.description = trimStickerText(patch.description);
   const response = await toolbarMutationFetch(`/api/stickers/${encodeURIComponent(stickerId)}`, {
     method: 'PATCH',
+    beforeSend,
     // Another window may have changed the same field while the token expired.
     onCsrfFailure: 'refresh-only',
     credentials: 'same-origin',
@@ -338,7 +350,7 @@ export async function updateUserStickerPreferences(patch: {
   order?: string[];
   hiddenBuiltins?: string[];
   language?: string;
-}): Promise<UserStickerCatalog> {
+}, beforeSend?: () => void): Promise<UserStickerCatalog> {
   const body: Record<string, unknown> = {
     language: patch.language || getCurrentUiLanguage(),
   };
@@ -346,6 +358,7 @@ export async function updateUserStickerPreferences(patch: {
   if (Array.isArray(patch.hiddenBuiltins)) body.hiddenBuiltins = patch.hiddenBuiltins;
   const response = await toolbarMutationFetch('/api/stickers/order', {
     method: 'PUT',
+    beforeSend,
     // A full list can go stale while another window updates its preferences.
     onCsrfFailure: 'refresh-only',
     credentials: 'same-origin',
