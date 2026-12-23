@@ -22,6 +22,9 @@ the shapes the agents of the catalog take (design ``02``, section 12):
 * ``FAKE_ACP_MODES``: the modes it has, the one it starts in first.
 * ``FAKE_ACP_REFUSED_ENDS=1``: it ends its turn as ``cancelled`` once a call is refused.
 * ``FAKE_ACP_AUTH=required``: every ``session/new`` fails as not signed in.
+* ``FAKE_ACP_ACCOUNT``: a directory it keeps a sign-in in: ``who.json`` is
+  what it answers when asked who is signed in (nobody, without that file),
+  ``quota.json`` what is left. Without the variable it knows neither question.
 * ``FAKE_ACP_STEPS``: the steps (a JSON list, as below) of a prompt that has none.
 * ``FAKE_ACP_ECHO_SECONDS``: how long a prompt without steps takes.
 * ``FAKE_ACP_FAIL_FIRST=1``: the first prompt without steps it is sent
@@ -414,6 +417,13 @@ def dispatch(method: str, params: dict[str, Any]) -> dict[str, Any]:
             },
             "authMethods": [{"id": "fake-login", "name": "Sign in"}],
         }
+    if method in ("auth/status", "quota/status") and os.environ.get("FAKE_ACP_ACCOUNT"):
+        record(method)
+        name, nothing = ("who.json", {"state": "unauthenticated"}) if method == "auth/status" else ("quota.json", {"pools": []})
+        try:
+            return json.loads((Path(os.environ["FAKE_ACP_ACCOUNT"]) / name).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return nothing
     if method in ("session/new", "session/resume", "session/load"):
         cwd = params["cwd"]
         if not os.path.isabs(cwd):
