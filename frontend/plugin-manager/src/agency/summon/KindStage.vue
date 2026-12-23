@@ -1,0 +1,54 @@
+<template>
+  <!-- The one that is looked at: large, on its cushion, and what to know of it before it is asked to come. -->
+  <section class="stage" :data-kind="row.name" :data-state="state">
+    <KindFigure :kind="row.name" :state="state" />
+    <h2 class="stage__name" :class="{ 'is-latin': kind.full }">{{ kind.full ?? t('kind.house') }}</h2>
+    <p class="stage__about">{{ t(`kinds.about.${aboutOf(row.name)}`) }}</p>
+    <ul class="stage__can"><li v-for="one in abilitiesOf(row.capabilities, words)" :key="one.words" :class="{ 'is-heed': one.heed }"><NekoIcon :icon="one.icon" :size="15" /><span>{{ one.words }}</span></li></ul>
+    <AccountPick v-if="accounts.length > 1 && canCome(state)" class="stage__accounts" :accounts="accounts" :model-value="account" @update:model-value="emit('update:account', $event)" />
+    <div class="stage__foot">
+      <span class="stage__state" :class="`stage__state--${toneOf(state)}`"><i class="nk-status-dot" /><span>{{ why }}</span></span>
+      <button type="button" class="nk-btn nk-btn--primary" data-testid="summon-take" @click="emit('take')"><span>{{ t(`kinds.who.go.${go}`) }}</span></button>
+    </div>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed } from 'vue'
+import NekoIcon from '@/components/common/NekoIcon.vue'
+import KindFigure from '../components/KindFigure.vue'
+import { kindOf } from '../kinds'
+import { useWords } from '../words'
+import AccountPick from './AccountPick.vue'
+import { aboutOf } from './catalog'
+import { abilitiesOf, canCome, stateOf, toneOf } from './kindRow'
+import type { KindAccount } from './accounts'
+import type { KindRow } from './kindRow'
+
+const props = defineProps<{ row: KindRow; accounts: readonly KindAccount[]; account: string | null }>()
+const emit = defineEmits<{ take: []; 'update:account': [id: string] }>()
+const words = useWords()
+const { t, has } = words
+const kind = computed(() => kindOf(props.row.name))
+const state = computed(() => stateOf(props.row))
+const why = computed(() => (has(`kinds.why.${state.value}`) ? t(`kinds.why.${state.value}`, { need: props.row.min_version ?? '' }) : t(`kinds.state.${state.value}`)))
+const go = computed(() => (canCome(state.value) ? 'take' : state.value === 'away' || state.value === 'coming' ? 'bring' : state.value === 'signin' ? 'signin' : 'look'))
+</script>
+
+<style scoped>
+.stage { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; min-width: 0; }
+.stage__name { margin: 14px 0 0; color: var(--nk-ink); font: var(--nk-fw-thin) var(--nk-fs-2xl)/1.2 var(--nk-font-display); letter-spacing: calc(var(--nk-ls) * .16em); text-indent: calc(var(--nk-ls) * .16em); text-align: center; }
+.stage__name.is-latin { letter-spacing: var(--nk-type-page-title-track); text-indent: 0; }
+.stage__about { margin: 6px 0 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .1em); }
+.stage__can { display: grid; row-gap: 7px; justify-items: start; margin: 16px 0 0; padding: 0; list-style: none; }
+.stage__can li { display: flex; align-items: center; gap: 9px; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.stage__can li.is-heed { color: var(--nk-warn); }
+.stage__accounts { margin-top: 18px; }
+.stage__foot { display: flex; align-items: center; gap: 16px; width: 100%; margin-top: 20px; }
+.stage__state { display: inline-flex; align-items: center; gap: 12px; min-width: 0; padding-inline-start: 6px; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .06em); }
+.stage__state .nk-status-dot { width: 8px; height: 8px; --d: var(--nk-dot-off); background: var(--d); box-shadow: 0 0 0 4px color-mix(in srgb, var(--d) 20%, transparent); }
+.stage__state--ok .nk-status-dot { --d: var(--nk-dot-ok); }
+.stage__state--warn .nk-status-dot { --d: var(--nk-dot-warn); }
+.stage__state--warn { color: var(--nk-warn); }
+.stage__foot .nk-btn { flex: none; margin-inline-start: auto; }
+</style>

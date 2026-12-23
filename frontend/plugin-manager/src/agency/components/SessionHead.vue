@@ -3,7 +3,7 @@
     <template v-if="row">
       <template v-if="row.project"><span class="head__crumb">{{ row.project }}</span><NekoIcon :icon="iconChevRight" class="head__sep" /></template>
       <h1 class="head__title">{{ row.name }}</h1>
-      <span class="head__kind" :style="{ color: kind.tag ? kindColor(row.runtime) : undefined }">{{ kind.short ?? t('kind.house') }}</span>
+      <span class="head__kind" :style="{ color: kind.tag ? kindColor(row.runtime) : undefined }">{{ kind.short ?? t('kind.house') }}<template v-if="row.account?.name"> · {{ row.account.name }}</template></span>
       <span class="head__state"><span>{{ t(isStuck(row) ? 'status.stuck' : `status.${status}`) }}</span><span v-if="since" class="nk-num">{{ since }}</span></span>
     </template>
     <span class="head__tools">
@@ -16,7 +16,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { iconChevRight, iconPanel } from 'virtual:neko-icons'
+import { iconChevRight, iconPanel, iconUsers } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import ActionMenu from '@/components/console/ActionMenu.vue'
 import WindowButtons from './WindowButtons.vue'
@@ -39,7 +39,7 @@ const since = computed(() => {
   const at = props.row?.commission?.started_at
   return status.value === 'working' && at ? spanWords(now.value - at, words) : ''
 })
-const menu = computed(() => [{ id: 'console', label: t('shell.inConsole'), icon: iconPanel }])
+const menu = computed(() => [{ id: 'partners', label: t('kinds.partners.entry'), icon: iconUsers }, { id: 'console', label: t('shell.inConsole'), icon: iconPanel }])
 </script>
 
 <style scoped>

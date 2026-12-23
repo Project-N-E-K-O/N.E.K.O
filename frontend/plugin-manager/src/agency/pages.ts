@@ -2,3 +2,5 @@
 export { default as AgencyShell } from './AgencyShell.vue'
 export { default as AgencyHome } from './AgencyHome.vue'
 export { default as AgencySession } from './AgencySession.vue'
+export { default as SummonScreen } from './summon/SummonScreen.vue'
+export { default as KindPage } from './kindpage/KindPage.vue'

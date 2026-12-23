@@ -8,7 +8,7 @@
       @pointerdown="grab" @keydown.left.prevent="setWidth(width - 12)" @keydown.right.prevent="setWidth(width + 12)" @dblclick="setWidth(USUAL)"
     />
     <main class="agency__main">
-      <SessionHead :row="current ? row : null" @menu="toConsole(row)" />
+      <SessionHead :row="current ? row : null" @menu="fromHead" />
       <p v-if="lost" class="agency__lost" role="status" data-testid="agency-lost">{{ t('shell.lost') }}</p>
       <!-- One screen gives way to another by its opacity alone, the old one gone before the new one comes. -->
       <router-view v-slot="{ Component, route: shown }">
@@ -17,6 +17,7 @@
         </Transition>
       </router-view>
     </main>
+    <PartnerDrawer v-if="partnersAsked && row" v-model="partners" :name="row.name" />
     <NewFamiliarDialog v-if="asked" v-model="summoning" @made="made" />
   </div>
 </template>
@@ -24,6 +25,7 @@
 <script setup lang="ts">
 import 'virtual:neko-ui-agency.css'
 import './prose.css'
+import './summon/catalog'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -57,6 +59,14 @@ const open = (session: string) => void router.push({ name: 'AgencySession', para
 function toConsole(of?: SessionRow | null) {
   const to = of ? { path: '/familiars/space', query: { project: of.project ?? undefined, familiar: of.id, view: 'talk' } } : { path: '/' }
   window.open(router.resolve(to).href, 'neko_plugin_dashboard')
+}
+const PartnerDrawer = defineAsyncComponent(() => import('./partners/PartnerDrawer.vue'))
+const partnersAsked = ref(false)
+const partners = ref(false)
+function fromHead(what: string) {
+  if (what !== 'partners') return toConsole(row.value)
+  partnersAsked.value = true
+  partners.value = true
 }
 const asked = ref(false)
 const summoning = ref(false)

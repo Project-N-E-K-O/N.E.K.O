@@ -19,6 +19,7 @@ const open = ref(false)
 const words = computed(() => {
   const entry = props.entry
   if (entry.type === 'compacted') return t('notice.compacted')
+  if (has(`kinds.notice.${entry.code}`)) return t(`kinds.notice.${entry.code}`, entry.params)
   return has(`notice.${entry.code}`) ? t(`notice.${entry.code}`, entry.params) : entry.detail || t('notice.other')
 })
 const more = computed(() => (props.entry.type === 'compacted' ? props.entry.summary : props.entry.detail !== words.value ? props.entry.detail ?? '' : ''))

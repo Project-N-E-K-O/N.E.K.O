@@ -1,6 +1,6 @@
 <template>
   <button
-    type="button" class="line" :class="{ 'line--strip': strip }" :aria-current="current ? 'true' : undefined" :aria-label="aloud" :title="strip ? row.name : undefined"
+    type="button" class="line" :class="{ 'line--strip': strip, 'line--nested': nested && !strip, 'line--more': nested === 'more' && !strip }" :aria-current="current ? 'true' : undefined" :aria-label="aloud" :title="strip ? row.name : undefined"
     :data-session="row.id" :data-status="status"
   >
     <FamiliarBadge :avatar="row.avatar" :preset="row.preset" :runtime="row.runtime" :pose="poseOf(row)" :mark="mark" />
@@ -31,7 +31,7 @@ import { useNow } from '../useNow'
 import { useWords } from '../words'
 
 /** One familiar in the list: its head, its name, what it is at, and when it last moved. */
-const props = withDefaults(defineProps<{ row: SessionRow; current: boolean; strip?: boolean }>(), { strip: false })
+const props = withDefaults(defineProps<{ row: SessionRow; current: boolean; strip?: boolean; nested?: 'first' | 'more' }>(), { strip: false, nested: undefined })
 const words = useWords()
 const { t, has } = words
 const { t: tt, te } = useI18n()
@@ -69,4 +69,7 @@ const aloud = computed(() => t('row.aloud', { name: props.row.name, kind: kindOf
 .line--strip { display: grid; grid-template-columns: 40px; justify-content: center; width: 52px; height: 52px; padding: 0; }
 .line--strip .line__dot { position: absolute; right: 4px; top: 4px; margin: 0; }
 @media (prefers-reduced-motion: reduce) { .line { transition: none; } }
+.line--nested { width: calc(100% - 30px); margin-inline-start: 30px; }
+.line--nested::before { content: ""; position: absolute; left: -9px; top: -9px; width: 13px; height: 38px; border: solid var(--nk-line-strong); border-width: 0 0 1.5px 1.5px; border-end-start-radius: 10px; opacity: .55; }
+.line--more::before { top: -32px; height: 61px; }
 </style>
