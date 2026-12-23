@@ -31,7 +31,6 @@ Read from the ledger and the files of ``journal/``; no model is asked.
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import sqlite3
 from collections import OrderedDict
 from collections.abc import Callable, Iterable
