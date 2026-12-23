@@ -346,6 +346,9 @@ def test_a_task_agent_said_to_be_started_by_a_call_not_written_yet_is_on_that_ca
     first, second = _by_type(normalize(_facts(), rows), "tool")
     assert (first["child"]["name"], second["child"]["name"]) == ("Counter", "Weigher")
     assert "children" not in first
+    # Read in between, before the call of that id is: on no other call meanwhile (nothing to take back after).
+    (meanwhile,) = _by_type(normalize(_facts(), rows[:3]), "tool")
+    assert "child" not in meanwhile and meanwhile["rev"] == rows[1].rowid
 
 
 def test_task_agents_said_to_be_started_by_calls_of_ids_never_written_are_on_those_at_work_then_in_order():
@@ -358,9 +361,15 @@ def test_task_agents_said_to_be_started_by_calls_of_ids_never_written_are_on_tho
             ("subagent_started", {"name": "Counter", "commission_id": "k1", **counter}),
             ("subagent_started", {"name": "Weigher", "commission_id": "k2", **weigher}),
             ("tool_end", {"tool_call_id": "toolu_x", "tool_name": "subagent", "is_error": False, "text": "done"}),
+            ("ended", {"reason": "completed"}),
         )
         first, second = _by_type(normalize(_facts(), rows), "tool")
         assert (first["child"]["name"], second["child"]["name"]) == ("Counter", "Weigher")
+        if counter:
+            # Said of a call never written: only once its turn is over, and as new as that.
+            assert first["rev"] == second["rev"] == rows[-1].rowid
+            meanwhile = _by_type(normalize(_facts(), rows[:-1]), "tool")
+            assert [("child" in call, call["rev"]) for call in meanwhile] == [(False, rows[5].rowid), (False, rows[2].rowid)]
 
 
 def test_what_the_user_redirected_it_with_begins_the_turn_after_the_one_it_ended():
@@ -383,6 +392,18 @@ def test_what_the_user_redirected_it_with_begins_the_turn_after_the_one_it_ended
     turns = _by_type(stopped, "turn")
     assert len(turns) == 2 and turns[1]["end"] == "stopped"
     assert [entry["text"] for entry in _by_type(stopped, "brief") if entry["turn"] == turns[1]["id"]] == ["do it otherwise"]
+    # The commission ended before the run it was redirected to began: stopped after the run was
+    # redirected, while it was (its run is told so as it ends), and done meanwhile.
+    for ending in (
+        (("status", {"from": "working", "to": "cancelled"}),),
+        (("status", {"from": "working", "to": "cancelled"}), ("ended", {"reason": "aborted"})),
+        (("status", {"from": "working", "to": "done"}),),
+    ):
+        items = [*redirected[:4], *ending] if ending[-1][0] == "ended" else [*redirected, *ending]
+        made = normalize(_facts(status=ending[0][1]["to"]), _rows(*items))
+        turns = _by_type(made, "turn")
+        assert len(turns) == 2 and turns[1]["end"] == ("done" if ending[0][1]["to"] == "done" else "stopped"), ending
+        assert [entry["text"] for entry in _by_type(made, "brief") if entry["turn"] == turns[1]["id"]] == ["do it otherwise"]
     # Said while no run was at work: what the next one is started with.
     idle = normalize(
         _facts(),

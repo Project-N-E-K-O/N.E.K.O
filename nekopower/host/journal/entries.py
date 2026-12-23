@@ -234,8 +234,8 @@ class _Builder:
         # A task agent started by a call not written yet, by that call's id (the host writes that it
         # started one as the call is made, the call is written as its runtime puts it out): with the
         # calls that could have started it when it was, should no call of that id come (a runtime
-        # that names its calls to the host otherwise than in what it puts out).
-        self.unclaimed: dict[str, list[tuple[Row, Mapping[str, Any], list[dict[str, Any]]]]] = {}
+        # that names its calls to the host otherwise than in what it puts out), and the turn it was in.
+        self.unclaimed: dict[str, list[tuple[Row, Mapping[str, Any], list[dict[str, Any]], str | None]]] = {}
 
     # -- making entries --------------------------------------------------
 
@@ -306,6 +306,7 @@ class _Builder:
         if code:
             turn["code"] = code
         _bump(turn, row.rowid)
+        self._claim_left(turn["id"], row)
         for call in self.calls.values():
             if call["turn"] == turn["id"] and call["state"] == "running":
                 call["state"] = "interrupted"
@@ -488,9 +489,10 @@ class _Builder:
             self.ending = (row, _END_OF_STATUS[became], reason)
             return
         last = self.last_turn
-        if (last is None or self.reopened) and became != "done":
-            # It ended before it got to work (could not be started, stopped while it waited, no room):
-            # what it was given and how it ended are a turn all the same.
+        if self.redirects or ((last is None or self.reopened) and became != "done"):
+            # It ended before it got to work (could not be started, stopped while it waited, no room),
+            # or before the run it was redirected to did: what it was given (or redirected with) and
+            # how it ended are a turn all the same.
             self._turn_ended_at_once(row, _END_OF_STATUS[became], reason)
             self.unstarted = self.last_turn
             return
@@ -516,11 +518,15 @@ class _Builder:
             self._open_turn(row)
         end = _END_OF_RUN.get(reason, "closed")
         said = str(payload.get("error") or "") if end == "failed" else None
-        if self.ending is not None and self.ending[1] != "done":
+        ending, self.ending = self.ending, None
+        if ending is not None and ending[1] != "done":
             # What the commission came to says more than that its run went to its end.
-            end, said = self.ending[1], self.ending[2] or said
-        self.ending = None
+            end, said = ending[1], ending[2] or said
         self._close_turn(row, end, said)
+        if ending is not None and self.redirects and payload.get("redirected") is not True:
+            # The commission ended before the run it was redirected to began (none is begun once it
+            # has): what it was redirected with, and how it ended, are a turn all the same.
+            self._turn_ended_at_once(row, ending[1], ending[2])
 
     def _on_usage(self, row: Row, payload: Mapping[str, Any]) -> None:
         if self.turn is None:
@@ -613,7 +619,7 @@ class _Builder:
             # A call's id may be given again: what was left out of an earlier one's whole is not of this one.
             self.broken.discard(call_id)
             self.output.pop(call_id, None)
-            for started, said, _could in self.unclaimed.pop(call_id, ()):
+            for started, said, _could, _turn in self.unclaimed.pop(call_id, ()):
                 # What it started, written before it was (``_on_subagent_started``).
                 if self._takes_child(entry):
                     self._give_child(entry, started, said)
@@ -684,14 +690,41 @@ class _Builder:
             return
         if call_id and holder is None:
             # Its call is written a moment later, or never by that id: taken up then (``_on_tool_start``),
-            # or else by what could have started it now (``finish``).
-            self.unclaimed.setdefault(call_id, []).append((row, payload, self._could_start()))
+            # or else, once its turn is over, by what could have started it now (``_claim_left``).
+            turn_id = self.turn["id"] if self.turn is not None else None
+            self.unclaimed.setdefault(call_id, []).append((row, payload, self._could_start(), turn_id))
             return
         # Not said which call started it (a row from before that was said): the earliest call at
         # work that may have (calls side by side start theirs in the order they were made).
         holder = next(iter(self._could_start()), None)
         if holder is not None:
             self._give_child(holder, row, payload)
+
+    def _claim_left(self, turn_id: str, row: Row) -> None:
+        """At the end of a turn, give each task agent started in it by a call never written to one
+        that could have started it then, the earliest that has none yet.
+
+        (dsh names a call to the host by the number of its request, not as it puts the call out.)
+        Only now is it sure no call of that id comes: what is said here is never taken back, and a
+        page that read the call before is told of it by the row the turn ended at.
+        """
+        left: list[tuple[Row, Mapping[str, Any], list[dict[str, Any]]]] = []
+        for call_id in list(self.unclaimed):
+            kept = []
+            for started, said, could, of_turn in self.unclaimed[call_id]:
+                if of_turn == turn_id:
+                    left.append((started, said, could))
+                else:
+                    kept.append((started, said, could, of_turn))
+            if kept:
+                self.unclaimed[call_id] = kept
+            else:
+                del self.unclaimed[call_id]
+        for started, said, could in sorted(left, key=lambda item: item[0].rowid):
+            holder = next((entry for entry in could if self._takes_child(entry)), None)
+            if holder is not None:
+                self._give_child(holder, started, said)
+                _bump(holder, row.rowid)
 
     def _give_child(self, holder: dict[str, Any], row: Row, payload: Mapping[str, Any]) -> None:
         child = self.children.get(str(payload.get("commission_id") or ""))
@@ -765,15 +798,6 @@ class _Builder:
     # -- the end ---------------------------------------------------------
 
     def finish(self) -> Normalized:
-        left = sorted((item for items in self.unclaimed.values() for item in items), key=lambda item: item[0].rowid)
-        self.unclaimed.clear()
-        for started, said, could in left:
-            # No call of the id it was said to be started by (dsh names a call to the host by the
-            # number of its request, not as it puts the call out): of those at work when it was
-            # started, the earliest that has none yet.
-            holder = next((entry for entry in could if self._takes_child(entry)), None)
-            if holder is not None:
-                self._give_child(holder, started, said)
         if self.turn is not None and self.ending is not None:
             # Its run never said it ended (the host went away): it ended as the commission did.
             self._close_turn(*self.ending)
