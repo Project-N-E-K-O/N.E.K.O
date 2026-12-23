@@ -1426,20 +1426,35 @@ async def test_output_a_piece_of_which_is_not_kept_is_not_read_without_it(hosts,
         commission_id=cid, session_id=sid, text=[], text_size=0, updates={}, update_names={}, reply_id=None,
         output_sizes={}, output_pending={}, call_seqs={"a": seq},
     )
-    room = [True, False, True]
+    room: list[bool] = []
+    refused: list[bool] = []
+    append_events = host.ledger.append_events
 
     async def may_keep(_session: Any, _text: str) -> bool:
         return room.pop(0)
 
-    # The second piece finds no room left for the session, the third does again.
+    async def appending(*args: Any) -> Any:
+        if refused.pop(0):
+            raise OSError("the ledger is busy")
+        return await append_events(*args)
+
     monkeypatch.setattr(manager, "_may_keep", may_keep)
+    monkeypatch.setattr(host.ledger, "append_events", appending)
     directory = await manager._journal_dir(session)
-    read: list[Any] = []
-    for piece in ("one ", "two ", "three"):
-        session.updates["a"] = [piece]
-        await manager._flush(session)
-        read.append(await manager.journal_texts.read(directory, cid, seq, "output", 0))
-    assert read[0]["text"] == "one " and read[1:] == [None, None]
+    # The second piece: finds no room left for the session, or its row could not be written, or
+    # both. The third is kept again, and its row written.
+    for call_id, kept, failed in (("a", False, False), ("b", True, True), ("c", False, True)):
+        session.call_seqs[call_id] = seq
+        room[:], refused[:] = [True, kept, True], [False, failed, False]
+        read: list[Any] = []
+        for piece in ("one ", "two ", "three"):
+            session.updates[call_id] = [piece]
+            try:
+                await manager._flush(session)
+            except OSError:
+                assert piece == "two " and failed
+            read.append(await manager.journal_texts.read(directory, cid, seq, "output", 0))
+        assert read[0]["text"] == "one " and read[1:] == [None, None], call_id
 
 
 async def test_work_said_in_the_agency_that_waits_for_a_place_is_not_begun_once_nekopower_is_switched_off(hosts, tmp_path, monkeypatch):

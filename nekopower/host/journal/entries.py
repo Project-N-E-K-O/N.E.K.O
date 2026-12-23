@@ -88,8 +88,7 @@ _ENDED = frozenset({"done", "failed", "cancelled", "blocked"})
 _OUTPUT_KEPT_MAX = 4 * 1024 * 1024
 # Calls an entry of their own tells of already: a report, and a lesson noted.
 _TOLD_OTHERWISE = frozenset({"report", "note_lesson"})
-# Tools that start a task agent (a row, ``subagent_started``, says so); of them, the one that starts several.
-_STARTS_ONE = frozenset({"subagent", "start_team"})
+# The tool one call of which starts several task agents.
 _STARTS_SEVERAL = frozenset({"start_team"})
 _DENIED_MARKS = ("permission denied",)
 
@@ -708,13 +707,8 @@ class _Builder:
     def _on_subagent_started(self, row: Row, payload: Mapping[str, Any]) -> None:
         call_id = str(payload.get("tool_call_id") or "")
         if not call_id:
-            # Not said which call started it (a row from before that was said): the earliest call at
-            # work that may have (calls side by side start theirs in the order they were made). None of
-            # them for one that answers a question: it is asked with a tool that goes by another's name.
-            calls = (entry for entry in self.entries if entry["type"] == "tool" and entry["tool"] in _STARTS_ONE)
-            holder = next((entry for entry in calls if entry["state"] == "running" and self._takes_child(entry)), None)
-            if holder is not None and "asks" not in payload:
-                self._give_child(holder, row, payload)
+            # Not said which call started it (a row from before that was said): on none, as it is not
+            # guessed at. It is found among the sessions.
             return
         holder = self.calls.get(call_id)
         if holder is None or holder["state"] != "running":

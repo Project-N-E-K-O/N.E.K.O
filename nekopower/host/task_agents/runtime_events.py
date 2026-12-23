@@ -131,11 +131,10 @@ class RuntimeEventsMixin:
                 await self._ledger.append_events(session.commission_id, rows)
             except (Exception, asyncio.CancelledError):
                 self._forgo_wholes(session, [text for _call_id, text, _opens in outputs])
+                # Nor is what these pieces were to be added to whole without them.
+                self._drop_outputs(session, [*partial, *(call_id for call_id, _text, opens in outputs if not opens)])
                 raise
-        for call_id in partial:
-            directory = await self._journal_dir(session)
-            if directory is not None:
-                self.journal_texts.drop(directory, session.commission_id, session.call_seqs[call_id], "output")
+        self._drop_outputs(session, partial)
         for call_id, text, opens in outputs:
             directory = await self._journal_dir(session)
             if directory is not None:
@@ -200,6 +199,14 @@ class RuntimeEventsMixin:
         if directory:
             for text in texts:
                 self.journal_texts.forgo(directory, text)
+
+    def _drop_outputs(self, session: _Session, call_ids: list[str]) -> None:
+        """Keep nothing of the output of calls a piece of which is left out: what is kept is not all of it."""
+        # Known where anything of it was kept: not looked up here, on the way out of a failed write.
+        directory = self._journal_dirs.get(session.session_id)
+        if directory:
+            for call_id in call_ids:
+                self.journal_texts.drop(directory, session.commission_id, session.call_seqs[call_id], "output")
 
     @staticmethod
     def _journal_view(event: dict[str, Any], payload: dict[str, Any]) -> None:

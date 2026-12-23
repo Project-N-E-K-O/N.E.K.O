@@ -317,7 +317,7 @@ def test_a_started_task_agent_is_on_the_call_that_started_it_and_makes_it_newer(
     rows = _rows(
         ("turn_start", {}),
         ("tool_start", {"tool_call_id": "a", "tool_name": "subagent", "args": {"description": "count the boxes"}}),
-        ("subagent_started", {"name": "Worker", "commission_id": "k1"}),
+        ("subagent_started", {"name": "Worker", "commission_id": "k1", "tool_call_id": "a"}),
     )
     made = normalize(_facts(), rows, {"k1": child})
     tool = _by_type(made, "tool")[0]
@@ -331,28 +331,14 @@ def test_those_a_team_call_starts_are_all_on_it_and_none_on_a_call_that_starts_n
     sent = ("tool_start", {"tool_call_id": "m", "tool_name": "send_message", "args": {"to": "site", "message": "hi"}})
     sent_end = ("tool_end", {"tool_call_id": "m", "tool_name": "send_message", "is_error": False, "text": "Queued."})
     team = ("tool_start", {"tool_call_id": "t", "tool_name": "start_team", "args": {"parts": []}})
-    for said_by in ({"tool_call_id": "t"}, {}):
-        # Said which call started each, and (rows from before that was said) not.
-        rows = _rows(
-            ("turn_start", {}), sent, sent_end, team,
-            ("subagent_started", {"name": "A", "commission_id": "k1", **said_by}),
-            ("subagent_started", {"name": "B", "commission_id": "k2", **said_by}),
-        )
-        message, started = _by_type(normalize(_facts(), rows), "tool")
-        assert "child" not in message
-        assert started["child"]["name"] == "A" and [each["name"] for each in started["children"]] == ["A", "B"]
-    # Not said which: none on a call that starts none though it is still at work, nor on one that
-    # could have started one and is over.
     rows = _rows(
-        ("turn_start", {}),
-        sent,
-        ("tool_start", {"tool_call_id": "f", "tool_name": "subagent", "args": {"description": "count"}}),
-        ("tool_end", {"tool_call_id": "f", "tool_name": "subagent", "is_error": True, "text": "no room"}),
-        team,
-        ("subagent_started", {"name": "A", "commission_id": "k1"}),
+        ("turn_start", {}), sent, sent_end, team,
+        ("subagent_started", {"name": "A", "commission_id": "k1", "tool_call_id": "t"}),
+        ("subagent_started", {"name": "B", "commission_id": "k2", "tool_call_id": "t"}),
     )
-    message, failed, started = _by_type(normalize(_facts(), rows), "tool")
-    assert "child" not in message and "child" not in failed and started["child"]["name"] == "A"
+    message, started = _by_type(normalize(_facts(), rows), "tool")
+    assert "child" not in message
+    assert started["child"]["name"] == "A" and [each["name"] for each in started["children"]] == ["A", "B"]
 
 
 def test_a_task_agent_said_to_be_started_by_a_call_not_written_yet_is_on_that_call_once_it_is():
@@ -379,24 +365,17 @@ def test_task_agents_are_on_the_calls_said_to_start_them_or_on_none():
         ("tool_start", {"tool_call_id": "toolu_y", "tool_name": "subagent", "args": {"description": "weigh"}}),
     )
     ends = (("tool_end", {"tool_call_id": "toolu_x", "tool_name": "subagent", "is_error": False, "text": "done"}), ("ended", {"reason": "completed"}))
-    # Rows from before it was said which call it was: those at work then, in order.
-    rows = _rows(
-        *calls,
-        ("subagent_started", {"name": "Counter", "commission_id": "k1"}),
-        ("subagent_started", {"name": "Weigher", "commission_id": "k2"}),
-        *ends,
-    )
-    first, second = _by_type(normalize(_facts(), rows), "tool")
-    assert (first["child"]["name"], second["child"]["name"]) == ("Counter", "Weigher")
-    # As dsh names its calls to the host, by the number of the request: no call is of that id, and none is guessed.
-    rows = _rows(
-        *calls,
-        ("subagent_started", {"name": "Counter", "commission_id": "k1", "tool_call_id": "7"}),
-        ("subagent_started", {"name": "Weigher", "commission_id": "k2", "tool_call_id": "8"}),
-        *ends,
-    )
-    for upto in range(3, len(rows) + 1):
-        assert not any("child" in call for call in _by_type(normalize(_facts(), rows[:upto]), "tool")), upto
+    # Rows from before it was said which call it was; and as dsh names its calls to the host, by the
+    # number of the request (no call is of that id): none is guessed.
+    for counter, weigher in (({}, {}), ({"tool_call_id": "7"}, {"tool_call_id": "8"})):
+        rows = _rows(
+            *calls,
+            ("subagent_started", {"name": "Counter", "commission_id": "k1", **counter}),
+            ("subagent_started", {"name": "Weigher", "commission_id": "k2", **weigher}),
+            *ends,
+        )
+        for upto in range(3, len(rows) + 1):
+            assert not any("child" in call for call in _by_type(normalize(_facts(), rows[:upto]), "tool")), upto
 
 
 def test_who_answers_a_question_is_on_the_call_that_asked_and_on_no_other():
