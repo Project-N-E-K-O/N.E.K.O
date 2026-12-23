@@ -548,9 +548,9 @@ async def test_the_messages_a_commission_is_sent_are_limited_and_the_user_asked(
     assert asked == [{"measure": "messages", "used": 2.0, "more": 2.0}]
     await driver.run("s1", "four")
     assert len(asked) == 1
-    # A new commission begins with what the settings allow.
+    # A new commission begins with what the settings allow: not asked about.
     await driver.run("s1", "another", opening=True)
-    assert len(driver.record("session/prompt")) == 5
+    assert len(driver.record("session/prompt")) == 5 and len(asked) == 1
 
 
 async def test_refused_the_commission_hands_over_in_one_more_turn(tmp_path: Path, agent, monkeypatch) -> None:
@@ -639,6 +639,30 @@ async def test_a_commission_taken_up_in_another_process_goes_on_with_what_it_too
     assert (await driver.started(spec))["resumed"] is True
     await driver.run("s1", "three")
     assert asked == [{"measure": "messages", "used": 2.0, "more": 2.0}]
+
+
+@pytest.mark.parametrize("opening", [True, False], ids=["next-commission", "same-commission"])
+async def test_the_limits_are_of_a_commission_the_next_one_in_a_session_taken_up_begins_anew(
+    tmp_path: Path, agent, monkeypatch, opening: bool
+) -> None:
+    """A session that did one commission is taken up in another process, its count read back from its note.
+
+    The next commission opened in it begins with what the settings allow;
+    the one under way, gone on with, goes on with what it took.
+    """
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 2)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    asked, budget = _budget([None])
+    driver = agent(HostCallbacks(budget=budget))
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    await driver.run("s1", "one", opening=True)
+    await driver.run("s1", "two")
+    await driver.runtime.shutdown()
+    assert (await driver.started(spec))["resumed"] is True
+    await driver.run("s1", "next", opening=opening)
+    assert asked == ([] if opening else [{"measure": "messages", "used": 2.0, "more": 2.0}])
+    assert len(driver.record("session/prompt")) == 3
 
 
 async def test_a_commission_gone_on_with_in_a_session_begun_anew_is_counted_still(tmp_path: Path, agent, monkeypatch) -> None:
