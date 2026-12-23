@@ -14,6 +14,7 @@ import dataclasses
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -1884,6 +1885,35 @@ async def test_a_note_that_cannot_be_written_does_not_keep_the_end_back(tmp_path
     position = len(driver.events.events)
     session.process.connection.kill()
     assert (await driver.events.wait_ended("s1", 10, start=position))["reason"] == "error"
+
+
+async def test_a_note_written_slowly_does_not_replace_the_one_its_closing_leaves(tmp_path: Path, agent, monkeypatch) -> None:
+    """That of its last turn can outlast the time a close waits for the turn; what the agent is owed came after it."""
+    from nekopower.acp import driver as acp_driver
+
+    driver, spec, _call_of_it = await _with_a_late_result(tmp_path, agent, monkeypatch, 60)
+    await driver.run("s1", "hello")
+    session = driver.runtime._sessions["s1"]
+    write, held, go_on = acp_driver._write_note, threading.Event(), threading.Event()
+
+    def slow_once(session_dir: str, note: Any) -> None:
+        if not held.is_set():
+            held.set()
+            assert go_on.wait(20)
+        write(session_dir, note)
+
+    monkeypatch.setattr(acp_driver, "_write_note", slow_once)
+    earlier = asyncio.ensure_future(driver.runtime._note(session))
+    try:
+        assert await asyncio.to_thread(held.wait, 10)
+        session.stopped_upto = session.turn
+        driver.runtime._on_late_result("s1", "note_lesson", "kept", session.turn)
+        closing = asyncio.ensure_future(_closed(driver))
+        await asyncio.wait({closing}, timeout=1)
+    finally:
+        go_on.set()
+    await asyncio.wait_for(asyncio.gather(earlier, closing), 20)
+    assert any("kept" in late["text"] for late in _noted(spec)["late"])
 
 
 async def test_what_a_commission_took_stays_on_record_where_the_host_could_not_say(tmp_path: Path, agent, monkeypatch) -> None:

@@ -346,6 +346,8 @@ class AcpSession:
     owed: list["_Own"] = field(default_factory=list)
     # What its commission had taken as its count was let go of (``_let_count_go``), for the note.
     took: dict[str, Any] | None = None
+    # Its note is written once at a time, in order (``_note``).
+    note_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # What each call showed last, whole.
     shown: dict[str, str] = field(default_factory=dict)
     # The mode it is in, as it last said or was set to.
@@ -1760,8 +1762,12 @@ class AcpRuntime:
     async def _note(self, session: AcpSession) -> None:
         """Write the note that ties a session directory to the agent's session."""
         # Waited for also when this is cancelled (``shutdown`` giving up a
-        # start): a note written late would replace what came after it.
-        await to_thread_through_cancellation(_write_note, session.spec.session_dir, self._session_note(session))
+        # start): a note written late would replace what came after it. For
+        # the same reason one begun earlier is waited for, and only then is
+        # what this one says put together: a close gives up on a turn that
+        # takes too long, and that may still be writing its own.
+        async with session.note_lock:
+            await to_thread_through_cancellation(_write_note, session.spec.session_dir, self._session_note(session))
 
     async def _note_turn(self, session: AcpSession) -> None:
         """Write the note at the end of a turn; the process going meanwhile is told of only after (``_on_process_gone``)."""
