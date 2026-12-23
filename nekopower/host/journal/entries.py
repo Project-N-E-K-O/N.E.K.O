@@ -328,6 +328,19 @@ class _Builder:
         self.thoughts.clear()
         self.last_turn, self.turn, self.reply = turn, None, None
 
+    def _goes_on(self, row: Row) -> None:
+        """Make the turn under way, and what of it ``_close_turn`` would end with it, as new as ``row``."""
+        turn = self.turn
+        if turn is None:
+            return
+        _bump(turn, row.rowid)
+        for call in self.calls.values():
+            if call["turn"] == turn["id"] and call["state"] == "running":
+                _bump(call, row.rowid)
+        for thought in self.thoughts.values():
+            if thought["turn"] == turn["id"] and thought["ended_at"] is None:
+                _bump(thought, row.rowid)
+
     def _blocked_turn(self, row: Row, reason: str, code: str | None) -> None:
         """A turn for a commission that could not get to work: with what it was given, ended at once."""
         unstarted = self.unstarted
@@ -482,6 +495,10 @@ class _Builder:
                 _bump(ask, row.rowid)
                 self.answering = ask
         if became not in _ENDED:
+            if self.ending is not None and self.turn is not None:
+                # Read before this as ended as the commission did (``finish``), the turn goes on after
+                # all: it, and what of it a read before this ended with it, are as new as this row.
+                self._goes_on(row)
             self.ending = None
             # Taken up again: what is written of it from here on is of another start.
             self.unstarted = None

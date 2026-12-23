@@ -144,6 +144,24 @@ def test_a_turn_without_its_end_goes_on_and_one_the_host_left_ends_as_the_commis
     assert turn["end"] == "failed" and turn["reason"] == "the host process ended"
 
 
+def test_a_turn_read_as_ended_with_its_commission_that_goes_on_after_all_is_newer_than_that_read():
+    rows = _rows(
+        ("turn_start", {}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {"command": "ls"}}),
+        ("status", {"from": "working", "to": "blocked", "reason": "no room"}),
+        # Taken up again before its run said it ended.
+        ("status", {"from": "blocked", "to": "queued"}),
+    )
+    read = normalize(_facts(status="blocked"), rows[:3])
+    (turn_read,), (call_read,) = _by_type(read, "turn"), _by_type(read, "tool")
+    assert (turn_read["end"], call_read["state"]) == ("blocked", "interrupted")
+    after = normalize(_facts(status="queued"), rows)
+    (turn,), (call,) = _by_type(after, "turn"), _by_type(after, "tool")
+    # Told to a page that read it ended: it goes on.
+    assert (turn["end"], call["state"]) == (None, "running")
+    assert turn["rev"] == call["rev"] == rows[-1].rowid > max(turn_read["rev"], call_read["rev"])
+
+
 def test_a_question_is_answered_or_withdrawn_in_its_entry():
     asked = ("asked", {"question_id": "q1", "kind": "permission", "tool_kind": "shell", "summary": "rm -r old/"})
     answered = normalize(
