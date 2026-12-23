@@ -501,7 +501,7 @@ def test_sync_settings_does_not_report_unresolved_model_or_profile_work_as_succe
     """.replace('ISSUE', json.dumps(issue)))
 
 
-@pytest.mark.parametrize('extra_error', [None, 'long_term_memory_capacity_exceeded'])
+@pytest.mark.parametrize('extra_error', [None, 'long_term_memory_capacity_exceeded', 'long_term_memory_wipe_blocked'])
 @pytest.mark.parametrize('enabled', [False, True])
 def test_staged_long_term_memory_waits_without_masking_actual_failures(extra_error, enabled):
     labels = json.loads((ROOT / 'static/locales/en.json').read_text(encoding='utf-8'))['chatSync']
@@ -517,7 +517,10 @@ def test_staged_long_term_memory_waits_without_masking_actual_failures(extra_err
         const shown=body.children[0].children.find(node=>node.className==='chat-sync-status').textContent;
         assert(shown.includes('Long-term memory: '+(!enabled?labels.channelDisabled:extra?labels.channelError:labels.channelWaiting)));
         if(enabled&&!extra)assert(shown.includes(labels.errorLongTermPending));
-        assert.equal(shown.includes('long_term_memory_capacity_exceeded'),enabled&&!!extra);
+        if(extra){
+            assert.equal(shown.includes(extra),enabled);
+            if(enabled&&extra==='long_term_memory_wipe_blocked')assert(shown.includes(labels.errorLongTermWipeBlocked));
+        }
     })().catch(error=>{console.error(error);process.exitCode=1;});
     """.replace('LABELS', json.dumps(labels)).replace('EXTRA', json.dumps(extra_error)).replace('ENABLED', json.dumps(enabled)))
 

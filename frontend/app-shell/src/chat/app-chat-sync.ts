@@ -116,6 +116,7 @@ export function init(): void {
             long_term_memory_capacity_exceeded: 'errorLongTermCapacity',
             long_term_memory_evidence_capacity_exceeded: 'errorLongTermEvidenceCapacity',
             long_term_memory_incoming_pending: 'errorLongTermPending',
+            long_term_memory_wipe_blocked: 'errorLongTermWipeBlocked',
             long_term_archive_subject_unavailable: 'errorArchiveSubject',
             recent_write_receipt_conflict: 'errorRecentWriteUnconfirmed',
             invalid_recent_write_receipt: 'errorRecentWriteUnconfirmed',

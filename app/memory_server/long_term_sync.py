@@ -13,7 +13,7 @@ import time
 from uuid import uuid4
 
 from memory.long_term_sync import DesktopLongTermAdapter, JOURNAL, LongTermMemoryRecoveryRequired, advance_view_generation, managed_path, view_files, export_document, import_document, read_views
-from memory.long_term_sync import LongTermArchiveSubjectUnavailable, LongTermMemoryCapacityExceeded, RetirementSubjectConflict, retirement_evidence, validate_retirement_subjects
+from memory.long_term_sync import LongTermArchiveSubjectUnavailable, LongTermMemoryCapacityExceeded, LongTermMemoryWipeBlocked, RetirementSubjectConflict, check_sync_wipe_guard, retirement_evidence, validate_retirement_subjects
 from memory.long_term_sync import LongTermEvidenceCapacityExceeded
 from memory.long_term_sync import accepted_upload_base, acknowledge_fact_votes, merge_reconciled_fact_votes
 from memory.long_term_merge import EVIDENCE_MAX, coldened, prune_cold, prune_evidence, same_content, upgraded
@@ -257,7 +257,9 @@ def _retry_archive_diagnostic_cleanup(name, path, cleanup):
                     read_views(path.parent)
                 from services.chat_sync.ledger import ChatDomain
                 domain = ChatDomain(binding['owner_id'], uid).key()
-                _capture_scheduler(writer.directory).clear_archive_subject_error(domain, binding['generation'])
+                scheduler = _capture_scheduler(writer.directory)
+                scheduler.clear_archive_subject_error(domain, binding['generation'])
+                scheduler.clear_wipe_blocked_error(domain, binding['generation'])
                 path.unlink(missing_ok=True)
                 return
             except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
@@ -1000,7 +1002,114 @@ def resume_captures(characters):
             _queue_capture_with_uid(name, uid, force=force)
 
 
-def _write_snapshot(name, payload, *, check_only=False):
+def _is_explicit_clear_authorized(payload, binding, remote, *, allow_destructive_clear=False):
+    """Whether an incoming destructive clear/drop carries explicit local authorization."""
+    if allow_destructive_clear:
+        return True
+    approval = payload.get('explicitClearApproval')
+    return (
+        isinstance(approval, dict)
+        and approval.get('authorized') is True
+        and approval.get('ownerId') == binding['owner_id']
+        and approval.get('characterSyncId') == binding['character_uid']
+        and approval.get('revision') == remote['revision']
+        and approval.get('completedAt') == remote['completedAt']
+    )
+
+
+def _prepare_merged_views(name, held, binding, base, remote, *, allow_destructive_clear=False):
+    """Run in-memory merge, import translation, capacity check, and wipe-protection guard."""
+    existing = _mergeable(held)
+    source_evidence = _snapshot_source_evidence(name, existing, remote['document'])
+    # What this device holds, the base both sides started from and the
+    # published document become one document; an upload the server never
+    # accepted is part of what this device holds, never of the base.
+    base_document = base['document'] if base else None
+    vote_binding = _vote_binding_key(binding)
+    current = export_document(
+        existing,
+        remote['completedAt'],
+        source_evidence=source_evidence,
+        binding_key=vote_binding,
+        base_document=base_document if base_document
+        and base_document.get('lineage', 0) == remote['document'].get('lineage', 0) else None,
+    )
+    repriced = {}
+    report = {}
+    merged = merge_reconciled_fact_votes(
+        current, existing, base, remote['document'], remote['completedAt'],
+        repriced=repriced, report=report,
+    )
+    if len(merged['entries']) > MAX_ENTRIES:
+        raise LongTermMemoryCapacityExceeded()
+    unpublished = not same_content(merged, remote['document'])
+    withdrawals = {}
+    base_seeds = base.get('synthesisSeeds') if base else None
+    views = import_document(
+        merged,
+        existing,
+        merged=True,
+        source_evidence=source_evidence,
+        published=remote['document'],
+        base_document=base_document,
+        base_seeds=base_seeds,
+        binding_key=vote_binding,
+        scoped_withdrawals=withdrawals,
+        merged_seeds=report.get('synthesisSeeds'),
+        reflection_aliases=report.get('reflectionAliases'),
+    )
+    removal_summary = check_sync_wipe_guard(
+        existing,
+        views,
+        merged=merged,
+        remote_document=remote['document'],
+        reflection_aliases=report.get('reflectionAliases'),
+        explicit_clear=allow_destructive_clear,
+    )
+    return (
+        existing,
+        source_evidence,
+        base_document,
+        vote_binding,
+        repriced,
+        report,
+        merged,
+        unpublished,
+        withdrawals,
+        base_seeds,
+        views,
+        removal_summary,
+    )
+
+
+def _create_pre_sync_delete_snapshot(name, directory, remote, removal_summary):
+    """Capture a browser safety snapshot before a sync merge removes local memory entries."""
+    from memory.analytics.snapshots import create_snapshot_sync
+
+    try:
+        meta = create_snapshot_sync(
+            name,
+            label=f"Before sync delete (rev {remote['revision']})",
+            reason='pre_sync_delete',
+            memory_dir=directory.parent,
+        )
+    except OSError as error:
+        raise ValueError('long_term_memory_save_failed') from error
+    logger.info(
+        '[LongTermSync] %s: saved pre_sync_delete safety snapshot %s before removing %d entries '
+        '(facts=%d persona=%d reflections=%d) at rev %s',
+        name,
+        meta.get('snapshot_id'),
+        removal_summary['removed_total'],
+        removal_summary['removed_by_kind']['fact'],
+        removal_summary['removed_by_kind']['persona'],
+        removal_summary['removed_by_kind']['reflection'],
+        remote.get('revision'),
+    )
+    return meta
+
+
+def _write_snapshot(name, payload, *, check_only=False, allow_destructive_clear=False):
     _recover_snapshot(name)
     fingerprint = payload.get('sessionFingerprint')
     if not isinstance(fingerprint, str) or not fingerprint:
@@ -1012,7 +1121,42 @@ def _write_snapshot(name, payload, *, check_only=False):
         return False
     try:
         with _session_guard(fingerprint):
-            return _write_snapshot_locked(name, payload, check_only=check_only)
+            return _write_snapshot_locked(
+                name,
+                payload,
+                check_only=check_only,
+                allow_destructive_clear=allow_destructive_clear,
+            )
+    except LongTermMemoryWipeBlocked as error:
+        binding = payload['binding']
+        summary = error.summary
+        logger.warning(
+            '[LongTermSync] %s: blocked %s from remote revision %s '
+            '(before=%d after=%d removed=%d unexplained=%d '
+            'facts=%d->%d persona=%d->%d reflections=%d->%d); '
+            'local memory preserved for manual review',
+            name,
+            summary.get('guard_reason'),
+            payload.get('head', {}).get('revision'),
+            summary.get('before_total', 0),
+            summary.get('after_total', 0),
+            summary.get('removed_total', 0),
+            summary.get('unexplained_removed_total', 0),
+            summary.get('before_by_kind', {}).get('fact', 0),
+            summary.get('after_by_kind', {}).get('fact', 0),
+            summary.get('before_by_kind', {}).get('persona', 0),
+            summary.get('after_by_kind', {}).get('persona', 0),
+            summary.get('before_by_kind', {}).get('reflection', 0),
+            summary.get('after_by_kind', {}).get('reflection', 0),
+        )
+        try:
+            if _uid(name) == binding['character_uid'] and _binding(binding['character_uid']) == binding:
+                writer = _authority()
+                if writer is not None:
+                    _record_capture_diagnostic(writer.directory, binding, str(error))
+        except (OSError, ValueError, sqlite3.Error):
+            logger.warning('[LongTermSync] wipe-block diagnostic recording deferred')
+        return False
     except LongTermArchiveSubjectUnavailable as error:
         binding = payload['binding']
         try:
@@ -1032,7 +1176,7 @@ def _write_snapshot(name, payload, *, check_only=False):
         raise
 
 
-def _write_snapshot_locked(name, payload, *, check_only=False):
+def _write_snapshot_locked(name, payload, *, check_only=False, allow_destructive_clear=False):
     from memory.archive_shards import fact_archive_replacement_paths
 
     writer = _authority()
@@ -1043,6 +1187,9 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
     remote = head(payload['head'], binding['owner_id'], uid)
     if remote.get('document') is None:
         raise ValueError('invalid_long_term_memory')
+    explicit_clear = _is_explicit_clear_authorized(
+        payload, binding, remote, allow_destructive_clear=allow_destructive_clear,
+    )
     with writer.locked(blocking=False):
         try:
             writer.require_epoch(epoch)
@@ -1056,15 +1203,26 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
         applied = bool(base and base['revision'] == remote['revision'] and base['document'] == remote['document'])
         if base and base['revision'] >= remote['revision'] and not applied:
             return False
+        own = None if applied else next(
+            (item for item in [*([local['pending']] if local['pending'] else []), *local['sent']]
+             if same_content(item['document'], remote['document'])),
+            None,
+        )
         if check_only:
             validate_retirement_subjects(retirement_evidence(Path(runtime._config_manager.memory_dir) / name),
                                          remote['document'].get('evidence', {}).get('retirements', []))
             with runtime.fact_store._get_lock(name):
-                _read_native_views(name)
+                held = _read_native_views(name)
                 # Avoid journaling a replacement which cannot safely retire
-                # the existing archive. The original inbox can be retried.
+                # the existing archive or violates the wipe-protection guard.
+                # The original inbox can be retried or inspected.
                 if not applied:
                     fact_archive_replacement_paths(str(Path(runtime._config_manager.memory_dir) / name))
+                    if own is None:
+                        _prepare_merged_views(
+                            name, held, binding, base, remote,
+                            allow_destructive_clear=explicit_clear,
+                        )
             return True
         operation = f'download:{remote["revision"]}'
         if applied:
@@ -1073,8 +1231,6 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
             with runtime.fact_store._get_lock(name):
                 _replace_fact_index(name, read_views(Path(runtime._config_manager.memory_dir) / name))
             return True
-        own = next((item for item in [*([local['pending']] if local['pending'] else []), *local['sent']]
-                    if same_content(item['document'], remote['document'])), None)
         if own is not None:
             # The published revision is a snapshot this device uploaded and never saw
             # accepted (a lost reply, or a capture that replaced it mid-upload). It is
@@ -1088,28 +1244,23 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
         assert_cloudsave_writable(runtime._config_manager, operation='sync', target=f'memory/{name}')
         with runtime.fact_store._get_lock(name):
             held = _read_native_views(name)
-            existing = _mergeable(held)
-            source_evidence = _snapshot_source_evidence(name, existing, remote['document'])
-            # What this device holds, the base both sides started from and the
-            # published document become one document; an upload the server never
-            # accepted is part of what this device holds, never of the base.
-            base_document = base['document'] if base else None
-            vote_binding = _vote_binding_key(binding)
-            current = export_document(existing, remote['completedAt'], source_evidence=source_evidence, binding_key=vote_binding,
-                                      base_document=base_document if base_document and
-                                      base_document.get('lineage', 0) == remote['document'].get('lineage', 0) else None)
-            repriced = {}
-            report = {}
-            merged = merge_reconciled_fact_votes(current, existing, base, remote['document'], remote['completedAt'],
-                                                 repriced=repriced, report=report)
-            if len(merged['entries']) > MAX_ENTRIES:
-                raise LongTermMemoryCapacityExceeded()
-            unpublished = not same_content(merged, remote['document'])
-            withdrawals = {}
-            base_seeds = base.get('synthesisSeeds') if base else None
-            views = import_document(merged, existing, merged=True, source_evidence=source_evidence,
-                                    published=remote['document'], base_document=base_document, base_seeds=base_seeds, binding_key=vote_binding,
-                                    scoped_withdrawals=withdrawals, merged_seeds=report.get('synthesisSeeds'), reflection_aliases=report.get('reflectionAliases'))
+            (
+                existing,
+                source_evidence,
+                base_document,
+                vote_binding,
+                repriced,
+                report,
+                merged,
+                unpublished,
+                withdrawals,
+                base_seeds,
+                views,
+                removal_summary,
+            ) = _prepare_merged_views(
+                name, held, binding, base, remote,
+                allow_destructive_clear=explicit_clear,
+            )
             acknowledge_fact_votes(views, remote['document'], repriced, base_document=base_document,
                                    retained_document=merged, scoped_withdrawals=withdrawals)
             # The base keeps the published entries as this device would export them,
@@ -1135,6 +1286,8 @@ def _write_snapshot_locked(name, payload, *, check_only=False):
                         unpublished |= key in withdrawals
             if unpublished:
                 _unpublished_after_apply.add(name)
+            if removal_summary['removed_total'] > 0:
+                _create_pre_sync_delete_snapshot(name, directory, remote, removal_summary)
             # Journal every new shard and every retired file (including a
             # pre-migration flat source and its receipt) before publishing.
             # A retry after index failure restores the entire previous set.
@@ -1231,7 +1384,7 @@ def register_replay(reconciler, persona_manager=None, fact_store=None):
     reconciler.register(_EVENT, replay)
 
 
-async def consume(uid):
+async def consume(uid, *, allow_destructive_clear=False):
     adapter = DesktopLongTermAdapter(runtime._config_manager)
     path = adapter.incoming_path(uid)
 
@@ -1277,11 +1430,11 @@ async def consume(uid):
                         return False
             # An inbox waiting for login, a binding or an epoch stays staged without
             # a journal entry; only an inbox that can apply now is journaled.
-            if not _write_snapshot(name, payload, check_only=True):
+            if not _write_snapshot(name, payload, check_only=True, allow_destructive_clear=allow_destructive_clear):
                 return False
             applied = [False]
             def save(_name, frozen):
-                applied[0] = _write_snapshot(_name, frozen)
+                applied[0] = _write_snapshot(_name, frozen, allow_destructive_clear=allow_destructive_clear)
             # Journal a reference: the inbox outlives the event until it applies.
             runtime.event_log.record_and_save(name, _EVENT, {'characterSyncId': uid, 'inboxSha256': _inbox_digest(text)},
                 sync_load_view=lambda _: deepcopy(payload), sync_mutate_view=lambda _: None, sync_save_view=save)

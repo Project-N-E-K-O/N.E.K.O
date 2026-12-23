@@ -614,7 +614,35 @@ async def test_auto_snapshots_have_their_own_quota_and_merges_share_one(tmp_path
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reason", ["manual", "pre_merge", "pre_restore"])
+async def test_pre_sync_delete_snapshot_uses_auto_bucket_and_reuses_only_when_live_files_match(tmp_path):
+    from memory.analytics.snapshots import alist_snapshots
+
+    char_dir = _seed_memory(tmp_path, "likes jazz", "drinks oolong")
+    manual = [await _snapshot(tmp_path, label=f"m{i}") for i in range(4)]
+
+    first = await _snapshot(tmp_path, reason="pre_sync_delete")
+    same_state = await _snapshot(tmp_path, reason="pre_sync_delete")
+    assert same_state["snapshot_id"] == first["snapshot_id"]
+
+    # Any change on disk must produce a fresh pre_sync_delete snapshot even within the reuse window.
+    facts = _read_json(char_dir / "facts.json")
+    facts.append({"id": "f2", "entity": "master", "text": "reads sci-fi"})
+    _write_json(char_dir / "facts.json", facts)
+    changed_state = await _snapshot(tmp_path, reason="pre_sync_delete")
+    assert changed_state["snapshot_id"] != first["snapshot_id"]
+
+    # Auto bucket pruning must leave manual backups intact.
+    for _ in range(3):
+        await _snapshot(tmp_path, reason="pre_restore")
+    listed = await alist_snapshots(NAME, memory_dir=tmp_path)
+    autos = [s for s in listed if s["reason"] in ("pre_merge", "pre_restore", "pre_sync_delete")]
+    manuals = [s for s in listed if s["reason"] == "manual"]
+    assert len(autos) == 3
+    assert {s["snapshot_id"] for s in manuals} == {m["snapshot_id"] for m in manual}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["manual", "pre_merge", "pre_restore", "pre_sync_delete"])
 async def test_snapshot_delete_only_removes_the_confirmed_backup(tmp_path, reason):
     from memory.analytics.snapshots import alist_snapshots
 

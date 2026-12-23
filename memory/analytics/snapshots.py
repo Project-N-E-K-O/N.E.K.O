@@ -30,8 +30,9 @@ Restores go through the event log as one ``memory.snapshot_restored`` event
 whose file swap runs inside the same ``record_and_save`` critical section, so
 a crash halfway through the swap is finished on the next replay.
 
-Manual snapshots and automatic ones (``pre_merge`` / ``pre_restore``) are
-pruned separately, each bucket rolling out its oldest entries.
+Manual snapshots and automatic ones (``pre_merge`` / ``pre_restore`` /
+``pre_sync_delete``) are pruned separately, each bucket rolling out its oldest
+entries.
 """
 from __future__ import annotations
 
@@ -81,7 +82,7 @@ _SAFE_SNAPSHOT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 # meta.json "format": 2 = gzip files without vectors; absent = plain copies.
 _STORAGE_FORMAT = 2
 _COMPRESSED_SUFFIX = ".gz"
-AUTO_SNAPSHOT_REASONS: frozenset[str] = frozenset({"pre_merge", "pre_restore"})
+AUTO_SNAPSHOT_REASONS: frozenset[str] = frozenset({"pre_merge", "pre_restore", "pre_sync_delete"})
 # Several merges in a row share the backup taken before the first one.
 PRE_MERGE_REUSE_SECONDS = 600
 
@@ -356,6 +357,23 @@ def _recent_snapshot_meta(root: Path, reason: str, now: datetime, within_seconds
     return best[1] if best else None
 
 
+def _snapshot_matches_live_files(char_dir: Path, snapshot_id: str, managed: list[str]) -> bool:
+    """True when ``snapshot_id`` already captures the exact current content of ``managed``."""
+    try:
+        _meta, recorded_files, staged = _load_snapshot_source(char_dir, snapshot_id)
+    except (FileNotFoundError, ValueError, OSError):
+        return False
+    if set(recorded_files) != set(managed):
+        return False
+    try:
+        return all(
+            content_fingerprint(staged[relpath]) == content_fingerprint((char_dir / relpath).read_bytes())
+            for relpath in managed
+        )
+    except OSError:
+        return False
+
+
 def create_snapshot_sync(
     character_name: str,
     *,
@@ -369,8 +387,12 @@ def create_snapshot_sync(
     """Synchronously create a safety snapshot of core long-term memory JSON files.
 
     A ``pre_merge`` request within ``PRE_MERGE_REUSE_SECONDS`` of the previous
-    one returns that snapshot instead of taking a new one. ``protect`` names
-    snapshot ids pruning must leave alone (the one a restore is reading).
+    one returns that snapshot instead of taking a new one. A
+    ``pre_sync_delete`` request reuses a recent snapshot only when every live
+    managed file still matches it byte-equivalently (ignoring vectors), so
+    retries never evict older auto snapshots while any new memory edit always
+    triggers a fresh backup. ``protect`` names snapshot ids pruning must leave
+    alone (the one a restore is reading).
     """
     base = Path(memory_dir) if memory_dir is not None else Path(get_config_manager().memory_dir)
     char_dir = base / character_name
@@ -394,6 +416,11 @@ def create_snapshot_sync(
         if receipt and not safe_to_export_flat_archive(char_dir / relpath, (char_dir / receipt).parent):
             continue
         managed.append(relpath)
+
+    if clean_reason == "pre_sync_delete":
+        recent = _recent_snapshot_meta(root, clean_reason, now, PRE_MERGE_REUSE_SECONDS)
+        if recent is not None and _snapshot_matches_live_files(char_dir, recent["snapshot_id"], managed):
+            return recent
 
     snap_id = f"snap_{now.strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(3)}"
     snap_dir = root / snap_id

@@ -4519,3 +4519,329 @@ async def test_detached_retirement_excludes_stale_feedback_from_rewrite(owner, l
         assert target['metadata']['userFactReinforceCount'] == 3
         assert target['metadata']['signalVotes'] == [{'subject': 'master', 'factId': 'rewrite', 'sourceMessageIds': ['same-turn']}]
         assert any(r['text'] == 'Prefers tea' and r['metadata'].get('retiredOriginalId') == 'r' for r in doc['entries'])
+
+
+async def _establish_synced_baseline(owner, *, facts=(), archived_facts=(), persona=(), reflections=()):
+    """Seed local long-term views and establish a confirmed revision-1 server baseline."""
+    from utils.archive_layout import plan_fact_archive_shards
+    from memory.facts._shared import _fact_scoped_identity
+
+    atomic_write_json(owner.directory / FILES['facts'], list(facts))
+    (owner.directory / FILES['archive']).unlink(missing_ok=True)
+    if archived_facts:
+        for relative, rows in plan_fact_archive_shards(list(archived_facts), identity_fn=_fact_scoped_identity).items():
+            atomic_write_json(owner.directory / relative, rows)
+    persona_doc = {'master': {'facts': list(persona)}} if persona else {}
+    atomic_write_json(owner.directory / FILES['persona'], persona_doc)
+    atomic_write_json(owner.directory / FILES['reflections'], list(reflections))
+
+    server = PublishingServer()
+    assert owner.native._capture('Neko', True)
+    await server.exchange(owner)
+    assert server.revision == 1 and local_state(owner)['base']['revision'] == 1
+    return server
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('deleted_kind', ['fact', 'archived_fact', 'persona', 'reflection'])
+async def test_normal_single_entry_merge_deletion_applies_and_creates_restorable_safety_snapshot(owner, monkeypatch, deleted_kind):
+    """Deleting one entry via sync succeeds and saves a restorable pre_sync_delete snapshot first."""
+    from memory.analytics import snapshots as snap_module
+    from memory.analytics.snapshots import arestore_snapshot, list_snapshots
+
+    monkeypatch.setattr(snap_module, 'assert_cloudsave_writable', lambda *a, **k: None)
+
+    facts = [native_fact('f1', 'Prefers oolong tea'), native_fact('f2', 'Lives near the park')]
+    archived_facts = [native_fact('fa1', 'Visited Kyoto in autumn', absorbed=True)]
+    persona = [
+        {'id': 'p1', 'text': 'Enjoys quiet evenings', 'created_at': '2026-11-01T00:00:00'},
+        {'id': 'p2', 'text': 'Likes warm lighting', 'created_at': '2026-11-02T00:00:00'},
+    ]
+    reflections = [
+        {'id': 'r1', 'entity': 'master', 'text': 'Values calm routines', 'status': 'confirmed',
+         'created_at': '2026-11-01T00:00:00', 'confirmed_at': '2026-11-02T00:00:00', 'source_fact_ids': ['f1']},
+        {'id': 'r2', 'entity': 'master', 'text': 'Appreciates thoughtful tea', 'status': 'confirmed',
+         'created_at': '2026-11-01T00:00:00', 'confirmed_at': '2026-11-02T00:00:00', 'source_fact_ids': ['f2']},
+    ]
+    server = await _establish_synced_baseline(
+        owner, facts=facts, archived_facts=archived_facts, persona=persona, reflections=reflections,
+    )
+    assert list_snapshots('Neko', memory_dir=owner.config.memory_dir) == []
+
+    # Additive-only update must not create spurious pre_sync_delete snapshots.
+    additive = deepcopy(server.document)
+    additive['completedAt'] += 10
+    additive['entries'].append({
+        'kind': 'fact', 'subject': 'master', 'id': 'f3', 'text': 'Collects ceramic mugs',
+        'metadata': {'createdAt': 1000, 'updatedAt': additive['completedAt'], 'importance': 6,
+                     'source': 'user_observation', 'absorbed': False, 'archived': False, 'signalJudged': True},
+    })
+    server.publish(additive)
+    assert (await server.exchange(owner))['changed']
+    assert await owner.native.consume(UID)
+    assert list_snapshots('Neko', memory_dir=owner.config.memory_dir) == []
+
+    # Remove exactly one entry on the remote side and sync down.
+    target_id = {'fact': 'f1', 'archived_fact': 'fa1', 'persona': 'p1', 'reflection': 'r1'}[deleted_kind]
+    target_kind = 'fact' if deleted_kind == 'archived_fact' else deleted_kind
+    remote_del = deepcopy(server.document)
+    remote_del['completedAt'] += 10
+    remote_del['entries'] = [
+        row for row in remote_del['entries']
+        if not (row['kind'] == target_kind and row['id'] == target_id)
+    ]
+    server.publish(remote_del)
+    assert (await server.exchange(owner))['changed']
+    assert await owner.native.consume(UID)
+
+    # Deletion took effect locally while other entries stayed intact.
+    after = read_views(owner.directory)
+    after_ids = (
+        {row['id'] for row in after['facts']}
+        | {row['id'] for row in after['archive']}
+        | {row['id'] for row in after['persona'].get('master', {}).get('facts', [])}
+        | {row['id'] for row in after['reflections']}
+    )
+    assert target_id not in after_ids
+    assert {'f2', 'f3', 'p2', 'r2'} <= after_ids
+    assert (await owner.runtime.status())['bindings'][0]['localMemoryDiagnostics'] == []
+
+    # Automatic pre_sync_delete safety snapshot exists and can one-click restore the deleted entry.
+    snaps = list_snapshots('Neko', memory_dir=owner.config.memory_dir)
+    assert len(snaps) == 1
+    assert snaps[0]['reason'] == 'pre_sync_delete'
+    assert 'rev 3' in snaps[0]['label']
+
+    await arestore_snapshot(
+        'Neko',
+        snaps[0]['snapshot_id'],
+        config_manager=owner.config,
+        memory_dir=owner.config.memory_dir,
+        persona_manager=owner.native.runtime.persona_manager,
+        fact_store=owner.native.runtime.fact_store,
+        reflection_engine=owner.native.runtime.reflection_engine,
+        directives_manager=SimpleNamespace(),
+        event_log=owner.native.runtime.event_log,
+    )
+    restored = read_views(owner.directory)
+    restored_ids = (
+        {row['id'] for row in restored['facts']}
+        | {row['id'] for row in restored['archive']}
+        | {row['id'] for row in restored['persona'].get('master', {}).get('facts', [])}
+        | {row['id'] for row in restored['reflections']}
+    )
+    assert target_id in restored_ids
+
+
+@pytest.mark.asyncio
+async def test_pre_sync_delete_snapshot_failure_aborts_before_modifying_local_memory(owner, monkeypatch):
+    """If the pre-delete safety snapshot cannot be persisted, local memory is not modified."""
+    from memory.analytics import snapshots as snap_module
+
+    facts = [native_fact('f1', 'Prefers oolong tea'), native_fact('f2', 'Lives near the park')]
+    server = await _establish_synced_baseline(owner, facts=facts)
+    before_bytes = (owner.directory / FILES['facts']).read_bytes()
+
+    remote_del = deepcopy(server.document)
+    remote_del['completedAt'] += 10
+    remote_del['entries'] = [row for row in remote_del['entries'] if row['id'] != 'f1']
+    server.publish(remote_del)
+    assert (await server.exchange(owner))['changed']
+
+    def fail_snapshot(*args, **kwargs):
+        raise OSError('disk full while saving safety snapshot')
+
+    monkeypatch.setattr(snap_module, 'create_snapshot_sync', fail_snapshot)
+    with pytest.raises(ValueError, match='^long_term_memory_save_failed$'):
+        await owner.native.consume(UID)
+    assert (owner.directory / FILES['facts']).read_bytes() == before_bytes
+    assert owner.adapter.incoming_path(UID).is_file()
+
+
+@pytest.mark.asyncio
+async def test_sync_total_wipe_without_explicit_clear_is_blocked_and_preserves_local_memory(owner, caplog):
+    """Same-lineage empty remote snapshot is blocked, keeps local memory intact, and recovers on a valid revision."""
+    from memory.event_log import EVT_FACT_ADDED
+    from memory.analytics.snapshots import list_snapshots
+
+    facts = [native_fact(f'f{i}', f'Private secret fact {i}') for i in range(4)]
+    archived_facts = [native_fact('fa1', 'Archived secret fact', absorbed=True)]
+    persona = [{'id': 'p1', 'text': 'Private persona trait', 'created_at': '2026-11-01T00:00:00'}]
+    reflections = [
+        {'id': 'r1', 'entity': 'master', 'text': 'Private reflection', 'status': 'confirmed',
+         'created_at': '2026-11-01T00:00:00', 'confirmed_at': '2026-11-02T00:00:00', 'source_fact_ids': ['f0']},
+    ]
+    server = await _establish_synced_baseline(
+        owner, facts=facts, archived_facts=archived_facts, persona=persona, reflections=reflections,
+    )
+    before_files = _published_view_bytes(owner)
+
+    # Buggy peer uploads an empty snapshot on the same lineage without clear authorization.
+    wiped = deepcopy(server.document)
+    wiped['completedAt'] += 10
+    wiped['entries'] = []
+    server.publish(wiped)
+    assert (await server.exchange(owner))['changed']
+
+    with caplog.at_level('WARNING'):
+        assert await owner.native.consume(UID) is False
+
+    # Local memory files and fact_archive shards are byte-for-byte untouched; nothing journaled.
+    assert _published_view_bytes(owner) == before_files
+    assert not (owner.directory / 'events.ndjson').exists()
+    assert owner.adapter.incoming_path(UID).is_file()
+    assert list_snapshots('Neko', memory_dir=owner.config.memory_dir) == []
+
+    # Diagnostic is surfaced without blocking transport, and warning log leaks no user text.
+    binding, = (await owner.runtime.status())['bindings']
+    assert binding['lastSyncError'] is None
+    assert binding['localMemoryDiagnostics'] == ['long_term_memory_wipe_blocked', 'long_term_memory_incoming_pending']
+    warning_text = '\n'.join(rec.getMessage() for rec in caplog.records if rec.levelname == 'WARNING')
+    assert 'total_wipe' in warning_text
+    assert 'Private secret fact' not in warning_text
+    assert 'Private persona trait' not in warning_text
+
+    # Direct replay of the blocked payload also refuses without stalling later local events.
+    payload = json.loads(owner.adapter.incoming_path(UID).read_text(encoding='utf-8'))
+    assert owner.native._write_snapshot('Neko', payload) is False
+    assert _published_view_bytes(owner) == before_files
+    log = owner.native.runtime.event_log
+    final_id = log.append('Neko', EVT_FACT_ADDED, {'fact_id': 'local-after-block'})
+    applied = []
+    owner.replay.register(EVT_FACT_ADDED, lambda _name, row: (applied.append(row['fact_id']) or True))
+    assert await owner.replay.areconcile('Neko') == 1
+    assert applied == ['local-after-block']
+    assert log.read_sentinel('Neko') == final_id
+
+    # A subsequent valid revision applies cleanly and clears the wipe-blocked diagnostic.
+    recovered = deepcopy(wiped)
+    recovered['completedAt'] += 10
+    recovered['entries'] = export_document(read_views(owner.directory), recovered['completedAt'])['entries']
+    server.publish(recovered)
+    assert (await server.exchange(owner))['changed']
+    assert await owner.native.consume(UID) is True
+    assert not owner.adapter.incoming_path(UID).exists()
+    assert (await owner.runtime.status())['bindings'][0]['localMemoryDiagnostics'] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('scenario', ['mass_drop_partial', 'mass_drop_replaced', 'category_wipe'])
+async def test_sync_sudden_drop_or_category_wipe_is_blocked_and_preserves_local_memory(owner, scenario):
+    """Unexplained mass drops (>=70% with >=5 removed) and full category wipes are blocked."""
+    facts = [native_fact(f'f{i}', f'Fact {i}') for i in range(10)]
+    persona = (
+        [{'id': f'p{i}', 'text': f'Trait {i}', 'created_at': '2026-11-01T00:00:00'} for i in range(10)]
+        if scenario == 'category_wipe'
+        else []
+    )
+    server = await _establish_synced_baseline(owner, facts=facts, persona=persona)
+    before_files = _published_view_bytes(owner)
+
+    incoming = deepcopy(server.document)
+    incoming['completedAt'] += 10
+    if scenario == 'mass_drop_partial':
+        # Drops 8 of 10 facts silently (80% drop).
+        incoming['entries'] = [row for row in incoming['entries'] if row['id'] in {'f0', 'f1'}]
+    elif scenario == 'mass_drop_replaced':
+        # Drops all 10 local facts and introduces 1 brand-new remote fact.
+        incoming['entries'] = [{
+            'kind': 'fact', 'subject': 'master', 'id': 'brand-new', 'text': 'Fresh mobile fact',
+            'metadata': {'createdAt': 1000, 'updatedAt': incoming['completedAt'], 'importance': 5,
+                         'source': 'user_observation', 'absorbed': False, 'archived': False, 'signalJudged': True},
+        }]
+    else:
+        # Keeps all 10 persona entries but wipes all 10 facts to 0 silently.
+        incoming['entries'] = [row for row in incoming['entries'] if row['kind'] != 'fact']
+
+    server.publish(incoming)
+    assert (await server.exchange(owner))['changed']
+    assert await owner.native.consume(UID) is False
+    assert _published_view_bytes(owner) == before_files
+    assert not (owner.directory / 'events.ndjson').exists()
+    assert (await owner.runtime.status())['bindings'][0]['localMemoryDiagnostics'] == [
+        'long_term_memory_wipe_blocked', 'long_term_memory_incoming_pending',
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mechanism', ['cold_archive', 'explicit_retirements'])
+async def test_explained_bulk_transitions_pass_wipe_guard_and_still_snapshot_first(owner, mechanism):
+    """Explicit cold-archival or fact-retirement evidence is not false-blocked and still snapshots."""
+    from memory.analytics.snapshots import list_snapshots
+
+    facts = [
+        native_fact(f'f{i}', f'Fact {i}', source_message_ids=[f'msg-{i}'])
+        for i in range(6)
+    ]
+    server = await _establish_synced_baseline(owner, facts=facts)
+
+    incoming = deepcopy(server.document)
+    incoming['completedAt'] += 10
+    incoming['entries'] = []
+    if mechanism == 'cold_archive':
+        incoming['cold'] = [
+            {'kind': 'fact', 'subject': 'master', 'id': f'f{i}', 'status': 'retracted', 'archivedAt': incoming['completedAt']}
+            for i in range(6)
+        ]
+    else:
+        incoming['evidence'] = {
+            'retirements': [
+                {'id': f'f{i}', 'subject': 'master', 'sourceMessageIds': [f'msg-{i}']}
+                for i in range(6)
+            ],
+            'confirmations': [],
+        }
+
+    server.publish(incoming)
+    assert (await server.exchange(owner))['changed']
+    assert await owner.native.consume(UID) is True
+    after = read_views(owner.directory)
+    assert after['facts'] == []
+    if mechanism == 'cold_archive':
+        assert len(after['coldStubs']['fact']) == 6
+    snaps = list_snapshots('Neko', memory_dir=owner.config.memory_dir)
+    assert len(snaps) == 1 and snaps[0]['reason'] == 'pre_sync_delete'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('auth_mode', ['kwarg', 'approval_payload'])
+async def test_explicitly_authorized_clear_proceeds_with_pre_sync_delete_snapshot(owner, auth_mode):
+    """Only an explicitly authorized clear (matching target revision) may clear, and it snapshots first."""
+    from memory.analytics.snapshots import list_snapshots
+
+    facts = [native_fact(f'f{i}', f'Fact {i}') for i in range(5)]
+    server = await _establish_synced_baseline(owner, facts=facts)
+
+    wiped = deepcopy(server.document)
+    wiped['completedAt'] += 10
+    wiped['entries'] = []
+    server.publish(wiped)
+    assert (await server.exchange(owner))['changed']
+
+    # A stale or mismatched approval must still be rejected.
+    inbox_path = owner.adapter.incoming_path(UID)
+    payload = json.loads(inbox_path.read_text(encoding='utf-8'))
+    payload['explicitClearApproval'] = {
+        'authorized': True,
+        'ownerId': owner.binding['owner_id'],
+        'characterSyncId': UID,
+        'revision': server.revision - 1,
+        'completedAt': wiped['completedAt'],
+    }
+    atomic_write_json(inbox_path, payload)
+    assert await owner.native.consume(UID) is False
+    assert len(read_views(owner.directory)['facts']) == 5
+
+    if auth_mode == 'approval_payload':
+        payload['explicitClearApproval']['revision'] = server.revision
+        atomic_write_json(inbox_path, payload)
+        assert await owner.native.consume(UID) is True
+    else:
+        payload.pop('explicitClearApproval', None)
+        atomic_write_json(inbox_path, payload)
+        assert await owner.native.consume(UID, allow_destructive_clear=True) is True
+
+    assert read_views(owner.directory)['facts'] == []
+    snaps = list_snapshots('Neko', memory_dir=owner.config.memory_dir)
+    assert len(snaps) == 1 and snaps[0]['reason'] == 'pre_sync_delete'
+    assert snaps[0]['stats']['facts_count'] == 5

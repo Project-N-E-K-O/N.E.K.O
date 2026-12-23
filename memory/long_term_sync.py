@@ -55,6 +55,28 @@ class LongTermEvidenceCapacityExceeded(LongTermMemoryCapacityExceeded):
 LongTermArchiveSubjectUnavailable = cold_store.ColdArchiveSubjectUnavailable
 
 
+# Thresholds for the sync wipe / sudden-drop circuit breaker.
+# Any total wipe from non-empty local active memory (with at least one
+# unexplained removal) is blocked unless explicitly authorized. For partial
+# drops, require both an absolute floor and a high unexplained drop share so
+# normal single-item or small-batch deletions continue working smoothly.
+SYNC_WIPE_MASS_DROP_MIN_BEFORE = 5
+SYNC_WIPE_MASS_DROP_MIN_REMOVED = 5
+SYNC_WIPE_MASS_DROP_PERCENT = 70
+SYNC_WIPE_CATEGORY_MIN_BEFORE = 5
+_ACTIVE_GUARD_KINDS = ('fact', 'persona', 'reflection')
+_TERMINAL_REFLECTION_STATUSES = frozenset(('archived', 'denied', 'merged', 'superseded', 'retracted'))
+_TERMINAL_FACT_STATUSES = frozenset(('retracted', 'superseded'))
+
+
+class LongTermMemoryWipeBlocked(ValueError):
+    """A sync merge would wipe or massively drop local long-term memory without explicit clear authorization."""
+
+    def __init__(self, summary=None):
+        super().__init__('long_term_memory_wipe_blocked')
+        self.summary = summary or {}
+
+
 class RetirementSubjectConflict(ValueError):
     """A snapshot assigns an existing retirement identifier to another subject."""
 
@@ -780,6 +802,219 @@ def export_document(views, completed_at, *, source_evidence=None, projected_seed
 def _schema_current(native):
     from config import MEMORY_SCHEMA_VERSION_CURRENT
     return (native.get('schema_version') or 1) >= MEMORY_SCHEMA_VERSION_CURRENT
+
+
+def _private_active_entry_keys(views, *, reflection_aliases=None):
+    """Collect active private learned entry keys ``(kind, subject, id)`` from native views."""
+    from memory.facts import _is_cold_row
+
+    keys = set()
+    persona = views.get('persona') if isinstance(views, dict) else None
+    if isinstance(persona, dict):
+        for subject in SUBJECTS:
+            section = persona.get(subject)
+            if not isinstance(section, dict):
+                continue
+            for row in section.get('facts') or ():
+                if not private(row):
+                    continue
+                native = row if isinstance(row, dict) else {'text': str(row)}
+                if native.get('source') == 'character_card' or is_permanently_suppressed(native):
+                    continue
+                text = native.get('text')
+                if not isinstance(text, str) or not text.strip():
+                    continue
+                eid = _entry_id(subject, native)
+                if eid.startswith('retired:'):
+                    continue
+                keys.add(('persona', subject, eid))
+
+    for field in ('facts', 'archive'):
+        for row in (views.get(field) or ()) if isinstance(views, dict) else ():
+            if not isinstance(row, dict) or not private(row):
+                continue
+            subject = row.get('entity')
+            if subject not in SUBJECTS or _is_cold_row(row):
+                continue
+            if row.get('status') in _TERMINAL_FACT_STATUSES:
+                continue
+            text = row.get('text')
+            if not isinstance(text, str) or not text.strip():
+                continue
+            keys.add(('fact', subject, _entry_id(subject, row)))
+
+    for row in (views.get('reflections') or ()) if isinstance(views, dict) else ():
+        if not isinstance(row, dict) or not private(row):
+            continue
+        subject = row.get('entity')
+        if subject not in SUBJECTS or is_permanently_suppressed(row):
+            continue
+        if row.get('status') in _TERMINAL_REFLECTION_STATUSES:
+            continue
+        text = row.get('text')
+        if not isinstance(text, str) or not text.strip():
+            continue
+        eid = _entry_id(subject, row)
+        if eid.startswith('retired:'):
+            continue
+        if reflection_aliases and (subject, eid) in reflection_aliases:
+            eid = reflection_aliases[(subject, eid)]
+        keys.add(('reflection', subject, eid))
+
+    return keys
+
+
+def _permanently_suppressed_keys(views):
+    """Collect private persona/reflection keys that remain on disk as permanently suppressed."""
+    keys = set()
+    persona = views.get('persona') if isinstance(views, dict) else None
+    if isinstance(persona, dict):
+        for subject in SUBJECTS:
+            section = persona.get(subject)
+            if not isinstance(section, dict):
+                continue
+            for row in section.get('facts') or ():
+                if not isinstance(row, dict) or not private(row) or row.get('source') == 'character_card':
+                    continue
+                if is_permanently_suppressed(row):
+                    keys.add(('persona', subject, _entry_id(subject, row)))
+    for row in (views.get('reflections') or ()) if isinstance(views, dict) else ():
+        if not isinstance(row, dict) or not private(row):
+            continue
+        subject = row.get('entity')
+        if subject in SUBJECTS and is_permanently_suppressed(row):
+            keys.add(('reflection', subject, _entry_id(subject, row)))
+    return keys
+
+
+def _count_by_kind(keys):
+    counts = {kind: 0 for kind in _ACTIVE_GUARD_KINDS}
+    for kind, _subject, _eid in keys:
+        if kind in counts:
+            counts[kind] += 1
+    return counts
+
+
+def summarize_sync_removals(
+    existing,
+    views,
+    *,
+    merged=None,
+    remote_document=None,
+    reflection_aliases=None,
+):
+    """Summarize which local active private learned entries a sync merge would remove.
+
+    Separates explained transitions (moved to cold storage, permanently
+    suppressed on disk, moved to dormant terminal history, or backed by
+    explicit fact retirement evidence) from silent omissions.
+    """
+    before_keys = _private_active_entry_keys(existing, reflection_aliases=reflection_aliases)
+    after_keys = _private_active_entry_keys(views)
+    removed_keys = before_keys - after_keys
+
+    cold_listed_keys = {
+        (item['kind'], item['subject'], item['id'])
+        for source in ((merged or {}).get('cold') or (), ((views.get('sync') or {}).get('cold') or ()))
+        for item in source
+        if isinstance(item, dict) and {'kind', 'subject', 'id'} <= item.keys()
+    }
+    cold_moved_keys = removed_keys & cold_listed_keys
+    remaining = removed_keys - cold_moved_keys
+
+    suppressed_keys = remaining & _permanently_suppressed_keys(views)
+    remaining -= suppressed_keys
+
+    dormant_after_keys = {
+        (row['kind'], row['subject'], row['id'])
+        for row in ((views.get('sync') or {}).get('dormantEntries') or ())
+        if isinstance(row, dict) and {'kind', 'subject', 'id'} <= row.keys()
+    }
+    dormant_keys = remaining & dormant_after_keys
+    remaining -= dormant_keys
+
+    evidence_doc = remote_document if remote_document is not None else merged
+    retirements = ((evidence_doc or {}).get('evidence') or {}).get('retirements') or ()
+    remote_retirements = {
+        (row['subject'], row['id'])
+        for row in retirements
+        if isinstance(row, dict) and 'subject' in row and 'id' in row
+    }
+    retired_keys = {
+        key for key in remaining
+        if key[0] == 'fact' and (key[1], key[2]) in remote_retirements
+    }
+    unexplained_removed_keys = remaining - retired_keys
+
+    return {
+        'before_total': len(before_keys),
+        'after_total': len(after_keys),
+        'removed_total': len(removed_keys),
+        'unexplained_removed_total': len(unexplained_removed_keys),
+        'before_by_kind': _count_by_kind(before_keys),
+        'after_by_kind': _count_by_kind(after_keys),
+        'removed_by_kind': _count_by_kind(removed_keys),
+        'unexplained_removed_by_kind': _count_by_kind(unexplained_removed_keys),
+        'cold_moved_total': len(cold_moved_keys),
+        'suppressed_total': len(suppressed_keys),
+        'dormant_total': len(dormant_keys),
+        'retired_total': len(retired_keys),
+        'removed_keys': sorted(removed_keys),
+        'unexplained_removed_keys': sorted(unexplained_removed_keys),
+        'guard_reason': None,
+        'explicit_clear': False,
+    }
+
+
+def check_sync_wipe_guard(
+    existing,
+    views,
+    *,
+    merged=None,
+    remote_document=None,
+    reflection_aliases=None,
+    explicit_clear=False,
+):
+    """Block silent full wipes or massive unexplained drops unless explicitly authorized.
+
+    Returns the removal summary when the merge is permitted to proceed; raises
+    ``LongTermMemoryWipeBlocked`` with the summary when the circuit breaker trips.
+    """
+    summary = summarize_sync_removals(
+        existing,
+        views,
+        merged=merged,
+        remote_document=remote_document,
+        reflection_aliases=reflection_aliases,
+    )
+    before_total = summary['before_total']
+    after_total = summary['after_total']
+    unexplained_total = summary['unexplained_removed_total']
+
+    guard_reason = None
+    if before_total > 0 and after_total == 0 and unexplained_total > 0:
+        guard_reason = 'total_wipe'
+    elif (
+        before_total >= SYNC_WIPE_MASS_DROP_MIN_BEFORE
+        and unexplained_total >= SYNC_WIPE_MASS_DROP_MIN_REMOVED
+        and unexplained_total * 100 >= before_total * SYNC_WIPE_MASS_DROP_PERCENT
+    ):
+        guard_reason = 'mass_drop'
+    else:
+        for kind in _ACTIVE_GUARD_KINDS:
+            if (
+                summary['before_by_kind'][kind] >= SYNC_WIPE_CATEGORY_MIN_BEFORE
+                and summary['after_by_kind'][kind] == 0
+                and summary['unexplained_removed_by_kind'][kind] >= SYNC_WIPE_CATEGORY_MIN_BEFORE
+            ):
+                guard_reason = f'category_wipe:{kind}'
+                break
+
+    summary['guard_reason'] = guard_reason
+    summary['explicit_clear'] = bool(explicit_clear)
+    if guard_reason is not None and not explicit_clear:
+        raise LongTermMemoryWipeBlocked(summary)
+    return summary
 
 
 def validate_retirement_subjects(previous, incoming):
