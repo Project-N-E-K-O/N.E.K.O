@@ -92,6 +92,7 @@ PROCESS_FIELDS = (("owner_pid", "owner_token"), ("pid", "pid_token"), ("shell_pi
 GRACEFUL_SHUTDOWN_TIMEOUT = 50.0
 OWNER_MAX_RELAUNCHES = 5
 REBUILD_JOURNAL_PREFIX = ".rebuild-"
+REMOVE_JOURNAL_PREFIX = ".remove-"
 
 # Local requests (health / runtime shutdown) must never go through an HTTP proxy.
 _LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -299,14 +300,14 @@ def _cleanup_recovery_path(path: Path | None, label: str, journal_path: Path) ->
         )
 
 
-def _unlink_rebuild_journal(journal_path: Path) -> None:
+def _unlink_journal(journal_path: Path) -> None:
     try:
         journal_path.unlink()
     except FileNotFoundError:
         pass
     except OSError as exc:
         raise SystemExit(
-            f"cannot remove rebuild journal {journal_path}: {exc}; fix the filesystem problem and retry"
+            f"cannot remove journal {journal_path}: {exc}; fix the filesystem problem and retry"
         ) from exc
 
 
@@ -351,9 +352,14 @@ def _resolve_rebuild_journal_locked(
     if "old_existed" in journal:
         old_existed = bool(journal.get("old_existed"))
         old_build_id = journal.get("old_build_id")
+    elif current is None:
+        raise SystemExit(
+            f"rebuild journal {journal_path} predates old-entry fields and the profile is "
+            "no longer registered; keep the backup and resolve it manually"
+        )
     else:
         # Backward compatibility with journals written before old-entry fields.
-        old_existed = current is not None
+        old_existed = True
         old_build_id = current.get("build_id") if isinstance(current, dict) else None
     committed = (
         isinstance(new_entry, dict)
@@ -364,7 +370,7 @@ def _resolve_rebuild_journal_locked(
     if committed:
         _cleanup_recovery_path(staging, "staging directory", journal_path)
         _cleanup_recovery_path(backup, "backup directory", journal_path)
-        _unlink_rebuild_journal(journal_path)
+        _unlink_journal(journal_path)
         return
 
     if current is None:
@@ -377,8 +383,23 @@ def _resolve_rebuild_journal_locked(
         # this transaction's leftovers.
         _cleanup_recovery_path(staging, "staging directory", journal_path)
         _cleanup_recovery_path(backup, "backup directory", journal_path)
-        _unlink_rebuild_journal(journal_path)
+        _unlink_journal(journal_path)
         return
+
+    if isinstance(current, dict):
+        unverified = _unverified_live_roles(current)
+        if unverified:
+            raise SystemExit(
+                _unverified_message(name, unverified)
+                + f" (rebuild journal {journal_path.name} and backup kept for retry)"
+            )
+        live = _live_roles(current)
+        if live:
+            raise SystemExit(
+                f"cannot recover interrupted rebuild of {name!r}: recorded process(es) are still "
+                "running (" + ", ".join(f"{lbl} pid {pid}" for lbl, pid in live) + "); "
+                f"stop them before continuing; rebuild journal {journal_path.name} and backup kept for retry"
+            )
 
     rollback_error: OSError | None = None
     if backup is not None and backup.exists():
@@ -403,7 +424,7 @@ def _resolve_rebuild_journal_locked(
             "fix the filesystem problem and retry"
         )
     _cleanup_recovery_path(staging, "staging directory", journal_path)
-    _unlink_rebuild_journal(journal_path)
+    _unlink_journal(journal_path)
 
 
 def _recover_pending_rebuilds(root: Path) -> None:
@@ -427,6 +448,76 @@ def _recover_pending_rebuilds(root: Path) -> None:
         manifest = load_manifest(root)
         for journal_path in journals:
             _resolve_rebuild_journal_locked(root, manifest, journal_path)
+
+
+def _remove_journal_path(root: Path, name: str) -> Path:
+    return root / f"{REMOVE_JOURNAL_PREFIX}{name}.json"
+
+
+def _resolve_remove_journal_locked(
+    root: Path, manifest: dict[str, Any], journal_path: Path,
+) -> None:
+    """Finish a committed profile removal whose process died mid-transaction."""
+    try:
+        journal = read_json(journal_path)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(
+            f"cannot read removal journal {journal_path}: {exc}; fix it before running commands"
+        ) from exc
+    if not isinstance(journal, dict):
+        raise SystemExit(f"malformed removal journal {journal_path}; fix it before running commands")
+    name = str(journal.get("name") or "")
+    if not NAME_RE.fullmatch(name) or journal_path.name != f"{REMOVE_JOURNAL_PREFIX}{name}.json":
+        raise SystemExit(f"removal journal has an unexpected name: {journal_path}")
+    expected_build = journal.get("build_id")
+    current = manifest["profiles"].get(name)
+    target = root / name
+    if current is not None:
+        if current.get("build_id") != expected_build:
+            raise SystemExit(
+                f"pending removal of {name!r} conflicts with the current profile build; "
+                f"resolve {journal_path.name} manually"
+            )
+        unverified = _unverified_live_roles(current)
+        if unverified:
+            raise SystemExit(
+                _unverified_message(name, unverified)
+                + f" (removal journal {journal_path.name} kept for retry)"
+            )
+        live = _live_roles(current)
+        if live:
+            raise SystemExit(
+                f"pending removal of {name!r} but recorded process(es) are still running ("
+                + ", ".join(f"{lbl} pid {pid}" for lbl, pid in live)
+                + f"); stop them before continuing; removal journal {journal_path.name} kept for retry"
+            )
+    if target.exists():
+        try:
+            shutil.rmtree(target)
+        except OSError:
+            pass
+        if target.exists():
+            raise SystemExit(
+                f"cannot finish pending removal of {name!r}: directory {target} could not be deleted; "
+                "removal journal kept for retry"
+            )
+    if current is not None:
+        manifest["profiles"].pop(name, None)
+        save_manifest(root, manifest)
+    _unlink_journal(journal_path)
+
+
+def _recover_pending_removals(root: Path) -> None:
+    root = Path(root).resolve()
+    if not root.is_dir():
+        return
+    with _manifest_lock(root):
+        journals = sorted(root.glob(f"{REMOVE_JOURNAL_PREFIX}*.json"))
+        if not journals:
+            return
+        manifest = load_manifest(root)
+        for journal_path in journals:
+            _resolve_remove_journal_locked(root, manifest, journal_path)
 
 
 def read_json(path: Path) -> Any:
@@ -1147,6 +1238,13 @@ def cmd_init(args: argparse.Namespace) -> int:
     try:
         with _manifest_lock(root):
             manifest = load_manifest(root)
+            pending_rebuild = _rebuild_journal_path(root, args.name)
+            if pending_rebuild.exists():
+                _resolve_rebuild_journal_locked(root, manifest, pending_rebuild)
+            pending_remove = _remove_journal_path(root, args.name)
+            if pending_remove.exists():
+                _resolve_remove_journal_locked(root, manifest, pending_remove)
+            manifest = load_manifest(root)
             current = manifest["profiles"].get(args.name)
             if current is not None and not args.force:
                 raise SystemExit(f"profile {args.name!r} already exists (use --force to rebuild)")
@@ -1723,6 +1821,10 @@ def cmd_remove(args: argparse.Namespace) -> int:
         journal_path = _rebuild_journal_path(root, args.name)
         if journal_path.exists():
             _resolve_rebuild_journal_locked(root, manifest, journal_path)
+        remove_journal = _remove_journal_path(root, args.name)
+        if remove_journal.exists():
+            _resolve_remove_journal_locked(root, manifest, remove_journal)
+            manifest = load_manifest(root)
         current = manifest["profiles"].get(args.name)
         if current:
             unverified = _unverified_live_roles(current)
@@ -1739,6 +1841,15 @@ def cmd_remove(args: argparse.Namespace) -> int:
                 if not (stopped and current.get("instance_id") is None):
                     raise SystemExit("profile changed while removing; try again")
         target = root / args.name
+        # Commit point for removal: the journal marks this profile as being
+        # removed before any file is deleted.  If the process dies between the
+        # directory deletion and the manifest update, the next command either
+        # finishes the removal or blocks while the journal cannot be resolved.
+        write_json(remove_journal, {
+            "name": args.name,
+            "build_id": current.get("build_id") if isinstance(current, dict) else snapshot_build_id,
+            "instance_id": current.get("instance_id") if isinstance(current, dict) else snapshot_instance_id,
+        })
         if target.exists():
             try:
                 shutil.rmtree(target)
@@ -1746,14 +1857,16 @@ def cmd_remove(args: argparse.Namespace) -> int:
                 if target.exists():
                     raise SystemExit(
                         f"could not remove profile directory completely: {target} ({exc}); "
-                        "manifest entry kept for retry"
+                        "manifest entry and removal journal kept for retry"
                     ) from exc
         if target.exists():
             raise SystemExit(
-                f"could not remove profile directory completely: {target}; manifest entry kept for retry"
+                f"could not remove profile directory completely: {target}; "
+                "manifest entry and removal journal kept for retry"
             )
         manifest["profiles"].pop(args.name, None)
         save_manifest(root, manifest)
+        _unlink_journal(remove_journal)
     print(f"removed profile {args.name}")
     return 0
 
@@ -1819,7 +1932,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    _recover_pending_rebuilds(Path(args.root).resolve())
+    root = Path(args.root).resolve()
+    _recover_pending_rebuilds(root)
+    _recover_pending_removals(root)
     return int(args.func(args) or 0)
 
 

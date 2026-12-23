@@ -930,6 +930,7 @@ def test_remove_keeps_manifest_when_directory_removal_fails(tmp_path, monkeypatc
     assert "could not remove profile directory completely" in str(exc.value)
     assert "beta" in _read_json(root / "profiles.json")["profiles"]
     assert (root / "beta" / "partial.txt").is_file()
+    assert mi._remove_journal_path(root, "beta").exists()
 
 
 def test_commit_launch_ready_checks_generation(tmp_path):
@@ -1238,6 +1239,168 @@ def test_spawn_shell_checks_generation_and_records_under_lock(tmp_path, monkeypa
         assert mi._alive(sproc.pid, saved["shell_token"])
     finally:
         _kill_quietly(sproc)
+
+
+# ── Review round 6: init journal order, live-process rollback guard, removal journal ──
+
+def test_init_resolves_pending_rebuild_journal_before_writing_its_own(tmp_path):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    target = root / "beta"
+    target.mkdir(parents=True)
+    (target / "new-marker.txt").write_text("new", encoding="utf-8")
+    backup = root / ".beta.old-1-old"
+    backup.mkdir()
+    (backup / "old.txt").write_text("old", encoding="utf-8")
+    journal = mi._rebuild_journal_path(root, "beta")
+    mi.write_json(journal, {
+        "name": "beta", "target": str(target),
+        "staging": str(root / ".beta.staging-1-old"), "backup": str(backup),
+        "old_existed": True, "old_build_id": "old",
+        "new_entry": {"name": "beta", "build_id": "new"},
+    })
+    mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+        "name": "beta", "role": "BETA", "build_id": "old",
+        "ports": mi.ports_for_base(49611),
+    }}})
+    args = SimpleNamespace(
+        root=str(root), name="beta", role="BETA", from_data=str(source),
+        keep_roles=False, copy_assets=False, visit_persona=None,
+        port_base=49611, electron_config=None, force=True,
+    )
+    assert mi.cmd_init(args) == 0
+    assert not list(root.glob(".beta.old-*"))
+    assert not list(root.glob(".beta.staging-*"))
+    assert not journal.exists()
+    saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+    assert saved["build_id"] != "old" and saved["role"] == "BETA"
+
+
+def test_init_resolves_pending_remove_journal_under_lock(tmp_path):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    target = root / "beta"
+    target.mkdir(parents=True)
+    (target / "old-marker.txt").write_text("old", encoding="utf-8")
+    journal = mi._remove_journal_path(root, "beta")
+    mi.write_json(journal, {"name": "beta", "build_id": "old", "instance_id": None})
+    mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+        "name": "beta", "role": "BETA", "build_id": "old",
+        "ports": mi.ports_for_base(49611),
+    }}})
+    args = SimpleNamespace(
+        root=str(root), name="beta", role="BETA", from_data=str(source),
+        keep_roles=False, copy_assets=False, visit_persona=None,
+        port_base=49611, electron_config=None, force=True,
+    )
+    assert mi.cmd_init(args) == 0
+    assert not journal.exists()
+    assert not (root / "beta" / "old-marker.txt").exists()
+    saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+    assert saved["build_id"] != "old" and saved["role"] == "BETA"
+
+
+@pytest.mark.parametrize("with_token", [True, False])
+def test_recovery_blocks_rollback_while_processes_alive(tmp_path, with_token):
+    root = tmp_path / "instances"
+    target = root / "beta"
+    target.mkdir(parents=True)
+    (target / "new.txt").write_text("new", encoding="utf-8")
+    backup = root / ".beta.old-2-old"
+    backup.mkdir()
+    (backup / "old.txt").write_text("old", encoding="utf-8")
+    journal = mi._rebuild_journal_path(root, "beta")
+    mi.write_json(journal, {
+        "name": "beta", "target": str(target),
+        "staging": str(root / ".beta.staging-2-old"), "backup": str(backup),
+        "old_existed": True, "old_build_id": "old",
+        "new_entry": {"name": "beta", "build_id": "new"},
+    })
+    running = _spawn_sleeper()
+    try:
+        entry = {
+            "name": "beta", "role": "BETA", "build_id": "old",
+            "ports": mi.ports_for_base(49611), "pid": running.pid,
+        }
+        if with_token:
+            entry["pid_token"] = mi._proc_start_token(running.pid)
+        mi.save_manifest(root, {"version": 1, "profiles": {"beta": entry}})
+        with pytest.raises(SystemExit) as exc:
+            mi.main(["--root", str(root), "status"])
+        assert ("still running" in str(exc.value)) if with_token else ("have no start token" in str(exc.value))
+        assert (root / "beta" / "new.txt").is_file()
+        assert backup.exists() and journal.exists()
+        assert mi._alive(running.pid, entry.get("pid_token")) if with_token else True
+
+        mi.update_manifest(root, lambda m: m["profiles"]["beta"].update(
+            {"pid": None, "pid_token": None}))
+        assert mi.main(["--root", str(root), "status"]) == 0
+        assert (root / "beta" / "old.txt").is_file()
+        assert not (root / "beta" / "new.txt").exists()
+        assert not backup.exists() and not journal.exists()
+    finally:
+        _kill_quietly(running)
+
+
+def test_old_format_journal_without_profile_does_not_restore(tmp_path):
+    root = tmp_path / "instances"
+    backup = root / ".beta.old-3-old"
+    backup.mkdir(parents=True)
+    (backup / "old.txt").write_text("old", encoding="utf-8")
+    journal = mi._rebuild_journal_path(root, "beta")
+    mi.write_json(journal, {
+        "name": "beta", "target": str(root / "beta"),
+        "staging": str(root / ".beta.staging-3-old"), "backup": str(backup),
+        "new_entry": {"name": "beta", "build_id": "new"},
+    })
+    mi.save_manifest(root, {"version": 1, "profiles": {}})
+    with pytest.raises(SystemExit) as exc:
+        mi.main(["--root", str(root), "status"])
+    assert "predates old-entry fields" in str(exc.value)
+    assert backup.exists() and journal.exists()
+    assert not (root / "beta").exists()
+
+
+@pytest.mark.parametrize("target_exists", [True, False])
+def test_pending_remove_journal_finishes_removal_on_next_command(tmp_path, target_exists):
+    root = tmp_path / "instances"
+    target = root / "beta"
+    if target_exists:
+        target.mkdir(parents=True)
+        (target / "partial.txt").write_text("partial", encoding="utf-8")
+    journal = mi._remove_journal_path(root, "beta")
+    mi.write_json(journal, {"name": "beta", "build_id": "b1", "instance_id": None})
+    mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+        "name": "beta", "role": "BETA", "build_id": "b1",
+        "ports": mi.ports_for_base(49611),
+    }}})
+    assert mi.main(["--root", str(root), "status"]) == 0
+    assert not target.exists()
+    assert not journal.exists()
+    assert "beta" not in _read_json(root / "profiles.json")["profiles"]
+
+
+def test_pending_remove_journal_blocks_launch_when_deletion_fails(tmp_path, monkeypatch):
+    root = tmp_path / "instances"
+    target = root / "beta"
+    target.mkdir(parents=True)
+    (target / "partial.txt").write_text("partial", encoding="utf-8")
+    journal = mi._remove_journal_path(root, "beta")
+    mi.write_json(journal, {"name": "beta", "build_id": "b1", "instance_id": None})
+    mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+        "name": "beta", "role": "BETA", "build_id": "b1",
+        "ports": mi.ports_for_base(49611),
+    }}})
+
+    def failing_rmtree(path, *args, **kwargs):
+        raise OSError("file is locked")
+
+    monkeypatch.setattr(mi.shutil, "rmtree", failing_rmtree)
+    with pytest.raises(SystemExit) as exc:
+        mi.main(["--root", str(root), "launch", "beta"])
+    assert "cannot finish pending removal" in str(exc.value)
+    assert journal.exists() and target.exists()
+    assert "beta" in _read_json(root / "profiles.json")["profiles"]
 
 
 def test_choose_port_base_exhaustion_raises(monkeypatch):
