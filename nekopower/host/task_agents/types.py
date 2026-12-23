@@ -1099,6 +1099,17 @@ def answer_words(answer: dict[str, Any]) -> str:
     return "; ".join([*labels, *([said] if said else [])])
 
 
+def answered_words(built: dict[str, Any], text: str, selected: Any) -> str:
+    """Return what the user answered questions with, for the record: what was picked as the options read
+    it (``built`` is what ``build_answers`` made of it, which reads an option handed back by its value as
+    its label), then the words. Where nothing was picked, the words as they were written."""
+    if not selected:
+        return text
+    picked = [label for answer in built.get("answers") or () for label in answer.get("selected") or ()]
+    said = text.strip()
+    return "; ".join([*picked, *([said] if said else [])])
+
+
 def _label_in_reply(label: str, lowered_reply: str) -> bool:
     """Match an option ``label`` against ``lowered_reply`` with ASCII word boundaries.
 

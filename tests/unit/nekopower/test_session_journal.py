@@ -758,7 +758,7 @@ async def test_an_answer_to_a_question_whose_session_closed_meanwhile_is_shown_a
     monkeypatch.setattr(host.task_agents, "_take_up_again", taken_up)
     questions = [{"id": "a", "question": "Which colour?", "options": [{"label": "Blue", "value": "b1"}, {"label": "Red", "value": "r1"}]}]
     # Picked on a page (which hands back the option's value, by where the question stands), or typed.
-    for picked, typed, shown in (({"0": ["b1"]}, "", "Blue"), (None, "blue please", "blue please")):
+    for picked, typed, shown in (({"0": ["b1"]}, "", "Blue"), (None, "  blue please\n  and quick", "  blue please\n  and quick")):
         commission, _created = await host.ledger.create(
             lanlan_name="Lan", title="paint", dispatch_text="paint", source="console", session_id=sid, lang="en"
         )
@@ -771,7 +771,7 @@ async def test_an_answer_to_a_question_whose_session_closed_meanwhile_is_shown_a
         )
         # Its runtime is given what it reads answers as, as before.
         (row,) = [event.payload for event in await host.ledger.events(commission.id) if event.type == "answered"]
-        assert row["text"] == taken[-1] and row["text"] != shown and "Blue" in taken[-1]
+        assert row["text"] == taken[-1] and row["text"] != shown and ("Blue" in taken[-1] or picked is None)
         entries = (await host.journal.page(sid, before=None, limit=50))["entries"]
         (asked,) = [entry for entry in entries if entry["type"] == "ask" and entry["commission"] == commission.id]
         assert asked["answer"] == shown
@@ -892,6 +892,75 @@ async def test_a_row_written_as_the_hub_starts_is_told_to_one_that_read_up_to_be
         )
     finally:
         await hub.close()
+
+
+async def test_how_a_commission_stands_in_a_journal_read_is_as_of_the_rows_read_with_it(hosts, tmp_path, monkeypatch):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    commission, _created = await host.ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="console", session_id=sid)
+    await host.ledger.update(commission.id, route="task_agent")
+    await host.ledger.transition(commission.id, "working")
+    for question in ("q1", "q2"):
+        ask = {"kind": "report", "id": question, "question": f"{question}?"}
+        await host.ledger.transition(commission.id, "waiting_user", reason="test", pending_question=json.dumps(ask))
+        if question == "q1":
+            await host.ledger.transition(commission.id, "working", reason="the user answered")
+            await host.ledger.append_event(commission.id, "answered", {"text": "yes"})
+    ensure = host.journal._ensure
+
+    async def answered_meanwhile(marks: Any, *args: Any) -> Any:
+        # After what is on record was looked at, before its rows are read: the second is answered.
+        await host.ledger.transition(commission.id, "working", reason="the user answered")
+        await host.ledger.append_event(commission.id, "answered", {"text": "no"})
+        monkeypatch.setattr(host.journal, "_ensure", ensure)
+        return await ensure(marks, *args)
+
+    monkeypatch.setattr(host.journal, "_ensure", answered_meanwhile)
+    asks = [entry for entry in (await host.journal.changes(sid, since=0, limit=100))["entries"] if entry["type"] == "ask"]
+    # Still asked, as of then: not taken back.
+    assert [(entry["question_id"], entry["state"]) for entry in asks] == [("q1", "answered"), ("q2", "open")]
+
+
+async def test_a_task_agent_a_commission_started_stands_in_its_journal_as_of_the_rows_read_with_it(hosts, tmp_path):
+    from nekopower.host.journal.reader import _children
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    parent, _created = await host.ledger.create(lanlan_name="Lan", title="p", dispatch_text="p", source="console", session_id=sid)
+    child, _created = await host.ledger.create(lanlan_name="Lan", title="c", dispatch_text="c", source="task_agent", parent_id=parent.id)
+    last = lambda conn: int(conn.execute("SELECT MAX(rowid) FROM events").fetchone()[0])  # noqa: E731
+    before = await host.ledger.run(last)
+    await host.ledger.transition(child.id, "working")
+    working = await host.ledger.run(last)
+    await host.ledger.transition(child.id, "done", reason="test")
+    read = lambda upto: host.ledger.run(lambda conn: _children(conn, [parent.id], upto)[child.id])  # noqa: E731
+    assert ((await read(before)).status, (await read(working)).status, (await read(working)).rev) == ("queued", "working", working)
+    assert (await read(await host.ledger.run(last))).status == "done"
+
+
+async def test_what_the_user_picked_for_a_question_its_session_still_holds_is_on_record_as_the_options_read(hosts, tmp_path):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    commission, _created = await host.ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="console", session_id=sid)
+    question = {"kind": "questions", "questions": [{"id": "a", "question": "Which?", "options": [{"label": "Blue", "value": "b1"}, {"label": "Red", "value": "r1"}]}]}
+    await host.task_agents._note_tool_answer(commission.id, question, {"text": "", "selected": {"0": ["b1"]}})
+    await host.task_agents._note_tool_answer(commission.id, question, {"text": "  as it is\n  here"})
+    rows = await host.ledger.run(
+        lambda conn: [json.loads(row[0])["text"] for row in conn.execute(
+            "SELECT payload FROM events WHERE commission_id = ? AND type = 'tool_answered' ORDER BY rowid", (commission.id,)
+        )]
+    )
+    assert rows == ["Blue", "  as it is\n  here"]
+
+
+async def test_the_agency_hands_no_work_to_a_messengers_conversation(hosts, tmp_path):
+    from nekopower.host.ledger import SESSION_KIND_DIALOGUE
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    messenger = await host.ledger.create_session(name="Messenger", lanlan_name="Lan", kind=SESSION_KIND_DIALOGUE)
+    with pytest.raises(ValueError, match="not_taking_work"):
+        await host.commission_in_session(messenger.id, "sort the list")
+    assert await host.ledger.select(session_id=messenger.id) == []
 
 
 async def test_the_list_of_those_put_away_goes_on_past_a_page_of_messengers(hosts, tmp_path, monkeypatch):

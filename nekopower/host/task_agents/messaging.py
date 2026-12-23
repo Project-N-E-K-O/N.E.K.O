@@ -30,6 +30,7 @@ from nekopower.host.ledger import (
     ENDED_STATUSES,
     Commission,
     MessageLimits,
+    SESSION_KIND_DIALOGUE,
     Session,
     SessionRow,
     UNDER_WAY_STATUSES,
@@ -2535,6 +2536,10 @@ class MessagingMixin:
         target = await self._ledger.get_session(session_id)
         if target is None:
             raise LookupError(session_id)
+        if target.kind == SESSION_KIND_DIALOGUE:
+            # A messenger's conversation takes what is said to it its own way (a dialogue of its
+            # own), never a commission: not one the agency hands work to.
+            raise ValueError("not_taking_work")
         if await acount_tokens(text) > AGENCY_COMMISSION_TEXT_MAX_TOKENS:
             # All of it is given to the task agent, or none: not taken, rather than cut unsaid.
             raise ValueError("too_long")

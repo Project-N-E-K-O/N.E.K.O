@@ -52,6 +52,7 @@ from .types import (
     _Session,
     _may_be_a_record,
     answer_words,
+    answered_words,
     build_answers,
     format_permission_note,
     normalize_permission_note,
@@ -245,8 +246,11 @@ class CallbacksMixin:
         choice = answer.get("choice")
         payload: dict[str, Any] = {"question_kind": kind, "choice": choice if isinstance(choice, str) else ""}
         if kind == "questions":
-            # With what was picked with a button, where the answer came so.
-            payload["text"] = answer_words(answer) if answer.get("selected") else str(answer.get("text") or "")
+            # With what was picked with a button, where the answer came so: as the options read, the
+            # same as where the user answers after its session closed (``_answer_closed``).
+            text = str(answer.get("text") or "")
+            built = build_answers(list(question.get("questions") or []), text, answer.get("selected"))
+            payload["text"] = answered_words(built, text, answer.get("selected"))
         try:
             await self._ledger.append_event(commission_id, "tool_answered", payload)
         except asyncio.CancelledError:

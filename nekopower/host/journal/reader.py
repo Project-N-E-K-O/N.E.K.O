@@ -134,12 +134,20 @@ def _children(conn: sqlite3.Connection, parent_ids: list[str], upto: int) -> dic
     for start in range(0, len(parent_ids), 400):
         some = parent_ids[start : start + 400]
         marks = ", ".join("?" for _ in some)
+        # How each stood as of ``upto``: where its last change of status by then went, or where the
+        # first after it came from, or (none either side) as it stands.
         for row in conn.execute(
-            "SELECT k.id, k.status, k.session_id, k.runtime, s.name, s.preset, s.runtime AS opened_in, "
+            "SELECT k.id, k.session_id, k.runtime, s.name, s.preset, s.runtime AS opened_in, "
             "(SELECT COALESCE(MAX(e.rowid), 0) FROM events e WHERE e.commission_id = k.id AND e.type = 'status' "
-            "AND e.rowid <= ?) AS rev "
+            "AND e.rowid <= ?) AS rev, "
+            "COALESCE("
+            "(SELECT json_extract(e.payload, '$.to') FROM events e WHERE e.commission_id = k.id AND e.type = 'status' "
+            "AND e.rowid <= ? ORDER BY e.rowid DESC LIMIT 1), "
+            "(SELECT json_extract(e.payload, '$.from') FROM events e WHERE e.commission_id = k.id AND e.type = 'status' "
+            "AND e.rowid > ? ORDER BY e.rowid LIMIT 1), "
+            "k.status) AS status "
             f"FROM commissions k LEFT JOIN sessions s ON s.id = k.session_id WHERE k.parent_id IN ({marks})",
-            (upto, *some),
+            (upto, upto, upto, *some),
         ):
             found[str(row["id"])] = Child(
                 commission_id=str(row["id"]),
@@ -151,16 +159,6 @@ def _children(conn: sqlite3.Connection, parent_ids: list[str], upto: int) -> dic
                 status=str(row["status"] or ""),
                 rev=int(row["rev"] or 0),
             )
-    return found
-
-
-def _statuses(conn: sqlite3.Connection, commission_ids: list[str]) -> dict[str, str]:
-    found: dict[str, str] = {}
-    for start in range(0, len(commission_ids), 400):
-        some = commission_ids[start : start + 400]
-        marks = ", ".join("?" for _ in some)
-        for row in conn.execute(f"SELECT id, status FROM commissions WHERE id IN ({marks})", some):
-            found[str(row["id"])] = str(row["status"] or "")
     return found
 
 
@@ -226,14 +224,8 @@ class Journal:
         stale = [mark for mark in marks if mark.facts.id not in made]
         if stale:
             ids = [mark.facts.id for mark in stale]
-            rows, children, standing = await self._ledger.run(
-                lambda conn: (_rows(conn, ids, upto), _children(conn, ids, upto), _statuses(conn, ids))
-            )
-            # How each stands as of the rows read with it, not as of a moment before.
-            stale = [
-                _Mark(dataclasses.replace(mark.facts, status=standing.get(mark.facts.id, mark.facts.status)), mark.created, mark.own, mark.children)
-                for mark in stale
-            ]
+            # How each stands is as it was read with ``marks``: as of ``upto``, as the rows read now are.
+            rows, children = await self._ledger.run(lambda conn: (_rows(conn, ids, upto), _children(conn, ids, upto)))
 
             def made_anew() -> list[Normalized]:
                 # Of what is handed to it alone (``normalize`` touches nothing else): off the event
