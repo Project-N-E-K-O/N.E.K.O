@@ -67,8 +67,11 @@ ALLOWED_CONVERSATION_SETTINGS = frozenset({
 })
 
 # Keys added after archives were already in the wild. A complete archive from before them has
-# none, and must still count as complete (missing ones just fall back to their defaults).
-_OPTIONAL_RESTORE_KEYS = frozenset({*WORK_COMPANION_KEYS.values(), "chatTypingEffectEnabled", "chatTypingEffectStyle"})
+# none, and must still count as complete. Such an archive carries no reset marker, so clients only
+# apply the keys it has: the restore writes these defaults in, or they would keep their old values.
+# Must match the frontend defaults (_defaultConversationSettingsForReset in app-settings.ts).
+CONVERSATION_RESTORE_DEFAULTS = {"chatTypingEffectEnabled": False, "chatTypingEffectStyle": "glow-line"}
+_OPTIONAL_RESTORE_KEYS = frozenset({*WORK_COMPANION_KEYS.values(), *CONVERSATION_RESTORE_DEFAULTS})
 REQUIRED_CONVERSATION_RESTORE_KEYS = ALLOWED_CONVERSATION_SETTINGS - _OPTIONAL_RESTORE_KEYS
 
 # Accepted values for ``chatTypingEffectStyle``; the first frontend default is "glow-line".

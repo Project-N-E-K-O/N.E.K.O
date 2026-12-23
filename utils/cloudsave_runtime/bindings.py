@@ -32,6 +32,7 @@ from utils.preferences_audit import JOURNAL_KEY, attach_journal, read_journal
 from utils.preferences_sanitize import is_finite_json_number, sanitize_preferences_payload
 from utils.conversation_settings_constants import (
     ASR_WRITE_ID_MAX_FUTURE_SKEW_MS as _ASR_WRITE_ID_MAX_FUTURE_SKEW_MS,
+    CONVERSATION_RESTORE_DEFAULTS as _CONVERSATION_RESTORE_DEFAULTS,
     CONVERSATION_SETTINGS_RESET_KEY as _CONVERSATION_SETTINGS_RESET_KEY,
     MAX_SAFE_ASR_WRITE_ID as _MAX_SAFE_ASR_WRITE_ID,
     MAX_SAFE_CONVERSATION_SETTINGS_REVISION
@@ -137,6 +138,7 @@ def _build_runtime_preferences_payload(config_manager, conversation_settings: di
     }
     if _REQUIRED_CONVERSATION_RESTORE_KEYS.issubset(filtered_settings):
         filtered_settings.pop(_CONVERSATION_SETTINGS_RESET_KEY, None)
+        filtered_settings = {**_CONVERSATION_RESTORE_DEFAULTS, **filtered_settings}
     else:
         # The global entry is rebuilt solely from the archive, so every omitted
         # conversation field is authoritative absence, not "leave the current

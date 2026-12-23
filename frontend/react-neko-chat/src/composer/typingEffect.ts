@@ -1283,11 +1283,13 @@ export function createPawEffect(canPlay: () => boolean = () => true): TypingEffe
       // 插在中间、或选中一段直接打字换掉：这次插入的起点往后的都不在原处了。
       liftAfter(textarea, caretAt - insert.length);
       liftMoved(textarea);
+      // 同一帧里打完字（或词尾的空格）又换了行：光标在空行上，不落。
+      if (textarea.value[caretAt - 1] === '\n') return;
       if (insert.wordEnd) {
         drop(textarea, insert.text);
         return;
       }
-      // 同一帧里打完字又换了行：光标前面是空的，不落。
+      // 光标前面是空白：没有字可落。
       if (/\s/u.test(textarea.value[caretAt - 1] ?? '')) return;
       // 还在词中间（字母、数字）：等手停下来再落。
       const armedValue = textarea.value;
@@ -1405,6 +1407,9 @@ export function notifyTypingEffectSend(root: HTMLElement | null): void {
   root?.dispatchEvent(new Event(TYPING_EFFECT_SEND_EVENT));
 }
 
+// 上屏之后多久以内来的同样内容，算浏览器补报的（人来不及在这么短的时间里选中再打一遍）。
+const COMMIT_ECHO_MS = 80;
+
 /**
  * 给 rootRef 下的聊天输入框（textarea.composer-input）挂上打字特效。
  * 只在设置打开、且系统未要求减少动态效果时出现；输入法组字过程中不放，上屏时放一次。换行不放；删除不放新特效（星芒里挂着的星会跟着退）。
@@ -1455,9 +1460,11 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
     // 同一帧里连着的几次插入并成一次：到下一帧时光标已经在最后，分开放的话每次都量在同一个位置上。
     const flush = () => {
       frame = null;
+      // 先问再取：这时才发现换了样式的话，队列会被清空，打给旧样式的不会算到新样式头上。
+      const playable = canPlay();
       const pending = queue;
       queue = [];
-      if (!canPlay()) return;
+      if (!playable) return;
       pending.forEach((item) => {
         if (item.kind === 'insert') effect.onInsert(item.textarea, item.insert);
         else item.run(effect);
@@ -1506,7 +1513,7 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
     };
 
     // 刚上屏的那一次（见 handleInput）。
-    let committed: { textarea: HTMLTextAreaElement; data: string; value: string } | null = null;
+    let committed: { textarea: HTMLTextAreaElement; data: string; value: string; at: number } | null = null;
 
     const handleInput = (event: Event) => {
       const textarea = targetInput(event.target);
@@ -1515,10 +1522,12 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
       const inputType = inputEvent.inputType || '';
       // macOS 的 WebKit 上屏时另外报「删掉组字文本」「插入上屏文本」，和 compositionend 是同一件事，只认后者。
       if (inputType === 'deleteCompositionText' || inputType === 'insertFromComposition') return;
-      // 也有上屏之后再补一次普通插入的：输入框里的字和上屏那一刻一模一样，说明这次什么也没多打，不算。
+      // 也有上屏之后马上再补一次普通插入的：输入框里的字和上屏那一刻一模一样，说明这次什么也没多打，不算。
+      // 过了一会儿才来的不是补的：是选中刚上屏的字、又打了一样的。
       const last = committed;
       committed = null;
-      if (last && inputType === 'insertText' && last.textarea === textarea && last.value === textarea.value
+      if (last && inputType === 'insertText' && Date.now() - last.at < COMMIT_ECHO_MS
+        && last.textarea === textarea && last.value === textarea.value
         && (!inputEvent.data || inputEvent.data === last.data)) return;
       if (!canPlay()) return;
       if (inputEvent.isComposing || inputType === 'insertCompositionText') return;
@@ -1548,7 +1557,7 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
         defer((fx) => fx.onCompositionCancel?.());
         return;
       }
-      committed = { textarea, data: event.data, value: textarea.value };
+      committed = { textarea, data: event.data, value: textarea.value, at: Date.now() };
       if (!canPlay()) return;
       play(textarea, event.data, true);
     };

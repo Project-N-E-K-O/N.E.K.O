@@ -903,6 +903,22 @@ describe('combo', () => {
     expect(counter()).toBeNull();
   });
 
+  it('drops input still waiting for its frame when the style changed without an event', () => {
+    useFakeTimers();
+    const { input, typeText } = setup();
+    setSetting(TYPING_EFFECT_STYLE_SETTING, 'glow-line');
+    window.dispatchEvent(new CustomEvent(TYPING_EFFECT_CHANGED_EVENT));
+    input.value = 'abc';
+    input.selectionStart = input.selectionEnd = 3;
+    input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste', data: 'abc' }));
+    // 只改了值、没发事件：放之前才发现换了样式。
+    setSetting(TYPING_EFFECT_STYLE_SETTING, 'combo');
+    flushFrames();
+    expect(counter()).toBeNull();
+    typeText('d');
+    expect(counter()).toBeNull();
+  });
+
   it('creates crit chips only in the dark theme, the one that draws them', () => {
     useFakeTimers();
     const { ime } = setup();
@@ -942,6 +958,20 @@ describe('combo', () => {
     flushFrames();
     vi.advanceTimersByTime(300);
     expect(counter()?.querySelector('.neko-typing-combo__count')?.textContent).toBe('9');
+  });
+
+  it('counts retyping the same text over a commit, once the commit is over', () => {
+    useFakeTimers();
+    const { input } = setup();
+    input.value = '你好世界';
+    input.selectionStart = input.selectionEnd = 4;
+    fire(input, new CompositionEvent('compositionend', { bubbles: true, data: '你好世界' }));
+    vi.advanceTimersByTime(300);
+    expect(counter()?.querySelector('.neko-typing-combo__count')?.textContent).toBe('8');
+    // 选中刚上屏的字，直接打（或换成）一样的：值没变，但确实又打了一次。
+    typeInto(input, 'insertText', '你好世界');
+    vi.advanceTimersByTime(300);
+    expect(Number(counter()?.querySelector('.neko-typing-combo__count')?.textContent)).toBeGreaterThan(8);
   });
 
   it('bounces the count on ordinary keys again after a crit', () => {
@@ -1415,6 +1445,19 @@ describe('paw prints', () => {
     input.selectionStart = input.selectionEnd = 3;
     typeInto(input, 'insertFromPaste', 'XYZ');
     expect(first.classList.contains(TYPING_EFFECT_LEAVING_CLASS)).toBe(true);
+  });
+
+  it('drops no word-end paw on the blank line when a space and a line break share a frame', () => {
+    useFakeTimers();
+    const { input } = setupStyle('paw');
+    input.value = 'ab ';
+    input.selectionStart = input.selectionEnd = 3;
+    input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: ' ' }));
+    input.value = 'ab \n';
+    input.selectionStart = input.selectionEnd = 4;
+    input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertLineBreak', data: null }));
+    flushFrames();
+    expect(count('paw')).toBe(0);
   });
 
   it('drops no pause paw on the blank line when a letter and a line break share a frame', () => {

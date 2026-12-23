@@ -16,6 +16,7 @@ from utils import preferences
 from utils.conversation_settings_constants import (
     ALLOWED_CONVERSATION_SETTINGS,
     CHAT_TYPING_EFFECT_STYLES,
+    CONVERSATION_RESTORE_DEFAULTS,
 )
 
 pytestmark = pytest.mark.frontend_contract
@@ -62,6 +63,9 @@ def test_style_lists_match_everywhere_and_share_the_default() -> None:
     menu = re.findall(r"value: '([^']*)'", menu_block.group(1))
 
     assert set(ts) == set(CHAT_TYPING_EFFECT_STYLES)
+    # What an old archive restores to is what the frontend starts with: off, first style.
+    assert CONVERSATION_RESTORE_DEFAULTS == {"chatTypingEffectEnabled": False, "chatTypingEffectStyle": settings[0]}
+    assert "chatTypingEffectEnabled: false," in _read(APP_SETTINGS)
     assert ts == settings == store == menu
     default = re.search(r"DEFAULT_TYPING_EFFECT_STYLE: TypingEffectStyle = '([^']*)'", _read(TYPING_EFFECT_TS))
     assert default is not None and default.group(1) == ts[0]
