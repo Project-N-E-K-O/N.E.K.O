@@ -623,7 +623,8 @@ class CharactersMixin:
         Do not silently substitute the current/default character when this card
         is deleted, ambiguous or unreadable. This is the same prompt projection
         used by get_character_data, not an external-platform persona override.
-        Unlike page reads, never migrate or write the registry on this path.
+        Unlike page reads, never write or mint identities for the registry here;
+        legacy fields are translated only in this private in-memory snapshot.
         """
         if not isinstance(name, str) or not name.strip():
             raise ValueError("character_config_not_authoritative")

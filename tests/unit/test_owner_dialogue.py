@@ -150,7 +150,13 @@ async def test_memory_recall_bounds_real_rendered_hits():
     assert "must-not-reach-model" not in rendered
 
 
-@pytest.mark.parametrize("payload", [{}, {"results": []}, {"results": None}])
+@pytest.mark.parametrize("payload", [
+    {}, {"results": []}, {"results": None},
+    pytest.param(
+        {"results": [], "error_code": "hybrid_recall_failed"},
+        id="server-soft-failure",
+    ),
+])
 @pytest.mark.parametrize("language", ["en", "zh", "zh-TW", "ja", "ko", "ru", "es", "pt"])
 async def test_memory_recall_empty_results(payload, language, monkeypatch):
     from config.prompts.prompts_memory import RECALL_MEMORY_TOOL_NO_RESULT
