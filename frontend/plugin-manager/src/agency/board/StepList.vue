@@ -10,8 +10,8 @@
 import { titleWhenCut } from '@/utils/cutTitle'
 import type { PlanEntry } from '../journal/types'
 
-/** Its own list. Done: a lit square with a paw in it. The one it is at: an empty square with light around it. `whole`: no step is cut to one line. */
-defineProps<{ steps: PlanEntry['steps'] }>()
+/** Its own list. Done: a lit square with a paw in it. The one it is at: an empty square with light around it. */
+defineProps<{ steps: readonly PlanEntry['steps'][number][] }>()
 </script>
 
 <style scoped>

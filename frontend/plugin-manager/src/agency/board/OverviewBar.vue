@@ -2,7 +2,7 @@
   <aside class="over" :data-panel="panel ?? undefined" :aria-label="t('board.overview.title')" data-testid="overview" @keydown.esc="back">
     <Transition name="over-swap">
       <div v-if="!panel" key="cards" class="over__layer over__scroll" data-page-scroll>
-        <OverviewCards :row="row" :task="task" :meter="meter" @panel="open" @go="emit('go', $event)" @usage="emit('usage')" />
+        <OverviewCards :row="row" :task="task" :meter="meter" :planned="Boolean(plan)" @panel="open" @go="emit('go', $event)" @usage="emit('usage')" />
       </div>
       <section v-else :key="panel" class="over__layer over__panel" :aria-label="t(`board.overview.${panel}`)">
         <header class="over__head">
@@ -11,7 +11,7 @@
           <h2>{{ t(`board.overview.${panel}`) }}</h2>
         </header>
         <div class="over__scroll over__in" data-page-scroll>
-          <TaskPanel v-if="panel === 'task' && task" :commission="commission" :task="task" />
+          <TaskPanel v-if="panel === 'task' && task" :task="task" :plan="plan" @show="emit('show', $event)" />
           <ChangesPanel v-else-if="panel === 'changes' && task" :row="row" :commission="commission" :task="task" />
           <MadeList v-else-if="task" :commission="commission" :made="task.made" />
         </div>
@@ -24,11 +24,12 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { iconChevRight } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
+import { getCommissionPlan } from '@/api/console'
 import ChangesPanel from './ChangesPanel.vue'
 import MadeList from './MadeList.vue'
 import OverviewCards from './OverviewCards.vue'
 import TaskPanel from './TaskPanel.vue'
-import type { TaskView } from './task'
+import type { Place, TaskView } from './task'
 import type { SessionMeter } from './types'
 import type { SessionRow } from '../journal/types'
 import { useWords } from '../words'
@@ -37,7 +38,7 @@ import { useWords } from '../words'
 type Panel = 'task' | 'changes' | 'made'
 const props = defineProps<{ row: SessionRow; task: TaskView | null; meter: SessionMeter | null }>()
 const panel = defineModel<Panel | null>('panel', { default: null })
-const emit = defineEmits<{ go: [session: string]; usage: []; leave: [] }>()
+const emit = defineEmits<{ go: [session: string]; usage: []; leave: []; show: [place: Place] }>()
 const { t } = useWords()
 const commission = computed(() => props.row.commission?.id ?? '')
 const crumb = ref<HTMLButtonElement | null>(null)
@@ -50,18 +51,31 @@ function back() {
   if (panel.value) panel.value = null
   else emit('leave')
 }
-// Another thing in hand: what was opened of the last one is over.
-watch(commission, () => { panel.value = null })
+/** The plan the user agreed to, where there was one. */
+const plan = ref('')
+watch(commission, async (now, before) => {
+  // Another thing in hand: what was opened of the last one is over.
+  if (before) panel.value = null
+  plan.value = ''
+  if (!now) return
+  try {
+    const found = await getCommissionPlan(now)
+    if (found.available && commission.value === now) plan.value = found.content
+  } catch {
+    // Its own list says as much.
+  }
+}, { immediate: true })
 </script>
 
 <style scoped>
-.over { position: relative; min-width: 0; min-height: 0; overflow: hidden; outline: none; }
-.over__layer { position: absolute; inset: 0; }
+/* Two in the same place while one takes the other's: a part is as high as what is in it, the cards take all there is. */
+.over { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-width: 0; min-height: 0; overflow: hidden; outline: none; }
+.over__layer { grid-area: 1 / 1; min-width: 0; min-height: 0; }
 .over__scroll { overflow-y: auto; padding: 4px 20px 20px 4px; }
-.over__panel { display: grid; grid-template-rows: auto minmax(0, 1fr); margin: 4px 20px 16px 4px; border-radius: var(--nk-r-card); background: var(--nk-surface-solid); box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow); }
+.over__panel { display: grid; grid-template-rows: auto minmax(0, 1fr); align-self: start; max-height: calc(100% - 20px); margin: 4px 20px 16px 4px; border-radius: var(--nk-r-card); background: var(--nk-surface-solid); box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow); }
 .over__head { display: flex; align-items: baseline; gap: 8px; padding: 14px 22px 10px; }
 .over__head h2 { margin: 0; color: var(--nk-ink); font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
-.over__crumb { height: 28px; margin-inline-start: -8px; padding: 0 8px; border: 0; border-radius: var(--nk-r-row); background: none; cursor: pointer; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .1em); }
+.over__crumb { height: 28px; margin-inline: -8px; padding: 0 8px; border: 0; border-radius: var(--nk-r-row); background: none; cursor: pointer; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .1em); }
 .over__crumb:hover { background: var(--nk-primary-soft); color: var(--nk-hover-ink); }
 .over__sep { align-self: center; width: 13px; height: 13px; color: var(--nk-ink-3); }
 .over__in { min-height: 0; padding: 8px 22px 24px; }

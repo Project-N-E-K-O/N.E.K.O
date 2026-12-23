@@ -1,6 +1,6 @@
 <template>
   <div class="cards">
-    <BoardCard v-if="task" :title="t('board.overview.task')" open data-testid="board-task" @open="emit('panel', 'task')">
+    <BoardCard v-if="task" :title="t('board.overview.task')" :open="task.steps.length > 0 || planned" data-testid="board-task" @open="emit('panel', 'task')">
       <template v-if="task.steps.length" #side>{{ t('board.of', { used: done, limit: task.steps.length }) }}</template>
       <p class="cards__told">{{ task.told || row.commission?.title }}</p>
       <StepList v-if="shown.shown.length" :steps="shown.shown" />
@@ -71,8 +71,8 @@ import { useAgencyStore } from '../store'
 import { useNow } from '../useNow'
 import { useWords } from '../words'
 
-/** What came of its work so far, part by part. A part with nothing in it is not there. */
-const props = defineProps<{ row: SessionRow; task: TaskView | null; meter: SessionMeter | null }>()
+/** What came of its work so far, part by part. A part with nothing in it is not there, and one that has said all it has does not open. `planned`: the user agreed to a plan of it. */
+const props = defineProps<{ row: SessionRow; task: TaskView | null; meter: SessionMeter | null; planned: boolean }>()
 const emit = defineEmits<{ panel: [which: 'task' | 'changes' | 'made']; go: [session: string]; usage: [] }>()
 const words = useWords()
 const { t, n, has } = words

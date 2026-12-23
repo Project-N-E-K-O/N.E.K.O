@@ -54,6 +54,7 @@ import type { SessionRow } from '../journal/types'
 import { useAgencyStore } from '../store'
 import { provideChosen } from '../useChosen'
 import { useWords } from '../words'
+import { motionSuppressed } from '@/motion/runtime'
 
 /**
  * The conversation. Only the turns near the screen are drawn. At the end it goes along with what
@@ -65,7 +66,7 @@ const emit = defineEmits<{ back: [id: number] }>()
 const { t } = useWords()
 const { t: tt, te } = useI18n()
 const store = useAgencyStore()
-provideChosen()
+const chosen = provideChosen()
 const describe = (failure: unknown) => describeConsoleError(failure, tt, te)
 
 const scroller = ref<HTMLElement | null>(null)
@@ -233,7 +234,37 @@ watch([() => latest.value?.id ?? '', () => {
   const last = view?.pieces.filter((piece) => piece.kind === 'reply').pop()
   return view?.end && last?.kind === 'reply' ? last.text : ''
 }], ([of, text]) => { if (drawn.value && (text || of !== aloud.value.of)) aloud.value = { of, text } })
-defineExpose({ toLatest })
+/** For how long a place that was gone to is kept in sight while what is around it is still being drawn. */
+const FINDING_MS = 500
+/** To something that was done, wherever it is: its turn is drawn, the process it is in opens, and it stands a third of the way down. */
+async function show({ turn, entry }: { turn: string; entry: string }) {
+  const index = turns.value.findIndex((each) => each.id === turn)
+  if (index < 0) return
+  follow.value = false
+  await props.journal.ensure(turn)
+  const within = turns.value[index]?.view.value.pieces.find((piece) => piece.kind === 'process' && piece.steps.some((step) => step.id === entry))
+  if (within) for (const id of [within.id, `${within.id}:all`]) chosen.set(id, true)
+  virtual.value.scrollToIndex(index, { align: 'start' })
+  const until = performance.now() + FINDING_MS
+  let found: HTMLElement | null = null
+  let going = true
+  const mine = () => { going = false }
+  const el = scroller.value
+  el?.addEventListener('wheel', mine, { passive: true, once: true })
+  while (going && el && performance.now() < until) {
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+    const here = el.querySelector<HTMLElement>(`[data-entry="${CSS.escape(entry)}"]`)
+    if (!here) continue
+    if (!found) {
+      if (!motionSuppressed()) here.animate([{ backgroundColor: 'var(--nk-primary-soft)' }, { backgroundColor: 'var(--nk-primary-soft)', offset: .6 }, { backgroundColor: 'transparent' }], 1800)
+      here.querySelector<HTMLElement>('.step__line')?.focus({ preventScroll: true })
+    }
+    found = here
+    el.scrollTop += here.getBoundingClientRect().top - el.getBoundingClientRect().top - el.clientHeight / 3
+  }
+  el?.removeEventListener('wheel', mine)
+}
+defineExpose({ toLatest, show })
 </script>
 
 <style scoped>

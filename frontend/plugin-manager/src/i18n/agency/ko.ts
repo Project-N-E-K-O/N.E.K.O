@@ -82,7 +82,7 @@ const messages: AgencyMessages = {
     plugin: '플러그인 {count}번',
     agent: '하위 사역마 {count}마리 파견',
     ask: '질문 {count}번',
-    todo: '계획 변경 {count}번',
+    todo: '계획 갱신 {count}번',
     other: '그 밖에 {count}건',
     thinking: '생각 {count}번',
     thought: '잠시 생각함',
@@ -95,14 +95,14 @@ const messages: AgencyMessages = {
   },
   step: {
     did: {
-      read: '읽음', search: '검색', edit: '변경', write: '새로 씀', shell: '실행', web: '조회', plugin: '사용', agent: '하위 사역마 파견', ask: '질문', todo: '계획 변경', other: '작업',
+      read: '읽음', search: '검색', edit: '변경', write: '새로 씀', shell: '실행', web: '조회', plugin: '사용', agent: '하위 사역마 파견', ask: '질문', todo: '계획 갱신', other: '작업',
     },
     doing: {
-      read: '읽는 중', search: '검색 중', edit: '변경 중', write: '쓰는 중', shell: '실행 중', web: '조회 중', plugin: '사용 중', agent: '하위 사역마 파견 중', ask: '질문 중', todo: '계획 변경 중', other: '작업 중',
+      read: '읽는 중', search: '검색 중', edit: '변경 중', write: '쓰는 중', shell: '실행 중', web: '조회 중', plugin: '사용 중', agent: '하위 사역마 파견 중', ask: '질문 중', todo: '계획 갱신 중', other: '작업 중',
     },
     thinking: '생각하는 중',
     thought: '잠시 생각함',
-    planned: '계획 변경',
+    planned: '계획 갱신',
     reported: '중간 보고',
     sentTo: '{name}에게 맡김',
     denied: '허락 안 됨',

@@ -125,7 +125,7 @@ export const NEKO_UI_PAW_KEYFRAMES_SECTION = {
 // familiars' badges and the board's rings and bars, so these sections ride with its pages (virtual:neko-ui-agency.css), not with the first screen.
 export const NEKO_UI_AGENCY_SECTIONS = [
   { id: 'agency-buttons', start: '/* ---------- 4. 按钮 ---------- */', end: '/* 圆形图标按钮 */' },
-  { id: 'agency-seg', start: '/* 分段选择：选中的那一段', end: '/* 档位（星轨）：几档里选一档' },
+  { id: 'agency-tabs', start: '/* 横向标签页 */', end: '/* 窗口标题栏 */' },
   { id: 'agency-status-dot', start: '.nk-status-dot {', end: '.nk-status-dot--primary {' },
   { id: 'agency-bubble', start: '/* 对话气泡（她在说话） */', end: '/* ---------- 8.5 动效 ----------' },
   { id: 'agency-shell-frames', start: '@keyframes nk-sheen {', end: '@keyframes nk-streak {' },
@@ -140,7 +140,7 @@ export const NEKO_UI_AGENCY_SECTIONS = [
 export const REQUIRED_AGENCY_TOKENS = [
   '--nk-cat-1:', '--nk-cat-5:', '--nk-code-word:', '--nk-code-note:', '--nk-font-voice-round:', '--nk-shell-fx: nk-sheen', '--nk-shell-fx: nk-edge-ignite', '.nk-shell-enter',
   '.nk-btn--primary', '.nk-guide__bubble', '.nk-fam__plate', '.nk-ktag--hollow', '.nk-code__body', '.nk-diff__line--add',
-  '.nk-statepill__seal', '.nk-screenhead__title', '.nk-quietlink', '.nk-seg > button', '--nk-heat-5:', '.nk-ring', '.nk-gauge__pace', '.nk-split__part--main',
+  '.nk-statepill__seal', '.nk-screenhead__title', '.nk-quietlink', '.nk-tabs > button', '--nk-heat-5:', '.nk-ring', '.nk-gauge__pace', '.nk-split__part--main',
 ]
 
 export const REQUIRED_CONTRACT_TOKENS = [

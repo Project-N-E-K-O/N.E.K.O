@@ -82,7 +82,7 @@ const messages: AgencyMessages = {
     plugin: '用了 {count} 次外掛',
     agent: '派了 {count} 隻子使魔',
     ask: '問了你 {count} 次',
-    todo: '改了 {count} 次計畫',
+    todo: '更新了 {count} 次計畫',
     other: '做了 {count} 件別的',
     thinking: '想了 {count} 次',
     thought: '想了一會兒',
@@ -95,14 +95,14 @@ const messages: AgencyMessages = {
   },
   step: {
     did: {
-      read: '看了', search: '搜了', edit: '改了', write: '新寫了', shell: '跑了', web: '查了', plugin: '用了', agent: '派了子使魔', ask: '問了你', todo: '改了計畫', other: '做了',
+      read: '看了', search: '搜了', edit: '改了', write: '新寫了', shell: '跑了', web: '查了', plugin: '用了', agent: '派了子使魔', ask: '問了你', todo: '更新了計畫', other: '做了',
     },
     doing: {
-      read: '在看', search: '在搜', edit: '在改', write: '在寫', shell: '在跑', web: '在查', plugin: '在用', agent: '在派子使魔', ask: '在問你', todo: '在改計畫', other: '在做',
+      read: '在看', search: '在搜', edit: '在改', write: '在寫', shell: '在跑', web: '在查', plugin: '在用', agent: '在派子使魔', ask: '在問你', todo: '在更新計畫', other: '在做',
     },
     thinking: '在想',
     thought: '想了一會兒',
-    planned: '改了計畫',
+    planned: '更新了計畫',
     reported: '回報了一聲',
     sentTo: '派給{name}',
     denied: '沒讓做',

@@ -1,7 +1,7 @@
 <template>
   <figure class="hours" data-testid="hour-grid">
     <figcaption class="hours__top">
-      <div class="nk-seg" role="group" :aria-label="t('board.usage.show')">
+      <div class="nk-tabs hours__by" role="group" :aria-label="t('board.usage.show')">
         <button type="button" :aria-pressed="measure === 'requests'" data-measure="requests" @click="measure = 'requests'">{{ t('board.usage.byRequests') }}</button>
         <button type="button" :aria-pressed="measure === 'tokens'" data-measure="tokens" @click="measure = 'tokens'">{{ t('board.usage.byAmount') }}</button>
       </div>
@@ -12,7 +12,7 @@
       <template v-for="(day, at) in days" :key="day.day">
         <span class="hours__day" :class="{ 'is-hot': hot?.day === at }">{{ dayWords(day.day, days, locale, words) }}<small>{{ dateWords(day.day, locale) }}</small></span>
         <span class="hours__row" role="img" :aria-label="`${dayWords(day.day, days, locale, words, 'long')} ${say(sumOf(day, measure))}`">
-          <i v-for="(hour, index) in day.hours" :key="index" :data-at="`${at}:${index}`" :class="{ 'is-later': at === days.length - 1 && index > nowHour, 'is-now': at === days.length - 1 && index === nowHour }" :style="{ background: `var(--nk-heat-${depths[at]![index]})` }"><b v-if="peak && peak.day === day.day && peak.hour === index" class="nk-star hours__peak" /></i>
+          <i v-for="(hour, index) in day.hours" :key="index" :data-at="`${at}:${index}`" :class="{ 'is-later': at === days.length - 1 && index > nowHour, 'is-now': at === days.length - 1 && index === nowHour }" :style="{ background: `var(--nk-heat-${depths[at]![index]})` }"><b v-if="star && star.day === day.day && star.hour === index" class="nk-star hours__peak" /></i>
         </span>
         <span class="hours__sum" :class="{ 'is-none': !sumOf(day, measure) }">{{ sumOf(day, measure) ? say(sumOf(day, measure)) : '' }}</span>
       </template>
@@ -31,8 +31,8 @@ import type { UsageDay, UsageOverview } from './types'
 import { useNow } from '../useNow'
 import { useWords } from '../words'
 
-/** A row for each day, a square for each hour: the deeper, the more was used in it. A star on the one in which most was. */
-const props = defineProps<{ days: readonly UsageDay[]; total: UsageOverview['total']; peak: UsageOverview['peak'] }>()
+/** A row for each day, a square for each hour: the deeper, the more was used in it. `star`: the hour she speaks of, if she speaks of one. `hint`: said in place of how much it was, where nothing was used yet. */
+const props = withDefaults(defineProps<{ days: readonly UsageDay[]; total: UsageOverview['total']; star?: { day: string; hour: number } | null; hint?: string }>(), { star: null, hint: '' })
 const words = useWords()
 const { t } = words
 const { locale } = useI18n()
@@ -44,6 +44,7 @@ const say = (amount: number) => (measure.value === 'requests' ? requestWords(amo
 const hot = ref<{ day: number; hour: number } | null>(null)
 /** One line for all squares: how much in the one that is pointed at, or in all of them. */
 const said = computed(() => {
+  if (props.hint) return props.hint
   if (!hot.value) return t('board.usage.sum', { requests: requestWords(props.total.requests, locale.value, words), amount: amountWords(props.total.tokens, locale.value) })
   const day = props.days[hot.value.day]!
   const hour = day.hours[hot.value.hour]!
@@ -59,6 +60,10 @@ function point(event: PointerEvent) {
 <style scoped>
 .hours { margin: 0; }
 .hours__top { display: flex; align-items: center; gap: 18px; margin-bottom: 18px; }
+.hours__by { flex: none; border-bottom: 0; }
+:root .hours__by.nk-tabs > button { height: 34px; padding: 0 12px; font: var(--nk-type-hint); }
+:root .hours__by.nk-tabs > button:first-child { margin-inline-start: -12px; }
+:root .hours__by.nk-tabs > button::after { left: 12px; right: 12px; }
 .hours__said { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--nk-ink); font: var(--nk-type-hint); font-variant-numeric: tabular-nums; letter-spacing: var(--nk-type-hint-track); }
 .hours__key { display: inline-flex; flex: none; align-items: center; gap: 4px; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .hours__key i { width: 12px; height: 12px; border-radius: 4px; }

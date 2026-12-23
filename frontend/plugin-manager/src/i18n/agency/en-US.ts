@@ -88,7 +88,7 @@ const messages = {
     plugin: '1 plugin call | {count} plugin calls',
     agent: '1 familiar sent | {count} familiars sent',
     ask: '1 question to you | {count} questions to you',
-    todo: '1 change of plan | {count} changes of plan',
+    todo: '1 plan update | {count} plan updates',
     other: '1 other step | {count} other steps',
     thinking: '1 thought | {count} thoughts',
     thought: 'Thought for a while',
@@ -102,15 +102,15 @@ const messages = {
   step: {
     did: {
       read: 'Read', search: 'Searched', edit: 'Changed', write: 'Wrote', shell: 'Ran', web: 'Looked up', plugin: 'Used', agent: 'Sent a familiar',
-      ask: 'Asked you', todo: 'Changed the plan', other: 'Did',
+      ask: 'Asked you', todo: 'Updated the plan', other: 'Did',
     },
     doing: {
       read: 'Reading', search: 'Searching', edit: 'Changing', write: 'Writing', shell: 'Running', web: 'Looking up', plugin: 'Using', agent: 'Sending a familiar',
-      ask: 'Asking you', todo: 'Changing the plan', other: 'Doing',
+      ask: 'Asking you', todo: 'Updating the plan', other: 'Doing',
     },
     thinking: 'Thinking',
     thought: 'Thought for a while',
-    planned: 'Changed the plan',
+    planned: 'Updated the plan',
     reported: 'Reported',
     sentTo: 'Sent {name}',
     denied: 'Not allowed',

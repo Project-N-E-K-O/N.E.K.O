@@ -82,9 +82,10 @@ const detailOf = (item: UsageRequest) => [
 .reqs__chev { width: 13px; height: 13px; transition: rotate var(--nk-t-base) var(--nk-ease); }
 .is-open .reqs__chev { rotate: 180deg; }
 .reqs__more td { padding: 0 0 16px; border-bottom: 1px solid color-mix(in srgb, var(--nk-line) 55%, transparent); }
-.reqs__more dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 28px; margin: 0; }
-.reqs__more dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; min-width: 0; }
-.reqs__more dt { flex: none; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
+/* Three times a name with its number right beside it, together as wide as the table. */
+.reqs__more dl { display: grid; grid-template-columns: repeat(3, max-content minmax(0, 1fr)); align-items: baseline; gap: 6px 12px; margin: 0; }
+.reqs__more dl > div { display: contents; }
+.reqs__more dt { color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .reqs__more dd { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--nk-ink); font: var(--nk-type-value); font-size: var(--nk-fs-xs); letter-spacing: 0; }
 @media (prefers-reduced-motion: reduce) { .reqs__chev { transition: none; } }
 </style>

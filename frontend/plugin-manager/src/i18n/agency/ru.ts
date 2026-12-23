@@ -82,7 +82,7 @@ const messages: AgencyMessages = {
     plugin: '{count} вызов плагина | {count} вызова плагинов | {count} вызовов плагинов',
     agent: '{count} помощник | {count} помощника | {count} помощников',
     ask: '{count} вопрос к вам | {count} вопроса к вам | {count} вопросов к вам',
-    todo: '{count} правка плана | {count} правки плана | {count} правок плана',
+    todo: '{count} обновление плана | {count} обновления плана | {count} обновлений плана',
     other: 'ещё {count} шаг | ещё {count} шага | ещё {count} шагов',
     thinking: '{count} раздумье | {count} раздумья | {count} раздумий',
     thought: 'Немного подумал',
@@ -96,15 +96,15 @@ const messages: AgencyMessages = {
   step: {
     did: {
       read: 'Прочитал', search: 'Искал', edit: 'Изменил', write: 'Создал', shell: 'Запустил', web: 'Посмотрел в сети', plugin: 'Использовал', agent: 'Послал помощника',
-      ask: 'Спросил вас', todo: 'Изменил план', other: 'Сделал',
+      ask: 'Спросил вас', todo: 'Обновил план', other: 'Сделал',
     },
     doing: {
       read: 'Читает', search: 'Ищет', edit: 'Изменяет', write: 'Создаёт', shell: 'Выполняет', web: 'Смотрит в сети', plugin: 'Использует', agent: 'Посылает помощника',
-      ask: 'Спрашивает вас', todo: 'Меняет план', other: 'Делает',
+      ask: 'Спрашивает вас', todo: 'Обновляет план', other: 'Делает',
     },
     thinking: 'Думает',
     thought: 'Немного подумал',
-    planned: 'Изменил план',
+    planned: 'Обновил план',
     reported: 'Доложил',
     sentTo: 'Поручил: {name}',
     denied: 'Не разрешено',

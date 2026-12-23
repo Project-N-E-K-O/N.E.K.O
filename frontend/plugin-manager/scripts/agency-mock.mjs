@@ -9,7 +9,8 @@
  *   node scripts/agency-mock.mjs [--port 4191] [--scene working]     then open http://127.0.0.1:4191/ui/agency
  *   VITE_BACKEND_URL=http://127.0.0.1:4191 npm run dev                the same as the backend of the dev server
  *
- * Scenes: home, working, asking, idle, stuck, long, empty, board (a familiar of the house in the middle of a longer thing). While it runs, another is chosen with
+ * Scenes: home, working, asking, idle, stuck, long, empty, board (a familiar of the house in the middle of a longer thing),
+ * crowded (the same with more to it than there is room for). While it runs, another is chosen with
  * `POST /__mock/scene {"name": "asking"}`: load the page anew after that. A scene is another past, and not what came
  * of the last one; a page that knows newer rows keeps those. Anything can be pushed with
  * `POST /__mock/push {"event": "item", "data": {…}}`. What is sent to a familiar that has nothing
@@ -19,7 +20,7 @@ import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { contextOf, dailyAllowance, meterOf, requestsOf, usageOf } from './agency-mock-board.mjs'
+import { contextOf, crowded, dailyAllowance, meterOf, requestsOf, usageOf } from './agency-mock-board.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const DIST = resolve(HERE, '../dist')
@@ -42,7 +43,7 @@ const RM_ASK = read('stream').find((each) => each.event === 'ask' && each.data.s
 const REFUSED = new Set([1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080])
 
 export function createMock({ scene = 'working', pace = 260 } = {}) {
-  const state = { scene, sessions: [], archived: [], journals: new Map(), cursor: 1000, listeners: new Set(), calls: [], log: [], written: new Map(), timers: new Set(), waiting: new Map(), pace: 0.8 }
+  const state = { scene, sessions: [], archived: [], journals: new Map(), cursor: 1000, listeners: new Set(), calls: [], log: [], written: new Map(), timers: new Set(), waiting: new Map(), pace: 0.8, left: { trees: [], pullRequest: null } }
   const nowSeconds = () => Date.now() / 1000
 
   function set(name) {
@@ -55,7 +56,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
     const by = nowSeconds() - FIXTURES_NOW
     state.sessions = moved(read('sessions').sessions, by)
     state.archived = moved(read('sessions-archived').sessions, by)
-    const file = { asking: 'journal-dsh-asking', idle: 'journal-dsh-idle', stuck: 'journal-dsh-stuck', board: 'journal-board' }[name] ?? 'journal-dsh'
+    const file = { asking: 'journal-dsh-asking', idle: 'journal-dsh-idle', stuck: 'journal-dsh-stuck', board: 'journal-board', crowded: 'journal-board' }[name] ?? 'journal-dsh'
     state.journals = new Map([
       ['s-xiaodi', moved(read(file).entries, by)],
       ['s-zhencha', moved(read('journal-builtin').entries, by)],
@@ -75,7 +76,8 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
       mine.commission = { id: 'c-7', title: '把总表按重量排一下', status: 'blocked', started_at: null, stuck_on_runtime: { wanted: 'dsh', code: 'runtime_not_installed', reason: 'dsh is not installed' } }
     }
     if (name === 'empty') state.sessions = []
-    if (name === 'board') Object.assign(mine, { runtime: 'builtin', model: 'free-agent', doing: '在核对厨房那几箱' })
+    if (['board', 'crowded'].includes(name)) Object.assign(mine, { runtime: 'builtin', model: 'free-agent', doing: '在核对厨房那几箱' })
+    state.left = name === 'crowded' ? crowded(state.sessions, state.journals.get('s-xiaodi')) : { trees: [], pullRequest: null }
     if (name === 'long') state.journals.set('s-xiaodi', longJournal(nowSeconds()))
     // A session is as far as the latest of its entries; what is new in it was not read.
     for (const row of state.sessions) {
@@ -349,6 +351,8 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
       createReadStream(resolve(HERE, '../src/assets/agency/yui-chibi.webp')).pipe(response)
       return undefined
     }
+    if (path === '/console/worktrees') return json({ worktrees: state.left.trees })
+    if (path.endsWith('/pull-request')) return json({ pull_request: path.includes('s-xiaodi') ? state.left.pullRequest : null })
     if (path === '/console/templates') return json({ templates: [] })
     if (path === '/console/familiars' && request.method === 'POST') {
       const id = `s-new-${state.sessions.length}`

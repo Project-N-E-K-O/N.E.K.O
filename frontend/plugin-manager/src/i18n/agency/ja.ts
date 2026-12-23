@@ -82,7 +82,7 @@ const messages: AgencyMessages = {
     plugin: 'プラグイン {count} 回',
     agent: '子使い魔 {count} 匹を派遣',
     ask: 'あなたに質問 {count} 回',
-    todo: '計画の変更 {count} 回',
+    todo: '計画の更新 {count} 回',
     other: 'そのほか {count} 件',
     thinking: '考えごと {count} 回',
     thought: '少し考えました',
@@ -95,14 +95,14 @@ const messages: AgencyMessages = {
   },
   step: {
     did: {
-      read: '読んだ', search: '検索', edit: '変更', write: '作成', shell: '実行', web: '調べた', plugin: '使った', agent: '子使い魔を派遣', ask: '質問', todo: '計画を変更', other: '作業',
+      read: '読んだ', search: '検索', edit: '変更', write: '作成', shell: '実行', web: '調べた', plugin: '使った', agent: '子使い魔を派遣', ask: '質問', todo: '計画を更新', other: '作業',
     },
     doing: {
-      read: '読んでいます', search: '検索中', edit: '変更中', write: '作成中', shell: '実行中', web: '調べています', plugin: '使用中', agent: '子使い魔を派遣中', ask: '質問中', todo: '計画を変更中', other: '作業中',
+      read: '読んでいます', search: '検索中', edit: '変更中', write: '作成中', shell: '実行中', web: '調べています', plugin: '使用中', agent: '子使い魔を派遣中', ask: '質問中', todo: '計画を更新中', other: '作業中',
     },
     thinking: '考えています',
     thought: '少し考えました',
-    planned: '計画を変更',
+    planned: '計画を更新',
     reported: '途中の報告',
     sentTo: '{name}に頼んだ',
     denied: '許可されず',

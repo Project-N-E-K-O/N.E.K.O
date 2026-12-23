@@ -1,12 +1,12 @@
 <template>
   <!-- The conversation and, beside it, what came of the work: `data-overview` is `off` where there is nothing to show or it
        was put away, `side` on a wide window, `over` where it lies over the talk. -->
-  <div class="session" :class="{ 'is-dragging': dragging }" :data-overview="place" :style="{ '--overview-w': panel ? PANEL_W : `${overview.width.value}px` }" data-testid="agency-session">
+  <div class="session" :class="{ 'is-dragging': dragging }" :data-overview="place" :style="{ '--overview-w': panel ? PANEL_W : `${overview.width.value}px`, '--dock-h': `${dockHeight}px` }" data-testid="agency-session">
     <div class="session__talk">
-      <TalkStream v-if="journal && row" :journal="journal" :row="row" @back="back" />
+      <TalkStream v-if="journal && row" ref="talk" :journal="journal" :row="row" @back="back" />
       <p v-else-if="absent" class="session__gone">{{ absent }}</p>
       <div v-else />
-      <div v-if="row" class="session__dock">
+      <div v-if="row" ref="dock" class="session__dock">
         <div class="session__col">
           <div v-if="aside" class="aside nk-surface-enter" role="status" data-testid="aside">
             <p class="aside__asked">{{ aside.question }}</p>
@@ -45,7 +45,7 @@
           :aria-valuenow="overview.width.value" :aria-valuemin="OVERVIEW.narrowest" :aria-valuemax="OVERVIEW.widest"
           @pointerdown="grab" @keydown.left.prevent="overview.setWidth(overview.width.value + 12)" @keydown.right.prevent="overview.setWidth(overview.width.value - 12)" @dblclick="overview.setWidth(OVERVIEW.usual)"
         />
-        <OverviewBar v-model:panel="panel" :row="row" :task="task" :meter="meter" @go="go" @usage="toUsage" @leave="overview.leave" />
+        <OverviewBar v-model:panel="panel" :row="row" :task="task" :meter="meter" @go="go" @usage="toUsage" @leave="overview.leave" @show="show" />
       </div>
     </Transition>
   </div>
@@ -53,6 +53,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, provide, ref, shallowReactive, watch, watchEffect } from 'vue'
+import { useElementSize } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { iconEdit, iconX } from 'virtual:neko-icons'
@@ -67,6 +68,7 @@ import { OVERVIEW, PANEL, useOverview } from './board/overview'
 import OverviewBar from './board/OverviewBar.vue'
 import SmallNumbers from './board/SmallNumbers.vue'
 import { readTask, taskOf } from './board/task'
+import type { Place } from './board/task'
 import AskCard from './components/AskCard.vue'
 import ComposerBox from './components/ComposerBox.vue'
 import ProseText from './components/ProseText'
@@ -228,6 +230,14 @@ const place = computed(() => (row.value?.commission && !row.value.archived ? ove
 watchEffect(() => { if (journal && commission.value && place.value !== 'off') readTask(journal, commission.value) })
 const toUsage = () => void router.push({ name: 'AgencyUsage' })
 const go = (to: string) => void router.push({ name: 'AgencySession', params: { session: to } })
+/** What a step of it did is shown where it was done. What lies over the conversation makes room for that. */
+const talk = ref<InstanceType<typeof TalkStream> | null>(null)
+function show(where: Place) {
+  overview.leave()
+  void talk.value?.show(where)
+}
+const dock = ref<HTMLElement | null>(null)
+const { height: dockHeight } = useElementSize(dock, undefined, { box: 'border-box' })
 const dragging = ref(false)
 function grab(event: PointerEvent) {
   if (event.button !== 0) return
@@ -291,8 +301,8 @@ async function recall() {
 .session[data-overview="side"] { grid-template-columns: minmax(0, 1fr) var(--overview-w); }
 .session.is-dragging { cursor: col-resize; user-select: none; }
 .session__overview { position: relative; display: grid; grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); min-width: 0; min-height: 0; }
-/* No room beside the conversation: it lies over its right edge, on glass of its own. */
-.session[data-overview="over"] .session__overview { position: absolute; inset: 0 0 0 auto; z-index: 4; width: min(var(--overview-w), 100% - 48px); padding: 12px 0 0 16px; border-radius: var(--nk-r-card) 0 0 0; background: var(--nk-surface-solid); box-shadow: var(--nk-shadow-2), 0 0 0 .75px var(--nk-card-edge); }
+/* No room beside the conversation: it lies over its right edge, on glass of its own. The input and what is under it stay free. */
+.session[data-overview="over"] .session__overview { position: absolute; inset: 0 0 var(--dock-h) auto; z-index: 4; width: min(var(--overview-w), 100% - 48px); padding: 12px 0 0 16px; border-radius: var(--nk-r-card) 0 0 var(--nk-r-card); background: var(--nk-surface-solid); box-shadow: var(--nk-shadow-2), 0 0 0 .75px var(--nk-card-edge); }
 .session__edge { position: absolute; left: -8px; top: 0; bottom: 0; z-index: 5; width: 8px; cursor: col-resize; touch-action: none; outline: none; }
 .session__edge::after { content: ""; position: absolute; inset: 0 3px; border-radius: 2px; background: var(--nk-line-strong); opacity: 0; transition: opacity var(--nk-t-base) var(--nk-ease); }
 .session__edge:is(:hover, :focus-visible)::after, .is-dragging .session__edge::after { opacity: .5; }

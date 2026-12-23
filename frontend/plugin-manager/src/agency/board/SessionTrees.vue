@@ -31,4 +31,6 @@ onMounted(read)
 
 <style scoped>
 .strees { display: grid; row-gap: 12px; }
+/* The console has them stand on their own; here the grid keeps them apart. */
+.strees > :deep(*) { margin: 0; }
 </style>

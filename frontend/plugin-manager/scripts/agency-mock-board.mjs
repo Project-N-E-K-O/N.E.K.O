@@ -119,6 +119,31 @@ export function usageOf(days, now, { daily = dailyAllowance(now), empty = false 
     kinds: empty ? [] : [kindOf('builtin', 'full', things(46, 5, 0.09, 0.07)), kindOf('dsh', 'full', things(19, 11, 0.16, 0.1)), kindOf('codex', 'none', things(7, 23, 0.1, 0.1))],
   }
 }
+/** The same thing with more to it than there is room for: many files, several helpers, and what it changed waits for the user. */
+export function crowded(sessions, entries) {
+  const mine = sessions.find((row) => row.id === 's-xiaodi')
+  const helper = sessions.find((row) => row.id === 's-dagong')
+  mine.unlanded = true
+  sessions.push(
+    { ...helper, id: 's-liangchi', name: '量尺猫', runtime: 'dsh', commission: { ...helper.commission, id: 'c-8', title: '量一遍厨房的柜子' }, doing: '在量厨房的柜子' },
+    { ...helper, id: 's-bijia', name: '比价猫', preset: 'scout', avatar: 'scout', runtime: 'codex', state: 'idle', commission: { ...helper.commission, id: 'c-9', title: '比三家搬家公司的价', status: 'done' }, doing: '比完了' },
+  )
+  const like = entries.find((entry) => entry.type === 'tool' && entry.commission === 'c-2' && entry.subject === 'tools/export.py')
+  const at = entries.indexOf(like)
+  const more = ['清单/厨房.txt', '清单/书房.txt', 'tools/rooms.py', 'tools/check.py', '说明/搬家当天怎么装车和卸车.md'].map((path, index) => ({
+    ...like, id: `c-2:9${index}`, call_id: `more-${index}`, subject: path, at: like.at + 2 + index * 5, ended_at: like.at + 3 + index * 5,
+    files: [{ path, status: index === 4 ? 'added' : 'modified', added: 4 + index * 3, deleted: index % 3, patch: `--- a/${path}\n+++ b/${path}\n@@ -1,3 +1,4 @@\n 第一行\n-第二行\n+第二行改过了\n+又多了一行\n 第三行\n` }],
+  }))
+  entries.splice(at + 1, 0, ...more)
+  return {
+    trees: [{
+      id: 't-1', path: 'D:\\搬家\\.trees\\t-1', workdir: 'D:\\搬家\\.trees\\t-1', kind: 'git', state: 'held', rounds: 0, checks: 1, conflicts: [], reason: 'ask', project_dir: 'D:\\搬家', commission_id: 'c-2',
+      session_id: 's-xiaodi', lanlan_name: 'YUI', project: '搬家清单', created_at: mine.last_active_at - 300, updated_at: mine.last_active_at, title: mine.commission.title, session_name: mine.name,
+    }],
+    pullRequest: { url: 'https://example.com/moving/pull/12', number: 12, state: 'open', checks: 'checksPending', review: 'reviewRequired' },
+  }
+}
+
 const HOW_MANY = 170
 export function requestsOf(params, now) {
   const roll = dice(97)
@@ -127,7 +152,8 @@ export function requestsOf(params, now) {
   let at = now - 40
   for (let index = 0; index < HOW_MANY; index += 1) rows.push({ index, luck: roll(), more: roll(), wrote: roll(), pause: roll() })
   const all = rows.reverse().map(({ index, luck, more, wrote }) => {
-    const compacted = context > 168_000
+    // One of the latest too, so that it is seen without going far back.
+    const compacted = context > 168_000 || index === 4
     if (compacted) context = 24_000
     const fresh = Math.round(900 + more * 6200)
     const missed = luck < 0.05

@@ -8,10 +8,9 @@
           <div class="nk-statepill usage__pill" :data-kind="pill.kind" data-testid="usage-pill">
             <span class="nk-statepill__seal"><NekoIcon :icon="pill.icon" /></span><span class="nk-statepill__sep" />
             <strong class="nk-statepill__title">{{ pill.title }}</strong>
-            <span class="nk-statepill__status" :data-kind="pill.dot"><i class="nk-statepill__dot" /><span>{{ pill.said }}</span></span>
+            <span v-if="pill.said" class="nk-statepill__status" :data-kind="pill.dot"><i class="nk-statepill__dot" /><span>{{ pill.said }}</span></span>
           </div>
-          <HourGrid v-if="usage.total.requests" class="usage__grid" :days="usage.days" :total="usage.total" :peak="usage.peak" />
-          <p v-else class="usage__none">{{ t('board.usage.nothingSaid') }}</p>
+          <HourGrid class="usage__grid" :days="usage.days" :total="usage.total" :star="her.star" :hint="usage.total.requests ? '' : t('board.usage.nothingSaid')" />
           <footer class="usage__foot">
             <button v-if="usage.kinds.length" type="button" class="nk-quietlink" data-testid="usage-more" @click="go(true)">{{ t('board.usage.more') }}<NekoIcon :icon="iconChevRight" /></button>
             <AgencyGuide class="usage__her" :say="her.say" :action="her.to ? t('board.usage.look') : ''" small="(max-height: 700px)" @act="her.to && emit('open', her.to)" />
@@ -52,7 +51,7 @@ import RequestTable from './RequestTable.vue'
 import { getRequests, getUsage } from './client'
 import { againstBefore, brief, dayWords, partOf } from './days'
 import { amountWords, shareWords, standingOf } from './numbers'
-import { paceWords } from './pace'
+import { clockOf, paceWords } from './pace'
 import type { UsageOverview, UsageRequest } from './types'
 import AgencyGuide from '../components/AgencyGuide.vue'
 import { useNow } from '../useNow'
@@ -112,6 +111,8 @@ const pill = computed(() => {
   const { total, before, daily } = usage.value!
   const say = (amount: number) => amountWords(amount, locale.value)
   const standing = daily && standingOf(daily, now.value)
+  // Nothing was used: whether it lasts is no question then.
+  if (!total.requests && !standing?.share) return { kind: 'idle', dot: 'off', icon: iconChart, title: t(`board.usage.pill.${before.requests ? 'nothing' : 'never'}`), said: standing ? t('board.usage.wholeDay') : '' }
   if (standing && daily) {
     const said = t('board.usage.today', { share: shareWords(standing.share, locale.value), pace: paceWords(standing, daily, locale.value, words, true) })
     if (standing.state === 'gone') return { kind: 'wait', dot: 'warn', icon: iconClock, title: t('board.usage.pill.gone'), said: paceWords(standing, daily, locale.value, words, true) }
@@ -119,7 +120,7 @@ const pill = computed(() => {
     return { kind: 'ok', dot: 'ok', icon: iconCheck, title: t(`board.usage.pill.${standing.state}`), said }
   }
   const against = againstBefore(usage.value!)
-  const said = against === 'nothing' ? t('board.usage.nothingSaid') : against === 'first' ? t('board.usage.firstWeek', { now: say(total.tokens) }) : t('board.usage.week', { now: say(total.tokens), before: say(before.tokens) })
+  const said = against === 'first' ? t('board.usage.firstWeek', { now: say(total.tokens) }) : t('board.usage.week', { now: say(total.tokens), before: say(before.tokens) })
   return { kind: 'idle', dot: 'off', icon: iconChart, title: t(`board.usage.pill.${against}`), said }
 })
 const span = computed(() => {
@@ -130,12 +131,15 @@ const span = computed(() => {
 })
 /** Put together from the numbers: no model is asked. */
 const her = computed(() => {
-  const { peak, days } = usage.value!
-  if (!peak) return { say: t('board.usage.her.nothing'), to: null }
+  const { peak, days, daily } = usage.value!
+  // First what the user has to know: that there is nothing left today, and from when on there is again.
+  const standing = daily && standingOf(daily, now.value)
+  if (daily && standing?.state === 'gone') return { say: t('board.usage.her.gone', { time: clockOf(daily.resets_at, locale.value) }), to: null, star: null }
+  if (!peak) return { say: t('board.usage.her.nothing'), to: null, star: null }
   const when = t('board.usage.her.when', { day: dayWords(peak.day, days, locale.value, words, 'long'), part: t(`board.usage.parts.${partOf(peak.hour)}`) })
   return peak.commission
-    ? { say: t('board.usage.her.peak', { when, title: brief(peak.commission.title, locale.value) }), to: peak.commission.session_id }
-    : { say: t('board.usage.her.peakOnly', { when }), to: null }
+    ? { say: t('board.usage.her.peak', { when, title: brief(peak.commission.title, locale.value) }), to: peak.commission.session_id, star: peak }
+    : { say: t('board.usage.her.peakOnly', { when }), to: null, star: peak }
 })
 </script>
 
@@ -154,7 +158,6 @@ let lately: UsageOverview | null = null
 .usage__pill { --nk-statepill-h: 104px; --nk-statepill-seal: 52px; --nk-statepill-title: var(--nk-fs-2xl); margin-top: 14px; background: var(--nk-card); box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow); }
 .usage__pill .nk-statepill__status { font-size: var(--nk-fs-md); letter-spacing: calc(var(--nk-ls) * .08em); }
 .usage__grid { margin-top: 34px; }
-.usage__none { margin: 48px 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); text-align: center; }
 .usage__bad { display: flex; align-items: center; gap: 16px; margin: 24px 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .usage__foot { display: flex; align-items: end; gap: 24px; min-height: 0; }
 .usage__foot .nk-quietlink { margin-bottom: 14px; }

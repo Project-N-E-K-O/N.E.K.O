@@ -82,7 +82,7 @@ const messages: AgencyMessages = {
     plugin: '1 uso de plugin | {count} usos de plugin',
     agent: '1 ayudante enviado | {count} ayudantes enviados',
     ask: '1 pregunta para ti | {count} preguntas para ti',
-    todo: '1 cambio de plan | {count} cambios de plan',
+    todo: '1 actualización del plan | {count} actualizaciones del plan',
     other: '1 paso más | {count} pasos más',
     thinking: '1 reflexión | {count} reflexiones',
     thought: 'Lo pensó un rato',
@@ -96,15 +96,15 @@ const messages: AgencyMessages = {
   step: {
     did: {
       read: 'Leyó', search: 'Buscó', edit: 'Cambió', write: 'Creó', shell: 'Ejecutó', web: 'Consultó', plugin: 'Usó', agent: 'Envió un ayudante',
-      ask: 'Te preguntó', todo: 'Cambió el plan', other: 'Hizo',
+      ask: 'Te preguntó', todo: 'Actualizó el plan', other: 'Hizo',
     },
     doing: {
       read: 'Leyendo', search: 'Buscando', edit: 'Cambiando', write: 'Creando', shell: 'Ejecutando', web: 'Consultando', plugin: 'Usando', agent: 'Enviando un ayudante',
-      ask: 'Preguntándote', todo: 'Cambiando el plan', other: 'Haciendo',
+      ask: 'Preguntándote', todo: 'Actualizando el plan', other: 'Haciendo',
     },
     thinking: 'Pensando',
     thought: 'Lo pensó un rato',
-    planned: 'Cambió el plan',
+    planned: 'Actualizó el plan',
     reported: 'Dio noticias',
     sentTo: 'Se lo encargó a {name}',
     denied: 'Sin permiso',

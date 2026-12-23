@@ -7,7 +7,7 @@
     <template v-else>
       <PartRows v-if="spent.length" :parts="spent" :say="(seconds) => spanWords(seconds, words)" />
       <dl v-if="speed.first_output_ms !== null" class="wait">
-        <div><dt>{{ t('board.speed.first') }}</dt><dd><small v-if="speed.first_output_avg_ms !== null">{{ t('board.speed.firstAverage', { span: spanWords(speed.first_output_avg_ms / 1000, words) }) }}</small>{{ spanWords(speed.first_output_ms / 1000, words) }}</dd></div>
+        <div><dt>{{ t('board.speed.first') }}</dt><dd>{{ t('board.speed.firstNow', { span: spanWords(speed.first_output_ms / 1000, words) }) }}<small v-if="speed.first_output_avg_ms !== null"> · {{ t('board.speed.firstAverage', { span: spanWords(speed.first_output_avg_ms / 1000, words) }) }}</small></dd></div>
       </dl>
       <div v-if="speed.recent.length > 1" class="recent">
         <h3>{{ t('board.speed.recent', { count: speed.recent.length }) }}</h3>
@@ -54,7 +54,7 @@ const spent = computed<Part[]>(() => {
 .wait > div { display: flex; align-items: baseline; justify-content: space-between; min-height: 22px; }
 .wait dt { color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .wait dd { margin: 0; color: var(--nk-ink); font: var(--nk-type-value); letter-spacing: 0; }
-.wait small { margin-inline-end: 16px; color: var(--nk-ink-2); font: inherit; font-weight: 400; }
+.wait small { color: var(--nk-ink-2); font: inherit; font-weight: 400; }
 .recent { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--nk-line); }
 .recent h3 { margin: 0 0 4px; color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 </style>

@@ -198,11 +198,260 @@
    "text": "厨房那几箱也加进去，再导出成表格文件"
   },
   {
-   "type": "plan",
+   "type": "tool",
    "id": "c-2:113",
    "cursor": 113,
    "rev": 113,
+   "at": 1766299632,
+   "turn": "c-2/112",
+   "commission": "c-2",
+   "call_id": "call-1766299632",
+   "tool": "read",
+   "tool_kind": "read",
+   "state": "ok",
+   "ended_at": 1766299633,
+   "subject": "清单/总表.csv",
+   "args": "{}",
+   "args_full": null,
+   "result": "ok",
+   "result_full": null,
+   "count": 48
+  },
+  {
+   "type": "tool",
+   "id": "c-2:114",
+   "cursor": 114,
+   "rev": 114,
    "at": 1766299634,
+   "turn": "c-2/112",
+   "commission": "c-2",
+   "call_id": "call-1766299634",
+   "tool": "grep",
+   "tool_kind": "search",
+   "state": "ok",
+   "ended_at": 1766299635,
+   "subject": "厨房",
+   "args": "{}",
+   "args_full": null,
+   "result": "ok",
+   "result_full": null,
+   "count": 3
+  },
+  {
+   "type": "plan",
+   "id": "c-2:115",
+   "cursor": 115,
+   "rev": 115,
+   "at": 1766299640,
+   "turn": "c-2/112",
+   "commission": "c-2",
+   "steps": [
+    {
+     "text": "读厨房的清单",
+     "status": "in_progress"
+    },
+    {
+     "text": "加进总表",
+     "status": "pending"
+    },
+    {
+     "text": "导出成 CSV",
+     "status": "pending"
+    },
+    {
+     "text": "回报",
+     "status": "pending"
+    }
+   ]
+  },
+  {
+   "type": "tool",
+   "id": "c-2:116",
+   "cursor": 116,
+   "rev": 116,
+   "at": 1766299648,
+   "turn": "c-2/112",
+   "commission": "c-2",
+   "call_id": "call-1766299648",
+   "tool": "read",
+   "tool_kind": "read",
+   "state": "ok",
+   "ended_at": 1766299649,
+   "subject": "清单/厨房.txt",
+   "args": "{}",
+   "args_full": null,
+   "result": "ok",
+   "result_full": null,
+   "count": 14
+  },
+  {
+   "type": "plan",
+   "id": "c-2:117",
+   "cursor": 117,
+   "rev": 117,
+   "at": 1766299664,
+   "turn": "c-2/112",
+   "commission": "c-2",
+   "steps": [
+    {
+     "text": "读厨房的清单",
+     "status": "completed"
+    },
+    {
+     "text": "加进总表",
+     "status": "in_progress"
+    },
+    {
+     "text": "导出成 CSV",
+     "status": "pending"
+    },
+    {
+     "text": "回报",
+     "status": "pending"
+    }
+   ]
+  },
+  {
+   "type": "tool",
+   "id": "c-2:118",
+   "cursor": 118,
+   "rev": 118,
+   "at": 1766299690,
+   "turn": "c-2/112",
+   "commission": "c-2",
+   "call_id": "call-114",
+   "tool": "edit",
+   "tool_kind": "edit",
+   "state": "ok",
+   "ended_at": 1766299691,
+   "subject": "清单/总表.csv",
+   "args": "{\"path\": \"清单/总表.csv\"}",
+   "args_full": null,
+   "result": "ok",
+   "result_full": null,
+   "files": [
+    {
+     "path": "清单/总表.csv",
+     "status": "modified",
+     "added": 3,
+     "deleted": 1,
+     "patch": "--- a/清单/总表.csv\n+++ b/清单/总表.csv\n@@ -26,4 +26,6 @@\n 卧室,被子,2,已打包\n 卧室,衣服,6,已打包\n-厨房,待定,,\n+厨房,锅和碗,4,没打包\n+厨房,调料,2,没打包\n+厨房,杯子,2,没打包\n 书房,书,9,已打包\n"
+    }
+   ]
+  },
+  {
+   "type": "plan",
+   "id": "c-2:119",
+   "cursor": 119,
+   "rev": 119,
+   "at": 1766299712,
+   "turn": "c-2/112",
+   "commission": "c-2",
+   "steps": [
+    {
+     "text": "读厨房的清单",
+     "status": "completed"
+    },
+    {
+     "text": "加进总表",
+     "status": "completed"
+    },
+    {
+     "text": "导出成表格文件",
+     "status": "in_progress"
+    },
+    {
+     "text": "核对厨房的箱数",
+     "status": "pending"
+    },
+    {
+     "text": "回报",
+     "status": "pending"
+    }
+   ]
+  },
+  {
+   "type": "tool",
+   "id": "c-2:120",
+   "cursor": 120,
+   "rev": 120,
+   "at": 1766299738,
+   "turn": "c-2/112",
+   "commission": "c-2",
+   "call_id": "call-tools/export.py",
+   "tool": "edit",
+   "tool_kind": "edit",
+   "state": "ok",
+   "ended_at": 1766299739,
+   "subject": "tools/export.py",
+   "args": "{}",
+   "args_full": null,
+   "result": "ok",
+   "result_full": null,
+   "files": [
+    {
+     "path": "tools/export.py",
+     "status": "modified",
+     "added": 7,
+     "deleted": 2,
+     "patch": "--- a/tools/export.py\n+++ b/tools/export.py\n@@ -12,9 +12,14 @@ def rooms(folder):\n \n def main():\n     args = parser.parse_args()\n-    rows = read(args.table)\n-    write(rows, 'out.csv')\n+    rows = [row for row in read(args.table) if row.room]\n+    if args.all:\n+        for room, boxes in grouped(rows):\n+            print(f'{room}: {len(boxes)}')\n+    book = Workbook()\n+    fill(book.active, rows)\n+    book.save('搬家清单.xlsx')\n \n if __name__ == '__main__':\n     main()\n"
+    }
+   ]
+  },
+  {
+   "type": "tool",
+   "id": "c-2:121",
+   "cursor": 121,
+   "rev": 121,
+   "at": 1766299774,
+   "turn": "c-2/112",
+   "commission": "c-2",
+   "call_id": "call-115",
+   "tool": "bash",
+   "tool_kind": "shell",
+   "state": "ok",
+   "ended_at": 1766299778,
+   "subject": "python tools/export.py --all",
+   "args": "python tools/export.py --all",
+   "args_full": null,
+   "result": "读到 5 个房间\n写出 搬家清单.xlsx（48 行）",
+   "result_full": null,
+   "exit_code": 0,
+   "files": [
+    {
+     "path": "搬家清单.xlsx",
+     "status": "added",
+     "added": null,
+     "deleted": null,
+     "patch": null
+    }
+   ]
+  },
+  {
+   "type": "report",
+   "id": "c-2:122",
+   "cursor": 122,
+   "rev": 122,
+   "at": 1766299840,
+   "turn": "c-2/112",
+   "commission": "c-2",
+   "status": "progress",
+   "text": "厨房怎么摆的，先给你看一眼。",
+   "artifacts": [
+    {
+     "id": "a-1",
+     "name": "厨房摆放图.png",
+     "mime": "image/png",
+     "bytes": 184320
+    }
+   ]
+  },
+  {
+   "type": "plan",
+   "id": "c-2:123",
+   "cursor": 123,
+   "rev": 123,
+   "at": 1766299886,
    "turn": "c-2/112",
    "commission": "c-2",
    "steps": [
@@ -230,133 +479,9 @@
   },
   {
    "type": "tool",
-   "id": "c-2:114",
-   "cursor": 114,
-   "rev": 114,
-   "at": 1766299648,
-   "turn": "c-2/112",
-   "commission": "c-2",
-   "call_id": "call-清单/厨房.txt",
-   "tool": "read",
-   "tool_kind": "read",
-   "state": "ok",
-   "ended_at": 1766299649,
-   "subject": "清单/厨房.txt",
-   "args": "{}",
-   "args_full": null,
-   "result": "ok",
-   "result_full": null,
-   "count": 14
-  },
-  {
-   "type": "tool",
-   "id": "c-2:115",
-   "cursor": 115,
-   "rev": 115,
-   "at": 1766299682,
-   "turn": "c-2/112",
-   "commission": "c-2",
-   "call_id": "call-114",
-   "tool": "edit",
-   "tool_kind": "edit",
-   "state": "ok",
-   "ended_at": 1766299683,
-   "subject": "清单/总表.csv",
-   "args": "{\"path\": \"清单/总表.csv\"}",
-   "args_full": null,
-   "result": "ok",
-   "result_full": null,
-   "files": [
-    {
-     "path": "清单/总表.csv",
-     "status": "modified",
-     "added": 3,
-     "deleted": 1,
-     "patch": "--- a/清单/总表.csv\n+++ b/清单/总表.csv\n@@ -26,4 +26,6 @@\n 卧室,被子,2,已打包\n 卧室,衣服,6,已打包\n-厨房,待定,,\n+厨房,锅和碗,4,没打包\n+厨房,调料,2,没打包\n+厨房,杯子,2,没打包\n 书房,书,9,已打包\n"
-    }
-   ]
-  },
-  {
-   "type": "tool",
-   "id": "c-2:116",
-   "cursor": 116,
-   "rev": 116,
-   "at": 1766299732,
-   "turn": "c-2/112",
-   "commission": "c-2",
-   "call_id": "call-tools/export.py",
-   "tool": "edit",
-   "tool_kind": "edit",
-   "state": "ok",
-   "ended_at": 1766299733,
-   "subject": "tools/export.py",
-   "args": "{}",
-   "args_full": null,
-   "result": "ok",
-   "result_full": null,
-   "files": [
-    {
-     "path": "tools/export.py",
-     "status": "modified",
-     "added": 7,
-     "deleted": 2,
-     "patch": "--- a/tools/export.py\n+++ b/tools/export.py\n@@ -12,9 +12,14 @@ def rooms(folder):\n \n def main():\n     args = parser.parse_args()\n-    rows = read(args.table)\n-    write(rows, 'out.csv')\n+    rows = [row for row in read(args.table) if row.room]\n+    if args.all:\n+        for room, boxes in grouped(rows):\n+            print(f'{room}: {len(boxes)}')\n+    book = Workbook()\n+    fill(book.active, rows)\n+    book.save('搬家清单.xlsx')\n \n if __name__ == '__main__':\n     main()\n"
-    }
-   ]
-  },
-  {
-   "type": "tool",
-   "id": "c-2:117",
-   "cursor": 117,
-   "rev": 117,
-   "at": 1766299768,
-   "turn": "c-2/112",
-   "commission": "c-2",
-   "call_id": "call-115",
-   "tool": "bash",
-   "tool_kind": "shell",
-   "state": "ok",
-   "ended_at": 1766299772,
-   "subject": "python tools/export.py --all",
-   "args": "python tools/export.py --all",
-   "args_full": null,
-   "result": "读到 5 个房间\n写出 搬家清单.xlsx（48 行）",
-   "result_full": null,
-   "exit_code": 0,
-   "files": [
-    {
-     "path": "搬家清单.xlsx",
-     "status": "added",
-     "added": null,
-     "deleted": null,
-     "patch": null
-    }
-   ]
-  },
-  {
-   "type": "report",
-   "id": "c-2:118",
-   "cursor": 118,
-   "rev": 118,
-   "at": 1766299840,
-   "turn": "c-2/112",
-   "commission": "c-2",
-   "status": "progress",
-   "text": "厨房怎么摆的，先给你看一眼。",
-   "artifacts": [
-    {
-     "id": "a-1",
-     "name": "厨房摆放图.png",
-     "mime": "image/png",
-     "bytes": 184320
-    }
-   ]
-  },
-  {
-   "type": "tool",
-   "id": "c-2:119",
-   "cursor": 119,
-   "rev": 119,
+   "id": "c-2:124",
+   "cursor": 124,
+   "rev": 124,
    "at": 1766299904,
    "turn": "c-2/112",
    "commission": "c-2",
@@ -381,9 +506,9 @@
   },
   {
    "type": "tool",
-   "id": "c-2:120",
-   "cursor": 120,
-   "rev": 120,
+   "id": "c-2:125",
+   "cursor": 125,
+   "rev": 125,
    "at": 1766299982,
    "turn": "c-2/112",
    "commission": "c-2",

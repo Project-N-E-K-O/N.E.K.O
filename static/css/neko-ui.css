@@ -2055,8 +2055,8 @@ body.nk-standalone-page,
   position: relative; height: 44px; padding: 0 16px; color: var(--nk-ink-2); font-weight: 500; letter-spacing: calc(var(--nk-ls, 1) * .14em);
 }
 :root .nk-tabs > button:hover { color: var(--nk-ink); }
-:root .nk-tabs > button[aria-selected="true"] { color: var(--nk-ink); }
-:root .nk-tabs > button[aria-selected="true"]::after {
+:root .nk-tabs > button:is([aria-selected="true"], [aria-pressed="true"]) { color: var(--nk-ink); }   /* 不是换页、只是换一种看法的两三个字，用 aria-pressed */
+:root .nk-tabs > button:is([aria-selected="true"], [aria-pressed="true"])::after {
   content: ""; position: absolute; left: 14px; right: 14px; bottom: -1px; height: 3px; border-radius: 3px 3px 0 0;
   background: var(--nk-primary);
 }
@@ -3233,7 +3233,8 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
      <div class="nk-split"><i class="nk-split__part nk-split__part--main" style="--part: 91"></i>…</div>
      <i class="nk-swatch nk-split__part--main"></i>                          图例里的小方块，颜色是同一组类
 
-   方格的深浅：--nk-heat-0（没有）到 --nk-heat-5（最多），一个色相由浅到深；夜里由暗到亮。
+   方格的深浅：--nk-heat-0（没有）到 --nk-heat-5（最多）。晴窗是主色由浅到深；星辉从靛紫、紫、粉走到金，明度一级比一级高（每级差约 0.11），
+   不用主色配透明度：金色压在靛紫的底上，中间几级会发棕，最浅一级和空格子分不开。
 
    --nk-side-shift：同一块地方侧着换内容时，新的一层从多远移进来（概览栏换成一块的全部内容）。 */
 :root {
@@ -3247,22 +3248,22 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
 }
 [data-theme="dark"] {
   --nk-heat-0: color-mix(in srgb, var(--nk-ink-3) 10%, transparent);
-  --nk-heat-1: color-mix(in srgb, var(--nk-primary) 17%, transparent);
-  --nk-heat-2: color-mix(in srgb, var(--nk-primary) 34%, transparent);
-  --nk-heat-3: color-mix(in srgb, var(--nk-primary) 55%, transparent);
-  --nk-heat-4: color-mix(in srgb, var(--nk-primary) 78%, transparent);
+  --nk-heat-1: #4c4092;
+  --nk-heat-2: #7e58b7;
+  --nk-heat-3: #be70b8;
+  --nk-heat-4: #f59296;
   --nk-heat-5: var(--nk-primary);
   --nk-side-shift: 5px;
 }
 
 .nk-ring {
-  --p: 0; --nk-ring-a: var(--nk-lit-a); --nk-ring-b: var(--nk-lit-b);
+  --p: 0; --nk-ring-c: var(--nk-primary);
   display: block; flex: none; width: var(--nk-ring-size, 16px); height: var(--nk-ring-size, 16px); border-radius: 50%;
-  background: conic-gradient(var(--nk-ring-a), var(--nk-ring-b) calc(var(--p) * 1%), var(--nk-groove) 0);
+  background: conic-gradient(var(--nk-ring-c) calc(var(--p) * 1%), var(--nk-groove) 0);
   mask: radial-gradient(closest-side, transparent calc(100% - var(--nk-ring-w, 2.5px) - .5px), #000 calc(100% - var(--nk-ring-w, 2.5px)));
 }
-.nk-ring[data-tone="high"] { --nk-ring-a: var(--nk-boost); --nk-ring-b: var(--nk-boost); }
-.nk-ring[data-tone="full"] { --nk-ring-a: var(--nk-danger); --nk-ring-b: var(--nk-danger); }
+.nk-ring[data-tone="high"] { --nk-ring-c: var(--nk-boost); }
+.nk-ring[data-tone="full"] { --nk-ring-c: var(--nk-danger); }
 
 .nk-gauge { --p: 0%; --p-inv: 200; position: relative; display: block; height: 6px; border-radius: 6px; background: var(--nk-groove); }
 .nk-gauge__fill {
