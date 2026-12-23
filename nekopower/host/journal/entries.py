@@ -493,6 +493,13 @@ class _Builder:
             return
         reason = str(payload.get("reason") or "") if became in ("failed", "blocked") else None
         if self.turn is not None:
+            from nekopower.host.ledger import HOST_ENDED_REASON
+
+            if payload.get("reason") == HOST_ENDED_REASON:
+                # Put on record as the host started again (``_reconcile``): the host it was at work
+                # under went away, its run never says it ended, and nothing more of this turn comes.
+                self._close_turn(row, _END_OF_STATUS[became], reason)
+                return
             # Its run ends a moment later (``ended``): the turn ends with that, as this says.
             self.ending = (row, _END_OF_STATUS[became], reason)
             return

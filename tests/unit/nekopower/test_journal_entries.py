@@ -383,6 +383,18 @@ def test_task_agents_said_to_be_started_by_calls_of_ids_never_written_are_on_tho
     assert "child" not in _by_type(made, "tool")[0]
     over = normalize(_facts(status="blocked"), [*blocked, *_rows(("ended", {"reason": "aborted"}), start=200)])
     assert _by_type(over, "tool")[0]["child"]["name"] == "Counter"
+    # Its host went away meanwhile: as the host starts again it is put on record as failed, and no
+    # end of its run ever comes. Its turn is over as of that row.
+    from nekopower.host.ledger import HOST_ENDED_REASON
+
+    gone = _rows(
+        *((row.type, row.payload) for row in blocked[:3]),
+        ("status", {"from": "working", "to": "failed", "reason": HOST_ENDED_REASON}),
+    )
+    made = normalize(_facts(status="failed"), gone)
+    turn, call = _by_type(made, "turn")[0], _by_type(made, "tool")[0]
+    assert (turn["end"], turn["reason"]) == ("failed", HOST_ENDED_REASON)
+    assert call["child"]["name"] == "Counter" and call["state"] == "interrupted" and call["rev"] == gone[-1].rowid
     # Stopped: read after its status, and the call it was started by written late, before its run ends.
     stopped = _rows(
         ("turn_start", {}),
