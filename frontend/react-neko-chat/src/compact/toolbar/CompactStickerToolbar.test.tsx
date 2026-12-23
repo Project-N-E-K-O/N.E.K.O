@@ -222,9 +222,13 @@ describe('sticker requests', () => {
     expect(fetchMock.mock.calls[0][1]?.headers).toBeUndefined();
   });
 
-  it.each([{ order: ['cat', 'fish'] }, { hiddenBuiltins: ['cat'] }])(
-    'refreshes the token without replaying a rejected preference snapshot %o',
-    async patch => {
+  it.each([
+    ['edit', () => updateUserSticker('sticker-1', { label: 'cat', description: 'old meaning' })],
+    ['order', () => updateUserStickerPreferences({ order: ['cat', 'fish'] })],
+    ['visibility', () => updateUserStickerPreferences({ hiddenBuiltins: ['cat'] })],
+  ] as const)(
+    'refreshes the token without replaying a rejected %s snapshot',
+    async (_name, submit) => {
       const refreshToken = vi.fn();
       window.nekoLocalMutationSecurity = {
         getMutationHeaders: () => ({ 'X-CSRF-Token': 'old' }),
@@ -232,7 +236,7 @@ describe('sticker requests', () => {
       };
       const fetchMock = vi.fn(async () => Response.json({ error_code: 'csrf_validation_failed' }, { status: 403 }));
       vi.stubGlobal('fetch', fetchMock);
-      await expect(updateUserStickerPreferences(patch)).rejects.toMatchObject({
+      await expect(submit()).rejects.toMatchObject({
         code: 'csrf_validation_failed', status: 403,
       });
       expect(refreshToken).toHaveBeenCalledTimes(1);

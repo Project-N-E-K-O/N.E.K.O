@@ -304,6 +304,8 @@ export async function updateUserSticker(
   if (typeof patch.description === 'string') body.description = trimStickerText(patch.description);
   const response = await toolbarMutationFetch(`/api/stickers/${encodeURIComponent(stickerId)}`, {
     method: 'PATCH',
+    // The editor submits both fields, including the one another window may have changed.
+    onCsrfFailure: 'refresh-only',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
