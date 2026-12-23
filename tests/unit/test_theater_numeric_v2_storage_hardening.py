@@ -813,3 +813,34 @@ def test_recovered_story_loses_its_in_memory_block(tmp_path, monkeypatch):
 
     assert numeric_v2_maintenance._RECOVERY_BLOCKED_STORIES.get(key, frozenset()) == frozenset()
     assert numeric_v2_maintenance.numeric_v2_story_recovery_pending(tmp_path, "story_waits") is False
+
+
+@pytest.mark.asyncio
+async def test_restored_delete_files_are_flushed_before_the_transaction_is_settled(tmp_path, monkeypatch):
+    """A settled manifest is fsynced, so each restored copy must reach the disk first (review 6471424502)."""
+
+    monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {})
+    story_id, _session_id, manifest_path, _manifest = await _prepared_interrupted_delete(tmp_path)
+    events = []
+    original_flush = numeric_v2_maintenance._flush_path_to_disk
+    original_write = numeric_v2_maintenance._atomic_write_manifest
+
+    def record_flush(path):
+        events.append(("flush", Path(path)))
+        return original_flush(path)
+
+    def record_write(path, payload):
+        events.append(("settle", Path(path)))
+        return original_write(path, payload)
+
+    monkeypatch.setattr(numeric_v2_maintenance, "_flush_path_to_disk", record_flush)
+    monkeypatch.setattr(numeric_v2_maintenance, "_atomic_write_manifest", record_write)
+    numeric_v2_maintenance.recover_numeric_v2_delete_transactions(tmp_path)
+
+    package = tmp_path / "numeric_v2" / "packages" / f"{story_id}.json"
+    flushed = [path for kind, path in events if kind == "flush"]
+    assert package in flushed
+    assert package.parent in flushed
+    settle_at = events.index(("settle", manifest_path))
+    assert settle_at == len(events) - 1
+    assert all(kind == "flush" for kind, _path in events[:settle_at])
