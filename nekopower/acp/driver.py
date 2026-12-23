@@ -191,6 +191,10 @@ class _Given(str):
 # How many turns that go wrong a late result is sent whole with (``_to_send_again``).
 _LATE_TURNS = 2
 
+# The updates that show an agent at work on the turn it was sent. The others (its mode, how full its
+# context is, its commands) are told of a session whether or not a turn of it began.
+_AT_WORK = frozenset({"agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan", "plan_update"})
+
 
 def _late_result(tool: str, result: str, origin: int) -> _Own:
     """Return what the agent is told of a call of the host's ``tool`` that it was told goes on, now that it is done."""
@@ -341,6 +345,8 @@ class AcpSession:
     denied: set[str] = field(default_factory=set)
     # The turn it last refused one in.
     refused_in: int = 0
+    # The turn the agent last said or did something in (``_heard``): it has what that one was sent.
+    heard_in: int = 0
     # How many turns in a row the agent ended because something was not allowed,
     # since the host last sent it anything (``_may_go_on_without``).
     refused_turns: int = 0
@@ -483,7 +489,7 @@ class AcpRuntime:
 
         self._tools = HostTools(
             self._host, offered=OFFERED_TOOLS, call_seconds=self._tool_call_seconds,
-            stamp=self._turn_of, on_late=self._on_late_result,
+            stamp=self._called_in, on_late=self._on_late_result,
         )
         self._endpoint = LocalEndpoint(forwarder=None, tools=self._tools)
 
@@ -835,9 +841,19 @@ class AcpRuntime:
                          f"{HOST_SERVICE}/{tool}", f"{HOST_SERVICE}__{tool}")
         }
 
-    def _turn_of(self, session_id: str) -> int:
+    @staticmethod
+    def _heard(session: AcpSession) -> None:
+        """The agent said, called or asked for something: it is at work on the turn under way, if there is one."""
+        if session.in_turn:
+            session.heard_in = session.turn
+
+    def _called_in(self, session_id: str) -> int:
+        """Return the turn a call of one of the host's tools is made in, as it is made."""
         session = self._sessions.get(session_id)
-        return session.turn if session is not None else 0
+        if session is None:
+            return 0
+        self._heard(session)
+        return session.turn
 
     def _on_late_result(self, session_id: str, tool: str, text: str, origin: int | None) -> None:
         """A call of one of the host's tools ended after its caller was told it goes on: its result is sent.
@@ -1062,6 +1078,8 @@ class AcpRuntime:
         from nekopower.acp import updates
 
         kind = update.get("sessionUpdate")
+        if kind in _AT_WORK:
+            self._heard(session)
         if kind == "agent_message_chunk":
             text = updates.chunk_text(update)
             if not text:
@@ -1208,6 +1226,8 @@ class AcpRuntime:
         options = params.get("options")
         call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
         call_id = str(call.get("toolCallId") or "")
+        if session is not None:
+            self._heard(session)
         if session is None or self._stopping(session):
             return dict(CANCELLED)
         task = asyncio.current_task()
@@ -2178,7 +2198,7 @@ class AcpRuntime:
                     # Stopped, maybe before it began: some (Codex) answer that no differently, and never
                     # had what it was sent. Its late results are sent again (twice does no harm).
                     session.owed = [*_to_send_again(late), *session.owed]
-                if first:
+                if first and (self._kind is None or stop_reason != "cancelled" or session.heard_in == session.turn):
                     # The agent took it, so it is in the session's record. Until
                     # then the next message carries it (again, at worst): told
                     # twice does no harm, never told loses the commission.

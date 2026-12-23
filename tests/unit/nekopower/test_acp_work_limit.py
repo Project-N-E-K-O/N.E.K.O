@@ -280,6 +280,30 @@ async def test_a_commission_the_agent_was_never_given_is_given_in_full_when_take
     await let_go(host)
 
 
+async def test_after_a_first_commission_stopped_before_a_sign_of_the_agent_the_next_is_told_what_heads_a_session(
+    hosts, tmp_path, monkeypatch,
+) -> None:
+    """The agent may never have had it: who it is, what holds for it and how the host's tools are used."""
+    let_it = tmp_path / "let-it"
+    home = _fake_kind(tmp_path, monkeypatch, FAKE_ACP_BEGINS_WITH=str(let_it))
+    host = _host(hosts, tmp_path, ScriptedLLM([]))
+    await host.open_session("Lan", "Shop site", runtime="fake")
+    first = (await host.dispatch("fix the header of the shop site", lanlan_name="Lan", lang="en")).commission_id
+    await wait_until(lambda: len(_prompts(home)) == 1, what="the agent being sent its commission")
+    await host.abort(first)
+    stopped = await wait_status(host, first, "cancelled", timeout=30)
+    await wait_until(lambda: not host.task_agents.running, what="the session being released")
+    let_it.touch()
+    second = (await host.dispatch("fix the footer of the shop site", lanlan_name="Lan", lang="en")).commission_id
+    assert (await wait_status(host, second, "done", timeout=30)).session_id == stopped.session_id
+    third = (await host.dispatch("fix the menu of the shop site", lanlan_name="Lan", lang="en")).commission_id
+    assert (await wait_status(host, third, "done", timeout=30)).session_id == stopped.session_id
+    head = "[From the host, for this commission]"
+    assert [text.startswith(head) for text in _prompts(home)] == [True, True, False]
+    assert "fix the footer of the shop site" in _prompts(home)[1]
+    await let_go(host)
+
+
 async def test_a_session_whose_note_cannot_be_read_now_stays_with_its_agent(hosts, tmp_path, monkeypatch) -> None:
     """The commission fails with the reason; the built-in runtime does not take the session over, and the next one goes on in it."""
     from nekopower.acp import driver as acp_driver

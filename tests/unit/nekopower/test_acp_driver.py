@@ -1881,6 +1881,62 @@ async def test_a_late_result_sent_with_a_turn_that_is_stopped_is_sent_again(tmp_
     assert driver.record("session/prompt")[-1]["text"] == "and on"
 
 
+@pytest.mark.parametrize(("sign", "had"), [
+    ("", False),
+    # (Told of a session whether or not a turn of it began.)
+    ("!mode plan", False),
+    ("!say looking", True),
+    ("!think looking", True),
+    ('!plan [{"content": "look", "status": "pending"}]', True),
+    ('!update {"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Read", "kind": "read", "status": "in_progress"}', True),
+])
+async def test_what_heads_the_first_message_is_told_again_where_its_turn_was_stopped_before_a_sign_of_the_agent(
+    tmp_path: Path, agent, sign: str, had: bool,
+) -> None:
+    """Stopped before it began, the agent (Codex) never had it. One that was heard of in that turn has."""
+    driver = agent()
+    spec = make_spec(tmp_path, instructions="Commission: tidy the desk.")
+    await driver.started(spec)
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", f"{sign}\n!sleep 30")
+    for _ in range(200):
+        if driver.record("session/prompt") and (not sign or len(driver.events.events) > position):
+            break
+        await asyncio.sleep(0.02)
+    await driver.runtime.abort("s1")
+    assert (await driver.events.wait_ended("s1", 10, start=position))["reason"] == "aborted"
+    assert _noted(spec)["briefed"] is had
+    await _closed(driver)
+    assert (await driver.started(spec))["resumed"] is True
+    await driver.run("s1", "go on")
+    said = driver.record("session/prompt")[-1]["text"]
+    if had:
+        assert said == "go on"
+    else:
+        assert said.startswith("[From the host, for this commission]\nCommission: tidy the desk.") and said.endswith("[Your work]\ngo on")
+    await driver.run("s1", "and on")
+    assert driver.record("session/prompt")[-1]["text"] == "and on"
+
+
+async def test_an_agent_that_asks_whether_it_may_is_at_work_on_what_it_was_sent(tmp_path: Path, agent) -> None:
+    """Also where it told of no call before it asked."""
+    asked, answered = asyncio.Event(), asyncio.Event()
+
+    async def decide_permission(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        asked.set()
+        await answered.wait()
+        return {"allow": True}
+
+    driver = agent(HostCallbacks(decide_permission=decide_permission))
+    await driver.started(make_spec(tmp_path))
+    session = driver.runtime._sessions["s1"]
+    await driver.runtime.prompt("s1", '!call {"announce": false, "kind": "execute", "title": "ls", "rawInput": {"command": "ls"}}')
+    await asyncio.wait_for(asked.wait(), 10)
+    assert session.heard_in == session.turn == 1
+    answered.set()
+    await driver.events.wait_ended("s1", 10)
+
+
 async def test_a_late_result_with_broken_characters_holds_up_neither_the_end_nor_what_is_said_next(tmp_path: Path, agent, monkeypatch) -> None:
     driver, spec, _call_of_it = await _with_a_late_result(tmp_path, agent, monkeypatch, 60)
     await driver.run("s1", "hello")
