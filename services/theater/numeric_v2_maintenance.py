@@ -1214,15 +1214,19 @@ def maintain_numeric_v2_storage_once(
             if assert_writable is not None:
                 assert_writable()
             recovered_stories: set[str] = set()
-            blocked_stories = frozenset(
+            failed_this_pass = frozenset(
                 recover_numeric_v2_delete_transactions(theater_root, recovered=recovered_stories)
             )
             # A rollback that already failed in this process is only recorded in memory, so keep every
             # block this pass did not lift. A story it just restored must lose its block, or the
-            # fail-closed checks would keep rejecting a story that no longer awaits recovery.
-            _RECOVERY_BLOCKED_STORIES[key] = (
+            # fail-closed checks would keep rejecting a story that no longer awaits recovery. The
+            # merged set, not just this pass's failures, has to reach the cleanup below: a story whose
+            # manifest this pass could not read still waits for recovery, so its sessions may exist
+            # only in the transaction backup and its receipts must not be judged from disk.
+            blocked_stories = (
                 _RECOVERY_BLOCKED_STORIES.get(key, frozenset()) - recovered_stories
-            ) | blocked_stories
+            ) | failed_this_pass
+            _RECOVERY_BLOCKED_STORIES[key] = blocked_stories
             # Finish character purges a previous process committed but could not
             # complete, before the audit rebuilds the session index without them.
             purge_result = recover_character_purge_intents(

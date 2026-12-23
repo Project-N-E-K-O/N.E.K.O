@@ -30,6 +30,45 @@ def test_completed_maintenance_does_not_resolve_unrelated_character_ids(tmp_path
         tmp_path, NumericV2PackageRegistry(tmp_path / 'packages'), character_ids_by_name=fail_ids) is None
 
 
+def test_maintenance_barrier_kept_from_an_earlier_pass_still_guards_the_cleanup(tmp_path, monkeypatch):
+    """A story blocked by an earlier pass must keep its receipts even when this pass cannot read it."""
+
+    root = tmp_path / "theater"
+    (root / "numeric_v2").mkdir(parents=True)
+    key = str(root.resolve())
+    monkeypatch.setattr(numeric_v2_maintenance, "_MAINTAINED_ROOTS", set())
+    monkeypatch.setattr(
+        numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {key: frozenset({"stale_story"})},
+    )
+    # This pass cannot read the stale story's manifest, so it reports no failure of its own.
+    monkeypatch.setattr(
+        numeric_v2_maintenance, "recover_numeric_v2_delete_transactions",
+        lambda *args, **kwargs: set(),
+    )
+    audit_skips = []
+    cleanup_skips = []
+
+    def record_audit(theater_root, registry, *, character_ids_by_name, skip_story_ids=None):
+        audit_skips.append(set(skip_story_ids or ()))
+        return {}
+
+    def record_cleanup(self, active_session_ids, *, skip_story_ids=None):
+        cleanup_skips.append(set(skip_story_ids or ()))
+        return {"receipts_removed": 0, "pointers_removed": 0}
+
+    monkeypatch.setattr(numeric_v2_maintenance, "audit_numeric_v2_storage", record_audit)
+    monkeypatch.setattr(
+        numeric_v2_archive.NumericV2ArchiveStore, "cleanup_receipts", record_cleanup,
+    )
+    numeric_v2_maintenance.maintain_numeric_v2_storage_once(
+        root, NumericV2PackageRegistry(root / "numeric_v2" / "packages"), character_ids_by_name={},
+    )
+
+    assert audit_skips == [{"stale_story"}]
+    assert cleanup_skips == [{"stale_story"}], "the kept barrier must reach the receipt cleanup"
+    assert numeric_v2_maintenance._RECOVERY_BLOCKED_STORIES[key] == frozenset({"stale_story"})
+
+
 async def _prepared_interrupted_delete(theater_root):
     story = _branch_story()
     story_id = story["meta"]["story_id"]
