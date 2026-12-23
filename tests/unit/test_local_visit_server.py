@@ -646,3 +646,74 @@ def test_session_record_matches_what_the_backend_reads():
         lvs.resolve_user_specs({"t": {"id": "not-a-uuid"}})
     with pytest.raises(ValueError):
         lvs.resolve_user_specs({})
+
+
+def test_session_config_helper_is_read_only_and_handles_unknown_root(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    import utils.config_manager as cm
+
+    monkeypatch.setattr(cm, "peek_app_docs_dir", lambda: None)
+
+    def boom(*args, **kwargs):
+        raise AssertionError("must not construct the config manager")
+
+    monkeypatch.setattr(cm, "get_config_manager", boom)
+    assert lvs._legacy_social_session_path() is None
+
+    docs = tmp_path / "docs-root"
+    monkeypatch.setattr(cm, "peek_app_docs_dir", lambda: docs)
+    assert lvs._legacy_social_session_path() == docs / "social_session.json"
+
+    monkeypatch.setattr(cm, "peek_app_docs_dir", lambda: None)
+    user_data = tmp_path / "userdata"
+    user_data.mkdir()
+    monkeypatch.setenv("NEKO_USER_DATA_DIR", str(user_data))
+    args = SimpleNamespace(
+        print_session_config=HOST_TOKEN, port=48990, public_url=None,
+        livekit_url="ws://127.0.0.1:7880", write_session=True,
+    )
+    assert lvs.print_session_config(args, USERS) == 0
+    info = json.loads(capsys.readouterr().out)
+    assert info["paths"]["legacy"] is None
+    assert info["paths"]["primary"] == str(user_data / "social_session.json")
+    assert (user_data / "social_session.json").is_file()
+
+
+def test_role_fields_must_be_strings(tmp_path):
+    app = lvs.create_app(lvs.ServerConfig(data_dir=tmp_path / "data", users=USERS))
+    with TestClient(app) as client:
+        for bad in ([], {}, 5):
+            response = client.post(
+                "/api/visit/credentials", headers=_headers(HOST_TOKEN), json={"role": bad},
+            )
+            assert response.status_code == 400
+        assert _host(client).status_code == 200
+        for bad in ([], {}, 5):
+            response = client.post(
+                "/api/visit/transcripts", headers=_headers(HOST_TOKEN),
+                json={"visit_id": VISIT_ID, "role": bad, "parts": 1, "part": 0, "lines": []},
+            )
+            assert response.status_code == 400
+
+
+def test_history_and_details_keep_stable_end_time_for_expired_room(tmp_path):
+    now = [1000.0]
+    app = lvs.create_app(lvs.ServerConfig(
+        data_dir=tmp_path / "data", users=USERS, clock=lambda: now[0],
+    ))
+    with TestClient(app) as client:
+        payload = _host(client).json()
+        assert _guest(client, payload["invite_code"]).status_code == 200
+        now[0] += 3000  # past the guest ticket TTL (2400 s)
+        history1 = client.get("/api/visit/history", headers=_headers(HOST_TOKEN)).json()["items"]
+        details1 = client.get(f"/api/visit/details/{VISIT_ID}", headers=_headers(HOST_TOKEN)).json()
+        assert len(history1) == 1
+        assert history1[0]["ended_at"] == details1["ended_at"]
+        assert details1["duration_s"] == int(history1[0]["ended_at"] - history1[0]["started_at"])
+        now[0] += 5000
+        history2 = client.get("/api/visit/history", headers=_headers(HOST_TOKEN)).json()["items"]
+        details2 = client.get(f"/api/visit/details/{VISIT_ID}", headers=_headers(HOST_TOKEN)).json()
+        assert history2[0]["ended_at"] == history1[0]["ended_at"]
+        assert details2["ended_at"] == details1["ended_at"]
+        assert details2["duration_s"] == details1["duration_s"]

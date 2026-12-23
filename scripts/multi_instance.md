@@ -20,13 +20,14 @@
 `<root>` 默认：Windows `%LOCALAPPDATA%\N.E.K.O-instances`；macOS `~/Library/Application Support/N.E.K.O-instances`；Linux `$XDG_DATA_HOME/N.E.K.O-instances`（或 `~/.local/share/...`）。清单在 `<root>/profiles.json`，用 `--root` 可换。
 
 `init` 会：
-1. 从 `--from-data`（默认是日常数据根：Windows `%LOCALAPPDATA%\N.E.K.O`）复制 `config/` 里的 `core_config.json`（含 API Key/模型设置）、`user_preferences.json`、`voice_storage.json`（如存在）和 `characters.json`；
-2. 把 `characters.json` 的 `猫娘` **裁剪为只有一个角色** 并设 `当前猫娘`（`--keep-roles` 可关闭裁剪）——每个实例只加载这一个角色，省内存；新角色要加入 profile 请先在大 profile 里配好再 `init --force`（会先停掉在跑的该 profile 并等它退出，再重建目录）；
-3. 写入 `data/state/storage_policy.json`（`first_run_completed: true`、`anchor_root = selected_root = data`）。**没有它，全新数据根会卡在 `selection_required` 的 limited-mode**（弹出存储位置选择，业务接口 409）；
-4. 按 `49111 + 100n` 选一组空闲端口：`MAIN_SERVER_PORT` / `MEMORY_SERVER_PORT` / `TOOL_SERVER_PORT` / `USER_PLUGIN_SERVER_PORT`；
-5. 生成 `userdata/core_config.txt`（从日常 Electron `core_config.txt` 复制模板，替换 `customPorts` / `customUrls=null` / `apiBaseUrl`）与 `port_config.json`；
-6. 可选 `--copy-assets` 复制 `live2d/ vrm/ mmd/ pngtuber/ character_cards/ card_faces/ avatar_tools/`；内置模型（yui-lolita 等）自带，只有自建/导入的模型资源才需要复制；
-7. 可选 `--visit-persona "文本"` 为该角色写一个已确认的串门人设（`config/visit_persona/<character_uid>.json`，`edited=true, reviewed=true`）；没有角色 UID（旧配置）或 `--keep-roles` 时跳过。
+1. 从 `--from-data` 复制 `config/` 里的 `core_config.json`（含 API Key/模型设置）、`user_preferences.json`、`voice_storage.json`（如存在）和 `characters.json`；不传 `--from-data` 时默认读日常数据根（Windows `%LOCALAPPDATA%\N.E.K.O`）的 `state/storage_policy.json`：有存在且为绝对路径的 `selected_root` 就用它（用户在应用里搬过存储位置），否则用日常数据根。最终采用的来源会打印在 `source :` 行；
+2. 把 `characters.json` 的 `猫娘` **裁剪为只有一个角色** 并设 `当前猫娘`（`--keep-roles` 可关闭裁剪）——每个实例只加载这一个角色，省内存；新角色要加入 profile 请先在大 profile 里配好再 `init --force`（会先校验来源/角色/端口，再停掉在跑的该 profile 并等它退出，再重建目录）；
+3. 拒绝覆盖**未登记在清单里**的同名已有目录（`--force` 也不绕过；请自行移走/删除），并拒绝来源目录位于目标 profile 目录内、或 profile 目录位于来源目录内的路径组合；
+4. 写入 `data/state/storage_policy.json`（`first_run_completed: true`、`anchor_root = selected_root = data`）。**没有它，全新数据根会卡在 `selection_required` 的 limited-mode**（弹出存储位置选择，业务接口 409）；
+5. 按 `49111 + 100n` 选一组空闲端口：`MAIN_SERVER_PORT` / `MEMORY_SERVER_PORT` / `TOOL_SERVER_PORT` / `USER_PLUGIN_SERVER_PORT`；显式 `--port-base` 必须让 `base..base+5` 落在 `1..65535`，且不能与已登记 profile 的端口块重叠（`--force` 重建自身除外）、这四个端口都要空闲。资源复制先在临时目录完成，写完清单才切换目录；
+6. 生成 `userdata/core_config.txt`（从日常 Electron `core_config.txt` 复制模板，替换 `customPorts` / `customUrls=null` / `apiBaseUrl`）与 `port_config.json`；
+7. 可选 `--copy-assets` 复制 `live2d/ vrm/ mmd/ pngtuber/ character_cards/ card_faces/ avatar_tools/`；内置模型（yui-lolita 等）自带，只有自建/导入的模型资源才需要复制；
+8. 可选 `--visit-persona "文本"` 为该角色写一个已确认的串门人设（`config/visit_persona/<character_uid>.json`，`edited=true, reviewed=true`）；没有角色 UID（旧配置）、UID 不是 32 位小写十六进制或 `--keep-roles` 时跳过。
 
 注意：**记忆不复制**（每个 profile 的记忆从空白开始）；配置/人设是快照，之后不会自动同步回主 profile。
 
@@ -43,11 +44,13 @@ uv run python scripts/multi_instance.py stop all
 uv run python scripts/multi_instance.py remove momo
 ```
 
-- `launch` 用 `.venv` 的 python 起 `launcher.py`（`--python` 可指定别的解释器/打包入口），设置：`NEKO_<PORT>`×4、`NEKO_STORAGE_SELECTED_ROOT/ANCHOR_ROOT`、`NEKO_RUNTIME_STATE_DIR`、`NEKO_USER_DATA_DIR`（= profile 的 `userdata`，这样 `social_session.json`/壳都落在这里）、`NEKO_DO_NOT_TRACK=1`、`NEKO_CLOUDSAVE_DISABLED=1`（`--allow-cloudsave` 可关掉这条；同 Steam 账号多实例不建议开云存档）。等后端 `/api/config/page_config` 可访问后才返回（`--wait` 秒，默认 120）。
-- **后台 owner 进程**：`launcher.py` 依赖父进程存活（父进程退出时它会自行停止），所以 `launch` 自己不会直接当它的父进程，而是起一个独立的后台 `_owner` helper 持有 `launcher.py`，等后端就绪后命令才返回；退出终端不会带走实例。owner/后端/壳的 pid 与启动标识（进程启动时间）都记在 `profiles.json`。
-- `stop` / `launch --force` / `remove --force` / `init --force` 走同一套停止逻辑：按记录的启动标识确认还是当初那个进程（避免 pid 复用误杀），把 owner（连同后端）、后端和桌面壳一起停掉并等它们真正退出。`init --force` 会先停掉在跑的 profile 再重建目录；`remove` 不带 `--force` 时如果 profile 还在跑会拒绝删除。
-- 桌面壳在独立会话/进程组里启动（POSIX 新 session，Windows 新进程组），停止时不会波及调用方所在的终端或其他进程；`profiles.json` 的每次更新都在跨进程文件锁内重新读取再写入，两个终端同时操作不同 profile 不会互相覆盖。
-- `--shell <N.E.K.O.exe>`：等后端就绪后以 `NEKO_USER_DATA_DIR=<profile userdata>` 启动桌面壳；壳读 `userdata/core_config.txt` 的 `customPorts`，发现该端口上已有完整后端就 **attach**（不启动自带 `projectneko_server.exe`）。每个 profile 一只桌宠。
+- `launch` 用 `.venv` 的 python 起 `launcher.py`（`--python` 可指定别的解释器/打包入口），设置：`NEKO_<PORT>`×4、`NEKO_STORAGE_SELECTED_ROOT/ANCHOR_ROOT`、`NEKO_RUNTIME_STATE_DIR`、`NEKO_USER_DATA_DIR`（= profile 的 `userdata`，这样 `social_session.json`/壳都落在这里）、`NEKO_DO_NOT_TRACK=1`、`NEKO_CLOUDSAVE_DISABLED=1`（`--allow-cloudsave` 可关掉这条；同 Steam 账号多实例不建议开云存档）、`NEKO_OWNER_RELAUNCH=1`，以及 CLI 生成的 `NEKO_INSTANCE_ID` 和 owner 随机生成并记入清单的 `NEKO_RUNTIME_SHUTDOWN_TOKEN`（token 不走命令行参数）。
+- **就绪判断**：不删旧 `<runtime>/launcher.json`（旧记录由 launcher 取得单实例锁后清理/覆盖，无条件删除可能删掉别的活跃实例记录）；等 launcher 写出 `state: "ready"` 且 `instance_id` 等于本次生成值的运行记录，再用记录里的**实际主端口**请求 `/health`，返回的 `instance_id` 也一致才报告就绪（`--wait` 秒，默认 120）。本机探测不走 HTTP_PROXY。就绪后把实际端口（含插件端口回退）写回清单的 `ports`、`userdata/core_config.txt` 的 `customPorts` 和 `port_config.json`；浏览器地址和 `status` 用同一组实际端口。其它实例占着预设端口时 launcher 会换端口/attach，这里不会误认成当前 profile。
+- **旧清单没有启动标识时**：只有 PID、没有 `*_token` 的旧记录视为身份未知——不会向该 PID 发信号，但 `stop`、`remove`（含 `--force`）、`init --force`、`launch`（含 `--force`）都会拒绝操作并报错，直到确认旧进程已退出、从清单里移除这些 pid 字段。`status` 会显示 `unverified`。
+- **后台 owner 进程**：`launcher.py` 依赖父进程存活（父进程退出时它会自行停止），所以 `launch` 自己不会直接当它的父进程，而是起一个独立的后台 `_owner` helper 持有 `launcher.py`，等就绪后命令才返回；退出终端不会带走实例。owner/后端/壳的 pid 与启动标识（进程启动时间）都记在 `profiles.json`。带 `--allow-cloudsave` 时修改存储位置会触发 launcher 退出重启，owner 看到 `state/root_state.json` 的 restart 意图后负责拉起下一代替换 launcher（最多连续 5 次），并更新清单里的 pid/启动标识。
+- **优雅停止**：`stop` / `launch --force` / `remove --force` / `init --force` 走同一套停止逻辑：先按记录的启动标识确认还是当初那个进程（避免 pid 复用误杀），再用 `X-Neko-Runtime-Shutdown-Token` + `X-Neko-Instance-Id` 调 `POST /api/runtime/shutdown`，等 launcher 完成有序关闭（最多 50 秒，覆盖 launcher 45 秒的清理预算）；请求失败/超时才回退到终止进程树（POSIX 只对确认是 session leader 的 owner/壳发组信号）。owner（连同后端）、后端和桌面壳都会停掉并等它们真正退出，同时清掉 manifest 里的 token/instance_id。`stopping` 标记防止 owner 在停止过程中因存储重启再拉起新代。`init --force` 先校验来源/角色/端口，再停在跑的 profile 并重建目录；`remove` 不带 `--force` 时如果 profile 还在跑会拒绝删除。
+- 桌面壳在独立会话/进程组里启动（POSIX 新 session，Windows 新进程组），停止时不会波及调用方所在的终端或其他进程；`profiles.json` 的每次更新都在跨进程文件锁内重新读取再写入，两个终端同时操作不同 profile 不会互相覆盖；`stop` 遇到未知 profile 或停止失败返回非 0。
+- `--shell <N.E.K.O.exe>`：先把壳路径解析成绝对路径并检查文件存在（再启动后端）；等后端就绪后以 `NEKO_USER_DATA_DIR=<profile userdata>` 启动桌面壳；壳读 `userdata/core_config.txt` 的 `customPorts`，发现该端口上已有完整后端就 **attach**（不启动自带 `projectneko_server.exe`）。每个 profile 一只桌宠。
 - 没有 `--shell` 时用 `--open-browser` 打开 `http://127.0.0.1:<main_port>/`（`pin_role` 固定角色 URL 由页面自身处理，当前角色就是这个 profile 的 `当前猫娘`）。
 
 ## 本地串门（B2）怎么配合

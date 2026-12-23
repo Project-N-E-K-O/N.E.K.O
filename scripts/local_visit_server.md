@@ -157,7 +157,8 @@ $env:NEKO_USER_DATA_DIR = "D:\neko-visit-guest-userdata"
 ```
 
 不加 `--write-session` 时只打印 JSON 和 `paths.primary` / `paths.legacy`，照着写到对应路径即可。
-文件是无 BOM 的 UTF-8。
+文件是无 BOM 的 UTF-8。`paths.legacy` 只通过 `peek_app_docs_dir()` 只读探测，拿不到时输出 `null`；
+这个 helper 不会构造 `ConfigManager`、不会创建/迁移日常 N.E.K.O 数据目录。
 
 ## 5. 打开串门与串门人设（用户 UI）
 
@@ -237,6 +238,11 @@ $env:NEKO_USER_DATA_DIR = "D:\neko-visit-guest-userdata"
 ## 8. 已知边界
 
 - **房间状态仅在内存**：重启脚本后旧 `visit_id`/邀请码全部失效（`visit_uid`/密钥仍持久化）。
+- **转录只保存回执，不保存正文**：`POST /api/visit/transcripts` 成功/分块完成后只记下 `(visit_id, role)` 的完成标记，
+  `details.lines` 为空。客户端把成功回执当作服务器已接管，会清掉本地待上传文件；因此之后导出、举报或重启后
+  都拿不到这场串门的转录正文（重启还会让标记和房间一起消失）。`POST /api/visit/reports` 同样只保留内存里的
+  `report_id`，不保存举报原因/备注/证据引用。需要保留内容时请接真实 Servers，或在本地另存一份转录/举报数据；
+  这个替身只用于驱动客户端流程。
 - **不调用 LiveKit 管理 API**：取消/到期不会 DeleteRoom，也不会踢已入房的客户端；`--dev` 的 LiveKit
   会自己回收空房。
 - **没有配额/并发/封禁/跨区/限速**，也没有 `visited_at` 入房证据；`guest_joined` 的判据是"guest 已领过

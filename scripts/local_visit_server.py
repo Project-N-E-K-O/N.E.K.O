@@ -277,6 +277,18 @@ def _room_end_reason(room: Room, now: float) -> str | None:
     return None
 
 
+def _room_end_at(room: Room, now: float) -> float:
+    """Stable end timestamp for history/details (a deadline is not ``now``)."""
+    if room.ended_at is not None:
+        return float(room.ended_at)
+    reason = _room_end_reason(room, now)
+    if reason == "invite_expired":
+        return float(room.invite_expires_at if room.invite_expires_at is not None else now)
+    if reason == "deadline":
+        return float((room.guest_issued_at or room.created_at) + identity.ticket_ttl_s("guest"))
+    return float(now)
+
+
 @dataclass
 class ServerConfig:
     data_dir: Path
@@ -601,7 +613,7 @@ def create_app(config: ServerConfig) -> FastAPI:
         if body is None:
             return _err(400, "bad_request")
         role = body.get("role")
-        if role not in ROLE_OWNER:
+        if not isinstance(role, str) or role not in ROLE_OWNER:
             return _err(400, "bad_request")
         tier = body.get("tier")
         if tier not in (None, "sd600"):
@@ -765,6 +777,8 @@ def create_app(config: ServerConfig) -> FastAPI:
             return _err(400, "bad_request")
         visit_id = body.get("visit_id")
         role = body.get("role")
+        if not isinstance(role, str):
+            return _err(400, "bad_request")
         room = state.rooms.get(visit_id) if isinstance(visit_id, str) else None
         if room is None:
             return _err(404, "unknown_visit")
@@ -810,7 +824,7 @@ def create_app(config: ServerConfig) -> FastAPI:
             if role is None or room.guest_uid is None:
                 continue
             started = room.guest_issued_at if room.guest_issued_at is not None else room.created_at
-            ended = room.ended_at if room.ended_at is not None else now
+            ended = _room_end_at(room, now)
             peer_uid = room.guest_uid if role == "host" else room.host_uid
             peer_name = (
                 room.guest_display_name if role == "host" else room.host_display_name
@@ -839,7 +853,7 @@ def create_app(config: ServerConfig) -> FastAPI:
             return _err(403, "not_participant")
         now = clock()
         started = room.guest_issued_at if room.guest_issued_at is not None else room.created_at
-        ended = room.ended_at if room.ended_at is not None else now
+        ended = _room_end_at(room, now)
         uploaded = {
             "host": (visit_id, "host") in state.completed_transcripts,
             "guest": (visit_id, "guest") in state.completed_transcripts,
@@ -911,14 +925,14 @@ def _primary_social_session_path() -> Path | None:
     return candidate / "social_session.json"
 
 
-def _legacy_social_session_path() -> Path:
-    """Fallback path: ``Path(get_config_manager().memory_dir).parent`` (app data dir)."""
-    with contextlib.redirect_stdout(sys.stderr):
-        try:
-            from utils.config_manager import get_config_manager
-            return Path(get_config_manager().memory_dir).parent / "social_session.json"
-        except Exception:  # noqa: BLE001 - path hint only; fall back to the Windows default
-            return Path.home() / "Documents" / "N.E.K.O" / "social_session.json"
+def _legacy_social_session_path() -> Path | None:
+    """Fallback path from ``peek_app_docs_dir()`` (read-only; None when unknown)."""
+    try:
+        from utils.config_manager import peek_app_docs_dir
+        root = peek_app_docs_dir()
+    except Exception:  # noqa: BLE001 - path hint only; never construct the config manager
+        return None
+    return Path(root) / "social_session.json" if root is not None else None
 
 
 def print_session_config(
@@ -940,7 +954,7 @@ def print_session_config(
         "paths": {
             "neko_user_data_dir": os.environ.get("NEKO_USER_DATA_DIR") or None,
             "primary": str(primary) if primary is not None else None,
-            "legacy": str(legacy),
+            "legacy": str(legacy) if legacy is not None else None,
         },
         "env": {
             "NEKO_SOCIAL_BASE_URL": base_url,

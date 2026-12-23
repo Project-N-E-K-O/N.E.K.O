@@ -42,17 +42,25 @@
 
 `init`：
 
-1. 从 `--from-data`（默认日常数据根）复制 `config/` 中的 `core_config.json`、`user_preferences.json`、`voice_storage.json` 与 `characters.json`；
+1. 从 `--from-data`（默认按日常数据根 `state/storage_policy.json` 的 `selected_root`，否则日常数据根）复制 `config/` 中的 `core_config.json`、`user_preferences.json`、`voice_storage.json` 与 `characters.json`；最终来源会打印出来；
 2. 把 `characters.json` 的 `猫娘` 裁剪为**唯一目标角色**并设 `当前猫娘`（`--keep-roles` 可关闭）——单角色 profile 只加载一个角色，省内存；
-3. 写入 `data/state/storage_policy.json`（`first_run_completed: true`，`anchor_root = selected_root = data`）。**缺了它会进入 `selection_required` 的 limited-mode**（弹存储位置选择、业务接口 409）；
-4. 分配端口组（默认从 `49111` 起，每 profile 一组 `main/memory/tool/plugin`），写入 `userdata/core_config.txt` 的 `customPorts` 与 `port_config.json`；
-5. 可选 `--visit-persona "..."` 写入 `config/visit_persona/<character_uid>.json`（`edited: true, reviewed: true`）；
-6. 把 profile 记进 `<root>/profiles.json`。
+3. 拒绝覆盖清单里没登记的同名目录（`--force` 也不绕过），也拒绝来源目录在目标目录内/profile 目录在来源目录内的路径；角色、来源、端口都在停止旧实例之前校验；
+4. 写入 `data/state/storage_policy.json`（`first_run_completed: true`，`anchor_root = selected_root = data`）。**缺了它会进入 `selection_required` 的 limited-mode**（弹存储位置选择、业务接口 409）；
+5. 分配端口组（默认从 `49111` 起，每 profile 一组 `main/memory/tool/plugin`）；显式 `--port-base` 要满足 `base..base+5` 在 `1..65535`、不与已登记 profile 端口重叠（重建自身除外）且四个端口空闲；资源复制先在临时目录完成，清单锁只覆盖最后的目录切换与写入；
+6. 写入 `userdata/core_config.txt` 的 `customPorts` 与 `port_config.json`；
+7. 可选 `--visit-persona "..."` 写入 `config/visit_persona/<character_uid>.json`（`edited: true, reviewed: true`，UID 须为 32 位小写十六进制）；
+8. 把 profile 记进 `<root>/profiles.json`。
 
-`launch`：按 profile 设置环境变量后启动后端（`launcher.py` 或指定 exe），`--shell <N.E.K.O.exe>` 以该 profile 的 `NEKO_USER_DATA_DIR` 启动官方桌面壳（壳会因 `customPorts` **attach 到该后端**而不启动自带的 `projectneko_server.exe`），`--open-browser` 打开 `/?lanlan_name=...&pin_role=1&character_uid=...`；`--social-base` / `--livekit-dev-url` 透传本地串门所需环境变量。启动时由后台 owner helper 持有 `launcher.py`（launcher 依赖父进程存活，CLI 不能既是它的父进程又立即退出），等后端 HTTP 就绪才返回；owner/后端/壳的 pid 与启动标识（进程创建时间）都记在 `profiles.json`。`--shell` 在独立会话/进程组里启动（POSIX 新 session、Windows 新进程组），停止时不会波及调用方终端。`stop` / `launch --force` / `remove --force` / `init --force` 共用同一关闭流程：按启动标识确认仍是当初那个进程再发信号（避免 pid 复用误杀），把 owner（连同后端）、后端和壳一起停掉并等待退出；`init --force` 会先停掉在跑的 profile 再重建目录，`remove` 不带 `--force` 拒绝删除在跑的 profile。`profiles.json` 的每次更新都在跨进程文件锁内重新读取再写入，多个终端同时改不同 profile 不会互相覆盖。`status` / `stop` / `remove` 管理生命周期。
+`launch`：按 profile 设置环境变量后由后台 owner helper 持有 `launcher.py`（launcher 依赖父进程存活，CLI 不能既是它的父进程又立即退出；owner 还会在存储迁移重启时负责拉起下一代替换 launcher 并更新记录），`--shell <N.E.K.O.exe>` 先解析绝对路径/检查存在，再以该 profile 的 `NEKO_USER_DATA_DIR` 启动官方桌面壳（壳会因 `customPorts` **attach 到该后端**而不启动自带的 `projectneko_server.exe`），`--open-browser` 打开 `/?lanlan_name=...&pin_role=1&character_uid=...`；`--social-base` / `--livekit-dev-url` 透传本地串门所需环境变量。
+
+就绪判断用它自己那次启动的 `NEKO_INSTANCE_ID`（owner 另外随机生成运行时关闭 token 并记入清单，停止时用）：旧 `<runtime>/launcher.json` 不无条件删除（由 launcher 取得单实例锁后清理/覆盖，避免误删活跃实例记录），等记录 `state: ready`、`instance_id` 匹配，再用记录里的实际主端口请求 `/health` 并核对同一个 `instance_id`；就绪后把实际端口（含回退的插件端口）写回 `profiles.json` 的 `ports` 与 `userdata/core_config.txt` 的 `customPorts`/`port_config.json`，浏览器 URL 和 `status` 用同一组端口。探测本机 HTTP 不走代理。owner/后端/壳的 pid 与启动标识（进程创建时间）都记在 `profiles.json`；`--shell` 在独立会话/进程组里启动（POSIX 新 session、Windows 新进程组），停止时不会波及调用方终端。
+
+`stop` / `launch --force` / `remove --force` / `init --force` 共用同一关闭流程：按启动标识确认仍是当初那个进程再发信号（避免 pid 复用误杀）；先带 `X-Neko-Runtime-Shutdown-Token` / `X-Neko-Instance-Id` 调 `POST /api/runtime/shutdown`，等 launcher 完成有序关闭（最多 50 秒，覆盖 launcher 45 秒预算），失败/超时才回退到终止进程树；owner、后端和壳一起停并等待退出。`init --force` 校验通过后先停掉在跑的 profile 再重建目录，`remove` 不带 `--force` 拒绝删除在跑的 profile。`profiles.json` 的每次更新都在跨进程文件锁内重新读取再写入，多个终端同时改不同 profile 不会互相覆盖。`status` / `stop` / `remove` 管理生命周期，`stop` 遇未知 profile 或停止失败返回非 0。
 
 注意：
 
+- 清单里只有 pid、没有对应 `*_token` 的旧记录视为**身份未知**：不会向该 PID 发信号，但 `stop` / `remove`（含 `--force`）/ `init --force` / `launch`（含 `--force`）都会拒绝，直到确认旧进程退出并从清单清掉这些字段；`status` 显示 `unverified`。停止写回清单时只清空仍与本次快照一致的字段，失败清理只作用于本次启动的 `instance_id`，避免并发启动的新记录被覆盖。
+- 启动不再无条件删除 `runtime/launcher.json`：旧记录可能属于活跃实例，由 launcher 取得单实例锁后自行清理/覆盖；就绪判断只接受带本次新 `NEKO_INSTANCE_ID` 的 `ready` 记录。
 - 插件端口（48916）与 ZMQ 端口（48961-63）不随实例配置变化，由 launcher 自动回退到空闲端口（如 48919 / 48964-66）；后续可以把它们也纳入实例配置，避免后启动实例的端口不可预期。
 - 打包版：`launch` 目前面向源码 `.venv`；打包版需指向后端 exe 或由 launcher 直接支持 profile。
 - 每实例仍是完整后端（即使只加载一个角色）：多开前先评估内存。
@@ -70,11 +78,11 @@
 - 身份票用 `main_logic.visit.identity.mint_ticket`；`kid` 默认 `local1`（不能用保留的 `dev`）；host TTL 3000 s / guest 2400 s 等字段满足 `_parse_credentials` 的严格校验；
 - LiveKit JWT 为 HS256（`iss=api key`, `sub=vid`, `video`/`grants` 同对象），默认 `devkey`/`secret`（`livekit-server --dev` 的占位密钥）；
 - 同账号自邀返回 403 `self_invite`；邀请码 10 位 base32、600 s。
-- **仅开发/本地**：固定 token、内存房间、无配额/封禁/跨区/限速，不调用 LiveKit API 删房；不要把固定 token 的服务暴露到局域网。指向它后其它社区功能（云存档等）会失败，只应在专门 profile 里使用。
+- **仅开发/本地**：固定 token、内存房间、无配额/封禁/跨区/限速，不调用 LiveKit API 删房；不要把固定 token 的服务暴露到局域网。转录上传只记完成回执、不保存正文，举报只记内存编号、不保存原因/证据；客户端会把回执当作已接管而清掉本地待传文件，需要保留时请接真实 Servers 或自行另存。指向它后其它社区功能（云存档等）会失败，只应在专门 profile 里使用。
 
 ### 4.2 客户端侧需要的本地配置（不改代码）
 
-- 两个隔离 profile 各放一份 `social_session.json`：`NEKO_USER_DATA_DIR` 存在时读 `<userData>/social_session.json`，否则读数据根下 `social_session.json`；字段为 `token`、`baseUrl`（与 `NEKO_SOCIAL_BASE_URL` 同源）、`local_user_id`（= `/api/users/me` 的 `user.id`）、`auth_source: "oauth"`；工具可用 `local_visit_server.py --print-session-config <token> --write-session` 生成。
+- 两个隔离 profile 各放一份 `social_session.json`：`NEKO_USER_DATA_DIR` 存在时读 `<userData>/social_session.json`，否则读数据根下 `social_session.json`；字段为 `token`、`baseUrl`（与 `NEKO_SOCIAL_BASE_URL` 同源）、`local_user_id`（= `/api/users/me` 的 `user.id`）、`auth_source: "oauth"`；工具可用 `local_visit_server.py --print-session-config <token> --write-session` 生成；打印的 legacy 路径通过只读 `peek_app_docs_dir()` 探测（拿不到为 `null`），不会构造 `ConfigManager` 或改动日常数据目录。
 - 启动两个实例时设 `NEKO_SOCIAL_BASE_URL=http://127.0.0.1:48990`、`NEKO_VISIT_DEV_LIVEKIT_URL=ws://127.0.0.1:7880`；不要设 `NEKO_VISIT_DEV_KEYFILE`；不设 `NEKO_BEHIND_PROXY`；有 `HTTP_PROXY` 时保证 `NO_PROXY` 含 127.0.0.1。
 - 用户设置里 `visitEnabled` 默认关：打开（设置页，或 `POST /api/config/conversation-settings {"visitEnabled":true}`，需 `Origin` + `X-CSRF-Token`，令牌取自 `/api/config/page_config` 的 `autostart_csrf_token` → 来自 `config.AUTOSTART_CSRF_TOKEN`）。
 - 角色需要已确认的串门人设 `config/visit_persona/<character_uid>.json`（`reviewed: true`）。

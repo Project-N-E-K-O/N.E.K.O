@@ -23,12 +23,14 @@ This is the companion tool for the ``feat/multi-instance-local-visit`` work:
   lock directory (``runtime/``), Electron user-data directory (``userdata/``)
   and a block of four server ports;
 * a profile is initialised from an existing data root (normally your everyday
-  N.E.K.O data root) and trimmed to **one character** (``当前猫娘``), so the
+  N.E.K.O data root) and trimmed to **one character** (the current one), so the
   per-role windows stay independent and the instance loads only that role;
 * the tool can start a profile (a small long-lived *owner* process keeps
   ``launcher.py`` as its child — the runtime never outlives its parent — and
-  the command returns once the HTTP API answers), optionally start the desktop
-  shell for it (``--shell``), and stop it again.
+  the command returns once the launcher record and the HTTP health check both
+  prove this instance is ready), optionally start the desktop shell for it
+  (``--shell``), and stop it again.  Stopping asks the backend to shut down
+  gracefully through its authenticated runtime-shutdown endpoint first.
 
 A ready storage policy is written for new profiles. Without
 ``state/storage_policy.json`` (``first_run_completed: true``) a fresh data
@@ -54,9 +56,11 @@ the default N.E.K.O data root except reading config from it on ``init``.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -64,6 +68,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 import webbrowser
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -73,7 +78,9 @@ from typing import Any, Callable, Iterator
 REPO_ROOT = Path(__file__).resolve().parents[1]
 APP_NAME = "N.E.K.O"
 MANIFEST_NAME = "profiles.json"
+LAUNCHER_RECORD_NAME = "launcher.json"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
+UID_RE = re.compile(r"^[0-9a-f]{32}$")
 BASE_PORT = 49111
 PORT_STRIDE = 100
 PORT_KEYS = ("MAIN_SERVER_PORT", "MEMORY_SERVER_PORT", "TOOL_SERVER_PORT", "USER_PLUGIN_SERVER_PORT")
@@ -81,6 +88,11 @@ PORT_DELTAS = {"MAIN_SERVER_PORT": 0, "MEMORY_SERVER_PORT": 1, "TOOL_SERVER_PORT
 CONFIG_FILES = ("characters.json", "core_config.json", "user_preferences.json", "voice_storage.json")
 ASSET_DIRS = ("live2d", "vrm", "mmd", "pngtuber", "character_cards", "card_faces", "avatar_tools")
 PROCESS_FIELDS = (("owner_pid", "owner_token"), ("pid", "pid_token"), ("shell_pid", "shell_token"))
+GRACEFUL_SHUTDOWN_TIMEOUT = 50.0
+OWNER_MAX_RELAUNCHES = 5
+
+# Local requests (health / runtime shutdown) must never go through an HTTP proxy.
+_LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 # ── Platform paths ───────────────────────────────────────────────────────────
@@ -118,6 +130,44 @@ def default_electron_config() -> Path | None:
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _read_json(path: Path) -> Any:
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def _selected_root_from_default_policy() -> Path | None:
+    """The storage root the everyday app actually uses (read-only probe)."""
+    try:
+        policy = _read_json(default_data_root() / "state" / "storage_policy.json")
+    except (OSError, ValueError):
+        return None
+    if not isinstance(policy, dict):
+        return None
+    raw = str(policy.get("selected_root") or "").strip()
+    if not raw:
+        return None
+    try:
+        candidate = Path(raw).expanduser()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if not candidate.is_absolute() or not candidate.is_dir():
+        return None
+    return candidate
+
+
+def default_source_data_root() -> Path:
+    selected = _selected_root_from_default_policy()
+    return selected if selected is not None else default_data_root()
+
+
+def _is_within(path: Any, parent: Any) -> bool:
+    try:
+        Path(path).resolve().relative_to(Path(parent).resolve())
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 # ── Manifest ─────────────────────────────────────────────────────────────────
@@ -212,7 +262,83 @@ def write_json(path: Path, data: Any) -> None:
     tmp.replace(path)
 
 
+# ── Local HTTP ───────────────────────────────────────────────────────────────
+
+def http_get_json(url: str, timeout: float = 2.0) -> Any | None:
+    try:
+        with _LOCAL_OPENER.open(url, timeout=timeout) as resp:
+            if resp.status != 200:
+                return None
+            return json.loads(resp.read().decode("utf-8"))
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+
+
+def _post_json(
+    url: str, payload: Any, headers: dict[str, str] | None = None, timeout: float = 5.0,
+) -> tuple[int, Any]:
+    body = json.dumps(payload if payload is not None else {}).encode("utf-8")
+    request_headers = {"Content-Type": "application/json"}
+    if headers:
+        request_headers.update(headers)
+    request = urllib.request.Request(url, data=body, headers=request_headers, method="POST")
+    try:
+        with _LOCAL_OPENER.open(request, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+            try:
+                parsed = json.loads(raw) if raw.strip() else None
+            except ValueError:
+                parsed = None
+            return int(getattr(resp, "status", 0) or 0), parsed
+    except urllib.error.HTTPError as exc:
+        try:
+            raw = exc.read().decode("utf-8", "replace")
+            parsed = json.loads(raw) if raw.strip() else None
+        except Exception:
+            parsed = None
+        return int(exc.code), parsed
+    except (OSError, ValueError, http.client.HTTPException):
+        return 0, None
+
+
+def fetch_health(port: Any, timeout: float = 2.0) -> dict[str, Any] | None:
+    try:
+        port_i = int(port)
+    except (TypeError, ValueError):
+        return None
+    data = http_get_json(f"http://127.0.0.1:{port_i}/health", timeout=timeout)
+    return data if isinstance(data, dict) else None
+
+
+def _health_matches(health: Any, expected_instance_id: Any) -> bool:
+    return (
+        isinstance(health, dict)
+        and health.get("service") == "main"
+        and str(health.get("instance_id") or "") == str(expected_instance_id)
+    )
+
+
 # ── Processes ────────────────────────────────────────────────────────────────
+
+def _ps_start_token(pid: int) -> str | None:
+    """Fallback start token for systems without /proc (macOS and friends)."""
+    try:
+        res = subprocess.run(
+            ["ps", "-o", "stat=,lstart=", "-p", str(pid)],
+            capture_output=True, text=True, timeout=5,
+            env={**os.environ, "LC_ALL": "C"},
+        )
+    except Exception:
+        return None
+    text = res.stdout.strip()
+    if res.returncode != 0 or not text:
+        return None
+    state, _, started = text.partition(" ")
+    if state.startswith("Z"):
+        return None
+    started = started.strip()
+    return started or None
+
 
 def _proc_start_token(pid: Any) -> str | None:
     """A value identifying *this incarnation* of ``pid`` (process creation time).
@@ -270,19 +396,7 @@ def _proc_start_token(pid: Any) -> str | None:
         return after[19]  # field 22: starttime, stable for the process lifetime
     except (OSError, IndexError):
         pass
-    try:
-        res = subprocess.run(
-            ["ps", "-o", "stat=,lstart=", "-p", str(pid_i)],
-            capture_output=True, text=True, timeout=5,
-        )
-        text = res.stdout.strip()
-        if res.returncode != 0 or not text:
-            return None
-        if text.split(None, 1)[0].startswith("Z"):
-            return None
-        return text
-    except Exception:
-        return None
+    return _ps_start_token(pid_i)
 
 
 def _alive(pid: Any, token: Any = None) -> bool:
@@ -301,6 +415,67 @@ def _live_roles(profile: dict[str, Any]) -> list[tuple[str, int]]:
         if _alive(profile.get(kp), profile.get(kt)):
             live.append((label, int(profile[kp])))
     return live
+
+
+def _unverified_live_roles(profile: dict[str, Any]) -> list[tuple[str, int]]:
+    """Recorded processes whose identity cannot be checked (no start token).
+
+    Such a PID is never signalled, but it also must not be treated as dead:
+    destructive commands refuse while one is still alive.
+    """
+    unverified: list[tuple[str, int]] = []
+    for label, kp, kt in (("owner", "owner_pid", "owner_token"),
+                          ("backend", "pid", "pid_token"),
+                          ("shell", "shell_pid", "shell_token")):
+        pid, token = profile.get(kp), profile.get(kt)
+        if not pid or token:
+            continue
+        try:
+            pid_i = int(pid)
+        except (TypeError, ValueError):
+            continue
+        if _proc_start_token(pid_i) is not None:
+            unverified.append((label, pid_i))
+    return unverified
+
+
+def _unverified_message(name: str, unverified: list[tuple[str, int]]) -> str:
+    detail = ", ".join(f"{label} pid {pid}" for label, pid in unverified)
+    return (f"{name or '?'}: recorded process(es) have no start token and are still alive "
+            f"({detail}); refusing destructive action. Verify those processes have exited, "
+            "then remove their pid fields from the manifest.")
+
+
+def _clear_profile_process_fields(
+    root: Path, name: str, snapshot: dict[str, Any], labels_to_clear: set[str], *,
+    clear_instance: bool,
+) -> None:
+    """Clear fields only when the manifest still holds the snapshot's processes."""
+    def mutate(manifest: dict[str, Any]) -> None:
+        entry = manifest["profiles"].get(name)
+        if not entry:
+            return
+        for label, kp, kt in (("owner", "owner_pid", "owner_token"),
+                              ("backend", "pid", "pid_token"),
+                              ("shell", "shell_pid", "shell_token")):
+            if (label in labels_to_clear
+                    and entry.get(kp) == snapshot.get(kp)
+                    and entry.get(kt) == snapshot.get(kt)):
+                entry[kp] = None
+                entry[kt] = None
+        if not clear_instance or entry.get("instance_id") != snapshot.get("instance_id"):
+            return
+        for _label, kp, kt in (("owner", "owner_pid", "owner_token"),
+                               ("backend", "pid", "pid_token"),
+                               ("shell", "shell_pid", "shell_token")):
+            if (entry.get(kp) not in (None, snapshot.get(kp))
+                    or entry.get(kt) not in (None, snapshot.get(kt))):
+                return
+        entry["instance_id"] = None
+        entry["shutdown_token"] = None
+        entry["stopping"] = False
+
+    update_manifest(root, mutate)
 
 
 def _terminate(pid: int, token: str, *, group: bool) -> None:
@@ -330,9 +505,60 @@ def _terminate(pid: int, token: str, *, group: bool) -> None:
         _signal(signal.SIGKILL)
 
 
+def _graceful_backend_shutdown(profile: dict[str, Any], *, timeout: float = GRACEFUL_SHUTDOWN_TIMEOUT) -> bool:
+    """Ask the backend to shut down through its authenticated runtime endpoint.
+
+    Returns True only when the request was accepted and owner + backend have
+    exited before ``timeout``.  Any failure returns False so the caller falls
+    back to terminating the process tree.
+    """
+    token = str(profile.get("shutdown_token") or "")
+    if not token:
+        return False
+    owner_alive = lambda: _alive(profile.get("owner_pid"), profile.get("owner_token"))
+    backend_alive = lambda: _alive(profile.get("pid"), profile.get("pid_token"))
+    if not (owner_alive() or backend_alive()):
+        return True
+    ports = profile.get("ports") if isinstance(profile.get("ports"), dict) else {}
+    try:
+        port = int(ports.get("MAIN_SERVER_PORT"))
+    except (TypeError, ValueError):
+        return False
+    headers = {"X-Neko-Runtime-Shutdown-Token": token}
+    instance_id = str(profile.get("instance_id") or "")
+    if instance_id:
+        headers["X-Neko-Instance-Id"] = instance_id
+    status, body = _post_json(f"http://127.0.0.1:{port}/api/runtime/shutdown", {}, headers)
+    if status not in (200, 202) or not isinstance(body, dict) or body.get("success") is not True:
+        return False
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not (owner_alive() or backend_alive()):
+            return True
+        time.sleep(0.25)
+    return False
+
+
 def _shutdown_profile(profile: dict[str, Any], root: Path, *, timeout: float = 12.0) -> bool:
-    """Stop owner/backend/shell (token-verified) and wait until they are gone."""
+    """Stop owner/backend/shell (token-verified), gracefully when possible."""
     name = profile.get("name")
+    unverified = _unverified_live_roles(profile)
+    if unverified:
+        print(_unverified_message(str(name or "?"), unverified), file=sys.stderr)
+        return False
+    if name:
+        update_manifest(root, lambda m: _update_profile_fields(m, name, {"stopping": True}))
+    graceful = False
+    live_backend = (
+        _alive(profile.get("owner_pid"), profile.get("owner_token"))
+        or _alive(profile.get("pid"), profile.get("pid_token"))
+    )
+    if live_backend and profile.get("shutdown_token"):
+        try:
+            graceful = _graceful_backend_shutdown(profile)
+        except Exception as exc:  # noqa: BLE001 - fall back to the process tree
+            print(f"warning: graceful shutdown request failed: {exc}", file=sys.stderr)
+            graceful = False
     for label, kp, kt, group in (("owner", "owner_pid", "owner_token", True),
                                  ("backend", "pid", "pid_token", False),
                                  ("shell", "shell_pid", "shell_token", True)):
@@ -344,22 +570,24 @@ def _shutdown_profile(profile: dict[str, Any], root: Path, *, timeout: float = 1
                 print(f"warning: {label} pid {pid} has no recorded start token; not signalling it",
                       file=sys.stderr)
             continue
-        if _alive(pid, tok):
+        if not _alive(pid, tok):
+            continue
+        if graceful and label in ("owner", "backend"):
+            # The graceful request already stopped these; if one is somehow
+            # still alive, fall through to the timeout/failure path below.
+            continue
+        if graceful and label == "shell":
             _terminate(int(pid), str(tok), group=group)
+            continue
+        _terminate(int(pid), str(tok), group=group)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline and _live_roles(profile):
         time.sleep(0.2)
     still = _live_roles(profile)
     still_labels = {label for label, _ in still}
-    fields: dict[str, Any] = {}
-    for label, kp, kt in (("owner", "owner_pid", "owner_token"),
-                          ("backend", "pid", "pid_token"),
-                          ("shell", "shell_pid", "shell_token")):
-        if label not in still_labels:
-            fields[kp] = None
-            fields[kt] = None
+    dead_labels = {"owner", "backend", "shell"} - still_labels
     if name:
-        update_manifest(root, lambda m: _update_profile_fields(m, name, fields))
+        _clear_profile_process_fields(root, name, profile, dead_labels, clear_instance=not still)
     if still:
         print(f"{name or '?'}: still running after stop: "
               + ", ".join(f"{lbl} pid {pid}" for lbl, pid in still), file=sys.stderr)
@@ -367,7 +595,7 @@ def _shutdown_profile(profile: dict[str, Any], root: Path, *, timeout: float = 1
     return True
 
 
-# ── Ports / HTTP ─────────────────────────────────────────────────────────────
+# ── Ports ────────────────────────────────────────────────────────────────────
 
 def port_is_free(port: int) -> bool:
     for family, addr in ((socket.AF_INET, "127.0.0.1"),):
@@ -384,39 +612,130 @@ def port_is_free(port: int) -> bool:
         return False
 
 
-def choose_port_base(manifest: dict[str, Any]) -> int:
-    used = {int(p.get("port_base", BASE_PORT)) for p in manifest["profiles"].values()}
-    base = BASE_PORT
-    while True:
-        if base not in used and all(port_is_free(base + d) for d in (0, 1, 4)):
-            return base
-        base += PORT_STRIDE
-
-
 def ports_for_base(base: int) -> dict[str, int]:
     return {key: base + PORT_DELTAS[key] for key in PORT_KEYS}
 
 
-def http_get_json(url: str, timeout: float = 2.0) -> Any | None:
+def _profile_ports_used(profile: dict[str, Any]) -> set[int]:
+    used: set[int] = set()
+    for value in (profile.get("ports") or {}).values():
+        try:
+            used.add(int(value))
+        except (TypeError, ValueError):
+            pass
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
-            if resp.status != 200:
-                return None
-            return json.loads(resp.read().decode("utf-8"))
-    except (OSError, ValueError, urllib.error.URLError):
+        used.update(ports_for_base(int(profile.get("port_base"))).values())
+    except (TypeError, ValueError):
+        pass
+    return used
+
+
+def _validate_port_base_range(base: Any) -> None:
+    if (not isinstance(base, int) or isinstance(base, bool) or base < 1
+            or base + max(PORT_DELTAS.values()) > 65535):
+        raise SystemExit("--port-base must keep base..base+5 within 1..65535")
+
+
+def _port_base_conflicts(base: int, manifest: dict[str, Any], *, ignore: str | None = None) -> list[tuple[str, list[int]]]:
+    ports = set(ports_for_base(base).values())
+    conflicts: list[tuple[str, list[int]]] = []
+    for name, profile in manifest["profiles"].items():
+        if name == ignore:
+            continue
+        overlap = ports & _profile_ports_used(profile)
+        if overlap:
+            conflicts.append((name, sorted(overlap)))
+    return conflicts
+
+
+def _busy_ports(base: int) -> list[int]:
+    return [port for port in sorted(set(ports_for_base(base).values())) if not port_is_free(port)]
+
+
+def choose_port_base(manifest: dict[str, Any], *, ignore: str | None = None) -> int:
+    used = {
+        int(profile.get("port_base", BASE_PORT))
+        for name, profile in manifest["profiles"].items()
+        if name != ignore
+    }
+    occupied: set[int] = set()
+    for name, profile in manifest["profiles"].items():
+        if name != ignore:
+            occupied |= _profile_ports_used(profile)
+    base = BASE_PORT
+    while True:
+        ports = ports_for_base(base)
+        values = set(ports.values())
+        if (base not in used and not (values & occupied)
+                and all(port_is_free(port) for port in values)):
+            return base
+        base += PORT_STRIDE
+
+
+# ── Launcher record / readiness ──────────────────────────────────────────────
+
+def launcher_record_path(profile: dict[str, Any]) -> Path:
+    return Path(profile["runtime_dir"]) / LAUNCHER_RECORD_NAME
+
+
+def read_launcher_record(profile: dict[str, Any]) -> dict[str, Any] | None:
+    try:
+        record = read_json(launcher_record_path(profile))
+    except (OSError, ValueError):
         return None
+    return record if isinstance(record, dict) else None
 
 
-def wait_backend(port: int, timeout: float, *, watch_pid: int | None = None) -> bool:
-    deadline = time.monotonic() + timeout
-    url = f"http://127.0.0.1:{port}/api/config/page_config"
+def _ports_from_launcher_record(
+    record: dict[str, Any], fallback_ports: dict[str, Any],
+) -> dict[str, int] | None:
+    raw_ports = record.get("ports") if isinstance(record.get("ports"), dict) else {}
+    internal = record.get("internal_ports") if isinstance(record.get("internal_ports"), dict) else {}
+    resolved: dict[str, int] = {}
+    for key in ("MAIN_SERVER_PORT", "MEMORY_SERVER_PORT", "TOOL_SERVER_PORT"):
+        try:
+            value = int(raw_ports.get(key))
+        except (TypeError, ValueError):
+            return None
+        if value <= 0:
+            return None
+        resolved[key] = value
+    try:
+        plugin_port = int(internal.get("USER_PLUGIN_SERVER_PORT"))
+    except (TypeError, ValueError):
+        try:
+            plugin_port = int((fallback_ports or {}).get("USER_PLUGIN_SERVER_PORT"))
+        except (TypeError, ValueError):
+            return None
+    resolved["USER_PLUGIN_SERVER_PORT"] = plugin_port
+    return resolved
+
+
+def wait_for_launch_ready(
+    profile: dict[str, Any],
+    expected_instance_id: str,
+    timeout: float,
+    *,
+    watch_pid: int | None = None,
+) -> tuple[dict[str, Any], dict[str, int]] | None:
+    """Wait until *our* launcher record is ready and /health confirms its id."""
+    deadline = time.monotonic() + float(timeout)
     while time.monotonic() < deadline:
         if watch_pid is not None and _proc_start_token(watch_pid) is None:
-            return False  # owner died: nothing is coming up any more
-        if http_get_json(url) is not None:
-            return True
-        time.sleep(1.0)
-    return False
+            return None
+        record = read_launcher_record(profile)
+        if (
+            isinstance(record, dict)
+            and record.get("state") == "ready"
+            and str(record.get("instance_id") or "") == str(expected_instance_id)
+        ):
+            ports = _ports_from_launcher_record(record, profile.get("ports") or {})
+            if ports is not None:
+                health = fetch_health(ports["MAIN_SERVER_PORT"])
+                if _health_matches(health, expected_instance_id):
+                    return record, ports
+        time.sleep(0.5)
+    return None
 
 
 # ── Profile initialisation ───────────────────────────────────────────────────
@@ -435,57 +754,73 @@ def _pick_role(chars: dict[str, Any], role: str, keep_roles: bool, *, mutate: bo
     return chars
 
 
-def cmd_init(args: argparse.Namespace) -> int:
-    root = Path(args.root).resolve()
-    if not NAME_RE.fullmatch(args.name):
-        raise SystemExit("profile name must be 1-32 chars of [A-Za-z0-9_-]")
-    initial = load_manifest(root)
-    existing = initial["profiles"].get(args.name)
-    if existing is not None and not args.force:
-        raise SystemExit(f"profile {args.name!r} already exists (use --force to rebuild)")
-    if existing is not None and _live_roles(existing):
-        if not _shutdown_profile(dict(existing), root):
-            raise SystemExit(f"profile {args.name!r} is running and could not be stopped; nothing rebuilt")
-    source = Path(args.from_data).resolve() if args.from_data else default_data_root()
-    chars_path = source / "config" / "characters.json"
-    if not chars_path.is_file():
-        raise SystemExit(f"source data root has no config/characters.json: {source}")
-    chars = _pick_role(read_json(chars_path), args.role, args.keep_roles, mutate=True)
+def _load_electron_template(explicit: str | None) -> dict[str, Any]:
+    tpl_path = Path(explicit).expanduser().resolve() if explicit else default_electron_config()
+    if tpl_path and tpl_path.is_file():
+        try:
+            loaded = read_json(tpl_path)
+            if isinstance(loaded, dict):
+                return loaded
+        except (OSError, ValueError):
+            pass
+    return {}
 
-    with _manifest_lock(root):
-        manifest = load_manifest(root)
-        existing = manifest["profiles"].get(args.name)
-        if existing is not None and not args.force:
-            raise SystemExit(f"profile {args.name!r} already exists (use --force to rebuild)")
-        prof_dir = root / args.name
-        if prof_dir.exists():
-            shutil.rmtree(prof_dir)
-        data_root = prof_dir / "data"
-        runtime_dir = prof_dir / "runtime"
-        user_data = prof_dir / "userdata"
+
+def _write_electron_ports(profile: dict[str, Any], ports: dict[str, int]) -> None:
+    user_data = Path(profile["user_data_dir"])
+    core_path = user_data / "core_config.txt"
+    try:
+        core = read_json(core_path)
+        if not isinstance(core, dict):
+            core = {}
+    except (OSError, ValueError):
+        core = {}
+    core["customPorts"] = ports
+    core["customUrls"] = None
+    core["apiBaseUrl"] = f"http://localhost:{ports['MAIN_SERVER_PORT']}/"
+    write_json(core_path, core)
+    write_json(user_data / "port_config.json", ports)
+
+
+def _stage_profile_dir(
+    root: Path, name: str, source: Path, chars: dict[str, Any], uid: str | None,
+    args: argparse.Namespace,
+) -> Path:
+    """Build the new profile tree in a staging directory, outside the lock."""
+    staging = root / f".{name}.staging-{os.getpid()}"
+    try:
+        if staging.exists():
+            shutil.rmtree(staging)
+        data_root = staging / "data"
+        runtime_dir = staging / "runtime"
+        user_data = staging / "userdata"
         for d in (data_root / "config", data_root / "state", runtime_dir, user_data):
             d.mkdir(parents=True, exist_ok=True)
 
         # Config files: copy the ones that exist. Memory is intentionally not
         # copied: each character keeps its own history from now on.
-        for name in CONFIG_FILES:
-            src = source / "config" / name
-            if src.is_file() and name != "characters.json":
-                shutil.copy2(src, data_root / "config" / name)
+        for config_name in CONFIG_FILES:
+            src = source / "config" / config_name
+            if src.is_file() and config_name != "characters.json":
+                shutil.copy2(src, data_root / "config" / config_name)
         write_json(data_root / "config" / "characters.json", chars)
 
         if args.copy_assets:
-            for name in ASSET_DIRS:
-                src = source / name
-                if src.is_dir():
-                    shutil.copytree(src, data_root / name, dirs_exist_ok=True)
+            for asset_name in ASSET_DIRS:
+                src = source / asset_name
+                if not src.is_dir():
+                    continue
+                dst = (data_root / asset_name).resolve()
+                if _is_within(dst, src):
+                    raise SystemExit(f"data root must not be inside source asset dir: {src}")
+                shutil.copytree(src, dst, dirs_exist_ok=True)
 
         # A ready storage policy: without it the first launch waits for the
         # storage-location selection (limited mode, 409 storage_startup_blocked).
         write_json(data_root / "state" / "storage_policy.json", {
             "version": 1,
-            "anchor_root": str(data_root),
-            "selected_root": str(data_root),
+            "anchor_root": str(root / name / "data"),
+            "selected_root": str(root / name / "data"),
             "selection_source": "default",
             "cloudsave_strategy": "fixed_anchor",
             "first_run_completed": True,
@@ -493,10 +828,6 @@ def cmd_init(args: argparse.Namespace) -> int:
         })
 
         # Optional visit persona (reviewed) so a local visit can start immediately.
-        uid = None
-        reserved = (chars["猫娘"][args.role] or {}).get("_reserved") if not args.keep_roles else None
-        if isinstance(reserved, dict):
-            uid = str(reserved.get("character_uid") or "") or None
         if args.visit_persona and uid:
             zero = "0" * 64
             write_json(data_root / "config" / "visit_persona" / f"{uid}.json", {
@@ -509,57 +840,175 @@ def cmd_init(args: argparse.Namespace) -> int:
                 "scan_card_hash": zero,
                 "scan_complete": True,
             })
+        return staging
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
 
-        base = args.port_base or choose_port_base(manifest)
-        ports = ports_for_base(base)
 
-        # Electron-facing config for this profile (the shell reads userData's
-        # core_config.txt; customPorts makes it find our backend instead of
-        # spawning/attaching to the default one).
-        template: dict[str, Any] = {}
-        tpl_path = Path(args.electron_config).resolve() if args.electron_config else default_electron_config()
-        if tpl_path and tpl_path.is_file():
+def cmd_init(args: argparse.Namespace) -> int:
+    root = Path(args.root).resolve()
+    if not NAME_RE.fullmatch(args.name):
+        raise SystemExit("profile name must be 1-32 chars of [A-Za-z0-9_-]")
+    initial = load_manifest(root)
+    existing = initial["profiles"].get(args.name)
+    if existing is not None and not args.force:
+        raise SystemExit(f"profile {args.name!r} already exists (use --force to rebuild)")
+
+    prof_dir = root / args.name
+    source = Path(args.from_data).expanduser().resolve() if args.from_data else default_source_data_root()
+
+    # Validate everything that can be checked without touching the profile
+    # first; a bad role/source/port must not stop a running instance.
+    if _is_within(source, prof_dir):
+        raise SystemExit(f"source data root is inside target profile directory: {source}")
+    if _is_within(prof_dir, source):
+        raise SystemExit(f"profile directory must not be inside the source data root: {prof_dir}")
+    if prof_dir.exists() and existing is None:
+        raise SystemExit(
+            f"refusing to overwrite directory not created by this tool: {prof_dir} "
+            "(it is not registered in the manifest; move or remove it yourself)"
+        )
+
+    chars_path = source / "config" / "characters.json"
+    if not chars_path.is_file():
+        raise SystemExit(f"source data root has no config/characters.json: {source}")
+    chars = _pick_role(read_json(chars_path), args.role, args.keep_roles, mutate=True)
+
+    base = args.port_base
+    if base is not None:
+        _validate_port_base_range(base)
+        conflicts = _port_base_conflicts(base, initial, ignore=args.name if args.force else None)
+        if conflicts:
+            detail = "; ".join(f"{n}: {p}" for n, p in conflicts)
+            raise SystemExit(f"--port-base {base} overlaps registered profile(s): {detail}")
+        self_live_same_base = (
+            existing is not None and args.force
+            and int(existing.get("port_base") or 0) == base
+            and bool(_live_roles(existing))
+        )
+        if not self_live_same_base:
+            busy = _busy_ports(base)
+            if busy:
+                raise SystemExit(f"--port-base {base}: port(s) already in use: {busy}")
+
+    # From the manifest names only: unregistered directory protection above
+    # already ran, and the role/source checks above all ran before this stop.
+    if existing is not None:
+        unverified = _unverified_live_roles(existing)
+        if unverified:
+            raise SystemExit(_unverified_message(args.name, unverified))
+    if existing is not None and _live_roles(existing):
+        if not _shutdown_profile(dict(existing), root):
+            raise SystemExit(f"profile {args.name!r} is running and could not be stopped; nothing rebuilt")
+
+    raw_uid = None
+    reserved = (chars["猫娘"][args.role] or {}).get("_reserved") if not args.keep_roles else None
+    if isinstance(reserved, dict):
+        raw_uid = str(reserved.get("character_uid") or "") or None
+    uid = raw_uid if raw_uid and UID_RE.fullmatch(raw_uid) else None
+    if raw_uid and uid is None:
+        print(f"warning: ignoring invalid character_uid {raw_uid!r}", file=sys.stderr)
+
+    template = _load_electron_template(args.electron_config)
+    root.mkdir(parents=True, exist_ok=True)
+    staging = _stage_profile_dir(root, args.name, source, chars, uid, args)
+    backup: Path | None = None
+    try:
+        with _manifest_lock(root):
+            manifest = load_manifest(root)
+            current = manifest["profiles"].get(args.name)
+            if current is not None and not args.force:
+                raise SystemExit(f"profile {args.name!r} already exists (use --force to rebuild)")
+            if prof_dir.exists() and current is None:
+                raise SystemExit(f"refusing to overwrite directory not created by this tool: {prof_dir}")
+            if current is not None:
+                unverified = _unverified_live_roles(current)
+                if unverified:
+                    raise SystemExit(_unverified_message(args.name, unverified))
+            if current is not None and _live_roles(current):
+                raise SystemExit(f"profile {args.name!r} is running; stop it before rebuilding")
+
+            if base is not None:
+                conflicts = _port_base_conflicts(base, manifest, ignore=args.name if args.force else None)
+                if conflicts:
+                    detail = "; ".join(f"{n}: {p}" for n, p in conflicts)
+                    raise SystemExit(f"--port-base {base} overlaps registered profile(s): {detail}")
+                busy = _busy_ports(base)
+                if busy:
+                    raise SystemExit(f"--port-base {base}: port(s) already in use: {busy}")
+            else:
+                base = choose_port_base(manifest, ignore=args.name if args.force else None)
+            ports = ports_for_base(base)
+
+            # Electron-facing config (small files; done under the lock).
+            core = dict(template)
+            core["customPorts"] = ports
+            core["customUrls"] = None
+            core["apiBaseUrl"] = f"http://localhost:{ports['MAIN_SERVER_PORT']}/"
+            write_json(staging / "userdata" / "core_config.txt", core)
+            write_json(staging / "userdata" / "port_config.json", ports)
+
+            entry = {
+                "name": args.name,
+                "role": args.role,
+                "character_uid": uid,
+                "port_base": base,
+                "ports": ports,
+                "data_root": str(prof_dir / "data"),
+                "runtime_dir": str(prof_dir / "runtime"),
+                "user_data_dir": str(prof_dir / "userdata"),
+                "instance_id": None,
+                "shutdown_token": None,
+                "stopping": False,
+                "owner_pid": None,
+                "owner_token": None,
+                "pid": None,
+                "pid_token": None,
+                "shell_pid": None,
+                "shell_token": None,
+                "created_at": utc_now(),
+                "source_data_root": str(source),
+            }
+
+            if prof_dir.exists():
+                backup = root / f".{args.name}.old-{os.getpid()}"
+                if backup.exists():
+                    shutil.rmtree(backup)
+                try:
+                    os.replace(prof_dir, backup)
+                    os.replace(staging, prof_dir)
+                except OSError:
+                    if backup.exists() and not prof_dir.exists():
+                        os.replace(backup, prof_dir)
+                    raise
+            else:
+                os.replace(staging, prof_dir)
+            manifest["profiles"][args.name] = entry
             try:
-                loaded = read_json(tpl_path)
-                if isinstance(loaded, dict):
-                    template = loaded
-            except ValueError:
-                template = {}
-        template["customPorts"] = ports
-        template["customUrls"] = None
-        template["apiBaseUrl"] = f"http://localhost:{ports['MAIN_SERVER_PORT']}/"
-        write_json(user_data / "core_config.txt", template)
-        write_json(user_data / "port_config.json", ports)
+                save_manifest(root, manifest)
+            except Exception:
+                shutil.rmtree(prof_dir, ignore_errors=True)
+                if backup is not None and backup.exists():
+                    os.replace(backup, prof_dir)
+                raise
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+    if backup is not None and backup.exists():
+        shutil.rmtree(backup, ignore_errors=True)
 
-        manifest["profiles"][args.name] = {
-            "name": args.name,
-            "role": args.role,
-            "character_uid": uid,
-            "port_base": base,
-            "ports": ports,
-            "data_root": str(data_root),
-            "runtime_dir": str(runtime_dir),
-            "user_data_dir": str(user_data),
-            "owner_pid": None,
-            "owner_token": None,
-            "pid": None,
-            "pid_token": None,
-            "shell_pid": None,
-            "shell_token": None,
-            "created_at": utc_now(),
-            "source_data_root": str(source),
-        }
-        save_manifest(root, manifest)
     print(f"profile {args.name!r}: role={args.role} uid={uid or '-'}")
-    print(f"  data     : {data_root}")
-    print(f"  runtime  : {runtime_dir}")
-    print(f"  electron : {user_data}")
+    print(f"  source   : {source}")
+    print(f"  data     : {prof_dir / 'data'}")
+    print(f"  runtime  : {prof_dir / 'runtime'}")
+    print(f"  electron : {prof_dir / 'userdata'}")
     print(f"  ports    : main={ports['MAIN_SERVER_PORT']} memory={ports['MEMORY_SERVER_PORT']} "
           f"tool={ports['TOOL_SERVER_PORT']} plugin={ports['USER_PLUGIN_SERVER_PORT']}")
     return 0
 
 
-# ── Launch / owner helper / stop ─────────────────────────────────────────────
+# ── Launch / owner helper ────────────────────────────────────────────────────
 
 def _backend_python(explicit: str | None) -> str:
     if explicit:
@@ -574,8 +1023,10 @@ def _backend_python(explicit: str | None) -> str:
     return sys.executable
 
 
-def _profile_env(profile: dict[str, Any], *, social_base: str | None, livekit_dev_url: str | None,
-                 allow_cloudsave: bool) -> dict[str, str]:
+def _profile_env(
+    profile: dict[str, Any], *, social_base: str | None, livekit_dev_url: str | None,
+    allow_cloudsave: bool, instance_id: str = "", shutdown_token: str = "",
+) -> dict[str, str]:
     env = os.environ.copy()
     for key, value in profile["ports"].items():
         env[f"NEKO_{key}"] = str(value)
@@ -584,8 +1035,15 @@ def _profile_env(profile: dict[str, Any], *, social_base: str | None, livekit_de
     env["NEKO_RUNTIME_STATE_DIR"] = profile["runtime_dir"]
     env["NEKO_USER_DATA_DIR"] = profile["user_data_dir"]
     env["PYTHONUTF8"] = "1"
+    env["NEKO_OWNER_RELAUNCH"] = "1"
     env.pop("NEKO_BEHIND_PROXY", None)
     env.pop("NEKO_MERGED", None)
+    env.pop("NEKO_OWNER_PID", None)
+    env.pop("NEKO_OWNER_START_TOKEN", None)
+    if instance_id:
+        env["NEKO_INSTANCE_ID"] = instance_id
+    if shutdown_token:
+        env["NEKO_RUNTIME_SHUTDOWN_TOKEN"] = shutdown_token
     if allow_cloudsave:
         env.pop("NEKO_CLOUDSAVE_DISABLED", None)
     else:
@@ -598,58 +1056,102 @@ def _profile_env(profile: dict[str, Any], *, social_base: str | None, livekit_de
     return env
 
 
+def _storage_restart_pending(data_root: Any) -> bool:
+    try:
+        state = read_json(Path(str(data_root)) / "state" / "root_state.json")
+    except (OSError, ValueError):
+        return False
+    if not isinstance(state, dict):
+        return False
+    result = str(state.get("last_migration_result") or "").strip()
+    return (
+        str(state.get("mode") or "").strip() == "maintenance_readonly"
+        and result.startswith(("restart_pending:", "restart_rebind:"))
+    )
+
+
+def _owner_stop_requested(root: Path, name: str) -> bool:
+    try:
+        entry = load_manifest(root)["profiles"].get(name)
+    except (OSError, ValueError, SystemExit):
+        return True
+    return bool(entry and entry.get("stopping"))
+
+
 def cmd_owner(args: argparse.Namespace) -> int:
     """Long-lived owner process for one profile's launcher (hidden command).
 
     The launcher watches its parent's lifetime and stops when that parent
     exits, so the CLI cannot start ``launcher.py`` as its own child and return.
-    This helper stays alive for the launcher's whole lifetime and is what gets
-    recorded in the manifest.
+    This helper stays alive for the launcher's whole lifetime, records every
+    launcher generation in the manifest, and restarts the launcher when the
+    backend asks for a storage-location restart.
     """
     root = Path(args.root).resolve()
     profile = load_manifest(root)["profiles"].get(args.name)
     if not profile:
         print(f"_owner: unknown profile {args.name}", file=sys.stderr)
         return 2
+    instance_id = getattr(args, "instance_id", "") or ""
+    # The token is generated here (not passed on a command line) and recorded
+    # in the manifest so a later `stop` can authenticate itself to the backend.
+    shutdown_token = getattr(args, "shutdown_token", "") or secrets.token_hex(32)
     env = _profile_env(
         profile,
         social_base=args.social_base or None,
         livekit_dev_url=args.livekit_dev_url or None,
         allow_cloudsave=args.allow_cloudsave,
+        instance_id=instance_id,
+        shutdown_token=shutdown_token,
     )
     self_token = _proc_start_token(os.getpid()) or ""
     update_manifest(root, lambda m: _update_profile_fields(m, args.name, {
         "owner_pid": os.getpid(),
         "owner_token": self_token,
+        "shutdown_token": shutdown_token,
     }))
-    try:
-        child = subprocess.Popen(
-            [_backend_python(args.python or None), "launcher.py"],
-            cwd=str(REPO_ROOT), env=env, stdin=subprocess.DEVNULL,
-        )
-    except OSError as exc:
-        print(f"_owner: failed to start launcher.py: {exc}", file=sys.stderr)
+
+    last_child_pid: int | None = None
+    rc = 0
+    relaunches = 0
+    while True:
+        try:
+            child = subprocess.Popen(
+                [_backend_python(args.python or None), "launcher.py"],
+                cwd=str(REPO_ROOT), env=env, stdin=subprocess.DEVNULL,
+            )
+        except OSError as exc:
+            print(f"_owner: failed to start launcher.py: {exc}", file=sys.stderr)
+            rc = 1
+            break
+        last_child_pid = child.pid
+        child_token = _proc_start_token(child.pid) or ""
         update_manifest(root, lambda m: _update_profile_fields(m, args.name, {
-            "owner_pid": None, "owner_token": None,
+            "pid": child.pid,
+            "pid_token": child_token,
         }))
-        return 1
-    child_token = _proc_start_token(child.pid) or ""
-    update_manifest(root, lambda m: _update_profile_fields(m, args.name, {
-        "pid": child.pid,
-        "pid_token": child_token,
-    }))
-    rc = child.wait()
+        rc = child.wait()
+        if _owner_stop_requested(root, args.name):
+            break
+        if relaunches < OWNER_MAX_RELAUNCHES and _storage_restart_pending(profile.get("data_root")):
+            relaunches += 1
+            print(f"[multi-instance] storage restart requested; relaunching launcher ({relaunches})",
+                  flush=True)
+            time.sleep(0.5)
+            continue
+        break
 
     def _clear(manifest: dict[str, Any]) -> None:
         entry = manifest["profiles"].get(args.name)
         if not entry:
             return
-        if entry.get("pid") == child.pid:
-            entry["pid"] = None
-            entry["pid_token"] = None
         if entry.get("owner_pid") == os.getpid():
             entry["owner_pid"] = None
             entry["owner_token"] = None
+            entry["shutdown_token"] = None
+        if last_child_pid is not None and entry.get("pid") == last_child_pid:
+            entry["pid"] = None
+            entry["pid_token"] = None
 
     try:
         update_manifest(root, _clear)
@@ -658,8 +1160,24 @@ def cmd_owner(args: argparse.Namespace) -> int:
     return int(rc)
 
 
+def _cleanup_failed_launch(root: Path, name: str, instance_id: str) -> None:
+    """Clean up only the generation this command started."""
+    current = load_manifest(root)["profiles"].get(name)
+    if not current:
+        return
+    if current.get("instance_id") != instance_id:
+        print(f"{name}: another launch now owns this profile; leaving it alone", file=sys.stderr)
+        return
+    _shutdown_profile(dict(current), root)
+
+
 def cmd_launch(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
+    shell_path: Path | None = None
+    if args.shell:
+        shell_path = Path(os.path.expanduser(args.shell)).resolve()
+        if not shell_path.is_file():
+            raise SystemExit(f"shell executable not found: {shell_path}")
     manifest = load_manifest(root)
     names = list(manifest["profiles"]) if args.name == "all" else [args.name]
     if not names:
@@ -670,6 +1188,11 @@ def cmd_launch(args: argparse.Namespace) -> int:
         profile = load_manifest(root)["profiles"].get(name)
         if not profile:
             print(f"unknown profile: {name}", file=sys.stderr)
+            rc = 1
+            continue
+        unverified = _unverified_live_roles(profile)
+        if unverified:
+            print(_unverified_message(name, unverified), file=sys.stderr)
             rc = 1
             continue
         live = _live_roles(profile)
@@ -688,6 +1211,23 @@ def cmd_launch(args: argparse.Namespace) -> int:
                 rc = 1
                 continue
 
+        instance_id = uuid.uuid4().hex
+        update_manifest(root, lambda m: _update_profile_fields(m, name, {
+            "instance_id": instance_id,
+            "shutdown_token": None,
+            "stopping": False,
+            "owner_pid": None,
+            "owner_token": None,
+            "pid": None,
+            "pid_token": None,
+            "shell_pid": None,
+            "shell_token": None,
+        }))
+        # Do not delete a stale launcher record here: acquire_single_instance()
+        # clears it after taking the lock, and deleting it unconditionally
+        # could remove the record of another live instance.  Readiness below
+        # only accepts a record carrying this launch's fresh instance id.
+
         log_dir = root / name / "logs"
         log_dir.mkdir(parents=True, exist_ok=True)
         owner_cmd = [
@@ -695,6 +1235,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
             "--python", args.python or "",
             "--social-base", args.social_base or "",
             "--livekit-dev-url", args.livekit_dev_url or "",
+            "--instance-id", instance_id,
         ]
         if args.allow_cloudsave:
             owner_cmd.append("--allow-cloudsave")
@@ -738,29 +1279,42 @@ def cmd_launch(args: argparse.Namespace) -> int:
             }))
         current = load_manifest(root)["profiles"].get(name) or {}
         effective_owner = int(current.get("owner_pid") or owner.pid)
-        port = int(profile["ports"]["MAIN_SERVER_PORT"])
-        print(f"{name}: owner pid={effective_owner}, waiting for http://127.0.0.1:{port} ...", flush=True)
-        if not wait_backend(port, float(args.wait), watch_pid=effective_owner):
+        preview_port = int(profile["ports"]["MAIN_SERVER_PORT"])
+        print(f"{name}: owner pid={effective_owner}, waiting for http://127.0.0.1:{preview_port} ...",
+              flush=True)
+
+        result = wait_for_launch_ready(profile, instance_id, float(args.wait), watch_pid=effective_owner)
+        if result is None:
             print(f"{name}: backend did NOT become ready within {args.wait}s (see {log_dir})",
                   file=sys.stderr)
-            current = load_manifest(root)["profiles"].get(name)
-            if current:
-                _shutdown_profile(dict(current), root)
+            _cleanup_failed_launch(root, name, instance_id)
             rc = 1
             continue
-        print(f"{name}: backend ready (role={profile['role']})")
-        url = f"http://127.0.0.1:{port}/"
-        if args.shell:
+        _record, actual_ports = result
+        update_manifest(root, lambda m: _update_profile_fields(m, name, {"ports": actual_ports}))
+        profile = load_manifest(root)["profiles"].get(name) or profile
+        profile["ports"] = actual_ports
+        try:
+            _write_electron_ports(profile, actual_ports)
+        except OSError as exc:
+            print(f"{name}: failed to write Electron port config: {exc}", file=sys.stderr)
+            _cleanup_failed_launch(root, name, instance_id)
+            rc = 1
+            continue
+        main_port = int(actual_ports["MAIN_SERVER_PORT"])
+        print(f"{name}: backend ready (role={profile['role']}, main={main_port})")
+        url = f"http://127.0.0.1:{main_port}/"
+        if args.shell and shell_path is not None:
             shell_env = os.environ.copy()
             shell_env["NEKO_USER_DATA_DIR"] = profile["user_data_dir"]
             shell_env.pop("NEKO_BEHIND_PROXY", None)
             shell_kwargs: dict[str, Any] = {
-                "cwd": str(Path(args.shell).resolve().parent), "env": shell_env,
+                "cwd": str(shell_path.parent), "env": shell_env,
             }
             if sys.platform != "win32":
                 shell_kwargs["start_new_session"] = True
             try:
-                sproc = subprocess.Popen([args.shell], **shell_kwargs)
+                sproc = subprocess.Popen([str(shell_path)], **shell_kwargs)
             except OSError as exc:
                 print(f"{name}: failed to start shell: {exc}", file=sys.stderr)
                 rc = 1
@@ -770,7 +1324,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
                 "shell_pid": sproc.pid,
                 "shell_token": shell_token,
             }))
-            print(f"{name}: shell pid={sproc.pid} (attaches to the backend on port {port})")
+            print(f"{name}: shell pid={sproc.pid} (attaches to the backend on port {main_port})")
         elif args.open_browser and not args.no_browser:
             webbrowser.open(url)
             print(f"{name}: opened {url}")
@@ -783,24 +1337,32 @@ def cmd_stop(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     manifest = load_manifest(root)
     names = list(manifest["profiles"]) if args.name == "all" else [args.name]
+    rc = 0
     for name in names:
         profile = load_manifest(root)["profiles"].get(name)
         if not profile:
             print(f"unknown profile: {name}", file=sys.stderr)
+            rc = 1
+            continue
+        unverified = _unverified_live_roles(profile)
+        if unverified:
+            print(_unverified_message(name, unverified), file=sys.stderr)
+            rc = 1
             continue
         live = _live_roles(profile)
         if not live:
             print(f"{name}: not running")
-            update_manifest(root, lambda m: _update_profile_fields(m, name, {
-                k: None for pair in PROCESS_FIELDS for k in pair
-            }))
+            _clear_profile_process_fields(
+                root, name, profile, {"owner", "backend", "shell"}, clear_instance=True,
+            )
             continue
         label = ", ".join(f"{lbl} pid {pid}" for lbl, pid in live)
         if _shutdown_profile(dict(profile), root):
             print(f"{name}: stopped {label}")
         else:
             print(f"{name}: could not stop {label}", file=sys.stderr)
-    return 0
+            rc = 1
+    return rc
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -811,11 +1373,28 @@ def cmd_status(args: argparse.Namespace) -> int:
         return 0
     for name, profile in manifest["profiles"].items():
         live = dict(_live_roles(profile))
-        port = profile["ports"]["MAIN_SERVER_PORT"]
-        up = http_get_json(f"http://127.0.0.1:{port}/api/characters/current_catgirl") is not None
+        port = int(profile["ports"]["MAIN_SERVER_PORT"])
+        health = fetch_health(port)
+        expected = str(profile.get("instance_id") or "")
+        if expected:
+            identity_ok = _health_matches(health, expected)
+        else:
+            identity_ok = isinstance(health, dict) and health.get("service") == "main"
         backend_alive = "owner" in live or "backend" in live
-        state = "running" if backend_alive and up else ("starting" if backend_alive else "stopped")
+        unverified = _unverified_live_roles(profile)
+        if unverified:
+            state = "unverified"
+        elif backend_alive and identity_ok:
+            state = "running"
+        elif backend_alive:
+            state = "starting" if health is None else "port-conflict"
+        elif identity_ok:
+            state = "untracked"
+        else:
+            state = "stopped"
         pids = " ".join(f"{lbl}={pid}" for lbl, pid in live.items()) or "pids=-"
+        if unverified:
+            pids += " unverified=" + ",".join(f"{lbl}:{pid}" for lbl, pid in unverified)
         print(f"{name:12} role={profile['role']:8} main={port} {state} {pids}")
     return 0
 
@@ -825,6 +1404,9 @@ def cmd_remove(args: argparse.Namespace) -> int:
     profile = load_manifest(root)["profiles"].get(args.name)
     if not profile:
         raise SystemExit(f"unknown profile: {args.name}")
+    unverified = _unverified_live_roles(profile)
+    if unverified:
+        raise SystemExit(_unverified_message(args.name, unverified))
     live = _live_roles(profile)
     if live:
         if not args.force:
@@ -834,8 +1416,12 @@ def cmd_remove(args: argparse.Namespace) -> int:
     with _manifest_lock(root):
         manifest = load_manifest(root)
         current = manifest["profiles"].get(args.name)
+        if current and _unverified_live_roles(current):
+            raise SystemExit(_unverified_message(args.name, _unverified_live_roles(current)))
         if current and _live_roles(current):
             raise SystemExit("profile started again while removing; stop it first")
+        if current is not None and current.get("instance_id") != profile.get("instance_id"):
+            raise SystemExit("profile changed while removing; try again")
         shutil.rmtree(root / args.name, ignore_errors=True)
         manifest["profiles"].pop(args.name, None)
         save_manifest(root, manifest)
@@ -853,13 +1439,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_init = sub.add_parser("init", help="create an isolated profile for one character")
     p_init.add_argument("name")
     p_init.add_argument("--role", required=True, help="character name from 猫娘")
-    p_init.add_argument("--from-data", default=None, help="source data root (default: the everyday N.E.K.O data root)")
+    p_init.add_argument("--from-data", default=None,
+                        help="source data root (default: the everyday N.E.K.O data root, following state/storage_policy.json)")
     p_init.add_argument("--keep-roles", action="store_true", help="do not trim 猫娘 to the single role")
     p_init.add_argument("--copy-assets", action="store_true", help="copy live2d/vrm/mmd/pngtuber/character_cards/... from the source")
     p_init.add_argument("--visit-persona", default=None, help="write a reviewed visit persona with this text (needs character_uid)")
     p_init.add_argument("--port-base", type=int, default=None, help="first port of the block (default: next free at 49111+100n)")
     p_init.add_argument("--electron-config", default=None, help="core_config.txt template for the shell's userData")
-    p_init.add_argument("--force", action="store_true", help="rebuild the profile directory (stops it first if running)")
+    p_init.add_argument("--force", action="store_true",
+                        help="rebuild the profile directory (stops it first if running; unregistered directories are never removed)")
     p_init.set_defaults(func=cmd_init)
 
     p_launch = sub.add_parser("launch", help="launch one profile (or `all`)")
@@ -880,6 +1468,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_owner.add_argument("--python", default=None)
     p_owner.add_argument("--social-base", default=None)
     p_owner.add_argument("--livekit-dev-url", default=None)
+    p_owner.add_argument("--instance-id", default="")
     p_owner.add_argument("--allow-cloudsave", action="store_true")
     p_owner.set_defaults(func=cmd_owner)
 

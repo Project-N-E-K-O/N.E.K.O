@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import http.client
 import importlib.util
 import json
 import os
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -328,3 +330,556 @@ def test_owner_helper_keeps_launcher_alive_and_stop_kills_it(tmp_path):
             token = mi._proc_start_token(launcher_pid)
             if token:
                 mi._terminate(launcher_pid, token, group=False)
+
+
+# ── Review round 2: macOS token, proxy, storage source, safety, readiness ───
+
+def test_ps_start_token_keeps_lstart_and_drops_state(monkeypatch):
+    calls = []
+    outputs = ["Ss   Wed Dec 23 10:00:00 2026\n", "Is   Wed Dec 23 10:00:00 2026\n"]
+
+    def fake_run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        return SimpleNamespace(returncode=0, stdout=outputs[len(calls) - 1])
+
+    monkeypatch.setattr(mi.subprocess, "run", fake_run)
+    first = mi._ps_start_token(424242)
+    second = mi._ps_start_token(424242)
+    assert first == second == "Wed Dec 23 10:00:00 2026"
+    assert calls[0][1]["env"]["LC_ALL"] == "C"
+
+    monkeypatch.setattr(
+        mi.subprocess, "run",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout="Z   Wed Dec 23 10:00:00 2026\n"),
+    )
+    assert mi._ps_start_token(424242) is None
+
+
+def test_http_get_json_bypasses_proxy_and_catches_bad_status(monkeypatch):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b'{"ok": true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+        monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        monkeypatch.delenv("no_proxy", raising=False)
+        url = f"http://127.0.0.1:{server.server_address[1]}/health"
+        assert mi.http_get_json(url) == {"ok": True}
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    def raise_bad_status(*args, **kwargs):
+        raise http.client.BadStatusLine("not http")
+
+    monkeypatch.setattr(mi, "_LOCAL_OPENER", SimpleNamespace(open=raise_bad_status))
+    assert mi.http_get_json("http://127.0.0.1:1/health") is None
+
+
+def test_profile_env_carries_instance_identity_and_owner_relaunch(monkeypatch):
+    profile = {
+        "ports": mi.ports_for_base(49611),
+        "data_root": "/tmp/data", "runtime_dir": "/tmp/runtime", "user_data_dir": "/tmp/userdata",
+    }
+    monkeypatch.setenv("NEKO_OWNER_PID", "123")
+    monkeypatch.setenv("NEKO_OWNER_START_TOKEN", "stale")
+    env = mi._profile_env(
+        profile, social_base=None, livekit_dev_url=None, allow_cloudsave=True,
+        instance_id="abc", shutdown_token="def",
+    )
+    assert env["NEKO_OWNER_RELAUNCH"] == "1"
+    assert env["NEKO_INSTANCE_ID"] == "abc"
+    assert env["NEKO_RUNTIME_SHUTDOWN_TOKEN"] == "def"
+    assert "NEKO_OWNER_PID" not in env
+    assert "NEKO_OWNER_START_TOKEN" not in env
+    assert "NEKO_CLOUDSAVE_DISABLED" not in env
+
+
+def test_init_default_source_follows_storage_policy(tmp_path, monkeypatch, capsys):
+    stale = tmp_path / "default-data"
+    (stale / "config").mkdir(parents=True)
+    (stale / "config" / "characters.json").write_text(json.dumps({
+        "猫娘": {"STALE": {}}, "当前猫娘": "STALE",
+    }, ensure_ascii=False), encoding="utf-8")
+    moved = tmp_path / "moved-data"
+    (moved / "config").mkdir(parents=True)
+    (moved / "config" / "characters.json").write_text(json.dumps({
+        "猫娘": {"BETA": {"昵称": "BETA", "_reserved": {"character_uid": UID_B}}},
+        "当前猫娘": "BETA",
+    }, ensure_ascii=False), encoding="utf-8")
+    (moved / "config" / "core_config.json").write_text(
+        json.dumps({"coreApi": "moved"}), encoding="utf-8")
+    (stale / "state").mkdir()
+    (stale / "state" / "storage_policy.json").write_text(json.dumps({
+        "first_run_completed": True, "selected_root": str(moved),
+    }), encoding="utf-8")
+    monkeypatch.setattr(mi, "default_data_root", lambda: stale)
+    monkeypatch.setattr(mi, "default_electron_config", lambda: None)
+
+    root = tmp_path / "instances"
+    assert mi.main(["--root", str(root), "init", "beta", "--role", "BETA",
+                    "--port-base", "49611"]) == 0
+    profile = _read_json(root / "profiles.json")["profiles"]["beta"]
+    assert Path(profile["source_data_root"]) == moved.resolve()
+    assert _read_json(Path(profile["data_root"]) / "config" / "core_config.json")["coreApi"] == "moved"
+    assert str(moved.resolve()) in capsys.readouterr().out
+
+
+def test_init_refuses_unregistered_directory(tmp_path):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    target = root / "beta"
+    target.mkdir(parents=True)
+    keep = target / "keep.txt"
+    keep.write_text("keep", encoding="utf-8")
+    for force in (False, True):
+        argv = ["--root", str(root), "init", "beta", "--role", "BETA",
+                "--from-data", str(source), "--port-base", "49611"]
+        if force:
+            argv.append("--force")
+        with pytest.raises(SystemExit) as exc:
+            mi.main(argv)
+        assert "not created by this tool" in str(exc.value)
+        assert keep.read_text(encoding="utf-8") == "keep"
+    assert not (root / "profiles.json").exists()
+
+
+def test_init_rejects_source_inside_target_and_target_inside_source(tmp_path):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+
+    with pytest.raises(SystemExit) as exc:
+        mi.main(["--root", str(root), "init", "beta", "--role", "BETA",
+                 "--from-data", str(root / "beta" / "data"),
+                 "--port-base", "49611", "--force"])
+    assert "inside target profile directory" in str(exc.value)
+    assert (root / "beta" / "data" / "config" / "characters.json").is_file()
+    assert "beta" in _read_json(root / "profiles.json")["profiles"]
+
+    inner_root = source / "instances"
+    with pytest.raises(SystemExit) as exc:
+        mi.main(["--root", str(inner_root), "init", "alpha", "--role", "ALPHA",
+                 "--from-data", str(source), "--port-base", "49611"])
+    assert "must not be inside the source data root" in str(exc.value)
+    assert not (inner_root / "alpha").exists()
+
+
+def test_init_force_validates_role_before_stopping(tmp_path):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    running = _spawn_sleeper()
+    try:
+        token = mi._proc_start_token(running.pid)
+        mi.update_manifest(root, lambda m: m["profiles"]["beta"].update(
+            {"pid": running.pid, "pid_token": token}))
+        with pytest.raises(SystemExit) as exc:
+            mi.main(["--root", str(root), "init", "beta", "--role", "NOPE",
+                     "--from-data", str(source), "--force"])
+        assert "not found" in str(exc.value)
+        assert mi._alive(running.pid, token)
+    finally:
+        _kill_quietly(running)
+
+
+def test_init_rejects_duplicate_and_out_of_range_port_base(tmp_path):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+
+    with pytest.raises(SystemExit) as exc:
+        mi.main(["--root", str(root), "init", "alpha", "--role", "ALPHA",
+                 "--from-data", str(source), "--port-base", "49611"])
+    assert "overlaps registered profile" in str(exc.value)
+
+    for bad in (0, -5, 65536, 70000):
+        with pytest.raises(SystemExit) as exc:
+            mi.main(["--root", str(root), "init", "gamma", "--role", "ALPHA",
+                     "--from-data", str(source), "--port-base", str(bad)])
+        assert "65535" in str(exc.value)
+
+
+def test_wait_for_launch_ready_requires_record_and_health_identity(tmp_path, monkeypatch):
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    profile = {"runtime_dir": str(runtime), "ports": mi.ports_for_base(49611)}
+    record = {
+        "state": "ready", "instance_id": "abc",
+        "ports": {"MAIN_SERVER_PORT": 51001, "MEMORY_SERVER_PORT": 51002, "TOOL_SERVER_PORT": 51005},
+        "internal_ports": {"USER_PLUGIN_SERVER_PORT": 51006},
+    }
+    (runtime / "launcher.json").write_text(json.dumps(record), encoding="utf-8")
+    seen = []
+
+    def fake_health(port, timeout=2.0):
+        seen.append(port)
+        if port == 51001:
+            return {"service": "main", "instance_id": "abc"}
+        return None
+
+    monkeypatch.setattr(mi, "fetch_health", fake_health)
+    result = mi.wait_for_launch_ready(profile, "abc", 2.0)
+    assert result is not None
+    _record, ports = result
+    assert ports == {
+        "MAIN_SERVER_PORT": 51001, "MEMORY_SERVER_PORT": 51002,
+        "TOOL_SERVER_PORT": 51005, "USER_PLUGIN_SERVER_PORT": 51006,
+    }
+    assert seen == [51001]
+
+    (runtime / "launcher.json").write_text(
+        json.dumps(dict(record, instance_id="other")), encoding="utf-8")
+    assert mi.wait_for_launch_ready(profile, "abc", 0.3) is None
+
+    (runtime / "launcher.json").write_text(json.dumps(record), encoding="utf-8")
+    monkeypatch.setattr(
+        mi, "fetch_health",
+        lambda port, timeout=2.0: {"service": "main", "instance_id": "someone-else"},
+    )
+    assert mi.wait_for_launch_ready(profile, "abc", 0.3) is None
+
+
+def test_stop_unknown_profile_returns_nonzero(tmp_path, capsys):
+    root = tmp_path / "instances"
+    root.mkdir()
+    assert mi.main(["--root", str(root), "stop", "nope"]) != 0
+    assert "unknown profile" in capsys.readouterr().err
+
+
+def test_launch_missing_shell_fails_before_starting(tmp_path):
+    with pytest.raises(SystemExit) as exc:
+        mi.main(["--root", str(tmp_path / "instances"), "launch", "momo",
+                 "--shell", str(tmp_path / "missing.exe")])
+    assert "shell executable not found" in str(exc.value)
+
+
+def test_launch_resolves_relative_shell_path(tmp_path, monkeypatch, capsys):
+    (tmp_path / "shell.exe").write_bytes(b"")
+    monkeypatch.chdir(tmp_path)
+    rc = mi.main(["--root", str(tmp_path / "instances"), "launch", "momo",
+                  "--shell", "shell.exe"])
+    assert rc == 1
+    assert "unknown profile" in capsys.readouterr().err
+
+
+def test_shutdown_requests_runtime_endpoint_and_kills_shell(tmp_path):
+    root = tmp_path / "instances"
+    root.mkdir()
+    marker = tmp_path / "shutdown-request.json"
+    port_file = tmp_path / "port.txt"
+    script = tmp_path / "fake_backend.py"
+    script.write_text(
+        "import http.server, json, pathlib, threading, time\n"
+        f"port_file = pathlib.Path({str(port_file)!r})\n"
+        f"marker = pathlib.Path({str(marker)!r})\n"
+        "class Handler(http.server.BaseHTTPRequestHandler):\n"
+        "    def do_POST(self):\n"
+        "        headers = self.headers\n"
+        "        ok = (self.path == '/api/runtime/shutdown'\n"
+        "              and headers.get('X-Neko-Runtime-Shutdown-Token') == 'tok'\n"
+        "              and headers.get('X-Neko-Instance-Id') == 'iid')\n"
+        "        if ok:\n"
+        "            marker.write_text(json.dumps(dict(headers)), encoding='utf-8')\n"
+        "            body = b'{\"success\": true}'\n"
+        "            self.send_response(202)\n"
+        "            self.send_header('Content-Type', 'application/json')\n"
+        "            self.send_header('Content-Length', str(len(body)))\n"
+        "            self.end_headers()\n"
+        "            self.wfile.write(body)\n"
+        "            threading.Thread(target=lambda: (time.sleep(0.2), self.server.shutdown()), daemon=True).start()\n"
+        "        else:\n"
+        "            body = b'{\"success\": false}'\n"
+        "            self.send_response(403)\n"
+        "            self.send_header('Content-Length', str(len(body)))\n"
+        "            self.end_headers()\n"
+        "            self.wfile.write(body)\n"
+        "    def log_message(self, *args):\n"
+        "        pass\n"
+        "server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)\n"
+        "port_file.write_text(str(server.server_address[1]))\n"
+        "server.serve_forever()\n",
+        encoding="utf-8",
+    )
+    backend = subprocess.Popen([sys.executable, str(script)])
+    shell = _spawn_sleeper()
+    try:
+        assert _wait_for(lambda: port_file.is_file() and bool(port_file.read_text()), timeout=15)
+        port = int(port_file.read_text())
+        profile = {
+            "name": "beta", "role": "BETA", "instance_id": "iid", "shutdown_token": "tok",
+            "ports": {"MAIN_SERVER_PORT": port},
+            "pid": backend.pid, "pid_token": mi._proc_start_token(backend.pid),
+            "shell_pid": shell.pid, "shell_token": mi._proc_start_token(shell.pid),
+        }
+        mi.save_manifest(root, {"version": 1, "profiles": {"beta": profile}})
+        assert mi._shutdown_profile(dict(profile), root) is True
+        assert backend.wait(timeout=10) is not None
+        assert shell.wait(timeout=10) is not None
+        headers = json.loads(marker.read_text(encoding="utf-8"))
+        assert headers["X-Neko-Runtime-Shutdown-Token"] == "tok"
+        assert headers["X-Neko-Instance-Id"] == "iid"
+        saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+        assert saved["pid"] is None and saved["shell_pid"] is None
+        assert saved["shutdown_token"] is None and saved["instance_id"] is None
+        assert saved["stopping"] is False
+    finally:
+        _kill_quietly(backend)
+        _kill_quietly(shell)
+
+
+def test_owner_relaunches_launcher_after_storage_restart(tmp_path):
+    root = tmp_path / "instances"
+    data_root = tmp_path / "data"
+    (tmp_path / "launcher.py").write_text(
+        "import json, os, pathlib, time\n"
+        "runs = pathlib.Path(__file__).with_name('runs.txt')\n"
+        "n = int(runs.read_text()) if runs.exists() else 0\n"
+        "runs.write_text(str(n + 1))\n"
+        "if n == 0:\n"
+        "    time.sleep(1.0)\n"
+        "    state = pathlib.Path(os.environ['NEKO_STORAGE_SELECTED_ROOT']) / 'state'\n"
+        "    state.mkdir(parents=True, exist_ok=True)\n"
+        "    (state / 'root_state.json').write_text(json.dumps({\n"
+        "        'mode': 'maintenance_readonly',\n"
+        "        'last_migration_result': 'restart_pending:test',\n"
+        "    }), encoding='utf-8')\n"
+        "    raise SystemExit(0)\n"
+        "time.sleep(120)\n",
+        encoding="utf-8",
+    )
+    mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+        "name": "beta", "role": "BETA", "ports": mi.ports_for_base(49611),
+        "data_root": str(data_root), "runtime_dir": str(tmp_path / "runtime"),
+        "user_data_dir": str(tmp_path / "userdata"),
+    }}})
+    code = (
+        "import sys, pathlib, types\n"
+        f"sys.path.insert(0, {str(SCRIPT.parent)!r})\n"
+        "import multi_instance as mi\n"
+        f"mi.REPO_ROOT = pathlib.Path({str(tmp_path)!r})\n"
+        "args = types.SimpleNamespace(root="
+        f"{str(root)!r}, name='beta', python=sys.executable, social_base=None, "
+        "livekit_dev_url=None, allow_cloudsave=False, instance_id='iid', shutdown_token='tok')\n"
+        "raise SystemExit(mi.cmd_owner(args))\n"
+    )
+    owner = subprocess.Popen([sys.executable, "-c", code])
+    runs = tmp_path / "runs.txt"
+    first_pid = None
+    try:
+        assert _wait_for(
+            lambda: runs.is_file() and runs.read_text() == "1"
+            and bool(_read_json(root / "profiles.json")["profiles"]["beta"].get("pid_token")),
+            timeout=15,
+        )
+        first = _read_json(root / "profiles.json")["profiles"]["beta"]
+        first_pid = first["pid"]
+        assert mi._alive(first["pid"], first["pid_token"])
+
+        def second_ready():
+            if not runs.is_file() or runs.read_text() != "2":
+                return False
+            current = _read_json(root / "profiles.json")["profiles"]["beta"]
+            return (current.get("pid") != first_pid
+                    and mi._alive(current.get("pid"), current.get("pid_token")))
+
+        assert _wait_for(second_ready, timeout=15)
+        second = _read_json(root / "profiles.json")["profiles"]["beta"]
+        assert second["pid"] != first_pid
+        assert mi._alive(second["pid"], second["pid_token"])
+        assert mi._shutdown_profile(dict(second), root) is True
+        assert owner.wait(timeout=10) is not None
+    finally:
+        _kill_quietly(owner)
+        current = _read_json(root / "profiles.json")["profiles"]["beta"]
+        if current.get("pid"):
+            token = mi._proc_start_token(current["pid"])
+            if token:
+                mi._terminate(current["pid"], token, group=False)
+        if first_pid:
+            token = mi._proc_start_token(first_pid)
+            if token:
+                mi._terminate(first_pid, token, group=False)
+
+
+# ── Review round 3: unknown identity, stale records, generation ownership ───
+
+def test_wait_for_launch_ready_ignores_stale_record_and_old_backend_health(tmp_path, monkeypatch):
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    profile = {"runtime_dir": str(runtime), "ports": mi.ports_for_base(49611)}
+    stale = {
+        "state": "ready", "instance_id": "old",
+        "ports": {"MAIN_SERVER_PORT": 51001, "MEMORY_SERVER_PORT": 51002, "TOOL_SERVER_PORT": 51005},
+        "internal_ports": {"USER_PLUGIN_SERVER_PORT": 51006},
+    }
+    (runtime / "launcher.json").write_text(json.dumps(stale), encoding="utf-8")
+    calls = []
+
+    def old_health(port, timeout=2.0):
+        calls.append(port)
+        return {"service": "main", "instance_id": "old"}
+
+    monkeypatch.setattr(mi, "fetch_health", old_health)
+    assert mi.wait_for_launch_ready(profile, "new-instance", 0.3) is None
+
+    fresh = dict(stale, instance_id="new-instance", ports={
+        "MAIN_SERVER_PORT": 51011, "MEMORY_SERVER_PORT": 51012, "TOOL_SERVER_PORT": 51015,
+    })
+    (runtime / "launcher.json").write_text(json.dumps(fresh), encoding="utf-8")
+    monkeypatch.setattr(
+        mi, "fetch_health",
+        lambda port, timeout=2.0: {"service": "main", "instance_id": "new-instance"}
+        if port == 51011 else None,
+    )
+    result = mi.wait_for_launch_ready(profile, "new-instance", 2.0)
+    assert result is not None
+    assert result[1]["MAIN_SERVER_PORT"] == 51011
+
+
+def test_legacy_pid_without_token_blocks_destructive_commands(tmp_path, capsys):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    sleeper = _spawn_sleeper()
+    try:
+        def drop_token(manifest):
+            manifest["profiles"]["beta"]["pid"] = sleeper.pid
+            manifest["profiles"]["beta"].pop("pid_token", None)
+
+        mi.update_manifest(root, drop_token)
+        assert mi.main(["--root", str(root), "stop", "beta"]) != 0
+        assert "no start token" in capsys.readouterr().err
+        assert _read_json(root / "profiles.json")["profiles"]["beta"]["pid"] == sleeper.pid
+        assert mi._proc_start_token(sleeper.pid) is not None
+
+        with pytest.raises(SystemExit) as exc:
+            mi.main(["--root", str(root), "remove", "beta", "--force"])
+        assert "no start token" in str(exc.value)
+        assert (root / "beta").exists()
+        assert "beta" in _read_json(root / "profiles.json")["profiles"]
+
+        with pytest.raises(SystemExit) as exc:
+            mi.main(["--root", str(root), "init", "beta", "--role", "BETA",
+                     "--from-data", str(source), "--port-base", "49611", "--force"])
+        assert "no start token" in str(exc.value)
+        assert (root / "beta" / "data" / "config" / "characters.json").is_file()
+
+        rc = mi.main(["--root", str(root), "launch", "beta", "--force", "--no-browser"])
+        assert rc != 0
+        assert "no start token" in capsys.readouterr().err
+        saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+        assert saved.get("owner_pid") is None and saved.get("instance_id") is None
+        assert mi._proc_start_token(sleeper.pid) is not None
+    finally:
+        _kill_quietly(sleeper)
+
+
+def test_shutdown_keeps_newer_registration(tmp_path, monkeypatch):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    old = _spawn_sleeper()
+    new = _spawn_sleeper()
+    try:
+        old_token = mi._proc_start_token(old.pid)
+        new_token = mi._proc_start_token(new.pid)
+        mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
+            "pid": old.pid, "pid_token": old_token,
+        }))
+        snapshot = _read_json(root / "profiles.json")["profiles"]["beta"]
+        original_terminate = mi._terminate
+
+        def terminate_and_register(pid, token, *, group):
+            original_terminate(pid, token, group=group)
+            if pid == old.pid:
+                mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
+                    "pid": new.pid, "pid_token": new_token,
+                    "owner_pid": None, "owner_token": None,
+                    "shell_pid": None, "shell_token": None,
+                    "stopping": False,
+                }))
+
+        monkeypatch.setattr(mi, "_terminate", terminate_and_register)
+        assert mi._shutdown_profile(dict(snapshot), root) is True
+        saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+        assert saved["pid"] == new.pid
+        assert saved["pid_token"] == new_token
+        assert mi._alive(new.pid, new_token)
+    finally:
+        _kill_quietly(old)
+        _kill_quietly(new)
+
+
+def test_clear_helper_keeps_fields_of_newer_registration(tmp_path):
+    root = tmp_path / "instances"
+    snapshot = {
+        "name": "beta", "instance_id": "gen-1", "shutdown_token": "tok-1",
+        "pid": 111, "pid_token": "a", "owner_pid": 222, "owner_token": "b",
+        "shell_pid": 333, "shell_token": "c", "stopping": True,
+    }
+    current = {
+        "name": "beta", "instance_id": "gen-2", "shutdown_token": "tok-2",
+        "pid": 444, "pid_token": "d", "owner_pid": 555, "owner_token": "e",
+        "shell_pid": 666, "shell_token": "f", "stopping": False,
+    }
+    mi.save_manifest(root, {"version": 1, "profiles": {"beta": current}})
+    mi._clear_profile_process_fields(
+        root, "beta", snapshot, {"owner", "backend", "shell"}, clear_instance=True,
+    )
+    saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+    assert saved == current
+
+
+def test_failed_launch_cleanup_only_stops_own_generation(tmp_path, monkeypatch):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
+        "instance_id": "new-owner", "pid": 123, "pid_token": "tok",
+    }))
+    called = []
+    monkeypatch.setattr(
+        mi, "_shutdown_profile",
+        lambda profile, r: called.append(profile.get("instance_id")) or True,
+    )
+    mi._cleanup_failed_launch(root, "beta", "old-failed")
+    assert called == []
+    mi._cleanup_failed_launch(root, "beta", "new-owner")
+    assert called == ["new-owner"]
+
+
+def test_init_force_invalid_source_does_not_stop_running_profile(tmp_path):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    running = _spawn_sleeper()
+    try:
+        token = mi._proc_start_token(running.pid)
+        mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
+            "pid": running.pid, "pid_token": token,
+        }))
+        with pytest.raises(SystemExit) as exc:
+            mi.main(["--root", str(root), "init", "beta", "--role", "BETA",
+                     "--from-data", str(tmp_path / "missing"), "--force"])
+        assert "no config/characters.json" in str(exc.value)
+        assert mi._alive(running.pid, token)
+    finally:
+        _kill_quietly(running)
