@@ -5839,7 +5839,7 @@
                     "headless_browser": "使用无头浏览器",
                     "browser_reopen": "重新打开浏览器（之前开的那个被关掉了）",
                     "space_command": "运行命令 {{detail}}（这条命令会碰到使魔的长期记忆文件）",
-                    "dsh_plugin_add": "运行命令 {{detail}}（会让 dsh 加载插件：插件在 dsh 里拥有全部权限，没有沙箱）",
+                    "dsh_plugin_add": "运行命令 {{detail}}（会让 DSH 加载插件：插件在 DSH 里拥有全部权限，没有沙箱）",
                     "managed_delivery_arguments": "传递任务输入 {{detail}}",
                     "managed_delivery_result": "交付任务结果 {{detail}}",
                     "managed_delivery_value": "交付给程序的结果 {{detail}}",

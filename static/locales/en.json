@@ -5839,7 +5839,7 @@
                     "headless_browser": "use the headless browser",
                     "browser_reopen": "open the browser again (the one that was open has been closed)",
                     "space_command": "run the command {{detail}}, which touches the familiars' long-term memory files",
-                    "dsh_plugin_add": "run the command {{detail}}, which lets dsh load a plugin: it runs inside dsh with all its rights, no sandbox",
+                    "dsh_plugin_add": "run the command {{detail}}, which lets DSH load a plugin: it runs inside DSH with all its rights, no sandbox",
                     "managed_delivery_arguments": "send task input {{detail}}",
                     "managed_delivery_result": "deliver a task result {{detail}}",
                     "managed_delivery_value": "deliver a result to the program {{detail}}",

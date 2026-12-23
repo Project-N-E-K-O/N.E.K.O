@@ -5839,7 +5839,7 @@
                     "headless_browser": "使用無頭瀏覽器",
                     "browser_reopen": "重新開啟瀏覽器（之前開的那個被關掉了）",
                     "space_command": "執行命令 {{detail}}（這條命令會碰到使魔的長期記憶檔案）",
-                    "dsh_plugin_add": "執行命令 {{detail}}（會讓 dsh 載入外掛：外掛在 dsh 裡擁有全部權限，沒有沙箱）",
+                    "dsh_plugin_add": "執行命令 {{detail}}（會讓 DSH 載入外掛：外掛在 DSH 裡擁有全部權限，沒有沙箱）",
                     "managed_delivery_arguments": "傳遞工作輸入 {{detail}}",
                     "managed_delivery_result": "交付工作結果 {{detail}}",
                     "managed_delivery_value": "交付給程式的結果 {{detail}}",

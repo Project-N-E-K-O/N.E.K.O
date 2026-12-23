@@ -5839,7 +5839,7 @@
                     "headless_browser": "헤드리스 브라우저 사용",
                     "browser_reopen": "브라우저 다시 열기(열려 있던 브라우저가 닫혔습니다)",
                     "space_command": "명령 {{detail}} 실행(이 명령은 사역마의 장기 기억 파일을 건드립니다)",
-                    "dsh_plugin_add": "명령 {{detail}} 실행(dsh가 플러그인을 불러오게 함: dsh 안에서 모든 권한을 가지며 샌드박스 없음)",
+                    "dsh_plugin_add": "명령 {{detail}} 실행(DSH가 플러그인을 불러오게 함: DSH 안에서 모든 권한을 가지며 샌드박스 없음)",
                     "managed_delivery_arguments": "작업 입력 전달 {{detail}}",
                     "managed_delivery_result": "작업 결과 전달 {{detail}}",
                     "managed_delivery_value": "프로그램에 결과 전달 {{detail}}",

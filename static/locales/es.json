@@ -5839,7 +5839,7 @@
                     "headless_browser": "usar el navegador sin cabeza",
                     "browser_reopen": "volver a abrir el navegador (el que estaba abierto se cerró)",
                     "space_command": "ejecutar el comando {{detail}}, que toca los archivos de memoria a largo plazo de los familiares",
-                    "dsh_plugin_add": "ejecutar el comando {{detail}}, que hace que dsh cargue un plugin: corre dentro de dsh con todos sus permisos, sin sandbox",
+                    "dsh_plugin_add": "ejecutar el comando {{detail}}, que hace que DSH cargue un plugin: corre dentro de DSH con todos sus permisos, sin sandbox",
                     "managed_delivery_arguments": "enviar los datos de entrada de la tarea {{detail}}",
                     "managed_delivery_result": "entregar el resultado de la tarea {{detail}}",
                     "managed_delivery_value": "entregar el resultado al programa {{detail}}",
