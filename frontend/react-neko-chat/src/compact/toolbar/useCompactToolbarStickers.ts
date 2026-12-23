@@ -22,6 +22,8 @@ import {
   type UserStickerLimits,
 } from './compactToolbarStickers';
 
+const CATALOG_RECOVERY_TIMEOUT_MS = 10_000;
+
 export type StickerBatchFlushPayload = {
   requestId: string;
   messageId: string;
@@ -113,6 +115,8 @@ export function useCompactToolbarStickers({
   const onFlushBatchRef = useRef(onFlushBatch);
   onFlushBatchRef.current = onFlushBatch;
   const catalogAbortRef = useRef<AbortController | null>(null);
+  const catalogRecoveryRef = useRef<{ done: Promise<void>; finish: () => void } | null>(null);
+  const stalePreferencesRef = useRef<StickerApiError | null>(null);
 
   const showNotice = useCallback((tone: CompactStickerNotice['tone'], text: string, editStickerId?: string) => {
     noticeSeqRef.current += 1;
@@ -141,6 +145,7 @@ export function useCompactToolbarStickers({
       const catalog = await fetchStickerCatalog(getCurrentUiLanguage(), controller.signal);
       if (catalogAbortRef.current !== controller || controller.signal.aborted) return;
       applyCatalog(catalog);
+      stalePreferencesRef.current = null;
     } catch (err) {
       if (controller.signal.aborted) return;
       const msg = err instanceof Error ? err.message : '';
@@ -148,6 +153,7 @@ export function useCompactToolbarStickers({
     } finally {
       if (catalogAbortRef.current === controller) {
         setLoading(false);
+        catalogRecoveryRef.current?.finish();
       }
     }
   }, [applyCatalog, enabled]);
@@ -166,6 +172,7 @@ export function useCompactToolbarStickers({
 
   useEffect(() => () => {
     catalogAbortRef.current?.abort();
+    catalogRecoveryRef.current?.finish();
   }, []);
 
   const clearBurstTimer = useCallback(() => {
@@ -372,14 +379,31 @@ export function useCompactToolbarStickers({
     }
   }, [refresh]);
 
-  // A rejected edit or preference update must not replay its snapshot. Refresh the
-  // catalog before re-enabling manual retry, leaving the popover's draft intact.
+  // Only the latest GET finishes recovery. A cross-window refresh may replace
+  // the request, but it must not restart the deadline or unlock stale lists.
   const handleRejectedUpdate = useCallback(async (error: unknown): Promise<never> => {
     if (error instanceof StickerApiError && error.status === 403 && error.code === 'csrf_validation_failed') {
-      await refresh({ silent: true });
+      stalePreferencesRef.current = error;
+      if (enabled && !catalogRecoveryRef.current) {
+        let finish!: () => void;
+        const done = new Promise<void>(resolve => {
+          const timer = window.setTimeout(() => {
+            catalogAbortRef.current?.abort();
+            finish();
+          }, CATALOG_RECOVERY_TIMEOUT_MS);
+          finish = () => {
+            window.clearTimeout(timer);
+            catalogRecoveryRef.current = null;
+            resolve();
+          };
+        });
+        catalogRecoveryRef.current = { done, finish };
+        void refresh({ silent: true });
+      }
+      await catalogRecoveryRef.current?.done;
     }
     throw error;
-  }, [refresh]);
+  }, [enabled, refresh]);
 
   const editSticker = useCallback(async (
     stickerId: string,
@@ -406,6 +430,20 @@ export function useCompactToolbarStickers({
     }
   }, []);
 
+  const savePreferences = useCallback(async (patch: { order?: string[]; hiddenBuiltins?: string[] }) => {
+    setMutating(true);
+    try {
+      // After a failed read the next action can refresh the catalog, but its
+      // already-computed snapshot must never be submitted.
+      if (stalePreferencesRef.current) throw stalePreferencesRef.current;
+      applyCatalog(await updateUserStickerPreferences(patch));
+    } catch (error) {
+      await handleRejectedUpdate(error);
+    } finally {
+      setMutating(false);
+    }
+  }, [applyCatalog, handleRejectedUpdate]);
+
   const moveSticker = useCallback(async (stickerId: string, delta: -1 | 1) => {
     const currentOrder = order.length > 0 ? [...order] : items.map(entry => entry.id);
     const index = currentOrder.indexOf(stickerId);
@@ -414,28 +452,16 @@ export function useCompactToolbarStickers({
     const nextOrder = [...currentOrder];
     const [moved] = nextOrder.splice(index, 1);
     nextOrder.splice(target, 0, moved);
-    setMutating(true);
-    try {
-      const catalog = await updateUserStickerPreferences({ order: nextOrder }).catch(handleRejectedUpdate);
-      applyCatalog(catalog);
-    } finally {
-      setMutating(false);
-    }
-  }, [applyCatalog, handleRejectedUpdate, items, order]);
+    await savePreferences({ order: nextOrder });
+  }, [items, order, savePreferences]);
 
   const toggleBuiltinHidden = useCallback(async (stickerId: string) => {
     const isHidden = hiddenBuiltins.includes(stickerId);
     const nextHidden = isHidden
       ? hiddenBuiltins.filter(sid => sid !== stickerId)
       : [...hiddenBuiltins, stickerId];
-    setMutating(true);
-    try {
-      const catalog = await updateUserStickerPreferences({ hiddenBuiltins: nextHidden }).catch(handleRejectedUpdate);
-      applyCatalog(catalog);
-    } finally {
-      setMutating(false);
-    }
-  }, [applyCatalog, handleRejectedUpdate, hiddenBuiltins]);
+    await savePreferences({ hiddenBuiltins: nextHidden });
+  }, [hiddenBuiltins, savePreferences]);
 
   const visibleItems = useMemo(
     () => items.filter(item => !item.hidden),

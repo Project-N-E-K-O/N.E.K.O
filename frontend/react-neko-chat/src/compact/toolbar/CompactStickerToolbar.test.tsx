@@ -1,5 +1,5 @@
 import type { FormEvent as ReactFormEvent } from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CompactStickerPopoverContent } from './CompactStickerPopover';
 import { resetCachedToolbarCsrfTokenForTest } from './compactToolbarMutation';
@@ -258,6 +258,89 @@ describe('sticker requests', () => {
     await expect(deleteUserSticker('sticker-1')).rejects.toMatchObject({ code, status: 403 });
     expect(fetchMock).toHaveBeenCalledTimes(attempts);
     expect(refreshToken).toHaveBeenCalledTimes(attempts - 1);
+  });
+});
+
+describe('sticker catalog recovery', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    delete window.nekoLocalMutationSecurity;
+    resetCachedToolbarCsrfTokenForTest();
+  });
+
+  async function setupRecovery() {
+    window.nekoLocalMutationSecurity = {
+      getMutationHeaders: () => ({ 'X-CSRF-Token': 'token' }),
+      refreshToken: vi.fn(),
+    };
+    const catalog = { ok: true, items: SAMPLE_ITEMS };
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(catalog))
+      .mockResolvedValueOnce(Response.json({ error_code: 'csrf_validation_failed' }, { status: 403 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { result } = renderHook(() => useCompactToolbarStickers({
+      enabled: true, popoverOpen: false, assistantSpeaking: false, visitActive: false,
+      voiceActive: false, characterKey: 'Yui',
+    }));
+    await act(async () => { await result.current.refresh(); });
+    return { result, fetchMock, catalog };
+  }
+
+  it('waits for a replacement catalog when another window supersedes the recovery GET', async () => {
+    const { result, fetchMock, catalog } = await setupRecovery();
+    let finish!: (response: Response) => void;
+    fetchMock.mockImplementationOnce((_url, init) => new Promise((_resolve, reject) => {
+      init!.signal!.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+    })).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    let rejected!: Promise<unknown>;
+    act(() => {
+      rejected = result.current.toggleBuiltinHidden(SAMPLE_ITEMS[0].id).catch(error => error);
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    await act(async () => { window.dispatchEvent(new Event('neko:stickers-updated')); });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(result.current.mutating).toBe(true);
+    await act(async () => {
+      finish(Response.json({ ...catalog, hiddenBuiltins: ['other'] }));
+      expect(await rejected).toMatchObject({ code: 'csrf_validation_failed', status: 403 });
+    });
+    expect(result.current.mutating).toBe(false);
+    expect(result.current.hiddenBuiltins).toEqual(['other']);
+  });
+
+  it('bounds a stalled read and blocks stale preference writes until a successful GET', async () => {
+    const { result, fetchMock, catalog } = await setupRecovery();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let signal!: AbortSignal;
+    fetchMock.mockImplementationOnce((_url, init) => new Promise((_resolve, reject) => {
+      signal = init!.signal!;
+      signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+    }));
+    let rejected!: Promise<unknown>;
+    await act(async () => {
+      rejected = result.current.moveSticker(SAMPLE_ITEMS[0].id, 1).catch(error => error);
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(signal.aborted).toBe(true);
+    expect(result.current.mutating).toBe(false);
+    expect(await rejected).toMatchObject({ code: 'csrf_validation_failed', status: 403 });
+    vi.useRealTimers();
+
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await act(async () => {
+      await expect(result.current.toggleBuiltinHidden(SAMPLE_ITEMS[0].id)).rejects.toMatchObject({ status: 403 });
+      await expect(result.current.moveSticker(SAMPLE_ITEMS[0].id, 1)).rejects.toMatchObject({ status: 403 });
+    });
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'PUT', 'GET', 'GET', 'GET']);
+
+    fetchMock.mockResolvedValueOnce(Response.json({ ...catalog, hiddenBuiltins: ['other'] }))
+      .mockResolvedValueOnce(Response.json(catalog));
+    await act(async () => { await result.current.refresh(); });
+    await act(async () => { await result.current.toggleBuiltinHidden(SAMPLE_ITEMS[0].id); });
+    expect(JSON.parse(fetchMock.mock.calls[6][1]!.body as string).hiddenBuiltins).toEqual(['other', SAMPLE_ITEMS[0].id]);
   });
 });
 
