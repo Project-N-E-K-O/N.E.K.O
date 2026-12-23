@@ -599,7 +599,11 @@
         "match:choice:proactive-chat:打开",
         "match:choice:proactive-chat:开启",
         "match:unless-preceded-by:不想",
-        "match:unless-preceded-by:不要"
+        "match:unless-preceded-by:不要",
+        "match:unless-preceded-by:别",
+        "match:unless-preceded-by:别再",
+        "match:unless-preceded-by:不要再",
+        "match:unless-preceded-by:不想再"
       ],
       "summary": "打开「设置」→「对话」，开启「主动搭话」，至少选一个话题。",
       "content": "先开「主动搭话」总开关，再在「她可以聊这些」中选择至少一种搭话方式，例如「音乐推荐」。聊音乐时可以关着「看屏幕」。"
@@ -763,8 +767,15 @@
         "match:choice:proactive-chat:不要开启",
         "match:choice:proactive-chat:不想打开",
         "match:choice:proactive-chat:不想开启",
+        "match:choice:proactive-chat:别打开",
+        "match:choice:proactive-chat:别开启",
+        "match:choice:proactive-chat:不要再打开",
+        "match:choice:proactive-chat:不要再开启",
         "match:unless-preceded-by:不是",
-        "match:unless-preceded-by:并非"
+        "match:unless-preceded-by:并非",
+        "match:unless-preceded-by:不想",
+        "match:unless-preceded-by:不要",
+        "match:unless-preceded-by:别"
       ],
       "summary": "不希望她主动来找你说话时，可以暂停主动搭话。在快捷面板关掉「主动搭话」，想让她主动找你聊天时再打开。",
       "content": "仍可自己发起普通对话。如果只想少收到某类内容，保留总开关并关闭对应来源即可；已经独立启动的手动屏幕分享请使用它自己的停止控件。"
@@ -881,7 +892,10 @@
         "match:action:自己看桌面",
         "match:action:自动看屏幕",
         "match:unless-preceded-by:不是",
-        "match:unless-preceded-by:并非"
+        "match:unless-preceded-by:并非",
+        "match:unless-preceded-by:不太",
+        "match:unless-preceded-by:没",
+        "match:unless-preceded-by:没有"
       ],
       "summary": "想让她根据当前电脑画面主动跟你聊天，需要同时开启「看屏幕」、「主动搭话」和话题「屏幕分享」。",
       "content": "在快捷面板打开「看屏幕」和「主动搭话」，再到「设置」→「对话」→「她可以聊这些」选「屏幕分享」。系统或浏览器询问时允许捕获屏幕。"

@@ -598,7 +598,11 @@
         "match:choice:proactive-chat:打開",
         "match:choice:proactive-chat:開啟",
         "match:unless-preceded-by:不想",
-        "match:unless-preceded-by:不要"
+        "match:unless-preceded-by:不要",
+        "match:unless-preceded-by:別",
+        "match:unless-preceded-by:別再",
+        "match:unless-preceded-by:不要再",
+        "match:unless-preceded-by:不想再"
       ],
       "summary": "打開「設定」→「對話」，開啟「主動搭話」，至少選一個話題。",
       "content": "先開「主動搭話」總開關，再在「她可以聊這些」中選擇至少一種搭話方式，例如「音樂推薦」。聊音樂時可以關閉「看螢幕」。"
@@ -762,8 +766,15 @@
         "match:choice:proactive-chat:不要開啟",
         "match:choice:proactive-chat:不想打開",
         "match:choice:proactive-chat:不想開啟",
+        "match:choice:proactive-chat:別打開",
+        "match:choice:proactive-chat:別開啟",
+        "match:choice:proactive-chat:不要再打開",
+        "match:choice:proactive-chat:不要再開啟",
         "match:unless-preceded-by:不是",
-        "match:unless-preceded-by:並非"
+        "match:unless-preceded-by:並非",
+        "match:unless-preceded-by:不想",
+        "match:unless-preceded-by:不要",
+        "match:unless-preceded-by:別"
       ],
       "summary": "不希望她主動來找你說話時，可以暫停主動搭話。在快捷面板關閉「主動搭話」，想讓她主動找你聊天時再開啟。",
       "content": "仍可自己發起普通對話。如果只想少收到某類內容，保留總開關並關閉對應來源即可；已經獨立啟動的手動螢幕分享請使用它自己的停止控制項。"
@@ -876,7 +887,10 @@
         "match:action:自己看桌面",
         "match:action:自動看螢幕",
         "match:unless-preceded-by:不是",
-        "match:unless-preceded-by:並非"
+        "match:unless-preceded-by:並非",
+        "match:unless-preceded-by:不太",
+        "match:unless-preceded-by:沒",
+        "match:unless-preceded-by:沒有"
       ],
       "summary": "想讓她根據當前電腦畫面主動跟你聊天，需要同時開啟「看螢幕」、「主動搭話」和話題「螢幕分享」。",
       "content": "在快捷面板開啟「看螢幕」和「主動搭話」，再到「設定」→「對話」→「她可以聊這些」選「螢幕分享」。系統或瀏覽器詢問時允許擷取畫面。"

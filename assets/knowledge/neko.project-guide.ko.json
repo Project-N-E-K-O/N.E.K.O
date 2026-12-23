@@ -633,7 +633,9 @@
         "match:choice:proactive-chat:켜기 싫어",
         "match:choice:proactive-chat:켜기 싫어요",
         "match:choice:proactive-chat:켜기 싫습니다",
-        "match:choice:proactive-chat:켜기 싫은데요"
+        "match:choice:proactive-chat:켜기 싫은데요",
+        "match:unless-followed-by:싫어",
+        "match:unless-followed-by:싫어요"
       ],
       "summary": "빠른 메뉴에서 ‘먼저 말 걸기’ 기능을 끄면 먼저 말을 걸지 않아요.",
       "content": "내가 먼저 말하는 것은 가능해요. 특정 종류만 줄이려면 전체 스위치를 유지하고 그 소재만 끄세요. 직접 시작한 화면 공유는 공유 중지로 끝내세요."
