@@ -2013,6 +2013,11 @@ def test_a_script_handed_to_a_shell_in_a_form_not_told_apart_is_caught_all_the_s
         f"powershell -NoProfile -enc {piped_to_bash}",
         # Decoded, in braces.
         f"powershell -NoProfile -enc {in_braces}",
+        # What the outer shell's double quotes escape, let be itself by it: rm -rf "$HOME".
+        'bash -c "rm -rf \\"\\$HOME\\""',
+        # A Windows path ends in a backslash, a quote after it: also past the depth looked into.
+        'cmd /c "rd /s /q "C:\\""',
+        "pwsh -c " * (permissions._WRAPPED_DEPTH + 1) + 'Remove-Item -Recurse -Force "C:\\"',
         "pwsh -c " * permissions._WRAPPED_DEPTH + f"pwsh -EncodedCommand {fetched_and_run}",
         'powershell "Remove-Item -Recurse -Force ~"',
         # A script after another one.
@@ -2034,6 +2039,8 @@ def test_a_script_handed_to_a_shell_in_a_form_not_told_apart_is_caught_all_the_s
         "powershell -ExecutionPolicy Bypass -File build.ps1",
         'git commit -m "use bash -c to run"',
         "grep -e bash notes.txt",
+        'bash -c "echo \\"\\$HOME\\""',
+        'bash -c "rm -rf \\"build\\""',
         # Where no shell is named, a quote is only a quote.
         'git commit -m "rm -rf ~ is gone from the docs"',
     ):

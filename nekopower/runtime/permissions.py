@@ -709,6 +709,8 @@ _SHELL_PIECES_SPLIT_RE = re.compile(r"(?i)['\"`(){}\n;|&]|(?<!\S)(?:-c[a-z]*|-e[
 # The same but for quotes: where the quotes are taken out instead, a command keeps a quoted target.
 _UNQUOTED_PIECES_SPLIT_RE = re.compile(r"(?i)[`(){}\n;|&]|(?<!\S)(?:-c[a-z]*|-e[a-z]*|/c|/k)(?=\s|$)")
 _QUOTES_RE = re.compile(r"['\"]")
+# What a backslash keeps from being itself in a POSIX shell's double quotes (``\$``, ``\```, ``\"``, ``\\``).
+_POSIX_ESCAPED_RE = re.compile(r'\\([$`"\\])')
 # A word that may be base64 after an option ``-e...`` (``-EncodedCommand``, ``-enc``, ``-ec``...).
 _PWSH_ENCODED_RE = re.compile(r"(?i)(?<!\S)-e[a-z]*\s+['\"]?([A-Za-z0-9+/=]{4,})")
 
@@ -723,7 +725,10 @@ def _shell_pieces_reason(command: str) -> str | None:
     wherever a script may begin or end, and each piece is looked at as a
     command of its own: once cut at its quotes as well, and once with its
     quotes taken out and cut where a shell is named instead (so that a
-    command keeps a quoted target: ``Remove-Item -Force "$HOME"``). Base64
+    command keeps a quoted target: ``Remove-Item -Force "$HOME"``), and so
+    once more where what a POSIX shell's double quotes escape is let be
+    itself (``bash -c "rm -rf \\"\\$HOME\\""``): as well as the line as it
+    is, whose backslashes may be Windows paths (``C:\\``). Base64
     after ``-e...`` is decoded, looked at whole as a PowerShell script
     (``iwr ... | iex``), and cut the same ways. A harmless line asked about
     once in a while is the price.
@@ -740,6 +745,8 @@ def _shell_pieces_reason(command: str) -> str | None:
             if reason is not None:
                 return reason
             texts.append(decoded)
+    unescaped = [_POSIX_ESCAPED_RE.sub(r"\1", text) for text in texts]
+    texts.extend(text for text, before in zip(unescaped, texts) if text != before)
     cut: list[str] = []
     for text in texts:
         cut.extend(_SHELL_PIECES_SPLIT_RE.split(text))
