@@ -81,7 +81,7 @@ const detailOf = (item: UsageRequest) => [
 .reqs__open button:hover { background: var(--nk-primary-soft); color: var(--nk-hover-ink); }
 .reqs__chev { width: 13px; height: 13px; transition: rotate var(--nk-t-base) var(--nk-ease); }
 .is-open .reqs__chev { rotate: 180deg; }
-.reqs__more td { padding: 0 0 16px; border-bottom: 1px solid color-mix(in srgb, var(--nk-line) 55%, transparent); }
+.reqs__more td { padding: 6px 0 16px; border-bottom: 1px solid color-mix(in srgb, var(--nk-line) 55%, transparent); }
 /* Three times a name with its number right beside it, together as wide as the table. */
 .reqs__more dl { display: grid; grid-template-columns: repeat(3, max-content minmax(0, 1fr)); align-items: baseline; gap: 6px 12px; margin: 0; }
 .reqs__more dl > div { display: contents; }

@@ -8,7 +8,7 @@ const noonOf = (day: string) => {
   return new Date(year!, month! - 1, date!, 12)
 }
 const weekday = new Map<string, Intl.DateTimeFormat>()
-const weekdayWords = (day: string, locale: string, style: 'short' | 'long') => {
+export const weekdayWords = (day: string, locale: string, style: 'short' | 'long' = 'short') => {
   const key = `${locale}:${style}`
   const format = weekday.get(key) ?? new Intl.DateTimeFormat(locale, { weekday: style })
   weekday.set(key, format)
@@ -22,6 +22,9 @@ export function dayWords(day: string, days: readonly UsageDay[], locale: string,
 }
 export type DayPart = 'night' | 'morning' | 'noon' | 'afternoon' | 'evening'
 export const partOf = (hour: number): DayPart => (hour < 6 ? 'night' : hour < 11 ? 'morning' : hour < 13 ? 'noon' : hour < 18 ? 'afternoon' : 'evening')
+
+/** At the head of a sentence: most languages with letters write the days of the week small. */
+export const heading = (words: string, locale: string) => words.charAt(0).toLocaleUpperCase(locale) + words.slice(1)
 
 /** A title inside a sentence of hers: so much of it that the sentence stays on one line. A character of Chinese takes the room of two. */
 export function brief(title: string, locale: string, room = 18): string {

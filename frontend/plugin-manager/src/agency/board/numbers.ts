@@ -28,8 +28,8 @@ export function amountWords(value: number, locale: string): string {
 }
 /** How many requests, in words: the form goes by the number, and the number is written as the language writes it. */
 export const requestWords = (count: number, locale: string, { n }: Pick<Words, 'n'>) => n('board.usage.requests', count, { shown: countWords(count, locale) })
-/** `min2`: 3400, but 12,000. The types of this version know only yes and no. */
-export const countWords = (value: number, locale: string) => kept(PLAIN, locale, { maximumFractionDigits: 0, useGrouping: 'min2' as unknown as boolean }).format(value)
+/** Chinese, Japanese and Korean: 3400, but 12,000 (`min2`, which the types of this version do not know). The others as they write it. */
+export const countWords = (value: number, locale: string) => kept(PLAIN, locale, { maximumFractionDigits: 0, ...(/^(zh|ja|ko)/.test(locale) && { useGrouping: 'min2' as unknown as boolean }) }).format(value)
 
 /** A share of a whole. Something is never nothing, and not quite all of it never all. */
 export function shareWords(share: number, locale: string): string {

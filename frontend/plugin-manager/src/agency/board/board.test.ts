@@ -1,0 +1,204 @@
+// @vitest-environment happy-dom
+import { createPinia } from 'pinia'
+import { createApp, defineComponent, h, nextTick } from 'vue'
+import type { Component } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { i18n } from '@/i18n'
+import type { JournalEntry, PlanEntry } from '../journal/types'
+import { AGENCY_WORDS, provideWords } from '../words'
+import type { Words } from '../words'
+import { getContextParts } from './client'
+import ContextCard from './ContextCard.vue'
+import { againstBefore, brief, dayWords, depthsOf, heading, partOf } from './days'
+import HourGrid from './HourGrid.vue'
+import { amountWords, countWords, shareWords, standingOf, toneOf } from './numbers'
+import { paceWords } from './pace'
+import { planOf } from './task'
+import type { TaskView } from './task'
+import TaskPanel from './TaskPanel.vue'
+import type { DailyAllowance, UsageCount, UsageDay, UsageOverview } from './types'
+
+vi.mock('./client', async (load) => ({ ...(await load<typeof import('./client')>()), getContextParts: vi.fn(), getRequests: vi.fn(async () => ({ requests: [], next: null })), getUsage: vi.fn() }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }), useRoute: () => ({ query: {} }) }))
+
+/** The words of a language, without a page. */
+function wordsOf(locale: keyof typeof AGENCY_WORDS): Pick<Words, 't'> {
+  const find = (key: string) => key.split('.').reduce<unknown>((at, name) => (at as Record<string, unknown>)[name], AGENCY_WORDS[locale]) as string
+  return { t: (key, values = {}) => find(key).replace(/\{(\w+)\}/g, (_, name: string) => String(values[name])) }
+}
+const settle = async () => { for (let turn = 0; turn < 6; turn += 1) { await Promise.resolve(); await nextTick() } }
+let unmount: (() => void) | null = null
+function show(component: Component, props: Record<string, unknown>) {
+  const host = document.createElement('div')
+  document.body.append(host)
+  const app = createApp(defineComponent({ setup: () => { provideWords(); return () => h(component, props) } }))
+  app.use(i18n)
+  app.use(createPinia())
+  app.mount(host)
+  unmount = () => { app.unmount(); host.remove() }
+  return host
+}
+beforeEach(() => { (i18n.global.locale as unknown as { value: string }).value = 'zh-CN' })
+afterEach(() => { unmount?.(); unmount = null; vi.clearAllMocks() })
+
+describe('amounts', () => {
+  it('are written as the language writes them', () => {
+    expect([amountWords(122_400, 'zh-CN'), amountWords(55_675_000, 'zh-CN'), amountWords(122_400, 'en-US'), amountWords(950, 'zh-CN')]).toEqual(['12.2 万', '5568 万', '122K', '950'])
+    expect([countWords(3400, 'zh-CN'), countWords(12_000, 'zh-CN'), countWords(3400, 'en-US')]).toEqual(['3400', '12,000', '3,400'])
+  })
+  it('never round something to nothing, nor nearly all to all', () => {
+    expect([shareWords(0, 'en-US'), shareWords(0.001, 'en-US'), shareWords(0.997, 'en-US'), shareWords(1, 'en-US')]).toEqual(['0%', '<1%', '99%', '100%'])
+    expect([toneOf(0.5), toneOf(0.8), toneOf(1)]).toEqual(['plain', 'high', 'full'])
+  })
+})
+
+const DAY = 86_400
+/** Of a day that began at 0: how much of it is over, and how much of what there is was used. */
+const daily = (elapsed: number, share: number, more: Partial<DailyAllowance> = {}): DailyAllowance => ({
+  parts: [{ of: 'requests', used: share * 1000, limit: 1000 }, { of: 'read', used: 1, limit: 1000 }],
+  tightest: 'requests', elapsed, resets_at: DAY, exceeded: false, ...more,
+})
+describe('the pace of a day', () => {
+  it('is measured by the part that is used up the furthest', () => {
+    expect(standingOf(daily(0.5, 0.25), 0.5 * DAY)).toMatchObject({ share: 0.25, state: 'slow', goneAt: null })
+    expect(standingOf(daily(0.5, 0.52), 0.5 * DAY)!.state).toBe('even')
+  })
+  it('says when it is used up as it goes: three quarters at noon last until four', () => {
+    const standing = standingOf(daily(0.5, 0.75), 0.5 * DAY)!
+    expect(standing.state).toBe('fast')
+    expect(standing.goneAt! / 3600).toBeCloseTo(16)
+  })
+  it('foretells nothing just after midnight', () => {
+    expect(standingOf(daily(0.01, 0.05), 0.01 * DAY)).toMatchObject({ state: 'even', goneAt: null })
+  })
+  it('is over where the host says so, whatever the amounts', () => {
+    expect(standingOf(daily(0.5, 0.4, { exceeded: true }), 0.5 * DAY)!.state).toBe('gone')
+  })
+  it('has no nested sentence in any language', () => {
+    for (const locale of Object.keys(AGENCY_WORDS) as (keyof typeof AGENCY_WORDS)[]) {
+      const said = [daily(0.5, 0.2), daily(0.5, 0.5), daily(0.5, 0.75), daily(0.5, 1)].flatMap((of) => [true, false].map((short) => paceWords(standingOf(of, 0.5 * DAY)!, of, locale, wordsOf(locale), short)))
+      for (const words of said) expect(words, locale).not.toMatch(/undefined|[{}]/)
+      expect(new Set(said).size, locale).toBe(7)
+    }
+  })
+})
+
+const hours = (used: Record<number, number>): UsageCount[] => Array.from({ length: 24 }, (_, hour) => ({ requests: used[hour] ?? 0, tokens: (used[hour] ?? 0) * 1000 }))
+const days: UsageDay[] = ['2026-12-22', '2026-12-23', '2026-12-24'].map((day, index) => ({ day, hours: hours(index === 1 ? { 9: 1, 14: 2, 15: 900 } : index === 2 ? { 10: 3, 11: 4 } : {}), kinds: {} }))
+describe('the days', () => {
+  it('are called today and yesterday, and by the day of the week before that', () => {
+    expect(days.map(({ day }) => dayWords(day, days, 'zh-CN', wordsOf('zh-CN')))).toEqual(['周二', '昨天', '今天'])
+    expect(heading(dayWords('2026-12-22', days, 'es', wordsOf('es'), 'long'), 'es')).toBe('Martes')
+    expect([3, 6, 12, 13, 18].map(partOf)).toEqual(['night', 'morning', 'noon', 'afternoon', 'evening'])
+  })
+  it('have their squares by rank: one hour with far more than the others leaves them their colors', () => {
+    const depths = depthsOf(days, 'requests')
+    expect([depths[1]![9], depths[1]![14], depths[2]![10], depths[2]![11], depths[1]![15]]).toEqual([1, 2, 3, 4, 5])
+    expect(depths[0]!.every((depth) => depth === 0)).toBe(true)
+  })
+  it('compare with those before only where there is something to compare', () => {
+    const with_ = (tokens: number, before: number) => againstBefore({ total: { requests: tokens, tokens, read: 0, cached: 0, written: 0 }, before: { requests: before, tokens: before } })
+    expect([with_(0, 5), with_(5, 0), with_(100, 50), with_(50, 100), with_(100, 95)]).toEqual(['nothing', 'first', 'more', 'less', 'same'])
+  })
+  it('cut a title short without leaving half a clause', () => {
+    expect(brief('把厨房加进总表，导出成表格文件', 'zh-CN')).toBe('把厨房加进总表…')
+    expect(brief('Pack', 'en-US')).toBe('Pack')
+  })
+})
+
+let last = 0
+const plan = (turn: string, at: number, ...steps: [string, PlanEntry['steps'][number]['status']][]) => ({ id: `p${last += 1}`, type: 'plan', turn, at, steps: steps.map(([text, status]) => ({ text, status })) }) as unknown as JournalEntry
+const did = (turn: string, at: number, tool_kind = 'read') => ({ id: `t${last += 1}`, type: 'tool', turn, at, ended_at: at + 1, tool_kind, state: 'ok', subject: 'a.txt' }) as unknown as JournalEntry
+const turn = (id: string, at: number, ended_at: number | null) => ({ id, type: 'turn', turn: id, at, ended_at, end: ended_at === null ? null : 'done' }) as unknown as JournalEntry
+describe('the plan, and what was done in each step of it', () => {
+  it('gives what lies between two lists to the step it was at then', () => {
+    const look = did('u1', 5)
+    const entries = [turn('u1', 0, 100), look, plan('u1', 10, ['read', 'in_progress'], ['write', 'pending']), did('u1', 12), did('u1', 20), plan('u1', 40, ['read', 'completed'], ['write', 'in_progress']), did('u1', 50, 'edit')]
+    const { steps, before, past } = planOf(entries)
+    expect(before).toEqual([look])
+    expect(past).toEqual([])
+    expect(steps.map(({ text, seconds, did: done, since }) => [text, seconds, done.length, since])).toEqual([['read', 30, 2, null], ['write', 60, 1, null]])
+    // It leads to the list that began the step, or to the first thing done in it.
+    expect(steps[0]!.place).toEqual({ turn: 'u1', entry: entries[3]!.id })
+  })
+  it('leaves out what is done once every step is: it belongs to none, least of all to the time before', () => {
+    const { steps, before } = planOf([turn('u1', 0, 20), plan('u1', 1, ['read', 'in_progress']), did('u1', 2), plan('u1', 3, ['read', 'completed']), did('u1', 4)])
+    expect(before).toEqual([])
+    expect(steps.map(({ did: done, seconds }) => [done.length, seconds])).toEqual([[1, 2]])
+  })
+  it('counts nobody’s time between two turns', () => {
+    const { steps } = planOf([turn('u1', 0, 30), plan('u1', 10, ['read', 'in_progress']), turn('u2', 1000, null), did('u2', 1005), plan('u2', 1010, ['read', 'completed'], ['write', 'in_progress'])])
+    expect(steps.map(({ seconds, since }) => [seconds, since])).toEqual([[30, null], [null, 1010]])
+  })
+  it('keeps a list that was rewritten, and says which of its steps are gone; ticking one off is no change', () => {
+    const { steps, past } = planOf([turn('u1', 0, null), plan('u1', 1, ['read', 'in_progress'], ['CSV', 'pending']), plan('u1', 2, ['read', 'completed'], ['CSV', 'in_progress']), plan('u1', 3, ['read', 'completed'], ['table', 'in_progress'])])
+    expect(steps.map(({ text }) => text)).toEqual(['read', 'table'])
+    expect(past.map(({ until, steps: was }) => [until, was.map(({ text, dropped }) => [text, dropped])])).toEqual([[3, [['read', false], ['CSV', true]]]])
+  })
+  it('leads from a step to where it was done', async () => {
+    const task = { told: 'x', ...planOf([turn('u1', 0, null), did('u1', 1), plan('u1', 2, ['read', 'in_progress'], ['write', 'pending']), did('u1', 3)]), acts: 2, from: 0, to: null, files: [], patches: new Map(), made: [] } as TaskView
+    const seen = vi.fn()
+    const host = show(TaskPanel, { task, plan: '', onShow: seen })
+    host.querySelector<HTMLElement>('[data-step="in_progress"]')!.click()
+    expect(seen).toHaveBeenCalledWith(task.steps[0]!.place)
+    host.querySelector<HTMLElement>('[data-testid="task-before"]')!.click()
+    expect(seen).toHaveBeenLastCalledWith({ turn: 'u1', entry: task.before[0]!.id })
+    // One it did nothing for yet leads nowhere.
+    expect(host.querySelector('[data-step="pending"]')!.tagName).toBe('DIV')
+  })
+})
+
+describe('what it remembers', () => {
+  const context = { used: 100, window: 200, compact_at: null, cached: 90, fresh: 10 }
+  it('names rules and brief together where the kind counts them together, and leaves none out', async () => {
+    vi.mocked(getContextParts).mockResolvedValue({ parts: { messages: 60, tools: 20, rules: null, brief: 20, free: 80, reserve: 20 }, estimated: false })
+    const host = show(ContextCard, { session: 's1', context })
+    await settle()
+    expect(host.querySelector('[data-part="rules"]')).toBeNull()
+    expect(host.querySelector('[data-part="brief"]')!.textContent).toContain(AGENCY_WORDS['zh-CN'].board.context.briefAndRules)
+  })
+})
+
+describe('the page of all of them', () => {
+  const usage = (more: Partial<UsageOverview> = {}): UsageOverview => ({
+    since: 0, until: 1, days, total: { requests: 910, tokens: 910_000, read: 900_000, cached: 800_000, written: 10_000 }, before: { requests: 10, tokens: 10_000 },
+    peak: { day: '2026-12-23', hour: 15, requests: 900, tokens: 900_000, commission: { id: 'c1', title: '理清单', session_id: 's1' } }, daily: daily(0.5, 0.25), kinds: [], ...more,
+  })
+  const none = { requests: 0, tokens: 0 }
+  /** Anew each time: the page keeps what it read last. */
+  async function page(of: UsageOverview) {
+    vi.resetModules()
+    const { default: UsagePage } = await import('./UsagePage.vue')
+    vi.mocked((await import('./client')).getUsage).mockResolvedValue(of)
+    const host = show(UsagePage, {})
+    await settle()
+    return host
+  }
+  it('lights nothing but her button, and marks the hour she speaks of', async () => {
+    const host = await page(usage())
+    expect(host.querySelector('[data-testid="usage-pill"]')!.textContent).toContain(AGENCY_WORDS['zh-CN'].board.usage.pill.slow)
+    expect(host.textContent).toContain('昨天下午用得最多，是「理清单」那件事')
+    expect(host.querySelectorAll('.nk-btn--lit, .nk-btn--primary')).toHaveLength(1)
+  })
+  it('says of one that was never used just that, and nothing of its pace', async () => {
+    const host = await page(usage({ days: days.map((day) => ({ ...day, hours: hours({}) })), total: { ...none, read: 0, cached: 0, written: 0 }, before: none, peak: null, daily: daily(0.5, 0) }))
+    const pill = host.querySelector('[data-testid="usage-pill"]')!.textContent!
+    expect(pill).toContain(AGENCY_WORDS['zh-CN'].board.usage.pill.never)
+    expect(pill).not.toContain('匀速')
+    // Its squares are there, empty.
+    expect(host.querySelectorAll('[data-at]')).toHaveLength(days.length * 24)
+  })
+  it('first says that today’s is used up, and from when on there is more', async () => {
+    const host = await page(usage({ daily: daily(0.5, 1) }))
+    expect(host.textContent).toContain('那时再叫它们接着办')
+    expect(host.textContent).not.toContain('用得最多')
+  })
+  it('changes what the squares count by two plain tabs', async () => {
+    const host = show(HourGrid, { days, total: usage().total })
+    const tabs = [...host.querySelectorAll<HTMLElement>('[data-measure]')]
+    expect(tabs.map((tab) => tab.getAttribute('aria-pressed'))).toEqual(['true', 'false'])
+    tabs[1]!.click()
+    await nextTick()
+    expect(tabs.map((tab) => tab.getAttribute('aria-pressed'))).toEqual(['false', 'true'])
+  })
+})

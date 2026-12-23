@@ -9,8 +9,7 @@ export const clockOf = (at: number, locale: string) => new Date(at * 1000).toLoc
 /** In one sentence, whether what there is for a day lasts at the pace it is used. `short`: whether it does is said beside it already. */
 export function paceWords(standing: Standing, daily: DailyAllowance, locale: string, { t }: Pick<Words, 't'>, short = false): string {
   if (standing.state === 'gone') {
-    const again = t('board.pace.again', { time: clockOf(daily.resets_at, locale) })
-    return short ? again : t('board.pace.gone', { again })
+    return t(short ? 'board.pace.again' : 'board.pace.gone', { time: clockOf(daily.resets_at, locale) })
   }
   if (standing.state === 'fast' && standing.goneAt !== null) return t('board.pace.fast', { ahead: shareWords(standing.ahead, locale), time: clockOf(standing.goneAt, locale) })
   const pace = t(standing.state === 'slow' ? 'board.pace.slow' : 'board.pace.even')

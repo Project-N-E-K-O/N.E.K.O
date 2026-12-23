@@ -1,21 +1,21 @@
 <template>
   <!-- At the end of the line under the input: how much it remembers, how fast it is, how much is left. A kind that tells none of the three has none of them. -->
   <div v-if="meter && (meter.context || meter.speed || meter.allowance)" class="numbers" data-testid="small-numbers">
-    <el-popover trigger="click" placement="top" :width="344" popper-class="agency-pop" :persistent="false" :popper-options="KEEP_IN">
+    <el-popover v-model:visible="shown.context.value" trigger="click" placement="top" :width="344" popper-class="agency-pop" :persistent="false" :popper-options="KEEP_IN">
       <template #reference>
         <button type="button" class="number" :aria-label="aloud.context" data-testid="number-context"><i class="nk-ring" :style="{ '--p': contextShare * 100 }" :data-tone="nearly ? 'high' : undefined" /><span class="nk-num">{{ meter.context ? shareWords(contextShare, locale) : t('board.unknown') }}</span></button>
       </template>
       <ContextCard :session="session" :context="meter.context" @usage="emit('usage')" />
     </el-popover>
-    <el-popover trigger="click" placement="top" :width="344" popper-class="agency-pop" :persistent="false" :popper-options="KEEP_IN">
+    <el-popover v-model:visible="shown.speed.value" trigger="click" placement="top" :width="344" popper-class="agency-pop" :persistent="false" :popper-options="KEEP_IN">
       <template #reference>
         <button type="button" class="number" :aria-label="aloud.speed" data-testid="number-speed"><NekoIcon :icon="iconBolt" :size="16" /><span class="nk-num">{{ rate === null ? t('board.unknown') : rateWords(rate, locale) }}<small v-if="rate !== null">{{ t('board.perSecond') }}</small></span></button>
       </template>
       <SpeedCard :speed="meter.speed" @usage="emit('usage')" />
     </el-popover>
-    <el-popover trigger="click" placement="top-end" :width="344" popper-class="agency-pop" :persistent="false" :popper-options="KEEP_IN">
+    <el-popover v-model:visible="shown.allowance.value" trigger="click" placement="top-end" :width="344" popper-class="agency-pop" :persistent="false" :popper-options="KEEP_IN">
       <template #reference>
-        <button type="button" class="number" :aria-label="aloud.allowance" data-testid="number-allowance"><i class="nk-ring" :style="{ '--p': taskShare * 100 }" :data-tone="tone === 'plain' ? undefined : tone" /><span class="nk-num">{{ taskWords }}<small v-if="task">{{ t('board.thisTask') }}</small></span></button>
+        <button type="button" class="number" :aria-label="aloud.allowance" data-testid="number-allowance"><i class="nk-ring" :style="{ '--p': taskShare * 100 }" :data-tone="tone === 'plain' ? undefined : tone" /><span class="nk-num">{{ taskWords }}<small v-if="task">{{ t('board.ofTask') }}</small></span></button>
       </template>
       <AllowanceCard :allowance="meter.allowance" @usage="emit('usage')" />
     </el-popover>
@@ -23,7 +23,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
+import { useEventListener } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { iconBolt } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
@@ -40,6 +41,19 @@ const { t } = useWords()
 const { locale } = useI18n()
 /** A card stays a little away from the edges of the window. */
 const KEEP_IN = { modifiers: [{ name: 'preventOverflow', options: { padding: 12 } }] }
+
+type Card = 'context' | 'speed' | 'allowance'
+const opened = ref<Card | null>(null)
+/** One card at a time, by the mouse or by the keys. */
+const cardOf = (name: Card) => computed({ get: () => opened.value === name, set: (on) => { if (on) opened.value = name; else if (opened.value === name) opened.value = null } })
+const shown = { context: cardOf('context'), speed: cardOf('speed'), allowance: cardOf('allowance') }
+/** Escape puts it away, and does nothing else then: not what it means to a question that stands beside it. */
+useEventListener(window, 'keydown', (event) => {
+  if (event.key !== 'Escape' || !opened.value) return
+  event.stopPropagation()
+  if (document.activeElement?.closest('.agency-pop')) document.querySelector<HTMLElement>(`[data-testid="number-${opened.value}"]`)?.focus()
+  opened.value = null
+}, { capture: true })
 
 const contextShare = computed(() => (props.meter?.context ? Math.min(1, shareOf(props.meter.context.used, props.meter.context.window)) : 0))
 /** It is about to gather up what was said. */

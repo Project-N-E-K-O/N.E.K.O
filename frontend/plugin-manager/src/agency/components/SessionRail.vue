@@ -158,8 +158,10 @@ button.rail__head:hover { color: var(--nk-hover-ink); }
 .rail__more { height: 30px; margin-left: 52px; padding: 0 12px; border: 0; border-radius: var(--nk-r-row); background: none; cursor: pointer; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .rail__more:hover { color: var(--nk-hover-ink); }
 .rail__said { margin: 14px 12px; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
-.rail__foot { display: flex; flex: none; gap: 4px; padding: 8px 18px 14px; }
-.rail__link { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border: 0; border-radius: var(--nk-r-row); background: none; cursor: pointer; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .1em); }
+/* Three words side by side in every language: what room they leave is shared out between them. */
+.rail__foot { display: flex; flex: none; justify-content: space-between; padding: 8px 14px 14px; }
+.rail__link { display: inline-flex; align-items: center; gap: 5px; min-width: 0; height: 34px; padding: 0 6px; border: 0; border-radius: var(--nk-r-row); background: none; cursor: pointer; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: 0; white-space: nowrap; }
+.rail__link > span { overflow: hidden; text-overflow: ellipsis; }
 .rail__link:hover { background: color-mix(in srgb, var(--nk-card) 60%, transparent); color: var(--nk-hover-ink); }
 .rail__link[aria-current="page"] { background: color-mix(in srgb, var(--nk-card) 70%, transparent); color: var(--nk-ink); }
 .rail--strip .rail__brand { justify-content: center; padding: 0; }

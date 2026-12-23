@@ -13,7 +13,7 @@
       <div v-if="kind.requests" class="kcard__days">
         <p class="kcard__name">{{ t('board.usage.perDay') }}</p>
         <div class="bars" role="img" :aria-label="perDay.map((day) => `${day.name} ${amountWords(day.tokens, locale)}`).join('，')">
-          <span v-for="day in perDay" :key="day.day" class="bars__one" :title="`${day.name} · ${amountWords(day.tokens, locale)}`"><i :style="{ height: `${day.share * 100}%` }" /><b>{{ day.name }}</b></span>
+          <span v-for="day in perDay" :key="day.day" class="bars__one" :title="`${day.name} · ${amountWords(day.tokens, locale)}`"><i :style="{ height: `${day.share * 100}%` }" /><b>{{ day.tag }}</b></span>
         </div>
       </div>
     </div>
@@ -24,7 +24,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import DailyGauge from './DailyGauge.vue'
-import { dayWords } from './days'
+import { dayWords, weekdayWords } from './days'
 import { amountWords, requestWords, shareOf, shareWords } from './numbers'
 import type { DailyAllowance, UsageDay, UsageKind } from './types'
 import KindTag from '../components/KindTag.vue'
@@ -50,7 +50,8 @@ const wordsOf = (task: UsageKind['recent'][number]) => `${task.title} · ${t(`bo
 const perDay = computed(() => {
   const amounts = props.days.map((day) => ({ day: day.day, name: dayWords(day.day, props.days, locale.value, words), tokens: day.kinds[props.kind.kind]?.tokens ?? 0 }))
   const most = Math.max(1, ...amounts.map((day) => day.tokens))
-  return amounts.map((day) => ({ ...day, share: day.tokens / most }))
+  // Under a bar there is room for three characters: where “yesterday” is longer, the day of the week stands there as for the others.
+  return amounts.map((day) => ({ ...day, tag: day.name.length > 3 ? weekdayWords(day.day, locale.value) : day.name, share: day.tokens / most }))
 })
 const money = computed(() => (props.kind.cost ? new Intl.NumberFormat(locale.value, { style: 'currency', currency: props.kind.cost.currency }).format(props.kind.cost.amount) : ''))
 const facts = computed(() => [

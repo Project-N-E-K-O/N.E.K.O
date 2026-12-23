@@ -1,0 +1,75 @@
+/** What the agency shows of how far a familiar is and how much it uses, against the same stand-in for the host as `agency.e2e.ts`. */
+import { expect, test, type Page } from '@playwright/test'
+import { createMock } from '../../scripts/agency-mock.mjs'
+
+let mock: ReturnType<typeof createMock>
+let origin: string
+test.beforeEach(async () => {
+  mock = createMock({ scene: 'board' })
+  origin = `http://127.0.0.1:${await mock.listen(0)}`
+})
+test.afterEach(async () => { await mock.close() })
+async function open(page: Page, path: string, locale = 'zh-CN') {
+  await page.addInitScript((words) => { localStorage.setItem('locale', words); localStorage.setItem('neko-dark-mode', 'false') }, locale)
+  await page.goto(`${origin}/ui/agency${path}`)
+}
+const session = '/s/s-xiaodi'
+
+test('of the three cards over the small numbers one is open at a time, and Escape puts it away', async ({ page }) => {
+  await open(page, session)
+  await page.getByTestId('number-context').focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByTestId('context-card')).toBeVisible()
+  await page.getByTestId('number-speed').focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByTestId('speed-card')).toBeVisible()
+  await expect(page.getByTestId('context-card')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('speed-card')).toHaveCount(0)
+  await expect(page.getByTestId('number-speed')).toBeFocused()
+})
+
+test('a step of the plan leads to where in the conversation it was done', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page, session)
+  await page.getByTestId('board-task').locator('.bcard__head').click()
+  await page.locator('.tstep', { hasText: '加进总表' }).first().click()
+  const line = page.locator('.stream__inner [data-entry]:focus-within')
+  await expect(line).toBeInViewport()
+  await expect(line).toContainText('总表')
+})
+
+test('narrow, the overview lies over the conversation, but not over the input nor the numbers under it', async ({ page }) => {
+  await page.setViewportSize({ width: 1240, height: 900 })
+  await open(page, session)
+  await page.getByTestId('overview-toggle').click()
+  await expect(page.getByTestId('board-task')).toBeVisible()
+  for (const id of ['composer-send', 'number-allowance']) {
+    // Whatever lies on top of its middle belongs to it.
+    await expect.poll(() => page.getByTestId(id).evaluate((el) => {
+      const { x, y, width, height } = el.getBoundingClientRect()
+      return el.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+    }), id).toBe(true)
+  }
+})
+
+test('the usage page answers one question, and what is behind it is one step on and back', async ({ page }) => {
+  await open(page, session)
+  await page.getByTestId('agency-usage-entry').click()
+  await expect(page.getByTestId('usage-pill')).toBeVisible()
+  await page.getByTestId('usage-more').click()
+  await expect(page.locator('.kcard').first()).toBeVisible()
+  // By the name it goes by, never by the one the code has for it.
+  await expect(page.locator('.kcard[data-kind="codex"] h4')).toHaveText('Codex')
+  await page.goBack()
+  await expect(page.getByTestId('hour-grid')).toBeVisible()
+})
+
+for (const locale of ['ja', 'pt']) {
+  test(`${locale}: the three ways at the foot of the list stand side by side, whole`, async ({ page }) => {
+    await open(page, '/usage', locale)
+    await expect(page.getByTestId('usage-pill')).toBeVisible()
+    const labels = await page.locator('.rail__link > span').evaluateAll((all) => all.map((el) => ({ cut: el.scrollWidth > el.clientWidth + 1, lines: Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)) })))
+    expect(labels).toEqual(Array(3).fill({ cut: false, lines: 1 }))
+  })
+}

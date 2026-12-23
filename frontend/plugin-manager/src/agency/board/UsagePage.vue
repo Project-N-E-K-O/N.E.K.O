@@ -49,7 +49,7 @@ import KindCard from './KindCard.vue'
 import RequestBars from './RequestBars.vue'
 import RequestTable from './RequestTable.vue'
 import { getRequests, getUsage } from './client'
-import { againstBefore, brief, dayWords, partOf } from './days'
+import { againstBefore, brief, dayWords, heading, partOf } from './days'
 import { amountWords, shareWords, standingOf } from './numbers'
 import { clockOf, paceWords } from './pace'
 import type { UsageOverview, UsageRequest } from './types'
@@ -136,7 +136,7 @@ const her = computed(() => {
   const standing = daily && standingOf(daily, now.value)
   if (daily && standing?.state === 'gone') return { say: t('board.usage.her.gone', { time: clockOf(daily.resets_at, locale.value) }), to: null, star: null }
   if (!peak) return { say: t('board.usage.her.nothing'), to: null, star: null }
-  const when = t('board.usage.her.when', { day: dayWords(peak.day, days, locale.value, words, 'long'), part: t(`board.usage.parts.${partOf(peak.hour)}`) })
+  const when = heading(t('board.usage.her.when', { day: dayWords(peak.day, days, locale.value, words, 'long'), part: t(`board.usage.parts.${partOf(peak.hour)}`) }), locale.value)
   return peak.commission
     ? { say: t('board.usage.her.peak', { when, title: brief(peak.commission.title, locale.value) }), to: peak.commission.session_id, star: peak }
     : { say: t('board.usage.her.peakOnly', { when }), to: null, star: peak }
