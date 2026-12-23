@@ -340,7 +340,7 @@
 }
 
 /* 连击计数：挂在输入框外面的右上角（右下角对齐这个点）。评级字 + 连击数 + 「连击」，下面一条剩余时间。
-   评级越高颜色越热：晴窗 C/B 蓝、A/S 粉、SS 起金（都压深一档，浅底上才看得清）；星辉 C/B 金、A/S 粉、SS 起烧到发白。字带一圈描边，压在什么背景上都看得清。 */
+   评级越高颜色越热：晴窗 C/B 蓝、A/S 粉、SS 起玫红（日间不出现金色；都压深一档，浅底上才看得清）；星辉 C/B 金、A/S 粉、SS 起烧到发白。字带一圈描边，压在什么背景上都看得清。 */
 .neko-typing-fx--combo,
 .neko-typing-fx--aura {
   --combo-c: color-mix(in srgb, var(--fx-lit-a) 45%, #0a5f96);
@@ -367,7 +367,7 @@
 }
 
 .neko-typing-fx:is(.neko-typing-fx--combo, .neko-typing-fx--aura):is([data-tier="4"], [data-tier="5"]) {
-  --combo-c: #b87a10;
+  --combo-c: color-mix(in srgb, var(--fx-lit-b) 12%, #d42a5c);
 }
 
 [data-theme="dark"] .neko-typing-fx--combo,
@@ -490,7 +490,7 @@
 }
 
 [data-theme="dark"] .neko-typing-fx--crit {
-  --crit-c: #ffe6a8;
+  --crit-c: color-mix(in srgb, var(--fx-lit-a) 60%, #fff);
 }
 
 /* 射出来的那一点先亮一下 */
@@ -628,6 +628,29 @@
   65% { transform: scale(1.05); }
   100% { opacity: 1; transform: scale(1); filter: brightness(1); }
 }
+
+/* 晴窗没有回弹：落到位就停，不缩过头再弹回来 */
+@keyframes neko-typing-combo-pop-soft {
+  0% { transform: scale(1); }
+  30% { transform: translateY(-1.5px) scale(var(--fx-pop, 1.12)); }
+  100% { transform: scale(1); }
+}
+
+@keyframes neko-typing-combo-slam-soft {
+  0% { opacity: 0; transform: scale(1.9); }
+  45% { opacity: 1; filter: brightness(1.3); }
+  100% { opacity: 1; transform: scale(1); filter: brightness(1); }
+}
+
+@keyframes neko-typing-combo-crit-pop-soft {
+  0% { transform: scale(1); }
+  25% { transform: translateY(-2px) scale(1.45); filter: brightness(1.3); }
+  100% { transform: scale(1); filter: brightness(1); }
+}
+
+:root:not([data-theme="dark"]) .neko-typing-combo__count.is-hit { animation-name: neko-typing-combo-pop-soft; }
+:root:not([data-theme="dark"]) .neko-typing-combo__grade.is-up { animation-name: neko-typing-combo-slam-soft; }
+:root:not([data-theme="dark"]) .neko-typing-combo__count.is-crit { animation-name: neko-typing-combo-crit-pop-soft; }
 
 @keyframes neko-typing-combo-drop {
   to { opacity: 0; transform: translate(-100%, calc(-100% + 6px)); }

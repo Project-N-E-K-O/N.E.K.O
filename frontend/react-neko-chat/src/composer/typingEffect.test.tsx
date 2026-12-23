@@ -132,6 +132,8 @@ function setEnabled(enabled: boolean) {
 }
 
 afterEach(() => {
+  // 用例中途失败时，假计时器也不能带到下一个用例里。
+  vi.useRealTimers();
   delete (HTMLSpanElement.prototype as unknown as Record<string, unknown>).offsetLeft;
   vi.unstubAllGlobals();
   delete settings[TYPING_EFFECT_ENABLED_SETTING];
@@ -342,6 +344,7 @@ describe('starburst', () => {
     typeChar('b');
     typeChar('。');
     expect(count('burst')).toBe(1);
+    expect(count('streak')).toBe(1);
     expect(charge()).toBeNull();
   });
 
@@ -498,6 +501,8 @@ describe('starburst', () => {
     expect(isSentenceEndInsert(' ', 'He said "hi!"')).toBe(true);
     expect(isSentenceEndInsert(' ', 'Hello')).toBe(false);
     expect(isSentenceEndInsert('4', '3.1')).toBe(false);
+    // 句子后面多敲几个空格，不是又打完了一句。
+    expect(isSentenceEndInsert(' ', 'Hello. ')).toBe(false);
     expect(endsSentence('Hello.')).toBe(true);
     expect(endsSentence('好。」 ')).toBe(true);
     expect(endsSentence('3.14')).toBe(false);
@@ -507,6 +512,88 @@ describe('starburst', () => {
     expect(findSentenceStart('你好。今天也想聊天。', 10)).toBe(3);
     expect(findSentenceStart('hello world!', 12)).toBe(0);
     expect(findSentenceStart('第一行\n第二行', 7)).toBe(4);
+    // 数字、缩写里的点不是上一句的句末。
+    expect(findSentenceStart('价格 3.14 元.', 10)).toBe(0);
+    expect(findSentenceStart('Hi. It is 3.14.', 15)).toBe(3);
+    expect(findSentenceStart('他说"好." 然后走了。', 12)).toBe(5);
+  });
+
+  it('copes with a huge run of blanks without stalling', () => {
+    const blanks = `${' '.repeat(60000)}x`;
+    const startedAt = performance.now();
+    expect(endsSentence(blanks)).toBe(false);
+    expect(isSentenceEndInsert(' ', blanks)).toBe(false);
+    expect(performance.now() - startedAt).toBeLessThan(200);
+  });
+
+  it('does not burst again for the extra spaces after a sentence', () => {
+    useFakeTimers();
+    const { typeChar } = setup();
+    for (const ch of 'Hi.   ') typeChar(ch);
+    expect(count('burst')).toBe(1);
+  });
+
+  it('settles quietly after a delete even when the layer had no room for the star', () => {
+    useFakeTimers();
+    const { typeChar, deleteChar } = setup();
+    fillLayer();
+    typeChar('a');
+    typeChar('b');
+    expect(charge()).toBeNull();
+    deleteChar();
+    document.querySelectorAll(`.${TYPING_EFFECT_ITEM_CLASS}`).forEach((node) => node.remove());
+    vi.advanceTimersByTime(STARBURST_IDLE_MS + 10);
+    expect(count('burst')).toBe(0);
+  });
+
+  it('stops the pause timer the moment a composition starts, not a frame later', () => {
+    useFakeTimers();
+    const { input, typeChar } = setup();
+    typeChar('a');
+    vi.advanceTimersByTime(STARBURST_IDLE_MS - 5);
+    input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+    vi.advanceTimersByTime(20);
+    expect(count('burst')).toBe(0);
+  });
+
+  it('puts the held star away when its line is scrolled out of view', () => {
+    useFakeTimers();
+    const { input, typeChar } = setup();
+    typeChar('a');
+    expect(charge()).not.toBeNull();
+    Object.defineProperty(input, 'scrollTop', { configurable: true, value: 200 });
+    fire(input, new Event('scroll'));
+    expect(charge()).toBeNull();
+    expect(leaving()).toBe(1);
+  });
+
+  it('puts everything away when reduced motion is switched on while a star is held', () => {
+    useFakeTimers();
+    const listeners = new Set<() => void>();
+    const query = {
+      matches: false,
+      addEventListener: (_type: string, listener: () => void) => listeners.add(listener),
+      removeEventListener: (_type: string, listener: () => void) => listeners.delete(listener),
+    };
+    vi.stubGlobal('matchMedia', () => query);
+    const { typeChar, unmount } = setup();
+    typeChar('a');
+    query.matches = true;
+    listeners.forEach((listener) => listener());
+    expect(charge()).toBeNull();
+    vi.advanceTimersByTime(STARBURST_IDLE_MS + 10);
+    expect(count('burst')).toBe(0);
+    unmount();
+    expect(listeners.size).toBe(0);
+  });
+
+  it('does not burst after the setting was turned off without an event', () => {
+    useFakeTimers();
+    const { typeChar } = setup();
+    typeChar('a');
+    setSetting(TYPING_EFFECT_ENABLED_SETTING, false);
+    vi.advanceTimersByTime(STARBURST_IDLE_MS + 10);
+    expect(count('burst')).toBe(0);
   });
 });
 
@@ -612,6 +699,16 @@ describe('glow line trail', () => {
     flushFrames();
     expect(count('trail')).toBe(1);
     expect(px(liveTrails()[0], '--fx-w')).toBeCloseTo(width + 3 * CHAR_PX, 0);
+  });
+
+  it('fades the trail when its line is scrolled away, but not when the line stays put', () => {
+    const { input, typeText } = setup();
+    typeText('ab');
+    fire(input, new Event('scroll'));
+    expect(liveTrails()).toHaveLength(1);
+    Object.defineProperty(input, 'scrollTop', { configurable: true, value: 200 });
+    fire(input, new Event('scroll'));
+    expect(liveTrails()).toHaveLength(0);
   });
 
   it('keeps the trail while an IME composition is open, then continues it', () => {
@@ -725,6 +822,69 @@ describe('combo', () => {
     // 左右不动：看着的字不乱晃。
     frames.forEach((frame) => expect(Math.abs(parseFloat(frame.translate))).toBe(0));
     expect(parseFloat(frames[1].translate.split(' ')[1])).toBeGreaterThan(0);
+    // 晴窗没有回弹：不会过头到原位上面去。
+    frames.forEach((frame) => expect(parseFloat(frame.translate.split(' ')[1])).toBeGreaterThanOrEqual(0));
+    // 还没弹完又按一下：从它现在的位置接着沉。
+    input.style.setProperty('translate', '0px 6px');
+    const real = window.getComputedStyle;
+    vi.stubGlobal('getComputedStyle', (element: Element) => {
+      const style = real(element);
+      return element === input ? new Proxy(style, {
+        get: (target, key) => (key === 'translate' ? '0px 6px' : Reflect.get(target, key)),
+      }) : style;
+    });
+    typeText('c');
+    expect((animate.mock.calls[2][0] as Array<{ translate: string }>)[0].translate).toBe('0px 6px');
+  });
+
+  it('counts characters, not UTF-16 units, so two rare characters are not a crit', () => {
+    useFakeTimers();
+    const { ime } = setup();
+    ime(2, '𠮷𠮷');
+    expect(count('crit')).toBe(0);
+    ime(2, '𠮷𠮷');
+    expect(shown()).toBe('4');
+  });
+
+  it('still crits when a key lands in the same frame as the IME commit', () => {
+    useFakeTimers();
+    const { input } = setup();
+    input.value = '今天天气，';
+    input.selectionStart = input.selectionEnd = input.value.length;
+    input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '今天天气' }));
+    input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: '，' }));
+    flushFrames();
+    vi.advanceTimersByTime(400);
+    expect(count('crit')).toBe(1);
+    expect(shown()).toBe('9');
+  });
+
+  it('settles a combo sent in its very last moment instead of breaking it', () => {
+    useFakeTimers();
+    const { input, typeText } = setup();
+    typeText('abcd');
+    vi.advanceTimersByTime(COMBO_TIMEOUT_MS - 5);
+    input.value = '';
+    notifyTypingEffectSend(input.closest('section'));
+    vi.advanceTimersByTime(20);
+    flushFrames();
+    expect(document.querySelector(`.${TYPING_EFFECT_ITEM_CLASS}--broken`)).toBeNull();
+    expect(document.querySelector(`.${TYPING_EFFECT_ITEM_CLASS}--sent`)).not.toBeNull();
+  });
+
+  it('does not count keys typed for the previous style', () => {
+    useFakeTimers();
+    const { input, typeText } = setup();
+    setSetting(TYPING_EFFECT_STYLE_SETTING, 'glow-line');
+    window.dispatchEvent(new CustomEvent(TYPING_EFFECT_CHANGED_EVENT));
+    input.value = 'abc';
+    input.selectionStart = input.selectionEnd = 3;
+    input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste', data: 'abc' }));
+    setSetting(TYPING_EFFECT_STYLE_SETTING, 'combo');
+    window.dispatchEvent(new CustomEvent(TYPING_EFFECT_CHANGED_EVENT));
+    flushFrames();
+    typeText('d');
+    expect(counter()).toBeNull();
   });
 
   it('creates crit chips only in the dark theme, the one that draws them', () => {
@@ -804,8 +964,15 @@ describe('combo', () => {
     if (shell) shell.className = '';
     input.parentElement?.insertBefore(frame, input);
     frame.appendChild(input);
+    const observed: Element[] = [];
+    vi.stubGlobal('ResizeObserver', class {
+      observe(element: Element) { observed.push(element); }
+      disconnect() {}
+    });
     typeText('a'.repeat(COMBO_GRADES[0].min));
     expect(document.querySelector<HTMLElement>(`.${TYPING_EFFECT_ITEM_CLASS}--aura`)?.style.getPropertyValue('--fx-r')).toBe('27px');
+    // 外框慢慢长高时输入框自己不再变：两个都要盯着。
+    expect(observed).toEqual([input, frame]);
   });
 
   it('climbs through the grades and slams on each grade up', () => {
@@ -1214,6 +1381,49 @@ describe('paw prints', () => {
     expect(second.classList.contains(TYPING_EFFECT_LEAVING_CLASS)).toBe(true);
   });
 
+  it('lifts the paws under words that were replaced or pushed along by an insert before them', () => {
+    useFakeTimers();
+    const { input, typeChar } = setupStyle('paw');
+    ['a', 'b', ' '].forEach((ch) => typeChar(ch));
+    vi.advanceTimersByTime(PAW_MIN_GAP_MS);
+    ['c', 'd', ' '].forEach((ch) => typeChar(ch));
+    const [first, second] = items('paw');
+    // 选中后一个词直接打字换掉。
+    input.value = 'ab x';
+    input.selectionStart = input.selectionEnd = 4;
+    typeInto(input, 'insertText', 'x');
+    expect(first.classList.contains(TYPING_EFFECT_LEAVING_CLASS)).toBe(false);
+    expect(second.classList.contains(TYPING_EFFECT_LEAVING_CLASS)).toBe(true);
+    // 在最前面插字：后面的词都被挤走了。
+    input.value = 'XYZab x';
+    input.selectionStart = input.selectionEnd = 3;
+    typeInto(input, 'insertFromPaste', 'XYZ');
+    expect(first.classList.contains(TYPING_EFFECT_LEAVING_CLASS)).toBe(true);
+  });
+
+  it('drops no pause paw on the blank line when a letter and a line break share a frame', () => {
+    useFakeTimers();
+    const { input } = setupStyle('paw');
+    input.value = 'a';
+    input.selectionStart = input.selectionEnd = 1;
+    input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: 'a' }));
+    input.value = 'a\n';
+    input.selectionStart = input.selectionEnd = 2;
+    input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertLineBreak', data: null }));
+    flushFrames();
+    vi.advanceTimersByTime(PAW_PAUSE_MS + 10);
+    expect(count('paw')).toBe(0);
+  });
+
+  it('drops no pause paw after the setting was turned off without an event', () => {
+    useFakeTimers();
+    const { typeChar } = setupStyle('paw');
+    typeChar('a');
+    setSetting(TYPING_EFFECT_ENABLED_SETTING, false);
+    vi.advanceTimersByTime(PAW_PAUSE_MS + 10);
+    expect(count('paw')).toBe(0);
+  });
+
   it('lifts every paw once the message is sent', () => {
     useFakeTimers();
     const { input, typeChar } = setupStyle('paw');
@@ -1533,10 +1743,11 @@ describe('keeping clear of the text', () => {
 
 describe('word ends in every language', () => {
   it('ends a word on spaces and the punctuation of all eight languages', () => {
-    [' ', '　', ',', '.', '!', '?', '，', '。', '！', '？', '、', '」', '》', '”', '’', '»', ')', ']'].forEach((mark) => {
+    [' ', '　', ',', '.', '!', '?', '，', '。', '！', '？', '、', '」', '》', '”', '»', ')', ']'].forEach((mark) => {
       expect(isWordEndInsert(mark, false)).toBe(true);
     });
-    ['a', '7', 'é', 'ж', '«', '¿', '¡'].forEach((ch) => expect(isWordEndInsert(ch, false)).toBe(false));
+    // ’ 是智能标点换上去的撇号：don’t 还没打完。
+    ['a', '7', 'é', 'ж', '«', '¿', '¡', '’'].forEach((ch) => expect(isWordEndInsert(ch, false)).toBe(false));
   });
 
   it('counts Chinese and Japanese commits as words, but not a Korean syllable or a dead-key letter', () => {
@@ -1549,6 +1760,9 @@ describe('word ends in every language', () => {
     expect(isWordEndInsert('안', true)).toBe(false);
     expect(isWordEndInsert('é', true)).toBe(false);
     expect(isWordEndInsert('ã', true)).toBe(false);
+    // 拆成两个码点的 é、死键配不上时一起上屏的 's：也还在词中间。
+    expect(isWordEndInsert('e\u0301', true)).toBe(false);
+    expect(isWordEndInsert("'s", true)).toBe(false);
     // 输入法里直接回车上屏的一串字母：算一个词。
     expect(isWordEndInsert('hello', true)).toBe(true);
   });

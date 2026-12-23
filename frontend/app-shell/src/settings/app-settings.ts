@@ -1975,7 +1975,8 @@ export function init(): void {
         });
     }
 
-    // Preserve existing scheduling behavior except for preferences that have nothing to do with it.
+    // Preserve existing scheduling behavior except for the keys in _NON_SCHEDULING_SHARED_KEYS (prompt-only and
+    // purely visual preferences). A new shared key that never affects scheduling must be added to that list too.
     function hasSharedSchedulingChanges(settings: Snapshot) {
         return !!settings && _SHARED_SETTINGS_KEYS.some((key) =>
             _NON_SCHEDULING_SHARED_KEYS.indexOf(key) === -1

@@ -66,8 +66,10 @@ ALLOWED_CONVERSATION_SETTINGS = frozenset({
     "chatTypingEffectStyle",
 })
 
-# A complete archive from before work companions has neither optional key.
-REQUIRED_CONVERSATION_RESTORE_KEYS = ALLOWED_CONVERSATION_SETTINGS.difference(WORK_COMPANION_KEYS.values())
+# Keys added after archives were already in the wild. A complete archive from before them has
+# none, and must still count as complete (missing ones just fall back to their defaults).
+_OPTIONAL_RESTORE_KEYS = frozenset({*WORK_COMPANION_KEYS.values(), "chatTypingEffectEnabled", "chatTypingEffectStyle"})
+REQUIRED_CONVERSATION_RESTORE_KEYS = ALLOWED_CONVERSATION_SETTINGS - _OPTIONAL_RESTORE_KEYS
 
 # Accepted values for ``chatTypingEffectStyle``; the first frontend default is "glow-line".
 # Must match TYPING_EFFECT_STYLES in frontend/react-neko-chat/src/composer/typingEffect.ts.

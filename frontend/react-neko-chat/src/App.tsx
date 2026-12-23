@@ -1397,7 +1397,8 @@ function CompactChatApp(props: CompactChatAppProps) {
         }
         hostResult = onComposerSubmit?.({ text, submitMethod });
       }
-      notifyTypingEffectSend(appShellRef.current);
+      // 宿主当场说没发出去（串门还在等对方答应等），文字会放回输入框：不算发送。
+      if (hostResult !== false) notifyTypingEffectSend(appShellRef.current);
       if (theaterActive) {
         setTheaterDraft('');
       } else if (catLocalTextOnly) {

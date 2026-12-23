@@ -75,7 +75,7 @@ export type FullChatSurfaceProps = Omit<ChatWindowSchemaProps, FullChatSurfaceOm
   onComposerImportImage?: () => void;
   onComposerScreenshot?: () => void;
   onComposerRemoveAttachment?: (attachmentId: ComposerAttachment['id']) => void;
-  onComposerSubmit?: (payload: ComposerSubmitPayload) => void;
+  onComposerSubmit?: (payload: ComposerSubmitPayload) => unknown;
   onAvatarInteraction?: (payload: AvatarInteractionPayload) => void;
   onAvatarToolStateChange?: (payload: AvatarToolStatePayload) => void;
   onJukeboxClick?: () => void;
@@ -512,8 +512,9 @@ export default function FullChatSurface({
     }
     submittingRef.current = true;
     try {
-      onComposerSubmit?.({ text, submitMethod });
-      notifyTypingEffectSend(appShellRef.current);
+      const hostResult = onComposerSubmit?.({ text, submitMethod });
+      // 宿主当场说没发出去（串门还在等对方答应等），文字会放回输入框：不算发送。
+      if (hostResult !== false) notifyTypingEffectSend(appShellRef.current);
       if (catLocalTextOnly) {
         setCatDraft('');
       } else {

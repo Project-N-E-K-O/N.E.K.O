@@ -2070,7 +2070,8 @@
         card.appendChild(switchRow({
             key: 'chatTypingEffectEnabled',
             titleKey: 'avatarMenu.settings.appearance.typingEffect', title: '打字特效',
-            hintKey: 'avatarMenu.settings.appearance.typingEffectHint', hint: '打字时，输入框会跟着冒出小特效'
+            // 同一张卡里别的行都没有说明，这一句放在鼠标提示里
+            tipKey: 'avatarMenu.settings.appearance.typingEffectHint', tip: '打字时，输入框会跟着冒出小特效'
         }));
         if (TYPING_EFFECT_STYLES.length < 2 || !savailable('chatTypingEffectStyle')) return;
         card.appendChild(trackRow({
