@@ -38,12 +38,17 @@ function changeStickerField(current: string, value: string) {
   return value === current ? undefined : { original: current, value };
 }
 
-function resolveStickerDraft(field: 'label' | 'description', current: string, draft?: StickerFieldDraft) {
-  if (!draft || draft.original === current) return draft;
-  if (matchesStickerField(field, draft.value, draft.original) || matchesStickerField(field, draft.value, current)) {
-    return undefined;
-  }
-  return draft;
+function resolveStickerDraft(
+  field: 'label' | 'description', current: string, draft: StickerFieldDraft | undefined, maxChars: number,
+) {
+  if (!draft) return undefined;
+  const value = field === 'label'
+    ? clampStickerLabel(draft.value, maxChars)
+    : clampStickerDescription(trimStickerText(draft.value), maxChars);
+  const unchanged = matchesStickerField(field, value, draft.original) || matchesStickerField(field, value, current);
+  // Preserve raw input while typing, but drop no-op edits as soon as the catalog changes.
+  if (unchanged && draft.original !== current) return undefined;
+  return { ...draft, patchValue: unchanged ? undefined : value };
 }
 
 export type CompactStickerPopoverContentProps = {
@@ -186,11 +191,23 @@ export function CompactStickerPopoverContent({
   const [manageError, setManageError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
+  const maxLabelChars = limits.maxLabelChars || STICKER_LABEL_MAX_CHARS;
+  const maxDescChars = limits.maxDescriptionChars || STICKER_DESCRIPTION_MAX_CHARS;
   const editingItem = editingId ? items.find(item => item.id === editingId) : undefined;
-  const editLabel = editingItem && resolveStickerDraft('label', editingItem.label, editLabelDraft);
-  const editDescription = editingItem && resolveStickerDraft('description', editingItem.description, editDescriptionDraft);
+  const editLabel = editingItem && resolveStickerDraft('label', editingItem.label, editLabelDraft, maxLabelChars);
+  const editDescription = editingItem && resolveStickerDraft(
+    'description', editingItem.description, editDescriptionDraft, maxDescChars,
+  );
   const editConflict = (editLabel && editLabel.original !== editingItem?.label)
     || (editDescription && editDescription.original !== editingItem?.description);
+
+  // Once synced, a draft must not reappear on a later refresh of the same field.
+  const clearLabel = !!editingItem && !!editLabelDraft && !editLabel;
+  const clearDescription = !!editingItem && !!editDescriptionDraft && !editDescription;
+  useEffect(() => {
+    if (clearLabel) setEditLabelDraft(undefined);
+    if (clearDescription) setEditDescriptionDraft(undefined);
+  }, [clearLabel, clearDescription]);
 
   useEffect(() => {
     if (!selectedFile) {
@@ -349,21 +366,14 @@ export function CompactStickerPopoverContent({
     setEditError(null);
     setManageError(null);
     const patch: { label?: string; description?: string } = {};
-    if (editLabel && !matchesStickerField('label', editLabel.value, item.label)) {
-      const cleanLabel = clampStickerLabel(editLabel.value, limits.maxLabelChars || STICKER_LABEL_MAX_CHARS);
-      if (!normalizeStickerField('label', cleanLabel)) {
+    if (editLabel?.patchValue !== undefined) {
+      if (!normalizeStickerField('label', editLabel.patchValue)) {
         setEditError(formatStickerErrorMessage('label_empty'));
         return;
       }
-      patch.label = cleanLabel;
+      patch.label = editLabel.patchValue;
     }
-    if (editDescription) {
-      const cleanDesc = clampStickerDescription(
-        trimStickerText(editDescription.value),
-        limits.maxDescriptionChars || STICKER_DESCRIPTION_MAX_CHARS,
-      );
-      if (!matchesStickerField('description', cleanDesc, item.description)) patch.description = cleanDesc;
-    }
+    if (editDescription?.patchValue !== undefined) patch.description = editDescription.patchValue;
     try {
       if (Object.keys(patch).length) await onEditSticker(item.id, patch);
       setEditingId(null);
@@ -420,8 +430,6 @@ export function CompactStickerPopoverContent({
   // ── 视图 2：原地添加 ──
   if (view === 'add') {
     const atLimit = customCount >= limits.maxStickers;
-    const maxLabelChars = limits.maxLabelChars || STICKER_LABEL_MAX_CHARS;
-    const maxDescChars = limits.maxDescriptionChars || STICKER_DESCRIPTION_MAX_CHARS;
     return (
       <div
         className="compact-sticker-view compact-sticker-view--add"
@@ -585,8 +593,6 @@ export function CompactStickerPopoverContent({
 
   // ── 视图 3：原地管理 ──
   if (view === 'manage') {
-    const maxLabelChars = limits.maxLabelChars || STICKER_LABEL_MAX_CHARS;
-    const maxDescChars = limits.maxDescriptionChars || STICKER_DESCRIPTION_MAX_CHARS;
     return (
       <div className="compact-sticker-view compact-sticker-view--manage" data-sticker-popover-view="manage">
         {manageError ? (

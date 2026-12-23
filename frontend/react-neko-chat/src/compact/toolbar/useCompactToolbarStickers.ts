@@ -91,7 +91,8 @@ export function useCompactToolbarStickers({
   const [visionAvailable, setVisionAvailable] = useState(false);
   const [limits, setLimits] = useState<UserStickerLimits>(DEFAULT_STICKER_LIMITS);
   const [loading, setLoading] = useState(false);
-  const [loaded, setLoaded] = useState(false);
+  const [catalogRevision, setCatalogRevision] = useState(0);
+  const loaded = catalogRevision > 0;
   const [mutating, setMutating] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<CompactStickerNotice | null>(null);
@@ -119,6 +120,7 @@ export function useCompactToolbarStickers({
   const catalogRecoveryRef = useRef<{ done: Promise<void>; finish: () => void } | null>(null);
   const staleCatalogRef = useRef<StickerApiError | null>(null);
   const hasCompleteCatalogRef = useRef(false);
+  const latestCatalogRevisionRef = useRef(0);
 
   const showNotice = useCallback((tone: CompactStickerNotice['tone'], text: string, editStickerId?: string) => {
     noticeSeqRef.current += 1;
@@ -142,7 +144,8 @@ export function useCompactToolbarStickers({
     setHiddenBuiltins(catalog.hiddenBuiltins);
     setVisionAvailable(catalog.visionAvailable);
     setLimits(catalog.limits);
-    setLoaded(true);
+    latestCatalogRevisionRef.current += 1;
+    setCatalogRevision(latestCatalogRevisionRef.current);
     setLoadError(null);
   }, []);
 
@@ -420,12 +423,12 @@ export function useCompactToolbarStickers({
   }, [enabled, refresh]);
 
   const runCatalogUpdate = useCallback(async <T,>(update: (beforeSend: () => void) => Promise<T>): Promise<T> => {
-    // A newer GET can finish while the token is loading, clearing the stale flag
-    // without making an already constructed PATCH or PUT current.
+    // A silent GET already in flight when Save was clicked can replace the
+    // rendered catalog without replacing its controller while the token loads.
     const read = catalogAbortRef.current;
     const ensureCurrent = () => {
       if (staleCatalogRef.current) throw staleCatalogRef.current;
-      if (read !== catalogAbortRef.current || read?.signal.aborted) {
+      if (catalogRevision !== latestCatalogRevisionRef.current || read !== catalogAbortRef.current || read?.signal.aborted) {
         throw new StickerApiError('catalog_stale', formatStickerErrorMessage(), 0);
       }
     };
@@ -446,7 +449,7 @@ export function useCompactToolbarStickers({
     } finally {
       setMutating(false);
     }
-  }, [recoverCatalog]);
+  }, [catalogRevision, recoverCatalog]);
 
   const editSticker = useCallback(async (
     stickerId: string,

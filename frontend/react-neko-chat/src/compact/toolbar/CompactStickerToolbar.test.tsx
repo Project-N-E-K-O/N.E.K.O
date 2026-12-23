@@ -372,25 +372,30 @@ describe('sticker catalog recovery', () => {
     ['visibility', 'failed'],
     ['order', 'complete'],
     ['edit', 'complete'],
-  ])('cancels a queued %s write if a cross-window refresh is %s before token resolution', async (action, phase) => {
+    ['edit', 'silent'],
+    ['visibility', 'silent'],
+  ])('cancels a queued %s write when a refresh finishes before the token (%s)', async (action, phase) => {
     const { result, fetchMock, catalog } = await setupRecovery('loaded');
     let release!: () => void;
     const headers = new Promise<Record<string, string>>(resolve => {
       release = () => resolve({ 'X-CSRF-Token': 'current' });
     });
     window.nekoLocalMutationSecurity = { getMutationHeaders: () => headers, refreshToken: vi.fn() };
-    const current = { ...catalog, hiddenBuiltins: ['other'] };
+    const current = { ...catalog, items: [SAMPLE_ITEMS[0], { ...SAMPLE_ITEMS[1], label: 'new' }], hiddenBuiltins: ['other'] };
     if (phase === 'failed') fetchMock.mockRejectedValueOnce(new TypeError('offline'));
     fetchMock.mockImplementation(async () => Response.json(current));
     let queued!: Promise<unknown>;
-    act(() => {
+    await act(async () => {
+      // On reopen, the GET can already be in flight when the user clicks Save.
+      const refresh = phase === 'silent' ? result.current.refresh({ silent: true }) : undefined;
       const request = action === 'edit' ? result.current.editSticker(SAMPLE_ITEMS[1].id, { label: 'cat' })
         : action === 'order' ? result.current.moveSticker(SAMPLE_ITEMS[0].id, 1)
           : result.current.toggleBuiltinHidden(SAMPLE_ITEMS[0].id);
       queued = request.catch(error => error);
+      if (refresh) await refresh;
+      else window.dispatchEvent(new Event('neko:stickers-updated'));
     });
-    await act(async () => { window.dispatchEvent(new Event('neko:stickers-updated')); });
-    if (phase === 'complete') expect(result.current.hiddenBuiltins).toEqual(['other']);
+    if (phase !== 'failed') expect(result.current.items[1].label).toBe('new');
     await act(async () => {
       release();
       expect(await queued).toMatchObject({ code: 'catalog_stale' });
@@ -713,8 +718,10 @@ describe('CompactStickerPopoverContent views', () => {
     ['label', '「a b」', 'a b'],
     ['label', '(a b)', 'a b'],
     ['label', '(a ', '(a'],
+    ['label', '\ufeffa', 'a'],
     ['description', 'a  b', 'a b'],
     ['description', 'a\u00a0\tb', 'a b'],
+    ['description', '\ufeffa', 'a'],
   ] as const)('ignores a formatting-only %s draft %s before and after a refresh', (field, value, original) => {
     const props = addStickerProps();
     const item = { ...SAMPLE_ITEMS[1], [field]: original };
@@ -755,6 +762,23 @@ describe('CompactStickerPopoverContent views', () => {
     if (latest !== original) expect(screen.getByRole('alert').textContent).toContain(latest);
     await act(async () => { fireEvent.click(container.querySelector('[data-sticker-manage-action="save-edit"]')!); });
     expect(props.onEditSticker).toHaveBeenCalledWith(item.id, { label: 'a' });
+  });
+
+  it.each(['label', 'description'] as const)('retires a %s draft once the catalog catches up', async field => {
+    const props = addStickerProps();
+    const item = SAMPLE_ITEMS[1];
+    const other = field === 'label' ? 'description' : 'label';
+    const editor = (value: string) => <CompactStickerPopoverContent {...props}
+      view="manage" initialEditId={item.id} items={[{ ...item, [field]: value }]} />;
+    const { container, rerender } = render(editor(item[field]));
+    fireEvent.change(screen.getByDisplayValue(item[field]), { target: { value: 'mine' } });
+    rerender(editor('mine'));
+    rerender(editor('new'));
+    expect(screen.getByDisplayValue('new')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.change(screen.getByDisplayValue(item[other]), { target: { value: 'edit' } });
+    await act(async () => { fireEvent.click(container.querySelector('[data-sticker-manage-action="save-edit"]')!); });
+    expect(props.onEditSticker).toHaveBeenCalledWith(item.id, { [other]: 'edit' });
   });
 
   it.each(['label', 'description'] as const)('keeps an explicitly retyped original %s after a refresh', async field => {
