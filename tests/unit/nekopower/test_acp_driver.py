@@ -2045,19 +2045,10 @@ async def test_a_note_that_does_not_get_written_keeps_no_session_from_ending(tmp
     assert [event["type"] for event in driver.events.events[position:]].count("ended") == 1
 
 
-@pytest.mark.parametrize("closed", ["", "before", "after"])
-async def test_a_session_is_not_opened_again_before_the_end_of_the_one_whose_process_went_is_told(
-    tmp_path: Path, agent, monkeypatch, closed: str,
-) -> None:
-    """The host would take that end for the new one's. Closed ``before`` or ``after`` it went, it is that end the host hears."""
+def _next_note_held(monkeypatch) -> tuple[threading.Event, threading.Event]:
+    """The next note is not written before the second event is set; the first tells that it is to be."""
     from nekopower.acp import driver as acp_driver
 
-    slow = {"FAKE_ACP_CLOSE_SECONDS": "30"} if closed == "before" else {}
-    driver, spec, _call_of_it = await _with_a_late_result(tmp_path, agent, monkeypatch, 60, **slow)
-    await driver.run("s1", "hello")
-    session = driver.runtime._sessions["s1"]
-    session.stopped_upto = session.turn
-    driver.runtime._on_late_result("s1", "note_lesson", "kept", session.turn)
     write, held, go_on = acp_driver._write_note, threading.Event(), threading.Event()
 
     def slow_once(*args: Any) -> None:
@@ -2067,6 +2058,54 @@ async def test_a_session_is_not_opened_again_before_the_end_of_the_one_whose_pro
         write(*args)
 
     monkeypatch.setattr(acp_driver, "_write_note", slow_once)
+    return held, go_on
+
+
+async def test_shutting_down_waits_for_the_close_of_a_session_whose_process_went_meanwhile(tmp_path: Path, agent, monkeypatch) -> None:
+    """It is in no process any more, and what it is owed is still being noted."""
+    driver, spec, _call_of_it = await _with_a_late_result(tmp_path, agent, monkeypatch, 60, FAKE_ACP_CLOSE_SECONDS="30")
+    await driver.run("s1", "hello")
+    session = driver.runtime._sessions["s1"]
+    session.stopped_upto = session.turn
+    driver.runtime._on_late_result("s1", "note_lesson", "kept", session.turn)
+    held, go_on = _next_note_held(monkeypatch)
+    position = len(driver.events.events)
+    try:
+        await driver.runtime.close("s1")
+        await asyncio.sleep(0.2)
+        assert not held.is_set()
+        session.process.connection.kill()
+        assert await asyncio.to_thread(held.wait, 10)
+        over = asyncio.ensure_future(driver.runtime.shutdown())
+        await asyncio.wait({over}, timeout=0.5)
+        assert not over.done()
+    finally:
+        go_on.set()
+    await asyncio.wait_for(over, 20)
+    assert [(event["type"], event.get("reason")) for event in driver.events.events[position:]] == [("ended", "closed")]
+    assert _noted(spec)["late"]
+
+
+def test_no_tool_an_outside_agent_is_offered_writes_its_text_to_a_file() -> None:
+    """What comes of one late is sent as it is, maybe to a session taken up since: the file would be the old one's, and gone."""
+    from nekopower.acp.driver import OFFERED_TOOLS
+    from nekopower.runtime.execution import EXECUTION_TOOLS
+
+    assert not OFFERED_TOOLS & EXECUTION_TOOLS
+
+
+@pytest.mark.parametrize("closed", ["", "before", "after"])
+async def test_a_session_is_not_opened_again_before_the_end_of_the_one_whose_process_went_is_told(
+    tmp_path: Path, agent, monkeypatch, closed: str,
+) -> None:
+    """The host would take that end for the new one's. Closed ``before`` or ``after`` it went, it is that end the host hears."""
+    slow = {"FAKE_ACP_CLOSE_SECONDS": "30"} if closed == "before" else {}
+    driver, spec, _call_of_it = await _with_a_late_result(tmp_path, agent, monkeypatch, 60, **slow)
+    await driver.run("s1", "hello")
+    session = driver.runtime._sessions["s1"]
+    session.stopped_upto = session.turn
+    driver.runtime._on_late_result("s1", "note_lesson", "kept", session.turn)
+    held, go_on = _next_note_held(monkeypatch)
     position = len(driver.events.events)
     try:
         if closed == "before":

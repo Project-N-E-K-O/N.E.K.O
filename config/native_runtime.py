@@ -328,7 +328,7 @@ _ANY_SECRET_ENV_TOKENS: tuple[str, ...] = (*INTERNAL_SENSITIVE_ENV_TOKENS, "PAT"
 _ANY_SECRET_ENV_NAMES: tuple[str, ...] = ("DATABASE_URL", "REDIS_URL", "MONGODB_URI", "MONGO_URL")
 # An address with a password in it, whatever the variable is called. (Of its scheme the last
 # letter alone: a long value would be looked through again from every letter of it.)
-_ADDRESS_WITH_PASSWORD = re.compile(r"[A-Za-z0-9+.-]://[^\s/?#@:]*:[^\s/?#@]+@")
+_ADDRESS_WITH_PASSWORD = re.compile(r"[A-Za-z0-9+.-]://[^\s/?#:]*:[^\s/?#@]+@")
 
 
 def env_without_secrets(environ: Mapping[str, str]) -> dict[str, str]:

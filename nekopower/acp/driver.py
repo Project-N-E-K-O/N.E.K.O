@@ -2477,6 +2477,9 @@ class AcpRuntime:
             leaving = [*self._retiring, *self._closing_quietly]
             if leaving:
                 await asyncio.gather(*leaving, return_exceptions=True)
+            if self._ending:
+                # Closed as its process went: in none any more, and what it is owed is still being noted.
+                await asyncio.wait(list(self._ending.values()))
             for session in list(self._sessions.values()):
                 # One whose process never came up, or was gone before it was closed.
                 await asyncio.shield(self._close_session(session))
