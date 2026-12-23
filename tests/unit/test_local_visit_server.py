@@ -1,0 +1,648 @@
+# -*- coding: utf-8 -*-
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Smoke/contract tests for ``scripts/local_visit_server.py`` (dev Servers stand-in).
+
+The responses are fed through the production client parsers and the production
+ticket verifier, so a shape drift in the script fails here instead of only when
+two real N.E.K.O instances try to visit each other.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import importlib.util
+import json
+import re
+import sys
+import time
+import uuid
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+import config.visit_settings as visit_settings
+from main_logic.visit.identity import (
+    JtiWindow,
+    PubkeySet,
+    parse_pubkeys_response,
+    peek_ticket_claims,
+    verify_identity_ticket,
+)
+from main_routers.visit_router import credentials as cr
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _load_script():
+    name = "local_visit_server_under_test"
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / "local_visit_server.py")
+    module = importlib.util.module_from_spec(spec)
+    # dataclasses with ``from __future__ import annotations`` need the module
+    # registered while it executes.
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+lvs = _load_script()
+
+HOST_TOKEN = "token-host"
+GUEST_TOKEN = "token-guest"
+HOST_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+GUEST_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+USERS = {
+    HOST_TOKEN: {"id": HOST_ID, "name": "Mochi"},
+    GUEST_TOKEN: {"id": GUEST_ID, "name": "Mint"},
+}
+VISIT_ID = "AbCdEfGhIjKlMnOpQrStUv"
+VISIT_ID_B = "BbCdEfGhIjKlMnOpQrStUv"
+VISIT_ID_C = "CbCdEfGhIjKlMnOpQrStUv"
+VISIT_ID_D = "DbCdEfGhIjKlMnOpQrStUv"
+HOST_CHAR_TAG = "c" * 32
+GUEST_CHAR_TAG = "d" * 32
+
+
+class _Blocklist:
+    available = True
+
+    def is_blocked(self, uid: str) -> bool:
+        return False
+
+
+def _headers(token: str, client_id: str = "test-client") -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}", "X-Client-Id": client_id}
+
+
+def _cred_body(role: str, visit_id: str = VISIT_ID, **extra) -> dict:
+    body = {
+        "role": role,
+        "visit_id": visit_id,
+        "char_tag": HOST_CHAR_TAG if role == "host" else GUEST_CHAR_TAG,
+        "tier": "sd600",
+        "region_hint": "global",
+        "app_version": "1.0",
+    }
+    body.update(extra)
+    return body
+
+
+def _host(client, token: str = HOST_TOKEN, visit_id: str = VISIT_ID, client_id: str = "test-client", **extra):
+    return client.post(
+        "/api/visit/credentials",
+        headers=_headers(token, client_id),
+        json=_cred_body("host", visit_id, display_name="Mochi", **extra),
+    )
+
+
+def _guest(
+    client, invite_code: str, token: str = GUEST_TOKEN, visit_id: str = VISIT_ID,
+    client_id: str = "test-client",
+):
+    return client.post(
+        "/api/visit/credentials",
+        headers=_headers(token, client_id),
+        json=_cred_body("guest", visit_id, invite_code=invite_code, display_name="Mint"),
+    )
+
+
+@pytest.fixture(autouse=True)
+def _allow_dev_livekit_host(monkeypatch):
+    # The credentials parser only accepts a plain ws:// URL for the host named
+    # by NEKO_VISIT_DEV_LIVEKIT_URL; set it the way a developer would.
+    monkeypatch.setattr(visit_settings, "NEKO_VISIT_DEV_LIVEKIT_URL", "ws://127.0.0.1:7880")
+
+
+@pytest.fixture
+def server(tmp_path):
+    app = lvs.create_app(lvs.ServerConfig(data_dir=tmp_path / "data", users=USERS))
+    with TestClient(app) as client:
+        yield client, app.state.visit
+
+
+# ── /api/users/me ───────────────────────────────────────────────────────────
+
+
+def test_users_me_matches_what_card_drop_router_requires(server):
+    client, _state = server
+    resp = client.get("/api/users/me", headers=_headers(HOST_TOKEN))
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert payload["auth_source"] == "oauth"
+    assert payload["user"]["name"] == "Mochi"
+    # _lookup_cloud_identity: user.id must parse as UUID, auth_source in {oauth, legacy}
+    assert uuid.UUID(payload["user"]["id"]) == uuid.UUID(HOST_ID)
+    # no / wrong bearer is a rejected session, never a 2xx or 5xx
+    assert client.get("/api/users/me").status_code == 401
+    assert client.get("/api/users/me", headers=_headers("not-a-token")).status_code == 401
+
+
+# ── /api/visit/pubkeys ──────────────────────────────────────────────────────
+
+
+def test_pubkeys_are_accepted_by_production_parser_and_builder(server):
+    client, state = server
+    resp = client.get("/api/visit/pubkeys")
+    assert resp.status_code == 200
+    raw = resp.json()
+    assert raw["revoked"] == [] and raw["ttl_s"] == 86400
+    now = time.time()
+    fetched = parse_pubkeys_response(raw, fetched_at=now)
+    assert set(fetched.keys) == {state.kid}
+    entry = fetched.keys[state.kid]
+    assert len(entry.raw_bytes()) == 32
+    assert entry.not_before <= int(now) <= entry.not_after
+    assert entry.raw_bytes() == base64.urlsafe_b64decode(
+        raw["keys"][0]["pub"] + "=" * (-len(raw["keys"][0]["pub"]) % 4)
+    )
+    pubkeys = PubkeySet.build(now=now, fetched=fetched, builtin={})
+    assert not pubkeys.is_stale_at(now)
+    # the key and the account ids survive a restart on the same data dir
+    other = lvs.VisitState(lvs.ServerConfig(data_dir=state.data_dir, users=USERS))
+    assert other.public_key_b64url() == state.public_key_b64url()
+    assert other.visit_uid_for(HOST_ID) == state.visit_uid_for(HOST_ID)
+    assert other.key_file.exists()
+
+
+# ── credentials / preview ───────────────────────────────────────────────────
+
+
+def test_credentials_host_then_guest_pass_client_validators(server):
+    client, _state = server
+    host_resp = _host(client)
+    assert host_resp.status_code == 200
+    host_payload = host_resp.json()
+    now = time.time()
+    host = cr._parse_credentials(
+        host_payload, role="host", visit_id=VISIT_ID, char_tag=HOST_CHAR_TAG, now=now,
+    )
+    assert host.transport == "livekit" and host.role == "host"
+    # Default is a one-machine setup: no TTS relay (each instance plays only its own
+    # character's local TTS, so one line is never played twice on shared speakers).
+    assert host.audio is False
+    assert host.peer_vid is None
+    assert host.tier == "sd600"
+    assert re.fullmatch(r"[A-Z2-7]{10}", host.invite_code)
+    assert host.invite_expires_at is not None and host.invite_expires_at > now
+    assert host.vendor_expires_at <= now + 600 + 1
+    # the dedicated LiveKit parser accepts the vendor block as is (dev host allow-list)
+    assert cr._parse_livekit(host_payload["vendor"]["livekit"]) == {
+        "url": "ws://127.0.0.1:7880",
+        "token": host_payload["vendor"]["livekit"]["token"],
+        "ttl_s": 600,
+    }
+    assert "publish" not in host_payload
+    assert host_payload["entitlement"] == {
+        "tier": "sd600", "free_minutes_left_today": 120, "concurrent_rooms_left": 2,
+    }
+    claims = peek_ticket_claims(host_payload["identity_ticket"])
+    assert claims.v == 1 and claims.iss == "neko-servers" and claims.aud == "neko-visit"
+    assert claims.kid == "local1" and claims.role == "host" and claims.transport == "livekit"
+    assert claims.visit_id == VISIT_ID and claims.vid == host.vid == host_payload["vid"]
+    assert claims.sub == host.visit_uid and len(host.visit_uid) == 24
+    assert claims.char_tag == HOST_CHAR_TAG and claims.display_name == "Mochi"
+    assert claims.exp - claims.iat == 3000
+    assert re.fullmatch(r"h_[0-9a-f]{24}", host.vid)
+
+    guest_resp = _guest(client, host.invite_code)
+    assert guest_resp.status_code == 200
+    guest_payload = guest_resp.json()
+    guest = cr._parse_credentials(
+        guest_payload, role="guest", visit_id=VISIT_ID, char_tag=GUEST_CHAR_TAG, now=time.time(),
+    )
+    assert guest.role == "guest" and guest.audio is False
+    assert "publish" not in guest_payload
+    assert guest.peer_vid == host.vid
+    assert guest.vid != host.vid and guest.vid.startswith("g_")
+    assert guest.visit_uid != host.visit_uid
+    assert guest.invite_code is None and host_payload["invite_code"] == host.invite_code
+    assert guest_payload["cross_region"] is False
+    guest_claims = peek_ticket_claims(guest_payload["identity_ticket"])
+    assert guest_claims.exp - guest_claims.iat == 2400
+    assert guest_claims.vid == guest.vid and guest_claims.sub == guest.visit_uid
+    assert guest_claims.display_name == "Mint"
+
+    # renewals keep vid/visit_uid and drop the already consumed invite on the host side
+    host_renew = _host(client)
+    assert host_renew.status_code == 200
+    host_renewed = cr._parse_credentials(
+        host_renew.json(), role="host", visit_id=VISIT_ID, char_tag=HOST_CHAR_TAG, now=time.time(),
+    )
+    assert (host_renewed.vid, host_renewed.visit_uid) == (host.vid, host.visit_uid)
+    assert "invite_code" not in host_renew.json()
+    guest_renew = _guest(client, host.invite_code)
+    assert guest_renew.status_code == 200
+    guest_renewed = cr._parse_credentials(
+        guest_renew.json(), role="guest", visit_id=VISIT_ID, char_tag=GUEST_CHAR_TAG, now=time.time(),
+    )
+    assert (guest_renewed.vid, guest_renewed.visit_uid) == (guest.vid, guest.visit_uid)
+
+
+def test_preview_passes_client_parser_and_survives_guest_binding(server):
+    client, _state = server
+    host = cr._parse_credentials(
+        _host(client).json(), role="host", visit_id=VISIT_ID, char_tag=HOST_CHAR_TAG, now=time.time(),
+    )
+    # preview before the code is redeemed
+    resp = client.get(
+        f"/api/visit/invites/{host.invite_code}/preview", headers=_headers(GUEST_TOKEN),
+    )
+    assert resp.status_code == 200
+    preview = cr._parse_preview(resp.json(), protected_names=(), generic_label="Neko")
+    assert preview.visit_id == VISIT_ID
+    assert preview.host_visit_uid == host.visit_uid
+    assert preview.host_short_code == host.visit_uid[:6].upper()
+    assert preview.host_display_name == "Mochi"
+    assert preview.cross_region is False
+    assert preview.expires_at > time.time()
+    # preview is read-only: the same code still redeems
+    assert _guest(client, host.invite_code).status_code == 200
+    # and is still readable by the guest after redemption (until invite expiry)
+    again = client.get(
+        f"/api/visit/invites/{host.invite_code}/preview", headers=_headers(GUEST_TOKEN),
+    )
+    assert again.status_code == 200 and again.json()["visit_id"] == VISIT_ID
+
+    assert client.get(
+        "/api/visit/invites/ZZZZZZZZZZ/preview", headers=_headers(GUEST_TOKEN),
+    ).status_code == 404
+    assert client.get(
+        "/api/visit/invites/not-a-code/preview", headers=_headers(GUEST_TOKEN),
+    ).status_code == 404
+    assert client.get(
+        f"/api/visit/invites/{host.invite_code}/preview",
+    ).status_code == 401
+
+
+# ── identity tickets ────────────────────────────────────────────────────────
+
+
+def test_identity_tickets_verify_with_production_verifier(server):
+    client, _state = server
+    host_payload = _host(client).json()
+    host = cr._parse_credentials(
+        host_payload, role="host", visit_id=VISIT_ID, char_tag=HOST_CHAR_TAG, now=time.time(),
+    )
+    guest_payload = _guest(client, host.invite_code).json()
+    guest = cr._parse_credentials(
+        guest_payload, role="guest", visit_id=VISIT_ID, char_tag=GUEST_CHAR_TAG, now=time.time(),
+    )
+    now = time.time()
+    fetched = parse_pubkeys_response(
+        client.get("/api/visit/pubkeys").json(), fetched_at=now,
+    )
+    pubkeys = PubkeySet.build(now=now, fetched=fetched, builtin={})
+
+    host_claims = verify_identity_ticket(
+        host_payload["identity_ticket"],
+        expect_visit_id=VISIT_ID, expect_role="host", expect_vid=host.vid,
+        expect_transport="livekit", now=now, pubkeys=pubkeys,
+        blocklist=_Blocklist(), jti_window=JtiWindow(),
+    )
+    assert host_claims.sub == host.visit_uid and host_claims.display_name == "Mochi"
+    assert host_claims.exp - host_claims.iat == 3000
+
+    guest_claims = verify_identity_ticket(
+        guest_payload["identity_ticket"],
+        expect_visit_id=VISIT_ID, expect_role="guest", expect_vid=guest.vid,
+        expect_transport="livekit", now=now, pubkeys=pubkeys,
+        blocklist=_Blocklist(), jti_window=JtiWindow(),
+    )
+    assert guest_claims.sub == guest.visit_uid and guest_claims.display_name == "Mint"
+    assert guest_claims.exp - guest_claims.iat == 2400
+    # claims bind the room, the vendor identity and the requested char_tag
+    assert guest_claims.visit_id == VISIT_ID and guest_claims.vid == guest.vid
+    assert guest_claims.char_tag == GUEST_CHAR_TAG
+
+
+# ── self invite / cancel ────────────────────────────────────────────────────
+
+
+def test_self_invite_is_rejected_and_leaves_the_code_redeemable(server):
+    client, _state = server
+    host_payload = _host(client).json()
+    code = host_payload["invite_code"]
+    # the host account tries to redeem its own invitation as guest
+    self_resp = _guest(client, code, token=HOST_TOKEN)
+    assert self_resp.status_code == 403
+    assert self_resp.json() == {"code": "self_invite"}
+    # no guest was bound, no credentials were handed out, and the invite still works
+    other = _guest(client, code, token=GUEST_TOKEN)
+    assert other.status_code == 200
+    # the host account cannot take the guest seat of its own room either
+    third = _guest(client, code, token=HOST_TOKEN)
+    assert third.status_code == 403 and third.json() == {"code": "room_full"}
+
+
+def test_cancel_pending_invite_invalidates_code_and_ends_room(server):
+    client, _state = server
+    host_payload = _host(client).json()
+    code = host_payload["invite_code"]
+    cancel = client.post(f"/api/visit/rooms/{VISIT_ID}/cancel", headers=_headers(HOST_TOKEN))
+    assert cancel.status_code == 200 and cancel.json() == {"ok": True}
+    # invite code is gone (guest redemption 403 invite_invalid, preview 404 invite_invalid)
+    guest_resp = _guest(client, code)
+    assert guest_resp.status_code == 403 and guest_resp.json() == {"code": "invite_invalid"}
+    preview = client.get(
+        f"/api/visit/invites/{code}/preview", headers=_headers(GUEST_TOKEN),
+    )
+    assert preview.status_code == 404 and preview.json() == {"code": "invite_invalid"}
+    # re-issuing credentials for the ended room -> 410 room_ended
+    renew = _host(client)
+    assert renew.status_code == 410 and renew.json() == {"code": "room_ended"}
+    # a non-host cannot cancel it (client treats 403 invite_invalid as "done, nothing left")
+    other = client.post(f"/api/visit/rooms/{VISIT_ID}/cancel", headers=_headers(GUEST_TOKEN))
+    assert other.status_code == 403 and other.json() == {"code": "invite_invalid"}
+    # a second cancel is idempotent for the client
+    second = client.post(f"/api/visit/rooms/{VISIT_ID}/cancel", headers=_headers(HOST_TOKEN))
+    assert second.status_code == 403 and second.json() == {"code": "invite_invalid"}
+
+
+def test_cancel_after_guest_bound_returns_guest_joined(server):
+    client, _state = server
+    host_payload = _host(client).json()
+    code = host_payload["invite_code"]
+    assert _guest(client, code).status_code == 200
+    resp = client.post(f"/api/visit/rooms/{VISIT_ID}/cancel", headers=_headers(HOST_TOKEN))
+    assert resp.status_code == 409 and resp.json() == {"code": "guest_joined"}
+    # the room stays usable: the guest can still renew
+    renew = _guest(client, code)
+    assert renew.status_code == 200
+
+
+def test_pending_cancel_is_scoped_to_account_and_client_id(server):
+    client, _state = server
+    # Room A: host account, client-a, no guest yet (the only one pending cancel may touch)
+    unbound_code = _host(client, client_id="client-a").json()["invite_code"]
+    # Room B: host account, client-a, guest already bound
+    bound_code = _host(client, visit_id=VISIT_ID_B, client_id="client-a").json()["invite_code"]
+    assert _guest(client, bound_code, visit_id=VISIT_ID_B).status_code == 200
+    # Room C: host account, another local installation (X-Client-Id)
+    other_code = _host(client, visit_id=VISIT_ID_C, client_id="client-b").json()["invite_code"]
+    # Room D: another account, client-a
+    foreign_code = _host(
+        client, token=GUEST_TOKEN, visit_id=VISIT_ID_D, client_id="client-a",
+    ).json()["invite_code"]
+
+    # a different local installation (X-Client-Id) of the same account cancels nothing
+    none = client.post(
+        "/api/visit/rooms/pending/cancel", headers=_headers(HOST_TOKEN, "client-other"),
+    )
+    assert none.status_code == 200 and none.json() == {"ok": True, "cancelled": 0}
+
+    resp = client.post("/api/visit/rooms/pending/cancel", headers=_headers(HOST_TOKEN, "client-a"))
+    assert resp.status_code == 200 and resp.json() == {"ok": True, "cancelled": 1}
+    # only room A (this account + this client id + unbound) was cancelled
+    assert _guest(client, unbound_code).status_code == 403
+    assert _guest(client, bound_code, visit_id=VISIT_ID_B).status_code == 200
+    for code in (other_code, foreign_code):
+        assert client.get(
+            f"/api/visit/invites/{code}/preview", headers=_headers(GUEST_TOKEN),
+        ).status_code == 200
+    # idempotent
+    again = client.post("/api/visit/rooms/pending/cancel", headers=_headers(HOST_TOKEN, "client-a"))
+    assert again.json() == {"ok": True, "cancelled": 0}
+    assert client.post("/api/visit/rooms/pending/cancel").status_code == 401
+
+
+# ── LiveKit JWT ─────────────────────────────────────────────────────────────
+
+
+def _b64url_decode(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def _decode_and_verify_jwt(token: str, secret: str) -> tuple[dict, dict]:
+    header_seg, payload_seg, sig_seg = token.split(".")
+    header = json.loads(_b64url_decode(header_seg))
+    payload = json.loads(_b64url_decode(payload_seg))
+    signing_input = f"{header_seg}.{payload_seg}".encode("ascii")
+    expected = hmac.new(secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
+    assert hmac.compare_digest(expected, _b64url_decode(sig_seg))
+    return header, payload
+
+
+def test_livekit_jwt_is_hs256_with_room_grants(server):
+    client, state = server
+    host_payload = _host(client).json()
+    host = cr._parse_credentials(
+        host_payload, role="host", visit_id=VISIT_ID, char_tag=HOST_CHAR_TAG, now=time.time(),
+    )
+    guest_payload = _guest(client, host_payload["invite_code"]).json()
+    guest = cr._parse_credentials(
+        guest_payload, role="guest", visit_id=VISIT_ID, char_tag=GUEST_CHAR_TAG, now=time.time(),
+    )
+    for payload, creds, name in (
+        (host_payload, host, "Mochi"), (guest_payload, guest, "Mint"),
+    ):
+        header, claims = _decode_and_verify_jwt(payload["vendor"]["livekit"]["token"], "secret")
+        assert header == {"alg": "HS256", "typ": "JWT"}
+        assert claims["iss"] == "devkey"
+        assert claims["sub"] == creds.vid
+        assert claims["name"] == name
+        now = time.time()
+        assert claims["nbf"] <= now + 1
+        assert claims["exp"] - claims["nbf"] == 600
+        assert now < claims["exp"] <= now + 601
+        for key in ("video", "grants"):
+            grants = claims[key]
+            assert grants["room"] == VISIT_ID
+            assert grants["roomJoin"] is True
+            assert grants["canPublish"] is True
+            assert grants["canSubscribe"] is True
+            assert grants["canPublishData"] is True
+
+
+def test_livekit_jwt_uses_configured_key_and_secret(tmp_path):
+    app = lvs.create_app(lvs.ServerConfig(
+        data_dir=tmp_path / "data", users=USERS,
+        livekit_api_key="my-key", livekit_api_secret="my-secret",
+    ))
+    with TestClient(app) as client:
+        payload = _host(client).json()
+    header, claims = _decode_and_verify_jwt(payload["vendor"]["livekit"]["token"], "my-secret")
+    assert header["alg"] == "HS256" and claims["iss"] == "my-key"
+
+
+# ── invite expiry / room deadlines (injected clock) ─────────────────────────
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.t = time.time()
+
+    def __call__(self) -> float:
+        return self.t
+
+
+def test_invite_expiry_rejects_guest_and_ends_host_room(tmp_path):
+    clock = _Clock()
+    app = lvs.create_app(lvs.ServerConfig(data_dir=tmp_path / "data", users=USERS, clock=clock))
+    with TestClient(app) as client:
+        host_payload = _host(client).json()
+        code = host_payload["invite_code"]
+        # < 60 s before expiry: preview is fine, redemption is refused (invite_expiring)
+        clock.t += 541
+        assert client.get(
+            f"/api/visit/invites/{code}/preview", headers=_headers(GUEST_TOKEN),
+        ).status_code == 200
+        expiring = _guest(client, code)
+        assert expiring.status_code == 410 and expiring.json() == {"code": "invite_expiring"}
+        # past expiry: preview 410 invite_expired, guest 403 invite_expired, host 410 room_ended
+        clock.t += 60
+        preview = client.get(
+            f"/api/visit/invites/{code}/preview", headers=_headers(GUEST_TOKEN),
+        )
+        assert preview.status_code == 410 and preview.json() == {"code": "invite_expired"}
+        guest = _guest(client, code)
+        assert guest.status_code == 403 and guest.json() == {"code": "invite_expired"}
+        renew = _host(client)
+        assert renew.status_code == 410 and renew.json() == {"code": "room_ended"}
+
+
+def test_guest_hard_deadline_ends_room_after_40_minutes(tmp_path):
+    clock = _Clock()
+    app = lvs.create_app(lvs.ServerConfig(data_dir=tmp_path / "data", users=USERS, clock=clock))
+    with TestClient(app) as client:
+        host_payload = _host(client).json()
+        code = host_payload["invite_code"]
+        assert _guest(client, code).status_code == 200
+        clock.t += 2401
+        guest_renew = _guest(client, code)
+        assert guest_renew.status_code == 410 and guest_renew.json() == {"code": "room_ended"}
+        host_renew = _host(client)
+        assert host_renew.status_code == 410 and host_renew.json() == {"code": "room_ended"}
+
+
+# ── fallback endpoints ──────────────────────────────────────────────────────
+
+
+def test_transcripts_history_details_reports_are_harmless(server):
+    client, _state = server
+    host_payload = _host(client).json()
+    assert _guest(client, host_payload["invite_code"]).status_code == 200
+
+    history = client.get("/api/visit/history", headers=_headers(GUEST_TOKEN))
+    assert history.status_code == 200
+    items = history.json()["items"]
+    assert [item["visit_id"] for item in items] == [VISIT_ID]
+    assert items[0]["role"] == "guest" and items[0]["peer_display_name"] == "Mochi"
+    assert items[0]["peer_short_code"] == items[0]["peer_short_code"].upper()
+
+    details = client.get(f"/api/visit/details/{VISIT_ID}", headers=_headers(HOST_TOKEN))
+    assert details.status_code == 200
+    body = details.json()
+    assert body["visit_id"] == VISIT_ID and body["requester_role"] == "host"
+    assert body["transport"] == "livekit" and body["lines"] == []
+    assert body["uploaded"] == {"host": False, "guest": False}
+    assert client.get(
+        "/api/visit/details/ZZZZZZZZZZZZZZZZZZZZZZ", headers=_headers(HOST_TOKEN),
+    ).status_code == 404
+
+    transcript = {
+        "visit_id": VISIT_ID, "role": "host", "started_at": 1.0, "ended_at": 2.0,
+        "finalized_reason": "recall",
+        "usage": {
+            "duration_s": 1, "llm_input_tokens": 0, "llm_output_tokens": 0,
+            "tts_requests": 0, "tts_chars": 0,
+        },
+        "lines": [], "anomalies": 0, "app_version": "1.0",
+    }
+    first = client.post("/api/visit/transcripts", headers=_headers(HOST_TOKEN), json=transcript)
+    assert first.status_code == 201 and first.json() == {"ok": True}
+    duplicate = client.post("/api/visit/transcripts", headers=_headers(HOST_TOKEN), json=transcript)
+    assert duplicate.status_code == 200 and duplicate.json() == {"ok": True, "duplicate": True}
+    # chunked upload: every receipt carries accepted_parts + complete
+    chunk = dict(transcript, role="guest", parts=2)
+    part0 = client.post(
+        "/api/visit/transcripts", headers=_headers(GUEST_TOKEN), json=dict(chunk, part=0),
+    )
+    assert part0.status_code == 201
+    assert part0.json() == {"ok": True, "accepted_parts": [0], "complete": False}
+    part0_again = client.post(
+        "/api/visit/transcripts", headers=_headers(GUEST_TOKEN), json=dict(chunk, part=0),
+    )
+    assert part0_again.status_code == 200 and part0_again.json()["duplicate"] is True
+    part1 = client.post(
+        "/api/visit/transcripts", headers=_headers(GUEST_TOKEN), json=dict(chunk, part=1),
+    )
+    assert part1.status_code == 201
+    assert part1.json() == {"ok": True, "accepted_parts": [0, 1], "complete": True}
+    uploaded = client.get(f"/api/visit/details/{VISIT_ID}", headers=_headers(HOST_TOKEN)).json()
+    assert uploaded["uploaded"] == {"host": True, "guest": True}
+    # the wrong role for this account is refused
+    wrong_role = client.post(
+        "/api/visit/transcripts", headers=_headers(GUEST_TOKEN), json=transcript,
+    )
+    assert wrong_role.status_code == 403 and wrong_role.json() == {"code": "not_participant"}
+    assert client.post("/api/visit/transcripts", json=transcript).status_code == 401
+
+    report = {
+        "visit_id": VISIT_ID, "reason": "spam", "include_transcript": True,
+        "anomalies": 0, "app_version": "1.0",
+    }
+    created = client.post("/api/visit/reports", headers=_headers(HOST_TOKEN), json=report)
+    assert created.status_code == 201 and created.json()["report_id"]
+    reported_again = client.post("/api/visit/reports", headers=_headers(HOST_TOKEN), json=report)
+    assert reported_again.status_code == 200
+    assert reported_again.json()["duplicate"] is True
+    assert reported_again.json()["report_id"] == created.json()["report_id"]
+
+
+# ── session helper ──────────────────────────────────────────────────────────
+
+
+def test_audio_bridge_is_opt_in(tmp_path):
+    """--audio-bridge re-enables publish.audio for two machines / two audio devices."""
+    app = lvs.create_app(lvs.ServerConfig(data_dir=tmp_path / "data", users=USERS, audio_bridge=True))
+    with TestClient(app) as client:
+        host_resp = _host(client)
+        assert host_resp.status_code == 200
+        payload = host_resp.json()
+        assert payload["publish"] == {"audio": True}
+        parsed = cr._parse_credentials(
+            payload, role="host", visit_id=VISIT_ID, char_tag=HOST_CHAR_TAG, now=time.time(),
+        )
+        assert parsed.audio is True
+        guest_resp = _guest(client, payload["invite_code"])
+        assert guest_resp.status_code == 200
+        guest = cr._parse_credentials(
+            guest_resp.json(), role="guest", visit_id=VISIT_ID, char_tag=GUEST_CHAR_TAG,
+            now=time.time(),
+        )
+        assert guest.audio is True
+
+
+def test_session_record_matches_what_the_backend_reads():
+    record = lvs.session_record(USERS[HOST_TOKEN], HOST_TOKEN, "http://127.0.0.1:48990/")
+    assert record == {
+        "schema_version": 2,
+        "baseUrl": "http://127.0.0.1:48990",
+        "token": HOST_TOKEN,
+        "access_token": HOST_TOKEN,
+        "local_user_id": HOST_ID,
+        "auth_source": "oauth",
+    }
+    # defaults resolve to two distinct accounts with distinct visit_uids
+    assert set(lvs.default_users()) == {"local-dev-1", "local-dev-2"}
+    default_ids = {spec["id"] for spec in lvs.default_users().values()}
+    assert len(default_ids) == 2
+    with pytest.raises(ValueError):
+        lvs.resolve_user_specs({"t": {"id": "not-a-uuid"}})
+    with pytest.raises(ValueError):
+        lvs.resolve_user_specs({})

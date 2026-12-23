@@ -1,0 +1,247 @@
+# 本地 Visit Servers（开发用）
+
+`scripts/local_visit_server.py` 是一个独立的 FastAPI 服务，按 `docs/design/visit-servers-contract.md`
+实现串门客户端实际会调用的那部分 /api/visit/* 端点，让**同一台机器上的两个隔离 N.E.K.O 实例**
+不依赖社区 Servers 就能完成一场本地串门（两个不同本地账号 + 本地 LiveKit）。
+
+**仅限开发/本地使用**：账号由本地 users 表固定，没有配额/封禁/跨区检查，房间只在内存里，
+不会调用 LiveKit API 删房。但它签身份票用的是生产同款 `main_logic.visit.identity.mint_ticket`，
+公钥走 `/api/visit/pubkeys`，LiveKit 令牌是真正的 HS256 JWT，客户端侧走的解析、验签、hello
+校验路径与线上完全相同。
+
+## 1. 启动
+
+需要仓库的虚拟环境（Python 3.11；`uv sync` 已装好 fastapi/uvicorn/cryptography）。
+
+```powershell
+# 仓库根目录（N.E.K.O/）下
+.venv\Scripts\python.exe scripts\local_visit_server.py --data-dir D:\neko-visit-data
+# 或者仓库惯例
+uv run python scripts/local_visit_server.py --data-dir D:\neko-visit-data
+```
+
+只绑定 `127.0.0.1`；默认端口 **48990**。
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `--port` | `48990` | HTTP 端口 |
+| `--data-dir` | `%USERPROFILE%\.neko_local_visit` | 密钥/账号映射/状态目录 |
+| `--key-file` | `<data-dir>/visit_ed25519_key.pem` | 身份票签名私钥（不存在则生成；也接受 `visit_dev_mint.py` 能读的格式） |
+| `--kid` | `local1` | 公钥 id（≤16 字符，不能是保留的 `dev`） |
+| `--livekit-url` | `ws://127.0.0.1:7880` | 写进 credentials 的 LiveKit URL |
+| `--livekit-api-key` / `--livekit-api-secret` | `devkey` / `secret` | 签 LiveKit JWT 的密钥，默认值就是 `livekit-server --dev` 的占位密钥 |
+| `--audio-bridge` | 关 | 开启 TTS 语音旁路（credentials 带 `publish:{audio:true}`）。**同一台机器上默认不要开**：两个实例共用一个扬声器，双方页面各自还会本地播放自己的 TTS，开了会让每句台词被播两遍（对端经 LiveKit 收到再播一次）→ 听起来像回声。只有两个实例在不同机器/不同音频设备时才开 |
+| `--users` | 内置两个账号 | `{token: {"id": "<uuid>", "name": "..."}}` 的 JSON 文件（见下） |
+| `--print-session-config TOKEN` | — | 打印该 token 的 `social_session.json` 内容与路径，然后退出 |
+| `--write-session` | 关 | 配合 `--print-session-config`，写到 `$env:NEKO_USER_DATA_DIR\social_session.json` |
+| `--public-url` | `http://127.0.0.1:<port>` | `--print-session-config` 写进 `baseUrl` 的地址 |
+
+启动时会打印 base URL、data-dir、key 文件、公钥、LiveKit URL 以及**每个用户 token / 社区 UUID /
+visit_uid / 名字**，直接照抄即可。日志/配置初始化输出都在 stderr，stdout 只用于 `--print-session-config` 的 JSON。
+
+### 默认用户
+
+| Bearer token | 社区 UUID（`/api/users/me` 的 `user.id`） | 名字 | 用途 |
+|---|---|---|---|
+| `local-dev-1` | `11111111-1111-4111-8111-111111111111` | Mochi | host 实例 |
+| `local-dev-2` | `22222222-2222-4222-8222-222222222222` | Mint | guest 实例 |
+
+自己加账号（每个 token 必须映射到一个 UUID；`name` 可省略）：
+
+```json
+{
+  "my-host-token":  {"id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Mochi"},
+  "my-guest-token": {"id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "name": "Mint"}
+}
+```
+
+`visit_uid` 首次使用时按 `HMAC-SHA256(server_secret, 社区 UUID)[:24]` 派生并写入
+`<data-dir>/visit_accounts.json`；`server_secret` 在 `<data-dir>/server_secret.hex`。同一个 data-dir
+重启后 uid/vid 规则不变；删掉 data-dir 会换 uid（房间本来就只在内存里）。
+
+## 1.1 同一台机器上的语音（避免回声）
+
+- 每个 N.E.K.O 实例的页面都会用**自己的** TTS 播放本机角色的台词（`static/visit/voice-relay.js`：
+  TTS 只在页面里播）；串门的 TTS 旁路是在此之上把同一条音频发给对端、对端页面再播一遍。
+- 一台机器同时开两个实例（一个浏览器两个标签页 / 两个桌面壳窗口）时，两边共用同一个扬声器：
+  若开启旁路，每句台词会被播两遍（说话实例本地播一次 + 对端实例经 LiveKit 再播一次）→ 回声；
+  再加上开场白双方同时说（设计如此），听起来会很乱。
+- 默认（**不加 `--audio-bridge`**）credentials 不带 `publish`，客户端**不发也不收**语音轨，
+  两个实例各自只播自己的本地 TTS → 同一个扬声器上每句台词恰好播一次（两只猫各说各的、不重复）。
+- 想让两台机器上的实例互相听到对方的 TTS 时，才给 `local_visit_server.py` 加 `--audio-bridge`。
+- 另外：**两侧角色建议用不同音色**（`characters.json` 的 `_reserved.voice_id`，免费线路可选
+  `config/api_providers.json` 的 `free_voices`，如 `yui_cn`=YUI（中文）、`gentleMaiden`=温柔少女、
+  `cuteGirl`=可爱女孩 等）。`multi_instance.py init` 会沿用源 profile 的音色，复制出来的角色默认同音色，
+  需要自己区分一下。
+
+## 2. 本地 LiveKit
+
+```powershell
+livekit-server --dev
+```
+
+`--dev` 不配 key 时默认 `devkey` / `secret`，监听 `127.0.0.1:7880`（[livekit v1.13.7 `cmd/server/main.go`](https://github.com/livekit/livekit/blob/v1.13.7/cmd/server/main.go)）。
+本脚本默认值与此一致。若自定义了 key/secret，两边都要改：
+
+```powershell
+livekit-server --dev --keys "mykey: mysecret"
+.venv\Scripts\python.exe scripts\local_visit_server.py --livekit-api-key mykey --livekit-api-secret mysecret
+```
+
+`--dev` 保留 LiveKit 的自动建房间行为（与生产部署模板的 `auto_create:false` 不同），空房会自动回收。
+本脚本**不会**通过 LiveKit API 删房，所以房主取消邀请/房间到期只影响本服务签发的凭证与邀请码，
+已在 LiveKit 里的客户端不会被踢。
+
+## 3. 两个 N.E.K.O 实例的环境变量
+
+每个实例（各自独立的进程/profile）启动时设置：
+
+```powershell
+$env:NEKO_SOCIAL_BASE_URL   = "http://127.0.0.1:48990"
+$env:NEKO_VISIT_DEV_LIVEKIT_URL = "ws://127.0.0.1:7880"
+```
+
+说明：
+
+- `NEKO_SOCIAL_BASE_URL` 覆盖社区/Servers 基址（`utils/social_base.py`）；`NEKO_VISIT_DEV_LIVEKIT_URL`
+  让客户端把 `ws://127.0.0.1:7880` 这个回环 host 加进 LiveKit 允许表（明文 `ws://` 只对配置的
+  回环 host 放行）。
+- **不用设 `NEKO_VISIT_DEV_KEYFILE`**：本服务通过 `GET /api/visit/pubkeys` 发布自己的 `kid=local1`
+  公钥，客户端领凭证后会刷新公钥表，验票时用同一张表。
+- `NEKO_VISIT_DEV_LIVEKIT_API_KEY/SECRET` 只是被客户端读入配置，本机后端不用它签 JWT；本地串门里
+  唯一签 LiveKit JWT 的是本脚本，所以不需要给 N.E.K.O 设。
+- 两个实例要彼此隔离（否则同进程/同配置会触发客户端的 self_invite 拒绝和文件互踩），按
+  `docs/contributing/developer-notes.md`「Neko visit: local development loopback」一节设置：
+  各自独立的 `NEKO_RUNTIME_STATE_DIR`、`NEKO_STORAGE_SELECTED_ROOT`（并令 `NEKO_STORAGE_ANCHOR_ROOT`
+  同值）、`NEKO_USER_DATA_DIR`，以及各自的端口组 `NEKO_MAIN_SERVER_PORT`、`NEKO_MEMORY_SERVER_PORT`、
+  `NEKO_COMMENTER_SERVER_PORT`、`NEKO_TOOL_SERVER_PORT`、`NEKO_USER_PLUGIN_SERVER_PORT`。
+- 不要设 `NEKO_BEHIND_PROXY`（回环校验会拒绝）。若系统设置了 `HTTP_PROXY`，确保 `NO_PROXY` 包含
+  `127.0.0.1`，否则共享的 httpx 客户端可能把本地请求交给代理。
+
+## 4. `social_session.json` 放哪、写什么
+
+后端读会话的实际逻辑在 `main_routers/card_drop_router.py`：
+
+- `_social_session_path()`：设了**绝对路径**的 `NEKO_USER_DATA_DIR` 时，主路径是
+  `%NEKO_USER_DATA_DIR%\social_session.json`（Electron 传的就是这个）；否则主路径 = 回退路径。
+- 回退路径 `_legacy_social_session_path()` = `Path(ConfigManager().memory_dir).parent / "social_session.json"`，
+  即 app data 目录下的 `social_session.json`（例如 `%LOCALAPPDATA%\N.E.K.O\social_session.json`；
+  若用了 `NEKO_STORAGE_SELECTED_ROOT` 则是该根目录下的 `social_session.json`）。
+- `_load_social_session()` 先读主路径，读不到带 `token` 的记录才读回退路径。**两个实例各用自己的
+  `NEKO_USER_DATA_DIR`，把文件写在那里最稳**，不会碰你日常的登录会话。
+
+`_desktop_session_snapshot()` 真正读取/校验的字段：
+
+| 字段 | 值 | 说明 |
+|---|---|---|
+| `token` | `local-dev-1` 或 `local-dev-2` | 必需；被当成 bearer `access_token` |
+| `access_token` | 同 `token` | 真实 session 会同时写两份，这里照写 |
+| `baseUrl` | `http://127.0.0.1:48990` | 必须与 `NEKO_SOCIAL_BASE_URL` 同源；为空时回落到该环境变量 |
+| `local_user_id` | 对应账号的 UUID | **必需**；`_servers_session` 要求非空，且 `/api/users/me` 返回的 `user.id` 必须等于它（fake 已按 token 对应好） |
+| `auth_source` | `oauth` | 真实 OAuth 会话的值；`/api/users/me` 也返回 `oauth` |
+| `schema_version` | `2` | 与当前写法一致 |
+
+`refresh_token` / `client_id` / `auth_public_url` / `login_epoch` 可以不写：`/api/users/me` 每次都能
+成功校验，不会走刷新流程。
+
+用脚本生成/写入（`--write-session` 要求 `NEKO_USER_DATA_DIR` 是绝对路径）：
+
+```powershell
+# host 实例
+$env:NEKO_USER_DATA_DIR = "D:\neko-visit-host-userdata"
+.venv\Scripts\python.exe scripts\local_visit_server.py --print-session-config local-dev-1 --write-session
+
+# guest 实例（另开一个终端/另一组环境变量）
+$env:NEKO_USER_DATA_DIR = "D:\neko-visit-guest-userdata"
+.venv\Scripts\python.exe scripts\local_visit_server.py --print-session-config local-dev-2 --write-session
+```
+
+不加 `--write-session` 时只打印 JSON 和 `paths.primary` / `paths.legacy`，照着写到对应路径即可。
+文件是无 BOM 的 UTF-8。
+
+## 5. 打开串门与串门人设（用户 UI）
+
+- **`visitEnabled`**（用户设置，默认关）：在 N.E.K.O 设置页的串门分组里打开"允许串门"开关。两个
+  实例都要各自打开。发布总闸 `NEKO_VISIT_ENABLED` 默认就是开的，不用设。
+- **串门人设**：`config_dir/visit_persona/<character_uid>.json` 必须存在且 `reviewed:true`，否则
+  建房/出门会得到本地 409 `VISIT_PERSONA_UNREVIEWED`。UI 面板 `frontend/app-shell/src/foundation/visit-persona-panel.ts`
+  （首次打开"允许串门"或建房/出门被 409 时自动弹出）里生成/修改并点"保存并确认"/"确认"。两个实例
+  各自给要串门的角色确认一份人设。
+
+## 6. 一场本地串门怎么走
+
+1. 起 `livekit-server --dev`，起本脚本，按第 3、4 节配好两个 N.E.K.O 实例并启动。
+2. host 实例：打开串门，选好角色 → 建房（本地 `POST /api/visit/rooms`）→ 领 host 凭证 →
+   界面显示 10 位邀请码（`[A-Z2-7]{10}`）。
+3. guest 实例：输入邀请码 → 客户端调 `GET /api/visit/invites/{code}/preview` 拿 host 名字/短码 →
+   确认加入 → `POST /api/visit/credentials`（guest）绑定房间，拿到 `peer_vid`。
+4. host 在 60 s 内点接待；双方 transport iframe 用各自的 `vid` 和 LiveKit JWT 进同一个
+   `visit_id` 房间，走数据通道 hello 互验身份票。
+5. 结束后客户端后台上传转录（`POST /api/visit/transcripts`）；本服务返回成功回执，`history` /
+   `details` 也能给出空的合理结构。
+
+## 7. 已实现端点与行为
+
+- `GET /api/users/me`：Bearer → 预置用户；返回 `{user:{id,name,display_name,avatar_url}, auth_source:"oauth"}`，
+  未知/缺失 Bearer → 401 `{"code":"unauthenticated"}`。
+- `GET /api/visit/pubkeys`（公开，无需 Bearer）：`{keys:[{kid,alg:"Ed25519",pub,not_before,not_after}], revoked:[], ttl_s:86400}`；
+  `not_before = now-1d`、`not_after = now+30d`，每次请求按当前时间滚动。
+- `POST /api/visit/credentials`：
+  - host：首次登记 `visit_id`，生成一次性 10 位邀请码（600 s）；返回 `invite_code` / `invite_expires_at`；
+    同一账号重复请求是续期（同 `visit_uid`/`vid`），guest 已绑定后不再返回邀请码（符合客户端解析器）。
+  - guest：必须带合法 `invite_code` 且房间未结束；绑定后返回 `peer_vid`（host 的 `vid`）；
+    已绑定的 guest 重连/续期仍返回同一 `vid`/`visit_uid`。
+  - 同账号自邀（guest 的 `visit_uid` == host 的 `visit_uid`）→ **403 `self_invite`**，不消耗邀请；
+    本地模式请用两个不同 token。
+  - 邀请码 <60 s 到期 → 410 `invite_expiring`；过期未兑换 → 403 `invite_expired`（preview 为 410）；
+    已取消/已结束 → 403 `invite_invalid`（preview 404）；已绑定 guest 的续期在 40 min 硬顶后 → 410 `room_ended`。
+  - 返回值：`transport:"livekit"`、`expires_at`（host `iat+3000` / guest `iat+2400`）、`vendor_expires_at`
+    （`iat+600`）、`vendor.livekit{url,token,ttl_s:600}`、`identity_ticket`、`visit_uid`（24 hex）、
+    `vid`（`h_`/`g_` + 24 hex）、guest 的 `peer_vid`、`cross_region:false`、
+    `entitlement:{tier:"sd600", free_minutes_left_today:120, concurrent_rooms_left:2}`；
+    **不带 `publish`**（客户端按 `publish.audio != true` 处理：不发也不收对端 TTS 音频，各自只播自己的本地 TTS）。
+    启动时加 `--audio-bridge` 才会带 `publish:{audio:true}`（两台机器场景）。
+  - 其他校验：`tier` 不是 `sd600` → 403 `tier_not_entitled`；同 `visit_id` 被另一个 host 账号占用 →
+    409 `role_taken`。
+- `GET /api/visit/invites/{code}/preview`：`{visit_id, host_display_name, host_short_code, cross_region:false,
+  expires_at, host_visit_uid}`；只读、不消耗，guest 绑定后到邀请码过期前仍可读。
+- `POST /api/visit/rooms/{visit_id}/cancel`：host 取消，guest 尚未绑定 → 200 `{ok:true}`，邀请码立即失效、
+  后续 guest 兑换 403 `invite_invalid`、host 续期 410 `room_ended`；guest 已绑定 → 409 `guest_joined`
+  （客户端把这两种都当作“已无可取消”）；非 host 或房间不存在 → 403 `invite_invalid`。
+- `POST /api/visit/rooms/pending/cancel`：作废本账号**且**同一 `X-Client-Id` 下、guest 尚未绑定的 host
+  房间，返回 `{ok:true, cancelled:N}`（0..100）。只按账号匹配、请求不带 `X-Client-Id` 时也会作废。
+- `POST /api/visit/transcripts`：校验 `visit_id`/`role` 属于当前账号；单份返回 201 `{ok:true}`（重复
+  200 `{ok:true,duplicate:true}`）；分块（`part`/`parts`）每个回执都带 `accepted_parts` 与 `complete`。
+- `GET /api/visit/history`：当前账号已绑定 guest 的场次列表（`items[]`，含 `role`/对端名字/短码/起止时间）。
+- `GET /api/visit/details/{visit_id}`：参与者可读；返回 `transport:'livekit'`、`started_at`/`ended_at`/
+  `duration_s`、`usage:null`、`lines:[]`、`uploaded:{host,guest}`、`requester_role`（空转录的合法结构）。
+- `POST /api/visit/reports`：参与者可提交；首发 201 `{report_id}`，同一账号同一场再来 200 `{report_id, duplicate:true}`。
+- `/api/visit/direct/...` 未实现（FastAPI 默认 404）。好友定向邀请（`direct`）不在这个替身的范围内；
+  host 请求带 `direct:true` 时会省略 `invite_code`（只给 `invite_expires_at`），但 guest 没有对应的
+  direct 端点，请走邀请码流程。
+
+### 身份票与 JWT 细节
+
+- 身份票：`identity.mint_ticket(claims, key)`，`kid=local1`，claims =
+  `{v:1, iss:"neko-servers", aud:"neko-visit", kid, sub:visit_uid, vid, visit_id, role, transport:"livekit",
+  char_tag(请求值), display_name, iat, exp(host=iat+3000 / guest=iat+2400), jti}`；`jti` 每次签发随机 22 字符。
+- `visit_uid`：`HMAC-SHA256(server_secret, 社区 UUID)` 的十六进制前 24 字符。
+- `vid`：`role[0] + "_" + sha256(visit_uid + "|" + visit_id)[:24]`（与契约派生规则一致）。
+- LiveKit JWT：HS256，`iss`=API key，`sub`=该侧 `vid`，`name`=该侧 `display_name`，`nbf`=now，
+  `exp`=now+600。房间授权对象同时写在 `video` 和 `grants` 两个 claim 里：**LiveKit 服务端读的是 `video`**
+  （见 [LiveKit Tokens & grants](https://docs.livekit.io/home/server/generating-tokens/)），`grants` 是同一对象
+  的副本，用于对齐本任务描述的字段名；LiveKit 会忽略未知 claim。授权内容：
+  `{room: visit_id, roomJoin: true, canPublish: true, canSubscribe: true, canPublishData: true}`。
+  host/guest 相同——客户端自己按侧位决定是否发布视频（host 不发布视频、双方只发布 TTS 音频）。
+
+## 8. 已知边界
+
+- **房间状态仅在内存**：重启脚本后旧 `visit_id`/邀请码全部失效（`visit_uid`/密钥仍持久化）。
+- **不调用 LiveKit 管理 API**：取消/到期不会 DeleteRoom，也不会踢已入房的客户端；`--dev` 的 LiveKit
+  会自己回收空房。
+- **没有配额/并发/封禁/跨区/限速**，也没有 `visited_at` 入房证据；`guest_joined` 的判据是"guest 已领过
+  凭证"，比线上的"真的进了 vendor 房"更保守。
+- 客户端 `NEKO_SOCIAL_BASE_URL` 指向本服务后，**其它**社区功能（云存档、好友通知、OAuth 登录等）也会
+  打到这个只实现了上面这些端点的服务上，会失败；只建议在专门的两个本地测试 profile 里这样设。
+- 服务器只绑 `127.0.0.1`，没有鉴权隔离；不要把固定 token 的它暴露到局域网。
+

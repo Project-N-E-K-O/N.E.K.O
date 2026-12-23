@@ -1,0 +1,99 @@
+﻿# multi_instance.py — 同机多实例 / 多角色并行
+
+`scripts/multi_instance.py` 在一台机器上创建并管理多个**互相隔离**的 N.E.K.O 实例（每个实例固定一个角色，也就是"一个角色一只桌宠"）。它只做编排，不改 N.E.K.O 核心逻辑：隔离依赖后端本来就支持的 `NEKO_*` 环境变量。
+
+要点：
+- 每个 profile 独立数据根、运行锁目录、Electron userData、端口组；
+- Steam 版壳读 `<userData>/core_config.txt` 的 `customPorts`；该端口组上已有完整后端时壳会直接 **attach** 到它，不再启动自带的 `projectneko_server.exe`；
+- 主端口组按配置隔离；插件端口 / ZMQ 端口冲突由 launcher 自动回退（后启动的实例会被分到 48919 / 48964-66 之类的备用端口）。
+
+## 一个 profile 是什么
+
+```
+<root>/<name>/
+  data/        # 数据根：config/ memory/ plugins/ live2d/ vrm/ ... + state/storage_policy.json
+  runtime/     # NEKO_RUNTIME_STATE_DIR：单实例锁 launcher.lock / launcher.json
+  userdata/    # NEKO_USER_DATA_DIR（Electron）：core_config.txt（customPorts）、port_config.json 等
+  logs/        # launcher.out.log / launcher.err.log（launch 时写入）
+```
+
+`<root>` 默认：Windows `%LOCALAPPDATA%\N.E.K.O-instances`；macOS `~/Library/Application Support/N.E.K.O-instances`；Linux `$XDG_DATA_HOME/N.E.K.O-instances`（或 `~/.local/share/...`）。清单在 `<root>/profiles.json`，用 `--root` 可换。
+
+`init` 会：
+1. 从 `--from-data`（默认是日常数据根：Windows `%LOCALAPPDATA%\N.E.K.O`）复制 `config/` 里的 `core_config.json`（含 API Key/模型设置）、`user_preferences.json`、`voice_storage.json`（如存在）和 `characters.json`；
+2. 把 `characters.json` 的 `猫娘` **裁剪为只有一个角色** 并设 `当前猫娘`（`--keep-roles` 可关闭裁剪）——每个实例只加载这一个角色，省内存；新角色要加入 profile 请先在大 profile 里配好再 `init --force`；
+3. 写入 `data/state/storage_policy.json`（`first_run_completed: true`、`anchor_root = selected_root = data`）。**没有它，全新数据根会卡在 `selection_required` 的 limited-mode**（弹出存储位置选择，业务接口 409）；
+4. 按 `49111 + 100n` 选一组空闲端口：`MAIN_SERVER_PORT` / `MEMORY_SERVER_PORT` / `TOOL_SERVER_PORT` / `USER_PLUGIN_SERVER_PORT`；
+5. 生成 `userdata/core_config.txt`（从日常 Electron `core_config.txt` 复制模板，替换 `customPorts` / `customUrls=null` / `apiBaseUrl`）与 `port_config.json`；
+6. 可选 `--copy-assets` 复制 `live2d/ vrm/ mmd/ pngtuber/ character_cards/ card_faces/ avatar_tools/`；内置模型（yui-lolita 等）自带，只有自建/导入的模型资源才需要复制；
+7. 可选 `--visit-persona "文本"` 为该角色写一个已确认的串门人设（`config/visit_persona/<character_uid>.json`，`edited=true, reviewed=true`）；没有角色 UID（旧配置）或 `--keep-roles` 时跳过。
+
+注意：**记忆不复制**（每个 profile 的记忆从空白开始）；配置/人设是快照，之后不会自动同步回主 profile。
+
+## 命令
+
+```bash
+# 在仓库根（已 uv sync、build_frontend）
+uv run python scripts/multi_instance.py init momo --role MOMO
+uv run python scripts/multi_instance.py init yui  --role YUI --visit-persona "我是 YUI，一只嘴硬心软的猫娘，喜欢游戏与日常。"
+uv run python scripts/multi_instance.py status
+uv run python scripts/multi_instance.py launch momo --open-browser
+uv run python scripts/multi_instance.py launch-all --shell "C:\Program Files (x86)\Steam\steamapps\common\n.e.k.o\N.E.K.O.exe"
+uv run python scripts/multi_instance.py stop all
+uv run python scripts/multi_instance.py remove momo
+```
+
+- `launch` 用 `.venv` 的 python 起 `launcher.py`（`--python` 可指定别的解释器/打包入口），设置：`NEKO_<PORT>`×4、`NEKO_STORAGE_SELECTED_ROOT/ANCHOR_ROOT`、`NEKO_RUNTIME_STATE_DIR`、`NEKO_USER_DATA_DIR`（= profile 的 `userdata`，这样 `social_session.json`/壳都落在这里）、`NEKO_DO_NOT_TRACK=1`、`NEKO_CLOUDSAVE_DISABLED=1`（`--allow-cloudsave` 可关掉这条；同 Steam 账号多实例不建议开云存档）。等后端 `/api/config/page_config` 可访问后才返回（`--wait` 秒，默认 120）。
+- `--shell <N.E.K.O.exe>`：等后端就绪后以 `NEKO_USER_DATA_DIR=<profile userdata>` 启动桌面壳；壳读 `userdata/core_config.txt` 的 `customPorts`，发现该端口上已有完整后端就 **attach**（不启动自带 `projectneko_server.exe`）。每个 profile 一只桌宠。
+- 没有 `--shell` 时用 `--open-browser` 打开 `http://127.0.0.1:<main_port>/`（`pin_role` 固定角色 URL 由页面自身处理，当前角色就是这个 profile 的 `当前猫娘`）。
+
+## 本地串门（B2）怎么配合
+
+1. 起本地基础设施（只需一次）：
+   ```bash
+   # 本地 LiveKit（官方 dev 模式；默认 key=devkey / secret=secret）
+   livekit-server --dev --bind 127.0.0.1        # 监听 7880
+   # 本地 Visit Servers（仓库自带，dev 用）
+   .venv/Scripts/python.exe scripts/local_visit_server.py --port 48990 --data-dir <某个目录>
+   ```
+2. 两个 profile 各写一个本地身份（默认用户 `local-dev-1`/`local-dev-2`），并让后端指向本地服务：
+   ```powershell
+   $p = "$env:LOCALAPPDATA\N.E.K.O-instances\momo\userdata"
+   $env:NEKO_USER_DATA_DIR = $p
+   .venv\Scripts\python.exe scripts\local_visit_server.py --port 48990 --print-session-config local-dev-1 --write-session
+   Remove-Item Env:NEKO_USER_DATA_DIR
+   ```
+   （解释器用 `.venv` 的；`--write-session` 写到 `$NEKO_USER_DATA_DIR\social_session.json`，必须绝对路径。另一个 profile 用 `local-dev-2`。）
+3. 启动时带上本地串门环境变量：
+   ```bash
+   uv run python scripts/multi_instance.py launch momo --social-base http://127.0.0.1:48990 --livekit-dev-url ws://127.0.0.1:7880 --open-browser
+   uv run python scripts/multi_instance.py launch yui  --social-base http://127.0.0.1:48990 --livekit-dev-url ws://127.0.0.1:7880 --open-browser
+   ```
+   （客户端要求 `NEKO_VISIT_DEV_LIVEKIT_URL` 才能接受明文 `ws://127.0.0.1:7880`；不要设 `NEKO_VISIT_DEV_KEYFILE`；有 `HTTP_PROXY` 时让 `NO_PROXY` 包含 `127.0.0.1`。）
+4. 每条串门前：在设置里打开 `visitEnabled`（用户设置，默认关；也可 `POST /api/config/conversation-settings {"visitEnabled":true}`，需带 `Origin` + 页面配置里的 `X-CSRF-Token`），并确认该角色有已确认的串门人设（`visit_persona/<uid>.json`，`reviewed:true`；`init --visit-persona` 可预置）。
+5. 走现有串门流程：一个 profile 发起（`POST /api/visit/rooms`，等 `/api/visit/rooms/current` 给出 `invite_code`），另一个 profile 预览并加入（`GET /api/visit/invites/{code}/preview` → `POST /api/visit/rooms/{id}/join {catgirl, invite_code, confirm:true}`），发起侧接待（`POST /api/visit/rooms/{id}/accept {catgirl, accept:true}`）。页面会自动挂 transport iframe 连本地 LiveKit；文本/字幕经数据通道；语音默认各播本机角色的本地 TTS（单机不互发音频轨，详见 `scripts/local_visit_server.md` §1.1）。
+
+## Steam 版（安装版）怎么用
+
+Steam 版安装目录一般是 `<Steam 库>\steamapps\common\n.e.k.o`（本机 `C:\Program Files (x86)\Steam\steamapps\common\n.e.k.o`）：`N.E.K.O.exe` 是 Electron 桌面壳（0.9.1-rc4），`resources/bin/projectneko_server.exe` 是打包后端，`resources/app.asar` 是壳的 JS。**不要改安装目录**（Steam 更新会覆盖）。壳已支持：`NEKO_USER_DATA_DIR`（在单实例锁之前 `app.setPath('userData', ...)`）、读 `<userData>/core_config.txt` 的 `customPorts`、以及发现端口组上的健康后端就 attach（不再启动自带 `projectneko_server.exe`）。
+
+- **Steam 壳 + git 版后端**（内测 fork 改动，不重打包）：`launch <profile> --shell "<Steam>\...\N.E.K.O.exe"`，先起 git 后端（`.venv` 的 `launcher.py`），壳用该 profile 的 `NEKO_USER_DATA_DIR` 启动并 attach。
+- **Steam 壳 + Steam 版后端**（纯多开）：同样每个 profile 独立 `NEKO_USER_DATA_DIR` + 各自 `core_config.txt` 的 `customPorts` + 数据根 + 锁目录，让每个壳启动自带后端。
+- **单实例**：从 Steam 照常启动，即原来的单个桌宠。
+
+注意：
+
+- 共用默认 `%APPDATA%\N.E.K.O` 时第二个壳拿不到单实例锁（退出并聚焦已有窗口）；必须每个 profile 一个 `NEKO_USER_DATA_DIR`（`init` 已建好 `userdata/`）。
+- 每个 profile 的 `customPorts` 要不同；否则新壳会 attach 到默认端口上已有的后端。
+- 新数据根要预置 `state/storage_policy.json`（`init` 已做），否则 limited-mode。
+- Steam 账号/Steamworks 是环境级共享；云存档并发行为需自行确认，副实例建议 `NEKO_CLOUDSAVE_DISABLED=1`；`NEKO_DO_NOT_TRACK=1` 关遥测。
+- 插件端口/ZMQ 端口仍由 launcher 自动回退。
+- 版本混用：不同版本的壳与后端混用时要自行确认（新壳调到后端不存在的接口会报错）；要 Steam 版内置这些功能，需要外层壳放开 Electron 下固定角色/多窗口入口，并把多开管理器并进启动器/打包版。
+
+## 边界 / 后续可做的
+
+- **桌面壳**：本仓库不含 Electron 壳源码（`N.E.K.O.-PC` 不在公开仓库）。已安装的壳支持 `NEKO_USER_DATA_DIR` 在单实例锁之前覆盖 userData，且能 attach 到外部的同端口组后端——这使"一个 profile 一只桌宠"在现有壳上可行；但 Electron 下角色卡的「在新窗口打开」按钮被隐藏（`static/js/character_card_manager/card-list-and-panel.js:344-346`），后续可以放开它并支持多实例壳/多宠物窗口的正式入口。
+- **端口**：`USER_PLUGIN_SERVER_PORT` 与 ZMQ 端口目前不跟随 `NEKO_USER_PLUGIN_SERVER_PORT`，由 launcher 自动回退（第二个实例变 48919 / 48964-66）。如果希望每个实例的端口完全可预期，可以让 launcher/agent 真正采用传入的 internal ports。
+- **资源**：每个实例仍是完整后端（加载一个角色 + 全部服务）。Windows 上 2 个完整实例（含安装版壳）加任务管理器约 13.6/15.8 GB；N 个实例前先评估内存。
+- **数据**：每个 profile 一套独立的 config/memory/plugins/token 统计；Steam/Cloud Save 是环境级共享，建议副实例 `NEKO_CLOUDSAVE_DISABLED=1`。社区账号按 profile 各自 `social_session.json`，彼此独立。
+- **本地 Visit Servers 是开发工具**：固定 token、内存房间、不做配额/封禁/跨区，只绑定 127.0.0.1，不要暴露到局域网/公网；它不替代生产 Servers。
