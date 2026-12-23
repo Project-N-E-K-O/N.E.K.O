@@ -318,6 +318,16 @@ export const GLOW_TIP_MIN_GAP_MS = 180;
 // 词尾星的中心在光带下面一点：星的上尖刚好够到字脚。
 const GLOW_TIP_DROP_PX = 2;
 
+// 两次输入隔多久算「很快」「很慢」（ms）。
+const ENERGY_FAST_MS = 90;
+const ENERGY_SLOW_MS = 420;
+
+/** 打字的劲头（0..1）：按这次和上次隔了多久，往快或慢的那头挪一截，不一下跳过去。 */
+export function nextEnergy(current: number, elapsedMs: number): number {
+  const speed = Math.min(1, Math.max(0, (ENERGY_SLOW_MS - elapsedMs) / (ENERGY_SLOW_MS - ENERGY_FAST_MS)));
+  return current + (speed - current) * 0.35;
+}
+
 export function createGlowLineEffect(): TypingEffectInstance {
   let trail: HTMLElement | null = null;
   let target: HTMLTextAreaElement | null = null;
@@ -327,6 +337,9 @@ export function createGlowLineEffect(): TypingEffectInstance {
   let lineTop = 0;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let lastTipAt = -Infinity;
+  // 打得多快（0..1）：越快光越亮，慢下来就暗一点，光跟着手走。
+  let energy = 0;
+  let lastInsertAt = -Infinity;
 
   const clearIdle = () => {
     if (idleTimer !== null) {
@@ -356,10 +369,14 @@ export function createGlowLineEffect(): TypingEffectInstance {
     if (!trail) return;
     trail.style.setProperty('--fx-x', `${tail.toFixed(1)}px`);
     trail.style.setProperty('--fx-w', `${Math.max(4, head.x - tail).toFixed(1)}px`);
+    trail.style.setProperty('--fx-e', energy.toFixed(2));
   };
 
   return {
     onInsert: (textarea, insert) => {
+      const now = Date.now();
+      energy = nextEnergy(energy, now - lastInsertAt);
+      lastInsertAt = now;
       const endPosition = textarea.selectionEnd ?? textarea.value.length;
       const head = getVisibleCaretBox(textarea, endPosition);
       if (!head) {
@@ -391,7 +408,6 @@ export function createGlowLineEffect(): TypingEffectInstance {
           layer.appendChild(trail);
         }
       }
-      const now = Date.now();
       if (insert.wordEnd && now - lastTipAt >= GLOW_TIP_MIN_GAP_MS) {
         lastTipAt = now;
         placeItem(doc, 'tip', gapCenter(textarea, endPosition, head, insert.text), baseline + GLOW_TIP_DROP_PX);
@@ -646,16 +662,17 @@ export function createStarburstEffect(): TypingEffectInstance {
 }
 
 // ── 连击 ─────────────────────────────────────────────────────────
-// 有打击感的打字：每按一下输入框震一下、计数弹一下，光标处不画东西（每下都炸一圈太花、也没意思）；
+// 有打击感的打字：每按一下，输入框像键帽一样往下一沉再弹回来（只上下、约 1px，不乱晃，看着的字才稳），计数弹一下；
+// 光标处不画东西（每下都炸一圈太花、也没意思）。输入框的边随评级慢慢热起来（aura），一眼就知道打到哪了，不用去看计数；
 // 连着打不停，输入框右上角外面的连击数一路往上涨，评级 C → B → A → S → SS → SSS 跟着升，
-// 每升一级「砸」一下（震得更狠、评级字放大落回、身后一圈冲击波）。连击数下面一条细条是剩下的时间，
+// 每升一级「砸」一下（沉得更深、评级字放大落回、身后一圈光漫开）。连击数下面一条细条是剩下的时间（过半才显眼，不一直催人），
 // 停下来 COMBO_TIMEOUT_MS 没再打，连击就断了：计数往下掉着淡出。删字不加连击，也不续时间。
-// 输入法：组字时输入框里显示的拼音字母还不是字，按键只续时间，不震、不加连击（一个词要按好几下，下下都震太累）；
-// 上屏时才震一下，按上屏了几个字算。
+// 输入法：组字时输入框里显示的拼音字母还不是字，按键只续时间，不沉、不加连击（一个词要按好几下，下下都动太累）；
+// 上屏时才沉一下，按上屏了几个字算。
 // 输入法一次上屏一长串（COMBO_CRIT_MIN_CHARS 字起）是「暴击」：按字数翻倍加连击，光标处往右迸出一把冲击线，计数上方跳出「暴击 +N」。
 // 回车发出去就结算（见 settle）：输入框往上一顶、扫过一道光，计数定格后往上飘走，破了这一页的最高连击亮「新纪录」。
 // 都不画在字上：暴击的冲击线只往光标右边的空处射、很快就散；计数挂在输入框外面，输入框变高、变宽时跟着走。
-export const COMBO_TIMEOUT_MS = 2000;
+export const COMBO_TIMEOUT_MS = 3000;
 // 连击到这么多才把计数亮出来（零星打一两个字不弹东西）。
 export const COMBO_SHOW_AT = 3;
 // 一次粘贴、拖放最多算几下（一大段只算一小下，不能一下刷上去）。
@@ -669,14 +686,24 @@ export const COMBO_GRADES = [
   { min: 40, grade: 'SS' },
   { min: 60, grade: 'SSS' },
 ] as const;
-// 震动：基础幅度、每升一级加多少、最大幅度（px）。
-const COMBO_SHAKE_BASE_PX = 1.5;
-const COMBO_SHAKE_STEP_PX = 0.5;
-const COMBO_SHAKE_MAX_PX = 4;
-// 升级、暴击时震这么狠。
-const COMBO_SHAKE_HARD_PX = 5;
+// 按键的手感：输入框往下沉多少（px）：平时、每升一级加多少、一次上屏多个字时每多一个字加多少、封顶；升级时；暴击时往左退多少
+// （冲击线往右射，框往左让，像有后坐力）。都不大：框里是正在看的字。
+const COMBO_PRESS_BASE_PX = 0.8;
+const COMBO_PRESS_STEP_PX = 0.1;
+const COMBO_PRESS_PER_HIT_PX = 0.2;
+const COMBO_PRESS_MAX_PX = 1.6;
+const COMBO_PRESS_TIER_UP_PX = 2.4;
+const COMBO_RECOIL_PX = 3;
+const COMBO_PRESS_MS = 150;
+const COMBO_PRESS_HARD_MS = 280;
+// 一次加得多（暴击）时，计数一格一格滚上去：每格多久、最多几格。
+const COMBO_ROLL_STEP_MS = 28;
+const COMBO_ROLL_MAX_STEPS = 8;
 // 上面还有一行字时，暴击的冲击线缩到几成。
 const COMBO_CRIT_TIGHT_SCALE = 0.6;
+// 暴击射出几道光、张开多大一扇（度）。
+const COMBO_CRIT_RAYS = 8;
+const COMBO_CRIT_FAN_DEG = 116;
 // 输入法一次上屏几个字起算暴击，暴击最多算几下（不是暴击的上屏也按这个封顶）。
 export const COMBO_CRIT_MIN_CHARS = 4;
 export const COMBO_CRIT_MAX_HITS = 16;
@@ -699,19 +726,26 @@ function replayClass(element: HTMLElement, className: string): void {
   element.classList.add(className);
 }
 
-function shake(textarea: HTMLTextAreaElement, amplitude: number, duration: number): void {
-  // 震的是整个输入框（没有外框时只震输入框本身）。用单独的 translate 属性，不覆盖元素自己的 transform。
+// 每个输入框正在播的那次「沉一下」。
+const presses = new WeakMap<HTMLElement, Animation>();
+
+/**
+ * 输入框沉一下再弹回来（沉得快、回得软，回来时轻轻过头一点）。上一下还没播完就从它现在的位置接着沉，
+ * 打得再快也是连着的起伏，不会每按一下都跳回原位重来。用单独的 translate 属性，不覆盖元素自己的 transform。
+ */
+function press(textarea: HTMLTextAreaElement, dx: number, dy: number, duration: number): void {
   const target = textarea.closest<HTMLElement>('.composer-input-shell') ?? textarea;
   if (typeof target.animate !== 'function') return;
-  const angle = Math.random() * Math.PI * 2;
-  const dx = Math.cos(angle) * amplitude;
-  const dy = Math.sin(angle) * amplitude;
-  target.animate([
-    { translate: '0 0' },
-    { translate: `${dx.toFixed(1)}px ${dy.toFixed(1)}px` },
-    { translate: `${(-dx / 2).toFixed(1)}px ${(-dy / 2).toFixed(1)}px` },
-    { translate: '0 0' },
-  ], { duration, easing: 'ease-out' });
+  const running = presses.get(target);
+  const current = running ? getComputedStyle(target).translate : '';
+  running?.cancel();
+  const at = (scale: number) => `${(dx * scale).toFixed(2)}px ${(dy * scale).toFixed(2)}px`;
+  presses.set(target, target.animate([
+    { translate: current && current !== 'none' ? current : '0px 0px', easing: 'cubic-bezier(0.2, 0.8, 0.4, 1)' },
+    { translate: at(1), offset: 0.25, easing: 'cubic-bezier(0.4, 0, 0.3, 1)' },
+    { translate: at(-0.18), offset: 0.7, easing: 'ease-in-out' },
+    { translate: '0px 0px' },
+  ], { duration }));
 }
 
 /** 全是 ASCII（英文字母、数字、半角标点）：输入法直接上屏的英文，不是选出来的字。 */
@@ -722,13 +756,22 @@ function isPlainAscii(text: string): boolean {
   return true;
 }
 
-/** 发送时输入框往上一顶（像把消息推出去），不是乱震。 */
+/** 输入框不动时在哪：正沉着的话把那一两 px 减掉，挂在它边上的计数和光才不跟着抖。 */
+function restingBox(element: HTMLElement): { left: number; top: number; right: number; width: number; height: number } {
+  const { left, top, right, width, height } = element.getBoundingClientRect();
+  if (presses.get(element)?.playState !== 'running') return { left, top, right, width, height };
+  const [dx = 0, dy = 0] = getComputedStyle(element).translate.split(' ').map((part) => parseFloat(part) || 0);
+  return { left: left - dx, top: top - dy, right: right - dx, width, height };
+}
+
+/** 发送时输入框往上一顶（像把消息推出去）。 */
 function kick(textarea: HTMLTextAreaElement): void {
   const target = textarea.closest<HTMLElement>('.composer-input-shell') ?? textarea;
   if (typeof target.animate !== 'function') return;
+  presses.get(target)?.cancel();
   target.animate([
     { translate: '0 0' },
-    { translate: '0 -4px' },
+    { translate: '0 -3px' },
     { translate: '0 1px' },
     { translate: '0 0' },
   ], { duration: 220, easing: 'ease-out' });
@@ -741,7 +784,15 @@ export function createComboEffect(): TypingEffectInstance {
   let best = 0;
   let target: HTMLTextAreaElement | null = null;
   let counter: HTMLElement | null = null;
+  // 输入框边上的一圈光，随评级热起来。
+  let aura: HTMLElement | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let rollTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearRoll = () => {
+    if (rollTimer !== null) clearTimeout(rollTimer);
+    rollTimer = null;
+  };
 
   const clearTimer = () => {
     if (timer !== null) {
@@ -753,14 +804,62 @@ export function createComboEffect(): TypingEffectInstance {
   // 计数亮着时盯着输入框的大小（打到换行会变高），变了就把计数挪回右上角，不等下一次按键。
   let resizeObserver: ResizeObserver | null = null;
 
+  // 光圈要贴着看得见的那个框：小窗里输入框自己没有边和圆角，外面那条胶囊才有。
+  const frameOf = (textarea: HTMLTextAreaElement) =>
+    textarea.closest<HTMLElement>('.composer-input-shell, .compact-chat-surface-frame') ?? textarea;
   const boxOf = (textarea: HTMLTextAreaElement) => textarea.closest<HTMLElement>('.composer-input-shell') ?? textarea;
+
+  // 光贴着输入框的边。
+  const placeAura = (textarea: HTMLTextAreaElement) => {
+    if (!aura) return;
+    const shell = frameOf(textarea);
+    const box = restingBox(shell);
+    aura.style.setProperty('--fx-x', `${box.left.toFixed(1)}px`);
+    aura.style.setProperty('--fx-y', `${box.top.toFixed(1)}px`);
+    aura.style.setProperty('--fx-w', `${box.width.toFixed(1)}px`);
+    aura.style.setProperty('--fx-h', `${box.height.toFixed(1)}px`);
+    aura.style.setProperty('--fx-r', getComputedStyle(shell).borderRadius || '0px');
+  };
+
+  // 从 C 级起亮，级别越高越亮（颜色和计数同一套，见样式里的 data-tier）。
+  const showAura = (textarea: HTMLTextAreaElement) => {
+    if (tier < 0) return;
+    if (!aura || !aura.isConnected) {
+      const layer = ensureLayer(textarea.ownerDocument);
+      if (!layer || layer.childElementCount >= TYPING_EFFECT_MAX_ITEMS) return;
+      aura = createItem(textarea.ownerDocument, 'aura', 0, 0, {});
+      placeAura(textarea);
+      layer.prepend(aura);
+    }
+    aura.dataset.tier = String(tier);
+    aura.style.setProperty('--fx-c', ((tier + 1) / COMBO_GRADES.length).toFixed(2));
+  };
+
+  // 计数：加一两下直接换；一次加得多就一格一格滚上去。
+  const setCount = (element: HTMLElement, from: number) => {
+    clearRoll();
+    const to = combo;
+    const steps = Math.min(COMBO_ROLL_MAX_STEPS, to - from);
+    if (steps <= COMBO_MAX_HITS_PER_INSERT) {
+      element.textContent = String(to);
+      return;
+    }
+    let step = 0;
+    const tick = () => {
+      step += 1;
+      element.textContent = String(Math.round(from + ((to - from) * step) / steps));
+      rollTimer = step < steps ? setTimeout(tick, COMBO_ROLL_STEP_MS) : null;
+    };
+    tick();
+  };
 
   const anchorCounter = () => {
     if (!counter || !target) return;
-    const box = boxOf(target).getBoundingClientRect();
+    const box = restingBox(boxOf(target));
     if (box.width <= 0 || box.height <= 0) return;
     counter.style.setProperty('--fx-x', `${(box.right - 4).toFixed(1)}px`);
     counter.style.setProperty('--fx-y', `${(box.top - 6).toFixed(1)}px`);
+    placeAura(target);
   };
 
   const followBox = (textarea: HTMLTextAreaElement) => {
@@ -772,6 +871,9 @@ export function createComboEffect(): TypingEffectInstance {
 
   const reset = () => {
     clearTimer();
+    clearRoll();
+    if (aura) fadeOutItem(aura);
+    aura = null;
     resizeObserver?.disconnect();
     resizeObserver = null;
     counter = null;
@@ -779,7 +881,7 @@ export function createComboEffect(): TypingEffectInstance {
     tier = -1;
   };
 
-  // 停太久，连击断了：计数往下掉着淡出。
+  // 停太久，连击断了：计数轻轻落下去淡出（不是惩罚，不做「碎掉」）。
   const breakCombo = () => {
     if (counter) {
       counter.classList.add(`${TYPING_EFFECT_ITEM_CLASS}--broken`);
@@ -791,9 +893,9 @@ export function createComboEffect(): TypingEffectInstance {
   const part = (name: string) => counter?.querySelector<HTMLElement>(`.neko-typing-combo__${name}`) ?? null;
 
   // 计数挂在输入框外面的右上角，跟着输入框走。
-  const showCounter = (textarea: HTMLTextAreaElement, tierUp: boolean, critHits: number) => {
+  const showCounter = (textarea: HTMLTextAreaElement, tierUp: boolean, hits: number, isCrit: boolean) => {
     const doc = textarea.ownerDocument;
-    const box = boxOf(textarea).getBoundingClientRect();
+    const box = restingBox(boxOf(textarea));
     if (!counter || !counter.isConnected) {
       const layer = ensureLayer(doc);
       if (!layer || layer.childElementCount >= TYPING_EFFECT_MAX_ITEMS) {
@@ -821,26 +923,29 @@ export function createComboEffect(): TypingEffectInstance {
     const crit = part('crit');
     const bar = part('bar');
     if (count) {
-      count.textContent = String(combo);
-      replayClass(count, critHits > 0 ? 'is-crit' : 'is-hit');
+      setCount(count, combo - hits);
+      count.style.setProperty('--fx-pop', String(1.1 + Math.min(4, hits) * 0.03));
+      // 两个动画只留一个：暴击的那个不拿掉，后面普通的按键就弹不起来。
+      count.classList.remove('is-hit', 'is-crit');
+      replayClass(count, isCrit ? 'is-crit' : 'is-hit');
     }
     if (grade) {
       grade.textContent = tier >= 0 ? COMBO_GRADES[tier].grade : '';
       if (tierUp) replayClass(grade, 'is-up');
     }
-    if (crit && critHits > 0) {
-      crit.textContent = `${i18n('chat.typingCrit', 'Crit')} +${critHits}`;
+    if (crit && isCrit) {
+      crit.textContent = `${i18n('chat.typingCrit', 'Crit')} +${hits}`;
       replayClass(crit, 'is-on');
     }
     counter.dataset.tier = String(tier);
     if (bar) replayClass(bar, 'is-running');
-    if (tierUp || critHits > 0) {
+    if (tierUp || isCrit) {
       placeItem(doc, 'combo-shock', box.right - 22, box.top - 18);
     }
   };
 
-  // 暴击时光标处的冲击：一把细长冲击线往右边的空处射，外加几粒碎屑（碎屑只在星辉，见 styles/typing-effect.css）。
-  // 只朝右：左边是刚打的字。级别越高越大。
+  // 暴击时光标处的冲击：一把细长的光往右边的空处射，外加几粒碎屑（碎屑只在星辉，见 styles/typing-effect.css）。
+  // 只朝右：左边是刚打的字。每道光的长短、快慢、方向都不一样，不是一个印好的图案。级别越高越大。
   const critBurst = (textarea: HTMLTextAreaElement) => {
     const caret = getVisibleCaretBox(textarea, textarea.selectionEnd ?? textarea.value.length);
     if (!caret) return;
@@ -849,12 +954,20 @@ export function createComboEffect(): TypingEffectInstance {
     const y = caret.top + caret.lineHeight / 2;
     const power = Math.max(0, tier + 1) / COMBO_GRADES.length;
     const scale = hasLineAbove(textarea, caret) ? COMBO_CRIT_TIGHT_SCALE : 1;
-    placeItem(doc, 'crit', x, y, {
-      '--fx-c': power.toFixed(2),
-      '--fx-k': String(scale),
-      '--fx-rot': `${Math.round(Math.random() * 12)}deg`,
-    });
-    for (let index = 0; index < 6; index += 1) {
+    const burst = placeItem(doc, 'crit', x, y, { '--fx-k': String(scale) });
+    for (let index = 0; burst && index < COMBO_CRIT_RAYS; index += 1) {
+      const ray = doc.createElement('i');
+      ray.className = 'neko-typing-crit__ray';
+      // 在右边一扇里大致均匀地分开，各自再偏一点；中间的长，两边的短。
+      const spread = (index + 0.5) / COMBO_CRIT_RAYS - 0.5;
+      const length = (12 + power * 8 + Math.random() * 18) * (1 - Math.abs(spread) * 0.8) * scale;
+      ray.style.setProperty('--ray-a', `${(spread * COMBO_CRIT_FAN_DEG + (Math.random() - 0.5) * 14).toFixed(1)}deg`);
+      ray.style.setProperty('--ray-l', `${length.toFixed(1)}px`);
+      ray.style.setProperty('--ray-w', `${(2.5 + Math.random() * 2.5).toFixed(1)}px`);
+      ray.style.setProperty('--ray-t', `${Math.round(230 + Math.random() * 110)}ms`);
+      burst.appendChild(ray);
+    }
+    for (let index = 0; index < 5; index += 1) {
       const angle = (Math.random() - 0.5) * Math.PI * 0.6;
       const reach = (18 + power * 10 + Math.random() * 8) * scale;
       placeItem(doc, 'chip', x + 6, y, {
@@ -872,18 +985,23 @@ export function createComboEffect(): TypingEffectInstance {
     const tierUp = nextTier > tier;
     tier = nextTier;
     if (crit) critBurst(textarea);
-    const hard = tierUp || crit;
-    shake(
-      textarea,
-      hard ? COMBO_SHAKE_HARD_PX : Math.min(COMBO_SHAKE_MAX_PX, COMBO_SHAKE_BASE_PX + Math.max(0, tier) * COMBO_SHAKE_STEP_PX),
-      hard ? 180 : 90,
-    );
-    if (combo >= COMBO_SHOW_AT) showCounter(textarea, tierUp, crit ? hits : 0);
+    if (crit) {
+      press(textarea, -COMBO_RECOIL_PX, 0, COMBO_PRESS_HARD_MS);
+    } else if (tierUp) {
+      press(textarea, 0, COMBO_PRESS_TIER_UP_PX, COMBO_PRESS_HARD_MS);
+    } else {
+      const depth = COMBO_PRESS_BASE_PX + Math.max(0, tier) * COMBO_PRESS_STEP_PX + (hits - 1) * COMBO_PRESS_PER_HIT_PX;
+      press(textarea, 0, Math.min(COMBO_PRESS_MAX_PX, depth), COMBO_PRESS_MS);
+    }
+    if (combo >= COMBO_SHOW_AT) {
+      showCounter(textarea, tierUp, hits, crit);
+      showAura(textarea);
+    }
     clearTimer();
     timer = setTimeout(breakCombo, COMBO_TIMEOUT_MS);
   };
 
-  // 输入法组字时的按键：拼音还没上屏，不震、不加连击；连击亮着的话续上时间。
+  // 输入法组字时的按键：拼音还没上屏，不沉、不加连击；连击亮着的话续上时间。
   const tap = (textarea: HTMLTextAreaElement) => {
     if (target && target !== textarea) breakCombo();
     target = textarea;
@@ -905,7 +1023,7 @@ export function createComboEffect(): TypingEffectInstance {
       return;
     }
     const doc = textarea.ownerDocument;
-    const shell = boxOf(textarea);
+    const shell = frameOf(textarea);
     const box = shell.getBoundingClientRect();
     const view = doc.defaultView;
     placeItem(doc, 'sweep', box.left, box.top, {
@@ -914,6 +1032,9 @@ export function createComboEffect(): TypingEffectInstance {
       '--fx-r': view ? view.getComputedStyle(shell).borderRadius || '0px' : '0px',
     });
     kick(textarea);
+    clearRoll();
+    const total = part('count');
+    if (total) total.textContent = String(combo);
     const record = best > 0 && combo > best;
     best = Math.max(best, combo);
     const label = part('label');
@@ -1047,10 +1168,18 @@ export function createPawEffect(): TypingEffectInstance {
       'paw',
       x,
       caret.top + caret.lineHeight + PAW_DROP_PX + dy,
-      { '--fx-tilt': `${tilt}deg` },
+      {
+        // 每一脚都差一点点：歪的角度、大小不会印出来一模一样。
+        '--fx-tilt': `${(tilt + (Math.random() - 0.5) * 6).toFixed(1)}deg`,
+        '--fx-z': (0.94 + Math.random() * 0.12).toFixed(2),
+      },
     );
     // 层满了没落下去：下一个还落这一步。
     if (!element) return;
+    // 脚底下那一小片：晴窗是洇开的粉，星辉是照亮的一片金光。
+    const ground = textarea.ownerDocument.createElement('i');
+    ground.className = 'neko-typing-paw__ground';
+    element.prepend(ground);
     step = (step + 1) % PAW_STEPS.length;
     live().push({ element, textarea, position, x, lineTop: caret.top });
   };
@@ -1141,11 +1270,16 @@ export function createNotesEffect(): TypingEffectInstance {
       const rise = NOTES_RISE_MIN_PX + Math.random() * (NOTES_RISE_MAX_PX - NOTES_RISE_MIN_PX);
       const sway = side * (NOTES_SWAY_MIN_PX + Math.random() * (NOTES_SWAY_MAX_PX - NOTES_SWAY_MIN_PX));
       side = -side;
+      const depth = Math.random();
       const top = hasLineAbove(textarea, caret) ? getTextTop(textarea) : caret.top;
       placeItem(textarea.ownerDocument, 'note', caret.x + 4, top + 2, {
         '--fx-glyph': `var(--fx-note-${pickGlyph()})`,
         '--fx-rise': `${rise.toFixed(1)}px`,
         '--fx-dx': `${sway.toFixed(1)}px`,
+        // 有近有远：近的大、实、飘得慢，远的小、淡、飘得快一点。
+        '--fx-z': depth.toFixed(2),
+        '--fx-t': `${Math.round(1050 + depth * 350 + Math.random() * 150)}ms`,
+        '--fx-lean': `${(side * (5 + Math.random() * 9)).toFixed(1)}deg`,
       });
     },
     dispose: () => {

@@ -36,6 +36,7 @@ import {
   hasLineAbove,
   isSentenceEndInsert,
   isWordEndInsert,
+  nextEnergy,
   notifyTypingEffectSend,
   readTypingEffectEnabled,
   readTypingEffectStyle,
@@ -538,6 +539,15 @@ describe('glow line trail', () => {
     expect(px(liveTrails()[0], '--fx-w')).toBeLessThanOrEqual(GLOW_TRAIL_MAX_PX);
   });
 
+  it('gets brighter while typing fast and cools down when slowing', () => {
+    let fast = 0;
+    for (let i = 0; i < 10; i += 1) fast = nextEnergy(fast, 80);
+    expect(fast).toBeGreaterThan(0.9);
+    expect(nextEnergy(fast, 1000)).toBeLessThan(fast);
+    expect(nextEnergy(0, Infinity)).toBe(0);
+    expect(nextEnergy(0, 0)).toBeLessThan(1);
+  });
+
   it('pulls the head back on delete', () => {
     const { typeText, deleteChar } = setup();
     typeText('abcd');
@@ -698,6 +708,60 @@ describe('combo', () => {
     expect(document.querySelectorAll(`.${TYPING_EFFECT_ITEM_CLASS}--combo`)).toHaveLength(1);
   });
 
+  it('presses the input straight down, picking up from where the last press left it', () => {
+    useFakeTimers();
+    const { input, typeText } = setup();
+    const cancel = vi.fn();
+    const animate = vi.fn((..._args: unknown[]) => ({ cancel, playState: 'running' }));
+    Object.defineProperty(input, 'animate', { configurable: true, value: animate });
+    typeText('ab');
+    expect(cancel).toHaveBeenCalledOnce();
+    const frames = animate.mock.calls[0][0] as Array<{ translate: string }>;
+    // 左右不动：看着的字不乱晃。
+    frames.forEach((frame) => expect(Math.abs(parseFloat(frame.translate))).toBe(0));
+    expect(parseFloat(frames[1].translate.split(' ')[1])).toBeGreaterThan(0);
+  });
+
+  it('bounces the count on ordinary keys again after a crit', () => {
+    useFakeTimers();
+    const { typeText, ime } = setup();
+    ime(3, '今天天气真好');
+    const number = () => counter()?.querySelector('.neko-typing-combo__count');
+    expect(number()?.classList.contains('is-crit')).toBe(true);
+    typeText('a');
+    expect(number()?.classList.contains('is-crit')).toBe(false);
+    expect(number()?.classList.contains('is-hit')).toBe(true);
+  });
+
+  it('warms the edge of the input with the grade, and lets it fade when the combo ends', () => {
+    useFakeTimers();
+    const { typeText, send } = setup();
+    const aura = () => document.querySelector<HTMLElement>(`.${TYPING_EFFECT_ITEM_CLASS}--aura:not(.${TYPING_EFFECT_LEAVING_CLASS})`);
+    typeText('a'.repeat(COMBO_GRADES[0].min - 1));
+    expect(aura()).toBeNull();
+    typeText('a');
+    const low = px(aura() ?? undefined, '--fx-c');
+    typeText('a'.repeat(COMBO_GRADES[2].min));
+    expect(px(aura() ?? undefined, '--fx-c')).toBeGreaterThan(low);
+    expect(count('aura')).toBe(1);
+    send();
+    expect(aura()).toBeNull();
+  });
+
+  it('follows the rounded capsule in the compact chat, not the square input inside it', () => {
+    useFakeTimers();
+    const { input, typeText } = setup();
+    const frame = document.createElement('div');
+    frame.className = 'compact-chat-surface-frame';
+    frame.style.borderRadius = '27px';
+    const shell = input.closest('.composer-input-shell');
+    if (shell) shell.className = '';
+    input.parentElement?.insertBefore(frame, input);
+    frame.appendChild(input);
+    typeText('a'.repeat(COMBO_GRADES[0].min));
+    expect(document.querySelector<HTMLElement>(`.${TYPING_EFFECT_ITEM_CLASS}--aura`)?.style.getPropertyValue('--fx-r')).toBe('27px');
+  });
+
   it('climbs through the grades and slams on each grade up', () => {
     useFakeTimers();
     const { typeText } = setup();
@@ -832,6 +896,7 @@ describe('combo', () => {
     const { ime } = setup();
     ime(6, 'nihaoa');
     expect(count('crit')).toBe(0);
+    vi.advanceTimersByTime(300);
     expect(shown()).toBe('6');
   });
 
@@ -842,12 +907,16 @@ describe('combo', () => {
     expect(phrase.length).toBeGreaterThanOrEqual(COMBO_CRIT_MIN_CHARS);
     ime(3, phrase);
     const bonus = Math.min(COMBO_CRIT_MAX_HITS, phrase.length * 2);
+    // 数字一格一格滚上去，不是一下跳到头。
+    expect(Number(shown())).toBeLessThan(bonus);
+    vi.advanceTimersByTime(300);
     expect(shown()).toBe(String(bonus));
     expect(count('crit')).toBe(1);
     const tag = counter()?.querySelector<HTMLElement>('.neko-typing-combo__crit');
     expect(tag?.classList.contains('is-on')).toBe(true);
     expect(tag?.textContent).toContain(`+${bonus}`);
     ime(0, '一二三四五六七八九十');
+    vi.advanceTimersByTime(300);
     expect(shown()).toBe(String(bonus + COMBO_CRIT_MAX_HITS));
   });
 
@@ -937,7 +1006,10 @@ describe('paw prints', () => {
     const paws = items('paw');
     expect(paws).toHaveLength(5);
     const order = [0, 1, 2, 3, 0];
-    expect(paws.map((paw) => prop(paw, '--fx-tilt'))).toEqual(order.map((i) => `${PAW_STEPS[i].tilt}deg`));
+    // 每一脚的角度有一点点随机，但不会歪过表里那一步 3°。
+    paws.forEach((paw, index) => {
+      expect(Math.abs(px(paw, '--fx-tilt') - PAW_STEPS[order[index]].tilt)).toBeLessThanOrEqual(3);
+    });
     // 去掉光标每次右移的那三个字，剩下的横竖偏移就是表里的那一步。
     const baseX = px(paws[0], '--fx-x') - PAW_STEPS[0].dx;
     const baseY = px(paws[0], '--fx-y') - PAW_STEPS[0].dy;
@@ -1023,7 +1095,7 @@ describe('paw prints', () => {
     vi.advanceTimersByTime(5000);
     word();
     const paws = items('paw');
-    expect(prop(paws[paws.length - 1], '--fx-tilt')).toBe(`${PAW_STEPS[0].tilt}deg`);
+    expect(Math.abs(px(paws[paws.length - 1], '--fx-tilt') - PAW_STEPS[0].tilt)).toBeLessThanOrEqual(3);
   });
 
   it('does not stack paws when space is held down', () => {
@@ -1295,7 +1367,9 @@ describe('keeping clear of the text', () => {
     const caretX = 10 + input.value.length * CHAR_PX;
     expect(px(last('crit'), '--fx-x')).toBeGreaterThanOrEqual(caretX);
     items('chip').forEach((chip) => expect(px(chip, '--fx-dx')).toBeGreaterThan(0));
-    expect(stylesCss).toMatch(/neko-typing-fx--crit\s*\{[^}]*clip-path/);
+    const rays = Array.from(last('crit').querySelectorAll<HTMLElement>('.neko-typing-crit__ray'));
+    expect(rays.length).toBeGreaterThan(4);
+    rays.forEach((ray) => expect(Math.abs(px(ray, '--ray-a'))).toBeLessThan(90));
   });
 
   it.each([['glow-line', 'trail', 'tip'], ['starburst', 'charge', 'burst']])(
