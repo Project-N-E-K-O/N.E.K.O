@@ -2525,12 +2525,19 @@ class MessagingMixin:
 
     async def _file_in_session(self, session_id: str, text: str, still_wanted: Callable[[], bool] | None) -> Commission:
         """``commission_in_session`` up to the filing, under the placing lock."""
-        from config.nekopower_settings import COMMISSION_TITLE_MAX_TOKENS, DISPATCH_TEXT_MAX_TOKENS
-        from utils.tokenize import truncate_to_tokens
+        from config.nekopower_settings import (
+            AGENCY_COMMISSION_TEXT_MAX_TOKENS,
+            COMMISSION_TITLE_MAX_TOKENS,
+            DISPATCH_TEXT_MAX_TOKENS,
+        )
+        from utils.tokenize import acount_tokens, truncate_to_tokens
 
         target = await self._ledger.get_session(session_id)
         if target is None:
             raise LookupError(session_id)
+        if await acount_tokens(text) > AGENCY_COMMISSION_TEXT_MAX_TOKENS:
+            # All of it is given to the task agent, or none: not taken, rather than cut unsaid.
+            raise ValueError("too_long")
         # (One whose record was cleared, being old, takes work as its kind says: a leader does,
         # starting over: ``session_alive``.)
         if not await self._ledger.session_alive(target) or await self._ledger.shelved(target):

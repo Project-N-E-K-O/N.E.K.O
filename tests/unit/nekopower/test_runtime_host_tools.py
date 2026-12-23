@@ -202,7 +202,10 @@ async def test_subagent_tools_render_what_the_host_returns(tmp_path: Path) -> No
     assert texts[3] == "interrupt requested for agent reviewer"
     assert texts[4].startswith("Error: invalid name:")
     workdir = Path(make_spec(tmp_path).workdir)
-    assert log[0] == ("s1", {"description": "Review the diff", "prompt": "Review src/ for bugs.", "name": "reviewer", "cwd": str(workdir / "sub")})
+    assert log[0] == (
+        "s1",
+        {"description": "Review the diff", "prompt": "Review src/ for bugs.", "name": "reviewer", "cwd": str(workdir / "sub"), "tool_call_id": "c1"},
+    )
     assert [entry[1] for entry in log[1:]] == [{}, {"agent": "reviewer", "message": "Focus on tests."}, {"agent": "reviewer"}]
 
 

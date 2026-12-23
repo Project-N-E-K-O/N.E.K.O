@@ -1093,10 +1093,11 @@ class NekoPowerHost:
         under way in it (the user says more to that one instead),
         ``not_taking_work`` for one that takes none (put away, or no more),
         ``switched_off`` while NekoPower or its task agents are switched off
-        (nothing is filed), and ``no_room`` where a disk it is to work on is
-        too full (it is on record as failed, and she is not told: the user
-        is, by this). No model is asked: its title is the beginning of what
-        was said.
+        (nothing is filed), ``too_long`` for more than a task agent is given
+        whole (``AGENCY_COMMISSION_TEXT_MAX_TOKENS``; nothing is filed), and
+        ``no_room`` where a disk it is to work on is too full (it is on
+        record as failed, and she is not told: the user is, by this). No
+        model is asked: its title is the beginning of what was said.
         """
         self._first_use()
         if not self._agency_takes_work():

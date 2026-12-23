@@ -407,13 +407,14 @@ def build_host_tools(
                 "prompt": prompt,
                 "name": name,
                 "cwd": str(ctx.resolve(str(args["cwd"]))) if args.get("cwd") else None,
+                # The call that starts it: what is put on record of it goes with that call.
+                "tool_call_id": call.id,
             }
             if args.get("preset"):
                 # Which preset it is started with; the host knows which there are.
                 payload["preset"] = str(args["preset"]).strip()
             if args.get("fork") is True:
                 payload["fork"] = True
-                payload["tool_call_id"] = call.id
             if ctx.plan is not None and ctx.plan.active:
                 payload["plan_active"] = True
             reply = await ask_host("subagent_start", payload, call)

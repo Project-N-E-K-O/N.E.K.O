@@ -177,6 +177,8 @@ class RuntimeEventsMixin:
             raise
         except Exception:  # noqa: BLE001 - kept as a preview only
             logger.warning("where a session is kept could not be told; long texts of it keep a preview only", exc_info=True)
+            # Not taken for an answer: asked again with the next long text.
+            return None
         self._journal_dirs[session.session_id] = found or ""
         return found or None
 
@@ -644,6 +646,12 @@ class RuntimeEventsMixin:
                 logger.warning("noting that a commission was opened failed; its run's end is acted on all the same", exc_info=True)
         if kind == "thinking":
             delta = str(event.get("delta") or "")
+            if event.get("begins") is True:
+                # Its runtime begins to think anew (a part of its own, or a request tried again):
+                # what it thought before is another thought.
+                await self._end_thought(session)
+            if not delta:
+                return
             if session.text or session.updates:
                 await self._flush(session)
             else:

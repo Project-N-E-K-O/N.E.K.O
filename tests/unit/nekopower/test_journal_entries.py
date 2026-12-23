@@ -177,6 +177,63 @@ def test_a_commission_that_never_got_to_work_has_a_turn_stuck_with_its_code():
     assert again.outlines[-1]["end"] is None
 
 
+def test_a_commission_that_ended_before_it_got_to_work_has_a_turn_with_what_it_was_given_and_why():
+    failed = _rows(
+        ("created", {"source": "console"}),
+        ("status", {"from": "queued", "to": "failed", "reason": "the task agent could not be started: cannot start"}),
+    )
+    made = normalize(_facts(source="console", dispatch_text="sort the list", status="failed"), failed)
+    assert [entry["type"] for entry in made.entries] == ["turn", "brief"]
+    turn, brief = made.entries
+    assert (turn["end"], turn["reason"]) == ("failed", "the task agent could not be started: cannot start")
+    assert (brief["text"], brief["turn"]) == ("sort the list", turn["id"])
+    # What is written of it after (its run's end, why it could not start) is of that turn: no other.
+    for after in (("ended", {"reason": "error", "error": "cannot start"}), ("runtime_unavailable", {"reason": "dsh is not installed", "code": "runtime_not_installed"})):
+        later = normalize(_facts(source="console", dispatch_text="sort the list", status="failed"), [*failed, *_rows(after, start=200)])
+        assert len(_by_type(later, "turn")) == 1 and len(_by_type(later, "brief")) == 1
+    blocked = _by_type(normalize(_facts(source="console", dispatch_text="sort the list"), [*failed, *_rows(("runtime_unavailable", {"reason": "dsh is not installed", "code": "runtime_not_installed"}), start=200)]), "turn")[0]
+    assert (blocked["end"], blocked["code"], blocked["reason"]) == ("blocked", "runtime_not_installed", "dsh is not installed")
+    # Stopped while it waited for a place, with something said to it meanwhile: all of it, and that it was stopped.
+    stopped = normalize(
+        _facts(source="console", dispatch_text="sort the list", status="cancelled"),
+        _rows(
+            ("created", {"source": "console"}),
+            ("notice", {"code": "queued"}),
+            ("told", {"text": "by weight"}),
+            ("status", {"from": "queued", "to": "cancelled", "reason": "stopped by the user"}),
+        ),
+    )
+    turn = _by_type(stopped, "turn")[0]
+    assert (turn["end"], turn.get("reason")) == ("stopped", None)
+    assert [entry["text"] for entry in _by_type(stopped, "brief")] == ["sort the list", "by weight"]
+    assert all(entry["turn"] == turn["id"] for entry in _by_type(stopped, "brief"))
+    # Done without a turn of its own (handled elsewhere): as it was, nothing made up for it.
+    assert not _by_type(normalize(_facts(status="done"), _rows(("created", {}), ("status", {"from": "queued", "to": "done"}))), "turn")
+
+
+def test_what_the_user_said_to_a_question_is_shown_where_the_row_keeps_it_apart_from_what_its_runtime_was_given():
+    asked = ("asked", {"question_id": "q1", "kind": "questions", "summary": "Which colour?"})
+    given = '{"answers":[{"id":"a","selected":["Blue"]}]}'
+    rows = _rows(("turn_start", {}), asked, ("status", {"from": "working", "to": "waiting_user"}), ("ended", {"reason": "completed"}))
+    answered = [*rows, *_rows(("status", {"from": "waiting_user", "to": "working"}), ("answered", {"text": given, "resumed": True, "said": "Blue"}), start=200)]
+    assert _by_type(normalize(_facts(), answered), "ask")[0]["answer"] == "Blue"
+    # A row that keeps nothing apart: as written.
+    plain = [*rows, *_rows(("status", {"from": "waiting_user", "to": "working"}), ("answered", {"text": "the blue one"}), start=200)]
+    assert _by_type(normalize(_facts(), plain), "ask")[0]["answer"] == "the blue one"
+
+
+def test_a_started_task_agent_is_on_the_call_that_says_it_started_it():
+    rows = _rows(
+        ("turn_start", {}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "subagent", "args": {"description": "count the boxes"}}),
+        ("tool_start", {"tool_call_id": "b", "tool_name": "subagent", "args": {"description": "weigh the boxes"}}),
+        ("subagent_started", {"name": "Counter", "commission_id": "k1", "tool_call_id": "a"}),
+        ("subagent_started", {"name": "Weigher", "commission_id": "k2", "tool_call_id": "b"}),
+    )
+    first, second = _by_type(normalize(_facts(), rows), "tool")
+    assert (first["child"]["name"], second["child"]["name"]) == ("Counter", "Weigher")
+
+
 def test_what_was_said_between_runs_is_what_the_next_turn_was_started_with():
     rows = _rows(
         ("turn_start", {}),

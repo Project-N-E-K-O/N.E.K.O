@@ -275,9 +275,9 @@ async def test_a_task_agent_started_without_a_preset_is_a_worker_and_is_opened_a
     own = brain.TASK_AGENT_BRIEF_GATEWAY_NOTE + "\n\n" + brain.TASK_AGENT_CHILD_FRAME
     assert own + "\n\n" + builtin_templates()["worker"].body + "\n\nWorking directory: " in _system(team.child)
     assert presets.PRESET_ROSTER_INTRO not in _system(team.child)
-    # What it started is on record as before: no preset was named.
+    # What it started is on record as before (and the call that started it): no preset was named.
     started = [event.payload for event in await host.ledger.events(receipt.commission_id) if event.type == "subagent_started"]
-    assert started == [{"name": "agent-1", "commission_id": sub.id}]
+    assert started == [{"name": "agent-1", "commission_id": sub.id, "tool_call_id": "call-1"}]
 
 
 async def test_a_copy_has_a_preset_of_its_own_and_is_opened_as_the_session_it_was_copied_from(hosts, tmp_path):
@@ -340,7 +340,7 @@ async def test_a_scout_cannot_write_run_commands_or_call_capabilities(hosts, tmp
     # It is told its role, after the frame every task agent of another has.
     assert brain.TASK_AGENT_CHILD_FRAME + "\n\n" + builtin_templates()["scout"].body in _system(team.child)
     started = [event.payload for event in await host.ledger.events(receipt.commission_id) if event.type == "subagent_started"]
-    assert started == [{"name": "agent-1", "commission_id": sub.id, "preset": "scout"}]
+    assert started == [{"name": "agent-1", "commission_id": sub.id, "preset": "scout", "tool_call_id": "call-1"}]
 
 
 async def test_an_inspector_runs_commands_writes_no_files_and_is_told_the_rules_and_no_notes_of_the_space(hosts, tmp_path):

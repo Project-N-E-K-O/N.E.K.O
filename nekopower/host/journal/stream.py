@@ -199,7 +199,9 @@ class Hub:
             # Nobody to tell: worked out by nobody either.
             self._behind = True
             return
-        if not self._work or self._work[-1][0] != "rows":
+        if not any(kind == "rows" for kind, _ in self._work):
+            # One waiting reads all that is written by the time it is worked out: pieces of text said
+            # meanwhile are not held up behind another.
             self._work.append(("rows", None))
         self._woken.set()
 

@@ -55,6 +55,11 @@ DISPATCH_TEXT_MAX_TOKENS = 600
 DISPATCH_USER_TEXT_MAX_TOKENS = 800
 """Cap on the user's own words that come with a dispatch."""
 
+AGENCY_COMMISSION_TEXT_MAX_TOKENS = 4000
+"""The most the user may write to a session in the agency at once (a ``console`` commission). All of
+it is kept, shown in the journal and given to the task agent whole, once; what is longer is refused
+(``too_long``), never cut."""
+
 COMMISSION_TITLE_MAX_TOKENS = 24
 """Cap on a commission's title (derived from the dispatched sentence)."""
 

@@ -560,6 +560,9 @@ class TextEvent(_SessionEvent):
 class ThinkingEvent(_SessionEvent):
     type: Literal["thinking"] = "thinking"
     delta: str
+    # A new thought begins here (a part of its own, or the same request tried again): what came
+    # before is not continued. Sent with no ``delta`` as the thinking begins; optional.
+    begins: bool = False
 
 
 # The kinds of tool call a page tells apart (``nekopower.host.journal.kinds.TOOL_KINDS``).

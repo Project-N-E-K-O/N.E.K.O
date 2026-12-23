@@ -712,6 +712,120 @@ async def test_what_passes_to_a_member_on_a_merge_is_new_there_read_and_pushed(h
     assert any(note.event == "item" and note.data["entry"]["commission"] == waiting.id for note in told)
 
 
+async def test_what_the_user_writes_to_a_session_is_given_to_it_once_and_whole_and_nothing_of_the_main_dialogue(hosts, tmp_path):
+    from nekopower.host.conversation import ROLE_USER
+    from utils.tokenize import count_tokens
+
+    llm = ScriptedLLM([[say("On it."), *_report("ready", "sorted")]])
+    host = _builtin(hosts, tmp_path, llm)
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    # Said to her before, in the main dialogue: not to the session.
+    host.conversation.note("Lan", ROLE_USER, "PRIVATE-CHAT I had a fight with my mother")
+    rules = "\n".join(f"rule {n}: leave shelf {n} as it is" for n in range(1, 120)) + "\nlast: do not touch the footer"
+    assert count_tokens(rules) > 600 * 2
+    await wait_status(host, await host.commission_in_session(sid, rules), "done")
+    sent = json.dumps(llm.requests[0], ensure_ascii=False)
+    assert sent.count("last: do not touch the footer") == 1 and sent.count("rule 1: leave shelf 1") == 1
+    assert "PRIVATE-CHAT" not in sent
+
+
+async def test_what_the_user_writes_to_a_session_is_shown_whole_and_what_is_too_long_for_that_is_refused(hosts, tmp_path, monkeypatch):
+    from config import nekopower_settings
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([[say("On it."), *_report("ready", "sorted")]]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    rules = "\n".join(f"rule {n}: leave shelf {n} as it is" for n in range(1, 120)) + "\nlast: do not touch the footer"
+    filed = await host.commission_in_session(sid, rules)
+    await wait_status(host, filed, "done")
+    brief = next(entry for entry in (await host.journal.page(sid, before=None, limit=50))["entries"] if entry["type"] == "brief")
+    assert brief["text"] == rules
+    monkeypatch.setattr(nekopower_settings, "AGENCY_COMMISSION_TEXT_MAX_TOKENS", 100)
+    with pytest.raises(ValueError, match="too_long"):
+        await host.commission_in_session(sid, rules)
+    # Nothing filed for it.
+    assert [item.id for item in await host.ledger.select(session_id=sid)] == [filed]
+
+
+async def test_an_answer_to_a_question_whose_session_closed_meanwhile_is_shown_as_the_user_gave_it(hosts, tmp_path, monkeypatch):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    taken: list[str] = []
+
+    async def taken_up(commission_id: str, text: str, **kwargs: Any) -> bool:
+        taken.append(text)
+        return True
+
+    monkeypatch.setattr(host.task_agents, "_take_up_again", taken_up)
+    questions = [{"id": "a", "question": "Which colour?", "options": [{"label": "Blue"}, {"label": "Red"}]}]
+    for picked, typed, shown in (({"a": ["Blue"]}, "", "Blue"), (None, "blue please", "blue please")):
+        commission, _created = await host.ledger.create(
+            lanlan_name="Lan", title="paint", dispatch_text="paint", source="console", session_id=sid, lang="en"
+        )
+        await host.ledger.update(commission.id, route="task_agent")
+        await host.ledger.transition(commission.id, "working")
+        ask = {"kind": "questions", "id": "q1", "questions": questions}
+        await host.ledger.transition(commission.id, "waiting_user", reason="test", pending_question=json.dumps(ask))
+        assert await host.task_agents._answer_closed(
+            commission.id, typed, question_id="q1", selected=picked, replied_in_chat=picked is None
+        )
+        # Its runtime is given what it reads answers as, as before.
+        (row,) = [event.payload for event in await host.ledger.events(commission.id) if event.type == "answered"]
+        assert row["text"] == taken[-1] and row["text"] != shown
+        entries = (await host.journal.page(sid, before=None, limit=50))["entries"]
+        (asked,) = [entry for entry in entries if entry["type"] == "ask" and entry["commission"] == commission.id]
+        assert asked["answer"] == shown
+        await host.ledger.transition(commission.id, "done", reason="test")
+
+
+async def test_a_thought_cut_short_by_a_request_tried_again_is_not_run_on_into_the_next(hosts, tmp_path, monkeypatch):
+    from config import nekopower_settings
+
+    monkeypatch.setattr(nekopower_settings, "TASK_AGENT_STREAM_BACKOFF_BASE_SECONDS", 0.0)
+    llm = ScriptedLLM(
+        [
+            [think("FIRST attempt half"), ConnectionResetError("reset")],
+            [think("SECOND attempt whole."), *_report("ready", "sorted")],
+        ]
+    )
+    host = _builtin(hosts, tmp_path, llm)
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    await wait_status(host, await host.commission_in_session(sid, "sort the list"), "done")
+    entries = (await host.journal.page(sid, before=None, limit=50))["entries"]
+    assert [entry["text"] for entry in entries if entry["type"] == "thinking"] == ["FIRST attempt half", "SECOND attempt whole."]
+
+
+async def test_pieces_of_text_said_while_written_rows_wait_to_be_worked_out_wait_behind_one_of_those_at_most(hosts, tmp_path):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    hub = await host.journal_hub()
+    await hub.connect([], None)
+    piece = {"session": "s", "entry": "x", "type": "reply", "turn": "t", "commission": "c", "offset": 0, "text": "a"}
+    # Told one after the other, with nothing worked out between.
+    for _ in range(3):
+        hub._rows_written()
+        hub.delta(piece)
+    assert [kind for kind, _data in hub._work] == ["rows", "delta", "delta", "delta"]
+
+
+async def test_where_a_session_is_kept_is_asked_again_after_it_could_not_be_told_once(hosts, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    manager = host.task_agents
+    get_session = host.ledger.get_session
+    failures = [OSError("the ledger is busy")]
+
+    async def once_failing(session_id: str) -> Any:
+        if failures:
+            raise failures.pop()
+        return await get_session(session_id)
+
+    monkeypatch.setattr(host.ledger, "get_session", once_failing)
+    held = SimpleNamespace(session_id=sid)
+    assert await manager._journal_dir(held) is None
+    assert await manager._journal_dir(held) == manager.session_dir_of(await get_session(sid))
+
+
 async def test_the_list_of_those_put_away_goes_on_past_a_page_of_messengers(hosts, tmp_path, monkeypatch):
     from config import nekopower_settings
     from nekopower.host.ledger import SESSION_KIND_DIALOGUE

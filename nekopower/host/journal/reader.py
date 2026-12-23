@@ -83,7 +83,7 @@ def _session_prefix() -> str:
 
 def _marks(conn: sqlite3.Connection, session_id: str) -> list[_Mark]:
     rows = conn.execute(
-        "SELECT c.id, c.source, c.dispatch_text, c.status, c.created_at, "
+        "SELECT c.id, c.source, c.dispatch_text, c.user_text, c.status, c.created_at, "
         "(SELECT s.name FROM commissions p JOIN sessions s ON s.id = p.session_id WHERE p.id = c.parent_id) AS filed_by, "
         "(SELECT COALESCE(MAX(e.rowid), 0) FROM events e WHERE e.commission_id = c.id) AS own, "
         "(SELECT COALESCE(MAX(e.rowid), 0) FROM commissions k JOIN events e ON e.commission_id = k.id "
@@ -99,6 +99,7 @@ def _marks(conn: sqlite3.Connection, session_id: str) -> list[_Mark]:
                 dispatch_text=str(row["dispatch_text"] or ""),
                 status=str(row["status"] or ""),
                 filed_by=str(row["filed_by"] or ""),
+                user_text=str(row["user_text"] or ""),
             ),
             float(row["created_at"] or 0.0),
             int(row["own"] or 0),

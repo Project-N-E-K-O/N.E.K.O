@@ -112,6 +112,14 @@ class Facts:
     status: str
     # The name of the task agent that filed it, of one a task agent started.
     filed_by: str = ""
+    # The user's own words, where they came with it.
+    user_text: str = ""
+
+    @property
+    def given(self) -> str:
+        """What it was given, as a brief shows it: what the user wrote to a session in the agency is kept
+        whole only as their words (``dispatch_text`` is cut short)."""
+        return (self.user_text or self.dispatch_text) if self.source == "console" else self.dispatch_text
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,6 +219,9 @@ class _Builder:
         self.ending: tuple[Row, str, str | None] | None = None
         # The latest row by which it was moved into the session it is in: all of it is new there from it.
         self.moved = 0
+        # The turn of a commission that ended before it got to work, while it is its latest: what is
+        # written of that after (why it could not start, that its run is over) is of this one.
+        self.unstarted: dict[str, Any] | None = None
 
     # -- making entries --------------------------------------------------
 
@@ -259,6 +270,7 @@ class _Builder:
         self.waiting = []
         self.turn = turn
         self.reply = None
+        self.unstarted = None
         return turn
 
     def _close_turn(self, row: Row, end: str, reason: str | None, code: str | None = None) -> None:
@@ -287,14 +299,25 @@ class _Builder:
 
     def _blocked_turn(self, row: Row, reason: str, code: str | None) -> None:
         """A turn for a commission that could not get to work: with what it was given, ended at once."""
+        unstarted = self.unstarted
+        if self.turn is None and unstarted is not None and unstarted is self.last_turn:
+            # It ended already, before it could start: this says why.
+            unstarted["end"], unstarted["reason"] = "blocked", reason
+            if code:
+                unstarted["code"] = code
+            _bump(unstarted, row.rowid)
+            return
+        self._turn_ended_at_once(row, "blocked", reason, code)
+
+    def _turn_ended_at_once(self, row: Row, end: str, reason: str | None, code: str | None = None) -> None:
         if self.turn is None:
-            if not self.waiting and not self.briefed and self.first is not None:
-                # What it was given, as the row it was filed with.
+            if not self.briefed and self.first is not None:
+                # What it was given, as the row it was filed with (before what was said to it while it waited).
                 who, human = _FROM_SOURCE.get(self.facts.source, ("host", False))
-                self._brief(self.first, who, human, self.facts.dispatch_text, name=self.facts.filed_by)
+                self._brief(self.first, who, human, self.facts.given, name=self.facts.filed_by)
                 self.briefed = True
             self._open_turn(row)
-        self._close_turn(row, "blocked", reason, code)
+        self._close_turn(row, end, reason, code)
 
     # -- reading rows ----------------------------------------------------
 
@@ -342,7 +365,7 @@ class _Builder:
             return
         self.briefed = True
         who, human = _FROM_SOURCE.get(self.facts.source, ("host", False))
-        self._brief(row, who, human, self.facts.dispatch_text, name=self.facts.filed_by)
+        self._brief(row, who, human, self.facts.given, name=self.facts.filed_by)
 
     def _on_told(self, row: Row, payload: Mapping[str, Any]) -> None:
         human = payload.get("human") is not False
@@ -355,13 +378,16 @@ class _Builder:
         return ask
 
     def _on_answered(self, row: Row, payload: Mapping[str, Any]) -> None:
+        # What the user said, where the row keeps it apart from what its runtime was given (an answer
+        # taken up after its session closed is given as the runtime reads answers).
+        said = str(payload.get("said") or payload.get("text") or "")
         ask = self._answered_one()
         if ask is not None:
             ask["state"] = "answered"
-            ask["answer"] = str(payload.get("text") or "")
+            ask["answer"] = said
             _bump(ask, row.rowid)
             return
-        self._brief(row, "user", True, str(payload.get("text") or ""))
+        self._brief(row, "user", True, said)
 
     def _on_tool_answered(self, row: Row, payload: Mapping[str, Any]) -> None:
         ask = self._answered_one()
@@ -417,6 +443,12 @@ class _Builder:
             self.ending = (row, _END_OF_STATUS[became], reason)
             return
         last = self.last_turn
+        if last is None and became != "done":
+            # It ended before it got to work (could not be started, stopped while it waited, no room):
+            # what it was given and how it ended are a turn all the same.
+            self._turn_ended_at_once(row, _END_OF_STATUS[became], reason)
+            self.unstarted = self.last_turn
+            return
         if last is not None and last["end"] == "done" and became in ("failed", "blocked"):
             # Its run was over, and what it came to is that it did not get done.
             last["end"] = _END_OF_STATUS[became]
@@ -584,14 +616,18 @@ class _Builder:
 
     def _on_subagent_started(self, row: Row, payload: Mapping[str, Any]) -> None:
         child = self.children.get(str(payload.get("commission_id") or ""))
-        holder = next(
-            (
-                entry
-                for entry in reversed(self.entries)
-                if entry["type"] == "tool" and entry["tool_kind"] == "agent" and "child" not in entry
-            ),
-            None,
-        )
+        holder = self.calls.get(str(payload.get("tool_call_id") or ""))
+        if holder is None or holder["tool_kind"] != "agent" or "child" in holder:
+            # Not said which call started it (one call that starts several, or a row from before
+            # that was said): the latest call that starts one and has none yet.
+            holder = next(
+                (
+                    entry
+                    for entry in reversed(self.entries)
+                    if entry["type"] == "tool" and entry["tool_kind"] == "agent" and "child" not in entry
+                ),
+                None,
+            )
         if holder is None:
             return
         name = str(payload.get("name") or (child.name if child is not None else ""))
