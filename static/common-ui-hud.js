@@ -679,9 +679,11 @@ function _renderAgentHudUiNoticePart(part, depth) {
         }
         if (translated) {
             if (resolved) {
+                // 翻译函数已经把参数填好了；这里只补没填的。参数的值里自己带着的 {…}（比如任务标题）不是占位符。
+                const given = Object.keys(resolved).map(function (k) { return String(resolved[k]); }).join('\n');
                 translated = translated.replace(/\{\{([a-zA-Z0-9_]+)\}\}|\{([a-zA-Z0-9_]+)\}/g, function (match, dbl, sgl) {
                     const name = dbl || sgl || '';
-                    return Object.prototype.hasOwnProperty.call(resolved, name)
+                    return Object.prototype.hasOwnProperty.call(resolved, name) && !given.includes(match)
                         ? (resolved[name] == null ? '' : String(resolved[name]))
                         : match;
                 });

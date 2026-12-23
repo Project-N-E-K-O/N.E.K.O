@@ -91,6 +91,15 @@ test('what NekoPower says of itself is signed by it, in the language of the page
     assert.deepEqual([view.tasks[0].who, view.tasks[0].icon], ['NekoPower', 'bolt']);
 });
 
+test('what looks like a placeholder in the title of a task stays as it was written', () => {
+    const { hud } = load({ words: { 'k.filled': '「Fix {turns} and {{turns}} placeholders」停下了，被拒 3 轮。', 'k.raw': '「{{title}}」停下了，被拒 {{turns}} 轮。' } });
+    const say = (key, title) => hud._renderUiNotice({ parts: [{ key, params: { title, turns: 3 }, fallback: '' }] });
+    // The page's own i18n has filled it in: what is left in braces is the title's.
+    assert.equal(say('k.filled', 'Fix {turns} and {{turns}} placeholders'), '「Fix {turns} and {{turns}} placeholders」停下了，被拒 3 轮。');
+    // One that did not is still filled in here.
+    assert.equal(say('k.raw', 'Fix the tests'), '「Fix the tests」停下了，被拒 3 轮。');
+});
+
 test('news of the same plugin while one is said: the newest follows it, those in between are skipped', () => {
     const { hud, pass, said } = load();
     hud.showNotice(WEATHER, '第一句');
