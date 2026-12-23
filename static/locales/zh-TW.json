@@ -5845,6 +5845,8 @@
                     "managed_delivery_value": "交付給程式的結果 {{detail}}",
                     "managed_delivery_content": "交付給模型看的內容 {{detail}}",
                     "usage_limit": "再用約 {{more}} token 接著辦，用到了會再問一次（這件事已經用了 {{used}} token，到了一件事的用量上限）",
+                    "work_time_limit": "再辦約 {{more}} 小時接著做，到了會再問一次（這件事已經辦了 {{used}} 小時，到了一件事的時長上限）",
+                    "work_message_limit": "再收約 {{more}} 則訊息接著辦，到了會再問一次（這件事已經收了 {{used}} 則訊息，到了一件事的訊息數上限）",
                     "mcp_server": "使用 MCP 服務 {{detail}}",
                     "staffing_leader": "給專案「{{detail}}」配一隻貓老大，之後這個專案的事由它分派",
                     "open_session": "「{{by}}」想召喚一隻{{role}}來辦這件事：{{detail}}",
@@ -5948,6 +5950,7 @@
             "lowDiskProject": "磁碟 {{disk}} 只剩 {{free}}，這個碟上的專案先不接新任務，定時任務也先不跑。在這個碟上騰到 {{needed}} 以上就恢復。",
             "modelWindowReminder": "「{{model}}」這個模型能接收的上下文比原先按的 {{was}} token 小，喵能力已經自動改成按 {{window}} token 來算了。之後需要你自己把這個模型的上下文長度設好；目前還沒有可以改這個數的介面。",
             "usageLimitStopped": "這件事用到了一件事的用量上限（已用 {{used}} token），使用者沒有同意繼續，已經停下。使魔沒有在留給它的幾步裡把結果交回來；它做到哪一步可以看它之前的匯報和留下的檔案。",
+            "workLimitStopped": "這件事辦到了一件事的時長或訊息數上限，使用者沒有同意繼續，已經停下。使魔沒有在留給它的那一輪裡把結果交回來；它做到哪一步可以看它之前的匯報和留下的檔案。",
             "taskFailed": {
                 "start": "使魔沒能開工。",
                 "run": "使魔辦到一半出錯停下了。",

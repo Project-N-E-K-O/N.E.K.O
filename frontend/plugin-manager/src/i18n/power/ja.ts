@@ -884,6 +884,8 @@ const messages: PowerMessages = {
     categories: {
       mcp_server: 'MCP サーバーを使う',
       usage_limit: '使用量の上限を超えて続ける',
+      work_time_limit: '時間の上限を超えて続ける',
+      work_message_limit: 'メッセージ数の上限を超えて続ける',
       browser_reopen: 'ブラウザーをもう一度開く',
       enable_browser: 'ブラウザー操作をオンにする',
       enable_headless_browser: 'ヘッドレスブラウザーをオンにする',
