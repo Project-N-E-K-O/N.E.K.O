@@ -1849,6 +1849,9 @@ def test_a_script_handed_to_a_shell_is_looked_at_as_the_command_it_is() -> None:
         "cd /tmp&&bash -c 'rm -rf /'",
         "cd /tmp;bash -c 'rm -rf /'",
         "ls|bash -c 'rm -rf ~'",
+        # Where a shell given no script comes first: what comes after it is a command of its own.
+        "pwsh -NoProfile && bash -c 'rm -rf ~'",
+        "powershell -ExecutionPolicy Bypass; bash -lc 'rm -rf ~'",
         # Where a word before it has a "#" in it (no comment in the line as it is split).
         "git checkout fix#12 && bash -c 'rm -rf ~'",
         "curl https://a.example/x#frag && bash -c 'rm -rf ~'",
@@ -1917,3 +1920,22 @@ def test_a_line_of_shells_within_shells_is_gone_through_once(monkeypatch) -> Non
     # Each tail of it is a shell handed the rest: looked into once each, not once for every tail at each depth.
     assert is_destructive_command("printf %s " + "pwsh -c " * 160 + "echo ok") is None
     assert len(looked_at) <= permissions._WRAPPED_DEPTH + 1
+
+
+def test_a_line_of_shells_with_no_script_is_gone_through_in_one_pass(monkeypatch) -> None:
+    from nekopower.runtime import permissions
+
+    words = 5000
+    named: list[str] = []
+    name_of = permissions._program_name
+
+    def counted(token: str) -> str:
+        named.append(token)
+        # (Fails at once where it would go word by word over the rest of the line, for each word.)
+        assert len(named) <= 10 * words, "the line was gone over again and again"
+        return name_of(token)
+
+    monkeypatch.setattr(permissions, "_program_name", counted)
+    assert is_destructive_command("printf %s " + "pwsh " * words) is None
+    # Still found where options with values come first.
+    assert is_destructive_command("pwsh -ExecutionPolicy Bypass -Command Remove-Item -Recurse -Force ~") is not None
