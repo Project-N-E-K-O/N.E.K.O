@@ -341,12 +341,22 @@ def _publish_restored_file(staged: Path, target: Path) -> bool:
     return True
 
 
-def _restore_missing_file(backup: Path, target: Path) -> None:
+def _restore_missing_file(backup: Path, target: Path, *, verify_existing: bool = True) -> None:
+    """Roll one file back, settling an existing target only when ``verify_existing`` asks for it.
+
+    The first rollback runs inside the process whose delete just failed: a file still at the target was
+    never unlinked, so its body is untouched and nothing has to be settled on disk. Opening it can be
+    refused — an antivirus or sync client holding the file is the usual reason the unlink failed — and
+    a failure there would turn a complete rollback into a blocked story. Only a retry, replaying the
+    transaction after the fact, has to prove the copy an earlier attempt published is whole and durable.
+    """
     # Only undo this transaction's unlink: a file present again at the target is
     # either untouched or newer (re-import, new round) and must not be overwritten.
     staged = target.parent / f".{target.name}.restore"
     # A copy an earlier attempt published but never dropped still holds the body: drop it now.
     _discard_staged_file(staged, target)
+    if target.exists() and not verify_existing:
+        return
     if not target.exists():
         target.parent.mkdir(parents=True, exist_ok=True)
         # Copy beside the target and only then give it the real name: an interrupted copy
@@ -395,7 +405,8 @@ def _manifest_paths_resolvable(payload: Mapping[str, Any], theater_root: Path) -
 
 
 def _restore_delete_transaction(
-    transaction_dir: Path, payload: Mapping[str, Any], theater_root: Path,
+    transaction_dir: Path, payload: Mapping[str, Any], theater_root: Path, *,
+    verify_existing: bool = True,
 ) -> None:
     """Best-effort undo of a story delete; every step runs, the first failure is raised last."""
 
@@ -413,7 +424,9 @@ def _restore_delete_transaction(
     package_backup = transaction_dir / "package.json"
     package_target = _manifest_path(payload, "package_target", theater_root)
     if package_backup.is_file() and package_target is not None:
-        attempt(lambda: _restore_missing_file(package_backup, package_target))
+        attempt(lambda: _restore_missing_file(
+            package_backup, package_target, verify_existing=verify_existing,
+        ))
 
     for root_key, backup_dirname in (
         ("session_root", "sessions"),
@@ -429,7 +442,7 @@ def _restore_delete_transaction(
         for backup in sorted(backup_root.glob("*.json")):
             attempt(
                 lambda backup=backup, target_root=target_root: _restore_missing_file(
-                    backup, target_root / backup.name,
+                    backup, target_root / backup.name, verify_existing=verify_existing,
                 )
             )
 
@@ -486,7 +499,9 @@ def numeric_v2_story_recovery_pending(theater_root: Path, story_id: str) -> bool
     # The set above is filled once per process, so a delete prepared before this process started, or
     # one whose rollback failed after that pass, is still on disk in its prepared transaction. Reading
     # it here keeps the answer true without replaying the whole cold-start audit on a save retry.
-    return _delete_transaction_on_disk_blocks(root / "numeric_v2" / "delete_transactions", story_id)
+    return _delete_transaction_on_disk_blocks(
+        root / "numeric_v2" / "delete_transactions", story_id, root,
+    )
 
 
 def _delete_transaction_dir_names_story(transaction_dir: Path, story_id: str) -> bool:
@@ -513,14 +528,18 @@ def _story_named_by_transaction_dir(transaction_dir: Path) -> str | None:
     return stem or None
 
 
-def _delete_transaction_on_disk_blocks(transactions: Path, story_id: str) -> bool:
+def _delete_transaction_on_disk_blocks(
+    transactions: Path, story_id: str, theater_root: Path,
+) -> bool:
     """Whether an unsettled delete transaction of ``story_id`` is readable under ``transactions``.
 
     Only a missing transaction directory and a manifest that cannot be parsed at all count as
     "nothing pending". A directory that cannot be listed fails closed like an unsettled transaction
     does: publishing there would act as if the only backup of a story were gone when the file system
-    merely refused to say. A manifest that cannot be read blocks only the story its directory is named
-    for, exactly as startup recovery skips a manifest it cannot parse instead of blocking the root.
+    merely refused to say. A readable manifest blocks only where startup recovery would replay it — a
+    ``prepared`` one whose paths land inside ``theater_root`` — because a transaction that pass leaves
+    in place is one nothing in this process ever clears, while every publish, import and delete of its
+    story asserts recovery first.
     """
 
     try:
@@ -562,7 +581,15 @@ def _delete_transaction_on_disk_blocks(transactions: Path, story_id: str) -> boo
             continue
         if not isinstance(payload, dict) or payload.get("schema") != DELETE_TRANSACTION_SCHEMA:
             continue
-        if payload.get("state") in _SETTLED_DELETE_TRANSACTION_STATES:
+        if payload.get("state") != "prepared":
+            # A settled transaction needs nothing; a state this version does not know is kept in place
+            # by startup recovery without replaying it or blocking its story. Blocking here would lock
+            # that story for good: the delete that would clear the transaction is refused by this very
+            # answer, and no retry ever changes it.
+            continue
+        if not _manifest_paths_resolvable(payload, theater_root):
+            # Startup recovery keeps a manifest whose paths miss the current root for manual recovery
+            # and leaves its story free; keeping the story pending here would lock it the same way.
             continue
         if str(payload.get("story_id") or "").strip() == story_id:
             return True
@@ -1043,7 +1070,11 @@ def _delete_story_files(theater_root: Path, registry: NumericV2PackageRegistry, 
         _atomic_write_manifest(manifest_path, manifest)
     except BaseException:
         try:
-            _restore_delete_transaction(transaction_dir, manifest, theater_root)
+            # First rollback of this process: a target still there was never unlinked, so its bytes
+            # are untouched and need no settling on disk.
+            _restore_delete_transaction(
+                transaction_dir, manifest, theater_root, verify_existing=False,
+            )
         except Exception as rollback_exc:
             # This process can no longer restore the story, and the transaction directory is about
             # to be settled: register the story before the delete lock is released so that every

@@ -187,6 +187,52 @@ async def test_unmappable_legacy_manifest_is_kept_and_never_restored_elsewhere(t
     assert not (tmp_path / "elsewhere").exists()
     assert not (new_root / "numeric_v2" / "packages" / f"{story_id}.json").exists()
     assert len(list((new_root / "numeric_v2" / "delete_transactions").iterdir())) == 1
+    # Recovery keeps this manifest for manual recovery and frees its story, so the app must not
+    # answer "pending" for it: the delete that would clear the transaction is refused by that same
+    # answer, and no restart ever replays the manifest (5028571211).
+    assert numeric_v2_maintenance.numeric_v2_story_recovery_pending(new_root, story_id) is False
+
+
+def test_unknown_delete_transaction_state_does_not_lock_the_story(tmp_path, monkeypatch):
+    """A state this version does not know is kept, not replayed, by recovery (5028571211)."""
+
+    monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {})
+    transaction = _pending_delete_transaction(tmp_path, name=f"story_future-{'1' * 32}")
+    (transaction / "manifest.json").write_text(json.dumps({
+        "schema": numeric_v2_maintenance.DELETE_TRANSACTION_SCHEMA,
+        "story_id": "story_future",
+        "state": "compacting",
+    }), encoding="utf-8")
+
+    assert numeric_v2_maintenance.numeric_v2_story_recovery_pending(
+        tmp_path, "story_future",
+    ) is False
+    blocked = numeric_v2_maintenance.recover_numeric_v2_delete_transactions(tmp_path)
+
+    assert blocked == set()
+    assert transaction.is_dir(), "the backup must stay for manual recovery"
+    assert numeric_v2_maintenance.numeric_v2_story_recovery_pending(
+        tmp_path, "story_future",
+    ) is False
+
+
+def test_a_prepared_delete_transaction_still_keeps_its_story_pending(tmp_path, monkeypatch):
+    """The parity fix must not drop the block a replayable transaction still needs (5028571211)."""
+
+    monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {})
+    transaction = _pending_delete_transaction(tmp_path, name=f"story_replay-{'2' * 32}")
+    (transaction / "manifest.json").write_text(json.dumps({
+        "schema": numeric_v2_maintenance.DELETE_TRANSACTION_SCHEMA,
+        "story_id": "story_replay",
+        "state": "prepared",
+    }), encoding="utf-8")
+
+    assert numeric_v2_maintenance.numeric_v2_story_recovery_pending(
+        tmp_path, "story_replay",
+    ) is True
+    assert numeric_v2_maintenance.numeric_v2_story_recovery_pending(
+        tmp_path, "story_other",
+    ) is False
 
 
 def test_manifest_path_rejects_parent_traversal(tmp_path):
@@ -366,6 +412,61 @@ async def test_quarantined_session_attribution_follows_archive_policy(tmp_path):
         files["same_name_other"],
     }
 
+
+@pytest.mark.asyncio
+async def test_a_renamed_character_still_owns_quarantined_copies_named_for_its_old_name(tmp_path):
+    """A rename never touches the quarantine, so its copies keep the old name (5028571231)."""
+
+    story_id, _registry, _runtime, stored, files = await _quarantine_fixture(tmp_path)
+    store = numeric_v2_archive.NumericV2ArchiveStore(tmp_path)
+    character = _binding()
+    session_id = stored.session.session_id
+
+    def keep_only_the_old_name(payload):
+        payload["session"]["catgirl_binding"].pop("character_id", None)
+
+    renamed = _quarantine_copy(
+        tmp_path, files["duplicate"], session_id, mutate=keep_only_the_old_name,
+    )
+
+    def name_somebody_else(payload):
+        binding = payload["session"]["catgirl_binding"]
+        binding.pop("character_id", None)
+        binding["catgirl_name"] = "Someone Else"
+        payload["session"]["session_id"] = "runtime_foreign_name"
+
+    foreign = _quarantine_copy(
+        tmp_path, files["duplicate"], "runtime_foreign_name", mutate=name_somebody_else,
+    )
+
+    store.public_archive_quarantine_root.mkdir(parents=True, exist_ok=True)
+    archive = (
+        store.public_archive_quarantine_root
+        / numeric_v2_archive.quarantined_file_name("invalid", f"{store._session_key(session_id)}.json")
+    )
+    store._write(archive, {
+        "schema": "neko.theater.numeric.v2.public-archive",
+        "story_id": story_id,
+        "session_id": session_id,
+        "catgirl_name": character["catgirl_name"],
+        "revision": 2,
+        "turns": [],
+    })
+
+    scope = dict(
+        character_id=character["character_id"],
+        legacy_catgirl_name="新名字",
+        session_ids=[session_id],
+        include_unattributable=True,
+    )
+
+    assert renamed in store.quarantined_session_paths(**scope)
+    assert archive in store.quarantined_public_archive_paths(story_id=story_id, **scope)
+    # A file that names somebody else and records no id of its own is not handed to
+    # ``include_unattributable``: that would erase another character's transcript.
+    assert foreign not in store.quarantined_session_paths(**scope)
+    # An explicit character id that differs still vetoes, so the 5017134743 mis-delete stays fixed.
+    assert files["other_character"] not in store.quarantined_session_paths(**scope)
 
 @pytest.mark.asyncio
 async def test_quarantined_session_name_keeps_attributing_the_legacy_long_nonce(tmp_path):
@@ -1365,6 +1466,52 @@ def test_restore_drops_a_read_only_copy_left_before_the_publish(tmp_path):
     assert [path.name for path in target.parent.iterdir()] == ["abc.json"]
     assert target.read_text(encoding="utf-8") == '{"session_id": "abc"}'
     assert target.stat().st_mode & 0o200 == 0
+
+
+@pytest.mark.asyncio
+async def test_online_delete_rollback_leaves_a_busy_file_unopened(tmp_path, monkeypatch):
+    """The file that refuses the unlink refuses the open too; a first rollback must settle (5028571226)."""
+
+    monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {})
+    story = _branch_story()
+    story_id = story["meta"]["story_id"]
+    registry = NumericV2PackageRegistry(tmp_path / "numeric_v2" / "packages")
+    registry.import_package(story)
+    runtime = NumericV2Runtime(NumericV2Engine.from_mapping(story), tmp_path)
+    stored = await runtime.start_session(
+        session_id="runtime_busy_delete",
+        catgirl_binding=_binding(),
+        opening_performance=_opening(),
+    )
+    session_path = runtime.store._path(stored.session.session_id)
+    body = session_path.read_text(encoding="utf-8")
+
+    original_unlink = Path.unlink
+
+    def refuse_the_unlink(self, *args, **kwargs):
+        if Path(self) == session_path:
+            raise PermissionError("held open by a sync client")
+        return original_unlink(self, *args, **kwargs)
+
+    original_open = os.open
+
+    def refuse_the_open(path, *args, **kwargs):
+        if Path(path) == session_path:
+            raise PermissionError("held open by a sync client")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", refuse_the_unlink)
+    monkeypatch.setattr(os, "open", refuse_the_open)
+
+    # The original error still reaches the caller, but the rollback must have settled: the file was
+    # never unlinked, so its bytes are untouched and nothing has to be settled on disk.
+    with pytest.raises(PermissionError):
+        numeric_v2_maintenance._delete_story_files(tmp_path, registry, story_id)
+
+    assert session_path.read_text(encoding="utf-8") == body
+    assert (tmp_path / "numeric_v2" / "packages" / f"{story_id}.json").is_file()
+    assert not list((tmp_path / "numeric_v2" / "delete_transactions").iterdir())
+    assert numeric_v2_maintenance.numeric_v2_story_recovery_pending(tmp_path, story_id) is False
 
 
 @pytest.mark.asyncio

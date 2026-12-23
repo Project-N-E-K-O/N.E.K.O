@@ -2619,13 +2619,32 @@ class NumericV2ArchiveStore:
             if stored_id:
                 return stored_id == character_id
             if stored_name:
-                return bool(legacy_catgirl_name) and stored_name == legacy_catgirl_name
+                if not legacy_catgirl_name:
+                    return False
+                # A character renamed since this file was written still appears here under its old
+                # name, and the name alone never proves the file belongs to somebody else: leave the
+                # owner undecided so the Session id can attribute it.
+                return True if stored_name == legacy_catgirl_name else None
             return None
         if not legacy_catgirl_name:
             return True
         if stored_name:
-            return stored_name == legacy_catgirl_name
+            return True if stored_name == legacy_catgirl_name else None
         return None
+
+    @classmethod
+    def _records_only_another_name(
+        cls,
+        payload: Mapping[str, Any] | None,
+        character_id: str,
+        legacy_catgirl_name: str,
+    ) -> bool:
+        """Whether a file names a different character while recording no character id at all."""
+
+        if cls._payload_text(payload, "character_id"):
+            return False
+        stored_name = cls._payload_text(payload, "catgirl_name")
+        return bool(stored_name) and bool(legacy_catgirl_name) and stored_name != legacy_catgirl_name
 
     def quarantined_public_archive_paths(
         self,
@@ -2711,23 +2730,33 @@ class NumericV2ArchiveStore:
             attributions.append(
                 stored_story_id == story_id if stored_story_id else None
             )
+        name_only_conflict = False
         if character_id or legacy_catgirl_name:
-            attributions.append(
-                cls._character_attribution(identity, character_id, legacy_catgirl_name)
+            attribution = cls._character_attribution(identity, character_id, legacy_catgirl_name)
+            attributions.append(attribution)
+            name_only_conflict = attribution is None and cls._records_only_another_name(
+                identity, character_id, legacy_catgirl_name,
             )
         if not attributions:
             # An empty scope attributes nothing by its fields.
             attributions.append(None)
+        session_match = name_matches_session or (
+            cls._payload_text(identity, "session_id") in known_session_ids
+        )
         if False in attributions:
             # A file that still records another story or character is never in scope, even when its
             # Session id or stored basename matches: Session ids are reused across performances, and
             # a set-aside confirmation no longer proves who owns the id now.
             return False
+        if name_only_conflict:
+            # The file names a character this scope does not know but records no id to confirm it, and
+            # a rename leaves exactly that behind in every file written under the old name. The
+            # in-scope Session id decides; without one the file is left alone rather than handed to
+            # ``include_unattributable``, which would erase another character's transcript.
+            return session_match
         if True in attributions:
             return True
-        if name_matches_session or (
-            cls._payload_text(identity, "session_id") in known_session_ids
-        ):
+        if session_match:
             # The payload does not contradict the scope but records none of its dimensions: the id is
             # the only attribution left, so it decides (or the file counts as unattributable).
             return True

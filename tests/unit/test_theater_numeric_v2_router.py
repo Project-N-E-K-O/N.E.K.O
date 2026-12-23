@@ -14124,8 +14124,13 @@ def test_written_retry_refuses_a_delete_still_prepared_on_disk(tmp_path, monkeyp
     assert store.has_staged_public_archive(receipt_id) is False
 
 
-def test_recovery_barrier_treats_an_unsettled_transaction_state_as_pending(tmp_path):
-    """Only a settled delete transaction may let a later publish of that story through."""  # noqa: DOCSTRING_CJK
+def test_recovery_barrier_matches_the_replay_startup_recovery_does(tmp_path):
+    """Only a transaction recovery replays may hold a later publish back.
+
+    A state this version does not know is kept in place by startup recovery, never replayed and never
+    cleared. Blocking a publish on it would lock the story for good: its delete is refused by the same
+    answer, so nothing in the app could ever settle the transaction (5028571211).
+    """  # noqa: DOCSTRING_CJK
 
     from services.theater import numeric_v2_maintenance as maintenance
 
@@ -14135,12 +14140,14 @@ def test_recovery_barrier_treats_an_unsettled_transaction_state_as_pending(tmp_p
         tmp_path / "theater" / "numeric_v2" / "delete_transactions"
         / "tx_pending_delete" / "manifest.json"
     )
+    root = tmp_path / "theater"
+    assert maintenance.numeric_v2_story_recovery_pending(root, "story_unknown_state")
+
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest["state"] = "prepared-but-unsettled"
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
 
-    root = tmp_path / "theater"
-    assert maintenance.numeric_v2_story_recovery_pending(root, "story_unknown_state")
+    assert not maintenance.numeric_v2_story_recovery_pending(root, "story_unknown_state")
     assert not maintenance.numeric_v2_story_recovery_pending(root, "another_story")
 
 
