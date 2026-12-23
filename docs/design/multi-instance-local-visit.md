@@ -60,7 +60,7 @@
 注意：
 
 - 清单里只有 pid、没有对应 `*_token` 的旧记录视为**身份未知**：不会向该 PID 发信号，但 `stop` / `remove`（含 `--force`）/ `init --force` / `launch`（含 `--force`）都会拒绝，直到确认旧进程退出并从清单清掉这些字段；`status` 显示 `unverified`。停止写回清单时只清空仍与本次快照一致的字段，失败清理只作用于本次启动的 `instance_id`，避免并发启动的新记录被覆盖；成功就绪写回实际端口 + Electron 配置也在同一清单锁内核对 `instance_id`，变了就放弃且不启动壳。
-- `init` 的目录切换由 `.rebuild-<name>.json` 日志保护：暂存/备份路径带 `build_id`，旧目录→备份、暂存→目标、清单提交都在清单锁内；下一条命令启动时自动恢复中断的重建（未提交回滚到备份，已提交清掉备份/暂存）；恢复失败会报错并阻止命令继续，保留备份/日志待重试。成功后只在清单锁内、日志仍属于本次 `build_id` 时删除日志，避免并发重建互相删日志。`remove` 删除目录失败会保留清单条目以便重试；`remove --force` 只接受本次停止清空的 `instance_id`（或相同 ID），并发的新 ID 拒绝。`profiles.json` 含关闭 token，POSIX 上以 `0600` 写；Windows 依赖 `%LOCALAPPDATA%` 的每用户 ACL（共享自定义 root 需自行限制）。
+- `init` 的目录切换由 `.rebuild-<name>.json` 日志保护：暂存/备份路径带 `build_id`，日志记下旧 `build_id` 与旧条目是否存在；旧目录→备份、暂存→目标、清单提交都在清单锁内；下一条命令启动时自动恢复中断的重建（只有清单仍属于旧构建才回滚；已删除/被另一代重建时只清理遗留，不复活旧目录；日志不可读、回滚失败或任何目录清理不完整都中止命令并保留日志/备份）。成功后只在清单锁内、日志仍属于本次 `build_id` 时删除日志，避免并发重建互相删日志。`remove` 在同一清单锁事务内先处理该 profile 的待恢复日志，删除前同时核对 `build_id` 与 `instance_id`（`--force` 只接受本次停止清空的 `instance_id`；并发重建或新 ID 拒绝）；删除目录失败保留清单条目可重试。`launch` 启动壳并登记 `shell_pid` 在同一清单锁内核对 `instance_id`，代次变了就不启动；登记失败会终止刚启动的壳。`profiles.json` 含关闭 token，POSIX 上以 `0600` 写；Windows 依赖 `%LOCALAPPDATA%` 的每用户 ACL（共享自定义 root 需自行限制）。
 - owner 读取 launcher stdout 的 `NEKO_EVENT storage_migration_restart`（`relaunch == "owner"`）作为存储重启委托信号，并兼容 `root_state.json` 的旧 restart 标记；否则迁移成功写回 `normal/completed` 时 owner 不会认领重启。
 - 启动不再无条件删除 `runtime/launcher.json`：旧记录可能属于活跃实例，由 launcher 取得单实例锁后自行清理/覆盖；就绪判断只接受带本次新 `NEKO_INSTANCE_ID` 的 `ready` 记录。
 - `local_visit_server.py` 的 LiveKit JWT 带 `canPublishSources`：host 仅 `microphone`（不能发布视频/屏幕共享），guest 为 `microphone` + `camera`；取消邀请/房间到期不会踢已入房连接（不调用 LiveKit 管理 API）。

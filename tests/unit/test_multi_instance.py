@@ -977,7 +977,8 @@ def test_recover_pending_rebuild_rolls_back_uncommitted_swap(tmp_path):
     journal = mi._rebuild_journal_path(root, "beta")
     mi.write_json(journal, {
         "name": "beta", "target": str(target), "staging": str(staging),
-        "backup": str(backup), "new_entry": {"name": "beta", "build_id": "new"},
+        "backup": str(backup), "old_existed": True, "old_build_id": "old",
+        "new_entry": {"name": "beta", "build_id": "new"},
     })
 
     assert mi.main(["--root", str(root), "status"]) == 0
@@ -998,7 +999,8 @@ def test_recover_pending_rebuild_finishes_committed_cleanup(tmp_path):
     journal = mi._rebuild_journal_path(root, "beta")
     mi.write_json(journal, {
         "name": "beta", "target": str(target), "staging": str(root / ".beta.staging-456"),
-        "backup": str(backup), "new_entry": {"name": "beta", "build_id": "new"},
+        "backup": str(backup), "old_existed": True, "old_build_id": "old",
+        "new_entry": {"name": "beta", "build_id": "new"},
     })
     mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
         "name": "beta", "role": "BETA", "build_id": "new",
@@ -1018,7 +1020,8 @@ def test_recover_pending_rebuild_discards_uncommitted_new_profile(tmp_path):
     journal = mi._rebuild_journal_path(root, "alpha")
     mi.write_json(journal, {
         "name": "alpha", "target": str(target), "staging": str(root / ".alpha.staging-789"),
-        "backup": None, "new_entry": {"name": "alpha", "build_id": "new"},
+        "backup": None, "old_existed": False, "old_build_id": None,
+        "new_entry": {"name": "alpha", "build_id": "new"},
     })
     mi.save_manifest(root, {"version": 1, "profiles": {}})
 
@@ -1038,7 +1041,8 @@ def test_recovery_rollback_failure_blocks_command_until_repaired(tmp_path, monke
     journal = mi._rebuild_journal_path(root, "beta")
     mi.write_json(journal, {
         "name": "beta", "target": str(target), "staging": str(root / ".beta.staging-1"),
-        "backup": str(backup), "new_entry": {"name": "beta", "build_id": "new"},
+        "backup": str(backup), "old_existed": True, "old_build_id": "old",
+        "new_entry": {"name": "beta", "build_id": "new"},
     })
     mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
         "name": "beta", "role": "BETA", "build_id": "old",
@@ -1075,6 +1079,165 @@ def test_remove_rebuild_journal_only_deletes_own_build(tmp_path):
     assert journal.exists()
     mi._remove_rebuild_journal(root, "beta", "B")
     assert not journal.exists()
+
+
+# ── Review round 5: recovery blocking, manifest ownership, generation shell ──
+
+def test_unreadable_rebuild_journal_blocks_command(tmp_path):
+    root = tmp_path / "instances"
+    root.mkdir()
+    journal = mi._rebuild_journal_path(root, "beta")
+    journal.write_text("{not json", encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        mi.main(["--root", str(root), "status"])
+    assert "cannot read rebuild journal" in str(exc.value)
+    assert journal.exists()
+
+
+def test_recovery_committed_cleanup_failure_blocks_command(tmp_path, monkeypatch):
+    root = tmp_path / "instances"
+    target = root / "beta"
+    target.mkdir(parents=True)
+    backup = root / ".beta.old-9"
+    backup.mkdir()
+    (backup / "old.txt").write_text("old", encoding="utf-8")
+    journal = mi._rebuild_journal_path(root, "beta")
+    mi.write_json(journal, {
+        "name": "beta", "target": str(target), "staging": str(root / ".beta.staging-9"),
+        "backup": str(backup), "old_existed": True, "old_build_id": "old",
+        "new_entry": {"name": "beta", "build_id": "new"},
+    })
+    mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+        "name": "beta", "role": "BETA", "build_id": "new",
+        "ports": mi.ports_for_base(49611),
+    }}})
+
+    def failing_rmtree(path, *args, **kwargs):
+        raise OSError("backup is locked")
+
+    monkeypatch.setattr(mi.shutil, "rmtree", failing_rmtree)
+    with pytest.raises(SystemExit) as exc:
+        mi.main(["--root", str(root), "status"])
+    assert "cannot clean up backup directory" in str(exc.value)
+    assert journal.exists() and backup.exists()
+
+
+def test_recovery_uncommitted_new_profile_cleanup_failure_blocks_command(tmp_path, monkeypatch):
+    root = tmp_path / "instances"
+    target = root / "alpha"
+    target.mkdir(parents=True)
+    (target / "new.txt").write_text("new", encoding="utf-8")
+    journal = mi._rebuild_journal_path(root, "alpha")
+    mi.write_json(journal, {
+        "name": "alpha", "target": str(target), "staging": str(root / ".alpha.staging-1"),
+        "backup": None, "old_existed": False, "old_build_id": None,
+        "new_entry": {"name": "alpha", "build_id": "new"},
+    })
+    mi.save_manifest(root, {"version": 1, "profiles": {}})
+
+    def failing_rmtree(path, *args, **kwargs):
+        raise OSError("directory is locked")
+
+    monkeypatch.setattr(mi.shutil, "rmtree", failing_rmtree)
+    with pytest.raises(SystemExit) as exc:
+        mi.main(["--root", str(root), "status"])
+    assert "cannot clean up uncommitted profile directory" in str(exc.value)
+    assert journal.exists() and target.exists()
+
+
+def test_recovery_does_not_resurrect_profile_removed_after_committed_rebuild(tmp_path):
+    root = tmp_path / "instances"
+    backup = root / ".beta.old-10"
+    backup.mkdir(parents=True)
+    (backup / "old.txt").write_text("old", encoding="utf-8")
+    journal = mi._rebuild_journal_path(root, "beta")
+    mi.write_json(journal, {
+        "name": "beta", "target": str(root / "beta"),
+        "staging": str(root / ".beta.staging-10"), "backup": str(backup),
+        "old_existed": True, "old_build_id": "old",
+        "new_entry": {"name": "beta", "build_id": "new"},
+    })
+    mi.save_manifest(root, {"version": 1, "profiles": {}})
+
+    assert mi.main(["--root", str(root), "status"]) == 0
+    assert not (root / "beta").exists()
+    assert not backup.exists() and not journal.exists()
+
+
+def test_remove_resolves_pending_journal_under_same_lock(tmp_path):
+    root = tmp_path / "instances"
+    target = root / "beta"
+    target.mkdir(parents=True)
+    (target / "new.txt").write_text("new", encoding="utf-8")
+    backup = root / ".beta.old-11"
+    backup.mkdir()
+    (backup / "old.txt").write_text("old", encoding="utf-8")
+    journal = mi._rebuild_journal_path(root, "beta")
+    mi.write_json(journal, {
+        "name": "beta", "target": str(target), "staging": str(root / ".beta.staging-11"),
+        "backup": str(backup), "old_existed": True, "old_build_id": "old",
+        "new_entry": {"name": "beta", "build_id": "new"},
+    })
+    mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+        "name": "beta", "role": "BETA", "build_id": "new",
+        "ports": mi.ports_for_base(49611),
+    }}})
+
+    assert mi.cmd_remove(SimpleNamespace(root=str(root), name="beta", force=False)) == 0
+    assert not target.exists() and not backup.exists() and not journal.exists()
+    assert "beta" not in _read_json(root / "profiles.json")["profiles"]
+    mi._recover_pending_rebuilds(root)
+    assert not target.exists()
+
+
+def test_remove_rejects_concurrent_rebuild_with_empty_instance_id(tmp_path, monkeypatch):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    original_live = mi._live_roles
+    triggered = {"done": False}
+
+    def fake_live(profile):
+        result = original_live(profile)
+        if not triggered["done"]:
+            triggered["done"] = True
+            mi.update_manifest(root, lambda m: m["profiles"]["beta"].update(
+                {"build_id": "new-build"}))
+        return result
+
+    monkeypatch.setattr(mi, "_live_roles", fake_live)
+    with pytest.raises(SystemExit) as exc:
+        mi.main(["--root", str(root), "remove", "beta"])
+    assert "profile was rebuilt while removing" in str(exc.value)
+    assert (root / "beta").exists()
+
+
+def test_spawn_shell_checks_generation_and_records_under_lock(tmp_path, monkeypatch):
+    root = tmp_path / "instances"
+    mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+        "name": "beta", "instance_id": "B",
+    }}})
+    calls = []
+    real_popen = mi.subprocess.Popen
+
+    def fake_popen(cmd, **kwargs):
+        calls.append(cmd)
+        return real_popen([sys.executable, "-c", "import time; time.sleep(120)"])
+
+    monkeypatch.setattr(mi.subprocess, "Popen", fake_popen)
+    shell = tmp_path / "shell.exe"
+    shell.write_bytes(b"")
+    assert mi._spawn_shell_for_generation(root, "beta", "A", shell, {}) is None
+    assert calls == []
+
+    sproc = mi._spawn_shell_for_generation(root, "beta", "B", shell, {})
+    try:
+        assert sproc is not None and len(calls) == 1
+        saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+        assert saved["shell_pid"] == sproc.pid
+        assert mi._alive(sproc.pid, saved["shell_token"])
+    finally:
+        _kill_quietly(sproc)
 
 
 def test_choose_port_base_exhaustion_raises(monkeypatch):

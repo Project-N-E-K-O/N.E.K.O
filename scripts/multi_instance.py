@@ -284,6 +284,128 @@ def _remove_rebuild_journal(root: Path, name: str, build_id: str) -> None:
             pass
 
 
+def _cleanup_recovery_path(path: Path | None, label: str, journal_path: Path) -> None:
+    """Remove one transaction path; a failed removal blocks the command."""
+    if path is None or not path.exists():
+        return
+    try:
+        shutil.rmtree(path)
+    except OSError:
+        pass
+    if path.exists():
+        raise SystemExit(
+            f"cannot clean up {label} {path} while recovering {journal_path.name}; "
+            "fix the filesystem problem and retry"
+        )
+
+
+def _unlink_rebuild_journal(journal_path: Path) -> None:
+    try:
+        journal_path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        raise SystemExit(
+            f"cannot remove rebuild journal {journal_path}: {exc}; fix the filesystem problem and retry"
+        ) from exc
+
+
+def _resolve_rebuild_journal_locked(
+    root: Path, manifest: dict[str, Any], journal_path: Path,
+) -> None:
+    """Recover one transaction.  Caller holds the manifest lock."""
+    try:
+        journal = read_json(journal_path)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(
+            f"cannot read rebuild journal {journal_path}: {exc}; fix it before running commands"
+        ) from exc
+    if not isinstance(journal, dict):
+        raise SystemExit(f"malformed rebuild journal {journal_path}; fix it before running commands")
+    name = str(journal.get("name") or "")
+    if not NAME_RE.fullmatch(name) or journal_path.name != f"{REBUILD_JOURNAL_PREFIX}{name}.json":
+        raise SystemExit(f"rebuild journal has an unexpected name: {journal_path}")
+
+    def owned_path(raw: Any, prefix: str) -> Path | None:
+        if not raw:
+            return None
+        try:
+            path = Path(str(raw))
+            if path.parent.resolve() != root.resolve():
+                return None
+        except (OSError, RuntimeError, ValueError):
+            return None
+        return path if path.name.startswith(prefix) else None
+
+    staging = owned_path(journal.get("staging"), f".{name}.staging-")
+    if staging is None:
+        raise SystemExit(f"rebuild journal has no valid staging path: {journal_path}")
+    backup_raw = journal.get("backup")
+    backup = owned_path(backup_raw, f".{name}.old-") if backup_raw else None
+    if backup_raw and backup is None:
+        raise SystemExit(f"rebuild journal has an invalid backup path: {journal_path}")
+
+    target = root / name
+    new_entry = journal.get("new_entry")
+    current = manifest["profiles"].get(name)
+    if "old_existed" in journal:
+        old_existed = bool(journal.get("old_existed"))
+        old_build_id = journal.get("old_build_id")
+    else:
+        # Backward compatibility with journals written before old-entry fields.
+        old_existed = current is not None
+        old_build_id = current.get("build_id") if isinstance(current, dict) else None
+    committed = (
+        isinstance(new_entry, dict)
+        and bool(new_entry.get("build_id"))
+        and isinstance(current, dict)
+        and current.get("build_id") == new_entry.get("build_id")
+    )
+    if committed:
+        _cleanup_recovery_path(staging, "staging directory", journal_path)
+        _cleanup_recovery_path(backup, "backup directory", journal_path)
+        _unlink_rebuild_journal(journal_path)
+        return
+
+    if current is None:
+        rollback_allowed = not old_existed
+    else:
+        rollback_allowed = bool(old_existed) and current.get("build_id") == old_build_id
+    if not rollback_allowed:
+        # The manifest moved on (profile removed, or rebuilt by another
+        # generation): never restore old data over that decision; only remove
+        # this transaction's leftovers.
+        _cleanup_recovery_path(staging, "staging directory", journal_path)
+        _cleanup_recovery_path(backup, "backup directory", journal_path)
+        _unlink_rebuild_journal(journal_path)
+        return
+
+    rollback_error: OSError | None = None
+    if backup is not None and backup.exists():
+        if target.exists():
+            _cleanup_recovery_path(target, "incomplete profile directory", journal_path)
+        try:
+            os.replace(backup, target)
+        except OSError as exc:
+            rollback_error = exc
+    elif current is None and target.exists() and staging is not None and not staging.exists():
+        # A brand-new profile was installed but never committed.
+        _cleanup_recovery_path(target, "uncommitted profile directory", journal_path)
+    elif current is not None and not target.exists():
+        raise SystemExit(
+            f"cannot recover interrupted rebuild of {name!r}: profile directory {target} is missing "
+            "and no backup is available"
+        )
+    if rollback_error is not None:
+        detail = f"backup kept at {backup}" if backup is not None else "no backup available"
+        raise SystemExit(
+            f"cannot recover interrupted rebuild of {name!r}: {rollback_error} ({detail}); "
+            "fix the filesystem problem and retry"
+        )
+    _cleanup_recovery_path(staging, "staging directory", journal_path)
+    _unlink_rebuild_journal(journal_path)
+
+
 def _recover_pending_rebuilds(root: Path) -> None:
     """Finish or roll back an init whose process died during its swap.
 
@@ -292,7 +414,8 @@ def _recover_pending_rebuilds(root: Path) -> None:
     dies between those steps, the journal left behind identifies the exact
     directories involved.  Recovery under the lock either cleans up a committed
     transaction (manifest already has the new build_id) or restores the old
-    backup, so no command ever sees a manifest that points at neither version.
+    backup when the manifest still belongs to the old build.  Any unreadable
+    journal or failed cleanup/restore aborts the command and keeps the journal.
     """
     root = Path(root).resolve()
     if not root.is_dir():
@@ -303,92 +426,7 @@ def _recover_pending_rebuilds(root: Path) -> None:
             return
         manifest = load_manifest(root)
         for journal_path in journals:
-            try:
-                journal = read_json(journal_path)
-            except (OSError, ValueError):
-                print(f"warning: unreadable rebuild journal: {journal_path}", file=sys.stderr)
-                continue
-            if not isinstance(journal, dict):
-                print(f"warning: malformed rebuild journal: {journal_path}", file=sys.stderr)
-                continue
-            name = str(journal.get("name") or "")
-            if not NAME_RE.fullmatch(name) or journal_path.name != f"{REBUILD_JOURNAL_PREFIX}{name}.json":
-                print(f"warning: rebuild journal has an unexpected name: {journal_path}", file=sys.stderr)
-                continue
-
-            def owned_path(raw: Any, prefix: str) -> Path | None:
-                if not raw:
-                    return None
-                try:
-                    path = Path(str(raw))
-                    if path.parent.resolve() != root.resolve():
-                        return None
-                except (OSError, RuntimeError, ValueError):
-                    return None
-                return path if path.name.startswith(prefix) else None
-
-            staging = owned_path(journal.get("staging"), f".{name}.staging-")
-            if staging is None:
-                print(f"warning: rebuild journal has no valid staging path: {journal_path}",
-                      file=sys.stderr)
-                continue
-            backup_raw = journal.get("backup")
-            backup = owned_path(backup_raw, f".{name}.old-") if backup_raw else None
-            if backup_raw and backup is None:
-                print(f"warning: rebuild journal has an invalid backup path: {journal_path}",
-                      file=sys.stderr)
-                continue
-
-            target = root / name
-            new_entry = journal.get("new_entry")
-            current = manifest["profiles"].get(name)
-            committed = (
-                isinstance(new_entry, dict)
-                and bool(new_entry.get("build_id"))
-                and isinstance(current, dict)
-                and current.get("build_id") == new_entry.get("build_id")
-            )
-            cleanup_ok = True
-            if committed:
-                for path in (staging, backup):
-                    if path is not None and path.exists():
-                        shutil.rmtree(path, ignore_errors=True)
-                        if path.exists():
-                            cleanup_ok = False
-                if cleanup_ok:
-                    try:
-                        journal_path.unlink()
-                    except OSError:
-                        pass
-                continue
-
-            rollback_error: OSError | None = None
-            if backup is not None and backup.exists():
-                if target.exists():
-                    shutil.rmtree(target, ignore_errors=True)
-                try:
-                    os.replace(backup, target)
-                except OSError as exc:
-                    rollback_error = exc
-            elif (current is None and target.exists()
-                  and staging is not None and not staging.exists()):
-                # A brand-new profile was installed but never committed.
-                shutil.rmtree(target, ignore_errors=True)
-            if rollback_error is not None:
-                detail = f"backup kept at {backup}" if backup is not None else "no backup available"
-                raise SystemExit(
-                    f"cannot recover interrupted rebuild of {name!r}: {rollback_error} ({detail}); "
-                    "fix the filesystem problem and retry"
-                )
-            if staging.exists():
-                shutil.rmtree(staging, ignore_errors=True)
-                if staging.exists():
-                    cleanup_ok = False
-            if cleanup_ok:
-                try:
-                    journal_path.unlink()
-                except OSError:
-                    pass
+            _resolve_rebuild_journal_locked(root, manifest, journal_path)
 
 
 def read_json(path: Path) -> Any:
@@ -940,6 +978,38 @@ def _commit_launch_ready(
         return dict(entry)
 
 
+def _spawn_shell_for_generation(
+    root: Path, name: str, instance_id: str, shell_path: Path, shell_env: dict[str, str],
+) -> subprocess.Popen | None:
+    """Start the shell and record its PID under one lock, verifying the generation."""
+    with _manifest_lock(root):
+        manifest = load_manifest(root)
+        entry = manifest["profiles"].get(name)
+        if not isinstance(entry, dict) or str(entry.get("instance_id") or "") != str(instance_id):
+            return None
+        shell_kwargs: dict[str, Any] = {
+            "cwd": str(shell_path.parent), "env": shell_env,
+        }
+        if sys.platform != "win32":
+            shell_kwargs["start_new_session"] = True
+        sproc = subprocess.Popen([str(shell_path)], **shell_kwargs)
+        shell_token = _proc_start_token(sproc.pid) or ""
+        entry["shell_pid"] = sproc.pid
+        entry["shell_token"] = shell_token
+        try:
+            save_manifest(root, manifest)
+        except Exception:
+            try:
+                if shell_token:
+                    _terminate(sproc.pid, shell_token, group=True)
+                else:
+                    sproc.kill()
+            except Exception:
+                pass
+            raise
+        return sproc
+
+
 def _stage_profile_dir(
     root: Path, name: str, source: Path, chars: dict[str, Any], uid: str | None,
     args: argparse.Namespace, *, build_id: str,
@@ -1147,6 +1217,8 @@ def cmd_init(args: argparse.Namespace) -> int:
                 "target": str(prof_dir),
                 "staging": str(staging),
                 "backup": str(backup) if backup is not None else None,
+                "old_existed": current is not None,
+                "old_build_id": current.get("build_id") if isinstance(current, dict) else None,
                 "new_entry": entry,
             })
             try:
@@ -1540,22 +1612,19 @@ def cmd_launch(args: argparse.Namespace) -> int:
             shell_env = os.environ.copy()
             shell_env["NEKO_USER_DATA_DIR"] = profile["user_data_dir"]
             shell_env.pop("NEKO_BEHIND_PROXY", None)
-            shell_kwargs: dict[str, Any] = {
-                "cwd": str(shell_path.parent), "env": shell_env,
-            }
-            if sys.platform != "win32":
-                shell_kwargs["start_new_session"] = True
             try:
-                sproc = subprocess.Popen([str(shell_path)], **shell_kwargs)
+                sproc = _spawn_shell_for_generation(
+                    root, name, instance_id, shell_path, shell_env,
+                )
             except OSError as exc:
                 print(f"{name}: failed to start shell: {exc}", file=sys.stderr)
                 rc = 1
                 continue
-            shell_token = _proc_start_token(sproc.pid) or ""
-            update_manifest(root, lambda m: _update_profile_fields(m, name, {
-                "shell_pid": sproc.pid,
-                "shell_token": shell_token,
-            }))
+            if sproc is None:
+                print(f"{name}: profile changed while launching; skipping shell",
+                      file=sys.stderr)
+                rc = 1
+                continue
             print(f"{name}: shell pid={sproc.pid} (attaches to the backend on port {main_port})")
         elif args.open_browser and not args.no_browser:
             webbrowser.open(url)
@@ -1648,8 +1717,12 @@ def cmd_remove(args: argparse.Namespace) -> int:
             raise SystemExit("could not stop the running profile; nothing removed")
         stopped = True
     snapshot_instance_id = profile.get("instance_id")
+    snapshot_build_id = profile.get("build_id")
     with _manifest_lock(root):
         manifest = load_manifest(root)
+        journal_path = _rebuild_journal_path(root, args.name)
+        if journal_path.exists():
+            _resolve_rebuild_journal_locked(root, manifest, journal_path)
         current = manifest["profiles"].get(args.name)
         if current:
             unverified = _unverified_live_roles(current)
@@ -1657,11 +1730,14 @@ def cmd_remove(args: argparse.Namespace) -> int:
                 raise SystemExit(_unverified_message(args.name, unverified))
         if current and _live_roles(current):
             raise SystemExit("profile started again while removing; stop it first")
-        if current is not None and current.get("instance_id") != snapshot_instance_id:
-            # A successful stop of *this* call clears instance_id to None.
-            # Any other non-None id is a concurrent new launch generation.
-            if not (stopped and current.get("instance_id") is None):
-                raise SystemExit("profile changed while removing; try again")
+        if current is not None:
+            if current.get("build_id") != snapshot_build_id:
+                raise SystemExit("profile was rebuilt while removing; try again")
+            if current.get("instance_id") != snapshot_instance_id:
+                # A successful stop of *this* call clears instance_id to None.
+                # Any other id is a concurrent new launch generation.
+                if not (stopped and current.get("instance_id") is None):
+                    raise SystemExit("profile changed while removing; try again")
         target = root / args.name
         if target.exists():
             try:
