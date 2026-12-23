@@ -92,7 +92,8 @@ class _Offer:
     preparing_fetches: dict[str, object] = field(default_factory=dict)
     running: dict[asyncio.Task[Any], _Cancelled] = field(default_factory=dict)
     # Of those, the ones its caller was told go on (``on_late``): their results are still to be sent.
-    late: set[asyncio.Task[Any]] = field(default_factory=set)
+    # By the call, the tool it is of.
+    late: dict[asyncio.Task[Any], str] = field(default_factory=dict)
     # The tasks that wait for the host on behalf of its calls; see ``_SessionHost``.
     asking: set[asyncio.Task[Any]] = field(default_factory=set)
     closed: bool = False
@@ -254,6 +255,11 @@ class HostTools:
         """Return the calls of a session that its caller was told go on, and that are not done."""
         offer = self._offers.get(session_id)
         return [work for work in offer.late if not work.done()] if offer is not None else []
+
+    def late_tools(self, session_id: str) -> list[str]:
+        """Return the tools those calls (``late``) are of, one for each call."""
+        offer = self._offers.get(session_id)
+        return [name for work, name in offer.late.items() if not work.done()] if offer is not None else []
 
     def close(self, session_id: str) -> None:
         """Take a session's tools back, and stop its calls under way (with what they asked of the host)."""
@@ -421,8 +427,8 @@ class HostTools:
                 # Handed on before it is let go of: whoever waits for it (``late``) finds the result sent.
                 work.add_done_callback(lambda done: self._deliver_late(session_id, name, offer, done, origin))
                 if offer is not None:
-                    offer.late.add(work)
-                    work.add_done_callback(offer.late.discard)
+                    offer.late[work] = name
+                    work.add_done_callback(lambda done: offer.late.pop(done, None))
                 return _result(ACP_TOOL_STILL_RUNNING)
             token.cancelled = True
             work.cancel()

@@ -79,6 +79,15 @@ ACP_TOOL_LATE_RESULT = (
     "<<RESULT>>"
 )
 
+# What it is told of such a call where the call was stopped with its session (the
+# agent's process went, or the session was closed): it was promised a result.
+# Rendered with str.replace on the marker.
+ACP_TOOL_CUT_OFF = (
+    "[From the host] Your earlier call of <<TOOL>>, whose result was to be sent to you, was stopped before it "
+    "was done: no result will come. What it was to do may or may not have been done; call it again if you "
+    "still need it."
+)
+
 # What a task agent is told when its turn was stopped because its commission
 # reached the time it may work, and the user then allowed more: the message of
 # the turn it goes on in (``nekopower/acp/limits.py``).

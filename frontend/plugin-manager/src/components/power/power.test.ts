@@ -183,6 +183,21 @@ describe('the runtime tab', () => {
     expect(byTest('dsh-state')?.textContent).toContain(words.runtime.dsh.installed)
   })
 
+  it('says of a runtime what it does without asking first, by what it can do and not by its name', async () => {
+    const listed = choices('builtin', { dsh: true, third: true })
+    const [, dsh, third] = listed.runtimes
+    third!.capabilities = { ...can, asks_before: 'writes_and_commands' }
+    api.getRuntime.mockResolvedValue({ ...runtime({ installed: true }), ...listed })
+    await mount(RuntimeTab)
+    const heeds = () => [...document.querySelectorAll('[data-testid="runtime-default"] .choice')].map(item => item.querySelector('.heed')?.textContent ?? '')
+    expect(heeds()).toEqual(['', '', words.runtime.choose.readsUnasked])
+
+    cleanup()
+    dsh!.capabilities = { ...can, asks_before: 'none' }
+    await mount(RuntimeTab)
+    expect(heeds()).toEqual(['', words.runtime.choose.asksNothing, words.runtime.choose.readsUnasked])
+  })
+
   it('goes on asking about a download after a change of the runtime was not taken, and shows a change that was', async () => {
     vi.useFakeTimers()
     api.getRuntime.mockResolvedValueOnce(runtime({ downloading: true, downloaded_bytes: 1000 }))

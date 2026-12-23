@@ -2821,6 +2821,12 @@ ACP_WORK_WIND_UP_SECONDS = 600.0
 """How long a commission the user allowed no more has to hand over what it
 has, in the one turn it is given for that, before it is stopped."""
 
+ACP_REFUSED_TURNS_LIMIT = 3
+"""After how many turns in a row that an agent ended because something it
+asked for was not allowed its commission is put down as stuck, and the user
+told so. After each one before that it is told to go on without it
+(``ACP_NOT_ALLOWED_GO_ON``). Counted anew from whatever the host sends it."""
+
 # ---------------------------------------------------------------------------
 # Task-agent media artifacts (inline delivery & image-gen plugin contract)
 # ---------------------------------------------------------------------------

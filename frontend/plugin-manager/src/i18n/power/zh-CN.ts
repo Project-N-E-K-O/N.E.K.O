@@ -218,6 +218,8 @@ const messages: PowerMessages = {
       builtinHint: '随喵能力自带，一直能用。',
       optionalHint: '它暂时用不了，或者用不了这件任务的模型时，换内置运行时。',
       missingHint: '还没装。选了它的话，装好以前新任务仍用内置运行时。',
+      readsUnasked: '它读文件不会先问你。',
+      asksNothing: '它做什么都不会先问你。',
       note: '指定了运行时的使魔和正在办的任务不受影响。',
     },
     dsh: {

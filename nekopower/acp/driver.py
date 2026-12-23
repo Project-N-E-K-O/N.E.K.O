@@ -43,7 +43,10 @@ with. What a host can count on, and where an agent makes it differ:
   handed over as an MCP server, over HTTP where the agent takes that and
   through ``bridge.py`` otherwise. A call that takes longer than the kind
   allows one (``Kind.tool_call_seconds``) is answered that it goes on, and
-  its result is sent as a message of its own once it is done.
+  its result is sent as a message of its own once it is done. Where the
+  session was stopped by then, or its turn went wrong, or its process went,
+  the result sets nothing going: it is kept (``AcpSession.owed``, and in the
+  note) and goes with the next text the host sends.
 * **What the host tells a session** is the head of its first message
   (``config/prompts/prompts_nekopower_acp.py``), as with dsh.
 * **Usage**: the agent's model requests are made on its own account. Where
@@ -183,7 +186,8 @@ class _Given(str):
 
 
 class _HostUnsure(Exception):
-    """The host could not say whether a commission may be worked on (``_standing``): the run ends in an error saying so."""
+    """The host could not say whether a commission may be worked on (``_standing``), or could not be told that it gets
+    nowhere (``_may_go_on_without``): the run ends in an error saying so."""
 
 
 class _Own(str):
@@ -297,6 +301,12 @@ class AcpSession:
     denied: set[str] = field(default_factory=set)
     # The turn it last refused one in.
     refused_in: int = 0
+    # How many turns in a row the agent ended because something was not allowed,
+    # since the host last sent it anything (``_may_go_on_without``).
+    refused_turns: int = 0
+    # Results the agent was told come later, which it has not got: they go with the next text the
+    # host sends, and set nothing going themselves. Kept in the note as well (``_owe``).
+    owed: list["_Own"] = field(default_factory=list)
     # What each call showed last, whole.
     shown: dict[str, str] = field(default_factory=dict)
     # The mode it is in, as it last said or was set to.
@@ -374,8 +384,6 @@ class AcpRuntime:
         self._closing_tasks: set[asyncio.Task[None]] = set()
         # Processes being ended for having been idle; shutting down waits for them.
         self._retiring: set[asyncio.Task[None]] = set()
-        # Results of the host's tools that came in after their calls were answered, being sent.
-        self._late: set[asyncio.Task[None]] = set()
         self._build_services()
 
     def _build_services(self) -> None:
@@ -745,17 +753,21 @@ class AcpRuntime:
         """A call of one of the host's tools ended after its caller was told it goes on: its result is sent.
 
         ``origin`` is the turn the call was made in. Where the session was
-        stopped since, it is not sent (``_queue_own``): the agent is not set
-        going again by it.
+        stopped since, it waits for what the host sends next
+        (``_queue_own``): the agent is not set going again by it.
         """
         from config.prompts.prompts_nekopower_acp import ACP_TOOL_LATE_RESULT
 
         session = self._sessions.get(session_id)
-        if session is None or session.closing is not None or self._shutdowns:
+        if session is None:
             logger.info("%s session %s is over: what came of %s late is not sent", self._name, session_id, tool)
             return
         text = ACP_TOOL_LATE_RESULT.replace("<<TOOL>>", tool).replace("<<RESULT>>", text)
-        self._queue_own(session, text, origin=origin if origin is not None else session.turn, what=tool)
+        origin = origin if origin is not None else session.turn
+        if session.closing is not None or self._shutdowns:
+            self._owe(session, _Own(text, origin, what=tool), told=False)
+            return
+        self._queue_own(session, text, origin=origin, what=tool)
 
     # -- processes --------------------------------------------------------
 
@@ -853,6 +865,7 @@ class AcpRuntime:
         orphans, process.sessions = list(process.sessions.values()), {}
         process.by_agent_id.clear()
         for session in orphans:
+            self._stop_late(session)
             self._forget(session)
             if not session.opening.done():
                 # Its start is waiting for the agent's answer and reports the failure itself.
@@ -861,7 +874,7 @@ class AcpRuntime:
                 # Its close is waiting for the agent's answer and announces the end itself.
                 continue
             if (
-                session.meter is not None and (session.in_turn or session.noting)
+                self._kind is not None and (session.in_turn or session.noting)
                 and session.run is not None and not session.run.done()
             ):
                 # Its run, at a turn it is told now went nowhere (or writing what the one before
@@ -870,7 +883,17 @@ class AcpRuntime:
                 # turns, waiting for the user say, nothing of it is unkept: told at once.)
                 session.gone = True
                 continue
+            if session.owed:
+                # Noted first, for the same reason.
+                task = asyncio.ensure_future(self._note_and_tell_gone(session))
+                self._closing_quietly.add(task)
+                task.add_done_callback(self._closing_quietly.discard)
+                continue
             self._tell_gone(session)
+
+    async def _note_and_tell_gone(self, session: AcpSession) -> None:
+        await self._note_briefed(session)
+        self._tell_gone(session)
 
     def _tell_gone(self, session: AcpSession) -> None:
         self._emit(
@@ -1632,6 +1655,12 @@ class AcpRuntime:
 
             # The commission under way goes on with what it took so far.
             session.meter = WorkMeter.from_json(known.get("work"))
+        if resumed and known is not None:
+            # (One begun anew was promised none of it.)
+            session.owed = [
+                _Own(item["text"], 0, what=item["tool"]) for item in known.get("late") or ()
+                if isinstance(item, dict) and isinstance(item.get("text"), str) and isinstance(item.get("tool"), str)
+            ]
         await self._session_opened(session, answer)
         # Told what the host tells this commission when it began, if the agent
         # took its first message then. It may not have: the session can have
@@ -1680,6 +1709,7 @@ class AcpRuntime:
             "briefed": session.briefed,
             "previous": list(session.previous),
             **({"work": session.meter.to_json(asyncio.get_running_loop().time())} if session.meter is not None else {}),
+            **({"late": [{"tool": text.what, "text": str(text)} for text in session.owed]} if session.owed else {}),
         }
 
     async def _note(self, session: AcpSession) -> None:
@@ -1733,24 +1763,26 @@ class AcpRuntime:
 
         ``origin``: for what came of an earlier turn (a late result), that turn.
         One that goes on from a turn the session was stopped in, or before it,
-        is not sent, and that is told (``notice``): a stopped session is set
-        going again only by what the host sends it. Without one it belongs to
-        the turn being let in now (the word to go on, or to hand over).
+        is not sent now: a stopped session is set going again only by what
+        the host sends it, and a late result goes with that (``_owe``).
+        Without one it belongs to the turn being let in now (the word to go
+        on, or to hand over).
         """
         if self._past(session):
             logger.info("%s session %s is over: what the driver would send of itself is not sent", self._name, session.id)
             return
+        own = _Own(text, session.turn if origin is None else origin, last, what)
         if what and session.winding_up and not any(getattr(text, "last", False) for text in session.queue):
-            # It handed over, or is at it: what comes of a call late goes to nobody now.
-            self._not_sent(session, what)
+            # It handed over, or is at it: what comes of a call late sets it going no more.
+            self._owe(session, own)
             return
         if origin is not None and origin <= session.stopped_upto:
             if what:
-                self._not_sent(session, what)
+                self._owe(session, own)
             else:
                 logger.info("%s session %s was stopped: the driver's word to go on is not sent", self._name, session.id)
             return
-        session.queue.append(_Own(text, session.turn if origin is None else origin, last, what))
+        session.queue.append(own)
         self._wake(session)
         if session.run is None:
             session.aborting = False
@@ -1778,41 +1810,106 @@ class AcpRuntime:
         if session.waking is not None and not session.waking.done():
             session.waking.set_result(None)
 
-    def _not_sent(self, session: AcpSession, what: str) -> None:
-        """Tell that the late result of the host's tool ``what`` is not sent: the session was stopped, or handed over, first.
+    def _owe(self, session: AcpSession, text: _Own, *, told: bool = True) -> None:
+        """Keep a late result for the next text the host sends: the session was stopped, or handed over, or its turn went wrong, first.
 
-        The call itself is done, and what it did stands where the host keeps
-        it; only its result does not reach the agent.
+        It sets nothing going itself. What the call did stands where the host
+        keeps it; the agent was told its result would come, and not to call
+        again meanwhile, so it is to get it once it is at work again, in
+        whatever process (``_session_note``). ``told``: with a ``notice``.
         """
-        logger.info("%s session %s is past it: what came of %s late is not sent", self._name, session.id, what)
-        self._emit_raw(session, {
-            "type": "notice", "code": "late_result_dropped", "level": "info",
-            "params": {"tool": what}, "detail": f"{what} finished late; its result was not sent",
-        })
+        session.owed.append(text)
+        logger.info("%s session %s is past it: what came of %s late waits for the next message", self._name, session.id, text.what)
+        if told:
+            self._emit_raw(session, {
+                "type": "notice", "code": "late_result_held", "level": "info",
+                "params": {"tool": text.what},
+                "detail": f"{text.what} finished late; its result goes with the next message",
+            })
+
+    def _stop_late(self, session: AcpSession) -> None:
+        """Before a session is let go of: keep the late results it waits to be sent, and stop the calls still under way.
+
+        Stopped with the session, those have no result any more: the agent is told that instead.
+        """
+        from config.prompts.prompts_nekopower_acp import ACP_TOOL_CUT_OFF
+
+        waiting, session.queue = session.queue, []
+        for text in waiting:
+            if isinstance(text, _Own) and text.what:
+                self._owe(session, text, told=False)
+            else:
+                session.queue.append(text)
+        if self._sessions.get(session.id) is not session:
+            return
+        cut_off = self._tools.late_tools(session.id)
+        if not cut_off:
+            return
+        # From here none of them can come in after all.
+        self._tools.close(session.id)
+        for tool in cut_off:
+            self._owe(session, _Own(ACP_TOOL_CUT_OFF.replace("<<TOOL>>", tool), session.turn, what=tool), told=False)
+
+    async def _keep_owed(self, session: AcpSession) -> None:
+        """Note what the agent of a session about to be let go of is owed, for when it is taken up."""
+        self._stop_late(session)
+        if session.owed:
+            await self._note_briefed(session)
 
     def _drop_past(self, session: AcpSession) -> None:
         """Drop what the driver would say of itself that goes on from a turn that is over for good (``stopped_upto``).
 
-        As it is not queued from then on (``_queue_own``). What the host sent stays.
+        As it is not queued from then on (``_queue_own``): a late result is
+        kept for the next text of the host's. What the host sent stays.
         """
         waiting, session.queue = session.queue, []
         for text in waiting:
             if not isinstance(text, _Own) or text.origin > session.stopped_upto:
                 session.queue.append(text)
             elif text.what:
-                self._not_sent(session, text.what)
+                self._owe(session, text)
 
     def _drop_queue(self, session: AcpSession, *, told: bool = True) -> None:
-        """Drop what is queued for the session; a late result among it is told of (``_not_sent``), or logged where ``told`` is not."""
+        """Drop what is queued for the session, but for a late result among it, which is kept (``_owe``)."""
         dropped, session.queue = session.queue, []
         for text in dropped:
-            what = getattr(text, "what", "")
-            if not what:
-                continue
-            if told:
-                self._not_sent(session, what)
-            else:
-                logger.info("%s session %s is closed: what came of %s late is not sent", self._name, session.id, what)
+            if isinstance(text, _Own) and text.what:
+                self._owe(session, text, told=told)
+
+    async def _may_go_on_without(self, session: AcpSession) -> bool:
+        """Whether an agent that ended its turn because something was not allowed is told to go on without that.
+
+        Not after ``ACP_REFUSED_TURNS_LIMIT`` such turns in a row with nothing
+        from the host in between: it gets nowhere, and each turn costs the
+        user of theirs. The host puts the commission down as stuck then, tells
+        the user so, and closes the session (``budget`` with
+        ``refused_turns``). Where something was said to the session meanwhile
+        it goes on. Where the host cannot be told, the run ends in an error
+        that says why: what stopped is never left without a word.
+        """
+        from config.nekopower_settings import ACP_REFUSED_TURNS_LIMIT
+
+        limit = int(ACP_REFUSED_TURNS_LIMIT or 0)
+        if limit <= 0 or session.refused_turns < limit or any(isinstance(text, _Given) for text in session.queue):
+            return True
+        why = f"{session.refused_turns} turns in a row ended because something it asked for was not allowed"
+        if "budget" not in self._host.capabilities:
+            raise _HostUnsure(why)
+        try:
+            reply = await self._host.call(session.id, "budget", {
+                "work": {"refused_turns": session.refused_turns, "inputs": session.given},
+            })
+        except Exception as exc:  # noqa: BLE001 - told as a fault below, not passed over
+            logger.warning("telling that a %s commission gets nowhere failed", self._name, exc_info=True)
+            if self._past(session) or session.aborting or session.closing is not None:
+                return False
+            raise _HostUnsure(why) from exc
+        if self._past(session) or session.aborting or session.closing is not None:
+            return False
+        if isinstance(reply, Mapping) and reply.get("allow") is True:
+            return True
+        await self.abort(session.id)
+        return False
 
     def _say_taken(self, session: AcpSession, numbers: list[int]) -> None:
         """Say of the texts with these numbers that the agent has them in its conversation; one ``taken`` each."""
@@ -1850,6 +1947,11 @@ class AcpRuntime:
                 if not session.queue or session.aborting or session.closing is not None:
                     break
                 texts, session.queue = _in_order(session.queue), []
+                from_host = any(isinstance(text, _Given) for text in texts)
+                if from_host and session.owed:
+                    # What came late and set nothing going goes with it, ahead of what is said now.
+                    texts, session.owed = [*session.owed, *texts], []
+                late = [text for text in texts if isinstance(text, _Own) and text.what]
                 sent = _numbers_of(texts)
                 session.taken = max([session.taken, *sent])
                 self._before_turn(session, texts)
@@ -1881,6 +1983,8 @@ class AcpRuntime:
                         session.turns += 1
                 except AcpClosed:
                     # The process is gone: announced where it was noticed, or below (``gone``).
+                    # What it was sent of late results it may not have got: sent again (twice does no harm).
+                    session.owed = [*late, *session.owed]
                     break
                 except AcpError as exc:
                     if not (
@@ -1890,7 +1994,8 @@ class AcpRuntime:
                         # The turn went wrong and is over: what would go on from it of itself (a
                         # result that comes late) does not; whether it is tried again is the host's.
                         session.stopped_upto = session.turn
-                        # Nor does what came in before it went wrong and waits.
+                        # Nor does what came in before it went wrong and waits, nor what it was sent of that.
+                        session.owed = [*late, *session.owed]
                         self._drop_past(session)
                         if session.meter is not None:
                             # What it took, this turn included, for a session taken up later.
@@ -1912,13 +2017,19 @@ class AcpRuntime:
                     session.briefed = True
                     await self._note_turn(session)
                 stop_reason = str(answer.get("stopReason") or "") if isinstance(answer, dict) else ""
-                if session.meter is not None:
-                    # What it took so far, for a session that is taken up in another process.
+                if session.meter is not None or late:
+                    # What it took so far, and what it is owed, for a session that is taken up in another process.
                     await self._note_turn(session)
                 if session.gone:
                     # Its process went meanwhile: the end is told now (below), whatever the user is
                     # still being asked (at a limit, say); nothing more is sent.
                     break
+                refused = (
+                    self._kind is not None and stop_reason == "cancelled" and session.refused_in == session.turn
+                    and not session.cut and not session.aborting
+                )
+                # Counted anew from what the host sends: somebody may just have said how to go on.
+                session.refused_turns = (0 if from_host else session.refused_turns) + 1 if refused else 0
                 if session.cut and not session.aborting:
                     # Stopped by the driver: it goes on with what is queued once the user answered.
                     if session.limit_asked is not None and not session.limit_asked.done():
@@ -1929,14 +2040,22 @@ class AcpRuntime:
                     reason = "aborted"
                     break
                 if session.aborting or stop_reason == "cancelled":
-                    if not session.aborting and self._kind is not None and session.refused_in == session.turn:
+                    if refused:
                         # Nobody stopped it: it ended the turn itself because something was not allowed.
                         # Told so, it goes on without it or says what is left undone.
                         from config.prompts.prompts_nekopower_acp import ACP_NOT_ALLOWED_GO_ON
 
-                        self._queue_own(session, ACP_NOT_ALLOWED_GO_ON, origin=session.turn)
-                        if session.queue:
-                            continue
+                        try:
+                            goes_on = await self._may_go_on_without(session)
+                        except _HostUnsure as exc:
+                            reason, error = "error", str(exc)
+                            session.stopped_upto = session.turn
+                            self._drop_past(session)
+                            break
+                        if goes_on:
+                            self._queue_own(session, ACP_NOT_ALLOWED_GO_ON, origin=session.turn)
+                            if session.queue:
+                                continue
                     reason = "aborted"
                     break
                 if not session.queue:
@@ -2144,11 +2263,14 @@ class AcpRuntime:
         except Exception:  # noqa: BLE001 - a failing close still removes the session
             logger.exception("closing %s session %s failed", self._name, session.id)
         finally:
-            self._forget(session, let_go=let_go)
-            self._emit(session, protocol.EndedEvent(session_id=session.id, reason="closed"))
-            closed.set_result(None)
-            if session.process is not None:
-                self._end_if_done(session.process)
+            try:
+                await self._keep_owed(session)
+            finally:
+                self._forget(session, let_go=let_go)
+                self._emit(session, protocol.EndedEvent(session_id=session.id, reason="closed"))
+                closed.set_result(None)
+                if session.process is not None:
+                    self._end_if_done(session.process)
 
     def _end_if_done(self, process: AcpProcess) -> None:
         """End a process that has nothing left to do.

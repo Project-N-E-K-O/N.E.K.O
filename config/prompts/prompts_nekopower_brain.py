@@ -944,6 +944,24 @@ WORK_LIMIT_STOPPED_TEXT = {
 
 WORK_LIMIT_STOPPED_FALLBACK_EN: str = WORK_LIMIT_STOPPED_TEXT['en']
 
+# What she is told when a commission stopped because what its task agent asked
+# to do was not allowed, turn after turn (``ACP_REFUSED_TURNS_LIMIT``).
+# Rendered with str.format (title, turns). LLM-side only; the HUD renders
+# ``agent.hudNotice.refusedStopped``, with ``REFUSED_STOPPED_FALLBACK_EN`` as
+# its English fallback.
+REFUSED_STOPPED_TEXT = {
+    'zh': "「{title}」没有办完就停下了：使魔连着 {turns} 次想做的事都没有被允许，没法再往下办。它做到哪一步，可以看它之前的汇报和留下的文件。要接着办，可以让它换个做法，或者允许它要做的事，再叫它继续。",
+    'zh-TW': "「{title}」沒有辦完就停下了：使魔連著 {turns} 次想做的事都沒有被允許，沒辦法再往下辦。它做到哪一步，可以看它之前的匯報和留下的檔案。要接著辦，可以讓它換個做法，或者允許它要做的事，再叫它繼續。",
+    'en': "“{title}” stopped before it was finished: {turns} times in a row, what the familiar tried to do was not allowed, and it could not go on. How far it got is in its earlier reports and in the files it left. To go on with it, tell it to do it another way, or allow what it needs and tell it to continue.",
+    'ja': "「{title}」は途中で止まりました。使い魔のしようとしたことが {turns} 回続けて許可されず、先へ進めなくなったためです。どこまで進んだかは、それまでの報告と残されたファイルで確認できます。続けるには、別のやり方を伝えるか、必要なことを許可してから、続けるように言ってください。",
+    'ko': "'{title}' 일이 끝나기 전에 멈췄습니다. 사역마가 하려던 일이 {turns}번 연속으로 허락되지 않아 더 나아갈 수 없었습니다. 어디까지 했는지는 그동안의 보고와 남긴 파일에서 볼 수 있습니다. 이어서 하려면 다른 방법을 알려 주거나, 필요한 일을 허락한 뒤 계속하라고 말해 주세요.",
+    'ru': "Задача «{title}» остановилась, не дойдя до конца: то, что хотел сделать фамильяр, не разрешили (отказов подряд: {turns}), и продолжать он не смог. До чего он дошёл, видно по его прежним отчётам и оставленным файлам. Чтобы продолжить, предложите ему другой способ или разрешите то, что ему нужно, и скажите продолжать.",
+    'es': "«{title}» se detuvo sin terminar: {turns} veces seguidas no se permitió lo que el familiar quería hacer, y no pudo seguir. Hasta dónde llegó puede verse en sus informes anteriores y en los archivos que dejó. Para continuar, dile que lo haga de otra forma, o permite lo que necesita y dile que siga.",
+    'pt': "“{title}” parou sem terminar: {turns} vezes seguidas, o que o familiar queria fazer não foi permitido, e ele não pôde continuar. Até onde chegou pode ser visto nos relatórios anteriores e nos arquivos que deixou. Para continuar, diga a ele que faça de outro jeito, ou permita o que ele precisa e diga para continuar.",
+}
+
+REFUSED_STOPPED_FALLBACK_EN: str = REFUSED_STOPPED_TEXT['en']
+
 # What the user is shown on the HUD, once for each model, when a model turned
 # out to take less context than its sessions were managed for and NekoPower went
 # on with the smaller number by itself. Shown as it is written, and said to no

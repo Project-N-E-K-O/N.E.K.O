@@ -218,6 +218,8 @@ const messages: PowerMessages = {
       builtinHint: '隨喵能力附帶，一直能用。',
       optionalHint: '它暫時不能用，或者用不了這件任務的模型時，換內建執行環境。',
       missingHint: '還沒裝。選了它的話，裝好以前新任務仍用內建執行環境。',
+      readsUnasked: '它讀檔案不會先問你。',
+      asksNothing: '它做什麼都不會先問你。',
       note: '指定了執行環境的使魔和正在辦的任務不受影響。',
     },
     dsh: {

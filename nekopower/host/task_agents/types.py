@@ -133,6 +133,8 @@ _LAST_REQUESTS_KEPT = 64
 _USAGE_REASON = "it used as many tokens as one commission may, and the user allowed no more"
 # The same, in a runtime that does not report its tokens (``nekopower/acp/limits.py``).
 _WORK_REASON = "it worked as long, or was sent as many messages, as one commission may, and the user allowed no more"
+# It ended turn after turn over something it was not allowed (``ACP_REFUSED_TURNS_LIMIT``).
+_REFUSED_REASON = "what it asked to do was not allowed, turn after turn, and it could not go on"
 
 
 def _work_text(measure: str, amount: float) -> str:

@@ -225,6 +225,8 @@ const messages = {
       builtinHint: 'Comes with NekoPower and is always there.',
       optionalHint: 'The built-in runtime takes over when this one cannot be used just now, or cannot use the model of a task.',
       missingHint: 'Not installed yet. If you choose it, new tasks use the built-in runtime until it is.',
+      readsUnasked: 'It reads files without asking you first.',
+      asksNothing: 'It does everything without asking you first.',
       note: 'Familiars set to a runtime of their own and tasks already under way are not affected.',
     },
     dsh: {
