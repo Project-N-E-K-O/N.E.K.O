@@ -36,8 +36,12 @@ function changeStickerField(current: string, draft: StickerFieldDraft | undefine
   return value === current ? undefined : { original: draft?.original ?? current, value };
 }
 
-function hasStickerConflict(current: string, draft?: StickerFieldDraft): boolean {
-  return !!draft && draft.original !== current && draft.value !== current;
+function resolveStickerDraft(current: string, draft?: StickerFieldDraft) {
+  // Preserve spaces while typing. After a refresh, compare the same cleaned text
+  // that PATCH sends so a whitespace-only edit cannot overwrite a newer value.
+  if (!draft || draft.original === current) return draft;
+  const value = trimStickerText(draft.value);
+  return value === trimStickerText(draft.original) || value === trimStickerText(current) ? undefined : draft;
 }
 
 export type CompactStickerPopoverContentProps = {
@@ -174,11 +178,17 @@ export function CompactStickerPopoverContent({
 
   // Manage view inline edit & 2-click delete confirm state
   const [editingId, setEditingId] = useState<string | null>(initialEditId);
-  const [editLabel, setEditLabel] = useState<StickerFieldDraft>();
-  const [editDescription, setEditDescription] = useState<StickerFieldDraft>();
+  const [editLabelDraft, setEditLabelDraft] = useState<StickerFieldDraft>();
+  const [editDescriptionDraft, setEditDescriptionDraft] = useState<StickerFieldDraft>();
   const [editError, setEditError] = useState<string | null>(null);
   const [manageError, setManageError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const editingItem = editingId ? items.find(item => item.id === editingId) : undefined;
+  const editLabel = editingItem && resolveStickerDraft(editingItem.label, editLabelDraft);
+  const editDescription = editingItem && resolveStickerDraft(editingItem.description, editDescriptionDraft);
+  const editConflict = (editLabel && editLabel.original !== editingItem?.label)
+    || (editDescription && editDescription.original !== editingItem?.description);
 
   useEffect(() => {
     if (!selectedFile) {
@@ -201,8 +211,8 @@ export function CompactStickerPopoverContent({
     if (target) {
       appliedInitialEditIdRef.current = initialEditId;
       setEditingId(target.id);
-      setEditLabel(undefined);
-      setEditDescription(undefined);
+      setEditLabelDraft(undefined);
+      setEditDescriptionDraft(undefined);
       setEditError(null);
       setManageError(null);
       setConfirmDeleteId(null);
@@ -329,8 +339,8 @@ export function CompactStickerPopoverContent({
     setEditError(null);
     setManageError(null);
     setEditingId(item.id);
-    setEditLabel(undefined);
-    setEditDescription(undefined);
+    setEditLabelDraft(undefined);
+    setEditDescriptionDraft(undefined);
   };
 
   const saveEdit = async (item: UserStickerItem) => {
@@ -728,7 +738,7 @@ export function CompactStickerPopoverContent({
                           void saveEdit(item);
                         }
                       }}
-                      onChange={event => setEditLabel(changeStickerField(
+                      onChange={event => setEditLabelDraft(changeStickerField(
                         item.label, editLabel, clampStickerLabelDraft(event.target.value, maxLabelChars),
                       ))}
                     />
@@ -741,11 +751,11 @@ export function CompactStickerPopoverContent({
                       value={editDescription?.value ?? item.description}
                       disabled={mutating}
                       aria-label={i18n('chat.stickerDescInput', 'Meaning for her (optional)')}
-                      onChange={event => setEditDescription(changeStickerField(
+                      onChange={event => setEditDescriptionDraft(changeStickerField(
                         item.description, editDescription, clampStickerDescription(event.target.value, maxDescChars),
                       ))}
                     />
-                    {hasStickerConflict(item.label, editLabel) || hasStickerConflict(item.description, editDescription) ? (
+                    {editConflict ? (
                       <div className="compact-sticker-inline-err" role="alert">
                         {i18n('chat.stickerEditConflict', 'This sticker changed in another window. Check the latest version below. Saving will overwrite the fields you edited.')}
                         <div>{item.label} · {item.description}</div>

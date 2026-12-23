@@ -413,6 +413,39 @@ def test_prepare_sticker_upload_rejects_oversized_gif_frame_excess_frames_and_tr
     assert load_count["n"] == 7
 
 
+@pytest.mark.parametrize("field", ["items", "order", "hiddenBuiltins"])
+@pytest.mark.parametrize("damage", ["missing", "null", "wrong_type"])
+def test_incomplete_sticker_manifest_is_display_only(tmp_path, field, damage):
+    import json
+
+    cm = _make_config_manager(tmp_path)
+    store = UserStickerStore(cm)
+    created = store.create_sticker(prepare_sticker_upload(_make_png()), label="cat", description="test")
+    store.update_preferences(hidden_builtins=["builtin-cat-calm"])
+    path = cm.user_stickers_dir / "manifest.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if damage == "missing":
+        del raw[field]
+    elif damage == "null":
+        raw[field] = None
+    else:
+        raw[field] = [] if field == "items" else {}
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    before = path.read_bytes()
+
+    catalog = store.list_stickers()
+    assert catalog["degraded"] is True
+    assert "builtin-cat-calm" in catalog["order"]
+    if field != "items":
+        assert created["id"] in catalog["order"]
+    if field != "hiddenBuiltins":
+        assert catalog["hiddenBuiltins"] == ["builtin-cat-calm"]
+    with pytest.raises(UserStickerStoreError) as exc:
+        store.update_preferences(hidden_builtins=["builtin-cat-happy"])
+    assert (exc.value.code, exc.value.status_code) == ("manifest_corrupted", 503)
+    assert path.read_bytes() == before
+
+
 def test_sticker_catalog_distinguishes_temporary_fallback_from_empty_preferences(tmp_path, monkeypatch):
     cm = _make_config_manager(tmp_path)
     store = UserStickerStore(cm)

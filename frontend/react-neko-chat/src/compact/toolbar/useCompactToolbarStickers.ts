@@ -118,6 +118,7 @@ export function useCompactToolbarStickers({
   const catalogAbortRef = useRef<AbortController | null>(null);
   const catalogRecoveryRef = useRef<{ done: Promise<void>; finish: () => void } | null>(null);
   const staleCatalogRef = useRef<StickerApiError | null>(null);
+  const hasCompleteCatalogRef = useRef(false);
 
   const showNotice = useCallback((tone: CompactStickerNotice['tone'], text: string, editStickerId?: string) => {
     noticeSeqRef.current += 1;
@@ -131,10 +132,10 @@ export function useCompactToolbarStickers({
       staleCatalogRef.current ??= new StickerApiError(
         'manifest_corrupted', formatStickerErrorMessage('manifest_corrupted'), 503,
       );
-      // Show built-ins on first load, but keep the last complete catalog and open editor.
-      if (loaded) return;
+      // Partial reads can improve the initial display, but never replace a complete catalog.
+      if (hasCompleteCatalogRef.current) return;
     } else {
-      staleCatalogRef.current = null;
+      hasCompleteCatalogRef.current = true;
     }
     setItems(catalog.items);
     setOrder(catalog.order);
@@ -143,7 +144,11 @@ export function useCompactToolbarStickers({
     setLimits(catalog.limits);
     setLoaded(true);
     setLoadError(null);
-  }, [loaded]);
+  }, []);
+
+  const invalidateCatalog = useCallback(() => {
+    staleCatalogRef.current ??= new StickerApiError('catalog_stale', formatStickerErrorMessage(), 0);
+  }, []);
 
   const refresh = useCallback(async (opts?: { silent?: boolean }) => {
     if (!enabled) return;
@@ -155,8 +160,11 @@ export function useCompactToolbarStickers({
       const catalog = await fetchStickerCatalog(getCurrentUiLanguage(), controller.signal);
       if (catalogAbortRef.current !== controller || controller.signal.aborted) return;
       applyCatalog(catalog);
+      // A PUT response can predate another window's change. Only the latest GET clears the guard.
+      if (!catalog.degraded) staleCatalogRef.current = null;
     } catch (err) {
       if (controller.signal.aborted) return;
+      invalidateCatalog();
       const msg = err instanceof Error ? err.message : '';
       setLoadError(msg || 'Failed to load stickers');
     } finally {
@@ -165,7 +173,7 @@ export function useCompactToolbarStickers({
         catalogRecoveryRef.current?.finish();
       }
     }
-  }, [applyCatalog, enabled]);
+  }, [applyCatalog, enabled, invalidateCatalog]);
 
   useEffect(() => {
     if (!enabled || !popoverOpen) return;
@@ -175,9 +183,10 @@ export function useCompactToolbarStickers({
   useEffect(() => {
     if (!enabled) return undefined;
     return subscribeStickersCatalogUpdated(() => {
+      invalidateCatalog();
       void refresh({ silent: true });
     });
-  }, [enabled, refresh]);
+  }, [enabled, invalidateCatalog, refresh]);
 
   useEffect(() => () => {
     catalogAbortRef.current?.abort();
@@ -418,7 +427,9 @@ export function useCompactToolbarStickers({
       return await update();
     } catch (error) {
       if (error instanceof StickerApiError && (
-        (error.status === 403 && error.code === 'csrf_validation_failed') || error.code === 'manifest_corrupted'
+        (error.status === 403 && error.code === 'csrf_validation_failed')
+        || error.code === 'manifest_corrupted'
+        || error.code === 'catalog_stale'
       )) {
         staleCatalogRef.current = error;
         await recoverCatalog();

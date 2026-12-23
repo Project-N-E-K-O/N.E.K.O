@@ -502,15 +502,20 @@ class UserStickerStore:
             return self._default_manifest() | {"degraded": True}
 
         raw_items = raw.get("items")
-        degraded = raw_items is not None and not isinstance(raw_items, dict)
-        if degraded:
-            if not allow_fallback:
-                raise UserStickerStoreError(
-                    "manifest_corrupted",
-                    "Sticker manifest items section is invalid; refusing destructive update",
-                    status_code=503,
-                )
-            raw_items = {}
+        raw_order = raw.get("order")
+        raw_hidden = raw.get("hiddenBuiltins")
+        # A new library has no manifest. An existing one must contain all three
+        # sections before a write can safely replace its contents.
+        degraded = not (
+            isinstance(raw_items, dict) and isinstance(raw_order, list) and isinstance(raw_hidden, list)
+        )
+        if degraded and not allow_fallback:
+            raise UserStickerStoreError(
+                "manifest_corrupted",
+                "Sticker manifest items or preferences are invalid; refusing destructive update",
+                status_code=503,
+            )
+
         items: dict[str, dict[str, Any]] = {}
         if isinstance(raw_items, dict):
             for sid, rec in raw_items.items():
@@ -566,7 +571,6 @@ class UserStickerStore:
                     "updatedAt": _safe_nonneg_int(rec.get("updatedAt"), 0),
                 }
 
-        raw_order = raw.get("order")
         order: list[str] = []
         seen: set[str] = set()
         if isinstance(raw_order, list):
@@ -583,7 +587,6 @@ class UserStickerStore:
                 order.append(spec.sticker_id)
                 seen.add(spec.sticker_id)
 
-        raw_hidden = raw.get("hiddenBuiltins")
         hidden: list[str] = []
         if isinstance(raw_hidden, list):
             for sid in raw_hidden:

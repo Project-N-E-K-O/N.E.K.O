@@ -269,15 +269,15 @@ describe('sticker catalog recovery', () => {
     resetCachedToolbarCsrfTokenForTest();
   });
 
-  async function setupRecovery(degraded = false) {
+  async function setupRecovery(scenario: 'csrf' | 'degraded' | 'loaded' = 'csrf') {
     window.nekoLocalMutationSecurity = {
       getMutationHeaders: () => ({ 'X-CSRF-Token': 'token' }),
       refreshToken: vi.fn(),
     };
     const catalog = { ok: true, items: SAMPLE_ITEMS };
-    const fetchMock = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json(degraded ? { ok: true, items: [SAMPLE_ITEMS[0]], degraded } : catalog));
-    if (!degraded) {
+    const initial = scenario === 'degraded' ? { ok: true, items: [SAMPLE_ITEMS[0]], degraded: true } : catalog;
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(initial));
+    if (scenario === 'csrf') {
       fetchMock.mockResolvedValueOnce(Response.json({ error_code: 'csrf_validation_failed' }, { status: 403 }));
     }
     vi.stubGlobal('fetch', fetchMock);
@@ -289,12 +289,15 @@ describe('sticker catalog recovery', () => {
     return { result, fetchMock, catalog };
   }
 
+  const pendingCatalog: typeof fetch = (_url, init) => new Promise<Response>((_resolve, reject) => {
+    init!.signal!.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+  });
+
   it('waits for a replacement catalog when another window supersedes the recovery GET', async () => {
     const { result, fetchMock, catalog } = await setupRecovery();
     let finish!: (response: Response) => void;
-    fetchMock.mockImplementationOnce((_url, init) => new Promise((_resolve, reject) => {
-      init!.signal!.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
-    })).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    fetchMock.mockImplementationOnce(pendingCatalog)
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     let rejected!: Promise<unknown>;
     act(() => {
       rejected = result.current.toggleBuiltinHidden(SAMPLE_ITEMS[0].id).catch(error => error);
@@ -312,13 +315,62 @@ describe('sticker catalog recovery', () => {
   });
 
   it('displays built-ins on a degraded first load without submitting the default preferences', async () => {
-    const { result, fetchMock, catalog } = await setupRecovery(true);
+    const { result, fetchMock, catalog } = await setupRecovery('degraded');
     expect(result.current.items.map(item => item.id)).toEqual([SAMPLE_ITEMS[0].id]);
     fetchMock.mockResolvedValueOnce(Response.json({ ...catalog, hiddenBuiltins: ['other'] }));
     await act(async () => {
       await expect(result.current.toggleBuiltinHidden(SAMPLE_ITEMS[0].id)).rejects.toMatchObject({ code: 'manifest_corrupted' });
     });
     expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'GET']);
+    expect(result.current.hiddenBuiltins).toEqual(['other']);
+  });
+
+  it('updates partial listings until a complete catalog has been applied', async () => {
+    const { result, fetchMock, catalog } = await setupRecovery('degraded');
+    const partial = { ...catalog, degraded: true };
+    fetchMock.mockResolvedValueOnce(Response.json(partial))
+      .mockResolvedValueOnce(Response.json({ ...catalog, hiddenBuiltins: ['other'] }))
+      .mockResolvedValueOnce(Response.json(partial));
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.items).toHaveLength(2);
+    await act(async () => {
+      await expect(result.current.moveSticker(SAMPLE_ITEMS[0].id, 1)).rejects.toMatchObject({ code: 'manifest_corrupted' });
+    });
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.hiddenBuiltins).toEqual(['other']);
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'GET', 'GET', 'GET']);
+  });
+
+  it.each(['pending', 'failed'])('blocks stale preferences during a %s cross-window refresh', async phase => {
+    const { result, fetchMock, catalog } = await setupRecovery('loaded');
+    if (phase === 'pending') {
+      fetchMock.mockImplementationOnce(pendingCatalog);
+    } else {
+      fetchMock.mockRejectedValueOnce(new TypeError('offline'));
+    }
+    const current = { ...catalog, hiddenBuiltins: ['other'] };
+    fetchMock.mockImplementation(async () => Response.json(current));
+    await act(async () => { window.dispatchEvent(new Event('neko:stickers-updated')); });
+    await act(async () => {
+      await expect(result.current.toggleBuiltinHidden(SAMPLE_ITEMS[0].id)).rejects.toMatchObject({ code: 'catalog_stale' });
+    });
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'GET', 'GET']);
+    await act(async () => { await result.current.toggleBuiltinHidden(SAMPLE_ITEMS[0].id); });
+    expect(JSON.parse(fetchMock.mock.calls[3][1]!.body as string).hiddenBuiltins).toEqual(['other', SAMPLE_ITEMS[0].id]);
+  });
+
+  it('does not let a preference response clear a pending refresh from the update notification', async () => {
+    // Exercise the same-window event only. BroadcastChannel can also echo this update.
+    vi.stubGlobal('BroadcastChannel', undefined);
+    const { result, fetchMock, catalog } = await setupRecovery('loaded');
+    fetchMock.mockResolvedValueOnce(Response.json(catalog))
+      .mockImplementationOnce(pendingCatalog)
+      .mockResolvedValueOnce(Response.json({ ...catalog, hiddenBuiltins: ['other'] }));
+    await act(async () => { await result.current.moveSticker(SAMPLE_ITEMS[0].id, 1); });
+    await act(async () => {
+      await expect(result.current.toggleBuiltinHidden(SAMPLE_ITEMS[0].id)).rejects.toMatchObject({ code: 'catalog_stale' });
+    });
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'PUT', 'GET', 'GET']);
     expect(result.current.hiddenBuiltins).toEqual(['other']);
   });
 
@@ -345,18 +397,14 @@ describe('sticker catalog recovery', () => {
   it('bounds a stalled read and blocks stale preference writes until a successful GET', async () => {
     const { result, fetchMock, catalog } = await setupRecovery();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    let signal!: AbortSignal;
-    fetchMock.mockImplementationOnce((_url, init) => new Promise((_resolve, reject) => {
-      signal = init!.signal!;
-      signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
-    }));
+    fetchMock.mockImplementationOnce(pendingCatalog);
     let rejected!: Promise<unknown>;
     await act(async () => {
       rejected = result.current.moveSticker(SAMPLE_ITEMS[0].id, 1).catch(error => error);
       await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
       await vi.advanceTimersByTimeAsync(10_000);
     });
-    expect(signal.aborted).toBe(true);
+    expect(fetchMock.mock.calls[2][1]?.signal?.aborted).toBe(true);
     expect(result.current.mutating).toBe(false);
     expect(await rejected).toMatchObject({ code: 'csrf_validation_failed', status: 403 });
     vi.useRealTimers();
@@ -637,9 +685,14 @@ describe('CompactStickerPopoverContent views', () => {
     expect(props.onEditSticker).not.toHaveBeenCalled();
   });
 
-  it.each(['save-edit', 'move-down', 'toggle-hidden'])(
-    'refreshes the catalog and keeps the edit draft after a rejected %s',
-    async action => {
+  it.each([
+    ['save-edit', 'description', 'label', 'unsaved meaning'],
+    ['save-edit', 'label', 'description', 'mine'],
+    ['move-down', 'description', 'label', 'unsaved meaning'],
+    ['toggle-hidden', 'description', 'label', 'unsaved meaning'],
+  ] as const)(
+    'after rejected %s, keeps the %s draft and picks up the new %s',
+    async (action, edited, other, draft) => {
       const props = addStickerProps();
       const methods: string[] = [];
       const patches: unknown[] = [];
@@ -656,7 +709,7 @@ describe('CompactStickerPopoverContent views', () => {
           return Response.json({ error_code: 'csrf_validation_failed' }, { status: 403 });
         }
         if (rejected) methods.push('GET');
-        const items = rejected ? [SAMPLE_ITEMS[0], { ...SAMPLE_ITEMS[1], label: 'new' }] : SAMPLE_ITEMS;
+        const items = rejected ? [SAMPLE_ITEMS[0], { ...SAMPLE_ITEMS[1], [other]: 'new' }] : SAMPLE_ITEMS;
         return Response.json({ ok: true, items });
       });
       function Manager() {
@@ -670,17 +723,20 @@ describe('CompactStickerPopoverContent views', () => {
       }
       const { container, unmount } = render(<Manager />);
       try {
-        const input = await screen.findByDisplayValue(SAMPLE_ITEMS[1].description);
-        fireEvent.change(input, { target: { value: 'unsaved meaning' } });
+        const input = await screen.findByDisplayValue(SAMPLE_ITEMS[1][edited]);
+        const otherInput = screen.getByDisplayValue(SAMPLE_ITEMS[1][other]);
+        fireEvent.change(otherInput, { target: { value: SAMPLE_ITEMS[1][other] + ' ' } });
+        fireEvent.change(input, { target: { value: draft } });
         fireEvent.click(container.querySelector(`[data-sticker-manage-action="${action}"]`)!);
         await screen.findByText('Could not verify this request. Please try again.');
         expect(methods).toEqual([action === 'save-edit' ? 'PATCH' : 'PUT', 'GET']);
-        expect(screen.getByText('new')).toBeTruthy();
-        expect(screen.getByDisplayValue('unsaved meaning')).toBe(input);
-        expect(screen.getByDisplayValue('new')).toBeTruthy();
+        expect(screen.getByText('new', { selector: 'span' })).toBeTruthy();
+        expect(screen.getByDisplayValue(draft)).toBe(input);
+        expect(screen.getByDisplayValue('new')).toBe(otherInput);
+        expect(container.querySelector('.compact-sticker-inline-edit [role="alert"]')).toBeNull();
         fireEvent.click(container.querySelector('[data-sticker-manage-action="save-edit"]')!);
         await waitFor(() => expect(methods).toHaveLength(4));
-        const patch = { description: 'unsaved meaning' };
+        const patch = { [edited]: draft };
         expect(patches).toEqual(action === 'save-edit' ? [patch, patch] : [patch]);
       } finally {
         unmount();
