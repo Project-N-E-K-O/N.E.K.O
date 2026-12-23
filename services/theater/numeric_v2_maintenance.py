@@ -182,29 +182,43 @@ _UNSYNCABLE_DIRECTORY_ERRORS = frozenset(
 )
 
 
-def _flush_path_to_disk(path: Path, *, directory: bool) -> None:
-    """Push one restored path to stable storage; only an unsyncable directory is tolerated."""
+def _open_file_for_flush(path: Path, flags: int) -> int:
+    """Open ``path`` for flushing, lifting a read-only bit only long enough to take it back."""
 
-    if directory:
-        if os.name == "nt":
-            # Windows has no directory handle to flush; the file's own flush carries its entry.
-            return
-        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
-    else:
-        # Windows only flushes a handle opened for writing; elsewhere reading is enough.
-        flags = os.O_RDWR if os.name == "nt" else os.O_RDONLY
     try:
-        descriptor = os.open(str(path), flags | getattr(os, "O_BINARY", 0))
+        return os.open(str(path), flags | getattr(os, "O_BINARY", 0))
     except PermissionError:
-        if directory:
-            raise
         # The copy of a read-only file is read-only too.
         mode = stat.S_IMODE(os.lstat(path).st_mode)
         os.chmod(path, mode | stat.S_IWRITE)
         try:
             descriptor = os.open(str(path), flags | getattr(os, "O_BINARY", 0))
-        finally:
+        except OSError:
             os.chmod(path, mode)
+            raise
+        try:
+            os.chmod(path, mode)
+        except OSError:
+            # A failed mode restore must not leak the handle: close it before re-raising.
+            os.close(descriptor)
+            raise
+        return descriptor
+
+
+def _flush_path_to_disk(path: Path, *, directory: bool) -> None:
+    """Push one restored path to stable storage; only an unsyncable directory is tolerated."""
+
+    binary = getattr(os, "O_BINARY", 0)
+    if directory:
+        if os.name == "nt":
+            # Windows has no directory handle to flush; the file's own flush carries its entry.
+            return
+        descriptor = os.open(
+            str(path), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | binary
+        )
+    else:
+        # Windows only flushes a handle opened for writing; elsewhere reading is enough.
+        descriptor = _open_file_for_flush(path, os.O_RDWR if os.name == "nt" else os.O_RDONLY)
     try:
         os.fsync(descriptor)
     except OSError as exc:

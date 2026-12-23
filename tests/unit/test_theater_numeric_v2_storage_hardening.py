@@ -985,3 +985,56 @@ async def test_unsettled_recovery_never_reports_the_story_as_recovered(tmp_path,
     assert recovered == set()
     assert json.loads(manifest_path.read_text(encoding="utf-8"))["state"] == "prepared"
     assert numeric_v2_maintenance.numeric_v2_story_recovery_pending(tmp_path, story_id) is True
+
+
+@pytest.mark.asyncio
+async def test_failed_mode_restore_does_not_leak_the_flush_handle(tmp_path, monkeypatch):
+    """A read-only bit restore that fails after a successful open must still close the handle."""
+
+    target = tmp_path / "story.json"
+    target.write_text("{}", encoding="utf-8")
+    real_os = numeric_v2_maintenance.os
+    opened = []
+    closed = []
+    attempts = {"count": 0}
+    chmod_calls = {"count": 0}
+
+    class _Proxy:
+        name = real_os.name
+        O_BINARY = getattr(real_os, "O_BINARY", 0)
+        O_RDWR = real_os.O_RDWR
+        O_RDONLY = real_os.O_RDONLY
+        O_DIRECTORY = getattr(real_os, "O_DIRECTORY", 0)
+
+        def open(self, path, flags, *args, **kwargs):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                # Stand in for the read-only copy that cannot be opened for writing.
+                raise PermissionError(errno.EACCES, "read-only")
+            descriptor = real_os.open(path, flags, *args, **kwargs)
+            opened.append(descriptor)
+            return descriptor
+
+        def close(self, descriptor):
+            closed.append(descriptor)
+            real_os.close(descriptor)
+
+        def chmod(self, path, mode):
+            chmod_calls["count"] += 1
+            if chmod_calls["count"] >= 2:
+                raise OSError(errno.EIO, "mode restore failed")
+            return real_os.chmod(path, mode)
+
+        def lstat(self, path):
+            return real_os.lstat(path)
+
+        def fsync(self, descriptor):
+            return real_os.fsync(descriptor)
+
+    monkeypatch.setattr(numeric_v2_maintenance, "os", _Proxy())
+
+    with pytest.raises(OSError):
+        numeric_v2_maintenance._flush_path_to_disk(target, directory=False)
+
+    assert opened, "the retry after the read-only error should have opened the file"
+    assert closed == opened, "a failed mode restore must not leak the open handle"
