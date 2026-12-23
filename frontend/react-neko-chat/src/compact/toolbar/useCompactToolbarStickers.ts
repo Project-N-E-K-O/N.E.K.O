@@ -431,10 +431,14 @@ export function useCompactToolbarStickers({
         throw new StickerApiError('catalog_stale', formatStickerErrorMessage(), 0);
       }
     };
+    let dispatched = false;
     setMutating(true);
     try {
       ensureCurrent();
-      return await update(ensureCurrent);
+      return await update(() => {
+        ensureCurrent();
+        dispatched = true;
+      });
     } catch (error) {
       if (error instanceof StickerApiError && (
         (error.status === 403 && error.code === 'csrf_validation_failed')
@@ -442,22 +446,36 @@ export function useCompactToolbarStickers({
         || (error.code === 'catalog_stale' && staleCatalogRef.current)
       )) {
         staleCatalogRef.current = error;
-        await recoverCatalog();
+      } else if (dispatched && (
+        !(error instanceof StickerApiError) || error.status < 400 || error.status === 408 || error.status >= 500
+      )) {
+        // A lost or unreadable confirmation can follow a committed write. Read
+        // back the catalog before accepting another edit or full list, never replay.
+        invalidateCatalog();
+      } else {
+        throw error;
       }
+      await recoverCatalog();
       throw error;
     } finally {
       setMutating(false);
     }
-  }, [catalogRevision, recoverCatalog]);
+  }, [catalogRevision, invalidateCatalog, recoverCatalog]);
 
   const editSticker = useCallback(async (
     stickerId: string,
     patch: { label?: string; description?: string },
   ) => runCatalogUpdate(async beforeSend => {
     const updated = await updateUserSticker(stickerId, patch, beforeSend);
-    setItems(prev => prev.map(entry => (entry.id === stickerId ? updated : entry)));
+    const refreshed = catalogRevision !== latestCatalogRevisionRef.current;
+    setItems(prev => prev.map(entry => {
+      if (entry.id !== stickerId) return entry;
+      // A GET applied during the PATCH wins ties at the server's millisecond precision.
+      if (refreshed && entry.updatedAt >= updated.updatedAt) return entry;
+      return updated;
+    }));
     return updated;
-  }), [runCatalogUpdate]);
+  }), [catalogRevision, runCatalogUpdate]);
 
   const removeSticker = useCallback(async (stickerId: string) => {
     setMutating(true);

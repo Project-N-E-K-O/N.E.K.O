@@ -405,6 +405,80 @@ describe('sticker catalog recovery', () => {
     expect(result.current.hiddenBuiltins).toEqual(['other']);
   });
 
+  it.each(['disconnect', 'invalid response', 'gateway error'])(
+    'reconciles an unconfirmed preference write without replaying it (%s)',
+    async failure => {
+      vi.stubGlobal('BroadcastChannel', undefined);
+      const { result, fetchMock, catalog } = await setupRecovery('loaded');
+      const first = SAMPLE_ITEMS[0].id;
+      const saved = { ...catalog, hiddenBuiltins: [first] };
+      fetchMock.mockImplementationOnce(async () => {
+        if (failure === 'disconnect') throw new TypeError('offline');
+        return failure === 'gateway error' ? new Response(null, { status: 502 }) : Response.json({ ok: true });
+      }).mockResolvedValueOnce(Response.json(saved))
+        .mockResolvedValueOnce(Response.json({ ...saved, hiddenBuiltins: [first, 'other'] }))
+        .mockImplementationOnce(pendingCatalog);
+      await act(async () => { await expect(result.current.toggleBuiltinHidden(first)).rejects.toThrow(); });
+      expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'PUT', 'GET']);
+      expect(result.current.hiddenBuiltins).toEqual([first]);
+      await act(async () => { await result.current.toggleBuiltinHidden('other'); });
+      expect(JSON.parse(fetchMock.mock.calls[3][1]!.body as string).hiddenBuiltins).toEqual([first, 'other']);
+    },
+  );
+
+  it('blocks the next write if the read after a lost edit response also fails', async () => {
+    const { result, fetchMock, catalog } = await setupRecovery('loaded');
+    const item = { ...SAMPLE_ITEMS[1], label: 'saved' };
+    fetchMock.mockRejectedValueOnce(new TypeError('lost response'))
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce(Response.json({ ...catalog, items: [item] }));
+    await act(async () => {
+      await expect(result.current.editSticker(item.id, { label: item.label })).rejects.toThrow('lost response');
+    });
+    await act(async () => {
+      await expect(result.current.moveSticker(SAMPLE_ITEMS[0].id, 1)).rejects.toMatchObject({ code: 'catalog_stale' });
+    });
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'PATCH', 'GET', 'GET']);
+    expect(result.current.items[0].label).toBe('saved');
+  });
+
+  it('does not refresh after a definite validation rejection', async () => {
+    const { result, fetchMock } = await setupRecovery('loaded');
+    fetchMock.mockResolvedValueOnce(Response.json({ error_code: 'label_empty' }, { status: 400 }));
+    await act(async () => {
+      await expect(result.current.editSticker(SAMPLE_ITEMS[1].id, { label: '' })).rejects.toMatchObject({ code: 'label_empty' });
+    });
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'PATCH']);
+  });
+
+  it.each([
+    [null, 'mine'],
+    [1500, 'mine'],
+    [2000, 'other'],
+    [3000, 'other'],
+  ] as const)('preserves the freshest text when a PATCH races a GET dated %s and the next GET fails', async (time, expected) => {
+    vi.stubGlobal('BroadcastChannel', undefined);
+    const { result, fetchMock, catalog } = await setupRecovery('loaded');
+    const item = { ...SAMPLE_ITEMS[1], label: 'mine', updatedAt: 2000 };
+    let finish!: (response: Response) => void;
+    fetchMock.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    let write!: Promise<unknown>;
+    await act(async () => { write = result.current.editSticker(item.id, { label: item.label }); });
+    if (time !== null) {
+      const other = { ...item, label: 'other', updatedAt: time };
+      fetchMock.mockResolvedValueOnce(Response.json({ ...catalog, items: [SAMPLE_ITEMS[0], other] }));
+      await act(async () => { window.dispatchEvent(new Event('neko:stickers-updated')); });
+      expect(result.current.items[1].label).toBe('other');
+    }
+    fetchMock.mockRejectedValueOnce(new TypeError('offline'));
+    await act(async () => {
+      finish(Response.json({ ok: true, item }));
+      await write;
+    });
+    expect(result.current.items[1].label).toBe(expected);
+    expect(result.current.loadError).toBeTruthy();
+  });
+
   it('keeps the latest GET when an older preference response arrives during editing', async () => {
     vi.stubGlobal('BroadcastChannel', undefined);
     const { result, fetchMock, catalog } = await setupRecovery('loaded');
