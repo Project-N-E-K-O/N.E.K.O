@@ -1193,6 +1193,28 @@ def test_restore_repairs_the_mode_a_flush_left_widened(tmp_path):
     assert target.stat().st_mode & 0o200 == 0, "the copy must get the backup's read-only mode back"
 
 
+def test_restore_fails_when_the_copy_cannot_be_read_for_comparison(tmp_path, monkeypatch):
+    """A compare that cannot run must keep the transaction open, not settle a writable file."""
+
+    backup = tmp_path / "sessions" / "abc.json"
+    backup.parent.mkdir(parents=True)
+    backup.write_text('{"session_id": "abc"}', encoding="utf-8")
+    backup.chmod(0o444)
+    target = tmp_path / "restored" / "abc.json"
+    target.parent.mkdir(parents=True)
+    target.write_text('{"session_id": "abc"}', encoding="utf-8")
+    target.chmod(0o644)
+
+    def refuse_open(*args, **kwargs):
+        raise OSError(errno.EIO, "copy unreadable")
+
+    monkeypatch.setattr(numeric_v2_maintenance, "open", refuse_open, raising=False)
+    with pytest.raises(OSError):
+        numeric_v2_maintenance._restore_missing_file(backup, target)
+
+    assert target.read_text(encoding="utf-8") == '{"session_id": "abc"}'
+
+
 def test_restore_leaves_a_newer_file_with_its_own_mode(tmp_path):
     """Only this transaction's own bytes are repaired; a newer file keeps its own mode."""
 

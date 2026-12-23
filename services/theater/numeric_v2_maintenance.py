@@ -274,20 +274,21 @@ def _discard_staged_file(staged: Path, target: Path) -> None:
 
 
 def _same_content(left: Path, right: Path) -> bool:
-    """Tell this transaction's own copy apart from a file that merely shares the name."""
+    """Tell this transaction's own copy apart from a file that merely shares the name.
 
-    try:
-        if left.stat().st_size != right.stat().st_size:
-            return False
-        with open(left, "rb") as first, open(right, "rb") as second:
-            while True:
-                copied = first.read(65536)
-                if copied != second.read(65536):
-                    return False
-                if not copied:
-                    return True
-    except OSError:
+    A comparison that cannot be carried out raises: treating an unreadable copy as different
+    would skip the mode repair and let the rollback settle a file it never checked.
+    """
+
+    if left.stat().st_size != right.stat().st_size:
         return False
+    with open(left, "rb") as first, open(right, "rb") as second:
+        while True:
+            copied = first.read(65536)
+            if copied != second.read(65536):
+                return False
+            if not copied:
+                return True
 
 
 def _publish_restored_file(staged: Path, target: Path) -> bool:
