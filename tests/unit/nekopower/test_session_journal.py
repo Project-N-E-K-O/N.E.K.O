@@ -953,6 +953,34 @@ async def test_what_the_user_picked_for_a_question_its_session_still_holds_is_on
     assert rows == ["Blue", "  as it is\n  here"]
 
 
+async def test_what_the_user_picked_for_a_copys_question_is_shown_as_the_options_read_and_goes_back_as_before(hosts, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    copy, _created = await host.ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="console", session_id=sid)
+    manager = host.task_agents
+    questions = [{"id": "a", "question": "Which?", "options": [{"label": "Blue", "value": "b1"}, {"label": "Red", "value": "r1"}]}]
+
+    async def answered(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {"text": "", "selected": {"0": ["b1"]}}
+
+    monkeypatch.setattr(manager, "_at_work_in", lambda session_id: session_id)
+    monkeypatch.setattr(manager, "_ask", answered)
+    # A copy, which hands what the user answered back with its commission.
+    manager._sessions[copy.id] = SimpleNamespace(carries_on_for="the commission it is a copy for")
+    try:
+        await manager._cb_ask_user(copy.id, {"questions": questions})
+    finally:
+        # Not one the host has to close as it shuts down.
+        manager._sessions.pop(copy.id, None)
+    (row,) = [event.payload for event in await host.ledger.events(copy.id) if event.type == "answered"]
+    # What goes back is as it was; what the journal shows is the option as it reads.
+    assert (row["text"], row["said"]) == ("b1", "Blue")
+    briefs = [entry["text"] for entry in (await host.journal.page(sid, before=None, limit=50))["entries"] if entry["type"] == "brief"]
+    assert "Blue" in briefs and "b1" not in briefs
+
+
 async def test_the_agency_hands_no_work_to_a_messengers_conversation(hosts, tmp_path):
     from nekopower.host.ledger import SESSION_KIND_DIALOGUE
 

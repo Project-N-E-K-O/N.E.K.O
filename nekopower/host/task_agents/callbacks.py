@@ -868,8 +868,14 @@ class CallbacksMixin:
             # should it be handed back (``_handed_back``), as the answer to
             # a report does. (Not a permission or how much may be used:
             # those are no words for the commission's work.)
+            noted: dict[str, Any] = {"text": said, "asked_by_tool": True}
+            shown = answered_words(answers, text, answer.get("selected"))
+            if shown != said:
+                # As the journal shows it: the options as they read (an option handed back by its value).
+                # The text goes back with the commission as it always did.
+                noted["said"] = shown
             try:
-                await self._ledger.append_event(session_id, "answered", {"text": said, "asked_by_tool": True})
+                await self._ledger.append_event(session_id, "answered", noted)
             except Exception:  # noqa: BLE001 - the answer is the tool's all the same
                 logger.warning("noting what the user answered a copy failed", exc_info=True)
         return answers
