@@ -124,12 +124,19 @@ async def _at_rest(host: Any) -> None:
     await wait_until(lambda: not host.task_agents.running, what="the session being released")
 
 
+def _listed(runtimes: list[dict[str, Any]], name: str) -> dict[str, Any]:
+    """The row of one runtime, by its name: its place changes with what else is registered."""
+    (row,) = [item for item in runtimes if item["name"] == name]
+    return row
+
+
 async def test_a_third_runtime_takes_work_by_every_way_there_is(with_a_third):
     llm = ScriptedLLM([_report("failed", "one"), _report("ready", "two"), _report("ready", "three")])
     host, _third = with_a_third(llm)
     listed = (await host.runtimes())["runtimes"]
     assert [item["name"] for item in listed] == [RUNTIME_BUILTIN, RUNTIME_DSH, "codex", "claude-code", "opencode", "third"]
-    assert listed[-1]["installed"] is True and listed[-1]["capabilities"]["steer_mid_turn"] is False
+    third = _listed(listed, "third")
+    assert third["installed"] is True and third["capabilities"]["steer_mid_turn"] is False
 
     # Asked for by name, and gone on with where it began.
     made = await host.open_session("Lan", "Shop site", runtime="third")
@@ -363,7 +370,7 @@ async def test_a_third_runtime_that_fails_is_backed_off_alone_and_leaves_only_wh
 
     # Removed and put back, it starts with a clean slate.
     await host.uninstall_runtime("third")
-    assert (await host.runtimes())["runtimes"][2]["installed"] is False
+    assert _listed((await host.runtimes())["runtimes"], "third")["installed"] is False
     third.failure = None
     status = await host.install_runtime("third")
     assert status["installed"] is True and status["last_error"] is None and status["installation"] == {"version": "1"}
