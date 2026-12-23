@@ -1,4 +1,4 @@
-import type { FormEvent as ReactFormEvent } from 'react';
+import { useLayoutEffect, type FormEvent as ReactFormEvent } from 'react';
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CompactStickerPopoverContent } from './CompactStickerPopover';
@@ -405,6 +405,29 @@ describe('sticker catalog recovery', () => {
     expect(result.current.hiddenBuiltins).toEqual(['other']);
   });
 
+  it('keeps the latest GET when an older preference response arrives during editing', async () => {
+    vi.stubGlobal('BroadcastChannel', undefined);
+    const { result, fetchMock, catalog } = await setupRecovery('loaded');
+    let finishPut!: (response: Response) => void;
+    let finishGet!: (response: Response) => void;
+    const current = { ...catalog, items: [SAMPLE_ITEMS[0], { ...SAMPLE_ITEMS[1], label: 'new', description: 'newer' }] };
+    fetchMock.mockImplementationOnce(() => new Promise(resolve => { finishPut = resolve; }))
+      .mockResolvedValueOnce(Response.json(current))
+      .mockImplementationOnce(() => new Promise(resolve => { finishGet = resolve; }));
+    let write!: Promise<void>;
+    await act(async () => { write = result.current.moveSticker(SAMPLE_ITEMS[0].id, 1); });
+    await act(async () => { window.dispatchEvent(new Event('neko:stickers-updated')); });
+    expect(result.current.items[1]).toMatchObject({ label: 'new', description: 'newer' });
+    await act(async () => {
+      finishPut(Response.json(catalog));
+      await write;
+    });
+    expect(result.current.items[1]).toMatchObject({ label: 'new', description: 'newer' });
+    await act(async () => { finishGet(Response.json({ ...current, order: current.items.map(item => item.id).reverse() })); });
+    expect(result.current.items[0]).toMatchObject({ label: 'new', description: 'newer' });
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'PUT', 'GET', 'GET']);
+  });
+
   it('does not let a preference response clear a pending refresh from the update notification', async () => {
     // Exercise the same-window event only. BroadcastChannel can also echo this update.
     vi.stubGlobal('BroadcastChannel', undefined);
@@ -781,7 +804,27 @@ describe('CompactStickerPopoverContent views', () => {
     expect(props.onEditSticker).toHaveBeenCalledWith(item.id, { [other]: 'edit' });
   });
 
-  it.each(['label', 'description'] as const)('keeps an explicitly retyped original %s after a refresh', async field => {
+  it.each(['label', 'description'] as const)('keeps new %s input queued before a synced draft is cleared', async field => {
+    const props = addStickerProps();
+    const item = SAMPLE_ITEMS[1];
+    function Editor({ value }: { value: string }) {
+      useLayoutEffect(() => {
+        // Queue input after the catalog commit but before passive effects run.
+        if (value === 'mine') fireEvent.change(screen.getByDisplayValue(value), { target: { value: 'mine2' } });
+      }, [value]);
+      return <CompactStickerPopoverContent {...props}
+        view="manage" initialEditId={item.id} items={[{ ...item, [field]: value }]} />;
+    }
+    const { container, rerender } = render(<Editor value={item[field]} />);
+    fireEvent.change(screen.getByDisplayValue(item[field]), { target: { value: 'mine' } });
+    rerender(<Editor value="mine" />);
+    expect(screen.getByDisplayValue('mine2')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    await act(async () => { fireEvent.click(container.querySelector('[data-sticker-manage-action="save-edit"]')!); });
+    expect(props.onEditSticker).toHaveBeenCalledWith(item.id, { [field]: 'mine2' });
+  });
+
+  it.each(['label', 'description'] as const)('keeps the conflict visible while retyping the original %s', async field => {
     const props = addStickerProps();
     const item = SAMPLE_ITEMS[1];
     const editor = (current: UserStickerItem) => <CompactStickerPopoverContent {...props}
@@ -790,9 +833,12 @@ describe('CompactStickerPopoverContent views', () => {
     const input = screen.getByDisplayValue(item[field]);
     fireEvent.change(input, { target: { value: 'mine' } });
     rerender(editor({ ...item, [field]: 'other' }));
-    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('other');
+    fireEvent.change(input, { target: { value: 'mine2' } });
+    expect(screen.getByRole('alert').textContent).toContain('other');
     fireEvent.change(input, { target: { value: item[field] } });
     expect(screen.getByDisplayValue(item[field])).toBe(input);
+    expect(screen.getByRole('alert').textContent).toContain('other');
     await act(async () => { fireEvent.click(container.querySelector('[data-sticker-manage-action="save-edit"]')!); });
     expect(props.onEditSticker).toHaveBeenCalledWith(item.id, { [field]: item[field] });
   });

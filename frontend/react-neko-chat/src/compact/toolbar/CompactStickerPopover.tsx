@@ -31,11 +31,11 @@ import type { CompactStickerNotice } from './useCompactToolbarStickers';
 
 export type CompactStickerPopoverView = 'grid' | 'add' | 'manage';
 
-// Each keystroke belongs to the catalog value visible at the time of that edit.
-type StickerFieldDraft = { original: string; value: string };
+// Compare each keystroke with the visible value, but keep any unresolved warning for this field.
+type StickerFieldDraft = { original: string; value: string; conflict: boolean };
 
-function changeStickerField(current: string, value: string) {
-  return value === current ? undefined : { original: current, value };
+function changeStickerField(current: string, value: string, conflict = false) {
+  return value === current ? undefined : { original: current, value, conflict };
 }
 
 function resolveStickerDraft(
@@ -48,7 +48,11 @@ function resolveStickerDraft(
   const unchanged = matchesStickerField(field, value, draft.original) || matchesStickerField(field, value, current);
   // Preserve raw input while typing, but drop no-op edits as soon as the catalog changes.
   if (unchanged && draft.original !== current) return undefined;
-  return { ...draft, patchValue: unchanged ? undefined : value };
+  return {
+    value: draft.value,
+    patchValue: unchanged ? undefined : value,
+    conflict: !unchanged && (draft.conflict || draft.original !== current),
+  };
 }
 
 export type CompactStickerPopoverContentProps = {
@@ -198,16 +202,15 @@ export function CompactStickerPopoverContent({
   const editDescription = editingItem && resolveStickerDraft(
     'description', editingItem.description, editDescriptionDraft, maxDescChars,
   );
-  const editConflict = (editLabel && editLabel.original !== editingItem?.label)
-    || (editDescription && editDescription.original !== editingItem?.description);
+  const editConflict = editLabel?.conflict || editDescription?.conflict;
 
-  // Once synced, a draft must not reappear on a later refresh of the same field.
-  const clearLabel = !!editingItem && !!editLabelDraft && !editLabel;
-  const clearDescription = !!editingItem && !!editDescriptionDraft && !editDescription;
+  // Only clear the draft reconciled by this render, never input queued after it.
+  const syncedLabel = editingItem && !editLabel ? editLabelDraft : undefined;
+  const syncedDescription = editingItem && !editDescription ? editDescriptionDraft : undefined;
   useEffect(() => {
-    if (clearLabel) setEditLabelDraft(undefined);
-    if (clearDescription) setEditDescriptionDraft(undefined);
-  }, [clearLabel, clearDescription]);
+    if (syncedLabel) setEditLabelDraft(prev => prev === syncedLabel ? undefined : prev);
+    if (syncedDescription) setEditDescriptionDraft(prev => prev === syncedDescription ? undefined : prev);
+  }, [syncedLabel, syncedDescription]);
 
   useEffect(() => {
     if (!selectedFile) {
@@ -749,7 +752,7 @@ export function CompactStickerPopoverContent({
                         }
                       }}
                       onChange={event => setEditLabelDraft(changeStickerField(
-                        item.label, clampStickerLabelDraft(event.target.value, maxLabelChars),
+                        item.label, clampStickerLabelDraft(event.target.value, maxLabelChars), editLabel?.conflict,
                       ))}
                     />
                     <textarea
@@ -762,7 +765,7 @@ export function CompactStickerPopoverContent({
                       disabled={mutating}
                       aria-label={i18n('chat.stickerDescInput', 'Meaning for her (optional)')}
                       onChange={event => setEditDescriptionDraft(changeStickerField(
-                        item.description, clampStickerDescription(event.target.value, maxDescChars),
+                        item.description, clampStickerDescription(event.target.value, maxDescChars), editDescription?.conflict,
                       ))}
                     />
                     {editConflict ? (

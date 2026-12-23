@@ -163,7 +163,6 @@ export function useCompactToolbarStickers({
       const catalog = await fetchStickerCatalog(getCurrentUiLanguage(), controller.signal);
       if (catalogAbortRef.current !== controller || controller.signal.aborted) return;
       applyCatalog(catalog);
-      // A PUT response can predate another window's change. Only the latest GET clears the guard.
       if (!catalog.degraded) staleCatalogRef.current = null;
     } catch (err) {
       if (controller.signal.aborted) return;
@@ -472,8 +471,12 @@ export function useCompactToolbarStickers({
   }, []);
 
   const savePreferences = useCallback((patch: { order?: string[]; hiddenBuiltins?: string[] }) => (
-    runCatalogUpdate(async beforeSend => applyCatalog(await updateUserStickerPreferences(patch, beforeSend)))
-  ), [applyCatalog, runCatalogUpdate]);
+    runCatalogUpdate(async beforeSend => {
+      // The PUT response may contain older sticker text. Its success notification
+      // already triggers a GET, so only that read should reconcile the editor.
+      await updateUserStickerPreferences(patch, beforeSend);
+    })
+  ), [runCatalogUpdate]);
 
   const moveSticker = useCallback(async (stickerId: string, delta: -1 | 1) => {
     const currentOrder = order.length > 0 ? [...order] : items.map(entry => entry.id);
