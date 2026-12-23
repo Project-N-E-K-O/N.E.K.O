@@ -15,6 +15,7 @@ import json
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -2084,6 +2085,25 @@ async def test_shutting_down_waits_for_the_close_of_a_session_whose_process_went
     await asyncio.wait_for(over, 20)
     assert [(event["type"], event.get("reason")) for event in driver.events.events[position:]] == [("ended", "closed")]
     assert _noted(spec)["late"]
+
+
+async def test_a_turn_given_up_on_and_the_last_note_are_waited_for_no_longer_than_one_close(tmp_path: Path, agent, monkeypatch) -> None:
+    """The turn is given one to end by itself. What it is at once it is given up on (its own note here) may not leave the last one another."""
+    monkeypatch.setattr(nekopower_settings, "ACP_CLOSE_SECONDS", 2.0)
+    driver = agent()
+    await driver.started(make_spec(tmp_path))
+    held, go_on = _next_note_held(monkeypatch)
+    position = len(driver.events.events)
+    try:
+        await driver.runtime.prompt("s1", "hello")
+        assert await asyncio.to_thread(held.wait, 10)
+        begun = time.monotonic()
+        await driver.runtime.close("s1")
+        ended = await driver.events.wait_for(lambda event: event["type"] == "ended", 15, start=position)
+        assert ended["reason"] == "closed"
+        assert time.monotonic() - begun < 5
+    finally:
+        go_on.set()
 
 
 def test_no_tool_an_outside_agent_is_offered_writes_its_text_to_a_file() -> None:

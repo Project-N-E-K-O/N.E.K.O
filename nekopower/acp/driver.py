@@ -1859,8 +1859,10 @@ class AcpRuntime:
             # Taken up, it is told once more.
             logger.warning("the note of %s session %s could not be written", self._name, session.id, exc_info=True)
 
-    async def _note_last(self, session: AcpSession, run: asyncio.Task[None] | None = None) -> None:
-        """Write the note of a session that is over, once its ``run`` is, for as long as a close may take at most.
+    async def _note_last(
+        self, session: AcpSession, run: asyncio.Task[None] | None = None, *, until: float | None = None,
+    ) -> None:
+        """Write the note of a session that is over, once its ``run`` is, for as long as a close may take at most (or ``until`` then).
 
         A disk that does not answer keeps nobody waiting for the end, nor the
         session from being taken up again. What is not written by then is
@@ -1874,9 +1876,10 @@ class AcpRuntime:
                 await asyncio.wait({run})
             await self._note_briefed(session)
 
+        seconds = self._timeouts().close if until is None else max(0.0, until - asyncio.get_running_loop().time())
         noting = asyncio.ensure_future(note())
         try:
-            await asyncio.wait({noting}, timeout=self._timeouts().close)
+            await asyncio.wait({noting}, timeout=seconds)
         finally:
             if not noting.done():
                 session.note_over = True
@@ -2002,7 +2005,7 @@ class AcpRuntime:
         for tool in cut_off:
             self._owe(session, _Own(ACP_TOOL_CUT_OFF.replace("<<TOOL>>", tool), session.turn, what=tool), told=False)
 
-    async def _keep_owed(self, session: AcpSession) -> None:
+    async def _keep_owed(self, session: AcpSession, *, until: float | None = None) -> None:
         """Note what the agent of a session about to be let go of is owed, for when it is taken up.
 
         Also that it is owed nothing any more, where noting that failed: it
@@ -2010,7 +2013,7 @@ class AcpRuntime:
         """
         self._stop_late(session)
         if session.owed or session.note_behind:
-            await self._note_last(session)
+            await self._note_last(session, until=until)
 
     def _drop_past(self, session: AcpSession) -> None:
         """Drop what the driver would say of itself that goes on from a turn that is over for good (``stopped_upto``).
@@ -2386,6 +2389,7 @@ class AcpRuntime:
     async def _do_close(self, session: AcpSession, closed: asyncio.Future[None]) -> None:
         close_seconds = self._timeouts().close
         let_go = True
+        until: float | None = None
         try:
             self._drop_queue(session, told=False)
             session.aborting = True
@@ -2416,13 +2420,16 @@ class AcpRuntime:
                 await asyncio.wait({run}, timeout=close_seconds)
                 if not run.done():
                     run.cancel()
-                    # What its turn was sent of late results is owed again as it ends, and noted below.
+                    # What its turn was sent of late results is owed again as it ends, and noted below:
+                    # one more limit for the two of them. (Not what is left of the first ones: an agent
+                    # that does not answer uses those up, and nothing would be noted.)
+                    until = asyncio.get_running_loop().time() + close_seconds
                     await asyncio.wait({run}, timeout=close_seconds)
         except Exception:  # noqa: BLE001 - a failing close still removes the session
             logger.exception("closing %s session %s failed", self._name, session.id)
         finally:
             try:
-                await self._keep_owed(session)
+                await self._keep_owed(session, until=until)
             finally:
                 self._forget(session, let_go=let_go)
                 self._ending.pop(session.id, None)
