@@ -330,8 +330,8 @@ class AcpSession:
     # Set while the session waits between turns for results it was told come later (``_await_late``):
     # stopping or closing it ends the wait.
     waking: asyncio.Future[None] | None = None
-    # Its process went while a run of it was under way, and the run tells of the end once it kept
-    # what the commission took (``_on_process_gone``).
+    # Its process went while a run of it was under way: nothing more is sent, and the end is told
+    # once the run is over and what the commission took is kept (``_on_process_gone``).
     gone: bool = False
     # The note is being written at the end of a turn (``_note_turn``).
     noting: bool = False
@@ -961,22 +961,24 @@ class AcpRuntime:
                 self._kind is not None and (session.in_turn or session.noting)
                 and session.run is not None and not session.run.done()
             ):
-                # Its run, at a turn it is told now went nowhere (or writing what the one before
-                # took), keeps what the commission took first and then tells of the end: a session taken up as soon as it is told finds
+                # Its run is at a turn it is told now went nowhere (or writing what the one before
+                # took): over first, and what the commission took kept, before the end is told. A session taken up as soon as it is told finds
                 # the count as it is, and nothing of the old one is written over it. (Between
                 # turns, waiting for the user say, nothing of it is unkept: told at once.)
                 session.gone = True
-                continue
-            if session.owed or session.note_behind:
+                over = session.run
+            elif session.owed or session.note_behind:
                 # Noted first, for the same reason.
-                task = asyncio.ensure_future(self._note_and_tell_gone(session))
-                self._closing_quietly.add(task)
-                task.add_done_callback(self._closing_quietly.discard)
+                over = None
+            else:
+                self._tell_gone(session)
                 continue
-            self._tell_gone(session)
+            task = asyncio.ensure_future(self._note_and_tell_gone(session, over))
+            self._closing_quietly.add(task)
+            task.add_done_callback(self._closing_quietly.discard)
 
-    async def _note_and_tell_gone(self, session: AcpSession) -> None:
-        await self._note_last(session)
+    async def _note_and_tell_gone(self, session: AcpSession, run: asyncio.Task[None] | None) -> None:
+        await self._note_last(session, run)
         self._tell_gone(session)
 
     def _tell_gone(self, session: AcpSession) -> None:
@@ -1836,15 +1838,22 @@ class AcpRuntime:
             # Taken up, it is told once more.
             logger.warning("the note of %s session %s could not be written", self._name, session.id, exc_info=True)
 
-    async def _note_last(self, session: AcpSession) -> None:
-        """Write the note of a session that is over, for as long as a close may take at most.
+    async def _note_last(self, session: AcpSession, run: asyncio.Task[None] | None = None) -> None:
+        """Write the note of a session that is over, once its ``run`` is, for as long as a close may take at most.
 
         A disk that does not answer keeps nobody waiting for the end, nor the
         session from being taken up again. What is not written by then is
         given up: put in place later, it would replace what the session
         taken up since has written.
         """
-        noting = asyncio.ensure_future(self._note_briefed(session))
+
+        async def note() -> None:
+            if run is not None:
+                # What it was at is counted, or owed, as it ends; it may be at a note itself.
+                await asyncio.wait({run})
+            await self._note_briefed(session)
+
+        noting = asyncio.ensure_future(note())
         try:
             await asyncio.wait({noting}, timeout=self._timeouts().close)
         finally:
@@ -2198,15 +2207,8 @@ class AcpRuntime:
             finally:
                 session.runs += 1
                 session.run = None
-        if session.gone:
-            # What this commission took, the turn it went in included, is kept for the session
-            # taken up later, and then the end is told (not for one being closed: nothing of it
-            # is kept then, and its close tells of the end).
-            if session.closing is None:
-                await self._note_briefed(session)
-                self._tell_gone(session)
-            return
         if session.closing is not None or self._sessions.get(session.id) is not session:
+            # Its close tells of the end, or whoever noticed that its process went (``_on_process_gone``).
             return
         if session.aborting and reason == "completed":
             # Stopped between two turns, or before the first one was sent.

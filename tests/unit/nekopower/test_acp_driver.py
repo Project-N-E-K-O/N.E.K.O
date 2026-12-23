@@ -1982,15 +1982,23 @@ async def test_a_late_result_it_has_is_not_sent_again_where_noting_that_failed(t
     assert driver.record("session/prompt")[-1]["text"] == "and now"
 
 
-@pytest.mark.parametrize("gone", [False, True])
-async def test_a_note_that_does_not_get_written_keeps_no_session_from_ending(tmp_path: Path, agent, monkeypatch, gone: bool) -> None:
+@pytest.mark.parametrize("how", ["closed", "gone", "gone in a turn", "gone as it is noted"])
+async def test_a_note_that_does_not_get_written_keeps_no_session_from_ending(tmp_path: Path, agent, monkeypatch, how: str) -> None:
     """A disk that does not answer: the end is told all the same, and what is written in the end replaces nothing."""
     monkeypatch.setattr(nekopower_settings, "ACP_CLOSE_SECONDS", 0.5)
     driver, spec, _call_of_it = await _with_a_late_result(tmp_path, agent, monkeypatch, 60)
-    await driver.run("s1", "hello")
     session = driver.runtime._sessions["s1"]
-    session.stopped_upto = session.turn
-    driver.runtime._on_late_result("s1", "note_lesson", "kept", session.turn)
+    if how != "gone as it is noted":
+        await driver.run("s1", "hello")
+        session.stopped_upto = session.turn
+        driver.runtime._on_late_result("s1", "note_lesson", "kept", session.turn)
+    if how == "gone in a turn":
+        await driver.runtime.prompt("s1", "!sleep 30")
+        for _ in range(200):
+            if session.in_turn:
+                break
+            await asyncio.sleep(0.02)
+        assert session.in_turn
     write, held, go_on, through = Path.write_text, threading.Event(), threading.Event(), threading.Event()
 
     def stuck_once(path: Path, data: str, *args: Any, **kwargs: Any) -> int:
@@ -2008,12 +2016,16 @@ async def test_a_note_that_does_not_get_written_keeps_no_session_from_ending(tmp
     monkeypatch.setattr(Path, "write_text", stuck_once)
     try:
         position = len(driver.events.events)
-        if gone:
-            session.process.connection.kill()
-        else:
+        if how == "gone as it is noted":
+            # The note at the end of its first turn, which says that it was briefed.
+            await driver.runtime.prompt("s1", "hello")
+            assert await asyncio.to_thread(held.wait, 10)
+        if how == "closed":
             await driver.runtime.close("s1")
+        else:
+            session.process.connection.kill()
         ended = await driver.events.wait_for(lambda event: event["type"] == "ended", 8, start=position)
-        assert ended["reason"] == ("error" if gone else "closed") and held.is_set()
+        assert ended["reason"] == ("closed" if how == "closed" else "error") and held.is_set()
         assert (await driver.started(spec)).get("resumed") is True
         now = _noted(spec)
     finally:
@@ -2023,6 +2035,33 @@ async def test_a_note_that_does_not_get_written_keeps_no_session_from_ending(tmp
     await asyncio.sleep(0.3)
     assert "late" not in now and _noted(spec) == now
     assert [path.name for path in Path(spec.session_dir).glob(f"{NOTE_FILE}*")] == [NOTE_FILE]
+    # Told once, also when the write it was given up on came through after all.
+    assert [event["type"] for event in driver.events.events[position:]].count("ended") == 1
+
+
+async def test_a_session_whose_process_went_in_a_turn_is_noted_once_its_run_is_over(tmp_path: Path, agent, monkeypatch) -> None:
+    """What comes of a run as it ends is in the note by the time the end is told, and the session may be taken up."""
+    from nekopower.acp.driver import _Own
+
+    driver, spec = agent(), make_spec(tmp_path)
+    await driver.started(spec)
+    session = driver.runtime._sessions["s1"]
+
+    async def finishing(of: Any) -> None:
+        await asyncio.sleep(0.3)
+        driver.runtime._owe(of, _Own("kept", of.turn, what="note_lesson"), told=False)
+
+    monkeypatch.setattr(driver.runtime, "_run_finishing", finishing)
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", "!sleep 30")
+    for _ in range(200):
+        if session.in_turn:
+            break
+        await asyncio.sleep(0.02)
+    assert session.in_turn
+    session.process.connection.kill()
+    await driver.events.wait_for(lambda event: event["type"] == "ended", 8, start=position)
+    assert session.run is None and "late" in _noted(spec)
 
 
 async def test_a_note_that_cannot_be_written_now_is_written_a_moment_later(tmp_path: Path, monkeypatch) -> None:
