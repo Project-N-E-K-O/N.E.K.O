@@ -219,13 +219,6 @@ class FullTexts:
             # Shut down: kept as a preview only.
             pass
 
-    def drop(self, session_dir: Path | str, commission_id: str, seq: int, field: str) -> None:
-        """Keep nothing of a whole a piece of which is left out, on the writing thread; never waited for."""
-        try:
-            self._pool().submit(_drop, Path(session_dir) / JOURNAL_DIR_NAME / name_of(commission_id, seq, field))
-        except RuntimeError:
-            pass  # Shut down.
-
     async def read(self, session_dir: Path | str, commission_id: str, seq: int, field: str, offset: int) -> dict[str, Any] | None:
         """Return ``{"text", "next", "size"}`` of a whole from ``offset`` (characters) on; None where none is kept.
 

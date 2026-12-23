@@ -1414,51 +1414,21 @@ async def test_work_said_in_the_agency_that_was_begun_and_failed_as_the_host_shu
     assert (filed.id, filed.status) == (cid, "failed") and filed.started_at is not None
 
 
-async def test_output_a_piece_of_which_is_not_kept_is_not_read_without_it(hosts, tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
-    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
-    sid = (await host.open_session("Lan", "Moving"))["session_id"]
-    cid = (await host.ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="dispatch", session_id=sid))[0].id
-    manager = host.task_agents
-    seq = await host.ledger.append_event(cid, "tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {}})
-    session = SimpleNamespace(
-        commission_id=cid, session_id=sid, text=[], text_size=0, updates={}, update_names={}, reply_id=None,
-        output_sizes={}, output_pending={}, call_seqs={"a": seq},
-    )
-    room: list[bool] = []
-    refused: list[bool] = []
-    append_events = host.ledger.append_events
-
-    async def may_keep(_session: Any, _text: str) -> bool:
-        return room.pop(0)
-
-    async def appending(*args: Any) -> Any:
-        if refused.pop(0):
-            raise OSError("the ledger is busy")
-        return await append_events(*args)
-
-    monkeypatch.setattr(manager, "_may_keep", may_keep)
-    monkeypatch.setattr(host.ledger, "append_events", appending)
-    directory = await manager._journal_dir(session)
-    # The second piece: finds no room left for the session, or its row could not be written, or
-    # both. The third is kept again, and its row written.
-    for call_id, kept, failed in (("a", False, False), ("b", True, True), ("c", False, True)):
-        session.call_seqs[call_id] = seq
-        room[:], refused[:] = [True, kept, True], [False, failed, False]
-        read: list[Any] = []
-        for piece in ("one ", "two ", "three"):
-            session.updates[call_id] = [piece]
-            try:
-                await manager._flush(session)
-            except OSError:
-                assert piece == "two " and failed
-            read.append(await manager.journal_texts.read(directory, cid, seq, "output", 0))
-        assert read[0]["text"] == "one " and read[1:] == [None, None], call_id
-
-
-@pytest.mark.parametrize("failing", [None, 0, 1])
-async def test_output_a_piece_of_which_could_not_be_put_on_record_is_not_said_to_be_whole(hosts, tmp_path, monkeypatch, failing):
+# Of three pieces of a call's output, which found no room, which could not be put on record, and how
+# much of it there is to read then (None: nothing that is said to be all of it).
+@pytest.mark.parametrize(
+    ("no_room", "failing", "whole"),
+    [
+        (None, None, 12000),
+        (0, None, None), (1, None, None), (2, None, None),
+        (None, 0, None), (None, 1, None), (0, 0, None), (1, 1, None),
+        # The last of them is on no record: what is there is all that was put on it.
+        (None, 2, 8000), (2, 2, 8000),
+    ],
+)
+async def test_output_is_read_whole_where_its_entry_says_so_and_not_where_it_misses_a_piece(
+    hosts, tmp_path, monkeypatch, no_room, failing, whole
+):
     from types import SimpleNamespace
 
     host = _builtin(hosts, tmp_path, ScriptedLLM([]))
@@ -1471,7 +1441,7 @@ async def test_output_a_piece_of_which_could_not_be_put_on_record_is_not_said_to
         commission_id=cid, session_id=sid, text=[], text_size=0, updates={}, update_names={}, reply_id=None,
         output_sizes={}, output_pending={}, call_seqs={"a": seq},
     )
-    append_events = host.ledger.append_events
+    append_events, may_keep = host.ledger.append_events, manager._may_keep
     at = {"piece": 0}
 
     async def appending(*args: Any) -> Any:
@@ -1479,7 +1449,11 @@ async def test_output_a_piece_of_which_could_not_be_put_on_record_is_not_said_to
             raise OSError("the ledger is busy")
         return await append_events(*args)
 
+    async def keeping(*args: Any) -> bool:
+        return at["piece"] != no_room and await may_keep(*args)
+
     monkeypatch.setattr(host.ledger, "append_events", appending)
+    monkeypatch.setattr(manager, "_may_keep", keeping)
     for at["piece"] in range(3):
         session.updates["a"] = [str(at["piece"]) * 4000]
         try:
@@ -1487,21 +1461,16 @@ async def test_output_a_piece_of_which_could_not_be_put_on_record_is_not_said_to
         except OSError:
             assert at["piece"] == failing
 
-    async def tool() -> dict[str, Any]:
+    async def said_and_read() -> tuple[int | None, int | None]:
         entries = (await host.journal.page(sid, before=None, limit=50))["entries"]
-        return next(entry for entry in entries if entry["type"] == "tool")
+        said = next(entry for entry in entries if entry["type"] == "tool")["result_full"]
+        read = await host.journal.content(sid, cid, seq, "output", 0)
+        return said and said["size"], read and read["size"]
 
-    directory = await manager._journal_dir(session)
-    whole = await manager.journal_texts.read(directory, cid, seq, "output", 0)
-    if failing is None:
-        assert whole["size"] == (await tool())["result_full"]["size"] == 12000
-    else:
-        # What is said to be there is: not so of what misses a piece. How far it has come is said all the same.
-        assert whole is None and (await tool())["result_full"] is None and (await tool())["result_size"] == 12000
+    assert await said_and_read() == (whole, whole)
     # Also once its turn is over with no end of the call.
     await host.ledger.append_event(cid, "ended", {"reason": "aborted"})
-    ended = await tool()
-    assert ended["state"] == "interrupted" and (ended["result_full"] is None) == (failing is not None)
+    assert await said_and_read() == (whole, whole)
 
 
 async def test_work_said_in_the_agency_that_waits_for_a_place_is_not_begun_once_nekopower_is_switched_off(hosts, tmp_path, monkeypatch):

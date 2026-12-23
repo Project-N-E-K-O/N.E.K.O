@@ -91,7 +91,6 @@ class RuntimeEventsMixin:
             for start in range(0, len(text), TASK_AGENT_EVENT_TEXT_MAX_CHARS):
                 rows.append(("text", {"text": text[start : start + TASK_AGENT_EVENT_TEXT_MAX_CHARS]}))
         outputs: list[tuple[str, str, bool]] = []
-        partial: list[str] = []
         for call_id, parts in session.updates.items():
             text = "".join(parts)
             # Of long output the end is what shows where the tool stands.
@@ -121,9 +120,6 @@ class RuntimeEventsMixin:
             if kept:
                 # Whether it opens the whole: one that does not is added only where what came before it is.
                 outputs.append((call_id, text, before == 0))
-            elif before and session.call_seqs.get(call_id) is not None:
-                # What was kept of it so far is only its beginning now.
-                partial.append(call_id)
         session.updates.clear()
         session.update_names.clear()
         if ending:
@@ -133,10 +129,7 @@ class RuntimeEventsMixin:
                 await self._ledger.append_events(session.commission_id, rows)
             except (Exception, asyncio.CancelledError):
                 self._forgo_wholes(session, [text for _call_id, text, _opens in outputs])
-                # Nor is what these pieces were to be added to whole without them.
-                self._drop_outputs(session, [*partial, *(call_id for call_id, _text, opens in outputs if not opens)])
                 raise
-        self._drop_outputs(session, partial)
         for call_id, text, opens in outputs:
             directory = await self._journal_dir(session)
             if directory is not None:
@@ -201,14 +194,6 @@ class RuntimeEventsMixin:
         if directory:
             for text in texts:
                 self.journal_texts.forgo(directory, text)
-
-    def _drop_outputs(self, session: _Session, call_ids: list[str]) -> None:
-        """Keep nothing of the output of calls a piece of which is left out: what is kept is not all of it."""
-        # Known where anything of it was kept: not looked up here, on the way out of a failed write.
-        directory = self._journal_dirs.get(session.session_id)
-        if directory:
-            for call_id in call_ids:
-                self.journal_texts.drop(directory, session.commission_id, session.call_seqs[call_id], "output")
 
     @staticmethod
     def _journal_view(event: dict[str, Any], payload: dict[str, Any]) -> None:

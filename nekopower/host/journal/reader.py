@@ -323,9 +323,20 @@ class Journal:
         return {"entries": page, "next": last if len(page) < len(changed) else None}
 
     async def content(self, session_id: str, commission_id: str, seq: int, field: str, offset: int) -> dict[str, Any] | None:
-        """Return a piece of a whole (``FullTexts.read``) after looking that its row is of this session; None otherwise."""
+        """Return a piece of a whole (``FullTexts.read``) after looking that its row is of this session; None otherwise.
+
+        Of the output of a call only while its entry says that there is a whole of it: it is
+        written as it comes, and what is there of one that misses a piece is not to be read as all of it.
+        """
         if field not in FIELDS or self._session_dir_of is None:
             return None
+        if field == "output":
+            _marks_read, made, _between_read = await self._commissions(session_id)
+            entries = made[commission_id].entries if commission_id in made else ()
+            call = next((entry for entry in entries if entry["id"] == f"{commission_id}:{int(seq)}"), None)
+            said = call.get("result_full") if call is not None else None
+            if said is None or said["field"] != field:
+                return None
         wanted = _FIELD_ROWS[field]
 
         def work(conn: sqlite3.Connection) -> list[Any]:
