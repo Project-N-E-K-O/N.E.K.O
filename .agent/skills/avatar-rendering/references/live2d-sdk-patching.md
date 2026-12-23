@@ -49,7 +49,7 @@
 | `live2d-model.js` `installMouthOverride` | 包 `motionManager.update` 和 `coreModel.update`，做口型、眨眼、常驻表情、临时姿态覆盖 | 见上面的规则 |
 | `static/libs/index.min.js` | 曲线求值的拷贝上限 | 见上 |
 
-**profile 保存被置空的前提。** 这段保存里有几个 `gl.getParameter` 在浏览器里不走缓存，每次都要主线程同步等 GPU 进程；透明全屏窗口下尤其慢（#3593）。能跳过是因为：Pet 窗口的 PIXI 舞台上只有这一个 Live2D 模型，没有 PIXI 的 `mask` 和 `filters`，模型画完后 SDK 自己会重置 PIXI 的状态机。⚠️ 以后要往这个舞台上加带 `mask` / `filters` 的 PIXI 对象，必须重新评估——Cubism 绘制前关掉的 scissor / stencil 测试不会被 PIXI 的状态重置恢复，那些对象会静默失效。测试：`tests/frontend/live2d_renderer_profile_skip.test.cjs`、`tests/unit/live2d_renderer_profile_load.test.js`。
+**profile 保存被置空的前提。** 这段保存里有几个 `gl.getParameter` 在浏览器里不走缓存，每次都要主线程同步等 GPU 进程；透明全屏窗口下尤其慢（#3593）。能跳过是因为：Pet 窗口的 PIXI 舞台上只有这一个 Live2D 模型，没有 PIXI 的 `mask` 和 `filters`，模型画完后 SDK 自己会重置 PIXI 的状态机。⚠️ 以后要往这个舞台上加带 `mask` / `filters` 的 PIXI 对象，必须重新评估——Cubism 绘制前关掉的 scissor / stencil 测试不会被 PIXI 的状态重置恢复，那些对象会静默失效。测试：`tests/unit/live2d_renderer_profile_load.test.js`（已合并原 `live2d_renderer_profile_skip.test.cjs` 断言）。
 
 不要顺手去掉绘制入口里对 `FRAMEBUFFER_BINDING` 的那次查询：它是客户端缓存应答，几乎不花时间；去掉或换成缓存值会打坏头像截取（`static/avatar/avatar-portrait.js`）和卡面截图（`static/js/model_manager/card-face.js`）的离屏渲染。
 

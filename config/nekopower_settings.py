@@ -2790,6 +2790,61 @@ runtime without trying dsh again. A commission that began in dsh is tried
 there all the same: only dsh has what was said in it."""
 
 # ---------------------------------------------------------------------------
+# Agents of other makers, driven over ACP (``nekopower/acp/``)
+# ---------------------------------------------------------------------------
+
+ACP_READY_SECONDS = 60.0
+"""How long an agent's process may take to answer ``initialize`` once it was
+started. Some start a server of their own first (Codex's adapter starts
+Codex), which takes a while on the first start."""
+
+ACP_REQUEST_SECONDS = 60.0
+"""How long an agent may take to open, resume or load a session, or to set
+its mode: it connects to the tools it is handed meanwhile."""
+
+ACP_CLOSE_SECONDS = 15.0
+"""How long an agent may take to close a session, and its process to end
+once its input is closed, before it is killed."""
+
+ACP_IDLE_EXIT_SECONDS = 300.0
+"""How long an agent's process is kept once all its sessions are idle; it is
+ended after that, which closes them (one is taken up again with its next
+work, where the agent can)."""
+
+ACP_STDERR_LINES_KEPT = 40
+"""How many of the last lines an agent wrote to its standard error are kept,
+for the reason given when it could not be started."""
+
+ACP_RETRY_SECONDS = 300.0
+"""How long after a kind of agent could not be made ready new commissions
+that were not given to it by name go elsewhere without trying it again."""
+
+ACP_TOOL_CALL_SECONDS = 50.0
+"""How long a call of one of the host's tools may take before the agent is
+answered that it goes on, and is sent its result as a message of its own
+once it is done. For a kind whose catalog record gives no number of its own
+(``Kind.tool_call_seconds``): agents give such a call up after a minute or
+so, and the answer has to be in before."""
+
+ACP_WORK_LIMIT_SECONDS = 4 * 3600
+"""How long one commission may be at work in an agent that does not report
+what its model requests used, before the user is asked whether it is to go
+on: the time a turn was under way and nobody was being asked anything
+(``nekopower/acp/limits.py``). Allowed, it gets as much again from there.
+Stands in for ``TASK_AGENT_USAGE_LIMIT_TOKENS``, which cannot be kept there.
+An estimate the owner set (2026-12-21), to be looked at once in use. 0 sets
+no limit."""
+
+ACP_WORK_LIMIT_MESSAGES = 60
+"""How many messages the host may send one commission in such an agent
+before the user is asked whether it is to go on; see the limit above. 0 sets
+no limit."""
+
+ACP_WORK_WIND_UP_SECONDS = 600.0
+"""How long a commission the user allowed no more has to hand over what it
+has, in the one turn it is given for that, before it is stopped."""
+
+# ---------------------------------------------------------------------------
 # Task-agent media artifacts (inline delivery & image-gen plugin contract)
 # ---------------------------------------------------------------------------
 

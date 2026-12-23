@@ -965,6 +965,155 @@ test('refused and to be stopped: it says so when it did not stop, and can be sto
   await expect.poll(stops).toEqual(['/console/commissions/c-2/stop'])
 })
 
+/** Whether it was said, for however short a while, that a question was answered elsewhere. */
+async function elsewhereSaid(page: Page) {
+  await page.evaluate(() => {
+    const seen = window as unknown as { elsewhere: boolean }
+    seen.elsewhere = false
+    new MutationObserver(() => { seen.elsewhere ||= Boolean(document.querySelector('[data-testid="ask-elsewhere"]')) }).observe(document.body, { subtree: true, childList: true })
+  })
+  return () => page.evaluate(() => (window as unknown as { elsewhere: boolean }).elsewhere)
+}
+/** It asks which of two: nothing that could be refused. */
+async function asksWhich(page: Page, id: string | null = 'q-which') {
+  const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
+  await inHand(page, row.commission.id, 'waiting_user', { ...(id && { id }), kind: 'questions', questions: [{ id: 'which', question: '先搬哪一批？', options: [{ value: '厨房', label: '厨房' }, { value: '书房', label: '书房' }] }] })
+  await expect(card(page)).toContainText('先搬哪一批？')
+  return row.commission.id as string
+}
+for (const first of ['row', 'reply'] as const) {
+  test(`a question let go of by the cross: the work stops, nothing is answered, and it was not answered elsewhere, the ${first} first`, async ({ page }) => {
+    mock.set('working')
+    await open(page)
+    const id = await asksWhich(page)
+    const reply = await replies(page)
+    const held: Route[] = []
+    await page.route('**/stop', (route) => { held.push(route) })
+    const said = await elsewhereSaid(page)
+    await page.getByTestId('ask-stop').click()
+    await expect(page.getByTestId('ask-stop')).toBeDisabled()
+    await expect.poll(() => held.map((route) => new URL(route.request().url()).pathname)).toEqual([expect.stringContaining(`/console/commissions/${id}/stop`)])
+    if (first === 'reply') await reply(held[0]!, { status: 'cancelled' })
+    else await inHand(page, id, 'cancelled')
+    await expect(card(page)).toHaveCount(0)
+    if (first === 'reply') await inHand(page, id, 'cancelled')
+    else await reply(held[0]!, { status: 'cancelled' })
+    await expect(field(page)).toBeVisible()
+    await expect(page.getByTestId('composer-stop')).toHaveCount(0)
+    expect(await said()).toBe(false)
+    expect(answers()).toEqual([])
+  })
+}
+
+test('a question let go of by the cross, and it could not be stopped: the question stays, and can be answered or stopped', async ({ page }) => {
+  mock.set('working')
+  await open(page)
+  await asksWhich(page)
+  await page.route('**/stop', (route) => route.abort())
+  await page.getByTestId('ask-stop').click()
+  await expect(page.locator('.session__draft.is-bad')).toContainText('没有回应')
+  await expect(page.getByTestId('ask-stop')).toBeEnabled()
+  await expect(card(page).locator('[data-option="厨房"]')).toBeEnabled()
+})
+
+test('a stop by the cross that is confirmed late does not bring back the next question, which was answered as well', async ({ page }) => {
+  mock.set('working')
+  await open(page)
+  await asksWhich(page)
+  const reply = await replies(page)
+  const stopping: Route[] = []
+  const answering: Route[] = []
+  await page.route('**/stop', (route) => { stopping.push(route) })
+  await page.route('**/answer', (route) => { answering.push(route) })
+  await page.getByTestId('ask-stop').click()
+  await expect.poll(() => stopping.length).toBe(1)
+  // Stopped, and the next thing in hand asks as well, before the host says so.
+  await inHand(page, 'c-next', 'waiting_user', { id: 'q-next', kind: 'questions', questions: [{ id: 'when', question: '什么时候搬？', options: [{ value: '今天', label: '今天' }, { value: '明天', label: '明天' }] }] })
+  await expect(card(page)).toContainText('什么时候搬？')
+  await card(page).locator('[data-option="今天"]').click()
+  await page.getByTestId('ask-main').click()
+  await expect.poll(() => answering.length).toBe(1)
+  await reply(answering[0]!, { success: true })
+  // The row still has it.
+  await expect(card(page)).toHaveCount(0)
+  await reply(stopping[0]!, { status: 'cancelled' })
+  await expect(card(page)).toHaveCount(0)
+  await expect(field(page)).toBeVisible()
+})
+
+test('put down as stopped, and not closed, the reply first: the question was not answered elsewhere, and it can be stopped again', async ({ page }) => {
+  mock.set('working')
+  await open(page)
+  const id = await asksWhich(page)
+  const reply = await replies(page)
+  const said = await elsewhereSaid(page)
+  const held: Route[] = []
+  await page.route('**/stop', (route) => { held.push(route) })
+  await page.getByTestId('ask-stop').click()
+  await expect.poll(() => held.length).toBe(1)
+  await reply(held[0]!, { detail: 'the familiar could not be closed' }, 500)
+  await expect(card(page)).toBeVisible()
+  await inHand(page, id, 'cancelled')
+  await expect(page.getByTestId('composer-stop')).toBeEnabled()
+  await expect(page.locator('.session__draft.is-bad')).toBeVisible()
+  expect(await said()).toBe(false)
+})
+
+/** What becomes of the row, the host saying nothing of the question itself. A question without a number is known by nothing else. */
+const GONE = [
+  { how: 'the work goes on', id: 'q-which', then: ['c-2', 'working'], elsewhere: true },
+  { how: 'stopped from elsewhere', id: 'q-which', then: ['c-2', 'cancelled'], elsewhere: false },
+  { how: 'stopped from elsewhere, without a number', id: null, then: ['c-2', 'cancelled'], elsewhere: false },
+  { how: 'something else is in hand', id: 'q-which', then: ['c-next', 'working'], elsewhere: false },
+] as const
+for (const { how, id, then: [work, status], elsewhere } of GONE) {
+  test(`a question that is gone is said to be answered elsewhere only where it may have been: ${how}`, async ({ page }) => {
+    mock.set('working')
+    await open(page)
+    expect(await asksWhich(page, id)).toBe('c-2')
+    const said = await elsewhereSaid(page)
+    await inHand(page, work, status)
+    await expect(card(page)).toHaveCount(0)
+    expect(await said()).toBe(elsewhere)
+  })
+}
+
+test('the cross pressed twice, and the next thing in hand asks in between: that one is not stopped unseen', async ({ page }) => {
+  mock.set('working')
+  await open(page)
+  const id = await asksWhich(page)
+  const reply = await replies(page)
+  const held: Route[] = []
+  await page.route('**/stop', (route) => { held.push(route) })
+  // The second press, as soon as the next card is there.
+  await page.evaluate(() => {
+    const seen = window as unknown as { heldBack: boolean | null }
+    seen.heldBack = null
+    new MutationObserver(() => {
+      const next = document.querySelector('[data-testid="ask-card"]')
+      if (seen.heldBack !== null || !next?.textContent?.includes('什么时候搬？')) return
+      const cross = next.querySelector<HTMLButtonElement>('[data-testid="ask-stop"]')!
+      seen.heldBack = cross.disabled
+      cross.click()
+    }).observe(document.body, { subtree: true, childList: true, characterData: true })
+  })
+  await page.getByTestId('ask-stop').click()
+  await expect.poll(() => held.length).toBe(1)
+  await inHand(page, 'c-next', 'waiting_user', { id: 'q-next', kind: 'questions', questions: [{ id: 'when', question: '什么时候搬？', options: [{ value: '今天', label: '今天' }, { value: '明天', label: '明天' }] }] })
+  await reply(held[0]!, { status: 'cancelled' })
+  expect(await page.evaluate(() => (window as unknown as { heldBack: boolean | null }).heldBack)).toBe(true)
+  // Not for long.
+  await expect(page.getByTestId('ask-stop')).toBeEnabled()
+  expect(held.map((route) => new URL(route.request().url()).pathname)).toEqual([expect.stringContaining(`/console/commissions/${id}/stop`)])
+})
+
+test('asked for leave, there is no cross: refusing can stop it', async ({ page }) => {
+  mock.set('asking')
+  await open(page)
+  await expect(card(page)).toBeVisible()
+  await expect(page.getByTestId('ask-stop')).toHaveCount(0)
+})
+
 test('a word in passing does not answer a question that was not on the screen yet', async ({ page }) => {
   mock.set('asking')
   const row = structuredClone(mock.state.sessions[0])

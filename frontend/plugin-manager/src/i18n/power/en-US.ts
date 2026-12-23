@@ -891,6 +891,8 @@ const messages = {
     categories: {
       mcp_server: 'Use an MCP server',
       usage_limit: 'Go on past the usage limit',
+      work_time_limit: 'Go on past the time limit',
+      work_message_limit: 'Go on past the message limit',
       browser_reopen: 'Open the browser again',
       enable_browser: 'Turn on browser control',
       enable_headless_browser: 'Turn on the headless browser',

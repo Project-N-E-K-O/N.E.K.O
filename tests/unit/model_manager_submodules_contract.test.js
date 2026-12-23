@@ -323,6 +323,70 @@ test('delete-modal-focus restores trigger focus, yields to .modal-overlay, and t
     unbind();
 });
 
+function loadRequestHelper(fetch) {
+    const source = fs.readFileSync(path.join(MODEL_MANAGER_DIR, 'path-request-fullscreen.js'), 'utf8');
+    return vm.runInNewContext(source + '\nRequestHelper', {
+        AbortController, setTimeout, clearTimeout, fetch, console: { warn() {}, error() {} },
+        modelManagerText: (_key, fallback) => fallback,
+    });
+}
+
+for (const method of ['GET', 'PUT', 'DELETE']) {
+    test(`model manager ${method} distinguishes a lost reply from an explicit rejection`, async () => {
+        const helper = loadRequestHelper(async path => {
+            if (path === 'offline') throw Object.freeze(new TypeError('connection lost'));
+            if (path === 'incomplete') return Response.json({});
+            return new Response(path === 'invalid' ? '{' : '{"success":false,"error":"denied"}', {
+                status: path === 'rejected' ? 409 : 200,
+                headers: { 'Content-Type': path === 'html' ? 'text/html' : 'application/json' },
+            });
+        });
+        for (const path of ['offline', 'invalid', 'html', 'rejected']) {
+            await assert.rejects(helper.fetchJson(path, { method }), error => {
+                assert.equal(Boolean(error.writeUnconfirmed), method !== 'GET' && path !== 'rejected', path);
+                if (path === 'rejected') assert.equal(error.message, 'denied');
+                return true;
+            });
+        }
+        assert.equal((await helper.fetchJson('declined', { method })).success, false);
+        if (method !== 'GET') await assert.rejects(helper.fetchJson('incomplete', { method }), { writeUnconfirmed: true });
+    });
+}
+
+test('lost delete replies refresh the affected selectors without retrying or reporting failure', async () => {
+    const source = fs.readFileSync(PAGE_CONTROLLER_PATH, 'utf8');
+    const deleted = [], refreshed = [], alerts = [];
+    const selected = new Set(['live2d:old', 'vrm:old.vrm', 'mmd:old.pmx', 'pngtuber:old']);
+    const context = {
+        selectedDeleteModels: selected, deleteModelModalGeneration: 1, currentModelInfo: null,
+        currentModelType: 'live2d', modelSelect: {}, vrmModelSelect: null, mmdModelSelect: null,
+        getBoundPNGTuberDeleteKeys: () => ({}), isBoundPNGTuberDeleteKey: () => false,
+        t: (key, _, params) => key + (params?.count ?? ''), showConfirm: async () => true,
+        confirmDeleteBtn: {}, updateConfirmDeleteButton() {}, setModelManagerLocalizedText() {},
+        console: { error() {} }, showAlert: async message => alerts.push(message),
+        RequestHelper: loadRequestHelper(async (url, { method }) => {
+            if (method === 'DELETE') {
+                deleted.push(url);
+                return new Response('{', { headers: { 'Content-Type': 'application/json' } });
+            }
+            refreshed.push(url);
+            return Response.json([]);
+        }),
+        loadUserModels: async () => refreshed.push('modal'),
+        loadLive3DModels: async () => refreshed.push('vrm'),
+        loadMMDModels: async () => refreshed.push('mmd'),
+        window: { dispatchEvent: event => refreshed.push(event.type) },
+        CustomEvent: class { constructor(type) { this.type = type; } },
+    };
+    vm.runInNewContext(source.slice(source.indexOf('    async function deleteSelectedModels()'),
+        source.indexOf('    if (deleteModelBtn)')), context);
+    await context.deleteSelectedModels();
+    assert.equal(deleted.length, 4);
+    assert.equal(new Set(deleted).size, 4);
+    assert.deepEqual(refreshed, ['modal', '/api/live2d/models', 'vrm', 'mmd', 'pngtuber-optional-refresh']);
+    assert.deepEqual(alerts, ['live2d.deleteUnconfirmed4']);
+});
+
 test('mmd-delete-modals protects bound MMD model, deletes selected user models, and stops deleted VMD animation', async () => {
     const win = loadSubmodulesInVm();
     const deleteMmdModelBtn = createFakeElement('button', { id: 'delete-mmd-model-btn' });
@@ -452,6 +516,24 @@ test('mmd-delete-modals protects bound MMD model, deletes selected user models, 
     assert.equal(playMmdAnimationBtn.disabled, true);
     assert.equal(animListReloaded, 1);
     assert.ok(statusCalls.length >= 2);
+
+    const fetchJson = requestHelper.fetchJson;
+    requestHelper.fetchJson = async (url, opts) => {
+        if (opts?.method === 'DELETE') throw Object.assign(new Error('lost reply'), { writeUnconfirmed: true });
+        return fetchJson(url, opts);
+    };
+    for (const checkbox of [mmdUserModelList.children[1].children[0], mmdUserAnimList.children[0].children[0]]) {
+        checkbox.checked = true;
+        checkbox.dispatchEvent({ type: 'change' });
+    }
+    await modals.deleteSelectedMMDModels();
+    await modals.deleteSelectedMMDAnimations();
+    assert.equal(modelListReloaded, 2);
+    assert.equal(animListReloaded, 2);
+    for (const status of statusCalls.slice(-2)) {
+        assert.equal(status.tone, 'warning');
+        assert.match(status.msg, /1.*未确认/);
+    }
 });
 
 test('mmd delete modal takes every visible string from the locale pack and leaves keys for later language changes', async () => {

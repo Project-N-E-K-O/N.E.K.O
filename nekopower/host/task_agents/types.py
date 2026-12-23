@@ -131,6 +131,19 @@ _NOTE_TARGET_KINDS = (*_ADDRESSED_KINDS, "dialogue")
 # are let go of (``TaskAgentManager._last_request_at``).
 _LAST_REQUESTS_KEPT = 64
 _USAGE_REASON = "it used as many tokens as one commission may, and the user allowed no more"
+# The same, in a runtime that does not report its tokens (``nekopower/acp/limits.py``).
+_WORK_REASON = "it worked as long, or was sent as many messages, as one commission may, and the user allowed no more"
+
+
+def _work_text(measure: str, amount: float) -> str:
+    """Return how much work was done or is allowed, as a question about it shows it: hours to one decimal, or messages."""
+    if measure == "time":
+        hours = max(0.0, amount) / 3600
+        text = f"{hours:.1f}"
+        return text[:-2] if text.endswith(".0") else text
+    return str(max(0, int(amount)))
+
+
 # What a note or a wake that waits for a session is dropped with when the
 # session has ended (``Ledger.session_alive``); said to nobody, kept on record.
 _SESSION_ENDED_REASON = "its session has ended"

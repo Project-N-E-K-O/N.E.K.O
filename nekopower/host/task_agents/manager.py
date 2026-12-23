@@ -419,6 +419,9 @@ class TaskAgentManager(
         # commission, the lock that keeps the user from being asked the same
         # thing by two of its task agents at once.
         self._refused_more: set[str] = set()
+        # The commissions in a runtime that does not report its tokens for which the user allowed
+        # no more time or messages: of each alone (``_cb_budget_work``).
+        self._refused_work: set[str] = set()
         self._usage_asks: dict[str, asyncio.Lock] = {}
         # Sessions the host has open by itself, for no commission (summing
         # up an idle one): what the runtime says of such a session goes to

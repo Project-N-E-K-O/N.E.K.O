@@ -212,3 +212,39 @@ def test_avatar_and_request_lifecycle_runtime(suite, marker):
                              capture_output=True, text=True, encoding="utf-8")
     assert result.returncode == 0, result.stdout + result.stderr
     assert marker in result.stdout
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("script_name", [
+    "test_neko_minigame_avatar_fit_runtime.js",
+    "test_neko_minigame_vision_runtime.js",
+    "test_neko_minigame_audio_host_runtime.js",
+    "test_neko_minigame_leaderboard_runtime.js",
+    "test_neko_minigame_presentation_runtime.js",
+    "test_neko_minigame_speech_output_runtime.js",
+    "test_neko_minigame_response_memory_runtime.js",
+    "test_neko_minigame_avatar_host_runtime.js",
+    "test_neko_minigame_avatar_speech_runtime.js",
+    "test_neko_minigame_drawing_avatar_host_runtime.js",
+    "test_drawing_guess_sdk_integration.js",
+    "test_drawing_guess_sdk_preferences.js",
+    "test_soccer_avatar_host_runtime.js",
+    "test_soccer_avatar_speech_integration.js",
+    "test_soccer_sdk_migration_runtime.js",
+    "test_soccer_host_adapter_runtime.js",
+])
+def test_minigame_sdk_and_game_node_runtimes(script_name):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is unavailable")
+    script = Path(__file__).resolve().parents[1] / "frontend" / script_name
+    result = run_node_script(
+        node,
+        f"require({json.dumps(str(script.resolve()))});",
+        cwd=Path(__file__).resolve().parents[2],
+        timeout=45,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

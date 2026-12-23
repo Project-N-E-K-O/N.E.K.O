@@ -276,15 +276,17 @@ const RequestHelper = {
      * @throws {Error} 如果请求失败、超时或响应不是有效的 JSON
      */
     async fetchJson(url, options = {}, timeout = 10000) {
+        const method = (options.method || 'GET').toUpperCase();
+        const needsConfirmation = method === 'PUT' || method === 'DELETE';
         const controller = new AbortController();
         const id = setTimeout(() => controller.abort(), timeout);
+        let response;
 
         try {
-            const response = await fetch(url, {
+            response = await fetch(url, {
                 ...options,
                 signal: controller.signal
             });
-            clearTimeout(id);
 
             // 检查 HTTP 状态码
             if (!response.ok) {
@@ -304,6 +306,7 @@ const RequestHelper = {
                         }
                     }
                 } catch (parseError) {
+                    if (parseError?.name === 'AbortError') throw parseError;
                     // 如果无法解析 JSON，使用默认错误消息
                     console.warn('无法解析错误响应:', parseError);
                 }
@@ -317,13 +320,26 @@ const RequestHelper = {
             }
 
             const data = await response.json();
+            // 模型保存和删除以明确的 success 回执为准，空对象也无法确认结果。
+            if (needsConfirmation && typeof data?.success !== 'boolean') {
+                throw new Error(modelManagerText('modelManager.serverNotReturnedValidJSON', '服务器未返回有效的 JSON 数据'));
+            }
             return data;
         } catch (error) {
-            clearTimeout(id);
-            if (error.name === 'AbortError') {
-                throw new Error(modelManagerText('modelManager.requestTimedOut', '请求超时，请检查后端服务'));
+            // 断线和响应解析失败也可能发生在服务端写入后。明确的 HTTP 错误仍按失败处理。
+            const writeUnconfirmed = needsConfirmation && (!response || response.ok);
+            if (error?.name === 'AbortError' || writeUnconfirmed) {
+                const message = error?.name === 'AbortError'
+                    ? modelManagerText('modelManager.requestTimedOut', '请求超时，请检查后端服务')
+                    : error?.message || String(error);
+                const failure = new Error(message, { cause: error });
+                failure.writeUnconfirmed = writeUnconfirmed;
+                throw failure;
             }
             throw error;
+        } finally {
+            // 收到响应头后，读取 JSON 响应体仍可能超时。
+            clearTimeout(id);
         }
     }
 };

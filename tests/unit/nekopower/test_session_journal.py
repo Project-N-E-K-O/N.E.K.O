@@ -417,6 +417,33 @@ async def test_what_a_runtime_of_another_kind_says_of_itself_is_heard_out(tmp_pa
             await each.shutdown()
 
 
+async def test_what_an_agent_over_acp_does_is_in_the_journal_of_its_session(hosts, tmp_path, monkeypatch):
+    """The generic ACP driver and the journal together: what the agent thinks, plans, does and says, as one turn."""
+    from tests.unit.nekopower.test_acp_work_limit import _fake_kind
+
+    plan = [{"content": "look", "status": "completed", "priority": "medium"}, {"content": "edit", "status": "in_progress", "priority": "medium"}]
+    edit = {"kind": "edit", "title": "Edit the header", "name": "edit", "locations": ["a.html"], "rawInput": {}, "ask": False}
+    steps = ["think hm", "plan " + json.dumps(plan), "call " + json.dumps(edit), "say The header is fixed."]
+    _fake_kind(tmp_path, monkeypatch, FAKE_ACP_STEPS=json.dumps(steps))
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Shop site", runtime="fake"))["session_id"]
+    cid = await host.commission_in_session(sid, "fix the header")
+    done = await _over(host, cid)
+    assert (done.status, done.runtime) == ("done", "fake")
+    entries = (await host.journal.page(sid, before=None, limit=50))["entries"]
+    [turn] = [entry for entry in entries if entry["type"] == "turn"]
+    assert turn["end"] == "done" and {entry["turn"] for entry in entries} == {turn["id"]}
+    by_type = {entry["type"]: entry for entry in entries}
+    assert by_type["brief"]["text"] == "fix the header" and by_type["brief"]["from"] == "user"
+    assert by_type["thinking"]["text"] == "hm" and by_type["thinking"]["ended_at"] is not None
+    assert [step["status"] for step in by_type["plan"]["steps"]] == ["completed", "in_progress"]
+    assert (by_type["tool"]["tool_kind"], by_type["tool"]["state"], by_type["tool"]["subject"]) == ("edit", "ok", "Edit the header")
+    assert "The header is fixed." in by_type["reply"]["text"]
+    # Read in the order it was done.
+    order = [entry["type"] for entry in entries]
+    assert order[:2] == ["turn", "brief"] and order.index("thinking") < order.index("tool") < order.index("reply")
+
+
 async def test_work_handed_in_the_agency_is_among_what_she_is_told_is_under_way_as_a_new_session_begins(hosts, tmp_path):
     """03 section 12: counted in, one line each, so that she says nothing that does not fit what is going on.
 

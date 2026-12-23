@@ -687,6 +687,7 @@ class SteeringMixin:
         self._new_work_in(self._session_of.get(commission_id), self._idle_stops)
         if not same_round:
             self._refused_more.discard(commission_id)
+            self._refused_work.discard(commission_id)
             self._winding_up.pop(commission_id, None)
             self._excerpts.pop(commission_id, None)
             if excerpt:

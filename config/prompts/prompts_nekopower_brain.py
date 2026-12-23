@@ -926,6 +926,24 @@ USAGE_LIMIT_STOPPED_FALLBACK_EN: str = (
     "how far it got is in its earlier reports and in the files it left."
 )
 
+# The same, for a commission in a runtime that does not report its tokens: it
+# was at work as long, or was sent as many messages, as one commission may
+# (``nekopower/acp/limits.py``). Nothing to fill in. LLM-side only; the HUD
+# renders ``agent.hudNotice.workLimitStopped``, with
+# ``WORK_LIMIT_STOPPED_FALLBACK_EN`` as its English fallback.
+WORK_LIMIT_STOPPED_TEXT = {
+    'zh': "这件事办到了一件事的时长或消息条数上限，用户没有同意继续，已经停下。使魔没有在留给它的那一轮里把结果交回来；它做到哪一步可以看它之前的汇报和留下的文件。",
+    'zh-TW': "這件事辦到了一件事的時長或訊息數上限，使用者沒有同意繼續，已經停下。使魔沒有在留給它的那一輪裡把結果交回來；它做到哪一步可以看它之前的匯報和留下的檔案。",
+    'en': "This task reached the limit of time or of messages set for one task and the user did not allow more, so it was stopped. The familiar did not hand a result over in the one turn it was left for that; how far it got is in its earlier reports and in the files it left.",
+    'ja': "この用件は 1 件あたりの時間またはメッセージ数の上限に達し、ユーザーが続行を許可しなかったため、止めました。使い魔は残された 1 回のうちに結果を渡せませんでした。どこまで進んだかは、それまでの報告と残されたファイルで確認できます。",
+    'ko': "이 일은 한 건의 시간 또는 메시지 수 한도에 이르렀고 사용자가 계속하는 것을 허락하지 않아 멈췄습니다. 사역마는 남겨진 한 번의 차례 안에 결과를 넘기지 못했습니다. 어디까지 했는지는 그동안의 보고와 남긴 파일에서 볼 수 있습니다.",
+    'ru': "Задача достигла предела времени или числа сообщений для одной задачи, пользователь не разрешил продолжать, и она остановлена. Фамильяр не успел передать результат за оставленный ему ход; до чего он дошёл, видно по его прежним отчётам и оставленным файлам.",
+    'es': "Esta tarea llegó al límite de tiempo o de mensajes fijado para una tarea y el usuario no permitió seguir, así que se detuvo. El familiar no entregó un resultado en el turno que se le dejó para ello; hasta dónde llegó puede verse en sus informes anteriores y en los archivos que dejó.",
+    'pt': "Esta tarefa chegou ao limite de tempo ou de mensagens definido para uma tarefa e o usuário não permitiu continuar, por isso foi parada. O familiar não entregou um resultado no turno que lhe restou para isso; até onde chegou pode ser visto nos relatórios anteriores e nos arquivos que deixou.",
+}
+
+WORK_LIMIT_STOPPED_FALLBACK_EN: str = WORK_LIMIT_STOPPED_TEXT['en']
+
 # What the user is shown on the HUD, once for each model, when a model turned
 # out to take less context than its sessions were managed for and NekoPower went
 # on with the smaller number by itself. Shown as it is written, and said to no
@@ -1386,7 +1404,10 @@ PERMISSION_DETAIL_CUT_HINT = {
 # the task agent space, so that the user sees it is not just any command.
 # Nor is ``usage_limit``: asked when the work on a commission has used as much
 # as one commission may (``TASK_AGENT_USAGE_LIMIT_TOKENS``); ``{used}`` is what
-# it used and ``{more}`` what it gets when the user allows it. Nor is
+# it used and ``{more}`` what it gets when the user allows it. Nor are
+# ``work_time_limit`` and ``work_message_limit``: the same for a commission in a
+# runtime that does not report its tokens (``nekopower/acp/limits.py``), by hours
+# at work and by messages sent. Nor is
 # ``dsh_plugin_add``: the words a ``run_command`` question is put in when the
 # command may add a dsh plugin (``nekopower.dsh.plugin_command.adds_plugin``).
 # Nor are ``enable_browser``, ``enable_keyboard_mouse`` and ``enable_plugins``:
@@ -1411,6 +1432,8 @@ PERMISSION_CATEGORY_TEXTS = {
            "managed_delivery_value": "交付给程序的结果 {detail}", "managed_delivery_content": "交付给模型看的内容 {detail}",
            "github_pr": "为 {detail} 创建 GitHub 草稿 PR",
            "usage_limit": "再用约 {more} token 接着办，用到了会再问一次（这件事已经用了 {used} token，到了一件事的用量上限）",
+           "work_time_limit": "再办约 {more} 小时接着做，到了会再问一次（这件事已经办了 {used} 小时，到了一件事的时长上限）",
+           "work_message_limit": "再收约 {more} 条消息接着办，到了会再问一次（这件事已经收了 {used} 条消息，到了一件事的消息条数上限）",
            
            
            "staffing_leader": "给项目「{detail}」配一只猫老大，之后这个项目的事由它分派",
@@ -1433,6 +1456,8 @@ PERMISSION_CATEGORY_TEXTS = {
               "managed_delivery_value": "交付給程式的結果 {detail}", "managed_delivery_content": "交付給模型看的內容 {detail}",
               "github_pr": "為 {detail} 建立 GitHub 草稿 PR",
               "usage_limit": "再用約 {more} token 接著辦，用到了會再問一次（這件事已經用了 {used} token，到了一件事的用量上限）",
+              "work_time_limit": "再辦約 {more} 小時接著做，到了會再問一次（這件事已經辦了 {used} 小時，到了一件事的時長上限）",
+              "work_message_limit": "再收約 {more} 則訊息接著辦，到了會再問一次（這件事已經收了 {used} 則訊息，到了一件事的訊息數上限）",
               
               
               "staffing_leader": "給專案「{detail}」配一隻貓老大，之後這個專案的事由它分派",
@@ -1458,6 +1483,8 @@ PERMISSION_CATEGORY_TEXTS = {
            "managed_delivery_value": "deliver a result to the program {detail}", "managed_delivery_content": "deliver content to the model {detail}",
            "github_pr": "open a draft GitHub pull request for {detail}",
            "usage_limit": "go on with about {more} more tokens, after which it asks again (it has used {used} tokens, the limit set for one task)",
+           "work_time_limit": "go on working for about {more} more hours, after which it asks again (it has worked {used} hours, the limit set for one task)",
+           "work_message_limit": "go on for about {more} more messages, after which it asks again (it has been sent {used} messages, the limit set for one task)",
            "mcp_server": "use the MCP server {detail}", 
            
            "staffing_leader": "give the project {detail} a boss cat, which hands out its tasks from then on",
@@ -1481,6 +1508,8 @@ PERMISSION_CATEGORY_TEXTS = {
            "managed_delivery_value": "プログラムに結果を渡す {detail}", "managed_delivery_content": "モデルに内容を渡す {detail}",
            "github_pr": "{detail} に GitHub のドラフト PR を作成する",
            "usage_limit": "さらに約 {more} token を使って続けること（使い切ったらもう一度確認します。この用件はすでに {used} token を使い、1 件あたりの使用量の上限に達しました）",
+           "work_time_limit": "さらに約 {more} 時間続けること（その時間が来たらもう一度確認します。この用件はすでに {used} 時間作業し、1 件あたりの時間の上限に達しました）",
+           "work_message_limit": "さらに約 {more} 件のメッセージまで続けること（届いたらもう一度確認します。この用件はすでに {used} 件のメッセージを受け取り、1 件あたりのメッセージ数の上限に達しました）",
            
            
            "staffing_leader": "プロジェクト「{detail}」にボス猫を付けること（以後このプロジェクトの仕事はボス猫が割り振ります）",
@@ -1504,6 +1533,8 @@ PERMISSION_CATEGORY_TEXTS = {
            "managed_delivery_value": "프로그램에 결과 전달 {detail}", "managed_delivery_content": "모델에 내용 전달 {detail}",
            "github_pr": "{detail}에 GitHub 초안 PR 만들기",
            "usage_limit": "약 {more} token을 더 써서 계속하기(다 쓰면 다시 묻습니다. 이 일은 이미 {used} token을 써서 한 건의 사용량 한도에 이르렀습니다)",
+           "work_time_limit": "약 {more}시간 더 계속하기(그 시간이 되면 다시 묻습니다. 이 일은 이미 {used}시간 작업해서 한 건의 시간 한도에 이르렀습니다)",
+           "work_message_limit": "메시지 약 {more}개를 더 받으며 계속하기(다 받으면 다시 묻습니다. 이 일은 이미 메시지 {used}개를 받아서 한 건의 메시지 수 한도에 이르렀습니다)",
            
            
            "staffing_leader": "프로젝트 '{detail}'에 대장 고양이를 두기(이후 이 프로젝트의 일은 대장 고양이가 나눠 줍니다)",
@@ -1529,6 +1560,8 @@ PERMISSION_CATEGORY_TEXTS = {
            "managed_delivery_value": "передать результат программе {detail}", "managed_delivery_content": "передать данные модели {detail}",
            "github_pr": "создать черновик пул-реквеста в GitHub для {detail}",
            "usage_limit": "продолжить, израсходовав ещё около {more} токенов, после чего будет новый запрос (на задачу уже ушло {used} токенов, это предел для одной задачи)",
+           "work_time_limit": "продолжить работу ещё около {more} ч, после чего будет новый запрос (над задачей уже работали {used} ч, это предел для одной задачи)",
+           "work_message_limit": "продолжить ещё примерно на {more} сообщений, после чего будет новый запрос (задаче уже отправлено {used} сообщений, это предел для одной задачи)",
            "mcp_server": "использовать MCP-сервер {detail}", 
            
            "staffing_leader": "назначить проекту «{detail}» кота-вожака, который дальше будет распределять его задачи",
@@ -1555,6 +1588,8 @@ PERMISSION_CATEGORY_TEXTS = {
            "managed_delivery_value": "entregar el resultado al programa {detail}", "managed_delivery_content": "entregar contenido al modelo {detail}",
            "github_pr": "abrir un PR en borrador en GitHub para {detail}",
            "usage_limit": "seguir gastando unos {more} tokens más, tras lo cual volverá a preguntar (ya ha gastado {used} tokens, el límite fijado para una tarea)",
+           "work_time_limit": "seguir trabajando unas {more} horas más, tras lo cual volverá a preguntar (ya lleva {used} horas de trabajo, el límite fijado para una tarea)",
+           "work_message_limit": "seguir con unos {more} mensajes más, tras lo cual volverá a preguntar (ya ha recibido {used} mensajes, el límite fijado para una tarea)",
            "mcp_server": "usar el servidor MCP {detail}", 
            
            "staffing_leader": "dar al proyecto «{detail}» un gato jefe, que repartirá sus tareas a partir de ahora",
@@ -1581,6 +1616,8 @@ PERMISSION_CATEGORY_TEXTS = {
            "managed_delivery_value": "entregar o resultado ao programa {detail}", "managed_delivery_content": "entregar conteúdo ao modelo {detail}",
            "github_pr": "abrir um PR em rascunho no GitHub para {detail}",
            "usage_limit": "continuar gastando cerca de mais {more} tokens, e depois perguntará de novo (já gastou {used} tokens, o limite definido para uma tarefa)",
+           "work_time_limit": "continuar trabalhando cerca de mais {more} horas, e depois perguntará de novo (já trabalhou {used} horas, o limite definido para uma tarefa)",
+           "work_message_limit": "continuar com cerca de mais {more} mensagens, e depois perguntará de novo (já recebeu {used} mensagens, o limite definido para uma tarefa)",
            "mcp_server": "usar o servidor MCP {detail}", 
            
            "staffing_leader": "dar ao projeto «{detail}» um gato chefe, que passa a distribuir as tarefas dele",
@@ -1883,6 +1920,18 @@ TASK_AGENT_USAGE_WIND_UP = (
     "what is not done, and what would be needed to finish. Do it with report, using the status "
     "`blocked`, or `ready` if the commission is in fact complete. You have {requests} model requests "
     "left for this; after that the commission is closed as it stands."
+)
+
+# What a task agent in a runtime that does not report its tokens is told when
+# the user did not allow its commission more work (``nekopower/acp/limits.py``):
+# the message of the one turn it has left. Nothing to fill in.
+TASK_AGENT_WORK_WIND_UP = (
+    "[From the host] The work on this commission has taken as long, or as many messages, as one commission "
+    "may, and the user did not allow more. Stop working on it now. Do not start anything new and do not call "
+    "tools to make further progress. Hand over what you have: say what is done and where it is (files, "
+    "results), what is not done, and what would be needed to finish. Do it with the report tool, using the "
+    "status `blocked`, or `ready` if the commission is in fact complete. This is your last turn for it; after "
+    "it the commission is closed as it stands."
 )
 
 # Asked of the small model when a later commission of a project could be

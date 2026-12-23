@@ -1100,3 +1100,32 @@ def test_lifekit_router_entries_list_the_same_from_handlers_as_from_preview(isol
     assert set(by_id) == {entry["id"] for entry in listed}
     for preview_entry in listed:
         assert by_id[preview_entry["id"]] == preview_entry
+
+
+# ---------------------------------------------------------------------------
+# Merged from test_plugin_query_entries_merge.py
+# ---------------------------------------------------------------------------
+
+from plugin.server.application.plugins.query_service import _append_entries_from_preview
+
+
+def test_append_entries_from_preview_merges_with_existing_entries() -> None:
+    entries = [
+        {"id": "dynamic_tool", "name": "Dynamic Tool"},
+    ]
+    seen = {("plugin_entry", "dynamic_tool")}
+
+    _append_entries_from_preview(
+        plugin_id="mcp_adapter",
+        plugin_meta={
+            "entries_preview": [
+                {"id": "list_servers", "name": "List Servers"},
+                {"id": "dynamic_tool", "name": "Dynamic Tool Preview"},
+            ]
+        },
+        entries=entries,
+        seen=seen,
+    )
+
+    ids = [item["id"] for item in entries]
+    assert ids == ["dynamic_tool", "list_servers"]
