@@ -267,6 +267,20 @@ def test_korean_proactive_chat_instructions_use_the_popup_label():
     ("ko", "자동으로 내 화면을 보게 하고 싶지 않아서요", "프라이버시 모드의 효과"),
     ("ko", "자동으로 내 화면을 보게 하고 싶지 않을 때는?", "프라이버시 모드의 효과"),
     ("ko", "자동으로 내 화면을 보게 하고 싶지 않다면", "프라이버시 모드의 효과"),
+    ("zh-CN", "我要不要再打开主动搭话", "开启主动搭话"),
+    ("zh-CN", "怎么分别打开主动搭话和看屏幕", "开启主动搭话"),
+    ("zh-CN", "要不要打开主动搭话", "开启主动搭话"),
+    ("zh-CN", "要不要开启主动搭话", "开启主动搭话"),
+    ("zh-CN", "要不要再开启主动搭话", "开启主动搭话"),
+    ("zh-CN", "分别开启主动搭话", "开启主动搭话"),
+    ("zh-CN", "我要不要关闭主动搭话", "让猫娘暂停主动打扰"),
+    ("zh-CN", "我特别不想打开主动搭话", "让猫娘暂停主动打扰"),
+    ("zh-CN", "要不要关掉主动搭话", "让猫娘暂停主动打扰"),
+    ("zh-CN", "要不要暂停主动搭话", "让猫娘暂停主动打扰"),
+    ("zh-CN", "分别关闭主动搭话", "让猫娘暂停主动打扰"),
+    ("zh-CN", "分别关掉主动搭话", "让猫娘暂停主动打扰"),
+    ("zh-CN", "特别不想开启主动搭话", "让猫娘暂停主动打扰"),
+    ("zh-CN", "让她别主动搭话怎么关", "让猫娘暂停主动打扰"),
     ("zh-CN", "不要关闭主动搭话", None),
     ("zh-CN", "我不想关闭主动搭话", None),
     ("zh-CN", "别关闭主动搭话", None),
@@ -278,6 +292,20 @@ def test_korean_proactive_chat_instructions_use_the_popup_label():
     ("zh-CN", "我没想让她主动看屏幕", None),
     ("zh-CN", "我没有想让她主动看屏幕", None),
     ("zh-CN", "我想让她主动看屏幕", "允许猫娘主动看屏幕"),
+    ("zh-TW", "我要不要再打開主動搭話", "開啟主動搭話"),
+    ("zh-TW", "怎麼分別打開主動搭話和看螢幕", "開啟主動搭話"),
+    ("zh-TW", "要不要打開主動搭話", "開啟主動搭話"),
+    ("zh-TW", "要不要開啟主動搭話", "開啟主動搭話"),
+    ("zh-TW", "要不要再開啟主動搭話", "開啟主動搭話"),
+    ("zh-TW", "分別開啟主動搭話", "開啟主動搭話"),
+    ("zh-TW", "我要不要關閉主動搭話", "讓貓娘暫停主動打擾"),
+    ("zh-TW", "我特別不想打開主動搭話", "讓貓娘暫停主動打擾"),
+    ("zh-TW", "要不要關掉主動搭話", "讓貓娘暫停主動打擾"),
+    ("zh-TW", "要不要暫停主動搭話", "讓貓娘暫停主動打擾"),
+    ("zh-TW", "分別關閉主動搭話", "讓貓娘暫停主動打擾"),
+    ("zh-TW", "分別關掉主動搭話", "讓貓娘暫停主動打擾"),
+    ("zh-TW", "特別不想開啟主動搭話", "讓貓娘暫停主動打擾"),
+    ("zh-TW", "讓她別主動搭話怎麼關", "讓貓娘暫停主動打擾"),
     ("zh-TW", "不要關閉主動搭話", None),
     ("zh-TW", "我不想關閉主動搭話", None),
     ("zh-TW", "別打開主動搭話", "讓貓娘暫停主動打擾"),
@@ -438,7 +466,8 @@ async def test_guide_survives_a_registry_rewrite_by_an_older_version(tmp_path, c
         if choice == "removed":
             await service.remove_pack(PACK_ID)
         elif choice == "replaced":
-            await _import(service, _pack(PACK_ID))
+            job = await _import(service, _pack(PACK_ID), timeout=30)
+            assert job["state"] == "active", job
         else:
             await service.set_entry_disabled(PACK_ID, "开启主动搭话", True)
     finally:
@@ -467,7 +496,8 @@ async def test_user_replacement_after_default_install_survives_restart(tmp_path)
     try:
         await service.start()
         installed_digest = load_registry(tmp_path).project_guide_sha256
-        await _import(service, _pack(PACK_ID))
+        job = await _import(service, _pack(PACK_ID), timeout=30)
+        assert job["state"] == "active", job
         replacement = load_registry(tmp_path).packs[PACK_ID]
         assert replacement.pack_sha256 != installed_digest
     finally:
