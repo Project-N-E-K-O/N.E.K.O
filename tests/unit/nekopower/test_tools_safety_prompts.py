@@ -1845,6 +1845,12 @@ def test_a_script_handed_to_a_shell_is_looked_at_as_the_command_it_is() -> None:
         "powershell.exe -Command 'Remove-Item -Recurse -Force ~'",
         r'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -c "Remove-Item -Recurse -Force ~"',
         "pwsh -EncodedCommand " + base64.b64encode("Remove-Item -Recurse -Force ~".encode("utf-16-le")).decode(),
+        # Where nothing but the operator sets the shell off from what comes before it.
+        "cd /tmp&&bash -c 'rm -rf /'",
+        "cd /tmp;bash -c 'rm -rf /'",
+        "ls|bash -c 'rm -rf ~'",
+        # Shells within shells, deeper than a few.
+        "sh -c " + shlex.quote("sh -c " + shlex.quote("sh -c " + shlex.quote("sh -c " + shlex.quote("rm -rf ~")))),
     ):
         assert is_destructive_command(wrapped) is not None, wrapped
     # And what is harmless stays so.
@@ -1890,3 +1896,21 @@ def test_a_command_is_as_risky_handed_to_a_shell_as_run_as_it_is(inside: str, ri
         for command in (inside, shlex.join(["bash", "-lc", inside]), "pwsh -Command " + inside)
     ]
     assert ruled == [risky] * 3, (inside, ruled)
+
+
+def test_a_line_of_shells_within_shells_is_gone_through_once(monkeypatch) -> None:
+    from nekopower.runtime import permissions
+
+    looked_at: list[str] = []
+    segments = permissions._destructive_segment_reason
+
+    def counted(command: str, **kwargs: object) -> str | None:
+        looked_at.append(command)
+        # (Fails at once where it would go on for minutes.)
+        assert len(looked_at) <= permissions._WRAPPED_DEPTH + 1, "looked into again and again"
+        return segments(command, **kwargs)
+
+    monkeypatch.setattr(permissions, "_destructive_segment_reason", counted)
+    # Each tail of it is a shell handed the rest: looked into once each, not once for every tail at each depth.
+    assert is_destructive_command("printf %s " + "pwsh -c " * 160 + "echo ok") is None
+    assert len(looked_at) <= permissions._WRAPPED_DEPTH + 1

@@ -544,8 +544,9 @@ _POSIX_SHELLS: frozenset[str] = frozenset({"sh", "bash", "zsh", "dash", "ksh", "
 _POWERSHELLS: frozenset[str] = frozenset({"pwsh", "powershell"})
 _PWSH_SCRIPT_FLAGS: frozenset[str] = frozenset({"-command", "-c"})
 _PWSH_ENCODED_FLAGS: frozenset[str] = frozenset({"-encodedcommand", "-ec", "-e"})
-# How many shells inside one another a script is looked for in.
-_WRAPPED_DEPTH = 3
+# How many shells inside one another a script is looked for in. Each script is shorter than the
+# line it is in, and each is gone through once (``_wrapped_scripts``): the depth only bounds the work.
+_WRAPPED_DEPTH = 8
 
 
 def _program_name(token: str) -> str:
@@ -564,45 +565,65 @@ def _decoded_pwsh(encoded: str) -> str | None:
         return None
 
 
+def _command_words(command: str, *, posix: bool) -> list[str]:
+    """Split a command line into words, ``&&``, ``;``, ``|`` and the like apart even where no space sets them off."""
+    lexer = shlex.shlex(command, posix=posix, punctuation_chars=True)
+    lexer.whitespace_split = True
+    return list(lexer)
+
+
 def _wrapped_scripts(command: str) -> list[tuple[str, str]]:
-    """Return the scripts a command hands a shell it starts, each with that shell's dialect.
+    """Return the scripts a command hands a shell it starts, each with that shell's dialect, each once.
 
     ``sh``/``bash``/``zsh``... given a flag with ``c`` in it (``-c``,
     ``-lc``) run the next word; ``pwsh``/``powershell`` given
     ``-Command``/``-c`` run the rest of the line, given
     ``-EncodedCommand`` the next word decoded. The shell may be named by its
-    path, and come anywhere in the line (after ``cd x &&``, ``sudo``...).
+    path, and come anywhere in the line (after ``cd x&&``, ``sudo``...).
     The line is read both ways it splits, quoted as POSIX and as Windows.
+
+    A script taken is not looked into here again: what shells it starts in
+    turn are found when it is looked at itself (``is_destructive_command``),
+    so a line of shells within shells is gone through once, not once for
+    each of its tails.
     """
     found: list[tuple[str, str]] = []
     for posix in (True, False):
         try:
-            tokens = shlex.split(command, posix=posix)
+            tokens = _command_words(command, posix=posix)
         except ValueError:
             continue
-        for index, token in enumerate(tokens):
-            name = _program_name(token)
-            rest = tokens[index + 1 :]
+        index = 0
+        while index < len(tokens):
+            name = _program_name(tokens[index])
+            index += 1
             if name in _POSIX_SHELLS:
-                for at, arg in enumerate(rest):
-                    flag = _strip_outer_quotes(arg)
+                at = index
+                while at < len(tokens):
+                    flag = _strip_outer_quotes(tokens[at])
                     if not flag.startswith("-") or flag.startswith("--"):
                         break
-                    if "c" in flag[1:] and at + 1 < len(rest):
-                        found.append((_strip_outer_quotes(rest[at + 1]), "bash"))
+                    if "c" in flag[1:] and at + 1 < len(tokens):
+                        found.append((_strip_outer_quotes(tokens[at + 1]), "bash"))
+                        # Its script is the next word: the line goes on after it.
+                        index = at + 2
                         break
+                    at += 1
             elif name in _POWERSHELLS:
-                for at, arg in enumerate(rest):
-                    flag = _strip_outer_quotes(arg).lower()
-                    if flag in _PWSH_SCRIPT_FLAGS and at + 1 < len(rest):
-                        found.append((_strip_outer_quotes(" ".join(rest[at + 1 :])), "pwsh"))
+                for at in range(index, len(tokens)):
+                    flag = _strip_outer_quotes(tokens[at]).lower()
+                    if flag in _PWSH_SCRIPT_FLAGS and at + 1 < len(tokens):
+                        found.append((_strip_outer_quotes(" ".join(tokens[at + 1 :])), "pwsh"))
+                        # Its script is the rest of the line.
+                        index = len(tokens)
                         break
-                    if flag in _PWSH_ENCODED_FLAGS and at + 1 < len(rest):
-                        decoded = _decoded_pwsh(rest[at + 1])
+                    if flag in _PWSH_ENCODED_FLAGS and at + 1 < len(tokens):
+                        decoded = _decoded_pwsh(tokens[at + 1])
                         if decoded:
                             found.append((decoded, "pwsh"))
+                        index = at + 2
                         break
-    return found
+    return list(dict.fromkeys(found))
 
 
 def is_destructive_command(command: str, *, shell: str | None = None, _depth: int = 0) -> str | None:

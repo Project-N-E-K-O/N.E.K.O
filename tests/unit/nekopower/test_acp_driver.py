@@ -1524,3 +1524,33 @@ async def test_allowed_more_after_handing_over_once_it_is_at_work_again(tmp_path
     assert ended["reason"] == "completed"
     assert driver.record("session/prompt")[-1]["text"].startswith("[From the host] The result of your earlier call of note_lesson")
     assert driver.events.of("notice") == []
+
+
+async def test_a_standing_the_host_fails_to_give_after_a_stop_gives_no_old_count_either(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 60)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    asked = 0
+    held, answer = asyncio.Event(), asyncio.Event()
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        nonlocal asked
+        asked += 1
+        if asked == 2:
+            # The second commission's opening: the asking fails, once it was stopped.
+            held.set()
+            await answer.wait()
+            raise RuntimeError("the ledger is locked")
+        return {"allow": True} if asked == 1 else {"stop": True}
+
+    driver = agent(HostCallbacks(budget=budget))
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", "one", opening=True)
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", "two", opening=True)
+    await asyncio.wait_for(held.wait(), 10)
+    await driver.runtime.abort("s1")
+    answer.set()
+    assert (await driver.events.wait_ended("s1", 10, start=position))["reason"] == "aborted"
+    # What comes next is not let in on the count of the commission before: the host is asked again.
+    assert (await driver.run("s1", "three"))["reason"] == "aborted"
+    assert asked == 3 and [row["text"] for row in driver.record("session/prompt")] == ["one"]

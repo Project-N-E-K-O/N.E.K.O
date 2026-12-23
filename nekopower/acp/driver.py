@@ -1357,9 +1357,12 @@ class AcpRuntime:
             reply = await self._host.call(session.id, "budget", {"work": {"standing": True}})
         except Exception as exc:  # noqa: BLE001 - not known to be allowed: not sent
             logger.warning("asking about a %s commission's standing failed; it is not sent", self._name, exc_info=True)
-            if self._past(session) or session.aborting or session.closing is not None:
+            if self._past(session):
                 return False
+            # Not known to be allowed, whatever comes of the run: the next send asks again.
             self._let_count_go(session)
+            if session.aborting or session.closing is not None:
+                return False
             # A fault, and told as one: not a stop the user or the host made.
             raise _HostUnsure(f"the host could not say whether the commission may be worked on: {exc}") from exc
         if self._past(session):
