@@ -297,6 +297,11 @@ def _prune_old_snapshots_sync(
     limit = {"manual": max_keep, "auto": auto_max_keep, "sync": MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP}[bucket]
     if limit <= 0:
         return
+    if bucket == "sync":
+        needed = _snapshots_needed_by_journaled_restores(root.parent)
+        if needed is None:
+            return  # Unknown, so nothing is rolled out this time.
+        protected |= needed
     entries: list[tuple[str, Path]] = []
     for child, meta in _read_metas(root):
         if meta and child.name != newest and _snapshot_bucket(meta.get("reason")) == bucket:
@@ -370,7 +375,7 @@ def list_snapshots(
     return out
 
 
-def _recent_snapshot_meta(root: Path, reason: str, now: datetime, within_seconds: int) -> dict | None:
+def _recent_snapshot_meta(root: Path, reason: str, now: datetime, within_seconds: float) -> dict | None:
     """Newest snapshot of ``reason`` created less than ``within_seconds`` ago."""
     best: tuple[datetime, dict] | None = None
     for child, meta in _read_metas(root):
@@ -456,13 +461,13 @@ def create_snapshot_sync(
 
     A ``pre_merge`` request within ``PRE_MERGE_REUSE_SECONDS`` of the previous
     one returns that snapshot instead of taking a new one. A
-    ``pre_sync_delete`` request reuses the last snapshot of the past
-    ``SYNC_DELETE_REUSE_SECONDS`` when every live managed file still matches
-    it (ignoring vectors), so retries take no new slot. ``defer_rollout``
+    ``pre_sync_delete`` request reuses the last one of its kind when every
+    live managed file still matches it (ignoring vectors), so retries take no
+    new slot. ``defer_rollout``
     keeps one snapshot over the quota until ``finish_sync_delete_rollout``,
     so a write that fails afterwards costs no older backup. With
     ``reuse_if_holds``, the texts a small deletion is about to remove, it also
-    reuses an earlier one from the same period that already holds all of them,
+    reuses one from the last ``SYNC_DELETE_REUSE_SECONDS`` that holds them all,
     so routine deletions do not roll out the backup of a larger loss.
     ``protect`` names snapshot ids pruning must leave alone (the one a restore
     is reading).
@@ -491,7 +496,8 @@ def create_snapshot_sync(
         managed.append(relpath)
 
     if clean_reason == SYNC_DELETE_REASON:
-        recent = _recent_snapshot_meta(root, clean_reason, now, SYNC_DELETE_REUSE_SECONDS)
+        # An identical state needs no second backup, however long a failed write keeps retrying.
+        recent = _recent_snapshot_meta(root, clean_reason, now, float("inf"))
         if recent is not None and _snapshot_matches_live_files(char_dir, recent["snapshot_id"], managed):
             return recent
         holding = _snapshot_holding_texts(char_dir, root, now, reuse_if_holds)
@@ -555,6 +561,25 @@ def _unfinished_restore_snapshot_ids(char_dir: Path, records: Iterable[dict]) ->
         if pre_id not in settled:
             needed.update(item for item in (payload.get("snapshot_id"), pre_id) if isinstance(item, str))
     return needed
+
+
+def _snapshots_needed_by_journaled_restores(char_dir: Path) -> set[str] | None:
+    """Snapshots any unsettled restore in the event journal refers to; None if it is unreadable.
+
+    Reads without the event-log lock, which a sync write already holds here,
+    and covers the whole journal: a later write can move the sentinel past a
+    restore that never finished.
+    """
+    from memory.event_log import _EVENTS_FILENAME, _iter_journal_lines
+
+    path = char_dir / _EVENTS_FILENAME
+    if not path.is_file():
+        return set()
+    try:
+        records = [rec for _lineno, _raw, rec in _iter_journal_lines(str(path)) if rec is not None]
+    except (OSError, UnicodeDecodeError):
+        return None
+    return _unfinished_restore_snapshot_ids(char_dir, records)
 
 
 def _delete_snapshot_sync(character_name: str, snapshot_id: str, *, memory_dir: Path, event_log) -> bool:

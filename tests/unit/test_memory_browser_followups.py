@@ -678,7 +678,38 @@ def test_small_sync_deletions_share_the_backup_that_already_holds_them(tmp_path)
         meta["created_at"] = (datetime.now() - timedelta(hours=25)).isoformat()
         _write_json(meta_path, meta)
     known = {snap["snapshot_id"] for snap in list_snapshots(NAME, memory_dir=tmp_path)}
+    # Unless nothing changed since: a write that keeps failing for days takes no second slot.
+    assert before_deleting(rows[0]["text"])["snapshot_id"] in known
+    _write_json(char_dir / "facts.json", rows[:1])
     assert before_deleting(rows[0]["text"])["snapshot_id"] not in known
+
+
+def test_sync_rollout_keeps_what_an_unfinished_restore_still_needs(tmp_path):
+    import config
+    from memory.analytics.snapshots import create_snapshot_sync, list_snapshots
+    from memory.event_log import EVT_MEMORY_SNAPSHOT_RESTORED
+
+    char_dir = _seed_memory(tmp_path, "likes jazz", "drinks oolong")
+
+    def back_up(text):
+        _write_json(char_dir / "facts.json", [{"id": "f", "entity": "master", "text": text}])
+        return create_snapshot_sync(NAME, reason="pre_sync_delete", memory_dir=tmp_path)["snapshot_id"]
+
+    def kept():
+        return {snap["snapshot_id"] for snap in list_snapshots(NAME, memory_dir=tmp_path)}
+
+    source = back_up("restore source")
+    _event_log(tmp_path).append(NAME, EVT_MEMORY_SNAPSHOT_RESTORED, {
+        "snapshot_id": source, "pre_restore_snapshot_id": "snap_before_restore"})
+    for index in range(config.MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP):
+        back_up(f"state {index}")
+    assert source in kept()
+
+    # Settled restores need nothing any more, so the next rollout may take it.
+    _write_json(char_dir / "browser_snapshots" / "completed_restores.json", ["snap_before_restore"])
+    back_up("after the restore finished")
+    assert source not in kept()
+    assert len(kept()) == config.MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP
 
 
 def test_a_new_backup_survives_its_own_rollout_after_the_clock_is_set_back(tmp_path):

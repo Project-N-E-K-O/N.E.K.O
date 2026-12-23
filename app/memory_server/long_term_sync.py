@@ -622,6 +622,9 @@ def _queue_capture_with_uid(name, uid, *, force=False, verify_uid=False):
                     # Only the user can unblock the inbox, so retrying on a timer is
                     # useless. Applying the inbox queues this capture again.
                     await _hold_capture(resolved_uid, requested)
+                    if name not in _capture_requests:
+                        # The parked request alone keeps the force, tied to its grant.
+                        _capture_intents.pop(resolved_uid, None)
                     delay = 0.2
                     continue
                 async with _views_locked(name):

@@ -4998,6 +4998,36 @@ async def test_an_answer_changed_before_the_files_are_written_wins(owner, monkey
 
 
 @pytest.mark.asyncio
+async def test_a_withdrawn_answer_stays_withdrawn_when_a_newer_version_replaces_the_inbox(owner, monkeypatch):
+    server, incoming = await _blocked_drop(owner)
+    def answer(choice):
+        return owner.adapter.decide_wipe(owner.binding, server.revision, incoming['completedAt'], choice)
+
+    assert answer('apply')
+    log = owner.native.runtime.event_log
+    record, staged = log.record_and_save, []
+
+    def withdraw_then_replace(*args, **kwargs):
+        if not staged:
+            assert answer('keep')
+            waiting = json.loads(owner.adapter.incoming_path(UID).read_text(encoding='utf-8'))
+            epoch = owner.runtime.writer.epoch()
+            staged.append(owner.adapter.stage_remote(
+                owner.binding, {**waiting['head'], 'revision': server.revision + 1}, epoch,
+                owner.adapter.base_revision(owner.binding, epoch), waiting['sessionFingerprint']))
+        return record(*args, **kwargs)
+
+    monkeypatch.setattr(log, 'record_and_save', withdraw_then_replace)
+    assert await owner.native.consume(UID) is False
+    assert staged == [True]
+    assert len(read_views(owner.directory)['facts']) == 10
+    # The newer version asks again.
+    assert await owner.native.consume(UID) is False
+    assert owner.adapter.wipe_prompt(owner.binding)['choice'] is None
+    assert len(read_views(owner.directory)['facts']) == 10
+
+
+@pytest.mark.asyncio
 async def test_a_failed_deletion_costs_no_older_sync_backup(owner, monkeypatch):
     from config import MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP
     from memory.analytics.snapshots import create_snapshot_sync, list_snapshots
@@ -5088,6 +5118,8 @@ async def test_a_capture_waits_for_the_answer_without_a_retry_timer_and_then_run
     assert 'Neko' not in native._capture_tasks and 'Neko' not in native._capture_requests
     grant = (owner.binding['binding_id'], owner.binding['generation'])
     assert native._held_captures == {UID: (grant, True)}
+    # The force lives only there, or a capture under a later grant would inherit it.
+    assert UID not in native._capture_intents
 
     monkeypatch.setattr(owner.adapter, 'flush', native.consume)
     prompt = (await owner.runtime.status())['bindings'][0]['longTermWipe']

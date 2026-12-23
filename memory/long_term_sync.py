@@ -2933,13 +2933,19 @@ class DesktopLongTermAdapter:
                 'choice': wipe_decision(waiting)}
 
     def wipe_answer_changed(self, payload, choice):
-        """Whether the inbox still holds this version but with another answer. Call under the writer lock."""
+        """Whether ``choice`` is no longer the user's answer. Call under the writer lock.
+
+        An answer counts only while the inbox still carries it: once a newer
+        version replaced the inbox, nobody can tell whether the user had
+        changed their mind before that.
+        """
         try:
             waiting = self._read_incoming(payload['binding']['character_uid'])
         except OSError as error:
             raise ValueError('long_term_memory_save_failed') from error
-        return bool(waiting and waiting.get('binding') == payload['binding'] and waiting.get('head') == payload['head']
-                    and wipe_decision(waiting) != choice)
+        if waiting and waiting.get('binding') == payload['binding'] and waiting.get('head') == payload['head']:
+            return wipe_decision(waiting) != choice
+        return choice is not None
 
     def decide_wipe(self, binding, revision, completed_at, choice):
         """Store the user's answer inside the exact inbox it is about, so a replay after a crash reads it too.
