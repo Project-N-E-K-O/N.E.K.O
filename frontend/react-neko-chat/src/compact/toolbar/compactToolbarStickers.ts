@@ -95,8 +95,13 @@ export function clampStickerLabelDraft(raw: string, maxChars = STICKER_LABEL_MAX
   return Array.from(String(raw || '').replace(/[\r\n\t]+/g, ' ')).slice(0, maxChars).join('');
 }
 
+// Match the server's control-character cleanup before deciding which fields need vision.
+export function trimStickerText(raw: string): string {
+  return String(raw || '').replace(/\p{Cc}+/gu, ' ').trim();
+}
+
 export function clampStickerLabel(raw: string, maxChars = STICKER_LABEL_MAX_CHARS): string {
-  return Array.from(String(raw || '').replace(/[\r\n\t]+/g, ' ').trim()).slice(0, maxChars).join('');
+  return Array.from(trimStickerText(raw)).slice(0, maxChars).join('');
 }
 
 export function clampStickerDescription(raw: string, maxChars = STICKER_DESCRIPTION_MAX_CHARS): string {
@@ -267,7 +272,7 @@ export async function uploadUserSticker(
   const name = options.filename || (file instanceof File && file.name ? file.name : 'sticker.png');
   form.append('file', file, name);
   const cleanLabel = options.label ? clampStickerLabel(options.label) : '';
-  const cleanDesc = options.description ? options.description.trim() : '';
+  const cleanDesc = options.description ? trimStickerText(options.description) : '';
   if (cleanLabel) form.append('label', cleanLabel);
   if (cleanDesc) form.append('description', cleanDesc);
   form.append('auto_describe', options.autoDescribe === false ? 'false' : 'true');
@@ -296,7 +301,7 @@ export async function updateUserSticker(
 ): Promise<UserStickerItem> {
   const body: Record<string, string> = {};
   if (typeof patch.label === 'string') body.label = clampStickerLabel(patch.label);
-  if (typeof patch.description === 'string') body.description = patch.description.trim();
+  if (typeof patch.description === 'string') body.description = trimStickerText(patch.description);
   const response = await toolbarMutationFetch(`/api/stickers/${encodeURIComponent(stickerId)}`, {
     method: 'PATCH',
     credentials: 'same-origin',
@@ -337,6 +342,8 @@ export async function updateUserStickerPreferences(patch: {
   if (Array.isArray(patch.hiddenBuiltins)) body.hiddenBuiltins = patch.hiddenBuiltins;
   const response = await toolbarMutationFetch('/api/stickers/order', {
     method: 'PUT',
+    // A full list can go stale while another window updates its preferences.
+    onCsrfFailure: 'refresh-only',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),

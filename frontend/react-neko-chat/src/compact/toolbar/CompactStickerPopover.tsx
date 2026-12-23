@@ -19,6 +19,7 @@ import {
   clampStickerLabelDraft,
   formatStickerErrorMessage,
   resolveStickerDisplayLabel,
+  trimStickerText,
   type UserStickerItem,
   type UserStickerLimits,
 } from './compactToolbarStickers';
@@ -262,7 +263,10 @@ export function CompactStickerPopoverContent({
     if (!selectedFile || mutating) return;
     setAddError(null);
     const trimmedLabel = clampStickerLabel(draftLabel, limits.maxLabelChars || STICKER_LABEL_MAX_CHARS);
-    const trimmedDesc = clampStickerDescription(draftDescription.trim(), limits.maxDescriptionChars || STICKER_DESCRIPTION_MAX_CHARS);
+    const trimmedDesc = clampStickerDescription(
+      trimStickerText(draftDescription),
+      limits.maxDescriptionChars || STICKER_DESCRIPTION_MAX_CHARS,
+    );
     try {
       const result = await onUploadSticker(selectedFile, {
         filename: selectedFile.name,
@@ -327,7 +331,7 @@ export function CompactStickerPopoverContent({
     setEditError(null);
     setManageError(null);
     const cleanDesc = clampStickerDescription(
-      editDescription.trim(),
+      trimStickerText(editDescription),
       limits.maxDescriptionChars || STICKER_DESCRIPTION_MAX_CHARS,
     );
     try {

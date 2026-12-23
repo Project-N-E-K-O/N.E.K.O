@@ -42,12 +42,16 @@ async function resolveMutationCsrfHeaders(forceRefresh: boolean): Promise<Record
 // A CSRF rejection happens before the mutation. Only replay bodies that fetch can encode again.
 type ToolbarMutationInit = {
   method: 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  onCsrfFailure?: 'retry' | 'refresh-only';
   credentials?: RequestCredentials;
   headers?: Record<string, string>;
   body?: string | FormData;
 };
 
-export async function toolbarMutationFetch(url: string, init: ToolbarMutationInit): Promise<Response> {
+export async function toolbarMutationFetch(
+  url: string,
+  { onCsrfFailure = 'retry', ...init }: ToolbarMutationInit,
+): Promise<Response> {
   const send = async (forceRefresh: boolean) => {
     const csrfHeaders = await resolveMutationCsrfHeaders(forceRefresh);
     return fetch(url, { ...init, headers: { ...init.headers, ...csrfHeaders } });
@@ -58,6 +62,10 @@ export async function toolbarMutationFetch(url: string, init: ToolbarMutationIni
     const body = await response.clone().json() as Record<string, unknown>;
     if (!body || body.error_code !== 'csrf_validation_failed') return response;
   } catch {
+    return response;
+  }
+  if (onCsrfFailure === 'refresh-only') {
+    await resolveMutationCsrfHeaders(true);
     return response;
   }
   return send(true);

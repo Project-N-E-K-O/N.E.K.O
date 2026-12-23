@@ -222,6 +222,24 @@ describe('sticker requests', () => {
     expect(fetchMock.mock.calls[0][1]?.headers).toBeUndefined();
   });
 
+  it.each([{ order: ['cat', 'fish'] }, { hiddenBuiltins: ['cat'] }])(
+    'refreshes the token without replaying a rejected preference snapshot %o',
+    async patch => {
+      const refreshToken = vi.fn();
+      window.nekoLocalMutationSecurity = {
+        getMutationHeaders: () => ({ 'X-CSRF-Token': 'old' }),
+        refreshToken,
+      };
+      const fetchMock = vi.fn(async () => Response.json({ error_code: 'csrf_validation_failed' }, { status: 403 }));
+      vi.stubGlobal('fetch', fetchMock);
+      await expect(updateUserStickerPreferences(patch)).rejects.toMatchObject({
+        code: 'csrf_validation_failed', status: 403,
+      });
+      expect(refreshToken).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it.each([
     ['csrf_validation_failed', 2],
     ['local_access_required', 1],
@@ -487,6 +505,9 @@ describe('CompactStickerPopoverContent views', () => {
     ['failed', '', 'warn', 'Sticker saved'],
     ['unsupported', '', 'warn', 'Sticker saved'],
     ['unavailable', '  ', 'warn', 'Sticker saved'],
+    ['failed', '\u001c\u001d\u001e\u001f\u0085', 'warn', 'Sticker saved'],
+    ['unavailable', '\u0085', 'warn', 'Sticker saved'],
+    ['failed', '\u200b', 'ok', 'Added'],
     ['unavailable', 'My meaning', 'ok', 'Added'],
     ['unsupported', 'My meaning', 'ok', 'Added'],
     ['failed', 'My meaning', 'ok', 'Added'],
@@ -507,9 +528,10 @@ describe('CompactStickerPopoverContent views', () => {
       await waitFor(() => expect(props.onShowNotice).toHaveBeenCalledWith(
         tone, expect.stringContaining(text), SAMPLE_ITEMS[1].id,
       ));
-      if (description.trim()) expect(props.onShowNotice.mock.calls[0][1]).not.toContain('auto-captioned');
+      const expectedDescription = tone === 'warn' ? undefined : description.trim() || undefined;
+      if (expectedDescription) expect(props.onShowNotice.mock.calls[0][1]).not.toContain('auto-captioned');
       expect(props.onUploadSticker).toHaveBeenCalledWith(file, expect.objectContaining({
-        autoDescribe: true, description: description.trim() || undefined,
+        autoDescribe: true, description: expectedDescription,
       }));
       expect(props.onChangeView).toHaveBeenCalledWith('grid');
     } finally {

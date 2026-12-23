@@ -752,13 +752,15 @@ def sticker_client(tmp_path, monkeypatch):
         yield client
 
 
-@pytest.mark.parametrize(("form", "content", "status"), [
-    ({"label": "好耶"}, '{"description":"小猫在欢呼"}', "ok"),
-    ({"description": "小猫在欢呼"}, '{"label":"好耶","description":""}', "ok"),
-    ({"label": "好耶"}, '{"label":"其他"}', "failed"),
-    ({"description": "小猫在欢呼"}, '{"description":"其他"}', "failed"),
+@pytest.mark.parametrize(("form", "content", "status", "label", "description"), [
+    ({"label": "好耶"}, '{"description":"小猫在欢呼"}', "ok", "好耶", "小猫在欢呼"),
+    ({"description": "小猫在欢呼"}, '{"label":"好耶","description":""}', "ok", "好耶", "小猫在欢呼"),
+    ({"label": "好耶"}, '{"label":"其他"}', "failed", "好耶", "其他"),
+    ({"description": "小猫在欢呼"}, '{"description":"其他"}', "failed", "cat", "小猫在欢呼"),
 ])
-def test_sticker_upload_only_requires_missing_fields_from_vision(sticker_client, monkeypatch, form, content, status):
+def test_sticker_upload_only_requires_missing_fields_from_vision(
+    sticker_client, monkeypatch, form, content, status, label, description,
+):
     choice = ImageModelChoice(conversation={"model": "vision", "api_key": "k"}, legacy=None)
     monkeypatch.setattr("utils.sticker_vision.resolve_image_model", lambda _cm: choice)
     monkeypatch.setattr(
@@ -773,9 +775,8 @@ def test_sticker_upload_only_requires_missing_fields_from_vision(sticker_client,
     assert response.status_code == 201
     body = response.json()
     assert body["visionStatus"] == body["item"]["visionStatus"] == status
-    expected = {"label": "好耶", "description": "小猫在欢呼"} if status == "ok" else form
-    for field, value in expected.items():
-        assert body["item"][field] == value
+    assert body["item"]["label"] == label
+    assert body["item"]["description"] == description
 
 
 def test_sticker_router_end_to_end(sticker_client, monkeypatch):
