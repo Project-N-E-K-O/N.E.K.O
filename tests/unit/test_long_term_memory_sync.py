@@ -5062,6 +5062,16 @@ async def test_a_failed_deletion_costs_no_older_sync_backup(owner, monkeypatch):
     assert kept() == after_failure - {older[0]}
 
 
+def test_removal_summary_reads_the_active_copy_of_a_fact_left_in_both_files():
+    from memory.long_term_sync import summarize_sync_removals
+
+    empty = {'persona': {}, 'facts': [], 'archive': [], 'reflections': []}
+    held = {**empty, 'facts': [native_fact('f1', 'Edited wording')],
+            'archive': [native_fact('f1', 'Older wording'), native_fact('f2', 'Only archived')]}
+    assert summarize_sync_removals(held, empty)['lost_entries'] == [
+        ('fact', 'master', 'f1', 'Edited wording'), ('fact', 'master', 'f2', 'Only archived')]
+
+
 @pytest.mark.asyncio
 async def test_a_retraction_that_also_rewrites_the_text_is_backed_up(owner):
     """The dormant record keeps only the new wording, so the old one would be gone."""

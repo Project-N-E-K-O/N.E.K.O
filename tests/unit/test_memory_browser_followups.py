@@ -687,6 +687,23 @@ def test_small_sync_deletions_share_the_backup_that_already_holds_them(tmp_path)
     assert before_deleting(rows[0])["snapshot_id"] not in known
 
 
+def test_entries_without_an_id_share_a_backup_too(tmp_path):
+    from memory.analytics.snapshots import create_snapshot_sync
+    from memory.long_term_sync import _entry_id
+
+    char_dir = _seed_memory(tmp_path, "likes jazz", "drinks oolong")
+    rows = [{"entity": "master", "text": f"legacy {index}"} for index in range(3)]
+    _write_json(char_dir / "facts.json", rows)
+    _write_json(char_dir / "persona.json", {"master": {"facts": ["legacy trait"]}})
+    first = create_snapshot_sync(NAME, reason="pre_sync_delete", memory_dir=tmp_path)
+
+    _write_json(char_dir / "facts.json", rows[1:])
+    entries = [("fact", "master", _entry_id("master", rows[1]), "legacy 1"),
+               ("persona", "master", _entry_id("master", {"text": "legacy trait"}), "legacy trait")]
+    again = create_snapshot_sync(NAME, reason="pre_sync_delete", memory_dir=tmp_path, reuse_if_holds=entries)
+    assert again["snapshot_id"] == first["snapshot_id"]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("requested,used", [
     ("manual", "manual"), ("pre_merge", "pre_merge"), ("pre_sync_delete", "manual"),

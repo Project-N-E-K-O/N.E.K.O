@@ -830,7 +830,9 @@ def _private_active_entries(views, *, reflection_aliases=None):
                     continue
                 entries['persona', subject, eid] = text
 
-    for field in ('facts', 'archive'):
+    # An interrupted archive commit can leave one fact in both files; as in the
+    # export, the active copy is read last and wins.
+    for field in ('archive', 'facts'):
         for row in (views.get(field) or ()) if isinstance(views, dict) else ():
             if not isinstance(row, dict) or not private(row):
                 continue

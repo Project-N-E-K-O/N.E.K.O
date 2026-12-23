@@ -413,8 +413,12 @@ def _snapshot_matches_live_files(char_dir: Path, snapshot_id: str, managed: list
 
 
 def _snapshot_entries(staged: dict[str, bytes]) -> set[tuple[str, str, str, str]]:
-    """``(kind, subject, id, text)`` of every entry in the active files of a stored snapshot."""
+    """``(kind, subject, id, text)`` of every entry in the active files of a stored snapshot.
+
+    Rows from before entries had ids are named the way sync names them.
+    """
     from memory.archive_shards import is_fact_archive_relative
+    from memory.long_term_sync import _entry_id
 
     rows: list[tuple[str, Any, Any]] = []
     for relpath, raw in staged.items():
@@ -422,15 +426,16 @@ def _snapshot_entries(staged: dict[str, bytes]) -> set[tuple[str, str, str, str]
             data = json.loads(raw.decode("utf-8"))
             for subject, section in (data.items() if isinstance(data, dict) else ()):
                 facts = section.get("facts") if isinstance(section, dict) else None
-                rows += [("persona", subject, row) for row in (facts if isinstance(facts, list) else ())]
+                rows += [("persona", subject, row if isinstance(row, dict) else {"text": str(row)})
+                         for row in (facts if isinstance(facts, list) else ())]
         elif relpath in ("reflections.json", "facts.json", "facts_archive.json") or is_fact_archive_relative(relpath):
             data = json.loads(raw.decode("utf-8"))
             kind = "reflection" if relpath == "reflections.json" else "fact"
             rows += [(kind, row.get("entity"), row) for row in (data if isinstance(data, list) else ())
                      if isinstance(row, dict)]
     return {
-        (kind, subject, row["id"], row["text"]) for kind, subject, row in rows
-        if isinstance(row, dict) and all(isinstance(value, str) for value in (subject, row.get("id"), row.get("text")))
+        (kind, subject, _entry_id(subject, row), row["text"]) for kind, subject, row in rows
+        if isinstance(subject, str) and isinstance(row.get("text"), str) and isinstance(row.get("id") or "", str)
     }
 
 
