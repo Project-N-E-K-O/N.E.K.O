@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from utils.file_utils import remove_directory_tree
+from utils.file_utils import remove_directory_tree, rename_with_busy_retry
 from utils.logger_config import get_module_logger
 from utils.recent_file import (
     acquire_recent_file_locks,
@@ -823,22 +823,24 @@ symlink_chain_reaches_path = _symlink_chain_reaches_path
 two_step_samefile_rename = _two_step_samefile_rename
 
 
-def _move_memory_entry(source: Path, target: Path) -> None:
+def _move_memory_entry(source: Path, target: Path, remove_directory: Callable[[Path], None] | None = None) -> None:
     # shutil.move falls back to copy + delete on *any* rename error. On
     # Windows a busy SQLite file then stops the delete partway through.
     try:
-        os.rename(source, target)
+        rename_with_busy_retry(source, target)
     except OSError as exc:
         if exc.errno != errno.EXDEV:
             raise
         if source.is_dir() and not source.is_symlink():
             shutil.copytree(source, target, symlinks=True)
-            remove_directory_tree(source)
+            (remove_directory or remove_directory_tree)(source)
         else:
             shutil.move(str(source), str(target))
 
 
-def _move_path(source_path: Path, target_path: Path) -> bool:
+def _move_path(
+    source_path: Path, target_path: Path, *, remove_directory: Callable[[Path], None] | None = None,
+) -> bool:
     if _symlink_chain_reaches_path(source_path, target_path):
         raise FileExistsError(
             f"Refusing to move symlink {source_path} onto its own target {target_path}"
@@ -848,7 +850,7 @@ def _move_path(source_path: Path, target_path: Path) -> bool:
         return False
 
     if source_path.is_dir():
-        return _merge_directories(source_path, target_path)
+        return _merge_directories(source_path, target_path, remove_directory=remove_directory)
 
     if _paths_refer_to_same_directory_entry(source_path, target_path):
         if source_path.name == target_path.name:
@@ -862,11 +864,13 @@ def _move_path(source_path: Path, target_path: Path) -> bool:
             f"{source_path} -> {target_path}"
         )
 
-    _move_memory_entry(source_path, target_path)
+    _move_memory_entry(source_path, target_path, remove_directory)
     return True
 
 
-def _merge_directories(source_dir: Path, target_dir: Path) -> bool:
+def _merge_directories(
+    source_dir: Path, target_dir: Path, *, remove_directory: Callable[[Path], None] | None = None,
+) -> bool:
     if _symlink_chain_reaches_path(source_dir, target_dir):
         raise FileExistsError(
             f"Refusing to move symlink {source_dir} onto its own target {target_dir}"
@@ -882,7 +886,7 @@ def _merge_directories(source_dir: Path, target_dir: Path) -> bool:
 
     if not target_dir.exists():
         target_dir.parent.mkdir(parents=True, exist_ok=True)
-        _move_memory_entry(source_dir, target_dir)
+        _move_memory_entry(source_dir, target_dir, remove_directory)
         return True
 
     # Pre-flight: check for conflicts before moving anything
@@ -895,8 +899,9 @@ def _merge_directories(source_dir: Path, target_dir: Path) -> bool:
             )
 
     changed = False
+    move_options = {"remove_directory": remove_directory} if remove_directory is not None else {}
     for child in sorted(source_dir.iterdir(), key=lambda item: item.name):
-        changed = _move_path(child, target_dir / child.name) or changed
+        changed = _move_path(child, target_dir / child.name, **move_options) or changed
 
     try:
         source_dir.rmdir()
@@ -1054,6 +1059,7 @@ def rename_character_memory_storage(
     *,
     keep_recent_locks: bool = False,
     recent_transaction: dict[str, Any] | None = None,
+    remove_directory: Callable[[Path], None] | None = None,
 ) -> dict[str, Any]:
     runtime_target_dir = get_runtime_character_memory_dir(config_manager, new_name)
     roots = iter_character_memory_roots(config_manager)
@@ -1167,19 +1173,20 @@ def rename_character_memory_storage(
             for path in recent_paths
         }
         changed = False
+        move_options = {"remove_directory": remove_directory} if remove_directory is not None else {}
         for base_dir in roots:
-            changed = _merge_directories(base_dir / old_name, runtime_target_dir) or changed
+            changed = _merge_directories(base_dir / old_name, runtime_target_dir, **move_options) or changed
 
             for legacy_name, target_name in LEGACY_CHARACTER_MEMORY_FILE_MAP.items():
                 source_path = base_dir / legacy_name.format(name=old_name)
                 target_path = runtime_target_dir / target_name
-                changed = _move_path(source_path, target_path) or changed
+                changed = _move_path(source_path, target_path, **move_options) or changed
 
             for legacy_name in LEGACY_CHARACTER_MEMORY_EXTRA_ENTRIES:
                 source_path = base_dir / legacy_name.format(name=old_name)
                 if source_path.exists():
                     target_path = runtime_target_dir / "semantic_memory_legacy"
-                    changed = _move_path(source_path, target_path) or changed
+                    changed = _move_path(source_path, target_path, **move_options) or changed
 
         target_pending = get_recent_pending_unlocked(target_recent)
         if old_name != new_name:

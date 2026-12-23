@@ -742,10 +742,15 @@ def unlink_tolerating_replace(path: str | os.PathLike[str], *, missing_ok: bool 
     _with_busy_retry(lambda: Path(path).unlink(missing_ok=missing_ok))
 
 
-def remove_directory_tree(path: Path) -> None:
+def rename_with_busy_retry(source: Path, target: Path) -> None:
+    """Rename without a copy/delete fallback, retrying brief Windows handle conflicts."""
+    _with_busy_retry(lambda: os.rename(source, target))
+
+
+def remove_directory_tree(path: Path, *, scratch_root: Path | None = None) -> None:
     """Detach a directory before deleting children so a Windows lock leaves it intact."""
-    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".neko_remove_") as scratch:
-        os.rename(path, Path(scratch) / "old")
+    with tempfile.TemporaryDirectory(dir=scratch_root or path.parent, prefix=".neko_remove_") as scratch:
+        rename_with_busy_retry(path, Path(scratch) / "old")
 
 
 # Temporary-creation attempt cap. Names use 32 random bits, token_hex(4)/eight hex characters,

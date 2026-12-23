@@ -66,7 +66,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
-from utils.file_utils import atomic_write_json, remove_directory_tree
+from utils.file_utils import atomic_write_json, remove_directory_tree, rename_with_busy_retry, replace_with_busy_retry
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
@@ -140,17 +140,28 @@ def _relative_under(root: Path, candidate: Path) -> PurePosixPath | None:
     return posix
 
 
-def _remove_path(path: Path) -> None:
+def _remove_path(path: Path, *, scratch_root: Path | None = None) -> None:
     if not os.path.lexists(path):
         return
     if path.is_dir() and not path.is_symlink():
-        remove_directory_tree(path)
+        remove_directory_tree(path, scratch_root=scratch_root)
     else:
         path.unlink()
 
 
+def _put_back(previous: Path, target: Path) -> None:
+    """Return an intact entry after failed publication, including an off-volume rescue copy."""
+    try:
+        rename_with_busy_retry(previous, target)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+        restore_character_path(target, previous)
+    _flush_directory(target.parent)
+
+
 def restore_character_path(
-    target: Path, backup: Path | None, *, set_aside: Callable[[Path], None] | None = None,
+    target: Path, backup: Path | None, *, set_aside: Callable[[Path], Path | None] | None = None,
 ) -> None:
     """Stage a complete snapshot on the destination volume before moving the live entry."""
     if backup is None:
@@ -169,18 +180,20 @@ def restore_character_path(
         # following directory sync or journal update fails.
         _flush_tree(staged)
         if set_aside is not None:
-            set_aside(target)
+            previous = set_aside(target)
         elif os.path.lexists(target):
             # This also removes the old spelling on case-insensitive volumes.
             # Never fall back to a recursive delete if a handle blocks the move.
-            os.rename(target, previous)
+            rename_with_busy_retry(target, previous)
             keep_previous = True
+        else:
+            previous = None
         try:
-            os.rename(staged, target)
+            rename_with_busy_retry(staged, target)
         except BaseException as publish_error:
-            if keep_previous and not os.path.lexists(target):
+            if previous is not None and not os.path.lexists(target):
                 try:
-                    os.rename(previous, target)
+                    _put_back(previous, target)
                 except OSError as restore_error:
                     if not isinstance(publish_error, Exception):
                         raise publish_error from restore_error
@@ -278,6 +291,40 @@ def _raise_walk_error(error: OSError) -> None:
     raise error
 
 
+def _same_snapshot_contents(live: Path, backup: Path) -> bool:
+    """Compare bytes and directory entries without following links or caching file stats."""
+    first, second = live.lstat(), backup.lstat()
+    if stat.S_IFMT(first.st_mode) != stat.S_IFMT(second.st_mode):
+        return False
+    if stat.S_ISLNK(first.st_mode):
+        return os.readlink(live) == os.readlink(backup)
+    if stat.S_ISDIR(first.st_mode):
+        entries = set(os.listdir(live))
+        return entries == set(os.listdir(backup)) and all(
+            _same_snapshot_contents(live / name, backup / name) for name in entries
+        )
+    if not stat.S_ISREG(first.st_mode) or first.st_size != second.st_size:
+        return False
+    with live.open("rb") as left, backup.open("rb") as right:
+        while chunk := left.read(1024 * 1024):
+            if chunk != right.read(len(chunk)):
+                return False
+        return not right.read(1)
+
+
+def _already_restored(record: dict[str, Any]) -> bool:
+    if record.get("restored"):
+        return True
+    target, backup = record["target"], record.get("backup")
+    if backup is None:
+        return False
+    try:
+        # Even identical files need the original spelling for the card list.
+        return target.name in os.listdir(target.parent) and _same_snapshot_contents(target, backup)
+    except OSError:
+        return False
+
+
 def _measure_tree(path: Path) -> dict[str, int] | None:
     """Count what is under ``path`` (``None`` for a symlink or nothing).
 
@@ -339,6 +386,10 @@ def flush_tree(path: Path, *, up_to: Path | None = None) -> None:
 
 def _deferred_note(directory: Path) -> Path:
     return directory.with_name(directory.name + _DEFERRED_NOTE_SUFFIX)
+
+
+def _external_stop_note(directory: Path) -> Path:
+    return directory.with_name(f"{directory.name}.{_INCOMPLETE_NOTE}")
 
 
 def _leave_deferred_note(directory: Path) -> None:
@@ -559,6 +610,7 @@ class CharacterOperationJournal:
             "unsafe_name_rescue": bool(unsafe_name_rescue),
             "tombstone_captured": tombstone_state is not None,
             "tombstone_before": _tombstone_for(tombstone_state, old_name),
+            "tombstone_after": None,
             "records": self._encode_records(records),
             "recovery_attempts": 0,
             "started_at": now,
@@ -600,25 +652,34 @@ class CharacterOperationJournal:
 
     def remove_memory_directory(self, target: Path) -> None:
         """Keep detached memory under this operation's cleanup on any volume."""
-        if self._payload is None or self._payload["operation"] != OPERATION_DELETE:
-            raise RuntimeError("character deletion journal was not begun")
+        if self._payload is None:
+            raise RuntimeError("character operation journal was not begun")
         with tempfile.TemporaryDirectory(dir=self.path, prefix="removed-") as scratch:
             try:
-                os.rename(target, Path(scratch) / "old")
+                rename_with_busy_retry(target, Path(scratch) / "old")
                 return
             except OSError as exc:
                 if exc.errno != errno.EXDEV:
                     raise
-        # Project seed memory may be on another volume. Record the private
-        # directory before moving anything into it. Removals are serial.
+        # A merge can detach a subdirectory. Keep scratch outside the
+        # entire character tree, so a rollback cannot move it again.
+        from utils.character_memory import iter_character_memory_roots
+
+        for root in iter_character_memory_roots(self._config_manager):
+            relative = _relative_under(root, target)
+            if relative is not None:
+                entry = root / relative.parts[0]
+                break
+        else:
+            raise ValueError("memory directory is outside the known storage roots")
         prefix = f".neko_remove_{self.path.name}_"
-        with tempfile.TemporaryDirectory(dir=target.parent, prefix=prefix) as scratch:
+        with tempfile.TemporaryDirectory(dir=root, prefix=prefix) as scratch:
             with self._lock:
                 self._payload["detached"] = {
-                    "target": self._encode_target(target), "scratch": Path(scratch).name,
+                    "target": self._encode_target(entry), "scratch": Path(scratch).name,
                 }
                 _write_journal(self.path, self._payload)
-            os.rename(target, Path(scratch) / "old")
+            rename_with_busy_retry(target, Path(scratch) / "old")
         with self._lock:
             self._payload.pop("detached", None)
 
@@ -666,14 +727,20 @@ class CharacterOperationJournal:
                 self._payload, schema=_ROLLBACK_SCHEMA, step=STEP_ROLLING_BACK,
                 deferred=True, roster_restored=roster_restored,
             )
+            published = []
             try:
+                if not roster_restored and payload["operation"] == OPERATION_DELETE and not payload["tombstone_captured"]:
+                    # Both roster writes can fail before replacement. With
+                    # no tombstone file, remember whether the old entry is
+                    # actually still live before handing control back.
+                    recovery = _Recovery(self._config_manager, self.path, payload)
+                    payload["roster_restored"] = payload["old_name"] in recovery._read_characters()["猫娘"]
                 # Publish which paths are back in use in the first write.
                 # "done" is stronger: the new directory entries are durable.
                 restored = {
                     json.dumps(self._encode_target(record["target"]), sort_keys=True): record["target"]
-                    for record in records if record.get("restored")
+                    for record in records if _already_restored(record)
                 }
-                published = []
                 for item in payload["records"]:
                     target = restored.get(json.dumps(item["target"], sort_keys=True))
                     if target is not None:
@@ -682,6 +749,14 @@ class CharacterOperationJournal:
                 _write_journal(self.path, payload)
                 self._payload = payload
             except Exception:
+                if (
+                    not published and roster_restored and self._payload["step"] == STEP_ROLLING_BACK
+                    and not any(record.get("restored") for record in records)
+                ):
+                    # No live copy was returned to writers. Keep a missing
+                    # original recoverable even if the progress write failed.
+                    _leave_deferred_note(self.path)
+                    return
                 # Without a durable publication map a retry could replace
                 # files already returned to the application. Keep the backup
                 # for manual recovery, just as for an unwritable launch.
@@ -823,7 +898,6 @@ class _Recovery:
             self._require_same_character(names[self.old_name], self.old_name)
         if self.old_name not in names and not rollback_started:
             self._finish_delete(names)
-            self._clean_detached_memory()
             return "completed"
         if self.old_name not in names:
             from utils.config_manager import get_reserved
@@ -834,12 +908,18 @@ class _Recovery:
                 for card in names.values()
             ):
                 raise _Unrecoverable("character was renamed after the failed deletion")
-        if self.deferred and self.payload.get("tombstone_captured"):
+        if self.payload.get("tombstone_captured"):
             current = _tombstone_for(self.config_manager.load_character_tombstones_state(), self.old_name)
-            if current not in (self.payload.get("tombstone_before"), self.payload.get("tombstone_after")):
+            if "tombstone_after" not in self.payload and (not self.deferred or self.old_name in names):
+                # Legacy journals recorded only the previous marker. Pin
+                # the observed one before the first fallible file restore.
+                self.payload["tombstone_after"] = current
+                _write_journal(self.directory, self.payload)
+            elif self.deferred and current not in (
+                self.payload.get("tombstone_before"), self.payload.get("tombstone_after"),
+            ):
                 raise _Unrecoverable("a later deletion owns the current tombstone")
         self._roll_back(None if self.old_name in names else characters)
-        self._clean_detached_memory()
         return "rolled_back"
 
     def _clean_detached_memory(self) -> None:
@@ -948,7 +1028,7 @@ class _Recovery:
         item["done"] = True
         _write_journal(self.directory, self.payload)
 
-    def _set_aside(self, target: Path) -> None:
+    def _set_aside(self, target: Path) -> Path | None:
         """Move what stands at ``target`` out of the way and keep it.
 
         An earlier launch left this journal in place and the application ran
@@ -967,7 +1047,7 @@ class _Recovery:
             candidate = destination.with_name(f"{destination.name}.{number}")
         candidate.parent.mkdir(parents=True, exist_ok=True)
         try:
-            os.replace(target, candidate)
+            replace_with_busy_retry(target, candidate)
         except OSError as exc:
             if exc.errno != errno.EXDEV:
                 raise
@@ -982,12 +1062,18 @@ class _Recovery:
         # Both ends of the move reach the disk before the record is marked
         # done: the kept copy with the new directories leading to it, and the
         # entry it left.
-        _flush_tree(candidate, up_to=self.directory.parent)
-        _flush_directory(target.parent)
+        try:
+            _flush_tree(candidate, up_to=self.directory.parent)
+            _flush_directory(target.parent)
+        except OSError:
+            if not os.path.lexists(target):
+                _put_back(candidate, target)
+            raise
         logger.warning(
             "character operation recovery found %s in place of what it has to restore; kept as %s",
             target, candidate,
         )
+        return candidate
 
     def _roll_back(self, characters_to_restore: dict[str, Any] | None) -> None:
         """Put every recorded target back; ``characters_to_restore`` is characters.json when it needs its entry back."""
@@ -1003,6 +1089,16 @@ class _Recovery:
             records.append((item, self._decode_target(item.get("target")), self._decode_backup(item.get("backup"))))
         # Deepest target first, like the in-process restore.
         records.sort(key=lambda record: len(record[1].parts), reverse=True)
+
+        if self.operation == OPERATION_RENAME and characters_to_restore is not None and self.deferred:
+            # The roster still pointed at the new name when rollback returned.
+            # A path we removed and handed back empty has since been recreated.
+            # Switching the roster now would orphan the new chats or card.
+            if any(
+                item.get("published") and backup is None and os.path.lexists(target)
+                for item, target, backup in records
+            ):
+                raise _Unrecoverable("new data appeared under the renamed character")
 
         # A backup taken before the first destructive step has to be there.
         # When one is missing nothing at all is removed: what the operation
@@ -1057,7 +1153,10 @@ class _Recovery:
                 continue
             try:
                 if not item.get("published"):
-                    restore_character_path(target, None, set_aside=self._set_aside if deferred else None)
+                    if deferred:
+                        self._set_aside(target)
+                    else:
+                        _remove_path(target, scratch_root=self.directory)
                     item["published"] = True
                 flush_restored_parent(target)
                 self._mark_done(item)
@@ -1259,12 +1358,17 @@ def _retire_directory(directory: Path) -> Path:
 
 def _retire_incomplete_rollback(directory: Path) -> None:
     """Stop an outdated marker from replaying over the live application."""
-    if _retire_directory(directory) == directory:
+    if _retire_directory(directory) != directory:
+        return
+    for note in (directory / _INCOMPLETE_NOTE, _external_stop_note(directory)):
         try:
-            (directory / _INCOMPLETE_NOTE).touch()
-            _flush_directory(directory)
+            note.touch()
+            _flush_directory(note.parent)
+            return
         except OSError:
-            _leave_deferred_note(directory)
+            continue
+    logger.error("Cannot mark incomplete rollback in %s or its parent", directory.name)
+    _leave_deferred_note(directory)
 
 
 def _recover_directory(config_manager, directory: Path) -> dict[str, Any]:
@@ -1287,7 +1391,7 @@ def _recover_directory(config_manager, directory: Path) -> dict[str, Any]:
         report["outcome"] = "unreadable"
         return report
     state = payload.get("state")
-    if (directory / _INCOMPLETE_NOTE).is_file():
+    if (directory / _INCOMPLETE_NOTE).is_file() or _external_stop_note(directory).is_file():
         report.update({"outcome": "abandoned", "reason": "rollback progress unknown", "path": str(directory)})
         return report
     if state == STATE_SETTLED:
@@ -1345,7 +1449,8 @@ def _recover_directory(config_manager, directory: Path) -> dict[str, Any]:
         return report
 
     try:
-        outcome = _Recovery(config_manager, directory, payload, deferred=was_deferred).run()
+        recovery = _Recovery(config_manager, directory, payload, deferred=was_deferred)
+        outcome = recovery.run()
     except Exception as exc:  # noqa: BLE001 - recovery must never fail the launch
         # A launch that cannot decide counts like one that failed: a journal
         # must not stay ready to act for weeks while the roster changes under it.
@@ -1374,6 +1479,12 @@ def _recover_directory(config_manager, directory: Path) -> dict[str, Any]:
         })
         return report
 
+    if payload.get("detached"):
+        # Rename and delete share this final step. If a lock still blocks
+        # cleanup the next launch must retry only the detached directory.
+        payload["state"] = STATE_SETTLED
+        _write_journal(directory, payload)
+        recovery._clean_detached_memory()
     _settle_directory(directory)
     logger.warning(
         "interrupted character %s of %r was %s at launch",
@@ -1439,7 +1550,10 @@ def _handover_state(directory: Path) -> str:
         return _UNKNOWN
     except (UnicodeError, ValueError):
         return _CLOSED
-    if isinstance(payload, dict) and payload.get("state") in (STATE_ACTIVE, STATE_ABANDONED):
+    if isinstance(payload, dict) and (
+        payload.get("state") in (STATE_ACTIVE, STATE_ABANDONED)
+        or (payload.get("state") == STATE_SETTLED and payload.get("detached"))
+    ):
         return _PENDING
     return _CLOSED
 
@@ -1636,6 +1750,10 @@ def carry_pending_character_operations(source_root, target_root) -> int:
                 _remove_path(staging)
                 target.mkdir(parents=True, exist_ok=True)
                 shutil.copytree(directory, staging, symlinks=True, ignore=_skip_marker_of(directory))
+                if _external_stop_note(directory).is_file():
+                    # Carry the stop with the copy, even across a crash
+                    # between closing the old journal and publishing it.
+                    (staging / _INCOMPLETE_NOTE).touch()
                 if os.path.lexists(_deferred_note(directory)):
                     # Before the copy can become visible: a journal that could
                     # not record a launch must never be scanned without its note.

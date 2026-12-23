@@ -1962,13 +1962,15 @@ async def _rename_catgirl_transaction(
                     new_name,
                     keep_recent_locks=True,
                     recent_transaction=recent_transaction,
+                    remove_directory=journal.remove_memory_directory,
                 )
             else:
                 # A sync rename retains the existing rollback transaction but
                 # fences each durable mutation by its captured login/consent.
                 memory_rename_result, rename_cancelled = await _await_coroutine_to_completion(
                     sync_commit(rename_character_memory_storage, _config_manager, old_name, new_name,
-                                keep_recent_locks=True, recent_transaction=recent_transaction)
+                                keep_recent_locks=True, recent_transaction=recent_transaction,
+                                remove_directory=journal.remove_memory_directory)
                 )
             if rename_cancelled:
                 raise asyncio.CancelledError
@@ -2052,36 +2054,9 @@ async def _rename_catgirl_transaction(
                 resume_derived_task_names=(new_name,),
             )
             if not memory_server_reloaded:
-                rollback_error = await _rollback_character_operation(
-                    _config_manager,
-                    characters_snapshot=characters_snapshot if characters_save_attempted else None,
-                    memory_snapshot_records=memory_snapshot_records,
-                    recent_rename_result=memory_rename_result,
-                    recent_transaction=recent_transaction,
-                    release_derived_task_claims={
-                        old_name: (release_claim_token,),
-                    },
-                    restored_live_character_names=retired_names,
-                    reretired_absent_character_names=reretire_names,
-                    fenced_character_names=(old_name, new_name),
-                    journal=journal,
-                    reason=f"角色重命名回滚（memory_server 重载失败）: {old_name} -> {new_name}",
-                )
-                logger.error(
-                    "重命名角色后 notify_memory_server_reload 返回 False，已尝试回滚: %s -> %s",
-                    old_name,
-                    new_name,
-                )
-                error_message = "重命名角色失败: notify_memory_server_reload returned False"
-                if rollback_error:
-                    error_message = f"{error_message}; 回滚失败: {rollback_error}"
-                return JSONResponse(
-                    {
-                        "success": False,
-                        "error": error_message,
-                    },
-                    status_code=500,
-                )
+                # Use the same cancellation-shielded rollback as every other
+                # pre-commit failure, so cancellation cannot start it twice.
+                raise RuntimeError("notify_memory_server_reload returned False")
 
             if sync_commit is not None:
                 # A pause/logout during awaited reload or asset migration must
