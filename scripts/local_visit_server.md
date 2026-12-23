@@ -48,7 +48,7 @@ token 的 session 记录，请自行保护它的输出）。
 | `local-dev-1` | `11111111-1111-4111-8111-111111111111` | Mochi | host 实例 |
 | `local-dev-2` | `22222222-2222-4222-8222-222222222222` | Mint | guest 实例 |
 
-自己加账号（每个 token 必须映射到一个 UUID；`name` 可省略）：
+自己加账号（每个 token 必须映射到一个 UUID；`name` 可省略，省略或为空时显示名为 `Local user <uuid前8位>`，**不会回退成 token**）：
 
 ```json
 {
@@ -68,10 +68,12 @@ token 的 session 记录，请自行保护它的输出）。
 只有 `visit_seen_rooms.json` **不存在**才视为首次启动；已有文件为空、JSON 损坏、结构不是 id 列表或包含无效
 `visit_id` 时，启动会明确报错并以 2 退出，原文件保持不变，不会静默当成空集合覆盖。
 
-私有文件权限：`--data-dir`（以及 `--write-session` 的 `NEKO_USER_DATA_DIR`）会先设为 `0700`；身份票私钥、
-`server_secret.hex`、`visit_accounts.json`、`.visit_server.lock`、`visit_seen_rooms.json` 与
-`social_session.json` 都以 `0600` 创建（先写临时文件、确认
-权限后再原子替换；收紧失败就放弃替换）。已有但权限过宽的密钥/账号文件会先收紧到 `0600`。Windows 上
+私有文件权限：`--data-dir`（以及 `--write-session` 的 `NEKO_USER_DATA_DIR`）会先设为 `0700`。身份票私钥、
+`server_secret.hex`、`visit_accounts.json`、`visit_seen_rooms.json` 与 `social_session.json` 都以 `0600`
+创建（先写临时文件、确认权限后再原子替换；收紧失败就放弃替换）。`.visit_server.lock` **不是**原子替换的
+文件：它以 `0600` 直接 `os.open` 创建并保持在原位，通过打开的同一个文件描述符加独占锁，关闭进程时释放；
+不能把它替换成临时文件，否则 POSIX 上不同进程可能锁住不同 inode，破坏互斥。已有但权限过宽的密钥/账号文件
+会先收紧到 `0600`。Windows 上
 `os.chmod` 只影响只读位、不改变 ACL：默认 data-dir 位于用户 profile 下会继承每用户 ACL，若把 `--data-dir`
 指到其他本机账号可访问的自定义目录，请自行用 Windows ACL 限制访问（与 `profiles.json` 的约定一致）。
 
@@ -82,9 +84,12 @@ token 的 session 记录，请自行保护它的输出）。
 - 一台机器同时开两个实例（一个浏览器两个标签页 / 两个桌面壳窗口）时，两边共用同一个扬声器：
   若开启旁路，每句台词会被播两遍（说话实例本地播一次 + 对端实例经 LiveKit 再播一次）→ 回声；
   再加上开场白双方同时说（设计如此），听起来会很乱。
-- 默认（**不加 `--audio-bridge`**）credentials 不带 `publish`，客户端**不发也不收**语音轨，
-  两个实例各自只播自己的本地 TTS → 同一个扬声器上每句台词恰好播一次（两只猫各说各的、不重复）。
-- 想让两台机器上的实例互相听到对方的 TTS 时，才给 `local_visit_server.py` 加 `--audio-bridge`。
+- 默认（**不加 `--audio-bridge`**）credentials 不带 `publish`，客户端**不发也不收**语音轨；
+  同时签出的 LiveKit JWT 也不授予 `microphone` 发布来源（host `canPublish:false` / `canPublishSources:[]`，
+  guest 只允许 `["camera"]`），不遵循开关的参与者也不能往本房发布音频。两个实例各自只播自己的本地 TTS →
+  同一个扬声器上每句台词恰好播一次（两只猫各说各的、不重复）。
+- 想让两台机器上的实例互相听到对方的 TTS 时，才给 `local_visit_server.py` 加 `--audio-bridge`；此时 JWT 才
+  允许 host 发布 `["microphone"]`、guest 发布 `["microphone","camera"]`。
 - 另外：**两侧角色建议用不同音色**（`characters.json` 的 `_reserved.voice_id`，免费线路可选
   `config/api_providers.json` 的 `free_voices`，如 `yui_cn`=YUI（中文）、`gentleMaiden`=温柔少女、
   `cuteGirl`=可爱女孩 等）。`multi_instance.py init` 会沿用源 profile 的音色，复制出来的角色默认同音色，
@@ -233,14 +238,16 @@ $env:NEKO_USER_DATA_DIR = "D:\neko-visit-guest-userdata"
   探测返回后会用当前时钟重新检查房间是否已结束，若已被并发请求结束则拒绝且不覆盖 `ended_at`。
 - `POST /api/visit/rooms/pending/cancel`：作废本账号**且**完全匹配非空 `X-Client-Id` 下尚未结束的 host
   房间，返回 `{ok:true, cancelled:N}`（0..100）；请求或房间缺少 `X-Client-Id`（首次签发允许为空的历史
-  记录）都不匹配，避免清理到另一个安装。待邀请直接作废；已领过 guest 凭证的房间按上面的 guest-vid 入房
-  证据判断，guest 在房的跳过，未入房的撤销；查询失败时在改动任何房间前返回 503 `livekit_unavailable`。
-  探测返回后重新检查当前结束状态，跳过已被并发请求结束的房间并据此计算取消数，不重复结束。若本范围内
-  仍有超过 100 个可取消房间，本次只结束 100 个并返回 503 `cleanup_incomplete`（附 `cancelled:100`），
-  让调用方重试而不是在旧邀请仍可兑换时误以为清理完成；客户端把非 2xx 视为清理失败，在建房前会重试清理，
-  不会带着旧邀请直接开新房间。批量清理把所有候选房间一起交给一次 worker-thread
-  探测，保留决定只来自服务端查询，**不采用调用方传来的活动列表**，因此同一账号/安装下真正未使用的邀请
-  不会被请求方“保留”。
+  记录）都不匹配，避免清理到另一个安装。待邀请（没有 guest 凭证）不需要查询即可直接作废；已领过 guest
+  凭证的房间按上面的 guest-vid 入房证据判断，guest 在房的跳过，未入房的撤销。只读查询按房间分别判定失败：
+  某个房间的 `ListParticipants` 失败只把该房标为 unknown，其他可独立判定的待邀请仍会取消（`ListRooms`
+  失败则所有需查询的候选都记 unknown）；unknown 房间不改动，返回 503 `livekit_unavailable`（带
+  `cancelled:N` 与 `unknown:M`，可能已有部分取消），客户端视为清理失败并重试。探测返回后重新检查当前结束
+  状态，跳过已被并发请求结束的房间并据此计算取消数，不重复结束。若本范围内仍有超过 100 个可取消房间，
+  本次只结束 100 个并返回 503 `cleanup_incomplete`（附 `cancelled:100`），让调用方重试而不是在旧邀请仍可
+  兑换时误以为清理完成；客户端把非 2xx 视为清理失败，在建房前会重试清理，不会带着旧邀请直接开新房间。
+  批量清理把所有候选房间一起交给一次 worker-thread 探测，保留决定只来自服务端查询，**不采用调用方传来的
+  活动列表**，因此同一账号/安装下真正未使用的邀请不会被请求方“保留”。
 - `POST /api/visit/transcripts`：校验 `visit_id`/`role` 属于当前账号；单份返回 201 `{ok:true}`（重复
   200 `{ok:true,duplicate:true}`）；分块（`part`/`parts`）每个回执都带 `accepted_parts` 与 `complete`。
 - `GET /api/visit/history`：当前账号已绑定 guest 的场次列表（`items[]`，含 `role`/对端名字/短码/起止时间）。
@@ -263,9 +270,11 @@ $env:NEKO_USER_DATA_DIR = "D:\neko-visit-guest-userdata"
   （见 [LiveKit Tokens & grants](https://docs.livekit.io/home/server/generating-tokens/)），`grants` 是同一对象
   的副本，用于对齐本任务描述的字段名；LiveKit 会忽略未知 claim。授权内容：
   `{room: visit_id, roomJoin: true, canPublish: true, canPublishSources: [...], canSubscribe: true, canPublishData: true}`。
-  其中 `canPublishSources` 在服务端独立于客户端限制媒体来源：host 只有 `["microphone"]`（只发 TTS 音频，
-  不能发布视频/屏幕共享），guest 为 `["microphone", "camera"]`（TTS 音频 + 自己的相机视频）。
-  取消邀请/房间到期不会踢掉已经连进 LiveKit 房间的参与者（不调用 LiveKit 管理 API），见第 8 节。
+  其中 `canPublishSources` 在服务端独立于客户端限制媒体来源：默认 `--audio-bridge` 关时 host 为
+  `canPublish:false` / `[]`（不能发布任何媒体），guest 只有 `["camera"]`（自己的相机视频）；启用
+  `--audio-bridge` 后 host 才允许 `["microphone"]`（只发 TTS 音频）、guest 为 `["microphone","camera"]`。
+  两侧都不能发布屏幕共享或 host 视频。取消邀请/房间到期不会踢掉已经连进 LiveKit 房间的参与者
+  （不调用 LiveKit 管理 API），见第 8 节。
 
 ## 8. 已知边界
 
@@ -283,13 +292,15 @@ $env:NEKO_USER_DATA_DIR = "D:\neko-visit-guest-userdata"
 - **不调用 LiveKit 写管理 API**：取消/到期不会 DeleteRoom，也不会踢已入房的客户端；`--dev` 的 LiveKit
   会自己回收空房。已签出的凭据在自身有效期内仍可能用于入房；本服务能撤销的是房间状态与后续兑换/续期。
   取消前只读调用 `RoomService.ListRooms` 看 `num_participants`，再对非空房间调用 `ListParticipants`
-  核对参与者里是否有该房 guest 的 `vid`（只有 host 不算 guest 入房）；查询失败返回 503
-  `livekit_unavailable` 并且不改房间。没有持续监听入房事件，因此一次成功看到 guest 入房后会记住该房间，
-  但若 guest 在从未被查询到的空档里进过又离开，本地替身可能仍把它当作未入房。
+  核对参与者里是否有该房 guest 的 `vid`（只有 host 不算 guest 入房）；单房查询失败返回 503
+  `livekit_unavailable` 并且不改房间；批量只把查询失败的房间保留为 unknown（不改动），其他可独立判定的
+  待邀请仍会取消，响应 503 带 `cancelled`/`unknown`。没有持续监听入房事件，因此一次成功看到 guest 入房后会
+  记住该房间，但若 guest 在从未被查询到的空档里进过又离开，本地替身可能仍把它当作未入房。
 - **没有配额/并发/封禁/跨区/限速**。`pending/cancel` 要求请求与房间的 `X-Client-Id` 都非空且相等，
   否则不命中；它不依赖调用方传来的活动列表，按服务端只读 guest-vid 入房结果保留已入房房间；一次最多
-  结束 100 个，超过时先结束 100 个并返回 503 `cleanup_incomplete`（`cancelled:100`），调用方需要重试到
-  不再返回 503 才算清理完成。这与线上 Servers 用持久 `joined_at` 拒绝单房取消（409 `guest_joined`）的判据
+  结束 100 个，超过时先结束 100 个并返回 503 `cleanup_incomplete`（`cancelled:100`）；查询失败则保留
+  unknown 房间并返回 503 `livekit_unavailable`（已取消部分用 `cancelled` 报告）。调用方需要重试到清理
+  返回 200 才算完成。这与线上 Servers 用持久 `joined_at` 拒绝单房取消（409 `guest_joined`）的判据
   仍不完全相同。
 - **同一账号下 `X-Client-Id` 的归属无法独立证明**：本地替身只有两个固定账号，非空且相等的
   `X-Client-Id` 就视为同一安装；知道另一个安装 `X-Client-Id` 的同账号调用方可以取消那个安装尚未入房的

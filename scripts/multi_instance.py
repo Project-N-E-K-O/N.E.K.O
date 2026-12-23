@@ -1105,12 +1105,15 @@ def _shutdown_profile(profile: dict[str, Any], root: Path, *, timeout: float = 1
             isinstance(current, dict)
             and current.get("instance_id") == profile.get("instance_id")
             and current.get("build_id") == profile.get("build_id")
-            and not any(label == "shell" for label, _ in still)
-            and _alive(current.get("shell_pid"), current.get("shell_token"))
         ):
-            # A shell may have been registered after this call took its snapshot.
-            # Re-read it before deciding that stop succeeded.
-            still.append(("shell", int(current["shell_pid"])))
+            # A shell/backend/owner may have been registered after this call
+            # took its snapshot.  Re-read every role before deciding that stop
+            # succeeded; never report success while a successor is still live.
+            seen_roles = set(still)
+            for role in _live_roles(current) + _unverified_live_roles(current):
+                if role not in seen_roles:
+                    still.append(role)
+                    seen_roles.add(role)
     still_labels = {label for label, _ in still}
     dead_labels = {"owner", "backend", "shell"} - still_labels
     if name:
@@ -1322,6 +1325,8 @@ def _commit_launch_ready(
         entry = manifest["profiles"].get(name)
         if not isinstance(entry, dict) or str(entry.get("instance_id") or "") != str(instance_id):
             return None
+        if entry.get("stopping"):
+            return None
         journal_path = _port_handoff_journal_path(root, name)
         write_json(journal_path, {
             "name": name,
@@ -1422,6 +1427,27 @@ def _spawn_shell_for_generation(
         return sproc
 
 
+def _copy_private_file(src: Path, dst: Path) -> None:
+    """Copy a config file without ever exposing its bytes at a wider mode."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
+    fd = os.open(dst, flags, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as out, open(src, "rb") as inp:
+            fd = -1
+            shutil.copyfileobj(inp, out)
+        _restrict_file_permissions(dst, 0o600)
+    except BaseException:
+        if fd != -1:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        raise
+
+
 def _stage_profile_dir(
     root: Path, name: str, source: Path, chars: dict[str, Any], uid: str | None,
     args: argparse.Namespace, *, build_id: str,
@@ -1431,18 +1457,24 @@ def _stage_profile_dir(
     try:
         if staging.exists():
             shutil.rmtree(staging)
+        # The whole staged tree is owner-only from the first mkdir, before any
+        # copied config content (API keys) is written.  It is renamed as the
+        # final profile directory, so the same boundary survives the swap.
+        staging.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _restrict_file_permissions(staging, 0o700)
         data_root = staging / "data"
         runtime_dir = staging / "runtime"
         user_data = staging / "userdata"
         for d in (data_root / "config", data_root / "state", runtime_dir, user_data):
-            d.mkdir(parents=True, exist_ok=True)
+            d.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _restrict_file_permissions(d, 0o700)
 
         # Config files: copy the ones that exist. Memory is intentionally not
         # copied: each character keeps its own history from now on.
         for config_name in CONFIG_FILES:
             src = source / "config" / config_name
             if src.is_file() and config_name != "characters.json":
-                shutil.copy2(src, data_root / "config" / config_name)
+                _copy_private_file(src, data_root / "config" / config_name)
         write_json(data_root / "config" / "characters.json", chars)
 
         if args.copy_assets:
@@ -1816,6 +1848,8 @@ def _owner_register(
             return False
         if instance_id and str(entry.get("instance_id") or "") != str(instance_id):
             return False
+        if entry.get("stopping"):
+            return False
         if (_rebuild_journal_path(root, name).exists()
                 or _remove_journal_path(root, name).exists()):
             return False
@@ -1834,6 +1868,8 @@ def _owner_register_fallback(
         if not isinstance(entry, dict):
             return False
         if str(entry.get("instance_id") or "") != str(instance_id):
+            return False
+        if entry.get("stopping"):
             return False
         if (_rebuild_journal_path(root, name).exists()
                 or _remove_journal_path(root, name).exists()):

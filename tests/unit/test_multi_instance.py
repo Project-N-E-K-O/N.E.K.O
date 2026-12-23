@@ -1072,7 +1072,7 @@ def test_shutdown_keeps_newer_registration(tmp_path, monkeypatch):
                 }))
 
         monkeypatch.setattr(mi, "_terminate", terminate_and_register)
-        assert mi._shutdown_profile(dict(snapshot), root) is True
+        assert mi._shutdown_profile(dict(snapshot), root) is False
         saved = _read_json(root / "profiles.json")["profiles"]["beta"]
         assert saved["pid"] == new.pid
         assert saved["pid_token"] == new_token
@@ -1284,6 +1284,11 @@ def test_commit_launch_ready_checks_generation(tmp_path):
     assert saved["ports"] == old_ports
     core = _read_json(user_data / "core_config.txt")
     assert core["customPorts"] == old_ports and core["marker"] == "keep"
+
+    mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({"stopping": True}))
+    assert mi._commit_launch_ready(root, "beta", "B", new_ports) is None
+    assert _read_json(root / "profiles.json")["profiles"]["beta"]["ports"] == old_ports
+    mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({"stopping": False}))
 
     committed = mi._commit_launch_ready(root, "beta", "B", new_ports)
     assert committed is not None and committed["ports"] == new_ports
@@ -1932,6 +1937,10 @@ def test_owner_registration_requires_existing_generation(tmp_path):
     assert "pid" not in saved
     assert mi._owner_register(root, "beta", "B", {"pid": 2}) is True
     assert _read_json(root / "profiles.json")["profiles"]["beta"]["pid"] == 2
+    mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({"stopping": True}))
+    assert mi._owner_register(root, "beta", "B", {"pid": 3}) is False
+    assert mi._owner_register_fallback(root, "beta", "B", {"pid": 4}) is False
+    assert _read_json(root / "profiles.json")["profiles"]["beta"]["pid"] == 2
 
 
 def test_owner_registration_rejects_pending_rebuild_or_remove_journal(tmp_path):
@@ -2023,6 +2032,35 @@ def test_choose_port_base_exhaustion_raises(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         mi.choose_port_base({"profiles": {}})
     assert "no free port block" in str(exc.value)
+
+
+def test_init_staging_tree_is_private_before_copying_config(tmp_path, monkeypatch):
+    if os.name != "posix":
+        pytest.skip("POSIX file modes only")
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    seen = []
+    original_copy = mi._copy_private_file
+    original_copyfileobj = mi.shutil.copyfileobj
+
+    def spy_copy(src, dst):
+        staging = next(p for p in dst.parents if p.name.startswith(".beta.staging-"))
+        seen.append(("dir", staging.stat().st_mode & 0o777))
+        original_copy(src, dst)
+        seen.append(("file", dst.stat().st_mode & 0o777))
+
+    def spy_copyfileobj(fsrc, fdst, *args, **kwargs):
+        seen.append(("stream", os.fstat(fdst.fileno()).st_mode & 0o777))
+        return original_copyfileobj(fsrc, fdst, *args, **kwargs)
+
+    monkeypatch.setattr(mi, "_copy_private_file", spy_copy)
+    monkeypatch.setattr(mi.shutil, "copyfileobj", spy_copyfileobj)
+    _init_beta(root, source)
+    assert ("dir", 0o700) in seen
+    assert ("stream", 0o600) in seen
+    saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+    assert Path(saved["data_root"]).parent.stat().st_mode & 0o777 == 0o700
+    assert (Path(saved["data_root"]) / "config" / "core_config.json").stat().st_mode & 0o777 == 0o600
 
 
 def test_manifest_permissions_are_private_on_posix(tmp_path):

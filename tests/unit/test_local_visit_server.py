@@ -529,9 +529,50 @@ def test_cancel_returns_503_when_livekit_probe_fails(server):
     pending = client.post(
         "/api/visit/rooms/pending/cancel", headers=_headers(HOST_TOKEN, "client-a"),
     )
-    assert pending.status_code == 503 and pending.json() == {"code": "livekit_unavailable"}
-    # The probe failed before any room was mutated.
+    assert pending.status_code == 503
+    assert pending.json() == {"code": "livekit_unavailable", "cancelled": 0, "unknown": 1}
+    # The unknown room was not mutated.
+    assert state.rooms[VISIT_ID].ended_at is None
     assert _guest(client, payload["invite_code"], visit_id=VISIT_ID).status_code == 200
+
+
+def test_pending_cancel_probes_per_room_and_keeps_unknown(server):
+    client, state = server
+    guest_room = _host(client, visit_id=VISIT_ID, client_id="client-a").json()
+    assert _guest(client, guest_room["invite_code"], visit_id=VISIT_ID).status_code == 200
+    pending_room = _host(client, visit_id=VISIT_ID_B, client_id="client-a").json()
+
+    def fail(targets):
+        raise RuntimeError("livekit offline")
+
+    state.config.guest_joined_probe = fail
+    resp = client.post(
+        "/api/visit/rooms/pending/cancel", headers=_headers(HOST_TOKEN, "client-a"),
+    )
+    assert resp.status_code == 503
+    assert resp.json() == {"code": "livekit_unavailable", "cancelled": 1, "unknown": 1}
+    assert state.rooms[VISIT_ID].ended_at is None
+    assert state.rooms[VISIT_ID_B].ended_at is not None
+    assert _guest(client, pending_room["invite_code"], visit_id=VISIT_ID_B).status_code == 403
+
+
+def test_livekit_probe_marks_only_failed_room_unknown(tmp_path, monkeypatch):
+    config = lvs.ServerConfig(data_dir=tmp_path / "data", livekit_url="ws://127.0.0.1:7880")
+    monkeypatch.setattr(
+        lvs, "_livekit_room_counts", lambda _config, _names: {"room-a": 2, "room-b": 1},
+    )
+
+    def participants(_config, room):
+        if room == "room-b":
+            raise RuntimeError("room-b participant query failed")
+        return [{"identity": "guest-a"}]
+
+    monkeypatch.setattr(lvs, "_livekit_participants", participants)
+    result = lvs._livekit_joined_guests(
+        config, [("room-a", "guest-a"), ("room-b", "guest-b")],
+    )
+    assert set(result) == {"room-a"}
+    assert result.unknown == {"room-b"}
 
 
 def test_pending_cancel_requires_exact_nonempty_client_scope(server):
@@ -623,10 +664,9 @@ def test_livekit_jwt_is_hs256_with_room_grants(server):
             grants = claims[key]
             assert grants["room"] == VISIT_ID
             assert grants["roomJoin"] is True
-            assert grants["canPublish"] is True
-            assert grants["canPublishSources"] == (
-                ["microphone", "camera"] if creds.role == "guest" else ["microphone"]
-            )
+            expected_sources = ["camera"] if creds.role == "guest" else []
+            assert grants["canPublish"] is bool(expected_sources)
+            assert grants["canPublishSources"] == expected_sources
             assert grants["canSubscribe"] is True
             assert grants["canPublishData"] is True
 
@@ -782,13 +822,23 @@ def test_audio_bridge_is_opt_in(tmp_path):
             payload, role="host", visit_id=VISIT_ID, char_tag=HOST_CHAR_TAG, now=time.time(),
         )
         assert parsed.audio is True
+        _header, host_claims = _decode_and_verify_jwt(
+            payload["vendor"]["livekit"]["token"], "secret",
+        )
+        assert host_claims["video"]["canPublish"] is True
+        assert host_claims["video"]["canPublishSources"] == ["microphone"]
         guest_resp = _guest(client, payload["invite_code"])
         assert guest_resp.status_code == 200
+        guest_payload = guest_resp.json()
         guest = cr._parse_credentials(
-            guest_resp.json(), role="guest", visit_id=VISIT_ID, char_tag=GUEST_CHAR_TAG,
+            guest_payload, role="guest", visit_id=VISIT_ID, char_tag=GUEST_CHAR_TAG,
             now=time.time(),
         )
         assert guest.audio is True
+        _header, guest_claims = _decode_and_verify_jwt(
+            guest_payload["vendor"]["livekit"]["token"], "secret",
+        )
+        assert guest_claims["video"]["canPublishSources"] == ["microphone", "camera"]
 
 
 def test_session_record_matches_what_the_backend_reads():
@@ -996,15 +1046,21 @@ def test_announce_does_not_print_bearer_tokens(tmp_path, capsys):
     from types import SimpleNamespace
 
     custom_token = "custom-secret-token-123"
+    unnamed_token = "unnamed-secret-token-456"
     app = lvs.create_app(lvs.ServerConfig(
-        data_dir=tmp_path / "data", users={custom_token: {"id": HOST_ID, "name": "Custom"}},
+        data_dir=tmp_path / "data",
+        users={
+            custom_token: {"id": HOST_ID, "name": "Custom"},
+            unnamed_token: {"id": GUEST_ID},
+        },
     ))
     lvs._announce(app.state.visit, SimpleNamespace(port=48990))
     app.state.visit.close()
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert custom_token not in captured.err
+    assert custom_token not in captured.err and unnamed_token not in captured.err
     assert HOST_ID in captured.err and "Custom" in captured.err
+    assert "Local user " in captured.err
 
 
 def test_livekit_guest_probe_checks_participant_identity(tmp_path, monkeypatch):

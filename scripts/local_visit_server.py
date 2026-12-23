@@ -369,9 +369,13 @@ def resolve_user_specs(raw: Any) -> dict[str, dict[str, str]]:
                 account_id = str(uuid.UUID(str(raw_id)))
             except (TypeError, ValueError, AttributeError):
                 raise ValueError(f"user {token!r} has an invalid id (need a UUID)") from None
-        name = spec.get("name")
-        name = str(name).strip() if name is not None else token
-        users[token] = {"id": account_id, "name": name[:64] or token}
+        raw_name = spec.get("name")
+        name = str(raw_name).strip() if raw_name is not None else ""
+        if not name:
+            # Never fall back to the bearer token: it is printed in startup
+            # logs and used as the peer display name in credentials.
+            name = f"Local user {account_id[:8]}"
+        users[token] = {"id": account_id, "name": name[:64]}
     return users
 
 
@@ -442,6 +446,14 @@ def _room_end_at(room: Room, now: float) -> float:
     return float(now)
 
 
+class GuestProbeResult(set):
+    """Joined visit ids plus ids whose per-room probe failed (unknown)."""
+
+    def __init__(self, joined=(), unknown=()) -> None:
+        super().__init__(joined)
+        self.unknown = set(unknown)
+
+
 @dataclass
 class ServerConfig:
     data_dir: Path
@@ -466,8 +478,9 @@ class ServerConfig:
     """Read-only LiveKit probe for guest vids; ``main()`` installs the real one.
 
     Input is ``[(visit_id, guest_vid), ...]``; output is the subset of visit ids
-    whose guest vid is in the room.  ``None`` means "no probe" (unit tests and
-    direct ``create_app`` callers); endpoints then treat guest-credentialed
+    whose guest vid is in the room, optionally carrying an ``unknown`` set for
+    rooms whose read-only query failed.  ``None`` means "no probe" (unit tests
+    and direct ``create_app`` callers); endpoints then treat guest-credentialed
     rooms as not yet joined.
     """
 
@@ -558,12 +571,13 @@ class VisitState:
             api_key=self.config.livekit_api_key,
             api_secret=self.config.livekit_api_secret,
             vid=vid, room=room, name=name, now=now, role=role,
+            audio_bridge=self.config.audio_bridge,
         )
 
 
 def make_livekit_token(
     *, api_key: str, api_secret: str, vid: str, room: str, name: str, now: float,
-    role: str = "guest",
+    role: str = "guest", audio_bridge: bool = False,
 ) -> str:
     """HS256 LiveKit access token (10 min).
 
@@ -572,16 +586,21 @@ def make_livekit_token(
     about "grants", and LiveKit ignores unknown claims.
 
     ``canPublishSources`` enforces the visit media contract independently of
-    the client: the host publishes only TTS audio (source ``microphone``) and
-    the guest publishes TTS audio plus its camera video.  Neither side can
-    publish an arbitrary screen share or a host video track.
+    the client.  Without ``--audio-bridge`` neither side may publish microphone
+    audio (the host cannot publish media; the guest may publish only its
+    camera); with the bridge enabled the host publishes only TTS audio
+    (``microphone``) and the guest publishes TTS audio plus camera.  Neither
+    side can publish an arbitrary screen share or a host video track.
     """
     iat = int(now)
-    sources = ["microphone", "camera"] if role == "guest" else ["microphone"]
+    if audio_bridge:
+        sources = ["microphone", "camera"] if role == "guest" else ["microphone"]
+    else:
+        sources = ["camera"] if role == "guest" else []
     grants = {
         "room": room,
         "roomJoin": True,
-        "canPublish": True,
+        "canPublish": bool(sources),
         "canPublishSources": sources,
         "canSubscribe": True,
         "canPublishData": True,
@@ -704,23 +723,30 @@ def _livekit_participants(config: "ServerConfig", room_name: str) -> list[dict[s
 
 def _livekit_joined_guests(
     config: "ServerConfig", targets: list[tuple[str, str]],
-) -> set[str]:
-    """Return visit ids whose *guest* vid is currently in the LiveKit room."""
+) -> GuestProbeResult:
+    """Return visit ids whose *guest* vid is currently in the LiveKit room.
+
+    A failure to list one room's participants marks only that room unknown; the
+    caller can still act on the other rooms (a failed ``ListRooms`` affects all).
+    """
     if not targets:
-        return set()
+        return GuestProbeResult()
     expected = {visit_id: guest_vid for visit_id, guest_vid in targets}
     counts = _livekit_room_counts(config, list(expected))
     joined: set[str] = set()
+    unknown: set[str] = set()
     for visit_id, guest_vid in expected.items():
         if counts.get(visit_id, 0) <= 0:
             continue
-        identities = {
-            str(item.get("identity"))
-            for item in _livekit_participants(config, visit_id)
-        }
+        try:
+            participants = _livekit_participants(config, visit_id)
+        except (OSError, RuntimeError, ValueError):
+            unknown.add(visit_id)
+            continue
+        identities = {str(item.get("identity")) for item in participants}
         if guest_vid in identities:
             joined.add(visit_id)
-    return joined
+    return GuestProbeResult(joined, unknown)
 
 
 def _make_livekit_guest_joined_probe(
@@ -870,8 +896,12 @@ def _credentials_payload(
 # ── App ─────────────────────────────────────────────────────────────────────
 
 
-async def _refresh_join_evidence(state: VisitState, rooms: list[Room]) -> None:
-    """Query guest-vid occupancy off the event loop and latch positive evidence."""
+async def _refresh_join_evidence(state: VisitState, rooms: list[Room]) -> set[str]:
+    """Query guest-vid occupancy off the event loop and latch positive evidence.
+
+    Returns visit ids whose probe failed (unknown); an exception means the
+    whole batch could not be checked.
+    """
     targets: list[tuple[str, str]] = []
     for room in rooms:
         if room.guest_joined_ever or room.guest_uid is None:
@@ -881,13 +911,14 @@ async def _refresh_join_evidence(state: VisitState, rooms: list[Room]) -> None:
         targets.append((room.visit_id, room.guest_vid))
     probe = state.config.guest_joined_probe
     if not targets or probe is None:
-        return
-    joined = set(await asyncio.to_thread(probe, targets))
-    if not joined:
-        return
+        return set()
+    result = await asyncio.to_thread(probe, targets)
+    joined = set(result)
+    unknown = set(getattr(result, "unknown", ()))
     for room in rooms:
         if room.visit_id in joined:
             room.guest_joined_ever = True
+    return unknown
 
 
 def create_app(config: ServerConfig) -> FastAPI:
@@ -1104,15 +1135,26 @@ def create_app(config: ServerConfig) -> FastAPI:
             if _room_end_reason(room, now) is not None:
                 continue
             candidates.append(room)
+        probe_targets = {
+            room.visit_id for room in candidates
+            if room.guest_uid is not None and room.guest_vid and not room.guest_joined_ever
+        }
         try:
-            await _refresh_join_evidence(state, candidates)
+            unknown = set(await _refresh_join_evidence(state, candidates) or ())
         except Exception as exc:  # noqa: BLE001 - read-only probe failure
             print(f"local_visit_server: cannot check room occupancy: {exc}", file=sys.stderr)
-            return _err(503, "livekit_unavailable")
+            unknown = set(probe_targets)
         now = clock()
+        unknown = {
+            visit_id for visit_id in unknown
+            if (active := state.rooms.get(visit_id)) is not None
+            and _room_end_reason(active, now) is None
+        }
         cancellable = [
             room for room in candidates
-            if _room_end_reason(room, now) is None and not room.guest_joined_ever
+            if _room_end_reason(room, now) is None
+            and not room.guest_joined_ever
+            and room.visit_id not in unknown
         ]
         # ``cancelled`` is contracted as 0..100.  When more remain, cancel one
         # batch and return an error so the caller retries instead of admitting a
@@ -1123,6 +1165,13 @@ def create_app(config: ServerConfig) -> FastAPI:
             _end_room(state, room, now, "cancelled_pending")
         if incomplete:
             return _err(503, "cleanup_incomplete", cancelled=len(to_cancel))
+        if unknown:
+            # Rooms whose probe failed stay untouched; independently-known
+            # pending invites were still cancelled above.
+            return _err(
+                503, "livekit_unavailable",
+                cancelled=len(to_cancel), unknown=len(unknown),
+            )
         return {"ok": True, "cancelled": len(to_cancel)}
 
     @app.post("/api/visit/rooms/{visit_id}/cancel")
@@ -1137,7 +1186,7 @@ def create_app(config: ServerConfig) -> FastAPI:
         if _room_end_reason(room, now) is not None:
             return _err(403, "invite_invalid")
         try:
-            await _refresh_join_evidence(state, [room])
+            unknown = set(await _refresh_join_evidence(state, [room]) or ())
         except Exception as exc:  # noqa: BLE001 - read-only probe failure
             print(f"local_visit_server: cannot check room occupancy for {visit_id}: {exc}",
                   file=sys.stderr)
@@ -1145,11 +1194,14 @@ def create_app(config: ServerConfig) -> FastAPI:
         now = clock()
         if _room_end_reason(room, now) is not None:
             return _err(403, "invite_invalid")
+        if visit_id in unknown:
+            return _err(503, "livekit_unavailable")
         if room.guest_joined_ever:
             return _err(409, "guest_joined")
         # Guest credentials alone are not join evidence; an unoccupied (or not
         # yet joined) room remains cancellable.  Already-issued JWTs still live
-        # until their own expiry if the guest arrives concurrently.
+        # until their own expiry if the guest arrives concurrently.  A failed
+        # read-only query marks only that room unknown (never silently unused).
         _end_room(state, room, now, "cancelled")
         return {"ok": True}
 
@@ -1451,7 +1503,10 @@ def _announce(state: VisitState, args: argparse.Namespace) -> None:
     out(f"  livekit key   : {state.config.livekit_api_key}")
     out("  users (community uuid / visit_uid / name; bearer tokens are not printed):")
     for user in state.users_by_account.values():
-        out(f"    - {user.account_id}  {state.visit_uid_for(user.account_id)}  {user.name}")
+        display = user.name
+        if display == user.token or display in state.users_by_token:
+            display = f"Local user {user.account_id[:8]}"
+        out(f"    - {user.account_id}  {state.visit_uid_for(user.account_id)}  {display}")
     out("  social_session helper: --print-session-config <token> [--write-session]")
     out(
         "  Set on both N.E.K.O instances: "
