@@ -539,6 +539,21 @@ async def test_a_long_text_of_wide_characters_is_kept_whole_where_its_preview_is
     done = await _over(host, await _dispatch(host, "write cats"))
     tool = next(entry for entry in (await host.journal.page(done.session_id, before=None, limit=50))["entries"] if entry["type"] == "tool")
     assert tool["args_full"] is not None and tool["args_full"]["size"] > 5000
+    # What the row keeps for the journal alone is not handed to whoever else reads the events.
+    assert not [key for event in await host.ledger.events(done.id) for key in event.payload if key.startswith("_")]
+
+
+async def test_what_a_row_keeps_for_the_journal_alone_is_left_out_for_other_readers(hosts, tmp_path):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    cid = (await host.ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="dispatch"))[0].id
+    own = {"_tail": "the end", "_full": {"result": 9000}, "_subject": "a", "_detail": "b", "_steps": []}
+    before = {"tool_call_id": "a", "tool_name": "bash", "is_error": False, "text": "the beginning"}
+    await host.ledger.append_event(cid, "tool_end", {**before, **own})
+    [event] = [event for event in await host.ledger.events(cid) if event.type == "tool_end"]
+    assert event.payload == before
+    # The page of events of a commission, of the console: likewise.
+    [shown] = [item for item in (await host.commission_events(cid))["items"] if item["kind"] == "tool_end"]
+    assert shown["payload"] == before
 
 
 def test_a_long_plan_stays_a_plan_in_its_row():

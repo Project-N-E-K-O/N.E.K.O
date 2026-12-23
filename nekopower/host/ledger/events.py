@@ -1460,10 +1460,11 @@ class EventsMixin:
     async def events(self, commission_id: str, *, after: int = 0, limit: int = 500) -> list[LedgerEvent]:
         """Return the events of a commission after the sequence number ``after``, the first first.
 
-        Without the rows only the journal reads (``JOURNAL_ONLY_EVENT_TYPES``):
+        Without the rows only the journal reads (``JOURNAL_ONLY_EVENT_TYPES``),
+        and what only it reads of the others (``JOURNAL_ONLY_PAYLOAD_KEYS``):
         whoever reads them here is handed what it was before those were written.
         """
-        hidden = _ledger_facade.JOURNAL_ONLY_EVENT_TYPES
+        hidden, own = _ledger_facade.JOURNAL_ONLY_EVENT_TYPES, _ledger_facade.JOURNAL_ONLY_PAYLOAD_KEYS
         marks = ", ".join("?" for _ in hidden)
 
         def work(conn: sqlite3.Connection) -> list[LedgerEvent]:
@@ -1471,10 +1472,13 @@ class EventsMixin:
                 f"SELECT * FROM events WHERE commission_id = ? AND seq > ? AND type NOT IN ({marks}) ORDER BY seq LIMIT ?",
                 (commission_id, after, *hidden, limit),
             ).fetchall()
-            return [
-                LedgerEvent(row["commission_id"], row["seq"], row["ts"], row["type"], _load(row["payload"]))
-                for row in rows
-            ]
+            events = []
+            for row in rows:
+                payload = _load(row["payload"])
+                if isinstance(payload, dict):
+                    payload = {key: value for key, value in payload.items() if key not in own}
+                events.append(LedgerEvent(row["commission_id"], row["seq"], row["ts"], row["type"], payload))
+            return events
 
         return await self.run(work)
 

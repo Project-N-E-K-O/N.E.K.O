@@ -139,6 +139,9 @@ JOURNAL_ONLY_EVENT_TYPES: tuple[str, ...] = (
     "turn_start", "reply_start", "thinking", "thinking_end", "asked", "plan", "notice", "session_changed",
     "moved_to_session",
 )
+# What only the journal reads of a row others read as well (of a call: what it was on, how long its
+# output ends, what of it is kept whole). Left out by ``Ledger.events`` likewise.
+JOURNAL_ONLY_PAYLOAD_KEYS: frozenset[str] = frozenset({"_tail", "_full", "_subject", "_detail", "_steps"})
 # What the rows of a session itself are put under, in place of a commission (``events.commission_id``):
 # that it changed (``session_changed``), and a summary of it made while no commission was under way.
 # No commission has such an id, so nothing that reads by commission comes upon them.
