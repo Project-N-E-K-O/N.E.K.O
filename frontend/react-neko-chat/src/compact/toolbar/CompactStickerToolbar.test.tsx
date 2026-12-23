@@ -269,15 +269,17 @@ describe('sticker catalog recovery', () => {
     resetCachedToolbarCsrfTokenForTest();
   });
 
-  async function setupRecovery() {
+  async function setupRecovery(degraded = false) {
     window.nekoLocalMutationSecurity = {
       getMutationHeaders: () => ({ 'X-CSRF-Token': 'token' }),
       refreshToken: vi.fn(),
     };
     const catalog = { ok: true, items: SAMPLE_ITEMS };
     const fetchMock = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json(catalog))
-      .mockResolvedValueOnce(Response.json({ error_code: 'csrf_validation_failed' }, { status: 403 }));
+      .mockResolvedValueOnce(Response.json(degraded ? { ok: true, items: [SAMPLE_ITEMS[0]], degraded } : catalog));
+    if (!degraded) {
+      fetchMock.mockResolvedValueOnce(Response.json({ error_code: 'csrf_validation_failed' }, { status: 403 }));
+    }
     vi.stubGlobal('fetch', fetchMock);
     const { result } = renderHook(() => useCompactToolbarStickers({
       enabled: true, popoverOpen: false, assistantSpeaking: false, visitActive: false,
@@ -307,6 +309,37 @@ describe('sticker catalog recovery', () => {
     });
     expect(result.current.mutating).toBe(false);
     expect(result.current.hiddenBuiltins).toEqual(['other']);
+  });
+
+  it('displays built-ins on a degraded first load without submitting the default preferences', async () => {
+    const { result, fetchMock, catalog } = await setupRecovery(true);
+    expect(result.current.items.map(item => item.id)).toEqual([SAMPLE_ITEMS[0].id]);
+    fetchMock.mockResolvedValueOnce(Response.json({ ...catalog, hiddenBuiltins: ['other'] }));
+    await act(async () => {
+      await expect(result.current.toggleBuiltinHidden(SAMPLE_ITEMS[0].id)).rejects.toMatchObject({ code: 'manifest_corrupted' });
+    });
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'GET']);
+    expect(result.current.hiddenBuiltins).toEqual(['other']);
+  });
+
+  it('keeps writes blocked when a recovery GET succeeds with a degraded catalog', async () => {
+    const { result, fetchMock, catalog } = await setupRecovery();
+    const fallback = { ok: true, degraded: true, items: [SAMPLE_ITEMS[0]], hiddenBuiltins: [] };
+    fetchMock.mockResolvedValueOnce(Response.json(fallback))
+      .mockResolvedValueOnce(Response.json(fallback))
+      .mockResolvedValueOnce(Response.json({ ...catalog, hiddenBuiltins: ['other'] }))
+      .mockResolvedValueOnce(Response.json(catalog));
+    await act(async () => {
+      await expect(result.current.toggleBuiltinHidden(SAMPLE_ITEMS[0].id)).rejects.toMatchObject({ status: 403 });
+    });
+    expect(result.current.items).toHaveLength(2);
+    await act(async () => {
+      await expect(result.current.editSticker(SAMPLE_ITEMS[1].id, { label: 'cat' })).rejects.toMatchObject({ status: 403 });
+      await expect(result.current.toggleBuiltinHidden(SAMPLE_ITEMS[0].id)).rejects.toMatchObject({ status: 403 });
+    });
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'PUT', 'GET', 'GET', 'GET']);
+    await act(async () => { await result.current.toggleBuiltinHidden(SAMPLE_ITEMS[0].id); });
+    expect(JSON.parse(fetchMock.mock.calls[5][1]!.body as string).hiddenBuiltins).toEqual(['other', SAMPLE_ITEMS[0].id]);
   });
 
   it('bounds a stalled read and blocks stale preference writes until a successful GET', async () => {
@@ -547,7 +580,7 @@ describe('CompactStickerPopoverContent views', () => {
     const labelInput = customRow!.querySelector<HTMLInputElement>('[data-sticker-edit-input="label"]')!;
     fireEvent.change(labelInput, { target: { value: '摸鱼小猫' } });
     fireEvent.click(customRow!.querySelector('[data-sticker-manage-action="save-edit"]')!);
-    await waitFor(() => expect(onEditSticker).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(onEditSticker).toHaveBeenCalledWith(SAMPLE_ITEMS[1].id, { label: '摸鱼小猫' }));
 
     // 2-click delete confirmation
     const delBtn = customRow!.querySelector<HTMLButtonElement>('[data-sticker-manage-action="delete"]')!;
@@ -586,11 +619,30 @@ describe('CompactStickerPopoverContent views', () => {
     };
   }
 
+  it('shows a concurrent change to the same field without replacing the draft or submitting untouched fields', () => {
+    const props = addStickerProps();
+    const item = SAMPLE_ITEMS[1];
+    const editor = (items: UserStickerItem[]) => <CompactStickerPopoverContent {...props}
+      view="manage" initialEditId={item.id} items={items} />;
+    const { container, rerender } = render(editor(SAMPLE_ITEMS));
+    fireEvent.change(screen.getByDisplayValue(item.label), { target: { value: 'mine' } });
+    rerender(editor([{ ...item, label: 'theirs', description: 'new meaning' }]));
+    expect(screen.getByDisplayValue('mine')).toBeTruthy();
+    expect(screen.getByDisplayValue('new meaning')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('theirs');
+    expect(props.onEditSticker).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByDisplayValue('mine'), { target: { value: 'theirs' } });
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(container.querySelector('[data-sticker-manage-action="save-edit"]')!);
+    expect(props.onEditSticker).not.toHaveBeenCalled();
+  });
+
   it.each(['save-edit', 'move-down', 'toggle-hidden'])(
     'refreshes the catalog and keeps the edit draft after a rejected %s',
     async action => {
       const props = addStickerProps();
       const methods: string[] = [];
+      const patches: unknown[] = [];
       let rejected = false;
       window.nekoLocalMutationSecurity = {
         getMutationHeaders: () => ({ 'X-CSRF-Token': 'old' }),
@@ -598,6 +650,7 @@ describe('CompactStickerPopoverContent views', () => {
       };
       vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
         if (init.method !== 'GET') {
+          if (init.method === 'PATCH') patches.push(JSON.parse(String(init.body)));
           rejected = true;
           methods.push(init.method!);
           return Response.json({ error_code: 'csrf_validation_failed' }, { status: 403 });
@@ -624,6 +677,11 @@ describe('CompactStickerPopoverContent views', () => {
         expect(methods).toEqual([action === 'save-edit' ? 'PATCH' : 'PUT', 'GET']);
         expect(screen.getByText('new')).toBeTruthy();
         expect(screen.getByDisplayValue('unsaved meaning')).toBe(input);
+        expect(screen.getByDisplayValue('new')).toBeTruthy();
+        fireEvent.click(container.querySelector('[data-sticker-manage-action="save-edit"]')!);
+        await waitFor(() => expect(methods).toHaveLength(4));
+        const patch = { description: 'unsaved meaning' };
+        expect(patches).toEqual(action === 'save-edit' ? [patch, patch] : [patch]);
       } finally {
         unmount();
         delete window.nekoLocalMutationSecurity;

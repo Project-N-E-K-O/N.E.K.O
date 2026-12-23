@@ -42,6 +42,7 @@ export type UserStickerLimits = {
 };
 
 export type UserStickerCatalog = {
+  degraded: boolean;
   items: UserStickerItem[];
   order: string[];
   hiddenBuiltins: string[];
@@ -210,6 +211,7 @@ function normalizeCatalogPayload(data: Record<string, unknown>): UserStickerCata
     ? data.hiddenBuiltins.filter((sid): sid is string => typeof sid === 'string' && sid.length > 0)
     : [];
   return {
+    degraded: data.degraded === true,
     items,
     order,
     hiddenBuiltins,
@@ -304,7 +306,7 @@ export async function updateUserSticker(
   if (typeof patch.description === 'string') body.description = trimStickerText(patch.description);
   const response = await toolbarMutationFetch(`/api/stickers/${encodeURIComponent(stickerId)}`, {
     method: 'PATCH',
-    // The editor submits both fields, including the one another window may have changed.
+    // Another window may have changed the same field while the token expired.
     onCsrfFailure: 'refresh-only',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },

@@ -1185,6 +1185,7 @@
         "stickerErrManifestCorrupted": "貼圖庫清單異常，暫不執行覆蓋寫入",
         "stickerErrMaintenance": "雲端存檔正在同步，請稍後再試",
         "stickerErrVerification": "請求驗證失敗，請再試一次。",
+        "stickerEditConflict": "另一個視窗也修改了這張貼圖。儲存會覆寫你編輯過的欄位，請先核對下方的最新內容。",
         "stickerErrGeneric": "操作未成功，請稍後再試",
         "playGameSoccer": "足球",
         "playGameBadminton": "羽毛球",

@@ -10,6 +10,7 @@ import {
   StickerApiError,
   deleteUserSticker,
   fetchStickerCatalog,
+  formatStickerErrorMessage,
   getCurrentUiLanguage,
   resolveStickerDisplayLabel,
   subscribeStickersCatalogUpdated,
@@ -116,7 +117,7 @@ export function useCompactToolbarStickers({
   onFlushBatchRef.current = onFlushBatch;
   const catalogAbortRef = useRef<AbortController | null>(null);
   const catalogRecoveryRef = useRef<{ done: Promise<void>; finish: () => void } | null>(null);
-  const stalePreferencesRef = useRef<StickerApiError | null>(null);
+  const staleCatalogRef = useRef<StickerApiError | null>(null);
 
   const showNotice = useCallback((tone: CompactStickerNotice['tone'], text: string, editStickerId?: string) => {
     noticeSeqRef.current += 1;
@@ -126,6 +127,15 @@ export function useCompactToolbarStickers({
   const clearNotice = useCallback(() => setNotice(null), []);
 
   const applyCatalog = useCallback((catalog: UserStickerCatalog) => {
+    if (catalog.degraded) {
+      staleCatalogRef.current ??= new StickerApiError(
+        'manifest_corrupted', formatStickerErrorMessage('manifest_corrupted'), 503,
+      );
+      // Show built-ins on first load, but keep the last complete catalog and open editor.
+      if (loaded) return;
+    } else {
+      staleCatalogRef.current = null;
+    }
     setItems(catalog.items);
     setOrder(catalog.order);
     setHiddenBuiltins(catalog.hiddenBuiltins);
@@ -133,7 +143,7 @@ export function useCompactToolbarStickers({
     setLimits(catalog.limits);
     setLoaded(true);
     setLoadError(null);
-  }, []);
+  }, [loaded]);
 
   const refresh = useCallback(async (opts?: { silent?: boolean }) => {
     if (!enabled) return;
@@ -145,7 +155,6 @@ export function useCompactToolbarStickers({
       const catalog = await fetchStickerCatalog(getCurrentUiLanguage(), controller.signal);
       if (catalogAbortRef.current !== controller || controller.signal.aborted) return;
       applyCatalog(catalog);
-      stalePreferencesRef.current = null;
     } catch (err) {
       if (controller.signal.aborted) return;
       const msg = err instanceof Error ? err.message : '';
@@ -381,43 +390,53 @@ export function useCompactToolbarStickers({
 
   // Only the latest GET finishes recovery. A cross-window refresh may replace
   // the request, but it must not restart the deadline or unlock stale lists.
-  const handleRejectedUpdate = useCallback(async (error: unknown): Promise<never> => {
-    if (error instanceof StickerApiError && error.status === 403 && error.code === 'csrf_validation_failed') {
-      stalePreferencesRef.current = error;
-      if (enabled && !catalogRecoveryRef.current) {
-        let finish!: () => void;
-        const done = new Promise<void>(resolve => {
-          const timer = window.setTimeout(() => {
-            catalogAbortRef.current?.abort();
-            finish();
-          }, CATALOG_RECOVERY_TIMEOUT_MS);
-          finish = () => {
-            window.clearTimeout(timer);
-            catalogRecoveryRef.current = null;
-            resolve();
-          };
-        });
-        catalogRecoveryRef.current = { done, finish };
-        void refresh({ silent: true });
-      }
-      await catalogRecoveryRef.current?.done;
-    }
-    throw error;
+  const recoverCatalog = useCallback(async () => {
+    if (!enabled) return;
+    if (catalogRecoveryRef.current) return catalogRecoveryRef.current.done;
+    let finish!: () => void;
+    const done = new Promise<void>(resolve => {
+      const timer = window.setTimeout(() => {
+        catalogAbortRef.current?.abort();
+        finish();
+      }, CATALOG_RECOVERY_TIMEOUT_MS);
+      finish = () => {
+        window.clearTimeout(timer);
+        catalogRecoveryRef.current = null;
+        resolve();
+      };
+    });
+    catalogRecoveryRef.current = { done, finish };
+    void refresh({ silent: true });
+    return done;
   }, [enabled, refresh]);
+
+  const runCatalogUpdate = useCallback(async <T,>(update: () => Promise<T>): Promise<T> => {
+    setMutating(true);
+    try {
+      // After a failed read this action can only refresh, never submit its old snapshot.
+      if (staleCatalogRef.current) throw staleCatalogRef.current;
+      return await update();
+    } catch (error) {
+      if (error instanceof StickerApiError && (
+        (error.status === 403 && error.code === 'csrf_validation_failed') || error.code === 'manifest_corrupted'
+      )) {
+        staleCatalogRef.current = error;
+        await recoverCatalog();
+      }
+      throw error;
+    } finally {
+      setMutating(false);
+    }
+  }, [recoverCatalog]);
 
   const editSticker = useCallback(async (
     stickerId: string,
     patch: { label?: string; description?: string },
-  ) => {
-    setMutating(true);
-    try {
-      const updated = await updateUserSticker(stickerId, patch).catch(handleRejectedUpdate);
-      setItems(prev => prev.map(entry => (entry.id === stickerId ? updated : entry)));
-      return updated;
-    } finally {
-      setMutating(false);
-    }
-  }, [handleRejectedUpdate]);
+  ) => runCatalogUpdate(async () => {
+    const updated = await updateUserSticker(stickerId, patch);
+    setItems(prev => prev.map(entry => (entry.id === stickerId ? updated : entry)));
+    return updated;
+  }), [runCatalogUpdate]);
 
   const removeSticker = useCallback(async (stickerId: string) => {
     setMutating(true);
@@ -430,19 +449,9 @@ export function useCompactToolbarStickers({
     }
   }, []);
 
-  const savePreferences = useCallback(async (patch: { order?: string[]; hiddenBuiltins?: string[] }) => {
-    setMutating(true);
-    try {
-      // After a failed read the next action can refresh the catalog, but its
-      // already-computed snapshot must never be submitted.
-      if (stalePreferencesRef.current) throw stalePreferencesRef.current;
-      applyCatalog(await updateUserStickerPreferences(patch));
-    } catch (error) {
-      await handleRejectedUpdate(error);
-    } finally {
-      setMutating(false);
-    }
-  }, [applyCatalog, handleRejectedUpdate]);
+  const savePreferences = useCallback((patch: { order?: string[]; hiddenBuiltins?: string[] }) => (
+    runCatalogUpdate(async () => applyCatalog(await updateUserStickerPreferences(patch)))
+  ), [applyCatalog, runCatalogUpdate]);
 
   const moveSticker = useCallback(async (stickerId: string, delta: -1 | 1) => {
     const currentOrder = order.length > 0 ? [...order] : items.map(entry => entry.id);

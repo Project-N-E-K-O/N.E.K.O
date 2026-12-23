@@ -1185,6 +1185,7 @@
         "stickerErrManifestCorrupted": "스티커 목록 오류로 저장을 중단했습니다",
         "stickerErrMaintenance": "클라우드 백업 중입니다. 잠시 후 다시 시도해 주세요",
         "stickerErrVerification": "요청을 확인할 수 없습니다. 다시 시도해 주세요.",
+        "stickerEditConflict": "다른 창에서 이 스티커를 수정했습니다. 저장하면 편집한 항목을 덮어씁니다. 아래에서 최신 내용을 확인하세요.",
         "stickerErrGeneric": "요청에 실패했습니다. 다시 시도해 주세요",
         "playGameSoccer": "축구",
         "playGameBadminton": "배드민턴",

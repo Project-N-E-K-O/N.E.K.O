@@ -1185,6 +1185,7 @@
         "stickerErrManifestCorrupted": "A biblioteca de figurinhas precisa de recuperação antes de salvar",
         "stickerErrMaintenance": "Backup na nuvem em andamento; tente novamente em instantes",
         "stickerErrVerification": "Não foi possível verificar a solicitação. Tente novamente.",
+        "stickerEditConflict": "Esta figurinha foi alterada em outra janela. Confira a versão mais recente abaixo. Ao salvar, os campos que você editou serão sobrescritos.",
         "stickerErrGeneric": "A solicitação falhou. Tente novamente",
         "playGameSoccer": "Futebol",
         "playGameBadminton": "Badminton",

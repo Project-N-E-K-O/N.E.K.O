@@ -29,6 +29,17 @@ import type { CompactStickerNotice } from './useCompactToolbarStickers';
 
 export type CompactStickerPopoverView = 'grid' | 'add' | 'manage';
 
+// Untouched fields follow the catalog. Only keep a snapshot when typing starts.
+type StickerFieldDraft = { original: string; value: string };
+
+function changeStickerField(current: string, draft: StickerFieldDraft | undefined, value: string) {
+  return value === current ? undefined : { original: draft?.original ?? current, value };
+}
+
+function hasStickerConflict(current: string, draft?: StickerFieldDraft): boolean {
+  return !!draft && draft.original !== current && draft.value !== current;
+}
+
 export type CompactStickerPopoverContentProps = {
   view: CompactStickerPopoverView;
   items: ReadonlyArray<UserStickerItem>;
@@ -163,8 +174,8 @@ export function CompactStickerPopoverContent({
 
   // Manage view inline edit & 2-click delete confirm state
   const [editingId, setEditingId] = useState<string | null>(initialEditId);
-  const [editLabel, setEditLabel] = useState('');
-  const [editDescription, setEditDescription] = useState('');
+  const [editLabel, setEditLabel] = useState<StickerFieldDraft>();
+  const [editDescription, setEditDescription] = useState<StickerFieldDraft>();
   const [editError, setEditError] = useState<string | null>(null);
   const [manageError, setManageError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -190,8 +201,8 @@ export function CompactStickerPopoverContent({
     if (target) {
       appliedInitialEditIdRef.current = initialEditId;
       setEditingId(target.id);
-      setEditLabel(target.label);
-      setEditDescription(target.description);
+      setEditLabel(undefined);
+      setEditDescription(undefined);
       setEditError(null);
       setManageError(null);
       setConfirmDeleteId(null);
@@ -318,27 +329,29 @@ export function CompactStickerPopoverContent({
     setEditError(null);
     setManageError(null);
     setEditingId(item.id);
-    setEditLabel(item.label);
-    setEditDescription(item.description);
+    setEditLabel(undefined);
+    setEditDescription(undefined);
   };
 
-  const saveEdit = async (stickerId: string) => {
-    const cleanLabel = clampStickerLabel(editLabel, limits.maxLabelChars || STICKER_LABEL_MAX_CHARS);
+  const saveEdit = async (item: UserStickerItem) => {
+    const cleanLabel = clampStickerLabel(editLabel?.value ?? item.label, limits.maxLabelChars || STICKER_LABEL_MAX_CHARS);
     if (!cleanLabel) {
       setEditError(formatStickerErrorMessage('label_empty'));
       return;
     }
     setEditError(null);
     setManageError(null);
-    const cleanDesc = clampStickerDescription(
-      trimStickerText(editDescription),
-      limits.maxDescriptionChars || STICKER_DESCRIPTION_MAX_CHARS,
-    );
+    const patch: { label?: string; description?: string } = {};
+    if (editLabel && cleanLabel !== item.label) patch.label = cleanLabel;
+    if (editDescription) {
+      const cleanDesc = clampStickerDescription(
+        trimStickerText(editDescription.value),
+        limits.maxDescriptionChars || STICKER_DESCRIPTION_MAX_CHARS,
+      );
+      if (cleanDesc !== item.description) patch.description = cleanDesc;
+    }
     try {
-      await onEditSticker(stickerId, {
-        label: cleanLabel,
-        description: cleanDesc || cleanLabel,
-      });
+      if (Object.keys(patch).length) await onEditSticker(item.id, patch);
       setEditingId(null);
     } catch (err) {
       setEditError(err instanceof Error ? err.message : formatStickerErrorMessage());
@@ -705,17 +718,19 @@ export function CompactStickerPopoverContent({
                       data-compact-no-drag="true"
                       data-compact-hit-region="true"
                       data-sticker-edit-input="label"
-                      value={editLabel}
+                      value={editLabel?.value ?? item.label}
                       disabled={mutating}
                       aria-label={i18n('chat.stickerLabelInput', 'Short tag (optional)')}
                       onKeyDown={(event) => {
                         if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
                           event.preventDefault();
                           event.stopPropagation();
-                          void saveEdit(item.id);
+                          void saveEdit(item);
                         }
                       }}
-                      onChange={event => setEditLabel(clampStickerLabelDraft(event.target.value, maxLabelChars))}
+                      onChange={event => setEditLabel(changeStickerField(
+                        item.label, editLabel, clampStickerLabelDraft(event.target.value, maxLabelChars),
+                      ))}
                     />
                     <textarea
                       className="compact-sticker-textarea"
@@ -723,11 +738,19 @@ export function CompactStickerPopoverContent({
                       data-compact-no-drag="true"
                       data-compact-hit-region="true"
                       data-sticker-edit-input="description"
-                      value={editDescription}
+                      value={editDescription?.value ?? item.description}
                       disabled={mutating}
                       aria-label={i18n('chat.stickerDescInput', 'Meaning for her (optional)')}
-                      onChange={event => setEditDescription(clampStickerDescription(event.target.value, maxDescChars))}
+                      onChange={event => setEditDescription(changeStickerField(
+                        item.description, editDescription, clampStickerDescription(event.target.value, maxDescChars),
+                      ))}
                     />
+                    {hasStickerConflict(item.label, editLabel) || hasStickerConflict(item.description, editDescription) ? (
+                      <div className="compact-sticker-inline-err" role="alert">
+                        {i18n('chat.stickerEditConflict', 'This sticker changed in another window. Check the latest version below. Saving will overwrite the fields you edited.')}
+                        <div>{item.label} · {item.description}</div>
+                      </div>
+                    ) : null}
                     {editError ? <div className="compact-sticker-inline-err">{editError}</div> : null}
                     <div className="compact-sticker-inline-actions">
                       <button
@@ -745,7 +768,7 @@ export function CompactStickerPopoverContent({
                         data-compact-hit-region="true"
                         data-sticker-manage-action="save-edit"
                         disabled={mutating}
-                        onClick={() => void saveEdit(item.id)}
+                        onClick={() => void saveEdit(item)}
                       >
                         {i18n('chat.stickerSave', 'Save')}
                       </button>

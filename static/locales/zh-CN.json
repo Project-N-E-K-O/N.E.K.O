@@ -1185,6 +1185,7 @@
         "stickerErrManifestCorrupted": "表情库清单异常，暂不执行覆盖写入",
         "stickerErrMaintenance": "云存档正在同步，请稍后再试",
         "stickerErrVerification": "请求验证失败，请重试。",
+        "stickerEditConflict": "另一窗口也修改了这张表情。保存会覆盖你改过的字段，请先核对下方的最新内容。",
         "stickerErrGeneric": "操作没成功，请稍后再试",
         "playGameSoccer": "足球",
         "playGameBadminton": "羽毛球",

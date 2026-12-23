@@ -1185,6 +1185,7 @@
         "stickerErrManifestCorrupted": "La biblioteca de stickers necesita recuperación antes de guardar",
         "stickerErrMaintenance": "La copia en la nube está ocupada; inténtalo en un momento",
         "stickerErrVerification": "No se pudo verificar la solicitud. Inténtalo de nuevo.",
+        "stickerEditConflict": "Este sticker cambió en otra ventana. Revisa la última versión abajo. Al guardar se sobrescribirán los campos que editaste.",
         "stickerErrGeneric": "No se pudo completar la acción. Inténtalo de nuevo",
         "playGameSoccer": "Fútbol",
         "playGameBadminton": "Bádminton",

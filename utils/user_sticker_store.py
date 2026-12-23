@@ -31,6 +31,7 @@ import json
 import logging
 import os
 import re
+import stat
 import struct
 import threading
 import time
@@ -462,10 +463,14 @@ class UserStickerStore:
         }
 
     def _read_manifest_locked(self, *, allow_fallback: bool = True) -> dict[str, Any]:
-        if not self._manifest_path.is_file():
-            return self._default_manifest()
         try:
-            stat_size = self._manifest_path.stat().st_size
+            try:
+                info = self._manifest_path.stat()
+            except FileNotFoundError:
+                return self._default_manifest()
+            if not stat.S_ISREG(info.st_mode):
+                raise OSError("Sticker manifest is not a regular file")
+            stat_size = info.st_size
             if stat_size > _MAX_MANIFEST_BYTES:
                 logger.warning("user_stickers manifest exceeds size cap (%d bytes); using empty fallback", stat_size)
                 if not allow_fallback:
@@ -474,7 +479,7 @@ class UserStickerStore:
                         "Sticker manifest exceeds safety size limit; refusing destructive update",
                         status_code=503,
                     )
-                return self._default_manifest()
+                return self._default_manifest() | {"degraded": True}
             raw = json.loads(self._manifest_path.read_text(encoding="utf-8"))
         except UserStickerStoreError:
             raise
@@ -486,7 +491,7 @@ class UserStickerStore:
                     "Sticker manifest could not be read safely; refusing destructive update",
                     status_code=503,
                 ) from exc
-            return self._default_manifest()
+            return self._default_manifest() | {"degraded": True}
         if not isinstance(raw, dict):
             if not allow_fallback:
                 raise UserStickerStoreError(
@@ -494,10 +499,11 @@ class UserStickerStore:
                     "Sticker manifest format is invalid; refusing destructive update",
                     status_code=503,
                 )
-            return self._default_manifest()
+            return self._default_manifest() | {"degraded": True}
 
         raw_items = raw.get("items")
-        if raw_items is not None and not isinstance(raw_items, dict):
+        degraded = raw_items is not None and not isinstance(raw_items, dict)
+        if degraded:
             if not allow_fallback:
                 raise UserStickerStoreError(
                     "manifest_corrupted",
@@ -603,6 +609,8 @@ class UserStickerStore:
             "order": order,
             "hiddenBuiltins": hidden,
             "pendingCleanup": pending_cleanup,
+            # A partial read is useful for display, never for replacing preferences.
+            **({"degraded": True} if degraded or len(items) != len(raw_items or {}) else {}),
         }
 
     def _write_manifest_locked(self, manifest: dict[str, Any]) -> None:
@@ -719,6 +727,7 @@ class UserStickerStore:
                 "items": projected,
                 "order": list(manifest["order"]),
                 "hiddenBuiltins": list(manifest["hiddenBuiltins"]),
+                "degraded": manifest.get("degraded", False),
                 "limits": self.limits,
             }
 

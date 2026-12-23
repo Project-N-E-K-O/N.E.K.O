@@ -1185,6 +1185,7 @@
         "stickerErrManifestCorrupted": "Sticker library needs recovery before saving",
         "stickerErrMaintenance": "Cloud backup is busy; please try again shortly",
         "stickerErrVerification": "Could not verify this request. Please try again.",
+        "stickerEditConflict": "This sticker changed in another window. Check the latest version below. Saving will overwrite the fields you edited.",
         "stickerErrGeneric": "Sticker request failed. Please try again",
         "playGameSoccer": "Soccer",
         "playGameBadminton": "Badminton",

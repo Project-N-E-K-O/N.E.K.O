@@ -230,6 +230,7 @@ def test_store_lists_only_5_builtin_cats_and_serves_trimmed_png(tmp_path):
     cm = _make_config_manager(tmp_path)
     store = UserStickerStore(cm)
     catalog = store.list_stickers(language="zh-CN")
+    assert catalog["degraded"] is False  # A new library has no manifest yet.
     ids = [item["id"] for item in catalog["items"]]
     assert ids == [
         "builtin-cat-happy",
@@ -412,6 +413,28 @@ def test_prepare_sticker_upload_rejects_oversized_gif_frame_excess_frames_and_tr
     assert load_count["n"] == 7
 
 
+def test_sticker_catalog_distinguishes_temporary_fallback_from_empty_preferences(tmp_path, monkeypatch):
+    cm = _make_config_manager(tmp_path)
+    store = UserStickerStore(cm)
+    store.update_preferences(hidden_builtins=["builtin-cat-calm"])
+    manifest_path = cm.user_stickers_dir / "manifest.json"
+    read_text = Path.read_text
+
+    def fail_manifest_read(path, *args, **kwargs):
+        if path == manifest_path:
+            raise PermissionError
+        return read_text(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", fail_manifest_read)
+        catalog = store.list_stickers()
+        assert catalog["degraded"] is True
+        assert catalog["hiddenBuiltins"] == []
+    restored = store.list_stickers()
+    assert restored["degraded"] is False
+    assert restored["hiddenBuiltins"] == ["builtin-cat-calm"]
+
+
 def test_store_manifest_isolates_corrupted_numeric_fields_and_sweeps_orphans(tmp_path, monkeypatch):
     import json
 
@@ -493,6 +516,7 @@ def test_store_manifest_isolates_corrupted_numeric_fields_and_sweeps_orphans(tmp
         return orig_stat(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "stat", _flaky_stat)
+    assert store.list_stickers()["degraded"] is True
     with pytest.raises(UserStickerStoreError) as exc_info:
         store.update_preferences(hidden_builtins=["builtin-cat-calm"])
     assert exc_info.value.code == "manifest_corrupted"
@@ -502,6 +526,7 @@ def test_store_manifest_isolates_corrupted_numeric_fields_and_sweeps_orphans(tmp
     manifest_path.write_text("{corrupted json", encoding="utf-8")
     # Read-only listing still degrades cleanly to built-ins.
     degraded = store.list_stickers(language="zh-CN")
+    assert degraded["degraded"] is True
     assert len(degraded["items"]) == 5
     # Mutating create_sticker refuses and leaves surviving_file untouched!
     with pytest.raises(UserStickerStoreError) as exc_info:
@@ -753,6 +778,7 @@ def sticker_client(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(("form", "content", "status", "label", "description"), [
+    ({}, '{}', "failed", "cat", "cat"),
     ({"label": "好耶"}, '{"description":"小猫在欢呼"}', "ok", "好耶", "小猫在欢呼"),
     ({"description": "小猫在欢呼"}, '{"label":"好耶","description":""}', "ok", "好耶", "小猫在欢呼"),
     ({"label": "好耶"}, '{"label":"其他"}', "failed", "好耶", "其他"),
@@ -777,6 +803,10 @@ def test_sticker_upload_only_requires_missing_fields_from_vision(
     assert body["visionStatus"] == body["item"]["visionStatus"] == status
     assert body["item"]["label"] == label
     assert body["item"]["description"] == description
+    catalog = sticker_client.get("/api/stickers").json()
+    assert catalog["degraded"] is False
+    saved = next(item for item in catalog["items"] if item["id"] == body["item"]["id"])
+    assert (saved["visionStatus"], saved["label"], saved["description"]) == (status, label, description)
 
 
 def test_sticker_router_end_to_end(sticker_client, monkeypatch):
