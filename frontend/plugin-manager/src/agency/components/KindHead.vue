@@ -23,4 +23,6 @@ const mark = computed(() => markFor(props.state))
 
 <style scoped>
 .khead--away > .nk-fam__plate { opacity: .62; }
+/* Within the head: on a row it would else come too near the line above. */
+.khead > .nk-fam__mark { left: 0; top: 0; }
 </style>

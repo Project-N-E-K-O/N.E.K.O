@@ -2,10 +2,11 @@
 const messages = {
   about: { house: '自带，不用装', plugins: '能装它自己的插件', own: '用你自己登录的那份', models: '模型可以自己配' },
   state: {
-    house: '随时能来', ready: '已经请来', signin: '要先登录', broken: '起不来', old: '版本太旧', unread: '读不出版本', node: 'Node 版本太旧', away: '还没请来', coming: '正在请',
+    house: '随时能来', ready: '已经请来', signin: '要先登录', broken: '起不来', away: '还没请来', coming: '正在请',
   },
   /** On the stage and on its own page there is room to say why. */
-  why: { old: '版本太旧，要 {need} 以上', unread: '读不出它的版本', node: '它要的 Node 版本更新一些' },
+  why: { old: '版本太旧', oldNeed: '版本太旧，要 {need} 以上', unread: '读不出它的版本', node: 'Node 版本太旧', nodeNeed: 'Node 太旧，要 {need} 以上', broken: '找到了，但没法启动' },
+  hearsLater: '做完这一步才听得到',
   who: {
     title: '让谁来',
     step: '召唤使魔 · 第 {n} 步',
@@ -18,13 +19,13 @@ const messages = {
     page: '它自己的页面',
   },
   account: {
-    pick: '用哪个账号', left: '这一周还剩', using: '{names}在用', out: '用完了，{when}回来', outNow: '用完了', signin: '要重新登录', signingIn: '在等你登录',
+    pick: '用哪个账号', left: '这一周还剩', using: '{names}在用', usingMore: '{name}等 {count} 只在用', out: '用完了，{when}回来', outNow: '用完了', signin: '要重新登录', signingIn: '在等你登录',
     windowHours: '{count} 小时', windowDays: '{count} 天', noQuota: '这一种不报额度', unknown: '没查过',
     inHours: '{count} 小时后', inDays: '{count} 天后', and: '、',
   },
   her: {
     house: '拿不准就选家里的，它什么都会一点',
-    account: '{busy}在忙，这次用{free}吧', accountPlain: '用没在忙的那个吧', first: '原来那个',
+    account: '{busy}有{who}在用，这次用{free}那个吧', accountPlain: '有账号正忙着，这次用闲着的吧', first: '原来那个',
     reads: '它读文件不会先问你哦',
     away: '它还没来过，要先请它来',
     signin: '它来了，可还没登录',
@@ -34,14 +35,14 @@ const messages = {
     what: '说一句要它干什么，剩下的我来填',
     bring: '装好了，我就能看见它',
     signinHow: '在它自己的窗口里登录，我看不见你的密码',
-    page: '哪个账号快用完了，我会告诉你',
+    page: '哪个快用完了，这里一看就知道',
   },
   what: {
     title: '来干什么',
     about: '要它干什么', aboutHint: '比如：把搬家清单按重量排好，每天早上更新一次',
     fill: '替我填好下面的',
     name: '名字', nameHint: '叫它什么',
-    folder: '在哪个文件夹', folderHint: '空着就用它自己的', choose: '选一个',
+    folder: '在哪个文件夹', folderHint: '空着就用它自己的', choose: '选文件夹',
     duty: '它负责什么',
     more: '更多',
     summon: '召唤',
@@ -57,15 +58,15 @@ const messages = {
   },
   page: {
     crumb: '种类',
-    parts: { accounts: '账号', can: '会什么', installed: '装在哪', trouble: '已知的问题' },
+    parts: { accounts: '账号', can: '它的脾气', installed: '装在哪', trouble: '已知的问题' },
     add: '加账号', email: '邮箱', plan: '套餐',
     ownAccount: '本机原来的登录', noName: '没起名字的账号', byKey: '用密钥', same: '和「{name}」是同一个号', seen: '知道了',
     ownSignin: '在你自己的终端里登录',
-    resets: '{when}回满',
+    resets: '{when}回来', left: '还剩',
     menu: { label: '更多', check: '查一下', signin: '重新登录', rename: '改备注名', remove: '删除' },
     risk: '没有任何办法保证账号不被封',
     path: '位置', version: '版本', needs: '最低版本', inUse: '在用它的', familiars: '{count} 只使魔', help: '官方安装说明', size: '占地方',
-    can: { images: '看得懂图片', resume: '停下以后还能接着办', noImages: '看不了图片', noUsage: '每件事用了多少看不见', noSteer: '干到一半插不了话', yes: '会', heed: '要留神' },
+    can: { images: '看得懂图片', resume: '停下以后还能接着办', noImages: '看不了图片', heed: '要留神' },
     makeDefault: '新活先交给它', isDefault: '新活先交给它',
     summon: '召唤一只',
     addSecond: {
@@ -77,10 +78,11 @@ const messages = {
   partners: {
     title: '可以请谁帮忙', about: '勾上的这几种，{name}办事时可以自己叫来帮忙',
     outside: '它们不在我们的沙箱里，用的是那一家账号上的额度',
-    from: '从下一件事开始算', none: '还没有请来别的种类', note: '它负责什么', noteHint: '比如：审代码', entry: '可以请谁帮忙',
-    count: '{count} 种',
+    from: '勾了就算，从下一件事开始', resummon: '这一只用不上，重新召唤一只时带上才算', none: '还没有请来别的种类', note: '它负责什么', noteHint: '比如：审代码', entry: '可以请谁帮忙',
+    count: '{count} 种', ours: '我们带的', outsideTitle: '外部程序',
   },
-  notice: { helper_done: '{name}办完了', helper_failed: '{name}没办成' },
+  /** What one that was sent out came back with, by how it ended. */
+  came: { done: '{name}办完了', failed: '{name}没办成', blocked: '{name}卡住了', cancelled: '{name}停下了' },
 }
 export default messages
 export type KindsMessages = typeof messages

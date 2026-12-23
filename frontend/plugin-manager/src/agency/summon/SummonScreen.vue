@@ -1,10 +1,10 @@
 <template>
   <div class="summon" :class="`summon--${step}`" data-testid="summon">
-    <SummonHead :title="title" :note="t('kinds.who.step', { n: step === 'who' ? 1 : 2 })" @back="back" />
+    <SummonHead :title="title" :note="t('kinds.who.step', { n: step === 'who' ? 1 : step === 'what' && brought ? 3 : 2 })" @back="back" />
     <div v-if="row" class="summon__cols">
       <KindRoster v-if="step === 'who'" :rows="rows" :model-value="chosen" @update:model-value="choose" @take="take" />
       <FamiliarForm v-else-if="step === 'what'" v-model="form" class="summon__form" />
-      <BringIn v-else :state="state" :need="row.min_version ?? ''" class="summon__form" />
+      <BringIn v-else :row="row" class="summon__form" @act="act" />
       <KindStage v-if="step === 'who'" :key="row.name" :row="row" :accounts="accounts" :account="account" @update:account="account = $event" @take="take" />
       <section v-else class="summon__one">
         <KindFigure :kind="row.name" :state="state" />
@@ -33,7 +33,7 @@ import { aboutOf } from './catalog'
 import FamiliarForm from './FamiliarForm.vue'
 import KindRoster from './KindRoster.vue'
 import KindStage from './KindStage.vue'
-import { canCome, stateOf } from './kindRow'
+import { canCome, isBroken, saidOfBroken, stateOf } from './kindRow'
 import type { KindRow } from './kindRow'
 import SummonHead from './SummonHead.vue'
 
@@ -50,8 +50,8 @@ const form = reactive({ about: '', name: '', workdir: '', duty: '' })
 const row = computed(() => rows.value.find((each) => each.name === chosen.value) ?? rows.value[0])
 const kind = computed(() => kindOf(row.value?.name ?? 'builtin'))
 const state = computed(() => (row.value ? stateOf(row.value) : 'house'))
-const accounts = useAccounts(computed(() => (row.value?.accounts ? row.value.name : null)))
-watch(accounts, (now) => { account.value = bestOf(now)?.id ?? null })
+const { accounts, last } = useAccounts(computed(() => (row.value?.accounts ? row.value.name : null)))
+watch(accounts, (now) => { account.value = bestOf(now, last.value)?.id ?? null })
 const using = computed(() => { const one = accounts.value.find((each) => each.id === account.value); return one && accounts.value.length > 1 ? accountName(one, words) : '' })
 const title = computed(() => (step.value === 'who' ? t('kinds.who.title') : step.value === 'what' ? t('kinds.what.title') : t(state.value === 'signin' ? 'kinds.bring.signinTitle' : 'kinds.bring.title')))
 void fetch('/console/runtimes').then((answer) => answer.json()).then((view) => {
@@ -59,22 +59,37 @@ void fetch('/console/runtimes').then((answer) => answer.json()).then((view) => {
   choose(chosen.value || view.runtimes[0].name)
 })
 const choose = (name: string) => { chosen.value = name }
-const take = () => { step.value = canCome(state.value) ? 'what' : 'bring' }
+/** It had to be asked to come first: that was the second step then. */
+const brought = ref(step.value === 'bring')
+function take() {
+  step.value = canCome(state.value) ? 'what' : 'bring'
+  brought.value = step.value === 'bring'
+}
+/** Looked at anew by its name: the list may be half a minute old. Once it is there, on to what it comes for. */
+async function act(what: string) {
+  const name = row.value?.name
+  if (what !== 'check' || !name) return
+  const read = await fetch(`/console/runtimes/${encodeURIComponent(name)}`).then((answer) => (answer.ok ? answer.json() : null)).catch(() => null)
+  if (!read || name !== row.value?.name || step.value !== 'bring') return
+  rows.value = rows.value.map((each) => (each.name === name ? { ...each, ...read.runtime } : each))
+  if (canCome(state.value)) step.value = 'what'
+}
 function back() {
   if (step.value === 'who') void router.push({ name: 'Agency' })
   else step.value = 'who'
 }
 const say = computed(() => {
   if (step.value === 'what') return t('kinds.her.what')
-  if (step.value === 'bring') return t(state.value === 'signin' ? 'kinds.her.signinHow' : 'kinds.her.bring')
+  if (step.value === 'bring') return t(state.value === 'signin' ? 'kinds.her.signinHow' : isBroken(state.value) ? saidOfBroken(state.value) : 'kinds.her.bring')
   const busy = accounts.value.find((each) => each.used_by.length)
-  const free = bestOf(accounts.value)
+  const free = bestOf(accounts.value, last.value)
   if (busy && free && !free.used_by.length) {
     // A long name (an address, mostly) does not go into what she says.
     const said = (each: KindAccount) => (each.login === 'own' ? t('kinds.her.first') : accountName(each, words))
-    return Math.max(said(busy).length, said(free).length) > 8 ? t('kinds.her.accountPlain') : t('kinds.her.account', { busy: said(busy), free: said(free) })
+    const who = busy.used_by[0]!.name
+    return said(busy).length + who.length > 7 || said(free).length > 5 ? t('kinds.her.accountPlain') : t('kinds.her.account', { busy: said(busy), who, free: said(free) })
   }
-  if (['old', 'unread', 'node'].includes(state.value)) return t('kinds.her.old')
+  if (isBroken(state.value)) return t(saidOfBroken(state.value))
   if (state.value === 'ready') return t(row.value!.capabilities.asks_before === 'every_tool' ? 'kinds.her.ready' : 'kinds.her.reads')
   return t(`kinds.her.${state.value === 'coming' ? 'away' : state.value}`)
 })
@@ -90,7 +105,7 @@ const say = computed(() => {
 .summon__one h2.is-latin { letter-spacing: var(--nk-type-page-title-track); }
 .summon__one p { margin: 8px 0 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .06em); }
 .summon__one .nk-btn { margin-top: 26px; }
-.summon__her { position: absolute; right: 28px; bottom: 34px; --nk-guide-pet: 178px; --nk-guide-w: 216px; --nk-guide-font: var(--nk-fs-md); }
+.summon__her { position: absolute; right: 22px; bottom: 34px; --nk-guide-pet: 178px; --nk-guide-w: 240px; --nk-guide-font: var(--nk-fs-md); }
 .summon__her[data-nk-compact] { position: static; order: 1; max-width: 810px; margin-top: 20px; }
 .summon__her[data-nk-compact] + * { order: 2; }
 </style>

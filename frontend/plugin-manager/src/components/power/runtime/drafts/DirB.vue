@@ -23,9 +23,9 @@
       </div>
       <dl class="b__facts">
         <div v-if="cur.version"><dt>版本</dt><dd>{{ cur.version }}</dd></div>
-        <div v-if="cur.path"><dt>装在</dt><dd class="is-code">{{ cur.path }}</dd></div>
+        <div v-if="cur.installation?.path"><dt>装在</dt><dd class="is-code">{{ cur.installation?.path }}</dd></div>
         <div v-if="cur.sessions"><dt>在用它的</dt><dd>{{ cur.sessions }} 只使魔</dd></div>
-        <div v-if="cur.install_help && !go.startsWith('看')"><dt>安装说明</dt><dd><a href="#">官方那一页<NekoIcon :icon="iconExternal" :size="14" /></a></dd></div>
+        <div v-if="cur.installation?.install_help && !go.startsWith('看')"><dt>安装说明</dt><dd><a href="#">官方那一页<NekoIcon :icon="iconExternal" :size="14" /></a></dd></div>
       </dl>
       <div v-if="!isOurs(cur)" class="b__limits"><h4>什么时候停下来问你<small>所有外部程序共用</small></h4><Limits /></div>
     </section>

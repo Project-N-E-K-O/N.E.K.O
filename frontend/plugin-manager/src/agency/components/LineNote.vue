@@ -19,7 +19,7 @@ const open = ref(false)
 const words = computed(() => {
   const entry = props.entry
   if (entry.type === 'compacted') return t('notice.compacted')
-  if (has(`kinds.notice.${entry.code}`)) return t(`kinds.notice.${entry.code}`, entry.params)
+  if (entry.code === 'child_result' && has(`kinds.came.${entry.params?.status}`)) return t(`kinds.came.${entry.params?.status}`, entry.params)
   return has(`notice.${entry.code}`) ? t(`notice.${entry.code}`, entry.params) : entry.detail || t('notice.other')
 })
 const more = computed(() => (props.entry.type === 'compacted' ? props.entry.summary : props.entry.detail !== words.value ? props.entry.detail ?? '' : ''))
@@ -35,4 +35,8 @@ button.note__line:hover { color: var(--nk-hover-ink); }
 .note--compacted > .note__line { display: flex; align-items: center; gap: 12px; width: 100%; padding-inline: 0; }
 .note--compacted > .note__line::before, .note--compacted > .note__line::after { content: ""; flex: 1; height: 1px; background: var(--nk-line); }
 .note__more { margin: 6px auto 0; max-width: 560px; text-align: start; white-space: pre-wrap; color: var(--nk-ink-2); font: var(--nk-type-hint); line-height: 1.7; letter-spacing: var(--nk-type-hint-track); }
+/* What came back is read, not glanced at: it stands where the talk does, its words right below. */
+[data-notice="child_result"] { padding-inline-start: 32px; text-align: start; }
+[data-notice="child_result"] .note__line { color: var(--nk-ink-2); }
+[data-notice="child_result"] .note__more { margin: 2px 0 0; padding-inline-start: 10px; max-width: none; color: var(--nk-ink); }
 </style>

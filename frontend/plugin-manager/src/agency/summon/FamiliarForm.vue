@@ -6,7 +6,7 @@
       <button type="button" class="nk-btn nk-btn--secondary nk-btn--sm what__fill" :disabled="!form.about.trim()" data-testid="summon-fill" @click="emit('fill')"><span>{{ t('kinds.what.fill') }}</span></button>
     </div>
     <label class="what__field"><span>{{ t('kinds.what.name') }}</span><el-input v-model="form.name" maxlength="80" :placeholder="t('kinds.what.nameHint')" data-testid="summon-name" /></label>
-    <label class="what__field"><span>{{ t('kinds.what.folder') }}</span><span class="what__folder"><el-input v-model="form.workdir" :placeholder="t('kinds.what.folderHint')" data-testid="summon-folder" /><button type="button" class="nk-btn nk-btn--tonal nk-btn--sm" @click="emit('pick')"><NekoIcon :icon="iconFolder" :size="16" /><span>{{ t('kinds.what.choose') }}</span></button></span></label>
+    <label class="what__field"><span>{{ t('kinds.what.folder') }}</span><el-input v-model="form.workdir" class="what__folder" :placeholder="t('kinds.what.folderHint')" data-testid="summon-folder"><template #suffix><button type="button" class="what__pick" :aria-label="t('kinds.what.choose')" :title="t('kinds.what.choose')" @click.prevent="emit('pick')"><NekoIcon :icon="iconFolder" :size="17" /></button></template></el-input></label>
     <label class="what__field"><span>{{ t('kinds.what.duty') }}</span><el-input v-model="form.duty" maxlength="200" data-testid="summon-duty" /></label>
     <button type="button" class="what__more"><span>{{ t('kinds.what.more') }}</span><NekoIcon :icon="iconChevDown" :size="14" /></button>
   </form>
@@ -31,7 +31,9 @@ const { t } = useWords()
 .what__say:focus-within { box-shadow: 0 0 0 1px color-mix(in srgb, var(--nk-primary) 75%, transparent), 0 0 0 4px color-mix(in srgb, var(--nk-primary) 14%, transparent); }
 .what__fill { justify-self: end; }
 .what__field { display: grid; grid-template-columns: 148px minmax(0, 1fr); align-items: center; column-gap: 16px; padding-inline-start: 22px; color: var(--nk-ink-2); font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
-.what__folder { display: flex; gap: 10px; }
-.what__folder .nk-btn { flex: none; }
+.what__folder :deep(.el-input__wrapper) { padding-inline-end: 4px; }
+.what__pick { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--nk-primary-ink); cursor: pointer; }
+.what__pick:hover { background: var(--nk-primary-soft); }
+.what__pick:focus-visible { outline: 2px solid var(--nk-primary-ink); }
 .what__more { display: inline-flex; align-items: center; gap: 6px; justify-self: start; height: 30px; padding: 0 22px; border: 0; background: none; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .1em); cursor: pointer; }
 </style>

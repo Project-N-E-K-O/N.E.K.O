@@ -20,7 +20,7 @@ const routes: RouteRecordRaw[] = [
       { path: '', name: 'Agency', component: () => agency().then((pages) => pages.AgencyHome) },
       { path: 's/:session', name: 'AgencySession', component: () => agency().then((pages) => pages.AgencySession) },
       { path: 'summon', name: 'AgencySummon', component: () => agency().then((pages) => pages.SummonScreen) },
-      { path: 'kinds/:kind', name: 'AgencyKind', component: () => agency().then((pages) => pages.KindPage) },
+      { path: 'kinds/:kind', name: 'AgencyKind', component: () => agency().then((pages) => pages.AgencyKind) },
       { path: ':pathMatch(.*)*', redirect: '/agency' },
     ],
   },
@@ -138,6 +138,15 @@ const routes: RouteRecordRaw[] = [
         path: 'familiars/runtime',
         name: 'FamiliarRuntime',
         component: () => import('@/views/FamiliarRuntime.vue'),
+        meta: {
+          section: 'developer',
+          titleKey: 'power.runtime.title'
+        }
+      },
+      {
+        path: 'familiars/runtime/:kind',
+        name: 'FamiliarKind',
+        component: () => import('@/views/FamiliarKind.vue'),
         meta: {
           section: 'developer',
           titleKey: 'power.runtime.title'

@@ -34,13 +34,18 @@ export function spentUntil(each: KindAccount): { at: number | null } | null {
   return { at: full.length && full.every((at) => at !== null) ? Math.max(...(full as number[])) : null }
 }
 export const usable = (each: KindAccount) => (each.state === 'ok' || each.state === 'unknown') && !spentUntil(each)
-/** The one to begin with: nobody works with it, and it has the most left. */
-export function bestOf(accounts: readonly KindAccount[]): KindAccount | null {
+/** The one to begin with: nobody works with it, and it has the most left. Where nothing is said of what is left: the one used last (`last`), or the first that is free. */
+export function bestOf(accounts: readonly KindAccount[], last?: string | null): KindAccount | null {
   const left = (each: KindAccount) => { const meter = mainMeter(each); return meter ? leftIn(meter) : -1 }
-  return accounts.filter(usable).sort((a, b) => Number(!!a.used_by.length) - Number(!!b.used_by.length) || left(b) - left(a))[0] ?? null
+  return accounts.filter(usable).sort((a, b) => Number(!!a.used_by.length) - Number(!!b.used_by.length) || left(b) - left(a) || Number(b.id === last) - Number(a.id === last))[0] ?? null
 }
 export function accountName(each: KindAccount, { t }: Pick<Words, 't'>): string {
   return each.name || t(each.login === 'own' ? 'kinds.page.ownAccount' : 'kinds.page.noName')
+}
+/** Who works with it now; of several, the one last moved and how many. */
+export function usingWords(each: KindAccount, { t }: Pick<Words, 't'>): string {
+  const [first, ...more] = each.used_by
+  return !first ? '' : more.length ? t('kinds.account.usingMore', { name: first.name, count: more.length + 1 }) : t('kinds.account.using', { names: first.name })
 }
 /** When it is full again, from now on. */
 export function backWords(at: number, { t }: Pick<Words, 't'>, now = Date.now() / 1000): string {
@@ -54,11 +59,14 @@ export function windowWords(meter: Meter, { t }: Pick<Words, 't'>): string {
 /** Read again with every other kind that is looked at. */
 export function useAccounts(kind: Ref<string | null>) {
   const accounts = ref<KindAccount[]>([])
+  const last = ref<string | null>(null)
   watch(kind, async (name) => {
     accounts.value = []
     if (!name) return
     const read = await fetch(`/console/runtimes/${encodeURIComponent(name)}/accounts`).then((answer) => (answer.ok ? answer.json() : null)).catch(() => null)
-    if (kind.value === name) accounts.value = read?.accounts ?? []
+    if (kind.value !== name) return
+    last.value = read?.default ?? null
+    accounts.value = read?.accounts ?? []
   }, { immediate: true })
-  return accounts
+  return { accounts, last }
 }

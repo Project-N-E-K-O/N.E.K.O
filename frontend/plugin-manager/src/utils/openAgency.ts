@@ -13,12 +13,20 @@ export function openAgency(session?: string): void {
     opened.focus()
     return
   }
+  show(session ? `/s/${encodeURIComponent(session)}` : '')
+}
+/** Where a familiar of that kind is summoned; the window goes there also when it is open. */
+export function openSummon(kind: string): void {
+  show(`/summon?kind=${encodeURIComponent(kind)}&step=what`)
+}
+
+function show(page: string): void {
   const { availWidth, availHeight } = window.screen
   const width = Math.round(Math.max(AGENCY_SIZE.minWidth, Math.min(AGENCY_SIZE.width, availWidth * AGENCY_SIZE.share)))
   const height = Math.round(Math.max(AGENCY_SIZE.minHeight, Math.min(AGENCY_SIZE.height, availHeight * AGENCY_SIZE.share)))
   const left = Math.max(0, Math.round((availWidth - width) / 2))
   const top = Math.max(0, Math.round((availHeight - height) / 2))
-  const path = `${import.meta.env.BASE_URL}agency${session ? `/s/${encodeURIComponent(session)}` : ''}`
+  const path = `${import.meta.env.BASE_URL}agency${page}`
   opened = window.open(path, AGENCY_WINDOW, `popup,width=${width},height=${height},left=${left},top=${top}`)
   opened?.focus()
 }

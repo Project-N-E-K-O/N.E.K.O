@@ -15,26 +15,28 @@ import { computed } from 'vue'
 import { iconCheck, iconExternal, iconTerminal } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import { useWords } from '../words'
-import type { KindState } from './kindRow'
+import { stateOf } from './kindRow'
+import type { KindRow } from './kindRow'
 
-const props = defineProps<{ state: KindState; need?: string }>()
+const props = defineProps<{ row: KindRow }>()
 const emit = defineEmits<{ act: [step: string] }>()
 const { t } = useWords()
-const stale = computed(() => ['old', 'unread', 'node'].includes(props.state))
+const state = computed(() => stateOf(props.row))
+const need = computed(() => props.row.problem?.need)
+const stale = computed(() => ['old', 'unread', 'node', 'broken'].includes(state.value))
 const steps = computed(() => [
-  { id: 'install', title: t(stale.value ? 'kinds.bring.update' : 'kinds.bring.install'), about: props.state === 'node' ? t('kinds.bring.updateNode') : stale.value && props.need ? t('kinds.bring.updateHow', { need: props.need }) : t('kinds.bring.installHow'), does: t('kinds.bring.open'), icon: iconExternal },
+  { id: 'install', title: t(stale.value ? 'kinds.bring.update' : 'kinds.bring.install'), about: state.value === 'node' ? t('kinds.bring.updateNode') : stale.value && need.value ? t('kinds.bring.updateHow', { need: need.value }) : t('kinds.bring.installHow'), does: t('kinds.bring.open'), icon: iconExternal },
   { id: 'signin', skip: stale.value, title: t('kinds.bring.signin'), about: t('kinds.bring.signinHow'), does: t('kinds.bring.openTerminal'), icon: iconTerminal },
   { id: 'check', title: t('kinds.bring.check'), about: t('kinds.bring.checkHow'), does: t('kinds.bring.look'), icon: null },
 ].filter((step) => !step.skip))
-const now = computed(() => (props.state === 'signin' ? 1 : 0))
+const now = computed(() => (state.value === 'signin' ? 1 : 0))
 </script>
 
 <style scoped>
-.bring { position: relative; display: grid; row-gap: 14px; margin: 0; padding: 0; list-style: none; }
-.bring__step { position: relative; display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; column-gap: 20px; min-height: 92px; padding: 0 24px; border-radius: var(--nk-r-card); }
-.bring__step.is-now { background: var(--nk-card); box-shadow: 0 0 0 .75px var(--nk-card-edge), var(--nk-card-shadow); }
+.bring { position: relative; display: grid; row-gap: 20px; margin: 0; padding: 0; list-style: none; }
+.bring__step { position: relative; display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; column-gap: 20px; min-height: 76px; padding: 0 4px; }
 /* The way from one to the next. */
-.bring__step + .bring__step::before { content: ""; position: absolute; left: 40px; top: -44px; width: 1.5px; height: 60px; background: var(--nk-line); }
+.bring__step + .bring__step::before { content: ""; position: absolute; left: 20.25px; top: -28px; width: 1.5px; height: 42px; background: var(--nk-line); }
 .bring__mark { position: relative; z-index: 1; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: var(--nk-surface-solid); box-shadow: inset 0 0 0 1.5px var(--nk-line-strong); color: var(--nk-ink-3); }
 .bring__mark .nk-star { width: 14px; height: 14px; opacity: .55; }
 .bring__mark .nk-icon { width: 16px; height: 16px; }

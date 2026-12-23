@@ -1,23 +1,26 @@
 <template>
   <ConsoleDrawer :model-value="modelValue" :title="t('kinds.partners.title')" :close-label="tt('common.close')" size="min(440px, calc(100vw - 48px))" testid="partners" @update:model-value="emit('update:modelValue', $event)">
     <template #sub>{{ t('kinds.partners.about', { name }) }}</template>
-    <p class="mates__heed"><NekoIcon :icon="iconInfo" :size="16" /><span>{{ t('kinds.partners.outside') }}</span></p>
-    <ul class="mates">
-      <li v-for="each in rows" :key="each.name" :class="{ 'is-in': picked.has(each.name) }">
-        <label class="mates__row">
-          <el-checkbox :model-value="picked.has(each.name)" :disabled="!canCome(stateOf(each))" @update:model-value="toggle(each.name)" />
-          <KindHead :kind="each.name" :state="stateOf(each)" />
-          <span class="mates__text"><strong>{{ kindOf(each.name).full ?? t('kind.house') }}</strong><small>{{ canCome(stateOf(each)) ? t(`kinds.about.${aboutOf(each.name)}`) : t(`kinds.state.${stateOf(each)}`) }}</small></span>
-        </label>
-        <el-input v-if="picked.has(each.name)" v-model="notes[each.name]" class="mates__note" :placeholder="`${t('kinds.partners.note')}，${t('kinds.partners.noteHint')}`" maxlength="60" />
-      </li>
-    </ul>
+    <section v-for="group in groups" :key="group.id" class="mates" :data-group="group.id">
+      <h3>{{ group.title }}</h3>
+      <p v-if="group.id === 'outside'" class="mates__heed"><NekoIcon :icon="iconInfo" :size="16" /><span>{{ t('kinds.partners.outside') }}</span></p>
+      <ul>
+        <li v-for="each in group.rows" :key="each.name" :class="{ 'is-in': picked.has(each.name) }" :data-kind="each.name">
+          <label class="mates__row">
+            <el-checkbox :model-value="picked.has(each.name)" :disabled="!canCome(stateOf(each))" @update:model-value="toggle(each.name)" />
+            <KindHead :kind="each.name" :state="stateOf(each)" />
+            <span class="mates__text"><strong>{{ kindOf(each.name).full ?? t('kind.house') }}</strong><small>{{ canCome(stateOf(each)) ? t(`kinds.about.${aboutOf(each.name)}`) : stateWords(stateOf(each), words) }}</small></span>
+          </label>
+          <label v-if="picked.has(each.name)" class="mates__note"><span>{{ t('kinds.partners.note') }}</span><el-input :model-value="picked.get(each.name)" :placeholder="t('kinds.partners.noteHint')" maxlength="120" @update:model-value="picked.set(each.name, $event)" /></label>
+        </li>
+      </ul>
+    </section>
     <p class="mates__from">{{ t('kinds.partners.from') }}</p>
   </ConsoleDrawer>
 </template>
 
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { iconInfo } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
@@ -25,31 +28,45 @@ import ConsoleDrawer from '@/components/console/ConsoleDrawer.vue'
 import KindHead from '../components/KindHead.vue'
 import { kindOf } from '../kinds'
 import { aboutOf } from '../summon/catalog'
-import { canCome, isHere, stateOf } from '../summon/kindRow'
+import { canCome, isHere, isOurs, stateOf, stateWords } from '../summon/kindRow'
 import type { KindRow } from '../summon/kindRow'
 import { useWords } from '../words'
 
-/** Which kinds one familiar may hand a part of its work to: only those the user ticked, and only from those that are here. */
-defineProps<{ modelValue: boolean; name: string }>()
+/** Which kinds one familiar may hand a part of its work to: only those the user ticked, and only from those that are here. A tick counts at once. */
+const props = defineProps<{ modelValue: boolean; session: string; name: string }>()
 const emit = defineEmits<{ 'update:modelValue': [open: boolean] }>()
-const { t } = useWords()
+const words = useWords()
+const { t } = words
 const { t: tt } = useI18n()
 const rows = ref<KindRow[]>([])
-const picked = reactive(new Set<string>(['codex']))
-const notes = reactive<Record<string, string>>({ codex: '审代码' })
-const toggle = (kind: string) => { if (!picked.delete(kind)) picked.add(kind) }
-void fetch('/console/runtimes').then((answer) => answer.json()).then((view) => { rows.value = view.runtimes.filter((each: KindRow) => isHere(stateOf(each))) })
+/** What each that is ticked is there for, in the user's words. */
+const picked = reactive(new Map<string, string>())
+/** Those that need no tick. */
+const always = ref<string[]>([])
+const groups = computed(() => [
+  { id: 'ours', title: t('kinds.partners.ours'), rows: rows.value.filter((row) => isOurs(row) && !always.value.includes(row.name)) },
+  { id: 'outside', title: t('kinds.partners.outsideTitle'), rows: rows.value.filter((row) => !isOurs(row)) },
+].filter((group) => group.rows.length))
+const toggle = (kind: string) => { if (!picked.delete(kind)) picked.set(kind, '') }
+const read = (path: string) => fetch(path).then((answer) => (answer.ok ? answer.json() : null)).catch(() => null)
+void Promise.all([read('/console/runtimes'), read(`/console/familiars/${encodeURIComponent(props.session)}/partners`)]).then(([kinds, mates]) => {
+  always.value = mates?.always ?? []
+  for (const each of mates?.partners ?? []) picked.set(each.runtime, each.note)
+  rows.value = (kinds?.runtimes ?? []).filter((each: KindRow) => isHere(stateOf(each)))
+})
 </script>
 
 <style scoped>
-.mates { margin: 14px 0 0; padding: 0; list-style: none; }
+.mates + .mates { margin-top: 24px; }
+.mates h3 { margin: 0 4px 6px; color: var(--nk-ink-2); font: var(--nk-type-group); letter-spacing: var(--nk-type-group-track); }
+.mates ul { margin: 0; padding: 0; list-style: none; }
 .mates li { padding: 0 14px 0 4px; border-radius: var(--nk-r-ctl); }
 .mates li.is-in { margin-block: 4px; padding-bottom: 14px; background: color-mix(in srgb, var(--nk-primary) 6%, transparent); }
 .mates__row { display: grid; grid-template-columns: 24px 40px minmax(0, 1fr); align-items: center; column-gap: 16px; min-height: 66px; padding-inline-start: 10px; cursor: pointer; }
 .mates__text { display: grid; row-gap: 3px; min-width: 0; }
 .mates__text strong { color: var(--nk-ink); font: var(--nk-type-row); letter-spacing: calc(var(--nk-ls) * .04em); }
 .mates__text small { color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
-.mates__note { margin-inline-start: 106px; width: calc(100% - 106px); }
-.mates__heed { display: flex; align-items: center; gap: 10px; margin: 0; padding: 12px 16px; border-radius: var(--nk-r-ctl); background: var(--nk-warn-soft); color: var(--nk-warn); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
-.mates__from { margin: 18px 4px 0; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
+.mates__note { display: flex; align-items: center; gap: 12px; margin-inline-start: 106px; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); white-space: nowrap; }
+.mates__heed { display: flex; align-items: center; gap: 10px; margin: 0 0 6px; padding: 12px 16px; border-radius: var(--nk-r-ctl); background: var(--nk-warn-soft); color: var(--nk-warn); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.mates__from { margin: 22px 4px 0; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 </style>

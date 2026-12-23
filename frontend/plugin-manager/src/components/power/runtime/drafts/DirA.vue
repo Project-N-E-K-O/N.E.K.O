@@ -1,9 +1,8 @@
 <template>
   <div class="a">
     <div class="a__main">
-      <section class="nk-card a__pill" data-part="pill">
-        <KindHead v-if="now" :kind="now.name" :state="stateOf(now)" class="a__cat" />
-        <span class="a__sep" />
+      <section class="a__top" :class="top === 'card' ? 'nk-card a__top--card' : 'a__top--bare'" data-part="top">
+        <KindFigure v-if="now" :kind="now.name" :state="stateOf(now)" class="a__cat" />
         <div class="a__who"><small>新活先交给</small><strong>{{ now ? nameOf(now) : '' }}</strong></div>
         <span v-if="now" class="a__ok"><StateWord :row="now" /></span>
         <el-popover trigger="click" placement="bottom-end" :width="320" popper-class="a-pop">
@@ -65,13 +64,15 @@ import { iconChevDown, iconChevRight, iconChevUp } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import ListRow from '@/components/console/ListRow.vue'
 import AgencyGuide from '@/agency/components/AgencyGuide.vue'
+import KindFigure from '@/agency/components/KindFigure.vue'
 import KindHead from '@/agency/components/KindHead.vue'
 import { canCome, stateOf } from '@/agency/summon/kindRow'
 import Limits from './Limits.vue'
 import StateWord from './StateWord.vue'
-import { factOf, isOurs, nameOf, useKinds } from './draft'
+import { factOf, isOurs, nameOf, query, useKinds } from './draft'
 const { rows, at } = useKinds()
 const open = ref(false)
+const top = query.get('top') ?? 'bare'
 const takers = computed(() => rows.value.filter((row) => canCome(stateOf(row))))
 const now = computed(() => rows.value.find((row) => row.name === at.value))
 const ours = computed(() => rows.value.filter(isOurs))
@@ -80,14 +81,15 @@ const away = computed(() => rows.value.filter((row) => !isOurs(row) && stateOf(r
 </script>
 <style scoped>
 .a { display: grid; grid-template-columns: minmax(0, 720px) minmax(0, 1fr); column-gap: 40px; align-items: start; }
-.a__pill { display: flex; align-items: center; gap: 24px; height: 116px; padding: 0 28px 0 30px; border-radius: var(--nk-r-pill); }
-.a__cat { --nk-fam-size: 72px; }
-.a__cat :deep(.nk-ktag) { min-width: 26px; height: 16px; font-size: 10.5px; }
-.a__sep { width: 1px; height: 46px; background: var(--nk-line-strong); }
+.a__top { display: flex; align-items: center; gap: 28px; }
+.a__cat { flex: none; }
+.a__top--card { --fig: .84; height: 172px; padding: 0 32px 0 20px; border-radius: var(--nk-r-pill); }
+.a__top--card .a__cat { margin-top: 6px; }
+.a__top--bare { --fig: .92; height: 178px; padding-inline: 0 28px; }
+.a__top--bare .a__cat { margin-inline-start: -8px; align-self: flex-end; }
 .a__who { display: grid; gap: 4px; }
 .a__who small { color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: calc(var(--nk-ls) * .14em); }
 .a__who strong { color: var(--nk-ink); font: var(--nk-fw-title) var(--nk-fs-2xl)/1.2 var(--nk-font-display); letter-spacing: calc(var(--nk-ls) * .16em); }
-.a__ok { margin-inline-start: 6px; }
 .a__swap { margin-inline-start: auto; }
 .a__group { margin-top: 30px; }
 .a__group > header { display: flex; align-items: baseline; gap: 16px; margin: 0 6px 12px; }

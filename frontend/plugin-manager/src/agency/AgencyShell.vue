@@ -17,7 +17,7 @@
         </Transition>
       </router-view>
     </main>
-    <PartnerDrawer v-if="partnersAsked && row" v-model="partners" :name="row.name" />
+    <PartnerDrawer v-if="partnersAsked && row" v-model="partners" :key="row.id" :session="row.id" :name="row.name" />
     <NewFamiliarDialog v-if="asked" v-model="summoning" @made="made" />
   </div>
 </template>

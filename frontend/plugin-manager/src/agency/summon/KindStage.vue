@@ -7,7 +7,7 @@
     <ul class="stage__can"><li v-for="one in abilitiesOf(row.capabilities, words)" :key="one.words" :class="{ 'is-heed': one.heed }"><NekoIcon :icon="one.icon" :size="15" /><span>{{ one.words }}</span></li></ul>
     <AccountPick v-if="accounts.length > 1 && canCome(state)" class="stage__accounts" :accounts="accounts" :model-value="account" @update:model-value="emit('update:account', $event)" />
     <div class="stage__foot">
-      <span class="stage__state" :class="`stage__state--${toneOf(state)}`"><i class="nk-status-dot" /><span>{{ why }}</span></span>
+      <span class="stage__state" :class="`stage__state--${toneOf(state)}`"><i class="nk-status-dot" /><span>{{ stateWords(state, words) }}<small v-if="why">{{ why }}</small></span></span>
       <button type="button" class="nk-btn nk-btn--primary" data-testid="summon-take" @click="emit('take')"><span>{{ t(`kinds.who.go.${go}`) }}</span></button>
     </div>
   </section>
@@ -21,17 +21,17 @@ import { kindOf } from '../kinds'
 import { useWords } from '../words'
 import AccountPick from './AccountPick.vue'
 import { aboutOf } from './catalog'
-import { abilitiesOf, canCome, stateOf, toneOf } from './kindRow'
+import { abilitiesOf, canCome, stateOf, stateWords, toneOf, whyWords } from './kindRow'
 import type { KindAccount } from './accounts'
 import type { KindRow } from './kindRow'
 
 const props = defineProps<{ row: KindRow; accounts: readonly KindAccount[]; account: string | null }>()
 const emit = defineEmits<{ take: []; 'update:account': [id: string] }>()
 const words = useWords()
-const { t, has } = words
+const { t } = words
 const kind = computed(() => kindOf(props.row.name))
 const state = computed(() => stateOf(props.row))
-const why = computed(() => (has(`kinds.why.${state.value}`) ? t(`kinds.why.${state.value}`, { need: props.row.min_version ?? '' }) : t(`kinds.state.${state.value}`)))
+const why = computed(() => whyWords(props.row, words))
 const go = computed(() => (canCome(state.value) ? 'take' : state.value === 'away' || state.value === 'coming' ? 'bring' : state.value === 'signin' ? 'signin' : 'look'))
 </script>
 
@@ -46,7 +46,8 @@ const go = computed(() => (canCome(state.value) ? 'take' : state.value === 'away
 .stage__accounts { margin-top: 18px; }
 .stage__foot { display: flex; align-items: center; gap: 16px; width: 100%; margin-top: 20px; }
 .stage__state { display: inline-flex; align-items: center; gap: 12px; min-width: 0; padding-inline-start: 6px; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .06em); }
-.stage__state .nk-status-dot { width: 8px; height: 8px; --d: var(--nk-dot-off); background: var(--d); box-shadow: 0 0 0 4px color-mix(in srgb, var(--d) 20%, transparent); }
+.stage__state small { display: block; margin-top: 3px; font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
+.stage__state .nk-status-dot { flex: none; width: 8px; height: 8px; --d: var(--nk-dot-off); background: var(--d); box-shadow: 0 0 0 4px color-mix(in srgb, var(--d) 20%, transparent); }
 .stage__state--ok .nk-status-dot { --d: var(--nk-dot-ok); }
 .stage__state--warn .nk-status-dot { --d: var(--nk-dot-warn); }
 .stage__state--warn { color: var(--nk-warn); }

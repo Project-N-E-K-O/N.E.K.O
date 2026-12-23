@@ -1,41 +1,41 @@
 <template>
-  <div class="kpage" data-testid="kind-page">
+  <div class="kpage" :class="`kpage--${place}`" data-testid="kind-page">
     <template v-if="row">
-      <button type="button" class="kpage__back" @click="router.back()"><NekoIcon :icon="iconChevLeft" :size="16" /><span>{{ t('kinds.who.title') }}</span></button>
+      <slot name="crumb"><button type="button" class="kpage__back" @click="router.push({ name: 'AgencySummon', query: { kind: row.name } })"><NekoIcon :icon="iconChevLeft" :size="16" /><span>{{ t('kinds.who.title') }}</span></button></slot>
       <section class="kpage__hero" :data-kind="row.name">
         <KindFigure :kind="row.name" :state="state" class="kpage__figure" />
         <div class="kpage__intro">
-          <h1 :class="{ 'is-latin': kind.full }">{{ kind.full ?? t('kind.house') }}</h1>
-          <p class="kpage__state" :class="`is-${toneOf(state)}`"><i class="nk-status-dot" />{{ why }}<span>{{ t(`kinds.about.${aboutOf(row.name)}`) }}</span></p>
+          <h1 :class="{ 'is-latin': kind.full, 'is-long': name.length > 12 }">{{ name }}</h1>
+          <p class="kpage__state" :class="`is-${toneOf(state)}`"><i class="nk-status-dot" />{{ stateWords(state, words) }}<span>{{ whyWords(row, words) || t(`kinds.about.${aboutOf(row.name)}`) }}</span></p>
           <div class="kpage__can">
-            <ul v-for="side in can" :key="side.title" :class="{ 'is-heed': side.heed }"><h2>{{ side.title }}</h2><li v-for="one in side.lines" :key="one.words"><NekoIcon :icon="one.icon" :size="15" /><span>{{ one.words }}</span></li></ul>
+            <section v-for="side in can" :key="side.title" :class="{ 'is-heed': side.heed }"><h2>{{ side.title }}</h2><ul><li v-for="one in side.lines" :key="one.words"><NekoIcon :icon="one.icon" :size="15" /><span>{{ one.words }}</span></li></ul></section>
           </div>
           <div v-if="canCome(state)" class="kpage__go">
-            <button type="button" class="nk-btn nk-btn--primary" data-testid="kind-summon" @click="router.push({ name: 'AgencySummon', query: { kind: row.name } })"><span>{{ t('kinds.page.summon') }}</span></button>
+            <button type="button" class="nk-btn nk-btn--primary" data-testid="kind-summon" @click="emit('summon', row.name)"><span>{{ t('kinds.page.summon') }}</span></button>
             <span v-if="row.default" class="kpage__default"><i class="nk-star" />{{ t('kinds.page.isDefault') }}</span>
-            <button v-else type="button" class="nk-btn nk-btn--ghost"><span>{{ t('kinds.page.makeDefault') }}</span></button>
+            <button v-else type="button" class="nk-btn nk-btn--ghost" data-testid="kind-default"><span>{{ t('kinds.page.makeDefault') }}</span></button>
           </div>
         </div>
-        <AgencyGuide class="kpage__her" :say="say" small="(max-width: 1320px)" />
+        <section v-if="facts.length" class="kpage__where">
+          <h2>{{ t('kinds.page.parts.installed') }}</h2>
+          <dl class="nk-card">
+            <div v-for="fact in facts" :key="fact.id" :data-fact="fact.id">
+              <dt>{{ fact.name }}</dt>
+              <dd v-if="fact.href"><a :href="fact.href" target="_blank" rel="noopener">{{ fact.value }}<NekoIcon :icon="iconExternal" :size="14" /></a></dd>
+              <dd v-else :title="fact.id === 'path' ? fact.value : undefined">{{ fact.value }}</dd>
+            </div>
+          </dl>
+        </section>
       </section>
-      <div class="kpage__cols">
+      <div class="kpage__low">
         <div>
           <AccountList v-if="canCome(state) && accounts.length" :accounts="accounts" :more="row.accounts?.subscription === 'many' || !!row.accounts?.key" @add="adding = true" />
           <template v-else-if="!canCome(state)">
             <h2 class="kpage__title">{{ t(state === 'signin' ? 'kinds.bring.signinTitle' : 'kinds.bring.title') }}</h2>
-            <BringIn :state="state" :need="row.min_version ?? ''" />
+            <BringIn :row="row" />
           </template>
         </div>
-        <section class="kpage__where">
-          <header><h2>{{ t('kinds.page.parts.installed') }}</h2></header>
-          <dl class="nk-card">
-            <div v-if="row.version"><dt>{{ t('kinds.page.version') }}</dt><dd class="nk-num">{{ row.version }}</dd></div>
-            <div v-if="row.min_version && !canCome(state)"><dt>{{ t('kinds.page.needs') }}</dt><dd class="nk-num">{{ row.min_version }}</dd></div>
-            <div v-if="row.sessions"><dt>{{ t('kinds.page.inUse') }}</dt><dd>{{ t('kinds.page.familiars', { count: row.sessions }) }}</dd></div>
-            <div v-if="row.path" class="is-path"><dt>{{ t('kinds.page.path') }}</dt><dd :title="row.path">{{ row.path }}</dd></div>
-            <div v-if="row.install_help"><dt>{{ t('kinds.page.help') }}</dt><dd><a :href="row.install_help" target="_blank" rel="noopener">{{ host(row.install_help) }}<NekoIcon :icon="iconExternal" :size="14" /></a></dd></div>
-          </dl>
-        </section>
+        <AgencyGuide class="kpage__her" :say="say" small="(max-width: 1240px), (max-height: 700px)" />
       </div>
       <AddAccountDialog v-model="adding" />
     </template>
@@ -43,83 +43,120 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import '../summon/catalog'
+import { computed, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { iconChart, iconChat, iconChevLeft, iconExternal, iconImage, iconRepeat, iconShield } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import AgencyGuide from '../components/AgencyGuide.vue'
 import KindFigure from '../components/KindFigure.vue'
 import { kindOf } from '../kinds'
+import { useAccounts } from '../summon/accounts'
 import BringIn from '../summon/BringIn.vue'
 import { aboutOf } from '../summon/catalog'
-import { canCome, stateOf, toneOf } from '../summon/kindRow'
+import { canCome, isBroken, saidOfBroken, stateOf, stateWords, toneOf, whyWords } from '../summon/kindRow'
 import type { KindRow } from '../summon/kindRow'
 import { useWords } from '../words'
-import { useAccounts } from '../summon/accounts'
 import AccountList from './AccountList.vue'
 import AddAccountDialog from './AddAccountDialog.vue'
 
-/** One kind: whether it is here, what it can and cannot do, the user's sign-ins in it, where its program is. */
-const { t, has } = useWords()
-const route = useRoute()
+/**
+ * One kind: whether it is here, what it can and cannot do, the user's sign-ins in it, where its program is.
+ * It stands in two windows, the agency's and the console's (`place`): the same page, each with its own way back.
+ */
+const props = withDefaults(defineProps<{ kind: string; place?: 'agency' | 'console' }>(), { place: 'agency' })
+const emit = defineEmits<{ summon: [kind: string] }>()
+const words = useWords()
+const { t } = words
 const router = useRouter()
 const row = ref<KindRow | null>(null)
 const adding = ref(false)
-const accounts = useAccounts(computed(() => (row.value?.accounts ? row.value.name : null)))
-void fetch('/console/runtimes').then((answer) => answer.json()).then((view) => { row.value = view.runtimes.find((each: KindRow) => each.name === route.params.kind) })
+const read = (path: string) => fetch(path).then((answer) => (answer.ok ? answer.json() : null)).catch(() => null)
+watch(() => props.kind, async (name) => {
+  const [list, one] = await Promise.all([read('/console/runtimes'), name === 'builtin' ? null : read(`/console/runtimes/${encodeURIComponent(name)}`)])
+  if (name !== props.kind) return
+  const found = list?.runtimes.find((each: KindRow) => each.name === name)
+  row.value = found ? { ...found, ...one?.runtime } : null
+}, { immediate: true })
 const kind = computed(() => kindOf(row.value!.name))
+const name = computed(() => kind.value.full ?? t('kind.house'))
 const state = computed(() => stateOf(row.value!))
-const why = computed(() => (has(`kinds.why.${state.value}`) ? t(`kinds.why.${state.value}`, { need: row.value!.min_version ?? '' }) : t(`kinds.state.${state.value}`)))
-const host = (url: string) => url.replace(/^https:\/\//, '').split('/')[0]!
-const say = computed(() => (!canCome(state.value) ? t(['old', 'node', 'unread'].includes(state.value) ? 'kinds.her.old' : state.value === 'signin' ? 'kinds.her.signinHow' : 'kinds.her.bring') : accounts.value.length > 1 ? t('kinds.her.page') : t('kinds.her.ready')))
-/** What it does well on one side, what the user should know before trusting it on the other. */
+const { accounts } = useAccounts(computed(() => (row.value?.accounts ? row.value.name : null)))
+const facts = computed(() => {
+  const { version, sessions, installation, problem } = row.value!
+  const help = installation?.install_help
+  const all = [
+    { id: 'version', name: t('kinds.page.version'), value: version ?? problem?.have },
+    { id: 'needs', name: t('kinds.page.needs'), value: problem?.need },
+    { id: 'use', name: t('kinds.page.inUse'), value: sessions ? t('kinds.page.familiars', { count: sessions }) : '' },
+    { id: 'path', name: t('kinds.page.path'), value: installation?.path },
+    { id: 'help', name: t('kinds.page.help'), value: help?.replace(/^https:\/\//, '').split('/')[0], href: help },
+  ]
+  return all.flatMap((fact) => (fact.value ? [{ ...fact, value: fact.value }] : []))
+})
+const say = computed(() => (!canCome(state.value) ? t(state.value === 'signin' ? 'kinds.her.signinHow' : isBroken(state.value) ? saidOfBroken(state.value) : 'kinds.her.bring') : accounts.value.length > 1 ? t('kinds.her.page') : t('kinds.her.ready')))
+/** What it is like on one side, what the user should know before trusting it on the other: the same few that are a warning when it is summoned. */
 const can = computed(() => {
-  const able = row.value!.capabilities as unknown as { asks_before: string; steer_mid_turn: boolean; usage: string; images: boolean; resume: boolean }
+  const able = row.value!.capabilities as KindRow['capabilities'] & { images: boolean; resume: boolean }
   const lines = [
-    { icon: iconImage, words: t(able.images ? 'kinds.page.can.images' : 'kinds.page.can.noImages'), heed: !able.images },
-    { icon: iconRepeat, words: t('kinds.page.can.resume'), heed: false, skip: !able.resume },
+    { icon: iconImage, words: t(able.images ? 'kinds.page.can.images' : 'kinds.page.can.noImages'), heed: false },
+    ...(able.resume ? [{ icon: iconRepeat, words: t('kinds.page.can.resume'), heed: false }] : []),
     { icon: iconShield, words: t(`kind.asks.${able.asks_before}.long`), heed: able.asks_before !== 'every_tool' },
-    { icon: iconChat, words: t(able.steer_mid_turn ? 'kind.hears.now' : 'kinds.page.can.noSteer'), heed: !able.steer_mid_turn },
-    { icon: iconChart, words: t(able.usage === 'none' ? 'kinds.page.can.noUsage' : `kind.usage.${able.usage}`), heed: able.usage !== 'full' },
-  ].filter((line) => !line.skip)
+    { icon: iconChat, words: t(able.steer_mid_turn ? 'kind.hears.now' : 'kinds.hearsLater'), heed: false },
+    { icon: iconChart, words: t(`kind.usage.${able.usage}`), heed: able.usage === 'none' },
+  ]
   return [
-    { title: t('kinds.page.can.yes'), heed: false, lines: lines.filter((line) => !line.heed) },
+    { title: t('kinds.page.parts.can'), heed: false, lines: lines.filter((line) => !line.heed) },
     { title: t('kinds.page.can.heed'), heed: true, lines: lines.filter((line) => line.heed) },
   ].filter((side) => side.lines.length)
 })
 </script>
 
 <style scoped>
-.kpage { box-sizing: border-box; height: 100%; padding: 8px 40px 40px; overflow: hidden auto; }
-.kpage__back { display: inline-flex; align-items: center; gap: 6px; height: 34px; margin-inline-start: -8px; padding: 0 12px 0 6px; border: 0; border-radius: var(--nk-r-pill); background: none; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .1em); cursor: pointer; }
+.kpage { box-sizing: border-box; display: flex; flex-direction: column; width: 100%; }
+.kpage--agency { height: 100%; padding: 8px 40px 0; overflow: hidden auto; }
+.kpage--console { --fig: .9; max-width: var(--console-stage-w); min-height: calc(100vh - 92px); margin: 0 auto; padding-inline: var(--console-gutter); }
+.kpage__back { display: inline-flex; align-items: center; align-self: flex-start; gap: 6px; height: 34px; margin-inline-start: -8px; padding: 0 12px 0 6px; border: 0; border-radius: var(--nk-r-pill); background: none; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .1em); cursor: pointer; }
 .kpage__back:hover { background: var(--nk-primary-soft); color: var(--nk-ink); }
-.kpage__hero { display: grid; grid-template-columns: 300px minmax(0, 1fr) 200px; column-gap: 36px; align-items: start; min-height: 268px; max-width: 1060px; margin-top: 10px; }
+.kpage__hero { flex: none; display: grid; grid-template-columns: auto minmax(0, 1fr) 320px; column-gap: 32px; align-items: start; min-height: 268px; max-width: 1060px; margin-top: 10px; }
 .kpage__figure { margin-top: 62px; }
 .kpage__intro h1 { margin: 4px 0 0; color: var(--nk-ink); font: var(--nk-fw-thin) 42px/1.2 var(--nk-font-display); letter-spacing: calc(var(--nk-ls) * .16em); }
-.kpage__intro h1.is-latin { letter-spacing: calc(var(--nk-ls) * .04em); }
-.kpage__state { display: flex; align-items: center; gap: 12px; margin: 10px 0 0; color: var(--nk-ink); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .06em); }
-.kpage__state span { margin-inline-start: 8px; color: var(--nk-ink-2); }
+.kpage__intro h1.is-latin { letter-spacing: calc(var(--nk-ls) * .04em); white-space: nowrap; }
+.kpage__intro h1.is-long { padding-top: 14px; font-size: var(--nk-fs-2xl); }
+.kpage__state { display: flex; align-items: center; gap: 12px; margin: 10px 0 0; color: var(--nk-ink); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .06em); white-space: nowrap; }
+.kpage__state span { margin-inline-start: 4px; color: var(--nk-ink-2); }
 .kpage__state .nk-status-dot { width: 8px; height: 8px; --d: var(--nk-dot-off); background: var(--d); box-shadow: 0 0 0 4px color-mix(in srgb, var(--d) 20%, transparent); }
 .kpage__state.is-ok .nk-status-dot { --d: var(--nk-dot-ok); }
 .kpage__state.is-warn .nk-status-dot { --d: var(--nk-dot-warn); }
-.kpage__state.is-warn { color: var(--nk-warn); }
-.kpage__can { display: flex; gap: 40px; margin-top: 20px; }
+.kpage__state.is-warn, .kpage__state.is-warn span { color: var(--nk-warn); }
+.kpage__can { display: flex; gap: 32px; margin-top: 20px; }
 .kpage__can ul { display: grid; align-content: start; row-gap: 7px; margin: 0; padding: 0; list-style: none; }
-.kpage__can h2 { margin: 0 0 3px; color: var(--nk-ink-2); font: var(--nk-type-group); letter-spacing: var(--nk-type-group-track); }
+.kpage__can h2 { margin: 0 0 10px; color: var(--nk-ink-2); font: var(--nk-type-group); letter-spacing: var(--nk-type-group-track); }
 .kpage__can li { display: flex; align-items: center; gap: 9px; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); white-space: nowrap; }
 .kpage__can .is-heed li { color: var(--nk-warn); }
 .kpage__go { display: flex; align-items: center; gap: 18px; margin-top: 22px; }
 .kpage__default { display: inline-flex; align-items: center; gap: 8px; color: var(--nk-primary-ink); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .06em); }
-.kpage__her { justify-self: end; --nk-guide-pet: 150px; --nk-guide-w: 200px; --nk-guide-font: var(--nk-fs-sm); }
-.kpage__cols { display: grid; grid-template-columns: minmax(0, 1fr) 372px; column-gap: 36px; align-items: start; max-width: 1060px; margin-top: 34px; }
-.kpage__title { display: flex; align-items: center; min-height: 34px; margin: 0 4px 12px; color: var(--nk-ink); font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
-.kpage__where header { display: flex; align-items: center; min-height: 34px; margin: 0 4px 12px; }
-.kpage__where h2 { margin: 0; color: var(--nk-ink); font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
-.kpage__where dl { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: 14px; margin: 0; padding: 20px 24px; }
+.kpage__where { margin-top: 4px; }
+.kpage__where h2, .kpage__title { display: flex; align-items: center; min-height: 34px; margin: 0 4px 10px; color: var(--nk-ink); font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
+.kpage__where dl { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: 14px; margin: 0; padding: 18px 22px; }
 .kpage__where dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .kpage__where dt { flex: none; color: var(--nk-ink-2); }
-.kpage__where dd { min-width: 0; margin: 0; color: var(--nk-ink); }
-.kpage__where .is-path dd { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: end; font: 400 12px/1.5 var(--nk-font-mono); letter-spacing: 0; unicode-bidi: plaintext; }
+.kpage__where dd { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--nk-ink); font-variant-numeric: tabular-nums; }
+.kpage__where [data-fact="path"] dd { font: 400 12px/1.5 var(--nk-font-mono); letter-spacing: 0; }
 .kpage__where a { display: inline-flex; align-items: center; gap: 6px; color: var(--nk-primary-ink); text-decoration: none; }
 .kpage__where a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.kpage__low { flex: 1 0 auto; display: grid; grid-template-columns: minmax(0, 652px) minmax(0, 1fr); column-gap: 32px; margin-top: 28px; }
+.kpage__low > div { padding-bottom: 40px; }
+/* In the corner she stands in on every page of the agency, whatever is scrolled. */
+.kpage__her { position: sticky; bottom: 34px; align-self: end; justify-self: end; margin-inline-end: -18px; --nk-guide-pet: 178px; --nk-guide-w: 240px; --nk-guide-font: var(--nk-fs-md); }
+.kpage--console .kpage__her { margin-inline-end: 0; }
+@media (max-width: 1240px), (max-height: 700px) {
+  .kpage__low { grid-template-columns: minmax(0, 1fr); }
+  .kpage__her { position: static; order: -1; justify-self: stretch; margin: 0 0 16px; }
+}
+@media (max-width: 1240px) {
+  .kpage__hero { --fig: .75; grid-template-columns: auto minmax(0, 1fr); }
+  .kpage__where { grid-column: 1 / -1; margin-top: 24px; }
+  .kpage__where dl { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 40px; }
+}
 </style>

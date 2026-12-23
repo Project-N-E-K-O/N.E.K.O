@@ -18,19 +18,19 @@ export interface KindRow {
   sessions: number
   installing: boolean
   install_error: string | null
-  /** Why it cannot be used, where it is not installed: a code, never the host's own words. */
-  reason?: 'not_installed' | 'too_old' | 'no_version' | 'node' | null
-  signed_in?: boolean | null
+  /** Which one it is, in its own words; null where it cannot be used. */
   version?: string | null
   min_version?: string | null
-  path?: string | null
-  install_help?: string | null
-  /** The host fetches it itself, and how large that is. */
-  installable?: boolean
-  download_bytes?: number | null
-  downloaded_bytes?: number | null
+  /** Why it cannot be used: which program, the version there is and the one it takes (numbers only). */
+  problem?: { code: string; program: string; have: string | null; need: string | null } | null
   /** How its sign-ins work; null for the kinds that go by the host's own models. */
-  accounts?: { subscription: 'many' | 'own_only' | 'none'; key: boolean; quota: 'none' | 'before_session' | 'after_session'; count: number; default: string } | null
+  accounts?: {
+    subscription: 'many' | 'own_only' | 'none'; key: boolean; quota: 'none' | 'before_session' | 'after_session'; count: number; default: string
+    /** `unknown` is not `no`: nobody has asked yet. */
+    signed_in: 'yes' | 'no' | 'unknown'
+  } | null
+  /** Asked for one kind by its name only. */
+  installation?: { path: string | null; install_help: string | null; sign_in?: { command: string; then: string | null } | null } | null
 }
 
 /**
@@ -39,13 +39,16 @@ export interface KindRow {
  */
 export type KindState = 'house' | 'ready' | 'signin' | 'broken' | 'old' | 'unread' | 'node' | 'away' | 'coming'
 
+const PROBLEMS: Record<string, KindState> = { runtime_too_old: 'old', runtime_version_unknown: 'unread', runtime_node_too_old: 'node', runtime_not_started: 'broken' }
 export function stateOf(row: KindRow): KindState {
   if (row.name === 'builtin') return 'house'
   if (row.installing) return 'coming'
-  if (!row.installed) return row.reason === 'too_old' ? 'old' : row.reason === 'no_version' ? 'unread' : row.reason === 'node' ? 'node' : 'away'
-  if (row.signed_in === false) return 'signin'
+  if (!row.installed) return PROBLEMS[row.problem?.code ?? ''] ?? 'away'
+  if (row.accounts?.signed_in === 'no') return 'signin'
   return row.last_error ? 'broken' : 'ready'
 }
+/** Those that come with us, or are ours to install; the others are programs of the user's own. */
+export const isOurs = (row: Pick<KindRow, 'name'>) => row.name === 'builtin' || row.name === 'dsh'
 export const canCome = (state: KindState) => state === 'house' || state === 'ready'
 /** Its program is on this computer, whether or not it can be used. */
 export const isHere = (state: KindState) => state !== 'away' && state !== 'coming'
@@ -58,12 +61,24 @@ export const markFor = (state: KindState): 'lock' | 'bad' | null =>
 /** How it is said to be doing: well, in need of the user, or simply not there. */
 export const toneOf = (state: KindState): 'ok' | 'warn' | 'off' => (canCome(state) ? 'ok' : state === 'away' || state === 'coming' ? 'off' : 'warn')
 
+/** It is there and cannot be used: said in the same words on every page, and why beside it. */
+export const isBroken = (state: KindState) => markFor(state) === 'bad'
+export const stateWords = (state: KindState, { t }: Pick<Words, 't'>) => t(`kinds.state.${isBroken(state) ? 'broken' : state}`)
+/** What she says of one that cannot be used: only where it is the version does an update help. */
+export const saidOfBroken = (state: KindState) => (state === 'old' || state === 'node' ? 'kinds.her.old' : 'kinds.her.broken')
+export function whyWords(row: KindRow, { t }: Pick<Words, 't'>): string {
+  const state = stateOf(row)
+  if (!isBroken(state)) return ''
+  const need = row.problem?.need
+  return t(`kinds.why.${need && (state === 'old' || state === 'node') ? `${state}Need` : state}`, { need: need ?? '' })
+}
+
 export interface Ability { icon: NekoIconDef; words: string; heed: boolean }
 /** The three things to know before trusting it with work, in plain words. */
 export function abilitiesOf(able: KindAbilities, { t }: Pick<Words, 't'>): Ability[] {
   return [
     { icon: iconShield, words: t(`kind.asks.${able.asks_before}.long`), heed: able.asks_before !== 'every_tool' },
-    { icon: iconChat, words: t(able.steer_mid_turn ? 'kind.hears.now' : 'kind.hears.later'), heed: false },
-    { icon: iconChart, words: t(able.usage === 'none' ? 'kinds.page.can.noUsage' : `kind.usage.${able.usage}`), heed: able.usage === 'none' },
+    { icon: iconChat, words: t(able.steer_mid_turn ? 'kind.hears.now' : 'kinds.hearsLater'), heed: false },
+    { icon: iconChart, words: t(`kind.usage.${able.usage}`), heed: able.usage === 'none' },
   ]
 }

@@ -18,7 +18,7 @@
               <span class="tile__name" :class="{ 'is-latin': kindOf(each.row.name).full }">{{ shape === 'row' ? fullName(each.row) : kindOf(each.row.name).short ?? t('kind.house') }}</span>
               <span v-if="shape === 'row'" class="tile__about">{{ t(`kinds.about.${aboutOf(each.row.name)}`) }}</span>
             </span>
-            <span v-if="shape === 'row'" class="tile__state" :class="{ 'is-warn': toneOf(each.state) === 'warn' }">{{ t(`kinds.state.${each.state}`) }}</span>
+            <span v-if="shape === 'row'" class="tile__state" :class="{ 'is-warn': toneOf(each.state) === 'warn' }">{{ stateWords(each.state, words) }}</span>
           </button>
         </div>
       </template>
@@ -35,12 +35,13 @@ import KindHead from '../components/KindHead.vue'
 import { kindOf } from '../kinds'
 import { useWords } from '../words'
 import { aboutOf } from './catalog'
-import { stateOf, toneOf } from './kindRow'
+import { stateOf, stateWords, toneOf } from './kindRow'
 import type { KindRow } from './kindRow'
 
 const props = defineProps<{ rows: readonly KindRow[]; modelValue: string }>()
 const emit = defineEmits<{ 'update:modelValue': [name: string]; take: [] }>()
-const { t } = useWords()
+const words = useWords()
+const { t } = words
 const find = ref('')
 const root = ref<HTMLElement | null>(null)
 const field = ref<HTMLInputElement | null>(null)
