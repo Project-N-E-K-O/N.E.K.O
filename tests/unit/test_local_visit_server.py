@@ -424,31 +424,115 @@ def test_pending_cancel_is_scoped_to_account_and_client_id(server):
     assert client.post("/api/visit/rooms/pending/cancel").status_code == 401
 
 
-def test_pending_cancel_preserves_active_rooms_from_request(server):
-    client, _state = server
+def test_pending_cancel_uses_occupancy_probe_not_client_assertions(server):
+    client, state = server
     active_code = _host(client, visit_id=VISIT_ID, client_id="client-a").json()["invite_code"]
     assert _guest(client, active_code, visit_id=VISIT_ID).status_code == 200
     pending_code = _host(
         client, visit_id=VISIT_ID_B, client_id="client-a",
     ).json()["invite_code"]
-
-    headers = {**_headers(HOST_TOKEN, "client-a"), "X-Neko-Visit-Active-Visit-Ids": VISIT_ID}
-    resp = client.post("/api/visit/rooms/pending/cancel", headers=headers)
-    assert resp.status_code == 200 and resp.json() == {"ok": True, "cancelled": 1}
-    assert _guest(client, active_code, visit_id=VISIT_ID).status_code == 200
-    assert _guest(client, pending_code, visit_id=VISIT_ID_B).status_code == 403
-
-    from_body_code = _host(
+    unoccupied_code = _host(
         client, visit_id=VISIT_ID_C, client_id="client-a",
     ).json()["invite_code"]
-    assert _guest(client, from_body_code, visit_id=VISIT_ID_C).status_code == 200
+    assert _guest(client, unoccupied_code, visit_id=VISIT_ID_C).status_code == 200
+    state.config.room_occupied = lambda visit_id: visit_id == VISIT_ID
+
+    # A caller-supplied "active" list cannot preserve its own unused invites.
+    headers = {
+        **_headers(HOST_TOKEN, "client-a"),
+        "X-Neko-Visit-Active-Visit-Ids": f"{VISIT_ID_B},{VISIT_ID_C}",
+    }
     resp = client.post(
-        "/api/visit/rooms/pending/cancel", headers=_headers(HOST_TOKEN, "client-a"),
-        json={"active_visit_ids": [VISIT_ID, VISIT_ID_C]},
+        "/api/visit/rooms/pending/cancel", headers=headers,
+        json={"active_visit_ids": [VISIT_ID_B, VISIT_ID_C]},
     )
-    assert resp.status_code == 200 and resp.json() == {"ok": True, "cancelled": 0}
+    assert resp.status_code == 200 and resp.json() == {"ok": True, "cancelled": 2}
     assert _guest(client, active_code, visit_id=VISIT_ID).status_code == 200
-    assert _guest(client, from_body_code, visit_id=VISIT_ID_C).status_code == 200
+    assert _guest(client, pending_code, visit_id=VISIT_ID_B).status_code == 403
+    assert _guest(client, unoccupied_code, visit_id=VISIT_ID_C).status_code == 410
+
+
+def test_single_cancel_rejects_occupied_room_and_latches_join_evidence(server):
+    client, state = server
+    payload = _host(client, visit_id=VISIT_ID, client_id="client-a").json()
+    assert _guest(client, payload["invite_code"], visit_id=VISIT_ID).status_code == 200
+    state.config.room_occupied = lambda visit_id: visit_id == VISIT_ID
+
+    resp = client.post(f"/api/visit/rooms/{VISIT_ID}/cancel", headers=_headers(HOST_TOKEN, "client-a"))
+    assert resp.status_code == 409 and resp.json() == {"code": "guest_joined"}
+    assert _guest(client, payload["invite_code"], visit_id=VISIT_ID).status_code == 200
+
+    # A room already proven occupied stays non-cancellable even if a later probe
+    # sees zero participants (a transient disconnect).
+    state.config.room_occupied = lambda visit_id: False
+    resp = client.post(f"/api/visit/rooms/{VISIT_ID}/cancel", headers=_headers(HOST_TOKEN, "client-a"))
+    assert resp.status_code == 409 and resp.json() == {"code": "guest_joined"}
+
+
+def test_cancel_returns_503_when_livekit_probe_fails(server):
+    client, state = server
+    payload = _host(client, visit_id=VISIT_ID, client_id="client-a").json()
+    assert _guest(client, payload["invite_code"], visit_id=VISIT_ID).status_code == 200
+
+    def fail(visit_id):
+        raise RuntimeError("livekit offline")
+
+    state.config.room_occupied = fail
+    single = client.post(
+        f"/api/visit/rooms/{VISIT_ID}/cancel", headers=_headers(HOST_TOKEN, "client-a"),
+    )
+    assert single.status_code == 503 and single.json() == {"code": "livekit_unavailable"}
+    pending = client.post(
+        "/api/visit/rooms/pending/cancel", headers=_headers(HOST_TOKEN, "client-a"),
+    )
+    assert pending.status_code == 503 and pending.json() == {"code": "livekit_unavailable"}
+    # The probe failed before any room was mutated.
+    assert _guest(client, payload["invite_code"], visit_id=VISIT_ID).status_code == 200
+
+
+def test_pending_cancel_requires_exact_nonempty_client_scope(server):
+    client, _state = server
+    legacy_code = _host(client, visit_id=VISIT_ID, client_id="").json()["invite_code"]
+    matching_code = _host(
+        client, visit_id=VISIT_ID_B, client_id="client-a",
+    ).json()["invite_code"]
+
+    no_scope = client.post(
+        "/api/visit/rooms/pending/cancel", headers={"Authorization": f"Bearer {HOST_TOKEN}"},
+    )
+    assert no_scope.status_code == 200 and no_scope.json() == {"ok": True, "cancelled": 0}
+    scoped = client.post(
+        "/api/visit/rooms/pending/cancel", headers=_headers(HOST_TOKEN, "client-a"),
+    )
+    assert scoped.status_code == 200 and scoped.json() == {"ok": True, "cancelled": 1}
+    assert _guest(client, matching_code, visit_id=VISIT_ID_B).status_code == 403
+    assert _guest(client, legacy_code, visit_id=VISIT_ID).status_code == 200
+
+
+def test_pending_cancel_stays_within_contract_limit(server):
+    client, state = server
+    now = state.clock()
+    for index in range(101):
+        visit_id = "V" + f"{index:021d}"
+        state.rooms[visit_id] = lvs.Room(
+            visit_id=visit_id,
+            host_uid="a" * 24,
+            host_account=HOST_ID,
+            host_vid="h_" + "a" * 24,
+            host_display_name="Mochi",
+            host_client_id="client-a",
+            created_at=now,
+            invite_expires_at=now + 1000.0,
+        )
+
+    first = client.post(
+        "/api/visit/rooms/pending/cancel", headers=_headers(HOST_TOKEN, "client-a"),
+    )
+    assert first.status_code == 200 and first.json() == {"ok": True, "cancelled": 100}
+    second = client.post(
+        "/api/visit/rooms/pending/cancel", headers=_headers(HOST_TOKEN, "client-a"),
+    )
+    assert second.status_code == 200 and second.json() == {"ok": True, "cancelled": 1}
 
 
 # ── LiveKit JWT ─────────────────────────────────────────────────────────────
@@ -788,3 +872,49 @@ def test_private_write_does_not_replace_target_when_mode_tightening_fails(tmp_pa
         lvs._write_private_text(target, "new")
     assert target.read_text(encoding="utf-8") == "old"
     assert not list(tmp_path.glob(".secret.txt.*.tmp"))
+
+
+def test_announce_does_not_print_bearer_tokens(tmp_path, capsys):
+    from types import SimpleNamespace
+
+    custom_token = "custom-secret-token-123"
+    app = lvs.create_app(lvs.ServerConfig(
+        data_dir=tmp_path / "data", users={custom_token: {"id": HOST_ID, "name": "Custom"}},
+    ))
+    lvs._announce(app.state.visit, SimpleNamespace(port=48990))
+    out = capsys.readouterr().out
+    assert custom_token not in out
+    assert HOST_ID in out and "Custom" in out
+
+
+def test_livekit_occupancy_probe_uses_read_only_list_rooms(tmp_path, monkeypatch):
+    captured = {}
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return json.dumps({"rooms": [
+                {"name": "room-a", "num_participants": 2},
+                {"name": "room-b", "num_participants": 0},
+            ]}).encode("utf-8")
+
+    class Opener:
+        def open(self, request, timeout):
+            captured["url"] = request.full_url
+            captured["headers"] = {k.lower(): v for k, v in request.header_items()}
+            captured["body"] = json.loads(request.data.decode("utf-8"))
+            return Response()
+
+    monkeypatch.setattr(lvs, "_LOCAL_OPENER", Opener())
+    config = lvs.ServerConfig(
+        data_dir=tmp_path / "data", users=USERS, livekit_url="ws://127.0.0.1:7880",
+    )
+    assert lvs._livekit_occupied_rooms(config, ["room-a", "room-b"]) == {"room-a"}
+    assert captured["url"] == "http://127.0.0.1:7880/twirp/livekit.RoomService/ListRooms"
+    assert captured["body"] == {"names": ["room-a", "room-b"]}
+    assert captured["headers"]["authorization"].startswith("Bearer ")

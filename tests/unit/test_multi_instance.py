@@ -453,7 +453,20 @@ def test_profile_env_prefers_committed_policy_over_stale_manifest(tmp_path, monk
         "selected_root": str(tmp_path / "gone"),
     }), encoding="utf-8")
     env = mi._profile_env(profile, social_base=None, livekit_dev_url=None, allow_cloudsave=False)
-    assert Path(env["NEKO_STORAGE_SELECTED_ROOT"]).resolve() == data_root.resolve()
+    # An absolute committed root is passed even when it is currently unavailable;
+    # falling back to the stale manifest cache would silently reopen the old root.
+    assert Path(env["NEKO_STORAGE_SELECTED_ROOT"]) == tmp_path / "gone"
+
+    monkeypatch.setattr(mi, "default_data_root", lambda: data_root)
+
+    def denied_is_dir(self):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(Path, "is_dir", denied_is_dir)
+    assert mi._selected_root_from_default_policy() is None
+    assert mi._selected_root_from_profile_policy(profile) == tmp_path / "gone"
+    env = mi._profile_env(profile, social_base=None, livekit_dev_url=None, allow_cloudsave=False)
+    assert Path(env["NEKO_STORAGE_SELECTED_ROOT"]) == tmp_path / "gone"
 
 
 def test_init_default_source_follows_storage_policy(tmp_path, monkeypatch, capsys):
@@ -703,6 +716,7 @@ def test_shutdown_requests_runtime_endpoint_and_kills_shell(tmp_path):
 def test_owner_relaunches_launcher_after_storage_restart(tmp_path):
     root = tmp_path / "instances"
     data_root = tmp_path / "data"
+    moved = tmp_path / "moved-data"
     (tmp_path / "launcher.py").write_text(
         "import json, os, pathlib, time\n"
         "runs = pathlib.Path(__file__).with_name('runs.txt')\n"
@@ -716,7 +730,13 @@ def test_owner_relaunches_launcher_after_storage_restart(tmp_path):
         "        'mode': 'maintenance_readonly',\n"
         "        'last_migration_result': 'restart_pending:test',\n"
         "    }), encoding='utf-8')\n"
+        f"    (state / 'storage_policy.json').write_text(json.dumps({{"
+        f"'selected_root': {str(moved)!r}, 'anchor_root': {str(data_root)!r}}}), encoding='utf-8')\n"
+        f"    pathlib.Path({str(moved)!r}).mkdir(parents=True, exist_ok=True)\n"
         "    raise SystemExit(0)\n"
+        f"pathlib.Path({str(tmp_path / 'env.json')!r}).write_text(json.dumps({{"
+        "'selected': os.environ.get('NEKO_STORAGE_SELECTED_ROOT'), "
+        "'anchor': os.environ.get('NEKO_STORAGE_ANCHOR_ROOT')}), encoding='utf-8')\n"
         "time.sleep(120)\n",
         encoding="utf-8",
     )
@@ -760,6 +780,13 @@ def test_owner_relaunches_launcher_after_storage_restart(tmp_path):
         second = _read_json(root / "profiles.json")["profiles"]["beta"]
         assert second["pid"] != first_pid
         assert mi._alive(second["pid"], second["pid_token"])
+        env_file = tmp_path / "env.json"
+        assert _wait_for(lambda: env_file.is_file(), timeout=5)
+        env_info = _read_json(env_file)
+        assert Path(env_info["selected"]).resolve() == moved.resolve()
+        assert Path(env_info["anchor"]).resolve() == data_root.resolve()
+        assert _read_json(root / "profiles.json")["profiles"]["beta"][
+            "storage_selected_root"] == str(moved)
         assert mi._shutdown_profile(dict(second), root) is True
         assert owner.wait(timeout=10) is not None
     finally:

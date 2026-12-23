@@ -1347,16 +1347,10 @@ async def fetch_pubkeys(
 
 async def cancel_pending_host_invites(
     *,
-    active_visit_ids: Iterable[str] | None = None,
     servers_session_fn: Callable[[], Awaitable[_ServersSession]] | None = None,
     send_fn: Callable[..., Awaitable[httpx.Response]] | None = None,
 ) -> int:
     """Invalidate unused invitations owned by this desktop's previous run.
-
-    ``active_visit_ids`` names host rooms this process still holds with a
-    verified peer; the request carries them only as an extension header so
-    production Servers can ignore it while a local stand-in can keep those
-    rooms alive.  The startup reset passes none.
 
     A 404 keeps rolling deployments compatible with an older Connect build;
     no local visit runtime is restored either way.  Other failures are
@@ -1366,26 +1360,11 @@ async def cancel_pending_host_invites(
     sender = send_fn or _send
 
     session = await session_getter()
-    headers = dict(session.headers())
-    active_ids: list[str] = []
-    for raw in active_visit_ids or ():
-        if not isinstance(raw, str):
-            continue
-        visit_id = raw.strip()
-        if not visit_id or visit_id in active_ids:
-            continue
-        try:
-            require_visit_id(visit_id)
-        except ValueError:
-            continue
-        active_ids.append(visit_id)
-    if active_ids:
-        headers["X-Neko-Visit-Active-Visit-Ids"] = ",".join(active_ids)
     resp = await sender(
         "POST",
         f"{session.base_url}/api/visit/rooms/pending/cancel",
         op="startup_invite_reset",
-        headers=headers,
+        headers=session.headers(),
         timeout=_CANCEL_TIMEOUT_S,
     )
     if resp.status_code == 404:

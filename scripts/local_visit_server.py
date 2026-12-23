@@ -58,6 +58,9 @@ import re
 import secrets
 import sys
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -85,8 +88,12 @@ DEFAULT_LIVEKIT_URL = "ws://127.0.0.1:7880"
 DEFAULT_LIVEKIT_API_KEY = "devkey"
 DEFAULT_LIVEKIT_API_SECRET = "secret"
 DEFAULT_KID = "local1"
+_LIVEKIT_PROBE_TIMEOUT_S = 2.0
+# The LiveKit admin probe is loopback/local infrastructure; never use an HTTP proxy.
+_LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 VENDOR_TTL_S = 600
+MAX_BATCH_CANCEL = 100
 INVITE_TTL_S = 600
 INVITE_EXPIRING_MARGIN_S = 60
 PUBKEYS_TTL_S = 86400
@@ -305,6 +312,7 @@ class Room:
     guest_display_name: str | None = None
     guest_client_id: str = ""
     guest_issued_at: float | None = None
+    guest_joined_ever: bool = False
     ended_at: float | None = None
     end_reason: str | None = None
 
@@ -360,6 +368,12 @@ class ServerConfig:
     two instances run on different machines / audio devices.
     """
     clock: Callable[[], float] = time.time
+    room_occupied: Callable[[str], bool] | None = None
+    """Read-only LiveKit occupancy probe; ``main()`` installs the real one.
+
+    ``None`` means "no probe" (used by unit tests and direct ``create_app``
+    callers); endpoints then treat a guest-credentialed room as not yet joined.
+    """
 
 
 class VisitState:
@@ -474,6 +488,87 @@ def make_livekit_token(
     )
     signature = hmac.new(api_secret.encode("utf-8"), signing_input.encode("ascii"), hashlib.sha256).digest()
     return f"{signing_input}.{identity.b64url_encode(signature)}"
+
+
+def _livekit_http_base(livekit_url: str) -> str:
+    parsed = urllib.parse.urlsplit(str(livekit_url or "").strip())
+    scheme = {"ws": "http", "wss": "https", "http": "http", "https": "https"}.get(
+        parsed.scheme.lower(),
+    )
+    if not scheme or not parsed.netloc:
+        raise RuntimeError(f"unusable LiveKit URL: {livekit_url!r}")
+    return f"{scheme}://{parsed.netloc}{parsed.path.rstrip('/')}"
+
+
+def _livekit_list_rooms_token(*, api_key: str, api_secret: str, now: float) -> str:
+    iat = int(now)
+    header = {"alg": "HS256", "typ": "JWT"}
+    payload = {
+        "iss": api_key,
+        "sub": "neko-local-visit-admin",
+        "nbf": iat,
+        "exp": iat + 15,
+        "video": {"roomList": True},
+    }
+    signing_input = (
+        identity.b64url_encode(json.dumps(header, separators=(",", ":")).encode("utf-8"))
+        + "."
+        + identity.b64url_encode(
+            json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
+        )
+    )
+    signature = hmac.new(api_secret.encode("utf-8"), signing_input.encode("ascii"), hashlib.sha256).digest()
+    return f"{signing_input}.{identity.b64url_encode(signature)}"
+
+
+def _livekit_occupied_rooms(config: "ServerConfig", names: list[str]) -> set[str]:
+    """Read-only ListRooms probe; raises RuntimeError when LiveKit cannot answer."""
+    token = _livekit_list_rooms_token(
+        api_key=config.livekit_api_key,
+        api_secret=config.livekit_api_secret,
+        now=config.clock(),
+    )
+    request = urllib.request.Request(
+        f"{_livekit_http_base(config.livekit_url)}/twirp/livekit.RoomService/ListRooms",
+        data=json.dumps({"names": names}).encode("utf-8"),
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with _LOCAL_OPENER.open(request, timeout=_LIVEKIT_PROBE_TIMEOUT_S) as response:
+            raw = response.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"LiveKit ListRooms failed with HTTP {exc.code}") from None
+    except (OSError, ValueError, urllib.error.URLError) as exc:
+        raise RuntimeError(f"LiveKit ListRooms failed: {exc}") from None
+    try:
+        payload = json.loads(raw) if raw.strip() else None
+    except ValueError:
+        payload = None
+    rooms = payload.get("rooms") if isinstance(payload, dict) else None
+    if not isinstance(rooms, list):
+        raise RuntimeError("LiveKit ListRooms returned an unexpected payload")
+    occupied: set[str] = set()
+    for room in rooms:
+        if not isinstance(room, dict):
+            continue
+        name = room.get("name")
+        if not isinstance(name, str):
+            continue
+        try:
+            count = int(room.get("num_participants") or 0)
+        except (TypeError, ValueError):
+            count = 0
+        if count > 0:
+            occupied.add(name)
+    return occupied
+
+
+def _make_livekit_room_probe(config: "ServerConfig") -> Callable[[str], bool]:
+    def probe(visit_id: str) -> bool:
+        return visit_id in _livekit_occupied_rooms(config, [visit_id])
+
+    return probe
 
 
 def _new_invite_code(state: VisitState) -> str:
@@ -612,6 +707,21 @@ def _credentials_payload(
 
 
 # ── App ─────────────────────────────────────────────────────────────────────
+
+
+def _room_has_joined(state: VisitState, room: Room) -> bool:
+    """Whether the guest has join evidence (latched after a positive probe)."""
+    if room.guest_uid is None:
+        return False
+    if room.guest_joined_ever:
+        return True
+    probe = state.config.room_occupied
+    if probe is None:
+        return False
+    occupied = bool(probe(room.visit_id))
+    if occupied:
+        room.guest_joined_ever = True
+    return occupied
 
 
 def create_app(config: ServerConfig) -> FastAPI:
@@ -795,46 +905,36 @@ def create_app(config: ServerConfig) -> FastAPI:
             return _err(401, "unauthenticated")
         now = clock()
         client_id = (request.headers.get("x-client-id") or "").strip()
-        # The client may name locally confirmed active host rooms (the stable
-        # desktop session knows them even though this stand-in has no vendor join
-        # event).  Skip those for the bulk cleanup, while still cancelling rooms
-        # whose guest merely received credentials.
-        preserve: set[str] = set()
-        active_header = request.headers.get("x-neko-visit-active-visit-ids") or ""
-        for raw_id in active_header.split(","):
-            raw_id = raw_id.strip()
-            if VISIT_ID_RE.fullmatch(raw_id):
-                preserve.add(raw_id)
-        raw_body = await request.body()
-        if raw_body:
-            try:
-                body = json.loads(raw_body)
-            except ValueError:
-                return _err(400, "bad_request")
-            if not isinstance(body, dict):
-                return _err(400, "bad_request")
-            active_body = body.get("active_visit_ids")
-            if active_body is not None:
-                if not isinstance(active_body, list):
-                    return _err(400, "bad_request")
-                for value in active_body:
-                    if not isinstance(value, str):
-                        return _err(400, "bad_request")
-                    if VISIT_ID_RE.fullmatch(value):
-                        preserve.add(value)
-        cancelled = 0
+        # Device scope requires an exact, non-empty X-Client-Id on both the
+        # request and the room.  Missing values must not widen cleanup to another
+        # installation's rooms.
+        if not client_id:
+            return {"ok": True, "cancelled": 0}
+        candidates: list[Room] = []
         for room in list(state.rooms.values()):
             if room.host_account != user.account_id:
                 continue
-            if room.visit_id in preserve:
+            if room.host_client_id != client_id:
                 continue
             if _room_end_reason(room, now) is not None:
                 continue
-            if client_id and room.host_client_id and client_id != room.host_client_id:
-                continue
+            candidates.append(room)
+        cancellable: list[Room] = []
+        for room in candidates:
+            try:
+                if _room_has_joined(state, room):
+                    continue
+            except Exception as exc:  # noqa: BLE001 - read-only probe failure
+                print(f"local_visit_server: cannot check room occupancy for "
+                      f"{room.visit_id}: {exc}", file=sys.stderr)
+                return _err(503, "livekit_unavailable")
+            cancellable.append(room)
+        # ``cancelled`` is contracted as 0..100; cancel at most that many now and
+        # let the next cleanup call handle any remaining unused invitations.
+        to_cancel = cancellable[:MAX_BATCH_CANCEL]
+        for room in to_cancel:
             _end_room(state, room, now, "cancelled_pending")
-            cancelled += 1
-        return {"ok": True, "cancelled": cancelled}
+        return {"ok": True, "cancelled": len(to_cancel)}
 
     @app.post("/api/visit/rooms/{visit_id}/cancel")
     async def cancel_room(visit_id: str, request: Request):
@@ -847,10 +947,17 @@ def create_app(config: ServerConfig) -> FastAPI:
             return _err(403, "invite_invalid")
         if _room_end_reason(room, now) is not None:
             return _err(403, "invite_invalid")
-        # Issuing guest credentials is not evidence that the guest entered the
-        # LiveKit room: this stand-in has no vendor join event.  Keep the host's
-        # cancellation right until the room actually ends; already-issued JWTs
-        # still live until their own expiry (documented limitation).
+        try:
+            joined = _room_has_joined(state, room)
+        except Exception as exc:  # noqa: BLE001 - read-only probe failure
+            print(f"local_visit_server: cannot check room occupancy for {visit_id}: {exc}",
+                  file=sys.stderr)
+            return _err(503, "livekit_unavailable")
+        if joined:
+            return _err(409, "guest_joined")
+        # Guest credentials alone are not join evidence; an unoccupied (or not
+        # yet joined) room remains cancellable.  Already-issued JWTs still live
+        # until their own expiry if the guest arrives concurrently.
         _end_room(state, room, now, "cancelled")
         return {"ok": True}
 
@@ -1147,10 +1254,10 @@ def _announce(state: VisitState, args: argparse.Namespace) -> None:
     print(f"  pubkey        : {state.public_key_b64url()}", flush=True)
     print(f"  livekit URL   : {state.config.livekit_url}", flush=True)
     print(f"  livekit key   : {state.config.livekit_api_key}", flush=True)
-    print("  users (bearer token / community uuid / visit_uid / name):", flush=True)
-    for token, user in state.users.items():
+    print("  users (community uuid / visit_uid / name; bearer tokens are not printed):", flush=True)
+    for user in state.users_by_account.values():
         print(
-            f"    - {token}  {user.account_id}  {state.visit_uid_for(user.account_id)}  {user.name}",
+            f"    - {user.account_id}  {state.visit_uid_for(user.account_id)}  {user.name}",
             flush=True,
         )
     print("  social_session helper: --print-session-config <token> [--write-session]", flush=True)
@@ -1191,6 +1298,7 @@ def main(argv: list[str] | None = None) -> int:
         livekit_api_secret=args.livekit_api_secret,
         audio_bridge=args.audio_bridge,
     )
+    config.room_occupied = _make_livekit_room_probe(config)
     try:
         app = create_app(config)
     except (OSError, ValueError) as exc:

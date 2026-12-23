@@ -1360,16 +1360,6 @@ async def test_startup_invite_reset_is_an_authenticated_bodyless_post(servers):
 
 
 @pytest.mark.asyncio
-async def test_startup_invite_reset_forwards_active_visit_ids_without_a_body(servers):
-    await cr.cancel_pending_host_invites(
-        active_visit_ids=[VISIT_ID, "not a visit id", VISIT_ID],
-    )
-    req = servers.requests[-1]
-    assert req.method == "POST" and req.content == b""
-    assert req.headers["X-Neko-Visit-Active-Visit-Ids"] == VISIT_ID
-
-
-@pytest.mark.asyncio
 async def test_startup_invite_reset_404_is_rolling_deploy_compatible(servers):
     servers.scripted["/api/visit/rooms/pending/cancel"] = [(404, {"code": "not_found"})]
     assert await cr.cancel_pending_host_invites() == 0

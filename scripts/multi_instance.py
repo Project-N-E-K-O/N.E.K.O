@@ -141,8 +141,8 @@ def _read_json(path: Path) -> Any:
         return json.load(fh)
 
 
-def _selected_root_from_policy_root(data_root: Path) -> Path | None:
-    """Read the committed storage policy at *data_root* (read-only probe)."""
+def _committed_selected_root(data_root: Path) -> Path | None:
+    """Read an absolute committed selected_root without probing its directory."""
     try:
         policy = _read_json(data_root / "state" / "storage_policy.json")
     except (OSError, ValueError):
@@ -156,23 +156,30 @@ def _selected_root_from_policy_root(data_root: Path) -> Path | None:
         candidate = Path(raw).expanduser()
     except (OSError, RuntimeError, ValueError):
         return None
-    if not candidate.is_absolute() or not candidate.is_dir():
+    if not candidate.is_absolute():
         return None
     return candidate
 
 
 def _selected_root_from_default_policy() -> Path | None:
-    return _selected_root_from_policy_root(default_data_root())
+    candidate = _committed_selected_root(default_data_root())
+    if candidate is None:
+        return None
+    try:
+        return candidate if candidate.is_dir() else None
+    except OSError:
+        return None
 
 
 def _selected_root_from_profile_policy(profile: dict[str, Any]) -> Path | None:
+    raw_data_root = str(profile.get("data_root") or "").strip()
+    if not raw_data_root:
+        return None
     try:
-        data_root = Path(str(profile.get("data_root") or ""))
+        data_root = Path(raw_data_root)
     except (TypeError, ValueError):
         return None
-    if not str(profile.get("data_root") or "").strip():
-        return None
-    return _selected_root_from_policy_root(data_root)
+    return _committed_selected_root(data_root)
 
 
 def default_source_data_root() -> Path:
@@ -1927,6 +1934,36 @@ def cmd_owner(args: argparse.Namespace) -> int:
             break
         relaunch_due = state["relaunch"] or _storage_restart_pending(profile.get("data_root"))
         if relaunches < OWNER_MAX_RELAUNCHES and relaunch_due:
+            # Refresh the replacement environment from the committed policy even
+            # when the restart marker (not an event with a layout) triggered this
+            # generation.  A root_state-only restart must not carry the old
+            # selected root forward.
+            latest = load_manifest(root)["profiles"].get(args.name)
+            if (
+                not isinstance(latest, dict)
+                or str(latest.get("instance_id") or "") != str(instance_id)
+            ):
+                break
+            profile = latest
+            policy_selected = _selected_root_from_profile_policy(profile)
+            if policy_selected is not None and not isinstance(layout, dict):
+                try:
+                    _persist_storage_selected_root(
+                        root, args.name, instance_id, str(policy_selected),
+                    )
+                except OSError as exc:
+                    print(f"_owner: could not persist policy-selected storage root: {exc}",
+                          file=sys.stderr)
+            env = _profile_env(
+                profile,
+                social_base=args.social_base or None,
+                livekit_dev_url=args.livekit_dev_url or None,
+                allow_cloudsave=args.allow_cloudsave,
+                instance_id=instance_id,
+                shutdown_token=shutdown_token,
+            )
+            if isinstance(layout, dict):
+                _apply_layout_env(env, layout)
             relaunches += 1
             print(f"[multi-instance] storage restart delegated to owner; relaunching launcher ({relaunches})",
                   flush=True)
