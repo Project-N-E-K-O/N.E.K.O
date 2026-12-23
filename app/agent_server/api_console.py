@@ -113,6 +113,21 @@ def _stop_after_answer_done(task: "asyncio.Future[Any]") -> None:
 _QUERY_LIMIT = 500
 
 
+class _LettingGo(StreamingResponse):
+    """A stream that calls ``on_end`` however it ends: also where the page went before its first piece was asked
+    for (a generator never begun runs no ``finally`` of its own, and the server does not close it)."""
+
+    def __init__(self, content: Any, *, on_end: Callable[[], None], **more: Any) -> None:
+        super().__init__(content, **more)
+        self._on_end = on_end
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._on_end()
+
+
 def _refuse(status: int, code: str, **more: Any) -> HTTPException:
     return HTTPException(status, {"code": code, **more})
 
@@ -1266,8 +1281,9 @@ def build_console_router(
             finally:
                 hub.disconnect(listener)
 
-        return StreamingResponse(
+        return _LettingGo(
             told(),
+            on_end=lambda: hub.disconnect(listener),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )

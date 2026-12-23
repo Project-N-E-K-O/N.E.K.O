@@ -388,3 +388,27 @@ async def test_the_plugin_server_waits_for_the_first_line_no_longer_than_for_any
     assert refused.value.status_code == 502
     # Its connections are its own: none the other console requests wait for.
     assert console_proxy._stream_http is not console_proxy._http
+
+
+async def test_a_stream_lets_its_listener_go_where_the_page_went_before_its_first_piece():
+    from app.agent_server.api_console import _LettingGo
+
+    begun: list[bool] = []
+    let_go: list[bool] = []
+
+    async def pieces() -> Any:
+        begun.append(True)
+        yield "retry: 3000\n\n"
+
+    async def gone(message: Any) -> None:
+        # The page went as the headers were sent.
+        raise OSError("the page went away")
+
+    async def nothing() -> Any:
+        return {"type": "http.disconnect"}
+
+    told = _LettingGo(pieces(), on_end=lambda: let_go.append(True), media_type="text/event-stream")
+    # (Told as the server tells it: the page is gone.)
+    with pytest.raises(Exception):  # noqa: B017 - whichever way the server says the page went
+        await told({"type": "http", "asgi": {"spec_version": "2.4"}}, nothing, gone)
+    assert let_go == [True] and begun == []
