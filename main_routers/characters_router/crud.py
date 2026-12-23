@@ -1933,8 +1933,10 @@ async def _rename_catgirl_transaction(
             if snapshot_cancelled:
                 raise asyncio.CancelledError
 
-            # The intent goes to disk before the first destructive step: a
-            # process that dies from here on is finished or undone at launch.
+            # Prepare the exact timestamped history once. The journal must
+            # recognize this rename even if writing the old roster back fails.
+            renamed_entry = copy.deepcopy(characters["猫娘"][old_name])
+            _append_profile_rename_event(renamed_entry, old_name, new_name)
             await _await_thread_mutation(
                 journal.begin,
                 OPERATION_RENAME,
@@ -1942,6 +1944,7 @@ async def _rename_catgirl_transaction(
                 old_name=old_name,
                 new_name=new_name,
                 roster=characters_snapshot["猫娘"],
+                renamed_events=get_reserved(renamed_entry, "ai_context", "rename_events", default=[]),
                 character_id=renamed_character_id,
             )
 
@@ -1976,9 +1979,8 @@ async def _rename_catgirl_transaction(
             await _await_thread_mutation(journal.advance, "memory_renamed")
 
             # Rename the authoritative character source.
-            retain_profile(characters['猫娘'][old_name])
-            characters['猫娘'][new_name] = characters['猫娘'].pop(old_name)
-            _append_profile_rename_event(characters['猫娘'][new_name], old_name, new_name)
+            retain_profile(characters['猫娘'].pop(old_name))
+            characters['猫娘'][new_name] = renamed_entry
             # Update the current neko too if it is the renamed character.
             if is_current_catgirl:
                 characters['当前猫娘'] = new_name
@@ -3607,7 +3609,7 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
                     recent_transaction=recent_transaction,
                     before_remove=_backup_late_memory_entry_sync,
                     on_skip_shared=_drop_shared_memory_snapshot_sync,
-                    detach_directories=True,
+                    remove_directory=journal.remove_memory_directory,
                 )
             except BaseException:
                 # It retires the name as its first act, so a raise partway

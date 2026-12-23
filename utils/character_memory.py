@@ -1466,15 +1466,15 @@ def delete_character_memory_storage(
     recent_transaction: dict[str, Any] | None = None,
     before_remove: Callable[[Path], None] | None = None,
     on_skip_shared: Callable[[Path, str], None] | None = None,
-    detach_directories: bool = False,
+    remove_directory: Callable[[Path], None] | None = None,
 ) -> list[Path] | tuple[list[Path], dict[str, Any]]:
     """Remove unshared character memory entries and clear recent state.
 
     When provided, ``before_remove(entry_path)`` runs immediately before deleting
     each unshared path, and ``on_skip_shared(entry_path, co_owner)`` runs when
     an entry is skipped because another registered character co-owns it.
-    Only journaled deletes detach directories. Workshop cleanup has already
-    committed the removal and must be able to retry at the original path.
+    A journaled delete supplies its own directory removal. Workshop cleanup
+    has already committed the removal and must retry at the original path.
     """
     transaction = recent_transaction or begin_character_recent_transaction(
         config_manager, character_name,
@@ -1530,10 +1530,7 @@ def delete_character_memory_storage(
             if before_remove is not None:
                 before_remove(entry_path)
             if entry_path.is_dir() and not entry_path.is_symlink():
-                if detach_directories:
-                    remove_directory_tree(entry_path)
-                else:
-                    shutil.rmtree(entry_path)
+                (remove_directory or shutil.rmtree)(entry_path)
             else:
                 entry_path.unlink()
             removed_paths.append(entry_path)

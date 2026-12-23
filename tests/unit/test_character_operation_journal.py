@@ -292,16 +292,65 @@ async def test_deferred_rollback_does_not_undo_a_subsequent_rename(stage, round_
 
 
 @pytest.mark.unit
-def test_deferred_marker_survives_failed_flush_and_missing_fallback_note(tmp_path):
+@pytest.mark.asyncio
+@pytest.mark.parametrize("round_trip", [False, True])
+async def test_failed_roster_restore_checks_the_rename_that_was_saved(stage, round_trip):
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Old")
+    save = cm.save_characters
+
+    def fail_rollback(characters, **kwargs):
+        if kwargs.get("bypass_write_fence"):
+            raise OSError("roster busy")
+        return save(characters, **kwargs)
+
+    with (
+        patch.object(crud, "notify_memory_server_reload", AsyncMock(return_value=False)),
+        patch.object(crud, "_restore_snapshot_paths", side_effect=OSError("memory busy")),
+        patch.object(cm, "save_characters", fail_rollback),
+    ):
+        response = await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
+    assert "characters restore failed" in json.loads(response.body)["error"]
+    assert _journal(cm)["roster_restored"] is False
+    assert "New" in _roster_on_disk(cm)["猫娘"]
+    if not round_trip:
+        assert recover_pending_character_operations(cm)[0]["outcome"] == "rolled_back"
+        assert "Old" in _roster_on_disk(cm)["猫娘"]
+        assert _facts(cm, "Old") == {"note": "history"}
+        return
+
+    for source, target in [("New", "Third"), ("Third", "New")]:
+        assert (await crud.rename_catgirl(source, _DummyRequest({"new_name": target})))["success"]
+    (Path(cm.memory_dir) / "New" / "facts.json").write_text('{"note":"newer"}', encoding="utf-8")
+    (cm.card_faces_dir / "New.png").write_bytes(b"newer")
+    assert recover_pending_character_operations(cm)[0]["outcome"] == "abandoned"
+    assert "New" in _roster_on_disk(cm)["猫娘"]
+    assert _facts(cm, "New") == {"note": "newer"}
+    assert (cm.card_faces_dir / "New.png").read_bytes() == b"newer"
+    assert _journal_dirs(cm)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("failure", ["flush", "done", "missing"])
+def test_deferred_marker_survives_failed_flush_and_missing_fallback_note(tmp_path, failure):
     cm, journal, root = _interrupted_rename(tmp_path)
     journal.advance("rolling_back")
     old_dir = root / "memory" / "Old"
     new_dir = root / "memory" / "New"
     shutil.copytree(new_dir, old_dir)
-    with (
-        patch.object(journal_module, "_flush_tree", side_effect=OSError("flush failed")),
-        patch.object(journal_module, "_leave_deferred_note"),
-    ):
+    write = journal_module._write_journal
+
+    def fail_done(directory, payload):
+        if any(item.get("done") for item in payload["records"]):
+            raise OSError("done write failed")
+        write(directory, payload)
+
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(journal_module, "_leave_deferred_note"))
+        if failure != "done":
+            stack.enter_context(patch.object(journal_module, "_flush_tree", side_effect=OSError("flush failed")))
+        else:
+            stack.enter_context(patch.object(journal_module, "_write_journal", fail_done))
         journal.defer_rollback(
             [{"target": old_dir, "backup": journal.path / "00" / "Old", "restored": True}],
             roster_restored=True,
@@ -311,9 +360,50 @@ def test_deferred_marker_survives_failed_flush_and_missing_fallback_note(tmp_pat
     assert marker["schema"] != "neko.character-operation.v1", "legacy launchers must skip this retry"
     assert not any(item.get("done") for item in marker["records"])
     (new_dir / "later.txt").write_bytes(b"newer")
+    if failure == "missing":
+        old_dir.rename(tmp_path / "unpublished")
+    else:
+        (old_dir / "facts.json").write_bytes(b"new active memory")
     assert recover_pending_character_operations(cm)[0]["outcome"] == "rolled_back"
+    expected = b"old" if failure == "missing" else b"new active memory"
+    assert (old_dir / "facts.json").read_bytes() == expected
     kept = list((root / BACKUP_ROOT_DIRNAME).glob("set-aside-*/memory/New/later.txt"))
     assert len(kept) == 1 and kept[0].read_bytes() == b"newer"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cross_volume", [False, True])
+async def test_interrupted_delete_cleans_detached_memory_with_journal(stage, monkeypatch, cross_volume):
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Keep")
+    _add_character(cm, "Gone")
+    source = Path(cm.memory_dir) / "Gone"
+    remove = shutil.rmtree
+    rename = os.rename
+    detached = []
+
+    def move(src, dst):
+        if cross_volume and Path(src) == source and BACKUP_ROOT_DIRNAME in Path(dst).parts:
+            raise OSError(errno.EXDEV, "different volumes")
+        return rename(src, dst)
+
+    def stop_after_detach(path, *args, **kwargs):
+        if (Path(path) / "old" / "facts.json").exists():
+            detached.append(Path(path))
+            raise _ProcessKilled
+        return remove(path, *args, **kwargs)
+
+    with monkeypatch.context() as scoped, pytest.raises(_ProcessKilled):
+        scoped.setattr(os, "rename", move)
+        scoped.setattr(shutil, "rmtree", stop_after_detach)
+        await crud.delete_catgirl("Gone")
+    assert not source.exists()
+    assert detached[0].exists()
+    assert recover_pending_character_operations(cm)[0]["outcome"] == "rolled_back"
+    assert _facts(cm, "Gone") == {"note": "history"}
+    assert not detached[0].exists()
+    assert not list(source.parent.glob(".neko_remove_*"))
 
 
 @pytest.mark.unit
@@ -1565,6 +1655,9 @@ def test_restored_directory_that_cannot_be_listed_is_not_marked_done(tmp_path, m
     assert not any(item.get("done") for item in _read_journal(journal)["records"])
     assert (root / "memory" / "New" / "facts.json").read_text(encoding="utf-8") == "old"
     assert (journal.path / "00" / "Old" / "facts.json").exists()
+    (restored / "facts.json").write_bytes(b"written after launch")
+    assert recover_pending_character_operations(cm)[0]["outcome"] == "rolled_back"
+    assert (restored / "facts.json").read_bytes() == b"written after launch"
 
 
 @pytest.mark.unit

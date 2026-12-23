@@ -164,6 +164,9 @@ def restore_character_path(
             shutil.copytree(backup, staged, symlinks=True)
         else:
             shutil.copy2(backup, staged, follow_symlinks=False)
+        # A published entry may be handed back to writers even if the
+        # following directory sync or journal update fails.
+        _flush_tree(staged)
         if set_aside is not None:
             set_aside(target)
         elif os.path.lexists(target):
@@ -499,6 +502,7 @@ class CharacterOperationJournal:
         old_name: str,
         new_name: str = "",
         roster: dict[str, Any] | None = None,
+        renamed_events: list | None = None,
         character_id: str = "",
         character_uid: str | None = None,
         unsafe_name_rescue: bool = False,
@@ -545,6 +549,8 @@ class CharacterOperationJournal:
             "started_at": now,
             "updated_at": now,
         }
+        if renamed_events is not None:
+            payload["renamed_events"] = renamed_events
         with self._lock:
             # The journal directory is new, and the scratch directory may be:
             # their entries have to be on disk for a launch to find the marker.
@@ -568,6 +574,30 @@ class CharacterOperationJournal:
             payload["records"] = self._encode_records(records, planned)
             _write_journal(self.path, payload)
             self._payload = payload
+
+    def remove_memory_directory(self, target: Path) -> None:
+        """Keep detached memory under this operation's cleanup on any volume."""
+        if self._payload is None or self._payload["operation"] != OPERATION_DELETE:
+            raise RuntimeError("character deletion journal was not begun")
+        with tempfile.TemporaryDirectory(dir=self.path, prefix="removed-") as scratch:
+            try:
+                os.rename(target, Path(scratch) / "old")
+                return
+            except OSError as exc:
+                if exc.errno != errno.EXDEV:
+                    raise
+        # Project seed memory may be on another volume. Record the private
+        # directory before moving anything into it. Removals are serial.
+        prefix = f".neko_remove_{self.path.name}_"
+        with tempfile.TemporaryDirectory(dir=target.parent, prefix=prefix) as scratch:
+            with self._lock:
+                self._payload["detached"] = {
+                    "target": self._encode_target(target), "scratch": Path(scratch).name,
+                }
+                _write_journal(self.path, self._payload)
+            os.rename(target, Path(scratch) / "old")
+        with self._lock:
+            self._payload.pop("detached", None)
 
     def advance(self, step: str, records=None) -> None:
         """Note a finished step (and the backup map, when given). Best effort.
@@ -613,26 +643,29 @@ class CharacterOperationJournal:
                 self._payload, schema=_ROLLBACK_SCHEMA, step=STEP_ROLLING_BACK,
                 deferred=True, roster_restored=roster_restored,
             )
-            # A failed request returns control to a running application. A
-            # later launch must leave the entries already restored alone.
             try:
-                # Even if flushing a restored entry fails, preserve later
-                # writes on the first retry. Publish done marks only after flush.
+                # Publish which paths are back in use in the first write.
+                # "done" is stronger: the new directory entries are durable.
+                restored = {
+                    json.dumps(self._encode_target(record["target"]), sort_keys=True): record["target"]
+                    for record in records if record.get("restored")
+                }
+                published = []
+                for item in payload["records"]:
+                    target = restored.get(json.dumps(item["target"], sort_keys=True))
+                    if target is not None:
+                        item["published"] = True
+                        published.append((item, target))
                 _write_journal(self.path, payload)
                 self._payload = payload
-                done = set()
-                for record in records:
-                    if not record.get("restored"):
-                        continue
-                    target = record["target"]
-                    if record.get("backup") is None:
-                        _flush_directory(target.parent)
+                for item, target in published:
+                    if item.get("backup") is None:
+                        if target.parent.is_dir():
+                            _flush_directory(target.parent)
                     else:
+                        os.lstat(target)
                         _flush_tree(target)
-                    done.add(json.dumps(self._encode_target(target), sort_keys=True))
-                for item in payload["records"]:
-                    if json.dumps(item["target"], sort_keys=True) in done:
-                        item["done"] = True
+                    item["done"] = True
                 _write_journal(self.path, payload)
                 self._payload = payload
             except Exception as exc:
@@ -707,15 +740,8 @@ class _Recovery:
             raise _Unrecoverable("journal names no character")
         characters = self._read_characters()
         names = characters["猫娘"]
-        if self.payload.get("roster_restored"):
-            from utils.config_manager import get_reserved
-
-            # A round trip through another name preserves the character ID.
-            # Compare the timestamped rename history with the saved roster.
-            saved = get_reserved(self.payload.get("roster_entry"), "ai_context", "rename_events", default=[])
-            current = get_reserved(names.get(self.old_name), "ai_context", "rename_events", default=[])
-            if self.old_name not in names or current != saved:
-                raise _Unrecoverable("character changed after the failed rollback")
+        if self.payload.get("roster_restored") and self.old_name not in names:
+            raise _Unrecoverable("character changed after the failed rollback")
         # Once the in-process rollback had started, characters.json may hold
         # either state while the files are already partly restored: finish
         # the rollback instead of building on them.
@@ -752,9 +778,29 @@ class _Recovery:
             self._require_same_character(names[self.old_name], self.old_name)
         if self.old_name not in names and not rollback_started:
             self._finish_delete(names)
+            self._clean_detached_memory()
             return "completed"
         self._roll_back(None if self.old_name in names else characters)
+        self._clean_detached_memory()
         return "rolled_back"
+
+    def _clean_detached_memory(self) -> None:
+        detached = self.payload.get("detached")
+        if detached is None:
+            return
+        from utils.character_memory import iter_character_memory_roots
+
+        target = self._decode_target(detached["target"])
+        name = detached["scratch"]
+        if (
+            target.parent not in iter_character_memory_roots(self.config_manager)
+            or not _is_plain_name(name)
+            or not name.startswith(f".neko_remove_{self.directory.name}_")
+        ):
+            raise _Unrecoverable("invalid detached memory location")
+        scratch = target.parent / name
+        if os.path.lexists(scratch):
+            shutil.rmtree(scratch)
 
     def _renamed_memory_is_missing(self) -> bool:
         memory_dir = getattr(self.config_manager, "memory_dir", None)
@@ -781,14 +827,22 @@ class _Recovery:
         old one deleted, a new one created). Her memory must never be replaced
         by a backup of somebody else's.
         """
-        expected = str(self.payload.get("character_id") or "").strip()
-        if not expected:
-            return
         from utils.config_manager import get_reserved
 
+        expected = str(self.payload.get("character_id") or "").strip()
         actual = str(get_reserved(entry, "character_id", default="") or "").strip() if isinstance(entry, dict) else ""
-        if actual != expected:
+        if expected and actual != expected:
             raise _Unrecoverable(f"the roster entry {name!r} belongs to another character")
+        # A later round trip preserves both the ID and the name. The roster
+        # may still hold our own rename event if restoring it failed, or the
+        # original entry if the launcher's previous attempt got that far.
+        if "roster_restored" in self.payload or (self.deferred and "renamed_events" in self.payload):
+            if name == self.old_name:
+                saved = get_reserved(self.payload.get("roster_entry"), "ai_context", "rename_events", default=[])
+            else:
+                saved = self.payload.get("renamed_events")
+            if saved is None or get_reserved(entry, "ai_context", "rename_events", default=[]) != saved:
+                raise _Unrecoverable("character changed after the failed rollback")
 
     def _read_characters(self) -> dict[str, Any]:
         # The file itself, not load_characters(): that one answers with the
@@ -919,7 +973,12 @@ class _Recovery:
                 continue
             try:
                 if os.path.lexists(backup):
-                    restore_character_path(target, backup, set_aside=self._set_aside if deferred else None)
+                    # A previous rollback may have published this path before
+                    # losing its final sync. Retry the sync, keeping new writes
+                    # active. If publication did not survive, restore normally.
+                    if not item.get("published") or not os.path.lexists(target):
+                        restore_character_path(target, backup, set_aside=self._set_aside if deferred else None)
+                        item["published"] = True
                     _flush_tree(target)
                 self._mark_done(item)
             except Exception as exc:  # noqa: BLE001 - collected, the first one is raised below
@@ -934,7 +993,11 @@ class _Recovery:
             if item.get("done") or backup is not None:
                 continue
             try:
-                restore_character_path(target, None, set_aside=self._set_aside if deferred else None)
+                if not item.get("published"):
+                    restore_character_path(target, None, set_aside=self._set_aside if deferred else None)
+                    item["published"] = True
+                if target.parent.is_dir():
+                    _flush_directory(target.parent)
                 self._mark_done(item)
             except Exception as exc:  # noqa: BLE001 - collected, the first one is raised below
                 failures.append(exc)
