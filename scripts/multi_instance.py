@@ -312,7 +312,7 @@ def _unlink_journal(journal_path: Path) -> None:
 
 
 def _resolve_rebuild_journal_locked(
-    root: Path, manifest: dict[str, Any], journal_path: Path,
+    root: Path, manifest: dict[str, Any], journal_path: Path, *, allow_live: bool = False,
 ) -> None:
     """Recover one transaction.  Caller holds the manifest lock."""
     try:
@@ -395,6 +395,10 @@ def _resolve_rebuild_journal_locked(
             )
         live = _live_roles(current)
         if live:
+            if allow_live:
+                # `stop` may proceed so the verified processes can shut down;
+                # the journal stays for the next command to retry recovery.
+                return
             raise SystemExit(
                 f"cannot recover interrupted rebuild of {name!r}: recorded process(es) are still "
                 "running (" + ", ".join(f"{lbl} pid {pid}" for lbl, pid in live) + "); "
@@ -427,7 +431,7 @@ def _resolve_rebuild_journal_locked(
     _unlink_journal(journal_path)
 
 
-def _recover_pending_rebuilds(root: Path) -> None:
+def _recover_pending_rebuilds(root: Path, *, allow_live: bool = False) -> None:
     """Finish or roll back an init whose process died during its swap.
 
     The swap happens under the manifest lock: old directory → backup, staging
@@ -447,7 +451,7 @@ def _recover_pending_rebuilds(root: Path) -> None:
             return
         manifest = load_manifest(root)
         for journal_path in journals:
-            _resolve_rebuild_journal_locked(root, manifest, journal_path)
+            _resolve_rebuild_journal_locked(root, manifest, journal_path, allow_live=allow_live)
 
 
 def _remove_journal_path(root: Path, name: str) -> Path:
@@ -455,7 +459,7 @@ def _remove_journal_path(root: Path, name: str) -> Path:
 
 
 def _resolve_remove_journal_locked(
-    root: Path, manifest: dict[str, Any], journal_path: Path,
+    root: Path, manifest: dict[str, Any], journal_path: Path, *, allow_live: bool = False,
 ) -> None:
     """Finish a committed profile removal whose process died mid-transaction."""
     try:
@@ -486,6 +490,10 @@ def _resolve_remove_journal_locked(
             )
         live = _live_roles(current)
         if live:
+            if allow_live:
+                # Let a verified `stop` shut the processes down first; keep the
+                # removal journal for the next command to finish the removal.
+                return
             raise SystemExit(
                 f"pending removal of {name!r} but recorded process(es) are still running ("
                 + ", ".join(f"{lbl} pid {pid}" for lbl, pid in live)
@@ -507,7 +515,7 @@ def _resolve_remove_journal_locked(
     _unlink_journal(journal_path)
 
 
-def _recover_pending_removals(root: Path) -> None:
+def _recover_pending_removals(root: Path, *, allow_live: bool = False) -> None:
     root = Path(root).resolve()
     if not root.is_dir():
         return
@@ -517,7 +525,7 @@ def _recover_pending_removals(root: Path) -> None:
             return
         manifest = load_manifest(root)
         for journal_path in journals:
-            _resolve_remove_journal_locked(root, manifest, journal_path)
+            _resolve_remove_journal_locked(root, manifest, journal_path, allow_live=allow_live)
 
 
 def read_json(path: Path) -> Any:
@@ -1069,6 +1077,30 @@ def _commit_launch_ready(
         return dict(entry)
 
 
+def _begin_launch_generation(root: Path, name: str, instance_id: str) -> bool:
+    """Write the launch generation unless a removal is pending or the profile is gone."""
+    def mutate(manifest: dict[str, Any]) -> bool:
+        entry = manifest["profiles"].get(name)
+        if not isinstance(entry, dict):
+            return False
+        if _remove_journal_path(root, name).exists():
+            return False
+        entry.update({
+            "instance_id": instance_id,
+            "shutdown_token": None,
+            "stopping": False,
+            "owner_pid": None,
+            "owner_token": None,
+            "pid": None,
+            "pid_token": None,
+            "shell_pid": None,
+            "shell_token": None,
+        })
+        return True
+
+    return bool(update_manifest(root, mutate))
+
+
 def _spawn_shell_for_generation(
     root: Path, name: str, instance_id: str, shell_path: Path, shell_env: dict[str, str],
 ) -> subprocess.Popen | None:
@@ -1335,7 +1367,14 @@ def cmd_init(args: argparse.Namespace) -> int:
                     except OSError as exc:
                         rollback_error = exc
                 elif current is None and prof_dir.exists() and not staging.exists():
-                    shutil.rmtree(prof_dir, ignore_errors=True)
+                    try:
+                        shutil.rmtree(prof_dir)
+                    except OSError:
+                        pass
+                    if prof_dir.exists():
+                        rollback_error = OSError(
+                            f"could not remove uncommitted profile directory {prof_dir}"
+                        )
                 if rollback_error is None:
                     try:
                         journal_path.unlink()
@@ -1432,6 +1471,22 @@ def _owner_stop_requested(root: Path, name: str) -> bool:
     return bool(entry and entry.get("stopping"))
 
 
+def _owner_register(
+    root: Path, name: str, instance_id: str, fields: dict[str, Any],
+) -> bool:
+    """Record owner/launcher process fields only while the generation still exists."""
+    def mutate(manifest: dict[str, Any]) -> bool:
+        entry = manifest["profiles"].get(name)
+        if not isinstance(entry, dict):
+            return False
+        if instance_id and str(entry.get("instance_id") or "") != str(instance_id):
+            return False
+        entry.update(fields)
+        return True
+
+    return bool(update_manifest(root, mutate))
+
+
 def _pump_launcher_stdout(stream: Any, state: dict[str, bool]) -> None:
     """Forward launcher output to the owner's log and watch for a relaunch event."""
     try:
@@ -1489,11 +1544,14 @@ def cmd_owner(args: argparse.Namespace) -> int:
         shutdown_token=shutdown_token,
     )
     self_token = _proc_start_token(os.getpid()) or ""
-    update_manifest(root, lambda m: _update_profile_fields(m, args.name, {
+    if not _owner_register(root, args.name, instance_id, {
         "owner_pid": os.getpid(),
         "owner_token": self_token,
         "shutdown_token": shutdown_token,
-    }))
+    }):
+        print(f"_owner: profile {args.name!r} is gone or its launch generation changed; exiting",
+              file=sys.stderr)
+        return 1
 
     last_child_pid: int | None = None
     rc = 0
@@ -1512,10 +1570,25 @@ def cmd_owner(args: argparse.Namespace) -> int:
             break
         last_child_pid = child.pid
         child_token = _proc_start_token(child.pid) or ""
-        update_manifest(root, lambda m: _update_profile_fields(m, args.name, {
+        if not _owner_register(root, args.name, instance_id, {
             "pid": child.pid,
             "pid_token": child_token,
-        }))
+        }):
+            print(f"_owner: profile {args.name!r} is gone or its launch generation changed; "
+                  "stopping launcher", file=sys.stderr)
+            try:
+                if child_token:
+                    _terminate(child.pid, child_token, group=False)
+                else:
+                    child.kill()
+            except Exception:
+                pass
+            try:
+                child.wait(timeout=5)
+            except Exception:
+                pass
+            rc = 1
+            break
         reader = threading.Thread(
             target=_pump_launcher_stdout, args=(child.stdout, state), daemon=True,
         )
@@ -1610,17 +1683,10 @@ def cmd_launch(args: argparse.Namespace) -> int:
                 continue
 
         instance_id = uuid.uuid4().hex
-        update_manifest(root, lambda m: _update_profile_fields(m, name, {
-            "instance_id": instance_id,
-            "shutdown_token": None,
-            "stopping": False,
-            "owner_pid": None,
-            "owner_token": None,
-            "pid": None,
-            "pid_token": None,
-            "shell_pid": None,
-            "shell_token": None,
-        }))
+        if not _begin_launch_generation(root, name, instance_id):
+            print(f"{name}: profile is gone or being removed; try again", file=sys.stderr)
+            rc = 1
+            continue
         # Do not delete a stale launcher record here: acquire_single_instance()
         # clears it after taking the lock, and deleting it unconditionally
         # could remove the record of another live instance.  Readiness below
@@ -1933,9 +1999,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     root = Path(args.root).resolve()
-    _recover_pending_rebuilds(root)
-    _recover_pending_removals(root)
-    return int(args.func(args) or 0)
+    allow_live = args.command == "stop"
+    _recover_pending_rebuilds(root, allow_live=allow_live)
+    _recover_pending_removals(root, allow_live=allow_live)
+    rh = int(args.func(args) or 0)
+    if allow_live and rh == 0:
+        # The verified processes should be gone now; retry any recovery that
+        # was skipped above so `stop` leaves the profile consistent.
+        _recover_pending_rebuilds(root)
+        _recover_pending_removals(root)
+    return rh
 
 
 if __name__ == "__main__":

@@ -668,7 +668,8 @@ def test_owner_relaunches_launcher_after_storage_restart(tmp_path):
         encoding="utf-8",
     )
     mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
-        "name": "beta", "role": "BETA", "ports": mi.ports_for_base(49611),
+        "name": "beta", "role": "BETA", "instance_id": "iid",
+        "ports": mi.ports_for_base(49611),
         "data_root": str(data_root), "runtime_dir": str(tmp_path / "runtime"),
         "user_data_dir": str(tmp_path / "userdata"),
     }}})
@@ -1403,6 +1404,154 @@ def test_pending_remove_journal_blocks_launch_when_deletion_fails(tmp_path, monk
     assert "beta" in _read_json(root / "profiles.json")["profiles"]
 
 
+# ── Review round 7: init rollback check, stop bypass, launch/owner/remove race ──
+
+def test_init_rollback_failure_keeps_journal_for_retry(tmp_path, monkeypatch):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    prof_dir = root / "gamma"
+    original_rmtree = mi.shutil.rmtree
+    original_save = mi.save_manifest
+
+    def selective_rmtree(path, *args, **kwargs):
+        if Path(path) == prof_dir:
+            raise OSError("profile dir is busy")
+        return original_rmtree(path, *args, **kwargs)
+
+    def failing_save_manifest(*args, **kwargs):
+        raise OSError("manifest save failed")
+
+    monkeypatch.setattr(mi.shutil, "rmtree", selective_rmtree)
+    monkeypatch.setattr(mi, "save_manifest", failing_save_manifest)
+    args = SimpleNamespace(
+        root=str(root), name="gamma", role="BETA", from_data=str(source),
+        keep_roles=False, copy_assets=False, visit_persona=None,
+        port_base=49611, electron_config=None, force=False,
+    )
+    with pytest.raises(OSError) as exc:
+        mi.cmd_init(args)
+    assert "manifest save failed" in str(exc.value)
+    journal = mi._rebuild_journal_path(root, "gamma")
+    assert journal.exists() and prof_dir.exists()
+    if (root / "profiles.json").exists():
+        assert "gamma" not in _read_json(root / "profiles.json")["profiles"]
+
+    monkeypatch.setattr(mi.shutil, "rmtree", original_rmtree)
+    monkeypatch.setattr(mi, "save_manifest", original_save)
+    assert mi.main(["--root", str(root), "status"]) == 0
+    assert not prof_dir.exists() and not journal.exists()
+
+
+def test_stop_is_allowed_when_rebuild_recovery_blocked_by_live_process(tmp_path):
+    root = tmp_path / "instances"
+    target = root / "beta"
+    target.mkdir(parents=True)
+    (target / "new.txt").write_text("new", encoding="utf-8")
+    backup = root / ".beta.old-4-old"
+    backup.mkdir()
+    (backup / "old.txt").write_text("old", encoding="utf-8")
+    journal = mi._rebuild_journal_path(root, "beta")
+    mi.write_json(journal, {
+        "name": "beta", "target": str(target),
+        "staging": str(root / ".beta.staging-4-old"), "backup": str(backup),
+        "old_existed": True, "old_build_id": "old",
+        "new_entry": {"name": "beta", "build_id": "new"},
+    })
+    running = _spawn_sleeper()
+    try:
+        mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+            "name": "beta", "role": "BETA", "build_id": "old",
+            "ports": mi.ports_for_base(49611),
+            "pid": running.pid, "pid_token": mi._proc_start_token(running.pid),
+        }}})
+        assert mi.main(["--root", str(root), "stop", "beta"]) == 0
+        assert running.wait(timeout=10) is not None
+        # main() retries recovery after the successful stop.
+        assert (root / "beta" / "old.txt").is_file()
+        assert not (root / "beta" / "new.txt").exists()
+        assert not backup.exists() and not journal.exists()
+    finally:
+        _kill_quietly(running)
+
+
+def test_stop_is_allowed_when_remove_recovery_blocked_by_live_process(tmp_path):
+    root = tmp_path / "instances"
+    target = root / "beta"
+    target.mkdir(parents=True)
+    (target / "partial.txt").write_text("partial", encoding="utf-8")
+    journal = mi._remove_journal_path(root, "beta")
+    mi.write_json(journal, {"name": "beta", "build_id": "b1", "instance_id": None})
+    running = _spawn_sleeper()
+    try:
+        mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+            "name": "beta", "role": "BETA", "build_id": "b1",
+            "ports": mi.ports_for_base(49611),
+            "pid": running.pid, "pid_token": mi._proc_start_token(running.pid),
+        }}})
+        assert mi.main(["--root", str(root), "stop", "beta"]) == 0
+        assert running.wait(timeout=10) is not None
+        assert not target.exists() and not journal.exists()
+        assert "beta" not in _read_json(root / "profiles.json")["profiles"]
+    finally:
+        _kill_quietly(running)
+
+
+def test_begin_launch_generation_refuses_pending_removal(tmp_path):
+    root = tmp_path / "instances"
+    mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+        "name": "beta", "role": "BETA", "instance_id": None,
+        "ports": mi.ports_for_base(49611),
+    }}})
+    journal = mi._remove_journal_path(root, "beta")
+    mi.write_json(journal, {"name": "beta", "build_id": "b1", "instance_id": None})
+    assert mi._begin_launch_generation(root, "beta", "new") is False
+    assert _read_json(root / "profiles.json")["profiles"]["beta"]["instance_id"] is None
+    journal.unlink()
+    assert mi._begin_launch_generation(root, "beta", "new") is True
+    saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+    assert saved["instance_id"] == "new" and saved["owner_pid"] is None
+
+
+def test_owner_registration_requires_existing_generation(tmp_path):
+    root = tmp_path / "instances"
+    mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+        "name": "beta", "instance_id": "B",
+    }}})
+    assert mi._owner_register(root, "beta", "A", {"pid": 1}) is False
+    saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+    assert "pid" not in saved
+    assert mi._owner_register(root, "beta", "B", {"pid": 2}) is True
+    assert _read_json(root / "profiles.json")["profiles"]["beta"]["pid"] == 2
+
+
+def test_owner_does_not_launch_when_generation_mismatches(tmp_path):
+    root = tmp_path / "instances"
+    (tmp_path / "launcher.py").write_text(
+        "import pathlib\npathlib.Path(__file__).with_name('runs.txt').write_text('ran')\n",
+        encoding="utf-8",
+    )
+    mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+        "name": "beta", "role": "BETA", "instance_id": "B",
+        "ports": mi.ports_for_base(49611), "data_root": str(tmp_path / "data"),
+        "runtime_dir": str(tmp_path / "runtime"), "user_data_dir": str(tmp_path / "userdata"),
+    }}})
+    code = (
+        "import sys, pathlib, types\n"
+        f"sys.path.insert(0, {str(SCRIPT.parent)!r})\n"
+        "import multi_instance as mi\n"
+        f"mi.REPO_ROOT = pathlib.Path({str(tmp_path)!r})\n"
+        "args = types.SimpleNamespace(root="
+        f"{str(root)!r}, name='beta', python=sys.executable, social_base=None, "
+        "livekit_dev_url=None, allow_cloudsave=False, instance_id='A')\n"
+        "raise SystemExit(mi.cmd_owner(args))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=20,
+    )
+    assert result.returncode == 1
+    assert not (tmp_path / "runs.txt").exists()
+
+
 def test_choose_port_base_exhaustion_raises(monkeypatch):
     monkeypatch.setattr(mi, "port_is_free", lambda port: False)
     with pytest.raises(SystemExit) as exc:
@@ -1443,7 +1592,8 @@ def test_owner_relaunches_on_delegation_event_even_with_normal_root_state(tmp_pa
         encoding="utf-8",
     )
     mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
-        "name": "beta", "role": "BETA", "ports": mi.ports_for_base(49611),
+        "name": "beta", "role": "BETA", "instance_id": "iid",
+        "ports": mi.ports_for_base(49611),
         "data_root": str(data_root), "runtime_dir": str(tmp_path / "runtime"),
         "user_data_dir": str(tmp_path / "userdata"),
     }}})
