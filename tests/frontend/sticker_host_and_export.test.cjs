@@ -222,7 +222,7 @@ test('emote_maker exposes one-click save-to-stickers button targeting /api/stick
   assert.match(js, /neko-user-stickers-sync/);
   assert.match(js, /stickerSaveInFlight/);
   assert.match(js, /sticker_limit_reached/);
-  assert.match(js, /!data \|\| data\.ok !== true \|\| !data\.item/);
+  assert.match(js, /if \(unconfirmed\) \{\s*showToast\(t\('chat\.stickerSaveUnconfirmed'\)\)/);
   assert.match(js, /visionStatus !== 'ok' && visionStatus !== 'manual'\) \{\s*showToast\(t\('chat\.stickerAddedWithoutVision'\)\)/);
   assert.match(js, /interpolate\(t\('emoteMaker\.saveToStickersSuccessNamed'\),\s*\{\s*label\s*\}\)/);
 });
@@ -246,11 +246,45 @@ function loadStandaloneEmoteMaker(fetch) {
 test('standalone emote maker falls back to readable sticker notices until translations load', () => {
   const window = loadStandaloneEmoteMaker();
   const { chat } = JSON.parse(readRepo('static/locales/zh-CN.json'));
-  for (const key of ['stickerErrVerification', 'stickerAddedWithoutVision']) {
+  for (const key of ['stickerErrVerification', 'stickerAddedWithoutVision', 'stickerSaveUnconfirmed']) {
     window.t = name => name;
     assert.equal(window.translate(`chat.${key}`), chat[key]);
     window.t = () => 'translated';
     assert.equal(window.translate(`chat.${key}`), 'translated');
+  }
+});
+
+test('standalone emote maker requests a catalog refresh without replaying an uncertain upload', async () => {
+  for (const response of [
+    () => { throw new TypeError('offline'); },
+    () => new Response('{', { status: 201 }),
+    () => Response.json({ ok: true, item: {} }, { status: 201 }),
+    () => new Response(null, { status: 408 }),
+    () => new Response(null, { status: 502 }),
+  ]) {
+    let uploads = 0;
+    const window = loadStandaloneEmoteMaker(async url => {
+      if (url === '/api/config/page_config') return Response.json({ autostart_csrf_token: 'token' });
+      uploads++;
+      return response();
+    });
+    const keys = [];
+    window.localStorage = { setItem: key => keys.push(key) };
+    const result = await window.postSticker(new FormData());
+    assert.equal(result.unconfirmed, true);
+    assert.equal(uploads, 1);
+    assert.deepEqual(keys, ['neko.userStickers.updatedAt']);
+  }
+});
+
+test('standalone emote maker preserves explicit upload rejections', async () => {
+  for (const [status, code] of [[503, 'manifest_corrupted'], [409, 'sticker_limit_reached'], [403, 'csrf_validation_failed']]) {
+    const window = loadStandaloneEmoteMaker(async url => url === '/api/config/page_config'
+      ? Response.json({ autostart_csrf_token: 'token' })
+      : Response.json({ ok: false, error_code: code }, { status }));
+    const result = await window.postSticker(new FormData());
+    assert.ok(!result.unconfirmed);
+    assert.equal(result.data.error_code, code);
   }
 });
 
@@ -266,7 +300,7 @@ test('standalone emote maker refreshes the token once without losing the exporte
     uploads.push(init);
     return uploads.length === 1
       ? Response.json({ error_code: 'csrf_validation_failed' }, { status: 403 })
-      : Response.json({ ok: true, item: { label: 'cat' } }, { status: 201 });
+      : Response.json({ ok: true, item: { id: 'id', url: '/cat.gif', label: 'cat' } }, { status: 201 });
   });
   const form = new FormData();
   form.append('file', new Blob(['gif'], { type: 'image/gif' }), 'cat.gif');

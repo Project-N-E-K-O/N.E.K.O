@@ -12,6 +12,7 @@ import {
   fetchStickerCatalog,
   formatStickerErrorMessage,
   getCurrentUiLanguage,
+  isUnconfirmedStickerWrite,
   resolveStickerDisplayLabel,
   subscribeStickersCatalogUpdated,
   updateUserSticker,
@@ -24,6 +25,14 @@ import {
 } from './compactToolbarStickers';
 
 const CATALOG_RECOVERY_TIMEOUT_MS = 10_000;
+
+function catalogEditIsCurrent(catalogTime: number, patchTime: number): boolean {
+  // These responses overlap a single edit. A gap of more than half the safe
+  // range (~142,000 years) indicates a corrupt counter reset to wall time.
+  // Adjacent increments up to MAX_SAFE_INTEGER still sort normally.
+  const delta = Math.max(0, catalogTime) - Math.max(0, patchTime);
+  return Math.abs(delta) > Number.MAX_SAFE_INTEGER / 2 ? delta < 0 : delta >= 0;
+}
 
 export type StickerBatchFlushPayload = {
   requestId: string;
@@ -448,9 +457,7 @@ export function useCompactToolbarStickers({
         || (error.code === 'catalog_stale' && staleCatalogRef.current)
       )) {
         staleCatalogRef.current = error;
-      } else if (dispatched && (
-        !(error instanceof StickerApiError) || error.status < 400 || error.status === 408 || error.status >= 500
-      )) {
+      } else if (dispatched && isUnconfirmedStickerWrite(error)) {
         // A lost or unreadable confirmation can follow a committed write. Read
         // back the catalog before accepting another change, never replay.
         invalidateCatalog();
@@ -472,9 +479,7 @@ export function useCompactToolbarStickers({
     const refreshed = catalogRevision !== latestCatalogRevisionRef.current;
     setItems(prev => prev.map(entry => {
       if (entry.id !== stickerId) return entry;
-      // The store resets a timestamp it cannot safely increment. A pre-edit
-      // GET carrying that value cannot outrank the repaired PATCH timestamp.
-      if (refreshed && entry.updatedAt < Number.MAX_SAFE_INTEGER && entry.updatedAt >= updated.updatedAt) return entry;
+      if (refreshed && catalogEditIsCurrent(entry.updatedAt, updated.updatedAt)) return entry;
       return updated;
     }));
     return updated;

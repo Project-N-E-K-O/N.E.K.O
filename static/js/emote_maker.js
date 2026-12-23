@@ -432,6 +432,7 @@
         'emoteMaker.transparentBackground': '透明背景',
         'emoteMaker.exportSuccess': 'PNG 已导出',
         'chat.stickerErrVerification': '请求验证失败，请重试。',
+        'chat.stickerSaveUnconfirmed': '未能确认是否已保存。重试前请先查看表情包，避免重复上传或识图。',
         'chat.stickerAddedWithoutVision': '表情已保存，自动识图未完成。可在表情管理中补充含义。',
         'emoteMaker.reset': '重置'
     };
@@ -8693,10 +8694,19 @@
             credentials: 'same-origin',
             headers: { 'X-CSRF-Token': token },
             body: form,
-        });
-        const data = await res.json().catch(() => null);
-        if (retry && res.status === 403 && data?.error_code === 'csrf_validation_failed') {
+        }).catch(() => null);
+        const data = await res?.json().catch(() => null);
+        if (retry && res?.status === 403 && data?.error_code === 'csrf_validation_failed') {
             return postSticker(form, false);
+        }
+        const confirmed = res?.ok && data?.ok === true
+            && typeof data.item?.id === 'string' && data.item.id.trim()
+            && typeof data.item?.url === 'string' && data.item.url.trim();
+        // The server may have saved the sticker even if the acknowledgment was lost.
+        if (!res || (res.ok && !confirmed) || res.status === 408
+            || (res.status >= 500 && data?.error_code !== 'manifest_corrupted')) {
+            notifyChatStickersUpdated();
+            return { unconfirmed: true };
         }
         return { res, data };
     }
@@ -8741,8 +8751,12 @@
             form.append('auto_describe', 'true');
             const lang = (window.i18next && window.i18next.language) || document.documentElement.lang || 'zh-CN';
             form.append('language', String(lang));
-            const { res, data } = await postSticker(form);
-            if (!res.ok || !data || data.ok !== true || !data.item || typeof data.item !== 'object') {
+            const { res, data, unconfirmed } = await postSticker(form);
+            if (unconfirmed) {
+                showToast(t('chat.stickerSaveUnconfirmed'));
+                return;
+            }
+            if (!res.ok) {
                 if (data && (data.error_code === 'sticker_limit_reached' || data.error_code === 'too_many_stickers')) {
                     showToast(t('emoteMaker.saveToStickersLimitReached'));
                 } else if (data?.error_code === 'csrf_validation_failed') {

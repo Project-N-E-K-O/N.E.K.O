@@ -205,6 +205,37 @@ describe('sticker requests', () => {
     });
   });
 
+  it.each([
+    ['disconnect', () => Promise.reject(new TypeError('offline'))],
+    ['bad JSON', () => new Response('{', { status: 201 })],
+    ['missing ID', () => Response.json({ ok: true, item: {} }, { status: 201 })],
+    ['timeout', () => new Response(null, { status: 408 })],
+    ['gateway failure', () => new Response(null, { status: 502 })],
+  ] as const)('refreshes the catalog without replaying an unconfirmed upload after %s', async (_, response) => {
+    window.nekoLocalMutationSecurity = { getMutationHeaders: vi.fn().mockResolvedValue({ 'X-CSRF-Token': 'token' }) };
+    const fetchMock = vi.fn(async () => response());
+    vi.stubGlobal('fetch', fetchMock);
+    const refresh = vi.fn();
+    window.addEventListener('neko:stickers-updated', refresh);
+    try {
+      await expect(uploadUserSticker(new Blob(['png']))).rejects.toMatchObject({
+        code: 'upload_unconfirmed', message: expect.stringMatching(/check your stickers/i),
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(refresh).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('neko:stickers-updated', refresh);
+    }
+  });
+
+  it.each([[503, 'manifest_corrupted'], [413, 'image_too_large']] as const)(
+    'preserves explicit upload rejection %s %s', async (status, code) => {
+      window.nekoLocalMutationSecurity = { getMutationHeaders: vi.fn().mockResolvedValue({ 'X-CSRF-Token': 'token' }) };
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ ok: false, error_code: code }, { status })));
+      await expect(uploadUserSticker(new Blob(['png']))).rejects.toMatchObject({ code, status });
+    },
+  );
+
   it('uses page_config without the host helper, preserving JSON headers and leaving GET alone', async () => {
     const item = SAMPLE_ITEMS[1];
     const fetchMock = vi.fn<typeof fetch>()
@@ -488,16 +519,20 @@ describe('sticker catalog recovery', () => {
   });
 
   it.each([
-    [null, 'mine'],
-    [1500, 'mine'],
-    [2000, 'other'],
-    [3000, 'other'],
-    [Number.MAX_SAFE_INTEGER, 'mine'],
-    [Number.MAX_SAFE_INTEGER + 1, 'mine'],
-  ] as const)('preserves the freshest text when a PATCH races a GET dated %s and the next GET fails', async (time, expected) => {
+    [null, 2000, 'mine'],
+    [1500, 2000, 'mine'],
+    [2000, 2000, 'other'],
+    [3000, 2000, 'other'],
+    [Number.MAX_SAFE_INTEGER, 2000, 'mine'],
+    [Number.MAX_SAFE_INTEGER + 1, 2000, 'mine'],
+    [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER - 1, 'other'],
+    [Number.MAX_SAFE_INTEGER - 1, Number.MAX_SAFE_INTEGER, 'mine'],
+    [2000, Number.MAX_SAFE_INTEGER, 'other'],
+    [2000, Number.MAX_SAFE_INTEGER - 1, 'other'],
+  ] as const)('preserves the freshest text when GET %s races PATCH %s and the next GET fails', async (time, patchTime, expected) => {
     vi.stubGlobal('BroadcastChannel', undefined);
     const { result, fetchMock, catalog } = await setupRecovery('loaded');
-    const item = { ...SAMPLE_ITEMS[1], label: 'mine', updatedAt: 2000 };
+    const item = { ...SAMPLE_ITEMS[1], label: 'mine', updatedAt: patchTime };
     let finish!: (response: Response) => void;
     fetchMock.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     let write!: Promise<unknown>;
@@ -1035,8 +1070,8 @@ describe('CompactStickerPopoverContent views', () => {
     },
   );
 
-  it('explains before saving that either missing field can trigger external image analysis', () => {
-    const { container } = render(<CompactStickerPopoverContent {...addStickerProps()} view="add" />);
+  it.each([true, false])('explains possible external image analysis even with cached visionAvailable=%s', visionAvailable => {
+    const { container } = render(<CompactStickerPopoverContent {...addStickerProps()} view="add" visionAvailable={visionAvailable} />);
     fireEvent.change(container.querySelector('[data-sticker-input="description"]')!, { target: { value: 'My meaning' } });
     expect(screen.getByText(/tag or meaning.*external/i)).toBeTruthy();
   });

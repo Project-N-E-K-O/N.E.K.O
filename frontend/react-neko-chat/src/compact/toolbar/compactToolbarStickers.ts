@@ -78,6 +78,12 @@ export class StickerApiError extends Error {
   }
 }
 
+export function isUnconfirmedStickerWrite(error: unknown): boolean {
+  if (!(error instanceof StickerApiError)) return true;
+  if (error.code === 'manifest_corrupted') return false;
+  return error.status < 400 || error.status === 408 || error.status >= 500;
+}
+
 export function getCurrentUiLanguage(): string {
   if (typeof window === 'undefined') return 'zh-CN';
   const win = window as typeof window & { i18next?: { language?: string } };
@@ -160,6 +166,9 @@ export function formatStickerErrorMessage(code?: string, fallback?: string): str
       return i18n('chat.stickerErrMaintenance', 'Cloud backup is busy; please try again shortly');
     case 'csrf_validation_failed':
       return i18n('chat.stickerErrVerification', 'Could not verify this request. Please try again.');
+    case 'upload_unconfirmed':
+      return i18n('chat.stickerSaveUnconfirmed',
+        'Could not confirm the save. Check your stickers before retrying to avoid duplicate uploads or image analysis.');
     default:
       return fallback || i18n('chat.stickerErrGeneric', 'Sticker request failed. Please try again');
   }
@@ -300,21 +309,29 @@ export async function uploadUserSticker(
   form.append('auto_describe', options.autoDescribe === false ? 'false' : 'true');
   form.append('language', options.language || getCurrentUiLanguage());
 
-  const response = await toolbarMutationFetch('/api/stickers', {
-    method: 'POST',
-    credentials: 'same-origin',
-    body: form,
-  });
-  const payload = await parseJsonResponse(response);
-  const item = normalizeStickerItem(payload.item);
-  if (!item) {
-    throw new StickerApiError('invalid_response', formatStickerErrorMessage('invalid_response'), response.status);
+  try {
+    const response = await toolbarMutationFetch('/api/stickers', {
+      method: 'POST',
+      credentials: 'same-origin',
+      body: form,
+    });
+    const payload = await parseJsonResponse(response);
+    const item = normalizeStickerItem(payload.item);
+    if (payload.ok !== true || !item) {
+      throw new StickerApiError('invalid_response', formatStickerErrorMessage('invalid_response'), response.status);
+    }
+    notifyStickersCatalogUpdated();
+    return {
+      item,
+      visionStatus: typeof payload.visionStatus === 'string' ? payload.visionStatus : (item.visionStatus || 'manual'),
+    };
+  } catch (error) {
+    if (!isUnconfirmedStickerWrite(error)) throw error;
+    // Creating another sticker could repeat external analysis. Only refresh the list.
+    notifyStickersCatalogUpdated();
+    throw new StickerApiError('upload_unconfirmed', formatStickerErrorMessage('upload_unconfirmed'),
+      error instanceof StickerApiError ? error.status : 0);
   }
-  notifyStickersCatalogUpdated();
-  return {
-    item,
-    visionStatus: typeof payload.visionStatus === 'string' ? payload.visionStatus : (item.visionStatus || 'manual'),
-  };
 }
 
 export async function updateUserSticker(

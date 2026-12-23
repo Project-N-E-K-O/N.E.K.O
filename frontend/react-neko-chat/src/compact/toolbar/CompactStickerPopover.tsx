@@ -549,10 +549,9 @@ export function CompactStickerPopoverContent({
         </label>
 
         <p className="compact-sticker-vision-note">
-          {visionAvailable
-            ? i18n('chat.stickerVisionAutoHint',
-              'If the tag or meaning is missing, the image may be sent to an external vision service to fill it in. Fill in both fields to skip analysis.')
-            : i18n('chat.stickerVisionUnavailableHint', 'Vision model is not configured; you can add a short tag now or edit it later.')}
+          {!visionAvailable && <>{i18n('chat.stickerVisionUnavailableHint', 'No vision model was available at last check.')} </>}
+          {i18n('chat.stickerVisionAutoHint',
+            'If the tag or meaning is missing, the image may be sent to an external vision service to fill it in. Fill in both fields to skip analysis.')}
         </p>
 
         {addError ? (
