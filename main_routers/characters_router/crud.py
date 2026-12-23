@@ -163,6 +163,7 @@ from services.character_operation_journal import (
     CharacterOperationJournal,
     flush_tree as _flush_backup_to_disk_sync,
     migrate_renamed_card_file as _migrate_renamed_card_file_sync,
+    restore_character_path,
 )
 from services.chat_sync import host as _chat_sync_host
 
@@ -674,16 +675,30 @@ def _copy_path_to_backup_sync(source_path: Path, backup_path: Path) -> None:
 
 def _snapshot_existing_paths(targets: list[Path], backup_root: Path):
     records = []
-    seen: set[str] = set()
-
-    for index, target_path in enumerate(sorted(targets, key=lambda item: (len(item.parts), str(item)))):
-        normalized_path = _snapshot_target_key(target_path)
-        if normalized_path in seen:
+    # The caller lists the original name first. Keep that spelling when a
+    # case-only rename gives us two paths for the same entry.
+    # normcase alone misses case-insensitive macOS volumes. A matching
+    # spelling on a case-sensitive volume can also denote two distinct files.
+    groups: dict[str, list[Path]] = {}
+    for path in targets:
+        matches = groups.setdefault(os.path.abspath(path).casefold(), [])
+        if any(str(path) == str(first) or paths_refer_to_same_directory_entry(first, path) for first in matches):
             continue
-        seen.add(normalized_path)
+        matches.append(path)
 
+    unique = (path for group in groups.values() for path in group)
+    for index, target_path in enumerate(sorted(unique, key=lambda item: (len(item.parts), str(item)))):
         backup_path = None
         if os.path.lexists(target_path):
+            # The memory server released its own handles. Another process
+            # may still hold the database. Abort before starting a journal
+            # that could replay an unchanged snapshot over later messages.
+            if os.name == "nt" and target_path.is_dir() and not target_path.is_symlink():
+                from utils.storage.file_metadata import check_windows_delete_access
+
+                database = target_path / "time_indexed.db"
+                if database.is_file():
+                    check_windows_delete_access(database)
             backup_path = backup_root / f"{index:02d}" / target_path.name
             _copy_path_to_backup_sync(target_path, backup_path)
 
@@ -1092,24 +1107,14 @@ async def _resume_released_character_admission(
 
 
 def _restore_snapshot_paths(records) -> None:
-    for record in sorted(records, key=lambda item: len(item["target"].parts), reverse=True):
-        target_path = record["target"]
-        backup_path = record.get("backup")
-
-        if os.path.lexists(target_path):
-            if target_path.is_dir() and not target_path.is_symlink():
-                shutil.rmtree(target_path)
-            else:
-                target_path.unlink()
-
-        if backup_path is None or not os.path.lexists(backup_path):
-            continue
-
-        if backup_path.is_dir() and not backup_path.is_symlink():
-            shutil.copytree(backup_path, target_path, symlinks=True, dirs_exist_ok=True)
-        else:
-            target_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(backup_path, target_path, follow_symlinks=False)
+    # Restore originals before removing anything created by the operation.
+    # The latter may still contain the only live copy if a restore fails.
+    for record in records:
+        if record.get("backup") is not None:
+            os.lstat(record["backup"])
+    for record in sorted(records, key=lambda item: (item.get("backup") is None, -len(item["target"].parts))):
+        restore_character_path(record["target"], record.get("backup"))
+        record["restored"] = True
 
 
 def _build_character_tombstones_state(config_manager, character_name: str) -> dict:
@@ -1216,9 +1221,10 @@ async def _rollback_character_operation(
     fence_character_runtime_writes(*fenced_names)
     try:
         try:
-            await asyncio.to_thread(
-                _restore_snapshot_paths, memory_snapshot_records,
-            )
+            if journal is None or journal.started:
+                await asyncio.to_thread(
+                    _restore_snapshot_paths, memory_snapshot_records,
+                )
         except Exception as exc:
             rollback_errors.append(f"memory restore failed: {exc}")
 
@@ -1256,6 +1262,7 @@ async def _rollback_character_operation(
     finally:
         unfence_character_runtime_writes(*fenced_names)
 
+    disk_restore_failed = bool(rollback_errors)
     if recent_rename_result is not None:
         try:
             await asyncio.to_thread(
@@ -1282,6 +1289,12 @@ async def _rollback_character_operation(
             )
         except Exception as exc:
             rollback_errors.append(f"tombstones restore failed: {exc}")
+            disk_restore_failed = True
+
+    if disk_restore_failed and journal is not None:
+        await asyncio.to_thread(
+            journal.defer_rollback, memory_snapshot_records, roster_restored=config_restored,
+        )
 
     try:
         initialize_character_data = get_initialize_character_data()

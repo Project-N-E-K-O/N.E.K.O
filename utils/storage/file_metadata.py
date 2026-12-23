@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Read Windows file change time without opening the data stream."""
+"""Inspect Windows file metadata and sharing permissions without reading the data stream."""
 
 import ctypes
 import functools
@@ -70,16 +70,10 @@ def _windows_extended_path(path: Path) -> str:
     return extended_prefix + raw
 
 
-def windows_change_time_ns(path: Path) -> int:
-    """Read the NTFS change timestamp used for cache invalidation.
-
-    Unlike the modification time, setting the timestamps back afterwards
-    (SetFileTime) does not restore it -- that is itself a change.
-    """
-    kernel32 = _windows_file_info_api()
+def _open_windows_path(kernel32, path: Path, access: int) -> int:
     handle = kernel32.CreateFileW(
-        _windows_extended_path(path),
-        0x0080,  # FILE_READ_ATTRIBUTES: no data access needed
+        _windows_extended_path(path.absolute()),
+        access,
         0x0001 | 0x0002 | 0x0004,  # share read, write and delete
         None,
         3,  # OPEN_EXISTING
@@ -87,7 +81,27 @@ def windows_change_time_ns(path: Path) -> int:
         None,
     )
     if handle is None or handle == ctypes.c_void_p(-1).value:
-        raise ctypes.WinError(ctypes.get_last_error())
+        error = ctypes.WinError(ctypes.get_last_error())
+        error.filename = str(path)
+        raise error
+    return handle
+
+
+def check_windows_delete_access(path: Path) -> None:
+    """Probe whether existing handles allow a move. Never mark the file for deletion."""
+    kernel32 = _windows_file_info_api()
+    handle = _open_windows_path(kernel32, path, 0x00010000)  # DELETE access
+    kernel32.CloseHandle(handle)
+
+
+def windows_change_time_ns(path: Path) -> int:
+    """Read the NTFS change timestamp used for cache invalidation.
+
+    Unlike the modification time, setting the timestamps back afterwards
+    (SetFileTime) does not restore it -- that is itself a change.
+    """
+    kernel32 = _windows_file_info_api()
+    handle = _open_windows_path(kernel32, path, 0x0080)  # FILE_READ_ATTRIBUTES
     try:
         info = _FileBasicInfo()
         if not kernel32.GetFileInformationByHandleEx(handle, 0, ctypes.byref(info), ctypes.sizeof(info)):

@@ -22,6 +22,7 @@ import math
 import os
 import re
 import secrets
+import tempfile
 import threading
 import time
 import unicodedata
@@ -739,6 +740,12 @@ def replace_with_busy_retry(temp_path: str | os.PathLike[str], target_path: Path
 def unlink_tolerating_replace(path: str | os.PathLike[str], *, missing_ok: bool = False) -> None:
     """Delete a file using the bounded Windows busy retry policy."""
     _with_busy_retry(lambda: Path(path).unlink(missing_ok=missing_ok))
+
+
+def remove_directory_tree(path: Path) -> None:
+    """Detach a directory before deleting children so a Windows lock leaves it intact."""
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".neko_remove_") as scratch:
+        os.rename(path, Path(scratch) / "old")
 
 
 # Temporary-creation attempt cap. Names use 32 random bits, token_hex(4)/eight hex characters,
