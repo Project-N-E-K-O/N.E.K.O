@@ -88,6 +88,14 @@ ACP_TOOL_CUT_OFF = (
     "still need it."
 )
 
+# What it is told in place of a late result that was sent with two turns, both of which
+# failed: it may be what they fail over, and is not sent whole again.
+# Rendered with str.replace on the marker.
+ACP_TOOL_RESULT_KEPT_BACK = (
+    "[From the host] Your earlier call of <<TOOL>> is done, but its result could not be handed to you: each turn it "
+    "was sent with failed. What it was to do may have been done: look at how things stand before you call it again."
+)
+
 # What a task agent is told when its turn was stopped because its commission
 # reached the time it may work, and the user then allowed more: the message of
 # the turn it goes on in (``nekopower/acp/limits.py``).

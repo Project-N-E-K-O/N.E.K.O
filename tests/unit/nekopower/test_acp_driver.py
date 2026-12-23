@@ -1809,6 +1809,112 @@ async def test_a_result_taken_as_its_session_closes_is_not_handed_on_as_well(tmp
     assert handed == []
 
 
+async def test_a_late_result_the_turns_fail_with_is_not_sent_whole_for_ever(tmp_path: Path, agent, monkeypatch) -> None:
+    """It may be what they fail over: twice, and then the agent is told only that there was one. Kept count of in the note too."""
+    from config.prompts.prompts_nekopower_acp import ACP_TOOL_RESULT_KEPT_BACK
+
+    driver, spec, call = await _with_a_late_result(tmp_path, agent, monkeypatch, 0.6)
+    await driver.run("s1", "hello")
+    await driver.run("s1", f"{call}\n!sleep 1\n!fail out of sorts")
+    await driver.run("s1", "!fail once")
+    assert _late_then(driver.record("session/prompt")[-1]["text"], "!fail once")
+    await _closed(driver)
+    assert (await driver.started(spec))["resumed"] is True
+    await driver.run("s1", "!fail twice")
+    assert _late_then(driver.record("session/prompt")[-1]["text"], "!fail twice")
+    for said in ("!fail thrice", "go on"):
+        await driver.run("s1", said)
+        assert driver.record("session/prompt")[-1]["text"] == ACP_TOOL_RESULT_KEPT_BACK.replace("<<TOOL>>", "note_lesson") + "\n\n" + said
+    await driver.run("s1", "and on")
+    assert driver.record("session/prompt")[-1]["text"] == "and on"
+
+
+async def test_a_late_result_in_a_turn_stopped_at_a_limit_that_answers_with_an_error_is_sent_again(tmp_path: Path, agent, monkeypatch) -> None:
+    from config.prompts.prompts_nekopower_acp import ACP_WORK_GO_ON
+
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0.5)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 0)
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return {"allow": True}
+
+    driver = agent(HostCallbacks(budget=budget), FAKE_ACP_CANCEL_ERROR="1")
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    await driver.run("s1", "hello")
+    session = driver.runtime._sessions["s1"]
+    session.stopped_upto = session.turn
+    driver.runtime._on_late_result("s1", "note_lesson", "kept", session.turn)
+    assert (await driver.run("s1", "!sleep 30", timeout=30))["reason"] == "completed"
+    texts = [row["text"] for row in driver.record("session/prompt")]
+    assert _late_then(texts[1], "!sleep 30") and texts[2:] == [ACP_WORK_GO_ON]
+    # What it got of that turn it did not say: owed still, on record too.
+    assert [item["tool"] for item in _noted(spec)["late"]] == ["note_lesson"]
+    await driver.run("s1", "and now")
+    assert _late_then(driver.record("session/prompt")[-1]["text"], "and now")
+
+
+async def test_a_late_result_with_broken_characters_holds_up_neither_the_end_nor_what_is_said_next(tmp_path: Path, agent, monkeypatch) -> None:
+    driver, spec, _call_of_it = await _with_a_late_result(tmp_path, agent, monkeypatch, 60)
+    await driver.run("s1", "hello")
+    session = driver.runtime._sessions["s1"]
+    session.stopped_upto = session.turn
+    # Half of an emoji, as a page that was cut off gives it.
+    driver.runtime._on_late_result("s1", "note_lesson", "kept \ud83d", session.turn)
+    position = len(driver.events.events)
+    session.process.connection.kill()
+    assert (await driver.events.wait_ended("s1", 10, start=position))["reason"] == "error"
+    assert (await driver.started(spec))["resumed"] is True
+    await driver.run("s1", "go on")
+    sent = driver.record("session/prompt")[-1]["text"]
+    assert _late_then(sent, "go on") and "kept ?" in sent
+
+
+async def test_a_note_that_cannot_be_written_does_not_keep_the_end_back(tmp_path: Path, agent, monkeypatch) -> None:
+    driver, _spec, _call_of_it = await _with_a_late_result(tmp_path, agent, monkeypatch, 60)
+    await driver.run("s1", "hello")
+    session = driver.runtime._sessions["s1"]
+    session.stopped_upto = session.turn
+    driver.runtime._on_late_result("s1", "note_lesson", "kept", session.turn)
+
+    def broken(session_dir: str, note: Any) -> None:
+        raise ValueError("cannot be written")
+
+    monkeypatch.setattr("nekopower.acp.driver._write_note", broken)
+    position = len(driver.events.events)
+    session.process.connection.kill()
+    assert (await driver.events.wait_ended("s1", 10, start=position))["reason"] == "error"
+
+
+async def test_what_a_commission_took_stays_on_record_where_the_host_could_not_say(tmp_path: Path, agent, monkeypatch) -> None:
+    """Its count is let go of then; noted for what the agent is owed, the session still says what it took."""
+    can_say = True
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if not can_say:
+            raise RuntimeError("database is locked")
+        return {"allow": True}
+
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 60)
+    driver = agent(HostCallbacks(budget=budget))
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    await driver.run("s1", "hello")
+    await driver.run("s1", "hello again")
+    session = driver.runtime._sessions["s1"]
+    session.stopped_upto = session.turn
+    driver.runtime._on_late_result("s1", "note_lesson", "kept", session.turn)
+    await _closed(driver)
+    took = _noted(spec)["work"]
+    assert took["messages"] == 2
+    assert (await driver.started(spec))["resumed"] is True
+    can_say = False
+    assert (await driver.run("s1", "go on"))["reason"] == "error"
+    await _closed(driver)
+    noted = _noted(spec)
+    assert noted["work"]["messages"] == 2 and noted["work"]["seconds"] >= took["seconds"] and len(noted["late"]) == 1
+
+
 async def test_a_session_begun_anew_is_told_no_late_result_of_the_one_before(tmp_path: Path, agent, monkeypatch) -> None:
     driver, spec, call = await _with_a_late_result(tmp_path, agent, monkeypatch, 0.6)
     await driver.run("s1", f"{call}\n!sleep 1\n!fail out of sorts")
