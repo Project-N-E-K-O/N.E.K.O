@@ -61,10 +61,12 @@ with. What a host can count on, and where an agent makes it differ:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import time
+import uuid
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -351,6 +353,8 @@ class AcpSession:
     note_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # Writing it failed last: it says what was so before, and is written again as the session ends.
     note_behind: bool = False
+    # Nothing more is written of it: writing it was given up on as the session ended (``_note_last``).
+    note_over: bool = False
     # What each call showed last, whole.
     shown: dict[str, str] = field(default_factory=dict)
     # The mode it is in, as it last said or was set to.
@@ -406,16 +410,22 @@ def _read_note(session_dir: str) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def _write_note(session_dir: str, note: Mapping[str, Any]) -> None:
-    """Blocking: write a session directory's note."""
+def _write_note(session_dir: str, note: Mapping[str, Any], wanted: Callable[[], bool] = lambda: True) -> None:
+    """Blocking: write a session directory's note, unless it is no longer ``wanted`` once it could take the place of the one there."""
     directory = Path(session_dir)
-    temporary = directory / f"{NOTE_FILE}.tmp"
+    # Its own: one that was given up on may still be at it (``AcpRuntime._note_last``).
+    temporary = directory / f"{NOTE_FILE}.{uuid.uuid4().hex}.tmp"
     text = json.dumps(dict(note), ensure_ascii=False)
 
     def write() -> None:
         directory.mkdir(parents=True, exist_ok=True)
-        temporary.write_text(text, encoding="utf-8")
-        os.replace(temporary, directory / NOTE_FILE)
+        try:
+            temporary.write_text(text, encoding="utf-8")
+            if wanted():
+                os.replace(temporary, directory / NOTE_FILE)
+        finally:
+            with contextlib.suppress(OSError):
+                temporary.unlink(missing_ok=True)
 
     _tried_again(write)
 
@@ -966,7 +976,7 @@ class AcpRuntime:
             self._tell_gone(session)
 
     async def _note_and_tell_gone(self, session: AcpSession) -> None:
-        await self._note_briefed(session)
+        await self._note_last(session)
         self._tell_gone(session)
 
     def _tell_gone(self, session: AcpSession) -> None:
@@ -1803,8 +1813,12 @@ class AcpRuntime:
         # what this one says put together: a close gives up on a turn that
         # takes too long, and that may still be writing its own.
         async with session.note_lock:
+            if session.note_over:
+                return
             session.note_behind = True
-            await to_thread_through_cancellation(_write_note, session.spec.session_dir, self._session_note(session))
+            await to_thread_through_cancellation(
+                _write_note, session.spec.session_dir, self._session_note(session), lambda: not session.note_over
+            )
             session.note_behind = False
 
     async def _note_turn(self, session: AcpSession) -> None:
@@ -1821,6 +1835,23 @@ class AcpRuntime:
         except Exception:  # noqa: BLE001 - whatever it is, what comes after it (the end being told, say) is not held up
             # Taken up, it is told once more.
             logger.warning("the note of %s session %s could not be written", self._name, session.id, exc_info=True)
+
+    async def _note_last(self, session: AcpSession) -> None:
+        """Write the note of a session that is over, for as long as a close may take at most.
+
+        A disk that does not answer keeps nobody waiting for the end, nor the
+        session from being taken up again. What is not written by then is
+        given up: put in place later, it would replace what the session
+        taken up since has written.
+        """
+        noting = asyncio.ensure_future(self._note_briefed(session))
+        try:
+            await asyncio.wait({noting}, timeout=self._timeouts().close)
+        finally:
+            if not noting.done():
+                session.note_over = True
+                noting.cancel()
+                logger.warning("the note of %s session %s was not written in time; it is given up", self._name, session.id)
 
     def _queue(
         self, session: AcpSession, text: str, *, human: bool = False, opening: bool = False,
@@ -1949,7 +1980,7 @@ class AcpRuntime:
         """
         self._stop_late(session)
         if session.owed or session.note_behind:
-            await self._note_briefed(session)
+            await self._note_last(session)
 
     def _drop_past(self, session: AcpSession) -> None:
         """Drop what the driver would say of itself that goes on from a turn that is over for good (``stopped_upto``).

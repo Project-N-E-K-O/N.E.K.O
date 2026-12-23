@@ -1878,7 +1878,7 @@ async def test_a_note_that_cannot_be_written_does_not_keep_the_end_back(tmp_path
     session.stopped_upto = session.turn
     driver.runtime._on_late_result("s1", "note_lesson", "kept", session.turn)
 
-    def broken(session_dir: str, note: Any) -> None:
+    def broken(*_args: Any) -> None:
         raise ValueError("cannot be written")
 
     monkeypatch.setattr("nekopower.acp.driver._write_note", broken)
@@ -1896,11 +1896,11 @@ async def test_a_note_written_slowly_does_not_replace_the_one_its_closing_leaves
     session = driver.runtime._sessions["s1"]
     write, held, go_on = acp_driver._write_note, threading.Event(), threading.Event()
 
-    def slow_once(session_dir: str, note: Any) -> None:
+    def slow_once(*args: Any) -> None:
         if not held.is_set():
             held.set()
             assert go_on.wait(20)
-        write(session_dir, note)
+        write(*args)
 
     monkeypatch.setattr(acp_driver, "_write_note", slow_once)
     earlier = asyncio.ensure_future(driver.runtime._note(session))
@@ -1963,7 +1963,7 @@ async def test_a_late_result_it_has_is_not_sent_again_where_noting_that_failed(t
     await _closed(driver)
     assert (await driver.started(spec))["resumed"] is True
 
-    def broken(session_dir: str, note: Any) -> None:
+    def broken(*_args: Any) -> None:
         raise OSError("the disk is full")
 
     with monkeypatch.context() as patched:
@@ -1980,6 +1980,49 @@ async def test_a_late_result_it_has_is_not_sent_again_where_noting_that_failed(t
     assert (await driver.started(spec))["resumed"] is True
     await driver.run("s1", "and now")
     assert driver.record("session/prompt")[-1]["text"] == "and now"
+
+
+@pytest.mark.parametrize("gone", [False, True])
+async def test_a_note_that_does_not_get_written_keeps_no_session_from_ending(tmp_path: Path, agent, monkeypatch, gone: bool) -> None:
+    """A disk that does not answer: the end is told all the same, and what is written in the end replaces nothing."""
+    monkeypatch.setattr(nekopower_settings, "ACP_CLOSE_SECONDS", 0.5)
+    driver, spec, _call_of_it = await _with_a_late_result(tmp_path, agent, monkeypatch, 60)
+    await driver.run("s1", "hello")
+    session = driver.runtime._sessions["s1"]
+    session.stopped_upto = session.turn
+    driver.runtime._on_late_result("s1", "note_lesson", "kept", session.turn)
+    write, held, go_on, through = Path.write_text, threading.Event(), threading.Event(), threading.Event()
+
+    def stuck_once(path: Path, data: str, *args: Any, **kwargs: Any) -> int:
+        if not path.name.startswith(NOTE_FILE) or held.is_set():
+            return write(path, data, *args, **kwargs)
+        held.set()
+        with path.open("w", encoding="utf-8") as file:
+            file.write(data[:10])
+            file.flush()
+            assert go_on.wait(30)
+            file.write(data[10:])
+        through.set()
+        return len(data)
+
+    monkeypatch.setattr(Path, "write_text", stuck_once)
+    try:
+        position = len(driver.events.events)
+        if gone:
+            session.process.connection.kill()
+        else:
+            await driver.runtime.close("s1")
+        ended = await driver.events.wait_for(lambda event: event["type"] == "ended", 8, start=position)
+        assert ended["reason"] == ("error" if gone else "closed") and held.is_set()
+        assert (await driver.started(spec)).get("resumed") is True
+        now = _noted(spec)
+    finally:
+        go_on.set()
+    assert await asyncio.to_thread(through.wait, 10)
+    # (Its thread is through with the file; what it would do next, it has done a moment later.)
+    await asyncio.sleep(0.3)
+    assert "late" not in now and _noted(spec) == now
+    assert [path.name for path in Path(spec.session_dir).glob(f"{NOTE_FILE}*")] == [NOTE_FILE]
 
 
 async def test_a_note_that_cannot_be_written_now_is_written_a_moment_later(tmp_path: Path, monkeypatch) -> None:
