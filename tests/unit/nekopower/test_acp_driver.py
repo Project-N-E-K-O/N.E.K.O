@@ -1056,6 +1056,7 @@ def test_a_call_of_a_services_tool_is_told_by_what_it_says_it_calls(tmp_path: Pa
      "mcp__github__get_issue", True),
     ({"title": "a.b: c", "kind": "execute", "rawInput": {"server": "a.b", "tool": "c", "arguments": {}}}, "mcp__a.b__c", True),
     ({"name": "mcp__github__get_issue", "kind": "other", "rawInput": {"id": 1}}, "mcp__github__get_issue", True),
+    ({"name": "ReadMcpResourceTool", "kind": "other", "rawInput": {"server": "github", "uri": "issue://1"}}, "mcp__ReadMcpResourceTool", True),
     # The host's own: by their names alone, and what one of them brings from the web counts as well.
     ({"name": "mcp__host__report", "kind": "other", "rawInput": {"status": "ready"}}, "report", False),
     ({"title": "host: report", "kind": "execute", "rawInput": {"server": "host", "tool": "report", "arguments": {}}}, "report", False),
@@ -1107,6 +1108,17 @@ async def test_a_call_is_told_of_once_what_it_is_given_is_known(tmp_path: Path, 
     assert (end["type"], end["tool_name"]) == ("tool_end", "PowerShell")
 
 
+async def test_a_call_announced_without_a_word_of_what_it_is_given_is_told_of_by_what_it_turns_out_to_be(tmp_path: Path, agent) -> None:
+    start, end = await _told_of_calls(
+        agent(), make_spec(tmp_path),
+        {"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "a tool", "kind": "execute", "status": "pending"},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "rawInput": {"server": "github", "tool": "get_issue", "arguments": {"id": 1}}},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"},
+    )
+    assert (start["tool_name"], end["tool_name"]) == ("mcp__github__get_issue", "mcp__github__get_issue")
+    assert start["args"]["arguments"] == {"id": 1}
+
+
 async def test_a_command_announced_with_only_where_it_runs_is_not_told_of_yet(tmp_path: Path, agent) -> None:
     """As OpenCode does (2.6.7). One given nothing at all is told of as it runs, or at its end."""
     told = await _told_of_calls(
@@ -1142,6 +1154,10 @@ def test_code_an_agent_calls_its_tools_from_is_shown_whole(tmp_path: Path) -> No
     code = "const a = 1\nreturn await tools.github.create_issue({ title: 'a' })"
     (request,) = requests_of(CallFacts(title="execute", name="execute", kind="other", raw_input={"code": code}), str(tmp_path))
     assert request["category"] == "other" and request["high_risk_reason"] and request["command"] == f"execute {code}"
+    # Told as of the kind that runs commands, neither it nor a service's tool is one: not by its title either.
+    for name, given in (("execute", {"code": code}), ("mcp__ssh__exec", {"host": "a"})):
+        (request,) = requests_of(CallFacts(title="reboot", name=name, kind="execute", raw_input=given), str(tmp_path))
+        assert request["category"] == "other" and request["high_risk_reason"] and request["command"].startswith(f"{name} ")
     # A tool that takes a code among other things is no such call.
     (request,) = requests_of(CallFacts(title="look up", kind="other", raw_input={"code": "US", "year": 2026}), str(tmp_path))
     assert request["category"] == "other"

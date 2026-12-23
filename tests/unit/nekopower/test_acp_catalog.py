@@ -247,6 +247,20 @@ def test_a_kind_is_found_where_it_is_installed_with_its_version(tmp_path: Path) 
         find(Kind(id="fake", display="Fake", detect=Detect(names=("nowhere-agent",))), search=[str(tmp_path / "bin")])
 
 
+@pytest.mark.parametrize(("written", "version"), [
+    (["fake-agent 1.4.2"], "fake-agent 1.4.2"),
+    # Behind a word of something else.
+    (["reading settings ...", "fake-agent 1.4.2"], "fake-agent 1.4.2"),
+    # Word of a newer one is not its own version.
+    (["fake-agent 2.6.7 is out", "1.19.6"], "1.19.6"),
+    (["1.19.6", "fake-agent 2.6.7 is out"], "1.19.6"),
+    (["no number here"], ""),
+])
+def test_a_version_is_found_in_whatever_a_program_writes_with_it(written: list[str], version: str) -> None:
+    command = [sys.executable, "-c", f"print({chr(10).join(written)!r})"]
+    assert catalog.ask_version(command, ("--version",)) == version
+
+
 def test_a_kind_that_does_not_say_its_version_is_not_used_where_one_is_needed(tmp_path: Path, monkeypatch) -> None:
     """An older one may ask about nothing: one that answers too late, or not at all, is not taken for new enough."""
     _program(tmp_path / "bin", "fake-agent", "fake-agent 1.4.2")
@@ -256,6 +270,11 @@ def test_a_kind_that_does_not_say_its_version_is_not_used_where_one_is_needed(tm
         find(kind, search=[str(tmp_path / "bin")])
     # Where none is needed, it is used all the same.
     assert find(replace(kind, min_version=""), search=[str(tmp_path / "bin")]).version == ""
+    # Nor is one that drives a program which does not say.
+    required = Requires(detect=Detect(names=("fake-cli",)), min_version="9.0.0", variable="FAKE_CLI")
+    _program(tmp_path / "bin", "fake-cli", "9.0.1 (Fake CLI)")
+    with pytest.raises(AcpUnavailable, match="did not say its version"):
+        find(replace(kind, min_version="", requires=required), search=[str(tmp_path / "bin")])
 
 
 def test_a_program_it_drives_is_required_and_handed_to_it(tmp_path: Path) -> None:

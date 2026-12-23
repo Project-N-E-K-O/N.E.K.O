@@ -177,6 +177,8 @@ def unsaid(facts: CallFacts) -> bool:
     and say what it is given in an update after that.
     """
     raw = facts.raw_input
+    if raw is None:
+        return True
     if not isinstance(raw, Mapping):
         return False
     return not raw or (facts.kind == "execute" and command_of(raw) is None and _service_call(raw) is None)
@@ -216,6 +218,9 @@ def host_name_of(facts: CallFacts, service: str, own: Collection[str]) -> str:
         return "web_search"
     if plain == "webfetch" or facts.kind == "fetch":
         return "web_fetch"
+    if "mcpresource" in plain:
+        # Claude Code's own tools for what a service offers to be read (``ReadMcpResourceTool``).
+        return f"mcp__{name}"
     code = raw.get("code")
     if set(raw) == {"code"} and isinstance(code, str) and not _calls_only(code, service, set(own) - {"web_search"}):
         # It may bring in anything the services it calls give back.
@@ -269,7 +274,9 @@ def requests_of(
     called = _service_call(facts.raw_input)
     if called is not None:
         facts = replace(facts, name=f"{called[0]}.{called[1]}", kind="other", raw_input=called[2])
-    kind = facts.kind or "other"
+    raw = facts.raw_input
+    coded = isinstance(raw, Mapping) and set(raw) == {"code"}
+    kind = "other" if coded or facts.name.startswith("mcp__") else facts.kind or "other"
     base = Path(workdir)
     shown = {"agent_tool": facts.shown_name, "kind": kind}
     command = None if called is not None or facts.name.startswith("mcp__") else command_of(facts.raw_input)
@@ -321,7 +328,7 @@ def requests_of(
     # What it does is not one of the kinds the host knows how far to trust: asked each time.
     reason = _FETCH_REASON if kind == "fetch" else _UNKNOWN_REASON
     # The user is shown what it is given with its name, in the field the host words a question from.
-    code = arguments.get("code") if called is None and set(arguments) == {"code"} else None
+    code = arguments["code"] if called is None and coded else None
     said = code if isinstance(code, str) else json.dumps(arguments, ensure_ascii=False, default=str)
     given = {"command": f"{facts.shown_name} {said}"} if arguments else {}
     return [{

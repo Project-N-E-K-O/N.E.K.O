@@ -421,7 +421,11 @@ def command_for(path: str, environment: Mapping[str, str] | None = None) -> tupl
 
 
 def ask_version(command: Sequence[str], args: Sequence[str], environment: Mapping[str, str] | None = None) -> str:
-    """Return the first line a program writes when asked its version; ``""`` where it says nothing in time. Blocking."""
+    """Return the line with its version that a program writes when asked; ``""`` where it says none in time. Blocking.
+
+    Of several lines that have one (word of a newer version to be had, say),
+    the one with the lowest: it is not to be taken for newer than it is.
+    """
     if not args:
         return ""
     kwargs = {"creationflags": _CREATE_NO_WINDOW} if sys.platform == "win32" else {}
@@ -433,9 +437,12 @@ def ask_version(command: Sequence[str], args: Sequence[str], environment: Mappin
     except (OSError, subprocess.SubprocessError):
         return ""
     for stream in (done.stdout, done.stderr):
-        text = stream.decode("utf-8", errors="replace").strip()
-        if version_of(text) is not None:
-            return text.splitlines()[0][:200]
+        lines = [
+            (found, line.strip()[:200]) for line in stream.decode("utf-8", errors="replace").splitlines()
+            if (found := version_of(line)) is not None
+        ]
+        if lines:
+            return min(lines)[1]
     return ""
 
 
@@ -447,6 +454,20 @@ def _node_reason(command: Sequence[str], least: str, environment: Mapping[str, s
     if not new_enough(version, least):
         return f"it needs Node {least} or newer, and the Node it runs on is {version}"
     return None
+
+
+def _fit(display: str, version: str, least: str) -> None:
+    """Refuse a program that is older than is needed, or that did not say how old it is.
+
+    What it asks about before it does it can hang on its version: one that
+    is not known is not used.
+    """
+    if not least:
+        return
+    if version_of(version) is None:
+        raise AcpUnavailable(f"{display} did not say its version ({least} or newer is needed); try again in a while")
+    if not new_enough(version, least):
+        raise AcpUnavailable(f"{display} {version} is too old: {least} or newer is needed")
 
 
 def find(
@@ -469,13 +490,7 @@ def find(
     if reason is not None:
         raise AcpUnavailable(f"{kind.display} cannot be used: {reason}")
     version = ask_version(command, kind.detect.version_args, environment)
-    if kind.min_version and version_of(version) is None:
-        # What it asks about before it does it hangs on its version: one that is not known is not used.
-        raise AcpUnavailable(
-            f"{kind.display} did not say its version ({kind.min_version} or newer is needed); try again in a while"
-        )
-    if kind.min_version and not new_enough(version, kind.min_version):
-        raise AcpUnavailable(f"{kind.display} {version} is too old: {kind.min_version} or newer is needed")
+    _fit(kind.display, version, kind.min_version)
     env: dict[str, str] = {}
     if kind.requires is not None:
         required = kind.requires
@@ -485,10 +500,7 @@ def find(
                 f"{kind.display} is not installed (looked for {', '.join(required.detect.names)})"
             )
         other_version = ask_version(command_for(other, environment), required.detect.version_args, environment)
-        if required.min_version and not new_enough(other_version, required.min_version):
-            raise AcpUnavailable(
-                f"{kind.display} {other_version} is too old: {required.min_version} or newer is needed"
-            )
+        _fit(kind.display, other_version, required.min_version)
         if required.variable:
             env[required.variable] = other
         if not version:
