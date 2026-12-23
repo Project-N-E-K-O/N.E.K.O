@@ -1790,6 +1790,18 @@ class AcpRuntime:
             "params": {"tool": what}, "detail": f"{what} finished late; its result was not sent",
         })
 
+    def _drop_past(self, session: AcpSession) -> None:
+        """Drop what the driver would say of itself that goes on from a turn that is over for good (``stopped_upto``).
+
+        As it is not queued from then on (``_queue_own``). What the host sent stays.
+        """
+        waiting, session.queue = session.queue, []
+        for text in waiting:
+            if not isinstance(text, _Own) or text.origin > session.stopped_upto:
+                session.queue.append(text)
+            elif text.what:
+                self._not_sent(session, text.what)
+
     def _drop_queue(self, session: AcpSession, *, told: bool = True) -> None:
         """Drop what is queued for the session; a late result among it is told of (``_not_sent``), or logged where ``told`` is not."""
         dropped, session.queue = session.queue, []
@@ -1878,6 +1890,8 @@ class AcpRuntime:
                         # The turn went wrong and is over: what would go on from it of itself (a
                         # result that comes late) does not; whether it is tried again is the host's.
                         session.stopped_upto = session.turn
+                        # Nor does what came in before it went wrong and waits.
+                        self._drop_past(session)
                         if session.meter is not None:
                             # What it took, this turn included, for a session taken up later.
                             await self._note_turn(session)

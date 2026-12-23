@@ -1515,6 +1515,40 @@ async def test_a_process_that_goes_while_a_turn_is_noted_is_told_gone_once_it_is
     assert driver.runtime._sessions["s1"].meter.messages == 1
 
 
+@pytest.mark.parametrize("said", [False, True], ids=["nothing-else-queued", "the-host-said-more"])
+async def test_a_late_result_waiting_as_its_turn_fails_sets_nothing_going(tmp_path: Path, agent, monkeypatch, said: bool) -> None:
+    """It came in before the turn went wrong, and waits for the next: that is not begun by it."""
+    monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 0.3)
+
+    async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        await asyncio.sleep(0.6)
+        return {"ok": True, "title": "kept"}
+
+    driver = agent(HostCallbacks(note_lesson=note_lesson))
+    await driver.started(make_spec(tmp_path))
+    lesson = {"title": "a", "content": "b", "category": "lesson", "confidence": "observed"}
+    gate = tmp_path / "gate"
+    await driver.runtime.prompt("s1", f"!host note_lesson {json.dumps(lesson)}\n!until {gate}\n!fail out of sorts")
+    # Until its result is in and waits (the prompt itself is queued for a moment, too).
+    for _ in range(200):
+        if [getattr(text, "what", "") for text in driver.runtime._sessions["s1"].queue] == ["note_lesson"]:
+            break
+        await asyncio.sleep(0.02)
+    else:
+        raise AssertionError("the late result was not queued")
+    if said:
+        await driver.runtime.follow_up("s1", "and one more thing")
+    gate.write_text("go", encoding="utf-8")
+    ended = await driver.events.wait_ended("s1", 10)
+    assert ended["reason"] == "error"
+    await asyncio.sleep(0.8)
+    # What the host said is sent, as ever, and without it; what came of the call is told of as not sent.
+    after = [row["text"] for row in driver.record("session/prompt")[1:]]
+    assert len(after) == (1 if said else 0) and all(text.endswith("and one more thing") and "earlier call" not in text for text in after)
+    (notice,) = driver.events.of("notice")
+    assert (notice["code"], notice["params"]) == ("late_result_dropped", {"tool": "note_lesson"})
+
+
 async def test_a_late_result_of_a_turn_that_failed_sets_nothing_going(tmp_path: Path, agent, monkeypatch) -> None:
     monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 0.3)
 
