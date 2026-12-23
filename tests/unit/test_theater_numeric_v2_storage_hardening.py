@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
 from pathlib import Path
@@ -888,3 +889,67 @@ def test_flush_path_to_disk_skips_the_directory_on_windows(tmp_path, monkeypatch
     numeric_v2_maintenance._flush_path_to_disk(tmp_path, directory=True)
 
     assert (flags == []) is (os.name == "nt")
+
+
+def test_flush_path_to_disk_propagates_a_failing_file_flush(tmp_path, monkeypatch):
+    """A file that cannot be flushed must fail instead of letting the caller settle (review 5026379935)."""
+
+    target = tmp_path / "restored.json"
+    target.write_text("{}", encoding="utf-8")
+
+    def refuse(descriptor):
+        raise OSError(errno.EIO, "flush failed")
+
+    monkeypatch.setattr(numeric_v2_maintenance.os, "fsync", refuse)
+
+    with pytest.raises(OSError):
+        numeric_v2_maintenance._flush_path_to_disk(target, directory=False)
+
+
+@pytest.mark.asyncio
+async def test_unflushable_restored_file_keeps_the_transaction(tmp_path, monkeypatch):
+    """A rollback whose copy never reached the disk must keep the transaction and block the story."""
+
+    monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {})
+    story_id, _session_id, manifest_path, _manifest = await _prepared_interrupted_delete(tmp_path)
+    original_flush = numeric_v2_maintenance._flush_path_to_disk
+
+    def refuse_files(path, *, directory):
+        if not directory:
+            raise OSError(errno.EIO, "flush failed")
+        return original_flush(path, directory=directory)
+
+    monkeypatch.setattr(numeric_v2_maintenance, "_flush_path_to_disk", refuse_files)
+    blocked = numeric_v2_maintenance.recover_numeric_v2_delete_transactions(tmp_path)
+
+    assert blocked == {story_id}
+    assert json.loads(manifest_path.read_text(encoding="utf-8"))["state"] == "prepared"
+    assert manifest_path.parent.is_dir()
+    assert numeric_v2_maintenance.numeric_v2_story_recovery_pending(tmp_path, story_id) is True
+
+
+@pytest.mark.asyncio
+async def test_retried_rollback_flushes_a_target_it_did_not_restore(tmp_path, monkeypatch):
+    """A target an earlier attempt restored is still flushed, without overwriting it (review 5026379935)."""
+
+    monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {})
+    story_id, _session_id, manifest_path, _manifest = await _prepared_interrupted_delete(tmp_path)
+    package = tmp_path / "numeric_v2" / "packages" / f"{story_id}.json"
+    # A newer import landed between the attempts; it must neither be overwritten nor left unflushed.
+    package.write_text('{"newer": true}', encoding="utf-8")
+    events = []
+    original_flush = numeric_v2_maintenance._flush_path_to_disk
+
+    def record_flush(path, *, directory):
+        events.append((Path(path), directory))
+        return original_flush(path, directory=directory)
+
+    monkeypatch.setattr(numeric_v2_maintenance, "_flush_path_to_disk", record_flush)
+    blocked = numeric_v2_maintenance.recover_numeric_v2_delete_transactions(tmp_path)
+
+    assert (package, False) in events
+    assert (package.parent, True) in events
+    assert package.read_text(encoding="utf-8") == '{"newer": true}'
+    assert blocked == set()
+    # The rollback succeeded, so the settled transaction directory is gone.
+    assert not manifest_path.parent.exists()

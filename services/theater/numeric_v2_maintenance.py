@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+import errno
 import hashlib
 import json
 import logging
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import shutil
+import stat
 import tempfile
 import threading
 import time
@@ -168,8 +170,20 @@ def _manifest_path(payload: Mapping[str, Any], key: str, theater_root: Path) -> 
     raise _UnresolvableManifestPathError(key)
 
 
+# Directory fsync is best-effort: only "this filesystem cannot sync a directory" is tolerated.
+_UNSYNCABLE_DIRECTORY_ERRORS = frozenset(
+    code
+    for code in (
+        getattr(errno, "EINVAL", None),
+        getattr(errno, "ENOTSUP", None),
+        getattr(errno, "EOPNOTSUPP", None),
+    )
+    if code is not None
+)
+
+
 def _flush_path_to_disk(path: Path, *, directory: bool) -> None:
-    """Push one restored path to stable storage so a manifest settled next cannot outlive it."""
+    """Push one restored path to stable storage; only an unsyncable directory is tolerated."""
 
     if directory:
         if os.name == "nt":
@@ -181,13 +195,23 @@ def _flush_path_to_disk(path: Path, *, directory: bool) -> None:
         flags = os.O_RDWR if os.name == "nt" else os.O_RDONLY
     try:
         descriptor = os.open(str(path), flags | getattr(os, "O_BINARY", 0))
-    except OSError:
-        logger.debug("Numeric v2 cannot open %s to flush a restored delete", path, exc_info=True)
-        return
+    except PermissionError:
+        if directory:
+            raise
+        # The copy of a read-only file is read-only too.
+        mode = stat.S_IMODE(os.lstat(path).st_mode)
+        os.chmod(path, mode | stat.S_IWRITE)
+        try:
+            descriptor = os.open(str(path), flags | getattr(os, "O_BINARY", 0))
+        finally:
+            os.chmod(path, mode)
     try:
         os.fsync(descriptor)
-    except OSError:
-        logger.debug("Numeric v2 cannot fsync %s on this platform", path)
+    except OSError as exc:
+        # A file this process cannot flush must fail the rollback instead of letting the caller
+        # settle the manifest and drop the backup; an unsyncable directory is not an error.
+        if not directory or exc.errno not in _UNSYNCABLE_DIRECTORY_ERRORS:
+            raise
     finally:
         os.close(descriptor)
 
@@ -195,13 +219,12 @@ def _flush_path_to_disk(path: Path, *, directory: bool) -> None:
 def _restore_missing_file(backup: Path, target: Path) -> None:
     # Only undo this transaction's unlink: a file present again at the target is
     # either untouched or newer (re-import, new round) and must not be overwritten.
-    if target.exists():
-        return
-    target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(backup, target)
+    if not target.exists():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(backup, target)
     # The rollback is settled in an fsynced manifest as soon as every step succeeds, and the
-    # backup directory is removed right after: flush the copy first, or a power loss could
-    # leave a settled transaction whose restored file never reached the disk.
+    # backup directory is removed right after: flush even a target an earlier attempt already
+    # restored, so a retried rollback settles only after the copy on disk is durable.
     _flush_path_to_disk(target, directory=False)
     _flush_path_to_disk(target.parent, directory=True)
 
