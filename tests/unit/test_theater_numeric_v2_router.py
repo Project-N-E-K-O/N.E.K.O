@@ -14235,7 +14235,8 @@ def test_failed_delete_rollback_registers_the_story_for_the_process(tmp_path, mo
     # merge with (not replace) a block that already failed here.
     (root / "numeric_v2" / "packages").mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(
-        numeric_v2_maintenance, "recover_numeric_v2_delete_transactions", lambda theater_root: set(),
+        numeric_v2_maintenance, "recover_numeric_v2_delete_transactions",
+        lambda theater_root, recovered=None: set(),
     )
     numeric_v2_maintenance._MAINTAINED_ROOTS.discard(str(root.resolve()))
     numeric_v2_maintenance.maintain_numeric_v2_storage_once(
@@ -14243,3 +14244,31 @@ def test_failed_delete_rollback_registers_the_story_for_the_process(tmp_path, mo
         character_ids_by_name={},
     )
     assert numeric_v2_maintenance.numeric_v2_story_recovery_pending(root, "story_delete_rollback")
+
+
+def test_story_delete_prepared_during_generation_blocks_the_commit(tmp_path, monkeypatch):
+    """A delete started while the opening generates is re-checked under the commit locks."""  # noqa: DOCSTRING_CJK
+
+    from services.theater import numeric_v2_maintenance
+
+    monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {})
+    client = _client(tmp_path, monkeypatch)
+
+    async def opening(*args, **kwargs):
+        # Another window deletes the story meanwhile and its rollback cannot finish, so only the
+        # prepared transaction on disk remembers the story.
+        _prepare_pending_delete_transaction(tmp_path, "numeric_v2_contract")
+        return _performance("这是重新生成的新开场。", opening=True)
+
+    monkeypatch.setattr(numeric_theater_router.NumericV2Actor, "generate_opening", opening)
+    with client:
+        started = client.post(
+            "/api/theater-numeric/session/start",
+            json={"story_id": "numeric_v2_contract", "session_id": "recovery_race"},
+        )
+
+    assert started.status_code == 422, started.text
+    assert started.json()["reason"] == "numeric_story_recovery_pending"
+    assert not (
+        tmp_path / "theater" / "numeric_v2" / "sessions" / "recovery_race.json"
+    ).exists()

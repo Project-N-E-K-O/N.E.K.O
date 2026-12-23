@@ -1495,14 +1495,17 @@ async def _start_numeric_session(request: Request):
             config_manager, story_id,
         ), character_config_mutation_lock, runtime.story_session_guard():
             # During Actor calls, scripts can be deleted or same-ID reinstalled; verify the original package is still current before committing.
-            current_engine = await asyncio.to_thread(
-                NumericV2PackageRegistry(
-                    _numeric_root(config_manager) / "numeric_v2" / "packages"
-                ).load_engine,
-                story_id,
+            current_registry = NumericV2PackageRegistry(
+                _numeric_root(config_manager) / "numeric_v2" / "packages"
             )
+            current_engine = await asyncio.to_thread(current_registry.load_engine, story_id)
             if current_engine.compiled.package_hash != runtime.engine.compiled.package_hash:
                 raise NumericV2PackageError("numeric_story_changed_during_start")
+            # The admission check at entry ran without this lock and the opening call yielded: a delete
+            # started meanwhile may have left a partial rollback. The replacement below publishes the
+            # previous performance's staged cold archive from the restored Session, so a story that is
+            # recovery-blocked is re-checked here before anything becomes visible.
+            _assert_story_recovered(current_registry, story_id)
             # Re-resolve the bound character: an ordinary opening still requires its character
             # to be the current one (switching A to B with casting on must not silently submit
             # A's ordinary opening as a cast opening), while an explicit cast opening keeps

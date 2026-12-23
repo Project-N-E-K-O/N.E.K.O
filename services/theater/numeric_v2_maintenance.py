@@ -278,13 +278,50 @@ def numeric_v2_story_recovery_pending(theater_root: Path, story_id: str) -> bool
     # The set above is filled once per process, so a delete prepared before this process started, or
     # one whose rollback failed after that pass, is still on disk in its prepared transaction. Reading
     # it here keeps the answer true without replaying the whole cold-start audit on a save retry.
-    transactions = root / "numeric_v2" / "delete_transactions"
-    if not transactions.is_dir():
+    return _delete_transaction_on_disk_blocks(root / "numeric_v2" / "delete_transactions", story_id)
+
+
+def _delete_transaction_on_disk_blocks(transactions: Path, story_id: str) -> bool:
+    """Whether an unsettled delete transaction of ``story_id`` is readable under ``transactions``.
+
+    Only a missing transaction directory and a manifest that cannot be parsed at all count as
+    "nothing pending". A directory that cannot be listed, or a manifest that cannot be read, fails
+    closed like an unsettled transaction does: publishing there would act as if the only backup of a
+    story were gone when the file system merely refused to say.
+    """
+
+    try:
+        transaction_dirs = sorted(path for path in transactions.iterdir() if path.is_dir())
+    except FileNotFoundError:
         return False
-    for manifest_path in transactions.glob("*/manifest.json"):
+    except OSError:
+        logger.warning(
+            "Numeric v2 cannot list the delete transactions in %s; treating the story as pending",
+            transactions,
+            exc_info=True,
+        )
+        return True
+    for transaction_dir in transaction_dirs:
+        manifest_path = transaction_dir / "manifest.json"
         try:
             payload = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError):
+        except FileNotFoundError:
+            # Interrupted during the backup phase, before anything destructive: nothing to restore.
+            continue
+        except OSError:
+            logger.warning(
+                "Numeric v2 cannot read the delete transaction %s; treating the story as pending",
+                manifest_path,
+                exc_info=True,
+            )
+            return True
+        except (UnicodeError, ValueError):
+            # Startup recovery leaves a manifest it cannot parse in place instead of replaying it, so a
+            # story named by a damaged manifest is no more blocked here than it is there.
+            logger.warning(
+                "Numeric v2 delete transaction %s is unreadable; leaving it to startup recovery",
+                manifest_path,
+            )
             continue
         if not isinstance(payload, dict) or payload.get("schema") != DELETE_TRANSACTION_SCHEMA:
             continue
@@ -295,12 +332,15 @@ def numeric_v2_story_recovery_pending(theater_root: Path, story_id: str) -> bool
     return False
 
 
-def recover_numeric_v2_delete_transactions(theater_root: Path) -> set[str]:
+def recover_numeric_v2_delete_transactions(
+    theater_root: Path, recovered: set[str] | None = None,
+) -> set[str]:
     """Roll back interrupted story deletes; return the stories whose rollback failed.
 
     A failed rollback is isolated: its transaction directory (the only backup)
     stays in place for manual recovery and the next startup, and the other
-    transactions are still processed.
+    transactions are still processed. ``recovered`` collects the stories this
+    pass actually restored, so a caller may lift a barrier it recorded earlier.
     """
 
     root = Path(theater_root) / "numeric_v2" / "delete_transactions"
@@ -346,6 +386,20 @@ def recover_numeric_v2_delete_transactions(theater_root: Path) -> set[str]:
                 if story_id:
                     blocked.add(story_id)
                 continue
+            story_id = str(payload.get("story_id") or "").strip()
+            if recovered is not None and story_id:
+                recovered.add(story_id)
+            # Cleanup can fail on Windows while another handle still holds the directory. Settle the
+            # state first, so a story that is already restored stops blocking its own cold archives
+            # instead of waiting for the next process start to notice.
+            try:
+                _atomic_write_manifest(manifest_path, {**payload, "state": "rolled_back"})
+            except OSError:
+                logger.warning(
+                    "Numeric v2 cannot mark the recovered delete transaction %s settled",
+                    transaction_dir,
+                    exc_info=True,
+                )
         elif state not in _SETTLED_DELETE_TRANSACTION_STATES:
             # Unknown state: keep the backup rather than guess.
             logger.warning(
@@ -959,11 +1013,16 @@ def maintain_numeric_v2_storage_once(
             # Cold-start recovery and index rebuilding write to disk and must obey the same write fence as cloud saves.
             if assert_writable is not None:
                 assert_writable()
-            blocked_stories = frozenset(recover_numeric_v2_delete_transactions(theater_root))
-            # A rollback that already failed in this process is only recorded in memory; keep it.
-            _RECOVERY_BLOCKED_STORIES[key] = (
-                blocked_stories | _RECOVERY_BLOCKED_STORIES.get(key, frozenset())
+            recovered_stories: set[str] = set()
+            blocked_stories = frozenset(
+                recover_numeric_v2_delete_transactions(theater_root, recovered=recovered_stories)
             )
+            # A rollback that already failed in this process is only recorded in memory, so keep every
+            # block this pass did not lift. A story it just restored must lose its block, or the
+            # fail-closed checks would keep rejecting a story that no longer awaits recovery.
+            _RECOVERY_BLOCKED_STORIES[key] = (
+                _RECOVERY_BLOCKED_STORIES.get(key, frozenset()) - recovered_stories
+            ) | blocked_stories
             # Finish character purges a previous process committed but could not
             # complete, before the audit rebuilds the session index without them.
             purge_result = recover_character_purge_intents(

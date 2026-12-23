@@ -712,3 +712,104 @@ def test_publish_verdict_matches_the_commit_guard_for_an_unorderable_confirmatio
     store._write(store._staged_archive_path(legacy["receipt_id"]), staged)
     # A pre-upgrade receipt records no watermark at all and must keep publishing.
     assert store.staged_archive_verdict(legacy) == "publishable"
+
+
+def _pending_delete_transaction(tmp_path, name="tx_pending"):
+    transaction = tmp_path / "numeric_v2" / "delete_transactions" / name
+    (transaction / "manifest.json").parent.mkdir(parents=True, exist_ok=True)
+    return transaction
+
+
+def test_unreadable_delete_manifest_keeps_the_story_pending(tmp_path, monkeypatch):
+    """A manifest the file system refuses to read must not read as "nothing pending" (review 5025538382)."""
+
+    monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {})
+    transaction = _pending_delete_transaction(tmp_path)
+    # A directory in the manifest's place is an unreadable manifest on every platform, and reads the
+    # same way a transient share violation does.
+    (transaction / "manifest.json").mkdir(parents=True)
+
+    assert numeric_v2_maintenance.numeric_v2_story_recovery_pending(
+        tmp_path, "story_pending",
+    ) is True
+
+
+def test_unlistable_delete_transaction_directory_keeps_the_story_pending(tmp_path, monkeypatch):
+    """A transaction directory that cannot be listed fails closed instead of yielding no items (review 5025593145)."""
+
+    monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {})
+    transactions = tmp_path / "numeric_v2" / "delete_transactions"
+    transactions.mkdir(parents=True)
+    original_iterdir = Path.iterdir
+
+    def refuse_this_directory(self):
+        if self == transactions:
+            raise PermissionError("delete transaction storage is busy")
+        return original_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", refuse_this_directory)
+
+    assert numeric_v2_maintenance.numeric_v2_story_recovery_pending(
+        tmp_path, "story_pending",
+    ) is True
+
+
+def test_damaged_delete_manifest_is_left_to_startup_recovery(tmp_path, monkeypatch):
+    """A manifest startup recovery cannot parse is skipped here too, so the story stays publishable (review 5025593162)."""
+
+    monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {})
+    transaction = _pending_delete_transaction(tmp_path)
+    (transaction / "manifest.json").write_text("{not json", encoding="utf-8")
+
+    assert numeric_v2_maintenance.numeric_v2_story_recovery_pending(
+        tmp_path, "story_pending",
+    ) is False
+
+
+@pytest.mark.asyncio
+async def test_recovered_delete_transaction_is_settled_before_cleanup(tmp_path, monkeypatch):
+    """A recovered transaction must stop blocking even when its directory cannot be removed (review 5025538394)."""
+
+    monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {})
+    story_id, _session_id, manifest_path, _manifest = await _prepared_interrupted_delete(tmp_path)
+    original_rmtree = shutil.rmtree
+
+    def leave_the_directory_behind(path, *args, **kwargs):
+        # ``ignore_errors=True`` looks exactly like this: the call returns and the directory survives,
+        # which is what a Windows share violation leaves behind.
+        if Path(path) == manifest_path.parent:
+            return
+        return original_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(numeric_v2_maintenance.shutil, "rmtree", leave_the_directory_behind)
+    blocked = numeric_v2_maintenance.recover_numeric_v2_delete_transactions(tmp_path)
+
+    assert blocked == set()
+    assert json.loads(manifest_path.read_text(encoding="utf-8"))["state"] == "rolled_back"
+    assert (tmp_path / "numeric_v2" / "packages" / f"{story_id}.json").is_file()
+    assert numeric_v2_maintenance.numeric_v2_story_recovery_pending(tmp_path, story_id) is False
+
+
+def test_recovered_story_loses_its_in_memory_block(tmp_path, monkeypatch):
+    """A story this pass restored must not stay blocked until the next process start (review 5025593176)."""
+
+    key = str(tmp_path.resolve())
+    monkeypatch.setattr(numeric_v2_maintenance, "_MAINTAINED_ROOTS", set())
+    monkeypatch.setattr(
+        numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {key: frozenset({"story_waits"})},
+    )
+
+    def recover(theater_root, recovered=None):
+        if recovered is not None:
+            recovered.add("story_waits")
+        return set()
+
+    monkeypatch.setattr(
+        numeric_v2_maintenance, "recover_numeric_v2_delete_transactions", recover,
+    )
+    numeric_v2_maintenance.maintain_numeric_v2_storage_once(
+        tmp_path, NumericV2PackageRegistry(tmp_path / "packages"), character_ids_by_name={},
+    )
+
+    assert numeric_v2_maintenance._RECOVERY_BLOCKED_STORIES.get(key, frozenset()) == frozenset()
+    assert numeric_v2_maintenance.numeric_v2_story_recovery_pending(tmp_path, "story_waits") is False
