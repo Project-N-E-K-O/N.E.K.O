@@ -267,6 +267,23 @@ def _rebuild_journal_path(root: Path, name: str) -> Path:
     return root / f"{REBUILD_JOURNAL_PREFIX}{name}.json"
 
 
+def _remove_rebuild_journal(root: Path, name: str, build_id: str) -> None:
+    """Remove the journal only while it still belongs to *build_id*."""
+    with _manifest_lock(root):
+        journal_path = _rebuild_journal_path(root, name)
+        try:
+            journal = read_json(journal_path)
+        except (OSError, ValueError):
+            return
+        new_entry = journal.get("new_entry") if isinstance(journal, dict) else None
+        if not isinstance(new_entry, dict) or new_entry.get("build_id") != build_id:
+            return
+        try:
+            journal_path.unlink()
+        except OSError:
+            pass
+
+
 def _recover_pending_rebuilds(root: Path) -> None:
     """Finish or roll back an init whose process died during its swap.
 
@@ -358,9 +375,11 @@ def _recover_pending_rebuilds(root: Path) -> None:
                 # A brand-new profile was installed but never committed.
                 shutil.rmtree(target, ignore_errors=True)
             if rollback_error is not None:
-                print(f"warning: failed to recover interrupted rebuild of {name!r}: {rollback_error}",
-                      file=sys.stderr)
-                continue
+                detail = f"backup kept at {backup}" if backup is not None else "no backup available"
+                raise SystemExit(
+                    f"cannot recover interrupted rebuild of {name!r}: {rollback_error} ({detail}); "
+                    "fix the filesystem problem and retry"
+                )
             if staging.exists():
                 shutil.rmtree(staging, ignore_errors=True)
                 if staging.exists():
@@ -923,10 +942,10 @@ def _commit_launch_ready(
 
 def _stage_profile_dir(
     root: Path, name: str, source: Path, chars: dict[str, Any], uid: str | None,
-    args: argparse.Namespace,
+    args: argparse.Namespace, *, build_id: str,
 ) -> Path:
     """Build the new profile tree in a staging directory, outside the lock."""
-    staging = root / f".{name}.staging-{os.getpid()}"
+    staging = root / f".{name}.staging-{os.getpid()}-{build_id}"
     try:
         if staging.exists():
             shutil.rmtree(staging)
@@ -1051,7 +1070,8 @@ def cmd_init(args: argparse.Namespace) -> int:
 
     template = _load_electron_template(args.electron_config)
     root.mkdir(parents=True, exist_ok=True)
-    staging = _stage_profile_dir(root, args.name, source, chars, uid, args)
+    build_id = uuid.uuid4().hex
+    staging = _stage_profile_dir(root, args.name, source, chars, uid, args, build_id=build_id)
     backup: Path | None = None
     journal_path = _rebuild_journal_path(root, args.name)
     try:
@@ -1098,7 +1118,7 @@ def cmd_init(args: argparse.Namespace) -> int:
                 "data_root": str(prof_dir / "data"),
                 "runtime_dir": str(prof_dir / "runtime"),
                 "user_data_dir": str(prof_dir / "userdata"),
-                "build_id": uuid.uuid4().hex,
+                "build_id": build_id,
                 "instance_id": None,
                 "shutdown_token": None,
                 "stopping": False,
@@ -1113,7 +1133,7 @@ def cmd_init(args: argparse.Namespace) -> int:
             }
 
             if prof_dir.exists():
-                backup = root / f".{args.name}.old-{os.getpid()}"
+                backup = root / f".{args.name}.old-{os.getpid()}-{build_id}"
                 if backup.exists():
                     shutil.rmtree(backup, ignore_errors=True)
                     if backup.exists():
@@ -1158,10 +1178,9 @@ def cmd_init(args: argparse.Namespace) -> int:
     if backup is not None and backup.exists():
         shutil.rmtree(backup, ignore_errors=True)
     if not staging.exists() and not (backup is not None and backup.exists()):
-        try:
-            journal_path.unlink()
-        except OSError:
-            pass
+        # Remove the journal under the lock and only if it still describes this
+        # build: an overlapping init may have replaced it with its own journal.
+        _remove_rebuild_journal(root, args.name, build_id)
 
     print(f"profile {args.name!r}: role={args.role} uid={uid or '-'}")
     print(f"  source   : {source}")

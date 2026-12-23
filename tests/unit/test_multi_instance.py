@@ -1027,6 +1027,56 @@ def test_recover_pending_rebuild_discards_uncommitted_new_profile(tmp_path):
     assert not journal.exists()
 
 
+def test_recovery_rollback_failure_blocks_command_until_repaired(tmp_path, monkeypatch):
+    root = tmp_path / "instances"
+    target = root / "beta"
+    target.mkdir(parents=True)
+    (target / "new.txt").write_text("new", encoding="utf-8")
+    backup = root / ".beta.old-1"
+    backup.mkdir()
+    (backup / "old.txt").write_text("old", encoding="utf-8")
+    journal = mi._rebuild_journal_path(root, "beta")
+    mi.write_json(journal, {
+        "name": "beta", "target": str(target), "staging": str(root / ".beta.staging-1"),
+        "backup": str(backup), "new_entry": {"name": "beta", "build_id": "new"},
+    })
+    mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+        "name": "beta", "role": "BETA", "build_id": "old",
+        "ports": mi.ports_for_base(49611),
+    }}})
+    original_replace = mi.os.replace
+
+    def failing_replace(src, dst):
+        if Path(src) == backup and Path(dst) == target:
+            raise OSError("backup is busy")
+        return original_replace(src, dst)
+
+    monkeypatch.setattr(mi.os, "replace", failing_replace)
+    with pytest.raises(SystemExit) as exc:
+        mi.main(["--root", str(root), "status"])
+    assert "cannot recover interrupted rebuild" in str(exc.value)
+    assert journal.exists() and backup.exists() and not target.exists()
+
+    monkeypatch.setattr(mi.os, "replace", original_replace)
+    assert mi.main(["--root", str(root), "status"]) == 0
+    assert (root / "beta" / "old.txt").read_text(encoding="utf-8") == "old"
+    assert not journal.exists() and not backup.exists()
+
+
+def test_remove_rebuild_journal_only_deletes_own_build(tmp_path):
+    root = tmp_path / "instances"
+    root.mkdir()
+    journal = mi._rebuild_journal_path(root, "beta")
+    mi.write_json(journal, {
+        "name": "beta", "staging": str(root / ".beta.staging-1-B"), "backup": None,
+        "new_entry": {"name": "beta", "build_id": "B"},
+    })
+    mi._remove_rebuild_journal(root, "beta", "A")
+    assert journal.exists()
+    mi._remove_rebuild_journal(root, "beta", "B")
+    assert not journal.exists()
+
+
 def test_choose_port_base_exhaustion_raises(monkeypatch):
     monkeypatch.setattr(mi, "port_is_free", lambda port: False)
     with pytest.raises(SystemExit) as exc:
