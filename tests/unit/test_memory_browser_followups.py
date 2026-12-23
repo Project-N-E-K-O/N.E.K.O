@@ -684,6 +684,20 @@ def test_small_sync_deletions_share_the_backup_that_already_holds_them(tmp_path)
     assert before_deleting(rows[0]["text"])["snapshot_id"] not in known
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("requested,used", [
+    ("manual", "manual"), ("pre_merge", "pre_merge"), ("pre_sync_delete", "manual"),
+])
+async def test_a_browser_request_cannot_take_a_sync_slot(monkeypatch, requested, used):
+    from app.memory_server import browser_routes
+
+    create = AsyncMock(return_value={"snapshot_id": "snap_x"})
+    monkeypatch.setattr("memory.analytics.acreate_snapshot", create)
+    body = browser_routes._BrowserSnapshotCreateRequest(label="mine", reason=requested)
+    assert (await browser_routes.browser_create_snapshot(NAME, body))["success"] is True
+    assert create.await_args.kwargs["reason"] == used
+
+
 def test_sync_rollout_keeps_what_an_unfinished_restore_still_needs(tmp_path):
     import config
     from memory.analytics.snapshots import create_snapshot_sync, list_snapshots
@@ -699,8 +713,12 @@ def test_sync_rollout_keeps_what_an_unfinished_restore_still_needs(tmp_path):
         return {snap["snapshot_id"] for snap in list_snapshots(NAME, memory_dir=tmp_path)}
 
     source = back_up("restore source")
-    _event_log(tmp_path).append(NAME, EVT_MEMORY_SNAPSHOT_RESTORED, {
+    log = _event_log(tmp_path)
+    restore = log.append(NAME, EVT_MEMORY_SNAPSHOT_RESTORED, {
         "snapshot_id": source, "pre_restore_snapshot_id": "snap_before_restore"})
+    # A later write can move the sentinel past a restore that never finished.
+    log.advance_sentinel(NAME, restore)
+    assert log.read_since(NAME, log.read_sentinel(NAME)) == []
     for index in range(config.MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP):
         back_up(f"state {index}")
     assert source in kept()

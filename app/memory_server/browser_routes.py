@@ -912,11 +912,14 @@ async def browser_create_snapshot(
     """Create a per-character safety snapshot."""
     name = _routes.validate_character_name_param(lanlan_name)
     from memory.analytics import acreate_snapshot
+    from memory.analytics.snapshots import SYNC_DELETE_REASON
     try:
         snap = await acreate_snapshot(
             name,
             label=request.label,
-            reason=request.reason,
+            # The sync bucket belongs to the sync write path; a browser request
+            # must not roll out its restore points.
+            reason="manual" if request.reason.strip() == SYNC_DELETE_REASON else request.reason,
             config_manager=_routes.runtime._config_manager,
             persona_manager=_routes.runtime.persona_manager,
             fact_store=_routes.runtime.fact_store,
