@@ -1417,7 +1417,7 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
       ? window.matchMedia('(prefers-reduced-motion: reduce)')
       : null;
     type Pending =
-      | { kind: 'insert'; textarea: HTMLTextAreaElement; insert: TypingInsert }
+      | { kind: 'insert'; textarea: HTMLTextAreaElement; insert: TypingInsert; end: number }
       | { kind: 'call'; run: (fx: TypingEffectInstance) => void };
     let queue: Pending[] = [];
     let frame: number | null = null;
@@ -1470,27 +1470,31 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
       queue.push({ kind: 'call', run });
       schedule();
     };
-    const deferInsert = (textarea: HTMLTextAreaElement, insert: TypingInsert) => {
+    const deferInsert = (textarea: HTMLTextAreaElement, insert: TypingInsert, start: number, end: number) => {
       const last = queue[queue.length - 1];
       if (last?.kind === 'insert' && last.textarea === textarea) {
-        last.insert = {
+        const strokes = [...(last.insert.strokes ?? [last.insert]), insert];
+        // 首尾接着的才连成一段画；光标在这一帧里跳到了别处，就只画现在光标这里的，前面那次只计分。
+        last.insert = last.end !== start ? { ...insert, strokes } : {
           length: last.insert.length + insert.length,
           wordEnd: last.insert.wordEnd || insert.wordEnd,
           sentenceEnd: last.insert.sentenceEnd || insert.sentenceEnd,
           // 并起来的几次都是输入法上屏才算上屏（混进了粘贴、按键就不算）。
           committed: Boolean(last.insert.committed && insert.committed),
           text: (last.insert.text ?? '') + (insert.text ?? ''),
-          strokes: [...(last.insert.strokes ?? [last.insert]), insert],
+          strokes,
         };
+        last.end = end;
       } else {
-        queue.push({ kind: 'insert', textarea, insert });
+        queue.push({ kind: 'insert', textarea, insert, end });
       }
       schedule();
     };
     const play = (textarea: HTMLTextAreaElement, data: string, committed: boolean) => {
       // 插入前光标左边是什么，要在事件当下就取（下一帧之前可能又打了字）。
       const end = textarea.selectionEnd ?? textarea.value.length;
-      const before = textarea.value.slice(0, Math.max(0, end - data.length));
+      const start = Math.max(0, end - data.length);
+      const before = textarea.value.slice(0, start);
       const insert: TypingInsert = {
         length: Math.max(1, data.length),
         wordEnd: isWordEndInsert(data, committed),
@@ -1498,7 +1502,7 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
         committed,
         text: data,
       };
-      deferInsert(textarea, insert);
+      deferInsert(textarea, insert, start, end);
     };
 
     // 刚上屏的那一次（见 handleInput）。

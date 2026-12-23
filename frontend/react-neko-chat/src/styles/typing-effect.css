@@ -385,7 +385,7 @@
 
 /* 星辉的高段：烧到发白，光晕更大 */
 [data-theme="dark"] .neko-typing-fx:is(.neko-typing-fx--combo, .neko-typing-fx--aura):is([data-tier="4"], [data-tier="5"]) {
-  --combo-c: #fffaf0;
+  --combo-c: color-mix(in srgb, var(--fx-lit-a) 12%, #fff);
 }
 
 [data-theme="dark"] .neko-typing-fx--combo:is([data-tier="4"], [data-tier="5"]) {
@@ -536,7 +536,7 @@
 }
 
 [data-theme="dark"] .neko-typing-combo__crit {
-  color: #fff3cf;
+  color: color-mix(in srgb, var(--fx-lit-a) 33%, #fff);
   text-shadow: 0 0 2px rgb(0 0 0 / 0.6), 0 0 8px var(--fx-lit-b), 0 0 14px color-mix(in srgb, var(--fx-lit-b) 70%, transparent);
 }
 

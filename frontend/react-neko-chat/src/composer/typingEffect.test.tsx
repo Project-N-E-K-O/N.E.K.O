@@ -711,6 +711,22 @@ describe('glow line trail', () => {
     expect(liveTrails()).toHaveLength(0);
   });
 
+  it('lights only what was typed at the caret when it jumped within one frame', () => {
+    const { input } = setup();
+    // abcdef：在 a 后面插一个 x，同一帧里又到末尾打了一个 y。
+    const at = (value: string, caret: number, data: string) => {
+      input.value = value;
+      input.selectionStart = input.selectionEnd = caret;
+      input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data }));
+    };
+    at('axbcdef', 2, 'x');
+    at('axbcdefy', 8, 'y');
+    flushFrames();
+    expect(liveTrails()).toHaveLength(1);
+    // 只有 y 这一个字宽，没有把旧的 f 也照亮。
+    expect(px(liveTrails()[0], '--fx-w')).toBeCloseTo(CHAR_PX, 0);
+  });
+
   it('keeps the trail while an IME composition is open, then continues it', () => {
     useFakeTimers();
     const { input, typeText } = setup();
