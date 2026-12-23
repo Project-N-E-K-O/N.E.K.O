@@ -1661,6 +1661,33 @@ async def test_work_said_in_the_agency_and_ended_as_it_is_queued_is_refused_wher
     assert (filed.status, filed.started_at is not None) == (ends or "queued", begun)
 
 
+async def test_work_said_in_the_agency_that_is_queued_was_taken_also_where_the_ledger_cannot_be_read_then(hosts, tmp_path, monkeypatch):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    # No place free: it is queued.
+    monkeypatch.setattr(host.task_agents, "_max_concurrent", 0)
+    append, get = host.ledger.append_event, host.ledger.get
+    queued: list[str] = []
+
+    async def noted(commission_id: str, kind: str, payload: Any = None) -> int:
+        seq = await append(commission_id, kind, payload)
+        if kind == "queued":
+            queued.append(commission_id)
+        return seq
+
+    async def unreadable(commission_id: str) -> Any:
+        if commission_id in queued:
+            raise OSError("the disk said no")
+        return await get(commission_id)
+
+    monkeypatch.setattr(host.ledger, "append_event", noted)
+    monkeypatch.setattr(host.ledger, "get", unreadable)
+    # It has its place in the queue and is done from there: not told as failed.
+    cid = await host.commission_in_session(sid, "sort the list by weight")
+    monkeypatch.setattr(host.ledger, "get", get)
+    assert queued == [cid] and (await get(cid)).status == "queued" and cid in host.task_agents._queue
+
+
 async def test_work_said_in_the_agency_that_the_user_stops_as_it_is_set_up_was_taken(hosts, tmp_path, monkeypatch):
     llm = ScriptedLLM([[say("begun"), finish()]])
     host = _builtin(hosts, tmp_path, llm)

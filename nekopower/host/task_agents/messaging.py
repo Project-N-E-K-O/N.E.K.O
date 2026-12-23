@@ -2530,18 +2530,19 @@ class MessagingMixin:
             if queued and moved.applied:
                 self._discard_unplaced(commission.id)
             raise
-        if sent:
-            # Taken, whatever became of it since: said again, it would be done twice over.
-            return commission.id
         # (Looked at now as well: it may not have got as far as a start, or its start failed as that happened.)
         called_off = called_off or self._closed or (still_wanted is not None and not still_wanted())
+        if sent or (handed and not called_off):
+            # Taken, whatever became of it since: said again, it would be done twice over. (With nothing
+            # read first: failing, that would tell of work that waits for its turn as not taken.)
+            return commission.id
         stands = await self._ledger.get(commission.id)
         if stands is None:
             return commission.id
         if handed:
             # Queued. Still waiting there, or taken from there meanwhile, it is taken; called off as it was
             # put on record as queued, before anything took it up, it is not.
-            refused = called_off and stands.started_at is None and stands.status in ENDED_STATUSES
+            refused = stands.started_at is None and stands.status in ENDED_STATUSES
         else:
             # (One the user stopped, or whose start failed by itself, was taken: seen in the session as that.)
             refused = called_off or stands.status == "queued"
