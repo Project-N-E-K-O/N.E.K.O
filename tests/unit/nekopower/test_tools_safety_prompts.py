@@ -1852,6 +1852,8 @@ def test_a_script_handed_to_a_shell_is_looked_at_as_the_command_it_is() -> None:
         # Where a shell given no script comes first: what comes after it is a command of its own.
         "pwsh -NoProfile && bash -c 'rm -rf ~'",
         "powershell -ExecutionPolicy Bypass; bash -lc 'rm -rf ~'",
+        # Where an option's value happens to name a shell.
+        "pwsh -WorkingDirectory ./bash -Command 'Remove-Item -Recurse -Force ~'",
         # Where a word before it has a "#" in it (no comment in the line as it is split).
         "git checkout fix#12 && bash -c 'rm -rf ~'",
         "curl https://a.example/x#frag && bash -c 'rm -rf ~'",
@@ -1926,16 +1928,17 @@ def test_a_line_of_shells_with_no_script_is_gone_through_in_one_pass(monkeypatch
     from nekopower.runtime import permissions
 
     words = 5000
-    named: list[str] = []
-    name_of = permissions._program_name
+    looked_at: list[str] = []
+    unquoted = permissions._strip_outer_quotes
 
     def counted(token: str) -> str:
-        named.append(token)
+        # Each word the scan looks at goes through here.
+        looked_at.append(token)
         # (Fails at once where it would go word by word over the rest of the line, for each word.)
-        assert len(named) <= 10 * words, "the line was gone over again and again"
-        return name_of(token)
+        assert len(looked_at) <= 10 * words, "the line was gone over again and again"
+        return unquoted(token)
 
-    monkeypatch.setattr(permissions, "_program_name", counted)
+    monkeypatch.setattr(permissions, "_strip_outer_quotes", counted)
     assert is_destructive_command("printf %s " + "pwsh " * words) is None
     # Still found where options with values come first.
     assert is_destructive_command("pwsh -ExecutionPolicy Bypass -Command Remove-Item -Recurse -Force ~") is not None

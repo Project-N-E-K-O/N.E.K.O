@@ -544,7 +544,6 @@ _POSIX_SHELLS: frozenset[str] = frozenset({"sh", "bash", "zsh", "dash", "ksh", "
 _POWERSHELLS: frozenset[str] = frozenset({"pwsh", "powershell"})
 _PWSH_SCRIPT_FLAGS: frozenset[str] = frozenset({"-command", "-c"})
 _PWSH_ENCODED_FLAGS: frozenset[str] = frozenset({"-encodedcommand", "-ec", "-e"})
-_ALL_SHELLS: frozenset[str] = _POSIX_SHELLS | _POWERSHELLS
 # What a word made only of these is: an operator between commands (``&&``, ``;``, ``|``...).
 _OPERATOR_CHARS: frozenset[str] = frozenset("();<>|&")
 # How many shells inside one another a script is looked for in. Each script is shorter than the
@@ -615,12 +614,14 @@ def _wrapped_scripts(command: str) -> list[tuple[str, str]]:
                         break
                     at += 1
             elif name in _POWERSHELLS:
-                # Its options (``-ExecutionPolicy Bypass -Command ...``), up to another command: a
-                # shell started next, or ``&&``, ``;``, ``|``... The line is gone on with from there.
+                # Its options (``-ExecutionPolicy Bypass -Command ...``), up to the next command after
+                # ``&&``, ``;``, ``|``... The line is gone on with from there. (A word that names a
+                # shell is no command of its own here: an option's value, ``-WorkingDirectory ./bash``,
+                # or the script file it runs.)
                 at = index
                 while at < len(tokens):
                     word = tokens[at]
-                    if set(word) <= _OPERATOR_CHARS or _program_name(word) in _ALL_SHELLS:
+                    if set(word) <= _OPERATOR_CHARS:
                         break
                     flag = _strip_outer_quotes(word).lower()
                     if flag in _PWSH_SCRIPT_FLAGS and at + 1 < len(tokens):
