@@ -1856,6 +1856,31 @@ async def test_a_late_result_in_a_turn_stopped_at_a_limit_that_answers_with_an_e
     assert _late_then(driver.record("session/prompt")[-1]["text"], "and now")
 
 
+async def test_a_late_result_sent_with_a_turn_that_is_stopped_is_sent_again(tmp_path: Path, agent, monkeypatch) -> None:
+    """Codex answers a turn stopped before it began like any other that is stopped: it never had what it was sent."""
+    driver, spec, _call_of_it = await _with_a_late_result(tmp_path, agent, monkeypatch, 60)
+    await driver.run("s1", "hello")
+    session = driver.runtime._sessions["s1"]
+    session.stopped_upto = session.turn
+    driver.runtime._on_late_result("s1", "note_lesson", "kept", session.turn)
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", "!sleep 30")
+    for _ in range(200):
+        if len(driver.record("session/prompt")) == 2:
+            break
+        await asyncio.sleep(0.02)
+    assert _late_then(driver.record("session/prompt")[-1]["text"], "!sleep 30")
+    await driver.runtime.abort("s1")
+    assert (await driver.events.wait_ended("s1", 10, start=position))["reason"] == "aborted"
+    assert [item["tool"] for item in _noted(spec)["late"]] == ["note_lesson"]
+    await _closed(driver)
+    assert (await driver.started(spec))["resumed"] is True
+    await driver.run("s1", "go on")
+    assert _late_then(driver.record("session/prompt")[-1]["text"], "go on")
+    await driver.run("s1", "and on")
+    assert driver.record("session/prompt")[-1]["text"] == "and on"
+
+
 async def test_a_late_result_with_broken_characters_holds_up_neither_the_end_nor_what_is_said_next(tmp_path: Path, agent, monkeypatch) -> None:
     driver, spec, _call_of_it = await _with_a_late_result(tmp_path, agent, monkeypatch, 60)
     await driver.run("s1", "hello")

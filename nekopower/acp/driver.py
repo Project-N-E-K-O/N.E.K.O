@@ -202,7 +202,7 @@ def _late_result(tool: str, result: str, origin: int) -> _Own:
 
 
 def _to_send_again(late: list["_Own"]) -> list["_Own"]:
-    """Return what is owed of the late results a turn was sent that went wrong: whether the agent has them is not known.
+    """Return what is owed of the late results a turn was sent that went wrong, or was stopped: whether the agent has them is not known.
 
     One that went wrong with ``_LATE_TURNS`` turns may be what they fail over:
     the agent is told only that there was one, and is not sent it again.
@@ -2149,11 +2149,11 @@ class AcpRuntime:
                     session.owed = [*_to_send_again(late), *session.owed]
                     break
                 except AcpError as exc:
-                    # Nor is it known that it has those of a turn it answered so, also where the driver stopped it.
-                    session.owed = [*_to_send_again(late), *session.owed]
                     if not (
                         session.cut and not session.aborting and session.closing is None and process.connection.alive
                     ):
+                        # Nor is it known that it has those of a turn it answered so.
+                        session.owed = [*_to_send_again(late), *session.owed]
                         reason, error = "error", exc.detail
                         # The turn went wrong and is over: what would go on from it of itself (a
                         # result that comes late) does not; whether it is tried again is the host's.
@@ -2173,13 +2173,17 @@ class AcpRuntime:
                 # they may have to be sent again.
                 self._say_taken(session, sent)
                 self._turn_answered(session, answer, sent)
+                stop_reason = str(answer.get("stopReason") or "") if isinstance(answer, dict) else ""
+                if stop_reason == "cancelled":
+                    # Stopped, maybe before it began: some (Codex) answer that no differently, and never
+                    # had what it was sent. Its late results are sent again (twice does no harm).
+                    session.owed = [*_to_send_again(late), *session.owed]
                 if first:
                     # The agent took it, so it is in the session's record. Until
                     # then the next message carries it (again, at worst): told
                     # twice does no harm, never told loses the commission.
                     session.briefed = True
                     await self._note_turn(session)
-                stop_reason = str(answer.get("stopReason") or "") if isinstance(answer, dict) else ""
                 if session.meter is not None or late:
                     # What it took so far, and what it is owed, for a session that is taken up in another process.
                     await self._note_turn(session)
