@@ -76,6 +76,7 @@ JOURNAL_SCHEMA = "neko.character-operation.v1"
 # newer reader: v1 has no protection against replay over a later rename.
 _ROLLBACK_SCHEMA = "neko.character-operation.v2"
 _ROLLBACK_NOTE = "rollback.started"
+_INCOMPLETE_NOTE = "rollback.incomplete"
 JOURNAL_FILENAME = "journal.json"
 BACKUP_ROOT_DIRNAME = ".rollback_tmp"
 # Directories created by this module carry the tag in their name. Directories
@@ -255,6 +256,24 @@ def _flush_parents(path: Path, up_to: Path | None) -> None:
         _flush_directory(parent)
 
 
+def flush_restored_parent(target: Path) -> None:
+    """Make a published name durable, including a removal of a formerly absent path."""
+    try:
+        _flush_directory(target.parent)
+    except FileNotFoundError:
+        # A path absent before and after the operation may have no parent.
+        if os.path.lexists(target):
+            raise
+
+
+def _tombstone_for(state: dict[str, Any] | None, name: str) -> dict[str, Any] | None:
+    if isinstance(state, dict):
+        for entry in state.get("tombstones") or []:
+            if isinstance(entry, dict) and str(entry.get("character_name") or "").strip() == name:
+                return entry
+    return None
+
+
 def _raise_walk_error(error: OSError) -> None:
     raise error
 
@@ -418,6 +437,7 @@ class CharacterOperationJournal:
     """
 
     def __init__(self, config_manager, prefix: str):
+        self._config_manager = config_manager
         self._data_root = Path(getattr(config_manager, "app_docs_dir", ""))
         backup_root = self._data_root / BACKUP_ROOT_DIRNAME
         backup_root.mkdir(parents=True, exist_ok=True)
@@ -519,11 +539,6 @@ class CharacterOperationJournal:
         when the marker cannot be written, so the caller stops while nothing
         has changed yet.
         """
-        tombstone_before = None
-        if isinstance(tombstone_state, dict):
-            for entry in tombstone_state.get("tombstones") or []:
-                if isinstance(entry, dict) and str(entry.get("character_name") or "").strip() == old_name:
-                    tombstone_before = entry
         roster_entry = None
         roster_index = -1
         if isinstance(roster, dict) and old_name in roster:
@@ -543,7 +558,7 @@ class CharacterOperationJournal:
             "character_uid": str(character_uid or ""),
             "unsafe_name_rescue": bool(unsafe_name_rescue),
             "tombstone_captured": tombstone_state is not None,
-            "tombstone_before": tombstone_before,
+            "tombstone_before": _tombstone_for(tombstone_state, old_name),
             "records": self._encode_records(records),
             "recovery_attempts": 0,
             "started_at": now,
@@ -574,6 +589,14 @@ class CharacterOperationJournal:
             payload["records"] = self._encode_records(records, planned)
             _write_journal(self.path, payload)
             self._payload = payload
+
+    def record_tombstone(self, state: dict[str, Any]) -> None:
+        """Record this deletion's exact marker before it can reach the live file."""
+        with self._lock:
+            if self._payload is None or self._payload["operation"] != OPERATION_DELETE:
+                raise RuntimeError("character deletion journal was not begun")
+            self._payload["tombstone_after"] = _tombstone_for(state, self._payload["old_name"])
+            _write_journal(self.path, self._payload)
 
     def remove_memory_directory(self, target: Path) -> None:
         """Keep detached memory under this operation's cleanup on any volume."""
@@ -658,10 +681,17 @@ class CharacterOperationJournal:
                         published.append((item, target))
                 _write_journal(self.path, payload)
                 self._payload = payload
+            except Exception:
+                # Without a durable publication map a retry could replace
+                # files already returned to the application. Keep the backup
+                # for manual recovery, just as for an unwritable launch.
+                logger.error("Cannot persist rollback progress in %s, keeping backups", self.path.name)
+                _retire_incomplete_rollback(self.path)
+                return
+            try:
                 for item, target in published:
                     if item.get("backup") is None:
-                        if target.parent.is_dir():
-                            _flush_directory(target.parent)
+                        flush_restored_parent(target)
                     else:
                         os.lstat(target)
                         _flush_tree(target)
@@ -675,6 +705,21 @@ class CharacterOperationJournal:
     def settle(self) -> None:
         """The operation reached an outcome inside this process: drop marker and backups."""
         with self._lock:
+            if self._payload and self._payload.get("detached"):
+                # A cross-volume cleanup error can outlive a successful
+                # rollback. A retry must only clean scratch, never replay it.
+                settled = dict(self._payload, schema=_ROLLBACK_SCHEMA, state=STATE_SETTLED)
+                try:
+                    _write_journal(self.path, settled)
+                except Exception:
+                    logger.error("Cannot record completed rollback in %s, keeping backups", self.path.name)
+                    _retire_incomplete_rollback(self.path)
+                    return
+                try:
+                    _Recovery(self._config_manager, self.path, settled)._clean_detached_memory()
+                except Exception:
+                    logger.warning("Detached memory cleanup pending in %s", self.path.name)
+                    return
             self._payload = None
             _settle_directory(self.path)
 
@@ -780,6 +825,19 @@ class _Recovery:
             self._finish_delete(names)
             self._clean_detached_memory()
             return "completed"
+        if self.old_name not in names:
+            from utils.config_manager import get_reserved
+
+            expected = str(self.payload.get("character_id") or "").strip()
+            if expected and any(
+                str(get_reserved(card, "character_id", default="") or "").strip() == expected
+                for card in names.values()
+            ):
+                raise _Unrecoverable("character was renamed after the failed deletion")
+        if self.deferred and self.payload.get("tombstone_captured"):
+            current = _tombstone_for(self.config_manager.load_character_tombstones_state(), self.old_name)
+            if current not in (self.payload.get("tombstone_before"), self.payload.get("tombstone_after")):
+                raise _Unrecoverable("a later deletion owns the current tombstone")
         self._roll_back(None if self.old_name in names else characters)
         self._clean_detached_memory()
         return "rolled_back"
@@ -989,6 +1047,11 @@ class _Recovery:
             raise failures[0]
         if characters_to_restore is not None:
             self._restore_roster(characters_to_restore)
+        # A following cleanup or tombstone write can still fail. Once the
+        # roster is back, its later absence belongs to another operation.
+        if not self.payload.get("roster_restored"):
+            self.payload["roster_restored"] = True
+            _write_journal(self.directory, self.payload)
         for item, target, backup in records:
             if item.get("done") or backup is not None:
                 continue
@@ -996,8 +1059,7 @@ class _Recovery:
                 if not item.get("published"):
                     restore_character_path(target, None, set_aside=self._set_aside if deferred else None)
                     item["published"] = True
-                if target.parent.is_dir():
-                    _flush_directory(target.parent)
+                flush_restored_parent(target)
                 self._mark_done(item)
             except Exception as exc:  # noqa: BLE001 - collected, the first one is raised below
                 failures.append(exc)
@@ -1016,6 +1078,17 @@ class _Recovery:
         items = list(characters["猫娘"].items())
         if self.operation == OPERATION_RENAME:
             # The rename moved the entry to the end under its new name.
+            if "renamed_events" in self.payload:
+                from utils.config_manager import delete_reserved, get_reserved, set_reserved
+
+                # Undo only the history change made by this rename. Profile
+                # edits saved under the new name must follow it back.
+                previous_events = get_reserved(entry, "ai_context", "rename_events")
+                entry = characters["猫娘"][self.new_name]
+                if previous_events is None:
+                    delete_reserved(entry, "ai_context", "rename_events")
+                else:
+                    set_reserved(entry, "ai_context", "rename_events", previous_events)
             items = [(name, value) for name, value in items if name != self.new_name]
             if characters.get("当前猫娘") == self.new_name:
                 characters["当前猫娘"] = self.old_name
@@ -1184,6 +1257,16 @@ def _retire_directory(directory: Path) -> Path:
     return retired
 
 
+def _retire_incomplete_rollback(directory: Path) -> None:
+    """Stop an outdated marker from replaying over the live application."""
+    if _retire_directory(directory) == directory:
+        try:
+            (directory / _INCOMPLETE_NOTE).touch()
+            _flush_directory(directory)
+        except OSError:
+            _leave_deferred_note(directory)
+
+
 def _recover_directory(config_manager, directory: Path) -> dict[str, Any]:
     report: dict[str, Any] = {"directory": directory.name}
     journal_path = directory / JOURNAL_FILENAME
@@ -1204,7 +1287,12 @@ def _recover_directory(config_manager, directory: Path) -> dict[str, Any]:
         report["outcome"] = "unreadable"
         return report
     state = payload.get("state")
+    if (directory / _INCOMPLETE_NOTE).is_file():
+        report.update({"outcome": "abandoned", "reason": "rollback progress unknown", "path": str(directory)})
+        return report
     if state == STATE_SETTLED:
+        if payload.get("detached"):
+            _Recovery(config_manager, directory, payload)._clean_detached_memory()
         _settle_directory(directory)
         report["outcome"] = "discarded"
         return report

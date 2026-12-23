@@ -161,6 +161,7 @@ from services.character_operation_journal import (
     OPERATION_RENAME,
     STEP_ROLLING_BACK,
     CharacterOperationJournal,
+    flush_restored_parent,
     flush_tree as _flush_backup_to_disk_sync,
     migrate_renamed_card_file as _migrate_renamed_card_file_sync,
     restore_character_path,
@@ -1114,7 +1115,10 @@ def _restore_snapshot_paths(records) -> None:
             os.lstat(record["backup"])
     for record in sorted(records, key=lambda item: (item.get("backup") is None, -len(item["target"].parts))):
         restore_character_path(record["target"], record.get("backup"))
+        # Record publication before the sync. Even on a sync error the live
+        # path can receive new writes once this request returns.
         record["restored"] = True
+        flush_restored_parent(record["target"])
 
 
 def _build_character_tombstones_state(config_manager, character_name: str) -> dict:
@@ -3674,9 +3678,11 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
             await _await_thread_mutation(journal.advance, "theater_purged")
 
             if not is_cloudsave_disabled_due_to_local_state_unavailable():
+                deletion = _build_character_tombstones_state(_config_manager, name)
+                await _await_thread_mutation(journal.record_tombstone, deletion)
                 await _await_thread_mutation(
                     _config_manager.save_character_tombstones_state,
-                    _build_character_tombstones_state(_config_manager, name),
+                    deletion,
                 )
                 await _await_thread_mutation(journal.advance, "tombstone_saved")
 

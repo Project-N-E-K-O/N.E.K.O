@@ -120,7 +120,7 @@ def _journal_dirs(cm) -> list[Path]:
     root = Path(cm.app_docs_dir) / BACKUP_ROOT_DIRNAME
     if not root.is_dir():
         return []
-    return sorted(entry for entry in root.iterdir() if JOURNALED_DIR_TAG in entry.name)
+    return sorted(entry for entry in root.iterdir() if entry.is_dir() and JOURNALED_DIR_TAG in entry.name)
 
 
 def _journal(cm) -> dict:
@@ -293,8 +293,8 @@ async def test_deferred_rollback_does_not_undo_a_subsequent_rename(stage, round_
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("round_trip", [False, True])
-async def test_failed_roster_restore_checks_the_rename_that_was_saved(stage, round_trip):
+@pytest.mark.parametrize("later", ["none", "edit", "round_trip"])
+async def test_failed_roster_restore_checks_the_rename_that_was_saved(stage, later):
     cm, crud = stage.cm, stage.crud
     _add_character(cm, "Old")
     save = cm.save_characters
@@ -313,9 +313,17 @@ async def test_failed_roster_restore_checks_the_rename_that_was_saved(stage, rou
     assert "characters restore failed" in json.loads(response.body)["error"]
     assert _journal(cm)["roster_restored"] is False
     assert "New" in _roster_on_disk(cm)["猫娘"]
-    if not round_trip:
+    if later != "round_trip":
+        if later == "edit":
+            with patch.object(crud, "_refresh_catgirl_context_after_profile_change", AsyncMock(
+                return_value={"session_restarted": False},
+            )):
+                await crud.update_catgirl("New", _DummyRequest({"昵称": "edited"}))
+            assert _roster_on_disk(cm)["猫娘"]["New"]["昵称"] == "edited"
         assert recover_pending_character_operations(cm)[0]["outcome"] == "rolled_back"
-        assert "Old" in _roster_on_disk(cm)["猫娘"]
+        restored = _roster_on_disk(cm)["猫娘"]["Old"]
+        assert restored["昵称"] == ("edited" if later == "edit" else "Old")
+        assert "rename_events" not in restored["_reserved"].get("ai_context", {})
         assert _facts(cm, "Old") == {"note": "history"}
         return
 
@@ -328,6 +336,59 @@ async def test_failed_roster_restore_checks_the_rename_that_was_saved(stage, rou
     assert _facts(cm, "New") == {"note": "newer"}
     assert (cm.card_faces_dir / "New.png").read_bytes() == b"newer"
     assert _journal_dirs(cm)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("directory_busy", [False, True])
+def test_first_defer_write_failure_keeps_live_memory_and_backup(tmp_path, directory_busy):
+    cm, journal, root = _interrupted_rename(tmp_path)
+    journal.advance("rolling_back")
+    old = root / "memory" / "Old"
+    backup = journal.path / "00" / "Old"
+    shutil.copytree(backup, old)
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(journal_module, "_write_journal", side_effect=OSError("no space")))
+        if directory_busy:
+            stack.enter_context(patch.object(journal_module, "_retire_directory", return_value=journal.path))
+        journal.defer_rollback([{"target": old, "backup": backup, "restored": True}], roster_restored=True)
+    (old / "facts.json").write_bytes(b"newer")
+    recover_pending_character_operations(cm)
+    assert (old / "facts.json").read_bytes() == b"newer"
+    assert list((root / BACKUP_ROOT_DIRNAME).glob("*/00/Old/facts.json"))
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_live_rollback_sync_failure_defers_without_replacing_published_card(stage):
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Old")
+    card = cm.card_faces_dir / "Old.png"
+    flush = journal_module._flush_directory
+    published = []
+    rename = os.rename
+
+    def move(src, dst):
+        rename(src, dst)
+        if Path(dst) == card and Path(src).name == "new":
+            published.append(True)
+
+    def fail_after_publish(path):
+        if published and Path(path) == card.parent:
+            raise OSError("card parent sync failed")
+        flush(path)
+
+    with (
+        patch.object(crud, "notify_memory_server_reload", AsyncMock(return_value=False)),
+        patch.object(os, "rename", move),
+        patch.object(journal_module, "_flush_directory", fail_after_publish),
+    ):
+        response = await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
+    assert published
+    assert "card parent sync failed" in json.loads(response.body)["error"]
+    assert _journal(cm)["deferred"]
+    card.write_bytes(b"later card")
+    assert recover_pending_character_operations(cm)[0]["outcome"] == "rolled_back"
+    assert card.read_bytes() == b"later card"
 
 
 @pytest.mark.unit
@@ -373,8 +434,8 @@ def test_deferred_marker_survives_failed_flush_and_missing_fallback_note(tmp_pat
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cross_volume", [False, True])
-async def test_interrupted_delete_cleans_detached_memory_with_journal(stage, monkeypatch, cross_volume):
+@pytest.mark.parametrize("cross_volume, killed", [(False, True), (True, True), (True, False)])
+async def test_interrupted_delete_cleans_detached_memory_with_journal(stage, monkeypatch, cross_volume, killed):
     cm, crud = stage.cm, stage.crud
     _add_character(cm, "Keep")
     _add_character(cm, "Gone")
@@ -391,16 +452,29 @@ async def test_interrupted_delete_cleans_detached_memory_with_journal(stage, mon
     def stop_after_detach(path, *args, **kwargs):
         if (Path(path) / "old" / "facts.json").exists():
             detached.append(Path(path))
+            if not killed:
+                raise PermissionError("busy scratch")
             raise _ProcessKilled
         return remove(path, *args, **kwargs)
 
-    with monkeypatch.context() as scoped, pytest.raises(_ProcessKilled):
+    with monkeypatch.context() as scoped:
         scoped.setattr(os, "rename", move)
         scoped.setattr(shutil, "rmtree", stop_after_detach)
-        await crud.delete_catgirl("Gone")
-    assert not source.exists()
+        if killed:
+            with pytest.raises(_ProcessKilled):
+                await crud.delete_catgirl("Gone")
+            assert not source.exists()
+        else:
+            response = await crud.delete_catgirl("Gone")
+            assert "busy scratch" in json.loads(response.body)["error"]
+            assert _facts(cm, "Gone") == {"note": "history"}
+            (source / "later").write_bytes(b"newer")
     assert detached[0].exists()
-    assert recover_pending_character_operations(cm)[0]["outcome"] == "rolled_back"
+    reports = recover_pending_character_operations(cm)
+    if killed:
+        assert reports[0]["outcome"] == "rolled_back"
+    else:
+        assert (source / "later").read_bytes() == b"newer"
     assert _facts(cm, "Gone") == {"note": "history"}
     assert not detached[0].exists()
     assert not list(source.parent.glob(".neko_remove_*"))
@@ -752,6 +826,48 @@ async def test_rollback_after_marker_write_failure_recovers_when_both_directorie
 
 
 # -- delete ---------------------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("later", ["rename", "delete", "delete_after_retry"])
+async def test_failed_delete_does_not_recreate_character_after_a_later_operation(stage, later):
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Keep")
+    _add_character(cm, "Old")
+    save = cm.save_characters
+
+    def reject_roster(data, **kwargs):
+        if later != "delete_after_retry" or kwargs.get("bypass_write_fence"):
+            raise OSError("roster busy")
+        return save(data, **kwargs)
+
+    with (
+        patch.object(cm, "save_characters", reject_roster),
+        patch.object(crud, "notify_memory_server_reload", AsyncMock(return_value=False)),
+    ):
+        response = await crud.delete_catgirl("Old")
+    assert "characters restore failed" in json.loads(response.body)["error"]
+    assert _journal(cm)["roster_restored"] is False
+    if later == "delete_after_retry":
+        assert "Old" not in _roster_on_disk(cm)["猫娘"]
+        with patch.object(journal_module._Recovery, "_restore_tombstone", side_effect=OSError("busy")):
+            assert recover_pending_character_operations(cm)[0]["outcome"] == "failed"
+    assert "Old" in _roster_on_disk(cm)["猫娘"]
+    if later == "rename":
+        assert (await crud.rename_catgirl("Old", _DummyRequest({"new_name": "Third"})))["success"]
+    else:
+        assert (await crud.delete_catgirl("Old"))["success"]
+        assert "Old" in _tombstoned(cm)
+    roster = _roster_on_disk(cm)
+    tombstones = cm.load_character_tombstones_state()
+    assert recover_pending_character_operations(cm)[0]["outcome"] == "abandoned"
+    assert _roster_on_disk(cm) == roster
+    assert cm.load_character_tombstones_state() == tombstones
+    assert not (Path(cm.memory_dir) / "Old").exists()
+    assert not (cm.card_faces_dir / "Old.png").exists()
+    if later == "rename":
+        assert _facts(cm, "Third") == {"note": "history"}
 
 
 @pytest.mark.unit
