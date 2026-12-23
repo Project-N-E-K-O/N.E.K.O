@@ -2502,13 +2502,13 @@ class MessagingMixin:
         """``commission_in_session``, as the task it is done in."""
         async with self.families.placing:
             commission = await self._file_in_session(session_id, text, still_wanted)
-        # What its start came to, where it got as far as one: whether it was called off (not wanted
-        # any more, or the host shutting down) before a task agent was given the work.
-        called_off: bool | None = None
+        # What its start came to, where it got as far as one: whether a task agent was given the work,
+        # and if not, whether it was called off before that (not wanted any more, or the host shutting down).
+        sent = called_off = False
 
-        async def on_launch_result(_sent: bool, retryable: bool) -> None:
-            nonlocal called_off
-            called_off = retryable
+        async def on_launch_result(prompt_sent: bool, retryable: bool) -> None:
+            nonlocal sent, called_off
+            sent, called_off = prompt_sent, retryable
 
         try:
             # Asked again when it is started, from the queue as well: what is no longer wanted by then
@@ -2530,17 +2530,26 @@ class MessagingMixin:
             if queued and moved.applied:
                 self._discard_unplaced(commission.id)
             raise
-        if not handed:
-            if called_off is None:
-                # It did not get as far as a start.
-                called_off = self._closed or (still_wanted is not None and not still_wanted())
-            stands = await self._ledger.get(commission.id)
-            if stands is not None and (called_off or stands.status == "queued"):
-                # No task agent was given it: not left on record as taken. (Most are down as stopped, or as
-                # failed for the shutdown, already. One that was given its work, or whose start failed by
-                # itself, was taken: said again, it would be done twice over, or fail twice.)
-                await self._ledger.transition(commission.id, "cancelled", reason=_NOT_HANDED_OVER, only_from=("queued",))
-                raise ValueError("not_taking_work")
+        if sent:
+            # Taken, whatever became of it since: said again, it would be done twice over.
+            return commission.id
+        # (Looked at now as well: it may not have got as far as a start, or its start failed as that happened.)
+        called_off = called_off or self._closed or (still_wanted is not None and not still_wanted())
+        stands = await self._ledger.get(commission.id)
+        if stands is None:
+            return commission.id
+        if handed:
+            # Queued. Still waiting there, or taken from there meanwhile, it is taken; called off as it was
+            # put on record as queued, before anything took it up, it is not.
+            refused = called_off and stands.started_at is None and stands.status in ENDED_STATUSES
+        else:
+            # (One the user stopped, or whose start failed by itself, was taken: seen in the session as that.)
+            refused = called_off or stands.status == "queued"
+        if refused:
+            # No task agent was given it: not left on record as taken. (Most are down as stopped, or as
+            # failed for the shutdown, already.)
+            await self._ledger.transition(commission.id, "cancelled", reason=_NOT_HANDED_OVER, only_from=("queued",))
+            raise ValueError("not_taking_work")
         return commission.id
 
     async def _file_in_session(self, session_id: str, text: str, still_wanted: Callable[[], bool] | None) -> Commission:

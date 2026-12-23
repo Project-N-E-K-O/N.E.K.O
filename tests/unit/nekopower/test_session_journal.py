@@ -1420,9 +1420,9 @@ async def test_work_said_in_the_agency_that_the_host_shuts_down_on_as_it_is_hand
     assert any(event.payload.get("reason") == _SHUT_DOWN_REASON for event in await host.ledger.events(filed.id) if event.type == "status")
 
 
-# Its work was sent and the start failed after that, or the start failed by itself.
+# Its work was sent and the start failed after that as the host shuts down, or the start failed by itself.
 @pytest.mark.parametrize("sent", [True, False])
-async def test_work_said_in_the_agency_that_was_begun_and_failed_as_the_host_shuts_down_was_taken(hosts, tmp_path, monkeypatch, sent):
+async def test_work_said_in_the_agency_that_was_begun_and_failed_was_taken(hosts, tmp_path, monkeypatch, sent):
     host = _builtin(hosts, tmp_path, ScriptedLLM([]))
     sid = (await host.open_session("Lan", "Moving"))["session_id"]
     manager = host.task_agents
@@ -1431,7 +1431,7 @@ async def test_work_said_in_the_agency_that_was_begun_and_failed_as_the_host_shu
         await host.ledger.transition(commission.id, "working", reason="taken up")
         await host.ledger.transition(commission.id, "failed", reason="its start failed")
         await on_launch_result(sent, False)
-        manager._closed = True
+        manager._closed = sent
         return False
 
     monkeypatch.setattr(manager, "submit", begun_and_failed)
@@ -1578,9 +1578,12 @@ async def test_work_said_in_the_agency_is_put_down_as_stopped_where_nekopower_is
 
 
 
-# Down as working by then, and its work not yet sent.
+# Down as working by then, and its work not yet sent; or its start fails just then.
+@pytest.mark.parametrize("failing", [False, True])
 @pytest.mark.parametrize("shutting_down", [False, True])
-async def test_work_said_in_the_agency_and_called_off_before_its_work_is_sent_is_refused(hosts, tmp_path, monkeypatch, shutting_down):
+async def test_work_said_in_the_agency_and_called_off_before_its_work_is_sent_is_refused(
+    hosts, tmp_path, monkeypatch, shutting_down, failing
+):
     llm = ScriptedLLM([[say("begun"), finish()]])
     host = _builtin(hosts, tmp_path, llm)
     sid = (await host.open_session("Lan", "Moving"))["session_id"]
@@ -1593,6 +1596,8 @@ async def test_work_said_in_the_agency_and_called_off_before_its_work_is_sent_is
             manager._closed = True
         else:
             host._enabled_switch = lambda: False
+        if failing:
+            raise RuntimeError("the disk said no")
         return await pay(session)
 
     monkeypatch.setattr(manager, "_pay_first_request", called_off_meanwhile)
@@ -1606,7 +1611,54 @@ async def test_work_said_in_the_agency_and_called_off_before_its_work_is_sent_is
     assert llm.requests == []
     if not shutting_down:
         [filed] = await host.ledger.select(session_id=sid)
-        assert filed.status == "cancelled" and filed.started_at is not None
+        assert filed.status == ("failed" if failing else "cancelled") and filed.started_at is not None
+
+
+# As it is put on record as queued: switched off and stopped with everything, or the host shut down
+# on it; the user stopped it; switched off, and nothing has stopped it yet; or taken up from the
+# queue before it was switched off, so that its work may have been sent.
+@pytest.mark.parametrize(
+    ("off", "closed", "begun", "ends", "refused"),
+    [
+        (True, False, False, "cancelled", "switched_off"), (False, True, False, "failed", "not_taking_work"),
+        (False, False, False, "cancelled", None), (True, False, False, None, None),
+        (True, False, True, "cancelled", None),
+    ],
+)
+async def test_work_said_in_the_agency_and_ended_as_it_is_queued_is_refused_where_it_was_called_off(
+    hosts, tmp_path, monkeypatch, off, closed, begun, ends, refused
+):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    manager = host.task_agents
+    # No place free: it is queued.
+    monkeypatch.setattr(manager, "_max_concurrent", 0)
+    append = host.ledger.append_event
+
+    async def ended_meanwhile(commission_id: str, kind: str, payload: Any = None) -> int:
+        seq = await append(commission_id, kind, payload)
+        if kind == "queued":
+            if begun:
+                await host.ledger.transition(commission_id, "working", reason="taken up")
+            if off:
+                host._enabled_switch = lambda: False
+            manager._closed = closed
+            if ends is not None:
+                await host.ledger.transition(commission_id, ends, reason="over")
+        return seq
+
+    monkeypatch.setattr(host.ledger, "append_event", ended_meanwhile)
+    try:
+        if refused is not None:
+            with pytest.raises(ValueError, match=refused):
+                await host.commission_in_session(sid, "sort the list by weight")
+        else:
+            assert await host.commission_in_session(sid, "sort the list by weight")
+    finally:
+        # (Shut down for real as the test ends.)
+        manager._closed = False
+    [filed] = await host.ledger.select(session_id=sid)
+    assert (filed.status, filed.started_at is not None) == (ends or "queued", begun)
 
 
 async def test_work_said_in_the_agency_that_the_user_stops_as_it_is_set_up_was_taken(hosts, tmp_path, monkeypatch):
