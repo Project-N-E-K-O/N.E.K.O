@@ -1037,8 +1037,14 @@ class NekoPowerHost:
         return self._journal
 
     async def journal_hub(self) -> Any:
-        """What pushes the changes of the journals to the pages that are open (``journal.stream.Hub``), started."""
+        """What pushes the changes of the journals to the pages that are open (``journal.stream.Hub``), started.
+
+        Raises ``HostShuttingDown`` once the host is being shut down: none is
+        started that nothing would close.
+        """
         async with self._journal_hub_lock:
+            if self._shut_down:
+                raise HostShuttingDown("the host is shutting down: no journal is pushed")
             if self._journal_hub is None:
                 from nekopower.host.journal import listing
                 from nekopower.host.journal.stream import Hub
@@ -1057,10 +1063,12 @@ class NekoPowerHost:
         return commission.question()
 
     async def _close_journal_hub(self) -> None:
-        hub, self._journal_hub = self._journal_hub, None
-        self.task_agents.journal_hub = None
-        if hub is not None:
-            await hub.close()
+        # Under the lock it is started under: one being started as the host shuts down is closed once it is.
+        async with self._journal_hub_lock:
+            hub, self._journal_hub = self._journal_hub, None
+            self.task_agents.journal_hub = None
+            if hub is not None:
+                await hub.close()
 
     def _agency_takes_work(self) -> bool:
         """Whether work said in the agency is taken: not shut down, and NekoPower and its task agents switched on."""

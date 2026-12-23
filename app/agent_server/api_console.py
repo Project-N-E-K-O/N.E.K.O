@@ -1247,7 +1247,12 @@ def build_console_router(
         if resume is not None and not 0 <= resume <= _ROW_MAX:
             raise _refuse(400, "bad_number", field="after")
         host = await get_host()
-        hub = await host.journal_hub()
+        try:
+            hub = await host.journal_hub()
+        except RuntimeError as exc:
+            if type(exc).__name__ == "HostShuttingDown":
+                raise _refuse(503, "agent_unreachable") from None
+            raise
         listener = await hub.connect(session, resume)
 
         async def told() -> Any:

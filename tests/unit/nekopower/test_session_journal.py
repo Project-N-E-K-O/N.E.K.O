@@ -991,6 +991,37 @@ async def test_the_agency_hands_no_work_to_a_messengers_conversation(hosts, tmp_
     assert await host.ledger.select(session_id=messenger.id) == []
 
 
+async def test_a_hub_started_as_the_host_shuts_down_is_closed_and_none_is_started_after(hosts, tmp_path, monkeypatch):
+    from nekopower.host.journal import stream
+    from nekopower.host.service import HostShuttingDown
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    starting, go_on = asyncio.Event(), asyncio.Event()
+    start = stream.Hub.start
+    started: list[Any] = []
+
+    async def slow(self: Any) -> None:
+        started.append(self)
+        starting.set()
+        await go_on.wait()
+        await start(self)
+
+    monkeypatch.setattr(stream.Hub, "start", slow)
+    opening = asyncio.ensure_future(host.journal_hub())
+    await starting.wait()
+    # Shut down while it is being started: closed once it is, not left behind.
+    closing = asyncio.ensure_future(host._close_journal_hub())
+    await asyncio.sleep(0.05)
+    go_on.set()
+    await opening
+    await closing
+    (hub,) = started
+    assert host._journal_hub is None and hub._task is None and hub._unsubscribe is None
+    host._shut_down = True
+    with pytest.raises(HostShuttingDown):
+        await host.journal_hub()
+
+
 async def test_the_list_of_those_put_away_goes_on_past_a_page_of_messengers(hosts, tmp_path, monkeypatch):
     from config import nekopower_settings
     from nekopower.host.ledger import SESSION_KIND_DIALOGUE
