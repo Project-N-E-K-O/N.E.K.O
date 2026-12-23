@@ -113,6 +113,8 @@ class RuntimeEventsMixin:
                         "text": shown,
                         "offset": before + whole - units(shown),
                         "kept": kept,
+                        # How much came before it: a piece whose row could not be written is missed by this.
+                        "_after": before,
                     },
                 )
             )

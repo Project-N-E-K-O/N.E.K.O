@@ -659,7 +659,8 @@ class _Builder:
         text = str(payload.get("text") or "")
         shown = tail(self.output.get(call["call_id"], "") + text, PREVIEW_UNITS)
         self.output[call["call_id"]] = shown
-        if payload.get("kept") is False:
+        if payload.get("kept") is False or payload.get("_after", call["result_size"]) != call["result_size"]:
+            # A piece is not in the whole: this one, or one before it of which there is no row.
             self.broken.add(call["call_id"])
         start = payload.get("offset")
         size = (start if isinstance(start, int) and start >= 0 else 0) + units(text)

@@ -546,7 +546,7 @@ async def test_a_long_text_of_wide_characters_is_kept_whole_where_its_preview_is
 async def test_what_a_row_keeps_for_the_journal_alone_is_left_out_for_other_readers(hosts, tmp_path):
     host = _builtin(hosts, tmp_path, ScriptedLLM([]))
     cid = (await host.ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="dispatch"))[0].id
-    own = {"_tail": "the end", "_full": {"result": 9000}, "_subject": "a", "_detail": "b", "_steps": []}
+    own = {"_tail": "the end", "_full": {"result": 9000}, "_subject": "a", "_detail": "b", "_steps": [], "_after": 5}
     before = {"tool_call_id": "a", "tool_name": "bash", "is_error": False, "text": "the beginning"}
     await host.ledger.append_event(cid, "tool_end", {**before, **own})
     [event] = [event for event in await host.ledger.events(cid) if event.type == "tool_end"]
@@ -1455,6 +1455,53 @@ async def test_output_a_piece_of_which_is_not_kept_is_not_read_without_it(hosts,
                 assert piece == "two " and failed
             read.append(await manager.journal_texts.read(directory, cid, seq, "output", 0))
         assert read[0]["text"] == "one " and read[1:] == [None, None], call_id
+
+
+@pytest.mark.parametrize("failing", [None, 0, 1])
+async def test_output_a_piece_of_which_could_not_be_put_on_record_is_not_said_to_be_whole(hosts, tmp_path, monkeypatch, failing):
+    from types import SimpleNamespace
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    cid = (await host.ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="dispatch", session_id=sid))[0].id
+    manager = host.task_agents
+    await host.ledger.append_event(cid, "turn_start", {})
+    seq = await host.ledger.append_event(cid, "tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {"command": "ls"}})
+    session = SimpleNamespace(
+        commission_id=cid, session_id=sid, text=[], text_size=0, updates={}, update_names={}, reply_id=None,
+        output_sizes={}, output_pending={}, call_seqs={"a": seq},
+    )
+    append_events = host.ledger.append_events
+    at = {"piece": 0}
+
+    async def appending(*args: Any) -> Any:
+        if at["piece"] == failing:
+            raise OSError("the ledger is busy")
+        return await append_events(*args)
+
+    monkeypatch.setattr(host.ledger, "append_events", appending)
+    for at["piece"] in range(3):
+        session.updates["a"] = [str(at["piece"]) * 4000]
+        try:
+            await manager._flush(session)
+        except OSError:
+            assert at["piece"] == failing
+
+    async def tool() -> dict[str, Any]:
+        entries = (await host.journal.page(sid, before=None, limit=50))["entries"]
+        return next(entry for entry in entries if entry["type"] == "tool")
+
+    directory = await manager._journal_dir(session)
+    whole = await manager.journal_texts.read(directory, cid, seq, "output", 0)
+    if failing is None:
+        assert whole["size"] == (await tool())["result_full"]["size"] == 12000
+    else:
+        # What is said to be there is: not so of what misses a piece. How far it has come is said all the same.
+        assert whole is None and (await tool())["result_full"] is None and (await tool())["result_size"] == 12000
+    # Also once its turn is over with no end of the call.
+    await host.ledger.append_event(cid, "ended", {"reason": "aborted"})
+    ended = await tool()
+    assert ended["state"] == "interrupted" and (ended["result_full"] is None) == (failing is not None)
 
 
 async def test_work_said_in_the_agency_that_waits_for_a_place_is_not_begun_once_nekopower_is_switched_off(hosts, tmp_path, monkeypatch):
