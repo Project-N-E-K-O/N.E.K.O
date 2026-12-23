@@ -230,8 +230,6 @@ def _ends_seen(manager: Any, monkeypatch: Any, *, without_inputs: bool = False) 
 
 
 def _prompts(home: Path) -> list[str]:
-    import json
-
     record = home / "fake-record.jsonl"
     if not record.exists():
         return []
@@ -470,8 +468,6 @@ async def test_a_commission_whose_agent_took_in_what_came_from_outside_is_known_
 
     Told as Claude Code tells a call: with nothing at first, then with what it is given, then its end.
     """
-    import json
-
     def update(**said: Any) -> str:
         return "update " + json.dumps({"toolCallId": "c1", **said})
 
@@ -508,8 +504,6 @@ async def test_the_user_is_shown_what_a_services_tool_is_given_and_is_asked_what
     hosts, tmp_path, monkeypatch, call: dict[str, Any], seen: str,
 ) -> None:
     """None of them is a command: allowing those lets none of these by."""
-    import json
-
     from nekopower.host.reports import render_question
 
     _fake_kind(tmp_path, monkeypatch, FAKE_ACP_STEPS=json.dumps(["call " + json.dumps(call)]))
@@ -528,8 +522,6 @@ async def test_the_user_is_shown_what_a_services_tool_is_given_and_is_asked_what
 
 async def _refused_again_and_again(hosts: list[Any], tmp_path: Path, monkeypatch: Any) -> tuple[Any, Path]:
     """A host whose settings refuse commands, and an agent that asks for one whatever it is told, ending its turn there."""
-    import json
-
     call = "call " + json.dumps({"kind": "execute", "title": "npm test", "rawInput": {"command": "npm test"}})
     home = _fake_kind(tmp_path, monkeypatch, FAKE_ACP_REFUSED_ENDS="1", FAKE_ACP_STEPS=json.dumps([call]))
     host = _host(hosts, tmp_path, ScriptedLLM([]))
@@ -723,8 +715,6 @@ async def test_a_commission_is_not_stopped_over_refusals_as_the_user_says_how_to
 
 
 def test_the_word_that_it_stopped_over_refusals_is_written_in_every_language() -> None:
-    import json
-
     root = Path(__file__).resolve().parents[3]
     assert set(brain_texts.REFUSED_STOPPED_TEXT) == set(brain_texts.WORK_LIMIT_STOPPED_TEXT)
     for lang, text in brain_texts.REFUSED_STOPPED_TEXT.items():
