@@ -9542,7 +9542,7 @@
                 "chatFontDefault": "預設",
                 "chatFontHandwritten": "手寫",
                 "typingEffect": "打字特效",
-                "typingEffectHint": "打字時，輸入框裡跟著亮起一點光",
+                "typingEffectHint": "打字時，輸入框會跟著冒出小特效",
                 "typingEffectStyle": "特效樣式",
                 "typingEffectGlowLine": "字光",
                 "typingEffectStarburst": "星芒",

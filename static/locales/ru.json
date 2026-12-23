@@ -9542,7 +9542,7 @@
                 "chatFontDefault": "Обычный",
                 "chatFontHandwritten": "Рукописный",
                 "typingEffect": "Эффект печати",
-                "typingEffectHint": "Пока вы печатаете, в поле ввода загорается огонёк",
+                "typingEffectHint": "Пока вы печатаете, в поле ввода появляются небольшие эффекты",
                 "typingEffectStyle": "Стиль эффекта",
                 "typingEffectGlowLine": "Световая линия",
                 "typingEffectStarburst": "Звёздная вспышка",

@@ -9542,7 +9542,7 @@
                 "chatFontDefault": "デフォルト",
                 "chatFontHandwritten": "手書き",
                 "typingEffect": "タイピングエフェクト",
-                "typingEffectHint": "入力に合わせて、入力欄に小さな光がともります",
+                "typingEffectHint": "入力に合わせて、入力欄に小さなエフェクトが出ます",
                 "typingEffectStyle": "エフェクトの種類",
                 "typingEffectGlowLine": "光のライン",
                 "typingEffectStarburst": "星のきらめき",

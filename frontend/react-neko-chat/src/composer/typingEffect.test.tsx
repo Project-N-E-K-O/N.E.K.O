@@ -33,6 +33,7 @@ import {
   createStarburstEffect,
   endsSentence,
   findSentenceStart,
+  hasLineAbove,
   isSentenceEndInsert,
   isWordEndInsert,
   notifyTypingEffectSend,
@@ -797,21 +798,23 @@ describe('combo', () => {
     const animate = vi.fn();
     Object.defineProperty(input, 'animate', { configurable: true, value: animate });
     typeText('abcd');
+    const shakes = animate.mock.calls.length;
     fire(input, new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
-    // 打了一长串拼音：每下都震一下，但连击数不动。
+    // 打了一长串拼音：不震，连击数也不动。
     for (let i = 1; i <= 8; i += 1) {
       vi.advanceTimersByTime(COMBO_TIMEOUT_MS / 2);
-      const shakes = animate.mock.calls.length;
       fire(input, new CompositionEvent('compositionupdate', { bubbles: true, data: 'nihaoshi'.slice(0, i) }));
-      expect(animate.mock.calls.length).toBe(shakes + 1);
       expect(shown()).toBe('4');
     }
     // 拼音打了 COMBO_TIMEOUT_MS 的好几倍，连击还没断。
     expect(document.querySelector(`.${TYPING_EFFECT_ITEM_CLASS}--broken`)).toBeNull();
+    expect(animate.mock.calls.length).toBe(shakes);
     input.value += '你好';
     input.selectionStart = input.selectionEnd = input.value.length;
     fire(input, new CompositionEvent('compositionend', { bubbles: true, data: '你好' }));
     expect(shown()).toBe('6');
+    // 上屏那一下才震。
+    expect(animate.mock.calls.length).toBe(shakes + 1);
   });
 
   it('pinyin alone does not start a combo', () => {
@@ -1216,6 +1219,136 @@ describe('music notes', () => {
     expect(document.querySelectorAll(`.${TYPING_EFFECT_ITEM_CLASS}`).length).toBe(TYPING_EFFECT_MAX_ITEMS);
     effect.dispose();
     hidden.remove();
+  });
+});
+
+describe('keeping clear of the text', () => {
+  const LINE_PX = 20;
+
+  // 有几个换行，光标就在第几行。
+  beforeEach(() => {
+    Object.defineProperty(HTMLSpanElement.prototype, 'offsetTop', {
+      configurable: true,
+      get(this: HTMLSpanElement) {
+        return ((this.previousSibling?.textContent ?? '').split('\n').length - 1) * LINE_PX;
+      },
+    });
+  });
+
+  afterEach(() => {
+    delete (HTMLSpanElement.prototype as unknown as Record<string, unknown>).offsetTop;
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const type = (style: string, before: string, text: string, after = '') => {
+    const utils = setupStyle(style);
+    utils.input.style.lineHeight = `${LINE_PX}px`;
+    utils.input.value = before + text + after;
+    utils.input.selectionStart = utils.input.selectionEnd = (before + text).length;
+    typeInto(utils.input, 'insertText', text);
+    return utils;
+  };
+  const last = (variant: string) => items(variant)[items(variant).length - 1];
+
+  it('knows whether a line of text shows above the caret', () => {
+    const { input } = setupStyle('notes');
+    input.style.paddingTop = '12px';
+    const caret = { x: 0, lineHeight: LINE_PX };
+    expect(hasLineAbove(input, { ...caret, top: 32 })).toBe(false);
+    expect(hasLineAbove(input, { ...caret, top: 52 })).toBe(true);
+    // 滚动后上一行已经滚出去了：上面没有看得见的字。
+    input.scrollTop = 32;
+    expect(hasLineAbove(input, { ...caret, top: 20 })).toBe(false);
+  });
+
+  it('puts the word star under the gap after the word, on the glow line', () => {
+    type('glow-line', 'ab', ' ');
+    // 空格从 16px 到 24px，正中 20px；输入框左边在 10px。
+    expect(px(last('tip'), '--fx-x')).toBe(30);
+    expect(px(last('tip'), '--fx-y')).toBe(20 + LINE_PX + 1);
+  });
+
+  it('floats notes from above the first line, whichever line is being typed', () => {
+    const { unmount } = type('notes', '', 'a');
+    const first = px(last('note'), '--fx-y');
+    unmount();
+    document.querySelectorAll(`.${TYPING_EFFECT_LAYER_CLASS}`).forEach((node) => node.remove());
+    type('notes', 'ab\n', 'c');
+    expect(px(last('note'), '--fx-y')).toBe(first);
+  });
+
+  it('bursts beside the caret and smaller when a line of text is above', () => {
+    const { unmount } = type('starburst', '', '。');
+    expect(prop(last('burst'), '--fx-k')).toBe('1');
+    unmount();
+    document.querySelectorAll(`.${TYPING_EFFECT_LAYER_CLASS}`).forEach((node) => node.remove());
+    type('starburst', 'ab\n', '。');
+    expect(Number(prop(last('burst'), '--fx-k'))).toBeLessThan(1);
+    expect(px(last('burst'), '--fx-y')).toBe(20 + LINE_PX + LINE_PX / 2);
+  });
+
+  it('shoots the crit lines away from the text just typed', () => {
+    setSetting(TYPING_EFFECT_STYLE_SETTING, 'combo');
+    const { input, ime } = setupStyle('combo');
+    ime('今天天气真好');
+    const caretX = 10 + input.value.length * CHAR_PX;
+    expect(px(last('crit'), '--fx-x')).toBeGreaterThanOrEqual(caretX);
+    items('chip').forEach((chip) => expect(px(chip, '--fx-dx')).toBeGreaterThan(0));
+    expect(stylesCss).toMatch(/neko-typing-fx--crit\s*\{[^}]*clip-path/);
+  });
+
+  it.each([['glow-line', 'trail', 'tip'], ['starburst', 'charge', 'burst']])(
+    'clears the %s effect as soon as the message is sent',
+    (style, held, transient) => {
+      useFakeTimers();
+      const { input, typeChar } = setupStyle(style);
+      typeChar('。');
+      vi.advanceTimersByTime(GLOW_TIP_MIN_GAP_MS);
+      typeChar('a');
+      const updatePlaybackRate = vi.fn();
+      last(transient).getAnimations = () => [{ updatePlaybackRate } as unknown as Animation];
+      expect(last(held).classList.contains(TYPING_EFFECT_LEAVING_CLASS)).toBe(false);
+      input.value = '';
+      notifyTypingEffectSend(input.closest('section'));
+      flushFrames();
+      expect(last(held).classList.contains(TYPING_EFFECT_LEAVING_CLASS)).toBe(true);
+      expect(updatePlaybackRate).toHaveBeenCalledOnce();
+      expect(updatePlaybackRate.mock.calls[0][0]).toBeGreaterThan(1);
+    },
+  );
+
+  it('moves the combo count along when the input grows, and stops watching afterwards', () => {
+    useFakeTimers();
+    let resized = () => {};
+    const disconnect = vi.fn();
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resized = callback; }
+      observe() {}
+      disconnect() { disconnect(); }
+    });
+    const { input, typeChar } = setupStyle('combo');
+    for (const ch of 'abcd') typeChar(ch);
+    const before = px(last('combo'), '--fx-y');
+    const rect = input.getBoundingClientRect();
+    input.getBoundingClientRect = () => ({ ...rect, top: rect.top - 15, height: rect.height + 15 });
+    resized();
+    expect(px(last('combo'), '--fx-y')).toBe(before - 15);
+    expect(disconnect).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(COMBO_TIMEOUT_MS + 10);
+    expect(disconnect).toHaveBeenCalled();
+  });
+
+  it('sways consecutive notes to opposite sides', () => {
+    useFakeTimers();
+    const { typeChar } = setupStyle('notes');
+    for (const ch of 'abcd') {
+      typeChar(ch);
+      vi.advanceTimersByTime(NOTES_MIN_GAP_MS);
+    }
+    const sides = items('note').map((note) => Math.sign(px(note, '--fx-dx')));
+    expect(sides).toHaveLength(4);
+    sides.slice(1).forEach((value, index) => expect(value).toBe(-sides[index]));
   });
 });
 

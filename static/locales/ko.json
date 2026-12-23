@@ -9542,7 +9542,7 @@
                 "chatFontDefault": "기본",
                 "chatFontHandwritten": "손글씨",
                 "typingEffect": "타이핑 효과",
-                "typingEffectHint": "입력할 때 입력창에 작은 빛이 따라 켜져요",
+                "typingEffectHint": "입력할 때 입력창에 작은 효과가 나타나요",
                 "typingEffectStyle": "효과 스타일",
                 "typingEffectGlowLine": "빛줄기",
                 "typingEffectStarburst": "별빛",

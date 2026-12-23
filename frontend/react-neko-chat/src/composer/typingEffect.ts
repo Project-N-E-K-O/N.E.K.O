@@ -31,10 +31,12 @@ export const TYPING_EFFECT_ITEM_CLASS = 'neko-typing-fx';
 
 // 同一时刻最多存活的特效元素数：连按或长粘贴时不再继续叠加。
 export const TYPING_EFFECT_MAX_ITEMS = 40;
-// 动画结束后移除；动画被禁用（不触发 animationend）时用这个兜底。要比最长的动画（字光的词尾星约 1.5s）长。
+// 动画结束后移除；动画被禁用（不触发 animationend）时用这个兜底。要比最长的动画（猫爪 1.8s）长。
 const ITEM_FALLBACK_REMOVE_MS = 2200;
 // 淡出（加 --leaving）的元素：同理的兜底。
 const ITEM_LEAVE_FALLBACK_MS = 700;
+// 发送时还没播完的特效快进几倍：最长的约 1s，快进后 0.25s 内收完。
+const SEND_HURRY_RATE = 4;
 export const TYPING_EFFECT_LEAVING_CLASS = `${TYPING_EFFECT_ITEM_CLASS}--leaving`;
 
 const INPUT_SELECTOR = 'textarea.composer-input';
@@ -173,6 +175,32 @@ function getVisibleCaretBox(textarea: HTMLTextAreaElement, position: number): Ca
   return caret && isCaretVisible(textarea, caret) ? caret : null;
 }
 
+/** 第一行看得见的字的上沿（输入框滚动后，就是输入框的上沿）。 */
+function getTextTop(textarea: HTMLTextAreaElement): number {
+  const rect = textarea.getBoundingClientRect();
+  const computed = getComputedStyle(textarea);
+  const inset = (parseFloat(computed.borderTopWidth) || 0) + (parseFloat(computed.paddingTop) || 0);
+  return Math.max(rect.top, rect.top + inset - textarea.scrollTop);
+}
+
+/** 光标上面还有看得见的一行字：往上冒的特效会压到它，要让开。 */
+export function hasLineAbove(textarea: HTMLTextAreaElement, caret: CaretBox): boolean {
+  return caret.top - getTextTop(textarea) > caret.lineHeight / 2;
+}
+
+// 打的是标点、输入法上屏这类后面没有空白的：落在词尾往前这么多。
+const GAP_AHEAD_PX = 2;
+
+/** 词后空隙的正中：这次插入末尾的空白从哪到哪，取中间；没有空白（标点、输入法上屏）就在词尾往前一点。 */
+function gapCenter(textarea: HTMLTextAreaElement, position: number, caret: CaretBox, text: string | undefined): number {
+  const trailing = /\s+$/u.exec(text ?? '')?.[0].length ?? 0;
+  if (trailing === 0) return caret.x + GAP_AHEAD_PX;
+  const start = getCaretBox(textarea, Math.max(0, position - trailing));
+  // 空白跨了行（自动换行把它挤到了下一行）：就在光标前一点。
+  if (!start || Math.abs(start.top - caret.top) >= 1 || start.x > caret.x) return caret.x - GAP_AHEAD_PX;
+  return (start.x + caret.x) / 2;
+}
+
 function ensureLayer(doc: Document): HTMLElement | null {
   if (!doc.body) return null;
   const existing = doc.body.querySelector<HTMLElement>(`:scope > .${TYPING_EFFECT_LAYER_CLASS}`);
@@ -236,6 +264,15 @@ function placeItem(doc: Document, variant: string, x: number, y: number, vars: R
   return item;
 }
 
+/** 消息发出去了：还在播的这几种特效加快播完，不挂在空了的输入框上（快进而不是换动画，不会跳一下）。 */
+function hurryItems(doc: Document, variants: readonly string[]): void {
+  const selector = variants.map((variant) => `.${TYPING_EFFECT_LAYER_CLASS} > .${TYPING_EFFECT_ITEM_CLASS}--${variant}`).join(',');
+  doc.querySelectorAll<HTMLElement>(selector).forEach((item) => {
+    if (typeof item.getAnimations !== 'function') return;
+    item.getAnimations().forEach((animation) => animation.updatePlaybackRate(SEND_HURRY_RATE));
+  });
+}
+
 export interface TypingInsert {
   /** 这次插入了几个字符。 */
   length: number;
@@ -270,13 +307,16 @@ export interface TypingEffectInstance {
 // 连起来是一排明暗不一的碎光，在正看着的字底下一直闪，看久了晃眼。）
 // 光头跟着光标走（有过渡，不跳），尾巴最长 GLOW_TRAIL_MAX_PX、往左渐隐；停下来 GLOW_TRAIL_IDLE_MS 后尾巴往光头收、淡掉。
 // 换了行、光标跳到光尾前面、换了输入框：旧的那道收掉，从新位置重新拖。删字时光头跟着退。
-// 打完一个词，光头落一颗小四芒星。
+// 打完一个词，词后空隙的正下方落一颗小四芒星：在光带上原地亮一下，不往上飘，下一个词的首字母不会被它压住。
+// 消息发出去了，光和星马上收走。
 export const GLOW_TRAIL_MAX_PX = 140;
 export const GLOW_TRAIL_IDLE_MS = 700;
 // 输入法组字中光不收（字还没上屏）；但组字停太久（人走开了）也收掉。
 const GLOW_TRAIL_COMPOSING_MS = 4000;
 // 两颗词尾星至少隔这么久：长按空格、连打标点时不一串星叠在一起。
 export const GLOW_TIP_MIN_GAP_MS = 180;
+// 词尾星的中心在光带下面一点：星的上尖刚好够到字脚。
+const GLOW_TIP_DROP_PX = 2;
 
 export function createGlowLineEffect(): TypingEffectInstance {
   let trail: HTMLElement | null = null;
@@ -354,7 +394,7 @@ export function createGlowLineEffect(): TypingEffectInstance {
       const now = Date.now();
       if (insert.wordEnd && now - lastTipAt >= GLOW_TIP_MIN_GAP_MS) {
         lastTipAt = now;
-        placeItem(doc, 'tip', head.x + 4, baseline - 1);
+        placeItem(doc, 'tip', gapCenter(textarea, endPosition, head, insert.text), baseline + GLOW_TIP_DROP_PX);
       }
       armIdle(GLOW_TRAIL_IDLE_MS);
     },
@@ -378,6 +418,10 @@ export function createGlowLineEffect(): TypingEffectInstance {
     onCompositionCancel: () => {
       if (trail) armIdle(GLOW_TRAIL_IDLE_MS);
     },
+    onSend: () => {
+      retire();
+      if (target) hurryItems(target.ownerDocument, ['tip']);
+    },
     dispose: () => {
       clearIdle();
       if (trail) removeItem(trail);
@@ -391,10 +435,12 @@ export function createGlowLineEffect(): TypingEffectInstance {
 // 不是每个字冒一颗星：打字时光标右上方挂着一颗小星，打得越多、越快，它攒得越大越亮（charge 0..1）；
 // 停下来（STARBURST_IDLE_MS 没有新输入）或打完一句时，它迸开：星辉是过曝、星芒伸长、散出小星点，
 // 晴窗是轻轻转四分之一圈、身后一团柔光漫开。打完一句时还有一道流光从句首扫到句尾。删字时星跟着光标退、攒的掉一些，停下来只悄悄收起。
+// 上面还有一行字时，星挪到光标右边的空处、迸开的也小一圈（STARBURST_TIGHT_SCALE），不压上一行。消息发出去了马上收走。
 export const STARBURST_IDLE_MS = 650;
 // 每打一个字攒多少；两次按键（输入法组字中的按键也算）间隔越久，之前攒的掉得越多，隔太久就从头攒。
 const STARBURST_CHARGE_PER_CHAR = 0.1;
 const STARBURST_CHARGE_KEEP_MS = 1400;
+const STARBURST_TIGHT_SCALE = 0.6;
 
 /** 当前这一句从哪个字符开始：往回找到上一个句末标点或换行。 */
 export function findSentenceStart(value: string, end: number): number {
@@ -439,13 +485,22 @@ export function createStarburstEffect(): TypingEffectInstance {
 
   const caretOf = (textarea: HTMLTextAreaElement) => getVisibleCaretBox(textarea, textarea.selectionEnd ?? textarea.value.length);
 
+  // 星放在哪、迸开多大：平时在光标右上方；上面还有一行字，就放到光标右边、这一行的正中
+  // （光标后面还有字时右边没有空处，位置不变，只缩小）。
+  const starSpot = (textarea: HTMLTextAreaElement, caret: CaretBox) => {
+    const usual = { x: caret.x + 6, y: caret.top + 2, scale: 1 };
+    if (!hasLineAbove(textarea, caret)) return usual;
+    const next = textarea.value[textarea.selectionEnd ?? textarea.value.length];
+    if (next !== undefined && next !== '\n') return { ...usual, scale: STARBURST_TIGHT_SCALE };
+    return { x: caret.x + 14, y: caret.top + caret.lineHeight / 2, scale: STARBURST_TIGHT_SCALE };
+  };
+
   // 挂在光标右上方那颗攒着的星。位置、大小、亮度都跟着 charge 变（CSS 里有过渡）。
   const updateStar = (textarea: HTMLTextAreaElement, caret: CaretBox) => {
     const doc = textarea.ownerDocument;
     const layer = ensureLayer(doc);
     if (!layer) return;
-    const x = caret.x + 6;
-    const y = caret.top + 2;
+    const { x, y } = starSpot(textarea, caret);
     if (!star || !star.isConnected) {
       // 和播完就走的元素共用同一个上限：层满了就先不挂，下一次输入再试。
       if (layer.childElementCount >= TYPING_EFFECT_MAX_ITEMS) {
@@ -498,10 +553,9 @@ export function createStarburstEffect(): TypingEffectInstance {
     if (anchor) removeItem(anchor);
     if (!caret) return;
     const doc = textarea.ownerDocument;
-    const x = caret.x + 6;
-    const y = caret.top + 2;
+    const { x, y, scale } = starSpot(textarea, caret);
     const level = Math.max(0.25, power);
-    const vars = { '--fx-c': level.toFixed(3) };
+    const vars = { '--fx-c': level.toFixed(3), '--fx-k': String(scale) };
     placeItem(doc, 'bloom', x, y, vars);
     placeItem(doc, 'rays', x, y, vars);
     placeItem(doc, 'burst', x, y, vars);
@@ -509,7 +563,7 @@ export function createStarburstEffect(): TypingEffectInstance {
     const sparks = 2 + Math.round(level * 4);
     for (let index = 0; index < sparks; index += 1) {
       const angle = ((index / sparks) * 360 + Math.random() * 30) * (Math.PI / 180);
-      const reach = 10 + level * 14 + Math.random() * 4;
+      const reach = (10 + level * 14 + Math.random() * 4) * scale;
       placeItem(doc, 'spark', x, y, {
         '--fx-dx': `${(Math.cos(angle) * reach).toFixed(1)}px`,
         '--fx-dy': `${(Math.sin(angle) * reach).toFixed(1)}px`,
@@ -575,6 +629,11 @@ export function createStarburstEffect(): TypingEffectInstance {
       if (!star) return;
       armIdle();
     },
+    onSend: () => {
+      settleStar();
+      lastActivityAt = 0;
+      if (target) hurryItems(target.ownerDocument, ['burst', 'bloom', 'rays', 'spark', 'streak']);
+    },
     dispose: () => {
       clearIdle();
       dropStar();
@@ -591,11 +650,11 @@ export function createStarburstEffect(): TypingEffectInstance {
 // 连着打不停，输入框右上角外面的连击数一路往上涨，评级 C → B → A → S → SS → SSS 跟着升，
 // 每升一级「砸」一下（震得更狠、评级字放大落回、身后一圈冲击波）。连击数下面一条细条是剩下的时间，
 // 停下来 COMBO_TIMEOUT_MS 没再打，连击就断了：计数往下掉着淡出。删字不加连击，也不续时间。
-// 输入法：组字时输入框里显示的拼音字母还不是字，按键只给手感（轻震、续时间），不加连击；
-// 上屏时按上屏了几个字算。
-// 输入法一次上屏一长串（COMBO_CRIT_MIN_CHARS 字起）是「暴击」：按字数翻倍加连击，光标处炸开一圈冲击线，计数上方跳出「暴击 +N」。
+// 输入法：组字时输入框里显示的拼音字母还不是字，按键只续时间，不震、不加连击（一个词要按好几下，下下都震太累）；
+// 上屏时才震一下，按上屏了几个字算。
+// 输入法一次上屏一长串（COMBO_CRIT_MIN_CHARS 字起）是「暴击」：按字数翻倍加连击，光标处往右迸出一把冲击线，计数上方跳出「暴击 +N」。
 // 回车发出去就结算（见 settle）：输入框往上一顶、扫过一道光，计数定格后往上飘走，破了这一页的最高连击亮「新纪录」。
-// 都不画在字上：暴击的冲击线只在光标那一下、很快就散；计数挂在输入框外面。
+// 都不画在字上：暴击的冲击线只往光标右边的空处射、很快就散；计数挂在输入框外面，输入框变高、变宽时跟着走。
 export const COMBO_TIMEOUT_MS = 2000;
 // 连击到这么多才把计数亮出来（零星打一两个字不弹东西）。
 export const COMBO_SHOW_AT = 3;
@@ -616,6 +675,8 @@ const COMBO_SHAKE_STEP_PX = 0.5;
 const COMBO_SHAKE_MAX_PX = 4;
 // 升级、暴击时震这么狠。
 const COMBO_SHAKE_HARD_PX = 5;
+// 上面还有一行字时，暴击的冲击线缩到几成。
+const COMBO_CRIT_TIGHT_SCALE = 0.6;
 // 输入法一次上屏几个字起算暴击，暴击最多算几下（不是暴击的上屏也按这个封顶）。
 export const COMBO_CRIT_MIN_CHARS = 4;
 export const COMBO_CRIT_MAX_HITS = 16;
@@ -689,8 +750,30 @@ export function createComboEffect(): TypingEffectInstance {
     }
   };
 
+  // 计数亮着时盯着输入框的大小（打到换行会变高），变了就把计数挪回右上角，不等下一次按键。
+  let resizeObserver: ResizeObserver | null = null;
+
+  const boxOf = (textarea: HTMLTextAreaElement) => textarea.closest<HTMLElement>('.composer-input-shell') ?? textarea;
+
+  const anchorCounter = () => {
+    if (!counter || !target) return;
+    const box = boxOf(target).getBoundingClientRect();
+    if (box.width <= 0 || box.height <= 0) return;
+    counter.style.setProperty('--fx-x', `${(box.right - 4).toFixed(1)}px`);
+    counter.style.setProperty('--fx-y', `${(box.top - 6).toFixed(1)}px`);
+  };
+
+  const followBox = (textarea: HTMLTextAreaElement) => {
+    resizeObserver?.disconnect();
+    if (typeof ResizeObserver !== 'function') return;
+    resizeObserver = new ResizeObserver(anchorCounter);
+    resizeObserver.observe(boxOf(textarea));
+  };
+
   const reset = () => {
     clearTimer();
+    resizeObserver?.disconnect();
+    resizeObserver = null;
     counter = null;
     combo = 0;
     tier = -1;
@@ -710,7 +793,7 @@ export function createComboEffect(): TypingEffectInstance {
   // 计数挂在输入框外面的右上角，跟着输入框走。
   const showCounter = (textarea: HTMLTextAreaElement, tierUp: boolean, critHits: number) => {
     const doc = textarea.ownerDocument;
-    const box = (textarea.closest<HTMLElement>('.composer-input-shell') ?? textarea).getBoundingClientRect();
+    const box = boxOf(textarea).getBoundingClientRect();
     if (!counter || !counter.isConnected) {
       const layer = ensureLayer(doc);
       if (!layer || layer.childElementCount >= TYPING_EFFECT_MAX_ITEMS) {
@@ -729,9 +812,9 @@ export function createComboEffect(): TypingEffectInstance {
       label.textContent = i18n('chat.typingCombo', 'Combo');
       counter.append(make('grade'), make('count'), label, make('crit'), make('bar'));
       layer.appendChild(counter);
+      followBox(textarea);
     } else {
-      counter.style.setProperty('--fx-x', `${(box.right - 4).toFixed(1)}px`);
-      counter.style.setProperty('--fx-y', `${(box.top - 6).toFixed(1)}px`);
+      anchorCounter();
     }
     const grade = part('grade');
     const count = part('count');
@@ -756,23 +839,25 @@ export function createComboEffect(): TypingEffectInstance {
     }
   };
 
-  // 暴击时光标处的冲击：十二道细长冲击线往外射，外加几粒碎屑（碎屑只在星辉，见 styles/typing-effect.css）。级别越高越大。
+  // 暴击时光标处的冲击：一把细长冲击线往右边的空处射，外加几粒碎屑（碎屑只在星辉，见 styles/typing-effect.css）。
+  // 只朝右：左边是刚打的字。级别越高越大。
   const critBurst = (textarea: HTMLTextAreaElement) => {
     const caret = getVisibleCaretBox(textarea, textarea.selectionEnd ?? textarea.value.length);
     if (!caret) return;
     const doc = textarea.ownerDocument;
-    // 圈心放在光标右边一点：冲击线落在空白处，不压刚打的字。
-    const x = caret.x + 12;
+    const x = caret.x + 2;
     const y = caret.top + caret.lineHeight / 2;
     const power = Math.max(0, tier + 1) / COMBO_GRADES.length;
+    const scale = hasLineAbove(textarea, caret) ? COMBO_CRIT_TIGHT_SCALE : 1;
     placeItem(doc, 'crit', x, y, {
       '--fx-c': power.toFixed(2),
-      '--fx-rot': `${Math.round(Math.random() * 45)}deg`,
+      '--fx-k': String(scale),
+      '--fx-rot': `${Math.round(Math.random() * 12)}deg`,
     });
     for (let index = 0; index < 6; index += 1) {
-      const angle = Math.random() * Math.PI * 2;
-      const reach = 16 + power * 8 + Math.random() * 6;
-      placeItem(doc, 'chip', x, y, {
+      const angle = (Math.random() - 0.5) * Math.PI * 0.6;
+      const reach = (18 + power * 10 + Math.random() * 8) * scale;
+      placeItem(doc, 'chip', x + 6, y, {
         '--fx-dx': `${(Math.cos(angle) * reach).toFixed(1)}px`,
         '--fx-dy': `${(Math.sin(angle) * reach).toFixed(1)}px`,
       });
@@ -798,11 +883,10 @@ export function createComboEffect(): TypingEffectInstance {
     timer = setTimeout(breakCombo, COMBO_TIMEOUT_MS);
   };
 
-  // 输入法组字时的按键：拼音还没上屏，不加连击；只给一下手感，连击亮着的话续上时间。
+  // 输入法组字时的按键：拼音还没上屏，不震、不加连击；连击亮着的话续上时间。
   const tap = (textarea: HTMLTextAreaElement) => {
     if (target && target !== textarea) breakCombo();
     target = textarea;
-    shake(textarea, COMBO_SHAKE_BASE_PX, 90);
     if (combo === 0) return;
     const bar = part('bar');
     if (bar) replayClass(bar, 'is-running');
@@ -821,7 +905,7 @@ export function createComboEffect(): TypingEffectInstance {
       return;
     }
     const doc = textarea.ownerDocument;
-    const shell = textarea.closest<HTMLElement>('.composer-input-shell') ?? textarea;
+    const shell = boxOf(textarea);
     const box = shell.getBoundingClientRect();
     const view = doc.defaultView;
     placeItem(doc, 'sweep', box.left, box.top, {
@@ -901,9 +985,7 @@ export const PAW_STEPS = [
   { name: 'upper-left', dx: -PAW_STRIDE_PX, dy: -PAW_GAIT_UP_PX, tilt: -PAW_TOE_OUT_DEG },
   { name: 'lower-right', dx: PAW_STRIDE_PX, dy: PAW_GAIT_DOWN_PX, tilt: PAW_TOE_OUT_DEG },
 ] as const;
-// 基准点的横坐标：打的是空白，就在这段空白的正中（词后空隙的正下方）；
-// 打的是标点、输入法上屏这类后面没有空白的，就在词尾往前 PAW_AHEAD_PX。
-const PAW_AHEAD_PX = 2;
+// 基准点的横坐标见 gapCenter（词后空隙的正下方）。
 // 停了这么久再打，或换了一行，从第一步（右上）重新迈起。
 const PAW_RESTART_MS = 1500;
 
@@ -915,16 +997,6 @@ interface PawPrint {
   /** 爪印中心的横坐标、所在那一行的上沿（判断离得近不近）。 */
   x: number;
   lineTop: number;
-}
-
-/** 词后空隙的正中：这次插入末尾的空白从哪到哪，取中间；没有空白（标点、输入法上屏）就在词尾往前一点。 */
-function gapCenter(textarea: HTMLTextAreaElement, position: number, caret: CaretBox, text: string | undefined): number {
-  const trailing = /\s+$/u.exec(text ?? '')?.[0].length ?? 0;
-  if (trailing === 0) return caret.x + PAW_AHEAD_PX;
-  const start = getCaretBox(textarea, Math.max(0, position - trailing));
-  // 空白跨了行（自动换行把它挤到了下一行）：就在光标前一点。
-  if (!start || Math.abs(start.top - caret.top) >= 1 || start.x > caret.x) return caret.x - PAW_AHEAD_PX;
-  return (start.x + caret.x) / 2;
 }
 
 export function createPawEffect(): TypingEffectInstance {
@@ -1027,25 +1099,29 @@ export function createPawEffect(): TypingEffectInstance {
 
 // ── 音符 ─────────────────────────────────────────────────────────
 // 只有画面、不出声：每输入一次，光标上方飘起一个音符，左右轻轻晃着淡掉。
-// 哪种音符（NOTE_GLYPHS 里的十一种）、飘多高、往哪边晃都是随机的；相邻两个不会是同一种，看着是在「换音」。
+// 哪种音符（NOTE_GLYPHS 里的十一种）、飘多高、晃多远都是随机的；相邻两个不会是同一种，看着是在「换音」。
 // 一次进来很多字（输入法上屏一句、粘贴）也只飘一个：一下子冒一串反而乱。打完一句也不另外加。
 // 晴窗：蓝到粉的音符慢慢漫上去；星辉：金色的音符一下点亮（过曝）再飘起、余辉收掉。
-// 连着很快地打时至少隔 NOTES_MIN_GAP_MS 才飘一个，不挤成一团。组字中、删字、换行不飘。
-export const NOTES_MIN_GAP_MS = 80;
+// 连着很快地打时至少隔 NOTES_MIN_GAP_MS 才飘一个，前后两个一左一右地晃开，不挤成一团。组字中、删字、换行不飘。
+// 写到第二行往后，音符从第一行字的上面飘起来（横向还是跟着光标），不从上一行的字上穿过去。
+export const NOTES_MIN_GAP_MS = 180;
 // 音符的种类：和 styles/typing-effect.css 里的 --fx-note-<名字> 一一对应（四分、八分、十六分、附点八分、二分、全音符，
 // 连着的两个八分、两个十六分，升号、降号、高音谱号）。
 export const NOTE_GLYPHS = [
   'quarter', 'eighth', 'sixteenth', 'dotted', 'half', 'whole', 'beamed', 'beamed16', 'sharp', 'flat', 'clef',
 ] as const;
 export type NoteGlyph = typeof NOTE_GLYPHS[number];
-// 音符飘多高（px）、最多往左右晃多远（px）。
+// 音符飘多高（px）、往左右晃多远（px）。
 const NOTES_RISE_MIN_PX = 16;
 const NOTES_RISE_MAX_PX = 30;
-const NOTES_SWAY_PX = 7;
+const NOTES_SWAY_MIN_PX = 3;
+const NOTES_SWAY_MAX_PX = 9;
 
 export function createNotesEffect(): TypingEffectInstance {
   let lastAt = -Infinity;
   let lastGlyph: NoteGlyph | null = null;
+  // 这一个往哪边晃：一左一右轮着来，第一个随机。
+  let side = Math.random() < 0.5 ? -1 : 1;
 
   // 随机挑一种，和上一个不同。
   const pickGlyph = (): NoteGlyph => {
@@ -1063,8 +1139,10 @@ export function createNotesEffect(): TypingEffectInstance {
       if (!caret) return;
       lastAt = now;
       const rise = NOTES_RISE_MIN_PX + Math.random() * (NOTES_RISE_MAX_PX - NOTES_RISE_MIN_PX);
-      const sway = (Math.random() * 2 - 1) * NOTES_SWAY_PX;
-      placeItem(textarea.ownerDocument, 'note', caret.x + 4, caret.top + 2, {
+      const sway = side * (NOTES_SWAY_MIN_PX + Math.random() * (NOTES_SWAY_MAX_PX - NOTES_SWAY_MIN_PX));
+      side = -side;
+      const top = hasLineAbove(textarea, caret) ? getTextTop(textarea) : caret.top;
+      placeItem(textarea.ownerDocument, 'note', caret.x + 4, top + 2, {
         '--fx-glyph': `var(--fx-note-${pickGlyph()})`,
         '--fx-rise': `${rise.toFixed(1)}px`,
         '--fx-dx': `${sway.toFixed(1)}px`,
