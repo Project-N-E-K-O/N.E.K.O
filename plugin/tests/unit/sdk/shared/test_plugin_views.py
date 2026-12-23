@@ -18,7 +18,7 @@ def test_view_lifecycle_keeps_target_and_snapshots_fields(tmp_path, facade):
 
     async def run():
         actions = {"go": {"entry": "start", "args": {"items": [1]}}}
-        with host._lanlan_scope("Alice"):
+        with host._character_scope("Alice"):
             view = await ctx.create_view(title="Downloads", html="Ready", actions=actions)
         assert isinstance(view, PluginView)
         actions["go"]["args"]["items"].append(2)

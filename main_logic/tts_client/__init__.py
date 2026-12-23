@@ -30,7 +30,9 @@ import re
 import websockets
 
 from utils.config_manager import _as_bool, get_config_manager
-from utils.gptsovits_config import is_gsv_disabled_voice_id
+from utils.core_config_secrets import normalize_usable_tts_api_key
+from utils.dashscope_region import dashscope_region_from_base
+from utils.gptsovits_config import is_gsv_disabled_voice_id, is_valid_http_url, resolve_worker_gsv_api_url
 from utils.tts.native_voice_registry import get_native_tts_worker
 from utils.tts.providers.deepseek import DEEPSEEK_PRESET_CATALOG, DEEPSEEK_TTS_URL
 from utils.tts.providers.mimo import MIMO_PRESET_CATALOG
@@ -90,6 +92,7 @@ from .workers.qwen import (
 )
 from .workers.cosyvoice import (
     cosyvoice_vc_tts_worker,
+    select_cosyvoice_worker,
     _cosyvoice_clone_is_selected,
     _cosyvoice_clone_resolve,
 )
@@ -215,6 +218,7 @@ __all__ = [
     "resolve_tts_api_key", "tts_worker_supports_completion",
     "tts_provider_endpoint_runtime_identity", "tts_provider_default_voice_identity",
     "has_configured_local_custom_tts", "resolve_fallback_custom_tts_voice_id",
+    "chosen_settings_tts_voice_id",
     "_minimax_clone_is_selected", "_minimax_clone_resolve",
     "_elevenlabs_clone_is_selected", "_elevenlabs_clone_resolve",
     "_cosyvoice_clone_is_selected", "_cosyvoice_clone_resolve",
@@ -362,21 +366,9 @@ def get_tts_worker(
             legacy_metadata = _get_voice_meta(voice_id)
             if not legacy_metadata or legacy_metadata.get('origin') == 'import':
                 return unavailable_imported_voice_worker, '', None
-    tts_provider = str(core_cfg.get('TTS_PROVIDER') or core_cfg.get('ttsProvider') or '').strip().lower()
-    assist_api_type = str(core_cfg.get('assistApi') or '').strip().lower()
 
-    # Selection and worker resolution for specific TTS providers (explicit-endpoint vllm_omni / local GPT-SoVITS, etc.)
-    # are centralized in utils.tts.provider_registry, matching in priority order:
-    # GPT-SoVITS (explicit local enablement) precedes vLLM-Omni; both precede cloned voices /
-    # assistApi fallback / native TTS (preserving former inline order). Add such providers by
-    # registering an entry at this file's end, without inline special cases here. Each adapter prevents credential leakage
-    # (e.g., vllm_omni/custom return empty string, not None, without a key), paired with
-    # tts_client.resolve_tts_api_key honoring any non-None override and allows_default_key_fallback.
-    # DispatchContext unifies two selection mechanisms (design §3.1): configuration (vllm/gptsovits)
-    # and voice metadata (clones, integrated incrementally). Intentionally do not precompute voice_meta:
-    # configuration-selected providers (vllm/gptsovits) do not need it and must short-circuit before any voice_meta lookup
-    # (see test_get_tts_worker_routes_explicit_vllm_before_cloned_voice); when clones integrate,
-    # switch to lazy on-demand loading.
+    # Explicit endpoints and stored clones share one priority-ordered registry.
+    # Metadata stays lazy so a configuration-only predicate need not touch voice storage.
     _dispatch_ctx = _tts_providers.DispatchContext(
         core_config=core_cfg,
         cm=dispatch_manager,
@@ -384,9 +376,6 @@ def get_tts_worker(
         has_custom_voice=bool(has_custom_voice),
         voice_meta_loader=lambda: imported_voice or _get_voice_meta(voice_id),
     )
-    # Runtime fallback passes only the failed provider key here; all remaining
-    # providers keep their established priority and selection behavior.
-    # Runtime fallback excludes only failing providers, preserving all remaining priorities.
     special = _tts_providers.resolve_selected(
         _dispatch_ctx,
         excluded_provider_keys=frozenset(excluded_provider_keys or ()),
@@ -403,114 +392,139 @@ def get_tts_worker(
     if imported_voice:
         return unavailable_imported_voice_worker, '', None
 
-    # Clone providers (MiniMax / ElevenLabs / Alibaba CosyVoice) are integrated into
-    # tts_provider_registry (priority 30/40/50, selected by voice_meta.provider),
-    # returned centrally by resolve_selected above (including missing cosyvoice_intl key → dummy fallback).
-    # Reuse ctx's lazily computed voice_meta below for grok / cosyvoice fallback:
-    # voice_meta=None means remote clone without local metadata / xAI custom voice, requiring fallback.
-    voice_meta = _dispatch_ctx.voice_meta
-
-    # MiMo (selected by assistApi=mimo / TTS_PROVIDER=mimo) is integrated into tts_provider_registry
-    # (priority 60, after clones and before native, preserving original order), returned by resolve_selected above.
-
-    # When core_api_type matches a native voice provider and the user chose that provider's native voice
-    # (e.g. Gemini Puck/Leda/中文男), prefer native worker; GPT-SoVITS / local CosyVoice fallthrough with has_custom_voice=False
-    # must not intercept it. _has_custom_tts already established
-    # voice_id is not a user clone, making has_custom_voice False here; respect this explicitly chosen
-    # native path, meow. api_key comes from the provider-registered resolver
-    # (Gemini uses CORE_API_KEY; falling back to get_model_api_config('tts_default')
-    # would obtain a custom-TTS key and necessarily fail authentication).
-    # Explicit MiMo already short-circuited above, preventing Gemini/Grok core-native voice
-    # from overriding MiMo's assist-API TTS routing.
+    # The selected native voice owns its resolver (and key), even when the
+    # default worker for that core would inherit credentials from the TTS slot.
     if not has_custom_voice:
         native = get_native_tts_worker(core_api_type, cm, voice_id)
         if native is not None:
             return native
 
-    # GPT-SoVITS (is_custom + GPTSOVITS_ENABLED) already returns first with the same gate via
-    # tts_provider_registry above; do not duplicate checks (former fallthrough branch merged into registry).
-
-    # Use CosyVoice (Alibaba Cloud) for custom cloned voices.
-    # Require a valid voice_id that is not a free preset; otherwise fall through to default TTS.
-    # Note: core.py's _has_custom_tts short-circuits False for core_api_type=='gemini' + Gemini voice
-    # only if voice_id is absent from the user's cloned-voice list; same-name clones (e.g. user-uploaded Puck)
-    # still retain has_custom_voice=True and enter this branch.
     if has_custom_voice and voice_id:
         from utils.api_config_loader import get_free_voices
+        # Read metadata before probing presets even if every clone provider
+        # was excluded. A stored clone takes precedence over an ID heuristic.
+        voice_meta = _dispatch_ctx.voice_meta
         if voice_id in set(get_free_voices().values()):
             logger.info("voice_id '%s' 是免费预设音色，跳过 CosyVoice，使用默认 TTS", voice_id)
-        elif core_api_type == 'grok' and voice_meta is None and _grok_voice_id_is_xai_custom(voice_id):
-            # grok session + voice is not a stored clone (voice_meta=None) + not a free preset
-            # + not an alias colliding with a user clone → necessarily an xAI custom voice (8-char lowercase
-            # alphanumeric id returned by POST /v1/custom-voices). Use grok worker
-            # for xAI-endpoint synthesis and explicitly pass CORE_API_KEY (has_custom=True normally
-            # selects tts_custom credentials, incorrect for xAI). CosyVoice clones with non-None voice_meta
-            # do not enter this branch; keep their cosyvoice path even with core_api='grok'.
-            # tts_custom (GPT-SoVITS / local CosyVoice) already short-circuited in the preceding try block
-            # and returned, so cannot reach here. `_grok_voice_id_is_xai_custom` also blocks alias
-            # collisions: if a user cloned canonical voice 'leo' but enters alias 'male',
-            # core._has_custom_tts sets has_custom_voice True due to collision;
-            # detect that here and route to cosyvoice, or grok worker would normalize the alias
-            # to a built-in voice, silently bypassing the user's clone.
-            grok_api_key = (cm.get_core_config() or {}).get('CORE_API_KEY', '')
-            return grok_streaming_tts_worker, grok_api_key, 'grok'
-        else:
-            return cosyvoice_vc_tts_worker, None, 'cosyvoice'
+        elif voice_meta is not None or not _tts_providers.accepts_unstored_voice(_dispatch_ctx, core_api_type):
+            return _resolve_legacy_cosyvoice(dispatch_manager, voice_id)
 
-    # Without custom voice, use default TTS matching core_api.
-    if core_api_type in ('qwen', 'qwen_intl'):
-        qwen_api_key_override = None
-        if excluded_provider_keys:
-            qwen_key_field = (
-                'ASSIST_API_KEY_QWEN_INTL'
-                if core_api_type == 'qwen_intl'
-                else 'ASSIST_API_KEY_QWEN'
-            )
-            # A supervised fallback must not inherit the failed configured
-            # endpoint's TTS_MODEL_API_KEY through the tts_default slot.
-            qwen_api_key_override = str(core_cfg.get(qwen_key_field) or '').strip()
-        return qwen_realtime_tts_worker, qwen_api_key_override, 'qwen'
-    if core_api_type == 'free':
-        # Free service has its own worker; internally it still shares the streaming
-        # wire transport with StepFun, but provider routing, endpoint, and voice selection no longer masquerade as StepFun.
-        return free_realtime_tts_worker, None, 'free'
-    elif core_api_type == 'step':
-        return step_realtime_tts_worker, None, 'step'
-    elif core_api_type == 'glm':
-        return cogtts_tts_worker, None, 'cogtts'
-    elif core_api_type == 'gemini':
-        return gemini_tts_worker, None, 'gemini'
-    elif core_api_type == 'openai':
-        openai_api_key = (cm.get_core_config() or {}).get('CORE_API_KEY', '') or None
-        return openai_realtime_tts_worker, openai_api_key, 'openai'
-    elif core_api_type == 'grok':
-        # Default-section fallthrough (also reached with has_custom=True + free preset voice)
-        # must explicitly override with CORE_API_KEY too: with has_custom=True, _start_tts_thread
-        # defaults to tts_custom credentials, incorrect for xAI (often cosyvoice or
-        # qwen ASSIST key). Same basis as _resolve_grok_native_tts_worker / cosyvoice's earlier
-        # grok short circuit.
-        grok_api_key = (cm.get_core_config() or {}).get('CORE_API_KEY', '')
-        return grok_streaming_tts_worker, grok_api_key, 'grok'
-    else:
-        logger.error(f"{core_api_type}不支持原生TTS，请使用自定义语音")
+    default = _tts_providers.resolve_default_core_worker(
+        _dispatch_ctx,
+        core_api_type,
+        fallback=bool(excluded_provider_keys),
+    )
+    if default is not None:
+        return default
+    logger.error(f"{core_api_type}不支持原生TTS，请使用自定义语音")
+    return dummy_tts_worker, None, None
+
+
+def _resolve_legacy_cosyvoice(dispatch_manager, voice_id):
+    # Resolve the DashScope key explicitly because cosyvoice sets
+    # allows_default_key_fallback=False; remote/legacy voice_ids without local
+    # voice_meta still receive the matching-region Qwen key (domestic or intl)
+    # when configured, and fail closed to dummy_tts_worker when unset or when
+    # the config manager cannot resolve a DashScope runtime.
+    runtime_getter = getattr(dispatch_manager, 'get_cosyvoice_clone_runtime', None)
+    if not callable(runtime_getter):
+        logger.warning(
+            "CosyVoice 自定义音色 %s 选中，但配置管理器无法解析阿里百炼运行时，"
+            "改用 dummy TTS worker 避免用错凭证打 DashScope 端点",
+            voice_id,
+        )
         return dummy_tts_worker, None, None
+    tts_custom_url = ''
+    try:
+        tts_custom_cfg = dispatch_manager.get_model_api_config('tts_custom') or {}
+        if isinstance(tts_custom_cfg, dict):
+            tts_custom_url = str(tts_custom_cfg.get('base_url') or '').strip()
+    except Exception:
+        tts_custom_url = ''
+    tts_custom_region = dashscope_region_from_base(tts_custom_url)
+    provider_order = (
+        ('cosyvoice_intl', 'cosyvoice')
+        if tts_custom_region == 'intl'
+        else ('cosyvoice', 'cosyvoice_intl')
+    )
+    for cosy_provider in provider_order:
+        runtime = runtime_getter(cosy_provider) or {}
+        if not hasattr(runtime, 'get'):
+            continue
+        runtime_key = normalize_usable_tts_api_key(runtime.get('api_key'))
+        if not runtime_key:
+            continue
+        runtime_url = str(runtime.get('base_url') or '').strip()
+        selected_region = 'intl' if cosy_provider == 'cosyvoice_intl' else 'domestic'
+        # Bind the verified TLS runtime_url (and regional voice_provider)
+        # whenever the selected runtime is intl, differs from tts_custom's
+        # region, or tts_custom holds a plaintext http:// / ws:// DashScope
+        # URL so key region, default clone model, and TLS stay aligned.
+        worker = select_cosyvoice_worker(
+            selected_region,
+            runtime_url,
+            tts_custom_url,
+            worker_fn=cosyvoice_vc_tts_worker,
+            voice_provider=cosy_provider,
+        )
+        return worker, runtime_key, 'cosyvoice'
+    logger.warning(
+        "CosyVoice 自定义音色 %s 选中，但阿里百炼国内/国际 API Key 均缺失，"
+        "改用 dummy TTS worker 避免用错凭证打 DashScope 端点",
+        voice_id,
+    )
+    return dummy_tts_worker, None, None
 
 
-# ─── Specific TTS provider registration (symmetric with utils.tts.provider_registry) ────────────
-#
-# Register after all worker definitions, avoiding early soxr/websockets heavy imports through metadata modules
-# (like native_voice_registry's two-level registration). Each adapter precisely replicates
-# its current get_tts_worker branch's read semantics; phase 1 only registers, without dispatch changes,
-# ensuring unchanged behavior; phase 2 replaces inline get_tts_worker cases with resolve_selected.
-#
-# vllm_omni: read ttsModelProvider / ttsModelUrl /
-#   ttsModelId / ttsVoiceId / ttsModelApiKey from raw core_config.json, rather than snapshot:
-#   ttsModelApiKey is excluded from snapshot (see config_manager.py credential-field notes), and
-#   get_tts_worker historically used load_json_config throughout; replicate to keep fields consistent.
-# gptsovits: use tts_custom slot's is_custom + GPTSOVITS_ENABLED switch, matching
-#   get_tts_worker's early-return branch; precede vllm_omni, preserving original order.
+def _qwen_fallback_key(field):
+    def resolve(ctx, fallback):
+        # Do not inherit the failed endpoint's TTS_MODEL_API_KEY via tts_default.
+        return str(ctx.core_config.get(field) or '').strip() if fallback else None
+
+    return resolve
 
 
+def _live_core_key(ctx):
+    return (ctx.cm.get_core_config() or {}).get('CORE_API_KEY', '')
+
+
+# Core defaults have no selectable UI entry. Bind workers lazily so a replacement
+# on the public facade is visible on the next dispatch. Qwen's two regions share
+# one worker identity, but their fallback keys are never interchangeable.
+_tts_providers.register_default_core_worker('qwen', _tts_providers.DefaultCoreWorker(
+    'qwen', lambda: qwen_realtime_tts_worker,
+    resolve_key=_qwen_fallback_key('ASSIST_API_KEY_QWEN'),
+))
+_tts_providers.register_default_core_worker('qwen_intl', _tts_providers.DefaultCoreWorker(
+    'qwen', lambda: qwen_realtime_tts_worker,
+    resolve_key=_qwen_fallback_key('ASSIST_API_KEY_QWEN_INTL'),
+))
+_tts_providers.register_default_core_worker('free', _tts_providers.DefaultCoreWorker(
+    'free', lambda: free_realtime_tts_worker,
+))
+_tts_providers.register_default_core_worker('step', _tts_providers.DefaultCoreWorker(
+    'step', lambda: step_realtime_tts_worker,
+))
+_tts_providers.register_default_core_worker('glm', _tts_providers.DefaultCoreWorker(
+    'cogtts', lambda: cogtts_tts_worker,
+))
+_tts_providers.register_default_core_worker('gemini', _tts_providers.DefaultCoreWorker(
+    'gemini', lambda: gemini_tts_worker,
+))
+_tts_providers.register_default_core_worker('openai', _tts_providers.DefaultCoreWorker(
+    'openai', lambda: openai_realtime_tts_worker,
+    resolve_key=lambda ctx, _: _live_core_key(ctx) or None,
+))
+_tts_providers.register_default_core_worker('grok', _tts_providers.DefaultCoreWorker(
+    'grok', lambda: grok_streaming_tts_worker,
+    # An empty override blocks the unrelated custom TTS key, including on free presets.
+    resolve_key=lambda ctx, _: _live_core_key(ctx),
+    accepts_unstored_voice=lambda ctx: _grok_voice_id_is_xai_custom(ctx.voice_id),
+))
+
+
+# Configured and stored-voice providers register only after heavy workers load.
+# Their adapters own snapshot vs raw config reads and resolution failures.
 _tts_providers.register(_tts_providers.TTSProvider(
     key='gptsovits',
     kind='local',
@@ -644,6 +658,32 @@ def resolve_fallback_custom_tts_voice_id(core_config) -> str:
     return ""
 
 
+def chosen_settings_tts_voice_id(core_config, cm) -> str:
+    """Return the settings page's voice when the user picked a TTS service that can speak it.
+
+    "" when speech merely follows the core/assist API, when no voice is entered, or when the
+    service cannot speak yet (no API key, invalid address).
+    """
+    voice_id = resolve_fallback_custom_tts_voice_id(core_config).strip()
+    if not voice_id:
+        return ""
+    provider = _tts_providers.selected_provider(
+        _tts_providers.DispatchContext(core_config=core_config, cm=cm, voice_id=voice_id)
+    )
+    if provider is None:
+        return ""
+    if provider.key == "gptsovits":
+        # Only ever selected by enabling it; older configs do so without a dropdown value. It
+        # resolves to a worker whatever the address, and the worker rejects a bad one when started.
+        usable = is_valid_http_url(resolve_worker_gsv_api_url(cm))
+    else:
+        usable = (
+            _tts_provider_is_explicit_choice(provider.key, core_config)
+            and realtime_output_tts_provider_ready(core_config, cm, voice_id, provider.key)
+        )
+    return voice_id if usable else ""
+
+
 def tts_provider_falls_back_on_failure(provider_key):
     """Expose registry fallback metadata without importing utils in core mixins."""
     # The facade keeps provider policy out of core; core only asks whether the
@@ -749,9 +789,13 @@ def realtime_output_tts_provider_ready(core_config, cm, voice_id, provider_key):
 # Cloned-voice providers (hosted SaaS, selected by voice_meta.provider). Priority 30/40/50
 # preserves original get_tts_worker clone order: after vllm(20), before mimo/native. capabilities
 # also declares supported clone/design sources; both route to the same worker by voice_meta after saving.
-# tts_dropdown_only=False: these providers use voice_meta rather than dropdown selection; minimax itself is also
-# an LLM provider and must never be hidden from conversation/summary LLM dropdowns. Their ui_metadata entries
-# let the frontend source-first voice picker read capabilities without participating in dropdown filtering.
+# tts_config_visible=False (matching doubao_tts and glm_tts): these hosted clone/design providers are
+# selected at runtime by voice_meta.provider rather than ttsModelProvider, so they must not appear as
+# pseudo-options in the TTS model configuration dropdown (#ttsModelProvider). Their ui_metadata entries
+# remain present so the voice registration / source-first voice picker can read capabilities and aliases.
+# tts_dropdown_only=False: minimax is also an LLM provider and must never be hidden from conversation/
+# summary LLM dropdowns; keeping False on elevenlabs/cosyvoice preserves existing metadata semantics
+# (neither is in assist_api_providers).
 _tts_providers.register(_tts_providers.TTSProvider(
     key='minimax',
     kind='hosted',
@@ -764,7 +808,10 @@ _tts_providers.register(_tts_providers.TTSProvider(
     voice_design=_tts_providers.VoiceDesignMetadata(),
     is_selected=_minimax_clone_is_selected,
     resolve=_minimax_clone_resolve,
+    allows_default_key_fallback=False,
     tts_dropdown_only=False,
+    # Hosted clone/design provider dispatched by voice_meta.provider, not ttsModelProvider.
+    tts_config_visible=False,
 ))
 
 _tts_providers.register(_tts_providers.TTSProvider(
@@ -780,7 +827,10 @@ _tts_providers.register(_tts_providers.TTSProvider(
     voice_design=_tts_providers.VoiceDesignMetadata(prompt_min=20, prompt_max=1000),
     is_selected=_elevenlabs_clone_is_selected,
     resolve=_elevenlabs_clone_resolve,
+    allows_default_key_fallback=False,
     tts_dropdown_only=False,
+    # Hosted clone/design provider dispatched by voice_meta.provider, not ttsModelProvider.
+    tts_config_visible=False,
 ))
 
 _tts_providers.register(_tts_providers.TTSProvider(
@@ -798,7 +848,10 @@ _tts_providers.register(_tts_providers.TTSProvider(
     ),
     is_selected=_cosyvoice_clone_is_selected,
     resolve=_cosyvoice_clone_resolve,
+    allows_default_key_fallback=False,
     tts_dropdown_only=False,
+    # Hosted clone/design provider dispatched by voice_meta.provider, not ttsModelProvider.
+    tts_config_visible=False,
 ))
 
 # MiMo: priority 60 (after clones, before native, preserving original get_tts_worker order).
@@ -855,6 +908,7 @@ _tts_providers.register(_tts_providers.TTSProvider(
     capabilities=frozenset({'clone'}),
     is_selected=_doubao_is_selected,
     resolve=_doubao_resolve,
+    allows_default_key_fallback=False,
     realtime_output_override=True,
     uses_configured_default_voice=True,
     default_url='https://openspeech.bytedance.com',
@@ -901,8 +955,7 @@ _tts_providers.register(_tts_providers.TTSProvider(
 # Unlike doubao, synthesis reuses cogtts_tts_worker (/paas/v4/audio/speech's voice parameter
 # officially supports clones, sharing the SSE streaming + watermark detection path). Resolve key from assistApiKeyGlm
 # (fall back to coreApiKey for core/assist=glm), without a separate worker. is_selected recognizes only
-# voice_meta, not config; core_api_type=='glm' native routing still uses get_tts_worker's
-# core branch, avoiding interception of native GLM users without clones. tts_dropdown_only=True /
+# voice_meta, not config. The separate GLM default worker serves users without clones. tts_dropdown_only=True /
 # tts_config_visible=False: GLM is already a core/assist LLM provider, excluded from TTS dropdown.
 _tts_providers.register(_tts_providers.TTSProvider(
     key='glm_tts',
@@ -911,6 +964,7 @@ _tts_providers.register(_tts_providers.TTSProvider(
     capabilities=frozenset({'clone'}),
     is_selected=_glm_clone_is_selected,
     resolve=_glm_clone_resolve,
+    allows_default_key_fallback=False,
     default_url='https://open.bigmodel.cn/api/paas/v4',
     default_model='glm-tts-clone',
     default_voice='',

@@ -251,6 +251,7 @@ def _mount_character_card_manager(
     palette: str | None = None,
     viewport: tuple[int, int] = (1280, 820),
     settle_ms: int = 200,
+    api_handler=None,
 ) -> None:
     html = TEMPLATES.get_template("character_card_manager.html").render(static_asset_version="stellar-test")
 
@@ -261,6 +262,8 @@ def _mount_character_card_manager(
             route.fulfill(status=200, content_type="text/html; charset=utf-8", body=html)
             return
         if _fulfill_static(route, path):
+            return
+        if api_handler and path.startswith("/api/characters") and api_handler(route):
             return
         if path == "/api/characters":
             payload = MOCK_CHARACTERS
@@ -546,21 +549,24 @@ def test_character_card_manager_compact_gallery_and_redesigned_panel(page: Page)
             const rects = cards.map((el) => el.getBoundingClientRect());
             const firstRowTop = rects.length ? rects[0].top : 0;
             const firstRowCount = rects.filter((r) => Math.abs(r.top - firstRowTop) < 4).length;
-            const maxCardWidth = Math.max(...rects.map((r) => r.width));
-            const heightSpread = Math.max(...rects.map((r) => r.height)) - Math.min(...rects.map((r) => r.height));
-            const switchBtn = cards[0].querySelector('.switch-btn').getBoundingClientRect();
-            const deleteBtn = cards[0].querySelector('.delete-btn').getBoundingClientRect();
+            // The current character leads the grid on a 2x2 card; the rest keep one compact size
+            const leadRect = rects[0];
+            const others = rects.slice(1);
+            const maxCardWidth = Math.max(...others.map((r) => r.width));
+            const heightSpread = Math.max(...others.map((r) => r.height)) - Math.min(...others.map((r) => r.height));
+            const switchBtn = cards[1].querySelector('.switch-btn').getBoundingClientRect();
+            const deleteBtn = cards[1].querySelector('.delete-btn').getBoundingClientRect();
             const toolbarBtnHeights = Array.from(
                 document.querySelectorAll('#character-cards-content .chara-cards-toggle-bar .nk-btn')
             ).map((el) => el.getBoundingClientRect().height);
-            const coverEl = document.getElementById('character-card-cover');
-            const coverPlaceholderBg = getComputedStyle(document.querySelector('.cover-placeholder')).backgroundColor;
-            const coverHeightRest = coverEl ? coverEl.getBoundingClientRect().height : 0;
+            const profilePhoto = document.getElementById('master-profile-photo').getBoundingClientRect();
+            const profileBox = document.getElementById('master-profile-section').getBoundingClientRect();
             return {
                 sidebarRight: sidebar.right,
                 mainLeft: main.left,
-                coverPlaceholderBg,
-                coverHeightRest,
+                profilePhoto: [profilePhoto.width, profilePhoto.height],
+                profileInSidebar: profileBox.left >= sidebar.left && profileBox.right <= sidebar.right && profileBox.height < 260,
+                emptyPhotosInSidebar: document.querySelectorAll('#sidebar .empty-photo').length,
                 guideOpen: guide ? guide.open : null,
                 apiKeyInToolbar,
                 apiKeyInGuide,
@@ -570,6 +576,11 @@ def test_character_card_manager_compact_gallery_and_redesigned_panel(page: Page)
                 headerSingleRow,
                 maxAdjacentGap,
                 cardCount: cards.length,
+                leadName: cards[0].querySelector('.card-name').textContent,
+                leadIsCurrent: cards[0].classList.contains('active'),
+                leadButtons: cards[0].querySelectorAll('button').length,
+                leadWidthDelta: leadRect.width - (maxCardWidth * 2 + 14),
+                leadBottomDelta: leadRect.bottom - Math.max(...others.map((r) => r.bottom)),
                 firstRowCount,
                 maxCardWidth,
                 heightSpread,
@@ -582,8 +593,10 @@ def test_character_card_manager_compact_gallery_and_redesigned_panel(page: Page)
         }"""
     )
     assert geom["sidebarRight"] <= geom["mainLeft"] + 2
-    assert geom["coverPlaceholderBg"] == "rgba(0, 0, 0, 0)", geom
-    assert 60 <= geom["coverHeightRest"] <= 116, geom
+    # The user's own profile rests folded in the sidebar: a round avatar, nothing left of the empty cover frame
+    assert geom["profilePhoto"] == [92, 92], geom
+    assert geom["profileInSidebar"] is True, geom
+    assert geom["emptyPhotosInSidebar"] == 0, geom
     assert geom["guideOpen"] is False
     assert geom["apiKeyInToolbar"] is False
     assert geom["apiKeyInGuide"] is True
@@ -593,6 +606,10 @@ def test_character_card_manager_compact_gallery_and_redesigned_panel(page: Page)
     assert geom["headerSingleRow"] is True, geom
     assert geom["maxAdjacentGap"] <= 32, geom
     assert geom["cardCount"] == 6
+    assert geom["leadName"] == "小葵" and geom["leadIsCurrent"] is True, geom
+    assert geom["leadButtons"] == 0, geom
+    assert abs(geom["leadWidthDelta"]) <= 2, geom
+    assert abs(geom["leadBottomDelta"]) <= 2, geom
     assert geom["firstRowCount"] >= 4, geom
     assert geom["maxCardWidth"] <= 220, geom
     assert geom["heightSpread"] <= 2, geom
@@ -686,7 +703,8 @@ def test_character_card_manager_compact_gallery_and_redesigned_panel(page: Page)
             const voiceRegRect = runtimeCard?.querySelector('.voice-register-action')?.getBoundingClientRect() || null;
             const styleSelectRect = runtimeCard?.querySelector('[data-testid="character-personality-select"]')?.getBoundingClientRect() || null;
             const actionBarRect = actionBar ? actionBar.getBoundingClientRect() : null;
-            const pairedRightTaRect = dossierCard?.querySelector('.setting-field-row.is-paired-right textarea')?.getBoundingClientRect() || null;
+            // The right-hand short field here is the gender row: its two buttons sit after the textarea.
+            const pairedRightTaRect = dossierCard?.querySelector('.setting-field-row.is-paired-right > .field-row')?.getBoundingClientRect() || null;
             const fullWidthTaRect = dossierCard?.querySelector('.setting-field-row:not(.is-paired-half) textarea')?.getBoundingClientRect() || null;
             const card1RightAligned = Boolean(
                 actionBarRect && pairedRightTaRect && fullWidthTaRect && styleSelectRect && voiceRegRect
@@ -1146,6 +1164,381 @@ _FORBIDDEN_LEGACY_TERMS = (
 
 
 @pytest.mark.frontend
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_character_card_manager_lead_card_follows_the_current_character(page: Page, theme: str):
+    _mount_character_card_manager(page, theme=theme, viewport=(1280, 820))
+    page.mouse.move(2, 2)
+    page.wait_for_function("() => document.querySelectorAll('.chara-card-item .card-face-img').length === 5")
+    # On this page only the cards move: the window background and the title bar stay still
+    assert page.evaluate(
+        "() => [getComputedStyle(document.body, '::before').animationName, getComputedStyle(document.querySelector('.nk-page-header'), '::after').animationName]"
+    ) == ["none", "none"]
+
+    switched = page.evaluate(
+        """() => {
+            const at0 = (name) => {
+                const el = Array.from(document.querySelectorAll('.chara-card-item')).find((card) => card.querySelector('.card-name').textContent === name);
+                const r = el.getBoundingClientRect();
+                return [r.left, r.top, r.width, r.height].map(Math.round);
+            };
+            const before = { lead: at0('小葵'), next: at0('清夏'), other: at0('星野') };
+            const point = { x: before.next[0] + 20, y: before.next[1] + before.next[3] - 20 };
+            performance.now = () => 0;   // the light show is skipped on a slow machine; this runner may be one
+            window._workshopCurrentCatgirl = '清夏';
+            renderCharaCardsView();
+            const lead = document.querySelector('.chara-card-item');
+            const frame = lead.querySelector('.card-frame');
+            const avatar = lead.querySelector('.card-avatar');
+            const old = document.querySelectorAll('.chara-card-item')[1];
+            const at = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round); };
+            return {
+                names: Array.from(document.querySelectorAll('.chara-card-item .card-name')).map((el) => el.textContent),
+                active: lead.classList.contains('active'),
+                crowns: document.querySelectorAll('.card-crown').length,
+                // The faces already on the page are carried over: nothing falls back to "no card face" while images reload
+                flashing: Array.from(document.querySelectorAll('.chara-card-item')).filter((card) => (
+                    card.querySelector('.card-name').textContent !== '白露'
+                    && getComputedStyle(card.querySelector('.card-avatar-placeholder')).display !== 'none'
+                )).length,
+                // Every card starts from where it was: the new lead grows from its old cell, the old one shrinks from the lead
+                starts: [before.next, before.lead, before.other],
+                startsAt: [at(lead), at(old), at0('星野')],
+                facesOnLead: lead.querySelectorAll('.card-face-img').length,
+                moving: document.querySelectorAll('.chara-card-item.is-moving').length,
+                resizing: document.querySelectorAll('.chara-card-item.is-resizing').length,
+                // The cards moved under the pointer: a second quick click must not reach another character's switch button
+                hitsCard: !!document.elementFromPoint(point.x, point.y).closest('.chara-card-item'),
+                frameFits: Math.abs(frame.getBoundingClientRect().width - avatar.clientWidth) < 1
+                    && Math.abs(frame.getBoundingClientRect().height - avatar.clientHeight) < 1,
+                painted: ['::before', '::after'].every((part) => getComputedStyle(frame, part).maskImage.startsWith('url(')),
+            };
+        }"""
+    )
+    assert switched["names"] == ["清夏", "小葵", "星野", "铃兰", "月见", "白露"], switched
+    assert switched["active"] is True and switched["crowns"] == 1, switched
+    assert switched["flashing"] == 0, switched
+    for started, expected in zip(switched["startsAt"], switched["starts"]):
+        assert all(abs(a - b) <= 2 for a, b in zip(started, expected)), switched
+    assert switched["facesOnLead"] == 1, switched
+    assert switched["resizing"] == 2 and switched["moving"] >= 1, switched
+    assert switched["hitsCard"] is False, switched
+    assert switched["frameFits"] is True and switched["painted"] is True, switched
+
+    page.wait_for_function("() => getComputedStyle(document.querySelector('.chara-cards-grid')).pointerEvents === 'auto'")
+    page.wait_for_function("() => !document.querySelector('.card-place, .chara-card-item.is-resizing, .card-actions-row.is-leaving')")
+    # The light show sits behind and above the cards, never takes a click, adds no scroll and packs itself up
+    show = page.evaluate(
+        """() => {
+            const scroller = document.querySelector('.main-content');
+            const stages = Array.from(document.querySelectorAll('.card-stage'));
+            return {
+                stages: stages.length,
+                hidden: stages.every((el) => el.getAttribute('aria-hidden') === 'true' && getComputedStyle(el).pointerEvents === 'none'),
+                sparks: document.querySelectorAll('.card-stage > i').length,
+                overflow: scroller.scrollHeight - scroller.clientHeight,
+            };
+        }"""
+    )
+    assert show["stages"] == 2 and show["hidden"] is True and show["sparks"] > 20, show
+    assert show["overflow"] <= 0, show
+    page.wait_for_function("() => !document.querySelector('.card-stage, .is-crowned, .is-crowning')", timeout=6000)
+    landed = page.evaluate(
+        """() => Array.from(document.querySelectorAll('.chara-card-item')).slice(0, 2).map((el) => {
+            const r = el.getBoundingClientRect();
+            return { width: r.width, buttons: el.querySelectorAll('button:not(.card-hide-corner)').length, position: getComputedStyle(el).position };
+        })"""
+    )
+    assert landed[0]["width"] > landed[1]["width"] * 2 and landed[1]["position"] == "relative", landed
+    assert [card["buttons"] for card in landed] == [0, 2], landed
+
+    animations = """() => {
+        const card = document.querySelector('.chara-card-item.active');
+        const name = (el, part) => getComputedStyle(el, part).animationName;
+        return [name(card.querySelector('.card-avatar'), '::before'), name(card.querySelector('.card-avatar'), '::after'), name(card.querySelector('.card-crown'), '::before')];
+    }"""
+    assert page.evaluate(animations) == ["none", "none", "none"]
+    page.hover(".chara-card-item.active .card-avatar", position={"x": 40, "y": 30})
+    page.wait_for_timeout(350)
+    tilt = """() => {
+        const card = document.querySelector('.chara-card-item.active');
+        const avatar = getComputedStyle(card.querySelector('.card-avatar'));
+        return [Number(card.style.getPropertyValue('--ccm-px')) < .3, avatar.transform.startsWith('matrix3d'), Number(getComputedStyle(card.querySelector('.card-foil')).opacity) > .5];
+    }"""
+    assert page.evaluate(tilt) == [True, True, True]
+    assert page.evaluate(animations) == (
+        ["nk-sheen", "nk-sheen", "nk-twinkle"] if theme == "light" else ["nk-sheen", "nk-edge-ignite", "nk-starburst"]
+    )
+    page.emulate_media(reduced_motion="reduce")
+    assert page.evaluate(animations) == ["none", "none", "none"]
+    page.wait_for_timeout(350)
+    assert page.evaluate(tilt) == [True, False, False]
+    still = page.evaluate(
+        """() => {
+            window._workshopCurrentCatgirl = '星野';
+            renderCharaCardsView();
+            const moving = document.querySelectorAll('.is-rearranging, .is-moving, .is-resizing, .card-place, .card-stage').length;
+            window._workshopCurrentCatgirl = '清夏';
+            renderCharaCardsView();
+            return moving;
+        }"""
+    )
+    assert still == 0
+    page.emulate_media(reduced_motion="no-preference")
+
+    # On a laptop the window is squeezed to about 650px: the lead card shrinks so that all of it stays in view
+    page.set_viewport_size({"width": 1240, "height": 650})
+    page.wait_for_timeout(80)
+    low = page.evaluate(
+        """() => {
+            const lead = document.querySelector('.chara-card-item.active').getBoundingClientRect();
+            const other = document.querySelector('.chara-card-item:not(.active)').getBoundingClientRect();
+            return { bottom: lead.bottom, wide: lead.width > other.width * 2, other: other.height, lead: lead.height };
+        }"""
+    )
+    assert low["bottom"] <= 650 and low["wide"] is True and low["lead"] > low["other"], low
+    # Scrolled down, the lead card sticks to the top. Switching scrolls the list back up, so the new lead has to fly to
+    # the top of the grid, not to where a stuck card would be at that moment
+    scrolled = page.evaluate(
+        """() => {
+            const scroller = document.querySelector('.main-content');
+            scroller.scrollTop = scroller.scrollHeight;
+            const offset = () => document.querySelector('.chara-card-item.active').getBoundingClientRect().top
+                - document.querySelector('.chara-cards-grid').getBoundingClientRect().top;
+            const stuck = offset();
+            window._workshopCurrentCatgirl = '星野';
+            renderCharaCardsView();
+            const to = document.querySelector('.chara-card-item.active').style.getPropertyValue('--ccm-to').split(' ').map(parseFloat);
+            return { stuck, to };
+        }"""
+    )
+    page.wait_for_function("() => document.querySelector('.main-content').scrollTop === 0")   # back up, whoever made the switch
+    settled = "() => !document.querySelector('.card-stage, .card-place, .is-resizing, .is-crowned')"
+    page.wait_for_function(settled, timeout=6000)
+    page.evaluate("() => { window._workshopCurrentCatgirl = '清夏'; renderCharaCardsView(); }")
+    page.wait_for_function(settled, timeout=6000)
+    assert scrolled["stuck"] > 20, scrolled
+    assert all(abs(value) <= 1 for value in scrolled["to"]), scrolled
+    # Too little room for a big card at all: an ordinary grid
+    page.set_viewport_size({"width": 1240, "height": 500})
+    page.wait_for_timeout(80)
+    assert page.evaluate(
+        "() => document.querySelector('.chara-card-item.active').getBoundingClientRect().width"
+        " - document.querySelector('.chara-card-item:not(.active)').getBoundingClientRect().width"
+    ) < 2
+    page.set_viewport_size({"width": 1280, "height": 820})
+
+    # Two columns by two rows as long as three columns fit; below that every card takes one cell
+    sizes = """() => Array.from(document.querySelectorAll('.chara-card-item')).slice(0, 2).map((el) => el.getBoundingClientRect())
+        .map((r) => ({ width: r.width, height: r.height }))"""
+    page.set_viewport_size({"width": 600, "height": 1100})
+    page.wait_for_timeout(80)
+    lead, other = page.evaluate(sizes)
+    assert abs(lead["width"] - (other["width"] * 2 + 14)) <= 2 and lead["height"] > other["height"] * 1.8, (lead, other)
+    page.set_viewport_size({"width": 560, "height": 1100})
+    page.wait_for_timeout(80)
+    lead, other = page.evaluate(sizes)
+    assert abs(lead["width"] - other["width"]) <= 1 and abs(lead["height"] - other["height"]) <= 1, (lead, other)
+
+    # Filtering the current character out leaves an ordinary grid
+    page.set_viewport_size({"width": 1280, "height": 820})
+    page.evaluate("() => filterCharaCards('星')")
+    page.wait_for_timeout(50)
+    assert page.locator(".chara-card-item").count() == 1
+    assert page.locator(".card-crown").count() == 0
+    assert page.evaluate(sizes)[0]["width"] <= 220
+    assert page.locator(".is-rearranging").count() == 0, "filtering while typing is immediate"
+
+
+@pytest.mark.frontend
+def test_character_card_manager_redraw_keeps_each_card_apart(page: Page):
+    _mount_character_card_manager(page, theme="light", viewport=(1280, 820))
+    page.mouse.move(2, 2)
+    page.wait_for_function("() => document.querySelectorAll('.chara-card-item .card-face-img').length === 5")
+
+    # The light follows the pointer on the picture, not on the whole card; over the name and the buttons it stops at the edge
+    card = page.locator(".chara-card-item:not(.active)").first
+    face = card.locator(".card-avatar").bounding_box()
+    page.mouse.move(face["x"] + face["width"] * 0.3, face["y"] + face["height"] * 0.8)
+    light = "el => [el.style.getPropertyValue('--ccm-px'), el.style.getPropertyValue('--ccm-py')].map(Number)"
+    px, py = card.evaluate(light)
+    assert abs(px - 0.3) < 0.02 and abs(py - 0.8) < 0.02, (px, py)
+    page.mouse.move(face["x"] + face["width"] * 0.3, face["y"] + face["height"] + 20)
+    assert card.evaluate(light)[1] == 1
+    page.mouse.move(2, 2)
+
+    faces = page.evaluate(
+        """async () => {
+            const cards = (name) => Array.from(document.querySelectorAll('.chara-card-item')).filter((el) => el.querySelector('.card-name').textContent === name);
+            const imgs = (el) => Array.from(el.querySelectorAll('.card-face-img'));
+            // Two cards may share a name: an old-format card found in a model folder next to a saved character
+            window.characterCards = window.characterCards.concat([{ id: 999, name: '星野', tags: [] }]);
+            const made = [];
+            const create = document.createElement.bind(document);
+            const redraw = () => {
+                made.length = 0;
+                document.createElement = (tag) => { const el = create(tag); if (tag === 'img') made.push(el); return el; };
+                renderCharaCardsView();
+                document.createElement = create;
+            };
+            redraw();
+            for (let i = 0; i < 100 && cards('星野').some((el) => !imgs(el).length); i += 1) await new Promise((done) => setTimeout(done, 20));
+            const own = cards('星野').map((el) => imgs(el)[0]);
+            redraw();
+            const twins = cards('星野').map((el, i) => imgs(el).length === 1 && imgs(el)[0] === own[i]);
+
+            // A face saved while an older copy is still being fetched must not be replaced by that older copy
+            const late = (name) => made.find((img) => img.alt === name);
+            applyCardFaceUpdated('铃兰', 4242);
+            late('铃兰').onload();
+            late('清夏').onload();
+            const result = {
+                twins, different: own[0] !== own[1],
+                saved: imgs(cards('铃兰')[0]).map((img) => img.src.includes('4242')),
+                refreshed: imgs(cards('清夏')[0]).map((img) => img === late('清夏')),
+            };
+            // The saved one is deleted: the other keeps its own face and starts from its own place, not from its twin's
+            document.getAnimations().filter((one) => Number.isFinite(one.effect.getComputedTiming().endTime)).forEach((one) => one.finish());
+            const place = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.top].map(Math.round).join(); };
+            const was = place(cards('星野')[1]);
+            const all = window.characterCards;
+            window.characterCards = all.filter((card) => card.originalName !== '星野');
+            renderCharaCardsView();
+            result.left = cards('星野').map((el) => [imgs(el)[0] === own[1], place(el) === was]);
+            window.characterCards = all;
+            return result;
+        }"""
+    )
+    assert faces == {"twins": [True, True], "different": True, "saved": [True], "refreshed": [True], "left": [[True, True]]}, faces
+
+    # An old-format card may even share the name of the character in use: still one lead card, and since switching, hiding
+    # and deleting go by name, the namesake offers none of them
+    namesake = page.evaluate(
+        """() => {
+            const all = window.characterCards;
+            window.characterCards = [{ id: 998, name: '小葵', tags: [] }, ...all];
+            renderCharaCardsView({ animate: false });
+            const twin = Array.from(document.querySelectorAll('.chara-card-item:not(.active)')).find((el) => el.querySelector('.card-name').textContent === '小葵');
+            const result = {
+                leads: ['.chara-card-item.active', '.card-lead-slot', '.card-crown', '.card-badge'].map((part) => document.querySelectorAll(part).length),
+                saved: document.querySelector('.chara-card-item.active').dataset.cardKey.startsWith('saved'),
+                usable: twin.querySelectorAll('button:not(:disabled)').length,
+                buttons: twin.querySelectorAll('button').length,
+            };
+            window.characterCards = all;
+            return result;
+        }"""
+    )
+    assert namesake == {"leads": [1, 1, 1, 1], "saved": True, "usable": 0, "buttons": 2}, namesake
+
+    # In a narrow window the new lead keeps its size and only slides; the light still waits for the landing,
+    # and clicks stay off until the last card has stopped
+    page.evaluate("() => { window.characterCards = window.characterCards.filter((card) => card.id !== 999); renderCharaCardsView({ animate: false }); }")
+    page.set_viewport_size({"width": 560, "height": 1100})
+    page.wait_for_timeout(80)
+    timing = page.evaluate(
+        """async () => {
+            performance.now = () => 0;
+            window._workshopCurrentCatgirl = '白露';
+            renderCharaCardsView();
+            const ms = (value) => parseFloat(value) * 1000;
+            const end = (el) => { const s = getComputedStyle(el); return ms(s.animationDelay) + ms(s.animationDuration); };
+            const moving = Array.from(document.querySelectorAll('.is-moving'));
+            const result = { moving: moving.length, last: Math.max(...moving.map(end)), locked: end(document.querySelector('.chara-cards-grid')) };
+            for (let i = 0; i < 60 && !document.querySelector('.card-stage > i'); i += 1) await new Promise(requestAnimationFrame);
+            result.ring = ms(getComputedStyle(document.querySelector('.card-ring')).animationDelay);
+            result.spark = Math.min(...Array.from(document.querySelectorAll('.card-stage > i')).map((el) => el.getAnimations()[0].effect.getTiming().delay));
+            return result;
+        }"""
+    )
+    assert timing["moving"] == 6 and timing["last"] <= timing["locked"], timing
+    assert timing["ring"] > 300 and 0 <= timing["spark"] - timing["ring"] < 60, timing
+    # Asking for less motion half way through puts the show away at once
+    page.emulate_media(reduced_motion="reduce")
+    assert page.evaluate("() => Array.from(document.querySelectorAll('.card-stage')).map((el) => getComputedStyle(el).display)") == ["none", "none"]
+    page.wait_for_function("() => !document.querySelector('.card-stage, .is-crowned')", timeout=6000)
+
+
+@pytest.mark.frontend
+def test_character_card_manager_lead_card_never_covers_the_rows_below(page: Page):
+    _mount_character_card_manager(page, theme="dark", viewport=(1280, 820))
+    page.emulate_media(reduced_motion="reduce")
+    page.mouse.move(2, 2)
+    page.wait_for_function("() => document.querySelectorAll('.chara-card-item .card-face-img').length === 5")
+
+    # Nothing of the sweep of light is left on the picture while nobody points at the card
+    corner = page.locator(".chara-card-item:not(.active) .card-avatar").first
+    shown = corner.screenshot()
+    style = page.add_style_tag(content=".card-avatar::before, .card-shine { display: none !important; }")
+    assert corner.screenshot() == shown
+    style.evaluate("el => el.remove()")
+
+    page.evaluate(
+        """() => {
+            for (let i = 0; i < 14; i += 1) window.characterCards.push({ id: 900 + i, name: `多${i}`, tags: [] });
+            renderCharaCardsView({ animate: false });
+        }"""
+    )
+    for height in (820, 650):
+        page.set_viewport_size({"width": 1280, "height": height})
+        page.wait_for_timeout(80)
+        covered = page.evaluate(
+            """() => {
+                const scroller = document.querySelector('.main-content');
+                const lead = document.querySelector('.chara-card-item.active');
+                const others = Array.from(document.querySelectorAll('.chara-card-item:not(.active)'));
+                const result = { big: lead.offsetWidth > others[0].offsetWidth * 2, covered: [], room: scroller.scrollHeight - scroller.clientHeight };
+                for (let top = 0; top <= result.room; top += 90) {
+                    scroller.scrollTop = top;
+                    const a = lead.getBoundingClientRect();
+                    others.forEach((el) => {
+                        const b = el.getBoundingClientRect();
+                        if (b.left < a.right - 1 && b.right > a.left + 1 && b.top < a.bottom - 1 && b.bottom > a.top + 1) result.covered.push([top, el.querySelector('.card-name').textContent]);
+                    });
+                }
+                scroller.scrollTop = 0;
+                return result;
+            }"""
+        )
+        assert covered["big"] is True and covered["room"] > 600 and covered["covered"] == [], (height, covered)
+
+    # The card in use is filtered out; the one switched to still flies to the lead spot
+    page.set_viewport_size({"width": 1280, "height": 820})
+    page.emulate_media(reduced_motion="no-preference")
+    page.evaluate("() => filterCharaCards('星')")
+    assert page.locator(".chara-card-item").count() == 1
+    flying = page.evaluate("() => { window._workshopCurrentCatgirl = '星野'; renderCharaCardsView(); return document.querySelectorAll('.is-resizing.active').length; }")
+    assert flying == 1
+
+
+@pytest.mark.frontend
+def test_character_card_manager_redraw_lets_go_of_the_old_cards(page: Page):
+    _mount_character_card_manager(page, theme="light", viewport=(1280, 820))
+    page.mouse.move(2, 2)
+    page.wait_for_function("() => document.querySelectorAll('.chara-card-item .card-face-img').length === 5")
+    # Fetch the faces again at once instead of two seconds after each redraw
+    page.evaluate("() => { const later = window.setTimeout; window.setTimeout = (run, ms, ...rest) => later(run, ms === CARD_FACE_REFETCH_DELAY ? 0 : ms, ...rest); }")
+    page.evaluate("() => { window.oldParts = []; renderCharaCardsView({ animate: false }); }")
+    settled = "() => !document.querySelector('.card-stage, .card-place, .is-resizing, .is-crowned')"
+    for step in ("filterCharaCards('星')", "filterCharaCards('')", "renderCharaCardsView()",
+                 "window._workshopCurrentCatgirl = '铃兰'; renderCharaCardsView()",
+                 "window._workshopCurrentCatgirl = '清夏'; renderCharaCardsView()"):
+        page.evaluate("() => { document.querySelectorAll('.chara-card-item, .card-face-img').forEach((el) => window.oldParts.push(new WeakRef(el))); " + step + "; }")
+        page.wait_for_function(settled, timeout=6000)
+        page.wait_for_timeout(150)
+
+    # Nothing on the page may hold on to the cards and pictures it replaced, or every switch and every search adds a page of them
+    devtools = page.context.new_cdp_session(page)
+    kept = None
+    for _ in range(12):
+        devtools.send("HeapProfiler.collectGarbage")
+        page.wait_for_timeout(150)
+        kept = page.evaluate("() => window.oldParts.map((ref) => ref.deref()).filter((el) => el && !el.isConnected).map((el) => el.className)")
+        if not kept:
+            break
+    assert kept == []
+
+
+@pytest.mark.frontend
 def test_character_card_manager_all_eight_locales_zero_overflow(page: Page):
     _mount_character_card_manager(page, theme="light", viewport=(1280, 820))
     for lang, expected_copy in _EXPECTED_STYLE_COPY.items():
@@ -1205,7 +1598,7 @@ def test_character_card_manager_all_eight_locales_zero_overflow(page: Page):
                     const h = btn.getBoundingClientRect().height;
                     if (h > 34) issues.push(`toolbar btn too tall: ${btn.textContent.trim()} (${h.toFixed(1)}px)`);
                 });
-                const firstCard = document.querySelector('.chara-card-item');
+                const firstCard = document.querySelector('.chara-card-item:not(.active)');
                 if (firstCard) {
                     const swH = firstCard.querySelector('.switch-btn')?.getBoundingClientRect().height || 0;
                     const delH = firstCard.querySelector('.delete-btn')?.getBoundingClientRect().height || 0;
@@ -1394,6 +1787,235 @@ def test_character_card_manager_all_eight_locales_zero_overflow(page: Page):
         page.wait_for_selector("[data-testid='character-personality-overlay'][hidden]", state="attached", timeout=5000)
         page.locator(".panel-close-btn").click()
         page.wait_for_timeout(420)
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("width", [1360, 1150, 800])
+def test_character_card_panel_tab_switch_keeps_content_in_layout(page: Page, width: int):
+    page.emulate_media(reduced_motion="no-preference")
+    _mount_character_card_manager(page, viewport=(width, 720))
+    page.locator(".chara-card-item").first.click()
+    panel = page.locator(".catgirl-panel-wrapper.phase-expand")
+    panel.wait_for()
+    panel.locator("#character-card-layout").wait_for(state="attached")
+
+    for tab in ("steam", "settings"):
+        result = panel.evaluate(
+            """async (panel, tab) => {
+                const heights = [panel.offsetHeight];
+                const deadline = performance.now() + 5000;
+                const card = panel.querySelector('.catgirl-panel-left');
+                const header = panel.querySelector('.panel-header-bar');
+                const settingsTab = panel.querySelector('.panel-tab-settings');
+                const publishTab = panel.querySelector('.panel-tab-steam');
+                const target = panel.querySelector('.panel-tab-' + tab);
+                panel.querySelector('.panel-tab[data-tab="' + tab + '"]').click();
+                let slide = null;
+                // Inspect a deterministic intermediate frame, even when the panel height stays constant.
+                if (innerWidth < 1280) {
+                    for (const animation of panel.getAnimations({subtree: true})) {
+                        if (animation.effect.getTiming().iterations === Infinity) continue;
+                        animation.currentTime = animation.effect.getTiming().duration * 0.4;
+                    }
+                    const face = card.getBoundingClientRect();
+                    const bar = header.getBoundingClientRect();
+                    const bounds = panel.getBoundingClientRect();
+                    const stacked = innerWidth <= 960;
+                    const edge = stacked ? face.bottom : face.right;
+                    slide = {
+                        visible: edge - (stacked ? bounds.top + panel.clientTop : bounds.left + panel.clientLeft),
+                        size: stacked ? face.height : face.width,
+                        gap: (stacked ? bar.top : bar.left) - edge,
+                        headerOpacity: Number(getComputedStyle(header).opacity),
+                        cardOpacity: Number(getComputedStyle(card).opacity),
+                        pageGap: publishTab.getBoundingClientRect().left - settingsTab.getBoundingClientRect().right,
+                    };
+                }
+                do {
+                    const active = panel.querySelectorAll('.panel-tab-content.active');
+                    if (active.length !== 1 || !active[0].offsetHeight) throw Error('Missing tab content: ' + tab);
+                    if (performance.now() > deadline) throw Error('Tab switch did not finish: ' + tab);
+                    heights.push(panel.offsetHeight);
+                    await new Promise(requestAnimationFrame);
+                } while (!target.classList.contains('active') || panel.getAnimations().length || card.getAnimations().length);
+                return {
+                    slide,
+                    minHeight: Math.min(...heights),
+                    smallerEndpoint: Math.min(heights[0], panel.offsetHeight),
+                    cardVisible: card.offsetWidth > 0,
+                };
+            }""",
+            tab,
+        )
+        assert result["minHeight"] >= result["smallerEndpoint"] - 1, (width, tab, result)
+        assert result["cardVisible"] == (tab == "settings" or width >= 1280)
+        if width < 1280:
+            slide = result["slide"]
+            assert 1 < slide["visible"] < slide["size"] - 1, slide
+            assert abs(slide["gap"]) < 1 and abs(slide["pageGap"]) < 1, slide
+            assert slide["headerOpacity"] == slide["cardOpacity"] == 1, slide
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("width", [1360, 1150, 800])
+def test_character_card_panel_can_reverse_a_pending_tab_switch(page: Page, width: int):
+    page.emulate_media(reduced_motion="no-preference")
+    _mount_character_card_manager(page, theme="dark", viewport=(width, 720))
+    page.locator(".chara-card-item").first.click()
+    panel = page.locator(".catgirl-panel-wrapper.phase-expand")
+    panel.wait_for()
+    panel.locator("#character-card-layout").wait_for(state="attached")
+    jump = panel.evaluate(
+        """panel => {
+            const header = panel.querySelector('.panel-header-bar');
+            const axis = innerWidth <= 960 ? 'top' : 'left';
+            const start = header.getBoundingClientRect()[axis];
+            panel.querySelector('[data-tab="steam"]').click();
+            for (const animation of panel.getAnimations({subtree: true})) {
+                if (animation.effect.getTiming().iterations !== Infinity) animation.currentTime = 45;
+            }
+            const before = header.getBoundingClientRect()[axis];
+            if (!panel.querySelector('[data-tab="steam"].active')) throw Error('Publish not selected');
+            if (innerWidth >= 1280) {
+                if (!panel.querySelector('.panel-tab-settings.active.nk-swap-leaving')) throw Error('Not fading');
+            } else if (!panel.querySelector('.catgirl-panel-left').getAnimations().length || before >= start) {
+                throw Error('Slide not in progress');
+            }
+            panel.querySelector('[data-tab="settings"]').click();
+            return Math.abs(header.getBoundingClientRect()[axis] - before);
+        }"""
+    )
+    assert jump < 1
+    page.wait_for_timeout(400)
+    assert panel.locator('[data-tab="settings"].active').is_visible()
+    assert panel.locator(".panel-tab-settings.active:not([inert])").is_visible()
+    assert panel.locator(".catgirl-panel-left").is_visible()
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize(("change", "width"), [("resize", 1150), ("resize-preview", 800), ("reduce-motion", 1150)])
+def test_character_card_panel_mid_slide_layout_change(page: Page, change: str, width: int):
+    page.emulate_media(reduced_motion="no-preference")
+    _mount_character_card_manager(page, viewport=(width, 720))
+    page.locator(".chara-card-item").first.click()
+    panel = page.locator(".catgirl-panel-wrapper.phase-expand")
+    panel.locator("#character-card-layout").wait_for(state="attached")
+    panel.evaluate(
+        """panel => {
+            panel.querySelector('[data-tab="steam"]').click();
+            for (const animation of panel.getAnimations({subtree: true})) {
+                if (animation.constructor !== Animation) continue;
+                animation.pause();
+                animation.currentTime = animation.effect.getTiming().duration * 0.4;
+            }
+        }"""
+    )
+    card = panel.locator(".catgirl-panel-left")
+    assert card.evaluate("el => el.getAnimations().length") == 1
+    if change == "resize":
+        page.set_viewport_size({"width": 1149, "height": 720})
+        page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        assert card.evaluate("el => el.getAnimations().length") == 1
+        page.set_viewport_size({"width": 1280, "height": 720})
+        page.wait_for_selector(".catgirl-panel-wrapper:not(.steam-compact-card-hidden)")
+        assert panel.locator(".panel-tab-steam.active").is_visible()
+    elif change == "resize-preview":
+        # Keep the real resize listener and record the dimensions passed to the renderer.
+        page.evaluate(
+            """async () => {
+                window.Live2DManager ??= class {};
+                live2dPreviewManager = { pixi_app: { renderer: {
+                    resize(w, h) { window.previewSize = [w, h]; }
+                } } };
+                await initLive2DPreview();
+                if (!live2dPreviewManager?._previewResizeHandlerBound) throw Error('Missing resize listener');
+            }"""
+        )
+        page.set_viewport_size({"width": 720, "height": 720})
+        card.wait_for(state="hidden")
+        page.evaluate("() => new Promise(requestAnimationFrame)")
+        preview = panel.locator("#live2d-preview-content")
+        assert preview.is_visible()
+        assert page.evaluate("window.previewSize") == preview.evaluate("el => [el.clientWidth, el.clientHeight]")
+    else:
+        page.emulate_media(reduced_motion="reduce")
+        panel.locator('[data-tab="settings"]').dispatch_event("click")
+        assert panel.locator(".panel-tab-settings.active").is_visible()
+        assert panel.locator(".panel-tab-steam").is_hidden()
+    assert card.evaluate("el => el.getAnimations().length") == 0
+    assert card.is_visible() == (change != "resize-preview")
+
+
+@pytest.mark.frontend
+def test_character_card_panel_early_publish_with_reduced_motion(page: Page):
+    page.emulate_media(reduced_motion="reduce")
+    _mount_character_card_manager(page, viewport=(1150, 720))
+    page.clock.install()
+    page.clock.pause_at(page.evaluate("Date.now() + 1000"))
+    page.evaluate(
+        """() => {
+            window.loadLive2DModelByName = (_, model) => { window.previewModel = model?.name; };
+            openCatgirlPanel({name: 'Test', rawData: {
+                '性格': '长文本'.repeat(100), '描述': 'Original', live2d: 'TestModel'
+            }});
+        }"""
+    )
+    page.clock.run_for(600)
+    panel = page.locator(".catgirl-panel-wrapper.phase-expand")
+    assert panel.is_visible()
+    assert panel.locator("#character-card-layout").count() == 0
+    panel.locator('[data-tab="steam"]').dispatch_event("click")
+    description = panel.locator(".panel-tab-steam.active #character-card-description")
+    assert description.is_visible()
+    assert description.input_value() == "Original"
+    description.fill("Draft")
+    # Let the deferred panel initialization and textarea measurement run while Settings is hidden.
+    page.clock.run_for(550)
+    page.clock.resume()
+    assert description.input_value() == "Draft"
+    upload = panel.locator("#upload-to-workshop-btn")
+    assert upload.is_disabled()
+    page.evaluate(
+        """() => {
+            const card = window.characterCards.find(c => c.id === currentCharacterCardId);
+            card.rawData = {...card.rawData, '性格': 'Updated setting'};
+            availableModels = [{name: 'TestModel'}];
+            refreshExpandedCardAfterScan(characterCardLoadSequence);
+        }"""
+    )
+    assert upload.is_enabled()
+    assert page.evaluate("window.previewModel") == "TestModel"
+    assert "Updated setting" in panel.locator("#card-info-dynamic-content").inner_text()
+    assert description.input_value() == "Draft"
+    panel.locator('[data-tab="settings"]').click()
+    field = panel.locator('.panel-tab-settings.active textarea[name="性格"]')
+    assert field.is_visible()
+    assert field.evaluate("(field) => getComputedStyle(field).overflowY") == "auto"
+
+
+@pytest.mark.frontend
+def test_character_card_panel_saved_settings_refresh_publish_preview_before_model_scan(page: Page):
+    page.emulate_media(reduced_motion="reduce")
+    _mount_character_card_manager(page, viewport=(1150, 720))
+    page.evaluate("""() => openCatgirlPanel(window.characterCards.find(c => c.name === '星野'))""")
+    panel = page.locator(".catgirl-panel-wrapper.phase-expand")
+    publish = panel.locator('[data-tab="steam"]')
+    publish.click()
+    preview = panel.locator("#card-info-dynamic-content")
+    assert MOCK_CHARACTERS["猫娘"]["星野"]["性格"] in preview.inner_text()
+    description = panel.locator("#character-card-description")
+    description.fill("Draft")
+    panel.locator('[data-tab="settings"]').click()
+    page.evaluate("() => { window.scanModels = () => new Promise(() => {}); }")
+    assert panel.locator(".panel-tab-settings form").evaluate(
+        """form => {
+            form.querySelector('textarea[name="性格"]').value = 'Saved setting';
+            return saveCatgirlFromPanel(form, '星野', false);
+        }"""
+    )
+    publish.click()
+    assert "Saved setting" in preview.inner_text()
+    assert description.input_value() == "Draft"
 
 
 @pytest.mark.frontend

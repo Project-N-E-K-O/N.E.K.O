@@ -3,7 +3,7 @@ import json
 from functools import partial
 from pathlib import Path
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from main_logic import tts_client
@@ -793,5 +793,5 @@ def test_glm_tts_frontend_and_backend_are_wired():
     # Deletion whitelist must include __GLM_TTS__ buckets, or the standard endpoint cannot delete registered GLM voices.
     assert "storage_key.startswith(GLM_VOICE_STORAGE_KEY)" in storage_py
     assert GLM_VOICE_STORAGE_KEY == "__GLM_TTS__"
-    assert zh_locale["voice"]["provider"]["glm_tts"] == "智谱GLM声音复刻"
+    assert zh_locale["voice"]["provider"]["glm_tts"] == "智谱"
     assert zh_locale["voice"]["glmTtsApiRequired"]

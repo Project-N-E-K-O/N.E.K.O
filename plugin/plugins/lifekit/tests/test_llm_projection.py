@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 import pytest
 from plugin.plugins.lifekit import _poi
 from plugin.plugins.lifekit._i18n import I18n

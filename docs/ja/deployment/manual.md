@@ -6,9 +6,9 @@ cd N.E.K.O
 uv sync
 ```
 
-Python は 3.11 固定です。すべての Python module/script/test/temporary command は `uv run` 経由です。Frontend の再 build には Node.js `^22.12.0 || >=24.0.0` が必要です（両 frontend の `engines` の共通範囲。CI は Node 22）。
+Python 3.11 を使い、モジュール、スクリプト、テスト、一時的なコマンドもすべて `uv run` で実行します。フロントエンドのビルドに必要な Node.js のバージョンは、ルートの `package.json` にある `^22.12.0 || >=24.0.0` です。
 
-Frontend は repository root で `.\build_frontend.bat` または `./build_frontend.sh`。内蔵 PNGTuber pack を展開し、内蔵 Live2D asset（Yui Lolita / Yui Origin）を確認し、`npm ci` で plugin manager と shared React chat bundle を生成します。
+リポジトリのルートで `.\build_frontend.bat` または `./build_frontend.sh` を実行します。スクリプトは同梱の PNGTuber と Live2D モデルを展開し、ルートで `npm ci` を一度実行してから、アプリシェル（`static/dist/app-shell/`）、プラグインマネージャー（`frontend/plugin-manager/dist/index.html`）、共有の React チャット（`static/react/neko-chat/neko-chat-window.iife.js`）をビルドします。
 
 通常の起動:
 
@@ -25,6 +25,8 @@ uv run python -m app.memory_server
 uv run python -m app.main_server
 uv run python -m app.agent_server
 ```
+
+ソースからメインサーバーを単独で起動すると、フロントエンドの必須ファイルがない場合や空の場合に警告を表示し、起動を続けます。リポジトリのルートで表示されたビルドスクリプトを実行してください。`NEKO_SKIP_FRONTEND_BUNDLE_CHECK=1` でこの警告を非表示にできます。
 
 Agent、hosted plugin、browser/computer-use は agent/tool が必要です。Split mode は launcher fallback/lifecycle を再現しません。
 

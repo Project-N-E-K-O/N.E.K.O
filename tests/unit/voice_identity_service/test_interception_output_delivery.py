@@ -384,7 +384,9 @@ async def test_unwritten_transfer_is_rejected_and_unknown_cannot_be_transferred(
 
 @pytest.mark.asyncio
 async def test_written_and_explicitly_owned_stream_stays_bounded_without_provider_ack():
-    runtime = factory().create("owner", ingress_token=None)
+    # 600 chunks are pushed as fast as the loop allows; the 1s real-time prefix deadline is not
+    # what this test is about, and a stalled runner would otherwise expire audio and fail the count.
+    runtime = factory(replace(_config(), prefix_deadline_seconds=60.0)).create("owner", ingress_token=None)
     delivered = 0
     try:
         for index in range(600):

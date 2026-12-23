@@ -13,9 +13,9 @@
         <details :open="tool.state === 'missing'">
           <summary class="authoring-toolchain__summary">
             <el-icon class="authoring-toolchain__icon" aria-hidden="true">
-              <CircleCheckFilled v-if="tool.state === 'ok'" />
-              <WarningFilled v-else-if="tool.state === 'missing'" />
-              <QuestionFilled v-else />
+              <CheckCircleIcon v-if="tool.state === 'ok'" />
+              <WarningIcon v-else-if="tool.state === 'missing'" />
+              <HelpIcon v-else />
             </el-icon>
             <span class="authoring-toolchain__name">{{ TOOL_NAMES[tool.id] }}</span>
             <span class="authoring-toolchain__sep" aria-hidden="true">·</span>
@@ -28,6 +28,7 @@
             <span class="authoring-toolchain__state">
               {{ stateText(tool) }}
             </span>
+            <NekoIcon :icon="iconChevDown" class="fold-chev" />
           </summary>
           <div class="authoring-toolchain__help">
             <p>{{ guide.tools[tool.id].purpose }}</p>
@@ -70,11 +71,16 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { CircleCheckFilled, QuestionFilled, WarningFilled } from '@element-plus/icons-vue'
+import { iconCheckCircle, iconChevDown, iconHelp, iconWarning } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import AuthoringGuideCommand from '@/components/authoring/AuthoringGuideCommand.vue'
 import { publishGuide } from '@/components/authoring/publishGuide'
 import { TOOL_NAMES, type ToolCheck, type ToolchainPage } from '@/components/authoring/publishFlow'
 import { openExternalUrl } from '@/utils/openExternal'
+const CheckCircleIcon = nekoElIcon(iconCheckCircle)
+const HelpIcon = nekoElIcon(iconHelp)
+const WarningIcon = nekoElIcon(iconWarning)
 
 /** Step 0: each tool with its state, and how to install it when it is missing. */
 defineProps<{ page: ToolchainPage; error: string }>()
@@ -137,19 +143,18 @@ function stateText(tool: ToolCheck) {
   display: none;
 }
 
-.authoring-toolchain__summary::after {
-  content: '';
-  width: 6px;
-  height: 6px;
+/* The fold arrow: the registry's chev-down, pointing right while closed and down when open. */
+.authoring-toolchain__summary > .fold-chev {
+  width: 12px;
+  height: 12px;
   flex-shrink: 0;
-  border-right: 1.5px solid var(--nk-ink-3);
-  border-bottom: 1.5px solid var(--nk-ink-3);
-  transform: rotate(-45deg);
+  color: var(--nk-ink-3);
+  transform: rotate(-90deg);
   transition: transform var(--nk-t-base) var(--nk-ease);
 }
 
-.authoring-toolchain__item details[open] .authoring-toolchain__summary::after {
-  transform: rotate(45deg);
+.authoring-toolchain__item details[open] .authoring-toolchain__summary > .fold-chev {
+  transform: none;
 }
 
 .authoring-toolchain__summary:hover {
@@ -272,7 +277,7 @@ function stateText(tool: ToolCheck) {
 
 @media (prefers-reduced-motion: reduce) {
   .authoring-toolchain__summary,
-  .authoring-toolchain__summary::after {
+  .authoring-toolchain__summary > .fold-chev {
     transition: none;
   }
 }

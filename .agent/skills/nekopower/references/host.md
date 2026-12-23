@@ -80,6 +80,18 @@
 - 「用户关掉浏览器后要不要重新打开」（`browser_reopen`）和「使魔编制调整 / 规则请求配老大」（`staffing`）不属于权限页可放行的类别：一律 `ask_each_time`，只有本次允许和拒绝，答案不保存。`staffing` 另有 24h 被拒冷却、单委托同种 1 次、单项目每天最多 6 次限制；`open_session`（召唤新长期成员或组队）已不再区分只读与会写，经 `_may_open` 走 `PermissionGate.check` 默认询问一次，但遵循权限页配置（设为 `allow` 时不问直接放行，设为 `deny` 时直接拒绝）。
 - **适度安全底线（`#4227`）**：高破坏性 / 远端管道执行命令（如 `rm -rf /`、`curl ... | bash`、`git push --force`、`git reset --hard`）与敏感路径写（`.git/hooks`、`~/.ssh`、`~/.aws`、`~/.gnupg`）强制 `ask_each_time`，不会因宽泛 `"allow"` 静默放行（仍尊重 `"deny"`）。
 
+## dsh 插件
+
+设计稿第 9 节「dsh 插件的安装和管理」讲怎么做，这里是改的时候容易踩的：
+
+- ⚠️ **「dsh 的配置可不可信」和「工具是不是原样呈现」是两个判定，不要合并**（`nekopower/dsh/profile.py`）。`has_only_confirmed_plugins` 决定受管操作放不放行，登记过的插件算数；`uses_stock_tool_presentation` 决定首轮挂不挂设备工具，装了任何插件都不算原装，因为确认过的插件照样可能改掉工具的呈现方式。
+- 登记按「名字加来源」对，不能只看名字。凡是往登记表写东西的路径，都要能说清用户是在哪里同意的。
+- 可能装插件的命令行（`adds_plugin`）一律 `ask_each_time`，「总是允许运行命令」也盖不住：插件的工具以后默认不问，这里是唯一一次告诉用户的机会。
+- ⚠️ 操作失败一定要把 `package.json` 和 `pnpm-lock.yaml` 换回原文（`_undo_packages`）。pnpm 会把没跑安装脚本的包留在依赖里，之后每次安装都跟着失败，看起来像是后装的那个包有问题。
+- pnpm 的设置只经环境变量给，不往命令行加开关：各个子命令认的开关不一样，不认的直接报错。删除要单独设 `pnpm_config_minimum_release_age=0`，否则断网时删不掉。
+- dsh 不把名字里带 KEY、TOKEN、SECRET、PASSWORD 或以 `DSH_` 开头的环境变量传给它跑的命令。要给命令用的变量别这样起名。
+- 升 `DSH_VERSION` 时重跑 `tests/unit/nekopower/test_dsh_plugins_real.py`（要设两个环境变量，见文件开头）：官方可选包的名单、版本门的原话、`--dump-config` 的格式都是照着当前版本写的。
+
 ## 角色、工作副本、内置 Cron 与休眠恢复
 
 - **长期使魔、编制与等级（`#4241` / `#4258` / `#4262` / `#4266`）**：`agents` 表与 `agent_events` 表承载长期使魔（老大、成员、散活），台账当前 v14；等级与成长（`nekopower/host/growth.py`）实时从台账计算不落库，3 级起在办完汇报末尾附升级提示，使魔自身不知道自己几级。

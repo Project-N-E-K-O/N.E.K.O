@@ -21,7 +21,9 @@ These documents preserve design intent and implementation context. They are grou
 - [Image-generation plugin contract and task-agent media loop](./image-gen-plugin-contract) — The vendor-neutral request/result schema for optional image-generation and editing plugins, and how task-agent image artifacts are validated and shown inline in chat (#4291).
 - [LLM prompt budget](./llm-prompt-budget)
 - [Local integration branch maintenance](./local-integration-maintenance) — Current contract for `scripts/maintain_local.py`: backing up, reviewing and merging upstream changes into a personal `local/…` branch. A checkout that never carries local commits can use `scripts/dev_launcher` instead: it fast-forwards the official branch, syncs dependencies, builds the frontends and starts the backend.
+- [Plugin local HTTP service and proxy](./plugin-service-proxy) — Chinese-only implemented record. Plugin authors read [static pages and the local service](/plugins/static-ui#local-http-service).
 - [Plugin model slots](./plugin-model-slots) — Current contract for plugin-only model settings (`config/plugin_models.json`), manifest-declared usage bindings, SDK access and the Plugin API page.
+- [Python role runtime preview](./role-runtime-preview.zh-CN) — Chinese instructions for trying the optional runtime and returning to the previous chat flow.
 - [Proactive reason-code guide](./proactive-reason-code-guide.zh-CN)
 - [User activity tracker](./user-activity-tracker)
 - [Voice design architecture](./voice-design-architecture)
@@ -72,6 +74,7 @@ These documents preserve design intent and implementation context. They are grou
 ## Product-flow and interaction records
 
 - [Unified knowledge base and ready-to-use package sharing](./personal-knowledge-base-and-pack-sharing) — Chinese-only implementation plan and verification record, merged with #3765 on 2026-11-27. Personal documents use the existing knowledge packs, search and task pipeline; the plugin manager provides the single interface for documents, history, export and market sharing.
+- [Knowledge package version updates](/design/knowledge-package-version-updates) — Chinese-only implementation record covering author submissions, independent review, update notices, installation and verification.
 - [Seven-day floating avatar guide](./avatar-floating-7day-complete-guide-dev)
 - [Seven-day tutorial content inventory](./seven-day-tutorial-content-inventory) — Chinese-only. A static inventory of the 48 scenes in the seven day modules, taken at a stated commit as input for the click guide; not a runtime acceptance record.
 - [Click guide: development and validation](./click-guide-development) — Chinese-only. Modules in `static/tutorial/click-guide/`, progress state, opened-window handling and validation for the one-off click guide offered when the tutorial is reactivated.
@@ -99,6 +102,7 @@ These documents preserve design intent and implementation context. They are grou
 
 - [Plugin call chains and capability checks](./plugin-call-chain) — Chinese-only, with an English summary. Host-maintained call chains between plugins, chain-wide capability checks against the user's plugin permissions, and an audit trail. P0 and P1 landed with #3780 (observe only); P2–P4 are not implemented and the host still refuses no calls.
 - [NekoPower rewrite](./nekopower-rewrite) — Chinese-only. Approved direction plus per-PR landing notes (partly implemented). Replaces the agent module: a resident task brain that routes what the main dialogue dispatches (plugins first, task agent sessions for multi-step work), a built-in Python runtime with optional dsh, one capability gateway, and a per-project work memory. Section 19 summarizes what landed by 2026-12-03.
+- [NekoPower agency and more kinds of familiars](./nekopower-agency/00-overview) — Chinese-only. A full agentic front end for task agents (the “agency”) and other vendors' agents as runtimes or child task agents, in eight pull requests. The runtime registry (part 1) has landed; the rest is a plan.
 - [Prosody loss after custom ASR takes over](./custom-asr-prosody-followup) — Chinese-only proposal, not implemented. Custom ASR itself landed (#4200, #4216); none of the four directions for keeping tone and emotion information is implemented.
 
 New records should state whether they are a current contract, implemented record, proposal, historical snapshot, or deprecated document near the beginning.

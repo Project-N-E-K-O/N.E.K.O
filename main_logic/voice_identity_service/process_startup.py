@@ -43,6 +43,9 @@ class PendingStartupRetirement:
         self._confirmed = threading.Event()
         self._retry = threading.Event()
         self.last_error = None
+        # The daemon reaper reports its end to the loop instead of being polled.
+        self._loop = asyncio.get_running_loop()
+        self._reap_finished = asyncio.Event()
         self._thread = threading.Thread(
             target=self._reap, name="voice-model-startup-retirement", daemon=True
         )
@@ -52,6 +55,13 @@ class PendingStartupRetirement:
     @property
     def confirmed_stopped(self):
         return self._confirmed.is_set() and not self._thread.is_alive()
+
+    def _signal_reap_finished(self):
+        try:
+            self._loop.call_soon_threadsafe(self._reap_finished.set)
+        except RuntimeError:
+            # The loop is already closed; nothing is left to wake.
+            pass
 
     def _reap(self):
         try:
@@ -80,7 +90,11 @@ class PendingStartupRetirement:
                 pcm.fill(0)
             self._recordings = ()
             self._startup = None
+            if self._confirmed.is_set():
+                self._signal_reap_finished()
 
     async def _wait(self):
+        await self._reap_finished.wait()
+        # The thread may need a moment after signalling before it is no longer alive.
         while not self.confirmed_stopped:
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0.005)

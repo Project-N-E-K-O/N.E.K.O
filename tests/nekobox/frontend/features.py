@@ -101,7 +101,6 @@ PAGE_DEFAULT_SETTINGS: dict[str, Any] = {
     "proactivePersonalChatEnabled": False,
     "proactiveMusicEnabled": True,
     "proactiveMemeEnabled": True,
-    "proactiveMiniGameInviteEnabled": True,
     "proactiveTheaterInviteEnabled": True,
     "proactiveChatInterval": 15.0,
     "proactiveVisionInterval": 10.0,
@@ -501,16 +500,15 @@ class Features:
             if mode == "music" and taken:
                 continue
             modes.append(mode)
-        mini_game = bool(settings.get("proactiveMiniGameInviteEnabled"))
         theater = bool(settings.get("proactiveTheaterInviteEnabled"))
         # Chat about the screen: the page looks only with this switch on and screen access granted
         # (``holdsProactiveVisionStream``); with nothing else on, it sends a request only for that.
         vision_chat = bool(settings.get("proactiveVisionChatEnabled"))
-        if not modes and not mini_game and not theater and not (vision_chat and self.page.vision_enabled):
+        if not modes and not theater and not (vision_chat and self.page.vision_enabled):
             return None
         return {
             "enabled_modes": modes, "base_interval_seconds": self.base_interval_seconds,
-            "is_music_occupied": taken, "mini_game_invite_enabled": mini_game,
+            "is_music_occupied": taken,
             "theater_invite_enabled": theater, "vision_chat_enabled": vision_chat,
             "vision_interval_seconds": self.vision_interval_seconds,
         }

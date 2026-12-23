@@ -13,11 +13,16 @@ const playPreviewSource = source.slice(
 );
 
 function createButton() {
-    let innerHTML = '<img src="/static/icons/sound.png">Preview';
+    let innerHTML = '<svg class="nk-icon nk-icon--xs" data-nk-icon="volume"></svg><span>Preview</span>';
     let textContent = 'Preview';
     return Object.defineProperties({
         disabled: false,
         dataset: {},
+        // 加载中、播放中两态把按钮内容换成一个 <span> 字（图标在 ::before 上）
+        replaceChildren(...nodes) {
+            textContent = nodes.map(node => node.textContent).join('');
+            innerHTML = nodes.map(node => `<${node.tagName}>${node.textContent}</${node.tagName}>`).join('');
+        },
     }, {
         innerHTML: {
             get() { return innerHTML; },
@@ -78,6 +83,9 @@ function createHarness({ playError = null, deferPlay = false } = {}) {
     const context = {
         Audio: MockAudio,
         console: { error() {}, warn() {} },
+        document: {
+            createElement: tagName => ({ tagName: String(tagName).toLowerCase(), textContent: '' }),
+        },
         getVoicePreviewLanguage: () => 'en',
         localStorage: {
             getItem: () => cachedAudio,

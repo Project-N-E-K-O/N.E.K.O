@@ -40,7 +40,7 @@ class OpenAIEmbeddings:
         max_retries: int = 1,
         **_kwargs: Any,
     ):
-        import httpx
+        import httpx2 as httpx
         from openai import (
             DEFAULT_CONNECTION_LIMITS,
             AsyncOpenAI,

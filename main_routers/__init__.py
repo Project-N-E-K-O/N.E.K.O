@@ -35,6 +35,7 @@ from . import mmd_router
 from . import music_router
 from . import pages_router
 from . import screenshot_router
+from . import sticker_router
 from . import storage_location_router
 from . import system_router
 from . import visit_router
@@ -58,6 +59,7 @@ __all__ = [
     'music_router',
     'pages_router',
     'screenshot_router',
+    'sticker_router',
     'storage_location_router',
     'system_router',
     'visit_router',

@@ -35,7 +35,7 @@ import base64
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 
 from main_logic.voice_turn.audio_delivery import AudioDeliverySpan
 

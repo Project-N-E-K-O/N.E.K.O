@@ -23,9 +23,11 @@ MINI_GAME_INVITE_ENABLED = True
   to purely source-driven behavior.
 - Upstream: main_routers/system_router._maybe_deliver_mini_game_invite."""
 
-MINI_GAME_INVITE_TRIGGER_PROBABILITY = 0.12
-"""Probability that each eligible proactive chat takes the mini-game invitation shortcut.
+MINI_GAME_INVITE_TRIGGER_PROBABILITY = 0.02
+"""Probability that each eligible ordinary proactive chat takes the invite shortcut.
 - Values: [0.0, 1.0]; 0.0 disables it (equivalent to ENABLED=False), 1.0 always invites.
+- Ordinary proactive chat now only auto-invites theater (MINI_GAME_INVITE_AVAILABLE_GAMES);
+  0.02 preserves theater's original ~2% share from the prior 0.12 / 6 six-way split.
 - Upstream: random.random() < this value -> hit -> take the invitation shortcut."""
 
 MINI_GAME_INVITE_COOLDOWN_AFTER_ACCEPT_SECONDS = 2 * 3600
@@ -43,17 +45,28 @@ MINI_GAME_INVITE_COOLDOWN_AFTER_DECLINE_SECONDS = 5 * 3600
 - Longer than accept because decline explicitly signals no desire to play, making quick repeat invitations unpleasant; 5h exceeds
   the usual asking-again-minutes-after-rejection window without imposing silence for a whole day."""
 
-MINI_GAME_INVITE_NEW_USER_FORCE_AT = 4
-"""Force a mini-game invitation on a new user's Nth successfully delivered proactive chat.
-- New user = ``state.delivered_at is None`` (per character, no invitation ever delivered).
-- N is an integer >=1; when persisted ``proactive_chat_total >= N - 1``,
-  force this delivery (bypassing the 10% roll while still respecting propensity / working status /
-  unfinished_thread / cooldown and other gates).
-- Default 4: after three ordinary proactive chats are successfully received, the fourth becomes a game invitation,
-  ensuring users who have never played one invitation opportunity without relying on a 10% roll.
-- Upstream: force-first branch in _maybe_deliver_mini_game_invite."""
+MINI_GAME_INVITE_NEW_USER_FORCE_AT: int | None = None
+"""Optional forced invite on a new user's Nth successfully delivered proactive chat.
+- None (default) disables the forced first-time invite now that mini-games have explicit
+  manual toolbar entry points and ordinary proactive chat only auto-invites theater.
+- When set to an integer >= 1: for a new user (persisted ever_delivered is False) with
+  ``proactive_chat_total >= N - 1``, bypass the probability roll while still respecting
+  propensity / working status / unfinished_thread / cooldown and other gates.
+- Upstream: force-first branch in _attempt_mini_game_invite_delivery."""
 
 MINI_GAME_INVITE_AVAILABLE_GAMES: tuple[str, ...] = (
+    "theater",
+)
+"""Available game_type list for ordinary proactive chat invitations.
+- Ordinary proactive chat only auto-invites theater (gated on proactiveTheaterInviteEnabled).
+  The five mini-games (soccer, badminton, drawing_guess, air_basketball, watch-together)
+  are no longer auto-invited during ordinary proactive chat and instead launch via manual
+  toolbar entry points, slash commands, or work-break rest reminders.
+- On a hit, select one via random.choice and retrieve its text from
+  config.prompts.prompts_proactive.MINI_GAME_INVITE_LINES_BY_GAME[game_type].
+- Order is irrelevant (random.choice); use a tuple to prevent runtime mutation."""
+
+WORK_BREAK_INVITE_AVAILABLE_GAMES: tuple[str, ...] = (
     "soccer",
     "badminton",
     "drawing_guess",
@@ -61,12 +74,10 @@ MINI_GAME_INVITE_AVAILABLE_GAMES: tuple[str, ...] = (
     "watch-together",
     "theater",
 )
-"""Available game_type list for mini-game invitations.
-- On a hit, select one via random.choice and retrieve its text from
-  config.prompts.prompts_proactive.MINI_GAME_INVITE_LINES_BY_GAME[game_type].
-- Supports soccer, badminton, draw-and-guess, air basketball, watch-together, and theater.
-- Theater uses its own user toggle; other entries share the mini-game toggle.
-- New entries require invitation text and a page URL.
+"""Available game_type list for focused-work break reminders.
+- When a work-break reminder pivots into a rest+game invitation, all five mini-games remain
+  eligible alongside theater (which still respects proactiveTheaterInviteEnabled), subject
+  to readiness checks (e.g. watch-together) and per-character cooldowns.
 - Order is irrelevant (random.choice); use a tuple to prevent runtime mutation."""
 
 MINI_GAME_INVITE_COOLDOWN_CHATS = 10

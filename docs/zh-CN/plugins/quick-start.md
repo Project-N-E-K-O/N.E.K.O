@@ -1,65 +1,39 @@
-# 用 Plugin CLI 创建并运行第一个插件
+# 创建你的第一个插件
 
-## 安装版：在插件制作工作台开发外部插件
+这一页带你从一台什么都没装的电脑开始，做出一个能在 N.E.K.O 里运行的 Hello World 插件。它写给会 Python、并且用 N.E.K.O 源码开发的人。
 
-无需克隆 N.E.K.O 主仓库或运行源码版后端，插件源码可以放在本机任意目录：
+如果你用的是安装版，或者想让 AI 编程工具来写代码，请看[用 AI 零基础做插件](./coding-agents)。
 
-1. 打开插件管理器左侧的「插件制作工作台」。点击「新建插件」生成标准项目，或点击「添加已有项目」选择包含 `plugin.toml` 的源码目录。网页端选择的是**运行后端的机器**上的目录。
-2. 登记后的项目会像 `plugin/plugins/` 下的源码插件一样出现在插件列表和详情页，但永远不会自动启动；在插件页面手动启动、停止或重载。
-3. 在自己的编辑器中修改文件后点击「重载」。开启热重载时，正在运行的项目会在源码变化后自动重载；源码无法加载时保留正在运行的旧实例。
-4. 在插件 CLI 的构建入口选择该项目即可打包 `.neko-plugin`，停止状态也能打包。
+## 1. 检查工具 {#_1-check-the-tools}
 
-打包了插件工具的桌面版还支持在「发布」页创建 GitHub 仓库、本地运行发布前检查并发布。需要安装 Git 和 GitHub CLI（`gh`）；首次使用时工作台会要求一次性「准备插件工具」：把 uv、匹配的 Python 和插件依赖下载到应用数据目录，不需要另装 uv。用 `gh auth login` 登录后即可在工作台创建仓库，提交并推送插件源码，再运行检查或发起 GitHub 发布。
-
-项目目录名必须与插件 ID 一致，入口包名必须匹配目录名；插件 ID 不能与已安装插件或其他项目重复。依赖继续采用现有声明和 `vendor/` 规则，不会自动安装。
-
-「从工作台移除」会先停止正在运行的插件并将其从插件列表移除，源码与运行数据保留。工作台项目不能通过插件页面的「删除」卸载。
-
-以下 CLI 教程适合需要创建模板、命令行检查和自动化发布的源码工作流。
-
-这篇教程会确认 N.E.K.O 自带的 Plugin CLI 可以正常工作，并用它创建一个可以立即运行和继续开发的 Hello World 插件。
-
-开发中的插件直接放在 N.E.K.O 源码的 `plugin/plugins/` 目录。完成后，你会得到一个包含插件示例、配置、测试、代码检查和 GitHub 发布配置的 `hello_world` 项目。
-
-## 1. 确认 Git 和 uv 已安装
-
-打开终端并运行：
+打开终端，运行：
 
 ```bash
 git --version
 uv --version
+node --version
 ```
 
-| 命令 | 确认什么 |
-| --- | --- |
-| `git --version` | Git 可以使用。后面需要用它克隆 N.E.K.O 源码，并为插件提交和推送版本。 |
-| `uv --version` | uv 可以使用。后面需要用它安装锁定的 Python 依赖并启动 Plugin CLI。 |
+每条命令都要打印出版本号。缺哪个就装哪个：
 
-两条命令都必须显示版本号。如果任何一条提示“找不到命令”或“不是内部或外部命令”，请先安装：
+| 工具 | 用来做什么 | 安装 |
+| --- | --- | --- |
+| Git | 获取 N.E.K.O 源码；每个插件也都是一个独立的 Git 仓库 | [Git 下载页](https://git-scm.com/downloads) |
+| uv | 管理 Python 和所有 Python 包，你不用自己装 Python | [uv 安装说明](https://docs.astral.sh/uv/getting-started/installation/) |
+| Node.js 22（22.12 或更新），或者 24 及以上 | 第 8 步构建 N.E.K.O 的网页 | [Node.js 下载页](https://nodejs.org/) |
 
-- 安装 Git：[Git 官方下载](https://git-scm.com/downloads)
-- 安装 uv：[uv 官方安装说明](https://docs.astral.sh/uv/getting-started/installation/)
+## 2. 获取 N.E.K.O 源码 {#_2-get-the-n-e-k-o-source}
 
-## 2. 获取 N.E.K.O 源码
-
-Plugin CLI 目前随 N.E.K.O 源码提供。开始开发 N.E.K.O 插件时，先获取源码：
+插件 CLI 是 N.E.K.O 源码的一部分，不能单独安装。
 
 ```bash
 git clone --filter=blob:none https://github.com/Project-N-E-K-O/N.E.K.O.git
 cd N.E.K.O
 ```
 
-如果已经有 N.E.K.O 源码，不要再次克隆，直接进入原来的仓库：
+`--filter=blob:none` 能让下载量小一些。如果你已经有一份源码，直接进入那个目录，不用再克隆。如果 `git clone` 说目录已经存在，先看看里面是什么，别急着删。
 
-```bash
-cd /path/to/N.E.K.O
-```
-
-::: warning 不要在有同名目录时继续克隆
-`git clone` 遇到已经存在的 `N.E.K.O` 目录会停止。先确认那个目录是不是已有的源码；不要为了继续教程直接删除它，其中可能有你的配置或尚未提交的修改。
-:::
-
-## 3. 准备环境并检查 CLI
+## 3. 安装 Python 环境 {#_3-install-the-python-environment}
 
 在 N.E.K.O 仓库根目录运行：
 
@@ -68,87 +42,42 @@ uv sync
 uv run neko-plugin --help
 ```
 
-`neko-plugin` 帮助信息中应至少能看到：
+第一次运行 `uv sync` 会下载 Python 和许多包，要等一阵子。
 
-```text
-init
-check
-sync
-build
-publish
-```
+帮助信息里会列出 `init`、`check`、`sync`、`build`、`publish` 等命令。[CLI 参考](./cli-reference)对每个命令都有说明。
 
-看到这些命令，说明 CLI 已经可以使用。后续命令都在 N.E.K.O 仓库根目录运行，并使用 `uv run neko-plugin`。
+这一页里所有 `uv run ...` 命令，都要在 N.E.K.O 仓库根目录运行。
 
-## 4. 在源码目录中创建插件
-
-运行：
+## 4. 创建插件 {#_4-create-the-plugin}
 
 ```bash
-uv run neko-plugin init hello_world \
-  --type plugin \
-  --name "Hello World"
+uv run neko-plugin init hello_world --name "Hello World"
 ```
 
-这会把 **Hello World** 插件直接创建在：
+`hello_world` 是插件 ID，以小写字母开头，只能用小写字母、数字和下划线。`--name` 是用户看到的名称，不写就用 ID。
+
+这条命令会在 `plugin/plugins/hello_world/` 里建好项目：
 
 ```text
 plugin/plugins/hello_world/
+├── plugin.toml             # 插件是什么
+├── __init__.py             # 插件做什么
+├── config.example.toml     # 新用户的初始设置
+├── pyproject.toml          # Python 库
+├── tests/test_smoke.py
+├── README.md
+├── AGENTS.md, CLAUDE.md    # 给 AI 编程工具看的说明
+├── .agents/skills/neko-plugin/
+├── .github/workflows/      # GitHub 用的 verify.yml 和 release.yml
+├── ruff.toml, .gitignore, .vscode/
+└── .git/                   # 插件自己的 Git 仓库
 ```
 
-N.E.K.O 会扫描 `plugin/plugins/`，所以这里的代码就是开发时实际运行的代码，不需要复制到用户插件目录，也不需要使用符号链接。
+N.E.K.O 直接从这个目录运行插件，不用再复制到别处。如果目录已经存在，`init` 会停下来，什么都不改。
 
-这句话只说明“代码从哪里加载”。插件运行时产生的配置、数据和缓存仍然写入用户数据目录，不会写回源码目录。
+插件运行时写出的数据放在用户数据目录里，不在这里。见[设置、数据与文件](./storage)。
 
-### 源码目录和用户数据目录分别放什么
-
-开发 `hello_world` 时，同一个插件会涉及两个目录：
-
-```text
-N.E.K.O/plugin/plugins/hello_world/       ← 开发者修改这里
-├── plugin.toml                           ← 插件身份和代码入口
-├── config.example.toml                   ← 首次运行配置的模板
-├── __init__.py                           ← 插件代码
-├── tests/
-└── ...
-
-<用户数据根目录>/plugins/hello_world/     ← N.E.K.O 运行时写入这里
-├── config/
-│   └── plugin.toml                       ← 这个用户实际使用的配置
-├── data/                                 ← 需要保留的插件数据
-└── cache/                                ← 插件缓存
-```
-
-在没有更改存储位置或相关环境变量时，默认的用户数据根目录是：
-
-| 系统 | 默认目录 |
-| --- | --- |
-| Linux | `~/.local/share/N.E.K.O` |
-| macOS | `~/Library/Application Support/N.E.K.O` |
-| Windows | `%LOCALAPPDATA%\N.E.K.O` |
-
-如果用户在 N.E.K.O 中选择了其他存储位置，或者设置了系统数据目录相关的环境变量，则以上目录跟随实际的用户数据根目录变化。
-
-这里最容易混淆的是两个同名文件：
-
-- 源码目录根部的 `plugin.toml` 是插件清单，N.E.K.O 用它识别插件并找到代码入口。
-- 用户数据目录中的 `config/plugin.toml` 是这个用户正在使用的运行配置。
-
-`config.example.toml` 只是运行配置的初始模板。N.E.K.O 第一次需要运行配置时，会把它复制到用户数据目录中的 `config/plugin.toml`；如果实际配置已经存在，就不会用模板覆盖它。
-
-安装包代码与可写的运行时状态分开存放。这篇教程讲的是源码开发，所以后面只修改 `N.E.K.O/plugin/plugins/hello_world/`；安装目录和用户数据目录都由 N.E.K.O 管理。
-
-命令中的三个值分别表示：
-
-| 值 | 含义 |
-| --- | --- |
-| `hello_world` | 插件 ID，也是目录名。只能使用小写字母、数字和下划线，并且必须以字母开头。 |
-| `--type plugin` | 创建一个普通插件，通常来说使用plugin即可。 |
-| `--name "Hello World"` | 名称，建议和插件 ID保持相同。 |
-
-如果目标目录已经存在，CLI 会停止，并且不会覆盖其中的文件。请先确认已有目录的用途，再决定继续使用它，还是换一个新的插件 ID。
-
-## 5. 运行第一次检查
+## 5. 运行第一次检查 {#_5-run-the-first-check}
 
 ```bash
 uv run neko-plugin check hello_world
@@ -157,40 +86,16 @@ uv run neko-plugin check hello_world
 新项目会显示：
 
 ```text
-[OK] hello_world: check found 0 error(s), ... warning(s)
+[OK] hello_world: check found 0 error(s), 1 warning(s)
 ```
 
-这一步的警告都和 Git 有关（例如还没有配置 `origin` remote，或插件仓库里有尚未提交的文件）。它们只影响后续发布，不会阻止插件运行。出现 `[FAIL]` 或 error 时，先停下来，按照命令给出的提示修复。以后的检查也请逐条看 warning：结果是 `[OK]` 时，warning 也可能意味着某项设置被忽略了。
+这一条警告说的是：`plugin/plugins` 里的插件不做 Git 检查。这是正常的。不过这样一来，`check` 也不会提醒你提交代码。
 
-## CLI 已经为你准备了什么
+`[FAIL]` 表示有错误。很多消息下面会有一行 `fix:`，告诉你该怎么做。新出现的警告也要看：有的警告说明某项设置没有生效。`[ADVISORY]` 和 `[RUNTIME-HINT]` 开头的行只是建议，不计入数量，[CLI 参考](./cli-reference#advisory-and-runtime-hints)里有说明。
 
-```text
-plugin/plugins/hello_world/
-├── .git/
-├── .gitignore
-├── .vscode/
-├── .agents/skills/neko-plugin/   ← 给编码 Agent 的指南
-├── AGENTS.md
-├── CLAUDE.md
-├── plugin.toml
-├── config.example.toml
-├── __init__.py
-├── pyproject.toml
-├── README.md
-├── tests/
-│   └── test_smoke.py
-├── ruff.toml
-└── .github/
-    └── workflows/
-        ├── verify.yml
-        └── release.yml
-```
+## 6. 看懂插件配置 {#_6-look-at-the-plugin-configuration}
 
-你不需要手写插件目录结构，也不需要自己拼 GitHub Actions。下面继续使用生成的文件完成第一个功能。
-
-## 6. 看懂插件配置
-
-打开 `plugin/plugins/hello_world/plugin.toml`。CLI 已经写好插件身份和入口：
+打开 `plugin/plugins/hello_world/plugin.toml`：
 
 ```toml
 [plugin]
@@ -205,17 +110,12 @@ recommended = ">=0.1.0,<0.2.0"
 supported = ">=0.1.0,<0.3.0"
 ```
 
-关键点：
+- `id` 用来识别插件，必须和目录名一致。以后不要改它。
+- `entry` 指向要加载的 Python 类，格式是 `模块路径:类名`。
 
-- `id` 是插件的稳定身份，应与目录名一致。
-- `name` 是插件管理器中显示的名称。
-- `version` 是构建和发布时使用的版本。
-- `entry` 告诉 N.E.K.O 从哪个 Python 模块加载哪个类，格式是 `模块路径:类名`。
-- `[plugin.sdk]` 声明这个插件推荐和支持的 SDK 版本范围。
+给别人用之前，在 `[plugin]` 下面补上 `description`，再写一句话的 `short_description`。Agent（N.E.K.O 里负责办事的部分）就靠这两段文字挑插件。所有的键都列在 [plugin.toml](./plugin-toml) 里。
 
-给别人用之前，在 `[plugin]` 下补上 `description` 和一句话的 `short_description`（见[插件配置](/zh-CN/plugins/plugin-toml)）。喵能力靠它们给任务挑插件；没写 `short_description` 而 `description` 又长时，会让模型写一份，要多花一次请求。
-
-脚手架还会在源码目录中生成 `config.example.toml`，为新用户提供初始运行设置：
+`config.example.toml` 里是新用户的初始设置：
 
 ```toml
 [plugin_runtime]
@@ -223,13 +123,12 @@ enabled = true
 auto_start = false
 ```
 
-`enabled = true` 表示插件默认可以加载。`auto_start = false` 表示它默认需要用户在插件管理器中手动启动。
+- `auto_start = false` 表示，在用户开启插件之前，它不会跟着 N.E.K.O 一起启动。
+- 第一次启动插件之前，N.E.K.O 会把这个文件复制一份，只复制这一次。之后你再改它，你自己那份设置还是旧值。见[设置](./storage#settings)。
 
-第一次创建实际配置后，用户使用的是用户数据目录中的 `config/plugin.toml`。以后修改源码中的 `config.example.toml` 不会覆盖已经存在的用户配置。插件管理器中保存的启用和自动启动选择也会作为用户设置，在下次扫描插件时覆盖清单中的默认值。
+## 7. 写第一个功能 {#_7-write-the-first-feature}
 
-## 7. 写第一个插件功能
-
-打开 `plugin/plugins/hello_world/__init__.py`。它已经包含一个可以按名字问候用户的入口：
+打开 `plugin/plugins/hello_world/__init__.py`，里面已经有一个入口：
 
 ```python
 from plugin.sdk.plugin import NekoPluginBase, Ok, neko_plugin, plugin_entry
@@ -242,108 +141,103 @@ class HelloWorldPlugin(NekoPluginBase):
         return Ok({"message": f"Hello, {name}!"})
 ```
 
-| 代码 | 作用 |
+| 代码 | 含义 |
 | --- | --- |
-| `@neko_plugin` | 把这个类声明为 N.E.K.O 插件。 |
-| `NekoPluginBase` | 提供日志、配置、存储等插件能力。 |
-| `@plugin_entry(...)` | 在插件管理器中公开一个可以触发的功能。 |
-| `async def hello(...)` | 定义这个功能执行时要做的事情。插件入口必须使用 `async def`。 |
-| `name: str = "World"` | 声明一个可选的字符串参数；不填写时使用 `World`。 |
-| `**_` | 接收 N.E.K.O 运行时附带的信息；这个功能不需要读取它。 |
-| `Ok({...})` | 向 N.E.K.O 返回一次成功结果。 |
+| `@neko_plugin` | 标明这是插件类 |
+| `NekoPluginBase` | 给这个类提供日志、设置、存储等能力 |
+| `@plugin_entry(...)` | 让别人可以用 ID `hello` 调用这个函数 |
+| `async def` | 每个入口都必须这样写 |
+| `name: str = "World"` | 一个可选的文本参数 |
+| `**_` | 接住函数没有写出来的所有参数。没有它，AI 凭空多传一个参数，调用就会失败 |
+| `Ok({...})` | 成功的结果 |
 
-`plugin_id` 是 `hello_world`，这个功能自己的 `entry_id` 是 `hello`。前者用来找到插件，后者用来找到插件中的具体功能，两者不要互换。
-
-::: tip 插件入口和 LLM 工具不是一回事
-`@plugin_entry` 声明的是插件运行时入口。`@llm_tool` 注册的是对话期间使用的工具。第一次运行插件时只需要使用 `@plugin_entry`，不需要先配置 LLM 工具。两者怎么选，见[选择 `@plugin_entry` 还是 `@llm_tool`](/zh-CN/plugins/tool-calling#choosing-an-entry-type)。
-:::
-
-现在把最后一行改成：
+把最后一行改成：
 
 ```python
-return Ok({"message": f"你好，{name}！"})
+return Ok({"message": f"你好，{name}，欢迎来到 N.E.K.O！"})
 ```
 
-保存后再次检查：
+保存文件，再运行一次 `uv run neko-plugin check hello_world`。
 
-```bash
-uv run neko-plugin check hello_world
+入口和工具不是一回事：工具是角色在聊天时自己决定调用的。见[选择 `@plugin_entry` 还是 `@llm_tool`](./tool-calling#choosing-an-entry-type)。
+
+## 8. 在 N.E.K.O 里运行 {#_8-run-it-in-n-e-k-o}
+
+先构建一次 N.E.K.O 的网页：
+
+::: code-group
+
+```powershell [Windows]
+.\build_frontend.bat
 ```
 
-## 8. 在 N.E.K.O 中运行
+```bash [macOS / Linux]
+./build_frontend.sh
+```
 
-如果还没有启动源码版 N.E.K.O，请先按照[开发环境搭建](/zh-CN/guide/dev-setup)完成前端构建，然后在 N.E.K.O 根目录运行：
+:::
+
+以后每次用 `git pull` 更新源码，都要重新运行 `uv sync` 和这个脚本。
+
+如果电脑上还有安装版 N.E.K.O，先把它彻底退出。它还开着的话，启动器会立刻退出，并显示「Another N.E.K.O runtime already holds the single-instance lock」。源码版和安装版的用户数据大部分是共用的。想让两个同时运行，就要给其中一个单独设置目录和端口，做法见[开发者笔记](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/contributing/developer-notes.md)里的「Two backends on one machine」。
+
+启动 N.E.K.O：
 
 ```bash
 uv run python launcher.py
 ```
 
-终端会显示本次启动的访问地址，请打开它显示的地址。进入“插件”页面后：
+这个终端从现在起归 N.E.K.O 用，别关掉它，其他命令在另一个终端里运行。按 Ctrl+C 可以停止 N.E.K.O。
 
-1. 点击右上角的“刷新”，让 N.E.K.O 重新扫描 `plugin/plugins/`。
-2. 找到 **Hello World**，点击“启动”。
-3. 打开插件详情，切换到“入口点”。
-4. 找到 **Hello**，点击“触发”。
-5. 输入一个名字，再次点击“触发”。
+打开它打印出来的地址，一般是 `http://127.0.0.1:48911`，然后试用插件：
 
-页面提示“触发成功”，说明插件已经正常运行。
+1. 打开喵能力窗口，确认喵能力是开着的。[怎么打开插件管理器](./coding-agents#how-to-open-plugin-manager)里写了要点哪里。它关着时，所有插件都不运行。
+2. 进入**插件 > 已安装**。没看到 **Hello World** 就点**更多 > 刷新**。**更多**是页面右上角的三个点。
+3. 点 **Hello World** 卡片上的**更多**按钮，选**日志**，会打开**插件诊断**页。
+4. 点上方的**启动**。
+5. 打开**入口点**标签页，点 **Hello** 旁边的**触发**。
+6. 填上 `name`，再点**触发**。「触发成功」只说明调用已经发出去了。
+7. 进入**开发者中心 > 运行记录**，选最新的一条。**输出结果**里就是你的消息。如果这条记录显示**失败**，原因也在这里。
 
-## 9. 修改并重新载入
+卡片上的开关也能启动插件，但还多做一件事：以后每次启动 N.E.K.O，这个插件都会跟着启动。
 
-继续修改 `plugin/plugins/hello_world/` 中的代码。每次修改后的开发流程是：
+## 9. 修改并重载 {#_9-change-it-and-reload}
 
-1. 保存代码。
-2. 运行检查：
+开发时一直开着**插件诊断**页就好：
 
-   ```bash
-   uv run neko-plugin check hello_world
-   ```
+1. 保存改动。
+2. 运行 `uv run neko-plugin check hello_world`。
+3. 点页面上的**重载**。
+4. 再点一次**触发**。如果失败了，看**日志**标签页。
 
-3. 回到 Hello World 的插件详情页，点击“重载”。
-4. 再次触发 **Hello**，验证修改后的行为。
+想让插件在每次保存后自动重载，就在启动 N.E.K.O 时设置 `NEKO_PLUGIN_HOT_RELOAD=true`。见[开发时热重载](./runtime-model#hot-reload-while-developing)。
 
-“重载”会先停止当前插件，再从 `plugin/plugins/hello_world/` 读取刚保存的代码并重新启动。日常开发不需要构建安装包，也不需要在插件管理器中反复导入。
+要用 Python 库，就把它加进 `pyproject.toml` 的 `dependencies`，运行 `uv run neko-plugin sync hello_world --clean`，然后重载。见[在插件里使用 Python 包](./project-python-packages)。
 
-如果新建、删除或修改了 `plugin.toml`，请先点击插件列表右上角的“刷新”，让 N.E.K.O 重新读取插件配置；插件正在运行时，再点击“重载”。
-
-### 自动热重载
-
-启动 N.E.K.O 前设置 `NEKO_PLUGIN_HOT_RELOAD=true`，插件服务器会监视所有插件源码目录（内置目录、安装目录、工作台项目目录）。当 `*.py` 或 `plugin.toml` 的变更静默超过防抖窗口后，正在运行的插件会自动重载，无需再手动点按钮：
+## 10. 测试和打包 {#_10-test-and-package-it}
 
 ```bash
-# PowerShell
-$env:NEKO_PLUGIN_HOT_RELOAD = "true"; uv run python launcher.py
-# bash
-NEKO_PLUGIN_HOT_RELOAD=true uv run python launcher.py
+uv run neko-plugin check -r hello_world
 ```
 
-几点值得了解的行为：
+这条命令还会运行 `tests/` 里的测试，并试着打一次包，看能不能成功。发布之前再运行 `precheck`，它[检查得更多](./cli-reference#check-levels)。
 
-- 只重载**正在运行**的插件；被你手动停掉的插件不会因为文件变更被拉起。唯一的例外：如果自动重载停掉了插件、随后启动失败（比如 import 写错），你下次保存时会再尝试启动它。任何手动启动/停止/重载、卸载或重新安装都会取消这次重试。
-- 重载前会先检查 manifest、入口点和源码语法：写坏的编辑会保留当前运行实例并记录一条警告，下次保存后自动重试。
-- 防抖窗口（`NEKO_PLUGIN_HOT_RELOAD_DEBOUNCE`，默认 1.5 秒）用于吸收多文件连写；轮询间隔为 `NEKO_PLUGIN_HOT_RELOAD_INTERVAL`（默认 1.0 秒）。
-- 自动重载与手动按钮走同一把操作锁；如果你正在执行其它插件操作，自动重载最多等待一个防抖窗口，超期则顺延一个防抖窗口再重试，不会插队。
-
-## 10. 准备交付时再构建
-
-当插件开发完成，准备交给其他用户安装时，才需要构建 `.neko-plugin` 安装包：
+要把插件交给别人，就打一个包：
 
 ```bash
 uv run neko-plugin build hello_world --out hello_world.neko-plugin
 ```
 
-这个安装包用于用户安装或发布，不是日常开发时运行源码的必经步骤。把源码上传到 GitHub、提交审核和发布版本的完整流程请看[把插件发布到市场](/zh-CN/plugins/cli)。
+对方用**插件 > 已安装 > 更多 > 导入**把它装上，再打开插件卡片上的开关就能用了。自己开发时不需要打包。
 
-## 接下来做什么
+## 下一步 {#next-steps}
 
-| 我想要…… | 看这里 |
+| 我想…… | 看这里 |
 | --- | --- |
-| 把插件上传到 GitHub、提交审核并发布版本 | [把插件发布到市场](/zh-CN/plugins/cli) |
-| 理解 `plugin.toml` | [插件配置](/zh-CN/plugins/plugin-toml) |
-| 添加可调用的插件功能 | [入口与参数](/zh-CN/plugins/entries) |
-| 在启动或关闭时执行代码 | [装饰器](/zh-CN/plugins/decorators) |
-| 注册对话期 LLM 工具 | [LLM Tool Calling](/zh-CN/plugins/tool-calling) |
-| 给插件制作 UI 面板 | [Hosted UI](/zh-CN/plugins/hosted-ui) |
-| 查看真实插件示例 | [示例](/zh-CN/plugins/examples) |
-| 正确处理错误 | [最佳实践](/zh-CN/plugins/best-practices) |
-| 查询完整 SDK | [SDK 参考](/zh-CN/plugins/sdk-reference) |
+| 继续写之前，先了解规则 | [最佳实践](./best-practices) |
+| 加上参数、校验和返回结果 | [入口与参数](./entries) |
+| 让她说话，或者给她一个工具 | [消息推送](./push-message)、[角色能调用的工具](./tool-calling) |
+| 做一个面板 | [Hosted UI](./hosted-ui) |
+| 抄一个更大的例子 | [示例](./examples) |
+| 把插件放到市场上 | [发布和更新插件](./cli) |
+| 查其他主题 | [插件概览](./#i-want-to) |

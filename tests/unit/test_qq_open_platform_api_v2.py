@@ -604,7 +604,7 @@ def test_chunked_upload_failure_degrades_instead_of_raising(monkeypatch):
     # which raises httpx errors instead of the classified one, and it never
     # checked the token. Either escaping here breaks the text fallback the
     # caller relies on.
-    import httpx
+    import httpx2 as httpx
 
     async def explode(**kwargs):
         raise httpx.ConnectError("upload service down")
@@ -781,7 +781,7 @@ def test_token_refresh_failure_on_the_retry_path_stays_classified():
     # The first token call in _api is wrapped; the one behind the 40011027 retry was
     # not, so a transport failure there escaped as a raw httpx error and broke the
     # documented "media send answers None" degrade.
-    import httpx
+    import httpx2 as httpx
 
     conn = _conn([
         _Response({"err_code": 40011027, "message": "token expired"}),
@@ -1286,3 +1286,17 @@ def test_base64_padding_across_a_newline_is_measured_like_the_decoder():
             source="base64://YQ=" + chr(10) + "=", file_type=3)) == "FIx"
     finally:
         op.UPLOAD_HARD_MAX_BYTES = original
+
+
+@pytest.mark.parametrize("method", ["send_group_message_segments", "send_private_message_segments"])
+@pytest.mark.parametrize("expand_cq", [False, True])
+def test_literal_host_reply_does_not_expand_cq_or_override_anchor(method, expand_cq):
+    conn = _conn([_Response({"id": "sent"})])
+    text = "example [CQ:reply,id=other]"
+    assert run(getattr(conn, method)("peer", [
+        {"type": "reply", "data": {"id": "incoming"}},
+        {"type": "text", "data": {"text": text}},
+    ], raise_errors=True, expand_cq=expand_cq)) == "sent"
+    body = conn._http.calls[-1][2]
+    assert body["msg_id"] == ("other" if expand_cq else "incoming")
+    assert (text in body["content"]) is (not expand_cq)

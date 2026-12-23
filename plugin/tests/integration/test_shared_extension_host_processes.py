@@ -284,7 +284,13 @@ async def test_shared_worker_watchdog_tiered_demotion_zombie_and_crash_recovery(
     migrations: list[tuple[str, str]] = []
     migration_event = asyncio.Event()
 
-    async def _on_migrate(plugin_id: str, reason: str) -> None:
+    async def _on_migrate(
+        plugin_id: str,
+        reason: str,
+        *,
+        host_instance_id: str | None = None,
+    ) -> None:
+        del host_instance_id
         migrations.append((plugin_id, reason))
         migration_event.set()
 

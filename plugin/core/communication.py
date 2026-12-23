@@ -20,6 +20,7 @@ from plugin.core.call_registry import CallLink, current_delivery_link
 from plugin.core.child_settings import STARTUP_RESULT_REQ_ID
 from plugin.core.plugin_layout import resolve_plugin_layout
 from plugin.core.rpc import RpcPeer, RpcRemoteError
+from plugin.core.status import notify_plugin_status_available
 from plugin.sdk.shared.permissions.runtime import PERMISSIONS_UPDATE
 from plugin.utils.long_path import is_symlink_or_junction
 from plugin.core.zmq_transport import (
@@ -156,6 +157,8 @@ class PluginCommunicationResourceManager:
     logger: Any = field(default_factory=lambda: logger.bind(component="communication"))
     process_status: Optional[Callable[[], bool | None]] = None
     on_process_exit: Optional[Callable[[], None]] = None
+    # Tells ``PluginStatusManager`` that frames arriving here wake it, so it can sleep.
+    _notifies_status_manager: ClassVar[bool] = True
 
     # async internals
     _rpc_peer: Optional[RpcPeer] = field(default=None, init=False, repr=False)
@@ -562,6 +565,31 @@ class PluginCommunicationResourceManager:
             event_type=event_type, event_id=event_id, call_link=call_link,
         )
 
+    async def send_can_freeze_command(self, timeout: float = 5.0) -> Dict[str, Any]:
+        return await self._run_on_owner_loop(self._send_can_freeze_command_local(timeout))
+
+    async def _send_can_freeze_command_local(self, timeout: float = 5.0) -> Dict[str, Any]:
+        req_id = str(uuid.uuid4())
+        try:
+            result = await self._send_command_and_wait_local(
+                req_id,
+                {"type": "CAN_FREEZE", "req_id": req_id, "timeout": float(timeout)},
+                timeout,
+                "can_freeze",
+            )
+        except Exception as e:
+            return {"allow": False, "reason": str(e) or type(e).__name__, "wake_at": None}
+        if isinstance(result, dict):
+            if "allow" in result:
+                return result
+            nested = result.get("data")
+            if isinstance(nested, dict) and "allow" in nested:
+                return nested
+            return result
+        if isinstance(result, bool):
+            return {"allow": result, "reason": None, "wake_at": None}
+        return {"allow": False, "reason": "invalid can_freeze reply", "wake_at": None}
+
     async def send_freeze_command(self, timeout: float = PLUGIN_TRIGGER_TIMEOUT) -> Dict[str, Any]:
         return await self._run_on_owner_loop(self._send_freeze_command_local(timeout))
 
@@ -746,7 +774,9 @@ class PluginCommunicationResourceManager:
                         try:
                             self._status_buffer.put_nowait(payload)
                         except asyncio.QueueFull:
+                            # Queue remained full after evicting oldest frame; drop newest frame.
                             pass
+                    notify_plugin_status_available()
                 elif ch == CH_COMM:
                     await self._route_comm(payload)
                 else:

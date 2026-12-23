@@ -22,6 +22,8 @@ from plugin._types.plugin_types import (
 
 _PLUGIN_RUNTIME_TIMEOUT_MAX = 300.0
 _PLUGIN_INSTALL_KIND_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
+_PLUGIN_TOOLBAR_ENTRY_ID_PATTERN = re.compile(r"^(?!\.+$)[A-Za-z0-9._-]{1,128}$")
+_PLUGIN_TOOLBAR_MOTIF_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 
 ModelCapability = Literal["text", "image_input", "tool_calling", "streaming"]
 PluginModelUsageId = Annotated[
@@ -96,6 +98,49 @@ class PluginConfigProfilesSchema(BaseModel):
     """Profile configuration schema"""
     active: Optional[str] = None
     files: Optional[Dict[str, str]] = None
+
+
+ToolbarDefaultAction = Literal["auto", "quick_actions", "panel", "toggle", "entry"]
+
+
+class PluginToolbarSchema(BaseModel):
+    """Optional chat-toolbar recommendation declared under ``[plugin.toolbar]``."""
+
+    model_config = {"extra": "forbid"}
+
+    default_action: Optional[ToolbarDefaultAction] = None
+    entry_id: Optional[StrictStr] = None
+    motif: Optional[StrictStr] = None
+
+    @field_validator("entry_id")
+    @classmethod
+    def validate_entry_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if value.strip() != value or not _PLUGIN_TOOLBAR_ENTRY_ID_PATTERN.fullmatch(value):
+            raise ValueError(
+                "toolbar.entry_id must match ^[A-Za-z0-9._-]{1,128}$ without dot-only segments or padding"
+            )
+        return value
+
+    @field_validator("motif")
+    @classmethod
+    def validate_motif(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if value.strip() != value or not _PLUGIN_TOOLBAR_MOTIF_PATTERN.fullmatch(value):
+            raise ValueError(
+                "toolbar.motif must match ^[a-z0-9][a-z0-9-]{0,63}$ without normalization"
+            )
+        return value
+
+    @model_validator(mode="after")
+    def validate_entry_action(self) -> "PluginToolbarSchema":
+        if self.default_action == "entry" and not self.entry_id:
+            raise ValueError("toolbar.entry_id is required when toolbar.default_action is 'entry'")
+        if self.entry_id and self.default_action != "entry":
+            raise ValueError("toolbar.entry_id is only allowed when toolbar.default_action is 'entry'")
+        return self
 
 
 class PluginSafetySchema(BaseModel):
@@ -253,6 +298,7 @@ class PluginSectionSchema(BaseModel):
     service: Optional[PluginServiceSchema] = None
     config_profiles: Optional[PluginConfigProfilesSchema] = None
     safety: Optional[PluginSafetySchema] = None
+    toolbar: Optional[PluginToolbarSchema] = None
     install: Optional[PluginInstallSchema] = None
     models: Dict[PluginModelUsageId, PluginModelRequirementSchema] = Field(default_factory=dict)
     dependencies: Optional[List[StrictStr]] = None
@@ -336,6 +382,8 @@ class PluginRuntimeSchema(BaseModel):
     timeout: Optional[float] = None
     startup_failure: Literal["warn", "fail", "ignore"] = "warn"
     isolation: Literal["auto", "shared", "dedicated"] = "auto"
+    activation: Literal["always", "on_demand"] = "always"
+    idle_freeze_seconds: Optional[int] = None
 
     @field_validator("isolation", mode="before")
     @classmethod
@@ -347,6 +395,28 @@ class PluginRuntimeSchema(BaseModel):
             if normalized in {"auto", "shared", "dedicated"}:
                 return normalized
         raise ValueError("plugin_runtime.isolation must be one of: auto, shared, dedicated")
+
+    @field_validator("activation", mode="before")
+    @classmethod
+    def validate_activation(cls, value: object) -> object:
+        if value is None:
+            return "always"
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized in {"always", "on_demand"}:
+                return normalized
+        raise ValueError("plugin_runtime.activation must be one of: always, on_demand")
+
+    @field_validator("idle_freeze_seconds", mode="before")
+    @classmethod
+    def validate_idle_freeze_seconds(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError("plugin_runtime.idle_freeze_seconds must be an integer between 10 and 86400")
+        if value < 10 or value > 86400:
+            raise ValueError("plugin_runtime.idle_freeze_seconds must be an integer between 10 and 86400")
+        return value
 
     @field_validator("timeout", mode="before")
     @classmethod

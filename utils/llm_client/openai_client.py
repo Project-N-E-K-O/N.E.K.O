@@ -316,7 +316,7 @@ class ChatOpenAI:
         ssl_context = _get_default_ssl_context()
         http_kw: dict[str, Any] = {"verify": ssl_context}
         if keepalive_expiry is not None:
-            import httpx
+            import httpx2 as httpx
             from openai import DEFAULT_CONNECTION_LIMITS
 
             http_kw["limits"] = httpx.Limits(
@@ -339,7 +339,7 @@ class ChatOpenAI:
             pool_loop, pool_epoch = pool_ctx
 
             def _make_shared_async_http(proxy_mount_map: dict[str, str | None]):
-                import httpx
+                import httpx2 as httpx
                 from openai import DEFAULT_CONNECTION_LIMITS
 
                 limits = httpx.Limits(
@@ -575,6 +575,11 @@ class ChatOpenAI:
             tool_choice = overrides.pop("tool_choice", self.tool_choice)
             if tool_choice is not None:
                 p["tool_choice"] = tool_choice
+            if "extra_body" in p:
+                from config.providers import chat_tools_extra_body
+                p["extra_body"] = chat_tools_extra_body(
+                    self.model, getattr(self, "api_protocol", ""), p["extra_body"],
+                )
         else:
             # Don't leak tool_choice without tools — some endpoints 400 on it.
             overrides.pop("tool_choice", None)
@@ -610,10 +615,10 @@ class ChatOpenAI:
         # below will then fire its WARNING the same as before.
         active = _active_character.get()
         if active is not None:
-            master, lanlan = active
-            if master or lanlan:
+            master, character = active
+            if master or character:
                 p["messages"] = _substitute_character_placeholders(
-                    p["messages"], master, lanlan
+                    p["messages"], master, character
                 )
 
         slop_lang = _dialog_slop_lang.get()
@@ -818,9 +823,12 @@ class ChatOpenAI:
         ):
             finish_reason = "content_filter"
         usage_dict = _dump_usage(resp.usage)
+        # Preserve only the signal if a gateway omits the finish reason.
+        has_tools = bool(getattr(msg, "tool_calls", None) or getattr(msg, "function_call", None))
         return LLMResponse(
             content=content,
             response_metadata={
+                **({"has_tool_calls": True} if has_tools else {}),
                 "token_usage": usage_dict,
                 "finish_reason": finish_reason,
             },
@@ -843,9 +851,12 @@ class ChatOpenAI:
         ):
             finish_reason = "content_filter"
         usage_dict = _dump_usage(resp.usage)
+        # Preserve only the signal if a gateway omits the finish reason.
+        has_tools = bool(getattr(msg, "tool_calls", None) or getattr(msg, "function_call", None))
         return LLMResponse(
             content=content,
             response_metadata={
+                **({"has_tool_calls": True} if has_tools else {}),
                 "token_usage": usage_dict,
                 "finish_reason": finish_reason,
             },
@@ -1004,16 +1015,7 @@ class ChatOpenAI:
                     or not self._can_retry_without_cache_control(params, exc)
                 ):
                     raise
-                # The retry resends the request built before the first attempt;
-                # a caller whose request carries consent-bound content (screen
-                # captures) may veto it, and then the original error stands.
-                if before_cache_retry is not None and not await before_cache_retry():
-                    raise
-                params = {
-                    **params,
-                    "messages": _strip_openai_cache_control(params["messages"]),
-                }
-                downgraded = True
+                retry_error = exc
             finally:
                 if stream is not None:
                     close_fn = getattr(stream, "aclose", None)
@@ -1027,6 +1029,17 @@ class ChatOpenAI:
                         except Exception:
                             # Best-effort stream cleanup on exit.
                             pass
+
+            # Closing a rejected stream can suspend. Revalidate the exact
+            # payload after that wait, with no more awaits before resending.
+            if before_cache_retry is not None and not await before_cache_retry():
+                raise retry_error
+            del retry_error
+            params = {
+                **params,
+                "messages": _strip_openai_cache_control(params["messages"]),
+            }
+            downgraded = True
 
     @staticmethod
     def collect_tool_calls(deltas_per_chunk: list[list[dict] | None]) -> list[ToolCallAggregate]:

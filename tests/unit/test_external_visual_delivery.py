@@ -1974,8 +1974,8 @@ def _capture_published_frames(monkeypatch) -> list[dict]:
 
     published: list[dict] = []
 
-    async def _publish(lanlan_name, **kwargs):
-        published.append({"lanlan_name": lanlan_name, **kwargs})
+    async def _publish(character_name, **kwargs):
+        published.append({"lanlan_name": character_name, **kwargs})
         return True
 
     monkeypatch.setattr(
@@ -2330,7 +2330,7 @@ async def test_a_publisher_failure_does_not_fail_the_delivered_turn(monkeypatch)
         _wire_completed_response_transport(client)
         client._analyze_image_with_vision_model = AsyncMock()
 
-        async def _explode(_lanlan_name, **_kwargs):
+        async def _explode(_character_name, **_kwargs):
             raise RuntimeError("message plane is down")
 
         monkeypatch.setattr(
@@ -2372,7 +2372,7 @@ async def test_a_stalled_frames_bus_does_not_hold_up_the_delivered_turn(
     entered = asyncio.Event()
     released = asyncio.Event()
 
-    async def _stall(_lanlan_name, **_kwargs):
+    async def _stall(_character_name, **_kwargs):
         entered.set()
         await released.wait()
         return True
@@ -2705,7 +2705,7 @@ async def test_a_publisher_failure_does_not_fail_the_delivered_gemini_turn(
 ):
     from main_logic import agent_event_bus
 
-    async def _boom(_lanlan_name, **_kwargs):
+    async def _boom(_character_name, **_kwargs):
         raise RuntimeError("frames bus is down")
 
     client = _make_client("gemini", "gemini-2.5-flash-native-audio")
@@ -2752,7 +2752,7 @@ async def test_a_stalled_frames_bus_does_not_hold_up_the_gemini_turn(
     entered = asyncio.Event()
     released = asyncio.Event()
 
-    async def _stall(_lanlan_name, **_kwargs):
+    async def _stall(_character_name, **_kwargs):
         entered.set()
         await released.wait()
         return True

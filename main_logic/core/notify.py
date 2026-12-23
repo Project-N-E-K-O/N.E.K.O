@@ -63,6 +63,7 @@ import json
 from typing import Optional
 from fastapi import WebSocketDisconnect
 from config import TOOL_SERVER_PORT
+from config.ws_events import WsEventType
 from config.prompts.prompts_sys import (
     _loc,
     SESSION_INIT_PROMPT,
@@ -77,6 +78,7 @@ from utils.llm_client import StaticPrefixText
 from utils.llm_tool_leak_filter import strip_tool_call_leaks
 from utils.screen_comment_guard import screen_guard_enabled, screen_history_rewrites
 from ._shared import OpeningPromptParts, logger
+from .session_records import SessionIdentity
 
 
 class NotifyMixin:
@@ -188,10 +190,9 @@ class NotifyMixin:
             ):
                 if interrupted_speech_id is None:
                     interrupted_speech_id = self.current_speech_id
-                message = {
-                    "type": "user_activity",
-                    "interrupted_speech_id": interrupted_speech_id,  # Tell frontend which speech_id to discard.
-                }
+                message = WsEventType.USER_ACTIVITY.frame(
+                    interrupted_speech_id=interrupted_speech_id,  # Tell frontend which speech_id to discard.
+                )
                 await self.websocket.send_json(message)
         except WebSocketDisconnect:
             # Client disconnected mid-send; this push is best-effort.
@@ -242,7 +243,7 @@ class NotifyMixin:
                         "role": roles.get(i['role'], "system"),
                         "content": i['text'],
                         # Proactive deliveries are cached as their own
-                        # entries (send_lanlan_response); keep them apart.
+                        # entries (send_character_response); keep them apart.
                         "additional_kwargs": {"dialog_source": i['source']}
                         if i.get('source') else {},
                     }
@@ -336,7 +337,7 @@ class NotifyMixin:
             # the task tools' receipts.
             head = (
                 _loc(SESSION_INIT_PROMPT_AGENT, _lang).format(name=self.lanlan_name)
-                + self.lanlan_prompt
+                + self.character_prompt
             )
         else:
             # With the NekoPower master switch off there is no task tool and no
@@ -346,7 +347,7 @@ class NotifyMixin:
             head = (
                 _loc(SESSION_INIT_PROMPT, _lang).format(name=self.lanlan_name)
                 + _loc(SESSION_INIT_NO_NEKOPOWER, _lang)
-                + self.lanlan_prompt
+                + self.character_prompt
             )
         # Running tasks, bans and recent topics: the tasks come back empty
         # when the agent server does not answer in time, bans are listed by
@@ -357,7 +358,7 @@ class NotifyMixin:
             volatile += active_tasks_prompt
 
         # Record/query key: empty lanlan_name uses default, matching sinks
-        # that write directives to default buckets for empty/default lanlan;
+        # that write directives to default buckets for empty/default character;
         # readers need the same key or user bans never arrive.
         # system prompt，codex P2）。
         _directives_key = self.lanlan_name or "default"
@@ -501,7 +502,7 @@ class NotifyMixin:
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("[UserDirectives] manager unavailable: %s", exc)
             return
-        # Match _build_initial_prompt keys: sinks map empty/default lanlan
+        # Match _build_initial_prompt keys: sinks map empty/default character
         # to default buckets.
         key = self.lanlan_name or "default"
         try:
@@ -595,9 +596,11 @@ class NotifyMixin:
             logger.debug("[UserDirectives] mid-session inject failed: %s", exc)
             return
         if getattr(result, "appended", False):
+            targets = getattr(result, "targets", ())
             logger.info(
-                "[%s] user directives injected (lifetime=%s targets=%s)",
-                self.lanlan_name, lifetime, getattr(result, "targets", ()),
+                "[%s] user directives %s (lifetime=%s targets=%s)",
+                self.lanlan_name, "queued" if "pending_ready" in targets else "injected",
+                lifetime, targets,
             )
 
     def _is_agent_enabled(self):
@@ -647,14 +650,6 @@ class NotifyMixin:
             )
         except Exception:
             return ""
-
-    def _get_translation_service(self):
-        """Get the translation service instance (lazily initialized)"""
-        if self._translation_service is None:
-            from utils.language_utils import get_translation_service
-
-            self._translation_service = get_translation_service(self._config_manager)
-        return self._translation_service
 
     def set_user_language(self, language: str):
         """
@@ -752,15 +747,14 @@ class NotifyMixin:
         self._register_builtin_tools()
         self._fire_task(self._sync_tools_to_active_session())
 
-    def _voice_owner_socket(self):
+    def _voice_owner_socket(self, *, pinned_socket=None):
         """Return the socket holding the voice lease, when it is not the current one.
 
         ``self.websocket`` is reassigned to every newly accepted socket, so the
         window that is actually recording can be superseded by a newer chat
-        window while keeping the microphone. Mic control-plane messages have to
-        reach that window or its teardown never runs. Returns None whenever the
-        lease holder IS the current socket, so single-window behaviour is
-        bit-identical.
+        window while keeping the microphone. By default skip the current
+        display. For a recorder pinned before an earlier display send,
+        deduplication already used the original display.
 
         Note ``sync_message_queue`` is NOT an alternative: it feeds
         ``cross_server`` (memory ingest and turn checks), not app WebSocket
@@ -768,7 +762,12 @@ class NotifyMixin:
         """
 
         socket = getattr(self, "_voice_input_websocket", None)
-        if socket is None or socket is self.websocket:
+        if socket is None:
+            return None
+        if pinned_socket is not None:
+            if socket is not pinned_socket:
+                return None
+        elif socket is self.websocket:
             return None
         if not getattr(self, "_voice_lease_connection_id", ""):
             return None
@@ -777,7 +776,7 @@ class NotifyMixin:
             return None
         return socket
 
-    async def _send_to_voice_owner(self, payload: dict):
+    async def _send_to_voice_owner(self, payload: dict, *, pinned_socket=None):
         """Best-effort push to the voice-lease holder; never raises.
 
         Returns the socket it actually reached, or None. Callers that need to
@@ -787,7 +786,9 @@ class NotifyMixin:
         one that just got the payload absent from the "already sent" set.
         """
 
-        socket = self._voice_owner_socket()
+        socket = self._voice_owner_socket() if pinned_socket is None else self._voice_owner_socket(
+            pinned_socket=pinned_socket,
+        )
         if socket is None:
             return None
         try:
@@ -799,8 +800,12 @@ class NotifyMixin:
             return None
         return socket
 
-    async def send_status(self, message: str) -> bool:
-        """Send a status message to the frontend. message should be a JSON string {"code": "XXX", "details": {...}}, translated by the frontend via i18next.
+    async def send_status(self, message: str, *, message_key: Optional[str] = None) -> bool:
+        """Send a status message to the frontend.
+
+        Structured statuses use a JSON string {"code": "XXX", "details": {...}}.
+        For plain text, an optional locale key lets the receiving window translate
+        the notice while older clients can still display the original message.
 
         The return value answers one question only: did the FRONTEND socket
         take this status. Callers keep a per-plane retry ledger, so once the
@@ -816,7 +821,10 @@ class NotifyMixin:
                 and hasattr(self.websocket, "client_state")
                 and self.websocket.client_state == self.websocket.client_state.CONNECTED
             ):
-                data = json.dumps({"type": "status", "message": message})
+                payload = WsEventType.STATUS.frame(message=message)
+                if message_key:
+                    payload["message_key"] = message_key
+                data = json.dumps(payload)
                 check_start()
                 if callable(check_tts) and not check_tts():
                     return False
@@ -847,11 +855,7 @@ class NotifyMixin:
             return False
         try:
             await self.websocket.send_json(
-                {
-                    "type": "topic_hint",
-                    "author": self.lanlan_name,
-                    "turn_id": str(turn_id or ""),
-                }
+                WsEventType.TOPIC_HINT.frame(author=self.lanlan_name, turn_id=str(turn_id or ""))
             )
             return True
         except WebSocketDisconnect:
@@ -875,10 +879,7 @@ class NotifyMixin:
             return False
         try:
             await self.websocket.send_json(
-                {
-                    "type": "cancel_topic_hint",
-                    "turn_id": str(turn_id or ""),
-                }
+                WsEventType.CANCEL_TOPIC_HINT.frame(turn_id=str(turn_id or ""))
             )
             return True
         except WebSocketDisconnect:
@@ -909,7 +910,7 @@ class NotifyMixin:
     async def send_session_preparing(
         self, input_mode: str, *, request_id=None, also_notify=None
     ):  # Notify frontend of session preparation/silent period.
-        payload = {"type": "session_preparing", "input_mode": input_mode}
+        payload = WsEventType.SESSION_PREPARING.frame(input_mode=input_mode)
         request_id, also_notify, check = self._start_notification_context(request_id, also_notify)
         if request_id:
             payload["request_id"] = request_id
@@ -999,7 +1000,7 @@ class NotifyMixin:
         # ack -- the one carrying the re-decided route -- arrives to a flow that
         # has already given up. Tagging the ack lets the frontend ignore acks
         # that are not answering its request.
-        payload = {"type": "session_started", "input_mode": input_mode}
+        payload = WsEventType.SESSION_STARTED.frame(input_mode=input_mode)
         if request_id:
             payload["request_id"] = request_id
         #
@@ -1157,7 +1158,7 @@ class NotifyMixin:
 
     async def send_session_failed(self, input_mode: str, *, request_id=None, also_notify=None, allow_retired_operation=False):  # Notify frontend session startup failed.
         """Notify the frontend that session start failed, so it hides the preparing banner and resets state"""
-        payload = {"type": "session_failed", "input_mode": input_mode}
+        payload = WsEventType.SESSION_FAILED.frame(input_mode=input_mode)
         request_id, also_notify, check = self._start_notification_context(
             request_id, also_notify, enforce_start_guard=not allow_retired_operation,
         )
@@ -1221,13 +1222,12 @@ class NotifyMixin:
                 and self.websocket.client_state == self.websocket.client_state.CONNECTED
             ):
                 await self.websocket.send_json(
-                    {
-                        "type": "avatar_interaction_ack",
-                        "interaction_id": interaction_id,
-                        "accepted": bool(accepted),
-                        "reason": str(reason or ""),
-                        "turn_id": str(turn_id or ""),
-                    }
+                    WsEventType.AVATAR_INTERACTION_ACK.frame(
+                        interaction_id=interaction_id,
+                        accepted=bool(accepted),
+                        reason=str(reason or ""),
+                        turn_id=str(turn_id or ""),
+                    )
                 )
         except WebSocketDisconnect:
             # Client disconnected mid-send; this push is best-effort.
@@ -1235,10 +1235,31 @@ class NotifyMixin:
         except Exception as e:
             logger.error(f"💥 WS Send Avatar Interaction Ack Error: {e}")
 
-    async def send_session_ended_by_server(self):  # Notify frontend server terminated session.
+    async def send_session_ended_by_server(self, *, handoff_failed=False):
         """Notify the frontend that the session was terminated server-side (e.g. API disconnect), so it resets the session state"""
-        payload = {"type": "session_ended_by_server", "input_mode": self.input_mode}
+        payload = WsEventType.SESSION_ENDED_BY_SERVER.frame(input_mode=self.input_mode)
         try:
+            # Pin the distinct recorder before the display send can yield. A
+            # new lease or session must never inherit this microphone stop.
+            recorder = self._voice_owner_socket()
+            connection_id = getattr(self, "_voice_lease_connection_id", None)
+            owner = SessionIdentity.capture(self)
+            if handoff_failed and recorder is not None and getattr(self, "_voice_lease_owner", "none") != "game":
+                # Retirement is already scheduled. The new window is unwinding
+                # capture locally, but the old one still has an open device.
+                # Notify that recorder before a slow display write can let
+                # retirement detach the session and suppress the stop.
+                display = self.websocket
+                operation = getattr(self, "_start_operation", None)
+                await self._send_to_voice_owner(payload, pinned_socket=recorder)
+                recorder = None
+                if (
+                    self.websocket is not display
+                    or getattr(self, "_start_operation", None) is not operation
+                    or getattr(self, "_session_generation", None) != owner.generation
+                    or (getattr(self, "session", None) is not None and not owner.is_current(self))
+                ):
+                    return
             if (
                 self.websocket
                 and hasattr(self.websocket, "client_state")
@@ -1261,8 +1282,13 @@ class NotifyMixin:
             # not swallow the lease holder's copy. Game owner exempt -- the
             # galgame gate owns the mic through the built-in game consumer and
             # tears down via GAME_ROUTE_ENDED.
-            if getattr(self, "_voice_lease_owner", "none") != "game":
-                await self._send_to_voice_owner(payload)
+            if (
+                recorder is not None
+                and connection_id == getattr(self, "_voice_lease_connection_id", None)
+                and owner.is_current(self)
+                and getattr(self, "_voice_lease_owner", "none") != "game"
+            ):
+                await self._send_to_voice_owner(payload, pinned_socket=recorder)
         except WebSocketDisconnect:
             # Client disconnected mid-send; this push is best-effort.
             pass

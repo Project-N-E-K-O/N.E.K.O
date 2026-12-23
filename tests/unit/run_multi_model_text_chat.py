@@ -23,7 +23,7 @@ from utils.file_utils import atomic_write_json
 # model: optional override for MEMORY_MODEL; set None to use provider default model.
 TEST_TARGETS: List[Dict[str, Optional[str]]] = [
     {"provider": "qwen", "model": "qwen3.5-plus"},
-    {"provider": "openai", "model":  "gpt-5-chat-latest"},
+    {"provider": "openai", "model":  "gpt-6-luna"},
     {"provider": "free", "model":  "free-model"},
     {"provider": "step", "model":  "step-1o-turbo-vision"},
     {"provider": "gemini", "model":  "gemini-3.8-flash"},

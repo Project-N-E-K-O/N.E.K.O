@@ -224,7 +224,7 @@ def test_a_page_that_connects_after_the_worker_left_gets_a_new_one(monkeypatch):
 
 
 def test_monitor_stays_idle_for_other_apps(monkeypatch):
-    monitor, meters = _monitor(monkeypatch, [{"pid": 8, "name": "msedge.exe", "peak": 0.9}])
+    monitor, meters = _monitor(monkeypatch, [{"pid": 8, "name": "discord.exe", "peak": 0.9}])
     monitor.subscribe()
     worker = monitor._thread
     try:

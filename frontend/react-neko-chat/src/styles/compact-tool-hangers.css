@@ -1,0 +1,725 @@
+/* ---------- 挂在条外面的按钮（CompactToolHangers.tsx） ----------
+   晴窗：她从毛线球里抽出一根线，圆钮一颗颗吊在线上，落下来、被碰到时晃两下。星辉：星图，每颗圆钮头顶一颗四芒星，
+   细线连起来，拿在手上的那颗变实心金星。两个主题同一副骨架，画哪一样、怎么动由样式库的 --nk-hang-* 变量定
+   （static/css/neko-ui.css 第 1 节），这里没有按主题另写的选择器。
+   摆在哪由 compactToolbarGeometry.ts 算，原点是文字那一行底边的左端。
+
+   层次（都在外框这一层里排）：往下挂时线从玻璃底下钻出来（1），从球里出来的那一小段在玻璃上面（3）；
+   往上挂时线从球顶上绕出来，整根在玻璃上面（3）。圆钮 5，点亮的星 6，名字牌 7，候选面板 8。 */
+.compact-tool-hang {
+  position: absolute;
+  left: 0;
+  bottom: calc(var(--compact-down) - var(--compact-shell-down));
+  width: 0;
+  height: 0;
+}
+
+/* 首页宿主给上报区域里的所有元素写了 pointer-events: auto（index.css 的 subtitle-web-host 那段）。
+   圆钮之间要能点穿：这一串默认都不接，只放开圆钮、小减号和候选面板 */
+.compact-tool-hang .compact-tool-hangers,
+.compact-tool-hang .compact-tool-hangers *,
+.compact-tool-hang .compact-tool-float,
+.compact-tool-hang .compact-tool-hint,
+.compact-tool-hang .compact-tool-hint *,
+.compact-tool-hang .compact-tool-tray.is-leaving,
+.compact-tool-hang .compact-tool-tray.is-leaving *,
+.compact-tool-hang .compact-tool-pop-wrap,
+.compact-tool-hang .compact-tool-pop.is-leaving,
+.compact-tool-hang .compact-tool-pop.is-leaving * {
+  pointer-events: none !important;
+}
+
+.compact-tool-hang:is([data-hang-phase="opening"], [data-hang-phase="open"]) .compact-tool-hangers .compact-tool-orb,
+.compact-tool-hang .compact-tool-tray:not(.is-leaving),
+.compact-tool-hang .compact-tool-pop:not(.is-leaving),
+.compact-tool-hang .compact-tool-pop:not(.is-leaving) * {
+  pointer-events: auto !important;
+}
+
+/* ── 线和星 ── */
+.compact-tool-art {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 1;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.compact-tool-art path,
+.compact-tool-art circle {
+  fill: none;
+}
+
+.compact-tool-art-layers[data-direction="up"] .compact-tool-art,
+.compact-tool-yarn.compact-tool-art-over {
+  z-index: 3;
+}
+
+.compact-tool-art-layers .compact-tool-chart.compact-tool-art-over {
+  z-index: 6;
+}
+
+.compact-tool-yarn { display: var(--nk-hang-yarn, block); }
+.compact-tool-chart { display: var(--nk-hang-chart, none); }
+
+/* 拧出来的毛线：底色一道、底下一点影子、上面斜着绕的浅纹，隔几道夹一道粉的 */
+.compact-tool-yarn path { stroke-linecap: round; }
+.compact-tool-yarn .compact-tool-yarn-shade { stroke: var(--nk-yarn-shade); stroke-width: 5; }
+.compact-tool-yarn .compact-tool-yarn-core { stroke: var(--nk-yarn); stroke-width: 3.6; }
+.compact-tool-yarn .compact-tool-yarn-twist { stroke: var(--nk-yarn-hi); stroke-width: 1.1; }
+.compact-tool-yarn .compact-tool-yarn-twist-pink { stroke: var(--nk-yarn-pink); stroke-width: 1.2; }
+.compact-tool-yarn .compact-tool-yarn-knot { fill: var(--nk-yarn-knot); }
+.compact-tool-yarn .compact-tool-yarn-pin-rim { fill: var(--nk-surface-solid); }
+.compact-tool-yarn .compact-tool-yarn-pin-core { fill: var(--nk-yarn-pin); }
+.compact-tool-yarn .compact-tool-yarn-reel { stroke: #fff; stroke-width: 15; stroke-linejoin: round; stroke-dasharray: 1 1.2; }
+
+/* 星图压在她腿上、浅色壁纸上也要看得见：边上垫一圈深的 */
+.compact-tool-chart.compact-tool-art-under {
+  filter: drop-shadow(0 0 1px var(--nk-chart-rim)) drop-shadow(0 0 3px var(--nk-chart-rim-soft));
+}
+
+.compact-tool-chart .compact-tool-chart-line {
+  stroke: var(--nk-chart-line);
+  stroke-width: 1.2;
+  stroke-opacity: .9;
+  stroke-linecap: round;
+}
+
+.compact-tool-chart .compact-tool-chart-line.is-lit { stroke: var(--nk-chart-lit); stroke-width: 1.6; stroke-opacity: 1; }
+.compact-tool-chart .compact-tool-chart-line.is-dashed { stroke-dasharray: 1.5 4.5; }
+.compact-tool-chart .compact-tool-chart-line-glow { stroke: var(--nk-chart-lit); stroke-width: 5; stroke-opacity: .3; stroke-linecap: round; }
+.compact-tool-chart .compact-tool-chart-dust { fill: var(--nk-chart-dust); }
+.compact-tool-chart .compact-tool-chart-star {
+  fill: var(--nk-chart-star-fill);
+  stroke: var(--nk-chart-star);
+  stroke-width: 1.25;
+  stroke-linejoin: round;
+}
+
+.compact-tool-chart .compact-tool-lit-star-glow { fill: var(--nk-chart-lit); fill-opacity: .5; filter: blur(6px); }
+.compact-tool-chart .compact-tool-lit-star-outer { fill: var(--nk-chart-lit-star); }
+.compact-tool-chart .compact-tool-lit-star-core { fill: var(--nk-chart-lit-core); }
+.compact-tool-chart .compact-tool-lit-star-spark { fill: var(--nk-chart-lit); }
+
+/* ── 一颗：外面一层管位置（translate），里面一层管晃（绕着系在线上的那个结转） ── */
+.compact-tool-hangers {
+  position: absolute;
+  z-index: 5;
+}
+
+.compact-tool-hangers-origin {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+
+.compact-tool-hanger {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 42px;
+  height: 42px;
+}
+
+.compact-tool-hanger-tail {
+  width: 28px;
+  height: 28px;
+}
+
+.compact-tool-hanger[data-flying] { z-index: 3; }
+
+.compact-tool-hanger-swing {
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% calc(var(--hang-arm, 16px) * -1);
+}
+
+/* 吊线和小环（晴窗）。星辉的细线画在星图里，不跟着圆钮走 */
+.compact-tool-hanger-cord {
+  display: var(--nk-hang-yarn, block);
+  position: absolute;
+  left: 50%;
+  bottom: 100%;
+  width: 6px;
+  height: var(--hang-cord, 16px);
+  margin-left: -3px;
+  transition: opacity var(--nk-t-fast) ease;
+}
+
+.compact-tool-hanger-cord::before {
+  content: "";
+  position: absolute;
+  left: 2.3px;
+  top: 0;
+  bottom: 2px;
+  width: 1.4px;
+  border-radius: 1px;
+  background: var(--nk-yarn-cord);
+}
+
+.compact-tool-hanger-cord::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: -1.4px;
+  width: 6px;
+  height: 6px;
+  box-sizing: border-box;
+  border: 1.2px solid var(--nk-yarn-ring);
+  border-radius: 50%;
+  background: var(--nk-surface-solid);
+}
+
+.compact-tool-hanger:is(.is-dragging, [data-flying]) .compact-tool-hanger-cord { opacity: 0; }
+
+/* 圆钮：脸是她身边圆钮的那一种（neko-avatar-menu.css 的 .nk-orb），聊天窗自己按样式库变量配一份 */
+.compact-tool-hang .compact-tool-orb {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  outline: none;
+  background: none;
+  box-shadow: none;
+  color: var(--nk-icon);
+  opacity: 1;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  transition: scale var(--nk-t-fast) var(--nk-ease), color var(--nk-t-base) ease;
+}
+
+.compact-tool-orb-face {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--compact-orb-edge);
+  border-radius: 50%;
+  background: linear-gradient(180deg, var(--nk-sky-a) 30%, color-mix(in srgb, var(--nk-sky-b) 35%, var(--nk-sky-a)) 100%);
+  box-shadow: var(--nk-shadow-1);
+  pointer-events: none;
+  transition: border-color var(--nk-t-base) ease, box-shadow var(--nk-t-slow) var(--nk-ease), filter var(--nk-t-base) ease;
+}
+
+/* 点亮的那一层盖在上面（两道渐变之间没法直接过渡，所以另画一层），往外多画 1px 把细边也盖住；再上面一层是星辉的柔光 */
+.compact-tool-orb-face::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: 50%;
+  background: var(--nk-lit);
+  opacity: 0;
+  transition: opacity var(--nk-t-lit, var(--nk-t-slow)) var(--nk-ease);
+}
+
+.compact-tool-orb-face::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  box-shadow: var(--nk-lit-glow);
+  opacity: 0;
+  transition: opacity var(--nk-t-slow) var(--nk-ease);
+}
+
+/* dark-mode.css 给所有 *-icon 和按钮里的图压了一层 brightness，这里的图标颜色已经跟着主题走，不再压（多一层类名压过它） */
+.compact-chat-surface-shell > .compact-tool-hang .compact-tool-orb-art {
+  position: relative;
+  grid-area: 1 / 1;
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  filter: none;
+  pointer-events: none;
+}
+
+/* 自己做的道具：它那张图收进圆钮正中一小块，像贴在玻璃后面。方形的照片带圆角，透明底的贴图原样 */
+.compact-chat-surface-shell > .compact-tool-hang .compact-tool-photo {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  width: 27px;
+  height: 27px;
+}
+
+.compact-chat-surface-shell > .compact-tool-hang .compact-tool-photo > img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 8px;
+  filter: drop-shadow(0 1px 1.5px color-mix(in srgb, var(--nk-ink-ice, var(--nk-ink)) 28%, transparent));
+  user-select: none;
+}
+
+/* 悬停：亮一点、边深一档，不位移；星辉边缘亮起一圈金线（--nk-hover-ring，晴窗里是空的） */
+.compact-tool-hang .compact-tool-orb:hover:not(:disabled) {
+  background: none;
+  color: var(--nk-hang-hover-ink);
+}
+
+.compact-tool-orb:hover:not(:disabled) .compact-tool-orb-face {
+  border-color: var(--nk-line-strong);
+  box-shadow: var(--nk-hover-ring), var(--nk-shadow-1);
+  filter: var(--nk-hover);
+}
+
+.compact-tool-orb:focus-visible .compact-tool-orb-face {
+  outline: 2px solid var(--nk-primary-ink-base);
+  outline-offset: 3px;
+}
+
+.compact-tool-hang .compact-tool-orb:active:not(:disabled) { scale: var(--nk-press, .97); }
+.compact-tool-orb:active:not(:disabled) .compact-tool-orb-face { filter: brightness(.97); transition-duration: var(--nk-t-fast); }
+.compact-tool-hang .compact-tool-orb:disabled { cursor: default; }
+.compact-tool-orb:disabled .compact-tool-orb-art { opacity: .55; }
+
+/* 开关型开着（翻译、灵感）：「保持」，底上染一点主色、主色的细边和图标 */
+.compact-tool-hang .compact-tool-orb.is-active:not(.composer-emoji-btn),
+.compact-tool-hang .compact-tool-orb.is-active:not(.composer-emoji-btn):hover {
+  background: none;
+  color: var(--nk-primary-ink-base);
+}
+
+.compact-tool-orb.is-active:not(.composer-emoji-btn) .compact-tool-orb-face {
+  border-color: var(--nk-primary);
+  background: color-mix(in srgb, var(--nk-primary) 16%, var(--nk-sky-a));
+}
+
+/* 拿在手上（道具）：整颗点亮 */
+.compact-tool-hang .is-held-prop .compact-tool-orb,
+.compact-tool-hang .is-held-prop .compact-tool-orb:hover:not(:disabled) {
+  background: none;
+  color: var(--nk-on-lit);
+}
+
+.is-held-prop .compact-tool-orb .compact-tool-orb-face { border-color: transparent; box-shadow: var(--nk-lit-shadow); }
+.is-held-prop .compact-tool-orb:hover:not(:disabled) .compact-tool-orb-face { border-color: transparent; box-shadow: var(--nk-hover-ring), var(--nk-lit-shadow); }
+.is-held-prop .compact-tool-orb-face::before,
+.is-held-prop .compact-tool-orb-face::after { opacity: 1; }
+
+/* 亲手点亮的那一刻（总纲 3.1）：晴窗从中心漫开（nk-bloom）；星辉一下就亮、过曝一下、一圈金光散开再收、三颗小光点散出去 */
+.is-held-prop .compact-tool-orb.is-just-lit .compact-tool-orb-face::before {
+  --hang-spark-at: calc(22px + var(--nk-spark) * var(--nk-spark-reach, 0px));
+  --hang-spark-ink: color-mix(in srgb, var(--nk-star, var(--nk-primary)) calc(min(1, var(--nk-spark) * 8) * (1 - var(--nk-spark)) * 100%), transparent);
+  box-shadow:
+    0 0 0 calc((1 - var(--nk-flare)) * var(--nk-flare-ring, 0px)) color-mix(in srgb, var(--nk-lit-a, var(--nk-primary)) calc(var(--nk-flare) * var(--nk-flare-ring-a, 0) * 100%), transparent),
+    calc(var(--hang-spark-at) * -.77) calc(var(--hang-spark-at) * -.64) 0 -20px var(--hang-spark-ink),
+    calc(var(--hang-spark-at) * .86) calc(var(--hang-spark-at) * -.5) 0 -20.5px var(--hang-spark-ink),
+    calc(var(--hang-spark-at) * .2) calc(var(--hang-spark-at) * .98) 0 -21px var(--hang-spark-ink);
+  filter: brightness(calc(1 + var(--nk-flare) * var(--nk-flare-gain, 0)));
+  animation-name: var(--nk-disc-fx, nk-bloom), var(--nk-spark-fx, none);
+  animation-duration: var(--nk-t-fx, 520ms), var(--nk-t-glow, 900ms);
+  animation-timing-function: var(--nk-ease-fx, ease), cubic-bezier(.1, .7, .3, 1);
+  animation-fill-mode: both;
+}
+
+/* 晴窗：亮着的那颗角上一颗粉星（圆钮亮起的通用记号）。星辉亮的是头顶那颗星，这里不出 */
+.compact-tool-orb-corner {
+  display: var(--nk-hang-yarn, block);
+  position: absolute;
+  left: 30px;
+  top: -1px;
+  z-index: 2;
+  opacity: 0;
+  transition: opacity var(--nk-t-fast) ease;
+}
+
+.compact-tool-orb-corner path { fill: var(--nk-yarn-pin); }
+.is-held-prop .compact-tool-orb-corner { opacity: 1; }
+.is-held-prop .compact-tool-orb.is-just-lit ~ .compact-tool-orb-corner { animation: var(--nk-star-fx, nk-twinkle) var(--nk-t-glow) var(--nk-ease) backwards; }
+
+/* 末尾的小加号：虚线圈，比别的小一号。整理时变成「完成」的勾 */
+.compact-tool-hang .compact-tool-arrange,
+.compact-tool-hang .compact-tool-arrange:hover:not(:disabled) {
+  color: var(--nk-hang-plus-ink);
+}
+
+.compact-tool-arrange .compact-tool-orb-face,
+.compact-tool-arrange:hover:not(:disabled) .compact-tool-orb-face {
+  border: 1.2px dashed var(--nk-hang-plus-edge);
+  background: var(--nk-hang-plus-bg);
+  box-shadow: none;
+}
+
+.compact-tool-arrange:hover:not(:disabled) .compact-tool-orb-face { box-shadow: var(--nk-hover-ring); }
+
+.compact-chat-surface-shell > .compact-tool-hang .compact-tool-arrange .compact-tool-orb-art {
+  width: 14px;
+  height: 14px;
+  transition: opacity var(--nk-t-base) var(--nk-ease), scale var(--nk-t-base) var(--nk-ease), rotate var(--nk-t-base) var(--nk-ease);
+}
+
+.compact-chat-surface-shell > .compact-tool-hang .compact-tool-arrange .compact-tool-arrange-check { opacity: 0; scale: .5; stroke-width: 2; }
+.compact-chat-surface-shell > .compact-tool-hang .compact-tool-arrange[aria-expanded="true"] .compact-tool-arrange-check { opacity: 1; scale: 1; }
+.compact-tool-hang .compact-tool-arrange[aria-expanded="true"] .compact-tool-arrange-plus { opacity: 0; rotate: 90deg; }
+.compact-tool-hang .compact-tool-arrange[aria-expanded="true"] .compact-tool-orb-face { border-style: solid; }
+
+/* 条太窄、放不下的：加号旁一个小数字 */
+.compact-tool-stowed-count {
+  position: absolute;
+  left: 100%;
+  top: -9px;
+  box-sizing: border-box;
+  min-width: 18px;
+  height: 18px;
+  margin-left: -5px;
+  padding: 0 4px;
+  border: 1px solid var(--nk-line-strong);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  line-height: 16px;
+  text-align: center;
+  white-space: nowrap;
+  opacity: 0;
+  scale: .4;
+  transition: opacity var(--nk-t-base) var(--nk-ease), scale var(--nk-t-base) var(--nk-ease);
+}
+
+.compact-tool-stowed-count.is-on { opacity: 1; scale: 1; }
+
+/* 名字牌：在圆钮正下方；两排时上排的贴在自己的下沿上 */
+.compact-tool-tag {
+  position: absolute;
+  z-index: 7;
+  box-sizing: border-box;
+  max-width: 168px;
+  padding: 2px 9px 3px;
+  overflow: hidden;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-hang-tag-bg);
+  box-shadow: var(--nk-shadow-1);
+  color: var(--nk-hang-tag-ink);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  translate: -50% 0;
+  pointer-events: none;
+  animation: compact-tool-fade-in var(--nk-t-fast) ease both;
+}
+
+.compact-tool-tag[data-rim] { padding: 0 8px 1px; line-height: 18px; }
+
+/* ── 展开、收起 ──
+   晴窗（漫）：球转一圈把线放出来，线头沿着线走过去，圆钮一颗颗落下来，晃两下停住（总纲 3.7 名单里的一处）。
+   收起是反过来：球往回转、把线卷进去，挂在线上的被带着往球那头走。
+   星辉（点）：线一段段画过去，星一颗颗点着（亮一下，再收成空心），圆钮晚一拍在星底下安静地显出来，不位移。 */
+.compact-tool-hang[data-hang-phase="opening"] .compact-tool-hanger-swing {
+  animation: var(--nk-hang-in, compact-tool-drop) var(--nk-t-hang-in, 1300ms) both;
+  animation-delay: calc(var(--hang-i, 0) * var(--nk-hang-step, 75ms) + var(--nk-hang-wait, 220ms));
+}
+
+.compact-tool-hang[data-hang-phase="opening"] .compact-tool-yarn-reel { animation: compact-tool-reel-out 760ms var(--nk-ease) 40ms both; }
+.compact-tool-hang[data-hang-phase="opening"] .compact-tool-yarn-pin { transform-box: fill-box; transform-origin: center; animation: compact-tool-pin-in 300ms var(--nk-ease) 130ms both; }
+.compact-tool-hang[data-hang-phase="opening"] .compact-tool-yarn-pin[data-end="far"] { animation-delay: 560ms; }
+.compact-tool-hang[data-hang-phase="opening"] .compact-tool-chart-line.is-drawn { stroke-dasharray: 1 1; animation: compact-tool-line-in 170ms ease-out both; animation-delay: calc(var(--hang-k, 0) * 60ms); }
+.compact-tool-hang[data-hang-phase="opening"] .compact-tool-chart-line:not(.is-drawn) { animation: compact-tool-fade-in 220ms ease both; animation-delay: calc(var(--hang-k, 0) * 60ms + 100ms); }
+.compact-tool-hang[data-hang-phase="opening"] .compact-tool-chart-star { transform-box: fill-box; transform-origin: center; animation: compact-tool-star-in 520ms var(--nk-ease) both; animation-delay: calc(var(--hang-k, 0) * 60ms + 50ms); }
+.compact-tool-hang[data-hang-phase="opening"] .compact-tool-chart-dust { animation: compact-tool-fade-in 700ms ease 380ms both; }
+.compact-tool-hang[data-hang-phase="opening"] .compact-tool-lit-star { animation: compact-tool-fade-in 220ms ease 300ms both; }
+
+.compact-tool-hang[data-hang-phase="closing"] .compact-tool-hanger-swing {
+  animation: var(--nk-hang-out, compact-tool-tow) var(--nk-t-hang-out, 210ms) cubic-bezier(.4, 0, .8, .6) both;
+  animation-delay: calc((var(--hang-cols, 6) - var(--hang-i, 0)) * var(--nk-hang-out-step, 26ms));
+}
+
+.compact-tool-hang[data-hang-phase="closing"] .compact-tool-yarn-reel { animation: compact-tool-reel-in 460ms cubic-bezier(.45, .05, .65, .75) 100ms both; }
+.compact-tool-hang[data-hang-phase="closing"] .compact-tool-yarn-pin { animation: compact-tool-fade-out 140ms ease 400ms both; }
+.compact-tool-hang[data-hang-phase="closing"] .compact-tool-yarn-pin[data-end="far"] { animation-delay: 80ms; }
+.compact-tool-hang[data-hang-phase="closing"] .compact-tool-chart { animation: compact-tool-fade-out 180ms ease 60ms both; }
+
+/* 球转一圈用单独的 rotate 属性：收放、悬停、按住都写在球身的 transform 上（compactYarnFold.ts），互不覆盖。
+   整条正在收成小球、从小球放出来时球自己在转，这里不再转 */
+.compact-chat-surface-shell:not([data-compact-yarn-rolling]):has(> .compact-tool-hang[data-hang-phase="opening"]) .compact-chat-minimize-ball-icon { animation: var(--nk-hang-ball-out, none) 800ms var(--nk-ease); }
+.compact-chat-surface-shell:not([data-compact-yarn-rolling]):has(> .compact-tool-hang[data-hang-phase="closing"]) .compact-chat-minimize-ball-icon { animation: var(--nk-hang-ball-in, none) 560ms cubic-bezier(.4, 0, .5, 1) 60ms; }
+
+/* 开着的时候被碰到：晴窗轻晃一次，星辉头顶的星闪一下 */
+.compact-tool-hanger[data-nudged] .compact-tool-hanger-swing { animation: var(--nk-hang-nudge, none) 900ms ease-in-out; }
+.compact-tool-chart-star[data-nudged] { transform-box: fill-box; transform-origin: center; animation: compact-tool-star-hover 460ms var(--nk-ease); }
+.compact-tool-lit-star.is-just-lit .compact-tool-lit-star-body { transform-origin: var(--hang-ox) var(--hang-oy); animation: compact-tool-star-burst var(--nk-t-glow, 800ms) var(--nk-ease) both; }
+.compact-tool-lit-star.is-just-lit .compact-tool-lit-star-spark { animation: compact-tool-star-spark 700ms cubic-bezier(.1, .7, .3, 1) both; }
+.compact-tool-lit-star.is-just-lit .compact-tool-lit-star-glow { animation: compact-tool-fade-in 300ms ease both; }
+
+/* 摆法变了：新的先显出来、旧的后退下去，中间不留空 */
+.compact-tool-art-layer.is-entering > .compact-tool-art { animation: compact-tool-layer-in calc(var(--nk-t-base) * 1.4) linear both; }
+.compact-tool-art-layer.is-leaving > .compact-tool-art { animation: compact-tool-layer-out calc(var(--nk-t-base) * 1.4) linear both; }
+
+@keyframes compact-tool-fade-in { from { opacity: 0; } }
+@keyframes compact-tool-fade-out { to { opacity: 0; } }
+@keyframes compact-tool-layer-in { 0% { opacity: 0; } 55% { opacity: 1; } }
+@keyframes compact-tool-layer-out { 0%, 45% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes compact-tool-reel-out { from { stroke-dashoffset: 1.03; } to { stroke-dashoffset: 0; } }
+@keyframes compact-tool-reel-in { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 1.03; } }
+@keyframes compact-tool-ball-out { to { rotate: 1turn; } }
+@keyframes compact-tool-ball-in { to { rotate: -1turn; } }
+@keyframes compact-tool-pin-in { from { opacity: 0; scale: .3; } }
+@keyframes compact-tool-drop {
+  0% { opacity: 0; transform: translateY(-18px) rotate(calc(var(--hang-dir, 1) * var(--hang-swing, 1) * 7deg)); animation-timing-function: cubic-bezier(.3, 0, .35, 1); }
+  24% { opacity: 1; transform: translateY(0) rotate(calc(var(--hang-dir, 1) * var(--hang-swing, 1) * -4deg)); animation-timing-function: ease-in-out; }
+  50% { transform: translateY(0) rotate(calc(var(--hang-dir, 1) * var(--hang-swing, 1) * 2.2deg)); animation-timing-function: ease-in-out; }
+  75% { transform: translateY(0) rotate(calc(var(--hang-dir, 1) * var(--hang-swing, 1) * -1deg)); animation-timing-function: ease-in-out; }
+  100% { opacity: 1; transform: translateY(0) rotate(0deg); }
+}
+@keyframes compact-tool-nudge {
+  30% { transform: rotate(calc(var(--hang-dir, 1) * var(--hang-swing, 1) * 3deg)); }
+  64% { transform: rotate(calc(var(--hang-dir, 1) * var(--hang-swing, 1) * -1.4deg)); }
+}
+@keyframes compact-tool-tow { to { opacity: 0; transform: translateX(-22px) rotate(-7deg); } }
+@keyframes compact-tool-line-in { 0% { opacity: 0; stroke-dashoffset: 1; } 12% { opacity: 1; } 100% { stroke-dashoffset: 0; } }
+@keyframes compact-tool-star-in {
+  0% { opacity: 0; scale: 2; fill: var(--nk-chart-lit-core); stroke: var(--nk-chart-lit-core); }
+  22% { opacity: 1; fill: var(--nk-chart-lit-core); stroke: var(--nk-chart-lit-core); }
+  45% { fill: var(--nk-chart-lit); stroke: var(--nk-chart-lit-star); }
+  100% { scale: 1; }
+}
+@keyframes compact-tool-star-hover { 45% { scale: 1.4; } 100% { rotate: 90deg; } }
+@keyframes compact-tool-star-burst { 0% { opacity: 0; scale: .3; } 14% { opacity: 1; scale: 1.5; } 100% { scale: 1; } }
+@keyframes compact-tool-star-spark { 0% { opacity: 0; translate: var(--hang-dx) var(--hang-dy); } 25% { opacity: 1; } 100% { translate: 0 0; } }
+
+/* ── 整理 ── */
+/* 文字那一行：她的话、打着的字让开，换成一句提示和个数 */
+.compact-tool-edit-hint {
+  position: absolute;
+  left: var(--compact-text-l);
+  right: 58px;
+  bottom: calc(var(--compact-down) - var(--nk-stroke));
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-3);
+  height: var(--compact-row);
+  overflow: hidden;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
+  white-space: nowrap;
+  animation: compact-tool-fade-in var(--nk-t-base) var(--compact-ease) both;
+}
+
+/* 条窄了提示让位，个数留着 */
+.compact-tool-edit-hint-text {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.compact-tool-edit-hint-count {
+  flex: none;
+  font: var(--nk-type-value);
+}
+
+.compact-chat-surface-shell[data-compact-tool-editing="true"] .compact-chat-speech,
+.compact-chat-surface-shell[data-compact-tool-editing="true"] > .compact-chat-surface-frame :is(.composer-input, .compact-chat-capsule-button, .audio-message-composer, .compact-input-tool-plus[data-out]) {
+  opacity: 0;
+  pointer-events: none !important;
+}
+
+/* 整颗圆钮点一下就是拿掉。角上的小减号只给鼠标停着、焦点在的那一颗，摆满时不会一片小白点。只剩一颗时不出 */
+.compact-tool-hang .compact-tool-orb-minus {
+  position: absolute;
+  left: 28.5px;
+  top: -2.5px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--nk-line-strong);
+  border-radius: 50%;
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink-2);
+  cursor: pointer;
+  opacity: 0;
+  scale: .4;
+  transition: opacity var(--nk-t-fast) var(--nk-ease), scale var(--nk-t-fast) var(--nk-ease), background-color var(--nk-t-fast) var(--nk-ease), color var(--nk-t-fast) var(--nk-ease), border-color var(--nk-t-fast) var(--nk-ease);
+}
+
+/* 好点一些 */
+.compact-tool-orb-minus::before { content: ""; position: absolute; inset: -5px; border-radius: 50%; }
+.compact-chat-surface-shell > .compact-tool-hang .compact-tool-orb-minus > svg { width: 10px; height: 10px; stroke-width: 2.4; filter: none; }
+
+.compact-tool-hang[data-hang-phase="open"] .compact-tool-hangers .compact-tool-hanger:is(:hover, :has(.compact-tool-orb:focus-visible)):not(.is-dragging) .compact-tool-orb-minus {
+  opacity: 1;
+  scale: 1;
+  pointer-events: auto !important;
+}
+
+.compact-tool-hang .compact-tool-orb-minus:hover { border-color: var(--nk-danger); background: var(--nk-danger-soft); color: var(--nk-danger); }
+
+/* 整理时能拖。拖着的那一颗抬起来一点；拖出去了变淡，松手回原位 */
+.compact-tool-hang[data-hang-editing="true"] .compact-tool-hanger:not(.compact-tool-hanger-tail) .compact-tool-orb { cursor: grab; touch-action: none; }
+.compact-tool-hanger.is-dragging { z-index: 4; }
+.compact-tool-hang .compact-tool-hanger.is-dragging .compact-tool-orb { scale: 1.06; cursor: grabbing; }
+.compact-tool-hanger.is-dragging .compact-tool-orb-face { box-shadow: var(--nk-shadow-1), var(--nk-shadow-2); }
+.compact-tool-hanger.is-out { opacity: .6; }
+
+.compact-tool-ghosts { position: absolute; left: 0; top: 0; z-index: 9; width: 0; height: 0; }
+.compact-tool-hang .compact-tool-ghost { inset: auto; width: 42px; height: 42px; pointer-events: none !important; }
+
+/* 候选面板和提示条：一列，贴着最上面那一样东西，右边和条的右边对齐（首页上不盖住她身边那列圆钮） */
+.compact-tool-float {
+  position: absolute;
+  right: calc(var(--hang-float-right) - var(--hang-float-shift, 0px));
+  bottom: var(--hang-float-above);
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--nk-s-2);
+  /* 和条一样宽、最多 360：首页上她身边那列圆钮在条的左端上方，再宽就压住了。条很窄时留够放三四格的宽度 */
+  width: clamp(248px, calc(var(--hang-float-right) * -1), 360px);
+  max-width: var(--hang-float-max-w, 360px);
+}
+
+.compact-tool-float[data-side="below"] {
+  top: var(--hang-float-below);
+  bottom: auto;
+  flex-direction: column-reverse;
+}
+
+.compact-tool-hint {
+  box-sizing: border-box;
+  max-width: min(350px, 100%);
+  animation: nk-rise var(--nk-t-base) var(--nk-ease) both;
+}
+
+/* 一句话放不下就折成两行，不省略：怎么放下道具写在后半句。
+   上下内边距收小：两行也只有一行那么高（44），候选面板给提示条留的位置照样够 */
+.compact-tool-float .compact-tool-hint { padding-block: 3px; }
+.compact-tool-hint .nk-toast__dot { flex: none; }
+.compact-tool-hint-text { min-width: 0; line-height: 1.35; overflow-wrap: anywhere; text-wrap: balance; }
+.compact-tool-hint-text:lang(ja) { word-break: auto-phrase; }
+.compact-tool-hint-text:lang(ko) { word-break: keep-all; }
+
+.compact-tool-tray {
+  --nk-rise-shift: 8px;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
+  /* 上面留着提示条的位置：矮窗口里面板顶满时，提示条不会被挤出屏幕，面板也不会因为它忽然变矮 */
+  /* 三排半：自己做的道具再多，面板也不往上盖到她的脸；露着半排，看得出下面还有 */
+  max-height: min(300px, calc(var(--hang-float-room, 352px) - 52px));
+  padding: var(--nk-s-3) var(--nk-s-3) 0;
+  border: var(--nk-stroke) solid var(--nk-line-strong);
+  border-radius: var(--nk-r-card);
+  box-shadow: var(--nk-shadow-1), var(--nk-shadow-2);
+  animation-name: nk-rise, var(--nk-rise-extra, none);
+  animation-duration: var(--nk-t-base), var(--nk-t-slow);
+  animation-timing-function: var(--nk-ease);
+  animation-fill-mode: both;
+}
+
+.compact-tool-float[data-side="below"] .compact-tool-tray { animation-name: nk-dropdown-in, var(--nk-rise-extra, none); }
+.compact-tool-tray.is-leaving { opacity: 0; transition: opacity var(--nk-t-fast) ease; animation: none; }
+
+.compact-tool-tray-head {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-1) var(--nk-s-4);
+  padding: 0 0 2px var(--nk-s-1);
+}
+
+.compact-tool-tray-title {
+  color: var(--nk-ink-2);
+  font: var(--nk-type-group);
+  letter-spacing: var(--nk-type-group-track);
+  white-space: nowrap;
+}
+
+/* 自己做的道具最多 64 个：格子在里面滚，上下沿渐隐（留出的内边距正好是渐隐的那一段，不滚时看不出来） */
+.compact-tool-tray-scroll {
+  min-height: 0;
+  padding: 6px 0 14px;
+  -webkit-mask: linear-gradient(180deg, transparent, #000 8px, #000 calc(100% - 18px), transparent);
+  mask: linear-gradient(180deg, transparent, #000 8px, #000 calc(100% - 18px), transparent);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.compact-tool-tray-note { padding: 0 var(--nk-s-1) var(--nk-s-1); color: var(--nk-hang-label-ink, var(--nk-ink-ice)); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
+/* 每一格一样宽，自带的工具、自己做的道具和插件都排在同一套格子里 */
+.compact-tool-tray-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(54px, 1fr)); gap: 2px; }
+/* 中文名字短，54 一格就够；别的语言名字长，一格放宽到 60 以上，一排少放一颗，相邻的名字隔开一点 */
+:root:not(:lang(zh)) .compact-tool-tray-grid { grid-template-columns: repeat(auto-fill, minmax(60px, 1fr)); column-gap: 6px; }
+.compact-tool-tray-grid + .compact-tool-tray-grid { margin-top: var(--nk-s-2); padding-top: var(--nk-s-2); border-top: 1px solid var(--nk-line); }
+
+.compact-tool-tray-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  box-sizing: border-box;
+  min-width: 0;
+  margin: 0;
+  padding: 5.5px 2px;
+  border: 0;
+  border-radius: var(--nk-r-row);
+  background: transparent;
+  color: var(--nk-icon);
+  cursor: pointer;
+  transition: background-color var(--nk-t-fast) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease), opacity var(--nk-t-fast) ease;
+}
+
+.compact-tool-tray-orb { position: relative; display: grid; flex: none; place-items: center; width: 36px; height: 36px; }
+.compact-chat-surface-shell > .compact-tool-hang .compact-tool-tray-orb .compact-tool-orb-art { width: 20px; height: 20px; }
+.compact-chat-surface-shell > .compact-tool-hang .compact-tool-tray-orb .compact-tool-photo { width: 23px; height: 23px; }
+
+/* 名字最多两行，只在词之间断。两行还放不下的（自己起的名字、插件名）末尾省略，指针移到这一格上时排成一行滚动着看全
+   （标签上的 data-nk-hover-line，样式库的悬停滚动）。行距收紧、上下各补 .1em：只有一行时和单行的字一样高 */
+.compact-tool-tray-label {
+  display: -webkit-box;
+  max-width: 100%;
+  padding-block: .1em;
+  overflow: hidden;
+  color: var(--nk-hang-label-ink, var(--nk-ink-ice));
+  font: var(--nk-type-note);
+  line-height: 1.3;
+  letter-spacing: var(--nk-type-note-track);
+  text-align: center;
+  /* 一个词比格子还宽时，那一行也出省略号 */
+  text-overflow: ellipsis;
+  /* 两行长短匀一点，别让最后一个字单独掉下去 */
+  text-wrap: balance;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+/* 日文去掉字距：五个假名（じゃんけん）正好一行，不会把最后一个字挤到下一行 */
+.compact-tool-tray-label:lang(ja) { letter-spacing: 0; word-break: auto-phrase; }
+.compact-tool-tray-label:lang(ko) { word-break: keep-all; }
+/* 触屏没有悬停，滚不起来：多给一行，词太长就从中间断，名字尽量直接显示全。
+   三行时一格比 96 高，靠格子上的 data-nk-hover-row 才算「一行」，接了键盘聚焦到它时照样滚 */
+@media (hover: none) {
+  .compact-tool-tray-label { -webkit-line-clamp: 3; line-clamp: 3; overflow-wrap: anywhere; }
+}
+:root:not(:lang(zh)) .compact-tool-tray-cell { padding-inline: 0; }
+
+.compact-tool-tray-cell:hover { background-color: var(--nk-primary-soft); }
+.compact-tool-tray-cell:hover .compact-tool-tray-label { color: var(--nk-ink-ice); }
+.compact-tool-tray-cell:active { transform: scale(var(--nk-press, .97)); }
+.compact-tool-tray-cell:focus-visible { outline: 2px solid var(--nk-primary-ink-base); outline-offset: -2px; }
+.compact-tool-tray-cell.is-full { opacity: .5; }
+.compact-tool-tray-cell[data-incoming] { opacity: 0; }

@@ -31,6 +31,8 @@ function loadJukeboxContext({ withDocument = false } = {}) {
       State: { boundPlayer: null },
       bindTextTooltips() {},
       scheduleMarqueeTextUpdate() {},
+      // core.js 的图标助手（这里没加载 core.js）：只出带名字的空占位
+      iconSvg: (name) => `<svg class="nk-icon" data-nk-icon="${name}"></svg>`,
     },
     window: {
       t: (_key, fallback) => fallback || '',

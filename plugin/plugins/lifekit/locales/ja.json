@@ -32,16 +32,16 @@
     "99": "激しいひょうを伴う雷雨"
   },
   "advice": {
-    "cold": "🧥 非常に寒い - 厚手のコートまたはダウンジャケットを着用してください",
-    "cool": "🧣少し肌寒いので上着を持ってきてください",
-    "mild": "👕 快適 — 薄手のレイヤーまたは長袖で十分です",
-    "hot": "☀️ 暑い — ショートパンツと T シャツを合わせてください",
-    "rain": "🌂 雨が予想されます - 傘をご持参ください",
-    "snow": "❄️ 雪が予想されます — 滑りやすい道路に注意し、暖かくしてください",
-    "uv_extreme": "🧴 極度の紫外線 — 日焼け止めは必須です",
-    "uv_high": "🕶️ 紫外線が強い — 日焼け止めをお勧めします",
-    "wind_strong": "💨強風 - 屋外では注意してください",
-    "rain_forecast": "📅 雨が降る予定です: {dates}",
+    "cold": "非常に寒い - 厚手のコートまたはダウンジャケットを着用してください",
+    "cool": "少し肌寒いので上着を持ってきてください",
+    "mild": "快適 — 薄手のレイヤーまたは長袖で十分です",
+    "hot": "暑い — ショートパンツと T シャツを合わせてください",
+    "rain": "雨が予想されます - 傘をご持参ください",
+    "snow": "雪が予想されます — 滑りやすい道路に注意し、暖かくしてください",
+    "uv_extreme": "極度の紫外線 — 日焼け止めは必須です",
+    "uv_high": "紫外線が強い — 日焼け止めをお勧めします",
+    "wind_strong": "強風 - 屋外では注意してください",
+    "rain_forecast": "雨が降る予定です: {dates}",
     "bring_umbrella": "傘を持っていきましょう",
     "bring_sunscreen": "日焼け止めを塗りましょう"
   },
@@ -80,8 +80,8 @@
     "recommended": "おすすめ",
     "no_destination": "目的地を指定してください",
     "invalid_mode": "無効なトリップ モード '{mode}'。許可: {valid}",
-    "mode_transit": "🚇 公共交通", "mode_walking": "🚶 徒歩", "mode_bicycling": "🚲 自転車", "mode_driving": "🚗 車",
-    "near_walk": "🚶 とても近いため徒歩がおすすめです", "rain_transit": "🚇 雨のため公共交通がおすすめです", "good_bike": "🚲 適度な距離で天気も良く、自転車向きです", "transit_advice": "🚇 公共交通がおすすめです", "step_take": "{line} に乗車", "step_walk": "{distance} 徒歩", "route_unavailable": "現在ルートを取得できません。しばらくしてから再試行してください。"
+    "mode_transit": "公共交通", "mode_walking": "徒歩", "mode_bicycling": "自転車", "mode_driving": "車",
+    "near_walk": "とても近いため徒歩がおすすめです", "rain_transit": "雨のため公共交通がおすすめです", "good_bike": "適度な距離で天気も良く、自転車向きです", "transit_advice": "公共交通がおすすめです", "step_take": "{line} に乗車", "step_walk": "{distance} 徒歩", "route_unavailable": "現在ルートを取得できません。しばらくしてから再試行してください。"
   },
   "nearby": {
     "no_query": "検索キーワードを入力してください (例: レストラン、カフェ、公園)",
@@ -93,7 +93,7 @@
     "group_summary": "- {location}：{detail}",
     "ambiguity_suggestion": "結果は候補地別に分類されています。都市・地域・国を追加すると精度が上がります。",
     "summary": "{location} の近くで {count} '{query}' が見つかりました: {top}",
-    "rain_tip": "🌂 雨が降っています — 屋内の選択肢を検討してください",
+    "rain_tip": "雨が降っています — 屋内の選択肢を検討してください",
     "provider_unavailable": "地図サービスが一時的に利用できないか、応答がタイムアウトしました。しばらくしてから再試行してください。"
   },
   "tz_city": {
@@ -128,8 +128,8 @@
     "random_fail": "ランダムなレシピを取得できませんでした。後でもう一度お試しください。",
     "provider_unavailable": "レシピサービスは一時的に利用できません。後でもう一度お試しください。",
     "found": "{count} 件のレシピが見つかりました: {names}",
-    "random_summary": "🎲 ランダムおすすめ: {recipe}",
-    "entry_search_name": "レシピ検索", "entry_search_description": "指定された料理名または材料をそのまま検索し、料理名を一般的な材料に置き換えません。", "entry_random_name": "ランダムレシピ", "entry_random_description": "ランダムなレシピを提案し、近くのレストランも案内できます。", "ingredients": "材料", "instructions": "作り方", "today_try": "🎲 今日はこちら: {recipe}", "action_food": "food_recommend cuisine={query} — 近くの類似レストランを探す", "action_market": "search_nearby request=食材を買える近くのスーパー place_intent=shopping preference_hints=[スーパー] — スーパーを探す"
+    "random_summary": "ランダムおすすめ: {recipe}",
+    "entry_search_name": "レシピ検索", "entry_search_description": "指定された料理名または材料をそのまま検索し、料理名を一般的な材料に置き換えません。", "entry_random_name": "ランダムレシピ", "entry_random_description": "ランダムなレシピを提案し、近くのレストランも案内できます。", "ingredients": "材料", "instructions": "作り方", "today_try": "今日はこちら: {recipe}", "action_food": "food_recommend cuisine={query} — 近くの類似レストランを探す", "action_market": "search_nearby request=食材を買える近くのスーパー place_intent=shopping preference_hints=[スーパー] — スーパーを探す"
   },
   "air_quality": {
     "fetch_failed": "{city} の大気質データの取得に失敗しました",
@@ -168,7 +168,7 @@
     "same": "{value} {source} = {value} {target}（同じ単位）",
     "unsupported_pair": "未対応の換算です: {source} → {target}"
   },
-  "date": {"target_required": "対象日を指定してください", "invalid": "日付「{value}」を認識できません", "future": "{event} まであと {days} 日（{date}）", "today": "🎉 今日は {event} です！", "past": "{event} から {days} 日経過しました（{date}）", "weeks": "約 {weeks} 週間 | {weekday}", "invalid_start": "開始日「{value}」を認識できません", "invalid_end": "終了日「{value}」を認識できません", "between": "{start} → {end}：{days} 日", "years": "{value} 年", "months": "{value} か月", "days": "{value} 日", "holiday_alternatives": "{event}（{country} と仮定、他の候補：{alternatives}）", "weekdays": ["月曜日", "火曜日", "水曜日", "木曜日", "金曜日", "土曜日", "日曜日"]},
+  "date": {"target_required": "対象日を指定してください", "invalid": "日付「{value}」を認識できません", "future": "{event} まであと {days} 日（{date}）", "today": "今日は {event} です！", "past": "{event} から {days} 日経過しました（{date}）", "weeks": "約 {weeks} 週間 | {weekday}", "invalid_start": "開始日「{value}」を認識できません", "invalid_end": "終了日「{value}」を認識できません", "between": "{start} → {end}：{days} 日", "years": "{value} 年", "months": "{value} か月", "days": "{value} 日", "holiday_alternatives": "{event}（{country} と仮定、他の候補：{alternatives}）", "weekdays": ["月曜日", "火曜日", "水曜日", "木曜日", "金曜日", "土曜日", "日曜日"]},
   "currency": {
     "no_currencies": "ソース通貨とターゲット通貨を指定してください",
     "convert_failed": "通貨換算に失敗しました: {from} → {to}"
@@ -346,5 +346,5 @@
   "entries.daysBetween.description": "2つの日付の間の日数を計算します。",
   "entries.unitConvert.name": "単位換算",
   "entries.unitConvert.description": "長さ、重さ、温度、体積、面積、速度の一般的な単位を換算します。",
-  "runtime": {"weather_details": "体感 {feels}°C | 湿度 {humidity}% | 風速 {wind} km/h", "hourly_title": "時間別予報", "more_hours": "時間", "currency_rate_suffix": "（レート {rate}、{date}）", "currency_rate_card": "レート: 1 {from_currency} = {rate} {to_currency}（{date}）", "food_title": "{query}のおすすめ", "food_scene": "🎯 {scene}シーン", "food_rain": "🌧️ 雨の日は温かい料理がおすすめです", "food_hot": "🌡️ {temp}°C。冷たい料理がおすすめです", "food_cold": "🌡️ {temp}°C。温かい料理がおすすめです", "travel_title": "お出かけアドバイス"}
+  "runtime": {"weather_details": "体感 {feels}°C | 湿度 {humidity}% | 風速 {wind} km/h", "hourly_title": "時間別予報", "rain_chance": "降水 {percent}%", "more_hours": "時間", "currency_rate_suffix": "（レート {rate}、{date}）", "currency_rate_card": "レート: 1 {from_currency} = {rate} {to_currency}（{date}）", "food_title": "{query}のおすすめ", "food_scene": "{scene}シーン", "food_rain": "雨の日は温かい料理がおすすめです", "food_hot": "{temp}°C。冷たい料理がおすすめです", "food_cold": "{temp}°C。温かい料理がおすすめです", "travel_title": "お出かけアドバイス"}
 }

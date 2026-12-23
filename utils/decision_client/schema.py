@@ -96,8 +96,8 @@ def infer_decision_protocol(
       1. Explicit native decision endpoint suffix in *base_url* (e.g. ``/systemone``,
          ``/v1/decisions``, ``/v1beta/decisions``, ``/alpha/decisions``).
       2. Known native decision model IDs: vendor prefixes (e.g.
-         ``decision-model-preview``, ``gpt-6-luna``, ``gemini-decision-1``), the
-         OpenRouter decision model catalog (e.g. ``google/gemini-decision-1``) and
+         ``decision-model-preview``, ``gpt-6-luna``, ``gemini-decision-2``), the
+         OpenRouter decision model catalog (e.g. ``google/gemini-decision-2``) and
          provider-scoped IDs (e.g. ``Kev-4B`` on SiliconFlow).
       3. Profile-declared native protocol when *model* matches *profile_model* (or is empty).
       4. ``chat_fallback`` for every other chat/generative model.

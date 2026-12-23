@@ -9,7 +9,9 @@
 
     const PAGE_STORAGE_PREFIX = 'neko_tutorial_';
     function isClickGuideInspectingPage() {
-        if (window.__nekoClickGuideWindowInspection) return true;
+        // The native child preload shares the DOM but has an isolated window.
+        if (window.__nekoClickGuideWindowInspection
+            || document.documentElement?.hasAttribute('data-neko-click-guide-inspection')) return true;
         try { return window.opener?.isNekoClickGuideActive === true; }
         catch (_) { return false; }
     }
@@ -641,8 +643,8 @@
                 {
                     element: '#master-profile-section',
                     popover: {
-                        title: this.t('tutorial.chara_manager.step1.title', '主人档案'),
-                        description: this.t('tutorial.chara_manager.step1.desc', '这是您的主人档案。档案名是必填项，其他信息都是可选的，这些信息会影响猫娘对您的称呼和态度。')
+                        title: this.t('tutorial.chara_manager.step1.title', '我的档案'),
+                        description: this.t('tutorial.chara_manager.step1.desc', '这是您的档案，点开就能换头像、填信息。档案名是必填项，其他信息都是可选的，这些信息会影响猫娘对您的称呼和态度。')
                     }
                 },
                 {
@@ -667,7 +669,8 @@
                     }
                 },
                 {
-                    element: '.chara-card-item:first-child .card-action-btn.switch-btn, .chara-list-item:first-child .list-action-btn.switch-btn',
+                    // 当前角色的卡排在第一张，上面没有「切换角色」：指到下一张
+                    element: '.chara-card-item:not(.active) .card-action-btn.switch-btn, .chara-list-item:not(.active) .list-action-btn.switch-btn',
                     popover: {
                         title: this.t('tutorial.chara_manager.step11.title', '切换猫娘'),
                         description: this.t('tutorial.chara_manager.step11.desc', '点击此按钮可以将这个猫娘设为当前活跃角色。切换后主页会使用该角色的形象和性格。')
@@ -675,6 +678,8 @@
                 },
                 {
                     element: '#api-key-settings-btn',
+                    // 按钮收在折叠的「描述」里：讲到它时先展开，讲完还原
+                    onHighlighted: () => this.openCharaGuideNote(),
                     popover: {
                         title: this.t('tutorial.chara_manager.step5.title', 'API Key 设置'),
                         description: this.t('tutorial.chara_manager.step5.desc', '点击这里配置 AI 服务的 API Key。这是猫娘能够进行对话的必要配置。')
@@ -857,6 +862,18 @@
             this.setMemoryBrowserRolePanelOpen(state.roleOpen);
         }
 
+        openCharaGuideNote() {
+            const note = document.querySelector('.sidebar-guide-note');
+            if (!note || note.open) return;
+            note.open = true;
+            this._charaGuideNoteOpened = note;
+        }
+
+        restoreCharaGuideNote() {
+            if (this._charaGuideNoteOpened) this._charaGuideNoteOpened.open = false;
+            this._charaGuideNoteOpened = null;
+        }
+
         captureModelManagerTutorialUiState() {
             if (this.currentPage !== 'model_manager' || this._modelManagerTutorialUiState) return;
             const disclosure = document.getElementById('persistent-disclosure');
@@ -949,6 +966,7 @@
                 console.warn('[PageTutorial] no valid tutorial steps:', this.currentPage);
                 this.restoreMemoryBrowserTutorialUiState();
                 this.restoreModelManagerTutorialUiState();
+                this.restoreCharaGuideNote();
                 return false;
             }
 
@@ -957,6 +975,7 @@
                 console.warn('[PageTutorial] driver missing');
                 this.restoreMemoryBrowserTutorialUiState();
                 this.restoreModelManagerTutorialUiState();
+                this.restoreCharaGuideNote();
                 return false;
             }
 
@@ -1215,6 +1234,7 @@
             this.restoreEmotionPicker();
             this.restoreMemoryBrowserTutorialUiState();
             this.restoreModelManagerTutorialUiState();
+            this.restoreCharaGuideNote();
 
             this.isTutorialRunning = false;
             this.driver = null;

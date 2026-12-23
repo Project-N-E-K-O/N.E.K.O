@@ -8,6 +8,7 @@ import pytest
 
 from main_logic.omni_realtime_client._response_arbiter import (
     ResponseAdmissionRejected,
+    ResponseTicket,
 )
 
 from main_logic.omni_realtime_client import OmniRealtimeClient
@@ -37,6 +38,51 @@ async def _wait_for_arbiter_source(
             return
         await asyncio.sleep(0)
     raise AssertionError(f"arbiter source did not become {source!r}")
+
+
+async def _await_started_timeout(
+    ticket: ResponseTicket,
+    *,
+    timeout: float = 10.0,
+) -> asyncio.TimeoutError:
+    """Wait for the arbiter to fail an unstarted ticket with TimeoutError.
+
+    Uses ``asyncio.wait`` instead of ``asyncio.wait_for`` inside
+    ``pytest.raises(Exception)`` or ``pytest.raises(asyncio.TimeoutError)``:
+    an outer ``wait_for`` timeout cancels ``ticket.done`` and raises the same
+    ``TimeoutError`` class, masking a busy Windows CI stall as the arbiter's
+    own failure before ``abort_transport`` has run. Watching ``ticket.started``
+    as well makes a wrongly-adopted announcement fail immediately rather than
+    waiting out the hang guard.
+    """
+    done, _ = await asyncio.wait(
+        {ticket.started, ticket.done},
+        timeout=timeout,
+        return_when=asyncio.FIRST_COMPLETED,
+    )
+    assert done, f"ticket did not settle within {timeout}s"
+    if ticket.started.done() and not ticket.started.cancelled():
+        if ticket.started.exception() is None:
+            raise AssertionError(
+                "ticket.started succeeded unexpectedly; "
+                "response was adopted or started"
+            )
+    if not ticket.done.done():
+        done_after, _ = await asyncio.wait({ticket.done}, timeout=timeout)
+        assert done_after, f"ticket.done did not settle within {timeout}s"
+    assert not ticket.done.cancelled(), (
+        "ticket.done was cancelled instead of failing"
+    )
+    exc = ticket.done.exception()
+    if exc is None:
+        raise AssertionError(
+            "expected arbiter TimeoutError on ticket.done, "
+            f"got result {ticket.done.result()!r}"
+        )
+    assert isinstance(exc, asyncio.TimeoutError), (
+        f"expected arbiter TimeoutError on ticket.done, got {exc!r}"
+    )
+    return exc
 
 
 @pytest.mark.asyncio
@@ -120,16 +166,17 @@ async def test_cancelled_terminal_after_started_timeout_does_not_fail_closed():
         cancel_timeout=0.2,
     )
 
-    await asyncio.wait_for(ticket.sent, 2.0)
-    with pytest.raises(asyncio.TimeoutError):
-        await asyncio.wait_for(ticket.done, 0.5)
+    try:
+        await asyncio.wait_for(ticket.sent, 10.0)
+        await _await_started_timeout(ticket)
 
-    assert [event["type"] for event in sent] == [
-        "response.create",
-        "response.cancel",
-    ]
-    assert aborted == []
-    await arbiter.shutdown()
+        assert [event["type"] for event in sent] == [
+            "response.create",
+            "response.cancel",
+        ]
+        assert aborted == []
+    finally:
+        await arbiter.shutdown()
 
 
 @pytest.mark.asyncio
@@ -1266,24 +1313,29 @@ async def test_an_unowned_announcement_is_adopted_when_our_create_answers_nothin
         item_ack_timeout=0.05,
         response_started_timeout=0.15,
     )
-    await asyncio.wait_for(ticket.sent, 0.5)
+    try:
+        await asyncio.wait_for(ticket.sent, 10.0)
 
-    # It finishes before the started allowance expires, which is why the
-    # adoption cannot be keyed on the id still being live.
-    arbiter.notify_response_terminal(
-        {"type": "response.done", "response": {"id": "resp-auto", "status": "completed"}}
-    )
+        # It finishes before the started allowance expires, which is why the
+        # adoption cannot be keyed on the id still being live.
+        arbiter.notify_response_terminal(
+            {
+                "type": "response.done",
+                "response": {"id": "resp-auto", "status": "completed"},
+            }
+        )
 
-    result = await asyncio.wait_for(ticket.done, 1.0)
-    assert result is not None
-    assert aborted == [], "adopting is what keeps the transport alive"
-    assert "response.cancel" not in [event["type"] for event in sent]
-    assert arbiter._server_response_ids == {}, (
-        "adoption must MOVE the id, not copy it — a copy leaves the lane held "
-        "by the response its own owner just finished answering for"
-    )
-    assert arbiter.is_busy is False
-    await arbiter.shutdown()
+        result = await asyncio.wait_for(ticket.done, 10.0)
+        assert result is not None
+        assert aborted == [], "adopting is what keeps the transport alive"
+        assert "response.cancel" not in [event["type"] for event in sent]
+        assert arbiter._server_response_ids == {}, (
+            "adoption must MOVE the id, not copy it — a copy leaves the lane "
+            "held by the response its own owner just finished answering for"
+        )
+        assert arbiter.is_busy is False
+    finally:
+        await arbiter.shutdown()
 
 
 @pytest.mark.asyncio
@@ -1478,10 +1530,11 @@ async def test_a_second_unowned_announcement_makes_the_window_unadoptable():
     arbiter, ticket, sent, aborted = await _adoption_harness(
         during_item_window=two_announcements
     )
-    with pytest.raises(Exception):
-        await asyncio.wait_for(ticket.done, 1.0)
-    assert aborted, "an ambiguous window must not be adopted"
-    await arbiter.shutdown()
+    try:
+        await _await_started_timeout(ticket)
+        assert aborted, "an ambiguous window must not be adopted"
+    finally:
+        await arbiter.shutdown()
 
 
 @pytest.mark.asyncio
@@ -1497,10 +1550,11 @@ async def test_a_vad_boundary_across_the_window_makes_it_unadoptable():
     arbiter, ticket, sent, aborted = await _adoption_harness(
         during_create_send=vad_moves
     )
-    with pytest.raises(Exception):
-        await asyncio.wait_for(ticket.done, 1.0)
-    assert aborted, "a moved VAD epoch must not be adopted across"
-    await arbiter.shutdown()
+    try:
+        await _await_started_timeout(ticket)
+        assert aborted, "a moved VAD epoch must not be adopted across"
+    finally:
+        await arbiter.shutdown()
 
 
 @pytest.mark.asyncio
@@ -1511,10 +1565,11 @@ async def test_without_an_item_acknowledgement_there_is_nothing_to_adopt():
     # no reason to believe the unowned announcement answers anything of
     # its own, so it declines and takes the old outcome.
     arbiter, ticket, sent, aborted = await _adoption_harness(ack_expected=False)
-    with pytest.raises(Exception):
-        await asyncio.wait_for(ticket.done, 1.0)
-    assert aborted, "no item acknowledgement means no adoption"
-    await arbiter.shutdown()
+    try:
+        await _await_started_timeout(ticket)
+        assert aborted, "no item acknowledgement means no adoption"
+    finally:
+        await arbiter.shutdown()
 
 
 @pytest.mark.asyncio
@@ -3768,6 +3823,81 @@ async def test_image_description_item_cannot_ack_external_asr_item():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("announcement", ["late", "missing", "live_named", "live_idless", "live_missing"])
+async def test_external_asr_prepares_behind_a_pending_tool_announcement(announcement):
+    from tests.unit.test_realtime_tool_ownership import _QueueSocket, _no_server_vad_client
+
+    client = _no_server_vad_client()
+    socket = client.ws = _QueueSocket()
+    client._on_connection_attached()
+    arbiter = client._ensure_response_arbiter()
+    send = socket.send
+    cancelled = asyncio.Event()
+
+    async def race_first_item(payload):
+        await send(payload)
+        if len(socket.sent) == 1:
+            arbiter.notify_server_vad_response_pending()
+        elif socket.sent[-1]["type"] == "response.cancel":
+            cancelled.set()
+
+    socket.send = race_first_item
+    submit = prepare = None
+    try:
+        async with asyncio.timeout(8):
+            # The item and server VAD can each produce an announcement.
+            with pytest.raises(RuntimeError, match="pending server VAD"):
+                await client._send_tool_result_openai_realtime(
+                    ToolResult("query", "lookup", "ok"), owner=client._capture_tool_task_owner(socket),
+                )
+            first = {"response": {} if announcement == "live_idless" else {"id": "first"}}
+            late = {"response": {"id": "late"}}
+            arbiter.notify_response_created(first)
+            live = announcement.startswith("live_")
+            if not live:
+                arbiter.notify_response_terminal(first)
+            assert arbiter._handoff_item_pending and not arbiter.server_vad_response_pending
+
+            prepare = asyncio.create_task(client.prepare_external_voice_turn(turn_id="new"))
+            if live:
+                # A real reply still needs interruption, even without an ID.
+                await cancelled.wait()
+                arbiter.notify_response_terminal(first)
+                if announcement != "live_missing":
+                    arbiter.notify_response_created(late)
+                    arbiter.notify_response_terminal(late)
+            assert await prepare is False  # Same connection.
+            assert cancelled.is_set() is live
+            assert client._external_voice_turn_pause_id == "new"
+            submit = asyncio.create_task(client.submit_external_voice_turn("Next question", turn_id="new"))
+            if not live or announcement == "live_missing":
+                # Preparing input must not allow it to steal the late reply.
+                await _wait_for_arbiter_source(arbiter, "external_asr")
+                assert not submit.done() and len(socket.sent) == 1 + int(live)
+                if announcement == "late":
+                    arbiter.notify_response_created(late)
+                    assert arbiter.response_source_for("late") is None
+                    arbiter.notify_response_terminal(late)
+                else:
+                    arbiter._server_vad_pending_handle.cancel()
+                    arbiter._server_vad_pending_expired()
+
+            await submit
+            assert socket.sent[-1]["item"]["role"] == "user"
+            reply = {"response": {"id": "next"}}
+            arbiter.notify_response_created(reply)
+            assert arbiter.response_source_for("next") == "external_asr"
+            arbiter.notify_response_terminal(reply)
+            await arbiter.wait_until_idle(timeout=1)
+    finally:
+        for task in (prepare, submit):
+            if task is not None and not task.done():
+                task.cancel()
+        await arbiter.shutdown()
+        await asyncio.gather(*(t for t in (prepare, submit) if t is not None), return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_prepare_external_voice_turn_failure_reopens_dispatch_gate():
     async def send(_event):
         raise AssertionError("preparation failure must not dispatch work")
@@ -4107,11 +4237,13 @@ async def test_a_reply_that_finishes_inside_the_item_window_is_still_adoptable()
     arbiter, ticket, sent, aborted = await _adoption_harness(
         during_item_window=finish_inside_the_window
     )
-    result = await asyncio.wait_for(ticket.done, 1.0)
-    assert result is not None
-    assert aborted == [], "a completed reply must not cost the transport"
-    assert "response.cancel" not in [event["type"] for event in sent]
-    await arbiter.shutdown()
+    try:
+        result = await asyncio.wait_for(ticket.done, 10.0)
+        assert result is not None
+        assert aborted == [], "a completed reply must not cost the transport"
+        assert "response.cancel" not in [event["type"] for event in sent]
+    finally:
+        await arbiter.shutdown()
 
 
 @pytest.mark.unit
@@ -4161,14 +4293,15 @@ async def test_an_auxiliary_item_ahead_of_the_instruction_blocks_adoption():
         response_started_timeout=0.15,
         cancel_timeout=0.05,
     )
-    await asyncio.wait_for(ticket.sent, 0.5)
-    with pytest.raises(Exception):
-        await asyncio.wait_for(ticket.done, 1.0)
-    assert aborted, (
-        "an announcement that may answer only the auxiliary item is not this "
-        "request's to adopt"
-    )
-    await arbiter.shutdown()
+    try:
+        await asyncio.wait_for(ticket.sent, 10.0)
+        await _await_started_timeout(ticket)
+        assert aborted, (
+            "an announcement that may answer only the auxiliary item is not "
+            "this request's to adopt"
+        )
+    finally:
+        await arbiter.shutdown()
 
 
 @pytest.mark.unit
@@ -4222,23 +4355,28 @@ async def test_an_item_ack_from_before_dispatch_is_not_this_requests_evidence():
         response_started_timeout=0.15,
         cancel_timeout=0.05,
     )
-    await asyncio.sleep(0.01)
-    assert arbiter._current is not None, "selected, parked, and has sent nothing"
+    try:
+        await _wait_for_arbiter_source(arbiter, "external_asr")
+        assert arbiter._current is not None and not sent, (
+            "selected, parked, and has sent nothing"
+        )
 
-    # The earlier response's own item is acknowledged while we wait for it.
-    arbiter.notify_item_created({"item": {"id": "not-ours", "role": "assistant"}})
+        # The earlier response's own item is acknowledged while we wait for it.
+        arbiter.notify_item_created(
+            {"item": {"id": "not-ours", "role": "assistant"}}
+        )
 
-    # It ends; the lane opens and our request finally sends.
-    arbiter.notify_response_terminal(
-        {"type": "response.done", "response": {"id": "resp-earlier"}}
-    )
-    with pytest.raises(Exception):
-        await asyncio.wait_for(ticket.done, 1.0)
-    assert aborted, (
-        "an acknowledgement this request cannot have caused is not evidence "
-        "that the announcement answers it"
-    )
-    await arbiter.shutdown()
+        # It ends; the lane opens and our request finally sends.
+        arbiter.notify_response_terminal(
+            {"type": "response.done", "response": {"id": "resp-earlier"}}
+        )
+        await _await_started_timeout(ticket)
+        assert aborted, (
+            "an acknowledgement this request cannot have caused is not "
+            "evidence that the announcement answers it"
+        )
+    finally:
+        await arbiter.shutdown()
 
 
 @pytest.mark.unit
@@ -4524,27 +4662,74 @@ def test_every_bounded_wait_is_measured_or_says_why_not():
     # absence for whatever was missed, which reads exactly like "nothing came
     # close" — the failure mode that made a torn-down connection render as
     # "worst 1.5% OK".
-    import re
+    import ast
     from pathlib import Path
+
+    def _is_wait_call(node: ast.AST) -> bool:
+        if not isinstance(node, ast.Call):
+            return False
+        func = node.func
+        if not isinstance(func, ast.Attribute):
+            return False
+        if func.attr not in ("wait_for", "wait"):
+            return False
+        target = func.value
+        if isinstance(target, ast.Name) and target.id == "asyncio":
+            return True
+        if isinstance(target, ast.Attribute) and target.attr == "asyncio":
+            return True
+        return False
+
+    def _with_enters_report_wait_margin(node: ast.AST) -> bool:
+        if not isinstance(node, (ast.With, ast.AsyncWith)):
+            return False
+        for item in node.items:
+            ctx = item.context_expr
+            if isinstance(ctx, ast.Call):
+                fn = ctx.func
+                if isinstance(fn, ast.Attribute) and fn.attr == "_report_wait_margin":
+                    return True
+                if isinstance(fn, ast.Name) and fn.id == "_report_wait_margin":
+                    return True
+        return False
 
     # Explicit UTF-8: Windows CI defaults to cp1252, so Chinese comments in repository source
     # would break this guard with UnicodeDecodeError (local GBK-capable defaults hide it).
-    source = Path(
-        "main_logic/omni_realtime_client/_response_arbiter.py"
-    ).read_text(encoding="utf-8")
-    lines = source.splitlines()
+    arbiter_dir = Path("main_logic/omni_realtime_client")
+    arbiter_files = [
+        arbiter_dir / "_response_arbiter.py",
+        *sorted(arbiter_dir.glob("_arbiter_*.py")),
+    ]
     unmeasured = []
-    for index, line in enumerate(lines, 1):
-        if "def " in line:
-            continue
-        if "asyncio.wait_for(" not in line and not re.search(r"asyncio\.wait\(", line):
-            continue
-        window = "\n".join(lines[max(0, index - 9) : index])
-        measured = "_report_wait_margin" in window
-        excused = "Deliberately NOT wrapped" in window or "Unbounded on purpose" in window
-        if not measured and not excused:
-            unmeasured.append(f"{index}: {line.strip()[:60]}")
+    scanned_waits = 0
+    for path in arbiter_files:
+        source = path.read_text(encoding="utf-8")
+        lines = source.splitlines()
+        tree = ast.parse(source, filename=str(path))
+        parents: dict[ast.AST, ast.AST] = {}
+        for parent in ast.walk(tree):
+            for child in ast.iter_child_nodes(parent):
+                parents[child] = parent
 
+        for node in ast.walk(tree):
+            if not _is_wait_call(node):
+                continue
+            scanned_waits += 1
+            measured = False
+            cur: ast.AST | None = node
+            while cur is not None:
+                if _with_enters_report_wait_margin(cur):
+                    measured = True
+                    break
+                cur = parents.get(cur)
+            lineno = getattr(node, "lineno", 1)
+            window = "\n".join(lines[max(0, lineno - 9) : lineno])
+            excused = "Deliberately NOT wrapped" in window or "Unbounded on purpose" in window
+            if not measured and not excused:
+                line = lines[lineno - 1] if 0 < lineno <= len(lines) else ""
+                unmeasured.append(f"{path.name}:{lineno}: {line.strip()[:60]}")
+
+    assert scanned_waits > 0, "expected bounded waits across response arbiter modules"
     assert unmeasured == [], (
         "every bounded wait needs `_report_wait_margin` or a written reason; "
         f"these have neither: {unmeasured}"

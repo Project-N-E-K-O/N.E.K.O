@@ -33,7 +33,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from nekopower.dsh.forward import ModelForwarder
@@ -594,14 +594,14 @@ async def test_character_runtime_broadcasts_unified_payload_for_all_quota_exhaus
 
 def test_all_eight_locales_have_unified_quota_copy_and_translate_status_message():
     expected_copy = {
-        "zh-CN": "💥 喵能力模型今日免费额度已用完，请明日再试。",
-        "zh-TW": "💥 喵能力模型今日免費額度已用完，請明日再試。",
-        "en": "💥 Today's free NekoPower model quota has been used up. Please try again tomorrow.",
-        "ja": "💥 にゃんパワーモデルの本日の無料枠を使い切りました。明日お試しください。",
-        "ko": "💥 오늘의 냥파워 모델 무료 한도를 모두 사용했습니다. 내일 다시 시도해 주세요.",
-        "ru": "💥 Сегодняшний бесплатный лимит модели NekoPower исчерпан. Попробуйте завтра.",
-        "es": "💥 Se ha agotado la cuota gratuita de hoy del modelo NekoPower. Inténtelo de nuevo mañana.",
-        "pt": "💥 A cota gratuita de hoje do modelo NekoPower foi esgotada. Por favor, tente novamente amanhã.",
+        "zh-CN": "喵能力模型今日免费额度已用完，请明日再试。",
+        "zh-TW": "喵能力模型今日免費額度已用完，請明日再試。",
+        "en": "Today's free NekoPower model quota has been used up. Please try again tomorrow.",
+        "ja": "にゃんパワーモデルの本日の無料枠を使い切りました。明日お試しください。",
+        "ko": "오늘의 냥파워 모델 무료 한도를 모두 사용했습니다. 내일 다시 시도해 주세요.",
+        "ru": "Сегодняшний бесплатный лимит модели NekoPower исчерпан. Попробуйте завтра.",
+        "es": "Se ha agotado la cuota gratuita de hoy del modelo NekoPower. Inténtelo de nuevo mañana.",
+        "pt": "A cota gratuita de hoje do modelo NekoPower foi esgotada. Por favor, tente novamente amanhã.",
     }
     line_counts = set()
     for lang in ALL_LOCALES:
@@ -3244,7 +3244,8 @@ async def test_ask_ephemeral_guards_caught_up_close_midnight_recovery_and_meter_
     when _meter raises OSError, and never let unpaid ephemeral borrow main prepaid_requests."""
     from datetime import datetime
     from nekopower.host.service import HostShuttingDown
-    from nekopower.host.task_agents.types import RUNTIME_BUILTIN, _Session, _until_tomorrow
+    from nekopower.host.runtimes import RUNTIME_BUILTIN
+    from nekopower.host.task_agents.types import _Session, _until_tomorrow
     from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
 
     day1_night = datetime(2026, 11, 30, 23, 59, 59).timestamp()

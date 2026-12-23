@@ -23,7 +23,7 @@ N.E.K.O. のメモリは、単一のベクトルデータベースではなく�
 
 ### 1. ターンを永続化する
 
-メインサーバーは、完了した会話データをポート `48912` の内部メモリサーバーへ送ります。同期コネクターはセッションのライフサイクルに応じて、`POST /cache/{lanlan_name}`、`POST /process/{lanlan_name}`、`POST /renew/{lanlan_name}`、または `POST /settle/{lanlan_name}` を使用します。
+メインサーバーは、完了した会話データをポート `48912` の内部メモリサーバーへ送ります。同期コネクターはセッションのライフサイクルに応じて、増分保存には `POST /cache/{lanlan_name}`、セッション終了・ホットリセットの確定には `POST /settle/{lanlan_name}` を使用します（`POST /process/{lanlan_name}` と `POST /renew/{lanlan_name}` は後方互換エイリアスとして残しています）。
 
 フォアグラウンドの永続化経路では、主に次の2つを書き込みます。
 

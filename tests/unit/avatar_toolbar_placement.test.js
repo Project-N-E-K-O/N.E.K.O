@@ -10,11 +10,9 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
+const { readAvatarPartSource } = require(path.join(PROJECT_ROOT, 'tests/frontend/_avatar_base_vm_helper.cjs'));
 const COMMON_SOURCE = fs.readFileSync(path.join(PROJECT_ROOT, 'static/avatar/avatar-popup-common.js'), 'utf8');
-const BUTTONS_SOURCE = fs.readFileSync(
-    path.join(PROJECT_ROOT, 'static/avatar/avatar-ui-buttons/methods-buttons.js'),
-    'utf8'
-);
+const BUTTONS_SOURCE = readAvatarPartSource('methods-buttons.js', { repoRoot: PROJECT_ROOT });
 
 function loadPopupUi(elements = {}) {
     const window = { innerWidth: 1600, innerHeight: 900, addEventListener() {}, getComputedStyle: () => ({ transform: 'none' }) };
@@ -120,6 +118,9 @@ test('按钮配置：语音排第一，喵能力标成折叠但保留 id 和小�
         clearTimeout
     });
     vm.runInContext(BUTTONS_SOURCE, context, { filename: 'methods-buttons.js' });
+    if (typeof context.initMethodsButtons === 'function') {
+        context.initMethodsButtons();
+    }
     const proto = {};
     context.AvatarButtonMixin.methods.buttons(proto, 'live2d', {});
     const configs = proto.getDefaultButtonConfigs();
@@ -147,9 +148,14 @@ test('栏高优先用量到的（喵能力收起后是四颗），量不到时�
 });
 
 test('Live2D、VRM、MMD 的栏高都走同一个公共函数，估计值不算收起的喵能力', () => {
-    for (const file of ['static/live2d/live2d-ui-buttons.js', 'static/vrm/vrm-ui-buttons.js', 'static/mmd/mmd-ui-buttons.js']) {
+    for (const file of ['static/live2d/live2d-ui-buttons.js', 'static/avatar/avatar-3d-ui-anchor.js']) {
         const source = fs.readFileSync(path.join(PROJECT_ROOT, file), 'utf8');
         assert.match(source, /\.resolveToolbarHeight\(buttonsContainer, /, `${file} 要用 resolveToolbarHeight`);
+        assert.doesNotMatch(source, /\{ id: 'agent' \}, \{ id: 'social' \}/, `${file} 的估计值不该算喵能力`);
+    }
+    for (const file of ['static/vrm/vrm-ui-buttons.js', 'static/mmd/mmd-ui-buttons.js']) {
+        const source = fs.readFileSync(path.join(PROJECT_ROOT, file), 'utf8');
+        assert.match(source, /window\.NekoAvatar3DUIAnchor\.createController\(/, `${file} 必须委托共享锚定控制器`);
         assert.doesNotMatch(source, /\{ id: 'agent' \}, \{ id: 'social' \}/, `${file} 的估计值不该算喵能力`);
     }
 });

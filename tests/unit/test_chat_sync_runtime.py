@@ -14,7 +14,7 @@ import sys
 import threading
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from tests.chat_sync_writer_fixture import isolated_chat_sync_writer  # noqa: F401
@@ -46,6 +46,7 @@ class SyntheticService:
         """Keep observable synthetic requests for namespace and retry assertions."""
         self.requests = []
         self.owner = OWNER
+        self.versions = {}
         self.records = []
         self.deleted = []
         self.on_request = None
@@ -62,6 +63,10 @@ class SyntheticService:
         if path == "/v1/chat-sync/identity":
             return httpx.Response(200, json={"ownerId": self.owner})
         body = json.loads(request.content) if request.content else None
+        if path.endswith("/default-prompt-version"):
+            if request.method == "PUT":
+                self.versions[path] = body["defaultPromptVersion"]
+            return httpx.Response(200, json={"defaultPromptVersion": self.versions.get(path)})
         if path.endswith("/bindings"):
             return httpx.Response(200, json={
                 "ownerId": self.owner, "characterSyncId": UID,
@@ -258,6 +263,10 @@ async def test_production_history_notifier_routes_only_exact_local_character_uid
         await runtime.history_changed(UID)
         await runtime.history_changed(OTHER_UID)
         assert sent == [{"type": "chat_sync_history_changed", "characterSyncId": UID, "memoryEditedName": "Synthetic"}]
+        with monkeypatch.context() as local:
+            local.setattr(runtime, "recent_memory", None)
+            await runtime.history_changed(UID)
+        assert sent[1:] == [{"type": "chat_sync_history_changed", "characterSyncId": UID}]
         assert await runtime.current_character_uid_provider() == UID
         character_data["当前猫娘"] = "Other"
         assert await runtime.current_character_uid_provider() == OTHER_UID
@@ -373,8 +382,8 @@ class SyntheticNotifications:
 
 
 async def wait_notification(predicate):
-    """Wait only for finite synthetic callbacks, with a short failure deadline."""
-    async with asyncio.timeout(3):
+    """Wait only for finite synthetic callbacks, with a failure deadline a busy Windows runner can meet."""
+    async with asyncio.timeout(10):
         while not predicate():
             await asyncio.sleep(.001)
 

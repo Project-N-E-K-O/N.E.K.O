@@ -8,6 +8,15 @@ const messages = {
   update: { text: 'Version {version} is available', go: 'Update' },
   side: { label: 'What to look at', detail: 'Details', unsaved: 'There are changes not saved yet' },
   panel: { enlarge: 'Enlarge', off: 'It is not running. Turn it on to see its panel.', turnOn: 'Turn on' },
+  use: {
+    row: 'Use this plugin',
+    busy: 'Switching',
+    thenOn: 'Switched on, it starts now, and with N.E.K.O from then on.',
+    thenOff: 'Switched off, it stops and no longer starts with N.E.K.O.',
+    thenOffIdle: 'Switched off, it no longer starts with N.E.K.O.',
+    thenOnOnce: 'Switched on, it starts.',
+    thenOffOnce: 'Switched off, it stops.',
+  },
   menu: {
     label: 'More',
     profileNow: 'Using “{name}”',

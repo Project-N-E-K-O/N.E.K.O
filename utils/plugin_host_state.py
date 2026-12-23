@@ -172,17 +172,20 @@ def normalise_unicode_path_identity(path: Path) -> str:
     return comparable
 
 
-def comparable_path_identity(path: Path) -> str:
+def comparable_path_identity(path: Path, *, case_probe: Path | None = None) -> str:
     resolved = path.expanduser().resolve(strict=False)
     comparable = normalise_unicode_path_identity(resolved)
-    if filesystem_is_case_insensitive(resolved):
+    if filesystem_is_case_insensitive(case_probe if case_probe is not None else resolved):
         comparable = comparable.casefold()
     return comparable
 
 
-def compute_exec_root_scope(config_root: str | Path) -> str:
-    """Return the stable 16-hex scope hash for an execution root."""
-    comparable = comparable_path_identity(Path(config_root))
+def compute_exec_root_scope(config_root: str | Path, *, case_probe: Path | None = None) -> str:
+    """Return the stable 16-hex scope hash for an execution root.
+
+    For a logical path, pass its physical directory as the case sensitivity probe.
+    """
+    comparable = comparable_path_identity(Path(config_root), case_probe=case_probe)
     return hashlib.sha256(comparable.encode("utf-8")).hexdigest()[:16]
 
 

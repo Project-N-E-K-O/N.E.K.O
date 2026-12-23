@@ -75,6 +75,10 @@ export const usePluginStore = defineStore('plugin', () => {
   // registry/list request fails after the installation itself succeeded.
   const registryRevision = ref(0)
   let statusReadSequence = 0
+  let lifecycleMutationSeq = 0
+  const activeStartOrReloadSeqs = new Map<string, Set<number>>()
+  const latestConfirmedStartOrReloadSeq = new Map<string, number>()
+  const deferredStopInvalidation = new Map<string, { stopSeq: number; metadataTicket: number }>()
   const runtimeStatusTickets = new Map<string, number>()
   // Request ticket of the latest running status per plugin. Metadata and
   // status requests share one sequence, so one rule covers every arrival
@@ -140,13 +144,19 @@ export const usePluginStore = defineStore('plugin', () => {
     // Only the server's synthetic snapshot is based on the host's liveness.
     if (data?.source !== 'main_process_synthetic') return
     const status = reportedStatus(data)
-    return status === 'running' || status === 'stopped' || status === 'crashed' ? status : undefined
+    return status === 'running' || status === 'stopped' || status === 'crashed' || status === 'standby'
+      ? status
+      : undefined
   }
 
   function recordMetadataStatus(plugin: PluginListSummary, ticket: number) {
     if (typeof plugin.status !== 'string' || !plugin.status) return
     if (ticket < (metadataStatuses.value[plugin.id]?.ticket ?? 0)) return
     metadataStatuses.value[plugin.id] = { status: plugin.status, ticket }
+    const deferred = deferredStopInvalidation.get(plugin.id)
+    if (deferred && ticket > deferred.metadataTicket) {
+      deferredStopInvalidation.delete(plugin.id)
+    }
   }
 
   function displayStatus(plugin: PluginListSummary): string {
@@ -165,6 +175,17 @@ export const usePluginStore = defineStore('plugin', () => {
         return runtimeIsNewer ? runtime : StatusEnum.STOPPED
       }
       return status
+    }
+    // Standby plugins intentionally have no live host process, so older or
+    // synthetic /plugin/status snapshots may report "stopped". Keep metadata
+    // "standby" until runtime reports running/crashed or fresh metadata clears it.
+    if (status === 'standby') {
+      if ((lastRunningTicket.get(plugin.id) ?? -1) >= (metadata?.ticket ?? 0)) {
+        return runtimeIsNewer ? runtime : StatusEnum.STOPPED
+      }
+      if (runtime === 'stopped') {
+        return status
+      }
     }
     return runtimeIsNewer ? runtime : status
   }
@@ -674,9 +695,82 @@ export const usePluginStore = defineStore('plugin', () => {
     return true
   }
 
+  function hasInFlightStartAfter(pluginId: string, stopSeq: number): boolean {
+    const inFlight = activeStartOrReloadSeqs.get(pluginId)
+    if (!inFlight) return false
+    for (const seq of inFlight) {
+      if (seq > stopSeq) return true
+    }
+    return false
+  }
+
+  function hasPendingOrConfirmedStartAfter(pluginId: string, stopSeq: number): boolean {
+    if ((latestConfirmedStartOrReloadSeq.get(pluginId) ?? 0) > stopSeq) return true
+    return hasInFlightStartAfter(pluginId, stopSeq)
+  }
+
+  function clearStaleStandbyMetadata(pluginId: string): void {
+    const currentMetaStatus =
+      metadataStatuses.value[pluginId]?.status
+      || pluginDetails.value[pluginId]?.status
+      || pluginSummaries.value.find(item => item.id === pluginId)?.status
+    if (currentMetaStatus === 'standby') {
+      const stopTicket = ++statusReadSequence
+      metadataStatuses.value = {
+        ...metadataStatuses.value,
+        [pluginId]: { status: StatusEnum.STOPPED, ticket: stopTicket },
+      }
+    }
+  }
+
+  function trackStartOrReload(pluginId: string): number {
+    const seq = ++lifecycleMutationSeq
+    let inFlight = activeStartOrReloadSeqs.get(pluginId)
+    if (!inFlight) {
+      inFlight = new Set<number>()
+      activeStartOrReloadSeqs.set(pluginId, inFlight)
+    }
+    inFlight.add(seq)
+    return seq
+  }
+
+  function finishStartOrReload(pluginId: string, seq: number, succeeded: boolean): void {
+    const inFlight = activeStartOrReloadSeqs.get(pluginId)
+    if (inFlight) {
+      inFlight.delete(seq)
+      if (inFlight.size === 0) activeStartOrReloadSeqs.delete(pluginId)
+    }
+    if (succeeded) {
+      latestConfirmedStartOrReloadSeq.set(
+        pluginId,
+        Math.max(seq, latestConfirmedStartOrReloadSeq.get(pluginId) ?? 0),
+      )
+      const deferred = deferredStopInvalidation.get(pluginId)
+      if (deferred && seq > deferred.stopSeq) {
+        deferredStopInvalidation.delete(pluginId)
+      }
+    } else {
+      const deferred = deferredStopInvalidation.get(pluginId)
+      if (deferred && !hasPendingOrConfirmedStartAfter(pluginId, deferred.stopSeq)) {
+        deferredStopInvalidation.delete(pluginId)
+        if ((metadataStatuses.value[pluginId]?.ticket ?? 0) <= deferred.metadataTicket) {
+          clearStaleStandbyMetadata(pluginId)
+        }
+      }
+    }
+  }
+
   async function start(pluginId: string, options: PluginMutationOptions = {}) {
+    const mutationSeq = trackStartOrReload(pluginId)
     const pendingRevision = pendingReloadRevision(pluginId)
-    const result = await startPlugin(pluginId)
+    let result: Awaited<ReturnType<typeof startPlugin>>
+    try {
+      result = await startPlugin(pluginId)
+    } catch (err) {
+      finishStartOrReload(pluginId, mutationSeq, false)
+      throw err
+    }
+    finishStartOrReload(pluginId, mutationSeq, true)
     // The server knows which effective config the host actually loaded. Keep the
     // in-memory flag only as a compatibility fallback for older servers.
     await syncPluginApplicationState(
@@ -688,8 +782,28 @@ export const usePluginStore = defineStore('plugin', () => {
   }
 
   async function stop(pluginId: string, options: PluginMutationOptions = {}) {
+    const mutationSeq = ++lifecycleMutationSeq
     const pendingRevision = pendingReloadRevision(pluginId)
     await stopPlugin(pluginId)
+    // Invalidate stale standby metadata immediately after stop succeeds so a
+    // failed follow-up metadata refresh cannot leave the UI showing "standby"
+    // or counting it as running. If a newer start/reload is still in flight,
+    // arm a one-shot deferred invalidation bounded to the current metadata ticket;
+    // any newer confirmed start/reload or fresher metadata refresh clears it.
+    if ((latestConfirmedStartOrReloadSeq.get(pluginId) ?? 0) > mutationSeq) {
+      // A newer start/reload already succeeded; do not clobber or defer.
+    } else if (hasInFlightStartAfter(pluginId, mutationSeq)) {
+      const prev = deferredStopInvalidation.get(pluginId)
+      if (!prev || mutationSeq >= prev.stopSeq) {
+        deferredStopInvalidation.set(pluginId, {
+          stopSeq: mutationSeq,
+          metadataTicket: metadataStatuses.value[pluginId]?.ticket ?? 0,
+        })
+      }
+    } else {
+      deferredStopInvalidation.delete(pluginId)
+      clearStaleStandbyMetadata(pluginId)
+    }
     await syncPluginApplicationState(pluginId, pendingRevision)
     if (options.refresh !== false) await refreshAfterMutation(pluginId)
   }
@@ -720,8 +834,16 @@ export const usePluginStore = defineStore('plugin', () => {
   }
 
   async function reload(pluginId: string, options: PluginMutationOptions = {}) {
+    const mutationSeq = trackStartOrReload(pluginId)
     const pendingRevision = pendingReloadRevision(pluginId)
-    const result = await reloadPlugin(pluginId)
+    let result: Awaited<ReturnType<typeof reloadPlugin>>
+    try {
+      result = await reloadPlugin(pluginId)
+    } catch (err) {
+      finishStartOrReload(pluginId, mutationSeq, false)
+      throw err
+    }
+    finishStartOrReload(pluginId, mutationSeq, true)
     await syncPluginApplicationState(pluginId, pendingRevision, result.success === true)
     if (options.refresh !== false) await refreshAfterMutation(pluginId)
   }

@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 from fastapi import Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
@@ -143,13 +143,14 @@ def _status() -> dict[str, Any]:
 async def _notify_agent_server() -> None:
     """Let the task agent server drop clients it built from the previous configuration."""
     from config import TOOL_SERVER_PORT
-    from utils.internal_http_client import internal_service_event_hooks
+    from utils.internal_http_client import internal_service_event_hooks, internal_service_transport
 
     try:
         async with httpx.AsyncClient(
             timeout=5,
             proxy=None,
             trust_env=False,
+            transport=internal_service_transport(trust_env=False),
             event_hooks=internal_service_event_hooks(),
         ) as client:
             notify_resp = await client.post(f"http://127.0.0.1:{TOOL_SERVER_PORT}/notify_config_changed")
@@ -176,8 +177,16 @@ async def _run(fn, *args) -> Any:
         _refuse("save_failed", "Could not save the subscription settings. Please retry.", 500)
 
 
+async def _notify_memory_server() -> None:
+    """Reconcile memory_server summary alerts and backup backoff after subscription edits."""
+    from .core_config import _notify_memory_server_config_changed
+
+    await _notify_memory_server_config_changed()
+
+
 async def _changed() -> dict[str, Any]:
     await _notify_agent_server()
+    await _notify_memory_server()
     return await _run(_status)
 
 

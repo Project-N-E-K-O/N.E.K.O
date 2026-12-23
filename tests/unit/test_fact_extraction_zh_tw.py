@@ -30,6 +30,7 @@ import re
 
 import pytest
 
+from config.prompts._gender import gendered
 from config.prompts.prompts_memory import (
     FACT_EXTRACTION_AI_AWARE_PROMPT,
     FACT_EXTRACTION_PROMPT,
@@ -46,9 +47,6 @@ GETTERS = {
     "ai_aware": get_fact_extraction_ai_aware_prompt,
 }
 
-# The conversation watermark stays Simplified in every locale — it is a fixed
-# literal the runtime matches on, not user-facing copy. See
-# docs/contributing/developer-notes.md "Prompt watermark".
 WATERMARK_OPEN = "======以下为对话======"
 WATERMARK_CLOSE = "======以上为对话======"
 
@@ -110,7 +108,7 @@ def test_simplified_variants_still_resolve_to_simplified(name, code):
 
 @pytest.mark.parametrize("name", sorted(TABLES))
 def test_watermark_stays_simplified_in_every_locale(name):
-    """Including zh-TW: the watermark is a matched literal, not translated copy."""
+    """Including zh-TW."""
     for locale, text in TABLES[name].items():
         assert WATERMARK_OPEN in text, f"{name}/{locale} lost the opening watermark"
         assert WATERMARK_CLOSE in text, f"{name}/{locale} lost the closing watermark"
@@ -143,7 +141,7 @@ def test_machine_readable_tokens_stay_ascii(name):
 @pytest.mark.parametrize("name", sorted(GETTERS))
 def test_other_locales_are_unaffected(name):
     for locale in ("en", "ja", "ko", "ru", "es", "pt"):
-        assert GETTERS[name](locale) == TABLES[name][locale], locale
+        assert GETTERS[name](locale) == gendered(TABLES[name][locale]), locale
 
 
 @pytest.mark.asyncio

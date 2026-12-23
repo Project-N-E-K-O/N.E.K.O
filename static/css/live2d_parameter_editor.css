@@ -17,8 +17,6 @@
 [data-theme] {
   --l2d-header-h: 58px;
   --l2d-dock-w: 308px;
-  --l2d-ico-back: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 18l-6-6 6-6'/%3E%3C/svg%3E");
-  --l2d-ico-reset: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 12a9 9 0 1 0 3-6.7L3 8'/%3E%3Cpath d='M3 3v5h5'/%3E%3C/svg%3E");
 }
 
 html,
@@ -38,16 +36,17 @@ body {
 }
 
 .l2d-back-btn {
+  display: inline-flex;
+  align-items: center;
   gap: 4px;
 }
 
+/* 返回：登记表 chev-left */
 .l2d-back-icon {
+  display: block;
   flex: none;
-  width: 15px;
-  height: 15px;
-  background: currentColor;
-  -webkit-mask: var(--l2d-ico-back) center / contain no-repeat;
-          mask: var(--l2d-ico-back) center / contain no-repeat;
+  width: 16px;
+  height: 16px;
 }
 
 /* ---------- 2. Live2D 全视口透明预览舞台 ---------- */
@@ -533,16 +532,14 @@ body.has-loaded-model .l2d-stage-star {
   color: var(--nk-primary-ink);
 }
 
+/* 展开箭头：登记表 chev-down */
 .group-arrow {
-  display: inline-block;
+  display: block;
   width: 14px;
   height: 14px;
   flex-shrink: 0;
-  background: currentColor;
   color: var(--nk-ink-2);
   opacity: .72;
-  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
-          mask: var(--nk-caret-mask) center / contain no-repeat;
   transition: transform var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) ease, opacity var(--nk-t-base) ease;
 }
 
@@ -617,6 +614,11 @@ body.has-loaded-model .l2d-stage-star {
   text-box: trim-both cap alphabetic;
 }
 
+/* 参数名多半是模型自带的英文名：日文界面的宽字距会把它撑得放不下 */
+:root:lang(ja) .parameter-name {
+  letter-spacing: calc(var(--nk-ls, 1) * .015em);
+}
+
 .parameter-controls-bottom {
   display: inline-flex;
   align-items: center;
@@ -624,9 +626,12 @@ body.has-loaded-model .l2d-stage-star {
   flex-shrink: 0;
 }
 
-/* 无框行内数字读数：常态轻量融入行尾，已改项用主色点出，悬停/点击直接键入精确数值 */
+/* 无框行内数字读数：常态轻量融入行尾，已改项用主色点出，悬停/点击直接键入精确数值。
+   宽度跟着数字走，长小数最多放到 108px，平时把地方让给参数名 */
 .parameter-input {
-  width: 108px;
+  field-sizing: content;
+  min-width: 48px;
+  max-width: 108px;
   height: 24px;
   padding: 0 6px;
   border-radius: var(--nk-r-row);
@@ -712,13 +717,12 @@ body.has-loaded-model .l2d-stage-star {
   transform: scale(var(--nk-press-sm));
 }
 
+/* 单个参数复位：登记表 undo */
 .l2d-reset-icon {
   display: block;
+  flex: none;
   width: 14px;
   height: 14px;
-  background: currentColor;
-  -webkit-mask: var(--l2d-ico-reset) center / contain no-repeat;
-          mask: var(--l2d-ico-reset) center / contain no-repeat;
 }
 
 .parameter-controls {

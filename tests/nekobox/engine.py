@@ -62,7 +62,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 
 from tests.nekobox import filelock, keys, loops, paths, realroot, records, runctl, snapshots
 from tests.nekobox.config import CONTENT_REGIONS, FREE_ROUTES, RunConfig, parse_run_config
@@ -3142,7 +3142,7 @@ class Engine:
                 base_interval_seconds=float(page_fields.get("base_interval_seconds", proactive.base_interval_seconds)),
                 now=self.sim_epoch(),
                 **{key: page_fields[key] for key in (
-                    "is_music_occupied", "mini_game_invite_enabled", "theater_invite_enabled", "vision_chat_enabled",
+                    "is_music_occupied", "theater_invite_enabled", "vision_chat_enabled",
                     "vision_interval_seconds",
                 ) if key in page_fields},
             )

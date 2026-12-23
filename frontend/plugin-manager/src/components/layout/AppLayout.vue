@@ -4,17 +4,14 @@
     :class="{
       'app-root--sidebar-collapsed': sidebarCollapsed,
       'app-root--focused': workspaceFocused,
+      'app-root--staged': !!placeOf(route).tab,
     }"
   >
     <component :is="displayDialogComponent" v-if="displayDialogComponent" />
     <header class="window-titlebar nk-titlebar nk-streak-enter">
-      <div class="titlebar-left">
-        <span class="nk-star nk-star--mark nk-star--idle titlebar-star" aria-hidden="true"></span>
-        <span class="titlebar-text nk-capbox" :title="t('app.brand')">{{ t('app.brand') }}</span>
-      </div>
+      <!-- The brand, with the switch for all of NekoPower in it: it can be put off from every page. -->
+      <TitlebarPower><span class="titlebar-text nk-capbox" :title="t('app.brand')">{{ t('app.brand') }}</span></TitlebarPower>
       <div class="titlebar-actions">
-        <!-- The switch for all of NekoPower: in the titlebar, so it can be put off from every page. -->
-        <TitlebarPower />
         <Header />
         <div class="titlebar-controls">
           <button
@@ -28,10 +25,7 @@
             :disabled="pinPending"
             @click="togglePin"
           >
-            <svg class="titlebar-pin-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
-              <path d="M8 3h8l-1 6 3 4H6l3-4-1-6Z"/>
-              <path d="M12 13v8"/>
-            </svg>
+            <NekoIcon :icon="iconPin" class="titlebar-win-icon titlebar-pin-icon" />
           </button>
           <button
             class="titlebar-control nk-winbtn"
@@ -40,7 +34,7 @@
             :aria-label="t('common.minimize')"
             @click="minimizeWindow"
           >
-            <span class="titlebar-minimize-icon" aria-hidden="true"></span>
+            <NekoIcon :icon="iconWinMin" class="titlebar-win-icon" />
           </button>
           <button
             class="titlebar-control nk-winbtn"
@@ -49,7 +43,7 @@
             :aria-label="maximizeLabel"
             @click="toggleMaximize"
           >
-            <span class="titlebar-maximize-icon" :class="{ 'is-restored': isMaximized }" aria-hidden="true"></span>
+            <NekoIcon :icon="isMaximized ? iconWinRestore : iconWinMax" class="titlebar-win-icon" />
           </button>
           <button
             class="titlebar-control titlebar-control--close nk-winbtn nk-winbtn--close"
@@ -58,9 +52,7 @@
             :aria-label="t('common.close')"
             @click="closeWindow"
           >
-            <svg class="titlebar-close-icon" viewBox="0 0 12 12" fill="none" aria-hidden="true" focusable="false">
-              <path d="M1.5 1.5L10.5 10.5M10.5 1.5L1.5 10.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-            </svg>
+            <NekoIcon :icon="iconX" class="titlebar-win-icon" />
           </button>
         </div>
       </div>
@@ -81,6 +73,9 @@
             {{ t('common.disconnected') }}
           </div>
         </div>
+
+        <!-- A disk that is nearly full. Loaded once NekoPower is on, which is when it has something to say. -->
+        <DiskSpaceNotice v-if="diskNoticeWanted" />
 
         <!-- The list of updates, a drawer: loaded the first time it is opened, then kept. -->
         <PluginUpdateDrawer v-if="updateDrawerLoaded" />
@@ -108,6 +103,8 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Component, type ShallowRef, type WatchStopHandle } from 'vue'
 import MotionTransition from '@/motion/MotionTransition.vue'
+import { iconPin, iconWinMax, iconWinMin, iconWinRestore, iconX } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import Sidebar from './Sidebar.vue'
 import Header from './Header.vue'
 import TitlebarPower from './TitlebarPower.vue'
@@ -123,6 +120,7 @@ import { useRoute } from 'vue-router'
 import { useConnectionStore } from '@/stores/connection'
 import { waitForPendingPaletteBoot } from '@/composables/useDarkMode'
 import { useWorkspaceFocus } from '@/composables/useWorkspaceFocus'
+import { powerEnabled } from '@/composables/usePowerState'
 import { retryableModule } from '@/utils/retryableModule'
 import { ElMessage } from 'element-plus'
 
@@ -173,6 +171,10 @@ const PluginUpdateDrawer = defineAsyncComponent(
   () => import('@/components/plugin/PluginUpdateDrawer.vue'),
 )
 const updateDrawerLoaded = ref(false)
+// Kept once loaded: it goes away by itself when NekoPower is switched off.
+const DiskSpaceNotice = defineAsyncComponent(() => import('./DiskSpaceNotice.vue'))
+const diskNoticeWanted = ref(false)
+watch(powerEnabled, (enabled) => { if (enabled) diskNoticeWanted.value = true }, { immediate: true })
 let stopUpdateCountWatch: WatchStopHandle | null = null
 let stopUpdatePopupWatch: WatchStopHandle | null = null
 let updateCheckTimer: ReturnType<typeof setTimeout> | null = null
@@ -351,14 +353,14 @@ onBeforeUnmount(() => {
 .app-root--focused::before { display: none; }
 .app-root--focused::after { background: var(--nk-refract, none) center / cover no-repeat; }
 
-.window-titlebar { position: relative; grid-column: 1 / -1; grid-row: 1; height: var(--header-height); padding: 0 12px 0 0; display: flex; justify-content: space-between; align-items: center; -webkit-app-region: drag; user-select: none; z-index: 20; }
-.titlebar-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex-shrink: 0; color: var(--nk-ink-sky); transition: width var(--nk-t-base) var(--nk-ease), padding var(--nk-t-base) var(--nk-ease); }
-.app-root:not(.app-root--sidebar-collapsed, .app-root--focused) .titlebar-left { width: var(--sidebar-width); padding: 0 14px 0 22px; }
-.app-root--sidebar-collapsed:not(.app-root--focused) .titlebar-left { width: var(--sidebar-collapsed-width); padding: 0; justify-content: center; }
+.window-titlebar { position: relative; grid-column: 1 / -1; grid-row: 1; height: var(--header-height); padding: 0 12px 0 0; display: flex; justify-content: space-between; align-items: center; -webkit-app-region: drag; user-select: none; z-index: 20; color: var(--nk-ink-sky); }
+/* The brand's part is as wide as the sidebar under it (`--side`). What is said over the pages begins at their own
+   left edge, so far from there (`--line`; on an entry's tabs that of ConsolePage's stage). */
+.window-titlebar { --side: var(--sidebar-width); --line: var(--console-gutter); }
+.app-root--staged .window-titlebar { --line: calc(var(--console-gutter) + max(0px, (100vw - var(--side) - var(--console-stage-w)) / 2)); }
+.app-root--sidebar-collapsed .window-titlebar { --side: var(--sidebar-collapsed-width); --lead-pad: 7px; }
+.app-root--focused .window-titlebar { --side: var(--sidebar-width); --lead-pad: 16px; color: var(--nk-ink); }
 .app-root--sidebar-collapsed:not(.app-root--focused) .titlebar-text { display: none; }
-.app-root--focused .titlebar-left { width: auto; flex-shrink: 1; min-width: 0; padding: 0 12px 0 20px; color: var(--nk-ink); }
-.app-root--focused .titlebar-star { color: var(--nk-icon); }
-.titlebar-star { width: 20px; height: 20px; flex-shrink: 0; }
 .titlebar-text { min-width: 0; font: var(--nk-fw-title-strong) calc(var(--nk-fs-lg) * 1.2) / 1 var(--nk-font-display); letter-spacing: calc(var(--nk-ls, 1) * .08em); color: inherit; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; white-space: nowrap; }
 .titlebar-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; -webkit-app-region: no-drag; }
 .titlebar-controls { display: flex; align-items: center; gap: 6px; padding-left: 8px; position: relative; -webkit-app-region: no-drag; }
@@ -368,14 +370,13 @@ onBeforeUnmount(() => {
 .titlebar-control--pin.is-pinned { background: var(--nk-primary-soft); color: var(--nk-primary-ink-base); }
 .titlebar-control--pin.is-pinned:hover { background: var(--nk-tonal-hover-bg); color: var(--nk-primary-ink-base); }
 
-@keyframes neko-plugin-pin-lock { 0% { transform: rotate(-40deg); } 100% { transform: rotate(0deg) translateY(-1px); } }
-.titlebar-pin-icon { display: block; width: 16px; height: 16px; transform: rotate(-40deg); transform-origin: 50% 68%; transition: transform var(--nk-t-base) var(--nk-ease); }
-.titlebar-control--pin.is-pinned .titlebar-pin-icon { transform: rotate(0deg) translateY(-1px); animation: neko-plugin-pin-lock var(--nk-t-base) var(--nk-ease); }
-.titlebar-minimize-icon { width: 13px; height: 1.5px; border-radius: var(--nk-r-pill); background: currentColor; }
-.titlebar-maximize-icon { position: relative; width: 12px; height: 12px; border: 1.5px solid currentColor; border-radius: 2.5px; }
-.titlebar-maximize-icon.is-restored { width: 10px; height: 10px; transform: translate(1.5px, 1.5px); }
-.titlebar-maximize-icon.is-restored::before { content: ""; position: absolute; left: -4.5px; top: -4.5px; width: 10px; height: 10px; border: 1.5px solid currentColor; border-radius: 2.5px; }
-.titlebar-close-icon { width: 12px; height: 12px; }
+/* The window buttons' icons are the registry's, all 16px in the 30px buttons (whole pixels on every side). */
+.titlebar-win-icon { display: block; width: 16px; height: 16px; }
+/* The pin is drawn upright and centered; it leans while the window is not pinned and stands up when it is.
+   It turns about its own middle, so it stays in the middle of the button either way. */
+@keyframes neko-plugin-pin-lock { 0% { transform: rotate(-40deg); } 100% { transform: rotate(0deg); } }
+.titlebar-pin-icon { transform: rotate(-40deg); transform-origin: 50% 50%; transition: transform var(--nk-t-base) var(--nk-ease); }
+.titlebar-control--pin.is-pinned .titlebar-pin-icon { transform: rotate(0deg); animation: neko-plugin-pin-lock var(--nk-t-base) var(--nk-ease); }
 
 .app-shell { display: contents; }
 .app-sidebar { grid-column: 1; grid-row: 2; position: relative; z-index: 10; width: var(--sidebar-width); min-height: 0; transition: width var(--nk-t-base) var(--nk-ease); --nk-ink: var(--nk-ink-sky); --nk-ink-2: var(--nk-ink-sky-2); --nk-ink-3: var(--nk-ink-sky-2); --nk-primary-ink: var(--nk-icon); --nk-tonal-ink: var(--nk-ink-sky); }
@@ -388,18 +389,14 @@ onBeforeUnmount(() => {
 .connection-banner { flex-shrink: 0; padding: var(--nk-s-2) var(--content-padding) 0; }
 .connection-banner__inner { padding: 9px 14px; border-radius: var(--nk-r-ctl); color: var(--nk-danger); font: 500 var(--nk-fs-sm) / 1.4 var(--nk-font); }
 
-/* The narrowest windows: the brand gives its place to NekoPower's switch and the window buttons. */
-@media (max-width: 400px) {
-  .app-root:not(.app-root--focused) .window-titlebar .titlebar-left { width: 0; padding: 0; overflow: hidden; }
-}
 @media (max-width: 640px) {
   .app-sidebar { width: var(--sidebar-collapsed-width); }
-  .app-root:not(.app-root--focused) .titlebar-left { width: var(--sidebar-collapsed-width); padding: 0; justify-content: center; }
+  .app-root:not(.app-root--focused) .window-titlebar { --side: var(--sidebar-collapsed-width); }
   .app-root:not(.app-root--focused) .titlebar-text { display: none; }
   .connection-banner { padding-inline: var(--nk-s-2); }
 }
 @media (prefers-reduced-motion: reduce) {
   .app-root::after, .titlebar-control--pin.is-pinned .titlebar-pin-icon { animation: none !important; }
-  .app-sidebar, .titlebar-left, .titlebar-pin-icon { transition: none; }
+  .app-sidebar, .titlebar-pin-icon { transition: none; }
 }
 </style>

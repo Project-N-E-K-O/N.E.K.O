@@ -139,9 +139,10 @@ def _phrases_contain_each_other(language: str, left: str, right: str) -> bool:
 def _aggregate_repetition_associations(associations: list[dict]) -> list[dict]:
     """Fold per-pattern associations into one row per candidate.
 
-    The panel only ever reduces these to four totals plus an "any at all?"
-    test (``static/js/memory_browser.js`` at 1208 and 1461); no consumer reads
-    the per-pattern fields. Shipping one row per (candidate, pattern) pair made
+    In ``static/js/memory_browser.js``, ``visibleRepetitionInsightCandidates``
+    checks whether any associations exist. ``renderRepetitionInsightRow`` sums
+    detections and successful rewrites. Neither reads per-pattern fields.
+    Shipping one row per (candidate, pattern) pair made
     the payload the PRODUCT of two capped lists -- 200 candidates against up to
     1920 window patterns -- measured at 5,366 rows / 1.62 MiB at that cap, and
     24,036 rows / 7.94 MiB for a character whose n-grams all contain one

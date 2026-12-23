@@ -38,7 +38,7 @@ def test_apply_role_placeholders_replaces_both_tokens():
 
     out = apply_role_placeholders(
         "向 {MASTER_NAME} 汇报：{LANLAN_NAME} 已经完成任务",
-        lanlan_name="兰兰",
+        character_name="兰兰",
         master_name="小明",
     )
     assert out == "向 小明 汇报：兰兰 已经完成任务"
@@ -49,7 +49,7 @@ def test_apply_role_placeholders_leaves_unknown_tokens_alone():
 
     out = apply_role_placeholders(
         "{MASTER_NAME} 喜欢 {UNKNOWN_TOKEN}",
-        lanlan_name="兰兰",
+        character_name="兰兰",
         master_name="小明",
     )
     assert out == "小明 喜欢 {UNKNOWN_TOKEN}"
@@ -62,7 +62,7 @@ def test_apply_role_placeholders_keeps_literal_braces_in_detail():
     from main_logic.core import apply_role_placeholders
 
     text = '收到工具返回：{"status": "ok", "msg": "done"} → 通知 {MASTER_NAME}'
-    out = apply_role_placeholders(text, lanlan_name="兰兰", master_name="小明")
+    out = apply_role_placeholders(text, character_name="兰兰", master_name="小明")
     assert '{"status": "ok"' in out
     assert "通知 小明" in out
 
@@ -76,7 +76,7 @@ def test_apply_role_placeholders_empty_name_leaves_token_literal():
 
     out = apply_role_placeholders(
         "{MASTER_NAME} 在等 {LANLAN_NAME}",
-        lanlan_name="",
+        character_name="",
         master_name="",
     )
     assert "{MASTER_NAME}" in out
@@ -88,7 +88,7 @@ def test_apply_role_placeholders_empty_text_short_circuits():
     pre-check)."""
     from main_logic.core import apply_role_placeholders
 
-    assert apply_role_placeholders("", lanlan_name="兰兰", master_name="小明") == ""
+    assert apply_role_placeholders("", character_name="兰兰", master_name="小明") == ""
 
 
 # ---------------------------------------------------------------------------
@@ -105,7 +105,7 @@ def test_render_callback_inner_item_substitutes_in_summary_and_detail():
         "status": "completed",
     }
     out = _render_callback_inner_item(
-        cb, lang="zh", lanlan_name="兰兰", master_name="小明",
+        cb, lang="zh", character_name="兰兰", master_name="小明",
     )
     assert "向 小明 汇报" in out
     assert "兰兰 完成了拾取任务" in out
@@ -131,7 +131,7 @@ def test_voice_swap_item_substitutes_summary():
         "error_message": "",
     }
     out = _format_voice_swap_item(
-        entry, "zh", lanlan_name="兰兰", master_name="小明",
+        entry, "zh", character_name="兰兰", master_name="小明",
     )
     assert "向 小明 演示了新功能" in out
     assert "{MASTER_NAME}" not in out
@@ -150,7 +150,7 @@ def test_voice_swap_item_substitutes_detail_when_summary_empty():
         "error_message": "",
     }
     out = _format_voice_swap_item(
-        entry, "zh", lanlan_name="兰兰", master_name="小明",
+        entry, "zh", character_name="兰兰", master_name="小明",
     )
     assert "兰兰 收到了一条新弹幕" in out
 
@@ -174,7 +174,7 @@ def test_voice_swap_render_pipeline_plumbs_names_through():
             }
         ],
         lang="zh",
-        lanlan_name="兰兰",
+        character_name="兰兰",
         master_name="小明",
     )
     assert "向 小明 发送了一条问候" in out
@@ -197,7 +197,7 @@ def _mgr_for_main_server():
     fake_mgr = MagicMock()
     fake_mgr.lanlan_name = "兰兰"
     fake_mgr.master_name = "小明"
-    fake_mgr.send_lanlan_response = AsyncMock(return_value=True)
+    fake_mgr.send_character_response = AsyncMock(return_value=True)
     fake_mgr.handle_proactive_complete = AsyncMock()
     fake_mgr.rotate_speech_id_for_response_done = AsyncMock()
     fake_mgr.render_chat_blocks = AsyncMock(return_value=True)
@@ -242,7 +242,7 @@ async def test_legacy_reply_flag_keeps_model_and_display_delivery_independent(
 
     await main_server._handle_agent_event(event)
 
-    mgr.send_lanlan_response.assert_not_awaited()
+    mgr.send_character_response.assert_not_awaited()
     mgr.rotate_speech_id_for_response_done.assert_not_awaited()
     mgr.handle_proactive_complete.assert_not_awaited()
     expected_display = display_text.replace("{MASTER_NAME}", "小明")
@@ -274,7 +274,7 @@ async def test_legacy_reply_flag_keeps_model_and_display_delivery_independent(
         assert callback["delivery_mode"] == delivery_mode
         assert "direct_reply" not in callback
         prompt = _build_callback_instruction(
-            [callback], lang="en", lanlan_name="兰兰", master_name="小明",
+            [callback], lang="en", character_name="兰兰", master_name="小明",
         )
         assert "Build 42 finished for 小明." in prompt
         assert "PRIVATE_DISPLAY_MARKER" not in prompt
@@ -409,7 +409,7 @@ async def test_main_server_event_failure_logs_only_exception_type(monkeypatch):
 
     private_error = "PRIVATE_EXCEPTION_MESSAGE_MARKER"
 
-    def fail_session_lookup(_lanlan_name):
+    def fail_session_lookup(_character_name):
         raise RuntimeError(private_error)
 
     test_logger = MagicMock()
@@ -495,7 +495,7 @@ async def test_plugin_can_send_a_factual_respond_cue_and_separate_verbatim_recor
         assert "direct_reply" not in event
         await main_server._handle_agent_event(event)
 
-    mgr.send_lanlan_response.assert_not_awaited()
+    mgr.send_character_response.assert_not_awaited()
     mgr.render_chat_blocks.assert_awaited_once_with(
         [{"type": "text", "text": raw_record}],
         request_id=None, source="plugin", source_name="demo",

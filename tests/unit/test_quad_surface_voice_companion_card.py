@@ -35,6 +35,7 @@ from main_logic.omni_offline_client import OmniOfflineClient
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.proactive_delivery import (
     CALLBACK_EXPIRES_AT_KEY,
+    DELIVERY_ACK_FUTURE_KEY,
     ProactiveDeliveryManager,
     resolve_callback_delivery_ack,
 )
@@ -204,9 +205,6 @@ class _OutcomeManager(ProactiveMixin):
         latest = self._coalesce_latest.get(key)
         seq = cb.get("_coalesce_submit_seq")
         return isinstance(latest, int) and isinstance(seq, int) and seq < latest
-
-    def _recompute_coalesce_latest(self, _key: str) -> None:
-        return None
 
     def _normalize_context_text_for_source(self, _source: str, text: str) -> str:
         return text
@@ -626,19 +624,26 @@ async def test_voice_proactive_attaches_and_expiry_goodbye_supersede_switch_clea
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("enabled", "offline"), [(False, False), (True, False), (True, True)])
 async def test_proactive_delivery_manager_ttl_drop_emits_standalone_commit(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, enabled: bool, offline: bool,
 ) -> None:
-    """When ProactiveDeliveryManager drops a staged callback via TTL, ack watcher emits standalone commit."""
+    """Busy pacing must not hold a card indefinitely or acknowledge an unspoken result."""
     from main_logic import proactive_delivery as proactive_delivery_mod
+    from main_logic.role_runtime import composition, runtime
     from tests.fake_clock import patch_module_clock
+    from tests.unit.test_callback_actions import _Session
 
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1" if enabled else "0")
+    monkeypatch.setattr(composition, "install", lambda owner: None)
     now = [100.0]
     patch_module_clock(monkeypatch, proactive_delivery_mod, monotonic=lambda: now[0])
 
     ws = _ConnectedWS()
-    mgr = _OutcomeManager(ws)
-    # Configure a bounded TTL with release blocked so the manager expires the item cleanly.
+    mgr = _OutcomeManager(None if offline else ws)
+    mgr.character_basic_config = {"Neko": {"_reserved": {"character_uid": "a" * 32}}}
+    mgr.session = _Session()
+    # Use a short TTL with the release gate closed.
     mgr.proactive_manager = ProactiveDeliveryManager(
         deliver=mgr._deliver_proactive_batch,
         name="Neko",
@@ -653,21 +658,87 @@ async def test_proactive_delivery_manager_ttl_drop_emits_standalone_commit(
         "origin": "task_result",
         "channel": "task_agent",
         "status": "completed",
-        "summary": "Dropped by pacing TTL",
+        "summary": "Finished while busy",
     }
     mgr.submit_proactive_callback(cb)
+    ack = cb[DELIVERY_ACK_FUTURE_KEY]
+    await asyncio.sleep(0)
+    assert not ack.done() and not ws.sent
     now[0] += 2.0
-    # Trigger a wake/sweep so the manager drops expired items cleanly.
     mgr.proactive_manager.on_playback_end()
     # Yield a few loop turns so _pump -> ack watcher -> commit task settle deterministically.
     for _ in range(5):
         await asyncio.sleep(0)
     await mgr.flush_bg()
+    assert not mgr.session.called_with
+    if offline:
+        assert not cb.get("_task_outcome_committed")
+        assert list(mgr._pending_task_outcome_commits) == ["del-ttl-drop"]
+        mgr.websocket = ws
+        assert await mgr.flush_pending_task_outcome_commits() == 1
+    assert [f["mode"] for f in ws.sent if f.get("delivery_id") == "del-ttl-drop"] == ["standalone"]
+    mgr.proactive_manager.reset_gate()
+    queued = mgr.proactive_manager.drain_pending()
+    if enabled:
+        assert queued == [cb] and not ack.done()
+        await mgr._deliver_proactive_batch(queued)
+        await mgr.flush_bg()
+        assert ack.result() is True
+        assert len(mgr.session.called_with) == 1
+        await runtime.get_runtime(mgr).aclose()
+    else:
+        assert queued == [] and ack.result() is False
     commits = [f for f in ws.sent if f.get("delivery_id") == "del-ttl-drop"]
     assert len(commits) == 1
     assert commits[0]["type"] == "task_outcome_commit"
     assert commits[0]["mode"] == "standalone"
     assert commits[0]["block"]["commissionId"] == "comm-ttl"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("change", "modes"), [
+    ("reload", []), ("replace", ["withdraw"]), ("direct", ["withdraw"]), ("expired", ["standalone"]),
+])
+async def test_busy_card_fallback_rechecks_role_and_same_commission_replacement(
+    monkeypatch: pytest.MonkeyPatch, change: str, modes: list[str],
+) -> None:
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    ws = _ConnectedWS()
+    mgr = _OutcomeManager(ws)
+    queue = mgr.proactive_manager
+    now = 100.0
+    queue._now = lambda: now
+
+    def card(delivery_id):
+        return {
+            "_callback_delivery_id": delivery_id, "task_id": "comm-1",
+            "_task_outcome_block": _sample_outcome_block(), "_task_outcome_staged": True,
+            "origin": "task_result", "channel": "task_agent", "status": "completed", "summary": "Done",
+        }
+
+    original = card("first")
+    mgr.submit_proactive_callback(original, coalesce_key="shared")
+    if change == "reload":
+        mgr._reload_generation = 1
+    elif change == "direct":
+        mgr.enqueue_agent_callback({**card("second"), "coalesce_key": "shared"})
+    else:
+        replacement = card("second")
+        if change == "expired":
+            replacement[CALLBACK_EXPIRES_AT_KEY] = now
+        mgr.submit_proactive_callback(replacement, coalesce_key="shared")
+
+    now += 61
+    queue._drop_stale()
+    queue._drop_stale()
+    queue.reset_gate()
+    await asyncio.sleep(0)
+    await mgr.flush_bg()
+    assert [f["mode"] for f in ws.sent if f.get("delivery_id") == "first"] == modes
+    if change == "replace":
+        assert original[DELIVERY_ACK_FUTURE_KEY].result() is False
+    else:
+        assert not original[DELIVERY_ACK_FUTURE_KEY].done()
 
 
 @pytest.mark.asyncio
@@ -2551,7 +2622,7 @@ async def test_voice_outcome_binds_to_actual_rotated_response_turn_and_degrades_
             self._session_turn_count = 0
             self.is_preparing_new_session = False
 
-        async def send_lanlan_response(self, *_a: Any, **_kw: Any) -> bool:
+        async def send_character_response(self, *_a: Any, **_kw: Any) -> bool:
             return True
 
         async def _emit_turn_end(self, *_a: Any, **_kw: Any) -> None:

@@ -11,13 +11,13 @@
       <slot name="title" />
       <div class="toolbar-spacer" />
       <template v-if="showTools">
-        <el-dropdown trigger="click" @command="(value: ConfigFilter) => (filter = value)">
+        <el-dropdown trigger="click" :persistent="false" @command="(value: ConfigFilter) => (filter = value)">
           <el-button
             :class="{ 'filter-active': filter !== 'all' }"
             :aria-label="t('plugins.configUi.filterFields')"
           >
-            {{ filterOptions.find((option) => option.value === filter)?.label
-            }}<ConsoleIcon name="chevronDown" class="trailing-icon" />
+            <span class="nk-capbox">{{ filterOptions.find((option) => option.value === filter)?.label }}</span
+            ><NekoIcon :icon="iconChevDown" class="trailing-icon" />
           </el-button>
           <template #dropdown
             ><el-dropdown-menu>
@@ -39,7 +39,7 @@
           :aria-label="t('plugins.configUi.search')"
           clearable
         >
-          <template #prefix><ConsoleIcon name="search" /></template>
+          <template #prefix><NekoIcon :icon="iconSearch" class="config-search-icon" /></template>
         </el-input>
       </template>
     </div>
@@ -290,7 +290,8 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { useConfigEditorI18n } from '@/composables/useConfigEditorI18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import ConsoleDrawer from '@/components/console/ConsoleDrawer.vue'
-import ConsoleIcon from '@/components/console/ConsoleIcon.vue'
+import { iconChevDown, iconSearch } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import FoldRow from '@/components/console/FoldRow.vue'
 import StateDot from '@/components/console/StateDot.vue'
 import { usePluginDetailWords } from '@/components/plugin/detail/words'
@@ -705,7 +706,8 @@ defineExpose({ refresh, openProfiles, confirmDiscard, release })
 .config-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--nk-s-2) var(--nk-s-3); min-height: 34px; }
 .toolbar-spacer { flex: 1; }
 .config-search { width: 220px; }
-.trailing-icon { margin-inline-start: var(--nk-s-2); font-size: 14px; }
+.trailing-icon { width: 14px; height: 14px; margin-inline-start: var(--nk-s-2); }
+.config-search-icon { width: 16px; height: 16px; }
 .filter-active { color: var(--nk-tonal-ink, var(--nk-primary-ink-base)); background: var(--nk-primary-soft); }
 .filter-count { margin-inline-start: var(--nk-s-3); color: var(--nk-ink-2); font-family: var(--nk-font-num); font-variant-numeric: tabular-nums; }
 .config-profile-note, .search-scope { margin: var(--nk-s-3) 0 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
@@ -719,7 +721,7 @@ defineExpose({ refresh, openProfiles, confirmDiscard, release })
 .config-error { margin-bottom: var(--nk-s-5); }
 /* A field brought into view (moving on with Tab) stops clear of what sticks to the top of the page
    and of the bar at its bottom. */
-.config-content :deep(:is(input, textarea, button, .el-select__wrapper)) { scroll-margin-block: 120px 110px; }
+.config-content :deep(:is(input, textarea, button, .el-select__wrapper)) { scroll-margin-block: 120px 150px; }
 
 /* ── The bar at the bottom ── */
 .config-footer {

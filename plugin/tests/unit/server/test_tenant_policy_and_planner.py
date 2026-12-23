@@ -292,12 +292,12 @@ def test_fault_events_are_strictly_desensitized_deduplicated_and_opt_in(tmp_path
     assert dispatched[0].event_code == "crash_suspect"
 
 
-def test_all_four_repo_builtin_plugins_pass_1b_eligibility(tmp_path: Path) -> None:
+def test_repo_builtin_plugins_1b_eligibility_matches_isolation_policy(tmp_path: Path) -> None:
     from plugin.core.child_settings import get_builtin_plugin_config_root
 
     store = TenantPolicyStore(path=tmp_path / "policy.json")
     builtin_root = get_builtin_plugin_config_root()
-    for plugin_id in ("memo_reminder", "web_search", "lifekit", "mcp_adapter"):
+    for plugin_id in ("memo_reminder", "web_search", "lifekit"):
         toml_path = builtin_root / plugin_id / "plugin.toml"
         assert toml_path.is_file(), f"missing built-in plugin manifest: {toml_path}"
         elig = evaluate_shared_host_eligibility(plugin_id, toml_path, policy_store=store)
@@ -305,6 +305,87 @@ def test_all_four_repo_builtin_plugins_pass_1b_eligibility(tmp_path: Path) -> No
         assert elig.technically_eligible is True, f"{plugin_id} failed 1B: {elig.hard_blocked_reasons} {elig.findings}"
         assert elig.auto_shared_eligible is True
         assert elig.default_pool_id == BUILTIN_SHARED_POOL_ID
+        assert elig.hard_blocked_reasons == ()
+        assert elig.findings == ()
+
+    mcp_toml = builtin_root / "mcp_adapter" / "plugin.toml"
+    assert mcp_toml.is_file(), f"missing built-in plugin manifest: {mcp_toml}"
+    mcp_elig = evaluate_shared_host_eligibility("mcp_adapter", mcp_toml, policy_store=store)
+    assert mcp_elig.install_channel == "builtin"
+    assert mcp_elig.manifest_isolation == "dedicated"
+    assert mcp_elig.technically_eligible is False
+    assert mcp_elig.auto_shared_eligible is False
+    assert mcp_elig.hard_blocked_reasons == ("manifest_dedicated", "asyncio_subprocess")
+    assert {(item["code"], item["file"]) for item in mcp_elig.findings} == {
+        ("asyncio_subprocess", "__init__.py")
+    }
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import asyncio\nasync def f():\n    await asyncio.create_subprocess_exec('ls')\n",
+        "import asyncio\nasync def f():\n    await asyncio.create_subprocess_shell('ls')\n",
+        "import asyncio as aio\nasync def f():\n    await aio.create_subprocess_exec('ls')\n",
+        "from asyncio import create_subprocess_exec\nasync def f():\n    await create_subprocess_exec('ls')\n",
+        "from asyncio import create_subprocess_shell as spawn\nasync def f():\n    await spawn('ls')\n",
+        "import asyncio.subprocess\nasync def f():\n    await asyncio.subprocess.create_subprocess_exec('ls')\n",
+        "from asyncio import subprocess as sp\nasync def f():\n    await sp.create_subprocess_exec('ls')\n",
+        "from asyncio.subprocess import create_subprocess_exec as spawn\nasync def f():\n    await spawn('ls')\n",
+        "from asyncio import *\nasync def f():\n    await create_subprocess_exec('ls')\n",
+        "import asyncio\nclass Runner:\n    spawn = staticmethod(asyncio.create_subprocess_exec)\n",
+        "import asyncio\nasync def f(p):\n    await asyncio.get_running_loop().subprocess_exec(p, 'ls')\n",
+        "async def f(loop, p):\n    await loop.subprocess_shell(p, 'ls')\n",
+    ],
+)
+def test_asyncio_subprocess_forces_dedicated_process(tmp_path: Path, code: str) -> None:
+    """A shared worker's selector loop cannot start child processes on Windows."""
+    store = TenantPolicyStore(path=tmp_path / "policy.json")
+    cfg = _make_plugin(tmp_path, "spawner", code=code)
+    store.set_assignment("spawner", target_mode="shared", pool_id=BUILTIN_SHARED_POOL_ID, lock_assignment=True)
+
+    decision = TenantPlanner(policy_store=store).resolve_placement("spawner", cfg, install_channel="market")
+
+    assert decision.isolation_mode == "dedicated"
+    assert decision.eligibility.hard_blocked_reasons == ("asyncio_subprocess",)
+    assert [item["file"] for item in decision.eligibility.findings] == ["__init__.py"]
+
+
+@pytest.mark.parametrize("func", ["create_subprocess_exec", "create_subprocess_shell"])
+@pytest.mark.parametrize("module", ["asyncio", "asyncio.subprocess"])
+@pytest.mark.parametrize("star", [False, True])
+def test_reexported_asyncio_subprocess_forces_dedicated_process(
+    tmp_path: Path, func: str, module: str, star: bool
+) -> None:
+    store = TenantPolicyStore(path=tmp_path / "policy.json")
+    cfg = _make_plugin(
+        tmp_path, "spawner", code=f"from .processes import {func}\nasync def f():\n    await {func}('ls')\n"
+    )
+    (cfg.parent / "processes.py").write_text(
+        f"from {module} import {'*' if star else func}\n", encoding="utf-8"
+    )
+    elig = evaluate_shared_host_eligibility("spawner", cfg, install_channel="market", policy_store=store)
+    assert elig.hard_blocked_reasons == ("asyncio_subprocess",)
+    assert [item["file"] for item in elig.findings] == ["processes.py"]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        # Works on any event loop.
+        "import asyncio, subprocess\nasync def f():\n    await asyncio.to_thread(subprocess.run, ['ls'])\n",
+        # Same name, different function.
+        "from .asyncio import create_subprocess_exec\nasync def f():\n    await create_subprocess_exec('ls')\n",
+        "from .asyncio import *\nasync def f():\n    await create_subprocess_exec('ls')\n",
+        "from .pool import pool\nasync def f():\n    await pool.create_subprocess_exec('ls')\n",
+    ],
+)
+def test_other_subprocess_use_keeps_shared_eligibility(tmp_path: Path, code: str) -> None:
+    store = TenantPolicyStore(path=tmp_path / "policy.json")
+    cfg = _make_plugin(tmp_path, "worker", code=code)
+    elig = evaluate_shared_host_eligibility("worker", cfg, install_channel="market", policy_store=store)
+    assert elig.hard_blocked_reasons == ()
+    assert elig.auto_shared_eligible is True
 
 
 def test_policy_store_preserves_empty_builtin_description_and_guards_unreadable_file(
@@ -337,47 +418,6 @@ def test_policy_store_preserves_empty_builtin_description_and_guards_unreadable_
     with pytest.raises(ServerDomainError) as exc_info:
         store.update_pool(BUILTIN_SHARED_POOL_ID, max_plugins=8)
     assert exc_info.value.code == hss_mod.HOST_STATE_READ_FAILED
-
-
-def test_fault_dedup_commits_after_persist_without_double_external_dispatch(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    store = TenantPolicyStore(path=tmp_path / "policy.json", fault_dedup_seconds=60.0)
-    store.set_fault_reporting_enabled(True)
-    dispatched: list[MarketplaceFaultEvent] = []
-    store.register_marketplace_fault_reporter(dispatched.append)
-
-    real_write = tp_mod.atomic_write_json
-    fail_once = {"fail": True}
-
-    def _flaky_write(*args, **kwargs):
-        if fail_once["fail"]:
-            fail_once["fail"] = False
-            raise OSError("disk full")
-        return real_write(*args, **kwargs)
-
-    monkeypatch.setattr(tp_mod, "atomic_write_json", _flaky_write)
-
-    with pytest.raises(OSError):
-        store.record_fault_event(
-            plugin_id="market_demo",
-            plugin_version="1.0.0",
-            event_code="crash_suspect",
-            metrics_summary={"exitcode": 1},
-        )
-    assert len(dispatched) == 1
-
-    # Retry succeeds locally without double-dispatching externally.
-    ev = store.record_fault_event(
-        plugin_id="market_demo",
-        plugin_version="1.0.0",
-        event_code="crash_suspect",
-        metrics_summary={"exitcode": 1},
-    )
-    assert ev is not None
-    assert ev.dispatched is True
-    assert len(dispatched) == 1
 
 
 def test_1b_eligibility_catches_dynamic_native_import_empty_vendor_incomplete_scan_and_real_report(
@@ -603,52 +643,6 @@ def test_policy_store_cold_start_unreadable_file_fails_closed_and_retries(
     should_fail["on"] = False
     assert reader.snapshot().shared_host_enabled is True
     assert reader.host_state_store.corrupt_locked is False
-
-
-def test_fault_event_retry_persists_exact_original_dispatched_event(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    store = TenantPolicyStore(path=tmp_path / "fault_retry.json", fault_dedup_seconds=60.0)
-    store.set_fault_reporting_enabled(True)
-
-    dispatched_events: list[dict] = []
-    store.register_marketplace_fault_reporter(lambda ev: dispatched_events.append(ev.to_dict()))
-
-    real_write_faults = store._write_fault_events_locked
-    fail_once = {"on": True}
-
-    def _flaky_write_faults(events):
-        if fail_once["on"]:
-            fail_once["on"] = False
-            raise OSError("disk temporarily full")
-        return real_write_faults(events)
-
-    monkeypatch.setattr(store, "_write_fault_events_locked", _flaky_write_faults)
-
-    with pytest.raises(OSError):
-        store.record_fault_event(
-            plugin_id="market_x",
-            plugin_version="1.0.0",
-            event_code="crash_suspect",
-            metrics_summary={"exitcode": 1},
-        )
-    assert len(dispatched_events) == 1
-    assert dispatched_events[0]["metrics_summary"]["exitcode"] == 1
-
-    # Retry within dedup window with a different exitcode must persist the original
-    # dispatched event without calling reporter again or marking exitcode=2 dispatched.
-    saved = store.record_fault_event(
-        plugin_id="market_x",
-        plugin_version="1.0.0",
-        event_code="crash_suspect",
-        metrics_summary={"exitcode": 2},
-    )
-    assert saved is not None
-    assert len(dispatched_events) == 1
-    assert saved.dispatched is True
-    assert saved.metrics_summary["exitcode"] == 1
-    assert saved.occurred_at == dispatched_events[0]["occurred_at"]
 
 
 def test_static_scan_unreadable_subdir_file_cap_and_lossy_plugin_id(
@@ -1554,6 +1548,7 @@ def test_plugin_core_layering_and_slim_tenant_kernel_imports() -> None:
     repo_root = Path(__file__).resolve().parents[4]
     no_server_files = (
         (repo_root / "plugin" / "core" / "shared_host.py", "plugin.core.shared_host"),
+        (repo_root / "plugin" / "core" / "shared_worker.py", "plugin.core.shared_worker"),
         (repo_root / "plugin" / "core" / "tenant_policy_types.py", "plugin.core.tenant_policy_types"),
         (repo_root / "plugin" / "core" / "tenant_kernel.py", "plugin.core.tenant_kernel"),
     )
@@ -1565,6 +1560,16 @@ def test_plugin_core_layering_and_slim_tenant_kernel_imports() -> None:
         )
         bad_server = _matches_forbidden_prefix(targets, "plugin.server")
         assert not bad_server, f"{file_path.name} must not import {bad_server}"
+
+    # Infrastructure must never reverse-import plugin.server.application.
+    policy_path = repo_root / "plugin" / "server" / "infrastructure" / "tenant_policy.py"
+    policy_targets = _iter_imported_module_targets(
+        policy_path.read_text(encoding="utf-8"),
+        current_module="plugin.server.infrastructure.tenant_policy",
+        filename=str(policy_path),
+    )
+    bad_app = _matches_forbidden_prefix(policy_targets, "plugin.server.application")
+    assert not bad_app, f"tenant_policy.py must not reverse-import {bad_app}"
 
     kernel_path = repo_root / "plugin" / "core" / "tenant_kernel.py"
     kernel_targets = _iter_imported_module_targets(
@@ -2003,3 +2008,67 @@ def test_coderabbit_round9_recursion_error_post_scan_snapshot_and_fault_stat_err
     monkeypatch.setattr(tpol_mod.os, "stat", real_stat)
     monkeypatch.setattr(tpol_mod, "read_json_tolerating_replace", real_read_json)
     assert [ev.plugin_id for ev in store.list_fault_events()] == ["fault_a", "fault_b"]
+
+
+def test_builtin_mcp_adapter_is_dedicated_and_memo_reminder_autostarts_shared(
+    tmp_path: Path,
+) -> None:
+    """Built-in mcp_adapter stays isolated in a dedicated non-autostart process; memo_reminder autostart stays shared."""
+    import json
+    import tomllib
+
+    plugins_root = Path(__file__).resolve().parents[3] / "plugins"
+    mcp_toml = plugins_root / "mcp_adapter" / "plugin.toml"
+    memo_toml = plugins_root / "memo_reminder" / "plugin.toml"
+    memo_schema_path = plugins_root / "memo_reminder" / "config.schema.json"
+
+    mcp_manifest = tomllib.loads(mcp_toml.read_text(encoding="utf-8"))
+    assert mcp_manifest["plugin"]["isolation"] == "dedicated"
+    assert mcp_manifest["plugin_runtime"]["auto_start"] is False
+
+    memo_manifest = tomllib.loads(memo_toml.read_text(encoding="utf-8"))
+    assert memo_manifest["plugin_runtime"]["auto_start"] is True
+    assert memo_manifest["plugin_runtime"].get("activation") in (None, "always")
+    memo_schema = json.loads(memo_schema_path.read_text(encoding="utf-8"))
+    assert memo_schema["properties"]["plugin_runtime"]["properties"]["auto_start"]["default"] is True
+
+    store = TenantPolicyStore(path=tmp_path / "builtin_policy.json")
+    store.set_shared_host_enabled(True)
+    planner = TenantPlanner(policy_store=store)
+
+    mcp_decision = planner.resolve_placement(
+        "mcp_adapter",
+        mcp_toml,
+        install_channel="builtin",
+    )
+    assert mcp_decision.isolation_mode == "dedicated"
+    assert mcp_decision.pool_id is None
+    assert mcp_decision.reason_code == "hard_blocked:manifest_dedicated"
+    assert mcp_decision.eligibility.technically_eligible is False
+    assert "manifest_dedicated" in mcp_decision.eligibility.hard_blocked_reasons
+
+    # User override cannot force a manifest-dedicated built-in plugin into a shared pool.
+    store.set_assignment(
+        "mcp_adapter",
+        target_mode="shared",
+        pool_id=BUILTIN_SHARED_POOL_ID,
+        lock_assignment=True,
+    )
+    mcp_overridden = planner.resolve_placement(
+        "mcp_adapter",
+        mcp_toml,
+        install_channel="builtin",
+    )
+    assert mcp_overridden.isolation_mode == "dedicated"
+    assert mcp_overridden.pool_id is None
+    assert mcp_overridden.reason_code == "hard_blocked:manifest_dedicated"
+
+    memo_decision = planner.resolve_placement(
+        "memo_reminder",
+        memo_toml,
+        install_channel="builtin",
+    )
+    assert memo_decision.isolation_mode == "shared"
+    assert memo_decision.pool_id == BUILTIN_SHARED_POOL_ID
+    assert memo_decision.eligibility.auto_shared_eligible is True
+

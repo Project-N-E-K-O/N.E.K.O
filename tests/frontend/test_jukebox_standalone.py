@@ -1,5 +1,6 @@
-from pathlib import Path
+import os
 import re
+from pathlib import Path
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -8,10 +9,6 @@ from playwright.sync_api import Page, expect
 REPO_ROOT = Path(__file__).resolve().parents[2]
 STANDALONE_SCRIPT = (REPO_ROOT / "static" / "jukebox" / "jukebox-standalone.js").read_text(encoding="utf-8")
 JUKEBOX_TEMPLATE = (REPO_ROOT / "templates" / "jukebox.html").read_text(encoding="utf-8")
-PRELOAD_JUKEBOX_PATH = REPO_ROOT / "N.E.K.O.-PC" / "src" / "preload-jukebox.js"
-if not PRELOAD_JUKEBOX_PATH.exists():
-    pytest.skip("preload-jukebox not available, skipping tests", allow_module_level=True)
-PRELOAD_JUKEBOX = PRELOAD_JUKEBOX_PATH.read_text(encoding="utf-8")
 HARNESS_HTML = """
 <!DOCTYPE html>
 <html>
@@ -83,6 +80,22 @@ def test_jukebox_hide_keeps_reusable_window_alive():
     assert hide_body.rfind("window.close()") > hide_body.rfind("window.Jukebox.hide()")
 
 
+def _jukebox_preload() -> str:
+    pc_override = os.environ.get("NEKO_PC_ROOT")
+    pc = Path(pc_override).resolve() if pc_override else REPO_ROOT.parent / "N.E.K.O.-PC"
+    if not pc_override and not pc.is_dir():
+        pc = REPO_ROOT / "N.E.K.O.-PC"  # Older nested checkout.
+        if not pc.is_dir():
+            pytest.skip("Companion desktop checkout is unavailable")
+
+    # A missing entry in a migrated checkout must not fall back to a stale flat file.
+    entries = pc / "src/preload/entries"
+    preload = entries / "jukebox.js" if entries.is_dir() else pc / "src/preload-jukebox.js"
+    if not preload.is_file():
+        pytest.fail(f"Missing Jukebox preload in desktop checkout: {preload}")
+    return preload.read_text(encoding="utf-8")
+
+
 def test_jukebox_header_buttons_are_outside_native_drag_region():
     assert ".jukebox-container" in JUKEBOX_TEMPLATE
     assert "-webkit-app-region: no-drag !important;" in JUKEBOX_TEMPLATE
@@ -92,12 +105,19 @@ def test_jukebox_header_buttons_are_outside_native_drag_region():
     assert re.search(r"\.jukebox-header-left,\s*\n\s*\.jukebox-header-drag-fill\s*\{[\s\S]*?-webkit-app-region:\s*drag\s*!important", JUKEBOX_TEMPLATE)
     assert ".jukebox-header-buttons *" in JUKEBOX_TEMPLATE
 
-    assert "['.jukebox-container']" not in PRELOAD_JUKEBOX
     assert "setAppRegion(container, 'no-drag')" in STANDALONE_SCRIPT
     assert "useRendererNativeDrag ? 'no-drag' : 'drag'" in STANDALONE_SCRIPT
     assert ".neko-jukebox-bridge-drag .jukebox-header" in JUKEBOX_TEMPLATE
     assert ".jukebox-header-left, .jukebox-header-drag-fill" in STANDALONE_SCRIPT
     assert "setAppRegion(el, 'no-drag')" in STANDALONE_SCRIPT
+
+    preload = _jukebox_preload()
+    drag = re.search(r"setupNativeDrag\(\s*\[([^\]]*)\]\s*,\s*\[([^\]]*)\]", preload)
+    assert drag is not None
+    assert ".jukebox-header-left" in drag[1]
+    assert ".jukebox-container" not in drag[1]
+    assert ".jukebox-header-buttons" not in drag[1]
+    assert ".jukebox-header-buttons button" in drag[2]
 
 
 def test_jukebox_standalone_template_disables_open_close_transform_transition():
@@ -401,3 +421,102 @@ def test_jukebox_standalone_fallback_fast_interactions(mock_page: Page):
     resize_pairs = [entry for entry in resize_log if entry[0] in ('moveTo', 'resizeTo')]
     assert ['moveTo', 0, 0] in resize_pairs
     assert ['resizeTo', 580, 480] in resize_pairs
+
+
+@pytest.mark.frontend
+def test_jukebox_standalone_bridge_drag_keeps_cursor_region_no_drag(mock_page: Page):
+    cursor_html = """
+<!DOCTYPE html>
+<html>
+<head>
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; }
+    body.neko-jukebox-standalone-page .jukebox-header { cursor: grab; }
+    body.neko-jukebox-standalone-page.jukebox-dragging .jukebox-header { cursor: grabbing; }
+    .jukebox-wrapper { position: fixed; inset: 0; }
+    .jukebox-container { position: relative; width: 480px; height: 360px; -webkit-app-region: no-drag !important; }
+    .jukebox-header { height: 48px; display: flex; align-items: center; -webkit-app-region: drag !important; }
+    .jukebox-header-left, .jukebox-header-drag-fill { -webkit-app-region: drag !important; }
+    .jukebox-header-drag-fill { flex: 1; align-self: stretch; }
+    .jukebox-header-buttons, .jukebox-header-buttons * { -webkit-app-region: no-drag !important; }
+    .jukebox-content { height: 260px; }
+  </style>
+</head>
+<body>
+  <div class="jukebox-wrapper">
+    <div class="jukebox-container">
+      <div class="jukebox-header">
+        <div class="jukebox-header-left">Header</div>
+        <div class="jukebox-header-drag-fill"></div>
+        <div class="jukebox-header-buttons"><button id="closeBtn">Close</button></div>
+      </div>
+      <div class="jukebox-content">Content</div>
+    </div>
+  </div>
+</body>
+</html>
+"""
+    mock_page.set_viewport_size({"width": 800, "height": 600})
+    mock_page.set_content(cursor_html)
+    mock_page.evaluate(
+        """
+        () => {
+          window.__NEKO_JUKEBOX_STANDALONE__ = true;
+          window.__bridgeLog = [];
+          window.nekoJukeboxBridge = {
+            getBounds() { return { x: 100, y: 120, width: 480, height: 360 }; },
+            setBounds(x, y, width, height) { window.__bridgeLog.push(['setBounds', x, y, width, height]); },
+            getWorkArea() { return { x: 0, y: 0, width: 1920, height: 1080 }; },
+            dragStart(x, y) { window.__bridgeLog.push(['dragStart', x, y]); },
+            dragStop() { window.__bridgeLog.push(['dragStop']); }
+          };
+          window.Jukebox = {
+            State: {
+              container: document.querySelector('.jukebox-wrapper'),
+              isDragging: false,
+              _dragGuard: { disconnect() { window.__dragGuardCleared = true; } }
+            }
+          };
+        }
+        """
+    )
+    mock_page.add_script_tag(content=STANDALONE_SCRIPT)
+    assert mock_page.evaluate("window.NekoJukeboxStandalonePage.mount()") is True
+
+    metrics = mock_page.evaluate(
+        """
+        () => {
+          const header = document.querySelector('.jukebox-header');
+          const fill = document.querySelector('.jukebox-header-drag-fill');
+          const close = document.querySelector('#closeBtn');
+          return {
+            bodyClass: document.body.className,
+            headerRegion: getComputedStyle(header).webkitAppRegion,
+            headerPriority: header.style.getPropertyPriority('-webkit-app-region'),
+            fillRegion: getComputedStyle(fill).webkitAppRegion,
+            closeRegion: getComputedStyle(close).webkitAppRegion,
+            headerCursor: getComputedStyle(header).cursor,
+            dragGuardCleared: window.__dragGuardCleared === true
+          };
+        }
+        """
+    )
+    assert "neko-jukebox-bridge-drag" in metrics["bodyClass"]
+    assert metrics["headerRegion"] == "no-drag"
+    assert metrics["fillRegion"] == "no-drag"
+    assert metrics["closeRegion"] == "no-drag"
+    assert metrics["headerPriority"] == "important"
+    assert metrics["headerCursor"] == "grab"
+    assert metrics["dragGuardCleared"] is True
+
+    header = mock_page.locator(".jukebox-header").bounding_box()
+    assert header is not None
+    mock_page.mouse.move(header["x"] + 30, header["y"] + 20)
+    mock_page.mouse.down()
+    mock_page.mouse.move(header["x"] + 180, header["y"] + 80)
+    mock_page.mouse.up()
+    mock_page.wait_for_timeout(50)
+
+    log = mock_page.evaluate("window.__bridgeLog")
+    assert any(entry[0] == "dragStart" for entry in log)
+    assert ["dragStop"] in log

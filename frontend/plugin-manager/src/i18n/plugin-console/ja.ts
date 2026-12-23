@@ -25,7 +25,7 @@ const messages: PluginConsoleMessages = {
       undecided: '{count} 個のプラグインが権限の決定を待っています',
       undecidedGo: '決める',
     },
-    state: { running: '実行中', off: 'オフ', stopped: '停止', starting: '起動中', waiting: '待機中', deps: '依存関係が未インストール' },
+    state: { running: '実行中', standby: '待機（オンデマンド）', off: 'オフ', stopped: '停止', starting: '起動中', waiting: '待機中', deps: '依存関係が未インストール' },
     diagnose: '診断',
     adapter: 'アダプター',
     openLabel: '{name} の詳細',

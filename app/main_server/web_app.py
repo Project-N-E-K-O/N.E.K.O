@@ -25,7 +25,7 @@ import stat
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-import httpx
+import httpx2 as httpx
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -35,7 +35,7 @@ from starlette.staticfiles import NotModifiedResponse
 
 from config import AUTOSTART_ALLOWED_ORIGINS, AUTOSTART_CSRF_TOKEN
 from utils.instance_access import _pinned_origin, _same_origin, is_behind_proxy
-from utils.static_asset_aliases import LegacyStaticAssetAliasMixin
+from utils.static_assets import BuiltinStaticFilesMixin, register_stylesheet_mime_type
 
 from ._shared import runtime
 
@@ -46,6 +46,7 @@ _resolve_user_plugin_base = runtime.resolve_user_plugin_base
 app = runtime.app
 logger = runtime.logger
 _AVATAR_TOOL_ASSET_DIGEST_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+_shutdown_tasks: set[asyncio.Task] = set()
 
 
 def _has_generated_asset_version(query_string: bytes) -> bool:
@@ -176,7 +177,7 @@ class UserModelStaticFiles(WorkshopStaticMixin, CustomStaticFiles):
     pass
 
 
-class StaticRootFiles(LegacyStaticAssetAliasMixin, CustomStaticFiles):
+class StaticRootFiles(BuiltinStaticFilesMixin, CustomStaticFiles):
     """The repository ``static/`` mount; also answers retired asset URLs."""
 
     async def get_response(self, path, scope):
@@ -257,6 +258,7 @@ class AvatarToolStaticFiles(CustomStaticFiles):
 # Determine the static directory with _get_app_root.
 static_dir = os.path.join(_get_app_root(), "static")
 
+register_stylesheet_mime_type()
 app.mount("/static", StaticRootFiles(directory=static_dir), name="static")
 
 # Mount live2d under user Documents (main process only; child processes provide no HTTP service).
@@ -389,6 +391,7 @@ from main_routers.agent_router import (  # noqa
 )
 from main_routers.avatar_drop_router import router as avatar_drop_router  # noqa
 from main_routers.avatar_tool_router import router as avatar_tool_router  # noqa
+from main_routers.sticker_router import router as sticker_router  # noqa
 from main_routers.card_assist_router import router as card_assist_router  # noqa
 from main_routers.capture_router import router as capture_router  # noqa
 from main_routers.characters_router import router as characters_router  # noqa
@@ -470,10 +473,10 @@ _card_drop_active_character: dict[str, str] = {}
 async def _fallback_active_character_identity() -> tuple[str, str]:
     """Use the configured active character when Pet has not posted a snapshot."""
     try:
-        master_name, lanlan_name, *_rest = await _config_manager.aget_character_data()
+        master_name, character_name, *_rest = await _config_manager.aget_character_data()
     except Exception:
         return "", ""
-    return str(lanlan_name or "").strip(), str(master_name or "").strip()
+    return str(character_name or "").strip(), str(master_name or "").strip()
 
 
 def _active_character_cors_headers(request: Request) -> dict[str, str] | None:
@@ -782,7 +785,9 @@ async def beacon_shutdown():
         if current_config["browser_mode_enabled"]:
             logger.info("收到beacon信号，准备关闭服务器...")
             # Schedule server shutdown.
-            asyncio.create_task(runtime.shutdown_server_async())
+            shutdown_task = asyncio.create_task(runtime.shutdown_server_async())
+            _shutdown_tasks.add(shutdown_task)
+            shutdown_task.add_done_callback(_shutdown_tasks.discard)
             return {"success": True, "message": "服务器关闭信号已接收"}
     except Exception as e:
         logger.error(f"Beacon处理错误: {e}")
@@ -850,7 +855,9 @@ async def runtime_shutdown(request: Request):
             status_code=503,
         )
 
-    asyncio.create_task(shutdown(reason="desktop_owner_exit"))
+    shutdown_task = asyncio.create_task(shutdown(reason="desktop_owner_exit"))
+    _shutdown_tasks.add(shutdown_task)
+    shutdown_task.add_done_callback(_shutdown_tasks.discard)
     return JSONResponse(
         {
             "success": True,
@@ -1019,10 +1026,11 @@ async def proxy_user_plugin_market_bridge(request: Request, path: str = ""):
     from utils.http.knowledge_proxy import BodyTooLarge, is_body_too_large
 
     try:
-        # Publication owns a 240-second download/validation/upload deadline.
-        # This exact hop must wait for that result; other Market calls retain
-        # their existing short request budget.
-        market_timeout = 245.0 if request.method == "POST" and path == "knowledge/publish" else 30.0
+        # Publishing can take 240s. Target lookup may also validate a legacy archive.
+        publication = (request.method, path) in {
+            ("POST", "knowledge/publish"), ("GET", "knowledge/publication-targets"),
+        }
+        market_timeout = 245.0 if publication else 30.0
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(market_timeout, connect=3.0), proxy=None, trust_env=False
         ) as client:
@@ -1095,6 +1103,7 @@ app.include_router(agent_router)
 app.include_router(agent_internal_router)
 app.include_router(avatar_drop_router)
 app.include_router(avatar_tool_router)
+app.include_router(sticker_router)
 app.include_router(system_router)
 app.include_router(theme_packages_router)
 app.include_router(tool_router)

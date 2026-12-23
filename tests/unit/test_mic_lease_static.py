@@ -1,10 +1,12 @@
 from pathlib import Path
 
+from tests.support.websocket_source_harness import read_websocket_source
+from tests.static_app_parts import resolve_migrated_part_path
+
 
 ROOT = Path(__file__).resolve().parents[2]
-CAPTURE = ROOT / "static" / "app" / "app-audio-capture.js"
-STATE = ROOT / "static" / "app" / "app-state.js"
-WEBSOCKET = ROOT / "static" / "app" / "app-websocket.js"
+CAPTURE = resolve_migrated_part_path(ROOT / "static" / "app" / "app-audio-capture.js")
+STATE = ROOT / "frontend/app-shell/src/foundation/app-state.ts"
 ASR_RUNTIME = ROOT / "main_logic" / "core" / "asr_runtime.py"
 
 
@@ -24,7 +26,7 @@ def test_mic_lease_state_and_priority_are_explicit() -> None:
 
 def test_refresh_mic_lease_delegates_snapshot_send_to_owner_setter() -> None:
     source = CAPTURE.read_text(encoding="utf-8")
-    setter = source.split("function setMicLeaseOwner(owner)", 1)[1].split(
+    setter = source.split("function setMicLeaseOwner(", 1)[1].split(
         "function resolveMicLeaseOwner()", 1
     )[0]
     refresh = source.split("function refreshMicLease()", 1)[1].split(
@@ -40,7 +42,7 @@ def test_worklet_upload_is_governed_by_one_mic_lease_gate() -> None:
     source = CAPTURE.read_text(encoding="utf-8")
     # The node is built attempt-local and published into S.workletNode only
     # after the start wins, so the handler is installed on the local binding.
-    handler = source.split("ownWorkletNode.port.onmessage = (event) => {", 1)[1].split(
+    handler = source.split("ownWorkletNode.port.onmessage = (event:", 1)[1].split(
         "};", 1
     )[0]
     upload_gate = source.split("function canUploadOrdinaryMicFrame()", 1)[1].split(
@@ -59,7 +61,7 @@ def test_stop_and_game_takeover_update_mic_lease() -> None:
     game_start = source.split("function startGameVoiceSttGate()", 1)[1].split(
         "function stopGameVoiceSttGate", 1
     )[0]
-    stop = source.split("function stopRecording(options)", 1)[1].split(
+    stop = source.split("function stopRecording(", 1)[1].split(
         "function startMicVolumeVisualization", 1
     )[0]
 
@@ -69,7 +71,7 @@ def test_stop_and_game_takeover_update_mic_lease() -> None:
 
 def test_stop_recording_removes_external_asr_preview_before_early_return() -> None:
     source = CAPTURE.read_text(encoding="utf-8")
-    stop = source.split("function stopRecording(options)", 1)[1].split(
+    stop = source.split("function stopRecording(", 1)[1].split(
         "function startMicVolumeVisualization", 1
     )[0]
 
@@ -80,7 +82,7 @@ def test_stop_recording_removes_external_asr_preview_before_early_return() -> No
 
 def test_mic_lease_projects_local_off_and_suspended_lifecycle_states() -> None:
     source = CAPTURE.read_text(encoding="utf-8")
-    setter = source.split("function setMicLeaseOwner(owner)", 1)[1].split(
+    setter = source.split("function setMicLeaseOwner(", 1)[1].split(
         "function resolveMicLeaseOwner()", 1
     )[0]
 
@@ -101,7 +103,7 @@ def test_mic_lease_changes_are_sent_to_backend_with_generation() -> None:
 
 
 def test_session_route_ack_clears_stale_independent_asr_state() -> None:
-    websocket = WEBSOCKET.read_text(encoding="utf-8")
+    websocket = read_websocket_source()
     assert "response.microphone_route === 'native'" in websocket
     assert "response.microphone_route === 'independent'" in websocket
     assert "S.independentAsrActive = response.microphone_route === 'independent';" in websocket
@@ -111,19 +113,20 @@ def test_recovery_ready_reads_runtime_session_and_is_fenced() -> None:
     source = ASR_RUNTIME.read_text(encoding="utf-8")
     assert "def _independent_asr_transport_is_ready" in source
     assert 'getattr(runtime, "_asr_session", None)' in source
-    assert "still_current=lambda: self._voice_input_ready_is_current" in source
-    assert "[voice-recovery] ready_emitting" in source
-    assert "[voice-recovery] ready_suppressed" in source
     assert "def _voice_input_recovery_failure_is_current" in source
-    assert '"lease_generation": recovery_lease_generation' in source
-    assert "[voice-recovery] failure_emitting" in source
+    pipeline = ASR_RUNTIME.with_name("asr_pipeline.py").read_text(encoding="utf-8")
+    assert "still_current=lambda: host._voice_input_ready_is_current" in pipeline
+    assert "[voice-recovery] ready_emitting" in pipeline
+    assert "[voice-recovery] ready_suppressed" in pipeline
+    assert '"lease_generation": recovery_lease_generation' in pipeline
+    assert "[voice-recovery] failure_emitting" in pipeline
 
 
 def test_worklet_uses_binary_pcm_frame_instead_of_json_sample_array() -> None:
     source = CAPTURE.read_text(encoding="utf-8")
     # The node is built attempt-local and published into S.workletNode only
     # after the start wins, so the handler is installed on the local binding.
-    handler = source.split("ownWorkletNode.port.onmessage = (event) => {", 1)[1].split(
+    handler = source.split("ownWorkletNode.port.onmessage = (event:", 1)[1].split(
         "};", 1
     )[0]
 
@@ -134,7 +137,7 @@ def test_worklet_uses_binary_pcm_frame_instead_of_json_sample_array() -> None:
 
 def test_websocket_reconnect_resets_and_replays_authoritative_mic_lease() -> None:
     capture = CAPTURE.read_text(encoding="utf-8")
-    websocket = WEBSOCKET.read_text(encoding="utf-8")
+    websocket = read_websocket_source()
 
     assert "function syncVoiceInputControlState" in capture
     sync_block = capture.split("function syncVoiceInputControlState", 1)[1].split(

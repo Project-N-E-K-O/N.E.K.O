@@ -144,7 +144,7 @@
   display: grid; place-items: center;
   box-shadow: 0 0 0 2px var(--nkh-ring);
 }
-.nkh-mark > svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.nkh-mark > svg { width: 100%; height: 100%; }   /* 线宽、圆头这些归图标自己的类管（登记表的字形加 nk-icon--bold），这里不另写，和毛线球头顶那一套一个粗细 */
 /* 等你回话：点亮（除了主按钮，这是一屏里唯一点亮的东西） */
 .nkh-mark--ask { background: var(--nk-lit) border-box; color: var(--nk-on-lit); box-shadow: 0 0 0 2px var(--nkh-ring), var(--nk-lit-glow); }
 /* 办完：点亮的圆里一个猫爪（和勾选格里的猫爪同一个蒙版、同一个颜色） */
@@ -166,7 +166,8 @@
 }
 /* 标题那一行：整条可以拖。左边标题和一句状态（基线对齐），右边只有一颗窗口按钮「收起」 */
 .nkh-head { position: relative; flex: none; display: flex; align-items: center; gap: var(--nk-s-2); min-height: 52px; padding: 0 2px 0 var(--nk-s-2); cursor: grab; border-radius: var(--nk-r-row); }
-.nkh-head__text { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: var(--nk-s-3); white-space: nowrap; overflow: hidden; }
+/* 状态那句和标题一行放不下时（字长的语言、面板拖窄了）整句落到标题下面；两行加起来不到 52px，这一条的高度不变 */
+.nkh-head__text { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--nk-s-3); white-space: nowrap; overflow: hidden; }
 .nkh-head__title { flex: none; font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); color: var(--nkh-title-ink); }
 .nkh-head__status { min-width: 0; font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink-2); overflow: hidden; text-overflow: ellipsis; }
 .nkh .nk-winbtn { border: 0; padding: 0; background: none; cursor: pointer; flex: none; }
@@ -223,11 +224,18 @@
 .nkh .nkh-stop[aria-busy="true"] { opacity: .5; }
 /* 气泡里那一份只是给人看的：不带「停下」 */
 .nkm-bub__page .nkh-stop { display: none; }
-.nkh-l2 { display: flex; align-items: baseline; gap: var(--nk-s-2); min-width: 0; margin-top: 2px; font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); color: var(--nk-ink-2); }
+/* 「升到 Lv.N」和前面那句一行放不下时，小标落到下一行，「办完了」留得住 */
+.nkh-l2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--nk-s-1) var(--nk-s-2); min-width: 0; margin-top: 2px; font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); color: var(--nk-ink-2); }
 .nkh-l2__text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .nkh-who { color: var(--nk-ink); font-weight: 500; }
-/* 「谁」很长（插件名）时自己先截断，后面那句状态（第几步）留得住 */
-.nkh-l2__text > .nkh-who { display: inline-block; max-width: 6em; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+/* 「谁」是插件名时可能很长：自己先截断，后面那句状态（第几步）留得住。小猫的名字是界面里的词，长短有数，写全 */
+.nkh-l2__text > .nkh-who { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.nkh-l2__text > .nkh-who[data-kind="plugin"] { max-width: 6em; }
+/* 只给悬浮窗的一句话：话本身就是全部内容，换行写全，不截断 */
+.nkh-row[data-kind="notice"] .nkh-title { white-space: pre-line; overflow: visible; overflow-wrap: anywhere; }
+/* 一两行写不完的用小一号的字（和气泡里一样），不把下面的差事都顶出去 */
+.nkh-row[data-kind="notice"][data-long="true"] .nkh-title { font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.nkh-row[data-kind="notice"] .nkh-who { max-width: 12em; }
 .nkh-l2 .nk-chip { flex: none; height: 20px; padding: 0 8px; font: var(--nk-type-note); font-weight: 500; letter-spacing: var(--nk-type-note-track); align-self: center; }
 .nkh-l3 { display: flex; align-items: center; gap: 6px; min-width: 0; margin-top: var(--nk-s-1); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink-2); }
 .nkh-l3 > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -257,11 +265,14 @@
 .nkh-ask__sub[data-clamp] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; }
 .nkh-ask__acts { display: flex; flex-wrap: wrap; gap: var(--nk-s-2); margin-top: var(--nk-s-3); }
 .nkh .nkh-ask__acts .nk-btn, .nkh .nkh-ask__reply .nk-btn { letter-spacing: calc(var(--nk-ls, 1) * .06em); padding: 0 12px; max-width: 100%; }
-.nkh .nkh-ask__acts .nk-btn > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 字裁到了大写字高，竖着不能再裁，不然汉字上下各少一截。clip 不像 hidden 那样让它能缩，要自己写 min-width: 0 */
+.nkh .nkh-ask__acts .nk-btn > span { min-width: 0; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; white-space: nowrap; }
 /* 拒绝（和「不要」）：只有字，退到这一排的最右边 */
 .nkh-ask__acts .nkh-deny { margin-left: auto; }
-.nkh-ask__reply { display: flex; gap: var(--nk-s-2); align-items: center; margin-top: var(--nk-s-3); }
-.nkh-ask__reply .nk-field { flex: 1; width: auto; min-width: 0; }
+/* 输入框至少留出看得见自己打的字的宽度，按钮放不下就换到下一行。中文的提示语和按钮都短，80px 就露得全，三样排得进一行 */
+.nkh-ask__reply { display: flex; flex-wrap: wrap; gap: var(--nk-s-2); align-items: center; margin-top: var(--nk-s-3); }
+.nkh-ask__reply .nk-field { flex: 1 1 140px; width: auto; min-width: 0; }
+.nkh-ask__reply:lang(zh) .nk-field { flex-basis: 80px; }
 .nkh-ask__status { margin-top: var(--nk-s-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink-2); }
 .nkh-ask__status:empty { display: none; }
 .nkh-ask__status[data-tone="danger"] { color: var(--nk-danger); }
@@ -312,7 +323,7 @@
 .nkh-open { display: inline-flex; align-items: center; gap: var(--nk-s-1); margin-left: calc(var(--nk-s-2) * -1); padding: 6px var(--nk-s-2); border: 0; background: none; border-radius: var(--nk-r-row); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); color: var(--nk-ink); cursor: pointer; transition: background-color var(--nk-t-fast) ease; }
 /* 字长的语言（俄语、日语）放不下时不折成两行：「打开」这一边先让，尾巴省略号，悬停看全；「全部停下」不缩 */
 .nkh-open { min-width: 0; white-space: nowrap; }
-.nkh-open > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.nkh-open > span { min-width: 0; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; text-box: trim-both cap alphabetic; }   /* 字的墨迹在行框里偏下：裁到字身，和旁边的箭头按墨迹对中 */
 .nkh-open > .nk-icon { flex: none; width: 16px; height: 16px; color: var(--nk-ink-2); }
 .nkh-open:hover { background: var(--nk-primary-soft); }
 .nkh-open:active { scale: var(--nk-press-sm, .97); }
@@ -395,10 +406,22 @@
   clip-path: inset(calc(var(--bclip) - 4px * (1 - var(--nkm-bub-cut))) -4px -4px -4px);
 }
 .nkm-bub[data-place="below"] .nkm-bub__page { clip-path: inset(-4px -4px calc(var(--bclip) - 4px * (1 - var(--nkm-bub-cut))) -4px); }
+/* 猫的上面和下面都放不下：这一页收短到剩下的高度，自己滚（脚本 bCap）；下面还有的时候往下淡出，加样式库的小三角 */
+.nkm-bub__page.is-tight { overflow: hidden auto; overscroll-behavior: contain; border-radius: var(--nk-r-card); scrollbar-width: none; }
+.nkm-bub__page.is-tight[data-nk-scroll-more="true"] {
+  -webkit-mask: linear-gradient(to bottom, #000 calc(100% - 40px), transparent calc(100% - 6px));
+          mask: linear-gradient(to bottom, #000 calc(100% - 40px), transparent calc(100% - 6px));
+}
+.nkm-bub__page .nk-scrollhint__fade { background: none; }
+.nkm-bub__page .nkh-ask__diffs { max-height: var(--nkh-diffs, 150px); }
 .nkm-bub__page > .nkh-bubble__title { opacity: calc(1 - var(--bcard)); }
 .nkh-bubble__title { font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); color: var(--nk-ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: var(--nk-s-1); }
 .nkh-bubble__title b { font-weight: 500; color: var(--nk-ink); }
 .nkh-bubble__say { font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); color: var(--nk-ink); overflow-wrap: anywhere; }
+.nkh-bubble__say--note { white-space: pre-line; }
+/* 插件的话最多露 8 行：一句话最多说 12 秒，也就读得完这么多（common-ui-hud.js 的 HUD_NOTICE_SAY_MAX_MS），再长会把桌宠下面整块盖住。
+   全文在展开后的那一行里。程序自己的提醒字数有数，最后半句常是该去哪里处理，写全 */
+.nkh-bubble__say--note[data-source="plugin"] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; overflow: hidden; }
 .nkh-bubble__more { margin: 0; padding: 0; list-style: none; font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); color: var(--nk-ink); }
 .nkh-bubble__more li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .nkm-bub__page .nkh-row { padding: 0; cursor: default; }

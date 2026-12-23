@@ -214,7 +214,7 @@ class SelfSettingsLedger:
     def _record_change_sync(
         self,
         *,
-        lanlan_name: str,
+        character_name: str,
         setting_key: str,
         target_scope: str,
         risk: str,
@@ -250,7 +250,7 @@ class SelfSettingsLedger:
                     """,
                     (
                         cid,
-                        lanlan_name or "",
+                        character_name or "",
                         setting_key,
                         target_scope,
                         risk,
@@ -292,7 +292,7 @@ class SelfSettingsLedger:
     async def record_change(
         self,
         *,
-        lanlan_name: str,
+        character_name: str,
         setting_key: str,
         target_scope: str,
         risk: str,
@@ -309,7 +309,7 @@ class SelfSettingsLedger:
         """Insert a setting change record (and optionally mark a target reverted) atomically off the event loop."""
         return await asyncio.to_thread(
             self._record_change_sync,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             setting_key=setting_key,
             target_scope=target_scope,
             risk=risk,
@@ -331,7 +331,7 @@ class SelfSettingsLedger:
     def _begin_change_sync(
         self,
         *,
-        lanlan_name: str,
+        character_name: str,
         setting_key: str,
         target_scope: str,
         risk: str,
@@ -375,7 +375,7 @@ class SelfSettingsLedger:
                     """,
                     (
                         cid,
-                        lanlan_name or "",
+                        character_name or "",
                         setting_key,
                         target_scope,
                         risk,
@@ -406,7 +406,7 @@ class SelfSettingsLedger:
     async def begin_change(
         self,
         *,
-        lanlan_name: str,
+        character_name: str,
         setting_key: str,
         target_scope: str,
         risk: str,
@@ -429,7 +429,7 @@ class SelfSettingsLedger:
         """
         return await asyncio.to_thread(
             self._begin_change_sync,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             setting_key=setting_key,
             target_scope=target_scope,
             risk=risk,
@@ -757,16 +757,16 @@ class SelfSettingsLedger:
         self,
         *,
         limit: int,
-        lanlan_name: str | None,
+        character_name: str | None,
         status: str | None,
         include_internal: bool = False,
     ) -> list[dict[str, Any]]:
         safe_limit = max(1, min(int(limit), 500))
         clauses: list[str] = []
         params: list[Any] = []
-        if lanlan_name:
+        if character_name:
             clauses.append("lanlan_name = ?")
-            params.append(lanlan_name)
+            params.append(character_name)
         if not include_internal:
             # In-progress and abandoned rows are internal bookkeeping: never listed.
             if status and status not in PUBLIC_STATUSES:
@@ -790,7 +790,7 @@ class SelfSettingsLedger:
         self,
         *,
         limit: int = 50,
-        lanlan_name: str | None = None,
+        character_name: str | None = None,
         status: str | None = None,
         include_internal: bool = False,
     ) -> list[dict[str, Any]]:
@@ -798,7 +798,7 @@ class SelfSettingsLedger:
         return await asyncio.to_thread(
             self._list_changes_sync,
             limit=limit,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             status=status,
             include_internal=include_internal,
         )
@@ -806,14 +806,14 @@ class SelfSettingsLedger:
     def _latest_revertible_sync(
         self,
         *,
-        lanlan_name: str | None,
+        character_name: str | None,
         setting_key: str | None,
     ) -> dict[str, Any] | None:
         clauses = ["status = 'applied'", "via != 'rollback'"]
         params: list[Any] = []
-        if lanlan_name:
+        if character_name:
             clauses.append("(lanlan_name = ? OR target_scope IN ('global', 'user'))")
-            params.append(lanlan_name)
+            params.append(character_name)
         if setting_key:
             clauses.append("setting_key = ?")
             params.append(setting_key)
@@ -828,20 +828,20 @@ class SelfSettingsLedger:
     async def latest_revertible_change(
         self,
         *,
-        lanlan_name: str | None = None,
+        character_name: str | None = None,
         setting_key: str | None = None,
     ) -> dict[str, Any] | None:
         """Return the most recent non-reverted change matching optional filters."""
         return await asyncio.to_thread(
             self._latest_revertible_sync,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             setting_key=setting_key,
         )
 
     def _latest_recent_applied_change_sync(
         self,
         *,
-        lanlan_name: str,
+        character_name: str,
         setting_key: str,
         within_seconds: float,
         include_rollbacks: bool = False,
@@ -863,9 +863,9 @@ class SelfSettingsLedger:
         params: list[Any] = [setting_key, cutoff, upper]
         if not include_rollbacks:
             clauses.append("via != 'rollback'")
-        if lanlan_name:
+        if character_name:
             clauses.append("(lanlan_name = ? OR target_scope IN ('global', 'user'))")
-            params.append(lanlan_name)
+            params.append(character_name)
         sql = (
             f"SELECT * FROM setting_changes WHERE {' AND '.join(clauses)} "
             "ORDER BY COALESCE(applied_at, created_at) DESC, rowid DESC LIMIT 1"
@@ -876,7 +876,7 @@ class SelfSettingsLedger:
 
     async def latest_recent_applied_change(
         self,
-        lanlan_name: str,
+        character_name: str,
         setting_key: str,
         *,
         within_seconds: float,
@@ -886,7 +886,7 @@ class SelfSettingsLedger:
         """Return the newest applied ledger row for ``setting_key`` within ``within_seconds``."""
         return await asyncio.to_thread(
             self._latest_recent_applied_change_sync,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             setting_key=setting_key,
             within_seconds=within_seconds,
             include_rollbacks=include_rollbacks,
@@ -896,13 +896,13 @@ class SelfSettingsLedger:
     def _has_recent_applied_change_sync(
         self,
         *,
-        lanlan_name: str,
+        character_name: str,
         setting_key: str,
         within_seconds: float,
     ) -> bool:
         return (
             self._latest_recent_applied_change_sync(
-                lanlan_name=lanlan_name,
+                character_name=character_name,
                 setting_key=setting_key,
                 within_seconds=within_seconds,
                 include_rollbacks=True,
@@ -912,7 +912,7 @@ class SelfSettingsLedger:
 
     async def has_recent_applied_change(
         self,
-        lanlan_name: str,
+        character_name: str,
         setting_key: str,
         *,
         within_seconds: float,
@@ -920,7 +920,7 @@ class SelfSettingsLedger:
         """Return whether ``setting_key`` has an applied change (including rollbacks) within ``within_seconds``."""
         return await asyncio.to_thread(
             self._has_recent_applied_change_sync,
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             setting_key=setting_key,
             within_seconds=within_seconds,
         )

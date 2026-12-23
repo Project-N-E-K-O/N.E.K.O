@@ -281,15 +281,10 @@ class VRMCore {
     setLocked(locked) {
         this.manager.isLocked = locked;
 
-        if (this._lockIconImages) {
-            const { locked: imgLocked, unlocked: imgUnlocked } = this._lockIconImages;
-            if (imgLocked) imgLocked.style.opacity = locked ? '1' : '0';
-            if (imgUnlocked) imgUnlocked.style.opacity = locked ? '0' : '1';
-        } else {
-            const lockIcon = document.getElementById('vrm-lock-icon');
-            if (lockIcon) {
-                lockIcon.style.backgroundImage = locked ? 'url(/static/icons/locked_icon.png)' : 'url(/static/icons/unlocked_icon.png)';
-            }
+        // 锁图标：状态写在 data-nk-locked 上，图形跟着换（见 vrm-ui-buttons.js 建锁的那一段）
+        const lockIcon = document.getElementById('vrm-lock-icon');
+        if (lockIcon) {
+            lockIcon.dataset.nkLocked = locked ? 'true' : 'false';
         }
 
         if (this.manager.interaction && typeof this.manager.interaction.setLocked === 'function') {
@@ -319,6 +314,10 @@ class VRMCore {
             } else {
                 buttonsContainer.style.display = locked ? 'none' : 'flex';
             }
+        }
+        if (this.manager && this.manager._uiAnchorController &&
+            typeof this.manager._uiAnchorController.markDirty === 'function') {
+            this.manager._uiAnchorController.markDirty('state');
         }
     }
 
@@ -533,7 +532,11 @@ class VRMCore {
             this.manager.container.style.position = 'fixed';
             this.manager.container.style.top = '0';
             this.manager.container.style.left = '0';
-            this.manager.container.style.setProperty('pointer-events', 'auto', 'important');
+            if (this.manager.container.hasAttribute?.('data-neko-avatar-passthrough')) {
+                this.manager.container.style.removeProperty('pointer-events');
+            } else {
+                this.manager.container.style.setProperty('pointer-events', 'auto');
+            }
         }
 
         this.manager.clock = new THREE.Clock();
@@ -613,7 +616,7 @@ class VRMCore {
         this.manager.renderer.toneMappingExposure = _initExposure;
 
         const canvas = this.manager.renderer.domElement;
-        canvas.style.setProperty('pointer-events', 'auto', 'important');
+        canvas.style.setProperty('pointer-events', 'auto');
         canvas.style.setProperty('touch-action', 'none', 'important');
         canvas.style.setProperty('user-select', 'none', 'important');
         canvas.style.cursor = 'default';

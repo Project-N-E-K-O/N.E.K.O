@@ -178,7 +178,14 @@ def _release_blockers(local: LocalStatus) -> list[str]:
     from plugin.neko_plugin_cli.repo_action_migration import ActionFileStatus
 
     workflow = local.actions.get(_RELEASE_WORKFLOW)
-    if workflow != ActionFileStatus.CURRENT:
+    if local.package_name is None:
+        # No workflow update rewrites this line; only the author can.
+        reasons.append(
+            f"package-name in {_RELEASE_WORKFLOW} cannot be read; write it (and plugin-directory, if set) "
+            f"right below plugin-id as a plain value, such as package-name: {local.plugin_id}-1.0.0.neko-plugin, "
+            "without quotes, comments or expressions"
+        )
+    elif workflow != ActionFileStatus.CURRENT:
         # As the publish page's guide shows it: no raw path next to a command.
         directory = plugin_dir_status(local.source_dir)["plugin_dir_argument"]
         fix = "apply the workflow update in the plugin workbench, or " + (
@@ -295,12 +302,14 @@ async def start_publish(project_id: str, mode: PublishMode) -> dict[str, object]
     release_url = ""
     if mode == "market_notify":
         remote = await read_remote_github(
-            gate.repository, gate.head, gate.tag, gate.plugin_id, fresh=True
+            gate.repository, gate.head, gate.tag, gate.plugin_id, gate.source_dir, fresh=True
         )
         release_url = _verified_release_url(gate, remote)
         argv += ["market", release_url]
     else:
-        remote = await read_remote_github(gate.repository, gate.head, gate.tag, gate.plugin_id)
+        remote = await read_remote_github(
+            gate.repository, gate.head, gate.tag, gate.plugin_id, gate.source_dir
+        )
         reasons = _remote_release_blockers(gate, remote)
         if reasons:
             raise project_error(Code.PUBLISH_NOT_READY, "; ".join(reasons), 409)
@@ -505,7 +514,7 @@ async def _timeout_message(task: _Task, gate: _Gate, budget: float) -> str:
     if task.mode == "market_notify":
         return message
     remote = await read_remote_github(
-        gate.repository, gate.head, gate.tag, gate.plugin_id, fresh=True
+        gate.repository, gate.head, gate.tag, gate.plugin_id, gate.source_dir, fresh=True
     )
     if remote["tag"] != "at_head":
         return message

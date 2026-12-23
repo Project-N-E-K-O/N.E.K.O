@@ -80,7 +80,7 @@
                     afterSceneDelayMs: 0
                 },
                 {
-                    // 工具抽屉里七个工具一直全部摆着（没有轮盘可转），光标直接从道具挪到「选项模式」
+                    // 挂着的按钮一直都摆着（没有轮盘可转），光标直接从道具挪到「灵感」（台词里叫 Galgame 模式）
                     id: 'day2_galgame_entry',
                     timelinePlayback: true,
                     textKey: 'tutorial.avatarFloating.day2.galgameIntro',

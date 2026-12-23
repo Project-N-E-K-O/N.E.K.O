@@ -279,56 +279,17 @@ def test_surface_source_includes_same_plugin_relative_dependencies(tmp_path) -> 
     ]
 
 
-def test_surface_source_rejects_unresolved_relative_dependencies(tmp_path) -> None:
-    plugin_dir = tmp_path / "demo_plugin"
-    ui_dir = plugin_dir / "ui"
-    ui_dir.mkdir(parents=True)
-    config_path = plugin_dir / "plugin.toml"
-    config_path.write_text("[plugin]\nid='demo'\n", encoding="utf-8")
-    (ui_dir / "panel.tsx").write_text(
+def test_surface_source_skips_unresolved_relative_specifiers(tmp_path) -> None:
+    # The backend only over-collects; a specifier that resolves to no file is
+    # skipped. The frontend linker reports it with file:line:column instead.
+    payload = _run_single_surface(
+        tmp_path,
         "import { label } from './missing'\n"
-        "export default function Panel() { return <strong>{label}</strong> }\n",
-        encoding="utf-8",
+        "import { other } from './present'\n"
+        "export default function Panel() { return <strong>{label + other}</strong> }\n",
+        {"present.ts": "export const other = 'ok'\n"},
     )
-    plugin_ui = normalize_plugin_ui_manifest(
-        {
-            "plugin": {
-                "ui": {
-                    "panel": [{
-                        "id": "main",
-                        "entry": "ui/panel.tsx",
-                        "permissions": ["state:read"],
-                    }],
-                },
-            },
-        },
-        plugin_id="demo",
-    )
-
-    plugins_backup = dict(state.plugins)
-    try:
-        with state.acquire_plugins_write_lock():
-            state.plugins.clear()
-            state.plugins["demo"] = {
-                "id": "demo",
-                "config_path": str(config_path),
-                "plugin_ui": plugin_ui,
-                "entries": [],
-            }
-
-        with pytest.raises(ServerDomainError) as exc_info:
-            asyncio.run(PluginUiQueryService().get_surface_source("demo", kind="panel", surface_id="main"))
-    finally:
-        with state.acquire_plugins_write_lock():
-            state.plugins.clear()
-            state.plugins.update(plugins_backup)
-
-    assert exc_info.value.code == "PLUGIN_UI_DEPENDENCY_NOT_FOUND"
-    assert exc_info.value.status_code == 404
-    assert exc_info.value.details == {
-        "specifier": "./missing",
-        "importer": "ui/panel.tsx",
-    }
+    assert [item["path"] for item in payload["dependencies"]] == ["ui/present.ts"]
 
 
 def test_surface_source_ignores_commented_and_string_imports(tmp_path) -> None:
@@ -689,63 +650,16 @@ def test_surface_source_resolves_dotted_basename_dependency(tmp_path) -> None:
     ]
 
 
-def test_surface_source_rejects_dynamic_imports(tmp_path) -> None:
+def _run_single_surface(
+    tmp_path,
+    panel_source: str,
+    extra_files: dict[str, str],
+    *,
+    locale: str | None = None,
+):
     plugin_dir = tmp_path / "demo_plugin"
     ui_dir = plugin_dir / "ui"
-    ui_dir.mkdir(parents=True)
-    config_path = plugin_dir / "plugin.toml"
-    config_path.write_text("[plugin]\nid='demo'\n", encoding="utf-8")
-    (ui_dir / "panel.tsx").write_text(
-        "export default function Panel() {\n"
-        "  async function load() {\n"
-        "    return import('./shared')\n"
-        "  }\n"
-        "  return <strong>{String(load)}</strong>\n"
-        "}\n",
-        encoding="utf-8",
-    )
-    (ui_dir / "shared.ts").write_text("export const label = 'bad'\n", encoding="utf-8")
-    plugin_ui = normalize_plugin_ui_manifest(
-        {
-            "plugin": {
-                "ui": {
-                    "panel": [{
-                        "id": "main",
-                        "entry": "ui/panel.tsx",
-                        "permissions": ["state:read"],
-                    }],
-                },
-            },
-        },
-        plugin_id="demo",
-    )
-
-    plugins_backup = dict(state.plugins)
-    try:
-        with state.acquire_plugins_write_lock():
-            state.plugins.clear()
-            state.plugins["demo"] = {
-                "id": "demo",
-                "config_path": str(config_path),
-                "plugin_ui": plugin_ui,
-                "entries": [],
-            }
-
-        with pytest.raises(ServerDomainError) as exc_info:
-            asyncio.run(PluginUiQueryService().get_surface_source("demo", kind="panel", surface_id="main"))
-    finally:
-        with state.acquire_plugins_write_lock():
-            state.plugins.clear()
-            state.plugins.update(plugins_backup)
-
-    assert exc_info.value.code == "PLUGIN_UI_DYNAMIC_IMPORT_UNSUPPORTED"
-    assert exc_info.value.status_code == 400
-
-
-def _run_single_surface(tmp_path, panel_source: str, extra_files: dict[str, str]):
-    plugin_dir = tmp_path / "demo_plugin"
-    ui_dir = plugin_dir / "ui"
-    ui_dir.mkdir(parents=True)
+    ui_dir.mkdir(parents=True, exist_ok=True)
     config_path = plugin_dir / "plugin.toml"
     config_path.write_text("[plugin]\nid='demo'\n", encoding="utf-8")
     (ui_dir / "panel.tsx").write_text(panel_source, encoding="utf-8")
@@ -775,11 +689,43 @@ def _run_single_surface(tmp_path, panel_source: str, extra_files: dict[str, str]
                 "plugin_ui": plugin_ui,
                 "entries": [],
             }
-        return asyncio.run(PluginUiQueryService().get_surface_source("demo", kind="panel", surface_id="main"))
+        return asyncio.run(
+            PluginUiQueryService().get_surface_source("demo", kind="panel", surface_id="main", locale=locale)
+        )
     finally:
         with state.acquire_plugins_write_lock():
             state.plugins.clear()
             state.plugins.update(plugins_backup)
+
+
+def test_surface_source_reports_served_source_path_for_default_entry(tmp_path) -> None:
+    payload = _run_single_surface(
+        tmp_path,
+        "export default function Panel() { return <strong>ok</strong> }\n",
+        {},
+    )
+    assert payload["entry"] == "ui/panel.tsx"
+    assert payload["source_path"] == "ui/panel.tsx"
+
+
+def test_surface_source_reports_localized_source_path_and_unsuffixed_sibling_dependency(tmp_path) -> None:
+    # A localized entry that re-uses the default one: `./panel` must stay a
+    # separate module from the served `panel.zh-TW.tsx`, not a cycle.
+    payload = _run_single_surface(
+        tmp_path,
+        "export function Body() { return <strong>default</strong> }\n",
+        {
+            "panel.zh-TW.tsx": (
+                "import { Body } from './panel'\n"
+                "export default function Panel() { return <Body /> }\n"
+            ),
+        },
+        locale="zh-TW",
+    )
+    assert payload["entry"] == "ui/panel.tsx"
+    assert payload["source_path"] == "ui/panel.zh-TW.tsx"
+    assert payload["source_locale"] == "zh-TW"
+    assert [item["path"] for item in payload["dependencies"]] == ["ui/panel.tsx"]
 
 
 def test_surface_source_includes_empty_named_imports_as_side_effect_deps(tmp_path) -> None:
@@ -798,160 +744,281 @@ def test_surface_source_keeps_value_import_named_type(tmp_path) -> None:
     payload = _run_single_surface(
         tmp_path,
         "import { type as kind } from './helper'\n"
-        "export default function Panel() { return <strong>{kind}</strong> }\n",
-        {"helper.ts": "export const type = 'value'\n"},
+        "import type from './default_type_value'\n"
+        "export default function Panel() { return <strong>{kind + type}</strong> }\n",
+        {
+            "helper.ts": "export const type = 'value'\n",
+            "default_type_value.ts": "export default 'default'\n",
+        },
     )
-    assert payload["dependencies"] == [
-        {"path": "ui/helper.ts", "source": "export const type = 'value'\n"},
+    assert [item["path"] for item in payload["dependencies"]] == [
+        "ui/helper.ts",
+        "ui/default_type_value.ts",
     ]
 
 
-def test_surface_source_skips_fully_inline_type_only_imports(tmp_path) -> None:
+def test_surface_source_collects_dependencies_of_deeply_nested_modules(tmp_path) -> None:
+    # The collector does not parse, so nesting depth cannot exhaust the stack.
+    depth = 5000
+    nested = "{a:" * depth + "1" + "}" * depth
     payload = _run_single_surface(
         tmp_path,
-        "import { type Theme } from './types'\n"
-        "export default function Panel() { const t: Theme = 'x'; return <strong>{t}</strong> }\n",
-        {"types.ts": "export type Theme = string\n"},
+        f"const deep = {nested}\n"
+        "import { label } from './label'\n"
+        "export default function Panel() { return <strong>{String(deep) + label}</strong> }\n",
+        {"label.ts": "export const label = 'ok'\n"},
+    )
+    assert [item["path"] for item in payload["dependencies"]] == ["ui/label.ts"]
+
+
+def test_surface_source_collector_stays_linear_on_repeated_comment_openers(tmp_path) -> None:
+    # Many `from /*` inside one block comment used to make the regex rescan the
+    # comment from every `from`; the scanner now skips each comment once.
+    noise = "/*" + " from /* x" * 50_000 + " */\n"
+    payload = _run_single_surface(
+        tmp_path,
+        f"{noise}import {{ label }} from './label'\n"
+        "export default function Panel() { return <strong>{label}</strong> }\n",
+        {"label.ts": "export const label = 'ok'\n"},
+    )
+    assert [item["path"] for item in payload["dependencies"]] == ["ui/label.ts"]
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        pytest.param('const note = "from /*";\n', id="unterminated-comment-opener-in-string"),
+        pytest.param('const glob = "files from /*.json"; /* real comment */\n', id="opener-in-string-closed-later"),
+    ],
+)
+def test_surface_source_keeps_real_imports_after_a_comment_opener_in_a_string(tmp_path, prefix) -> None:
+    # Each keyword is judged on its own: a `from /*` inside a string must not
+    # hide the real imports that follow it.
+    payload = _run_single_surface(
+        tmp_path,
+        f"{prefix}import './label';\n"
+        "export default function Panel() { return <strong>ok</strong> }\n",
+        {"label.ts": "export const label = 'ok'\n"},
+    )
+    assert [item["path"] for item in payload["dependencies"]] == ["ui/label.ts"]
+
+
+def test_surface_source_skips_unreadable_candidate_files(tmp_path) -> None:
+    # A file only mentioned in a comment must not fail the request when it is
+    # not valid UTF-8; if the panel really imported it, the frontend reports it.
+    plugin_dir = tmp_path / "demo_plugin"
+    (plugin_dir / "ui").mkdir(parents=True)
+    (plugin_dir / "ui" / "legacy.ts").write_bytes(b"\xff\xfe\x00broken")
+    payload = _run_single_surface(
+        tmp_path,
+        "// old: import './legacy'\n"
+        "import { label } from './label'\n"
+        "export default function Panel() { return <strong>{label}</strong> }\n",
+        {"label.ts": "export const label = 'ok'\n"},
+    )
+    assert [item["path"] for item in payload["dependencies"]] == ["ui/label.ts"]
+
+
+def test_surface_source_never_collects_files_outside_the_plugin_root(tmp_path) -> None:
+    (tmp_path / "secret.ts").write_text("export const secret = 'outside'\n", encoding="utf-8")
+    payload = _run_single_surface(
+        tmp_path,
+        "import { secret } from '../../secret'\n"
+        "export default function Panel() { return <strong>{secret}</strong> }\n",
+        {},
     )
     assert payload["dependencies"] == []
 
 
-def test_surface_source_rejects_bare_external_imports(tmp_path) -> None:
+def test_surface_source_serves_more_than_the_former_32_file_limit(tmp_path) -> None:
+    # The file-count backstop is loose (512); a plugin with many small modules
+    # is served in full.
+    count = 40
+    imports = "".join(f"import './dep{index}'\n" for index in range(count))
+    payload = _run_single_surface(
+        tmp_path,
+        f"{imports}export default function Panel() {{ return <strong>ok</strong> }}\n",
+        {f"dep{index}.ts": f"export const v{index} = {index}\n" for index in range(count)},
+    )
+    assert len(payload["dependencies"]) == count
+
+
+def test_surface_source_enforces_the_loose_dependency_file_backstop(tmp_path, monkeypatch) -> None:
+    # Empty files cost no bytes, so a file-count backstop bounds the number of reads.
+    monkeypatch.setattr(ui_query_module, "_HOSTED_TSX_DEPENDENCIES_MAX_FILES", 3)
+    imports = "".join(f"import './empty{index}'\n" for index in range(4))
     with pytest.raises(ServerDomainError) as exc_info:
         _run_single_surface(
             tmp_path,
-            "import { debounce } from 'lodash-es'\n"
-            "export default function Panel() { return <strong>{String(debounce)}</strong> }\n",
-            {},
+            f"{imports}export default function Panel() {{ return <strong>ok</strong> }}\n",
+            {f"empty{index}.ts": "" for index in range(4)},
         )
-    assert exc_info.value.code == "PLUGIN_UI_BARE_IMPORT_UNSUPPORTED"
-    assert exc_info.value.status_code == 400
+    assert exc_info.value.code == "PLUGIN_UI_DEPENDENCIES_TOO_MANY"
+    assert exc_info.value.details == {"max_files": 3}
 
 
-def test_surface_source_rejects_unsupported_export_forms(tmp_path) -> None:
-    with pytest.raises(ServerDomainError) as exc_info:
-        _run_single_surface(
-            tmp_path,
-            "export enum Rating { Good = 'good' }\n"
-            "export default function Panel() { return <strong>ok</strong> }\n",
-            {},
-        )
-    assert exc_info.value.code == "PLUGIN_UI_EXPORT_UNSUPPORTED"
-    assert exc_info.value.status_code == 400
-
-
-def test_surface_source_rejects_dynamic_imports_in_template_expressions(tmp_path) -> None:
-    plugin_dir = tmp_path / "demo_plugin"
-    ui_dir = plugin_dir / "ui"
-    ui_dir.mkdir(parents=True)
-    config_path = plugin_dir / "plugin.toml"
-    config_path.write_text("[plugin]\nid='demo'\n", encoding="utf-8")
-    (ui_dir / "panel.tsx").write_text(
-        "export default function Panel() {\n"
-        "  async function load() {\n"
-        "    return `${await import('./shared')}`\n"
-        "  }\n"
-        "  return <strong>{String(load)}</strong>\n"
-        "}\n",
-        encoding="utf-8",
+def test_surface_source_collects_long_dependency_chains_without_recursion(tmp_path, monkeypatch) -> None:
+    # The walk must not recurse per file: a chain longer than Python's default
+    # recursion limit (about 1000 frames) is collected.
+    monkeypatch.setattr(ui_query_module, "_HOSTED_TSX_DEPENDENCIES_MAX_FILES", 2000)
+    count = 1500
+    files = {f"chain{index}.ts": f"import './chain{index + 1}'\n" for index in range(count - 1)}
+    files[f"chain{count - 1}.ts"] = "export const end = true\n"
+    payload = _run_single_surface(
+        tmp_path,
+        "import './chain0'\nexport default function Panel() { return <strong>ok</strong> }\n",
+        files,
     )
-    (ui_dir / "shared.ts").write_text("export const label = 'bad'\n", encoding="utf-8")
-    plugin_ui = normalize_plugin_ui_manifest(
+    assert len(payload["dependencies"]) == count
+
+
+def test_surface_source_over_collects_type_only_and_commented_import_targets(tmp_path) -> None:
+    # Type-only imports and imports mentioned in comments are still sent when the
+    # file exists: an unused extra file is harmless, the frontend links only real
+    # runtime imports. The entry itself is never listed as a dependency.
+    payload = _run_single_surface(
+        tmp_path,
+        "import { type Theme } from './types'\n"
+        "// previously: import { old } from './legacy'\n"
+        "import { self } from './panel'\n"
+        "export const self = 1\n"
+        "export default function Panel() { const t: Theme = 'x'; return <strong>{t}</strong> }\n",
         {
-            "plugin": {
-                "ui": {
-                    "panel": [{
-                        "id": "main",
-                        "entry": "ui/panel.tsx",
-                        "permissions": ["state:read"],
-                    }],
-                },
-            },
+            "types.ts": "export type Theme = string\n",
+            "legacy.ts": "export const old = 1\n",
         },
-        plugin_id="demo",
     )
-
-    plugins_backup = dict(state.plugins)
-    try:
-        with state.acquire_plugins_write_lock():
-            state.plugins.clear()
-            state.plugins["demo"] = {
-                "id": "demo",
-                "config_path": str(config_path),
-                "plugin_ui": plugin_ui,
-                "entries": [],
-            }
-
-        with pytest.raises(ServerDomainError) as exc_info:
-            asyncio.run(PluginUiQueryService().get_surface_source("demo", kind="panel", surface_id="main"))
-    finally:
-        with state.acquire_plugins_write_lock():
-            state.plugins.clear()
-            state.plugins.update(plugins_backup)
-
-    assert exc_info.value.code == "PLUGIN_UI_DYNAMIC_IMPORT_UNSUPPORTED"
-    assert exc_info.value.status_code == 400
+    assert [item["path"] for item in payload["dependencies"]] == ["ui/types.ts", "ui/legacy.ts"]
 
 
-def test_surface_source_allows_property_calls_named_import(tmp_path) -> None:
-    plugin_dir = tmp_path / "demo_plugin"
-    ui_dir = plugin_dir / "ui"
-    ui_dir.mkdir(parents=True)
-    config_path = plugin_dir / "plugin.toml"
-    config_path.write_text("[plugin]\nid='demo'\n", encoding="utf-8")
-    (ui_dir / "panel.tsx").write_text(
-        "export default function Panel() {\n"
-        "  async function load(client) {\n"
-        "    return client.import('./data')\n"
-        "  }\n"
-        "  return <strong>{String(load)}</strong>\n"
-        "}\n",
-        encoding="utf-8",
-    )
-    plugin_ui = normalize_plugin_ui_manifest(
+def test_surface_source_follows_relative_runtime_reexports_and_skips_type_reexports(tmp_path) -> None:
+    payload = _run_single_surface(
+        tmp_path,
+        "import { greeting, starVal } from './barrel'\n"
+        "export default function Panel() { return <strong>{greeting + starVal}</strong> }\n",
         {
-            "plugin": {
-                "ui": {
-                    "panel": [{
-                        "id": "main",
-                        "entry": "ui/panel.tsx",
-                        "permissions": ["state:read"],
-                    }],
-                },
-            },
+            "barrel.ts": (
+                "export type { Ghost } from './missing_type_only'\n"
+                "export { type GhostTwo } from './missing_inline_type_only'\n"
+                "export { greeting } from './greet'\n"
+                "export * from './star'\n"
+            ),
+            "greet.ts": "export const greeting = 'hi'\n",
+            "star.ts": "export let starVal = 'star'\n",
         },
-        plugin_id="demo",
     )
+    assert [item["path"] for item in payload["dependencies"]] == [
+        "ui/greet.ts",
+        "ui/star.ts",
+        "ui/barrel.ts",
+    ]
 
-    plugins_backup = dict(state.plugins)
-    try:
-        with state.acquire_plugins_write_lock():
-            state.plugins.clear()
-            state.plugins["demo"] = {
-                "id": "demo",
-                "config_path": str(config_path),
-                "plugin_ui": plugin_ui,
-                "entries": [],
-            }
 
-        payload = asyncio.run(PluginUiQueryService().get_surface_source("demo", kind="panel", surface_id="main"))
-    finally:
-        with state.acquire_plugins_write_lock():
-            state.plugins.clear()
-            state.plugins.update(plugins_backup)
+def test_surface_source_does_not_swallow_imports_after_generics_comparisons_self_closing_jsx_or_keyword_regex(
+    tmp_path,
+) -> None:
+    payload = _run_single_surface(
+        tmp_path,
+        "type Box<T> = { value: T }\n"
+        "const id = <T,>(x: T): T => x\n"
+        "const cmp = 1<2 && 4>3\n"
+        "function Empty() { return <div /> }\n"
+        "function hasBrace(s: string) { return /* note */ /[{]/.test(s) }\n"
+        "const propAccess = ({ export: 1, import: 2 }).export\n"
+        "let afterExportAccess = propAccess\n"
+        "/* leading block comment */ import { after } from './after'\n"
+        "export default function Panel() {\n"
+        "  const [name] = useState<string>('ok')\n"
+        "  void [id, cmp, Empty, hasBrace, afterExportAccess]\n"
+        "  return <strong>{name + after}</strong>\n"
+        "}\n"
+        "export { tail } from './tail'\n",
+        {
+            "after.ts": "const ok = 1<2 && 3>1\nexport const after = String(ok)\n",
+            "tail.tsx": "function Chip() { return <span /> }\nexport const tail = String(Boolean(Chip))\n",
+        },
+    )
+    assert [item["path"] for item in payload["dependencies"]] == [
+        "ui/after.ts",
+        "ui/tail.tsx",
+    ]
 
+
+@pytest.mark.parametrize(
+    ("case_id", "prefix_tsx"),
+    [
+        ("type_alias_generic_fn", "type Fn = <T>(x: T) => T\n"),
+        (
+            "multiline_union_type_alias",
+            "export type Multi =\n  | (<T>(x: T) => T)\n  | { <U>(y: U): U }\n",
+        ),
+        ("interface_call_signature", "interface Call { <T>(x: T): T; prop?: <U>(y: U) => U }\n"),
+        ("var_type_annotation_generic_fn", "const fn: <T>(x: T) => T = (x) => x\n"),
+        ("construct_signature", "type Ctor = new <T>(x: T) => T\n"),
+        (
+            "param_and_return_type_generic_fn",
+            "function higher(cb: <T>(x: T) => T): { <U>(y: U): U } {\n"
+            "  type Local = <V>(z: V) => V\n"
+            "  const cast = cb as { <W>(w: W): W }\n"
+            "  return cast as unknown as Local as any\n"
+            "}\n",
+        ),
+        (
+            "class_field_and_arrow_return_jsx",
+            "class Holder { fn: <T>(x: T) => T = (x) => x }\n"
+            "const ArrowA = (): any => <p>Don't</p>\n"
+            "const ArrowB = (): (() => any) => () => <p>Don't (2</p>\n"
+            "const Ternary = (ok: boolean) => (ok ? <span /> : <code>(x) => don't</code>)\n"
+            "void [Holder, ArrowA, ArrowB, Ternary]\n",
+        ),
+    ],
+)
+def test_surface_source_does_not_swallow_imports_after_tsx_type_context_generic_signatures(
+    tmp_path,
+    case_id: str,
+    prefix_tsx: str,
+) -> None:
+    payload = _run_single_surface(
+        tmp_path / case_id,
+        f"{prefix_tsx}"
+        "import { after } from './after'\n"
+        "export default function Panel() { return <strong>{after}</strong> }\n",
+        {"after.ts": "export const after = 'ok'\n"},
+    )
+    assert [item["path"] for item in payload["dependencies"]] == ["ui/after.ts"]
+
+
+def test_surface_source_ignores_member_calls_and_non_relative_specifiers_without_policing_ts_syntax(
+    tmp_path,
+) -> None:
+    payload = _run_single_surface(
+        tmp_path,
+        "import { Page } from '@neko/plugin-ui'\n"
+        "import { external } from 'some-bare-pkg'\n"
+        "export enum LocalMode { Fast = 'fast' }\n"
+        "export let mutableCount = 0\n"
+        "const fakeImportMember = client.\n"
+        "  import\n"
+        "'./missing_not_an_import'\n"
+        "export default function Panel() {\n"
+        "  async function load(c: any) { return c.import('./not_a_dep') }\n"
+        "  void [Page, external, LocalMode, mutableCount, fakeImportMember, load]\n"
+        "  return <strong>ok</strong>\n"
+        "}\n",
+        {},
+    )
     assert payload["dependencies"] == []
 
 
 @pytest.mark.parametrize(
-    ("sources", "expected_cycle"),
+    ("sources", "expected_paths"),
     [
         (
             {
                 "panel.tsx": "import { value } from './a'\nexport default function Panel() { return value }\n",
                 "a.ts": "import Panel from './panel'\nexport const value = String(Panel)\n",
             },
-            ["ui/panel.tsx", "ui/a.ts", "ui/panel.tsx"],
+            ["ui/a.ts"],
         ),
         (
             {
@@ -959,11 +1026,14 @@ def test_surface_source_allows_property_calls_named_import(tmp_path) -> None:
                 "a.ts": "import { value as next } from './b'\nexport const value = next\n",
                 "b.ts": "import { value } from './a'\nexport const value = String(value)\n",
             },
-            ["ui/a.ts", "ui/b.ts", "ui/a.ts"],
+            ["ui/b.ts", "ui/a.ts"],
         ),
     ],
 )
-def test_surface_source_rejects_circular_relative_dependencies(tmp_path, sources, expected_cycle) -> None:
+def test_surface_source_collects_circular_dependencies_once_without_rejecting(tmp_path, sources, expected_paths) -> None:
+    # Cycles are no longer a backend error: the walk stops at files it already
+    # collected, and the frontend linker reports the real cycle with the
+    # location of the import that closes it.
     plugin_dir = tmp_path / "demo_plugin"
     ui_dir = plugin_dir / "ui"
     ui_dir.mkdir(parents=True)
@@ -997,16 +1067,13 @@ def test_surface_source_rejects_circular_relative_dependencies(tmp_path, sources
                 "entries": [],
             }
 
-        with pytest.raises(ServerDomainError) as exc_info:
-            asyncio.run(PluginUiQueryService().get_surface_source("demo", kind="panel", surface_id="main"))
+        payload = asyncio.run(PluginUiQueryService().get_surface_source("demo", kind="panel", surface_id="main"))
     finally:
         with state.acquire_plugins_write_lock():
             state.plugins.clear()
             state.plugins.update(plugins_backup)
 
-    assert exc_info.value.code == "PLUGIN_UI_DEPENDENCY_CYCLE"
-    assert exc_info.value.status_code == 400
-    assert exc_info.value.details == {"cycle": expected_cycle}
+    assert [item["path"] for item in payload["dependencies"]] == expected_paths
 
 
 def test_call_surface_action_preserves_plugin_entry_error(monkeypatch, tmp_path) -> None:

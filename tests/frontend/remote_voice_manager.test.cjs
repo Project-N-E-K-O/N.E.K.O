@@ -1104,3 +1104,52 @@ test('remote voice rows preserve full ID with middle-ellipsis tail, atomic date/
 
     h.window.RemoteVoiceManager.close();
 });
+
+test('Go to API Settings button deep-links Key Book to the active remote manager provider', async () => {
+    const providerMap = {
+        cosyvoice: 'qwen',
+        cosyvoice_intl: 'qwen_intl',
+        elevenlabs: 'elevenlabs',
+        minimax: 'minimax',
+        minimax_intl: 'minimax_intl',
+        doubao_tts: 'doubao_tts',
+        glm_tts: 'glm',
+        mimo: 'mimo',
+        vllm_omni: '',
+    };
+    for (const [provider, expectedKey] of Object.entries(providerMap)) {
+        const h = harness();
+        const openedCalls = [];
+        h.window.resolveVoiceCloneKeyBookProviderKey = p => providerMap[p] ?? '';
+        h.window.openApiSettings = options => openedCalls.push({ ...options });
+        h.provider.value = provider;
+        h.window.RemoteVoiceManager.openImport();
+        h.resolve(0, { ...h.ctx, provider, configured: false, capabilities: { ...h.ctx.capabilities, list: false } });
+        await tick();
+
+        const settingsBtn = h.button('apiSettings');
+        assert.ok(settingsBtn, `missing apiSettings button for ${provider}`);
+        settingsBtn.dispatch('click');
+
+        assert.equal(openedCalls.length, 1);
+        if (expectedKey) {
+            assert.deepEqual(openedCalls[0], { focusKeyBook: true, providerKey: expectedKey });
+        } else {
+            assert.deepEqual(openedCalls[0], { focusKeyBook: true });
+        }
+        h.window.RemoteVoiceManager.close();
+    }
+
+    // When MiMo Token Plan is active, resolveVoiceCloneKeyBookProviderKey maps 'mimo' -> 'mimo_token_plan'.
+    const hTp = harness();
+    const tpCalls = [];
+    hTp.window.resolveVoiceCloneKeyBookProviderKey = p => (p === 'mimo' ? 'mimo_token_plan' : p);
+    hTp.window.openApiSettings = options => tpCalls.push({ ...options });
+    hTp.provider.value = 'mimo';
+    hTp.window.RemoteVoiceManager.openImport();
+    hTp.resolve(0, { ...hTp.ctx, provider: 'mimo', configured: false, capabilities: { ...hTp.ctx.capabilities, list: false } });
+    await tick();
+    hTp.button('apiSettings').dispatch('click');
+    assert.deepEqual(tpCalls, [{ focusKeyBook: true, providerKey: 'mimo_token_plan' }]);
+    hTp.window.RemoteVoiceManager.close();
+});

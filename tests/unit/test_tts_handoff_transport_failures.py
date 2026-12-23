@@ -241,7 +241,8 @@ async def test_stopping_handler_waits_for_the_frame_write_deadline(monkeypatch):
         await asyncio.sleep(1.1)
         assert not stopping.done(), "handler stop ignored the active frame deadline"
         release.set()
-        await asyncio.wait_for(stopping, 1)
+        # Generous budget for a busy runner: stop's own bound is 2 + 1 + 2 seconds.
+        await asyncio.wait_for(stopping, 5)
         assert handler.done()
     finally:
         release.set()

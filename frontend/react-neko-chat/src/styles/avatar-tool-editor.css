@@ -1,0 +1,1572 @@
+/* ---------- 右侧道具编辑面板 ---------- */
+
+.avatar-tool-workspace-settings {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.avatar-tool-workspace-settings-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  padding: var(--nk-s-3) var(--nk-s-4) var(--nk-s-3);
+}
+
+.avatar-tool-workspace-settings-body > [data-avatar-tool-editor-special] {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.avatar-tool-workspace-settings-body .avatar-tool-create-page {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+  gap: var(--nk-s-3);
+  padding: 0;
+}
+
+.avatar-tool-workspace-settings-body .avatar-tool-create-fields {
+  gap: var(--nk-s-3);
+  padding: 2px 6px var(--nk-s-4) 2px;
+}
+
+.avatar-tool-workspace-settings-body .avatar-tool-create-field {
+  gap: 6px;
+  font-size: var(--nk-fs-sm);
+}
+
+.avatar-tool-workspace-settings-body .avatar-tool-create-field input:not([type='file']):not([type='range']):not([type='checkbox']),
+.avatar-tool-workspace-settings-body .avatar-tool-create-file-control {
+  min-height: 38px;
+}
+
+.avatar-tool-workspace-settings-body .avatar-tool-create-actions {
+  padding: var(--nk-s-3) 10px 4px 2px;
+  border-top: 1px solid var(--nk-line);
+  background: transparent;
+}
+
+/* 独立编辑页已有 .nk-page-header，不再叠加 workspace 标题和外框 */
+body.avatar-tool-editor-page .avatar-tool-editor-workspace {
+  inset: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+body.avatar-tool-editor-page .avatar-tool-workspace-main {
+  gap: var(--nk-s-3);
+  padding: var(--nk-s-3);
+}
+
+body.avatar-tool-editor-page .avatar-tool-workspace-stage,
+body.avatar-tool-editor-page .avatar-tool-workspace-settings {
+  border-radius: var(--nk-r-card);
+}
+
+@media (max-width: 900px) {
+  .avatar-tool-editor-workspace {
+    inset: 0;
+    border-radius: 0;
+  }
+
+  .avatar-tool-workspace-header {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .avatar-tool-workspace-local-badge {
+    display: none;
+  }
+
+  .avatar-tool-workspace-main {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(380px, 46vh) minmax(460px, auto);
+    overflow-y: auto;
+  }
+
+  .avatar-tool-workspace-settings {
+    min-height: 460px;
+  }
+}
+
+@media (max-width: 560px) {
+  .avatar-tool-workspace-header {
+    min-height: 56px;
+    gap: var(--nk-s-2);
+    padding: var(--nk-s-2) var(--nk-s-3);
+  }
+
+  .avatar-tool-workspace-back {
+    padding-inline: var(--nk-s-2);
+  }
+
+  .avatar-tool-workspace-heading > span {
+    display: none;
+  }
+
+  .avatar-tool-workspace-main {
+    gap: var(--nk-s-2);
+    padding: var(--nk-s-2);
+  }
+}
+
+/* ---------- 表单页与分段标签 ---------- */
+
+.avatar-tool-create-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  box-sizing: border-box;
+  gap: var(--nk-s-2);
+  padding: 3px;
+}
+
+/* 带上 .nk-seg：首页里样式库排在这份样式后面，权重一样就会被它盖掉 */
+.avatar-tool-create-pane-tabs.nk-seg {
+  flex: 0 0 auto;
+  display: grid;
+  /* 平时两列等宽，哪边的字比半排长，那一列就跟着字变宽 */
+  grid-template-columns: minmax(min-content, 1fr) minmax(min-content, 1fr);
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.avatar-tool-create-pane-tabs > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 0;
+  cursor: pointer;
+}
+
+/* 页签的字只占一行，最宽 11 个半字：两边一起顶到这么宽也不伸出胶囊。再长出省略号，指针移上来滚动着看全。
+   字的盒子和字一样高，只横着裁 */
+.avatar-tool-create-pane-tab-label {
+  min-width: 0;
+  max-width: 11.5em;
+  overflow-x: clip;
+  overflow-y: visible;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.avatar-tool-create-pane-tabs > button > .avatar-tool-create-pane-tab-count {
+  display: grid;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  place-items: center;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink);
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  text-indent: 0;
+}
+
+.avatar-tool-create-pane-tabs > button[aria-selected="true"] > .avatar-tool-create-pane-tab-count {
+  background: color-mix(in srgb, var(--nk-on-lit) 22%, transparent);
+  color: var(--nk-on-lit);
+}
+
+.avatar-tool-create-fields {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  box-sizing: border-box;
+  flex-direction: column;
+  gap: var(--nk-s-2);
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding-right: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--nk-line-strong) transparent;
+}
+
+.avatar-tool-create-pane-panel {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: inherit;
+}
+
+.avatar-tool-create-page:not(.has-special) .avatar-tool-create-fields {
+  padding-bottom: 11px;
+}
+
+.avatar-tool-manager-create-body {
+  overflow-y: hidden;
+}
+
+.avatar-tool-workspace-content-note,
+.avatar-tool-create-error {
+  margin: 0;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.avatar-tool-workspace-content-note {
+  color: var(--nk-ink-2);
+}
+
+.avatar-tool-create-error {
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border-left: 3px solid var(--nk-danger);
+  border-radius: var(--nk-r-row);
+  background: var(--nk-surface-2);
+  color: var(--nk-danger);
+  font-weight: 500;
+}
+
+.avatar-tool-create-validation-notice {
+  margin: 0;
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border: 1px solid color-mix(in srgb, var(--nk-ok) 36%, transparent);
+  border-radius: var(--nk-r-row);
+  background: var(--nk-ok-soft);
+  color: var(--nk-ok);
+  font: 500 var(--nk-fs-xs)/1.45 var(--nk-font);
+}
+
+/* ---------- 互动检查器 ---------- */
+
+.avatar-tool-interaction-inspector {
+  display: grid;
+  align-content: start;
+  gap: var(--nk-s-3);
+  min-width: 0;
+}
+
+.avatar-tool-interaction-inspector-card {
+  display: grid;
+  gap: var(--nk-s-3);
+  min-width: 0;
+  padding: var(--nk-s-3);
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-2);
+}
+
+.avatar-tool-interaction-inspector-card > p,
+.avatar-tool-interaction-fields > p {
+  margin: 0;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.avatar-tool-interaction-inspector-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--nk-s-2);
+  min-width: 0;
+}
+
+/* 名字是输入框，不能折行：和两个按钮排不下时，按钮整组掉到下一行 */
+.avatar-tool-interaction-inspector-heading:has(> .avatar-tool-interaction-inspector-actions) {
+  flex-wrap: wrap;
+}
+
+/* 连线那张卡只有一颗「删除连接」：一直在右上角，标题再长也不挤走它 */
+.avatar-tool-interaction-inspector-heading > .avatar-tool-interaction-danger-action {
+  flex: none;
+}
+
+.avatar-tool-interaction-inspector-heading > div:first-child {
+  display: grid;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 2px;
+}
+
+/* 报错只占名字那一栏的宽，自己折行，不参与决定按钮要不要掉下去 */
+.avatar-tool-interaction-inspector-heading > div:first-child > .avatar-tool-interaction-field-error {
+  width: 0;
+  min-width: 100%;
+}
+
+.avatar-tool-interaction-inspector-heading > div:first-child > span {
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+/* 连线标题「从哪 → 到哪」：一行放不下就折成两行，只在箭头前断。每一段各占一行，自己还放不下时出省略号，
+   指针移到那一段上滚动着看全 */
+.avatar-tool-interaction-inspector-heading > div:first-child > strong {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: .3em;
+  min-width: 0;
+  color: var(--nk-ink);
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+}
+
+.avatar-tool-interaction-inspector-heading > div:first-child > strong > span {
+  overflow: hidden;
+  min-width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.avatar-tool-interaction-name-input,
+.avatar-tool-image-detail-identity input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  background: transparent;
+  color: var(--nk-ink);
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+}
+
+.avatar-tool-editable-name {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  cursor: text;
+}
+
+.avatar-tool-editable-name > input {
+  width: auto;
+  min-width: 6ch;
+  max-width: calc(100% - 22px);
+  flex: 0 1 auto;
+  field-sizing: content;
+}
+
+/* 名字后面那支笔：登记表 edit，平时淡、悬停或在改时跟主色 */
+.avatar-tool-editable-name-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  color: var(--nk-ink-3);
+  pointer-events: none;
+  transition: color var(--nk-t-base) var(--nk-ease);
+}
+
+.avatar-tool-editable-name:hover .avatar-tool-editable-name-icon,
+.avatar-tool-editable-name:focus-within .avatar-tool-editable-name-icon {
+  color: var(--nk-primary-ink);
+}
+
+.avatar-tool-interaction-name-input::placeholder,
+.avatar-tool-image-detail-identity input::placeholder {
+  color: var(--nk-ink-3);
+  opacity: 1;
+}
+
+.avatar-tool-interaction-name-input:focus-visible,
+.avatar-tool-image-detail-identity input:focus-visible {
+  box-shadow: inset 0 -1.5px 0 var(--nk-primary);
+}
+
+.avatar-tool-interaction-name-input:disabled,
+.avatar-tool-image-detail-identity input:disabled {
+  opacity: 0.55;
+}
+
+.avatar-tool-interaction-inspector-actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  margin-left: auto;
+  gap: var(--nk-s-1);
+}
+
+.avatar-tool-interaction-inspector-actions button,
+.avatar-tool-interaction-danger-action {
+  height: 28px;
+  padding: 0 var(--nk-s-2);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: calc(var(--nk-ls, 1) * 0.06em);
+  text-indent: 0;
+}
+
+.avatar-tool-interaction-fields {
+  display: grid;
+  gap: var(--nk-s-2);
+}
+
+.avatar-tool-interaction-field {
+  display: grid;
+  gap: 5px;
+  color: var(--nk-ink);
+  font: 500 var(--nk-fs-sm)/1.4 var(--nk-font);
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+.avatar-tool-interaction-field select,
+.avatar-tool-interaction-field input {
+  width: 100%;
+  min-height: 36px;
+  box-sizing: border-box;
+  border: var(--nk-stroke) solid var(--nk-edge);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.4 var(--nk-font);
+  transition: border-color var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease);
+}
+
+.avatar-tool-select-wrap {
+  position: relative;
+  display: block;
+  min-width: 0;
+  width: 100%;
+}
+
+.avatar-tool-select-wrap::after {
+  /* 原生下拉框的箭头只能画在伪元素上：蒙版是样式库的 --nk-caret-mask，和登记表 chev-down 同形 */
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 12px;
+  width: 12px;
+  height: 12px;
+  transform: translateY(-50%);
+  pointer-events: none;
+  background: var(--nk-ink-2);
+  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
+  mask: var(--nk-caret-mask) center / contain no-repeat;
+  transition: background-color var(--nk-t-fast) var(--nk-ease);
+}
+
+.avatar-tool-select-wrap:hover::after,
+.avatar-tool-select-wrap:focus-within::after {
+  background: var(--nk-primary-ink);
+}
+
+.avatar-tool-interaction-field select {
+  appearance: none;
+  -webkit-appearance: none;
+  min-width: 0;
+  padding: 0 34px 0 var(--nk-s-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.avatar-tool-interaction-field input {
+  padding: 0 var(--nk-s-3);
+  font: var(--nk-type-value);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+
+.avatar-tool-interaction-image-choice {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--nk-s-2);
+}
+
+.avatar-tool-interaction-image-preview {
+  display: grid;
+  width: 52px;
+  height: 52px;
+  place-items: center;
+  overflow: hidden;
+  box-sizing: border-box;
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-row);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink-3);
+}
+
+.avatar-tool-interaction-image-preview.has-image {
+  background-color: var(--nk-surface-2);
+  background-image:
+    linear-gradient(45deg, color-mix(in srgb, var(--nk-line) 24%, transparent) 25%, transparent 25%),
+    linear-gradient(-45deg, color-mix(in srgb, var(--nk-line) 24%, transparent) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, color-mix(in srgb, var(--nk-line) 24%, transparent) 75%),
+    linear-gradient(-45deg, transparent 75%, color-mix(in srgb, var(--nk-line) 24%, transparent) 75%);
+  background-position: 0 0, 0 6px, 6px -6px, -6px 0;
+  background-size: 12px 12px;
+}
+
+.avatar-tool-interaction-image-preview img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.avatar-tool-interaction-image-placeholder {
+  display: block;
+  width: 22px;
+  height: 22px;
+}
+
+.avatar-tool-interaction-field select:hover:not(:disabled),
+.avatar-tool-interaction-field input:hover:not(:disabled),
+.avatar-tool-interaction-field select:focus-visible,
+.avatar-tool-interaction-field input:focus-visible {
+  border-color: var(--nk-primary);
+  box-shadow: 0 0 0 4px var(--nk-primary-soft);
+  outline: none;
+}
+
+.avatar-tool-interaction-field select[aria-invalid='true'],
+.avatar-tool-interaction-field input[aria-invalid='true'] {
+  border-color: var(--nk-danger);
+  box-shadow: 0 0 0 4px var(--nk-danger-soft);
+}
+
+.avatar-tool-interaction-number-input {
+  position: relative;
+}
+
+.avatar-tool-interaction-number-input input {
+  padding-right: 42px;
+}
+
+.avatar-tool-interaction-number-input > span {
+  position: absolute;
+  right: var(--nk-s-3);
+  top: 50%;
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: 0;
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+
+.avatar-tool-interaction-field-error {
+  color: var(--nk-danger);
+  font: 500 var(--nk-fs-xs)/1.4 var(--nk-font);
+}
+
+.avatar-tool-interaction-error-summary {
+  display: grid;
+  gap: var(--nk-s-1);
+  padding: var(--nk-s-3);
+  border: 1px solid color-mix(in srgb, var(--nk-danger) 36%, transparent);
+  border-left: 3px solid var(--nk-danger);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+}
+
+.avatar-tool-interaction-error-summary > strong {
+  color: var(--nk-danger);
+  font: 500 var(--nk-fs-xs)/1.4 var(--nk-font);
+}
+
+.avatar-tool-interaction-error-summary ul {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.avatar-tool-interaction-error-summary button {
+  width: 100%;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--nk-ink-2);
+  cursor: pointer;
+  font: var(--nk-type-note);
+  text-align: left;
+  transition: color var(--nk-t-fast) var(--nk-ease);
+}
+
+.avatar-tool-interaction-error-summary button:hover {
+  color: var(--nk-danger);
+  text-decoration: underline;
+}
+
+.avatar-tool-interaction-inspector-empty {
+  display: grid;
+  min-height: 220px;
+  place-items: center;
+  align-content: center;
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-6);
+  color: var(--nk-ink-2);
+  text-align: center;
+}
+
+.avatar-tool-interaction-inspector-empty > span {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink);
+}
+
+.avatar-tool-interaction-inspector-empty-icon {
+  display: block;
+  width: 24px;
+  height: 24px;
+}
+
+.avatar-tool-interaction-inspector-empty strong {
+  color: var(--nk-ink);
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+}
+
+.avatar-tool-interaction-inspector-empty p {
+  max-width: 250px;
+  margin: 0;
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+/* ---------- 通用表单项与文件选择 ---------- */
+
+.avatar-tool-create-field {
+  display: grid;
+  gap: 5px;
+  color: var(--nk-ink);
+  font: 500 var(--nk-fs-sm)/1.4 var(--nk-font);
+  font-size: 13px;
+  letter-spacing: var(--nk-type-hint-track);
+}
+
+.avatar-tool-create-field input:not([type='file']):not([type='range']):not([type='checkbox']),
+.avatar-tool-create-field textarea {
+  box-sizing: border-box;
+  width: 100%;
+  border: var(--nk-stroke) solid var(--nk-edge);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.5 var(--nk-font);
+  letter-spacing: var(--nk-type-hint-track);
+  transition: border-color var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease);
+}
+
+.avatar-tool-create-field input:not([type='file']):not([type='range']):not([type='checkbox'])::placeholder,
+.avatar-tool-create-field textarea::placeholder {
+  color: var(--nk-ink-3);
+  opacity: 1;
+}
+
+.avatar-tool-create-field input:not([type='file']):not([type='range']):not([type='checkbox']):hover:not(:disabled),
+.avatar-tool-create-field textarea:hover:not(:disabled),
+.avatar-tool-create-field input:not([type='file']):not([type='range']):not([type='checkbox']):focus-visible,
+.avatar-tool-create-field textarea:focus-visible {
+  border-color: var(--nk-primary);
+  box-shadow: 0 0 0 4px var(--nk-primary-soft);
+  outline: none;
+}
+
+.avatar-tool-create-field input[aria-invalid='true'],
+.avatar-tool-create-field textarea[aria-invalid='true'],
+.avatar-tool-create-file-control[aria-invalid='true'] {
+  border-color: var(--nk-danger);
+  box-shadow: 0 0 0 4px var(--nk-danger-soft);
+}
+
+.avatar-tool-create-field input:not([type='file']):not([type='range']):not([type='checkbox']) {
+  min-height: 36px;
+  padding: 7px var(--nk-s-3);
+}
+
+.avatar-tool-create-file-control {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  min-height: 36px;
+  overflow: hidden;
+  border: var(--nk-stroke) solid var(--nk-edge);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-solid);
+  cursor: pointer;
+  transition: border-color var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease);
+}
+
+.avatar-tool-create-file-input {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.avatar-tool-create-file-button {
+  align-self: stretch;
+  display: grid;
+  place-items: center;
+  padding: 0 var(--nk-s-3);
+  border-right: 1px solid var(--nk-line);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink);
+  font: 500 var(--nk-fs-xs)/1 var(--nk-font);
+  letter-spacing: calc(var(--nk-ls, 1) * 0.06em);
+  white-space: nowrap;
+  transition: background-color var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) var(--nk-ease);
+}
+
+.avatar-tool-create-file-control:hover:not(.is-disabled) .avatar-tool-create-file-button {
+  background: var(--nk-tonal-hover-bg);
+  color: var(--nk-tonal-hover-ink, var(--nk-primary-ink));
+}
+
+.avatar-tool-create-file-name {
+  overflow: hidden;
+  padding: 0 var(--nk-s-3);
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.avatar-tool-create-file-name.has-file {
+  color: var(--nk-ink);
+}
+
+.avatar-tool-create-file-control:hover:not(.is-disabled) {
+  border-color: var(--nk-primary);
+  box-shadow: 0 0 0 4px var(--nk-primary-soft);
+}
+
+.avatar-tool-create-file-input:focus-visible ~ .avatar-tool-create-file-button {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: -2px;
+}
+
+.avatar-tool-create-file-control.is-disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.avatar-tool-create-file-control.is-disabled .avatar-tool-create-file-input {
+  cursor: default;
+}
+
+.avatar-tool-create-file-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--nk-s-2);
+}
+
+.avatar-tool-create-remove-file {
+  height: 36px;
+  padding: 0 var(--nk-s-3);
+  font-size: var(--nk-fs-xs);
+  letter-spacing: calc(var(--nk-ls, 1) * 0.06em);
+  text-indent: 0;
+}
+
+.avatar-tool-create-field textarea {
+  height: 100%;
+  min-height: 0;
+  max-height: none;
+  padding: var(--nk-s-2) var(--nk-s-3);
+  resize: none;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--nk-line-strong) transparent;
+}
+
+.avatar-tool-create-field small {
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  font-size: 12px;
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.avatar-tool-create-field-error {
+  display: block;
+  margin: 0;
+  color: var(--nk-danger);
+  font: 500 var(--nk-fs-xs)/1.4 var(--nk-font);
+}
+
+/* ---------- 道具图片库 ---------- */
+
+.avatar-tool-image-library {
+  display: grid;
+  gap: var(--nk-s-3);
+  min-width: 0;
+  padding: var(--nk-s-3);
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-ctl);
+  background: color-mix(in srgb, var(--nk-surface-sunken) 44%, transparent);
+}
+
+.avatar-tool-image-library-heading,
+.avatar-tool-image-detail-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-3);
+  min-width: 0;
+}
+
+.avatar-tool-image-library-heading > div {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.avatar-tool-image-library-heading strong,
+.avatar-tool-image-detail-identity strong {
+  color: var(--nk-ink);
+  font: var(--nk-type-row);
+  font-size: 15px;
+  letter-spacing: var(--nk-type-row-track);
+}
+
+.avatar-tool-image-library-heading small {
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.avatar-tool-image-library-heading > span {
+  flex: 0 0 auto;
+  color: var(--nk-ink-2);
+  font: var(--nk-type-value);
+  font-variant-numeric: tabular-nums;
+}
+
+.avatar-tool-image-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+  gap: var(--nk-s-2);
+  min-width: 0;
+}
+
+.avatar-tool-image-card,
+.avatar-tool-image-add-card {
+  position: relative;
+  min-width: 0;
+  min-height: 142px;
+  box-sizing: border-box;
+  border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-solid);
+}
+
+.avatar-tool-image-card {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  padding: var(--nk-s-2);
+  transition: border-color var(--nk-t-base) var(--nk-ease), box-shadow var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-base) var(--nk-ease);
+}
+
+.avatar-tool-image-card.is-selected {
+  border-color: var(--nk-primary);
+  background: var(--nk-surface-solid);
+  box-shadow: 0 0 0 3px var(--nk-primary-soft), var(--nk-lit-glow);
+}
+
+.avatar-tool-image-card-select {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.avatar-tool-image-card-select:focus-visible,
+.avatar-tool-image-add-card:has(input:focus-visible),
+.avatar-tool-image-detail-remove:focus-visible,
+.avatar-tool-image-detail-initial-control input:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+}
+
+.avatar-tool-image-card-preview {
+  position: relative;
+  display: grid;
+  width: 100%;
+  height: 92px;
+  place-items: center;
+  overflow: hidden;
+  border-radius: var(--nk-r-row);
+  background-color: var(--nk-surface-2);
+  background-image:
+    linear-gradient(45deg, color-mix(in srgb, var(--nk-line) 24%, transparent) 25%, transparent 25%),
+    linear-gradient(-45deg, color-mix(in srgb, var(--nk-line) 24%, transparent) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, color-mix(in srgb, var(--nk-line) 24%, transparent) 75%),
+    linear-gradient(-45deg, transparent 75%, color-mix(in srgb, var(--nk-line) 24%, transparent) 75%);
+  background-position: 0 0, 0 5px, 5px -5px, -5px 0;
+  background-size: 10px 10px;
+  color: var(--nk-ink-3);
+  font-size: var(--nk-fs-xl);
+}
+
+.avatar-tool-image-card-placeholder {
+  display: block;
+  width: 24px;
+  height: 24px;
+}
+
+.avatar-tool-image-card-preview img {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+/* 初始图片单选标记：点亮圆 + 四芒星（规范 4.2：星是唯一的那一个） */
+.avatar-tool-image-card-initial-badge {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  z-index: 1;
+  display: grid;
+  width: 20px;
+  height: 20px;
+  box-sizing: border-box;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: var(--nk-lit);
+  box-shadow: var(--nk-lit-shadow), var(--nk-lit-glow);
+}
+
+.avatar-tool-image-card-initial-badge::before {
+  content: "";
+  width: 11px;
+  height: 11px;
+  background: var(--nk-on-lit);
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+  mask: var(--nk-star-mask) center / contain no-repeat;
+}
+
+.avatar-tool-image-card-copy {
+  display: grid;
+  min-width: 0;
+  align-content: center;
+  gap: 2px;
+}
+
+.avatar-tool-image-card-copy strong,
+.avatar-tool-image-card-copy > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.avatar-tool-image-card-copy strong {
+  color: var(--nk-ink);
+  font: 500 var(--nk-fs-sm)/1.3 var(--nk-font);
+  font-size: 13px;
+}
+
+.avatar-tool-image-card-copy > span {
+  color: var(--nk-ink-2);
+  font: var(--nk-type-note);
+  font-size: 12px;
+}
+
+.avatar-tool-image-card-copy > span.is-empty {
+  color: var(--nk-ink-3);
+  font-style: italic;
+}
+
+.avatar-tool-image-detail-initial-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--nk-ink-2);
+  cursor: pointer;
+  font: 500 var(--nk-fs-xs)/1.25 var(--nk-font);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.avatar-tool-image-detail-initial-control input[type="radio"] {
+  position: relative;
+  flex: none;
+  appearance: none;
+  -webkit-appearance: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  border: 1.5px solid var(--nk-line-strong);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-solid);
+  cursor: pointer;
+  transition: border-color var(--nk-t-base) var(--nk-ease),
+    background var(--nk-t-base) var(--nk-ease),
+    box-shadow var(--nk-t-base) var(--nk-ease),
+    transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.avatar-tool-image-detail-initial-control input[type="radio"]::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  background: var(--nk-on-lit);
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+  mask: var(--nk-star-mask) center / contain no-repeat;
+  opacity: 0;
+  transform: scale(0.5);
+  transition: opacity var(--nk-t-fast) var(--nk-ease), transform var(--nk-t-base) var(--nk-ease);
+}
+
+.avatar-tool-image-detail-initial-control:hover input[type="radio"]:not(:disabled):not(:checked) {
+  border-color: var(--nk-primary);
+}
+
+.avatar-tool-image-detail-initial-control input[type="radio"]:checked {
+  border-color: transparent;
+  background: var(--nk-lit);
+  box-shadow: var(--nk-lit-glow);
+}
+
+.avatar-tool-image-detail-initial-control input[type="radio"]:checked::after {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.avatar-tool-image-detail-initial-control input[type="radio"]:focus-visible {
+  box-shadow: 0 0 0 3px var(--nk-primary-soft);
+}
+
+.avatar-tool-image-detail-initial-control input[type="radio"]:checked:focus-visible {
+  box-shadow: var(--nk-lit-glow), 0 0 0 3px var(--nk-primary-soft);
+}
+
+.avatar-tool-image-detail-initial-control:has(input:disabled) {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.avatar-tool-image-detail-remove {
+  flex: 0 0 auto;
+  height: 26px;
+  min-height: 24px;
+  padding: 0 var(--nk-s-2);
+  font-size: 12px;
+  letter-spacing: calc(var(--nk-ls, 1) * 0.04em);
+  text-indent: 0;
+  white-space: nowrap;
+}
+
+.avatar-tool-image-detail-replace.avatar-tool-create-file-control {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  min-height: 36px;
+  font-size: 13px;
+}
+
+.avatar-tool-image-detail-dimensions {
+  padding-right: var(--nk-s-2);
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+.avatar-tool-image-add-card input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.avatar-tool-image-add-card {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 5px;
+  padding: var(--nk-s-3);
+  border-style: dashed;
+  border-color: var(--nk-line-strong);
+  background: var(--nk-card);
+  color: var(--nk-primary-ink);
+  cursor: pointer;
+  text-align: center;
+  transition: border-color var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-base) var(--nk-ease);
+}
+
+.avatar-tool-image-add-card:hover:not(.is-disabled) {
+  border-color: var(--nk-primary);
+  background: var(--nk-primary-soft);
+}
+
+.avatar-tool-image-add-card > span {
+  display: grid;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink);
+}
+
+.avatar-tool-image-add-card > span > .nk-icon {
+  display: block;
+  width: 24px;
+  height: 24px;
+}
+
+.avatar-tool-image-add-card strong {
+  color: var(--nk-ink);
+  font: 500 var(--nk-fs-sm)/1.3 var(--nk-font);
+}
+
+.avatar-tool-image-add-card small {
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.avatar-tool-image-add-card.is-disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.avatar-tool-image-detail {
+  display: grid;
+  gap: var(--nk-s-2);
+  min-width: 0;
+  margin-top: 2px;
+  padding-top: var(--nk-s-3);
+  border: 0;
+  border-top: 1px solid var(--nk-line);
+  background: transparent;
+}
+
+/* 名字、单选、删除排不下时，后两个整组掉到第二行并撑满：单选对齐名字左边，删除留在右边。
+   名字的伸展系数远大于它们，同一行时空余全归名字，后两个仍然紧挨着靠右 */
+.avatar-tool-image-detail-heading {
+  flex-wrap: wrap;
+  gap: var(--nk-s-2);
+}
+
+.avatar-tool-image-detail-heading-actions {
+  display: inline-flex;
+  flex: 1 0 auto;
+  flex-wrap: wrap;
+  max-width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-2);
+}
+
+.avatar-tool-image-detail-identity {
+  display: flex;
+  flex: 9999 1 auto;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+.avatar-tool-image-detail-identity input {
+  color: var(--nk-ink);
+  font: var(--nk-type-row);
+  letter-spacing: var(--nk-type-row-track);
+}
+
+.avatar-tool-image-meaning-field.avatar-tool-create-field {
+  font-size: 13px;
+}
+
+.avatar-tool-image-meaning-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--nk-s-2);
+}
+
+.avatar-tool-image-meaning-heading small {
+  flex: 0 0 auto;
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  font-family: var(--nk-font-num);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+
+.avatar-tool-image-meaning-field textarea {
+  height: 56px;
+  min-height: 56px;
+  max-height: 96px;
+  resize: none;
+  overflow-y: hidden;
+}
+
+/* ---------- 彩蛋区（复用 .nk-switch 与 .nk-slider） ---------- */
+
+.avatar-tool-create-special {
+  flex: 0 0 auto;
+  display: grid;
+  min-height: 20px;
+}
+
+.avatar-tool-create-special.is-enabled {
+  flex: 0 0 auto;
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-3);
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-2);
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.avatar-tool-create-special-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--nk-s-3);
+  color: var(--nk-ink);
+  font: 500 var(--nk-fs-sm)/1.4 var(--nk-font);
+  letter-spacing: var(--nk-type-hint-track);
+  cursor: pointer;
+}
+
+.avatar-tool-create-special-fields {
+  display: grid;
+  gap: var(--nk-s-2);
+  max-height: none;
+  min-height: 0;
+  overflow: visible;
+  padding-top: var(--nk-s-1);
+}
+
+.avatar-tool-create-special-probability > span {
+  white-space: nowrap;
+}
+
+.avatar-tool-create-special-probability {
+  grid-template-columns: auto minmax(0, 1fr) 40px;
+  align-items: center;
+  column-gap: var(--nk-s-2);
+  min-width: 0;
+  padding: var(--nk-s-1) 0;
+}
+
+.avatar-tool-create-special-probability strong {
+  min-width: 40px;
+  text-align: right;
+  color: var(--nk-primary-ink);
+  font: var(--nk-type-value);
+  font-variant-numeric: tabular-nums;
+}
+
+.avatar-tool-create-special-meaning textarea {
+  height: 72px;
+  min-height: 72px;
+}
+
+/* ---------- 管理器槽位与道具库卡片 ---------- */
+
+.avatar-tool-manager-dialog.is-dragging .avatar-tool-manager-slot-card,
+.avatar-tool-manager-dialog.is-dragging .avatar-tool-manager-library-card {
+  touch-action: none;
+}
+
+.avatar-tool-manager-slot-card {
+  flex-direction: column;
+  gap: var(--nk-s-1);
+  min-height: 78px;
+  padding: var(--nk-s-2) 6px;
+}
+
+.avatar-tool-manager-slot-card:hover:not(:disabled),
+.avatar-tool-manager-library-card:hover:not(:disabled) {
+  border-color: var(--nk-primary);
+  box-shadow: 0 0 0 3px var(--nk-primary-soft), var(--nk-card-shadow);
+  filter: var(--nk-hover);
+}
+
+.avatar-tool-manager-slot.is-unavailable .avatar-tool-manager-slot-card {
+  cursor: default;
+  opacity: 0.65;
+}
+
+.avatar-tool-manager-slot.is-unavailable .avatar-tool-manager-slot-card:hover {
+  border-color: var(--nk-card-edge);
+  box-shadow: var(--nk-card-shadow);
+  filter: none;
+}
+
+.avatar-tool-manager-empty-slot {
+  min-height: 78px;
+  padding: var(--nk-s-2) 6px;
+  border: 1px dashed var(--nk-line-strong);
+  background: color-mix(in srgb, var(--nk-surface-sunken) 45%, transparent);
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  text-align: center;
+}
+
+.avatar-tool-manager-tool-image {
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  max-width: 40px;
+  max-height: 40px;
+  pointer-events: none;
+}
+
+.avatar-tool-manager-slot-card > span,
+.avatar-tool-manager-library-label,
+.avatar-tool-manager-library-status {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.avatar-tool-manager-slot-card > span,
+.avatar-tool-manager-library-label {
+  color: var(--nk-ink);
+  font: 500 var(--nk-fs-xs)/1.25 var(--nk-font);
+}
+
+.avatar-tool-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+  font: 400 var(--nk-fs-xs)/1 var(--nk-font);
+}
+
+.avatar-tool-manager-remove {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--nk-line-strong);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink-2);
+  cursor: pointer;
+  font: 400 var(--nk-fs-xs)/1 var(--nk-font);
+  box-shadow: var(--nk-shadow-1);
+  transition: background-color var(--nk-t-fast) var(--nk-ease), color var(--nk-t-fast) var(--nk-ease), border-color var(--nk-t-fast) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
+}
+
+.avatar-tool-manager-remove-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+
+.avatar-tool-manager-remove:hover {
+  border-color: var(--nk-danger);
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+}
+
+.avatar-tool-manager-remove:active {
+  transform: scale(var(--nk-press-sm));
+}
+
+.avatar-tool-manager-library-card {
+  flex-direction: column;
+  gap: 3px;
+  min-height: 98px;
+  padding: 20px 6px var(--nk-s-2);
+}
+
+.avatar-tool-manager-library-card.is-equipped {
+  cursor: default;
+  opacity: 0.65;
+}
+
+.avatar-tool-manager-library-card.is-equipped:hover {
+  border-color: var(--nk-card-edge);
+  box-shadow: var(--nk-card-shadow);
+  filter: none;
+}
+
+.avatar-tool-manager-library-status {
+  max-width: 100%;
+  padding: 2px var(--nk-s-2);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-sunken);
+  color: var(--nk-ink-2);
+  font: 500 var(--nk-fs-xs)/1.2 var(--nk-font);
+}
+
+.avatar-tool-manager-library-card:not(.is-equipped) .avatar-tool-manager-library-status {
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink);
+}
+
+.avatar-tool-manager-empty-library {
+  margin: 0;
+  padding: var(--nk-s-4) var(--nk-s-3);
+  border: 1px dashed var(--nk-line-strong);
+  border-radius: var(--nk-r-ctl);
+  color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  text-align: center;
+}
+
+.avatar-tool-manager-notice {
+  margin: var(--nk-s-3) 0 0;
+  padding: var(--nk-s-2) var(--nk-s-3);
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-row);
+  background: var(--nk-primary-soft);
+  color: var(--nk-primary-ink);
+  font: 500 var(--nk-fs-xs)/1.4 var(--nk-font);
+}
+
+/* ---------- 底部操作栏（按钮颜色与动效完全由 neko-ui.css .nk-btn 五档提供） ---------- */
+
+.avatar-tool-manager-actions {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--nk-s-2);
+  padding: var(--nk-s-3) 10px 4px 0;
+}
+
+.avatar-tool-create-actions {
+  flex: 0 0 auto;
+  margin-top: auto;
+  padding-top: 0;
+}
+
+.avatar-tool-create-actions.is-editing {
+  justify-content: space-between;
+}
+
+.avatar-tool-create-action-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--nk-s-2);
+  margin-inline-start: auto;
+}
+
+.avatar-tool-manager-action {
+  min-width: 88px;
+}
+
+.avatar-tool-manager-drag-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 100101;
+  width: 52px;
+  height: 52px;
+  margin-left: -26px;
+  margin-top: -26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--nk-line-strong);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-solid);
+  box-shadow: var(--nk-shadow-2);
+  pointer-events: none;
+}
+
+.avatar-tool-manager-drag-ghost img {
+  width: 44px;
+  height: 44px;
+}
+
+@media (forced-colors: active) {
+  .avatar-tool-interaction-node,
+  .avatar-tool-initial-image-node,
+  .avatar-tool-image-card,
+  .avatar-tool-manager-slot-card,
+  .avatar-tool-manager-library-card,
+  .avatar-tool-preset-card {
+    border: 1px solid CanvasText;
+  }
+
+  .react-flow__node-avatar-tool-interaction.selected .avatar-tool-interaction-node,
+  .avatar-tool-image-card.is-selected {
+    border: 2px solid Highlight;
+  }
+
+  .avatar-tool-create-special-probability input.nk-slider,
+  .avatar-tool-create-special-toggle input.nk-switch,
+  .avatar-tool-image-detail-initial-control input[type="radio"] {
+    forced-color-adjust: auto;
+  }
+}
+
+/* ===== 自定义互动道具管理器与编辑器：晴窗与星辉（结束） ===== */
+
+@media (max-width: 640px) {
+  .avatar-tool-manager-overlay {
+    justify-content: center;
+    padding: 12px;
+  }
+
+  .avatar-tool-manager-dialog {
+    width: calc(100vw - 24px);
+    height: auto;
+    min-height: min(680px, calc(100vh - 24px));
+    max-height: calc(100vh - 24px);
+    padding: 20px 22px;
+  }
+
+}
+
+@media (max-width: 380px) {
+  .avatar-tool-manager-slots,
+  .avatar-tool-manager-library {
+    gap: 12px;
+    padding-right: 7px;
+    padding-left: 7px;
+  }
+
+  .avatar-tool-manager-action {
+    min-width: 0;
+    flex: 1 1 0;
+    padding: 0 10px;
+  }
+}

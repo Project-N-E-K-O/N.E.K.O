@@ -32,6 +32,7 @@ from ..characters_router.crud import (
     wait_for_current_catgirl_snapshot_settlement,
 )
 from utils.cloudsave_runtime import MaintenanceModeError
+from main_logic.role_runtime.window import unique_uid
 from utils.config_manager import get_reserved
 from utils.config_manager.characters import InvalidPageCurrentCharacter
 from config import (
@@ -238,6 +239,8 @@ def _resolve_pngtuber_image_path(image_path: str, _config_manager, target_name: 
     return ""
 
 
+# ``lanlan_name`` is a legacy name for the character name. FastAPI takes the query
+# parameter name from the argument name, so route arguments keep it.
 @router.get("/page_config")
 async def get_page_config(response: Response, lanlan_name: str = "", model_boot: bool = False):
     """Get page config (lanlan_name and model_path); supports Live2D, VRM and MMD (Live3D) models."""
@@ -279,11 +282,11 @@ async def get_page_config(response: Response, lanlan_name: str = "", model_boot:
                 require_settled_registry=bool(lanlan_name),
             )
             if data is not None:
-                master_name, observed_name, master_basic_config, lanlan_basic_config = data[:4]
+                master_name, observed_name, master_basic_config, character_basic_config = data[:4]
                 if lanlan_name:
-                    if lanlan_name in lanlan_basic_config:
+                    if lanlan_name in character_basic_config:
                         break
-                elif her_name == observed_name or her_name in lanlan_basic_config:
+                elif her_name == observed_name or her_name in character_basic_config:
                     break
             if (model_boot or lanlan_name) and attempt == 1:
                 # Renderer requests may wait for the observed writer. Token
@@ -311,7 +314,7 @@ async def get_page_config(response: Response, lanlan_name: str = "", model_boot:
         target_switch_revision = current_switch_revision if target_name == her_name else 0
         
         # Retrieve character configuration.
-        catgirl_config = lanlan_basic_config.get(target_name, {})
+        catgirl_config = character_basic_config.get(target_name, {})
         model_type = get_reserved(catgirl_config, 'avatar', 'model_type', default='live2d', legacy_keys=('model_type',))
         model_type = str(model_type or 'live2d').strip().lower()
         # Normalize legacy 'vrm' configuration to 'live3d'.
@@ -369,23 +372,14 @@ async def get_page_config(response: Response, lanlan_name: str = "", model_boot:
             logger.warning(f"角色 {target_name} 的Live3D模型路径均为空")
         else:
             # Live2D model: use existing behavior.
-            live2d = get_reserved(catgirl_config, 'avatar', 'live2d', 'model_path', default='yui-lolita/yui-lolita.model3.json', legacy_keys=('live2d',))
-            live2d_item_id = get_reserved(
-                catgirl_config,
-                'avatar',
-                'asset_source_id',
-                default='',
-                legacy_keys=('live2d_item_id', 'item_id'),
-            )
-            
-            logger.debug(f"获取页面配置 - 角色: {target_name}, Live2D模型: {live2d}, item_id: {live2d_item_id}")
-        
             # The catalog stays shared with the Live2D endpoint; its character
             # binding comes from the same registry that supplied the revision.
             # Looking up the name again can resolve a different profile after
             # a delete or rename reuses it, even when the asset is not a fallback.
-            model_response = await resolve_live2d_model_snapshot(target_name, live2d_item_id, {
-                '当前猫娘': her_name, '猫娘': lanlan_basic_config,
+            # Page loads restore the saved model. An explicit item ID would select
+            # the workshop item's declared default even if this role uses another entry.
+            model_response = await resolve_live2d_model_snapshot(target_name, '', {
+                '当前猫娘': her_name, '猫娘': character_basic_config,
             })
             model_json = json.loads(model_response.body.decode('utf-8'))
             model_info = model_json.get('model_info') or {}
@@ -394,6 +388,7 @@ async def get_page_config(response: Response, lanlan_name: str = "", model_boot:
         result = {
             "success": True,
             "lanlan_name": target_name,
+            "character_uid": unique_uid(character_basic_config, target_name),
             "switch_revision": target_switch_revision,
             "master_name": master_name or "",
             "master_profile_name": str(master_basic_config.get('档案名', '') or '') if isinstance(master_basic_config, dict) else "",
@@ -406,6 +401,16 @@ async def get_page_config(response: Response, lanlan_name: str = "", model_boot:
         }
         if model_type == 'live3d':
             result["live3d_sub_type"] = live3d_sub_type
+            if live3d_sub_type == 'mmd' and lanlan_name:
+                # Keep the preview motion and model on the same named character snapshot.
+                idle = get_reserved(
+                    catgirl_config, 'avatar', 'mmd', 'idle_animation',
+                    legacy_keys=('mmd_idle_animations', 'mmd_idle_animation'),
+                )
+                paths = idle if isinstance(idle, list) else [idle]
+                result["mmd_idle_animation"] = next(
+                    (path for path in paths if isinstance(path, str) and path.strip()), "",
+                )
         if model_type == 'pngtuber':
             result["pngtuber"] = pngtuber_config or {}
         return result

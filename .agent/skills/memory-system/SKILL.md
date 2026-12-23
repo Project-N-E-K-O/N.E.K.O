@@ -47,6 +47,7 @@ description: 记忆系统（memory/、app/memory_server/、config/prompts/prompt
 - **新的事件类型**要同时有生产者和已注册的幂等重放处理器（`memory/evidence_handlers.py::register_evidence_handlers`），否则重放停在那条事件上。
 - **`memory/` 和 `utils/` 共用的东西放 `utils/`**，由 memory 去 import。分层门 `scripts/check_module_layering.py` 对函数内 import 一视同仁，没有逐行豁免；定向测试照不到它，改了跨包 import 就单跑一次这个脚本。
 - **按角色派生的后台任务**（自省、常驻区补查这类）要在 `review._get_review_spawn_lock` 下检查 `_retired_derived_task_names` 并重读角色名单，再登记进 `app/memory_server/review.py` 的任务表。直接 `await` 的话，角色改名或删除后任务收尾写盘会经 `ensure_character_dir` 把旧目录重建出来。守护测试：`tests/unit/test_recent_compress_backup.py::test_every_memory_server_background_spawn_is_drainable`。
+- ⚠️ **`time_indexed_original.session_id` 不是「一次聊天」，而是单轮记忆写入批次标识**（`app/memory_server/routes.py` 每次普通 `/cache`、`/process`、`/renew`、`/settle` 都会生成新 `uuid4()`，带幂等 key 的 `/cache` 则用固定的 `idem-<digest>`，见 `_keyed_cache_session_id`）。做会话聚合、重复统计或历史上下文回看时不要按 `session_id` 精确过滤，应按相邻可见消息时间戳以 `HABITUAL_PHRASE_SESSION_GAP_SECONDS`（30 分钟）划分同一次聊天（仅无时间戳的旧行回退到 `session_id`）；需要本地无时区壁钟时间时复用 `memory.timeindex._coerce_row_timestamp`，需要跨行算时间间隔时则应把带偏移行直接转 UTC、本地无时区行按本机时区转 UTC 后比较（避免直接 `.replace(tzinfo=None)` 造成跨时区或夏令时回拨误判）。
 
 ## references
 

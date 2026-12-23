@@ -11,7 +11,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from nekopower.dsh import install as install_module
@@ -81,7 +81,7 @@ async def test_the_program_is_downloaded_checked_and_unpacked(tmp_path: Path, re
     status = await dsh.install(lambda done, total: progress.append((done, total)))
 
     assert seen == ["https://first.test/packages/aa/bb/cc/dsh-test.whl"]
-    assert status["installed"] is True and status["in_use"] is True and status["downloading"] is False
+    assert status["installed"] is True and status["downloading"] is False
     assert progress[-1] == (len(data), len(data))
     directory = dsh.runtime_dir()
     # Only the program's directory is unpacked.
@@ -157,11 +157,11 @@ def test_what_dsh_holds_of_the_sessions_a_directory_had_before_is_removed_with_t
 async def test_a_host_that_sends_more_than_the_file_is_cut_off_and_its_file_refused(
     tmp_path: Path, release, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from nekopower.dsh import install
+    from nekopower.dsh import download
 
     data = release(_release())
     # The file arrives whole in one piece, and the host goes on sending.
-    monkeypatch.setattr(install, "_CHUNK_BYTES", len(data))
+    monkeypatch.setattr(download, "CHUNK_BYTES", len(data))
     sent: list[int] = []
 
     class Endless(httpx.AsyncByteStream):
@@ -206,7 +206,7 @@ async def test_a_platform_dsh_is_not_released_for(tmp_path: Path, monkeypatch: p
     assert status["supported"] is False and status["installed"] is False and status["download_bytes"] is None
     with pytest.raises(DshUnavailable):
         await dsh.install()
-    assert not dsh.wanted()
+    assert not dsh.installed()
 
 
 def test_the_platform_names_are_dshs(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -438,37 +438,27 @@ async def test_removing_keeps_dshs_home_unless_told_otherwise(tmp_path: Path, re
     log.parent.mkdir(parents=True)
     log.write_text("what was said", encoding="utf-8")
     (tmp_path / "dsh" / "cache").mkdir()
-    dsh.set_preference("builtin")
 
     status = await dsh.uninstall()
 
     assert status["installed"] is False and not (tmp_path / "dsh" / "runtime").exists() and not (tmp_path / "dsh" / "cache").exists()
     # The logs of its sessions stay: a commission resumes from them after a new install.
-    assert log.read_text(encoding="utf-8") == "what was said" and dsh.preference() == "builtin"
+    assert log.read_text(encoding="utf-8") == "what was said"
     await dsh.uninstall(purge=True)
     assert not dsh.home().exists()
     # Removing what is not there is fine.
     await dsh.uninstall()
 
 
-async def test_which_runtime_the_user_wants(tmp_path: Path, release) -> None:
+async def test_which_runtime_new_work_goes_to_is_not_the_installations_to_say(tmp_path: Path, release) -> None:
     data = release(_release())
     dsh = DshInstallation(lambda: tmp_path / "dsh", transport=_serving({"first.test": data}, []))
-    # Not installed: the built-in runtime, whatever the setting says.
-    assert dsh.preference() == "auto" and not dsh.wanted()
+    # What an earlier build kept there is neither read nor in the way.
+    (tmp_path / "dsh").mkdir()
+    (tmp_path / "dsh" / "settings.json").write_text("{not json", encoding="utf-8")
     await dsh.install()
-    assert dsh.wanted()
-
-    dsh.set_preference("builtin")
-    assert dsh.preference() == "builtin" and not dsh.wanted() and dsh.status()["in_use"] is False
-    assert dsh.installed()
-    dsh.set_preference("auto")
-    assert dsh.wanted()
-    with pytest.raises(ValueError):
-        dsh.set_preference("dsh-nightly")
-    # A file that cannot be read is the default, not an error.
-    dsh.settings_file().write_text("{not json", encoding="utf-8")
-    assert dsh.preference() == "auto"
+    status = dsh.status()
+    assert dsh.installed() and not {"preference", "in_use"} & set(status)
 
 
 async def test_another_version_on_the_disk_is_not_used(tmp_path: Path, release, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -635,11 +625,11 @@ def test_the_plugins_the_user_added_are_listed_from_the_profile(tmp_path: Path) 
         encoding="utf-8",
     )
 
-    assert dsh.plugins() == [
-        {"name": "dsh-plugin-notes", "version": "^1.2.0", "enabled": True},
+    assert [(plugin["name"], plugin["version"], plugin["enabled"]) for plugin in dsh.plugins()] == [
+        ("dsh-plugin-notes", "^1.2.0", True),
         # Installed but not a bundle of the profile: not switched on.
-        {"name": "left-pad", "version": "1.3.0", "enabled": False},
-        {"name": "linked-bundle", "version": "", "enabled": True},
+        ("left-pad", "1.3.0", False),
+        ("linked-bundle", "", True),
     ]
     (profile / "package.json").write_text("{not json", encoding="utf-8")
     assert dsh.plugins() == []

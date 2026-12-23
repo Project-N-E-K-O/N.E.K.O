@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from plugin._types.models import HealthCheckResponse
 
 from plugin._types.exceptions import (
+    HostFreezingError,
     PluginLifecycleError,
 )
 from plugin.core.zmq_transport import (
@@ -52,6 +53,7 @@ from plugin.core.zmq_transport import (
     CH_STS,  # noqa: F401
     ChildTransport,  # noqa: F401
     HostTransport,
+    _ThreadSafeWeakSet,
 )
 from plugin.sdk.shared.core.router import PluginRouter  # noqa: F401
 from plugin.settings import (
@@ -64,6 +66,7 @@ from plugin.settings import (
 from utils import process_creation
 
 _perf_counter = time.perf_counter
+_activity_monotonic = time.monotonic
 
 
 def _resolve_current_storage_layout() -> dict[str, Any]:
@@ -233,6 +236,17 @@ if hasattr(os, "register_at_fork"):
     from plugin._logging_runtime import reopen_inherited_std_streams as _reopen_inherited_std_streams
     os.register_at_fork(after_in_child=_reopen_inherited_std_streams)
 
+    def _clear_inherited_standby_shells() -> None:
+        pool_mod = sys.modules.get("plugin.core.standby_pool")
+        clear_fn = getattr(pool_mod, "clear_inherited_standby_pool_after_fork", None) if pool_mod is not None else None
+        if callable(clear_fn):
+            try:
+                clear_fn()
+            except Exception:
+                pass
+
+    os.register_at_fork(after_in_child=_clear_inherited_standby_shells)
+
 
 # Re-export child-runner helpers and entry point on the host facade so existing
 # imports and monkeypatches targeting ``plugin.core.host`` remain compatible.
@@ -274,21 +288,74 @@ from plugin.core.child_runner import (  # noqa: F401
     resolve_child_plugin_external_vendor_dir,
 )
 
-_PLUGIN_HOSTS: weakref.WeakSet[PluginHost] = weakref.WeakSet()
+_PLUGIN_HOSTS_LOCK = threading.RLock()
+_PLUGIN_HOSTS: weakref.WeakSet[PluginHost] = _ThreadSafeWeakSet(_PLUGIN_HOSTS_LOCK)
 _FORKING_HOST = threading.local()
 
 
+def _track_host_weakref(host: Any) -> None:
+    """Add ``host`` to the fork credential-scrub WeakSet (ignoring non-weakrefable sentinels)."""
+    with _PLUGIN_HOSTS_LOCK:
+        try:
+            _PLUGIN_HOSTS.add(host)
+        except TypeError:
+            # Non-weakrefable test sentinels cannot be tracked in WeakSet.
+            pass
+
+
+def _untrack_host_weakref(host: Any) -> None:
+    """Remove ``host`` from the fork credential-scrub WeakSet."""
+    with _PLUGIN_HOSTS_LOCK:
+        try:
+            _PLUGIN_HOSTS.discard(host)
+        except TypeError:
+            # Non-weakrefable test sentinels cannot reside in WeakSet.
+            pass
+
+
+def _track_host_via_registry(host: Any) -> None:
+    reg = getattr(state, "runtime_registry", None)
+    if reg is not None:
+        reg.track_host_instance(host)
+    else:
+        _track_host_weakref(host)
+
+
+def _untrack_host_via_registry(host: Any) -> None:
+    reg = getattr(state, "runtime_registry", None)
+    if reg is not None:
+        reg.untrack_host_instance(host)
+    else:
+        _untrack_host_weakref(host)
+
+
 def _scrub_inherited_host_credentials() -> None:
+    global _PLUGIN_HOSTS_LOCK
+    # Reinitialize the lock in the fork child without acquiring a potentially held parent lock.
+    _PLUGIN_HOSTS_LOCK = threading.RLock()
+    reset_lock = getattr(_PLUGIN_HOSTS, "reset_lock_after_fork", None)
+    if callable(reset_lock):
+        reset_lock(_PLUGIN_HOSTS_LOCK)
     current = getattr(_FORKING_HOST, "host", None)
     for host in tuple(_PLUGIN_HOSTS):
         try:
             host.clear_inherited_credentials(keep_launch_options=host is current)
         except Exception:
+            # Best-effort credential scrub; continue scrubbing remaining hosts.
             pass
     _PLUGIN_HOSTS.clear()
     try:
         state.clear_inherited_plugin_references()
     except Exception:
+        # Best-effort reference scrub; never raise from an after_in_child fork hook.
+        pass
+    try:
+        reg = getattr(state, "runtime_registry", None)
+        clear_records = getattr(reg, "clear_inherited_host_references", None)
+        if callable(clear_records):
+            clear_records()
+    except Exception:
+        # Best-effort registry record scrub & lock reset; never raise from an after_in_child fork hook.
         pass
 
 
@@ -581,6 +648,83 @@ class PluginHostBase:
         self._service_token = ""
         self._service_starting = False
         self._service_options = {}
+        self._activity_lock = threading.Lock()
+        self._last_activity_at: float = _activity_monotonic()
+        self._in_flight_count: int = 0
+        self._freeze_pending: bool = False
+        self._allow_standby_shell_claim: bool | None = None
+
+    def set_allow_standby_shell_claim(self, allowed: bool) -> None:
+        """Control whether ``PluginHost.start()`` may claim a pre-warmed standby shell."""
+        self._allow_standby_shell_claim = bool(allowed)
+
+    def _ensure_activity_lock(self) -> threading.Lock:
+        lock = getattr(self, "_activity_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._activity_lock = lock
+            if not hasattr(self, "_last_activity_at"):
+                self._last_activity_at = _activity_monotonic()
+            if not hasattr(self, "_in_flight_count"):
+                self._in_flight_count = 0
+            if not hasattr(self, "_freeze_pending"):
+                self._freeze_pending = False
+        return lock
+
+    @property
+    def in_flight_count(self) -> int:
+        with self._ensure_activity_lock():
+            return int(self._in_flight_count)
+
+    def mark_activity(self, now_monotonic: float | None = None) -> None:
+        """Record host activity so idle-freeze timing resets from now."""
+        stamp = _activity_monotonic() if now_monotonic is None else float(now_monotonic)
+        with self._ensure_activity_lock():
+            self._last_activity_at = stamp
+
+    def idle_seconds(self, now_monotonic: float | None = None) -> float:
+        """Return seconds elapsed since the last activity, or ``0.0`` while busy."""
+        now = _activity_monotonic() if now_monotonic is None else float(now_monotonic)
+        with self._ensure_activity_lock():
+            if self._in_flight_count > 0:
+                return 0.0
+            return max(0.0, now - self._last_activity_at)
+
+    @property
+    def is_freezing(self) -> bool:
+        with self._ensure_activity_lock():
+            return bool(self._freeze_pending)
+
+    def try_begin_freeze(self) -> bool:
+        """Atomically close trigger admission for freeze if idle and not already freezing."""
+        with self._ensure_activity_lock():
+            if self._in_flight_count > 0 or self._freeze_pending:
+                return False
+            self._freeze_pending = True
+            return True
+
+    def abort_freeze(self) -> None:
+        """Reopen trigger admission after an aborted or failed freeze attempt."""
+        with self._ensure_activity_lock():
+            self._freeze_pending = False
+
+    def _begin_activity(self) -> None:
+        now = _activity_monotonic()
+        with self._ensure_activity_lock():
+            if self._freeze_pending:
+                raise HostFreezingError(f"Plugin '{self.plugin_id}' is freezing into standby")
+            self._in_flight_count += 1
+            self._last_activity_at = now
+
+    def _end_activity(self) -> None:
+        now = _activity_monotonic()
+        with self._ensure_activity_lock():
+            self._in_flight_count = max(0, self._in_flight_count - 1)
+            self._last_activity_at = now
+
+    async def can_freeze(self, timeout: float = 5.0) -> Dict[str, Any]:
+        """Probe the plugin ``@lifecycle(id="can_freeze")`` hook before idle freeze."""
+        return await self.comm_manager.send_can_freeze_command(timeout=timeout)
 
     def _runtime_is_alive(self) -> bool:
         raise NotImplementedError
@@ -1078,7 +1222,7 @@ class PluginHost(PluginHostBase):
     """
 
     def __init__(self, plugin_id: str, entry_point: str, config_path: Path, *, source_only: bool = False):
-        _PLUGIN_HOSTS.add(self)
+        _track_host_via_registry(self)
         self._init_common_host_state(
             plugin_id,
             entry_point,
@@ -1146,6 +1290,25 @@ class PluginHost(PluginHostBase):
     def _on_process_exit(self) -> None:
         self._revoke_model_gateway_access()
         self._revoke_service_access()
+        reg = getattr(state, "runtime_registry", None)
+        mark_exited = getattr(reg, "mark_host_exited", None) if reg is not None else None
+        if callable(mark_exited):
+            try:
+                proc = getattr(self, "process", None)
+                raw_exitcode = getattr(proc, "exitcode", None) if proc is not None else None
+                exitcode = (
+                    raw_exitcode
+                    if isinstance(raw_exitcode, int) and not isinstance(raw_exitcode, bool)
+                    else None
+                )
+                mark_exited(
+                    self.plugin_id,
+                    expected_host=self,
+                    exitcode=exitcode,
+                )
+            except Exception:
+                # Best-effort exit state notification; never disrupt process exit cleanup.
+                pass
 
     def _prepare_startup_config_snapshot(self) -> tuple[dict[str, Any], int, str | None] | None:
         """Resolve the initial effective config under the per-plugin lock before spawn."""
@@ -1205,10 +1368,47 @@ class PluginHost(PluginHostBase):
                     self._startup_options["initial_config_fingerprint"] = initial_fp
             if should_wait_for_startup:
                 creation_deadline = time.monotonic() + float(startup_timeout)
-            start_task = asyncio.create_task(asyncio.to_thread(
-                self._start_process, deadline=creation_deadline, cancel_event=creation_cancelled,
-            ))
-            await asyncio.shield(start_task)
+            claimed_shell: tuple[Any, Any] | None = None
+            allow_claim = (
+                self._allow_standby_shell_claim
+                if self._allow_standby_shell_claim is not None
+                else (not self._startup_options.get("source_only"))
+            )
+            if allow_claim and not self._startup_options.get("source_only"):
+                from plugin.core.standby_pool import get_standby_shell_pool
+
+                standby_pool = get_standby_shell_pool()
+                if standby_pool.has_ready_shell():
+                    claim_budget = (
+                        max(0.2, creation_deadline - time.monotonic())
+                        if creation_deadline is not None
+                        else None
+                    )
+                    claimed_shell = await standby_pool.try_claim(
+                        plugin_id=self.plugin_id,
+                        entry_point=self.entry_point,
+                        config_path=self.config_path,
+                        downlink_endpoint=self.transport.downlink_endpoint,
+                        uplink_endpoint=self.transport.uplink_endpoint,
+                        uplink_token=getattr(self.transport, "uplink_token", ""),
+                        startup_options=self._startup_options,
+                        message_uplink_endpoint=self.transport.message_uplink_endpoint,
+                        image_uplink_endpoint=getattr(
+                            self.transport,
+                            "image_uplink_endpoint",
+                            None,
+                        ),
+                        model_gateway_options=self._model_gateway_options,
+                        service_options=self._service_options,
+                        timeout=claim_budget,
+                    )
+            if claimed_shell is not None:
+                self.process, self._process_stop_event = claimed_shell
+            else:
+                start_task = asyncio.create_task(asyncio.to_thread(
+                    self._start_process, deadline=creation_deadline, cancel_event=creation_cancelled,
+                ))
+                await asyncio.shield(start_task)
         except asyncio.CancelledError:
             creation_cancelled.set()
             self._revoke_model_gateway_access()
@@ -1271,6 +1471,7 @@ class PluginHost(PluginHostBase):
         else:
             if not should_wait_for_startup:
                 self.last_startup_ms = round((_perf_counter() - startup_started_at) * 1000.0, 2)
+                self.mark_activity()
             self.logger.info(
                 "Plugin {} process is alive and running (pid: {})",
                 self.plugin_id,
@@ -1328,6 +1529,7 @@ class PluginHost(PluginHostBase):
                             service_port,
                         )
                     self.last_startup_ms = round((_perf_counter() - startup_started_at) * 1000.0, 2)
+                    self.mark_activity()
                 return startup_result
             except asyncio.CancelledError:
                 await self._abort_startup_after_failure(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
@@ -1389,6 +1591,7 @@ class PluginHost(PluginHostBase):
             self.transport.close()
         except Exception:
             pass
+        _untrack_host_via_registry(self)
     
     async def shutdown(self, timeout: float = PLUGIN_SHUTDOWN_TIMEOUT) -> None:
         """
@@ -1421,6 +1624,7 @@ class PluginHost(PluginHostBase):
             finally:
                 state.remove_downlink_sender(self.plugin_id)
                 self.transport.close()
+                _untrack_host_via_registry(self)
         
         if success:
             self.logger.info(f"Plugin {self.plugin_id} shutdown successfully")
@@ -1452,6 +1656,7 @@ class PluginHost(PluginHostBase):
 
         state.remove_downlink_sender(self.plugin_id)
         self.transport.close()
+        _untrack_host_via_registry(self)
 
         self._shutdown_process(timeout=timeout)
     
@@ -1481,7 +1686,11 @@ class PluginHost(PluginHostBase):
         )
         # Send TRIGGER and await child results.
         # Delegate to the communication-resource manager.
-        return await self.comm_manager.trigger(entry_id, args, timeout)
+        self._begin_activity()
+        try:
+            return await self.comm_manager.trigger(entry_id, args, timeout)
+        finally:
+            self._end_activity()
 
     async def trigger_custom_event(
         self,
@@ -1511,7 +1720,11 @@ class PluginHost(PluginHostBase):
             event_type,
             event_id,
         )
-        return await self.comm_manager.trigger_custom_event(event_type, event_id, args, timeout)
+        self._begin_activity()
+        try:
+            return await self.comm_manager.trigger_custom_event(event_type, event_id, args, timeout)
+        finally:
+            self._end_activity()
 
     async def freeze(self, timeout: float = PLUGIN_TRIGGER_TIMEOUT) -> Dict[str, Any]:
         """
@@ -1535,6 +1748,7 @@ class PluginHost(PluginHostBase):
             await self.comm_manager.shutdown(timeout=timeout)
             state.remove_downlink_sender(self.plugin_id)
             self.transport.close()
+            _untrack_host_via_registry(self)
             self.logger.info(f"[PluginHost] Plugin {self.plugin_id} frozen successfully")
         else:
             self.logger.error(f"[PluginHost] Plugin {self.plugin_id} freeze failed: {result.get('error')}")

@@ -24,8 +24,8 @@ Design invariants (Messenger Phase 2/3 §4.2 C):
 - Merges deduplicated unflushed live turns from the main-process ``session_manager``.
 - Runs one programmatic ``/query_memory`` recall capped at 800 tokens.
 - Strips screen/vision/activity cues fail-closed whenever ``privacy_mode`` is enabled.
-- Reuses ``_make_proactive_llm`` (free-tier compatible via the standard prompt
-  watermark, no ``temperature``, explicit ``max_completion_tokens`` and ``timeout``).
+- Reuses ``_make_proactive_llm`` (no ``temperature``, explicit
+  ``max_completion_tokens`` and ``timeout``).
 """
 
 from __future__ import annotations
@@ -227,7 +227,7 @@ def collect_unflushed_live_tail(
     *,
     existing_context: str = "",
     master_name: str = "",
-    lanlan_name: str = "",
+    character_name: str = "",
     privacy_mode: bool = False,
     max_tokens: int = SIDE_ANSWER_LIVE_TAIL_MAX_TOKENS,
 ) -> str:
@@ -256,7 +256,7 @@ def collect_unflushed_live_tail(
 
     existing_norm = " ".join((existing_context or "").split())
     user_label = master_name.strip() or "User"
-    ai_label = lanlan_name.strip() or "Assistant"
+    ai_label = character_name.strip() or "Assistant"
 
     lines: list[str] = []
     seen_snippets: set[str] = set()
@@ -328,7 +328,7 @@ async def _privacy_mode_active() -> bool:
 
 async def run_main_side_answer(
     *,
-    lanlan_name: str,
+    character_name: str,
     question: str,
     caller_label: str = "",
     language: str | None = None,
@@ -341,7 +341,7 @@ async def run_main_side_answer(
     Returns ``{"ok": bool, "answer": str, "reason": str, "context_tokens": int, "privacy_mode": bool}``.
     Never invokes TTS, never writes chat history, and never writes memory.
     """
-    clean_name = str(lanlan_name or "").strip()
+    clean_name = str(character_name or "").strip()
     clean_question = truncate_to_tokens(str(question or "").strip(), SIDE_ANSWER_QUESTION_MAX_TOKENS)
     if not clean_name or not clean_question:
         return {
@@ -364,8 +364,8 @@ async def run_main_side_answer(
     try:
         char_data = await config_manager.aget_character_data()
         master_name = str(char_data[0] or "").strip()
-        lanlan_prompt_map = char_data[5] if len(char_data) > 5 and isinstance(char_data[5], dict) else {}
-        character_prompt = str(lanlan_prompt_map.get(clean_name) or "").strip()
+        character_prompt_map = char_data[5] if len(char_data) > 5 and isinstance(char_data[5], dict) else {}
+        character_prompt = str(character_prompt_map.get(clean_name) or "").strip()
     except Exception as exc:  # noqa: BLE001 - continue with bounded fallback
         logger.debug("[SideAnswer] character data lookup failed for %s: %s", clean_name, type(exc).__name__)
 
@@ -432,7 +432,7 @@ async def run_main_side_answer(
         mgr,
         existing_context=bounded_dialog,
         master_name=master_name,
-        lanlan_name=clean_name,
+        character_name=clean_name,
         privacy_mode=privacy_active,
         max_tokens=SIDE_ANSWER_LIVE_TAIL_MAX_TOKENS,
     )

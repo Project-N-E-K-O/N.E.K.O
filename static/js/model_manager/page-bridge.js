@@ -84,62 +84,62 @@ Object.assign(window, {
 });
 const MODEL_MANAGER_PARAMETER_SAVE_MARK_PREFIX = 'neko_model_manager_parameter_save_pending:';
 const MODEL_MANAGER_PARAMETER_SAVE_MARK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const MODEL_MANAGER_LANLAN_NAME_SESSION_KEY = 'neko_model_manager_lanlan_name';
+const MODEL_MANAGER_CHARACTER_NAME_SESSION_KEY = 'neko_model_manager_lanlan_name';
 
-function normalizeModelManagerLanlanName(value) {
+function normalizeModelManagerCharacterName(value) {
     return String(value || '').trim();
 }
 
-function getModelManagerLanlanNameFromUrl() {
+function getModelManagerCharacterNameFromUrl() {
     try {
         const urlParams = new URLSearchParams(window.location.search);
-        return normalizeModelManagerLanlanName(urlParams.get('lanlan_name'));
+        return normalizeModelManagerCharacterName(urlParams.get('lanlan_name'));
     } catch (_) {
         return '';
     }
 }
 
-function rememberModelManagerLanlanNameFallback(lanlanName) {
-    const normalizedName = normalizeModelManagerLanlanName(lanlanName);
+function rememberModelManagerCharacterNameFallback(characterName) {
+    const normalizedName = normalizeModelManagerCharacterName(characterName);
     if (!normalizedName) return;
     try {
-        sessionStorage.setItem(MODEL_MANAGER_LANLAN_NAME_SESSION_KEY, normalizedName);
+        sessionStorage.setItem(MODEL_MANAGER_CHARACTER_NAME_SESSION_KEY, normalizedName);
     } catch (_) {}
 }
 
-function getModelManagerLanlanNameFromSession() {
+function getModelManagerCharacterNameFromSession() {
     try {
-        return normalizeModelManagerLanlanName(sessionStorage.getItem(MODEL_MANAGER_LANLAN_NAME_SESSION_KEY));
+        return normalizeModelManagerCharacterName(sessionStorage.getItem(MODEL_MANAGER_CHARACTER_NAME_SESSION_KEY));
     } catch (_) {
         return '';
     }
 }
 
-async function resolveModelManagerParameterSaveLanlanName() {
-    let lanlanName = getModelManagerLanlanNameFromUrl();
-    if (lanlanName) {
-        rememberModelManagerLanlanNameFallback(lanlanName);
-        return lanlanName;
+async function resolveModelManagerParameterSaveCharacterName() {
+    let characterName = getModelManagerCharacterNameFromUrl();
+    if (characterName) {
+        rememberModelManagerCharacterNameFallback(characterName);
+        return characterName;
     }
 
-    lanlanName = getModelManagerLanlanNameFromSession();
-    if (lanlanName) return lanlanName;
+    characterName = getModelManagerCharacterNameFromSession();
+    if (characterName) return characterName;
 
-    if (typeof resolveModelManagerLanlanName === 'function') {
+    if (typeof resolveModelManagerCharacterName === 'function') {
         try {
-            lanlanName = normalizeModelManagerLanlanName(await resolveModelManagerLanlanName());
+            characterName = normalizeModelManagerCharacterName(await resolveModelManagerCharacterName());
         } catch (_) {
-            lanlanName = '';
+            characterName = '';
         }
     }
-    if (lanlanName) {
-        rememberModelManagerLanlanNameFallback(lanlanName);
+    if (characterName) {
+        rememberModelManagerCharacterNameFallback(characterName);
     }
-    return lanlanName;
+    return characterName;
 }
 
-async function getModelManagerParameterSaveMarkKey(lanlanName) {
-    const normalizedName = normalizeModelManagerLanlanName(lanlanName || await resolveModelManagerParameterSaveLanlanName());
+async function getModelManagerParameterSaveMarkKey(characterName) {
+    const normalizedName = normalizeModelManagerCharacterName(characterName || await resolveModelManagerParameterSaveCharacterName());
     if (!normalizedName) return '';
     try {
         return MODEL_MANAGER_PARAMETER_SAVE_MARK_PREFIX + encodeURIComponent(normalizedName);
@@ -252,15 +252,8 @@ function _getSelectedIdleAnimationsGlobal(containerId) {
         .filter(Boolean);
 }
 
-// 采集当前所有可保存设置的快照（模型选择 + 打光 + 待机动作）
-function captureSettingsSnapshot() {
-    const modelSelect = document.getElementById('model-select');
-    const vrmModelSelect = document.getElementById('vrm-model-select');
+function captureVrmLightingSnapshot() {
     return {
-        modelType: typeof currentModelType !== 'undefined' ? currentModelType : '',
-        live2d: modelSelect ? modelSelect.value : '',
-        live3d: vrmModelSelect ? vrmModelSelect.value : '',
-        // VRM 打光
         ambient: document.getElementById('ambient-light-slider')?.value ?? '',
         mainLight: document.getElementById('main-light-slider')?.value ?? '',
         fillLight: document.getElementById('fill-light-slider')?.value ?? '',
@@ -270,7 +263,11 @@ function captureSettingsSnapshot() {
         exposure: document.getElementById('exposure-slider')?.value ?? '',
         toneMapping: document.getElementById('tonemapping-select')?.value ?? '',
         outlineWidth: document.getElementById('vrm-outline-width-slider')?.value ?? '',
-        // MMD 打光
+    };
+}
+
+function captureMmdLightingSnapshot() {
+    return {
         mmdAmbientIntensity: document.getElementById('mmd-ambient-intensity-slider')?.value ?? '',
         mmdAmbientColor: document.getElementById('mmd-ambient-color-picker')?.value ?? '',
         mmdDirectionalIntensity: document.getElementById('mmd-directional-intensity-slider')?.value ?? '',
@@ -278,6 +275,19 @@ function captureSettingsSnapshot() {
         mmdExposure: document.getElementById('mmd-exposure-slider')?.value ?? '',
         mmdToneMapping: document.getElementById('mmd-tonemapping-select')?.value ?? '',
         mmdOutline: String(document.getElementById('mmd-outline-toggle')?.checked ?? false),
+    };
+}
+
+// 采集当前所有可保存设置的快照（模型选择 + 打光 + 待机动作）
+function captureSettingsSnapshot() {
+    const modelSelect = document.getElementById('model-select');
+    const vrmModelSelect = document.getElementById('vrm-model-select');
+    return {
+        modelType: typeof currentModelType !== 'undefined' ? currentModelType : '',
+        live2d: modelSelect ? modelSelect.value : '',
+        live3d: vrmModelSelect ? vrmModelSelect.value : '',
+        ...captureVrmLightingSnapshot(),
+        ...captureMmdLightingSnapshot(),
         // 待机动作（多选，序列化为 JSON 数组）
         live2dIdleAnimation: document.getElementById('motion-select')?.value ?? '',
         idleAnimation: JSON.stringify(_getSelectedIdleAnimationsGlobal('vrm-idle-animation-multiselect')),
@@ -313,6 +323,7 @@ function captureModelManagerSaveContext(currentState = {}) {
         ? currentState.settingsSnapshot
         : captureSettingsSnapshot();
     return {
+        characterName: window._modelManagerCharacterName,
         modelType: currentState.modelType
             ?? (typeof currentModelType !== 'undefined' ? currentModelType : window._modelManagerCurrentAvatarType || ''),
         live3dSubType: currentState.live3dSubType
@@ -356,14 +367,25 @@ function isModelManagerSaveContextCurrent(context, currentState = {}) {
         && snapshotsEqual(context.settingsSnapshot, currentSnapshot);
 }
 
-// 仅当本页确实保存过配置时，才触发主界面重载（避免退出就把主界面模型/位置”复位”）
+// 仅当本页确实保存过配置时，才向角色卡标记保存成功。主页刷新还可来自回执丢失后核对过的绑定。
 Object.assign(window, {
     _modelManagerHasSaved: false,
-    _modelManagerLanlanName: new URLSearchParams(window.location.search).get('lanlan_name') || '',
+    _modelManagerReloadCharacterName: '',
+    _modelManagerCharacterName: new URLSearchParams(window.location.search).get('lanlan_name') || '',
     _modelManagerModelChangedSinceSave: false,
     _modelManagerLoadedFallbackModel: false,
     _suppressModelManagerChange: false,
 });
+
+// 页面立即重载时，异步 postMessage 到达前来源窗口可能已失效。只向同源角色面板同步交付。
+function notifyModelManagerCardSaved(name) {
+    if (!name || name !== window._modelManagerCharacterName) return;
+    try {
+        const opener = window.opener;
+        if (!opener || opener.closed || opener.location.origin !== window.location.origin) return;
+        opener.dispatchEvent(new CustomEvent('neko:model-manager-card-saved', { detail: { source: window, name } }));
+    } catch (_) { /* 父窗口已关闭或已导航到其他来源时不影响模型保存 */ }
+}
 
 function markModelChangedForCardFacePrompt() {
     if (window._suppressModelManagerChange) return;
@@ -394,24 +416,37 @@ async function suppressModelManagerChange(fn) {
 }
 
 function modelManagerText(key, fallback, params = {}) {
+    let text = fallback;
     try {
         if (window.t && typeof window.t === 'function') {
             const translated = window.t(key, params);
-            if (translated && translated !== key) return translated;
+            // i18next 在缺失 key 时通常会直接返回 key 本身，这里统一回退到 fallback
+            if (translated && translated !== key) text = translated;
         }
     } catch (e) {
         console.error(`[i18n] Translation failed for key "${key}":`, e);
     }
-    return fallback;
+    // 状态栏写字时按文字找回键，见 writeModelManagerStatusText。译文常常先存进变量或
+    // 错误对象，中间又翻译了别的，才轮到它显示，所以不能只记最近一次。
+    const sources = window._nekoModelManagerTranslations || (window._nekoModelManagerTranslations = new Map());
+    sources.delete(text);
+    sources.set(text, { key, params });
+    if (sources.size > 500) sources.delete(sources.keys().next().value);
+    return text;
+}
+
+// 写字时把键一起写上：语言包晚到或中途切语言，由 updatePageTexts 重译
+function setModelManagerLocalizedText(element, key, fallback, params) {
+    element.textContent = modelManagerText(key, fallback, params);
+    element.setAttribute('data-i18n', key);
+    element.setAttribute('data-i18n-plain', '');
+    if (params) element.setAttribute('data-i18n-params', JSON.stringify(params));
+    else element.removeAttribute('data-i18n-params');
 }
 
 function setModelManagerStatusText(message) {
     window._nekoModelManagerStatusSeq = (window._nekoModelManagerStatusSeq || 0) + 1;
-    const statusSpan = document.getElementById('status-text');
-    if (statusSpan) {
-        statusSpan.textContent = message;
-        statusSpan.title = String(message ?? '');
-    }
+    window.writeModelManagerStatusText(document.getElementById('status-text'), message);
 }
 
 const MODEL_MANAGER_SETTINGS_WAITING_EVENT = 'neko-model-manager-settings-waiting-change';
@@ -461,27 +496,27 @@ function beginModelManagerSettingsWaiting(message) {
     };
 }
 
-async function resolveModelManagerLanlanName() {
-    if (window._modelManagerLanlanName && window._modelManagerLanlanName.trim() !== '') {
-        rememberModelManagerLanlanNameFallback(window._modelManagerLanlanName);
-        return window._modelManagerLanlanName;
+async function resolveModelManagerCharacterName() {
+    if (window._modelManagerCharacterName && window._modelManagerCharacterName.trim() !== '') {
+        rememberModelManagerCharacterNameFallback(window._modelManagerCharacterName);
+        return window._modelManagerCharacterName;
     }
     try {
         const data = await RequestHelper.fetchJson('/api/config/page_config');
         if (data && data.success && data.lanlan_name) {
-            window._modelManagerLanlanName = data.lanlan_name;
-            rememberModelManagerLanlanNameFallback(window._modelManagerLanlanName);
+            window._modelManagerCharacterName = data.lanlan_name;
+            rememberModelManagerCharacterNameFallback(window._modelManagerCharacterName);
         }
     } catch (e) {
         console.warn('[模型管理] 获取 lanlan_name 失败，跳过缓存:', e);
     }
-    return window._modelManagerLanlanName || '';
+    return window._modelManagerCharacterName || '';
 }
 
 async function notifyMainPageModelReload() {
-    const lanlanName = await resolveModelManagerLanlanName();
-    if (lanlanName && lanlanName.trim() !== '') {
-        sendMessageToMainPage('reload_model', { lanlan_name: lanlanName });
+    const characterName = await resolveModelManagerCharacterName();
+    if (characterName && characterName.trim() !== '') {
+        sendMessageToMainPage('reload_model', { lanlan_name: characterName });
     } else {
         console.warn('[模型管理] lanlan_name 为空，跳过 reload_model 通知以避免主界面过滤失败');
     }
@@ -489,9 +524,9 @@ async function notifyMainPageModelReload() {
 
 const MODEL_MANAGER_CARD_MAKER_WINDOW_NAME = 'neko_card_maker';
 
-function openCardMakerFromModelManager(lanlanName, options = {}) {
+function openCardMakerFromModelManager(characterName, options = {}) {
     const params = new URLSearchParams({
-        name: lanlanName,
+        name: characterName,
         mode: 'maker',
         source: 'model_manager'
     });
@@ -647,8 +682,8 @@ function cleanupCardMakerCloseFallbackWatcher() {
     window._modelManagerActiveCardMakerFallback = null;
 }
 
-function watchCardMakerCloseForDefaultCardFace(makerWindow, lanlanName, state = {}, options = {}) {
-    if (!makerWindow || !lanlanName) return;
+function watchCardMakerCloseForDefaultCardFace(makerWindow, characterName, state = {}, options = {}) {
+    if (!makerWindow || !characterName) return;
 
     cleanupCardMakerCloseFallbackWatcher();
 
@@ -676,7 +711,7 @@ function watchCardMakerCloseForDefaultCardFace(makerWindow, lanlanName, state = 
         });
     window._modelManagerActiveCardMakerFallback = {
         makerWindow,
-        lanlanName,
+        lanlanName: characterName,
         token: fallbackToken,
         cardFaceSaved: false,
         cachedDefaultCardFaceImage: null
@@ -684,7 +719,7 @@ function watchCardMakerCloseForDefaultCardFace(makerWindow, lanlanName, state = 
 
     const matchesCardFaceUpdate = (data) => {
         if (!data || data.type !== 'card-face-updated') return false;
-        if (data.name !== lanlanName) return false;
+        if (data.name !== characterName) return false;
         if (fallbackToken) {
             const eventToken = data.fallbackToken || data.fallback_token || data.token || '';
             if (eventToken !== fallbackToken) return false;
@@ -754,7 +789,7 @@ function watchCardMakerCloseForDefaultCardFace(makerWindow, lanlanName, state = 
             const signal = fallbackAbortController.signal;
             const modelImage = cachedDefaultCardFaceImage || await cachedDefaultCardFaceImagePromise;
             if (cardFaceSaved || signal.aborted || (shouldCancel && shouldCancel())) return;
-            await generateDefaultCardFaceFromModelManager(lanlanName, state, {
+            await generateDefaultCardFaceFromModelManager(characterName, state, {
                 modelImage,
                 signal,
                 shouldCancel: () => cardFaceSaved || (shouldCancel && shouldCancel())

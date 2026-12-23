@@ -1,13 +1,15 @@
 """Remote desktop API relay keeps cloud credentials and account streams local."""
 
 import asyncio
-import httpx
+import json
+import httpx2 as httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
 
 from main_routers import community_remote_proxy as P
 from tests.fake_clock import patch_module_clock
+from tests.support.desktop_contract import desktop_fields
 from utils.instance_access import InstanceAccessMiddleware
 
 
@@ -164,6 +166,14 @@ def test_relay_uses_saved_cloud_token_and_fixed_origin(proxy, monkeypatch):
     assert "cloud-only-secret" not in response.text
     assert proxy.get("/api/arbitrary-proxy").status_code == 404
     assert proxy.post("/api/forge/credits/drop-events/a.b/ack").status_code == 400
+
+    path = "/api/forge/credits/drop-events/{event_id}/ack"
+    receipt = {"installation_id": "fixture-install", "lease_token": "fixture-lease"}
+    assert desktop_fields(path, "request") == receipt.keys()
+    target = path.format(event_id="event_1")
+    assert proxy.post(target, json=receipt).status_code == 200
+    assert seen[-1].url.path == target
+    assert json.loads(seen[-1].content) == receipt
 
 
 def test_account_switch_stops_old_notification_stream(proxy, monkeypatch):

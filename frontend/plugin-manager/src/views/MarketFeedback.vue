@@ -3,14 +3,14 @@
     <template #header>
       <header class="feedback-header">
         <div class="feedback-heading">
-          <el-button :icon="ArrowLeft" @click="router.push('/workbench')">
+          <el-button :icon="ChevLeftIcon" @click="router.push('/workbench')">
             {{ t('authoring.title') }}
           </el-button>
           <h2>
             <span class="nk-capbox">{{ t('marketFeedback.title') }}</span>
           </h2>
         </div>
-        <el-button :icon="Refresh" :loading="loading" @click="refresh()">
+        <el-button :icon="RefreshIcon" :loading="loading" @click="refresh()">
           {{ t('common.refresh') }}
         </el-button>
       </header>
@@ -151,7 +151,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
-import { ArrowLeft, Refresh } from '@element-plus/icons-vue'
+import { iconChevLeft, iconRefresh } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import { useMarketAuth } from '@/composables/useMarketAuth'
 import { handleExternalLinkClick } from '@/utils/openExternal'
@@ -167,6 +168,8 @@ import {
   type FeedbackPage,
   type FeedbackStatus,
 } from '@/api/marketFeedback'
+const ChevLeftIcon = nekoElIcon(iconChevLeft)
+const RefreshIcon = nekoElIcon(iconRefresh)
 
 const router = useRouter()
 const { t, locale } = useI18n()
@@ -537,6 +540,8 @@ onBeforeUnmount(() => {
 .feedback-item-body p {
   margin: 8px 0;
   white-space: pre-wrap;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .feedback-actions :deep(.el-button) {

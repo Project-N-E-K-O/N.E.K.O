@@ -93,7 +93,7 @@ class ConnectivityTestResponse(BaseModel):
 
 
 async def _test_openai_compatible(
-    url: str, api_key: str, model: str = "gpt-3.5-turbo", is_free: bool = False, dialect: str = "",
+    url: str, api_key: str, model: str = "gpt-6-luna", is_free: bool = False, dialect: str = "",
 ) -> dict:
     """Test an OpenAI-compatible REST API endpoint.
 
@@ -434,7 +434,7 @@ async def _test_vllm_omni_ws_handshake(url: str, api_key: str) -> dict:
 
 
 async def _test_doubao_tts_connectivity(url: str, api_key: str, model: str = "", voice_id: str = "") -> dict:
-    import httpx
+    import httpx2 as httpx
     from utils.doubao_tts import (
         DoubaoTtsError,
         build_doubao_tts_payload,
@@ -483,7 +483,7 @@ async def _test_doubao_tts_connectivity(url: str, api_key: str, model: str = "",
 
 
 async def _test_qwen_token_plan_tts_connectivity(url: str, api_key: str, model: str = "", voice_id: str = "") -> dict:
-    import httpx
+    import httpx2 as httpx
     from utils.qwen_token_plan_tts import (
         QwenTokenPlanTtsError,
         build_qwen_token_plan_tts_payload,
@@ -549,7 +549,7 @@ async def _test_openai_tts_connectivity(
 ) -> dict:
     """Probe the speech endpoint instead of an unrelated chat completion."""
 
-    import httpx
+    import httpx2 as httpx
     from utils.openai_tts import (
         OpenAITtsConfigError,
         build_openai_tts_payload,
@@ -646,7 +646,7 @@ async def _test_decision_endpoint(
     dialect: str = "",
 ) -> dict:
     """Test a native Decisions API endpoint with a minimal single-question probe."""
-    import httpx
+    import httpx2 as httpx
     from utils.decision_client import (
         BoolQuestion,
         DecisionClient,
@@ -1254,7 +1254,7 @@ async def test_connectivity(req: ConnectivityTestRequest) -> dict:
         # The same dialect the slot's real requests use (Kimi Code's endpoint included).
         probe_dialect = custom_slot_dialect(req.api_protocol, url_stripped)
         provider_type = _normalize_provider_type({"provider_type": req.provider_type}, probe_dialect)
-        model = (req.model or ("" if provider_type == "chatgpt" else "gpt-3.5-turbo")).strip()
+        model = (req.model or ("" if provider_type == "chatgpt" else "gpt-6-luna")).strip()
         is_free = bool(req.is_free)
         _source_label = _identify_provider_label(url_stripped, is_free, probe_dialect)
 

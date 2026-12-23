@@ -65,10 +65,10 @@ APP_AUDIO_CAPTURE_PATH = (
 
 
 _HARNESS = r"""
-const fs = require('node:fs');
+const { flatDomainScript } = require(require('node:path').join(process.cwd(), 'tests/helpers/flat-domain-source.cjs'));
 const vm = require('node:vm');
 
-const source = fs.readFileSync(__APP_AUDIO_CAPTURE_PATH__, 'utf8');
+const source = flatDomainScript(__APP_AUDIO_CAPTURE_PATH__);
 
 function assert(cond, msg) {
   if (!cond) throw new Error('ASSERT: ' + msg);

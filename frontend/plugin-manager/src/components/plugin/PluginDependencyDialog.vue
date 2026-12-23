@@ -38,7 +38,7 @@
       </details>
     </template>
     <div v-else class="dependency-progress" role="status">
-      <el-icon class="is-loading"><Loading /></el-icon>
+      <el-icon class="is-loading"><SpinnerIcon /></el-icon>
       <span>{{ t(phaseKey) }}</span>
       <p v-if="status?.state === 'installing'" class="dependency-hint">{{ t('pythonDependencies.backgroundHint') }}</p>
     </div>
@@ -61,13 +61,15 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { usePythonDependenciesI18n } from '@/composables/usePythonDependenciesI18n'
-import { Loading } from '@element-plus/icons-vue'
+import { iconSpinner } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import {
   getPythonDependencies,
   requestPythonDependencyInstall,
   type PythonDependencyStatus,
 } from '@/api/plugins'
 import { usePluginDependencyInstall, type DependencyInstallRequest } from '@/stores/pluginDependencyInstall'
+const SpinnerIcon = nekoElIcon(iconSpinner)
 
 const props = defineProps<{ request: DependencyInstallRequest }>()
 // The deferred wrapper's close listener must not fall through to ElDialog; close() owns it.
@@ -225,6 +227,8 @@ defineExpose({ formatSize })
   font-family: var(--nk-font-mono);
   font-size: var(--nk-fs-xs);
   letter-spacing: 0;
+  -webkit-user-select: text;
+  user-select: text;
 }
 .dependency-table :deep(td.dependency-col--num .cell) {
   font-family: var(--nk-font-num);

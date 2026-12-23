@@ -6,8 +6,10 @@ const messages: SettingsMessages = {
   listSeparator: ', ',
   nav: { common: '기본 설정', advanced: '고급 설정' },
   cards: {
+    power: '전체 스위치',
     builtin: '내장 기능',
     permissions: '권한',
+    pushes: '플러그인 푸시',
     usage: '사용량',
     storage: '저장 공간',
     changes: '설정 변경',
@@ -18,6 +20,11 @@ const messages: SettingsMessages = {
     tools: '외부 도구',
     projects: '코드 프로젝트',
     mirrors: '미러 소스',
+  },
+  power: {
+    title: '냥파워',
+    name: '냥파워 전체 스위치',
+    hint: '끄면 플러그인과 사역마가 멈추고 하던 일은 중단돼요. 대화는 평소처럼 할 수 있어요. 왼쪽 위의 별과 같은 스위치예요.',
   },
   builtin: {
     keyboard: '사역마가 마우스와 키보드를 쓰게 하기',
@@ -44,6 +51,17 @@ const messages: SettingsMessages = {
     some: '{mode} {count}개',
     mixed: '{count}개: {parts}',
   },
+  pushes: {
+    own: '플러그인 푸시는 자기 도구만 쓰기',
+    ownHint: '플러그인이 먼저 말을 걸 때는 사역마를 보내거나 설정을 바꾸거나 다른 플러그인을 쓸 수 없어요',
+    ownMore: '중계, 실시간 채팅, 알림은 모두 플러그인 푸시예요. 끄면 채팅에 있는 모르는 사람의 한마디로도 일이 시작될 수 있어요. 직접 말을 걸 때는 영향이 없어요.',
+    exempt: '제한하지 않는 플러그인',
+    exemptHint: '여기서 온 일은 바로 처리해요',
+    exemptNone: '없음',
+    exemptUnread: '지금은 목록을 읽을 수 없어 바꿀 수 없어요',
+    failed: '저장하지 못했어요. 다시 시도해 주세요',
+    sourceUnknown: '저장하지 못했어요. 이 플러그인을 어디서 설치했는지 아직 알 수 없어요. N.E.K.O를 다시 시작한 뒤 다시 설정해 주세요',
+  },
   usage: {
     limit: '일 하나의 사용량 한도',
     limitHint: '한도에 이르면 멈추고 계속할지 물어봐요',
@@ -68,6 +86,12 @@ const messages: SettingsMessages = {
     placesHint: '사역마의 물건이 있는 곳',
   },
   changes: {
+    retryCleanup: '복구 사본 삭제 재시도',
+    cleanupHint: '이번 변경 시 삭제하지 못한 사본만 삭제합니다. 새 대화와 새 사본은 유지됩니다.',
+    cleanupDone: '복구 사본 정리가 완료되었습니다.',
+    cleanupFailed: '일부 복구 사본을 삭제하지 못했습니다. 나중에 다시 시도해 주세요.',
+    cleanupExpired: '정리 요청이 만료되어 사본을 삭제하지 않았습니다.',
+    cleanupIncomplete: '일부 복구 사본을 삭제하지 못했습니다.',
     hint: '대화하며 바꾼 설정은 여기에 남고, 언제든 되돌릴 수 있어요',
     pending: '확인 대기({count})',
     older: '이전 {count}개 보기',

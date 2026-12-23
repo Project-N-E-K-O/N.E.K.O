@@ -6,11 +6,13 @@
     trigger="click"
     :placement="placement"
     :persistent="false"
+    :max-height="maxHeight"
     popper-class="action-menu__popper"
     @command="onCommand"
-    @visible-change="emit('visible-change', $event)"
+    @visible-change="onVisibleChange"
   >
     <button
+      ref="button"
       type="button"
       class="action-menu__trigger nk-winbtn"
       :class="{ 'action-menu__trigger--sm': size === 'sm' }"
@@ -20,7 +22,7 @@
       :data-yui-guide-id="triggerGuideId"
       @click.stop
     >
-      <ConsoleIcon name="more" />
+      <NekoIcon :icon="iconMore" class="action-menu__more" />
     </button>
     <template #dropdown>
       <el-dropdown-menu class="action-menu" :data-yui-guide-id="menuGuideId">
@@ -35,7 +37,7 @@
           :data-checked="item.checked === undefined ? undefined : String(item.checked)"
         >
           <span class="action-menu__row">
-            <ConsoleIcon v-if="item.icon" class="action-menu__icon" :name="item.icon" />
+            <NekoIcon v-if="item.icon" class="action-menu__icon" :icon="item.icon" />
             <span class="action-menu__label">{{ item.label }}</span>
             <span v-if="item.note" class="action-menu__note">{{ item.note }}</span>
             <!-- A choice that is on or off: a tick when it is on (its place is kept while it is off). -->
@@ -45,7 +47,7 @@
               :class="{ 'is-on': item.checked }"
               v-bind="checkWords(item) ? { role: 'img', 'aria-label': checkWords(item) } : { 'aria-hidden': 'true' }"
             >
-              <ConsoleIcon name="check" />
+              <NekoIcon :icon="iconCheck" class="action-menu__tick" />
             </span>
           </span>
         </el-dropdown-item>
@@ -56,7 +58,8 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
-import ConsoleIcon, { type ConsoleIconName } from './ConsoleIcon.vue'
+import { iconCheck, iconMore, type NekoIconDef } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 
 export interface ActionMenuItem {
   /** Marks the item in the page (`data-action`). */
@@ -64,7 +67,8 @@ export interface ActionMenuItem {
   /** What `select` reports, when it must differ from `id` (items from two sources whose ids could meet). */
   command?: string
   label: string
-  icon?: ConsoleIconName
+  /** An icon from the registry (`import { iconX } from 'virtual:neko-icons'`). */
+  icon?: NekoIconDef
   /** A few words on the right: the current value, or where the item leads. */
   note?: string
   /** Danger color; put these last. */
@@ -93,6 +97,23 @@ withDefaults(defineProps<{
 const checkWords = (item: ActionMenuItem) => (item.checked ? item.checkedLabel : item.uncheckedLabel)
 const emit = defineEmits<{ select: [id: string]; 'visible-change': [open: boolean] }>()
 const dropdown = ref<{ handleOpen: () => void; handleClose: () => void } | null>(null)
+const button = ref<HTMLButtonElement | null>(null)
+
+/**
+ * The list never grows past the roomier side of the button; a longer one scrolls inside. Element Plus
+ * puts no limit on it, and a list that runs out of a low window leaves its last items out of reach.
+ * Measured as it opens: the gap to the button and to the edge of the window come off.
+ */
+const LIST_MARGIN = 24
+const LIST_MIN = 120
+const maxHeight = ref<number | undefined>()
+function onVisibleChange(open: boolean) {
+  if (open && button.value) {
+    const { top, bottom } = button.value.getBoundingClientRect()
+    maxHeight.value = Math.max(LIST_MIN, Math.floor(Math.max(top, window.innerHeight - bottom)) - LIST_MARGIN)
+  }
+  emit('visible-change', open)
+}
 
 function onCommand(command: string | number | object) {
   emit('select', String(command))
@@ -105,12 +126,16 @@ defineExpose({
 </script>
 
 <style scoped>
-.action-menu__trigger { flex: none; color: var(--nk-ink-2); font-size: 18px; }
-.action-menu__trigger--sm { width: 28px; height: 28px; font-size: 16px; }
+.action-menu__trigger { flex: none; color: var(--nk-ink-2); }
+.action-menu__more { width: 18px; height: 18px; }
+.action-menu__trigger--sm { width: 28px; height: 28px; }
+.action-menu__trigger--sm .action-menu__more { width: 16px; height: 16px; }
 .action-menu__row { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; }
-.action-menu__icon { font-size: 18px; color: var(--nk-ink-2); }
+.action-menu__icon { width: 18px; height: 18px; color: var(--nk-ink-2); }
 .action-menu__label { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.action-menu__check { flex: none; margin-inline-start: auto; padding-inline-start: var(--nk-s-4); color: transparent; font-size: 17px; }
+.action-menu__check { display: flex; flex: none; margin-inline-start: auto; padding-inline-start: var(--nk-s-4); color: transparent; }
+/* 16px in a 40px row: whole pixels (it was 17px and sat on a half pixel). */
+.action-menu__tick { width: 16px; height: 16px; }
 .action-menu__check.is-on { color: var(--nk-primary-ink); }
 .action-menu__note + .action-menu__check { margin-inline-start: 0; padding-inline-start: 0; }
 .action-menu__note { margin-inline-start: auto; padding-inline-start: var(--nk-s-4); color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }

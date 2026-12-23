@@ -15,7 +15,7 @@
               :aria-current="item.id === current ? 'location' : undefined"
               :data-nav="item.id"
               @click="jumpTo(item.id)"
-            >{{ item.label }}</button>
+            ><span class="page-nav__name" @pointerenter="titleWhenCut">{{ item.label }}</span></button>
             <ul v-if="item.subs?.length" class="page-nav__sub">
               <li v-for="sub in item.subs" v-show="isVisible(sub.id)" :key="sub.id">
                 <button
@@ -25,7 +25,7 @@
                   :aria-current="sub.id === current ? 'location' : undefined"
                   :data-nav="sub.id"
                   @click="jumpTo(sub.id)"
-                >{{ sub.label }}</button>
+                ><span class="page-nav__name" @pointerenter="titleWhenCut">{{ sub.label }}</span></button>
               </li>
             </ul>
           </li>
@@ -49,6 +49,7 @@
  * part is kept in place as what is above it finishes loading.
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { titleWhenCut } from '@/utils/cutTitle'
 
 export interface NavPageItem {
   id: string
@@ -235,21 +236,29 @@ defineExpose({ jumpTo, refresh: schedule })
 <style scoped>
 .nav-page { --nav-w: 180px; --nav-gap: var(--nk-s-10); display: grid; grid-template-columns: var(--nav-w) minmax(0, 760px); column-gap: var(--nav-gap); align-items: start; }
 .nav-page__side { grid-column: 1; align-self: stretch; min-width: 0; }
+/* Room for the longer names: the column reaches into the space beside it, and the page stays where it is. */
+.nav-page__side { margin-inline-end: -28px; }
 .nav-page__main { grid-column: 2; min-width: 0; }
 .nav-page--headed > .nav-page__before { grid-column: 1; grid-row: 1; min-width: 0; }
 .nav-page--headed > .nav-page__head { grid-column: 2; grid-row: 1; min-width: 0; }
 .nav-page--headed > .nav-page__side, .nav-page--headed > .nav-page__main { grid-row: 2; }
 
-/* Plain words with a thin line sliding along them: lighter than the sidebar, no capsules. */
+/* Plain words with a thin line sliding along them: lighter than the sidebar, no capsules.
+   A name too long for the column takes two lines, set closer together than the names are; past the second it ends
+   in an ellipsis, with the whole of it in its title. */
 .page-nav { position: sticky; top: calc(var(--nav-offset) + var(--nk-s-6)); max-height: calc(100vh - var(--header-height) - var(--nav-offset) - var(--nk-s-10)); overflow: hidden auto; scrollbar-width: none; }
 .page-nav__list, .page-nav__sub { margin: 0; padding: 0; list-style: none; }
 .page-nav__list { box-shadow: inset var(--nk-stroke) 0 0 var(--nk-line); }
 .page-nav__btn {
-  display: block; width: 100%; box-sizing: border-box; margin: 0; padding: 7px 8px 7px 18px; border: 0; background: none; cursor: pointer; text-align: left;
-  color: var(--nk-ink-2); font: var(--nk-fw-text) var(--nk-fs-md) / 1.4 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .1em); overflow-wrap: anywhere;
+  display: block; width: 100%; box-sizing: border-box; margin: 0; padding: calc(7.5px + .075em) 4px calc(6.5px + .075em) 18px; border: 0; background: none; cursor: pointer; text-align: left;
+  color: var(--nk-ink-2); font: var(--nk-fw-text) var(--nk-fs-md) / 1.25 var(--nk-font); letter-spacing: calc(var(--nk-ls, 1) * .1em);
   border-radius: 0 var(--nk-r-row) var(--nk-r-row) 0; transition: color var(--nk-t-fast) var(--nk-ease);
 }
-.page-nav__btn--sub { padding: 5px 8px 5px 32px; color: var(--nk-ink-3); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.page-nav__name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.page-nav__name:lang(ja) { word-break: auto-phrase; }
+.page-nav__name:lang(ko) { word-break: keep-all; }
+.page-nav__btn:not(:lang(zh), .page-nav__btn--sub) { padding-left: 14px; }
+.page-nav__btn--sub { padding: calc(5px + .15em) 4px calc(5px + .15em) 32px; color: var(--nk-ink-3); font: var(--nk-type-hint); line-height: 1.25; letter-spacing: var(--nk-type-hint-track); }
 .page-nav__btn:hover, .page-nav__btn.is-parent { color: var(--nk-ink); }
 .page-nav__btn.is-current { color: var(--nk-primary-ink); font-weight: 500; }
 .page-nav__btn:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: -2px; }
@@ -260,6 +269,7 @@ defineExpose({ jumpTo, refresh: schedule })
 
 @media (max-width: 1180px) {
   .nav-page { --nav-w: 160px; --nav-gap: var(--nk-s-8); }
+  .nav-page__side { margin-inline-end: -24px; }
 }
 /* Narrow: one row above the page that scrolls sideways and sticks to the top. */
 @media (max-width: 999px) {
@@ -274,7 +284,8 @@ defineExpose({ jumpTo, refresh: schedule })
   /* The row goes on: its end fades out. */
   .page-nav--more::after { content: ""; position: sticky; right: calc(-1 * var(--nk-s-3)); flex: none; width: 48px; margin-inline-start: -48px; background: linear-gradient(90deg, transparent, var(--nk-surface-solid)); pointer-events: none; }
   .page-nav__sub { display: none; }
-  .page-nav__btn { width: auto; padding: 14px; white-space: nowrap; border-radius: var(--nk-r-row); }
+  .page-nav__btn { width: auto; padding: 14px; line-height: 1.4; border-radius: var(--nk-r-row); }
+  .page-nav__name { display: block; white-space: nowrap; }
   .page-nav__ink { top: auto; bottom: 0; height: var(--nk-stroke); width: 0; }
 }
 @media (prefers-reduced-motion: reduce) { .page-nav__ink, .page-nav__btn { transition: none; } }

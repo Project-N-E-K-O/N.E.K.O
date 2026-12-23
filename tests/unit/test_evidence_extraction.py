@@ -89,7 +89,7 @@ async def test_stage1_prompt_has_no_existing_observation_section(tmp_path):
     fs, _cm = _install_factstore(str(tmp_path))
     captured_prompt = {}
 
-    async def _fake_llm(prompt, lanlan_name, tier, call_type, **kw):
+    async def _fake_llm(prompt, character_name, tier, call_type, **kw):
         captured_prompt['value'] = prompt
         return []
 

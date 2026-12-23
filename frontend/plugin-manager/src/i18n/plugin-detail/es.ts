@@ -8,6 +8,15 @@ const messages: PluginDetailMessages = {
   update: { text: 'Hay una versión nueva: {version}', go: 'Actualizar' },
   side: { label: 'Qué ver', detail: 'Detalles', unsaved: 'Hay cambios sin guardar' },
   panel: { enlarge: 'Ampliar', off: 'No está en ejecución. Actívalo para ver su panel.', turnOn: 'Activar' },
+  use: {
+    row: 'Usar este plugin',
+    busy: 'Cambiando',
+    thenOn: 'Al activarlo se inicia, y a partir de entonces lo hace con N.E.K.O.',
+    thenOff: 'Al desactivarlo se detiene y deja de iniciarse con N.E.K.O.',
+    thenOffIdle: 'Al desactivarlo deja de iniciarse con N.E.K.O.',
+    thenOnOnce: 'Al activarlo se inicia.',
+    thenOffOnce: 'Al desactivarlo se detiene.',
+  },
   menu: {
     label: 'Más',
     profileNow: 'Usando «{name}»',

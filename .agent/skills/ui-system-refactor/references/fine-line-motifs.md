@@ -105,7 +105,7 @@
    - `memo_reminder`（备忘提醒：定时闹钟/提醒）→ `cat-alarm`（猫耳小闹钟）
    - `web_search`（网络搜索：联网探索）→ `star-loupe`（星芒放大镜）
    - `mcp_adapter`（MCP 适配器：连接并桥接工具）→ `orbit-bridge`（双星连环桥）
-3. **第三方/动态实体确定性哈希**：其余实体通过 `hashPluginId(id) % MOTIFS.length` 均匀分布到全部 30 组。
+3. **第三方/动态实体确定性哈希**：其余实体通过 `hashPluginId(id) % PLUGIN_CARD_MOTIFS.length` 均匀分布到 30 组。这 30 款的款数和顺序不能动，新款放 `STAR_MAP_MOTIFS`，见姊妹手册第四节。
    - **编码注意**：`hashPluginId` 按 JS 的 UTF-16 码元（`charCodeAt`）逐位计算 CRC-32 多项式（`0xedb88320`），对纯 ASCII ID 与标准 IEEE CRC-32 等价，但对非 ASCII 字符（如中文 ID）与 UTF-8 字节版 CRC-32 不同；脚本预计算槽位时**必须直接调用参考实现 `hashPluginId`**。
 
 ---
@@ -170,3 +170,5 @@
 | **晴窗天象与自然** | `#12 crescent-lantern`、`#13 sakura-blossom`、`#14 ribbon`（◆）、`#15 envelope-heart`、`#16 paper-plane`、`#17 four-leaf-clover` |
 | **生活工具与日常小确幸** | `#18 strawberry-cake`、`#19 sunny-umbrella`（★ `lifekit` 生活助手）、`#20 music-note`、`#21 retro-gamepad`、`#22 cat-headphones`、`#23 pocket-camera` |
 | **星辉探索与奇想** | `#24 star-loupe`（★ `web_search` 网络搜索）、`#25 magic-potion`、`#26 paw`（◆）、`#27 open-grimoire`、`#28 hairpin`（◆）、`#29 tail-star`（◆） |
+
+只给记忆星图按名字取用、不占哈希槽位的（`STAR_MAP_MOTIFS`）：`work-badge`（工作）、`family-together`（家人）、`workout-sneaker`（运动）、`cooking-pot`（做饭）。

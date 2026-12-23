@@ -1185,7 +1185,7 @@ async def test_takeover_completion_rechecks_speech_id_before_clearing_cache_unde
 async def test_takeover_completion_rechecks_speech_id_after_interrupt_land_sleep(
     monkeypatch, rotate,
 ):
-    """Under takeover, rotating current_speech_id during the 20ms interrupt sleep
+    """Under takeover, rotating current_speech_id during the interrupt-land wait
     must leave the new speech's queued audio, pending chunks, and flags intact."""
     from main_logic.core import tts_runtime as tts_runtime_module
 
@@ -1194,23 +1194,29 @@ async def test_takeover_completion_rechecks_speech_id_after_interrupt_land_sleep
     mgr._takeover_active = True
     mgr.current_speech_id = "speech-old"
     mgr.tts_thread = _FakeAliveThread()
+    runtime = mgr._snapshot_tts_runtime()
     mgr.tts_pending_chunks = [("speech-old", "old line")]
     mgr._tts_done_queued_for_turn = True
     mgr._tts_done_pending_until_ready = True
     reply_turn = _retired_reply(mgr)
     reply_turn.session = mgr.session
 
-    sleeping = asyncio.Event()
+    waiting = asyncio.Event()
     release = asyncio.Event()
 
-    async def parked_sleep(_delay):
-        sleeping.set()
-        await release.wait()
+    class _ParkedWaiter:
+        def is_set(self):
+            return release.is_set()
 
-    monkeypatch.setattr(tts_runtime_module.asyncio, "sleep", parked_sleep)
+        async def wait(self):
+            waiting.set()
+            await release.wait()
+
+    monkeypatch.setattr(runtime, "register_interrupt_ack_waiter", lambda _gen: _ParkedWaiter())
+    monkeypatch.setattr(tts_runtime_module, "TTS_INTERRUPT_ACK_TIMEOUT_SECONDS", 5.0)
 
     completion = asyncio.create_task(mgr.handle_response_complete(reply_turn=reply_turn))
-    await asyncio.wait_for(sleeping.wait(), 5)
+    await asyncio.wait_for(waiting.wait(), 5)
     if rotate:
         mgr.current_speech_id = "speech-mirror"
         mgr.tts_response_queue.put(("speech-mirror", b"mirror-audio"))

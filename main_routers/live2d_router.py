@@ -37,21 +37,23 @@ import hashlib
 from collections import Counter, deque
 from copy import deepcopy
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from fastapi import APIRouter, Request, File, UploadFile
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
+from .model_file_errors import model_file_error, model_file_error_body
 from .shared_state import get_config_manager
 from .system_router._shared import _validate_local_mutation_request
 from .workshop_router import get_subscribed_workshop_items
 from contextlib import suppress
 
-from utils.file_utils import atomic_write_json_async, read_json_async
+from utils.file_utils import atomic_write_json, atomic_write_json_async, read_json_async
 from utils.frontend_utils import (
     _is_within,
     _resolve_workshop_search_dirs,
+    find_workshop_directory_for_entry,
     find_workshop_item_by_id,
     find_workshop_item_model_file,
     is_valid_live2d_model_name as _is_valid_live2d_model_name,
@@ -59,7 +61,9 @@ from utils.frontend_utils import (
 )
 from utils.live2d_model_refs import is_unsafe_model_ref as _is_unsafe_model_ref
 from utils.live2d_model_refs import sanitize_emotion_mapping as _sanitize_emotion_mapping
+from utils.live2d_model_refs import valid_emotion_ref, workshop_ref_is_file, workshop_relative_ref, workshop_resource_key
 from services.model_workshop.catalog import find_models, find_model_directory
+from services.model_workshop.formats import FormatLimits, ModelFormatError, _json_object
 from services.model_workshop.runtime import snapshot_for_mutation as workshop_snapshot
 from services.model_workshop.paths import WorkshopError, identity
 from services.model_workshop.tasks import _drain_sync
@@ -575,7 +579,7 @@ def _find_invalid_file_reference(data, config_dir: str, model_root_real: str) ->
     return None
 
 
-def _find_invalid_emotion_mapping_reference(data, config_dir: str, model_root_real: str) -> str | None:
+def _find_invalid_emotion_mapping_reference(data, config_dir: str, model_root_real: str, *, workshop=False) -> str | None:
     """
     Check an emotion-mapping request (``{"motions": {group: [path, ...]}, "expressions": {...}}``).
     Return a short reason when a present section (an explicit ``null`` included) is not
@@ -598,7 +602,7 @@ def _find_invalid_emotion_mapping_reference(data, config_dir: str, model_root_re
             for file_path in files:
                 if not isinstance(file_path, str):
                     return f"{section} entry is not a string"
-                if _is_unsafe_model_ref(file_path, config_dir, model_root_real):
+                if not valid_emotion_ref(file_path, section, config_dir, model_root_real, workshop=workshop):
                     return f"{section} entry points outside the model folder"
     return None
 
@@ -697,7 +701,7 @@ async def get_live2d_models(simple: bool = False):
                                     skipped += 1
                                     continue
                                 model_name = os.path.splitext(os.path.splitext(filename)[0])[0]
-                                path_value = _normalize_model_path(f'/workshop/{item_id}/{filename}')
+                                path_value = quote(f'/workshop/{item_id}/{filename}', safe='/')
                                 logger.debug(f"添加模型路径: {path_value!r}, item_id类型: {type(item_id)}, filename类型: {type(filename)}")
                                 _upsert_model(
                                     models,
@@ -717,7 +721,7 @@ async def get_live2d_models(simple: bool = False):
                                     if not is_utf8_text(model_name):
                                         skipped += 1
                                         continue
-                                    path_value = _normalize_model_path(f'/workshop/{item_id}/{model_name}/{model_name}.model3.json')
+                                    path_value = quote(f'/workshop/{item_id}/{model_name}/{model_name}.model3.json', safe='/')
                                     logger.debug(f"添加子目录模型路径: {path_value!r}, item_id类型: {type(item_id)}, model_name类型: {type(model_name)}")
                                     _upsert_model(
                                         models,
@@ -734,6 +738,10 @@ async def get_live2d_models(simple: bool = False):
         skipped += dropped
         if skipped:
             logger.warning(f"跳过 {skipped} 个文件名不是合法 UTF-8 的 Live2D 模型")
+        # Quote valid discovery paths before deduplication so a literal "%20" stays distinct from a space.
+        for model in models:
+            if model.get('source') == 'workshop' and model.get('path', '').startswith('/workshop/'):
+                model['path'] = quote(model['path'], safe='/')
         models = _dedupe_live2d_models_for_display(models)
         
         if simple:
@@ -848,19 +856,27 @@ async def update_model_config(model_name: str, request: Request):
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 
 
+def _emotion_mapping_target(model_name: str, entry: str | None):
+    """Resolve reads and writes to the same previewed entry, including a non-default Steam library."""
+    if entry is not None:
+        item_dir = find_workshop_directory_for_entry(model_name, entry)
+        return item_dir, os.path.join(item_dir, entry) if item_dir else None, False
+    model_dir, _ = _resolve_safe_model_directory(model_name)
+    if not model_dir or not os.path.exists(model_dir):
+        return None, None, False
+    model_json_path, escaped = _find_model_root_file(model_dir, '.model3.json')
+    return model_dir, model_json_path, escaped
+
+
 @router.get('/emotion_mapping/{model_name}')
-def get_emotion_mapping(model_name: str):
+def get_emotion_mapping(model_name: str, entry: str | None = None):
     """
     Get the emotion mapping config of the specified Live2D model.
     """
     try:
-        # Find model directory under static or user documents.
-        model_dir, url_prefix = _resolve_safe_model_directory(model_name)
-        if not model_dir or not os.path.exists(model_dir):
+        model_dir, model_json_path, escaped = _emotion_mapping_target(model_name, entry)
+        if not model_dir:
             return JSONResponse(status_code=404, content={"success": False, "error": "模型目录不存在"})
-        
-        # Find .model3.json; a file whose real path leaves the model folder is refused.
-        model_json_path, escaped = _find_model_root_file(model_dir, '.model3.json')
         if escaped:
             return JSONResponse(status_code=403, content=_OUTSIDE_MODEL_DIR_ERROR)
 
@@ -921,17 +937,12 @@ def get_emotion_mapping(model_name: str):
 
         # Leave out what the POST would refuse, so GET -> edit -> POST always round-trips.
         emotion_mapping = _sanitize_emotion_mapping(
-            emotion_mapping, os.path.dirname(model_json_path), os.path.realpath(model_dir)
+            emotion_mapping, os.path.dirname(model_json_path), os.path.realpath(model_dir), workshop=entry is not None
         )
         return {"success": True, "config": emotion_mapping}
     except Exception as e:
         logger.error(f"获取情绪映射配置失败: {e}")
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
-
-
-def _normalize_posix_model_ref(file_path: str) -> str:
-    """Normalize a relative Live2D model asset path to POSIX forward slashes."""
-    return str(pathlib.PurePosixPath(file_path.replace("\\", "/")))
 
 
 def _has_nonempty_mapping_files(value: object) -> bool:
@@ -954,23 +965,96 @@ def _match_managed_expression_group(name: str, managed_prefixes: list[str]) -> s
 
 
 @router.post('/emotion_mapping/{model_name}')
-async def update_emotion_mapping(model_name: str, request: Request):
+async def update_emotion_mapping(model_name: str, request: Request, entry: str | None = None):
     """
     Update the emotion mapping config of the specified Live2D model.
     """
+    def normalize_file_ref(file_path: str) -> str:
+        path = file_path.replace("\\", "/")
+        # Steam files contain URL references. Removing an empty segment can change the target of '..'.
+        return path if entry is not None else str(pathlib.PurePosixPath(path))
+
+    def file_key(ref: str) -> str:
+        if entry is None:
+            return normalize_file_ref(ref)
+        return workshop_resource_key(ref) or ''
+
+    def native_file_ref(path: str) -> str:
+        # PIXI consumes literal parent segments before the browser decodes encoded dots.
+        if entry is not None and '%2e' in path.lower():
+            direct = workshop_relative_ref(path)
+            if direct != workshop_relative_ref(path, pixi=True):
+                return './' + direct if direct.startswith(' ') else direct
+        return path
+
+    def match_spellings(requested, existing, identity):
+        """Reserve exact spellings, then distribute remaining spellings for each resource in order."""
+        counts = Counter(existing)
+        chosen = []
+        for spelling in requested:
+            if counts[spelling]:
+                counts[spelling] -= 1
+                chosen.append(spelling)
+            else:
+                chosen.append(None)
+        remaining = {}
+        for spelling in existing:
+            if counts[spelling]:
+                remaining.setdefault(identity(spelling), deque()).append(spelling)
+                counts[spelling] -= 1
+        for i, spelling in enumerate(requested):
+            if chosen[i] is None:
+                alternatives = remaining.get(identity(spelling))
+                if alternatives:
+                    chosen[i] = alternatives.popleft()
+        return chosen
+
+    def match_records(files: list[str], records: list, previous_files):
+        records = [r for r in records if isinstance(r, dict) and isinstance(r.get('File'), str) and r['File'].strip()]
+        paths = [normalize_file_ref(path) for path in files]
+        stored = [normalize_file_ref(r['File']) for r in records]
+        native = [native_file_ref(path) for path in stored]
+        wanted = [native_file_ref(path) for path in paths]
+        chosen = match_spellings(wanted, native, file_key)
+        aligned = entry is not None and isinstance(previous_files, list) and len(previous_files) == len(records)
+        # New records participate in exact matching too, just as they will on the next save.
+        for path, choice in zip(wanted, chosen):
+            if choice is None:
+                records.append(None)
+                stored.append(path)
+                native.append(path)
+        if None in chosen:
+            chosen = match_spellings(wanted, native, file_key)
+
+        # A PIXI rewrite can leave two records with identical File but distinct fades/names.
+        # In that bucket the previous mapping retains their slot identities, including after reordering.
+        existing_keys = []
+        by_spelling = {}
+        originals = set(stored)
+        for i, record in enumerate(records):
+            spelling = stored[i]
+            if aligned and record is not None and isinstance(previous_files[i], str):
+                previous = normalize_file_ref(previous_files[i])
+                if spelling == native[i] and previous not in originals and file_key(previous) == file_key(spelling):
+                    spelling = previous
+            key = (native[i], spelling)
+            existing_keys.append(key)
+            by_spelling.setdefault(key, deque()).append(record)
+
+        requested_keys = list(zip(chosen, paths))
+        matched = match_spellings(requested_keys, existing_keys, lambda key: key[0])
+        for native_path, key in zip(chosen, matched):
+            yield native_path, by_spelling[key].popleft()
+
     try:
         data = await request.json()
         
         if not data:
             return JSONResponse(status_code=400, content={"success": False, "error": "无效的数据"})
 
-        # Find model directory under static or user documents.
-        model_dir, url_prefix = _resolve_safe_model_directory(model_name)
-        if not model_dir or not os.path.exists(model_dir):
+        model_dir, model_json_path, escaped = await _drain_sync(lambda: _emotion_mapping_target(model_name, entry))
+        if not model_dir:
             return JSONResponse(status_code=404, content={"success": False, "error": "模型目录不存在"})
-        
-        # Find .model3.json; a file whose real path leaves the model folder is refused.
-        model_json_path, escaped = _find_model_root_file(model_dir, '.model3.json')
         if escaped:
             return JSONResponse(status_code=403, content=_OUTSIDE_MODEL_DIR_ERROR)
 
@@ -979,9 +1063,9 @@ async def update_emotion_mapping(model_name: str, request: Request):
 
         # Every submitted path must stay inside the model folder; refuse the whole request
         # before any read or write (the request is also stored verbatim as EmotionMapping).
-        invalid_ref = _find_invalid_emotion_mapping_reference(
-            data, os.path.dirname(model_json_path), os.path.realpath(model_dir)
-        )
+        invalid_ref = await _drain_sync(lambda: _find_invalid_emotion_mapping_reference(
+            data, os.path.dirname(model_json_path), os.path.realpath(model_dir), workshop=entry is not None
+        ))
         if invalid_ref is not None:
             logger.info("拒绝无效的情绪映射引用: %s", invalid_ref)
             return JSONResponse(status_code=400, content={"success": False, "error": "文件引用无效或超出模型目录"})
@@ -1018,30 +1102,13 @@ async def update_emotion_mapping(model_name: str, request: Request):
                 if group_name == '常驻':
                     logger.info("忽略常驻组中的motion配置（只允许expression）")
                     continue
-                existing_by_file: dict[str, deque[dict]] = {}
-                raw_group_items = existing_motions.get(group_name)
-                if isinstance(raw_group_items, list):
-                    for item in raw_group_items:
-                        if not isinstance(item, dict):
-                            continue
-                        raw_file = item.get('File')
-                        if isinstance(raw_file, str) and raw_file.strip():
-                            norm_file = _normalize_posix_model_ref(raw_file)
-                            existing_by_file.setdefault(norm_file, deque()).append(item)
-
-                files_iter = [files] if isinstance(files, str) else (files or [])
+                raw_group = existing_motions.get(group_name)
+                records = raw_group if isinstance(raw_group, list) else []
                 items = []
-                for file_path in files_iter:
-                    if not isinstance(file_path, str):
-                        continue
-                    normalized = _normalize_posix_model_ref(file_path)
-                    bucket = existing_by_file.get(normalized)
-                    if bucket:
-                        reused = deepcopy(bucket.popleft())
-                        reused['File'] = normalized
-                        items.append(reused)
-                    else:
-                        items.append({"File": normalized})
+                for path, record in match_records(files, records, prev_motions_map.get(group_name)):
+                    item = dict(record) if record is not None else {}
+                    item['File'] = path
+                    items.append(item)
                 motions_output[group_name] = items
 
             if previous_had_emotion_mapping:
@@ -1095,7 +1162,7 @@ async def update_emotion_mapping(model_name: str, request: Request):
                         continue
                     files_iter = [files] if isinstance(files, str) else (files if isinstance(files, list) else [])
                     counts = Counter(
-                        _normalize_posix_model_ref(file_path)
+                        file_key(file_path)
                         for file_path in files_iter
                         if isinstance(file_path, str) and file_path.strip()
                     )
@@ -1122,7 +1189,7 @@ async def update_emotion_mapping(model_name: str, request: Request):
                     continue
                 name = item.get('Name') if isinstance(item.get('Name'), str) else ''
                 raw_file = item.get('File')
-                norm_file = _normalize_posix_model_ref(raw_file) if isinstance(raw_file, str) and raw_file.strip() else ''
+                norm_file = file_key(raw_file) if isinstance(raw_file, str) and raw_file.strip() else ''
                 if not norm_file:
                     continue
                 matching_prev = [
@@ -1164,14 +1231,14 @@ async def update_emotion_mapping(model_name: str, request: Request):
                     prev_group_file_remaining[chosen][norm_file] -= 1
 
             preserved_expressions = []
-            existing_by_group_file: dict[tuple[str, str], deque[dict]] = {}
+            existing_by_group: dict[str, list[dict]] = {}
             for idx, item in enumerate(existing_expressions):
                 if not isinstance(item, dict):
                     preserved_expressions.append(item)
                     continue
                 name = item.get('Name') if isinstance(item.get('Name'), str) else ''
                 raw_file = item.get('File')
-                norm_file = _normalize_posix_model_ref(raw_file) if isinstance(raw_file, str) and raw_file.strip() else ''
+                norm_file = file_key(raw_file) if isinstance(raw_file, str) and raw_file.strip() else ''
 
                 matched_group = assigned_prev_group.get(idx)
                 if matched_group is None:
@@ -1191,7 +1258,7 @@ async def update_emotion_mapping(model_name: str, request: Request):
                     preserved_expressions.append(item)
                     continue
                 if norm_file:
-                    existing_by_group_file.setdefault((matched_group, norm_file), deque()).append(item)
+                    existing_by_group.setdefault(matched_group, []).append(item)
 
             used_expression_names: set[str] = {
                 item['Name']
@@ -1200,21 +1267,13 @@ async def update_emotion_mapping(model_name: str, request: Request):
             }
             pending_expressions: list[tuple[str, str, dict | None]] = []
             for emotion, files in expressions_input.items():
-                files_iter = [files] if isinstance(files, str) else (files or [])
-                for file_path in files_iter:
-                    if not isinstance(file_path, str):
-                        continue
-                    normalized = _normalize_posix_model_ref(file_path)
-                    bucket = existing_by_group_file.get((emotion, normalized))
-                    if bucket:
-                        reused = deepcopy(bucket.popleft())
-                        reused['File'] = normalized
-                        reused_name = reused.get('Name')
-                        if isinstance(reused_name, str) and reused_name:
-                            used_expression_names.add(reused_name)
-                        pending_expressions.append((emotion, normalized, reused))
-                    else:
-                        pending_expressions.append((emotion, normalized, None))
+                for path, record in match_records(files, existing_by_group.get(emotion, []), prev_expressions_map.get(emotion)):
+                    if record is not None:
+                        record = dict(record, File=path)
+                        name = record.get('Name')
+                        if isinstance(name, str) and name:
+                            used_expression_names.add(name)
+                    pending_expressions.append((emotion, path, record))
 
             def _conflicts_with_longer_group(cand: str, group: str) -> bool:
                 return any(
@@ -1227,7 +1286,7 @@ async def update_emotion_mapping(model_name: str, request: Request):
                 if reused is not None:
                     new_expressions.append(reused)
                 else:
-                    base = os.path.basename(normalized)
+                    base = os.path.basename(file_key(normalized))
                     base_no_ext = base.replace('.exp3.json', '')
                     base_name = f"{emotion}_{base_no_ext}"
                     candidate_name = base_name
@@ -1271,7 +1330,7 @@ def get_model_files(model_name: str):
         model_dir, url_prefix = _resolve_safe_model_directory(model_name)
         
         if not model_dir or not os.path.exists(model_dir):
-            return {"success": False, "error": f"模型 {model_name} 不存在"}
+            return model_file_error_body("model_missing", f"模型 {model_name} 不存在")
         
         actual_model_dir, model_config_file, _model_name_subdir = _locate_model_config(model_dir)
 
@@ -1282,7 +1341,7 @@ def get_model_files(model_name: str):
                 model_dir,
                 actual_model_dir,
             )
-            return {"success": False, "error": "模型配置文件(.model3.json)不存在"}
+            return model_file_error_body("config_missing", "模型配置文件(.model3.json)不存在", formats=".model3.json")
 
         # Listings stay inside the model folder: entries whose real path leaves it are skipped.
         model_root_real = os.path.realpath(model_dir)
@@ -1566,12 +1625,55 @@ async def update_model_config_by_id(model_id: str, request: Request):
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 
 
+def _include_shared_workshop_files(item_dir, entry, motion_files, expression_files):
+    """Add existing sibling-directory assets declared by this entry without listing another model."""
+    limits = FormatLimits()
+    try:
+        with open(os.path.join(item_dir, entry), 'rb') as handle:
+            model = _json_object(handle.read(limits.json_bytes + 1), entry, limits)
+    except (OSError, ModelFormatError):
+        return  # Keep the ordinary directory listing when optional declarations cannot be read.
+
+    refs = model.get('FileReferences')
+    mapping = model.get('EmotionMapping')
+    config_dir = os.path.dirname(os.path.join(item_dir, entry))
+    for section, suffix, listing in (('Motions', '.motion3.json', motion_files),
+                                     ('Expressions', '.exp3.json', expression_files)):
+        declarations = refs.get(section) if isinstance(refs, dict) else None
+        groups = list(declarations.values()) if isinstance(declarations, dict) else [declarations]
+        emotions = mapping.get(section.lower()) if isinstance(mapping, dict) else None
+        if isinstance(emotions, dict):
+            groups.extend(emotions.values())
+        checked = set()
+        shared = {}
+        for group in groups:
+            if isinstance(group, str):
+                group = [group]
+            if not isinstance(group, list):
+                continue
+            for record in group:
+                ref = record.get('File') if isinstance(record, dict) else record
+                if not isinstance(ref, str) or not ref.lower().endswith(suffix):
+                    continue
+                relative = workshop_relative_ref(ref)
+                if not relative.startswith('../') or ref in checked:
+                    continue
+                checked.add(ref)
+                if len(checked) > _MODEL_SCAN_MAX_ENTRIES:
+                    raise _ModelScanLimitExceeded("too many shared resource references")
+                key = workshop_resource_key(ref)
+                if key and workshop_ref_is_file(ref, config_dir, item_dir) and key not in shared:
+                    shared[key] = relative
+        listing.extend(sorted(shared.values()))
+
+
 @router.get('/model_files_by_id/{model_id}')
-def get_model_files_by_id(model_id: str):
+def get_model_files_by_id(model_id: str, entry: str | None = None):
     """
     Get the motion and expression file lists of the specified Live2D model.
     args:
     - model_id: model ID (from workshop.json)
+    - entry: optional item-relative path of the loaded model3.json file
     returns:
     - success: whether the file lists were retrieved successfully
     - motion_files: motion file list
@@ -1581,7 +1683,7 @@ def get_model_files_by_id(model_id: str):
         # Reject invalid model_id directly.
         if not _is_valid_live2d_model_name(model_id) or model_id.lower() == 'undefined':
             logger.warning("接收到无效的model_id请求，返回失败")
-            return {"success": False, "error": "无效的模型ID"}
+            return model_file_error_body("model_missing", "无效的模型ID")
         
         # Try model lookup by model_id.
         model_dir = None
@@ -1589,15 +1691,19 @@ def get_model_files_by_id(model_id: str):
         
         # First try Workshop item_id.
         try:
-            model_dir, url_prefix = find_workshop_item_by_id(model_id)
+            if entry is None:
+                model_dir, url_prefix = find_workshop_item_by_id(model_id)
+            else:
+                model_dir, url_prefix = find_workshop_directory_for_entry(model_id, entry), '/workshop'
             if model_dir and _is_live2d_search_root(model_dir):
                 model_dir = None
             logger.debug(f"通过model_id {model_id} 查找模型目录: {model_dir}")
         except Exception as e:
             logger.warning(f"通过model_id查找失败: {e}")
-        # Any directory the by-id lookup returned (/workshop or its /static fallback)
-        # uses the shared model choice; only the by-name fallback below keeps the old rule.
+        # An explicit entry must resolve in its own item before any by-name fallback.
         found_by_item_id = bool(model_dir and os.path.exists(model_dir))
+        if entry is not None and not found_by_item_id:
+            return model_file_error_body("config_missing", "未找到模型配置文件(.model3.json)", formats=".model3.json")
         
         # If model_id yields no valid directory, fall back treating it as model_name.
         if not model_dir or not os.path.exists(model_dir):
@@ -1611,16 +1717,15 @@ def get_model_files_by_id(model_id: str):
         # Additional error checks.
         if not model_dir:
             logger.error("获取模型目录失败: 目录路径为空")
-            return {"success": False, "error": "获取模型目录失败: 无效的路径"}
+            return model_file_error_body("invalid_path", "获取模型目录失败: 无效的路径")
             
         if not os.path.exists(model_dir):
             logger.warning(f"模型目录不存在: {model_dir}")
-            return {"success": False, "error": "模型不存在"}
+            return model_file_error_body("model_missing", "模型不存在")
 
         if found_by_item_id:
-            # Same file the by-id config routes and the model URL use, so motion and
-            # expression paths saved through those routes belong to this model.
-            chosen = find_workshop_item_model_file(model_dir)
+            # ID-only previews use the card default. Restored models list resources beside their saved file.
+            chosen = os.path.join(model_dir, entry) if entry is not None else find_workshop_item_model_file(model_dir)
             if chosen:
                 actual_model_dir, model_config_file = os.path.split(chosen)
                 subdir = os.path.relpath(actual_model_dir, model_dir)
@@ -1632,13 +1737,16 @@ def get_model_files_by_id(model_id: str):
 
         if not model_config_file:
             logger.warning(f"未找到模型 {model_id} 的 .model3.json 文件: {model_dir}")
-            return {"success": False, "error": "未找到模型配置文件(.model3.json)"}
+            return model_file_error_body("config_missing", "未找到模型配置文件(.model3.json)", formats=".model3.json")
         
         # Listings stay inside the model folder: entries whose real path leaves it are skipped.
         model_root_real = os.path.realpath(model_dir)
         try:
             motion_files = _search_model_files(model_root_real, actual_model_dir, '.motion3.json')
             expression_files = _search_model_files(model_root_real, actual_model_dir, '.exp3.json')
+            if found_by_item_id and url_prefix == '/workshop' and model_name_subdir:
+                # The manager's initial preview asks by item ID before it knows the card's entry.
+                _include_shared_workshop_files(model_dir, f'{model_name_subdir}/{model_config_file}', motion_files, expression_files)
         except _ModelScanLimitExceeded as e:
             logger.warning("模型 %s 文件扫描超过上限，已停止: %s", model_id, e)
             return {"success": False, "error": _MODEL_SCAN_LIMIT_ERROR}
@@ -1656,10 +1764,8 @@ def get_model_files_by_id(model_id: str):
                 # under /workshop or <mod folder>/<model_name> under /user_mods.
                 url_dir = model_url_dir(model_dir, url_prefix, model_id)
             # Keep any subfolder the config file sits in.
-            if model_name_subdir:
-                model_config_url = encode_url_path(f"{url_prefix}/{url_dir}/{model_name_subdir}/{model_config_file}")
-            else:
-                model_config_url = encode_url_path(f"{url_prefix}/{url_dir}/{model_config_file}")
+            relative_config = '/'.join(filter(None, (model_name_subdir, model_config_file)))
+            model_config_url = quote(f"{url_prefix}/{url_dir}/{relative_config}", safe='/')
             logger.debug(f"为模型 {model_id} 构建的配置URL: {model_config_url} (模型子目录: {model_name_subdir})")
         
         logger.debug(f"文件统计: {len(motion_files)} 个动作文件, {len(expression_files)} 个表情文件")
@@ -1767,7 +1873,7 @@ async def upload_live2d_model(files: list[UploadFile] = File(...)):
         return False
     try:
         if not files:
-            return JSONResponse(status_code=400, content={"success": False, "error": "没有上传文件"})
+            return model_file_error("no_file", "没有上传文件")
         
         # Create temporary directory for uploaded files.
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1778,38 +1884,38 @@ async def upload_live2d_model(files: list[UploadFile] = File(...)):
             for file in files:
                 rel_path = _sanitize_live2d_upload_relpath(file.filename)
                 if rel_path is None:
-                    return JSONResponse(status_code=400, content={"success": False, "error": "非法文件路径"})
+                    return model_file_error("invalid_path", "非法文件路径")
                 
                 target_file_path = temp_path / rel_path
                 resolved_target = target_file_path.resolve()
                 if not resolved_target.is_relative_to(resolved_temp) or resolved_target == resolved_temp:
-                    return JSONResponse(status_code=400, content={"success": False, "error": "非法文件路径"})
+                    return model_file_error("invalid_path", "非法文件路径")
                 target_file_path.parent.mkdir(parents=True, exist_ok=True)
                 if not target_file_path.resolve().is_relative_to(resolved_temp):
-                    return JSONResponse(status_code=400, content={"success": False, "error": "非法文件路径"})
+                    return model_file_error("invalid_path", "非法文件路径")
                 
                 # Save file via asyncio.to_thread to avoid blocking the event loop.
                 content = await file.read()
                 await _write_staged_upload_bytes(target_file_path, content)
             
             # Recursively find .model3.json in temp directory.
-            model_json_files = list(temp_path.rglob('*.model3.json'))
+            model_json_files = await _run_cancellation_safe_io(lambda: list(temp_path.rglob('*.model3.json')))
             
             if not model_json_files:
-                return JSONResponse(status_code=400, content={"success": False, "error": "未找到.model3.json文件"})
+                return model_file_error("config_missing", "未找到.model3.json文件", formats=".model3.json")
             
             if len(model_json_files) > 1:
-                return JSONResponse(status_code=400, content={"success": False, "error": "上传的文件中包含多个.model3.json文件"})
+                return model_file_error("multiple_models", "上传的文件中包含多个.model3.json文件", formats=".model3.json")
             
             model_json_file = model_json_files[0]
             
             # Determine model root, parent of .model3.json.
             model_root_dir = model_json_file.parent
             if model_root_dir.resolve() == resolved_temp:
-                return JSONResponse(status_code=400, content={"success": False, "error": "模型文件必须位于模型子目录中"})
+                return model_file_error("needs_folder", "模型文件必须位于模型子目录中")
             model_name = model_root_dir.name
             if not _is_valid_live2d_model_name(model_name):
-                return JSONResponse(status_code=400, content={"success": False, "error": "非法模型名称"})
+                return model_file_error("invalid_name", "非法模型名称", name=model_name)
             
             # Get user-documents live2d directory.
             config_mgr = get_config_manager()
@@ -1824,7 +1930,7 @@ async def upload_live2d_model(files: list[UploadFile] = File(...)):
                 not resolved_target_dir.is_relative_to(resolved_user_dir)
                 or resolved_target_dir == resolved_user_dir
             ):
-                return JSONResponse(status_code=400, content={"success": False, "error": "非法模型路径"})
+                return model_file_error("invalid_path", "非法模型路径")
             # A missing entrypoint can be an unfinished managed publication;
             # the legacy residue cleanup must never claim that directory.
             from services.model_workshop.runtime import reject_managed_upload
@@ -1833,12 +1939,11 @@ async def upload_live2d_model(files: list[UploadFile] = File(...)):
             # Existing target: error or overwrite; choose error here.
             if target_model_dir.exists():
                 # Check valid model file; absent means empty residue, automatically clean.
-                has_valid_model = any(target_model_dir.rglob('*.model3.json'))
+                has_valid_model = await _run_cancellation_safe_io(
+                    lambda: any(target_model_dir.rglob('*.model3.json'))
+                )
                 if has_valid_model:
-                    return JSONResponse(status_code=400, content={
-                        "success": False, 
-                        "error": f"模型 {model_name} 已存在，请先删除或重命名现有模型"
-                    })
+                    return model_file_error("already_exists", f"模型 {model_name} 已存在，请先删除或重命名现有模型", name=model_name)
                 else:
                     logger.info(f"清理残留的无效模型目录: {target_model_dir}")
                     await _run_cancellation_safe_io(shutil.rmtree, target_model_dir, ignore_errors=True)
@@ -1850,7 +1955,7 @@ async def upload_live2d_model(files: list[UploadFile] = File(...)):
             # After upload iterate all *.motion3.json files,
             # empty Segments=[] for official whitelist and model-declared .model3.json LipSync parameters.
             # Covers official/model-declared lip sync while ignoring undeclared custom names, avoiding false matches.
-            try:
+            def _strip_uploaded_motion_lipsync_curves() -> None:
                 import json as _json
 
                 # Official mouth/lip-sync whitelist, covering common and official names thoroughly.
@@ -1935,13 +2040,16 @@ async def upload_live2d_model(files: list[UploadFile] = File(...)):
 
                         if modified:
                             try:
-                                await atomic_write_json_async(motion_path, motion_data, ensure_ascii=False, indent=4)
+                                atomic_write_json(motion_path, motion_data, ensure_ascii=False, indent=4)
                                 logger.info(f"已清除口型参数：{motion_path}")
                             except Exception:
                                 # Log write failures without blocking upload.
                                 logger.exception(f"写入 motion 文件失败: {motion_path}")
                     except Exception:
                         continue
+
+            try:
+                await _drain_sync(_strip_uploaded_motion_lipsync_curves)
             except Exception:
                 logger.exception("处理 motion 文件时发生错误")
             
@@ -1969,23 +2077,43 @@ async def upload_live2d_model(files: list[UploadFile] = File(...)):
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 
 
+def _upload_file_model_directory(model_name: str, entry: str | None):
+    """Resolve the directory that owns motions/expressions for this upload target."""
+    if entry is not None:
+        # Catalog rows can name the root model while the preview shows the card default.
+        item_dir = find_workshop_directory_for_entry(model_name, entry)
+        if not item_dir:
+            return None
+        model_dir = os.path.dirname(os.path.join(item_dir, entry))
+        if not model_dir or not os.path.isdir(model_dir):
+            return None
+        if not _is_within(item_dir, model_dir):
+            return None
+        return model_dir
+    model_dir, _url_prefix = _resolve_safe_model_directory(model_name)
+    return model_dir if model_dir and os.path.exists(model_dir) else None
+
+
 @upload_router.post('/upload_file/{model_name}')
-async def upload_file_to_model(model_name: str, file: UploadFile = File(...), file_type: str = "motion"):
+async def upload_file_to_model(
+    model_name: str, file: UploadFile = File(...), file_type: str = "motion", entry: str | None = None
+):
     """
     Upload a single motion or expression file to the specified model.
     args:
-    - model_name: model name (without path or extension)
+    - model_name: model name (without path or extension), or Workshop item ID with entry
     - file: uploaded file object
     - file_type: file type, must be "motion" or "expression"
+    - entry: optional Workshop model3.json path relative to the item root
     """
     try:
         if not _is_valid_live2d_model_name(model_name):
             if file:
                 await file.close()
-            return JSONResponse(status_code=400, content={"success": False, "error": "非法模型名称"})
+            return model_file_error("invalid_name", "非法模型名称", name=model_name)
 
         if not file:
-            return JSONResponse(status_code=400, content={"success": False, "error": "没有上传文件"})
+            return model_file_error("no_file", "没有上传文件")
         
         # File-size limit, e.g. 50MB.
         MAX_UPLOAD_SIZE = 50 * 1024 * 1024
@@ -1998,7 +2126,11 @@ async def upload_file_to_model(model_name: str, file: UploadFile = File(...), fi
                     break
                 file_content.extend(chunk)
                 if len(file_content) > MAX_UPLOAD_SIZE:
-                    return JSONResponse(status_code=400, content={"success": False, "error": f"文件过大，最大允许 {MAX_UPLOAD_SIZE // (1024*1024)}MB"})
+                    return model_file_error(
+                        "too_large",
+                        f"文件过大，最大允许 {MAX_UPLOAD_SIZE // (1024*1024)}MB",
+                        max_mb=MAX_UPLOAD_SIZE // (1024 * 1024),
+                    )
         finally:
             await file.close()
         
@@ -2006,33 +2138,33 @@ async def upload_file_to_model(model_name: str, file: UploadFile = File(...), fi
         filename = file.filename
         if file_type == "motion":
             if not filename or not filename.lower().endswith('.motion3.json'):
-                return JSONResponse(status_code=400, content={"success": False, "error": "动作文件必须是.motion3.json格式"})
+                return model_file_error("wrong_format", "动作文件必须是.motion3.json格式", formats=".motion3.json")
             target_subdir = "motions"
         elif file_type == "expression":
             if not filename or not filename.lower().endswith('.exp3.json'):
-                return JSONResponse(status_code=400, content={"success": False, "error": "表情文件必须是.exp3.json格式"})
+                return model_file_error("wrong_format", "表情文件必须是.exp3.json格式", formats=".exp3.json")
             target_subdir = "expressions"
         else:
-            return JSONResponse(status_code=400, content={"success": False, "error": "无效的文件类型，必须是motion或expression"})
+            return model_file_error("wrong_format", "无效的文件类型，必须是motion或expression", formats=".motion3.json, .exp3.json")
         
         # Validate JSON.
         try:
             json.loads(file_content.decode('utf-8'))
         except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
-            return JSONResponse(status_code=400, content={"success": False, "error": "文件内容不是有效的 JSON 格式"})
+            return model_file_error("invalid_json", "文件内容不是有效的 JSON 格式")
 
         # Find model directory.
-        model_dir, _url_prefix = _resolve_safe_model_directory(model_name)
-        if not model_dir or not os.path.exists(model_dir):
-            return JSONResponse(status_code=404, content={"success": False, "error": "模型目录不存在"})
+        model_dir = _upload_file_model_directory(model_name, entry)
+        if not model_dir:
+            return model_file_error("model_missing", "模型目录不存在", status_code=404)
 
         resolved_model_dir = pathlib.Path(model_dir).resolve()
         target_dir = pathlib.Path(model_dir) / target_subdir
         if target_dir.is_symlink() or (target_dir.exists() and not target_dir.is_dir()):
-            return JSONResponse(status_code=400, content={"success": False, "error": "非法目标目录"})
+            return model_file_error("invalid_path", "非法目标目录")
         resolved_target_dir = target_dir.resolve()
         if not resolved_target_dir.is_relative_to(resolved_model_dir) or resolved_target_dir == resolved_model_dir:
-            return JSONResponse(status_code=400, content={"success": False, "error": "非法目标目录"})
+            return model_file_error("invalid_path", "非法目标目录")
 
         # Basename only, avoiding traversal.
         safe_filename = pathlib.Path(filename.replace("\\", "/")).name
@@ -2042,7 +2174,7 @@ async def upload_file_to_model(model_name: str, file: UploadFile = File(...), fi
             or "\x00" in safe_filename
             or (_is_windows() and any(ch in safe_filename for ch in '<>:"|?*'))
         ):
-            return JSONResponse(status_code=400, content={"success": False, "error": "非法文件名"})
+            return model_file_error("invalid_name", "非法文件名", name=safe_filename)
 
         target_file_path = target_dir / safe_filename
         resolved_target_file = target_file_path.resolve()
@@ -2051,7 +2183,7 @@ async def upload_file_to_model(model_name: str, file: UploadFile = File(...), fi
             or not resolved_target_file.is_relative_to(resolved_model_dir)
             or not resolved_target_file.is_relative_to(resolved_target_dir)
         ):
-            return JSONResponse(status_code=400, content={"success": False, "error": "非法文件路径"})
+            return model_file_error("invalid_path", "非法文件路径")
 
         def _write_exclusive(path_obj: pathlib.Path, data: bytes) -> None:
             with open(path_obj, 'xb') as f:
@@ -2070,10 +2202,10 @@ async def upload_file_to_model(model_name: str, file: UploadFile = File(...), fi
                     or not resolved_target_dir.is_relative_to(resolved_model_dir)
                     or resolved_target_dir == resolved_model_dir
                 ):
-                    return JSONResponse(status_code=400, content={"success": False, "error": "非法目标目录"})
+                    return model_file_error("invalid_path", "非法目标目录")
                 await _run_cancellation_safe_io(_write_exclusive, target_file_path, bytes(file_content))
         except FileExistsError:
-            return JSONResponse(status_code=400, content={"success": False, "error": f"文件 {safe_filename} 已存在"})
+            return model_file_error("already_exists", f"文件 {safe_filename} 已存在", name=safe_filename)
         
         logger.info(f"成功上传{file_type}文件到模型 {model_name}: {safe_filename}")
         
@@ -2126,7 +2258,7 @@ def delete_model(model_name: str):
     """
     try:
         if not _is_valid_live2d_model_name(model_name):
-            return JSONResponse(status_code=400, content={"success": False, "error": "非法模型名称"})
+            return model_file_error("invalid_name", "非法模型名称", name=model_name)
 
         from services.model_workshop import runtime as model_workshop
         config_mgr = get_config_manager()
@@ -2157,7 +2289,7 @@ def delete_model(model_name: str):
             captured = state.mutation_record_for(config_mgr.live2d_dir / model_name, missing=True)
             if captured is not None:
                 return model_workshop.remove_managed_model(config_mgr, captured)
-            return JSONResponse(status_code=404, content={"success": False, "error": f"模型 {model_name} 不存在"})
+            return model_file_error("model_missing", f"模型 {model_name} 不存在", status_code=404)
         
         # Only user-imported models deletable, never builtins.
         is_user_model = False
@@ -2193,14 +2325,17 @@ def delete_model(model_name: str):
             logger.warning(f"检查用户模型目录时出错: {e}")
 
         if not is_user_model:
-            return JSONResponse(status_code=403, content={"success": False, "error": "只能删除用户导入的模型，无法删除内置模型"})
+            return model_file_error("builtin_protected", "只能删除用户导入的模型，无法删除内置模型", status_code=403)
 
         # CFA: protected model cannot be deleted.
         if _model_in_readonly_dir:
-            return JSONResponse(status_code=403, content={
-                "success": False,
-                "error": f"模型 {model_name} 位于受Windows安全策略保护的目录中，无法自动删除。请在文件资源管理器中手动删除: {model_dir}"
-            })
+            return model_file_error(
+                "protected_folder",
+                f"模型 {model_name} 位于受Windows安全策略保护的目录中，无法自动删除。请在文件资源管理器中手动删除: {model_dir}",
+                status_code=403,
+                name=model_name,
+                folder=str(model_dir),
+            )
 
         # A trusted managed directory uses the same delete intent, under the
         # installation lifecycle lock. No prefix-based claim or second uninstall API.
@@ -2220,7 +2355,7 @@ def delete_model(model_name: str):
         # Verify deletion succeeded.
         if os.path.exists(model_dir):
             logger.warning(f"删除后文件夹仍存在: {model_dir}，可能被占用或权限不足")
-            return JSONResponse(status_code=500, content={"success": False, "error": f"删除模型失败，文件夹仍存在: {model_dir}"})
+            return model_file_error("delete_failed", f"删除模型失败，文件夹仍存在: {model_dir}", status_code=500, folder=str(model_dir))
         else:
             logger.info(f"已删除Live2D模型: {model_name}")
             return {"success": True, "message": f"模型 {model_name} 已成功删除"}

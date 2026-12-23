@@ -231,9 +231,14 @@ class PersistenceMixin:
         must use `_aensure_persona_locked` instead, to avoid the deadlock from
         the non-reentrant asyncio.Lock."""
         from memory.long_term_sync import require_consistent_views
+        from memory.render_writes import await_render_io, render_write
+
         require_consistent_views(os.path.join(self._config_manager.memory_dir, name))
         async with self._get_alock(name):
-            return await self._aensure_persona_locked(name)
+            with render_write(name) as admitted:
+                if not admitted:
+                    return await self._apeek_persona_locked(name)
+                return await await_render_io(self._aensure_persona_locked(name))
 
     async def apeek_persona(self, name: str) -> dict:
         """Read-only persona lookup; never creates memory/{name}/ or persona.json."""
@@ -528,7 +533,7 @@ class PersistenceMixin:
 
     def _apply_character_card_sync(
         self, name: str, persona: dict,
-        master_basic_config, lanlan_basic_config,
+        master_basic_config, character_basic_config,
         *, durable_locale: str | None = None,
     ) -> bool:
         """Write the card fields into ``persona``; returns whether anything changed.
@@ -662,8 +667,8 @@ class PersistenceMixin:
             return modified
 
         # Synchronize neko entity.
-        if name in (lanlan_basic_config or {}):
-            if _sync_entity('neko', lanlan_basic_config[name]):
+        if name in (character_basic_config or {}):
+            if _sync_entity('neko', character_basic_config[name]):
                 changed = True
 
         # Synchronize master entity.
@@ -692,14 +697,14 @@ class PersistenceMixin:
             # One read of the character config, rendered in the pinned locale.
             # A second read could fall back to the default characters on a
             # transient error and sync those over the real card.
-            _, _, master_basic_config, lanlan_basic_config, _, _, _, _, _ = (
+            _, _, master_basic_config, character_basic_config, _, _, _, _, _ = (
                 self._config_manager.get_character_data(lang=locale)
                 if locale else self._config_manager.get_character_data()
             )
         except Exception:
             return False
         return self._apply_character_card_sync(
-            name, persona, master_basic_config, lanlan_basic_config,
+            name, persona, master_basic_config, character_basic_config,
             durable_locale=locale,
         )
 
@@ -710,14 +715,14 @@ class PersistenceMixin:
         if not readable:
             return False
         try:
-            _, _, master_basic_config, lanlan_basic_config, _, _, _, _, _ = (
+            _, _, master_basic_config, character_basic_config, _, _, _, _, _ = (
                 await self._config_manager.aget_character_data(lang=locale)
                 if locale else await self._config_manager.aget_character_data()
             )
         except Exception:
             return False
         return self._apply_character_card_sync(
-            name, persona, master_basic_config, lanlan_basic_config,
+            name, persona, master_basic_config, character_basic_config,
             durable_locale=locale,
         )
 

@@ -1,10 +1,13 @@
+const { readWebSocketSource } = require('../tests/support/websocket-source.cjs');
+const { readMigratedPartSource } = require('./app-part-test-utils.cjs');
+const { flatDomainScript } = require('../tests/helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.join(__dirname, 'app/app-proactive.js'), 'utf8');
+const source = flatDomainScript('static/app/app-proactive.js');
 
 test('tutorial suppression rejects late vision acquisition at every async boundary', async () => {
     for (const stage of ['prepare', 'backend', 'stream', 'manual-stream']) {
@@ -48,7 +51,7 @@ test('tutorial suppression rejects late vision acquisition at every async bounda
                 }
             },
             localStorage: { getItem() { return null; } },
-            console, clearTimeout() {}, clearInterval() {}
+            console, clearTimeout() {}, setInterval() { return 1; }, clearInterval() {}
         });
         const pending = window.acquireProactiveVisionStream();
         await entered;
@@ -95,7 +98,7 @@ test('both proactive screenshot acquisitions release late streams under suppress
             window,
             document: { addEventListener() {}, getElementById() { return null; } },
             localStorage: { getItem() { return null; } },
-            console, clearTimeout() {}, clearInterval() {}
+            console, clearTimeout() {}, setInterval() { return 1; }, clearInterval() {}
         });
         const pending = window.appProactive.captureProactiveChatScreenshotWithSource();
         await waiting;
@@ -156,7 +159,7 @@ test('every successful proactive screenshot route rechecks tutorial and privacy 
                 window,
                 document: { addEventListener() {}, getElementById() { return null; } },
                 localStorage: { getItem() { return null; } },
-                console, clearTimeout() {}, clearInterval() {}
+                console, clearTimeout() {}, setInterval() { return 1; }, clearInterval() {}
             });
             const pending = window.appProactive.captureProactiveChatScreenshotWithSource();
             await entered;
@@ -172,8 +175,8 @@ test('every successful proactive screenshot route rechecks tutorial and privacy 
 });
 
 test('request_screenshot rechecks tutorial suppression immediately before sending', async () => {
-    const websocketSource = fs.readFileSync(path.join(__dirname, 'app/app-websocket.js'), 'utf8');
-    const branch = websocketSource.indexOf("response.type === 'request_screenshot'");
+    const websocketSource = readWebSocketSource();
+    const branch = websocketSource.indexOf("request_screenshot(response)");
     const start = websocketSource.indexOf('(async function () {', branch);
     const end = websocketSource.indexOf('})();', start) + 5;
     for (const paired of [true, false]) {
@@ -206,8 +209,8 @@ test('request_screenshot rechecks tutorial suppression immediately before sendin
 });
 
 test('screenshot replies correlate all paths and preserve legacy-server and ordinary failure contracts', async () => {
-    const websocketSource = fs.readFileSync(path.join(__dirname, 'app/app-websocket.js'), 'utf8');
-    const branch = websocketSource.indexOf("response.type === 'request_screenshot'");
+    const websocketSource = readWebSocketSource();
+    const branch = websocketSource.indexOf("request_screenshot(response)");
     const start = websocketSource.indexOf('(async function () {', branch);
     const end = websocketSource.indexOf('})();', start) + 5;
     for (const requestId of [undefined, 'current-round']) {
@@ -271,7 +274,7 @@ test('click-guide activation stops vision and releases only automatic capture', 
                 getElementById() { return { classList: { contains() { return manualSharing; } } }; }
             },
             localStorage: { getItem() { return null; } },
-            console, clearTimeout() {}, clearInterval() { cleared += 1; }
+            console, clearTimeout() {}, setInterval() { return 1; }, clearInterval() { cleared += 1; }
         });
         window.isNekoClickGuideActive = true;
         listeners.get('neko:click-guide-active')({ detail: { active: true } });
@@ -304,6 +307,7 @@ test('click-guide release restores chat after its timer expires while suppressed
         console,
         setTimeout(fn) { timers.set(++nextTimer, fn); return nextTimer; },
         clearTimeout(id) { timers.delete(id); },
+        setInterval() { return 1; },
         clearInterval() {}
     });
     const release = () => listeners.get('neko:click-guide-active')({ detail: { active: false } });
@@ -341,7 +345,15 @@ test('overlapping tutorial sources keep vision stopped until the final release',
         document: { addEventListener() {}, getElementById() { return null; } },
         localStorage: { getItem() { return null; } },
         console,
-        setInterval() { intervalCount += 1; return intervalCount; },
+        setInterval(callback, delay) {
+            // The system-sleep clock sampler runs independently of vision.
+            if (callback.name === '_checkWallClockJump') {
+                assert.equal(delay, 15000);
+                return -1;
+            }
+            intervalCount += 1;
+            return intervalCount;
+        },
         clearInterval() {},
         setTimeout() { return 0; },
         clearTimeout() {}
@@ -402,6 +414,7 @@ test('proactive scheduler re-arms after new-user icebreaker suppression', () => 
 });
 
 test('youtube login does not enable the unrelated personal dynamics mode', () => {
+    const source = readMigratedPartSource('static/app/app-proactive.js', { transpile: false });
     assert.match(
         source,
         /new Set\(\['bilibili', 'douyin', 'kuaishou', 'weibo', 'reddit', 'twitter'\]\)/
@@ -415,8 +428,8 @@ test('youtube login does not enable the unrelated personal dynamics mode', () =>
 
 
 test('request_screenshot declines privacy before capture and after an async capture', async () => {
-    const websocketSource = fs.readFileSync(path.join(__dirname, 'app/app-websocket.js'), 'utf8');
-    const branch = websocketSource.indexOf("response.type === 'request_screenshot'");
+    const websocketSource = readWebSocketSource();
+    const branch = websocketSource.indexOf("request_screenshot(response)");
     const start = websocketSource.indexOf('(async function () {', branch);
     const end = websocketSource.indexOf('})();', start) + 5;
     for (const phase of ['before', 'during', 'none']) {
@@ -445,8 +458,8 @@ test('request_screenshot declines privacy before capture and after an async capt
 });
 
 test('request_screenshot privacy check: shared consent rule, and its fallback when the module lacks it', async () => {
-    const websocketSource = fs.readFileSync(path.join(__dirname, 'app/app-websocket.js'), 'utf8');
-    const branch = websocketSource.indexOf("response.type === 'request_screenshot'");
+    const websocketSource = readWebSocketSource();
+    const branch = websocketSource.indexOf("request_screenshot(response)");
     const start = websocketSource.indexOf('(async function () {', branch);
     const end = websocketSource.indexOf('})();', start) + 5;
     const cases = [
@@ -479,8 +492,8 @@ test('request_screenshot privacy check: shared consent rule, and its fallback wh
 });
 
 test('request_screenshot forwards a remembered-window decline instead of waiting for timeout', async () => {
-    const websocketSource = fs.readFileSync(path.join(__dirname, 'app/app-websocket.js'), 'utf8');
-    const branch = websocketSource.indexOf("response.type === 'request_screenshot'");
+    const websocketSource = readWebSocketSource();
+    const branch = websocketSource.indexOf("request_screenshot(response)");
     const start = websocketSource.indexOf('(async function () {', branch);
     const end = websocketSource.indexOf('})();', start) + 5;
     const sent = [];
@@ -494,8 +507,8 @@ test('request_screenshot forwards a remembered-window decline instead of waiting
 
 
 test('screenshot exceptions and legacy replies keep privacy separate from technical failure', async () => {
-    const websocketSource = fs.readFileSync(path.join(__dirname, 'app/app-websocket.js'), 'utf8');
-    const branch = websocketSource.indexOf("response.type === 'request_screenshot'");
+    const websocketSource = readWebSocketSource();
+    const branch = websocketSource.indexOf("request_screenshot(response)");
     const start = websocketSource.indexOf('(async function () {', branch);
     const end = websocketSource.indexOf('})();', start) + 5;
     for (const paired of [true, false]) {
@@ -535,9 +548,9 @@ test('screenshot exceptions and legacy replies keep privacy separate from techni
 
 
 test('live vision consent sends a typed snapshot only on an open socket', () => {
-    const websocketSource = fs.readFileSync(path.join(__dirname, 'app/app-websocket.js'), 'utf8');
+    const websocketSource = readWebSocketSource();
     const start = websocketSource.indexOf('    function syncProactiveVisionConsent(');
-    const end = websocketSource.indexOf('    function ensureWebSocketOpen(', start);
+    const end = websocketSource.indexOf('    function _syncLanguageToBackend(', start);
     const sent = [];
     const state = { proactiveVisionEnabled: true, socket: { readyState: 1, send(raw) { sent.push(JSON.parse(raw)); } } };
     const mod = {};
@@ -573,7 +586,7 @@ test('a screenshot taken before a revocation never rides a later request', () =>
         window,
         document: { addEventListener() {}, getElementById() { return null; } },
         localStorage: { getItem(key) { return key === 'project_neko_settings' ? sharedSettings : null; } },
-        console, clearTimeout() {}, clearInterval() {}
+        console, clearTimeout() {}, setInterval() { return 1; }, clearInterval() {}
     });
     const proactive = window.appProactive;
     const makeBody = () => ({
@@ -634,20 +647,63 @@ test('a screenshot taken before a revocation never rides a later request', () =>
     assert.equal(crossWindow.screenshot_data, undefined);
 });
 
-test('theater-only proactive mode can schedule independently of mini-games', () => {
+test('theater-only proactive mode schedules and legacy mini-game flag alone does not', () => {
     const state = { proactiveChatEnabled: true, proactiveTheaterInviteEnabled: true };
     const window = { appState: state, appConst: {}, addEventListener() {} };
     vm.runInNewContext(source, {
         window, document: { addEventListener() {}, getElementById() { return null; } },
-        localStorage: { getItem() { return null; } }, console, clearTimeout() {}, clearInterval() {}
+        localStorage: { getItem() { return null; } }, console, clearTimeout() {}, setInterval() {}, clearInterval() {}
     });
     assert.equal(window.appProactive.hasAnyChatModeEnabled(), true);
     assert.equal(window.appProactive.canTriggerProactively(), true);
     state.proactiveTheaterInviteEnabled = false;
     assert.equal(!!window.appProactive.hasAnyChatModeEnabled(), false);
     assert.equal(window.appProactive.canTriggerProactively(), false);
+    // Legacy persisted proactiveMiniGameInviteEnabled alone must not enable proactive chat.
     state.proactiveMiniGameInviteEnabled = true;
-    assert.equal(window.appProactive.hasAnyChatModeEnabled(), true);
+    assert.equal(!!window.appProactive.hasAnyChatModeEnabled(), false);
+    assert.equal(window.appProactive.canTriggerProactively(), false);
+});
+
+test('triggerProactiveChat omits mini_game_invite_enabled and skips legacy-only flag', async () => {
+    const fetches = [];
+    const state = {
+        proactiveChatEnabled: true,
+        proactiveTheaterInviteEnabled: false,
+        proactiveMiniGameInviteEnabled: true,
+        proactiveChatInterval: 15,
+    };
+    const window = {
+        appState: state,
+        appConst: {},
+        lanlan_config: { lanlan_name: 'Yui' },
+        addEventListener() {},
+    };
+    vm.runInNewContext(source, {
+        window,
+        document: { addEventListener() {}, getElementById() { return null; } },
+        localStorage: { getItem() { return null; } },
+        console,
+        fetch: async (url, init) => {
+            fetches.push({ url, body: JSON.parse(init.body) });
+            return { status: 200, ok: true, json: async () => ({ success: true, action: 'pass' }) };
+        },
+        setTimeout,
+        clearTimeout,
+        setInterval() {},
+        clearInterval() {},
+    });
+    // Legacy proactiveMiniGameInviteEnabled alone must not fire a network request.
+    await window.appProactive.triggerProactiveChat();
+    assert.equal(fetches.length, 0);
+
+    // Enabling theater fires the request with theater_invite_enabled and without mini_game_invite_enabled.
+    state.proactiveTheaterInviteEnabled = true;
+    await window.appProactive.triggerProactiveChat();
+    assert.equal(fetches.length, 1);
+    assert.equal(fetches[0].url, '/api/proactive_chat');
+    assert.equal(fetches[0].body.theater_invite_enabled, true);
+    assert.equal('mini_game_invite_enabled' in fetches[0].body, false);
 });
 
 test('typing pushes a nearer proactive tick to 30s after the last input at any interval', async () => {
@@ -676,6 +732,7 @@ test('typing pushes a nearer proactive tick to 30s after the last input at any i
         console,
         setTimeout(fn, ms) { timers.set(++nextTimer, { fn, ms }); return nextTimer; },
         clearTimeout(id) { timers.delete(id); },
+        setInterval() { return 1; },
         clearInterval() {}
     });
     const input = { nodeType: 1, matches() { return true; }, disabled: false, readOnly: false };
@@ -702,9 +759,9 @@ test('typing pushes a nearer proactive tick to 30s after the last input at any i
 
 
 test('reconnect reports the same live consent a settings save does', () => {
-    const websocketSource = fs.readFileSync(path.join(__dirname, 'app/app-websocket.js'), 'utf8');
+    const websocketSource = readWebSocketSource();
     const start = websocketSource.indexOf('    function syncProactiveVisionConsent(');
-    const end = websocketSource.indexOf('    function ensureWebSocketOpen(', start);
+    const end = websocketSource.indexOf('    function _syncLanguageToBackend(', start);
     const run = (local, appSettings) => {
         const sent = [];
         const state = {

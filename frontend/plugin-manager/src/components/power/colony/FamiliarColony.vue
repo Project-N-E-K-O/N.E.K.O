@@ -50,7 +50,7 @@
     <template v-if="lands.length || entries.length">
       <div class="replay" data-testid="colony-replay">
         <el-button size="small" :disabled="!entries.length" data-testid="replay-play" @click="togglePlay">
-          {{ playing ? t('power.colony.pause') : t('power.colony.replay') }}
+          <NekoIcon :icon="playing ? iconMediaPause : iconMediaPlay" /><span class="nk-capbox">{{ playing ? t('power.colony.pause') : t('power.colony.replay') }}</span>
         </el-button>
         <input
           type="range" min="0" :max="Math.max(0, entries.length - 1)" :value="position ?? Math.max(0, entries.length - 1)"
@@ -91,6 +91,8 @@ let firstScreenPast = false
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
+import { iconMediaPause, iconMediaPlay } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import { archiveProject, getWaits } from '@/api/console'
 import type { BoardAsk, BoardCard } from '@/api/console'
 import { useConsoleHead } from '@/components/layout/consoleNav'

@@ -1,7 +1,7 @@
 """Focused compatibility tests for proactive Phase 2 streaming generation."""
 
 from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock
+from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
 
@@ -79,7 +79,7 @@ async def _generate(
     return await generation._generate_phase2_stream(
         mgr=mgr,
         proactive_sid="proactive-sid",
-        lanlan_name="兰兰",
+        character_name="兰兰",
         messages=[object(), object()],
         make_llm=_make_llm_factory(chunks),
         phase2_use_vision=False,
@@ -401,6 +401,23 @@ async def test_phase2_pipe_fence_applies_after_envelope_decoding(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("reply", "reason"), [
+    ("[CHAT]tool_code\nprint(recall_memory(query='照片'))\n照片呢？", contracts.PROACTIVE_REASON_PASS_GENERATION_EMPTY),
+    ('[CHAT]{"text":"Recall\\u005fMemory(query=1)"}', contracts.PROACTIVE_REASON_PASS_GENERATION_EMPTY),
+    # the model's own opt-out stays an opt-out
+    ('[CHAT]{"text":"\\u005bPASS] recall_memory"}', contracts.PROACTIVE_REASON_PASS_MODEL_PASS),
+])
+async def test_phase2_drops_a_tool_call_written_as_text_without_a_rewrite(monkeypatch, reply, reason):
+    _patch_runtime_guards(monkeypatch)
+    retry = AsyncMock()
+    monkeypatch.setattr(_FakeStreamingLLM, "ainvoke", retry, raising=False)
+    generated = await _generate(_FakeManager(), [reply])
+    retry.assert_not_awaited()
+    assert generated.result.body["reason_code"] == reason
+    assert not generated.response_text
+
+
+@pytest.mark.asyncio
 async def test_phase2_format_fix_result_still_passes_pipe_fence(monkeypatch):
     _patch_runtime_guards(monkeypatch)
 
@@ -584,7 +601,7 @@ async def test_initial_phase2_generation_aborts_after_ui_engagement(
             conversation_api_key="fake-key",
             conversation_provider_type=None,
         ),
-        lanlan_name="兰兰",
+        character_name="兰兰",
         proactive_lang="zh",
         master_name="博士",
         system_prompt="system",
@@ -858,7 +875,7 @@ async def test_unified_phase1_withholds_window_text_after_revocation(monkeypatch
     )
 
     parsed = await generation._run_unified_phase1(
-        model_config=config, proactive_lang='zh', lanlan_name='Yui', master_name='博士',
+        model_config=config, proactive_lang='zh', character_name='Yui', master_name='博士',
         merged_web_content='--- 窗口 ---\nEditor', memory_context='', recent_chats_section='',
         has_music_task=False, has_meme_task=False,
         live_consent_check=lambda: False, vision_consent_required=True,
@@ -866,3 +883,128 @@ async def test_unified_phase1_withholds_window_text_after_revocation(monkeypatch
 
     assert parsed == {'web': None, 'music_keyword': None, 'meme_keyword': None}
     create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_kind", ["openai", "anthropic"])
+@pytest.mark.parametrize("change", ["disable", "off-on", "privacy", "unreadable", "retired", "allow", "window"])
+async def test_phase2_cache_retry_rechecks_vision_consent(monkeypatch, change, client_kind):
+    """Reject the first marked request after changing consent, before the first chunk."""
+    from contextlib import asynccontextmanager
+    from tests.unit.test_prompt_cache_wave0_contract import DASHSCOPE_URL, _FakeAPIError, create_chat_llm
+
+    mgr = _FakeManager()
+    mgr._proactive_vision_enabled = True
+    mgr._proactive_vision_revocation_epoch = 7
+    requests = []
+
+    async def settings(*, strict):
+        assert strict
+        if requests and change == "unreadable":
+            raise OSError("settings unavailable")
+        return {"proactiveVisionEnabled": not (requests and change == "privacy")}
+
+    async def reject(**payload):
+        requests.append(payload)
+        if change in ("disable", "window"):
+            mgr._proactive_vision_enabled = False
+        if change == "off-on":
+            mgr._proactive_vision_revocation_epoch += 1
+        raise _FakeAPIError("Unsupported field: cache_control", status_code=400)
+
+    @asynccontextmanager
+    async def stream(**payload):
+        yield await reject(**payload)
+
+    async def make_client(*args, **kwargs):
+        if client_kind == "openai":
+            llm = create_chat_llm("qwen3.8-flash", DASHSCOPE_URL, "k", explicit_cache=True)
+            llm._aclient.chat.completions.create = reject
+        else:
+            llm = create_chat_llm(
+                "gateway-model", "https://gateway.example.com", "k", provider_type="anthropic",
+                explicit_cache=True,
+            )
+            llm._aclient.messages.stream = stream
+        return llm
+
+    monkeypatch.setattr("utils.preferences.aload_global_conversation_settings", settings)
+    monkeypatch.setattr(generation, "should_use_messenger_proactive", lambda *a, **kw: False)
+    monkeypatch.setattr(generation, "create_chat_llm_async", make_client)
+    reply = Mock()
+    output = await generation._run_phase2_generation(
+        mgr=mgr, proactive_sid="proactive-sid",
+        model_config=generation.ProactiveModelConfig(
+            conversation_model="fake-model", conversation_base_url=None,
+            conversation_api_key="fake-key", conversation_provider_type=None,
+            vision_model="fake-vision", vision_api_key="fake-key",
+        ),
+        character_name="兰兰", proactive_lang="zh", master_name="博士", system_prompt="system",
+        dynamic_context="window title", screenshot_b64=None if change == "window" else "YWJj",
+        vision_consent_required=change == "window", focus_thinking=False, expects_source_tag=False,
+        active_channels=[], selected_music_link=None, selected_meme_link=None, music_content=None,
+        meme_content=None, is_playing_music=False, music_cooldown=False,
+        vision_consent_epoch=7, round_is_current=lambda: not (requests and change == "retired"),
+        on_model_reply=reply,
+    )
+    assert requests and "cache_control" in str(requests[0])
+    assert ("YWJj" in str(requests[0])) is (change != "window")
+    assert "window title" in str(requests[0])
+    assert len(requests) == (2 if change == "allow" else 1)
+    if change == "allow":
+        assert "cache_control" not in str(requests[1]) and "YWJj" in str(requests[1])
+    reply.assert_not_called()
+    assert output.result is not None
+    mgr.handle_new_message.assert_awaited_once()
+
+
+# ---------------------------------------------------------------------------
+# Merged from test_proactive_text_retry.py
+# ---------------------------------------------------------------------------
+
+# The first text attempt can be superseded before it yields a chunk.
+
+
+
+from main_logic.proactive_chat.attention import Opportunity, ProactiveDispatch
+from main_logic.role_runtime import composition, runtime
+from main_logic.session_state import SessionStateMachine
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled, interrupted", [(True, True), (True, False), (False, True)])
+async def test_text_retry_rechecks_the_original_opening(monkeypatch, enabled, interrupted):
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1" if enabled else "0")
+    monkeypatch.setattr(composition, "install", lambda owner: None)
+    mgr = SimpleNamespace(
+        lanlan_name="Yui", character_basic_config={"Yui": {"_reserved": {"character_uid": "a" * 32}}},
+        state=SessionStateMachine("Yui"), last_user_engagement_time=None, last_user_message_time=None,
+        current_speech_id="s", is_active=False,
+    )
+    opening = Opportunity.capture(mgr)
+    dispatch = ProactiveDispatch(opening.owner.kernel.role_id, opening.current) if opening else None
+    assert (dispatch is not None) is enabled
+
+    async def synthetic_stream(*, before_cache_retry, **kwargs):
+        # No first chunk yet. The speech claim alone still looks current.
+        if interrupted:
+            runtime.interrupt(mgr)
+        if not enabled:
+            assert before_cache_retry is None
+        retry = before_cache_retry is None or await before_cache_retry()
+        return generation.Phase2Generation(result=contracts.ProactiveChatResult(body={"retry": retry}))
+
+    monkeypatch.setattr(generation, "should_use_messenger_proactive", lambda *args, **kwargs: False)
+    monkeypatch.setattr(generation, "_generate_phase2_stream", synthetic_stream)
+    try:
+        output = await generation._run_phase2_generation(
+            dispatch=dispatch, round_is_current=lambda: True, mgr=mgr, proactive_sid="s",
+            model_config=SimpleNamespace(conversation_model="synthetic", vision_model="", image_choice=None),
+            character_name="Yui", proactive_lang="en", master_name="Local", system_prompt="test",
+            dynamic_context="", screenshot_b64=None, focus_thinking=False, expects_source_tag=True,
+            active_channels=[], selected_music_link=None, selected_meme_link=None, music_content=None,
+            meme_content=None, is_playing_music=False, music_cooldown=False,
+        )
+        assert output.result.body["retry"] is (not enabled or not interrupted)
+    finally:
+        await runtime.close_all([mgr])

@@ -6,8 +6,10 @@ const messages: SettingsMessages = {
   listSeparator: ', ',
   nav: { common: 'Ajustes habituales', advanced: 'Ajustes avanzados' },
   cards: {
+    power: 'Interruptor general',
     builtin: 'Capacidades integradas',
     permissions: 'Permisos',
+    pushes: 'Avisos de complementos',
     usage: 'Uso',
     storage: 'Almacenamiento',
     changes: 'Cambios de ajustes',
@@ -18,6 +20,11 @@ const messages: SettingsMessages = {
     tools: 'Herramientas externas',
     projects: 'Proyectos de código',
     mirrors: 'Servidores espejo',
+  },
+  power: {
+    title: 'NekoPower',
+    name: 'Interruptor general de NekoPower',
+    hint: 'Al desactivarlo, los plugins y los familiares se detienen y se cancela lo que esté en curso; la conversación sigue como siempre. Es el mismo interruptor que la estrella de arriba a la izquierda.',
   },
   builtin: {
     keyboard: 'Que los familiares usen el ratón y el teclado',
@@ -44,6 +51,17 @@ const messages: SettingsMessages = {
     some: '{count} en «{mode}»',
     mixed: '{count}: {parts}',
   },
+  pushes: {
+    own: 'Los avisos solo usan sus propias herramientas',
+    ownHint: 'Cuando un complemento le habla por su cuenta, no puede enviar a un familiar, cambiar ajustes ni usar otro complemento',
+    ownMore: 'Los comentarios de partidas, el chat en directo y los recordatorios son avisos de complementos. Si lo desactivas, una frase de un desconocido en el chat también podría poner algo en marcha. No afecta a cuando le hablas tú.',
+    exempt: 'Complementos sin este límite',
+    exemptHint: 'Hace directamente lo que piden',
+    exemptNone: 'Ninguno',
+    exemptUnread: 'Ahora no se puede leer la lista, así que no se puede cambiar',
+    failed: 'No se guardó. Inténtalo de nuevo',
+    sourceUnknown: 'No se guardó: aún no se sabe de dónde se instaló este complemento. Reinicia N.E.K.O y vuelve a configurarlo',
+  },
   usage: {
     limit: 'Límite de uso por tarea',
     limitHint: 'Al llegar al límite se detiene y pregunta si seguir',
@@ -68,6 +86,12 @@ const messages: SettingsMessages = {
     placesHint: 'Dónde se guarda todo',
   },
   changes: {
+    retryCleanup: 'Reintentar borrar copias',
+    cleanupHint: 'Solo se borrarán las copias pendientes de este cambio. Se conservarán las conversaciones y copias nuevas.',
+    cleanupDone: 'Limpieza de copias completada.',
+    cleanupFailed: 'No se pudieron borrar todas las copias de recuperación. Inténtalo más tarde.',
+    cleanupExpired: 'La solicitud de limpieza ha caducado. No se ha borrado ninguna copia.',
+    cleanupIncomplete: 'No se pudieron borrar todas las copias de recuperación.',
     hint: 'Lo que se cambió al charlar; todo se puede deshacer',
     pending: 'Esperan tu respuesta ({count})',
     older: 'Ver {count} anteriores',

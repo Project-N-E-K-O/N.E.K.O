@@ -584,7 +584,7 @@ async def test_persona_apply_refuses_protected_targets(tmp_path):
 
 @pytest.mark.asyncio
 async def test_model_failures_are_classified_for_the_retry_policy(tmp_path):
-    import httpx
+    import httpx2 as httpx
     import openai
 
     env = _install(str(tmp_path))
@@ -609,7 +609,7 @@ async def test_model_failures_are_classified_for_the_retry_policy(tmp_path):
 def test_classify_model_failure_status_codes_and_network_errors():
     import asyncio
 
-    import httpx
+    import httpx2 as httpx
 
     from memory.introspection import classify_model_failure
 
@@ -632,7 +632,7 @@ def test_classify_model_failure_knows_the_anthropic_backend():
     """The correction tier can be served by an Anthropic-protocol endpoint;
     its dropped connection must not cost a week, its timeout must."""
     import anthropic
-    import httpx
+    import httpx2 as httpx
 
     from memory.introspection import classify_model_failure
 

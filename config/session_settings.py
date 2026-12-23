@@ -15,6 +15,23 @@
 
 """Session lifecycle, anti-repeat, avatar, omni, and proactive search limits."""
 
+import os
+
+
+_ROLE_OPT_IN = frozenset({"1", "true", "on", "yes"})
+
+
+def role_runtime_enabled() -> bool:
+    """Use the role host by default. Explicit false or malformed values keep the legacy path."""
+    value = os.getenv("NEKO_ROLE_RUNTIME")
+    return value is None or value.strip().lower() in _ROLE_OPT_IN
+
+
+def role_runtime_explicitly_enabled() -> bool:
+    """Preserve the old opt-in for routes that must not start on upgrade."""
+    return os.getenv("NEKO_ROLE_RUNTIME", "").strip().lower() in _ROLE_OPT_IN
+
+
 # ---- Main: session / avatar / omni ----
 SESSION_ARCHIVE_TRIGGER_TOKENS = 5000
 """Cumulative token threshold triggering session-history archiving.

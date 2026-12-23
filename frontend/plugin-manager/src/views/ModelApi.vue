@@ -245,7 +245,7 @@
       <!-- Progressive disclosure for low-frequency binding & test billing notes -->
       <details class="guide-disclosure">
         <summary class="guide-disclosure__summary">
-          <span class="disclosure-caret" aria-hidden="true" />
+          <NekoIcon :icon="iconChevDown" class="disclosure-caret" />
           <span class="guide-disclosure__preview">{{ t('modelApi.bindingHint') }}</span>
         </summary>
         <div class="guide-disclosure__body">
@@ -388,7 +388,7 @@
       <!-- Progressive disclosure for retention & usage notes -->
       <details class="guide-disclosure">
         <summary class="guide-disclosure__summary">
-          <span class="disclosure-caret" aria-hidden="true" />
+          <NekoIcon :icon="iconChevDown" class="disclosure-caret" />
           <span class="guide-disclosure__preview">
             {{ t('modelApi.knownTokens') }} · {{ t('modelApi.partialUnknown') }}
           </span>
@@ -512,7 +512,7 @@
           @toggle="onAdvancedToggle"
         >
           <summary class="dialog-advanced__summary">
-            <span class="disclosure-caret" aria-hidden="true" />
+            <NekoIcon :icon="iconChevDown" class="disclosure-caret" />
             <span class="dialog-advanced__summary-text">
               <span>{{ t('modelApi.timeout') }}</span>
               <span class="dialog-advanced__val">{{ t('modelApi.seconds', { count: form.timeout_seconds }) }}</span>
@@ -587,6 +587,8 @@
 </template>
 
 <script setup lang="ts">
+import { iconChevDown } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -1059,6 +1061,8 @@ onMounted(() => { void loadSlots(); void loadUsage() })
   line-height: 1.45;
   color: var(--nk-ink);
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .slot-host-issue {
@@ -1092,6 +1096,8 @@ onMounted(() => { void loadSlots(); void loadUsage() })
   line-height: 1.45;
   color: var(--nk-ink-2);
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 /* Pure typography capability strip (de-pilled) */
@@ -1317,13 +1323,12 @@ onMounted(() => { void loadSlots(); void loadUsage() })
 }
 
 /* ── Native <details> progressive disclosure ── */
+/* The fold arrow: the registry's chev-down, pointing right while closed and down when open. */
 .disclosure-caret {
-  width: 6px;
-  height: 6px;
+  width: 12px;
+  height: 12px;
   flex-shrink: 0;
-  border-right: 1.5px solid currentColor;
-  border-bottom: 1.5px solid currentColor;
-  transform: rotate(-45deg);
+  transform: rotate(-90deg);
   transition: transform var(--nk-t-base) var(--nk-ease);
 }
 
@@ -1365,7 +1370,7 @@ onMounted(() => { void loadSlots(); void loadUsage() })
 }
 
 .guide-disclosure[open] .disclosure-caret {
-  transform: rotate(45deg);
+  transform: none;
 }
 
 .guide-disclosure__preview {
@@ -1518,6 +1523,8 @@ onMounted(() => { void loadSlots(); void loadUsage() })
   letter-spacing: 0;
   color: var(--nk-ink);
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .cell-slot {
@@ -1567,6 +1574,8 @@ onMounted(() => { void loadSlots(); void loadUsage() })
   letter-spacing: 0;
   color: var(--nk-ink-2);
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .attempt-row {
@@ -1744,7 +1753,7 @@ onMounted(() => { void loadSlots(); void loadUsage() })
 }
 
 .dialog-advanced[open] .disclosure-caret {
-  transform: rotate(45deg);
+  transform: none;
 }
 
 .dialog-advanced__summary-text {

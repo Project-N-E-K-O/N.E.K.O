@@ -21,10 +21,10 @@ from utils.conversation_settings_constants import (
 pytestmark = pytest.mark.frontend_contract
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-TYPING_EFFECT_TS = REPO_ROOT / "frontend/react-neko-chat/src/typingEffect.ts"
-APP_SETTINGS = REPO_ROOT / "static/app/app-settings.js"
-SETTINGS_STORE = REPO_ROOT / "static/app/app-settings-store.js"
-APP_STATE = REPO_ROOT / "static/app/app-state.js"
+TYPING_EFFECT_TS = REPO_ROOT / "frontend/react-neko-chat/src/composer/typingEffect.ts"
+APP_SETTINGS = REPO_ROOT / "frontend/app-shell/src/settings/app-settings.ts"
+SETTINGS_STORE = REPO_ROOT / "frontend/app-shell/src/settings/app-settings-store.ts"
+APP_STATE = REPO_ROOT / "frontend/app-shell/src/foundation/app-state.ts"
 AVATAR_MENU = REPO_ROOT / "static/avatar/avatar-ui-menu.js"
 KEYS = ("chatTypingEffectEnabled", "chatTypingEffectStyle")
 
@@ -74,8 +74,15 @@ def test_frontend_shares_both_keys_across_windows() -> None:
     assert shared is not None
     for key in KEYS:
         assert f"'{key}'" in shared.group(1)
-        # app-state.js bridges window.<key> to the shared state the chat bundle reads.
-        assert f"'{key}'" in _read(APP_STATE).split("const proactiveKeys = [", 1)[1].split("];", 1)[0]
+        # app-state.ts bridges window.<key> to the shared state the chat bundle reads.
+        assert f"'{key}'" in _read(APP_STATE).split("const settingsBridgeKeys = [", 1)[1].split("];", 1)[0]
+    # The settings store owns the values: window.<key> reads and appState share its single slot.
+    store = _read(SETTINGS_STORE)
+    for name in (r"WINDOW_SHIM_KEYS = Object\.freeze\(\[", r"WINDOW_STATE_SYNC_KEYS = new Set\(\["):
+        block = re.search(rf"const {name}(.*?)\]\)", store, re.S)
+        assert block is not None, name
+        for key in KEYS:
+            assert f"'{key}'" in block.group(1)
     # A purely visual switch must not reschedule proactive chat.
     non_scheduling = re.search(r"const _NON_SCHEDULING_SHARED_KEYS = \[(.*?)\];", settings, re.S)
     assert non_scheduling is not None

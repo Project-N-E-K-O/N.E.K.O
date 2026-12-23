@@ -675,6 +675,41 @@ describe('configuration navigation boundaries', () => {
     const many = await mountEditor()
     expect(many.host.querySelector('.config-toolbar input')).not.toBeNull()
   })
+
+  it('mounts field and filter dropdown menus only when opened', async () => {
+    // Every field row and section renders ConfigFieldActions, plus the toolbar filter
+    // dropdown when a plugin has many settings. Mounting their popper menus eagerly
+    // scales quadratically with field count in happy-dom and adds idle DOM in browsers.
+    manySettings({ search: { max_results: 8 }, cache: { ttl: 120 } })
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    const success = vi.spyOn(ElMessage, 'success').mockReturnValue({ close: vi.fn() })
+    try {
+      const { host } = await mountEditor()
+      expect(document.querySelectorAll('.el-dropdown-menu')).toHaveLength(0)
+
+      const moreButton = host.querySelector<HTMLButtonElement>(
+        '[data-config-path="search.max_results"] .more-actions button'
+      )!
+      moreButton.click()
+      await vi.waitFor(() =>
+        expect(document.querySelectorAll('.el-dropdown-menu__item').length).toBeGreaterThan(0)
+      )
+      const copyItem = [...document.querySelectorAll<HTMLElement>('.el-dropdown-menu__item')].find(
+        (item) => item.textContent?.includes('plugins.configUi.copyPath')
+      )!
+      copyItem.click()
+      await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith('search.max_results'))
+      expect(success).toHaveBeenCalledWith('plugins.configUi.pathCopied')
+    } finally {
+      if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard)
+      else delete (navigator as { clipboard?: unknown }).clipboard
+    }
+  })
 })
 
 describe('the bar at the bottom', () => {

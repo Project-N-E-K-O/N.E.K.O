@@ -133,7 +133,7 @@ class GlmVoiceCloneClient:
         mime_type: str = "audio/wav",
     ) -> str:
         """Upload the sample audio (purpose=voice-clone-input) and return file_id."""
-        import httpx
+        import httpx2 as httpx
 
         audio_buffer.seek(0)
         data = audio_buffer.getvalue()
@@ -179,7 +179,7 @@ class GlmVoiceCloneClient:
         mime_type: str = "audio/wav",
     ) -> str:
         """Upload + register in one call; returns the cloned voice id for synthesis."""
-        import httpx
+        import httpx2 as httpx
 
         file_id = await self.upload_file(audio_buffer, filename, mime_type=mime_type)
         payload: dict[str, Any] = {
@@ -232,7 +232,7 @@ class GlmVoiceCloneClient:
         returns the audio in one shot (dual to MiMo's non-streaming validation
         request — never ask for a raw pcm16 stream here).
         """
-        import httpx
+        import httpx2 as httpx
 
         payload = {
             "model": model,

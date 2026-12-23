@@ -206,7 +206,7 @@ test('VRM motion runtime covers all 9 presets and legacy Chinese names', () => {
 });
 
 test('app.js persona v2 upgrade notice skips fresh installs and persists ack markers', () => {
-    const src = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app.js'), 'utf8');
+    const src = fs.readFileSync(path.join(ROOT, 'frontend/app-shell/src/foundation/app.ts'), 'utf8');
     assert.ok(src.includes("const PERSONA_V2_NOTICE_ACK_KEY = 'neko_persona_v2_upgrade_notice_ack';"));
     assert.ok(src.includes("const PERSONA_V2_NOTICE_ELIGIBLE_KEY = 'neko_persona_v2_upgrade_notice_eligible';"));
     assert.ok(src.includes("kind: 'persona_v2_upgrade'"));
@@ -238,5 +238,6 @@ test('character card manager renders v2/v1 switch wired to persona-prompt-versio
     assert.ok(src.includes('natural_chat: true'));
     assert.ok(src.includes('caring_assistant: true'));
     assert.ok(src.includes('currentPersonality.hasVersionMeta'));
+    assert.ok(src.includes("if (result.selection?.mode === 'override' && window.nekoCharacterProfileSync)"));
     assert.ok(css.includes('.character-personality-card.character-personality-card-featured'));
 });

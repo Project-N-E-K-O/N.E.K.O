@@ -62,6 +62,7 @@ def _drive_activity_guess_once(monkeypatch):
 
     inst = object.__new__(tracker_mod.UserActivityTracker)
     inst.lanlan_name = "Neko"
+    inst._closed = False
     inst._conv_seq = 0
     inst._user_msg_buffer = []
     inst._ai_msg_buffer = []

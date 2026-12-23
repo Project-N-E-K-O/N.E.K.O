@@ -1,5 +1,5 @@
+const { flatDomainScript, flatDomainScriptAtRevision } = require('../helpers/flat-domain-source.cjs');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
@@ -7,10 +7,10 @@ const { createRequire } = require('node:module');
 const { pathToFileURL } = require('node:url');
 const frontendRequire = createRequire(path.join(__dirname, '../../frontend/react-neko-chat/package.json'));
 
+const exportPath = 'static/app/app-chat-export.js';
 const source = process.env.CHAT_EXPORT_REVISION
-  ? require('node:child_process').execFileSync('git', ['show', `${process.env.CHAT_EXPORT_REVISION}:static/app/app-chat-export.js`],
-    { cwd: path.join(__dirname, '../..'), encoding: 'utf8' })
-  : fs.readFileSync(path.join(__dirname, '../../static/app/app-chat-export.js'), 'utf8');
+  ? flatDomainScriptAtRevision(exportPath, process.env.CHAT_EXPORT_REVISION)
+  : flatDomainScript(exportPath);
 const body = '谢谢你一直陪着我';
 const label = 'Neko reacted with ❤️';
 
@@ -68,7 +68,7 @@ function fixture(messages = [message()]) {
     clearTimeout,
   });
   // Expose private state only in the test VM; run the production exporter unchanged otherwise.
-  vm.runInContext(source.replace('    window.appChatExport = {',
+  vm.runInContext(source.replace(/^[ \t]*window\.appChatExport = \{/m,
     '    window.testExport = { state, buildExportEntry, getSelectedEntries, getOrBuildPreviewPayload, '
       + 'setPreviewFunctions(open, modal) { openExportPreviewWindow = open; openPreviewModal = modal; } };\n'
       + '    window.appChatExport = {'), context);

@@ -423,7 +423,16 @@
             state.empty = node('p', 'remote-voice-hint', t('empty'));
             state.more = button('loadMore', () => refresh(state, true), 'remote-voice-more nk-btn nk-btn--secondary nk-btn--sm'); state.more.hidden = true;
             const manualButton = button('manualEntry', () => manual(state), 'remote-voice-link nk-btn nk-btn--secondary nk-btn--sm');
-            const settings = button('apiSettings', () => { if (typeof root.openApiSettings === 'function') root.openApiSettings(); }, 'remote-voice-link nk-btn nk-btn--secondary nk-btn--sm');
+            const settings = button('apiSettings', () => {
+                const providerKey = typeof root.resolveVoiceCloneKeyBookProviderKey === 'function'
+                    ? root.resolveVoiceCloneKeyBookProviderKey(state.provider)
+                    : (typeof root.getVoiceCloneProviderRegistryKey === 'function'
+                        ? (state.provider === 'vllm_omni' ? '' : root.getVoiceCloneProviderRegistryKey(state.provider))
+                        : (state.provider === 'vllm_omni' ? '' : (state.provider || '')));
+                if (typeof root.openApiSettings === 'function') {
+                    root.openApiSettings(providerKey ? { focusKeyBook: true, providerKey } : { focusKeyBook: true });
+                }
+            }, 'remote-voice-link nk-btn nk-btn--secondary nk-btn--sm');
             state.body.append(toolbar, scroller, state.empty, state.more, manualButton, settings);
             state.importControls = [state.search, refreshButton, manualButton];
         };

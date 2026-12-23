@@ -14,13 +14,39 @@
       <p class="publish-form__name">{{ exports.nameOf(exports.publicationJob) }}</p>
       <KnowledgeNote>{{ t('knowledge.publishDisclosure') }}</KnowledgeNote>
       <el-form label-position="top">
-        <el-form-item :label="t('knowledge.publishTitle')">
+        <template v-if="exports.publicationMarketReady">
+          <p v-if="exports.lookup === 'loading'" role="status">{{ t('common.loading') }}</p>
+          <el-button v-else-if="exports.lookup === 'failed'" @click="exports.findTargets()">
+            {{ t('knowledge.lookupFailed') }} · {{ t('common.refresh') }}
+          </el-button>
+          <el-form-item v-else-if="exports.targets.length" :label="t('knowledge.publishTarget')">
+            <el-select v-model="exports.targetId" :disabled="exports.publicationStarted">
+              <el-option v-for="item in exports.targets" :key="item.id" :value="item.id"
+                :label="[item.title, '#' + item.id, item.release_number && t('knowledge.edition', { n: item.release_number })].filter(Boolean).join(' · ')" />
+              <el-option :value="0" :label="t('knowledge.newWork')" />
+            </el-select>
+          </el-form-item>
+        </template>
+        <template v-if="exports.target">
+          <KnowledgeNote v-if="exports.target.pending">
+            {{ t('knowledge.pendingUpdate') }}
+            <el-button link type="primary" @click="exports.openPendingUpdate">{{ t('market.openMarket') }}</el-button>
+            <el-button link @click="exports.findTargets">{{ t('common.refresh') }}</el-button>
+          </KnowledgeNote>
+          <KnowledgeNote v-if="exports.target.reason">{{ exports.target.reason }}</KnowledgeNote>
+          <el-form-item :label="t('knowledge.releaseNotes')">
+            <el-input v-model="exports.notes" :disabled="exports.publicationStarted || exports.target.pending"
+              type="textarea" maxlength="500" show-word-limit :rows="4" />
+          </el-form-item>
+        </template>
+        <KnowledgeNote v-if="exports.alreadySubmitted">{{ t('knowledge.publishSucceeded') }}</KnowledgeNote>
+        <el-form-item v-else-if="exports.targetId === 0 || !exports.publicationMarketReady" :label="t('knowledge.publishTitle')">
           <el-input v-model="exports.publicationTitle" :disabled="exports.publicationStarted" maxlength="120" />
         </el-form-item>
-        <el-form-item :label="t('knowledge.publishDescription')">
+        <el-form-item v-if="!exports.alreadySubmitted && (exports.targetId === 0 || !exports.publicationMarketReady)" :label="t('knowledge.publishDescription')">
           <el-input v-model="exports.publicationDescription" :disabled="exports.publicationStarted" type="textarea" maxlength="2000" :rows="4" />
         </el-form-item>
-        <el-checkbox v-if="exports.publicationMarketReady" v-model="exports.publicationConfirmed" class="publish-form__check" data-testid="knowledge-publish-confirm">
+        <el-checkbox v-if="exports.publicationMarketReady && exports.lookup === 'ready' && !exports.alreadySubmitted" v-model="exports.publicationConfirmed" class="publish-form__check" data-testid="knowledge-publish-confirm">
           {{ t('knowledge.publishConfirmation') }}
         </el-checkbox>
       </el-form>
@@ -31,11 +57,11 @@
       <el-button
         v-if="exports.publicationMarketReady"
         type="primary"
-        :disabled="!exports.publicationConfirmed || !exports.publicationTitle.trim()"
+        :disabled="!exports.publicationConfirmed || !exports.canSubmit"
         :loading="exports.publishing"
         @click="exports.publish()"
       >
-        {{ t('knowledge.publishMarket') }}
+        {{ t(exports.target ? 'knowledge.submitUpdate' : 'knowledge.publishMarket') }}
       </el-button>
       <el-button v-else-if="exports.publicationNeedsLogin" type="primary" :loading="exports.marketAuthBusy" @click="exports.startMarketLogin()">
         {{ t('knowledge.loginToMarket') }}

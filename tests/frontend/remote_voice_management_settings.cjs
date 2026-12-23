@@ -29,6 +29,8 @@ async function verifyManagementSettings({ run, waitFor, state }) {
 
     await run("document.getElementById('api-key-form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})); true;");
     await waitFor("document.getElementById('warning-modal').style.display === 'flex'");
+    assert.equal(await run("document.getElementById('warning-modal-names').textContent"), 'Test', 'the warning names the affected character');
+    assert.equal(state.settings.length, 0, 'asking must not save');
     await run("confirmApiKeyChange(); true;");
     await waitFor("!document.getElementById('main-content').inert && document.getElementById('status').textContent.length > 0");
     assert.equal(state.settings.length, 1);

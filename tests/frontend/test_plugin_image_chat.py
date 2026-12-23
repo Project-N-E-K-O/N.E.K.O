@@ -52,7 +52,7 @@ def test_display_only_plugin_image_reaches_react_without_opening_an_assistant_tu
     result = mock_page.evaluate(
         """(imageUrl) => {
             window._nekoAssistantTurnId = 'existing-turn';
-            window.currentTurnGeminiBubbles = [];
+            window.currentTurnAssistantBubbles = [];
             let starts = 0;
             window.addEventListener('neko-assistant-turn-start', () => { starts += 1; });
             const accepted = window.appendReactChatBlocks({
@@ -63,7 +63,7 @@ def test_display_only_plugin_image_reaches_react_without_opening_an_assistant_tu
                 accepted,
                 starts,
                 assistantTurnId: window._nekoAssistantTurnId,
-                bubbleRefs: window.currentTurnGeminiBubbles.length
+                bubbleRefs: window.currentTurnAssistantBubbles.length
             };
         }""",
         _ONE_PIXEL_PNG,
@@ -172,8 +172,8 @@ def test_structured_passthrough_image_uses_the_existing_assistant_lifecycle(
     accepted = mock_page.evaluate(
         """(imageUrl) => {
             window._nekoAssistantTurnId = 'plugin-passthrough-turn';
-            delete window.currentTurnGeminiBubbles;
-            return window.appendMessage('', 'gemini', true, {
+            delete window.currentTurnAssistantBubbles;
+            return window.appendMessage('', 'assistant', true, {
                 blocks: [{ type: 'image', url: imageUrl }]
             });
         }""",
@@ -186,9 +186,9 @@ def test_structured_passthrough_image_uses_the_existing_assistant_lifecycle(
     snapshot = mock_page.evaluate(
         """() => ({
             message: window.reactChatWindowHost.getState().messages[0],
-            bubbleRefs: window.currentTurnGeminiBubbles.length,
-            currentBubbleId: window.currentGeminiMessage
-                && window.currentGeminiMessage.dataset.reactChatMessageId
+            bubbleRefs: window.currentTurnAssistantBubbles.length,
+            currentBubbleId: window.currentAssistantMessage
+                && window.currentAssistantMessage.dataset.reactChatMessageId
         })"""
     )
 
@@ -223,13 +223,13 @@ def test_structured_passthrough_pending_message_receives_its_turn_end(
         """(imageUrl) => {
             const host = window.reactChatWindowHost;
             window.reactChatWindowHost = null;
-            const accepted = window.appendMessage('caption', 'gemini', true, {
+            const accepted = window.appendMessage('caption', 'assistant', true, {
                 blocks: [
                     { type: 'text', text: 'caption' },
                     { type: 'image', url: imageUrl }
                 ]
             });
-            window.setReactMessageStatus(window.currentGeminiMessage, 'assistant', 'sent');
+            window.setReactMessageStatus(window.currentAssistantMessage, 'assistant', 'sent');
             const beforeRestore = host.getState().messages.length;
             window.reactChatWindowHost = host;
             window._tryFlushPendingHostMessages();
@@ -387,7 +387,14 @@ def _check_image_download(page: Page, running_server: str, tmp_path: Path, surfa
     saved_path = tmp_path / download.suggested_filename
     download.save_as(saved_path)
     assert saved_path.read_bytes() == image_bytes
-    expect(save_button.locator("path")).to_have_attribute("d", "M12 3v12m-5-5 5 5 5-5M5 16v4h14v-4")
+    expect(save_button).to_have_attribute("aria-busy", "false")
+    expect(save_button).to_have_attribute("aria-disabled", "false")
+    expect(save_button.locator(".message-image-save-spinner")).to_have_count(0)
+    icon = save_button.locator('svg.message-image-save-icon[data-nk-icon="download"]')
+    expect(icon).to_be_visible()
+    # Compare the complete arrow and tray from the shared icon set after saving.
+    download_icon = page.evaluate("window.NekoIcons.create('download').innerHTML")
+    assert download_icon and icon.inner_html() == download_icon
     if not touch:
         page.mouse.move(0, 0)
         expect(save_button).to_have_css("opacity", "0")

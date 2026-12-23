@@ -104,10 +104,19 @@
             box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
             min-width: 320px;
             max-width: 500px;
-            max-height: 80vh;
-            overflow: hidden;
+            /* 竖着分三段：标题、正文、按钮。弹窗最高只到窗口高减上下各 16；装不下时只有正文变矮、自己滚，
+               按钮一直露在外面。正文平时最高 60vh（下面 .modal-body），高窗口里和以前一样高。
+               窗口矮到连标题和按钮都放不下时（小聊天窗里三颗按钮竖着排），整个弹窗自己滚 */
+            display: flex;
+            flex-direction: column;
+            max-height: calc(100vh - 32px);
+            overflow: hidden auto;
             animation: slideIn 0.3s ease-out;
             pointer-events: auto !important;
+        }
+
+        .modal-dialog > :is(.modal-header, .modal-note, .modal-footer) {
+            flex: none;
         }
 
         .modal-header {
@@ -125,6 +134,7 @@
         }
 
         .modal-body {
+            overflow-wrap: anywhere;   /* 没有空格的长路径也要换行，不然右边被切、底下出横条 */
             padding: 20px 24px;
             color: var(--nts-modal-text, #444);
             font-size: 1rem;
@@ -313,15 +323,16 @@
             --exit-card-shadow: rgba(95,135,190,0.24);
             --exit-button-stay: linear-gradient(135deg, #6bb0f2, #9dcbff);
             --exit-button-leave: rgba(255, 255, 255, 0.78);
-            width: min(620px, calc(100vw - 72px));
-            max-width: min(620px, calc(100vw - 72px));
+            /* 宽度跟着文案走：标题、说明、两颗按钮都放得下一行。文案最长的西语约 682 宽 */
+            width: fit-content;
+            min-width: min(520px, calc(100vw - 72px));
+            max-width: min(690px, calc(100vw - 72px));
             /* Yui 的托腮贴纸从卡片上沿探出来（标记见下面 createModal）：图高 215，底下 58 藏在卡片后面
                （画面主体约 212 高、被盖住约 56，上下各有一圈约 1.5 像素的半透明边） */
             --autostart-peek-art: 215px;
             --autostart-peek-tuck: 58px;
-            min-height: 220px;
             margin-top: 0;
-            padding: 36px 46px 32px;
+            padding: 40px 44px 24px;
             border: 2px solid var(--exit-card-border);
             border-radius: 45px;
             background: var(--exit-card-bg);
@@ -331,10 +342,36 @@
             color: var(--exit-text-main);
         }
 
+        /* 头几次询问没有「不再提示」，最下面就是两颗大按钮：下边距补到和上边差不多 */
+        .modal-dialog-autostart-retention:not(:has(.modal-btn-link)) {
+            padding-bottom: 38px;
+        }
+
         /* 贴纸在的时候，卡片的 margin-top 等于露出来的高度，贴纸和卡片合起来在窗口里居中；
            图没加载出来、贴纸被拿掉时（见 createModal），卡片照常居中，上面不留空白 */
         .modal-dialog-autostart-retention:has(> .autostart-retention-peek) {
             margin-top: calc(var(--autostart-peek-art) - var(--autostart-peek-tuck));
+            max-height: calc(100vh - 32px - (var(--autostart-peek-art) - var(--autostart-peek-tuck)));
+        }
+
+        /* 这张卡的正文只有一两句，不拿它来让高度（收没了就只剩按钮）。窗口矮到卡片加贴纸放不下时，
+           贴纸先让位，卡片用上整个窗口的高度，再放不下就整张自己滚。
+           窄窗口里按钮一颗一行、标题和说明会折行，卡片更高，所以更早让位。
+           下面几条线是按八种语言里最高的那张卡量出来的，文案、字号或间距改了要重新量 */
+        .modal-dialog-autostart-retention > .modal-body {
+            flex: none;
+        }
+
+        @media (max-height: 460px), (max-width: 760px) and (max-height: 640px), (max-width: 359px) and (max-height: 710px) {
+            .modal-dialog.modal-dialog-autostart-retention {
+                margin-top: 0;
+                max-height: calc(100vh - 32px);
+                overflow: hidden auto;
+            }
+
+            .modal-dialog-autostart-retention > .autostart-retention-peek {
+                display: none;
+            }
         }
 
         /* 贴纸露在卡片上面的那一截：一个立在卡片上沿、只有露出部分那么高的框，图在框里顶对齐，
@@ -371,7 +408,8 @@
         }
 
         .modal-dialog-autostart-retention .modal-title {
-            margin: 0 0 10px;
+            margin: 0 0 8px;
+            text-wrap: balance;
             color: var(--exit-text-main);
             font-size: 29px;
             font-weight: 900;
@@ -382,6 +420,7 @@
 
         .modal-dialog-autostart-retention .modal-body {
             padding: 0;
+            text-wrap: balance;
             color: var(--exit-text-sub);
             font-size: 16px;
             font-weight: 800;
@@ -398,13 +437,14 @@
             opacity: 0.78;
         }
 
+        /* 两颗大按钮一行，「不再提示」自己占第二行，全部排在卡片的中线上。
+           用网格而不是会换行的弹性行：小字不和按钮抢一行的宽度，卡片的宽度也不会把它算进去 */
         .modal-dialog-autostart-retention .modal-footer {
-            position: relative;
-            display: flex;
-            flex-wrap: wrap;
+            display: grid;
+            grid-template-columns: auto auto;
             justify-content: center;
-            gap: 22px;
-            padding: 38px 0 34px;
+            gap: 12px 18px;
+            padding: 30px 0 0;
         }
 
         .modal-dialog-autostart-retention .modal-btn {
@@ -417,7 +457,7 @@
             font-weight: 900;
             line-height: 1.2;
             letter-spacing: 0;
-            white-space: nowrap;
+            white-space: normal;
             cursor: pointer;
             position: relative;
             overflow: hidden;
@@ -438,12 +478,10 @@
         }
 
         .modal-dialog-autostart-retention .modal-btn-link {
-            position: absolute;
-            right: 0;
-            bottom: 0;
+            grid-column: 1 / -1;
+            justify-self: center;
             min-width: 0;
-            padding: 4px 2px;
-            border-radius: 0;
+            padding: 6px 14px;
             color: #5f6d7f;
             background: transparent;
             box-shadow: none;
@@ -473,25 +511,25 @@
             transform: none;
         }
 
-        @media (max-width: 560px) {
+        /* 窗口放不下最宽的那张卡（西语，约 682 加两边各 36）时，按钮一颗一行、一样宽 */
+        @media (max-width: 760px) {
             .modal-dialog-autostart-retention .modal-footer {
-                gap: 12px;
-                padding-bottom: 26px;
+                grid-template-columns: auto;
+                row-gap: 16px;
+            }
+        }
+
+        @media (max-width: 560px) {
+            .modal-dialog-autostart-retention {
+                padding-inline: 28px;
+            }
+
+            .modal-dialog-autostart-retention .modal-footer {
+                justify-content: stretch;
             }
 
             .modal-dialog-autostart-retention .modal-btn:not(.modal-btn-link) {
-                width: 100%;
                 min-width: 0;
-            }
-
-            .modal-dialog-autostart-retention .modal-btn-link {
-                right: 50%;
-                bottom: -6px;
-                transform: translateX(50%);
-            }
-
-            .modal-dialog-autostart-retention .modal-btn-link:active {
-                transform: translateX(50%);
             }
         }
 

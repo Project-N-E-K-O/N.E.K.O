@@ -16,7 +16,7 @@
 """Main-side client of the public-knowledge subsystem.
 
 Public knowledge lives in the Memory Server (``/internal/knowledge/*``); Main
-never imports the ``knowledge`` package. This module holds the two things Main
+never imports the ``knowledge`` package. This module holds what Main
 needs:
 
 * the ``query_public_knowledge`` tool: an HTTP call with a timeout, written
@@ -26,7 +26,8 @@ needs:
   while it is true, so users without packs do not pay for its schema on every
   turn. The flag is refreshed in the background when stale, and pushed
   whenever Main's management proxy sees a fresh value; on a change, every
-  session manager re-registers its builtin tools and syncs them.
+  session manager re-registers its builtin tools and syncs them;
+* revocable permissions for knowledge carried across requests.
 """
 
 from __future__ import annotations
@@ -57,6 +58,8 @@ QUERY_TIMEOUT_SECONDS = 3.0
 QUERY_BUDGET_MS = 2_000
 MAX_QUERY_CHARS = 500
 MAX_TOOL_LIMIT = 3
+# A GPT-Live update holds 500 tokens; leave room for the JSON envelope.
+LIVE_REPLY_MAX_TOKENS = 420
 AVAILABILITY_TIMEOUT_SECONDS = 1.0
 AVAILABILITY_TTL_SECONDS = 60.0
 AVAILABILITY_RETRY_SECONDS = 15.0
@@ -69,6 +72,33 @@ _refresh_task: asyncio.Task[None] | None = None
 _refresh_timer: asyncio.TimerHandle | None = None
 _timer_due = 0.0
 _listeners: "weakref.WeakSet[Any]" = weakref.WeakSet()
+_resident_blocks: weakref.WeakSet[ResidentKnowledge] = weakref.WeakSet()
+
+
+class ResidentKnowledge:
+    """Revocable permission for one rendered block, including a lookup in flight.
+
+    Main keeps no message text or session references here. The request builder
+    owns the permission for as long as it can reuse the block.
+    """
+
+    def __init__(self) -> None:
+        self.card_ids: tuple[str, ...] | None = None
+        self.valid = True
+        _resident_blocks.add(self)
+
+    def __call__(self) -> bool:
+        return self.valid
+
+
+def _revoke_resident(*, pack_id: str = "", cards: frozenset[str] = frozenset()) -> None:
+    for block in list(_resident_blocks):
+        # A rendered block may combine cards. Drop it whole and let a later
+        # lookup bring back the still-eligible cards. A pending lookup has
+        # no ids yet and may have read its snapshot before the policy change.
+        if (block.card_ids is None or not (pack_id or cards)
+                or any(card in cards or card.partition("/")[0] == pack_id for card in block.card_ids)):
+            block.valid = False
 
 
 def tool_available() -> bool:
@@ -82,9 +112,23 @@ def add_availability_listener(owner: Any) -> None:
 
 
 def note_availability(payload: object) -> None:
-    """Take the ``tool_available`` flag from any Memory Server knowledge reply."""
+    """Apply policy revocations even if other packs keep the tool available."""
     global _confirmed_at
-    if not isinstance(payload, dict) or not isinstance(payload.get("tool_available"), bool):
+    if not isinstance(payload, dict):
+        return
+    if payload.get("ok") is True:
+        pack_id = payload.get("pack_id")
+        revoked = payload.get("revoked_card_ids")
+        if isinstance(revoked, list) and revoked and all(isinstance(key, str) for key in revoked):
+            _revoke_resident(cards=frozenset(revoked))
+        if isinstance(pack_id, str) and pack_id and (
+            payload.get("pack_enabled") is False or payload.get("auto_context") is False
+            or payload.get("effective_material_type") == "corpus"
+            or (payload.get("disabled") is True and not revoked)
+            or (isinstance(payload.get("removed_entries"), int) and payload["removed_entries"] > 0)
+        ):
+            _revoke_resident(pack_id=pack_id)
+    if not isinstance(payload.get("tool_available"), bool):
         return
     _confirmed_at = time.monotonic()
     _set_tool_available(payload["tool_available"])
@@ -93,6 +137,8 @@ def note_availability(payload: object) -> None:
 def _set_tool_available(value: bool) -> None:
     global _tool_available, _next_check_at
     _next_check_at = time.monotonic() + AVAILABILITY_TTL_SECONDS
+    if not value:
+        _revoke_resident()
     if value == _tool_available:
         return
     _tool_available = value
@@ -184,6 +230,7 @@ def reset_for_tests() -> None:
         _refresh_timer.cancel()
     _refresh_timer = None
     _listeners.clear()
+    _resident_blocks.clear()
 
 
 def _clean_arguments(arguments: object) -> dict[str, Any] | None:
@@ -207,9 +254,12 @@ def _clean_arguments(arguments: object) -> dict[str, Any] | None:
 
 
 async def query_public_knowledge(
-    arguments: object, *, memory_server_port: int, language: str | None
+    arguments: object, *, memory_server_port: int, language: str | None, max_tokens: int | None = None
 ) -> str:
     """Run one tool call against the Memory Server; failures read as no result.
+
+    ``max_tokens`` bounds the whole result for a route with a small transport
+    limit. Without it the reply keeps every card at its usual length.
 
     Logging keeps to metadata at INFO (mode, result, hit count, elapsed);
     query text stays out of the persisted log.
@@ -226,7 +276,10 @@ async def query_public_knowledge(
 
         response = await get_internal_http_client().post(
             f"http://127.0.0.1:{memory_server_port}/internal/knowledge/query",
-            json={**body, "budget_ms": QUERY_BUDGET_MS, "language": language},
+            json={
+                **body, "budget_ms": QUERY_BUDGET_MS, "language": language,
+                **({} if max_tokens is None else {"max_tokens": max_tokens}),
+            },
             timeout=QUERY_TIMEOUT_SECONDS,
         )
         if response.is_success:

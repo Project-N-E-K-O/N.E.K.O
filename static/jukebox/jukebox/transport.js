@@ -1366,7 +1366,6 @@ Object.assign(window.Jukebox, {
     Jukebox.updatePlaybackModeButtons();
     Jukebox.updateSongSortLockControls();
     Jukebox.bindTextTooltips(tbody);
-    Jukebox.scheduleMarqueeTextUpdate(tbody);
   },
 
   // 创建歌曲行
@@ -1376,11 +1375,11 @@ Object.assign(window.Jukebox, {
     tr.draggable = Jukebox.isSongSortUnlocked();
     tr.innerHTML = `
       <td class="song-index"><span class="song-index-number">${index + 1}</span></td>
-      <td class="song-name" data-neko-marquee data-tooltip="${Jukebox.escapeAttr(song.name)}">${Jukebox.escapeHtml(song.name)}</td>
-      <td class="song-artist" data-neko-marquee data-tooltip="${Jukebox.escapeAttr(song.artist)}">${Jukebox.escapeHtml(song.artist)}</td>
+      <td class="song-name"><span class="song-text">${Jukebox.escapeHtml(song.name)}</span></td>
+      <td class="song-artist"><span class="song-text">${Jukebox.escapeHtml(song.artist)}</span></td>
       <td class="song-action">
         <button class="play-btn" data-song-id="${Jukebox.escapeAttr(song.id)}" data-tooltip="${Jukebox.escapeAttr(window.t('Jukebox.play', '播放'))}">
-          <svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>
+          ${Jukebox.iconSvg('media-play')}
         </button>
       </td>
     `;
@@ -1409,22 +1408,16 @@ Object.assign(window.Jukebox, {
     }
 
     // 更新歌名
-    const nameCell = row.querySelector('.song-name');
+    const nameCell = row.querySelector('.song-name .song-text');
     if (nameCell) {
       nameCell.textContent = song.name;
-      nameCell.dataset.tooltip = song.name;
-      nameCell.removeAttribute('title');
     }
 
     // 更新歌手
-    const artistCell = row.querySelector('.song-artist');
+    const artistCell = row.querySelector('.song-artist .song-text');
     if (artistCell) {
       artistCell.textContent = song.artist;
-      artistCell.dataset.tooltip = song.artist;
-      artistCell.removeAttribute('title');
     }
-
-    Jukebox.scheduleMarqueeTextUpdate(row);
 
     // 注意：不更新播放按钮，以保持播放状态
   },
@@ -2790,7 +2783,13 @@ Object.assign(window.Jukebox, {
     const panel = document.getElementById('jukebox-calibration-panel');
     if (panel) {
       const isVisible = panel.style.display !== 'none';
+      const toggle = document.getElementById('jukebox-calibration-toggle');
+      const closeBtn = panel.querySelector('.jukebox-calibration-close');
+      const focused = document.activeElement;
       panel.style.display = isVisible ? 'none' : 'block';
+      // 窗口矮时面板开着就不显示上面那颗开关（jukebox_window.css 第 9 节）：焦点接到面板里的关闭钮，关上时还回去
+      if (!isVisible && toggle && focused === toggle && !toggle.offsetParent) closeBtn?.focus();
+      else if (isVisible && closeBtn && focused === closeBtn) toggle?.focus();
     }
   },
 
@@ -2968,13 +2967,13 @@ Object.assign(window.Jukebox, {
 
         const pauseBtn = document.createElement('button');
         pauseBtn.className = 'play-btn pause-btn';
-        pauseBtn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>';
+        pauseBtn.innerHTML = Jukebox.iconSvg('media-pause');
         Jukebox.setupTooltip(pauseBtn, window.t('Jukebox.pause', '暂停'));
         pauseBtn.addEventListener('click', () => Jukebox.togglePause());
 
         const stopBtn = document.createElement('button');
         stopBtn.className = 'play-btn playing';
-        stopBtn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M6 6h12v12H6z"/></svg>';
+        stopBtn.innerHTML = Jukebox.iconSvg('media-stop');
         Jukebox.setupTooltip(stopBtn, window.t('Jukebox.stop', '停止'));
         stopBtn.addEventListener('click', () => Jukebox.stopPlayback());
 
@@ -3001,13 +3000,13 @@ Object.assign(window.Jukebox, {
 
         const resumeBtn = document.createElement('button');
         resumeBtn.className = 'play-btn resume-btn';
-        resumeBtn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>';
+        resumeBtn.innerHTML = Jukebox.iconSvg('media-play');
         Jukebox.setupTooltip(resumeBtn, window.t('Jukebox.resume', '继续'));
         resumeBtn.addEventListener('click', () => Jukebox.togglePause());
 
         const stopBtn = document.createElement('button');
         stopBtn.className = 'play-btn playing';
-        stopBtn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M6 6h12v12H6z"/></svg>';
+        stopBtn.innerHTML = Jukebox.iconSvg('media-stop');
         Jukebox.setupTooltip(stopBtn, window.t('Jukebox.stop', '停止'));
         stopBtn.addEventListener('click', () => Jukebox.stopPlayback());
 
@@ -3025,7 +3024,7 @@ Object.assign(window.Jukebox, {
       const btn = document.createElement('button');
       btn.className = 'play-btn';
       btn.dataset.songId = songId;
-      btn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>';
+      btn.innerHTML = Jukebox.iconSvg('media-play');
       Jukebox.setupTooltip(btn, window.t('Jukebox.play', '播放'));
       btn.addEventListener('click', () => Jukebox_playSong(songId));
       td.appendChild(btn);
@@ -3046,7 +3045,7 @@ Object.assign(window.Jukebox, {
   showError: function(message) {
     const statusText = document.getElementById('jukebox-status-text');
     if (statusText) {
-      statusText.textContent = (window.t('Jukebox.error', { message }) || '错误: ' + message);
+      statusText.textContent = message;   // 红色的胶囊已经说明是出错，不再写「错误:」
       statusText.style.color = '#ff6b6b';
     }
   },
@@ -3121,7 +3120,7 @@ Object.assign(window.Jukebox, {
       settingsBtn.setAttribute('aria-label', settingsBtn.dataset.tooltip);
       Jukebox.refreshTooltip(settingsBtn);
       var settingsLabel = settingsBtn.querySelector('.jukebox-settings-label');
-      if (settingsLabel) settingsLabel.textContent = window.t('Jukebox.settingsShort', '管理/导入');
+      if (settingsLabel) settingsLabel.textContent = window.t('Jukebox.settingsShort', '管理');
     }
     var minBtn = c.querySelector('.jukebox-minimize');
     if (minBtn) {
@@ -3153,9 +3152,9 @@ Object.assign(window.Jukebox, {
     }
 
     // --- Notice ---
-    var notices = c.querySelectorAll('.jukebox-notice-item');
-    if (notices[0]) notices[0].textContent = window.t('Jukebox.noticeDance', '💃 伴舞服务目前仅在载入 MMD 形象时可用，后续会增加更多互动');
-    if (notices[1]) notices[1].textContent = window.t('Jukebox.noticeMusic', '⚠️ 当前歌曲仅供测试，后续版本将清除版权音乐，请自行导入');
+    var notices = c.querySelectorAll('.jukebox-notice-text');
+    if (notices[0]) notices[0].textContent = window.t('Jukebox.noticeDance', '伴舞服务目前仅在载入 MMD 形象时可用，后续会增加更多互动');
+    if (notices[1]) notices[1].textContent = window.t('Jukebox.noticeMusic', '当前歌曲仅供测试，后续版本将清除版权音乐，请自行导入');
 
     // --- Table headers ---
     var ths = c.querySelectorAll('.jukebox-table thead th');

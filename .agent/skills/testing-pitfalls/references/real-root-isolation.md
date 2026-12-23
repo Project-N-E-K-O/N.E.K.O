@@ -24,7 +24,7 @@
   - 光拦不够：产品代码把「目录写不了」当成平常事处理（日志处理器吞掉、ConfigManager 换下一个候选），用例照样通过，所以要记下来再判。
   - 用例已经失败时不盖掉原来的原因，拦截记录作为一段附在失败报告里。不在任何用例里发生的（导入、收集阶段，后台线程），算到下一个结束的阶段头上并注明；会话结束时还剩下的，把退出码改成失败。到进程退出都没人判过的（会话结束之后才被拦的写，或者装了守卫却不跑 pytest 的进程，比如自己调 `isolate_test_process()` 的探测脚本），有父进程就交给父进程去判，没有就打到标准错误。
   - 测试起的 Python 子进程也带：测试进程把 `tests/real_data_write_guard_site` 放在 `PYTHONPATH` 最前面，里面的 `sitecustomize.py` 给子进程装同一个钩子，子进程被拦的记录写成文件交回测试进程。`child_process_env()` 给出的环境不管以什么为底都带着守卫，并且把守卫的目录排在最前；守卫的 `sitecustomize.py` 装完钩子会接着执行路径上的下一个 `sitecustomize.py`，所以用例给子进程写的那个照样生效。管不到的：用例手工拼环境时把 `PYTHONPATH` 换掉了的、把自己的 `sitecustomize` 排在守卫前面的、用 `-I` / `-E` / `-S` 起的子进程，不是 Python 的子进程，以及原生库不经过 Python 直接写的文件。
-  - `plugin/conftest.py` 也装了它，`plugin/plugins/<name>/tests` 那几棵树没有任何改道，只有这一道。
+  - `plugin/conftest.py` 也装了它。`plugin/plugins/<name>/tests` 那几棵树只把日志改到临时目录（`process_isolation.redirect_logs()`），数据目录不改道，靠它拦。`neko-plugin check -r` 测仓库外的插件时用 `-p plugin.conftest` 加载同一个文件；不管插件放在哪，它还会在任何 `conftest.py` 被导入之前清掉继承来的存储根变量、把日志改道（`plugin_import_alias.py`），所以插件的 `conftest.py` 在导入时写日志也没事。直接跑 `pytest` 没有这一步，日志要到 `pytest_configure` 才改道。打包版的命令行没有 `tests/`，装不了它，靠环境变量把数据目录指到自己的私有目录。
 - `tests/unit/test_pytest_process_isolation.py`、`plugin/tests/unit/test_suite_isolation.py`：守这套隔离本身。其中一条断言 `PRODUCT_MODULES_BEFORE_ISOLATION == ()`，即隔离安装之前没有任何产品模块被导入。
 
 ## 写测试时要遵守的

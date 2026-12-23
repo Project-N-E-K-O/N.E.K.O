@@ -18,5 +18,5 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src", "src/**/*.test.ts", "src/**/*.test.tsx"]
+  "include": ["src", "src/**/*.test.ts", "src/**/*.test.tsx", "../shared/plugin-motifs/**/*.ts"]
 }

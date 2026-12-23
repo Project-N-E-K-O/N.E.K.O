@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
 import dataclasses
 import json
 
 from fastapi import FastAPI
-import httpx
+import httpx2 as httpx
 import pytest
 
 from plugin.server.infrastructure import package_sources as sources
@@ -30,14 +31,26 @@ def isolated_state(tmp_path, monkeypatch):
     sources._routes.clear()
 
 
+# What ``time.monotonic()`` reads inside one probe. Every probe is its own task
+# and so has its own copy: answering one route takes no time on the others.
+_probe_clock: ContextVar[float] = ContextVar("probe_clock", default=0.0)
+
+
 class FakeIndex:
-    """Answers simple-page probes; ``fail`` names the routes that error."""
+    """Answers simple-page probes; ``fail`` names the routes that error.
+
+    ``delay`` really waits, for tests about timeouts and overlapping callers.
+    ``latency`` is what the product measures, for tests that compare routes
+    (see ``make_fastest``): a real wait there lets a stalled machine decide
+    which route is the fastest.
+    """
 
     def __init__(self, *, fail=(), status=None, body=None, delay=0.0):
         self.fail = set(fail)
         self.status = status or {}
         self.body = body or {}
         self.delay = delay
+        self.latency: dict[str, float] = {}
         self.requests: list[str] = []
 
     def client(self):
@@ -56,6 +69,7 @@ class FakeIndex:
             delay = self.delay.get(source_id, 0.0) if isinstance(self.delay, dict) else self.delay
             if delay:
                 await asyncio.sleep(delay)
+            _probe_clock.set(_probe_clock.get() + self.latency.get(source_id, 0.0))
             return handler(request)
 
         return httpx.AsyncClient(transport=httpx.MockTransport(async_handler))
@@ -71,6 +85,12 @@ def index(monkeypatch):
 
     monkeypatch.setattr(sources, "package_http_client", shared_client)
     return fake
+
+
+def make_fastest(index, monkeypatch, fastest):
+    """Have the probes measure ``fastest`` as the quickest route, however long they really take."""
+    index.latency = {key: 0.01 if key == fastest else 0.15 for key in PYPI_IDS}
+    patch_module_clock(monkeypatch, sources, monotonic=_probe_clock.get)
 
 
 # -- families: matching and rewriting ---------------------------------------------------------
@@ -249,19 +269,19 @@ async def test_direct_and_specified_modes_do_not_probe(index):
     assert index.requests == []
 
 
-async def test_specified_mode_with_the_default_pypi_choice_probes_like_auto(index):
-    index.delay = {key: 0.0 if key == "pypi-ustc" else 0.15 for key in PYPI_IDS}
+async def test_specified_mode_with_the_default_pypi_choice_probes_like_auto(index, monkeypatch):
+    make_fastest(index, monkeypatch, "pypi-ustc")
     url = await sources.select_pypi_index_url(sources.DownloadPreferences(
         mode="specified", specified_source_id="gh-proxy-org"))
     assert url == "https://mirrors.ustc.edu.cn/pypi/simple"
     assert sorted(index.requests) == sorted(base + "iniconfig/" for _, base in sources.PYPI_INDEX_SOURCES)
 
 
-async def test_a_file_without_a_pypi_choice_probes_in_specified_mode(index):
+async def test_a_file_without_a_pypi_choice_probes_in_specified_mode(index, monkeypatch):
     # A user who picked a GitHub mirror before the PyPI family existed.
     sources.preferences_path().write_text(
         '{"mode": "specified", "specified_source_id": "gh-proxy-org"}', encoding="utf-8")
-    index.delay = {key: 0.0 if key == "pypi-aliyun" else 0.15 for key in PYPI_IDS}
+    make_fastest(index, monkeypatch, "pypi-aliyun")
     assert await sources.select_pypi_index_url() == "https://mirrors.aliyun.com/pypi/simple"
     assert index.requests
 
@@ -271,11 +291,12 @@ async def test_saved_preferences_are_used_when_none_are_given(index):
     assert await sources.select_pypi_index_url() == "https://mirrors.cloud.tencent.com/pypi/simple"
 
 
-async def test_auto_mode_probes_every_route_and_takes_the_fastest(index):
-    index.delay = {key: 0.0 if key == "pypi-tuna" else 0.15 for key in PYPI_IDS}
+async def test_auto_mode_probes_every_route_and_takes_the_fastest(index, monkeypatch):
+    make_fastest(index, monkeypatch, "pypi-tuna")
     url = await sources.select_pypi_index_url(sources.DownloadPreferences())
     assert sorted(index.requests) == sorted(base + "iniconfig/" for _, base in sources.PYPI_INDEX_SOURCES)
     assert url == "https://pypi.tuna.tsinghua.edu.cn/simple"
+    assert {key: sources._routes[key].latency for key in PYPI_IDS} == index.latency
     assert all(sources._routes[key].samples == 1 for key in PYPI_IDS)
     persisted = json.loads(sources.route_stats_path().read_text(encoding="utf-8"))["routes"]
     assert set(PYPI_IDS) <= set(persisted)

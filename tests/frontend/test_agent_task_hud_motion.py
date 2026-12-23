@@ -12,6 +12,8 @@ check what people see while it moves:
 - a press right after an answer does not answer the next question that slid under the pointer;
 - rows show up in order of their distance from the sill, in both themes, opening down and up;
 - with reduced motion everything is in place at once;
+- a notice meant for the HUD alone is said in the one bubble and leaves; with no task it comes
+  out by itself to say it, without changing whether the user keeps the panel open;
 - the #agent-task-hud frame holds every visible part (the desktop shell reads only its box),
   takes no pointer itself, and is gone when no task is left.
 
@@ -47,7 +49,8 @@ PAGE_HTML = """<!doctype html>
 </script>
 <script src="/static/avatar/avatar-ui-icons.js"></script>
 <script src="/static/neko-ui.js"></script>
-<script src="/static/app/app-nekopower-ask.js"></script>
+<script src="/static/dist/app-shell/neko-agent-hud.iife.js"></script>
+<script src="/static/dist/app-shell/init.js" data-init-domain="app-nekopower-ask"></script>
 <script src="/static/agent-hud/agent-hud-view.js"></script>
 <script src="/static/common-ui-hud.js"></script>
 </body>
@@ -90,6 +93,9 @@ QUEUED = {"id": "q1", "type": "task", "status": "queued", "params": {"descriptio
 
 
 def _open_harness(page: Page, theme="light", collapsed=True, posts=None, reduce=False, size=(1280, 800)):
+    for name in ("neko-agent-hud.iife.js", "init.js"):
+        assert (ROOT / "static/dist/app-shell" / name).is_file(), (
+            f"Missing static/dist/app-shell/{name}: run npm ci and npm run build in frontend/app-shell first")
     page.set_viewport_size({"width": size[0], "height": size[1]})
     if reduce:
         page.emulate_media(reduced_motion="reduce")
@@ -212,11 +218,25 @@ def test_the_shell_changes_shape_continuously_with_one_stroke(page: Page, theme)
             strokes: base.length,
             width: base.length ? getComputedStyle(base[0]).strokeWidth : '',
             panelBorder: getComputedStyle(panel).borderTopColor,
+            frame: document.timeline.currentTime,
             ib: parseFloat(cs.getPropertyValue('--nkm-ib')),
             ir: parseFloat(cs.getPropertyValue('--nkm-ir')),
         };
     """
     for target in ("open", "close"):
+        # The HUD cancels its own animations at commit, so retain the edge track on the click.
+        page.evaluate(
+            """() => {
+                const wrap = document.querySelector('.nkm-panelwrap');
+                const edge = () => parseFloat(getComputedStyle(wrap).getPropertyValue('--nkm-ib'));
+                const before = edge();
+                document.querySelector('.nkm-star').addEventListener('click', () => {
+                    const track = wrap.getAnimations().find(a => a.effect.getKeyframes().some(k => '--nkm-ib' in k));
+                    const motion = window.__shellEdge = { before, first: edge(), edge, track };
+                    track.ready.then(() => { motion.start = track.startTime; });
+                }, { once: true });
+            }"""
+        )
         _start_sampler(page, sample)
         page.click(".nkm-star")
         page.wait_for_timeout(1700)
@@ -228,14 +248,36 @@ def test_the_shell_changes_shape_continuously_with_one_stroke(page: Page, theme)
         assert {s["strokes"] for s in samples} == {1}
         assert len({s["width"] for s in samples}) == 1
         assert all(s["panelBorder"].replace(" ", "") in ("rgba(0,0,0,0)", "transparent") for s in samples)
-        # The far edge moves over many frames, never in one jump.
-        values = [s["ib"] for s in samples]
-        travel = max(values) - min(values)
+        live = [s["ib"] for s in samples]
+        travel = max(live) - min(live)
         assert travel > 100
-        steps = [abs(b - a) for a, b in zip(values, values[1:])]
-        assert max(steps) < travel * 0.45, (target, max(steps), travel)
-        moving = [d for d in steps if d > 0.5]
-        assert len(moving) >= 5
+        # Fill gaps left by a busy timer with the actual animation at 20 ms intervals.
+        # Check the curve alone and with the live frames, so an override during playback still fails.
+        paths = page.evaluate(
+            """(live) => {
+                const { before, first, edge, track, start } = window.__shellEdge;
+                if (!Number.isFinite(start)) throw new Error('HUD shell animation never started');
+                const after = edge();
+                const timed = [];
+                try {
+                    for (let t = 0; t < 1700; t += 20) {
+                        track.currentTime = t * track.playbackRate;
+                        timed.push({ frame: start + t, ib: edge() });
+                    }
+                } finally {
+                    track.cancel();
+                    delete window.__shellEdge;
+                }
+                const path = points => [before, first, ...points.map(p => p.ib), after];
+                return [path(timed), path(timed.concat(live).sort((a, b) => a.frame - b.frame))];
+            }""",
+            samples,
+        )
+        for values in paths:
+            steps = [abs(b - a) for a, b in zip(values, values[1:])]
+            assert max(steps) < travel * 0.45, (target, max(steps), travel)
+            moving = [d for d in steps if d > 0.5]
+            assert len(moving) >= 5
     assert page.evaluate("() => document.querySelector('.nkm').dataset.state") == "closed"
 
 
@@ -247,33 +289,66 @@ def test_an_answered_question_folds_away_and_the_rows_below_move_up_smoothly(pag
     _feed(page, [ASK_A, RUN_A, RUN_B])
     page.mouse.move(5, 5)
     button = page.evaluate(
-        """() => { const b = document.querySelector('.nkh-ask .nkh-askbox .nk-btn'); const r = b.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }"""
+        """() => {
+            const view = window.AgentHUD._view;
+            const nextRow = () => document.querySelector('.nkh-item[data-task-id="a1"] .nkh-row');
+            const before = nextRow().getBoundingClientRect().top;
+            const button = document.querySelector('.nkh-ask .nkh-askbox .nk-btn');
+            const rect = button.getBoundingClientRect();
+            view.setDebugHook(({ anims }) => {
+                view.setDebugHook(null);
+                const row = nextRow();
+                const tracks = anims.filter(a => a.effect.target.contains(row));
+                window.__answerFold = {
+                    before, tracks, started: performance.now(),
+                    lit: button.classList.contains('is-chosen'),
+                    first: row.getBoundingClientRect().top,
+                };
+            });
+            return [rect.left + rect.width / 2, rect.top + rect.height / 2];
+        }"""
     )
-    _start_sampler(page, """
-        const next = document.querySelector('.nkh-item[data-task-id="a1"] .nkh-row');
-        const card = document.querySelector('.nkh-ask');
-        const r = card ? card.getBoundingClientRect() : null;
-        const clip = card ? getComputedStyle(card.closest('.nkh-item') || card).clipPath : '';
-        return { nextTop: next ? next.getBoundingClientRect().top : null, card: !!card, cardH: r ? r.height : 0,
-                 cardClip: card ? getComputedStyle(card).clipPath : '', lit: !!document.querySelector('.nkh-askbox .is-chosen') };
-    """)
     page.mouse.move(button[0], button[1], steps=4)
     page.mouse.click(button[0], button[1])
-    page.wait_for_timeout(1600)
-    samples = _stop_sampler(page)
+    page.wait_for_function(
+        """() => window.__answerFold && !window.AgentHUD._view.isMorphing()
+            && !window.AgentHUD._view.isAnswering() && !document.querySelector('.nkh-ask')""",
+        timeout=8000,
+    )
     assert len([p for p in posts if p["path"].endswith("/answer")]) == 1
-    tops = [s["nextTop"] for s in samples if s["nextTop"] is not None]
-    travel = tops[0] - tops[-1]
-    # The row under the card moves up by about the card's height...
+    # Let the browser finish the real fold first. A timer can miss several frames under load.
+    # Seek the original Web Animations on the settled row at exact 20 ms playback intervals.
+    fold = page.evaluate(
+        """() => {
+            const { before, first, tracks, started, lit } = window.__answerFold;
+            const elapsed = performance.now() - started;
+            const row = document.querySelector('.nkh-item[data-task-id="a1"] .nkh-row');
+            const after = row.getBoundingClientRect().top;
+            const end = Math.max(0, ...tracks.map(a => a.effect.getComputedTiming().endTime / a.playbackRate));
+            if (!Number.isFinite(end)) throw new Error('Invalid HUD fold duration');
+            const samples = [{ t: 0, top: before }];
+            try {
+                for (let t = 0; t < end; t += 20) {
+                    for (const a of tracks) a.currentTime = t * a.playbackRate;
+                    samples.push({ t, top: row.getBoundingClientRect().top });
+                }
+            } finally {
+                tracks.forEach(a => a.cancel());
+                delete window.__answerFold;
+            }
+            samples.push({ t: end, top: after });
+            return { before, first, after, lit, elapsed, samples };
+        }"""
+    )
+    assert fold["lit"] and abs(fold["first"] - fold["before"]) <= 0.3
+    travel = fold["before"] - fold["after"]
     assert travel > 40
-    # ...over many frames, never in one jump.
-    steps = [abs(b - a) for a, b in zip(tops, tops[1:])]
-    assert max(steps) < travel * 0.45, (max(steps), travel)
-    moving_frames = [d for d in steps if d > 0.3]
-    assert len(moving_frames) * 20 >= 150
-    # The pressed button was lit before anything folded.
-    first_move = next(i for i, d in enumerate(steps) if d > 0.3)
-    assert any(s["lit"] for s in samples[: first_move + 1])
+    samples = fold["samples"]
+    steps = [(abs(b["top"] - a["top"]), b["t"] - a["t"]) for a, b in zip(samples, samples[1:])]
+    largest = max(distance for distance, _ in steps)
+    assert largest < travel * 0.45, (largest, travel)
+    assert sum(dt for distance, dt in steps if distance > 0.3) >= 150
+    assert fold["elapsed"] >= 150
 
 
 @pytest.mark.frontend
@@ -616,3 +691,317 @@ def test_the_bubble_grows_with_what_is_in_it(page: Page):
     )
     assert after["bh"] >= before + 40, (before, after)
     assert abs(after["bh"] - after["page"]) <= 1, after
+
+
+ASK_LONG = _ask_task("w9", "messenger", "周五聚餐订位", _options_question(
+    "q-w9", "周五的聚餐定在哪家？我按离你家近、人均不超过一百、能坐下六个人筛了一遍，剩下这四家，选一家我就去订位。",
+    ["江边那家湘菜馆（人均 78）", "商场四楼的寿喜烧（人均 95）", "老街口的潮汕牛肉火锅（人均 88）", "公司楼下的融合菜（人均 99）"]))
+ASK_SETTING = _ask_task("self-settings:1", "general", "换成更安静的说话方式", {
+    "id": "self-settings:q1", "kind": "permission", "domain": "self_settings", "category": "self_setting",
+    "options": ["once", "deny"], "line": "改她的设置",
+    "detail": {"setting_change": {"setting_key": "voice.speed", "risk": "medium", "target_name": "小满", "diffs": [
+        {"field": "语速", "before": 1, "after": 0.9}, {"field": "音色", "before": "元气少女", "after": "温柔姐姐"},
+        {"field": "主动搭话间隔", "before": "15 秒", "after": "60 秒"},
+        {"field": "说话风格", "before": "活泼，句子短，常带语气词", "after": "安静，说完就停，不追问"},
+        {"field": "晚上十点以后", "before": "照常", "after": "只在被叫到时回答"}]}}})
+
+# The bubble as it stands, then whether each of its buttons can be brought under the pointer.
+BUBBLE_REACH = """async () => {
+    const page = document.querySelector('.nkm-bub__page:not(.is-leaving)');
+    const g = document.querySelector('.nkm-bub__glass').getBoundingClientRect(), p = page.getBoundingClientRect();
+    const out = { top: g.top, bottom: g.bottom, height: g.height, page: p.height, win: innerHeight,
+                  tight: page.classList.contains('is-tight'), natural: page.scrollHeight };
+    const buttons = [...page.querySelectorAll('button')].filter((b) => b.offsetParent);
+    out.buttons = buttons.length;
+    out.missed = [];
+    for (const b of buttons) {
+        const r0 = b.getBoundingClientRect();
+        page.scrollTop += (r0.top + r0.height / 2) - (p.top + p.height / 2);
+        // the "more below" mark goes once the page has seen the scroll
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        const r = b.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        if (!(hit && (hit === b || b.contains(hit)))) out.missed.push([b.textContent, hit && hit.className]);
+    }
+    page.scrollTop = 0;
+    return out;
+}"""
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("ask", [ASK_LONG, ASK_SETTING], ids=["options", "setting"])
+@pytest.mark.parametrize("size", [(1280, 680), (911, 470), (911, 360), (911, 250)])
+def test_a_question_in_the_bubble_stays_in_a_low_window_with_every_answer_in_reach(page: Page, size, ask):
+    # Wherever the HUD is parked: above the cat, below it, or capped to the roomier side and scrolling.
+    _open_harness(page, size=size)
+    _feed(page, [ask, RUN_A, RUN_B])
+    for part in (0.2, 0.4, 0.5, 0.6, 0.9):
+        page.evaluate("(y) => window.AgentHUD._view.place(400, y)", round(size[1] * part))
+        _settle(page, 500)
+        seen = page.evaluate(BUBBLE_REACH)
+        assert seen["top"] >= 0 and seen["bottom"] <= seen["win"], (part, seen)
+        assert seen["buttons"] >= 2 and seen["missed"] == [], (part, seen)
+        assert abs(seen["height"] - seen["page"]) <= 1.5, (part, seen)
+
+
+@pytest.mark.frontend
+def test_a_capped_bubble_fills_its_glass_again_once_an_error_line_is_gone(page: Page):
+    # The glass keeps its size when the line goes; the changes inside have to take the room it leaves.
+    _open_harness(page, size=(911, 560))
+    _feed(page, [ASK_SETTING, RUN_A])
+    page.evaluate("() => window.AgentHUD._view.place(400, 280)")
+    _settle(page, 500)
+    heights = """() => { const p = document.querySelector('.nkm-bub__page:not(.is-leaving)');
+        return { page: p.offsetHeight, tight: p.classList.contains('is-tight'), diffs: p.querySelector('.nkh-ask__diffs').offsetHeight,
+                 glass: document.querySelector('.nkm-bub__glass').offsetHeight }; }"""
+    before = page.evaluate(heights)
+    assert before["tight"] is True and 60 < before["diffs"] < 150, before
+    say = "(text) => { document.querySelector('.nkm-bub__page:not(.is-leaving) .nkh-ask__status').textContent = text; }"
+    page.evaluate(say, "没有送到，再试一次")
+    _settle(page, 300)
+    page.evaluate("() => window.AgentHUD._view.place(400, 281)")
+    _settle(page, 300)
+    assert page.evaluate(heights)["diffs"] < before["diffs"]
+    page.evaluate(say, "")
+    _settle(page, 300)
+    after = page.evaluate(heights)
+    assert abs(after["page"] - after["glass"]) <= 1 and abs(after["diffs"] - before["diffs"]) <= 2, (before, after)
+
+
+@pytest.mark.frontend
+def test_the_bubble_is_shown_whole_when_there_is_room_again(page: Page):
+    _open_harness(page, size=(911, 470))
+    _feed(page, [ASK_SETTING, RUN_A])
+    page.evaluate("() => window.AgentHUD._view.place(400, 235)")
+    _settle(page, 500)
+    low = page.evaluate(BUBBLE_REACH)
+    assert low["tight"] is True
+    page.set_viewport_size({"width": 1280, "height": 900})
+    _settle(page, 600)
+    tall = page.evaluate(BUBBLE_REACH)
+    assert tall["tight"] is False and tall["height"] > low["height"] + 60, (low, tall)
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_a_capped_bubble_turns_into_its_card_and_back_without_leaving_the_glass(page: Page, theme):
+    _open_harness(page, theme=theme, size=(1280, 470))
+    _feed(page, [ASK_LONG])
+    page.evaluate("() => window.AgentHUD._view.place(400, 60)")
+    _settle(page, 500)
+    page.evaluate("() => window.AgentHUD._view.place(400, 235)")
+    _settle(page, 500)
+    assert page.evaluate(BUBBLE_REACH)["tight"] is True
+    sample = """
+        const p = document.querySelector('.nkm-bub__page:not(.is-leaving)'), g = document.querySelector('.nkm-bub__glass');
+        if (!p || document.querySelector('.nkm-bub').dataset.shown !== 'true') return {};
+        return { over: p.getBoundingClientRect().bottom - g.getBoundingClientRect().bottom };
+    """
+    for _ in range(2):
+        _start_sampler(page, sample)
+        page.evaluate("() => document.querySelector('.nkm-star').click()")
+        _settle(page, 300)
+        over = [s["over"] for s in _stop_sampler(page) if "over" in s]
+        assert over and max(abs(o) for o in over) <= 2.5, over
+    assert page.evaluate(BUBBLE_REACH)["missed"] == []
+
+
+NOTICE = [{"kind": "plugin", "id": "weather", "name": "天气查询"}, "今晚有大风，记得关窗"]
+LONG_NOTICE = [
+    {"kind": "system", "id": "low_disk", "name": ""},
+    "磁盘 D: 只剩 1.2 GB，喵能力先不接新任务，定时任务也先不跑。腾到 5 GB 以上就恢复，可以去喵能力控制台「设置」里的「存储」清理。",
+]
+
+
+def _notify(page: Page, notice):
+    page.evaluate("([source, text]) => { window.AgentHUD.showAgentTaskHUD(); window.AgentHUD.showNotice(source, text); }", notice)
+
+
+def _look(page: Page):
+    return page.evaluate(
+        """() => {
+            const v = window.AgentHUD._view, b = v && v.debugBubble();
+            const pages = [...document.querySelectorAll('.nkm-bub__page:not(.is-leaving)')];
+            return {
+                shown: document.getElementById('agent-task-hud').style.display !== 'none',
+                state: v.root.dataset.state,
+                bubble: b.shown && b.v['--bv'] > .9 ? pages.map((p) => p.innerText.trim()).join('') : '',
+                seats: v.debugSeats().length,
+                rows: [...document.querySelectorAll('.nkh-item')].map((n) => n.dataset.taskId),
+                summary: document.querySelector('.nkh-head__status').textContent,
+                chosen: localStorage.getItem('agent-task-hud-collapsed-v2'),
+            };
+        }"""
+    )
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_with_no_task_a_notice_brings_the_hud_out_to_say_it_and_it_leaves(page: Page, theme):
+    _open_harness(page, theme=theme, collapsed=False)
+    _notify(page, NOTICE)
+    page.wait_for_function("() => window.AgentHUD._view.debugBubble().v['--bv'] > .95")
+    said_at = time.monotonic()
+    look = _look(page)
+    # Folded with one bubble, though the user keeps the panel open; nothing is counted as a task.
+    assert look["state"] == "closed"
+    assert look["bubble"].split("\n") == ["天气查询 · 刚刚", "今晚有大风，记得关窗"]
+    assert (look["seats"], look["summary"], look["chosen"]) == (1, "", "false")
+    page.wait_for_function("() => document.getElementById('agent-task-hud').style.display === 'none'", timeout=12000)
+    assert 2.5 < time.monotonic() - said_at
+    # The next task finds the panel open, as the user left it.
+    _feed(page, [RUN_A])
+    assert (_look(page)["state"], _look(page)["rows"]) == ("open", ["a1"])
+
+
+@pytest.mark.frontend
+def test_a_task_coming_while_a_notice_is_said_opens_the_panel_as_the_user_left_it(page: Page):
+    _open_harness(page, collapsed=False)
+    _notify(page, NOTICE)
+    page.wait_for_timeout(900)
+    assert _look(page)["state"] == "closed"
+    _feed(page, [RUN_A])
+    page.wait_for_function("() => document.querySelector('.nkm').dataset.state === 'open'", timeout=8000)
+    page.wait_for_function("() => document.querySelectorAll('.nkh-item').length === 2", timeout=3000)
+    look = _look(page)
+    assert (look["bubble"], look["summary"], look["chosen"]) == ("", "1 件在办", "false")
+    assert look["rows"] == ["a1", "notice:plugin:weather"]
+
+
+@pytest.mark.frontend
+def test_folded_with_a_task_the_bubble_comes_and_goes_and_waits_for_the_pointer(page: Page):
+    _open_harness(page)
+    _feed(page, [RUN_A])
+    page.mouse.move(5, 5)
+    _notify(page, LONG_NOTICE)
+    page.wait_for_function("() => window.AgentHUD._view.debugBubble().v['--bv'] > .95")
+    look = _look(page)
+    assert (look["state"], look["seats"]) == ("closed", 2)
+    # The whole sentence, not cut off, inside the window.
+    assert look["bubble"].replace("\n", "").endswith(LONG_NOTICE[1])
+    box = page.evaluate("() => { const r = document.querySelector('.nkm-bub__page').getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; }")
+    assert box[0] >= 0 and box[1] >= 0 and box[2] <= 1280 and box[3] <= 800
+    # The pointer on it: it stays, and it is still the same bubble.
+    page.mouse.move((box[0] + box[2]) / 2, (box[1] + box[3]) / 2, steps=5)
+    page.evaluate("() => { window.AgentHUD._notices[0].left = 300; }")
+    page.wait_for_timeout(1500)
+    assert _look(page)["bubble"] == look["bubble"]
+    page.mouse.move(5, 5)
+    page.wait_for_function("() => window.AgentHUD._view.debugSeats().length === 1", timeout=5000)
+    _settle(page, 600)
+    assert (_look(page)["bubble"], _look(page)["shown"]) == ("", True)
+
+
+@pytest.mark.frontend
+def test_a_notice_does_not_take_the_bubble_from_an_answer_being_typed(page: Page):
+    _open_harness(page)
+    ask = _ask_task("w1", "messenger", "设一个提醒", {"id": "q-w1", "kind": "report", "question": "几点提醒你？"})
+    _feed(page, [ask])
+    field = page.locator(".nkm-bub .nkh-askbox input, .nkm-bub .nkh-askbox textarea").first
+    field.click()
+    page.keyboard.type("明早")
+    page.mouse.move(5, 5)
+    _notify(page, NOTICE)
+    page.wait_for_timeout(1200)
+    page.keyboard.type("八点")
+    assert field.input_value() == "明早八点"
+    assert "几点提醒你" in _look(page)["bubble"]
+    # Done typing: now it is said, with its time still whole.
+    page.evaluate("() => document.activeElement.blur()")
+    page.wait_for_function("() => document.querySelector('.nkm-bub__page:not(.is-leaving)').innerText.includes('今晚有大风')", timeout=5000)
+    assert page.evaluate("() => window.AgentHUD._notices[0].left") > 2500
+
+
+@pytest.mark.frontend
+def test_a_task_done_while_a_notice_is_said_tells_its_result_first_then_the_notice_goes_on(page: Page):
+    _open_harness(page)
+    _feed(page, [RUN_A])
+    page.mouse.move(5, 5)
+    _notify(page, LONG_NOTICE)
+    page.wait_for_function("() => window.AgentHUD._view.debugBubble().v['--bv'] > .95")
+    assert LONG_NOTICE[1] in _look(page)["bubble"]
+    _feed(page, [{**RUN_A, "status": "completed", "outcome_brief": "分好了，一共 6 类"}])
+    page.wait_for_timeout(400)
+    look = _look(page)
+    assert "分好了，一共 6 类" in look["bubble"] and LONG_NOTICE[1] not in look["bubble"]
+    # Its own time does not run while the result has the bubble.
+    left = page.evaluate("() => window.AgentHUD._notices[0].left")
+    page.wait_for_timeout(1000)
+    assert page.evaluate("() => window.AgentHUD._notices[0].left") == left > 2500
+    # The result has had its four seconds: the same notice again, until its time is up.
+    page.wait_for_function("(text) => { const p = document.querySelector('.nkm-bub__page:not(.is-leaving)'); return p && p.innerText.includes(text); }",
+                           arg=LONG_NOTICE[1], timeout=5000)
+    page.wait_for_function("() => window.AgentHUD._view.debugSeats().length === 1", timeout=15000)
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("done_before", [0, 5])
+def test_with_a_full_sill_a_task_done_while_a_notice_is_said_still_has_a_seat_to_tell_its_result(page: Page, done_before):
+    _open_harness(page)
+    tasks = [_run_task(f"t{i}", "general", f"差事 {i}") for i in range(6)]
+    _feed(page, tasks)
+    # Finished a while ago and still there (they brought something back): their results have been told.
+    tasks = [{**t, "status": "completed", "has_artifacts": True, "outcome_brief": "早就好了"} for t in tasks[:done_before]] + tasks[done_before:]
+    if done_before:
+        _feed(page, tasks)
+        page.wait_for_timeout(4200)
+    assert page.evaluate("() => window.AgentHUD._view.debugSeats().length") == 6
+    page.mouse.move(5, 5)
+    _notify(page, LONG_NOTICE)
+    page.wait_for_function("() => window.AgentHUD._view.debugBubble().v['--bv'] > .95")
+    _feed(page, tasks[:5] + [{**tasks[5], "status": "completed", "outcome_brief": "分好了，一共 6 类"}])
+    page.wait_for_function("() => { const p = document.querySelector('.nkm-bub__page:not(.is-leaving)'); return p && p.innerText.includes('分好了，一共 6 类'); }", timeout=3000)
+    keys = [s["key"] for s in _seats(page)]
+    assert "t:t5" in keys and "t:notice:system:low_disk" in keys and keys[-1] == "more", keys
+
+
+@pytest.mark.frontend
+def test_in_the_open_panel_a_notice_waits_unseen_while_text_is_being_composed(page: Page):
+    _open_harness(page, collapsed=False)
+    _feed(page, [_ask_task("w1", "messenger", "设一个提醒", {"id": "q-w1", "kind": "report", "question": "几点提醒你？"})])
+    page.mouse.move(5, 5)
+    page.evaluate("() => document.querySelector('.nkm input, .nkm textarea').dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))")
+    _notify(page, NOTICE)
+    page.wait_for_timeout(1200)
+    row = "notice:plugin:weather"
+    left = "() => [window.AgentHUD._notices[0].rowLeft, window.AgentHUD.TERMINAL_LINGER_MS]"
+    assert row not in _look(page)["rows"]
+    now, whole = page.evaluate(left)
+    assert now == whole
+    # The text is in: the row is drawn, and its time runs from there.
+    page.evaluate("() => document.querySelector('.nkm input, .nkm textarea').dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))")
+    page.wait_for_function("(id) => [...document.querySelectorAll('.nkh-item')].some((n) => n.dataset.taskId === id)", arg=row, timeout=3000)
+    page.wait_for_function("() => window.AgentHUD._notices[0].rowLeft < window.AgentHUD.TERMINAL_LINGER_MS", timeout=3000)
+    # Newer news of the same plugin while composing again: the row still shows the old words.
+    page.evaluate("() => document.querySelector('.nkm input, .nkm textarea').dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))")
+    _notify(page, [NOTICE[0], "风停了"])
+    page.wait_for_timeout(1200)
+    assert page.evaluate("() => document.querySelector('[data-task-id=\"notice:plugin:weather\"]').innerText").find(NOTICE[1]) >= 0
+    now, whole = page.evaluate(left)
+    assert now == whole
+
+
+@pytest.mark.frontend
+def test_a_wall_of_text_from_a_plugin_stays_a_small_bubble_and_is_whole_in_the_open_panel(page: Page):
+    _open_harness(page)
+    _feed(page, [RUN_A])
+    page.mouse.move(5, 5)
+    height = "() => [window.AgentHUD._view.debugBubble().v['--bh'], document.querySelector('.nkm-bub__page:not(.is-leaving)').classList.contains('is-tight')]"
+    for text in ("明天多云转晴，" * 170, "一行\n" * 60 + "完"):
+        page.evaluate("() => { window.AgentHUD._notices = []; window.AgentHUD._noticePops = new Map(); window.AgentHUD._noticeTick(); }")
+        _notify(page, [NOTICE[0], text])
+        page.wait_for_function("(t) => { const p = document.querySelector('.nkm-bub__page:not(.is-leaving)'); return p && p.textContent.includes(t) && window.AgentHUD._view.debugBubble().v['--bv'] > .95; }", arg=text)
+        tall, tight = page.evaluate(height)
+        assert 150 < tall < 230 and tight is False, (tall, tight)
+    page.click(".nkm-star")
+    _settle(page, 500)
+    row = page.evaluate("() => { const t = document.querySelector('[data-task-id=\"notice:plugin:weather\"] .nkh-title'); return [t.scrollHeight - t.clientHeight, t.clientHeight]; }")
+    assert row[0] <= 1 and row[1] > 1000
+    # What NekoPower says of itself is never cut: its last words are often where to go.
+    page.click(".nkm-star")
+    _settle(page, 500)
+    page.evaluate("() => { window.AgentHUD._notices = []; window.AgentHUD._noticeTick(); }")
+    _notify(page, [LONG_NOTICE[0], LONG_NOTICE[1] * 2 + "\n" + LONG_NOTICE[1]])
+    page.wait_for_function("() => document.querySelector('.nkm-bub__page:not(.is-leaving) [data-source=\"system\"]')")
+    said = page.evaluate("() => { const e = document.querySelector('[data-source=\"system\"]'); return [e.scrollHeight - e.clientHeight, e.clientHeight]; }")
+    assert said[0] <= 1 and said[1] > 8 * 21

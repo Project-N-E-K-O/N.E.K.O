@@ -61,19 +61,19 @@
           <el-table-column :label="t('knowledge.queryMode')" width="96">
             <template #default="scope">{{ queryModeLabel(scope.row.mode) }}</template>
           </el-table-column>
-          <el-table-column :label="t('knowledge.retrievalMode')" width="104">
+          <el-table-column :label="t('knowledge.retrievalMode')" :width="headRoom(t('knowledge.retrievalMode'), headRoom(t('knowledge.retrievalHybrid'), 98) + 6)">
             <template #default="scope">
               <span :class="{ 'kn-mono': scope.row.retrieval_mode === 'bm25' }">
                 {{ retrievalModeLabel(scope.row.retrieval_mode) }}
               </span>
             </template>
           </el-table-column>
-          <el-table-column :label="t('knowledge.hits')" width="70" align="right">
+          <el-table-column :label="t('knowledge.hits')" :width="headRoom(t('knowledge.hits'), 70)" align="right">
             <template #default="scope">
               <span class="kn-num">{{ scope.row.hits ?? 0 }}</span>
             </template>
           </el-table-column>
-          <el-table-column :label="t('knowledge.elapsedMs')" width="96" align="right">
+          <el-table-column :label="t('knowledge.elapsedMs')" :width="headRoom(t('knowledge.elapsedMs'), 96)" align="right">
             <template #default="scope">
               <span class="kn-num">{{ scope.row.elapsed_ms ?? 0 }}</span>
             </template>
@@ -92,7 +92,7 @@
     <details class="diag-batches nk-card" :open="hasFailedBatch">
       <summary class="diag-batches__summary">
         <span class="diag-batches__left">
-          <span class="diag-batches__caret" aria-hidden="true" />
+          <NekoIcon :icon="iconChevDown" class="diag-batches__caret" />
           <span class="diag-title nk-capbox">{{ t('knowledge.indexBatches') }}</span>
           <span class="diag-count kn-num">{{ indexBatches.length }}</span>
         </span>
@@ -124,22 +124,22 @@
                 <span v-else class="is-empty">{{ EMPTY_MARK }}</span>
               </template>
             </el-table-column>
-            <el-table-column :label="t('knowledge.batchSelected')" width="84" align="right">
+            <el-table-column :label="t('knowledge.batchSelected')" :width="headRoom(t('knowledge.batchSelected'), 84)" align="right">
               <template #default="scope">
                 <span class="kn-num">{{ scope.row.selected }}</span>
               </template>
             </el-table-column>
-            <el-table-column :label="t('knowledge.batchStored')" width="84" align="right">
+            <el-table-column :label="t('knowledge.batchStored')" :width="headRoom(t('knowledge.batchStored'), 84)" align="right">
               <template #default="scope">
                 <span class="kn-num">{{ scope.row.stored }}</span>
               </template>
             </el-table-column>
-            <el-table-column :label="t('knowledge.batchFailed')" width="84" align="right">
+            <el-table-column :label="t('knowledge.batchFailed')" :width="headRoom(t('knowledge.batchFailed'), 84)" align="right">
               <template #default="scope">
                 <span class="kn-num" :class="{ 'text-warning': scope.row.failed > 0 }">{{ scope.row.failed }}</span>
               </template>
             </el-table-column>
-            <el-table-column :label="t('knowledge.elapsedMs')" width="96" align="right">
+            <el-table-column :label="t('knowledge.elapsedMs')" :width="headRoom(t('knowledge.elapsedMs'), 96)" align="right">
               <template #default="scope">
                 <span class="kn-num">{{ scope.row.elapsed_ms }}</span>
               </template>
@@ -152,6 +152,8 @@
 </template>
 
 <script setup lang="ts">
+import { iconChevDown } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 /** Diagnostics filtering is local presentation; the page owns fetch ordering. */
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -177,6 +179,15 @@ const hasFailedBatch = computed(() => latestBatchFailed.value > 0)
 const latestBatchModel = computed(() =>
   props.indexBatches.find((batch) => Boolean(batch.model_id))?.model_id ?? '',
 )
+
+/**
+ * A column of numbers as wide as its heading needs to stay on one line, in any language: `least`, or about
+ * 13px a CJK character and 7.2px any other at the heading's 12px, and the cell's padding.
+ */
+function headRoom(label: string, least: number): number {
+  const words = Array.from(label).reduce((sum, char) => sum + (char > '\u1100' ? 13 : 7.2), 0)
+  return Math.max(least, Math.ceil(words) + 26)
+}
 
 function resultDotTone(result: string): 'ok' | 'warn' | 'danger' | 'off' {
   const type = diagnosticResultTagType(result)
@@ -383,19 +394,18 @@ function formatClock(value: unknown): string {
   min-width: 0;
 }
 
+/* The fold arrow: the registry's chev-down, pointing right while closed and down when open. */
 .diag-batches__caret {
-  width: 7px;
-  height: 7px;
+  width: 12px;
+  height: 12px;
   flex-shrink: 0;
   color: var(--nk-ink-2);
-  border-right: 1.5px solid currentColor;
-  border-bottom: 1.5px solid currentColor;
-  transform: rotate(-45deg);
+  transform: rotate(-90deg);
   transition: transform var(--nk-t-base) var(--nk-ease);
 }
 
 .diag-batches[open] .diag-batches__caret {
-  transform: rotate(45deg);
+  transform: none;
 }
 
 .diag-batches__meta {

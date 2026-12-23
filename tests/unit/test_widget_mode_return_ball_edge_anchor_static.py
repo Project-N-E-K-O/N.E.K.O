@@ -61,7 +61,7 @@ def test_live2d_peek_return_ball_supports_exactly_four_corners_and_two_side_edge
 
 def test_blocked_model_restore_keeps_the_live2d_peek_return_ball_anchor():
     source = read_js_parts(APP_UI_PATH)
-    restore_block = source.split("function restoreReturnBallAfterBlockedModelViewport(event)", 1)[1].split(
+    restore_block = source.split("function restoreReturnBallAfterBlockedModelViewport(event", 1)[1].split(
         "const handleReturnClick", 1
     )[0]
 

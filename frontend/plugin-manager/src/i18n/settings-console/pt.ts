@@ -6,8 +6,10 @@ const messages: SettingsMessages = {
   listSeparator: ', ',
   nav: { common: 'Configurações comuns', advanced: 'Configurações avançadas' },
   cards: {
+    power: 'Interruptor geral',
     builtin: 'Recursos integrados',
     permissions: 'Permissões',
+    pushes: 'Avisos de plugins',
     usage: 'Uso',
     storage: 'Armazenamento',
     changes: 'Alterações',
@@ -18,6 +20,11 @@ const messages: SettingsMessages = {
     tools: 'Ferramentas externas',
     projects: 'Projetos de código',
     mirrors: 'Espelhos',
+  },
+  power: {
+    title: 'NekoPower',
+    name: 'Interruptor geral do NekoPower',
+    hint: 'Ao desativar, os plugins e os familiares param e o que estiver em andamento é cancelado; a conversa continua normalmente. É o mesmo interruptor da estrela no canto superior esquerdo.',
   },
   builtin: {
     keyboard: 'Deixar os familiares usarem mouse e teclado',
@@ -44,6 +51,17 @@ const messages: SettingsMessages = {
     some: '{count} em «{mode}»',
     mixed: '{count}: {parts}',
   },
+  pushes: {
+    own: 'Os avisos só usam as próprias ferramentas',
+    ownHint: 'Quando um plugin fala com ela por conta própria, não pode enviar um familiar, mudar ajustes nem usar outro plugin',
+    ownMore: 'Narração de partidas, chat ao vivo e lembretes são avisos de plugins. Desligado, até a frase de um desconhecido no chat pode iniciar alguma coisa. Não afeta quando você fala com ela.',
+    exempt: 'Plugins sem este limite',
+    exemptHint: 'Ela faz direto o que eles pedem',
+    exemptNone: 'Nenhum',
+    exemptUnread: 'Não dá para ler a lista agora, então não é possível mudá-la',
+    failed: 'Não foi salvo. Tente de novo',
+    sourceUnknown: 'Não foi salvo: ainda não se sabe de onde este plugin foi instalado. Reinicie o N.E.K.O e defina de novo',
+  },
   usage: {
     limit: 'Limite de uso por tarefa',
     limitHint: 'Ao chegar ao limite, para e pergunta se deve continuar',
@@ -68,6 +86,12 @@ const messages: SettingsMessages = {
     placesHint: 'Onde fica tudo',
   },
   changes: {
+    retryCleanup: 'Tentar excluir cópias de novo',
+    cleanupHint: 'Só as cópias pendentes desta alteração serão excluídas. As novas conversas e cópias serão mantidas.',
+    cleanupDone: 'Limpeza de cópias concluída.',
+    cleanupFailed: 'Não foi possível excluir todas as cópias de recuperação. Tente novamente mais tarde.',
+    cleanupExpired: 'O pedido de limpeza expirou. Nenhuma cópia foi excluída.',
+    cleanupIncomplete: 'Não foi possível excluir todas as cópias de recuperação.',
     hint: 'O que foi mudado na conversa; tudo pode ser desfeito',
     pending: 'À espera de você ({count})',
     older: 'Ver {count} anteriores',

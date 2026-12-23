@@ -111,13 +111,35 @@ def _entries(prefix: str, count: int, word: str = "kotatsu") -> list[dict]:
 
 
 async def _finished(service, result):
-    """Wait for the existing import runner's observable terminal state."""
+    """Wait for the existing import runner's observable terminal state.
+
+    The record on disk can still be a write behind: read it with ``_saved_job()``.
+    """
     for _ in range(300):
         job = next(item for item in service.list_jobs() if item["job_id"] == result["job_id"])
         if job["state"] not in {"queued", "building"}:
             return job
         await asyncio.sleep(0.01)
     raise AssertionError("import did not finish")
+
+
+async def _saved_job(service, job_id: str) -> dict:
+    """Read a task's record from disk once it matches the state already visible.
+
+    A task turns terminal in ``list_jobs()``, and so in ``_finished()``, before the
+    worker writes that record. Opening the file while it is being replaced raises
+    PermissionError on Windows, and just before that it still holds the old state.
+    Every record write holds ``_job_persist_lock``, so read under it instead of
+    opening the file directly while the service is running.
+    """
+    path = service.root / "jobs" / (job_id + ".json")
+    for _ in range(300):
+        async with service._job_persist_lock:
+            record = json.loads(path.read_bytes())
+        if record["state"] == service._jobs[job_id].state:
+            return record
+        await asyncio.sleep(0.01)
+    raise AssertionError("task record was not saved")
 
 
 async def _manual_index(service):

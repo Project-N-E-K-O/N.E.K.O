@@ -14,6 +14,7 @@ import pytest
 from services.chat_sync import runtime as chat_sync_runtime
 from main_routers import proactive_feedback_router
 from main_logic.watch_together import maintenance as watch_together_maintenance
+from main_logic.self_settings import reconcile as self_settings_reconcile
 
 
 @pytest.mark.asyncio
@@ -70,12 +71,15 @@ def hooks(monkeypatch, *, blocked=False, fail_initialization=False):
     monkeypatch.setattr(chat_sync_runtime, "schedule_desktop_chat_sync_start", lambda _manager: order.append("chat_sync"))
     monkeypatch.setattr(proactive_feedback_router, "schedule_start", lambda: order.append("proactive_feedback"))
     monkeypatch.setattr(watch_together_maintenance, "schedule", lambda: order.append("watch_together_cleanup"))
+    # The real scheduler would leave a module-global task bound to this test's loop.
+    monkeypatch.setattr(self_settings_reconcile, "schedule_self_settings_reconciliation", lambda *_a, **_k: None)
     namespace = {
         "__package__": "app.main_server", "Any": Any, "asyncio": asyncio, "_IS_MAIN_PROCESS": True,
         "importlib": SimpleNamespace(import_module=lambda _: SimpleNamespace(runtime=SimpleNamespace())),
         "configure_default_executor": lambda *_args, **_kwargs: None, "logger": Mock(),
         "init_shared_state": lambda **_kwargs: None, "set_steamworks_initializer": lambda _: None,
         "_register_legacy_vision_notice": lambda _: None,
+        "_register_memory_summary_alert_notice": lambda _: None,
         "os": SimpleNamespace(environ={}), "_start_debug_health_watchdog": lambda: None,
         "_loop_stall_watchdog": object(),
         "get_storage_startup_blocking_reason": lambda _: "selection_required" if blocked else None,

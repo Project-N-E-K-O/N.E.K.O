@@ -1,6 +1,6 @@
 """Exercise private knowledge reads through Main's production browser guards."""
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from main_logic import public_knowledge

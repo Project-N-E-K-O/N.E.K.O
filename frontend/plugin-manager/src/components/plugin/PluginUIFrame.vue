@@ -5,15 +5,13 @@
     </div>
     <div v-if="loading" class="loading-overlay">
       <el-icon class="is-loading" :size="32">
-        <Loading />
+        <SpinnerIcon />
       </el-icon>
       <span>{{ t('plugins.ui.loading') }}</span>
     </div>
     
     <div v-else-if="error" class="error-overlay">
-      <el-icon :size="48" class="error-icon">
-        <WarningFilled />
-      </el-icon>
+      <NekoIcon :icon="iconWarningEntry" :size="48" class="error-icon nk-icon--mono" />
       <p class="error-message">{{ error }}</p>
       <el-button type="primary" @click="reload">
         {{ t('common.retry') }}
@@ -21,9 +19,7 @@
     </div>
     
     <div v-else-if="!hasUI" class="no-ui-overlay">
-      <el-icon :size="48" class="no-ui-icon">
-        <InfoFilled />
-      </el-icon>
+      <NekoIcon :icon="iconInfoEntry" :size="48" class="no-ui-icon" />
       <p>{{ t('plugins.ui.noUI') }}</p>
     </div>
     
@@ -47,10 +43,13 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Loading, WarningFilled, InfoFilled } from '@element-plus/icons-vue'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
+import { iconInfoEntry, iconSpinner, iconWarningEntry } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import { get } from '@/api'
 import { PANEL_FILL_HEIGHT } from '@/utils/constants'
 import { usePluginDisplayFrame } from '@/composables/usePluginDisplay'
+const SpinnerIcon = nekoElIcon(iconSpinner)
 
 const props = withDefaults(defineProps<{
   pluginId: string

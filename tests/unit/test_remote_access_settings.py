@@ -6,10 +6,11 @@ import secrets
 import time
 from types import SimpleNamespace
 
-import httpx
+import httpx2 as httpx
 import pytest
 from fastapi import FastAPI
 
+from tests.support.desktop_contract import desktop_fields
 from utils import config_manager
 from utils.file_utils import atomic_write_json
 from utils.host_origin_guard import HostOriginGuardMiddleware
@@ -69,16 +70,16 @@ async def test_remote_access_settings_apply_and_preserve_the_owner_boundary(monk
 
         invalid = await desktop.put(endpoint, headers=desktop_headers(), json={"hosts": "my-tunnel.cpolar.cn, *"})
         assert invalid.status_code == 400
-        saved = await desktop.put(
-            endpoint, headers=desktop_headers(), json={
-                "hosts": "https://my-tunnel.cpolar.cn/chat, MY-TUNNEL.cpolar.cn",
-            },
-        )
+        hosts = {"hosts": "https://my-tunnel.cpolar.cn/chat, MY-TUNNEL.cpolar.cn"}
+        saved = await desktop.put(endpoint, headers=desktop_headers(), json=hosts)
         assert saved.json() == {"ok": True, "hosts": "my-tunnel.cpolar.cn", "managed_key": False}
         assert (await remote.get(endpoint)).json()["detail"] == "instance_authorization_required"
         assert (await remote.get("https://deployment.example" + endpoint)).status_code == 401
 
-        copy = await desktop.post(endpoint, headers=desktop_headers(), json={"action": "copy"})
+        operation = {"action": "copy"}
+        # The v1 snapshot lists both methods' keys together.
+        assert desktop_fields(endpoint, "request") == hosts.keys() | operation.keys()
+        copy = await desktop.post(endpoint, headers=desktop_headers(), json=operation)
         assert "no-store" in copy.headers["Cache-Control"]
         key = copy.json()["key"]
         authorized = {**desktop_headers(), "Authorization": f"Bearer {key}"}

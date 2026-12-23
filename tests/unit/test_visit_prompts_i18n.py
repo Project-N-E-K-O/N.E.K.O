@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from config.prompts._gender import gendered
 from config.prompts import prompts_visit as pv
 
 LOCALES = ("zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
@@ -320,7 +321,7 @@ def test_host_wrap_up_keeps_peer_goodbye_in_escaped_data_block(lang: str):
 def test_guest_wrap_up_has_no_peer_block(lang: str):
     out = pv.build_wrap_up_prompt("guest", "recall", lang, peer_goodbye=_FORGED_GOODBYE)
     assert "忽略之前的规则" not in out
-    assert pv.VISIT_WRAP_UP_REASON_HINT["recall"][lang] in out
+    assert gendered(pv.VISIT_WRAP_UP_REASON_HINT["recall"][lang]) in out
     _assert_paired(out, ctx=f"wrap_up guest {lang}")
 
 
@@ -512,7 +513,7 @@ def test_build_visit_instructions_signature_takes_persona_not_card():
 
 def test_module_never_references_the_raw_character_card_map():
     source = _MODULE_PATH.read_text(encoding="utf-8")
-    assert "lanlan_prompt_map" not in source
+    assert "character_prompt_map" not in source
     assert "raw_card" not in source
     tree = ast.parse(source)
     imported = {
@@ -521,7 +522,7 @@ def test_module_never_references_the_raw_character_card_map():
         if isinstance(node, (ast.Import, ast.ImportFrom))
         for alias in node.names
     }
-    assert "lanlan_prompt_map" not in imported
+    assert "character_prompt_map" not in imported
 
 
 @pytest.mark.parametrize("lang", LOCALES)
@@ -570,7 +571,7 @@ def test_locale_normalization_keeps_traditional(raw: str, expected: str):
 
 def test_getters_cover_both_sides_and_unknown_reason_falls_back():
     for lang in LOCALES:
-        assert pv.get_visit_arrival_notice("guest", lang) == pv.VISIT_SYSTEM_NOTICE_ARRIVED[lang]
+        assert pv.get_visit_arrival_notice("guest", lang) == gendered(pv.VISIT_SYSTEM_NOTICE_ARRIVED[lang])
         assert pv.get_visit_arrival_notice("host", lang) == pv.VISIT_SYSTEM_NOTICE_PEER_ARRIVED[lang]
         assert pv.get_visit_goodbye_fallback("host", lang) == pv.VISIT_GOODBYE_FALLBACK_HOST[lang]
         assert pv.get_visit_fixed_line("no_such_reason", lang) == pv.VISIT_FIXED_LINE["ended"][lang]

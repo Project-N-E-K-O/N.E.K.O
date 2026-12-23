@@ -18,6 +18,7 @@ from memory.evidence import count_fact_sources, reinforcement_change, vote_messa
 from memory.introspection import PERMANENT_SUPPRESSION_KEY, is_permanently_suppressed
 from memory.long_term_merge import COLD_MAX, coldened, complete_fact_source_time, crossing_fact_vote_settlement, empty_evidence, merge_retirement, reconcile_wording_retirements, withdrawn_signal_votes
 from memory.scopes import is_legacy_private_entry
+from utils.archive_layout import plan_fact_archive_shards
 from utils.long_term_memory_protocol import MAX_ENTRIES, SCHEMA_VERSION, document, head, retired_wording_id, validate_permanent_suppression
 from utils.recent_memory_protocol import canonical
 
@@ -113,14 +114,23 @@ def managed_path(relative):
     return (
         relative in FILES.values()
         or relative == 'reflections_archive.json'
+        or relative == 'fact_archive/.migrated_from_flat'
         or cold_store.is_managed_relative(relative)
         or bool(_FACT_ARCHIVE_SHARD_RELATIVE_RE.match(relative))
     )
 
 
-def view_files(views):
-    return {**{filename: views[key] for key, filename in FILES.items()},
-            **{relative: rows for key in COLD_VIEWS for relative, rows in views.get(key, {}).items()}}
+def view_files(views, *, occupied=()):
+    """Prepare native files; FILES['archive'] remains a legacy journal key."""
+    from memory.facts._shared import _fact_scoped_identity
+
+    files = {filename: views[key] for key, filename in FILES.items() if key != 'archive'}
+    if views['archive']:
+        files.update(plan_fact_archive_shards(
+            views['archive'], identity_fn=_fact_scoped_identity, occupied=occupied,
+        ))
+    files.update({relative: rows for key in COLD_VIEWS for relative, rows in views.get(key, {}).items()})
+    return files
 
 
 EVIDENCE_FIELDS = {'reinforcement': 'reinforcement', 'disputation': 'disputation', 'importance': 'importance',
@@ -2004,6 +2014,7 @@ def retirement_source_prompt(
     per_message_max_tokens: int | None = None,
     total_max_tokens: int | None = None,
     now: datetime | None = None,
+    private_dialogue: bool = False,
 ):
     """The numbered conversation for a fact prompt and its source instruction.
 
@@ -2058,6 +2069,7 @@ def retirement_source_prompt(
         per_message_max_tokens=per_message_max_tokens,
         total_max_tokens=total_max_tokens,
         speaker_mark=mark,
+        private_dialogue=private_dialogue,
     )
     return numbered, ('\nFor each extracted fact include source_indices: a nonempty array of 1-based SOURCE message indices '
                       'that directly support this assertion. Return [] when there are no new facts. '
@@ -2405,6 +2417,35 @@ class DesktopLongTermAdapter:
         """Present while saved memory changes still wait for a snapshot to be captured."""
         return self.directory / f'{uid}.capture-owed'
 
+    @staticmethod
+    def capture_domain(binding, epoch):
+        """A capture intent is local to one installation and one grant generation."""
+        fields = ('service_url', 'owner_id', 'character_uid', 'binding_id', 'generation')
+        return 'v1:' + hashlib.sha256(canonical([*(binding[key] for key in fields), *epoch])).hexdigest()
+
+    def capture_owed(self, binding, epoch):
+        """Call under the writer lock, after verifying the current UID, grant and epoch."""
+        path = self.owed_path(binding['character_uid'])
+        if not path.is_file():
+            return False
+        # Existing clients left an empty sentinel. It allows a non-forced comparison
+        # of the current views only, never reuse of an older snapshot or operation.
+        return path.read_bytes() in (b'', self.capture_domain(binding, epoch).encode('ascii'))
+
+    def mark_capture_owed(self, binding, epoch):
+        """Durably stage a local comparison before advancing extraction progress."""
+        from utils.file_utils import atomic_write_text
+        path = self.owed_path(binding['character_uid'])
+        marker = self.capture_domain(binding, epoch)
+        if path.is_file() and path.read_bytes() == marker.encode('ascii'):
+            return
+        atomic_write_text(path, marker, strict_dir_sync=True)
+
+    def settle_capture(self, binding, epoch):
+        """The writer lock serializes the covered snapshot and subsequent registrations."""
+        if self.capture_owed(binding, epoch):
+            self.owed_path(binding['character_uid']).unlink(missing_ok=True)
+
     def _evidence_trimmed_path(self, uid):
         return self.directory / f'{uid}.evidence-trimmed.json'
 
@@ -2599,7 +2640,7 @@ class DesktopLongTermAdapter:
     async def flush(self, uid):
         from config import MEMORY_SERVER_PORT
         from utils.internal_http_client import get_internal_http_client
-        import httpx
+        import httpx2 as httpx
         if not self.incoming_path(uid).is_file():
             return False
         try:

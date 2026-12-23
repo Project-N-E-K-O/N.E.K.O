@@ -379,12 +379,12 @@ async def _record_source_used(
 
 
 # --- Recent proactive-chat records buffer ---
-# {lanlan_name: deque([(timestamp, message), ...], maxlen=10)}
+# {character_name: deque([(timestamp, message), ...], maxlen=10)}
 _proactive_chat_history: dict[str, deque] = {}
 
 
 # --- Recent proactive material-identifier deduplication buffer (for ANTI_REPEAT_EXEMPT_SOURCE_TAGS) ---
-# {lanlan_name: {source_tag: deque([(timestamp, material_key), ...], maxlen=N)}}
+# {character_name: {source_tag: deque([(timestamp, material_key), ...], maxlen=N)}}
 # Material-push channels (MUSIC/MEME) bypass dialogue-level repetition checks and deduplicate the material itself:
 # MUSIC checks track (title|artist), MEME search keywords. Allow when current material differs from recent material;
 # only similar material falls back to dialogue checks (MEME still blocks verbatim repetition with fresh material; see
@@ -399,8 +399,8 @@ _PROACTIVE_MATERIAL_HISTORY_MAX = 10
 # --- Persist per-character successful proactive delivery count + whether ever invited ---
 # Single-file schema:
 #   {"version": 2,
-#    "totals": {<lanlan_name>: <int>, ...},
-#    "ever_delivered": {<lanlan_name>: true, ...}}
+#    "totals": {<character_name>: <int>, ...},
+#    "ever_delivered": {<character_name>: true, ...}}
 # Retain across restarts; one file for both data sets simplifies maintenance.
 #
 # - totals: force mini-game invitation on a new user's Nth proactive delivery (N=NEW_USER_FORCE_AT)
@@ -441,13 +441,13 @@ _RECENT_CHAT_MAX_AGE_SECONDS = 3600  # Proactive records within one hour.
 _PROACTIVE_SIMILARITY_THRESHOLD = 0.90  # Conservative hard-block threshold: abandon this attempt above 90% repetition.
 
 
-def _recent_proactive_chat_entries(lanlan_name: str) -> tuple[tuple, ...]:
+def _recent_proactive_chat_entries(character_name: str) -> tuple[tuple, ...]:
     """Return an immutable snapshot of one character's recent chat records."""
-    history = _proactive_chat_history.get(lanlan_name)
+    history = _proactive_chat_history.get(character_name)
     return tuple(history) if history else ()
 
 
-def _format_recent_proactive_chats(lanlan_name: str, lang: str = "zh") -> str:
+def _format_recent_proactive_chats(character_name: str, lang: str = "zh") -> str:
     """
     Format recent proactive-chat records into a text block injectable into the prompt (with relative time and source channel).
     Logic:
@@ -456,7 +456,7 @@ def _format_recent_proactive_chats(lanlan_name: str, lang: str = "zh") -> str:
     - format the time label according to lang ('zh', 'en', 'ja', 'ko')
     - format the source channel label ('vision', 'web')
     """
-    history = _proactive_chat_history.get(lanlan_name)
+    history = _proactive_chat_history.get(character_name)
     if not history:
         return ""
     now = time.time()
@@ -530,25 +530,25 @@ _REMINISCENCE_USAGE_MAX = 50
 _reminiscence_usage_history: dict[str, deque[float]] = {}
 
 
-def _reminiscence_usage_entries(lanlan_name: str) -> tuple[float, ...]:
+def _reminiscence_usage_entries(character_name: str) -> tuple[float, ...]:
     """Return an immutable snapshot of reminiscence usage timestamps."""
-    history = _reminiscence_usage_history.get(lanlan_name)
+    history = _reminiscence_usage_history.get(character_name)
     return tuple(history) if history else ()
 
 
-def _record_reminiscence_usage(lanlan_name: str) -> None:
+def _record_reminiscence_usage(character_name: str) -> None:
     """Record one reminiscence usage timestamp for source-weight decay.
 
     Kept separate from ``_record_proactive_chat`` to avoid polluting
     the dedup / similarity history (which compares the proactive
     response text against past entries by channel-agnostic match).
     """
-    if lanlan_name not in _reminiscence_usage_history:
-        _reminiscence_usage_history[lanlan_name] = deque(maxlen=_REMINISCENCE_USAGE_MAX)
-    _reminiscence_usage_history[lanlan_name].append(time.time())
+    if character_name not in _reminiscence_usage_history:
+        _reminiscence_usage_history[character_name] = deque(maxlen=_REMINISCENCE_USAGE_MAX)
+    _reminiscence_usage_history[character_name].append(time.time())
 
 
-def _record_proactive_chat(lanlan_name: str, message: str, channel: str = ""):
+def _record_proactive_chat(character_name: str, message: str, channel: str = ""):
     """
     Record one successful proactive chat (with its source channel).
     Logic:
@@ -556,13 +556,13 @@ def _record_proactive_chat(lanlan_name: str, message: str, channel: str = ""):
     - append the record (timestamp, message content, channel) to the given model's queue in _proactive_chat_history
     - if the queue is full, the oldest record is popped automatically, keeping the length within maxlen (default 10)
     args:
-    - lanlan_name: model name
+    - character_name: model name
     - message: chat content
     - channel: source channel (optional, default '')
     """
-    if lanlan_name not in _proactive_chat_history:
-        _proactive_chat_history[lanlan_name] = deque(maxlen=PROACTIVE_CHAT_HISTORY_MAX)
-    _proactive_chat_history[lanlan_name].append((time.time(), message, channel))
+    if character_name not in _proactive_chat_history:
+        _proactive_chat_history[character_name] = deque(maxlen=PROACTIVE_CHAT_HISTORY_MAX)
+    _proactive_chat_history[character_name].append((time.time(), message, channel))
 
     # Telemetry: actual proactive delivery. channel is a low-cardinality enum (vision/news/video/
     # personal/music/meme/mini_game/...), truncated to prevent accidental high cardinality. Combined with settings_state's
@@ -609,25 +609,25 @@ def _proactive_material_key(
     return ""
 
 
-def _is_recent_proactive_material(lanlan_name: str, source_tag: str, key: str) -> bool:
+def _is_recent_proactive_material(character_name: str, source_tag: str, key: str) -> bool:
     """Whether *key* was pushed for *source_tag* within the recent window (exact match).
 
     Empty key → never a repeat (no material identity to compare on).
     """
     if not key:
         return False
-    bucket = _proactive_material_history.get(lanlan_name, {}).get(source_tag)
+    bucket = _proactive_material_history.get(character_name, {}).get(source_tag)
     if not bucket:
         return False
     now = time.time()
     return any(k == key and now - ts < _RECENT_CHAT_MAX_AGE_SECONDS for ts, k in bucket)
 
 
-def _record_proactive_material(lanlan_name: str, source_tag: str, key: str) -> None:
+def _record_proactive_material(character_name: str, source_tag: str, key: str) -> None:
     """Record one successfully delivered material identity (skip empty keys)."""
     if not key:
         return
-    per_tag = _proactive_material_history.setdefault(lanlan_name, {})
+    per_tag = _proactive_material_history.setdefault(character_name, {})
     if source_tag not in per_tag:
         per_tag[source_tag] = deque(maxlen=_PROACTIVE_MATERIAL_HISTORY_MAX)
     per_tag[source_tag].append((time.time(), key))
@@ -796,18 +796,18 @@ def _cached_totals_available(memory_dir: str | Path | None) -> bool:
     )
 
 
-def _get_proactive_chat_total(lanlan_name: str, *, memory_dir: str | Path | None = None) -> int:
+def _get_proactive_chat_total(character_name: str, *, memory_dir: str | Path | None = None) -> int:
     """Synchronous read of cached counter. 0 if loaded-but-unset or non-authoritative."""
     if not _cached_totals_available(memory_dir):
         return 0
-    return int(_proactive_chat_totals.get(lanlan_name, 0))
+    return int(_proactive_chat_totals.get(character_name, 0))
 
 
-def _was_invite_ever_delivered(lanlan_name: str, *, memory_dir: str | Path | None = None) -> bool:
+def _was_invite_ever_delivered(character_name: str, *, memory_dir: str | Path | None = None) -> bool:
     """Synchronous read of ever-delivered flag."""
     if not _cached_totals_available(memory_dir):
         return False
-    return bool(_invite_ever_delivered.get(lanlan_name, False))
+    return bool(_invite_ever_delivered.get(character_name, False))
 
 
 async def _persist_totals_unlocked(*, memory_dir: str | Path | None = None) -> None:
@@ -843,7 +843,7 @@ async def _shield_persist_totals_unlocked(*, memory_dir: str | Path | None = Non
 
 
 async def _increment_proactive_chat_total(
-    lanlan_name: str, *, memory_dir: str | Path | None = None
+    character_name: str, *, memory_dir: str | Path | None = None
 ) -> int:
     """+1 cached counter and persist atomically. Returns new value."""
     global _proactive_chat_totals_skipped_records
@@ -868,14 +868,14 @@ async def _increment_proactive_chat_total(
                 _PROACTIVE_CHAT_TOTALS_FILENAME,
             )
             return 0
-        new_value = _proactive_chat_totals.get(lanlan_name, 0) + 1
-        _proactive_chat_totals[lanlan_name] = new_value
+        new_value = _proactive_chat_totals.get(character_name, 0) + 1
+        _proactive_chat_totals[character_name] = new_value
         await _shield_persist_totals_unlocked(memory_dir=memory_dir)
     return new_value
 
 
 async def _mark_invite_ever_delivered(
-    lanlan_name: str, *, memory_dir: str | Path | None = None
+    character_name: str, *, memory_dir: str | Path | None = None
 ) -> None:
     """One-shot set-True + persist. Skips the disk write when already True to save IO."""
     global _proactive_chat_totals_skipped_records
@@ -900,14 +900,14 @@ async def _mark_invite_ever_delivered(
                 _PROACTIVE_CHAT_TOTALS_FILENAME,
             )
             return
-        if _invite_ever_delivered.get(lanlan_name):
+        if _invite_ever_delivered.get(character_name):
             return
-        _invite_ever_delivered[lanlan_name] = True
+        _invite_ever_delivered[character_name] = True
         await _shield_persist_totals_unlocked(memory_dir=memory_dir)
 
 
 async def _record_invite_delivery_persistent(
-    lanlan_name: str, *, memory_dir: str | Path | None = None
+    character_name: str, *, memory_dir: str | Path | None = None
 ) -> int:
     """Atomic persistent record of one successfully delivered mini-game invite."""
     global _proactive_chat_totals_skipped_records
@@ -932,14 +932,14 @@ async def _record_invite_delivery_persistent(
                 _PROACTIVE_CHAT_TOTALS_FILENAME,
             )
             return 0
-        new_value = _proactive_chat_totals.get(lanlan_name, 0) + 1
-        _proactive_chat_totals[lanlan_name] = new_value
-        _invite_ever_delivered[lanlan_name] = True
+        new_value = _proactive_chat_totals.get(character_name, 0) + 1
+        _proactive_chat_totals[character_name] = new_value
+        _invite_ever_delivered[character_name] = True
         await _shield_persist_totals_unlocked(memory_dir=memory_dir)
     return new_value
 
 
-def _clear_channel_from_proactive_history(lanlan_name: str, channel: str) -> int:
+def _clear_channel_from_proactive_history(character_name: str, channel: str) -> int:
     """Blank out the channel mark of the given channel's entries in _proactive_chat_history.
 
     Purpose: when the user gives strong positive feedback (e.g. a recommended
@@ -951,7 +951,7 @@ def _clear_channel_from_proactive_history(lanlan_name: str, channel: str) -> int
 
     Returns the number of entries cleared.
     """
-    history = _proactive_chat_history.get(lanlan_name)
+    history = _proactive_chat_history.get(character_name)
     if not history:
         return 0
     rewritten: list[tuple] = []
@@ -991,7 +991,7 @@ class ProactiveSimilarityMatch:
 
 
 def _find_similar_recent_proactive_chat(
-    lanlan_name: str,
+    character_name: str,
     message: str,
 ) -> ProactiveSimilarityMatch:
     """Return the best recent literal-similarity match and bounded evidence.
@@ -1001,7 +1001,7 @@ def _find_similar_recent_proactive_chat(
     text only long enough to derive a privacy-bounded repeat fragment; callers
     must not persist ``matched_text`` itself.
     """
-    history = _proactive_chat_history.get(lanlan_name)
+    history = _proactive_chat_history.get(character_name)
     if not history or not message.strip():
         return ProactiveSimilarityMatch()
 
@@ -1067,7 +1067,7 @@ def _verbatim_key(text: str) -> str:
 
 
 def _find_verbatim_recent_proactive_chat(
-    lanlan_name: str,
+    character_name: str,
     message: str,
 ) -> ProactiveSimilarityMatch:
     """Match only a recent proactive chat that says exactly the same words.
@@ -1078,7 +1078,7 @@ def _find_verbatim_recent_proactive_chat(
     emoji at most counts as a duplicate.
     """
     current = _verbatim_key(message)
-    history = _proactive_chat_history.get(lanlan_name)
+    history = _proactive_chat_history.get(character_name)
     if not current or not history:
         return ProactiveSimilarityMatch()
     now = time.time()
@@ -1097,11 +1097,11 @@ def _find_verbatim_recent_proactive_chat(
 
 
 def _is_similar_to_recent_proactive_chat(
-    lanlan_name: str, message: str
+    character_name: str, message: str
 ) -> tuple[bool, float]:
     """
     Check whether message is highly similar to recent proactive chats (high threshold against false kills).
     Returns (is_duplicate, best_score).
     """
-    match = _find_similar_recent_proactive_chat(lanlan_name, message)
+    match = _find_similar_recent_proactive_chat(character_name, message)
     return match.is_duplicate, match.best_score

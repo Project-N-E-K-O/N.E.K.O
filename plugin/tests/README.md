@@ -1,39 +1,65 @@
-# Plugin Test Framework
+# Plugin tests
 
-This directory contains the dedicated automated testing framework for the `plugin/` subsystem.
-
-## Structure
-
-- `unit/`: pure unit tests, no network/server startup
-- `integration/`: FastAPI route/application integration tests via `httpx` + ASGI transport
+Tests of the plugin host, the SDK, the CLI, and the built-in plugins. A plugin
+of your own is tested in its own `tests/` folder with `neko-plugin check -r`
+([CLI reference](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/plugins/cli-reference.md#run-the-tests)).
 
 ## Run
 
-Use the project venv with `uv run`.
-
-Run plugin unit + integration:
+Run the file you changed something for:
 
 ```bash
-uv run pytest -c plugin/tests/pytest.ini plugin/tests/unit plugin/tests/integration -q
+uv run pytest plugin/tests/unit/core/test_entry_executor.py -q
 ```
 
-Run the end-to-end packaging workflow regression only:
+Run everything, as CI does on Linux:
 
 ```bash
-uv run pytest -c plugin/tests/pytest.ini plugin/tests/integration/test_neko_plugin_cli_workflow.py -q
+uv run pytest plugin/tests -n auto --dist loadfile -q
 ```
 
-CI runs the whole directory (`uv run pytest plugin/tests`): passing the
-directory overrides the `testpaths` list in `pytest.ini`, so `unit/core`,
-`unit/plugins`, the `unit/` root files and `property/` are collected too.
+CI runs the same suite on Windows with `-n 4`. A test that hangs is ended after
+300 seconds.
 
-## Design Notes
+Without a path, `pytest -c plugin/tests/pytest.ini` collects only the folders in
+its `testpaths`, not the whole directory.
 
-- Integration tests use `httpx.AsyncClient` with `ASGITransport`; no external server process is required.
-- `integration/test_neko_plugin_cli_workflow.py` uses fixture plugins under `fixtures/neko_plugin_cli/plugins/` to replay realistic pack/inspect/verify/unpack flows without manual testing.
-- Admin dependency is overridden in test app fixture to isolate business behavior from auth setup.
-- There are no browser E2E tests at present. Tests marked `plugin_e2e` are skipped unless `--run-plugin-e2e` is passed.
+## Where things are
 
+| Folder | Tests |
+| --- | --- |
+| `unit/server/` | the plugin server: lifecycle, config, install, market, permissions, model gateway, routes |
+| `unit/core/` | the process side: entry execution, import rules, control requests, shared worker, state |
+| `unit/sdk/plugin/`, `unit/sdk/shared/`, `unit/sdk/adapter/` | the public facades and what they are built from |
+| `unit/plugins/` | built-in plugins |
+| `unit/runs/`, `unit/utils/` | runs and helpers |
+| `unit/` (files) | CLI commands, agent guides, message plane, conversations, market workflows |
+| `integration/` | in-process HTTP tests (`httpx` with `ASGITransport`) and tests that start real plugin processes |
+| `property/` | property-based tests |
+| `fixtures/` | plugins and packages the tests use |
 
-See also: `plugin/tests/COVERAGE_MATRIX.md` for SDK/config scenario coverage.
-See also: `plugin/tests/TEST_CLASSIFICATION.md` for detailed test taxonomy and placement rules.
+Which test belongs to which part of the host: the test map in
+`.agent/skills/plugin-host-pitfalls/SKILL.md`.
+
+## Where a new test goes
+
+- The folder follows the module under test: `plugin.server.*` in `unit/server/`,
+  `plugin.core.*` in `unit/core/`, the SDK in `unit/sdk/`.
+- A unit test starts no server, no process, and no network connection. A test
+  that does belongs in `integration/`.
+- SDK tests do not use server fixtures.
+- A test that crosses several parts goes to the part it enters first. Say so in
+  its docstring.
+
+## Good to know
+
+- `conftest.py` points every storage root at a temporary folder before any
+  product module is imported. Do not run with `--noconftest`: the tests would
+  then write into your real N.E.K.O data.
+- The app fixture replaces the admin check, so route tests do not test
+  authentication. That is covered by the `*_mutation_auth` tests.
+- There are no browser tests here.
+- `test_neko_plugin_agent_guides.py` and `test_neko_plugin_agent_error_texts.py`
+  check the text of the agent guides. Run them after you edit
+  `.agent/skills/neko-plugin/` or the templates in
+  `plugin/neko_plugin_cli/templates/agent_guides/`.

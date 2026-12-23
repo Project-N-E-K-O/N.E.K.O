@@ -2,15 +2,15 @@ import re
 from pathlib import Path
 import pytest
 
-from tests.unit.websocket_static._scenarios import (
-    _block_after,
-)
+from tests.static_app_parts import resolve_migrated_part_path
+from tests.static_app_parts import read_path_or_parts
 
-APP_WEBSOCKET_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-websocket.js"
+from tests.support.websocket_source_harness import _block_after, read_websocket_source
+
 
 APP_SETTINGS_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-settings.js"
 
-APP_AUDIO_CAPTURE_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-audio-capture.js"
+APP_AUDIO_CAPTURE_PATH = resolve_migrated_part_path(Path(__file__).resolve().parents[3] / "static" / "app" / "app-audio-capture.js")
 
 APP_SETTINGS_STORE_PATH = Path(__file__).resolve().parents[3] / "static" / "app" / "app-settings-store.js"
 
@@ -24,7 +24,7 @@ def _asr_toggle_write():
     window writes through the read/write layer, whose independentAsrEnabled
     entry sets the state and persists via window.persistVoiceSettingChange().
     """
-    store = APP_SETTINGS_STORE_PATH.read_text(encoding="utf-8")
+    store = read_path_or_parts(APP_SETTINGS_STORE_PATH)
     assert (
         "if (typeof window.persistVoiceSettingChange === 'function') window.persistVoiceSettingChange();"
         in store
@@ -40,7 +40,7 @@ def test_independent_asr_toggle_awaits_server_sync_before_next_session():
     # locally, runs the POST itself, and publishes the in-flight promise for
     # the session-start path to await.
     capture_source = APP_AUDIO_CAPTURE_PATH.read_text(encoding="utf-8")
-    websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    websocket_source = read_websocket_source()
 
     persist_block = capture_source.split(
         "function persistVoiceSettingChange() {", 1
@@ -60,7 +60,7 @@ def test_independent_asr_toggle_awaits_server_sync_before_next_session():
     gate_block = websocket_source.split(
         "function ensureWebSocketOpen(timeoutMs = 5000)",
         1,
-    )[1].split("function ensureWebSocketOpenNow(timeoutMs)", 1)[0]
+    )[1].split("function ensureWebSocketOpenNow(timeoutMs: number)", 1)[0]
     assert "S.pendingSettingsSyncPromise" in gate_block
     # Negative: only thenables gate; anything else falls through immediately.
     assert "typeof pendingSync.then === 'function'" in gate_block
@@ -79,7 +79,7 @@ def test_noise_reduction_toggle_uses_conversation_settings_cas_client():
         "function saveNoiseReductionSetting() {",
         1,
     )[1].split("function loadNoiseReductionSetting()", 1)[0]
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
 
     assert "window.appSettings.saveSettings();" in save_block
     assert "fetch('/api/config/conversation-settings'" not in save_block
@@ -101,7 +101,7 @@ def test_settings_hydration_marked_on_server_merge_and_user_change():
     #       test_cross_window_asr_flip_marks_hydration_and_asr_dirty.
     #   (4) a durable, explicit optimization decision survived a reload while
     #       its server synchronization is still pending.
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
     capture_source = APP_AUDIO_CAPTURE_PATH.read_text(encoding="utf-8")
 
     # (1) Server merge marks hydration only after the null-guard, i.e. only
@@ -119,15 +119,12 @@ def test_settings_hydration_marked_on_server_merge_and_user_change():
     # (2) syncSettingsToServer marks hydration synchronously, before any
     # await, so a failed POST still leaves the user's choice authoritative
     # and the start_session handshake keeps carrying it — but ONLY for
-    # userInitiated callers. The periodic timer passes no options and must
-    # never mark hydration (pinned by
-    # test_periodic_sync_skips_post_and_never_marks_hydration_while_unhydrated).
-    sync_fn = settings_source.split(
-        "async function syncSettingsToServer(options)", 1
-    )[1].split(
-        "function startPeriodicSync()",
-        1,
-    )[0]
+    # userInitiated callers. Non-userInitiated callers pass no options and
+    # must never mark hydration (pinned by
+    # test_periodic_sync_removed_and_non_user_sync_never_marks_hydration).
+    sync_fn = _block_after(
+        settings_source, "async function syncSettingsToServer(options?: SyncOptions): Promise<void> {"
+    )
     assert sync_fn.count("S.settingsHydrated = true;") == 1
     user_initiated_gate = _block_after(sync_fn, "if (userInitiated) {")
     assert "S.settingsHydrated = true;" in user_initiated_gate, (
@@ -172,49 +169,48 @@ def test_settings_hydration_marked_on_server_merge_and_user_change():
     )
 
 
-def test_periodic_sync_skips_post_and_never_marks_hydration_while_unhydrated():
-    # Persistent GET failure: loadSettingsFromServer resolves null (or the
-    # whole chain throws), yet BOTH failure paths still start the periodic
-    # task (the .finally() after the merge callback, and the outer catch).
-    # Before the userInitiated split, syncSettingsToServer's entry marked
-    # S.settingsHydrated unconditionally, so the 60s tick (a) uploaded the
-    # boot default independentAsrEnabled=false over the server-persisted
-    # true and (b) falsely armed the start_session handshake with that
-    # default. Pin the two-part fix.
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+def test_periodic_sync_removed_and_non_user_sync_never_marks_hydration():
+    # Periodic setInterval blind sync (startPeriodicSync) is removed in favor of
+    # change-driven persistence so unhydrated boot defaults can never be blindly
+    # pushed on a timer. Both GET-settlement paths (.finally and outer catch)
+    # still run syncSpeechVisionWithSwitches() without arming any interval, and
+    # calling syncSettingsToServer() without userInitiated still refuses to mark
+    # hydration or dirty keys.
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
 
-    # Both GET-failure paths do start the periodic task — that is exactly why
-    # the tick itself must carry the guard.
+    # (1) Reverse-lock removal of periodic setInterval blind push.
+    assert "startPeriodicSync" not in settings_source
+    assert "stopPeriodicSync" not in settings_source
+    assert "_syncTimerId" not in settings_source
+    assert "SYNC_INTERVAL_MS" not in settings_source
+    assert "setInterval(" not in settings_source
+
+    # (2) Both GET-failure paths still establish the switch-reconcile baseline
+    # without arming a periodic timer.
     load_fn = settings_source.split("function loadSettings()", 1)[1]
     finally_block = load_fn.split("}).finally(() => {", 1)[1].split(
         "});", 1
     )[0]
-    assert "startPeriodicSync();" in finally_block
+    assert "syncSpeechVisionWithSwitches();" in finally_block
+    assert "startPeriodicSync" not in finally_block
     load_catch_block = _block_after(
         settings_source, "console.error('服务器设置同步启动失败:', error);"
     )
-    assert "startPeriodicSync();" in load_catch_block
+    assert "syncSpeechVisionWithSwitches();" in load_catch_block
+    assert "startPeriodicSync" not in load_catch_block
 
-    # (1) The tick refuses to POST while settings were never hydrated (no
-    # successful GET and no user change), logging the skip only once.
-    tick_body = settings_source.split("_syncTimerId = setInterval(() => {", 1)[1].split(
-        "}, SYNC_INTERVAL_MS);",
-        1,
-    )[0]
-    hydration_guard_index = tick_body.index("if (S.settingsHydrated !== true) {")
-    sync_call_index = tick_body.index("syncSettingsToServer();")
-    assert hydration_guard_index < sync_call_index, (
-        "the unhydrated guard must run before the periodic POST"
+    # (3) Change-driven debounced save helper exists and uses setTimeout only,
+    # while syncSettingsToServer() still gates hydration strictly on userInitiated.
+    debounce_fn = _block_after(
+        settings_source, "function scheduleDebouncedSave(options?: SaveOptions) {"
     )
-    guard_block = tick_body[hydration_guard_index:sync_call_index]
-    assert "return;" in guard_block
-    assert "_periodicSyncSkippedUnhydratedLogged" in guard_block
-
-    # (2) The periodic caller passes no options, so even a tick that does run
-    # (post-hydration, or if the guard ever regressed) can never be the event
-    # that marks hydration — only userInitiated callers mark (pinned in
-    # test_settings_hydration_marked_on_server_merge_and_user_change).
-    assert "userInitiated" not in tick_body
+    assert "setTimeout(" in debounce_fn
+    assert "setInterval(" not in debounce_fn
+    sync_fn = _block_after(
+        settings_source, "async function syncSettingsToServer(options?: SyncOptions): Promise<void> {"
+    )
+    assert sync_fn.count("S.settingsHydrated = true;") == 1
+    assert "S.settingsHydrated = true;" in _block_after(sync_fn, "if (userInitiated) {")
 
 
 def test_user_toggle_during_get_failure_marks_hydration_posts_and_stamps():
@@ -224,8 +220,8 @@ def test_user_toggle_during_get_failure_marks_hydration_posts_and_stamps():
     # synchronously (before its POST awaits) and publishes the POST; the
     # start_session handshake then stamps the user's choice.
     capture_source = APP_AUDIO_CAPTURE_PATH.read_text(encoding="utf-8")
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
-    websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
+    websocket_source = read_websocket_source()
 
     # The toggle's direct sync call is user-initiated and still POSTs.
     toggle_block = _asr_toggle_write()
@@ -238,7 +234,7 @@ def test_user_toggle_during_get_failure_marks_hydration_posts_and_stamps():
     # saveSettings' full (non-skipServerSync) path is the other user seam —
     # the settings popup, subtitle toggles and chat-window toggles all route
     # through it — so it must pass userInitiated too.
-    save_fn = settings_source.split("function saveSettings(options)", 1)[1].split(
+    save_fn = settings_source.split("function saveSettings(options?: SaveOptions)", 1)[1].split(
         "function loadSettings()",
         1,
     )[0]
@@ -250,7 +246,7 @@ def test_user_toggle_during_get_failure_marks_hydration_posts_and_stamps():
     # And the handshake stamp keys off exactly that flag, so the toggle's
     # pre-hydration change reaches the backend on the next start_session.
     wrapper = websocket_source.split(
-        "function attachStartSessionHandshake(ws)",
+        "function attachStartSessionHandshake(ws: WebSocket)",
         1,
     )[1].split("function connectWebSocket()", 1)[0]
     assert "msg.action === 'start_session' && S.settingsHydrated === true" in wrapper
@@ -266,16 +262,16 @@ def test_settings_post_snapshot_waits_bounded_for_boot_get_merge():
     # and unchanged fields carry server truth. If the GET outlives the bound
     # the POST proceeds with local state and the merge's writeback
     # saveSettings() converges the server afterwards.
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
 
     assert "let _settingsGetGate = Promise.resolve();" in settings_source
     assert "const SETTINGS_GET_GATE_TIMEOUT_MS = 3000;" in settings_source
 
     # The gate await sits inside the queued runSync, before the send-time
     # snapshot and the fetch.
-    sync_fn = settings_source.split(
-        "async function syncSettingsToServer(options)", 1
-    )[1].split("function startPeriodicSync()", 1)[0]
+    sync_fn = _block_after(
+        settings_source, "async function syncSettingsToServer(options?: SyncOptions): Promise<void> {"
+    )
     run_sync_body = sync_fn.split("const runSync = async () =>", 1)[1]
     gate_index = run_sync_body.index("await _settingsGetGate;")
     snapshot_index = run_sync_body.index("const settings = getConversationSettings();")
@@ -289,7 +285,8 @@ def test_settings_post_snapshot_waits_bounded_for_boot_get_merge():
     load_fn = settings_source.split("function loadSettings()", 1)[1]
     assert "const mergeSettled = loadSettingsFromServer().then(serverResult => {" in load_fn
     gate_assign_index = load_fn.index("_settingsGetGate = Promise.race([")
-    assert load_fn.index("startPeriodicSync();") < gate_assign_index
+    assert load_fn.index("syncSpeechVisionWithSwitches();") < gate_assign_index
+    assert "startPeriodicSync" not in load_fn
     gate_block = load_fn[gate_assign_index:].split("]);", 1)[0]
     assert "mergeSettled.catch(() => { })" in gate_block
     assert "setTimeout(resolve, SETTINGS_GET_GATE_TIMEOUT_MS)" in gate_block
@@ -313,16 +310,16 @@ def test_settings_posts_serialize_so_a_stale_body_cannot_win_persistence():
     # a module-level chain tail and builds its settings snapshot at SEND time
     # (inside the queued runSync), so at most one POST is in flight and the
     # last-issued request always carries the final local state.
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
 
     # The chain tail starts resolved and is module-scoped (shared by the
     # toggle path AND the periodic tick, so those cannot race each other
     # either).
-    assert "let _syncChainTail = Promise.resolve();" in settings_source
+    assert "let _syncChainTail: Promise<void | boolean> = Promise.resolve();" in settings_source
 
-    sync_fn = settings_source.split(
-        "async function syncSettingsToServer(options)", 1
-    )[1].split("function startPeriodicSync()", 1)[0]
+    sync_fn = _block_after(
+        settings_source, "async function syncSettingsToServer(options?: SyncOptions): Promise<void> {"
+    )
 
     # Chaining structure: the queued body is attached on BOTH fulfillment and
     # rejection so one failed sync cannot stall the tail, the tail advances to
@@ -350,12 +347,12 @@ def test_settings_posts_serialize_so_a_stale_body_cannot_win_persistence():
 
 
 def test_cross_window_settings_posts_use_cas_and_persist_asr_decision_order():
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
     sync_fn = _block_after(
-        settings_source, "async function syncSettingsToServer(options) {"
+        settings_source, "async function syncSettingsToServer(options?: SyncOptions): Promise<void> {"
     )
 
-    assert "let _conversationSettingsEtag = null;" in settings_source
+    assert "let _conversationSettingsEtag: string | null = null;" in settings_source
     assert "headers['If-Match'] = _conversationSettingsEtag;" in sync_fn
     assert "response.status === 412" in sync_fn
     assert "const preservedKeys = new Set(_pendingSettingsKeys);" in sync_fn
@@ -406,11 +403,14 @@ def test_cross_window_asr_flip_marks_hydration_and_asr_dirty():
     # treated as an authoritative hydration event that marks the ASR key
     # dirty (so the field-level merge preserves it), with no POST from the
     # receiving window.
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
 
+    assert "window.addEventListener('storage', _handleIncomingSharedSettingsEvent);" in settings_source
     listener_block = settings_source.split(
-        "window.addEventListener('storage', function (event) {", 1
-    )[1].split("});", 1)[0]
+        "function _handleIncomingSharedSettingsEvent(event: SettingsEvent) {", 1
+    )[1].split(
+        "\n    window.addEventListener('storage', _handleIncomingSharedSettingsEvent);", 1
+    )[0]
 
     # Flip detection: own-property guard plus strict inequality against S,
     # computed BEFORE applySharedRuntimeSettings mutates S.
@@ -469,7 +469,7 @@ def test_cross_window_asr_flip_marks_hydration_and_asr_dirty():
     # first-launch boot-defaults write in another window can never arm this
     # window's periodic sync or handshake.
     apply_fn = settings_source.split(
-        "function applySharedRuntimeSettings(settings) {", 1
+        "function applySharedRuntimeSettings(settings: Snapshot) {", 1
     )[1].split("function isManualScreenShareActive()", 1)[0]
     assert "settingsHydrated" not in apply_fn
     assert "_dirtySettingsKeys" not in apply_fn
@@ -487,7 +487,7 @@ def test_settings_get_gate_timeout_downgrades_post_to_dirty_keys_only():
     # restricted to the explicitly dirty keys, which is safe because the
     # backend MERGES partial payloads (utils/preferences.py
     # save_global_conversation_settings -> global_pref.update(filtered_settings)).
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
 
     # Round 16 (Codex P2 follow-up): the gate flag must track a SUCCESSFUL
     # merge, not merely "the GET attempt finished". It starts false (nothing
@@ -516,15 +516,16 @@ def test_settings_get_gate_timeout_downgrades_post_to_dirty_keys_only():
     # neither may the synchronous-throw catch, where nothing was ever read.
     finally_block = load_fn.split("}).finally(() => {", 1)[1].split("});", 1)[0]
     assert "_settingsMergedFromServer =" not in finally_block
-    assert "startPeriodicSync();" in finally_block
+    assert "syncSpeechVisionWithSwitches();" in finally_block
+    assert "startPeriodicSync" not in finally_block
     startup_catch = load_fn.split("console.error('服务器设置同步启动失败:', error);", 1)[1]
     assert "_settingsMergedFromServer = true;" not in startup_catch
 
     # The send-time body: full snapshot only when server values were merged,
     # dirty-keys-only otherwise, and the fetch must post THAT body.
-    sync_fn = settings_source.split(
-        "async function syncSettingsToServer(options)", 1
-    )[1].split("function startPeriodicSync()", 1)[0]
+    sync_fn = _block_after(
+        settings_source, "async function syncSettingsToServer(options?: SyncOptions): Promise<void> {"
+    )
     run_sync_body = sync_fn.split("const runSync = async () =>", 1)[1]
     assert (
         "const payload = _settingsMergedFromServer ? settings : _pickDirtySettings(settings);"
@@ -548,7 +549,7 @@ def test_settings_get_gate_timeout_downgrades_post_to_dirty_keys_only():
 
     # The picker copies ONLY pending keys (negative: acknowledged or untouched
     # keys cannot be dragged back into the partial body).
-    pick_fn = settings_source.split("function _pickDirtySettings(settings) {", 1)[1].split(
+    pick_fn = settings_source.split("function _pickDirtySettings(settings: Snapshot) {", 1)[1].split(
         "function applySharedRuntimeSettings", 1
     )[0]
     assert "_pendingSettingsKeys.forEach((key) => {" in pick_fn
@@ -568,7 +569,7 @@ def test_concurrent_asr_toggles_are_totally_ordered_not_swapped():
     # foreign write still wins. Ordering must be against this window's own last
     # explicit decision, with a window-unique second key so both sides pick the
     # SAME winner.
-    settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
+    settings_source = read_path_or_parts(APP_SETTINGS_PATH)
 
     # A window-unique writer id, minted per document load and stamped on writes.
     assert "const _SHARED_WRITER_ID" in settings_source
@@ -616,7 +617,10 @@ def test_concurrent_asr_toggles_are_totally_ordered_not_swapped():
     # Refusing authority alone is not enough: applySharedRuntimeSettings copies
     # independentAsrEnabled unconditionally, so the losing write must also be
     # dropped from the apply set.
+    assert "window.addEventListener('storage', _handleIncomingSharedSettingsEvent);" in settings_source
     listener_block = settings_source.split(
-        "window.addEventListener('storage', function (event) {", 1
-    )[1].split("});", 1)[0]
+        "function _handleIncomingSharedSettingsEvent(event: SettingsEvent) {", 1
+    )[1].split(
+        "\n    window.addEventListener('storage', _handleIncomingSharedSettingsEvent);", 1
+    )[0]
     assert "!asrOutranksLocalChoice" in listener_block.split("asrValueIsStale", 1)[1]

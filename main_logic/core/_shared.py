@@ -30,11 +30,18 @@ from typing import Any
 from uuid import uuid4
 
 from config.agent_settings import AGENT_CALLBACK_TEXT_MAX_TOKENS
+from main_logic import input_frames
 from utils.language_utils import normalize_language_code, get_global_language_full
 from utils.logger_config import get_module_logger
 
 
-# Sentinel for `send_lanlan_response(request_id=...)` so we can tell apart
+# Preserve the existing core imports without loading the chat host from terminal control.
+_TEXT_SESSION_INPUT_TYPES = input_frames.TEXT_SESSION_INPUT_TYPES
+_IMAGE_INPUT_TYPES = input_frames.IMAGE_INPUT_TYPES
+_LIVE_VISION_STREAM_INPUT_TYPES = input_frames.LIVE_VISION_STREAM_INPUT_TYPES
+_is_live_share_frame = input_frames.is_live_share_frame
+
+# Sentinel for `send_character_response(request_id=...)` so we can tell apart
 # "caller didn't pass it (use shared field as fallback)" from "caller
 # explicitly passed None to mean 'no request id'". A normal default of
 # None collapses both into the same code path and would let recovery /
@@ -44,29 +51,31 @@ _HANDSHAKE_OVERRIDE_UNSET: Any = object()
 _MAGIC_COMMAND_IMAGE_DROP_REQUEST_MAX = 64
 _VOICE_PROACTIVE_ACK_GRACE_S = 0.05
 _PASSIVE_MEDIA_SESSION_UPDATE_ACK_TIMEOUT_S = 5.0
-# Hot-swap preparation waits this long for /new_dialog, which may be held up by the /renew
-# summary it is meant to include. The old session keeps serving meanwhile, and a timeout only
-# discards the pending session until the next turn retries.
+# Hot-swap preparation waits this long for /new_dialog, which waits for the background summary
+# worker to finish the settlement it is meant to include. The old session keeps serving meanwhile,
+# and a timeout only discards the pending session until the next turn retries.
 _HOT_SWAP_NEW_DIALOG_TIMEOUT_S = 60.0
-# Before a foreground /new_dialog: how long to wait for POST /preempt_summary, and then for the
-# connector to send the memory writes queued so far (both best effort, see _flush_memory_writes).
-_PREEMPT_SUMMARY_TIMEOUT_S = 1.0
+# Before a foreground /new_dialog: how long to wait for the connector to send the memory writes
+# queued so far (best effort, see _wait_queued_memory_writes).
 _MEMORY_FLUSH_WAIT_S = 1.5
-_TEXT_SESSION_INPUT_TYPES = frozenset({"text", "avatar_drop_image", "user_image"})
-_IMAGE_INPUT_TYPES = frozenset({"screen", "camera", "avatar_drop_image", "user_image"})
-_LIVE_VISION_STREAM_INPUT_TYPES = frozenset({"screen", "camera"})
+_MAX_CLIENT_STICKER_ITEMS = 16
+_MAX_QUEUED_STICKER_ITEMS = 24
+_INTERNAL_STICKER_BATCH_TOKEN = object()
+# Only the local dispatcher may set input order and the socket for notices.
+_RESERVED_TEXT_ORDER = object()
+_TEXT_SOURCE_SOCKET = object()
+_MAX_UNCAPTIONED_REQUESTS = 64
 # How long after the last accepted live frame a user line still counts as said
 # while sharing (memory marks such a line; see StreamingMixin._live_vision_recent).
 # Frames arrive every second or two during a share, so this only bridges a
 # pause in the stream.
 _LIVE_VISION_RECENT_SECONDS = 30.0
-# Field the frontend sets on continuous screen/camera frames (manual screen
-# share and the voice-time vision heartbeat). Frames without it are one-shot
-# attachments the user chose to send (screenshot button, pasted image).
-_LIVE_SHARE_FRAME_FIELD = "live_share"
 _CONTEXT_APPEND_DEDUP_TTL_SECONDS = 120.0
 _CONTEXT_APPEND_DEDUP_MAX_ENTRIES = 256
 _CONTEXT_APPEND_READY_FLUSH_MAX_PASSES = 8
+# All deferred context shares this slice of the first PCM frame's wake budget.
+_WAKE_CONTEXT_SECONDS = 0.5
+_WAKE_GAME_SOURCES = frozenset({"game.realtime_context", "game.postgame"})
 _CONTEXT_APPEND_DEFAULT_MAX_TOKENS = 1000
 _CONTEXT_APPEND_SOURCE_MAX_TOKENS = {
     "game.icebreaker": 500,
@@ -105,21 +114,6 @@ _VOICE_ECHO_MIN_NORMALIZED_CHARS = 6
 _VOICE_ECHO_MIN_WINDOW_CHARS = 10
 _VOICE_ECHO_SIMILARITY_THRESHOLD = 0.88
 _VOICE_ECHO_NORMALIZE_RE = re.compile(r"[\W_]+", re.UNICODE)
-
-
-def _is_live_share_frame(message: Any) -> bool:
-    """Whether ``message`` is a continuous share frame rather than a user attachment.
-
-    Only an explicit ``live_share: true`` counts. Untagged screen/camera
-    frames keep the attachment contract: the bundled web/Electron frontend
-    always tags its live frames, and guessing from a missing ``request_id``
-    could silently drop a photo another client attached on purpose.
-    """
-    return (
-        isinstance(message, dict)
-        and message.get("input_type") in _LIVE_VISION_STREAM_INPUT_TYPES
-        and message.get(_LIVE_SHARE_FRAME_FIELD) is True
-    )
 
 
 def _normalize_voice_echo_text(text: str) -> str:
@@ -217,7 +211,7 @@ _proactive_turn_end_kind: contextvars.ContextVar[str | None] = contextvars.Conte
 # current proactive task.  ``prompt_ephemeral`` accumulates model output before
 # awaiting its delta callback, so its final committed text can contain a suffix
 # that was dropped after user preemption.  The per-task list lets the greeting
-# flow persist only chunks that ``send_lanlan_response`` actually published.
+# flow persist only chunks that ``send_character_response`` actually published.
 _proactive_published_text_chunks: contextvars.ContextVar[list[str] | None] = (
     contextvars.ContextVar('_proactive_published_text_chunks', default=None)
 )
@@ -293,6 +287,7 @@ def get_locale_text(language: str | None, dotted_key: str, fallback: str) -> str
 # without an expected_session guard and would otherwise tear down the winner's
 # session/websocket while also inflating session_start_failure_count.
 _START_LLM_CONCURRENT_ABORTED = object()
+_START_LLM_INCOMPATIBLE_ASR = object()
 
 # Retain strong references: event loops hold tasks weakly, so detached reapers waiting for old listeners
 # to exit before closing old sessions after cancellation-timeout fail-close could be garbage-collected

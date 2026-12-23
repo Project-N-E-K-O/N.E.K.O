@@ -23,7 +23,7 @@
       class="output-empty"
       data-testid="run-output-empty"
     >
-      <el-icon aria-hidden="true"><Document /></el-icon>
+      <el-icon aria-hidden="true"><FileIcon /></el-icon>
       <span>{{ t('runs.noExport') }}</span>
     </p>
     <div
@@ -33,7 +33,7 @@
     >
       <details v-for="item in items" :key="item.export_item_id" class="output-item" open>
         <summary class="output-item__header">
-          <el-icon class="output-item__icon" aria-hidden="true"><Document /></el-icon>
+          <el-icon class="output-item__icon" aria-hidden="true"><FileIcon /></el-icon>
           <span class="output-item__label">
             <span>{{ item.label || item.description || typeLabel(item) }}</span>
             <span v-if="item.label || item.description" class="output-item__type">{{
@@ -43,7 +43,7 @@
           <time :title="formatRunTimestamp(item.created_at)">{{
             formatRunTimestamp(item.created_at, true)
           }}</time>
-          <el-icon class="output-chevron" aria-hidden="true"><ArrowRight /></el-icon>
+          <el-icon class="output-chevron" aria-hidden="true"><ChevDownIcon /></el-icon>
         </summary>
         <RunOutputReader
           :model="readerFor(item.export_item_id)"
@@ -73,7 +73,8 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, shallowReactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowRight, Document } from '@element-plus/icons-vue'
+import { iconChevDown, iconFile } from 'virtual:neko-icons'
+import { nekoElIcon } from '@/components/common/nekoElIcon'
 import type { ExportItem } from '@/api/runs'
 import type { RunResourceState } from '@/composables/useRunWorkbench'
 import { formatRunTimestamp } from '@/utils/runDisplay'
@@ -82,6 +83,8 @@ import {
   createRunOutputReader,
   type RunOutputReader as ReadingSession,
 } from '@/composables/useRunOutputReader'
+const ChevDownIcon = nekoElIcon(iconChevDown)
+const FileIcon = nekoElIcon(iconFile)
 
 const props = defineProps<{ items: ExportItem[]; resource: RunResourceState }>()
 defineEmits<{ retry: [] }>()
@@ -192,6 +195,8 @@ const expanded = computed({
 .output-feedback__text {
   color: var(--nk-warn);
   font-weight: 500;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .output-items {
@@ -251,13 +256,15 @@ const expanded = computed({
   border-radius: var(--run-radius);
 }
 
+/* chev-down: points right while folded, down when open */
 .output-chevron {
   color: var(--nk-ink-3);
+  transform: rotate(-90deg);
   transition: transform var(--nk-t-fast) var(--nk-ease);
 }
 
 .output-item[open] .output-chevron {
-  transform: rotate(90deg);
+  transform: none;
 }
 
 .output-item__type {

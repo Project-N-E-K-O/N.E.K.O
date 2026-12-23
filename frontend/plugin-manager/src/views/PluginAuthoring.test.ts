@@ -50,6 +50,7 @@ const api = vi.hoisted(() => ({
   buildPluginCli: vi.fn(),
   downloadPluginPackage: vi.fn(),
   fetchMarketPluginVersions: vi.fn(),
+  getRuntimeAdvisories: vi.fn(),
   push: vi.fn(),
   route: { query: {} as Record<string, string> },
 }))
@@ -86,6 +87,10 @@ vi.mock('@/api/projectPythonPackages', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/projectPythonPackages')>()),
   getProjectPythonPackages: api.getProjectPythonPackages,
   saveProjectPythonRequirements: api.saveProjectPythonRequirements,
+}))
+vi.mock('@/api/runtimeScheduler', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/runtimeScheduler')>()),
+  getRuntimeAdvisories: api.getRuntimeAdvisories,
 }))
 vi.mock('vue-router', () => ({
   onBeforeRouteLeave: vi.fn(),
@@ -420,6 +425,17 @@ beforeEach(() => {
   api.fetchMarketPluginVersions.mockResolvedValue(null)
   // A machine with every publishing tool, unless a test says otherwise.
   api.getPluginToolchain.mockResolvedValue(readyToolchain())
+  api.getRuntimeAdvisories.mockResolvedValue({
+    advisories: [],
+    summary: {
+      total: 0,
+      active: 0,
+      dismissed: 0,
+      user_active: 0,
+      developer_active: 0,
+      estimated_savings_mb: 0,
+    },
+  })
   market.authenticated = false
   market.listMarketSubmissions.mockResolvedValue({ items: [] })
   market.listMarketZones.mockResolvedValue([{ id: 'game', name: 'Game' }])

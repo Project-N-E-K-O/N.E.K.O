@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -273,6 +273,86 @@ def test_context_spans_per_turn_uuids_within_same_sitting_and_stops_at_gap(archi
     assert ctx_ids == list(range(301, 321))
     assert 300 not in ctx_ids
     assert row_id not in ctx_ids
+
+
+def test_context_groups_mixed_timezone_offset_and_local_naive_rows(archive):
+    """Offset-aware imported rows and local naive rows compare as UTC instants."""
+    local_anchor = datetime(2026, 11, 15, 20, 0, 0)
+    local_aware = local_anchor.astimezone()
+    local_offset = local_aware.utcoffset() or timedelta(0)
+    # Shift by 6 hours from the host's local timezone so naive wall-clock comparison
+    # would falsely exceed the 30-minute sitting gap on both UTC and non-UTC runners.
+    foreign_tz = timezone(local_offset - timedelta(hours=6))
+    five_min_before_foreign = (
+        (local_aware - timedelta(minutes=5)).astimezone(foreign_tz).isoformat()
+    )
+    two_hours_before_foreign = (
+        (local_aware - timedelta(hours=2)).astimezone(foreign_tz).isoformat()
+    )
+
+    with closing(sqlite3.connect(archive / "Alice" / "time_indexed.db")) as db, db:
+        db.executemany(
+            "INSERT INTO time_indexed_original VALUES(?,?,?,?)",
+            [
+                (
+                    500,
+                    "tz-s0",
+                    json.dumps({"type": "human", "data": {"content": "two hours earlier", "metadata": {}}}),
+                    two_hours_before_foreign,
+                ),
+                (
+                    501,
+                    "tz-s1",
+                    json.dumps({"type": "human", "data": {"content": "five minutes earlier imported", "metadata": {}}}),
+                    five_min_before_foreign,
+                ),
+                (
+                    502,
+                    "tz-s2",
+                    json.dumps({"type": "ai", "data": {"content": "local naive reply", "metadata": {}}}),
+                    local_anchor.strftime("%Y-%m-%d %H:%M:%S"),
+                ),
+            ],
+        )
+
+    ctx = browse(archive, "Alice", anchor=502)
+    assert [m["id"] for m in ctx["messages"]] == [501, 502]
+
+
+def test_context_preserves_offset_aware_instants_across_dst_fallback(archive):
+    """Offset-aware rows keep absolute UTC instants so DST fall-back gaps stay exact."""
+    from services.chat_history.store import _parse_timestamp
+
+    # 2026-11-01 America/New_York fall-back transition:
+    # - 01:50-04:00 -> 01:10-05:00 is 20 minutes apart (same sitting), not 40.
+    # - 01:10-04:00 -> 01:20-05:00 is 70 minutes apart (new sitting), not 10.
+    t_0110_edt = "2026-11-01T01:10:00-04:00"
+    t_0150_edt = "2026-11-01T01:50:00-04:00"
+    t_0110_est = "2026-11-01T01:10:00-05:00"
+    t_0120_est = "2026-11-01T01:20:00-05:00"
+
+    assert _parse_timestamp(t_0150_edt) == datetime(2026, 11, 1, 5, 50, tzinfo=timezone.utc)
+    assert _parse_timestamp(t_0110_est) == datetime(2026, 11, 1, 6, 10, tzinfo=timezone.utc)
+    assert _parse_timestamp("0001-01-01T00:00:00+14:00") is None
+
+    with closing(sqlite3.connect(archive / "Alice" / "time_indexed.db")) as db, db:
+        db.executemany(
+            "INSERT INTO time_indexed_original VALUES(?,?,?,?)",
+            [
+                # Pair 1: 20 minutes apart across fall-back -> must group together.
+                (600, "dst-a", json.dumps({"type": "human", "data": {"content": "before fallback", "metadata": {}}}), t_0150_edt),
+                (601, "dst-b", json.dumps({"type": "ai", "data": {"content": "after fallback", "metadata": {}}}), t_0110_est),
+                # Pair 2: 70 minutes apart across fall-back -> must split.
+                (610, "dst-c", json.dumps({"type": "human", "data": {"content": "earlier edt", "metadata": {}}}), t_0110_edt),
+                (611, "dst-d", json.dumps({"type": "ai", "data": {"content": "later est", "metadata": {}}}), t_0120_est),
+            ],
+        )
+
+    ctx_same = browse(archive, "Alice", anchor=601)
+    assert [m["id"] for m in ctx_same["messages"]] == [600, 601]
+
+    ctx_split = browse(archive, "Alice", anchor=611)
+    assert [m["id"] for m in ctx_split["messages"]] == [611]
 
 
 def test_empty_database_without_table_reports_unavailable_gracefully(archive):

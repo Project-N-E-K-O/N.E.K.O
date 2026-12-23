@@ -360,6 +360,186 @@ function offerPlayYarn(r) {
   });
 }
 
+// Reproduce the opening of the fixed-clock five-need reference. A provider
+// accepting a request is insufficient: check actual starts in both modes.
+for (const [layout, options, activity] of [
+  ['ordinary near chat', { playground: false, nearChat: true }, 'cat1_play_yarn'],
+  ['ordinary expanded chat', { playground: false }, 'cat1_small_move'],
+  ['Playground with yarn', {}, 'cat1_play_yarn'],
+  ['Playground catOnly', { catOnly: true }, 'cat1_small_move'],
+]) {
+  function positionChat(r) {
+    if (!options.nearChat) return;
+    Object.assign(r.expandedChat.style, { left: '550px', top: '400px' });
+    Object.assign(r.container.style, { left: '450px', top: '400px' });
+    r.expandedChat.classList.add('is-minimized');
+    Object.assign(r.journey, {
+      substate: vm.runInContext('_NEKO_IDLE_RETURN_SUBACTION_CAT1_CHAT_FOLLOW.idleSubstate', r.context),
+      targetKind: vm.runInContext('_NEKO_IDLE_CAT1_TARGET_KIND_MINIMIZED_SIDE', r.context),
+      actionSettled: true,
+    });
+  }
+
+  function assertOpening(starts, expected) {
+    expected.forEach(([id, minute], index) => {
+      assert.equal(starts[index]?.[0], id, JSON.stringify(starts));
+      assert.ok(Math.abs(starts[index][1] - minute) <= 1.001, JSON.stringify(starts));
+    });
+  }
+
+  async function collectStarts(steps, input = 'quiet') {
+    const r = setup(options);
+    const origin = r.now();
+    r.window.__NEKO_CAT_MIND_DEBUG__ = true;
+    const starts = [];
+    let requests = 0;
+    r.window.addEventListener('neko:cat-mind:action-request', () => requests++);
+    r.window.addEventListener('neko:cat-mind:state-change', event => {
+      if (event.detail.reason !== 'action-started') return;
+      const { actionId, startedAt } = r.window.nekoCatMind.getState().activeAction;
+      starts.push([actionId, (startedAt - origin) / 60000]);
+    });
+    positionChat(r);
+    r.random(.5);
+    r.context._syncNekoIdleCat1AmbientSoundForTier('cat1');
+    attachRealMind(r);
+    await r.advance(0);
+    for (let step = 1; step <= steps; step++) {
+      positionChat(r);
+      const target = origin + step * 30000;
+      await r.advance(target - r.now() - 1);
+      const observe = (type, detail = {}) => r.window.nekoCatMind.observe({
+        type, timestamp: r.now(), tier: 'cat1', source: 'app-play-regression', detail,
+      });
+      if (input === 'drag' && step % 4 === 0) {
+        observe('drag_start');
+        observe('drag_end', {
+          activityId: 'drag-' + step, pathDistancePx: 110, displacementPx: 85, durationMs: 850,
+        });
+      } else if (input === 'daily') {
+        if (step % 4 === 0) observe('cat_hover_reaction');
+        if (step === 12) {
+          observe('chat_minimized_moved_far');
+          observe('drag_start');
+          observe('drag_end', {
+            activityId: 'daily-drag', pathDistancePx: 110, displacementPx: 85, durationMs: 850,
+          });
+        }
+      } else if (input === 'text' && step % 2 === 0) {
+        observe('cat_local_text_received', { requestId: 'text-' + step });
+      }
+      await r.advance(1);
+      if (requests === r.results().length && !r.frames.size) continue;
+      await r.enter();
+      if (input === 'daily' && starts.at(-1)?.[0] === 'cat1_social_ping') {
+        await r.advance(600);
+        observe('thought_bubble_pop');
+      }
+      if (r.frames.size) await r.runFrames(3500);
+      await r.advance(Math.max(0, target + 7180 - r.now()));
+      for (const audio of r.audios) if (!audio.ended && !audio.paused) audio.end();
+      await r.advance(11000);
+    }
+
+    return starts;
+  }
+
+  test(`${layout} continuous chat keeps a reply, a move, then a game when possible`, async () => {
+    const starts = await collectStarts(12, 'text');
+    // Real renderer receives text just before a clock tick. f86eea398:
+    // reply at minute 2, walk at 3, play at 5 if a ball is reachable.
+    const expected = [['cat1_social_ping', 2], ['cat1_small_move', 3]];
+    expected.push([activity === 'cat1_play_yarn' ? activity : 'cat1_social_ping', 5]);
+    assertOpening(starts, expected);
+  });
+
+  if (activity === 'cat1_play_yarn') {
+    test(`${layout} repeated dragging keeps the first move ahead of the snack`, async () => {
+      const starts = await collectStarts(20, 'drag');
+      const expected = [
+        ['cat1_play_yarn', 2], ['cat1_social_ping', 4], ['cat1_small_move', 6],
+        ['cat1_eat_snack', 7.5], ['cat1_play_yarn', 8],
+      ];
+      assertOpening(starts, expected);
+    });
+
+    test(`${layout} daily interaction keeps the move and ball game ahead of the snack`, async () => {
+      const starts = await collectStarts(22, 'daily');
+      // f86eea398, ordinary and gravity, with a ball in reach.
+      const expected = [['cat1_social_ping', 3.5], ['cat1_small_move', 6], ['cat1_play_yarn', 9.5]];
+      assertOpening(starts, expected);
+    });
+  }
+
+  test(`${layout} quiet opening and long-term activity follow the five-need baseline`, async () => {
+    const starts = await collectStarts(360);
+    // f86eea398, with the old 13-minute appearance excluded from both sides.
+    const expected = [
+      ['cat1_social_ping', 3.5], ['cat1_small_move', 7], ['cat1_eat_snack', 10.5],
+      [activity, 12], ['cat1_social_ping', 15.5], ['cat1_small_move', 19],
+    ];
+    const opening = starts.filter(([, minute]) => minute <= 20);
+    assert.equal(opening.length, expected.length, JSON.stringify(opening));
+    expected.forEach(([action, minute], i) => {
+      assert.equal(opening[i][0], action, JSON.stringify(opening));
+      assert.ok(Math.abs(opening[i][1] - minute) <= 1, JSON.stringify(opening));
+    });
+
+    // Check each hour separately. A normal first hour can hide later starvation
+    // of movement, with extra snacks and pings maintaining the total count.
+    const plays = starts.filter(([id]) => id === 'cat1_play_yarn');
+    if (activity === 'cat1_play_yarn') {
+      assert.ok(plays.some(([, minute]) => minute > 60), JSON.stringify(plays));
+    } else {
+      assert.equal(plays.length, 0);
+    }
+    for (let hour = 0; hour < 3; hour++) {
+      const actions = starts.filter(([, t]) => t > hour * 60 && t <= (hour + 1) * 60).map(([id]) => id);
+      assert.ok(actions.length >= 12 && actions.length <= 20, JSON.stringify(actions));
+      assert.ok(actions.includes('cat1_small_move'), JSON.stringify(actions));
+      assert.ok(actions.includes('cat1_eat_snack'), JSON.stringify(actions));
+      assert.ok(actions.includes('cat1_social_ping'), JSON.stringify(actions));
+    }
+  });
+
+  for (const input of ['minute chat', 'hover and drag']) {
+    test(`${layout} first action after ${input}`, async () => {
+      const r = setup(options);
+      positionChat(r);
+      r.random(.5);
+      r.context._syncNekoIdleCat1AmbientSoundForTier('cat1');
+      attachRealMind(r);
+      await r.advance(0);
+      const mind = r.window.nekoCatMind;
+      const observe = (type, detail = {}) => mind.observe({
+        type, detail, tier: 'cat1', source: 'app-play-regression', timestamp: r.now(),
+      });
+      const origin = r.now();
+      const chat = input === 'minute chat';
+      const steps = chat ? 4 : 2;
+      for (let step = 1; step <= steps; step++) {
+        await r.advance(29999);
+        if (!chat) observe('cat_hover_reaction');
+        if (step % 2 === 0) {
+          if (chat) observe('cat_local_text_received', { requestId: 'text-' + step });
+          else {
+            observe('drag_start');
+            observe('drag_end', {
+              activityId: 'drag-' + step, pathDistancePx: 110, displacementPx: 85, durationMs: 850,
+            });
+          }
+        }
+        await r.advance(1);
+        if (step < steps) assert.deepEqual(Object.keys(mind.getState().actionCooldowns), []);
+      }
+      await r.enter();
+      const action = mind.getState().activeAction;
+      assert.equal(action?.actionId, chat ? 'cat1_social_ping' : activity);
+      assert.ok(Math.abs(action.startedAt - origin - steps * 30000) <= 1000);
+    });
+  }
+}
+
 for (const terminal of ['done', 'cancel-before-load', 'cancel-after-start']) {
   test(`real selector and Cat Mind play protocol: ${terminal}`, async () => {
     const r = appPlayRuntime(), mind = r.window.nekoCatMind;
@@ -403,7 +583,7 @@ for (const terminal of ['done', 'cancel-before-load', 'cancel-after-start']) {
     }
 
     // This deliberately adds a second raw event; the real consumer must reject
-    // its already settled run rather than apply the same five-dimensional dose.
+    // its already settled run rather than apply the same completion feedback.
     const settledFields = mind.getState().fields;
     r.window.dispatchEvent({ type: 'neko:cat-mind:action-result', detail: results(r)[0] });
     assert.deepEqual(mind.getState().fields, settledFields);
@@ -494,3 +674,120 @@ for (const [label, change] of [
     assert.deepEqual({x: yarn.x, y: yarn.y, writes: r.writes.length, frames: r.frames.size, draws: r.randomCalls()}, before);
   });
 }
+
+test('real interrupted play charges only the displayed fraction, excluding loading', async () => {
+  const r = appPlayRuntime(), mind = r.window.nekoCatMind;
+  offerPlayYarn(r);
+  await r.advance(0);
+  await r.advance(75);
+  r.load();
+  await r.flush();
+  const before = mind.getState().fields;
+  await r.advance(duration(r) * .75);
+  r.context._cancelNekoIdleCat1PlayAction(r.button, { reason: 'test-cancel', animate: false });
+  const after = mind.getState().fields;
+  assert.ok(Math.abs(after.satiety - (before.satiety - 4.470675)) < 1e-9);
+  assert.ok(Math.abs(after.energy - (before.energy - 6.525525)) < 1e-9);
+  assert.equal(after.interaction_need, before.interaction_need);
+  r.window.dispatchEvent({ type: 'neko:cat-mind:action-result', detail: results(r)[0] });
+  assert.deepEqual(mind.getState().fields, after);
+});
+
+for (const moved of [false, true]) {
+  test(`PG yarn press cancels play but emotional interruption requires displacement (moved ${moved})`, async () => {
+    const r = appPlayRuntime(), mind = r.window.nekoCatMind, yarn = r.state.bodies.get('yarn');
+    offerPlayYarn(r);
+    await r.advance(0);
+    r.load(); await r.flush();
+    const before = mind.getState();
+    const event = { pointerId: 52, clientX: yarn.x + 24, clientY: yarn.y + 24,
+      button: 0, isPrimary: true, preventDefault() {}, stopPropagation() {} };
+    assert.equal(r.context._handleNekoIdleCat1PlaygroundPointerDownForBody(r.button, yarn, event), true);
+    assert.equal(playState(r).active, false);
+    if (moved) r.context._handleNekoIdleCat1PlaygroundPointerMove(r.button,
+      { ...event, type: 'pointermove', clientY: event.clientY - 60 });
+    r.context._handleNekoIdleCat1PlaygroundPointerUp(r.button, { ...event, type: 'pointerup' });
+    const after = mind.getState();
+    assert.deepEqual(after.fields, before.fields);
+    assert.equal(after.emotions.angry, moved ? 16 : 0);
+    assert.equal(after.emotions.sad, 0);
+  });
+}
+
+test('a cancelled gravity yarn gesture neither punishes interruption nor offers the ball', async () => {
+  const r = appPlayRuntime(), mind = r.window.nekoCatMind, yarn = r.state.bodies.get('yarn');
+  offerPlayYarn(r);
+  await r.advance(0);
+  r.load(); await r.flush();
+  const before = mind.getState().emotions;
+  const e = { pointerId: 52, clientX: yarn.x + 24, clientY: yarn.y + 24,
+    button: 0, isPrimary: true, preventDefault() {}, stopPropagation() {} };
+  assert.ok(r.context._handleNekoIdleCat1PlaygroundPointerDownForBody(r.button, yarn, e));
+  r.context._handleNekoIdleCat1PlaygroundPointerMove(r.button, { ...e, type: 'pointermove', clientY: e.clientY - 60 });
+  assert.ok(r.state.yarnGesture.interrupted);
+  r.context._handleNekoIdleCat1PlaygroundPointerUp(r.button, { ...e, type: 'pointercancel' });
+  assert.deepEqual(mind.getState().emotions, before);
+  assert.equal(r.state.pendingOffer, null);
+});
+
+test('gravity exit releases both held and pending yarn references, including the last impulse', () => {
+  for (const released of [false, true]) {
+    const r = appPlayRuntime(), yarn = r.state.bodies.get('yarn');
+    const e = { pointerId: 51, clientX: yarn.x + 20, clientY: yarn.y + 20,
+      button: 0, isPrimary: true, preventDefault() {}, stopPropagation() {} };
+    r.context._handleNekoIdleCat1PlaygroundPointerDownForBody(r.button, yarn, e);
+    r.context._handleNekoIdleCat1PlaygroundPointerMove(r.button, { ...e, type: 'pointermove', clientX: e.clientX + 80 });
+    if (released) r.context._handleNekoIdleCat1PlaygroundPointerUp(r.button, { ...e, type: 'pointerup' });
+    assert.equal((released ? r.state.pendingOffer : r.state.yarnGesture).body, yarn);
+    r.context._releaseNekoIdleCat1PlaygroundDropLifecycle(r.button, 'setting-off');
+    for (const key of ['yarnGesture', 'pendingOffer', 'userImpulse']) assert.equal(r.state[key], null, key);
+    r.context._acquireNekoIdleCat1PlaygroundDropLifecycle(r.button, { catOnly: true });
+    assert.equal(r.state.yarnGesture, null);
+    assert.equal(r.window.nekoCatMind.getState().emotions.happy, 10);
+  }
+});
+
+test('a real PG offer rewards only the same ball after it settles at a valid target', () => {
+  for (const outcome of ['near', 'far', 'replaced', 'cancelled', 'removed', 'tier', 'exit', 'return', 'reset']) {
+    const r = appPlayRuntime(), mind = r.window.nekoCatMind, yarn = r.state.bodies.get('yarn');
+    const point = {pointerId: 55, clientX: yarn.x + 20, clientY: yarn.y + 20,
+      button: 0, isPrimary: true, preventDefault() {}, stopPropagation() {}};
+    const from = {...point, clientX: point.clientX + 120};
+    r.context._setNekoIdleCat1PlaygroundBodyPosition(yarn, 520, yarn.floorY);
+    assert.equal(r.context._handleNekoIdleCat1PlaygroundPointerDownForBody(r.button, yarn, from), true);
+    r.context._handleNekoIdleCat1PlaygroundPointerMove(r.button, {...point, type: 'pointermove'});
+    r.context._handleNekoIdleCat1PlaygroundPointerUp(r.button,
+      {...point, type: outcome === 'cancelled' ? 'pointercancel' : 'pointerup'});
+    assert.equal(mind.getState().emotions.happy, 10);
+    if (outcome === 'replaced') yarn.yarnGeneration = (yarn.yarnGeneration || 0) + 1;
+    if (outcome === 'removed') {
+      r.context._removeNekoIdleCat1PlaygroundYarnBody(r.button);
+      assert.equal(r.state.pendingOffer, null);
+      assert.equal(r.state.userImpulse, null);
+      continue;
+    }
+    if (['tier', 'exit', 'return', 'reset'].includes(outcome)) {
+      assert.equal(r.state.pendingOffer.body, yarn);
+      const motion = () => [yarn.x, yarn.y, yarn.vx, yarn.vy];
+      const before = motion();
+      if (outcome === 'tier') {
+        mind.observe({ type: 'tier_changed', tier: 'cat2' });
+        mind.observe({ type: 'tier_changed', tier: 'cat1' });
+      } else {
+        if (outcome === 'reset') mind.reset('test');
+        else r.window.dispatchEvent({ type: 'neko:cat-local-active-change',
+          detail: { active: false, returnCommitted: outcome === 'return', returnSource: 'live2d-return-click' } });
+        r.window.dispatchEvent({ type: 'neko:cat-local-active-change',
+          detail: { active: true, tier: 'cat1', timestamp: r.now() } });
+      }
+      assert.deepEqual(motion(), before);
+      assert.equal(r.state.pendingOffer, null, outcome);
+    }
+    Object.assign(yarn, {vx: 0, vy: 0, grounded: true, angularVelocity: 0});
+    r.context._setNekoIdleCat1PlaygroundBodyPosition(yarn, outcome === 'far' ? 700 : 400, yarn.floorY);
+    r.state.lastTickAt = 100;
+    for (const t of [110, 120]) r.context._stepNekoIdleCat1PlaygroundPhysics(r.button, t);
+    assert.equal(mind.getState().emotions.happy, outcome === 'near' ? 14 : 10, outcome);
+    assert.equal(mind.getState().fields.energy, outcome === 'tier' ? 57.65 : 79.33333);
+  }
+});

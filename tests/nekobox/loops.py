@@ -33,7 +33,7 @@ class LoopSpec:
 BACKGROUND_LOOPS: tuple[LoopSpec, ...] = (
     LoopSpec("idle_maintenance", "evidence_loops.py:_periodic_idle_maintenance_loop", (r"\[IdleMaint\]",),
              "needs 10 s without requests; runs history compression, fact dedup, review, pinned-fact check"),
-    LoopSpec("history_compression", "", (r"历史记录过长", r"历史记录压缩完成"), "part of idle maintenance; more than 20 messages"),
+    LoopSpec("history_compression", "", (r"历史记录过长", r"已提交历史记录后台压缩"), "part of idle maintenance; more than 20 messages"),
     LoopSpec("review", "", (r"\[Review/spawn\]", r"记忆整理任务完成"), "part of idle maintenance"),
     LoopSpec("legacy_dedup", "", (r"\[LegacyDedup\]",), "one-off per character"),
     LoopSpec("signal_extraction", "signal_extraction.py:_periodic_signal_extraction_loop",

@@ -7,7 +7,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Protocol
 
-import httpx
+import httpx2 as httpx
 
 from ._advice_policy import DEFAULT_ADVICE_POLICY
 from ._coordinates import wgs84_to_gcj02

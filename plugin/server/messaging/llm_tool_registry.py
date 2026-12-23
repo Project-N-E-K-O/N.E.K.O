@@ -33,15 +33,18 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import stat
+import tomllib
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Dict, List, NoReturn, Optional, Tuple, TYPE_CHECKING
+from pathlib import Path
+from typing import Any, AsyncIterator, Dict, List, NoReturn, Optional, Sequence, Tuple, TYPE_CHECKING
 from uuid import uuid4
 
 import psutil
 
 if TYPE_CHECKING:
-    import httpx
+    import httpx2 as httpx
 
 from config import MAIN_SERVER_PORT, USER_PLUGIN_SERVER_PORT
 from plugin.logging_config import get_logger
@@ -55,7 +58,7 @@ logger = get_logger("server.messaging.llm_tool_registry")
 # Process-global state
 # ---------------------------------------------------------------------------
 
-# plugin_id -> {tool_name -> {"timeout_seconds": float}}.
+# plugin_id -> tool_name -> name-wide registration or role-scoped registrations.
 # Used to wipe everything on plugin stop without iterating main_server's
 # registry, to detect duplicate registrations, and to look up the
 # per-tool timeout in the callback route (so we don't hard-code 30s).
@@ -326,6 +329,95 @@ def _valid_tool_name(name: object) -> bool:
 
 
 _REGISTRATION_ID_MAX_LENGTH = 64
+_MAX_MANIFEST_BYTES = 1024 * 1024
+
+
+def _load_plugin_manifest(config_path: Path) -> Optional[Dict[str, Any]]:
+    """Read ``plugin.toml`` safely without taking the operation lock."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(config_path, flags)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_MANIFEST_BYTES:
+            return None
+        chunks: List[bytes] = []
+        total = 0
+        limit = _MAX_MANIFEST_BYTES + 1
+        while total < limit:
+            chunk = os.read(fd, min(65536, limit - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        data = b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    if len(data) > _MAX_MANIFEST_BYTES:
+        return None
+    try:
+        parsed = tomllib.loads(data.decode("utf-8"))
+    except (tomllib.TOMLDecodeError, UnicodeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _resolve_tool_permission_summary(
+    plugin_id: str,
+    narrowed: Optional[Sequence[str]],
+) -> tuple[Optional[List[str]], Optional[str]]:
+    """Resolve authoritative tool permissions and risk tier from ``plugin.toml``."""
+    from plugin.sdk.shared.permissions.catalog import (
+        PERMISSIONS,
+        PERMISSION_TIERS,
+        TIER_SAFE,
+        tier_rank,
+    )
+    from plugin.sdk.shared.permissions.declarations import parse_permission_declarations
+    from plugin.server.infrastructure.config_paths import (
+        _resolve_registered_plugin_config_path,
+    )
+
+    config_path = _resolve_registered_plugin_config_path(plugin_id)
+    if config_path is None:
+        return None, None
+    manifest = _load_plugin_manifest(config_path)
+    if manifest is None:
+        return None, None
+
+    declarations, issues = parse_permission_declarations(manifest)
+    if (
+        declarations.status != "declared"
+        or declarations.invalid
+        or any(issue.severity == "error" for issue in issues)
+    ):
+        return None, None
+
+    declared_ids = frozenset(declarations.items)
+    if narrowed is None:
+        effective = declared_ids
+    else:
+        narrowed_list = list(narrowed)
+        if all(isinstance(p, str) and p in PERMISSIONS and p in declared_ids for p in narrowed_list):
+            effective = frozenset(narrowed_list)
+        else:
+            logger.warning(
+                "LLM tool narrowing for plugin '{}' contains undeclared or unknown permissions; "
+                "falling back to plugin declared permissions",
+                plugin_id,
+            )
+            effective = declared_ids
+
+    ordered = sorted(effective, key=lambda pid: (tier_rank(PERMISSION_TIERS[pid]), pid))
+    risk_tier = PERMISSION_TIERS[ordered[0]] if ordered else TIER_SAFE
+    return ordered, risk_tier
 
 
 def failed_before_send(httpx: Any, exc: BaseException) -> bool:
@@ -371,6 +463,18 @@ def parse_register_request(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     role = msg.get("role")
     if role is not None and not isinstance(role, str):
         role = None
+    extra_permissions: Dict[str, Any] = {}
+    if "permissions" in msg and msg.get("permissions") is not None:
+        raw_permissions = msg.get("permissions")
+        if isinstance(raw_permissions, (list, tuple)) and all(
+            isinstance(item, str) for item in raw_permissions
+        ):
+            extra_permissions["permissions"] = list(dict.fromkeys(raw_permissions))
+        else:
+            logger.warning(
+                "LLM_TOOL_REGISTER ignored invalid permissions payload for tool '{}'",
+                name,
+            )
     return {
         "name": name,
         "description": str(msg.get("description") or ""),
@@ -379,6 +483,8 @@ def parse_register_request(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "role": role,
         **({"reply_tail": True} if msg.get("reply_tail") is True else {}),
         **({"registration_id": rid} if (rid := _registration_id(msg.get("registration_id"))) else {}),
+        **({"live_handler_id": hid} if (hid := _registration_id(msg.get("live_handler_id"))) else {}),
+        **extra_permissions,
     }
 
 
@@ -413,6 +519,102 @@ def parse_unregister_request(msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 
+def _registration(entry, role):
+    # Name-only callbacks keep using the latest active registration.
+    if not entry or "scopes" not in entry:
+        return entry
+    scopes = entry["scopes"]
+    if role is None:
+        return next((item for item in reversed(scopes.values()) if item), None)
+    return scopes.get(role, scopes.get(None))
+
+
+def _uses_registration_ids(entry):
+    return tool_host_instance_id() is not None or (
+        bool(entry) and ("live_host" in entry or "scopes" in entry)
+    )
+
+
+def _track_registration(plugin_id, name, role, record, failed_roles=()):
+    """Mirror main_server's global definition and per-role overrides."""
+    owned = _plugin_tools[plugin_id]
+    old = owned.get(name)
+    if role is None:
+        scopes = {
+            failed["role"]: _registration(old, failed["role"])
+            for failed in failed_roles
+            if isinstance(failed, dict) and failed.get("role")
+            and failed.get("registration_id") != record.get("registration_id")
+        }
+    elif _uses_registration_ids(old):
+        # The same registered tool is available to text and voice sessions.
+        # Keep per-role timeouts even if this SDK cannot confirm Live calls.
+        scopes = old.get("scopes", {None: old}) if old else {}
+        scopes.pop(role, None)
+    else:
+        # Legacy, unversioned hosts dispatch by name only.
+        owned[name] = record
+        return
+    if not scopes and role is None:
+        owned[name] = record
+    else:
+        scopes[role] = record
+        owned[name] = {"scopes": scopes}
+
+
+def _matching_registration(current, role, registration_id):
+    """Only a known definition for this role can carry a Live binding."""
+    if not current or not registration_id:
+        return None
+    if current.get("registration_id") == registration_id:
+        return current
+    previous = current.get("previous", {})
+    known = previous.get(role, previous.get(None))
+    return known if known and known.get("registration_id") == registration_id else None
+
+
+def _forget_registration(plugin_id, name, role, expected=None, *, refused=()):
+    owned = _plugin_tools.get(plugin_id)
+    if not owned or name not in owned:
+        return
+    entry = owned[name]
+    if not _uses_registration_ids(entry):
+        if refused or (expected and entry.get("registration_id") != expected):
+            return
+    else:
+        scopes = entry.get("scopes", {None: entry})
+        for decision in refused:
+            target = decision.get("role")
+            active = decision.get("registration_id")
+            if not target:
+                return  # Legacy reply: no scope to reconcile safely.
+            current = _registration(entry, target)
+            if current and current.get("registration_id") != active:
+                # A refusal identifies the survivor. Reuse its original
+                # definition if known. Older IDs carry only a timeout.
+                known = _matching_registration(current, target, active)
+                scopes[target] = known or {
+                    "registration_id": active,
+                    "timeout_seconds": current.get("unsettled_timeouts", {}).get(
+                        active, current.get("timeout_seconds"),
+                    ),
+                }
+        for scope in list(scopes) if role is None else [role]:
+            record = scopes.get(scope, scopes.get(None))
+            if record and (not expected or record.get("registration_id") == expected):
+                # Removing an override must never revive a shadowed global card.
+                if scope is not None and scopes.get(None):
+                    scopes[scope] = None
+                else:
+                    scopes.pop(scope, None)
+        if any(scopes.values()):
+            owned[name] = {"scopes": scopes}
+            return
+    del owned[name]
+    if not owned:
+        del _plugin_tools[plugin_id]
+
+
 async def register_remote_tool(
     *,
     plugin_id: str,
@@ -423,10 +625,12 @@ async def register_remote_tool(
     role: Optional[str] = None,
     reply_tail: bool = False,
     registration_id: Optional[str] = None,
+    live_handler_id: Optional[str] = None,
+    permissions: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Register a plugin-owned LLM tool with ``main_server``.
 
-    Idempotent at the registry level: if the same ``(plugin_id, name)``
+    Idempotent at the registry level: if the same ``(plugin_id, name, role)``
     is registered twice, the second call still POSTs to ``main_server``
     (which uses ``replace=True`` semantics in
     ``register_tool_and_sync``) and overwrites the first.
@@ -477,6 +681,7 @@ async def register_remote_tool(
             plugin_id=plugin_id, name=name, description=description, parameters=parameters,
             timeout_seconds=timeout_seconds, role=role, reply_tail=reply_tail,
             registration_id=registration_id, generation=generation,
+            live_handler_id=live_handler_id, permissions=permissions,
         )
 
 
@@ -491,10 +696,44 @@ async def _register_remote_tool_locked(
     reply_tail: bool,
     registration_id: str,
     generation: int,
+    live_handler_id: Optional[str] = None,
+    permissions: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
+    from plugin.core.state import state
+
     callback_url = build_callback_url(plugin_id, name)
+    with state.acquire_plugin_hosts_read_lock():
+        registered_host = state.plugin_hosts.get(plugin_id)
+    # Both dedicated and shared hosts publish their communication manager
+    # before the child runs decorators/startup and before attach_host().
+    startup_channel = None
+    if registered_host is None and live_handler_id:
+        startup_channel = getattr(state.get_downlink_sender(plugin_id), "__self__", None)
     httpx = await ensure_httpx()
     host = _tool_host_instance
+    try:
+        resolved_permissions, resolved_risk_tier = await asyncio.to_thread(
+            _resolve_tool_permission_summary,
+            plugin_id,
+            permissions,
+        )
+    except Exception as exc:  # summary is observability-only; never block registration
+        logger.warning(
+            "LLM tool permission summary unavailable for plugin '{}': {}",
+            plugin_id,
+            type(exc).__name__,
+        )
+        resolved_permissions, resolved_risk_tier = None, None
+
+    def stopped() -> bool:
+        return _stop_generations.get(plugin_id, 0) != generation
+
+    if stopped():
+        raise RemoteToolError(
+            f"plugin '{plugin_id}' was stopped before '{name}' could be registered",
+            code="plugin_stopped",
+        )
+
     payload = {
         "name": name,
         "description": description,
@@ -505,6 +744,8 @@ async def _register_remote_tool_locked(
         "timeout_seconds": float(timeout_seconds),
         **({"reply_tail": True} if reply_tail else {}),
         "registration_id": registration_id,
+        **({"permissions": resolved_permissions} if resolved_permissions is not None else {}),
+        **({"risk_tier": resolved_risk_tier} if resolved_risk_tier is not None else {}),
     }
 
     client = _get_http_client()
@@ -516,9 +757,21 @@ async def _register_remote_tool_locked(
         )
         host.registration_attempted = True
 
-    def stopped() -> bool:
-        return _stop_generations.get(plugin_id, 0) != generation
+    # Capture the same binding for a lost acknowledgement. Never re-read the
+    # host during recovery: the plugin may already have restarted.
+    live_binding = {}
+    if host is not None and live_handler_id and (registered_host is not None or startup_channel is not None):
+        payload["live_confirmation"] = True
+        live_binding = {"live_host": registered_host, "live_handler_id": live_handler_id}
+        if startup_channel is not None:
+            live_binding["startup_channel"] = startup_channel
 
+    # Main can call the new definition while synchronizing its sessions,
+    # before the POST returns. Only stage a timeout for an existing name.
+    # The per-name lock serializes refreshes. This never registers a tool.
+    tracked = _plugin_tools.get(plugin_id, {}).get(name) if host is not None else None
+    if tracked:
+        tracked["pending_timeout"] = (registration_id, float(timeout_seconds))
     try:
         body = await _post_register(httpx, client, url, payload, plugin_id=plugin_id, name=name)
         async with _lock:
@@ -526,18 +779,17 @@ async def _register_remote_tool_locked(
             # the generation and drops tracking under the same lock.
             plugin_stopped = stopped()
             if not plugin_stopped:
-                _plugin_tools[plugin_id][name] = {
+                _track_registration(plugin_id, name, role, {
                     "timeout_seconds": float(timeout_seconds),
-                    # Which registration we track; an unregister aimed at an
-                    # older one must not drop it (see unregister_remote_tool).
                     "registration_id": body.get("registration_id") or registration_id,
-                }
+                    **live_binding,
+                }, body.get("failed_roles") or ())
     except asyncio.CancelledError:
         # Possibly stored on main_server, never tracked here.
         await _finish_despite_cancellation(_reconcile_unknown_register(
             plugin_id=plugin_id, name=name, role=role, registration_id=registration_id,
             timeout_seconds=timeout_seconds, stopped=stopped,
-            why="register cancelled after it was sent",
+            live_binding=live_binding, why="register cancelled after it was sent",
         ))
         raise
     except (httpx.HTTPError, RemoteToolError) as exc:
@@ -553,6 +805,24 @@ async def _register_remote_tool_locked(
                 why="register failed after plugin stop", cause=exc,
                 body=exc.body if isinstance(exc, RemoteToolError) else None,
             )
+        if host is not None and isinstance(exc, RemoteToolError) and exc.code == "rejected":
+            failures = exc.body.get("failed_roles") or ()
+            if any(isinstance(f, dict) and f.get("registration_id") == registration_id for f in failures):
+                if not tracked:
+                    # A definitive failure cannot turn a new name into a callable
+                    # tool, even if main wrote before synchronization failed.
+                    await _remove_registration(
+                        plugin_id=plugin_id, name=name, role=role, registration_id=registration_id,
+                        why="first registration rejected",
+                    )
+                else:
+                    async with _lock:
+                        if not stopped():
+                            _track_registration(plugin_id, name, role, {
+                                "timeout_seconds": float(timeout_seconds),
+                                "registration_id": registration_id,
+                                **live_binding,
+                            }, failures)
         # The plugin runs. A definite failure (nothing sent, an error status,
         # ``rejected``) is raised as it is. A lost or unreadable answer leaves
         # the outcome unknown: main_server may hold the tool while nothing
@@ -567,7 +837,7 @@ async def _register_remote_tool_locked(
             task, interrupted = await _finish_despite_cancellation(_reconcile_unknown_register(
                 plugin_id=plugin_id, name=name, role=role, registration_id=registration_id,
                 timeout_seconds=timeout_seconds, stopped=stopped,
-                why="register answer lost",
+                live_binding=live_binding, why="register answer lost",
             ))
             if interrupted:
                 raise asyncio.CancelledError() from exc
@@ -607,6 +877,9 @@ async def _register_remote_tool_locked(
                 )
             exc.add_note(note)
         raise
+    finally:
+        if tracked is not None:
+            tracked.pop("pending_timeout", None)
 
     if plugin_stopped:
         await _withdraw_after_stop(
@@ -708,13 +981,9 @@ async def _post_register(
             "main_server /api/tools/register returned a non-object body",
             code="timeout",  # answered, but unreadable: outcome unknown
         )
-    # ``main_server`` distinguishes HTTP-level failures (caught above as
-    # status >= 400) from per-role logic failures — the latter come back
-    # as 200 with ``{"ok": false, "failed_roles": [...]}`` when *no* role
-    # accepted the registration. Treat that as a hard failure: skip
-    # local tracking so a later ``has_plugin_tool`` doesn't lie, and
-    # raise so the IPC handler logs and the caller can see what
-    # happened.
+    # Report a failed registration to the caller even when an individual
+    # registry stored the definition before session synchronization failed.
+    # The caller uses the returned IDs to keep those callbacks routable.
     if body.get("ok") is False:
         affected = body.get("affected_roles") or []
         failed = body.get("failed_roles") or []
@@ -737,11 +1006,8 @@ async def _remove_registration(
     """Best-effort removal of one registration by id (caller holds the
     per-name lock). Returns whether main_server confirmed it is gone.
 
-    Residual risk, accepted: when the register being withdrawn was
-    cancelled mid-request, main_server may process that register after this
-    removal (``removed: false``) and keep it. Both travel over loopback and
-    the register was sent first, so this needs main_server to reorder two
-    requests; the plugin-stop cleanup still removes it then.
+    A versioned main_server also remembers targeted withdrawals for late
+    requests. Never turn withdrawal into a new local registration.
     """
     try:
         await _unregister_remote_tool_locked(
@@ -771,6 +1037,7 @@ async def _reconcile_unknown_register(
     registration_id: str,
     timeout_seconds: float,
     stopped: Any,
+    live_binding: Dict[str, Any],
     why: str,
 ) -> bool:
     """Align host tracking with a register whose outcome is unknown (it was
@@ -790,10 +1057,34 @@ async def _reconcile_unknown_register(
     # ``timeout_seconds``).
     async with _lock:
         if not stopped():
-            _plugin_tools[plugin_id][name] = {
+            record = {
                 "timeout_seconds": float(timeout_seconds),
                 "registration_id": registration_id,
+                **live_binding,
             }
+            old = _plugin_tools.get(plugin_id, {}).get(name)
+            if old and _uses_registration_ids(old):
+                # A role can keep its original registration through several
+                # unacknowledged refreshes. Keep only IDs and timeouts until
+                # the affected definitions are replaced or unregistered.
+                # Snapshot the effective definition before replacing it. A
+                # scoped refresh can shadow a global entry, but never a peer.
+                affected = old.get("scopes", {None: old}) if role is None else {role: _registration(old, role)}
+                timeouts = {}
+                for entry in affected.values():
+                    if entry:
+                        timeouts.update(entry.get("unsettled_timeouts", {}))
+                        if entry.get("registration_id"):
+                            timeouts[entry["registration_id"]] = entry["timeout_seconds"]
+                record["unsettled_timeouts"] = timeouts
+                if live_binding:
+                    # Live identity still reaches back at most one generation.
+                    fields = ("registration_id", "timeout_seconds", "live_handler_id", "live_host", "startup_channel")
+                    record["previous"] = {
+                        key: {k: entry[k] for k in fields if k in entry} if entry else None
+                        for key, entry in affected.items()
+                    }
+            _track_registration(plugin_id, name, role, record)
     return False
 
 
@@ -887,7 +1178,9 @@ async def _unregister_remote_tool_locked(
             ))
         raise
     try:
-        return await _apply_unregister_answer(plugin_id, name, resp, drop_tracking_only_of)
+        return await _apply_unregister_answer(
+            plugin_id, name, resp, drop_tracking_only_of, role=role, expected=expected_registration_id,
+        )
     except asyncio.CancelledError:
         # Only the wait for ``_lock`` can be interrupted here, after
         # main_server answered: reconcile the same way.
@@ -912,7 +1205,7 @@ async def _retry_cancelled_unregister(
         # tracks instead. Without one, nothing here routes to the tool, so
         # leave it to the request already sent.
         async with _lock:
-            tracked = _plugin_tools.get(plugin_id, {}).get(name)
+            tracked = _registration(_plugin_tools.get(plugin_id, {}).get(name), role)
             expected_registration_id = (tracked or {}).get("registration_id") or None
         if expected_registration_id is None:
             logger.warning(
@@ -939,6 +1232,7 @@ async def _retry_cancelled_unregister(
 
 async def _apply_unregister_answer(
     plugin_id: str, name: str, resp: Any, drop_tracking_only_of: Optional[str] = None,
+    *, role: Optional[str] = None, expected: Optional[str] = None,
 ) -> Dict[str, Any]:
     if resp.status_code >= 400:
         text = resp.text
@@ -988,23 +1282,16 @@ async def _apply_unregister_answer(
             body=body,
         )
     async with _lock:
-        owned = _plugin_tools.get(plugin_id)
-        tracked = owned.get(name) if owned is not None else None
-        other_registration = any(
-            isinstance(r, dict) and r.get("reason") == "different registration"
-            for r in (refused_roles or [])
+        entry = _plugin_tools.get(plugin_id, {}).get(name, {})
+        other_registration = [
+            r for r in (refused_roles or [])
+            if isinstance(r, dict) and r.get("reason") == "different registration"
+        ]
+        # A late response for a different ID must not remove a sibling.
+        _forget_registration(
+            plugin_id, name, role, expected if _uses_registration_ids(entry) else drop_tracking_only_of,
+            refused=other_registration,
         )
-        if (
-            tracked is not None and not other_registration
-            and (drop_tracking_only_of is None or tracked.get("registration_id") == drop_tracking_only_of)
-        ):
-            # A refusal for "different registration" means main_server still
-            # holds another registration of this plugin under the name (e.g.
-            # a timed-out register that landed late): model calls still come
-            # here, so keep tracking until that one is removed too.
-            owned.pop(name, None)
-            if not owned:
-                _plugin_tools.pop(plugin_id, None)
     return body
 
 
@@ -1031,7 +1318,9 @@ async def clear_plugin_tools(
     _stop_generations[plugin_id] += 1
     httpx = await ensure_httpx()
     async with _lock:
-        owned = list(_plugin_tools.pop(plugin_id, {}).keys())
+        owned = list(_plugin_tools.get(plugin_id, {}))
+        for name in owned:
+            _forget_registration(plugin_id, name, role)
 
     payload = {"source": _source_tag(plugin_id), "role": role}
     client = _get_http_client()
@@ -1108,11 +1397,33 @@ def get_plugin_tool_names(plugin_id: str) -> List[str]:
     return sorted(_plugin_tools.get(plugin_id, {}).keys())
 
 
+def confirmed_tool_binding(
+    plugin_id: str, name: str, role: str, registration_id: str, host: Any,
+) -> Optional[Tuple[float, str]]:
+    """Resolve handler identity and timeout from the same active registration."""
+    if not isinstance(role, str) or not role or (plugin_id, name) in _name_locks:
+        return None
+    current = _registration(_plugin_tools.get(plugin_id, {}).get(name), role)
+    entry = _matching_registration(current, role, registration_id)
+    if not entry or host is None or not entry.get("live_handler_id"):
+        return None
+    channel = entry.get("startup_channel")
+    if channel is not None and getattr(host, "comm_manager", None) is channel:
+        entry["live_host"] = host
+        del entry["startup_channel"]
+    if entry.get("live_host") is host:
+        return entry["timeout_seconds"], entry["live_handler_id"]
+    return None
+
+
 def has_plugin_tool(plugin_id: str, name: str) -> bool:
     return name in _plugin_tools.get(plugin_id, {})
 
 
-def get_plugin_tool_timeout(plugin_id: str, name: str) -> Optional[float]:
+
+def get_plugin_tool_timeout(
+    plugin_id: str, name: str, registration_id: Optional[str] = None,
+) -> Optional[float]:
     """Return the per-tool ``timeout_seconds`` recorded at registration
     time, or ``None`` if the tool isn't tracked. The callback route uses
     this to hand the right timeout to ``host.trigger`` instead of
@@ -1120,8 +1431,28 @@ def get_plugin_tool_timeout(plugin_id: str, name: str) -> Optional[float]:
     off at 30s on the plugin side while ``main_server`` was still
     waiting up to 90s for the HTTP response.
     """
-    entry = _plugin_tools.get(plugin_id, {}).get(name)
-    if entry is None:
+    tracked = _plugin_tools.get(plugin_id, {}).get(name)
+    if not tracked:
         return None
-    timeout = entry.get("timeout_seconds")
+    if not registration_id:
+        # Older senders identify the tool by name only.
+        entry = _registration(tracked, None)
+        timeout = entry.get("timeout_seconds") if entry else None
+    elif isinstance(registration_id, str):
+        # A callback can select a locally recorded timeout, never supply
+        # one. No handler identity or Live grant comes from this lookup.
+        pending = tracked.get("pending_timeout")
+        if pending and pending[0] == registration_id:
+            return pending[1]
+        timeout = None
+        for record in tracked.get("scopes", {None: tracked}).values():
+            if not record:
+                continue
+            if record.get("registration_id") == registration_id:
+                timeout = record.get("timeout_seconds")
+                break
+            if timeout is None:
+                timeout = record.get("unsettled_timeouts", {}).get(registration_id)
+    else:
+        return None
     return float(timeout) if isinstance(timeout, (int, float)) else None

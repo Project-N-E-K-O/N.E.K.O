@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 const path = require('node:path');
+const { desktopBridgePath } = require('../helpers/desktop-preload.cjs');
 
 const sourceRoot = process.env.NEKO_DESKTOP_SOURCE;
 if (!sourceRoot) throw new Error('Set NEKO_DESKTOP_SOURCE to the companion Electron shell checkout');
@@ -13,8 +14,15 @@ if (!sourceRoot) throw new Error('Set NEKO_DESKTOP_SOURCE to the companion Elect
 function harness(t) {
   function load(name) {
     const module = { exports: {} };
-    vm.runInNewContext(fs.readFileSync(path.join(sourceRoot, name), 'utf8'), {
-      module, exports: module.exports, Event, MessageEvent,
+    const file = path.resolve(sourceRoot, name);
+    vm.runInNewContext(fs.readFileSync(file, 'utf8'), {
+      module, exports: module.exports, Event, MessageEvent, URL,
+      require(specifier) {
+        // Both generations resolve the shared socket parser relative to the bridge file.
+        const target = path.resolve(path.dirname(file), specifier);
+        assert.equal(target, path.resolve(sourceRoot, 'src/preload/shared/ws-socket-path'));
+        return load(target + '.js');
+      },
       CloseEvent: class extends Event {
         constructor(type, data) { super(type); Object.assign(this, data); }
       },
@@ -24,8 +32,8 @@ function harness(t) {
   }
   const channels = load('src/ipc-channels.js');
   const lifecycle = load('src/preload/shared/lifecycle.js');
-  const petBridge = load('src/preload/bridges/pet-websocket-bridge.js');
-  const chatBridge = load('src/preload/bridges/chat-websocket-bridge.js');
+  const petBridge = load(desktopBridgePath(sourceRoot, 'pet', 'pet-websocket-bridge.js'));
+  const chatBridge = load(desktopBridgePath(sourceRoot, 'chat', 'chat-websocket-bridge.js'));
   const wire = [], mirrored = [], chats = [];
   class NativeSocket extends EventTarget {
     constructor() { super(); this.readyState = NativeSocket.CONNECTING; }
@@ -119,7 +127,7 @@ test('owner privacy declines and ordinary chat results still flow normally', t =
   h.pet.receive({ type: 'request_screen_inspection', request_id: 'privacy', operation: 'overview' });
   assert.deepEqual(h.wire, [{ action: 'screen_inspection_response', request_id: 'privacy',
     success: false, error: 'disabled' }]);
-  const response = { type: 'gemini_response', text: 'Hello' };
+  const response = { type: 'assistant_response', text: 'Hello' };
   h.pet.receive(response);
   assert.deepEqual(received, [response, response]);
 });

@@ -76,9 +76,9 @@
         <div class="change__main">
           <p class="change__name">{{ settingKeyLabel(item.setting_key, t, te) }}</p>
           <p class="change__diff" :class="{ 'change__diff--cut': isLong(item) && !whole.has(item.change_id) }" data-testid="setting-diff-preview">
-            <span class="val-old">{{ formatValuePreview(item.old_value, item.setting_key) }}</span>
-            <span class="arrow" aria-hidden="true">→</span>
-            <span class="val-new">{{ formatValuePreview(item.new_value, item.setting_key) }}</span>
+            <span class="val-old">{{ formatValuePreview(item.old_value, item) }}</span>
+            <NekoIcon :icon="iconArrowRight" class="arrow" />
+            <span class="val-new">{{ formatValuePreview(item.new_value, item) }}</span>
           </p>
           <button v-if="isLong(item)" type="button" class="older" :aria-expanded="whole.has(item.change_id)" :data-setting-whole="item.change_id" @click="showWhole(item)">
             {{ whole.has(item.change_id) ? w('changes.fewer') : w('changes.whole') }}
@@ -94,6 +94,18 @@
           </p>
         </div>
         <div class="change__end">
+          <el-button
+            v-if="item.recovery_backup_cleanup_pending"
+            size="small"
+            type="danger"
+            :title="w('changes.cleanupHint')"
+            :loading="busy === 'cleanup:' + item.change_id"
+            :disabled="busy !== ''"
+            :data-setting-cleanup="item.change_id"
+            @click="retryCleanup(item)"
+          >
+            {{ w('changes.retryCleanup') }}
+          </el-button>
           <StateDot
             v-if="item.status !== 'applied'"
             kind="off"
@@ -152,11 +164,11 @@
         <dl class="compare-list">
           <div>
             <dt>{{ t('power.settings.confirmRollback.currentRecorded') }}</dt>
-            <dd>{{ formatValuePreview(confirmTarget.new_value, confirmTarget.setting_key) }}</dd>
+            <dd>{{ formatValuePreview(confirmTarget.new_value, confirmTarget) }}</dd>
           </div>
           <div>
             <dt>{{ t('power.settings.confirmRollback.restoreTo') }}</dt>
-            <dd>{{ formatValuePreview(confirmTarget.old_value, confirmTarget.setting_key) }}</dd>
+            <dd>{{ formatValuePreview(confirmTarget.old_value, confirmTarget) }}</dd>
           </div>
         </dl>
       </template>
@@ -209,15 +221,15 @@
         <dl class="compare-list">
           <div>
             <dt>{{ t('power.settings.drift.expectedValue') }}</dt>
-            <dd data-testid="drift-expected-value">{{ formatValuePreview(driftState.expectedValue, driftState.item.setting_key) }}</dd>
+            <dd data-testid="drift-expected-value">{{ formatValuePreview(driftState.expectedValue, driftState.item) }}</dd>
           </div>
           <div>
             <dt>{{ t('power.settings.drift.currentValue') }}</dt>
-            <dd data-testid="drift-current-value">{{ formatValuePreview(driftState.currentValue, driftState.item.setting_key) }}</dd>
+            <dd data-testid="drift-current-value">{{ formatValuePreview(driftState.currentValue, driftState.item) }}</dd>
           </div>
           <div>
             <dt>{{ t('power.settings.drift.restoreValue') }}</dt>
-            <dd data-testid="drift-restore-value">{{ formatValuePreview(driftState.item.old_value, driftState.item.setting_key) }}</dd>
+            <dd data-testid="drift-restore-value">{{ formatValuePreview(driftState.item.old_value, driftState.item) }}</dd>
           </div>
         </dl>
       </template>
@@ -242,9 +254,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { iconArrowRight } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import {
   extractSettingDrift, isSelfSettingsTaskId, listConsoleQuestions, listSettingChanges, rollbackSettingChange,
-  selfSettingsErrorCode,
+  retryBackupCleanup, selfSettingsErrorCode,
 } from '@/api/selfSettings'
 import type { ConsoleQuestionRow, SettingChange } from '@/api/selfSettings'
 import SettingCard from '@/components/console/SettingCard.vue'
@@ -342,15 +356,15 @@ function formatTime(raw: string | number | null | undefined): string {
   }
 }
 
-function formatValuePreview(value: unknown, settingKey?: string): string {
-  return formatSettingValue(value, t, te, settingKey ? { field: settingKey } : undefined)
+function formatValuePreview(value: unknown, item: SettingChange): string {
+  return formatSettingValue(value, t, te, { field: item.setting_key, gender: item.target_gender })
 }
 
 /** Values too long for the few lines a change takes in the list: cut there, and shown whole when asked for. */
 const whole = reactive(new Set<string>())
 function isLong(item: SettingChange): boolean {
   return [item.old_value, item.new_value].some((value) => {
-    const text = formatValuePreview(value, item.setting_key)
+    const text = formatValuePreview(value, item)
     return text.length > 90 || text.split('\n').length > 3
   })
 }
@@ -412,6 +426,34 @@ async function load() {
   }
 }
 
+async function retryCleanup(item: SettingChange) {
+  if (busy.value || !item.recovery_backup_cleanup_pending) return
+  busy.value = 'cleanup:' + item.change_id
+  rollbackError.value = ''
+  note.value = ''
+  try {
+    const result = await retryBackupCleanup(item.change_id)
+    if (!result.success) {
+      rollbackError.value = w('changes.cleanupFailed')
+      return
+    }
+    note.value = w('changes.cleanupDone')
+  } catch (failure) {
+    const code = selfSettingsErrorCode(failure)
+    if (code !== 'backup_cleanup_unavailable') {
+      rollbackError.value = code === 'backup_cleanup_failed' ? w('changes.cleanupFailed') : describeError(failure)
+      return
+    }
+    rollbackError.value = w('changes.cleanupExpired')
+  } finally {
+    busy.value = ''
+  }
+  // Retire this action even if refreshing the ledger fails.
+  const current = changes.value.find(row => row.change_id === item.change_id)
+  if (current) current.recovery_backup_cleanup_pending = false
+  await load()
+}
+
 function onClickRestore(item: SettingChange) {
   rollbackError.value = ''
   note.value = ''
@@ -445,13 +487,14 @@ async function executeRollback(item: SettingChange, force: boolean) {
   rollbackError.value = ''
   note.value = ''
   try {
-    await rollbackSettingChange(item.change_id, { force })
+    const result = await rollbackSettingChange(item.change_id, { force })
     confirmOpen.value = false
     confirmTarget.value = null
     closeDriftDialog()
     note.value = t('power.settings.history.restored', {
       setting: settingKeyLabel(item.setting_key, t, te),
     })
+    if (result.recovery_backup_cleanup_failed) note.value += ' ' + w('changes.cleanupIncomplete')
     await load()
   } catch (failure) {
     const drift = !force ? extractSettingDrift(failure) : null
@@ -508,11 +551,12 @@ onBeforeUnmount(() => {
 .val-old, .val-new { white-space: pre-wrap; }
 .change__diff--cut > :is(.val-old, .val-new) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .val-old, .arrow { color: var(--nk-ink-2); }
+.arrow { align-self: center; width: 14px; height: 14px; }
 .val-new { color: var(--nk-ink); font-weight: 500; }
 .change__meta { display: flex; flex-wrap: wrap; margin: 4px 0 0; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .change__meta > span:not(:last-child)::after { content: "·"; margin: 0 8px; color: var(--nk-ink-3); }
 .warn { color: var(--nk-warn); }
-.change__end { flex: none; display: flex; align-items: center; gap: var(--nk-s-4); margin-inline-start: auto; }
+.change__end { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--nk-s-4); margin-inline-start: auto; }
 .older { margin: var(--nk-s-2) 0 0; padding: 4px 0; border: 0; background: none; cursor: pointer; color: var(--nk-primary-ink); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); border-radius: var(--nk-r-mark); }
 .older:hover { text-decoration: underline; text-underline-offset: 3px; }
 .older:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 2px; }

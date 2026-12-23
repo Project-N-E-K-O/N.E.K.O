@@ -8,6 +8,7 @@ adapter and run on demand. Synthetic resources only, no real model.
 import asyncio
 import os
 import time
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -36,6 +37,20 @@ def _service(monkeypatch, tmp_path, *, ready=False):
                  service._tokenizer_file_path()):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         Path(path).write_bytes(b"first synthetic resource")
+    return service
+
+
+def _loaded_service(monkeypatch, tmp_path):
+    tokenizers = pytest.importorskip("tokenizers")
+    monkeypatch.setattr(spec_module, "_native_check", None)
+    monkeypatch.setattr(spec_module, "_last_warning_at", float("-inf"))
+    service = _service(monkeypatch, tmp_path, ready=True)
+    native = tokenizers.Tokenizer(tokenizers.models.WordLevel({"[UNK]": 0, "x": 1}, unk_token="[UNK]"))
+    native.pre_tokenizer = tokenizers.pre_tokenizers.Whitespace()
+    native.save(service._tokenizer_file_path())
+    native.enable_truncation(max_length=embeddings.DEFAULT_VECTORS_MAX_LENGTH)
+    native.no_padding()
+    service._tokenizer = native
     return service
 
 
@@ -160,6 +175,111 @@ def test_counting_tokenizer_is_not_cached_if_resource_changes_during_load(tmp_pa
     assert not spec_module._tokenizers
 
 
+def test_cold_resource_reads_and_tokenizer_checks_leave_cache_unlocked(tmp_path, monkeypatch):
+    service = _loaded_service(monkeypatch, tmp_path)
+    import tokenizers
+
+    shared = _SharedEmbedder(service)
+    native = service._tokenizer
+    path = Path(service._tokenizer_file_path())
+    open_file, parse = Path.open, tokenizers.Tokenizer.from_str
+    events = []
+
+    def observed_open(source, *args, **kwargs):
+        if source == path:
+            events.append(("read", spec_module._cache_lock.locked()))
+        return open_file(source, *args, **kwargs)
+
+    def observed_parse(text):
+        events.append(("parse", spec_module._cache_lock.locked()))
+        return parse(text)
+
+    class ObservedNative:
+        def to_str(self):
+            events.append(("compare", spec_module._cache_lock.locked()))
+            return native.to_str()
+
+    service._tokenizer = ObservedNative()
+    monkeypatch.setattr(Path, "open", observed_open)
+    monkeypatch.setattr(tokenizers, "Tokenizer", SimpleNamespace(from_str=observed_parse))
+    assert shared.spec()
+    assert events == [("read", False), ("parse", False), ("compare", False)]
+    events.clear()
+    assert shared.count_tokens(["x"]) == [3]
+    assert events == [("read", False), ("parse", False)]
+    events.clear()
+    assert shared.count_tokens(["x"]) == [3]
+    assert not events
+    observed = weakref.ref(service._tokenizer)
+    service._tokenizer = None
+    assert observed() is None
+
+
+def test_swap_during_native_comparison_cannot_certify_a_stale_spec(tmp_path, monkeypatch):
+    service = _loaded_service(monkeypatch, tmp_path)
+    native = service._tokenizer
+
+    class ReplacingNative:
+        def to_str(self):
+            Path(service._tokenizer_file_path()).write_bytes(b"replacement")
+            return native.to_str()
+
+    service._tokenizer = ReplacingNative()
+    assert _SharedEmbedder(service).spec() is None
+    assert service.is_available()
+
+
+def test_tokenizer_without_weakref_is_checked_and_cached_by_identity(tmp_path, monkeypatch):
+    service = _loaded_service(monkeypatch, tmp_path)
+    shared = _SharedEmbedder(service)
+    serialized = service._tokenizer.to_str()
+    calls = []
+
+    class LegacyTokenizer:
+        __slots__ = ("value",)
+
+        def __init__(self, value):
+            self.value = value
+
+        def to_str(self):
+            calls.append(self.value)
+            return self.value
+
+    service._tokenizer = LegacyTokenizer(serialized)
+    assert shared.spec() and shared.count_tokens(["x"]) == [3]
+    assert calls == [serialized]
+    assert spec_module.specification(service, max_length=8) is None
+    service._tokenizer = LegacyTokenizer("other")
+    assert shared.spec() is None
+    service._tokenizer = LegacyTokenizer(serialized)
+    assert shared.spec()
+    assert calls == [serialized, serialized, "other", serialized]
+
+
+@pytest.mark.parametrize("failure", ["mismatch", "TypeError"])
+def test_native_validation_warnings_are_throttled_and_private(tmp_path, monkeypatch, failure):
+    service = _loaded_service(monkeypatch, tmp_path)
+    native = service._tokenizer
+    warnings = []
+    monkeypatch.setattr(spec_module.logger, "warning", lambda message, *args: warnings.append(message % args))
+
+    class BrokenTokenizer:
+        def to_str(self):
+            if failure == "TypeError":
+                raise TypeError(f"private input from {tmp_path}")
+            return "private mismatch"
+
+    service._tokenizer = BrokenTokenizer()
+    shared = _SharedEmbedder(service)
+    assert shared.spec() is None and shared.spec() is None
+    assert len(warnings) == 1 and failure in warnings[0]
+    assert "private" not in warnings[0] and str(tmp_path) not in warnings[0]
+    monkeypatch.setattr(spec_module, "_last_warning_at", float("-inf"))
+    assert shared.spec() is None and len(warnings) == 2
+    service._tokenizer = native
+    assert shared.spec() and service.is_available()
+
+
 class _FakeService:
     """Records memory's public calls; one index batch can be held open."""
 
@@ -242,3 +362,56 @@ async def test_knowledge_probe_batches_retry_alone_in_the_query_form():
     vectors = await _SharedEmbedder(service).embed_queries(["晚安", "在吗"])
     assert vectors == [[1.0], [1.0]]
     assert service.purposes == {"晚安": EmbeddingPurpose.QUERY, "在吗": EmbeddingPurpose.QUERY}
+
+
+@pytest.mark.parametrize("prior_spec", [False, True])
+async def test_replacing_loaded_tokenizer_defers_knowledge_until_reload(tmp_path, monkeypatch, prior_spec):
+    tokenizers = pytest.importorskip("tokenizers")
+    from services.knowledge.service import KnowledgeService
+    from tests.knowledge_fixtures import _import, _manual_index, _pack
+
+    engine = _service(monkeypatch, tmp_path, ready=True)
+    path = Path(engine._tokenizer_file_path())
+
+    def load():
+        tokenizer = tokenizers.Tokenizer.from_file(str(path))
+        tokenizer.enable_truncation(max_length=embeddings.DEFAULT_VECTORS_MAX_LENGTH)
+        tokenizer.no_padding()
+        return tokenizer
+
+    def save(word):
+        tokenizer = tokenizers.Tokenizer(tokenizers.models.WordLevel({"[UNK]": 0, word: 1}, unk_token="[UNK]"))
+        tokenizer.pre_tokenizer = tokenizers.pre_tokenizers.Whitespace()
+        tokenizer.enable_padding()
+        tokenizer.save(str(path))
+
+    save("old")
+    engine._tokenizer = load()
+    shared = _SharedEmbedder(engine)
+    if prior_spec:
+        assert shared.spec() and shared.count_tokens(["old"]) == [3]
+    calls = []
+
+    def infer(texts):
+        calls.extend(texts)
+        return [[1.0] + [0.0] * (engine.dim() - 1) for _ in texts]
+
+    monkeypatch.setattr(engine, "_infer_blocking", infer)
+    service = KnowledgeService(tmp_path / "knowledge")
+    await service.start()
+    try:
+        await _manual_index(service)
+        assert (await _import(service, _pack()))["state"] == "active"
+        service.embedder = shared
+        save("replacement")
+        assert await service._indexer._index_round() == 0
+        assert not calls and shared.spec() is None and shared.count_tokens(["old"]) is None
+        assert engine.is_available() and engine._tokenizer.encode("old").ids == [1]
+        assert service._store.chunk_stats(shared.model_id())["demo-memes"]["ready"] == 0
+
+        engine._tokenizer = load()
+        assert shared.spec() and shared.count_tokens(["replacement"]) == [3]
+        assert await service._indexer._index_round() == 2
+        assert service._store.chunk_stats(shared.model_id(), specification=shared.spec())["demo-memes"]["ready"] == 2
+    finally:
+        await service.stop()

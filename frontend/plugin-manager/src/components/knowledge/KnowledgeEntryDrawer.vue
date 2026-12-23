@@ -106,15 +106,15 @@ function uniqueTerms(values: unknown): string[] {
 .entry-part:first-child { padding-top: 0; }
 .entry-part + .entry-part { border-top: 1px solid var(--nk-line); }
 .entry-part__title { margin: 0 0 var(--nk-s-2); color: var(--nk-ink-2); font: var(--nk-type-group); letter-spacing: var(--nk-type-group-track); }
-.entry-part__text { margin: 0; color: var(--nk-ink); font-size: var(--nk-fs-md); line-height: 1.75; overflow-wrap: anywhere; }
+.entry-part__text { margin: 0; color: var(--nk-ink); font-size: var(--nk-fs-md); line-height: 1.75; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
 .entry-part__text--full { white-space: pre-wrap; }
 .entry-part--set { padding: var(--nk-s-1) 0 0; }
 
 .entry-words { display: flex; flex-wrap: wrap; gap: var(--nk-s-2); min-width: 0; }
-.entry-word { display: inline-flex; align-items: center; min-height: 24px; max-width: 100%; padding: 2px 10px; box-sizing: border-box; border-radius: var(--nk-r-pill); background: var(--nk-surface-sunken); color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); overflow-wrap: anywhere; }
+.entry-word { display: inline-flex; align-items: center; min-height: 24px; max-width: 100%; padding: 2px 10px; box-sizing: border-box; border-radius: var(--nk-r-pill); background: var(--nk-surface-sunken); color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
 
 .entry-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px var(--nk-s-5); margin: 0; font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .entry-facts dt { color: var(--nk-ink-3); }
-.entry-facts dd { margin: 0; min-width: 0; color: var(--nk-ink); overflow-wrap: anywhere; }
+.entry-facts dd { margin: 0; min-width: 0; color: var(--nk-ink); overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
 .entry-facts__link { color: var(--nk-primary-ink); letter-spacing: 0; }
 </style>

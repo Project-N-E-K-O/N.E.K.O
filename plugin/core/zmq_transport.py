@@ -341,10 +341,68 @@ _UPLINK_CLOSE_LOCK_WAIT_S = 2.0
 # Track transports before credentials are minted, including hosts still starting.
 # Weak references do not extend socket lifetimes. The child hook runs without
 # inherited locks; only its surviving thread can mutate this registry.
-_HOST_TRANSPORTS: weakref.WeakSet[HostTransport] = weakref.WeakSet()
+class _ThreadSafeWeakSet(weakref.WeakSet):
+    """WeakSet with a reentrant lock protecting concurrent mutations and snapshots."""
+
+    def __init__(self, lock: threading.RLock | None = None, data: Any = None) -> None:
+        self._lock: threading.RLock = lock if lock is not None else threading.RLock()
+        super().__init__(data)
+
+    def reset_lock_after_fork(self, lock: threading.RLock | None = None) -> None:
+        """Install a fresh lock in a fork child and clear orphaned iteration guards."""
+        self._lock = lock if lock is not None else threading.RLock()
+        with self._lock:
+            # A parent thread mid-iteration never runs _IterationGuard.__exit__ in the child;
+            # clear orphaned guards so future GC removals commit instead of piling up.
+            self._iterating.clear()
+            if self._pending_removals:
+                self._commit_removals()
+
+    def add(self, item: Any) -> None:
+        with self._lock:
+            super().add(item)
+
+    def discard(self, item: Any) -> None:
+        with self._lock:
+            super().discard(item)
+
+    def remove(self, item: Any) -> None:
+        with self._lock:
+            super().remove(item)
+
+    def update(self, other: Any) -> None:
+        with self._lock:
+            super().update(other)
+
+    def clear(self) -> None:
+        with self._lock:
+            super().clear()
+
+    def __contains__(self, item: object) -> bool:
+        with self._lock:
+            return super().__contains__(item)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return super().__len__()
+
+    def __iter__(self) -> Any:
+        with self._lock:
+            snapshot = tuple(super().__iter__())
+        return iter(snapshot)
+
+
+_HOST_TRANSPORTS_LOCK = threading.RLock()
+_HOST_TRANSPORTS: weakref.WeakSet[HostTransport] = _ThreadSafeWeakSet(_HOST_TRANSPORTS_LOCK)
 
 
 def _scrub_inherited_transport_credentials() -> None:
+    global _HOST_TRANSPORTS_LOCK
+    # Reinitialize the lock in the fork child without acquiring a potentially held parent lock.
+    _HOST_TRANSPORTS_LOCK = threading.RLock()
+    reset_lock = getattr(_HOST_TRANSPORTS, "reset_lock_after_fork", None)
+    if callable(reset_lock):
+        reset_lock(_HOST_TRANSPORTS_LOCK)
     for transport in tuple(_HOST_TRANSPORTS):
         transport.clear_inherited_credentials()
     _HOST_TRANSPORTS.clear()
@@ -442,7 +500,8 @@ class HostTransport:
     _pending_close_future: concurrent.futures.Future[None] | None = None
 
     def __init__(self) -> None:
-        _HOST_TRANSPORTS.add(self)
+        with _HOST_TRANSPORTS_LOCK:
+            _HOST_TRANSPORTS.add(self)
         self._ctx = zmq.asyncio.Context()
         self._uplink_token = secrets.token_urlsafe(32)
 

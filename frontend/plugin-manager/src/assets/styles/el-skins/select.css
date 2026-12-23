@@ -1,7 +1,13 @@
 /** Element Plus Select「晴窗与星辉」皮肤（随 el-select 按需共置）。 */
 :root .el-select__wrapper { border-radius: var(--nk-r-ctl); background-color: var(--nk-surface-solid); box-shadow: 0 0 0 var(--nk-stroke) var(--nk-edge) inset; color: var(--nk-ink); transition: box-shadow var(--nk-t-base); }
 :root .el-select__wrapper:is(:hover, .is-focused) { box-shadow: 0 0 0 var(--nk-stroke) var(--nk-primary) inset, 0 0 0 4px var(--nk-primary-soft); }
+/* 宽度跟着文案走的下拉：页面用 min-width 给最小宽度，--fit 里是它可能显示的几句话（utils/selectFit.ts，一行一句），
+   框按最长那句留位。换哪种语言都不截断，换一个选项也不会忽宽忽窄。 */
+:root .el-select.select-fit { width: auto; max-width: 100%; }
+:root .select-fit .el-select__selection::after { content: var(--fit, ""); display: block; height: 0; overflow: hidden; visibility: hidden; white-space: pre; }
 :root .el-select__placeholder.is-transparent { color: var(--nk-ink-3); }
+/* 列表最高收到半个窗口：框停在哪里，上下总有一边放得下，矮窗口里最后几项才滚得进来（Element Plus 写死 274px） */
+:root .el-select-dropdown__wrap { max-height: min(274px, calc(50vh - 48px)); }
 :root .el-select-dropdown__item { border-radius: var(--nk-r-row); color: var(--nk-ink-2); font-weight: 400; }
 :root .el-select-dropdown__item.is-hovering { background: var(--nk-primary-soft); color: var(--nk-ink); }
 :root .el-select-dropdown__item.is-selected { color: var(--nk-primary-ink); font-weight: 500; }

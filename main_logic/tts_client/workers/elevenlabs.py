@@ -33,6 +33,7 @@ from .._infra import (
     TTS_PRECONNECT_SENTINEL,
     TTS_SHUTDOWN_SENTINEL,
     _resample_audio,
+    emit_interrupt_ack,
     make_audio_jitter_buffer,
     _enqueue_error,
 )
@@ -42,6 +43,8 @@ from .._preconnect import (
     ws_may_hold_connection,
 )
 from .._telemetry import _record_tts_telemetry
+from .dummy import dummy_tts_worker
+from utils.core_config_secrets import normalize_usable_tts_api_key
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
@@ -291,12 +294,17 @@ def elevenlabs_tts_worker(request_queue, response_queue, audio_api_key, voice_id
                         await asyncio.wait_for(response_finished.wait(), timeout=30.0)
                     except Exception:
                         pass
-                # Via the spare's tracked close: an inline wait_for would
-                # cancel a slow close and leave the socket CLOSING untracked,
-                # beside the next connect. Waited for up to the socket's own
-                # 0.5s close bound, as the inline close was, so the receiver
-                # still reads what is already on the wire.
-                await spare.close_tracked_and_wait(ws, 0.6)
+                if interrupt:
+                    # Off the interrupt path so ack is not delayed by a slow close;
+                    # _open_ws waits on spare.await_cleanup() and finally drains on exit.
+                    spare.close_tracked(ws)
+                else:
+                    # Via the spare's tracked close: an inline wait_for would
+                    # cancel a slow close and leave the socket CLOSING untracked,
+                    # beside the next connect. Waited for up to the socket's own
+                    # 0.5s close bound, as the inline close was, so the receiver
+                    # still reads what is already on the wire.
+                    await spare.close_tracked_and_wait(ws, 0.6)
             ws = None
             if receive_task and not receive_task.done():
                 if not interrupt:
@@ -521,6 +529,7 @@ def elevenlabs_tts_worker(request_queue, response_queue, audio_api_key, voice_id
                     finally:
                         audio_jitter.end_interrupt()
                         audio_done.end_interrupt()
+                    emit_interrupt_ack(response_queue, tts_text)
                     continue
 
                 if sid is None:
@@ -635,7 +644,15 @@ def _elevenlabs_clone_is_selected(ctx) -> bool:
 
 def _elevenlabs_clone_resolve(ctx):
     vm = ctx.voice_meta or {}
+    api_key = normalize_usable_tts_api_key(_resolve_elevenlabs_api_key(ctx.cm))
+    if not api_key:
+        logger.warning(
+            "ElevenLabs 克隆音色 %s 已选中但 API Key 缺失，"
+            "改用 dummy TTS worker 避免用错凭证打 ElevenLabs 端点",
+            ctx.voice_id,
+        )
+        return dummy_tts_worker, None, None
     logger.info("检测到 ElevenLabs 克隆音色: %s，使用 ElevenLabs TTS Worker", ctx.voice_id)
     elevenlabs_options = _get_elevenlabs_options()
     base_url = vm.get('elevenlabs_base_url') or elevenlabs_options['base_url']
-    return partial(elevenlabs_tts_worker, base_url=base_url), _resolve_elevenlabs_api_key(ctx.cm), 'elevenlabs'
+    return partial(elevenlabs_tts_worker, base_url=base_url), api_key, 'elevenlabs'

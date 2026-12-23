@@ -395,9 +395,9 @@ function rewriteReadmeUrls(html: string): string {
   background: var(--nk-primary-soft); color: var(--nk-primary-ink); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); white-space: nowrap;
 }
 .market-plugin-detail__chip--quiet { background: var(--nk-surface-sunken); color: var(--nk-ink-2); }
-.market-plugin-detail__load-error { margin: 0 0 var(--nk-s-4); color: var(--nk-danger); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.market-plugin-detail__load-error { margin: 0 0 var(--nk-s-4); color: var(--nk-danger); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); -webkit-user-select: text; user-select: text; }
 .market-plugin-detail__none { margin: 0; color: var(--nk-ink-3); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
-.market-plugin-detail__readme { overflow-wrap: anywhere; color: var(--nk-ink-2); line-height: 1.7; }
+.market-plugin-detail__readme { overflow-wrap: anywhere; color: var(--nk-ink-2); line-height: 1.7; -webkit-user-select: text; user-select: text; }
 .market-plugin-detail__readme :deep(h1), .market-plugin-detail__readme :deep(h2), .market-plugin-detail__readme :deep(h3) { margin: 22px 0 10px; color: var(--nk-ink); font-weight: 500; line-height: 1.3; }
 .market-plugin-detail__readme :deep(h1) { font-size: var(--nk-fs-xl); }
 .market-plugin-detail__readme :deep(h2) { font-size: var(--nk-fs-lg); }
@@ -419,7 +419,7 @@ function rewriteReadmeUrls(html: string): string {
 .market-plugin-detail__version-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .market-plugin-detail__version strong { font-family: var(--nk-font-mono); letter-spacing: 0; font-weight: 500; color: var(--nk-ink); }
 .market-plugin-detail__version time { margin-inline-start: auto; color: var(--nk-ink-3); font: var(--nk-type-note); }
-.market-plugin-detail__version p { margin: 7px 0 0; white-space: pre-wrap; color: var(--nk-ink-2); font: var(--nk-type-hint); line-height: 1.6; }
+.market-plugin-detail__version p { margin: 7px 0 0; white-space: pre-wrap; color: var(--nk-ink-2); font: var(--nk-type-hint); line-height: 1.6; -webkit-user-select: text; user-select: text; }
 .market-plugin-detail__facts { display: flex; flex-wrap: wrap; gap: var(--nk-s-2) 18px; margin: var(--nk-s-5) 0 0; padding-top: var(--nk-s-4); border-top: 1px solid var(--nk-line); color: var(--nk-ink-3); font: var(--nk-type-note); }
 .market-plugin-detail__source { margin-inline-end: auto; }
 </style>

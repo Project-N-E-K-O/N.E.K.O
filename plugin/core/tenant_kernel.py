@@ -10,6 +10,7 @@ restoration, ``EntryExecutor`` wiring, UI context/action serialization, and
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import copy
 import inspect
 import json
@@ -22,6 +23,7 @@ from typing import Any
 
 from plugin._types.events import EVENT_META_ATTR
 from plugin.core.bus.types import dispatch_bus_change
+from plugin.core._async_bridge import AsyncBridgeEvent
 from plugin.core.child_settings import (
     STARTUP_RESULT_REQ_ID,
     get_plugin_trigger_timeout,
@@ -83,7 +85,7 @@ def build_plugin_context(
     if service_options is not None:
         service_options.clear()
     ctx._permissions = launch_permissions
-    ctx._downlink_ready = threading.Event()
+    ctx._downlink_ready = AsyncBridgeEvent()
     return ctx
 
 
@@ -408,6 +410,19 @@ def iter_autostart_custom_events(
                 yield event_type, eid, fn
 
 
+def is_async_lifecycle_handler(fn: Any) -> bool:
+    """Return True if *fn* is a coroutine function or callable with async ``__call__``."""
+    return inspect.iscoroutinefunction(fn) or (
+        callable(fn) and inspect.iscoroutinefunction(getattr(fn, "__call__", None))
+    )
+
+
+def ensure_async_lifecycle_handler(fn: Any, lifecycle_id: str) -> None:
+    """Validate that a lifecycle hook is declared ``async def`` before invocation."""
+    if not is_async_lifecycle_handler(fn):
+        raise TypeError(f"Lifecycle handler '{lifecycle_id}' must be 'async def'")
+
+
 class TenantCommandKernel:
     """Single-tenant ``CH_CMD`` / ``CH_RESP`` execution kernel shared by dedicated & shared modes."""
 
@@ -481,6 +496,8 @@ class TenantCommandKernel:
         self._log_prefix = log_prefix
         self.unreported_exit_reason: str | None = None
         self.pending_rollback_future: Any | None = None
+        self._sync_can_freeze_inflight = threading.Event()
+        self._async_can_freeze_inflight = threading.Event()
 
     def _exec_scope(self) -> AbstractContextManager[Any]:
         return self._execution_scope_fn() if self._execution_scope_fn is not None else nullcontext()
@@ -699,6 +716,199 @@ class TenantCommandKernel:
                 self.logger.info("{} Cancel sent for run_id={}", self._log_prefix, run_id)
             return True
 
+        if msg_type == "CAN_FREEZE":
+            req_id = msg.get("req_id", "unknown")
+            raw_timeout = msg.get("timeout", 5.0)
+            try:
+                probe_timeout = max(0.2, min(float(raw_timeout), 30.0))
+            except (TypeError, ValueError):
+                probe_timeout = 5.0
+            decision: dict[str, Any] = {
+                "allow": True,
+                "reason": None,
+                "wake_at": None,
+            }
+            can_freeze_fn = self.events_by_type.get("lifecycle", {}).get("can_freeze")
+            if can_freeze_fn is not None:
+                try:
+                    probe_deadline = time.monotonic() + probe_timeout
+                    is_coro_fn = is_async_lifecycle_handler(can_freeze_fn)
+                    if self._sync_can_freeze_inflight.is_set() or self._async_can_freeze_inflight.is_set():
+                        decision["allow"] = False
+                        decision["reason"] = "previous can_freeze probe is still running"
+                        raw_res = None
+                        probe_timed_out = True
+                    elif is_coro_fn:
+                        async def _run_async_can_freeze() -> Any:
+                            self._async_can_freeze_inflight.set()
+                            try:
+                                with self._exec_scope():
+                                    with self.ctx._handler_scope("lifecycle.can_freeze"):
+                                        with self._sync_scope("lifecycle.can_freeze"):
+                                            coro = can_freeze_fn()
+                                        if inspect.isawaitable(coro):
+                                            return await coro
+                                        return coro
+                            finally:
+                                self._async_can_freeze_inflight.clear()
+
+                        async def _bounded_async_probe() -> tuple[bool, Any]:
+                            probe_task: asyncio.Task[Any] = asyncio.create_task(_run_async_can_freeze())
+                            return await self._await_within_budget_fn(probe_task, probe_timeout)
+
+                        completed, outcome = await self._run_with_downlink_fn(
+                            _bounded_async_probe(), "lifecycle.can_freeze"
+                        )
+                        if not completed:
+                            decision["allow"] = False
+                            decision["reason"] = f"can_freeze timed out after {probe_timeout:g}s"
+                            raw_res = None
+                            probe_timed_out = True
+                        else:
+                            raw_res = outcome
+                            probe_timed_out = False
+                    else:
+                        async def _run_sync_can_freeze() -> Any:
+                            loop = asyncio.get_running_loop()
+                            fut: asyncio.Future[Any] = loop.create_future()
+                            copied_ctx = contextvars.copy_context()
+                            self._sync_can_freeze_inflight.set()
+
+                            def _worker() -> None:
+                                try:
+                                    def _call() -> Any:
+                                        with self._exec_scope():
+                                            with self.ctx._handler_scope("lifecycle.can_freeze"):
+                                                return can_freeze_fn()
+
+                                    try:
+                                        val = copied_ctx.run(_call)
+                                    finally:
+                                        # Before the answer is handed over: the host may
+                                        # probe again at once, and this thread may not get
+                                        # to run in between. The hook itself is over.
+                                        self._sync_can_freeze_inflight.clear()
+                                except BaseException as exc:
+                                    if not fut.done() and not loop.is_closed():
+                                        try:
+                                            loop.call_soon_threadsafe(
+                                                lambda e=exc: None if fut.done() else fut.set_exception(e)
+                                            )
+                                        except RuntimeError:
+                                            pass
+                                else:
+                                    if fut.done() or loop.is_closed():
+                                        if inspect.iscoroutine(val):
+                                            val.close()
+                                    else:
+                                        def _resolve(v: Any = val) -> None:
+                                            if fut.done():
+                                                if inspect.iscoroutine(v):
+                                                    v.close()
+                                            else:
+                                                fut.set_result(v)
+
+                                        try:
+                                            loop.call_soon_threadsafe(_resolve)
+                                        except RuntimeError:
+                                            if inspect.iscoroutine(val):
+                                                val.close()
+
+                            try:
+                                threading.Thread(
+                                    target=_worker,
+                                    name=f"can-freeze-{self.plugin_id}",
+                                    daemon=True,
+                                ).start()
+                            except BaseException:
+                                self._sync_can_freeze_inflight.clear()
+                                raise
+                            return await fut
+
+                        async def _bounded_sync_probe() -> tuple[bool, Any]:
+                            sync_task: asyncio.Task[Any] = asyncio.create_task(_run_sync_can_freeze())
+                            completed, outcome = await self._await_within_budget_fn(sync_task, probe_timeout)
+                            if not completed:
+                                return False, None
+                            if inspect.isawaitable(outcome):
+                                remaining = probe_deadline - time.monotonic()
+                                if remaining <= 0:
+                                    if inspect.iscoroutine(outcome):
+                                        outcome.close()
+                                    return False, None
+
+                                async def _run_returned_awaitable(awaitable_obj: Any = outcome) -> Any:
+                                    self._async_can_freeze_inflight.set()
+                                    try:
+                                        with self._exec_scope():
+                                            with self.ctx._handler_scope("lifecycle.can_freeze"):
+                                                return await awaitable_obj
+                                    finally:
+                                        self._async_can_freeze_inflight.clear()
+
+                                await_task: asyncio.Task[Any] = asyncio.create_task(_run_returned_awaitable())
+                                return await self._await_within_budget_fn(await_task, remaining)
+                            return True, outcome
+
+                        completed, outcome = await self._run_with_downlink_fn(
+                            _bounded_sync_probe(), "lifecycle.can_freeze"
+                        )
+                        if not completed:
+                            decision["allow"] = False
+                            decision["reason"] = f"can_freeze timed out after {probe_timeout:g}s"
+                            raw_res = None
+                            probe_timed_out = True
+                        else:
+                            raw_res = outcome
+                            probe_timed_out = False
+
+                    if not probe_timed_out:
+                        if raw_res is None:
+                            decision["allow"] = True
+                        elif isinstance(raw_res, bool):
+                            decision["allow"] = raw_res
+                        elif isinstance(raw_res, Mapping):
+                            allow_val = raw_res.get("allow", True)
+                            if not isinstance(allow_val, bool):
+                                decision["allow"] = False
+                                decision["reason"] = "invalid can_freeze allow value"
+                            else:
+                                decision["allow"] = allow_val
+                                raw_reason = raw_res.get("reason")
+                                if isinstance(raw_reason, str) and raw_reason.strip():
+                                    decision["reason"] = raw_reason.strip()[:240]
+                                raw_wake = raw_res.get("wake_at")
+                                if isinstance(raw_wake, str) and raw_wake.strip():
+                                    decision["wake_at"] = raw_wake.strip()
+                        else:
+                            decision["allow"] = False
+                            decision["reason"] = "invalid can_freeze return type"
+                except asyncio.CancelledError:
+                    cur_task = asyncio.current_task()
+                    if cur_task is not None and cur_task.cancelling() > 0:
+                        raise
+                    decision["allow"] = False
+                    decision["reason"] = "can_freeze hook cancelled"
+                except asyncio.TimeoutError:
+                    decision["allow"] = False
+                    decision["reason"] = f"can_freeze timed out after {probe_timeout:g}s"
+                except Exception as exc:
+                    self.logger.warning("{} lifecycle.can_freeze failed: {}", self._log_prefix, exc)
+                    decision["allow"] = False
+                    decision["reason"] = str(exc)[:240] or type(exc).__name__
+            await self._send_reply(
+                {
+                    "req_id": req_id,
+                    "success": True,
+                    "data": decision,
+                    "error": None,
+                },
+                label="CAN_FREEZE",
+                use_thread=self._send_control_response_via_thread,
+                executor=self._control_reply_executor,
+            )
+            return True
+
         if msg_type == "FREEZE":
             req_id = msg.get("req_id", "unknown")
             self.logger.info("{} FREEZE req_id={}", self._log_prefix, req_id)
@@ -709,11 +919,11 @@ class TenantCommandKernel:
                 with self._exec_scope():
                     freeze_fn = self.events_by_type.get("lifecycle", {}).get("freeze")
                     if freeze_fn is not None:
+                        ensure_async_lifecycle_handler(freeze_fn, "freeze")
                         with self.ctx._handler_scope("lifecycle.freeze"):
                             with self._sync_scope("lifecycle.freeze"):
                                 res = freeze_fn()
-                            if inspect.isawaitable(res):
-                                await self._run_with_downlink_fn(res, "lifecycle.freeze")
+                            await self._run_with_downlink_fn(res, "lifecycle.freeze")
                     if self.freezable_keys:
                         await self._persist_state_fn(self.instance, self.freezable_keys, "freeze")
                         persisted_state = True
@@ -942,7 +1152,9 @@ __all__ = [
     "build_plugin_context",
     "build_startup_result_payload",
     "collect_ui_actions",
+    "ensure_async_lifecycle_handler",
     "get_wrapped_meta_attr",
+    "is_async_lifecycle_handler",
     "iter_autostart_custom_events",
     "iter_autostart_interval_timers",
     "make_should_persist_fn",

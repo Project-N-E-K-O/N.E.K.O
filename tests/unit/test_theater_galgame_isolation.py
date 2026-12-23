@@ -52,7 +52,8 @@ function createRuntime() {
   window.window = window;
   vm.createContext(window);
   for (const path of ['static/js/theater_transport.js', 'static/app/app-theater-runtime.js']) {
-    vm.runInContext(fs.readFileSync(path, 'utf8'), window, { filename: path });
+    vm.runInContext(path === 'static/app/app-theater-runtime.js'
+      ? require(process.cwd() + "/tests/helpers/flat-domain-source.cjs").flatDomainScript(path) : fs.readFileSync(path, 'utf8'), window, { filename: path });
   }
   return {
     window, requests, listeners, callbacks, runtime: window.nekoTheaterRuntime,
@@ -105,9 +106,9 @@ function createHost() {
     fetch: (url, opts) => { fetches.push({ url, opts }); return new Promise(() => {}); },
     document: { querySelector: () => null, addEventListener() {} },
   });
-  vm.runInContext(fs.readFileSync('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', 'utf8'),
-    context, { filename: 'message-bundle-actions-and-prompts.js' });
-  const I = window.__appReactChatWindowParts;
+  const { chatHostContext, runMigratedPartInContext } = require('./static/app-part-test-utils.cjs');
+  runMigratedPartInContext('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', context).initMessageBundleActionsAndPrompts();
+  const I = chatHostContext(context);
   I.state = {
     galgameModeEnabled: true, galgameOptions: [], galgameOptionsLoading: false, _galgameRequestSeq: 0,
     choicePrompt: null, chatSurfaceMode: 'compact', compactChatState: 'default', viewProps: {},

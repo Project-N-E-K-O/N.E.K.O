@@ -1,14 +1,8 @@
 // Part responsibility: workshop card presentation, status snapshots, upload flow, and editor-side model/voice scans.
 
-var GLITCH_TIMINGS = [
-    {dur:'4.8s',delay:'0s'},   {dur:'5.3s',delay:'1.2s'},
-    {dur:'4.5s',delay:'2.7s'}, {dur:'5.7s',delay:'0.4s'},
-    {dur:'4.2s',delay:'3.5s'}, {dur:'5.1s',delay:'1.8s'},
-    {dur:'4.9s',delay:'2.1s'}, {dur:'5.4s',delay:'0.9s'},
-    {dur:'4.6s',delay:'3.2s'},
-];
 var lastCustomRingText = null;
 
+// 还没有预览时，预览区中间的一句提示
 function buildPreviewRing(customText) {
     var container = document.getElementById('preview-ring-container');
     if (!container) return;
@@ -23,48 +17,7 @@ function buildPreviewRing(customText) {
         var raw = (typeof window.t === 'function') ? window.t(key) : null;
         text = (raw && raw !== key) ? raw : '请选择角色进行预览';
     }
-    var base = Array.from(text);
-    var chars = base.concat(base).concat(base);
-
-    var groupSize = base.length;
-    var gapExtra = 0.3;
-    var totalSlots = chars.length + gapExtra * 3;
-
-    var placeholder = container.closest('.preview-placeholder');
-    var availH = placeholder ? placeholder.clientHeight : 0;
-    var availW = placeholder ? placeholder.clientWidth : 0;
-    var nominalRadius = Math.ceil(totalSlots * 50 / (2 * Math.PI));
-    var limits = [];
-    if (availH > 80) limits.push((availH - 50) * 0.65);
-    if (availW > 80) limits.push((availW - 50 - 42) / 2);
-    var containerDriven = limits.length ? Math.max(200, Math.min.apply(null, limits)) : 200;
-    var radius = Math.min(nominalRadius, containerDriven);
-
-    var arcPerSlot = radius * 2 * Math.PI / totalSlots;
-    var fontSize = Math.max(14, Math.min(42, Math.floor(arcPerSlot) - 4));
-    container.style.setProperty('--ring-char-size', fontSize + 'px');
-
-    var yComp = Math.round(radius * Math.sin(10 * Math.PI / 180) * -0.1);
-    var tiltDiv = container.closest('.preview-ring-tilt');
-    if (tiltDiv) {
-        tiltDiv.style.transform = 'translateY(' + yComp + 'px) rotateX(-10deg)';
-    }
-    container.innerHTML = '';
-    chars.forEach(function(ch, i) {
-        var group = Math.floor(i / groupSize);
-        var posInGroup = i % groupSize;
-        var slotIndex = group * (groupSize + gapExtra) + posInGroup;
-        var angle = (slotIndex / totalSlots) * 360;
-        var span = document.createElement('span');
-        span.className = 'ring-char';
-        span.textContent = ch;
-        span.setAttribute('data-char', ch);
-        var t = GLITCH_TIMINGS[i % GLITCH_TIMINGS.length];
-        span.style.setProperty('--gdur', t.dur);
-        span.style.setProperty('--gdelay', t.delay);
-        span.style.transform = 'rotateY(' + angle + 'deg) translateZ(' + radius + 'px)';
-        container.appendChild(span);
-    });
+    container.textContent = text;
 }
 window.buildPreviewRing = buildPreviewRing;
 
@@ -86,32 +39,15 @@ function buildSteamTabContent(name, rawData, card, container) {
     const infoSection = document.createElement('div');
     infoSection.className = 'character-card-info-section';
 
-    const infoLogo = document.createElement('img');
-    infoLogo.src = '/static/icons/logo_show.png';
-    infoLogo.className = 'card-info-logo';
-    infoLogo.alt = '';
-    infoSection.appendChild(infoLogo);
-
     // 标题区
     const headerRow = document.createElement('div');
     headerRow.className = 'card-info-header-row';
     headerRow.innerHTML = `
-        <svg class="card-info-bg-hexagons" viewBox="-10 -10 370 310" xmlns="http://www.w3.org/2000/svg">
-            <defs><polygon id="hex-header-shape-p" points="25,5 75,5 100,48 75,91 25,91 0,48" fill="#8cd5ff" stroke="#8cd5ff" stroke-width="8" stroke-linejoin="round"/></defs>
-            <use href="#hex-header-shape-p" x="120" y="0" opacity="0.05"/>
-            <use href="#hex-header-shape-p" x="240" y="50" opacity="0.05"/>
-            <use href="#hex-header-shape-p" x="0" y="50" opacity="0.05"/>
-            <use href="#hex-header-shape-p" x="120" y="99" opacity="0.05"/>
-            <use href="#hex-header-shape-p" x="240" y="149" opacity="0.05"/>
-            <use href="#hex-header-shape-p" x="0" y="149" opacity="0.05"/>
-            <use href="#hex-header-shape-p" x="120" y="198" opacity="0.05"/>
-        </svg>
         <div class="card-info-title-area">
             <div class="card-info-header-text">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="white" xmlns="http://www.w3.org/2000/svg"><path d="M12 2 L14.5 9.5 L22 12 L14.5 14.5 L12 22 L9.5 14.5 L2 12 L9.5 9.5 Z" stroke="#7EC8E3" stroke-width="2" stroke-linejoin="round" fill="white"/></svg>
+                <span class="section-star-mark" aria-hidden="true"></span>
                 <span data-i18n="steam.cardInfoPreview">${window.t ? window.t('steam.cardInfoPreview') : '角色卡信息'}</span>
             </div>
-            <img src="/static/icons/paw_ui.png" class="card-info-paw" alt="">
         </div>`;
     infoSection.appendChild(headerRow);
 
@@ -119,33 +55,7 @@ function buildSteamTabContent(name, rawData, card, container) {
     const infoBody = document.createElement('div');
     infoBody.className = 'card-info-body';
     infoBody.innerHTML = `
-        <svg class="card-info-bg-hexagons" viewBox="-10 -10 370 310" xmlns="http://www.w3.org/2000/svg">
-            <defs><polygon id="hex-body-shape-p" points="25,5 75,5 100,48 75,91 25,91 0,48" fill="#8cd5ff" stroke="#8cd5ff" stroke-width="8" stroke-linejoin="round"/></defs>
-            <use href="#hex-body-shape-p" x="120" y="0" opacity="0.05"/>
-            <use href="#hex-body-shape-p" x="240" y="50" opacity="0.05"/>
-            <use href="#hex-body-shape-p" x="0" y="50" opacity="0.05"/>
-            <use href="#hex-body-shape-p" x="120" y="99" opacity="0.05"/>
-            <use href="#hex-body-shape-p" x="240" y="149" opacity="0.05"/>
-            <use href="#hex-body-shape-p" x="0" y="149" opacity="0.05"/>
-            <use href="#hex-body-shape-p" x="120" y="198" opacity="0.05"/>
-        </svg>
         <div class="card-info-body-scroll">
-            <svg class="card-info-bg-stars" xmlns="http://www.w3.org/2000/svg">
-                <defs>
-                    <linearGradient id="card-star-gradient-p" x1="0%" y1="0%" x2="100%" y2="100%">
-                        <stop offset="0%" stop-color="#ffffff"/><stop offset="100%" stop-color="#8cd5ff"/>
-                    </linearGradient>
-                    <symbol id="card-rounded-star-p" viewBox="0 0 24 24">
-                        <path d="M 12 3 Q 12 12 21 12 Q 12 12 12 21 Q 12 12 3 12 Q 12 12 12 3 Z" fill="#ffffff" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round"/>
-                    </symbol>
-                    <pattern id="card-star-pattern-p" x="0" y="0" width="80" height="80" patternUnits="userSpaceOnUse">
-                        <use href="#card-rounded-star-p" x="5" y="5" width="15" height="15"/>
-                        <use href="#card-rounded-star-p" x="45" y="45" width="15" height="15"/>
-                    </pattern>
-                    <mask id="card-stars-mask-p"><rect width="100%" height="100%" fill="url(#card-star-pattern-p)"/></mask>
-                </defs>
-                <rect width="100%" height="100%" fill="url(#card-star-gradient-p)" mask="url(#card-stars-mask-p)"/>
-            </svg>
             <div id="card-info-preview">
                 <div id="card-info-dynamic-content">
                     <p style="color: #999; text-align: center;" data-i18n="steam.selectCharacterCard">${window.t ? window.t('steam.selectCharacterCard') : '请选择一个角色卡'}</p>
@@ -177,16 +87,13 @@ function buildSteamTabContent(name, rawData, card, container) {
             <div id="mmd-preview-container" style="display: none; width: 100%; height: 100%; position: absolute; top: 0; left: 0;">
                 <canvas id="mmd-preview-canvas" style="width: 100%; height: 100%;"></canvas>
             </div>
-            <div class="preview-placeholder" style="display: flex; justify-content: center; align-items: center; height: 100%; position: relative; z-index: 1; background-color: transparent;">
-                <div class="preview-ring-perspective">
-                    <div class="preview-ring-tilt">
-                        <div id="preview-ring-container" class="preview-ring-container"></div>
-                    </div>
-                </div>
+            <div class="preview-placeholder">
+                <div id="preview-ring-container"></div>
             </div>
             <div id="live2d-preview-overlay" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 100; pointer-events: auto;"></div>
-            <button id="live2d-refresh-btn" style="position: absolute; top: 10px; right: 10px; z-index: 101; width: 30px; height: 30px; border: none; border-radius: 50%; background-color: transparent; color: white; cursor: pointer; display: none; justify-content: center; align-items: center; font-size: 16px; pointer-events: auto;" title="${window.t ? window.t('steam.refreshLive2DPreview') : '刷新Live2D预览'}" onclick="refreshLive2DPreview()">↻</button>
+            <button id="live2d-refresh-btn" style="position: absolute; top: 10px; right: 10px; z-index: 101; width: 30px; height: 30px; border: none; border-radius: 50%; background-color: transparent; color: white; cursor: pointer; display: none; justify-content: center; align-items: center; font-size: 16px; pointer-events: auto;" title="${window.t ? window.t('steam.refreshLive2DPreview') : '刷新Live2D预览'}" onclick="refreshLive2DPreview()"><svg class="nk-icon nk-icon--sm" data-nk-icon="refresh" aria-hidden="true"></svg></button>
         </div>`;
+    if (window.NekoIcons) window.NekoIcons.hydrate(previewContainer);
     live2dSection.appendChild(previewContainer);
 
     // 动作/表情控件
@@ -293,11 +200,6 @@ function buildSteamTabContent(name, rawData, card, container) {
     const tagsArea = document.createElement('div');
     tagsArea.className = 'character-card-tags-area';
 
-    const tagsLogo = document.createElement('img');
-    tagsLogo.src = '/static/icons/logo_show.png';
-    tagsLogo.className = 'card-info-logo';
-    tagsLogo.alt = '';
-    tagsArea.appendChild(tagsLogo);
 
     // 标签标题栏
     const tagsHeaderRow = document.createElement('div');
@@ -397,15 +299,7 @@ function buildSteamTabContent(name, rawData, card, container) {
 
     container.appendChild(layout);
 
-    // 初始化预览环形文字
-    requestAnimationFrame(function () {
-        buildPreviewRing();
-        requestAnimationFrame(buildPreviewRing);
-        var placeholder = container.querySelector('#live2d-preview-container .preview-placeholder');
-        if (placeholder && typeof ResizeObserver !== 'undefined') {
-            new ResizeObserver(buildPreviewRing).observe(placeholder);
-        }
-    });
+    buildPreviewRing();
 
     // 使用 expandCharacterCardSection 填充数据
     if (card) {
@@ -413,7 +307,7 @@ function buildSteamTabContent(name, rawData, card, container) {
         const cardForExpand = {
             id: card.id || card.name || name,
             name: name,
-            originalName: card.originalName || name,
+            originalName: card.originalName,
             rawData: rawData,
             tags: card.tags || [],
             description: card.description || ''
@@ -447,6 +341,45 @@ function expandCharacterCardSection(card) {
     const gender = rawData['性别'] || rawData['gender'] || '';
     const age = rawData['年龄'] || rawData['age'] || '';
     const description = rawData['描述'] || rawData['description'] || card.description || '';
+    const descEl = document.getElementById('character-card-description');
+    if (descEl) descEl.value = description;
+
+    refreshCharacterCardModel(rawData);
+
+    // 更新标签
+    const tagsContainer = document.getElementById('character-card-tags-container');
+    if (tagsContainer) {
+        tagsContainer.innerHTML = '';
+        if (card.tags && card.tags.length > 0) {
+            card.tags.forEach(tag => {
+                const tagElement = document.createElement('span');
+                tagElement.className = 'tag';
+                tagElement.textContent = tag;
+                tagsContainer.appendChild(tagElement);
+            });
+        }
+        requestAnimationFrame(updateCharacterCardTagScrollControls);
+    }
+
+    // 显示角色卡区域
+    const characterCardLayout = document.getElementById('character-card-layout');
+    if (characterCardLayout) {
+        characterCardLayout.style.display = 'flex';
+        requestAnimationFrame(() => {
+            updateCharacterCardTagScrollControls();
+        });
+
+        // 仅在非面板上下文中滚动到角色卡区域
+        if (!_catgirlPanelOpen) {
+            characterCardLayout.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+    }
+
+    // 获取并显示 Workshop 状态
+    fetchWorkshopStatus(card.name);
+}
+
+function refreshCharacterCardModel(rawData) {
     const systemPrompt = rawData['设定'] || rawData['system_prompt'] || rawData['prompt_setting'] || '';
 
     // 处理模型默认值 - 兼容 Live2D / VRM / MMD 三种模型类型
@@ -490,10 +423,6 @@ function expandCharacterCardSection(card) {
 
     // 处理音色默认值
     let voiceId = rawData['voice_id'] || (rawData['voice'] && rawData['voice']['voice_id']);
-
-    // 填充可编辑字段（Description 使用 textarea.value）
-    const descEl = document.getElementById('character-card-description');
-    if (descEl) descEl.value = description || '';
 
     // 存储当前角色卡的模型名称和类型供后续使用
     window.currentCharacterCardModel = (effectiveModelType !== 'live2d' && effectiveModelPath) ? effectiveModelPath : live2d;
@@ -592,38 +521,6 @@ function expandCharacterCardSection(card) {
         // 角色未设置模型，清除现有预览并显示提示
         clearAllModelPreviews(true); // true 表示使用"未设置模型"的提示而非"请选择模型"
     }
-
-    // 更新标签
-    const tagsContainer = document.getElementById('character-card-tags-container');
-    if (tagsContainer) {
-        tagsContainer.innerHTML = '';
-        if (card.tags && card.tags.length > 0) {
-            card.tags.forEach(tag => {
-                const tagElement = document.createElement('span');
-                tagElement.className = 'tag';
-                tagElement.textContent = tag;
-                tagsContainer.appendChild(tagElement);
-            });
-        }
-        requestAnimationFrame(updateCharacterCardTagScrollControls);
-    }
-
-    // 显示角色卡区域
-    const characterCardLayout = document.getElementById('character-card-layout');
-    if (characterCardLayout) {
-        characterCardLayout.style.display = 'flex';
-        requestAnimationFrame(() => {
-            updateCharacterCardTagScrollControls();
-        });
-
-        // 仅在非面板上下文中滚动到角色卡区域
-        if (!_catgirlPanelOpen) {
-            characterCardLayout.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }
-    }
-
-    // 获取并显示 Workshop 状态
-    fetchWorkshopStatus(card.name);
 }
 
 // 存储当前角色卡的 Workshop 元数据
@@ -1333,18 +1230,18 @@ function updateFileDisplay() {
 }
 
 // 页面加载时获取 lanlan_name
-(async function initLanlanName() {
+(async function initCharacterName() {
     try {
         // 优先从 URL 获取 lanlan_name
         const urlParams = new URLSearchParams(window.location.search);
-        let lanlanName = urlParams.get('lanlan_name') || "";
+        let characterName = urlParams.get('lanlan_name') || "";
 
         // 如果 URL 中没有，从 API 获取
-        if (!lanlanName) {
+        if (!characterName) {
             const response = await fetch('/api/config/page_config');
             const data = await response.json();
             if (data.success) {
-                lanlanName = data.lanlan_name || "";
+                characterName = data.lanlan_name || "";
             }
         }
 
@@ -1353,10 +1250,10 @@ function updateFileDisplay() {
             const hiddenInput = document.createElement('input');
             hiddenInput.type = 'hidden';
             hiddenInput.id = 'lanlan_name';
-            hiddenInput.value = lanlanName;
+            hiddenInput.value = characterName;
             document.body.appendChild(hiddenInput);
         } else {
-            document.getElementById('lanlan_name').value = lanlanName;
+            document.getElementById('lanlan_name').value = characterName;
         }
     } catch (error) {
         console.error('获取 lanlan_name 失败:', error);
@@ -1435,11 +1332,11 @@ async function registerVoice() {
                 resultDiv.className = 'result success';
 
                 // 自动更新voice_id到后端
-                const lanlanName = document.getElementById('lanlan_name').value;
-                if (lanlanName) {
-                    const voiceSwitchOpId = createVoiceConfigSwitchOpId(lanlanName);
-                    notifyVoiceConfigSwitching(lanlanName, true, voiceSwitchOpId);
-                    fetch(`/api/characters/catgirl/voice_id/${encodeURIComponent(lanlanName)}`, {
+                const characterName = document.getElementById('lanlan_name').value;
+                if (characterName) {
+                    const voiceSwitchOpId = createVoiceConfigSwitchOpId(characterName);
+                    notifyVoiceConfigSwitching(characterName, true, voiceSwitchOpId);
+                    fetch(`/api/characters/catgirl/voice_id/${encodeURIComponent(characterName)}`, {
                         method: 'PUT',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ voice_id: data.voice_id })
@@ -1462,7 +1359,7 @@ async function registerVoice() {
                     }).catch(e => {
                         resultDiv.innerHTML += '<br><span class="error">' + (window.t ? window.t('voice.voiceIdSaveRequestError') : 'voice_id自动保存请求出错') + '</span>';
                     }).finally(() => {
-                        notifyVoiceConfigSwitching(lanlanName, false, voiceSwitchOpId);
+                        notifyVoiceConfigSwitching(characterName, false, voiceSwitchOpId);
                     });
                 }
 

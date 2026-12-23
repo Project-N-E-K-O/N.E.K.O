@@ -29,11 +29,17 @@ from copy import deepcopy
 from pathlib import Path
 
 from config import APP_NAME, CONFIG_FILES
-from utils.file_utils import atomic_write_json
+from utils.file_utils import atomic_write_json, read_json
 from utils.root_state_lock import root_state_transaction
 
 from ._shared import LocalStateDirectoryError, logger
 from .json_update import aupdate_json_config, update_json_config
+from .mutation_service import (
+    ConfigMutationService,
+    create_fork_safe_lock,
+    create_fork_safe_rlock,
+    get_mutation_service,
+)
 
 
 _ANNOUNCED_APP_DATA_LOCK = threading.Lock()
@@ -66,6 +72,11 @@ class StorageRootsMixin:
     """Storage roots, directory skeleton and local-state files."""
 
     @property
+    def mutation_service(self) -> ConfigMutationService:
+        """Return the lazy-initialized ``ConfigMutationService`` bound to this manager."""
+        return get_mutation_service(self)
+
+    @property
     def selected_root(self):
         return self.committed_selected_root
 
@@ -85,6 +96,7 @@ class StorageRootsMixin:
         self._verbose = '_NEKO_MAIN_SERVER_INITIALIZED' not in os.environ
         self.docs_dir = self._get_documents_directory()
         default_app_docs_dir = self.docs_dir / self.app_name
+        self._default_app_docs_dir = default_app_docs_dir
 
         # Detect CFA (Windows Controlled Folder Access / ransomware protection):
         # if the original Documents path is readable but unwritable, retain it for reading user data such as models.
@@ -208,6 +220,7 @@ class StorageRootsMixin:
         # 表情包制作「导入即拷副本」的落点：模板 zip + 附带贴图，重开靠它免重新定位
         self.emote_templates_dir = self.app_docs_dir / "emote_templates"
         self.avatar_tools_dir = self.app_docs_dir / "avatar_tools"
+        self.user_stickers_dir = self.app_docs_dir / "user_stickers"
         self.workshop_dir = self.app_docs_dir / "workshop"
         self._steam_workshop_path = None
         self._steam_workshop_library_roots = []
@@ -229,8 +242,8 @@ class StorageRootsMixin:
         # Write-back backoff of a dirty cache; see CharactersMixin.load_characters.
         self._characters_dirty_retry_at: float | None = None
         self._characters_dirty_retry_delay: float = 0.0
-        self._characters_cache_lock = threading.Lock()
-        self._characters_reload_lock = threading.RLock()
+        self._characters_cache_lock = create_fork_safe_lock()
+        self._characters_reload_lock = create_fork_safe_rlock()
 
         self.project_config_dir = self._get_project_config_directory()
         self.project_memory_dir = self._get_project_memory_directory()
@@ -541,6 +554,35 @@ class StorageRootsMixin:
             roots.append(app_root)
         return self._dedupe_paths(roots)
     
+    def _runs_on_the_users_root(self) -> bool:
+        """Whether ``app_docs_dir`` is the root this user's N.E.K.O keeps its data in.
+
+        That root comes from the storage policy at the platform's standard
+        location, or is the default one when none was chosen. The storage
+        environment variables are left out of it on purpose: they also give a
+        single process a root of its own (the packaged plugin tools, a plugin's
+        tests, a second development backend).
+
+        Raises when the policy exists but does not say which root was chosen.
+        ``load_storage_policy`` would report that as no policy at all.
+        """
+        from utils.storage_policy import (
+            compute_anchor_root,
+            get_storage_policy_path,
+            normalize_selected_root,
+            paths_equal,
+        )
+
+        root = self._default_app_docs_dir
+        anchor_root = compute_anchor_root(self, current_root=root)
+        try:
+            policy = read_json(get_storage_policy_path(self, anchor_root=anchor_root))
+            root = normalize_selected_root(policy["selected_root"])
+        except FileNotFoundError:
+            # Nothing was chosen: the data is in the default root.
+            pass
+        return paths_equal(self.app_docs_dir, root)
+
     def _get_documents_directory(self):
         """Get the parent directory of the runtime data root.
 
@@ -851,6 +893,17 @@ class StorageRootsMixin:
         except Exception as e:
             print(f"Warning: Failed to create avatar tools directory: {e}", file=sys.stderr)
             return False
+
+    def ensure_user_stickers_directory(self):
+        """Ensure the private local user-sticker store exists."""
+        try:
+            if not self._ensure_app_docs_directory():
+                return False
+            self.user_stickers_dir.mkdir(parents=True, exist_ok=True)
+            return True
+        except Exception as e:
+            print(f"Warning: Failed to create user stickers directory: {e}", file=sys.stderr)
+            return False
         
     def ensure_chara_directory(self):
         """Ensure the character_cards directory under Documents exists"""
@@ -1072,7 +1125,17 @@ class StorageRootsMixin:
 
     def _save_json_file(self, path, data):
         """Atomically save an arbitrary JSON file."""
-        atomic_write_json(path, data, ensure_ascii=False, indent=2)
+        get_mutation_service(self).write_json_atomic(
+            path,
+            data,
+            target=None,
+            indent=2,
+            ensure_ascii=False,
+            bypass_write_fence=True,
+            ensure_dir=False,
+            invalidate_cache=True,
+            writer=atomic_write_json,
+        )
 
     def load_root_state(self, default_value=None):
         """Load root_state; returns the default state when missing."""
@@ -1102,10 +1165,17 @@ class StorageRootsMixin:
     def save_root_state(self, data):
         """Save root_state."""
         # load_root_state intentionally does not acquire this lock; see utils/root_state_lock.py.
-        with root_state_transaction():
-            if not self.ensure_local_state_directory():
-                self._raise_local_state_directory_error("saving root_state")
-            self._save_local_state_json_file(self.root_state_path, data, "saving root_state")
+        get_mutation_service(self).save_local_state(
+            self.root_state_path,
+            data,
+            "saving root_state",
+            use_root_state_lock=True,
+            lock_factory=root_state_transaction,
+        )
+
+    async def asave_root_state(self, data):
+        """Async dual of ``save_root_state`` executed off the event loop."""
+        await get_mutation_service(self).asave_root_state(data)
 
     def load_cloudsave_local_state(self, default_value=None):
         """Load cloudsave_local_state; returns a default with a stable field structure when missing."""
@@ -1119,13 +1189,15 @@ class StorageRootsMixin:
 
     def save_cloudsave_local_state(self, data):
         """Save cloudsave_local_state."""
-        if not self.ensure_local_state_directory():
-            self._raise_local_state_directory_error("saving cloudsave_local_state")
-        self._save_local_state_json_file(
+        get_mutation_service(self).save_local_state(
             self.cloudsave_local_state_path,
             data,
             "saving cloudsave_local_state",
         )
+
+    async def asave_cloudsave_local_state(self, data):
+        """Async dual of ``save_cloudsave_local_state`` executed off the event loop."""
+        await get_mutation_service(self).asave_cloudsave_local_state(data)
 
     def ensure_cloudsave_client_credentials(self):
         """Return a stable client id and secret, persisting either when missing."""
@@ -1188,13 +1260,15 @@ class StorageRootsMixin:
 
     def save_character_tombstones_state(self, data):
         """Save per-character tombstone local state."""
-        if not self.ensure_local_state_directory():
-            self._raise_local_state_directory_error("saving character_tombstones_state")
-        self._save_local_state_json_file(
+        get_mutation_service(self).save_local_state(
             self.character_tombstones_state_path,
             data,
             "saving character_tombstones_state",
         )
+
+    async def asave_character_tombstones_state(self, data):
+        """Async dual of ``save_character_tombstones_state`` executed off the event loop."""
+        await get_mutation_service(self).asave_character_tombstones_state(data)
 
     def ensure_cloudsave_state_files(self):
         """Ensure local cloudsave-related state files exist; returns whether anything was created."""
@@ -1281,32 +1355,26 @@ class StorageRootsMixin:
     def save_json_config(self, filename, data, *, bypass_write_fence: bool = False):
         """
         Save a JSON config file
-        
+
         Args:
             filename: config file name
             data: data to save
         """
-        if not bypass_write_fence:
-            from utils.cloudsave_runtime import assert_cloudsave_writable
+        get_mutation_service(self).save_json_config(
+            filename,
+            data,
+            bypass_write_fence=bypass_write_fence,
+            writer=atomic_write_json,
+        )
 
-            assert_cloudsave_writable(self, operation="save", target=filename)
+    async def asave_json_config(self, filename, data, *, bypass_write_fence: bool = False):
+        """Async dual of ``save_json_config`` executed off the event loop."""
+        await get_mutation_service(self).asave_json_config(
+            filename,
+            data,
+            bypass_write_fence=bypass_write_fence,
+        )
 
-        # Ensure the directory exists.
-        self.ensure_config_directory()
-        
-        config_path = self.config_dir / filename
-        
-        try:
-            atomic_write_json(config_path, data, ensure_ascii=False, indent=2)
-        except Exception as e:
-            print(f"Error saving {filename}: {e}", file=sys.stderr)
-            raise
-        finally:
-            # Hot-path readers (get_core_config) see this write on their next read.
-            from utils.config_manager.read_cache import invalidate
-
-            invalidate(config_path)
-    
     def assert_json_config_writable(self, filename):
         """Run the same write fence as ``save_json_config`` without writing.
 
@@ -1315,9 +1383,7 @@ class StorageRootsMixin:
         run, so a transaction would queue behind it and then apply a pre-restore
         snapshot to the restored file instead of being refused.
         """
-        from utils.cloudsave_runtime import assert_cloudsave_writable
-
-        assert_cloudsave_writable(self, operation="save", target=filename)
+        get_mutation_service(self).assert_writable(filename, operation="save")
 
     def update_json_config(self, filename, mutator):
         """Locked read-modify-write of a JSON config; see ``utils.config_manager.json_update``."""

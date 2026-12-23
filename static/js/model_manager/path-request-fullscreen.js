@@ -1,12 +1,45 @@
 const ModelPathHelper = {
-    /** Match persisted raw paths before comparing complete raw filenames. */
+    /** Canonicalize local/Workshop MMD paths like MMDCore.toRequestUrl so encoded legacy saves match raw catalog rows without aliasing literal %xx names. */
+    canonicalMmdUrl(modelUrl) {
+        if (typeof window !== 'undefined' && window.MMDCore && typeof window.MMDCore.toRequestUrl === 'function') {
+            return window.MMDCore.toRequestUrl(modelUrl);
+        }
+        if (typeof modelUrl !== 'string') return '';
+        const normalized = modelUrl.trim().replace(/\\/g, '/');
+        if (!['/user_mmd/', '/static/mmd/', '/workshop/'].some(prefix => normalized.startsWith(prefix))) {
+            return normalized;
+        }
+        let path = normalized;
+        let suffix = '';
+        if (!/\.(?:vmd|pmx|pmd)$/i.test(normalized)) {
+            const match = normalized.match(/^(.*\.(?:vmd|pmx|pmd))([?#].*)$/is);
+            if (match) [, path, suffix] = match;
+        }
+        return path.split('/').map(segment => encodeURIComponent(
+            segment.replace(/(?:%[0-9a-f]{2})+/gi, encoded => {
+                try { return decodeURIComponent(encoded); }
+                catch (_) { return encoded; }
+            })
+        )).join('/') + suffix;
+    },
+
+    /** Match persisted raw paths before comparing encoded URLs or complete raw filenames. */
     findVrmOption(options, rawPath) {
-        const candidates = Array.from(options).filter(option => option.value);
+        const target = String(rawPath || '').trim().replace(/\\/g, '/');
+        if (!target) return null;
+        const candidates = Array.from(options).filter(option => {
+            if (!option.value) return false;
+            const subType = option.getAttribute('data-sub-type');
+            return !subType || subType === 'vrm';
+        });
         const exact = candidates.find(option =>
-            (option.getAttribute('data-path') || option.value) === rawPath);
+            (option.getAttribute('data-path') || option.value) === target);
         if (exact) return exact;
-        const filename = rawPath.split(/[/\\]/).pop();
-        return candidates.find(option => {
+        const encoded = candidates.find(option => option.value === target);
+        if (encoded) return encoded;
+        if (target.startsWith('/workshop/')) return null;
+        const filename = target.split('/').pop();
+        const matchesFilename = option => {
             let rawFilename = option.getAttribute('data-filename');
             if (!rawFilename) {
                 const path = option.getAttribute('data-path');
@@ -17,7 +50,64 @@ const ModelPathHelper = {
                 }
             }
             return rawFilename === filename;
+        };
+        const nonWorkshop = candidates.find(option =>
+            !(option.getAttribute('data-path') || option.value).startsWith('/workshop/')
+            && matchesFilename(option));
+        return nonWorkshop || candidates.find(matchesFilename) || null;
+    },
+
+    /** Encode raw local/static MMD catalog paths per segment without decoding literal %xx sequences. */
+    encodeRawMmdPath(modelUrl) {
+        if (typeof modelUrl !== 'string') return '';
+        const normalized = modelUrl.trim().replace(/\\/g, '/');
+        if (!['/user_mmd/', '/static/mmd/', '/workshop/'].some(prefix => normalized.startsWith(prefix))) {
+            return normalized;
+        }
+        return normalized.split('/').map(segment => encodeURIComponent(segment)).join('/');
+    },
+
+    /** Compute the canonical request-URL identity for an MMD catalog option. */
+    canonicalMmdOptionUrl(optionPath) {
+        if (typeof optionPath !== 'string') return '';
+        const normalized = optionPath.trim().replace(/\\/g, '/');
+        // Local/static MMD catalog rows store raw disk paths where %xx is literal,
+        // while /workshop/ catalog rows already escape literal %xx as %25xx.
+        if (normalized.startsWith('/workshop/')) {
+            return this.canonicalMmdUrl(normalized);
+        }
+        return this.encodeRawMmdPath(normalized);
+    },
+
+    /** Match persisted MMD paths by exact value, canonical request URL, or non-Workshop filename segment. */
+    findMmdOption(options, rawPath) {
+        const target = String(rawPath || '').trim().replace(/\\/g, '/');
+        if (!target) return null;
+        const candidates = Array.from(options).filter(option => {
+            if (!option.value) return false;
+            const subType = option.getAttribute('data-sub-type');
+            return !subType || subType === 'mmd';
         });
+        const exact = candidates.find(option =>
+            (option.getAttribute('data-path') || option.value) === target || option.value === target);
+        if (exact) return exact;
+        const targetCanonical = this.canonicalMmdUrl(target);
+        if (targetCanonical) {
+            const canonical = candidates.find(option =>
+                this.canonicalMmdOptionUrl(option.getAttribute('data-path') || option.value) === targetCanonical);
+            if (canonical) return canonical;
+        }
+        if (target.startsWith('/workshop/')) return null;
+        const filename = target.split('/').pop();
+        const matchesFilename = option => {
+            const rawFilename = option.getAttribute('data-filename')
+                || (option.getAttribute('data-path') || option.value).split('/').pop();
+            return rawFilename === filename;
+        };
+        const nonWorkshop = candidates.find(option =>
+            !(option.getAttribute('data-path') || option.value).startsWith('/workshop/')
+            && matchesFilename(option));
+        return nonWorkshop || candidates.find(matchesFilename) || null;
     },
 
     /** Get the original VRM stem, decoding a URL segment only when no filename is available. */
@@ -136,6 +226,16 @@ const ModelPathHelper = {
     }
 };
 /**
+ * 模型文件接口（导入、删除）的报错文字：后端给稳定的 error_code 和 error_params，
+ * 这里按代码取译文；没有代码或没有译文时用后端原文。
+ */
+const describeModelFileError = (data) => {
+    const code = data?.error_code;
+    const message = data?.error || '';
+    if (typeof code !== 'string' || !code.startsWith('model_file_')) return message;
+    return modelManagerText(`modelManager.fileError.${code.slice('model_file_'.length)}`, message, data.error_params || {});
+};
+/**
  * ===== 代码质量改进：API 请求标准化 =====
  *
  * RequestHelper: 统一处理所有网络请求，确保一致的错误处理和超时机制
@@ -152,7 +252,7 @@ const ModelPathHelper = {
  *   - 自动验证响应格式（确保是 JSON）
  *
  * 已替换的 fetch() 调用：
- * - getLanlanName() 中的 /api/config/page_config
+ * - getCharacterName() 中的 /api/config/page_config
  * - saveModelToCharacter() 中的 /api/characters 相关调用
  * - loadCurrentCharacterModel() 中的 /api/characters 相关调用
  * - loadCharacterLighting() 中的 /api/characters/
@@ -176,24 +276,27 @@ const RequestHelper = {
      * @throws {Error} 如果请求失败、超时或响应不是有效的 JSON
      */
     async fetchJson(url, options = {}, timeout = 10000) {
+        const method = (options.method || 'GET').toUpperCase();
+        const needsConfirmation = method === 'PUT' || method === 'DELETE';
         const controller = new AbortController();
         const id = setTimeout(() => controller.abort(), timeout);
+        let response;
 
         try {
-            const response = await fetch(url, {
+            response = await fetch(url, {
                 ...options,
                 signal: controller.signal
             });
-            clearTimeout(id);
 
             // 检查 HTTP 状态码
             if (!response.ok) {
                 // 尝试读取错误响应体以获取详细错误信息
-                let errorMessage = `网络请求失败 (HTTP ${response.status})`;
+                let errorMessage = modelManagerText('modelManager.requestFailed',
+                    `网络请求失败 (HTTP ${response.status})`, { status: response.status });
                 try {
                     const errorData = await response.json();
                     if (errorData.error) {
-                        errorMessage = errorData.error;
+                        errorMessage = describeModelFileError(errorData);
                         // 如果有错误类型和堆栈跟踪，也记录到控制台
                         if (errorData.error_type) {
                             console.error(`错误类型: ${errorData.error_type}`);
@@ -203,6 +306,7 @@ const RequestHelper = {
                         }
                     }
                 } catch (parseError) {
+                    if (parseError?.name === 'AbortError') throw parseError;
                     // 如果无法解析 JSON，使用默认错误消息
                     console.warn('无法解析错误响应:', parseError);
                 }
@@ -212,15 +316,30 @@ const RequestHelper = {
             // 检查内容类型，确保是 JSON
             const contentType = response.headers.get("content-type");
             if (!contentType || !contentType.includes("application/json")) {
-                throw new Error("服务器未返回有效的 JSON 数据");
+                throw new Error(modelManagerText('modelManager.serverNotReturnedValidJSON', '服务器未返回有效的 JSON 数据'));
             }
 
             const data = await response.json();
+            // 模型保存和删除以明确的 success 回执为准，空对象也无法确认结果。
+            if (needsConfirmation && typeof data?.success !== 'boolean') {
+                throw new Error(modelManagerText('modelManager.serverNotReturnedValidJSON', '服务器未返回有效的 JSON 数据'));
+            }
             return data;
         } catch (error) {
-            clearTimeout(id);
-            if (error.name === 'AbortError') throw new Error("请求超时，请检查后端服务");
+            // 断线和响应解析失败也可能发生在服务端写入后。明确的 HTTP 错误仍按失败处理。
+            const writeUnconfirmed = needsConfirmation && (!response || response.ok);
+            if (error?.name === 'AbortError' || writeUnconfirmed) {
+                const message = error?.name === 'AbortError'
+                    ? modelManagerText('modelManager.requestTimedOut', '请求超时，请检查后端服务')
+                    : error?.message || String(error);
+                const failure = new Error(message, { cause: error });
+                failure.writeUnconfirmed = writeUnconfirmed;
+                throw failure;
+            }
             throw error;
+        } finally {
+            // 收到响应头后，读取 JSON 响应体仍可能超时。
+            clearTimeout(id);
         }
     }
 };

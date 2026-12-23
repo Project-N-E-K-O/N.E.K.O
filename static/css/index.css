@@ -1,5 +1,7 @@
 @import url('base.css');
 @import url('chat_sync.css');
+/* 截图框选层：桌面端的截图浮层只加载本文件，所以从这里带进去 */
+@import url('crop-overlay.css');
 /* Frozen legacy `full` minimized breathing-light orb — isolated, gated on
    .is-legacy-full-ball; never affects the compact yarn ball. */
 @import url('full-chat-minimize.css');
@@ -25,24 +27,29 @@ html.neko-niri-pet-physical-crop {
     --neko-pet-visible-bottom-inset: calc(var(--neko-niri-pet-virtual-height, 100vh) - var(--neko-pet-visible-bottom));
 }
 
+/* 样子在 home-notices.css */
 #neko-feedback-upgrade-notice {
     --feedback-notice-inset: min(16px, calc(var(--neko-pet-visible-width, 100vw) / 10), calc(var(--neko-pet-visible-height, 100vh) / 10));
     position: fixed;
     left: calc(var(--neko-pet-visible-left, 0px) + var(--feedback-notice-inset));
     right: calc(var(--neko-pet-visible-right-inset, 0px) + var(--feedback-notice-inset));
+    width: fit-content;
+    max-width: min(620px, calc(var(--neko-pet-visible-width, 100vw) - 2 * var(--feedback-notice-inset)));
+    margin-inline: 0 auto;
     bottom: calc(var(--neko-pet-visible-bottom-inset, 0px) + var(--feedback-notice-inset));
     max-height: calc(var(--neko-pet-visible-height, 100vh) - 2 * var(--feedback-notice-inset));
     box-sizing: border-box;
     overflow: auto;
     overflow-wrap: anywhere;
     z-index: 10020;
-    padding: 12px 16px;
-    border-radius: 12px;
-    background: #fff4dd;
-    color: #183b55;
-    box-shadow: 0 3px 18px #0002;
-    font: 14px system-ui;
     pointer-events: auto;
+}
+
+/* 聊天胶囊压在底边正中（宽 430），这一条靠左放、写到胶囊前面就折行 */
+@media (min-width: 1000px) {
+    #neko-feedback-upgrade-notice {
+        max-width: min(620px, calc(50vw - 215px - 32px));
+    }
 }
 
 /* 小剧场皮肤的弹窗（结束演绎、生成画面和配乐）：样子跟通用弹窗走（static/css/neko-ui.css 的「共用弹窗」一节），
@@ -71,152 +78,6 @@ body {
     /* 允许鼠标事件穿透 */
     overflow: hidden;
     /* 防止出现滚动条 */
-}
-
-/* 右上角蓝色状态栏提示气泡框样式 */
-/* Status 气泡框样式 - 更显眼的样式 */
-#status-toast {
-    position: fixed;
-    --neko-status-toast-crop-safe-area-top: calc(var(--neko-niri-pet-crop-offset-y, 0) * 1px);
-    top: calc(20px + var(--neko-status-toast-crop-safe-area-top));
-    right: 20px;
-    z-index: 99999;
-    max-width: 500px;
-    min-width: 280px;
-    padding: 18px 24px;
-    padding-left: 50px;
-    /* 为左上角的猫爪留出空间 */
-    /* 自定义背景图片 */
-    background-image: url('/static/icons/toast_background.png');
-    /* 图片路径 */
-    background-size: 100% 100%;
-    /* 强制拉伸到100%覆盖，避免边缘露出 */
-    background-position: center;
-    /* 居中显示 */
-    background-repeat: no-repeat;
-    /* 不重复 */
-    background-origin: border-box;
-    /* 背景从边框区域开始 */
-    background-clip: border-box;
-    /* 背景裁剪到边框区域 */
-    /* 如果图片加载失败，使用备用背景色 */
-    background-color: transparent;
-    /* 移除备用背景色，避免白色边框 */
-    color: #fff;
-    /* 纯白色文字 */
-    text-shadow: 0 1px 3px rgba(0,0,0,0.35);
-    border-radius: 12px;
-    font-size: 18px;
-    /* 字体大小 */
-    font-weight: 500;
-    line-height: 1.6;
-    box-shadow: none;
-    /* 移除阴影 */
-    border: none;
-    /* 移除边框，避免白色边框问题 */
-    overflow: hidden;
-    /* 确保背景图片不会超出圆角 */
-    opacity: 0;
-    transform: translateY(-20px) scale(0.95);
-    transition: all 0.4s cubic-bezier(0.34, 1.56, 0.64, 1);
-    pointer-events: none;
-    /* 默认不响应事件 */
-    overflow-wrap: break-word;
-    white-space: pre-wrap;
-    display: flex;
-    /* 使用flex布局 */
-    align-items: center;
-    /* 垂直居中对齐 */
-    visibility: visible;
-    /* 确保元素可见 */
-    text-align: center;
-}
-
-/* 左上角的小猫爪爪 */
-#status-toast::before {
-    content: '🐾';
-    position: absolute;
-    top: 50%;
-    left: 12px;
-    transform: translateY(-50%);
-    font-size: 50px;
-    line-height: 1;
-    opacity: 1;
-    filter: brightness(0) invert(1);
-    z-index: 0;
-    pointer-events: none;
-}
-
-/* 弹跳动画只在 toast 可见时运行：默认态 toast 以 opacity:0 隐藏（非 display:none），
-   若动画挂在基础态上会在两个窗口里以显示器刷新率永久空转（合成器无法休眠）。 */
-#status-toast.show::before {
-    animation: pawBounce 1.5s ease-in-out infinite;
-}
-
-/* 小猫爪爪弹跳动画 */
-@keyframes pawBounce {
-
-    0%,
-    100% {
-        transform: translateY(-50%) rotate(0deg);
-        /* 保持垂直居中 */
-    }
-
-    25% {
-        transform: translateY(calc(-50% - 3px)) rotate(-5deg);
-        /* 保持垂直居中并添加动画 */
-    }
-
-    75% {
-        transform: translateY(calc(-50% - 3px)) rotate(5deg);
-        /* 保持垂直居中并添加动画 */
-    }
-}
-
-/* 显示状态提示气泡框 */
-#status-toast.show {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-    pointer-events: auto;
-}
-
-/* 状态提示气泡框滑动入动画 */
-@keyframes slide-in-toast {
-    0% {
-        opacity: 0;
-        transform: translateY(-20px) scale(0.8);
-    }
-
-    100% {
-        opacity: 1;
-        transform: translateY(0) scale(1);
-    }
-}
-
-#status-toast-text{position:relative;z-index:1;flex:1;min-width:0;overflow-wrap:anywhere;cursor:copy;user-select:text;-webkit-user-select:text}
-#status-toast-text.status-toast-copy-success{animation:statusToastCopySuccess 0.45s ease}
-#status-toast-text:focus-visible{outline:2px solid rgba(255,255,255,0.9);outline-offset:2px;border-radius:4px}
-@keyframes statusToastCopySuccess{0%,100%{filter:none}45%{filter:drop-shadow(0 0 7px rgba(210,255,220,0.95));color:#e1ffe8}}
-#status-toast-close{position:absolute;top:6px;right:8px;z-index:2;width:22px;height:22px;border:none;border-radius:50%;background:rgba(255,255,255,0.22);cursor:pointer;padding:0;opacity:0.85;transition:background 0.15s,opacity 0.15s;text-shadow:none;font-size:0;line-height:0}
-#status-toast.show #status-toast-close{pointer-events:auto}
-#status-toast-close::before,#status-toast-close::after{content:"";position:absolute;left:50%;top:50%;width:10px;height:2px;border-radius:999px;background:#fff;pointer-events:none}
-#status-toast-close::before{transform:translate(-50%,-50%) rotate(45deg)}
-#status-toast-close::after{transform:translate(-50%,-50%) rotate(-45deg)}
-#status-toast-close:hover{background:rgba(255,255,255,0.38);opacity:1}
-#status-toast-close:active{transform:scale(0.92)}
-#status-toast-close:focus-visible{outline:2px solid rgba(255,255,255,0.9);outline-offset:2px}
-#status-toast{padding-right:36px}
-
-@media (max-width:600px){
-    #status-toast{padding-right:36px}
-}
-
-/* 状态提示气泡框滑动出动画 */
-#status-toast.hide {
-    opacity: 0;
-    transform: translateY(-20px) scale(0.95);
-    animation: none;
-    pointer-events: none;
 }
 
 .home-avatar-floating-guide-player {
@@ -570,9 +431,8 @@ html body #pngtuber-container[data-neko-model-form-pending="true"] {
    驱动，game_route_end 时同步还原（class 由 templates/index.html 内联
    监听器在 closed 时移除）。
    覆盖范围分两类：
-     1) 静态容器：avatar 三家（live2d/vrm/mmd）+ chat 主面板 + 字幕条 +
+     1) 静态容器：avatar 三家（live2d/vrm/mmd）+ 字幕条 +
         React chat 浮窗 + avatar preview 弹窗 + status toast。
-        #sidebar 自带 inline display:none 不需要再列。
      2) 动态浮动 UI：avatar-ui-buttons parts 用 `{prefix}-floating-buttons` /
         `{prefix}-return-button-container` / `{prefix}-lock-icon` 三组 ID
         命名约定（live2d / vrm / mmd 各一份）注入到 body，靠属性后缀
@@ -604,7 +464,6 @@ body.neko-game-active #live2d-container,
 body.neko-game-active #vrm-container,
 body.neko-game-active #mmd-container,
 body.neko-game-active #pngtuber-container,
-body.neko-game-active #chat-container,
 body.neko-game-active #status-toast,
 body.neko-game-active #subtitle-display,
 body.neko-game-active #react-chat-window-overlay,
@@ -625,8 +484,28 @@ body.neko-game-active [id$="-lock-icon"] {
    于是锁掉回继承的 none、永久点不动（直到一次 goodbye→return 重新设上 auto）。
    这条兜底把锁的静止态钉成可点；拖拽屏蔽（body.neko-model-dragging …!important）、
    游戏态隐藏、教程 preparing 隐藏（均用 !important none）仍能正常压住它。 */
-[id$="-lock-icon"] {
+[id$="-lock-icon"],
+.live2d-trigger-btn,
+.vrm-trigger-btn,
+.mmd-trigger-btn,
+.pngtuber-trigger-btn,
+.live2d-popup,
+.vrm-popup,
+.mmd-popup,
+.pngtuber-popup,
+[data-neko-sidepanel],
+[data-neko-interactive="true"] {
     pointer-events: auto;
+}
+
+/* Unified declarative pointer-events gate (window.NekoPointerGate).
+   Interactive avatar controls opt in via static `pointer-events: auto` above
+   while `html, body { pointer-events: none; }` preserves desktop click-through.
+   Any blocking source adds its token via `NekoPointerGate.blockElement(el, reason)`,
+   which sets `data-neko-pe-blocked="true"` until all blocking tokens clear. */
+[data-neko-pe-blocked="true"],
+[data-neko-pe-blocked="true"] * {
+    pointer-events: none !important;
 }
 
 /* Goodbye 后的 return 入口 Phase 2 改为 CAT1 占位表现，但继续复用原有
@@ -862,6 +741,77 @@ body.neko-game-active [id$="-lock-icon"] {
     height: var(--neko-idle-return-size);
     overflow: visible;
     isolation: isolate;
+}
+
+.neko-idle-return-hit-area {
+    display: none;
+}
+
+.neko-idle-return-button-container[data-neko-cat-art-mask][data-neko-goodbye-idle-appearance="cat"],
+.neko-idle-return-button-container[data-neko-cat-art-mask][data-neko-goodbye-idle-appearance="cat"] > .neko-idle-return-btn {
+    pointer-events: none !important;
+}
+
+.neko-idle-return-button-container[data-neko-cat-art-input][data-neko-goodbye-idle-appearance="cat"][data-neko-return-visible="true"]:not([data-neko-model-cat-transitioning], .is-cat1-compact-mirror-active) .neko-idle-return-hit-area {
+    display: block;
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+
+.neko-cat-art-frame,
+.neko-cat-art-frame > :is(canvas, svg) {
+    position: absolute;
+    pointer-events: none;
+}
+
+.neko-cat-art-frame path {
+    fill: transparent;
+    pointer-events: none;
+}
+
+[data-neko-cat-art-mask] .neko-cat-art-frame path {
+    pointer-events: visibleFill;
+}
+
+.neko-idle-return-hit-area[data-neko-cat-hover-required]:not([data-neko-cat-hover-ready]) .neko-cat-art-frame path {
+    pointer-events: none;
+}
+
+.neko-idle-return-button-container:not([data-edge-peek-locked]) .neko-idle-return-hit-area[data-neko-cat-hover-ready],
+.neko-idle-return-hit-area[data-neko-cat-edge-entry-ready][data-neko-cat-hover-ready] {
+    cursor: grab;
+}
+
+.neko-idle-return-button-container:is([data-dragging="pending"], [data-dragging="true"]) .neko-idle-return-hit-area[data-neko-cat-hover-ready] {
+    cursor: grabbing;
+}
+
+.neko-cat-edge-lift {
+    position: absolute;
+    z-index: 0;
+    pointer-events: none;
+}
+
+.neko-idle-return-button-container[data-neko-cat-lifting] > .neko-cat-edge-lift {
+    z-index: 4;
+}
+
+.neko-idle-return-button-container[data-neko-cat-lifting] > .neko-idle-return-btn {
+    opacity: 0;
+    pointer-events: none;
+}
+
+.neko-idle-return-button-container[data-neko-cat-lifting] .neko-idle-return-art {
+    transition-property: opacity, filter !important;
+}
+
+.neko-idle-return-button-container[data-neko-cat-lifting] .neko-cat-art-frame path {
+    pointer-events: none;
+}
+
+.neko-idle-return-art[data-neko-cat-frame-rendered] {
+    clip-path: inset(100%);
 }
 
 .neko-idle-return-art {
@@ -1179,6 +1129,7 @@ body.neko-game-active [id$="-lock-icon"] {
 .neko-idle-return-btn[data-neko-idle-tier="none"] .neko-idle-thought-bubble,
 .neko-idle-return-btn.is-drag-action-pending .neko-idle-thought-bubble,
 .neko-idle-return-btn.is-drag-action .neko-idle-thought-bubble,
+.neko-idle-return-button-container[data-neko-cat-lifting] .neko-idle-thought-bubble,
 .neko-idle-return-btn.is-cat1-walking .neko-idle-thought-bubble,
 .neko-idle-return-btn.is-cat1-desktop-window-top-edge-walking .neko-idle-thought-bubble,
 .neko-idle-return-btn.is-cat1-desktop-window-edge-peek-walking .neko-idle-thought-bubble,
@@ -1345,96 +1296,6 @@ body.neko-game-active [id$="-lock-icon"] {
 #vrm-canvas.minimized {
     opacity: 0;
     visibility: hidden;
-}
-
-/* 当 adapter 激活时，彻底隐藏旧聊天容器 */
-body.react-chat-adapter-active #chat-container {
-    display: none !important;
-    visibility: hidden !important;
-    pointer-events: none !important;
-    width: 0 !important;
-    height: 0 !important;
-    overflow: hidden !important;
-}
-
-/* 看板娘聊天框-容器 */
-#chat-container {
-    pointer-events: auto;
-    /* 恢复鼠标交互 */
-    position: fixed;
-    left: 20px;
-    bottom: 70px;
-    width: 400px;
-    max-height: 500px;
-    height: 500px;
-    /* 背景设为透明，backdrop-filter 移至 ::before 伪元素以避免合成器泄漏 */
-    background: transparent;
-    border-radius: 8px;
-    /* Fluent Design 标准圆角 */
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    /* 微妙的高光边框 */
-    padding: 0;
-    box-sizing: border-box;
-    overflow: hidden;
-    z-index: 20;
-    /* Fluent Design 多层阴影创造深度 */
-    box-shadow:
-        0 2px 4px rgba(0, 0, 0, 0.04),
-        0 8px 16px rgba(0, 0, 0, 0.08),
-        0 16px 32px rgba(0, 0, 0, 0.04);
-    scroll-behavior: smooth;
-    display: flex;
-    flex-direction: column;
-    transform-origin: left bottom;
-    transform: scale(1);
-    transition: width 0.3s ease, height 0.3s ease, max-height 0.3s ease, padding 0.3s ease, box-shadow 0.2s ease, transform 0.32s ease;
-}
-
-#chat-container.collapsing {
-    transform: scale(var(--chat-collapse-scale-x, 1), var(--chat-collapse-scale-y, 1));
-    transition: transform 0.35s cubic-bezier(0.4, 0, 0.2, 1);
-    will-change: transform;
-}
-
-/* 展开动画：从最小化尺寸过渡到完整尺寸 */
-#chat-container.expanding {
-    transform: scale(var(--chat-expand-scale-x, 1), var(--chat-expand-scale-y, 1));
-    transition: transform 0.32s cubic-bezier(0.2, 0, 0, 1);
-    will-change: transform;
-}
-
-#chat-container.expanding::before {
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-    transition: none !important;
-}
-
-/* 调整大小期间的性能优化 */
-#chat-container.is-resizing::before {
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-    transition: none !important;
-}
-
-#chat-container.is-resizing * {
-    transition: none !important;
-}
-
-/* Fluent Design Acrylic 材质层：将 backdrop-filter 隔离到伪元素上，
-   避免它与滚动子元素同层合成导致 Chromium 透明区域泄漏 */
-#chat-container::before {
-    content: '';
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    background: rgba(255, 255, 255, 0.65);
-    backdrop-filter: saturate(180%) blur(20px);
-    -webkit-backdrop-filter: saturate(180%) blur(20px);
-    border-radius: inherit;
-    z-index: -1;
-    pointer-events: none;
 }
 
 /* 内部内容包裹器，负责滚动 - Fluent Design */
@@ -1678,6 +1539,12 @@ body.react-chat-adapter-active #chat-container {
     pointer-events: none;
 }
 
+/* 她的面板、喵宇宙、触摸配置开着时，聊天条让到它们下面：它停在底边，面板最下面几项会被压住点不到。
+   面板开着的标记是圆钮栏自己写的（data-nk-open），收起就恢复 */
+body:has([id$="-floating-buttons"][data-nk-open], > .touch-config-overlay) > :is(#react-chat-window-overlay, .compact-chat-choice-anchor, .compact-chat-visit-anchor) {
+    z-index: 9990;
+}
+
 #react-chat-window-overlay[hidden] {
     display: none !important;
 }
@@ -1701,7 +1568,8 @@ body.react-chat-adapter-active #chat-container {
     pointer-events: auto;
 }
 
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
+/* 游戏接管时，React 仍为 compact，而原生聊天窗已收成球。此时让出尺寸和把手。 */
+body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding):where(:not(.neko-e-collapsed)) {
     width: min(430px, calc(100vw - 32px)) !important;
     height: auto !important;
     min-height: 0 !important;
@@ -1723,7 +1591,7 @@ body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"
 }
 
 /* ---- 最小化：51px 毛线球悬浮窗 ---- */
-body.subtitle-web-host #react-chat-window-shell.is-minimized {
+body.subtitle-web-host #react-chat-window-shell.is-minimized:where(:not(.neko-e-collapsed)) {
     width: 51px !important;
     height: 51px !important;
     border-radius: 50%;
@@ -1745,11 +1613,33 @@ body.subtitle-web-host #react-chat-window-shell.is-minimized #react-chat-window-
 }
 
 /* 拖拽手柄撑满圆形，充当点击恢复区域 */
-body.subtitle-web-host #react-chat-window-shell.is-minimized #react-chat-window-drag-handle {
+body.subtitle-web-host #react-chat-window-shell.is-minimized:where(:not(.neko-e-collapsed)) #react-chat-window-drag-handle {
     width: 100%;
     height: 100%;
     cursor: pointer;
     touch-action: none;
+}
+
+/* 毛线球和聊天条同窗（桌面版 Windows、macOS）：收起后的球和条里那颗一样大（58 像素框），
+   不再按屏幕缩放。球、线头、小星、记号都画在把手里，按 51 像素的网页尺寸画好后整体放大 58/51。 */
+body.neko-same-window-chat #react-chat-window-shell.is-minimized:where(:not(.neko-e-collapsed)) {
+    width: 58px !important;
+    height: 58px !important;
+}
+
+body.neko-same-window-chat #react-chat-window-shell.is-minimized:where(:not(.neko-e-collapsed)) #react-chat-window-drag-handle {
+    width: 51px;
+    height: 51px;
+    transform: scale(calc(58 / 51));
+    transform-origin: 0 0;
+}
+
+/* 展开时钉在原地的替身球同样按 51 画、放大到 58，和球一模一样 */
+body.neko-same-window-chat .react-chat-minimized-ghost {
+    width: 51px !important;
+    height: 51px !important;
+    transform: scale(calc(58 / 51));
+    transform-origin: 0 0;
 }
 
 /* 最小化悬浮球内图标 */
@@ -1757,7 +1647,7 @@ body.subtitle-web-host #react-chat-window-shell .react-chat-minimized-icon {
     display: none;
 }
 
-body.subtitle-web-host #react-chat-window-shell.is-minimized .react-chat-minimized-icon {
+body.subtitle-web-host #react-chat-window-shell.is-minimized:where(:not(.neko-e-collapsed)) .react-chat-minimized-icon {
     display: block;
     width: 100%;
     height: 100%;
@@ -1789,14 +1679,11 @@ body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badg
     pointer-events: none;
 }
 
+/* 记号里的图是登记表的 help / warning（脚本插进来的 .nk-icon，线宽、颜色跟样式库） */
 body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge > svg {
+    display: block;
     width: 100%;
     height: 100%;
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    stroke-linejoin: round;
 }
 
 body.subtitle-web-host #react-chat-window-shell.is-minimized[data-neko-ball-badge-mode] .react-chat-minimized-ask-badge[data-kind="ask"] {
@@ -1958,6 +1845,13 @@ body.galgame-mode-enabled #react-chat-window-shell:not(.is-minimized):not(.is-co
     color: #2b3851;
 }
 
+#reactChatWindowCloseButton svg {
+    display: block;
+    width: 16px;
+    height: 16px;
+    pointer-events: none;
+}
+
 #reactChatWindowMinimizeButton img {
     width: 32px;
     height: 32px;
@@ -1981,7 +1875,7 @@ body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"
     display: none;
 }
 
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
+body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding):where(:not(.neko-e-collapsed)) {
     min-height: 0 !important;
     left: var(--compact-surface-left, 50%) !important;
     top: var(--compact-surface-top, auto) !important;
@@ -2014,7 +1908,7 @@ body.subtitle-web-host.galgame-mode-enabled #react-chat-window-shell[data-chat-s
     min-height: 0 !important;
 }
 
-body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-drag-handle {
+body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding):where(:not(.neko-e-collapsed)) #react-chat-window-drag-handle {
     display: none;
 }
 
@@ -2242,7 +2136,7 @@ body.react-chat-window-resizing {
     box-shadow: 0 30px 100px rgba(0, 0, 0, 0.5);
 }
 
-[data-theme="dark"] #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
+[data-theme="dark"] #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding):where(:not(.neko-e-collapsed)) {
     box-shadow: 0 24px 72px rgba(0, 0, 0, 0.42);
 }
 
@@ -2276,7 +2170,7 @@ body.react-chat-window-resizing {
     box-shadow: 0 0 10px rgba(68, 183, 254, 0.66);
 }
 
-[data-theme="dark"] body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
+[data-theme="dark"] body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding):where(:not(.neko-e-collapsed)) {
     background: transparent !important;
     box-shadow: none !important;
     filter: none !important;
@@ -2369,12 +2263,6 @@ body.react-chat-window-dragging {
 }
 
 /* 聊天消息样式  */
-#chatContainer {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-}
-
 .message {
     padding: 10px 14px;
     border-radius: 12px;
@@ -2394,7 +2282,7 @@ body.react-chat-window-dragging {
     border-bottom-right-radius: 4px;
 }
 
-.message.gemini {
+.message.assistant {
     align-self: flex-start;
     background: rgba(68, 183, 254, 0.12);
     /* 与主色调协调的浅蓝背景 */
@@ -2489,441 +2377,6 @@ body.react-chat-window-dragging {
 .theater-market-enter:focus-visible {
     outline: 2px solid var(--neko-popup-accent, #2a7bc4);
     outline-offset: 2px;
-}
-
-/* 独立头像预览弹窗（chat.html / index.html 共用）
-   作为一个浮动窗口定位在触发按钮附近。 */
-#chat-avatar-preview-popup {
-    position: fixed;
-    top: 0;
-    left: 0;
-    width: 320px;
-    max-width: calc(100vw - 24px);
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    padding: 14px;
-    border-radius: 16px;
-    border: 1px solid rgba(68, 183, 254, 0.22);
-    background:
-        linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(247, 250, 252, 0.96));
-    box-shadow:
-        0 20px 48px rgba(12, 20, 34, 0.24),
-        0 8px 22px rgba(33, 95, 144, 0.12),
-        inset 0 1px 0 rgba(255, 255, 255, 0.72);
-    z-index: 100010;
-    opacity: 0;
-    transform: translateY(-4px) scale(0.98);
-    transform-origin: top right;
-    transition: opacity 0.16s ease, transform 0.18s cubic-bezier(0.2, 0, 0, 1);
-    pointer-events: auto;
-}
-
-#chat-avatar-preview-popup.is-visible {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-}
-
-#chat-avatar-preview-popup[hidden] {
-    display: none !important;
-}
-
-[data-theme="dark"] #chat-avatar-preview-popup {
-    border-color: rgba(68, 183, 254, 0.28);
-    background:
-        linear-gradient(180deg, rgba(30, 38, 52, 0.96), rgba(22, 28, 40, 0.96));
-    box-shadow:
-        0 20px 48px rgba(0, 0, 0, 0.5),
-        0 8px 22px rgba(0, 0, 0, 0.28),
-        inset 0 1px 0 rgba(255, 255, 255, 0.08);
-}
-
-.chat-avatar-preview-card-header {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
-}
-
-.chat-avatar-preview-card-title-group {
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-}
-
-.chat-avatar-preview-card-title {
-    font-size: 0.9rem;
-    font-weight: 700;
-    color: #215f90;
-    line-height: 1.2;
-}
-
-.chat-avatar-preview-card-status {
-    font-size: 0.76rem;
-    line-height: 1.45;
-    color: rgba(38, 75, 102, 0.78);
-}
-
-.chat-avatar-preview-card-close {
-    flex: 0 0 auto;
-    position: relative;
-    width: 28px;
-    height: 28px;
-    border-radius: 999px;
-    border: 1px solid rgba(68, 183, 254, 0.2);
-    background: rgba(68, 183, 254, 0.08);
-    color: #2497d9;
-    cursor: pointer;
-    font-size: 0;
-    line-height: 0;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 0;
-    transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
-}
-
-.chat-avatar-preview-card-close::before,
-.chat-avatar-preview-card-close::after {
-    content: "";
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    width: 12px;
-    height: 2px;
-    border-radius: 999px;
-    background: currentColor;
-    pointer-events: none;
-}
-
-.chat-avatar-preview-card-close::before {
-    transform: translate(-50%, -50%) rotate(45deg);
-}
-
-.chat-avatar-preview-card-close::after {
-    transform: translate(-50%, -50%) rotate(-45deg);
-}
-
-.chat-avatar-preview-card-close:hover {
-    background: rgba(68, 183, 254, 0.14);
-    border-color: rgba(68, 183, 254, 0.34);
-    color: #127dbc;
-}
-
-.chat-avatar-preview-card-body {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-}
-
-.chat-avatar-preview-image-shell {
-    position: relative;
-    width: 88px;
-    height: 88px;
-    border-radius: 24px;
-    overflow: hidden;
-    flex: 0 0 auto;
-    border: 1px solid rgba(68, 183, 254, 0.14);
-    background:
-        radial-gradient(circle at 30% 28%, rgba(255, 255, 255, 0.92), rgba(212, 237, 252, 0.86) 55%, rgba(180, 223, 248, 0.92));
-    box-shadow:
-        0 10px 24px rgba(33, 95, 144, 0.14),
-        inset 0 1px 0 rgba(255, 255, 255, 0.78);
-}
-
-.chat-avatar-preview-image-shell.is-empty {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-}
-
-.chat-avatar-preview-image {
-    width: 100%;
-    height: 100%;
-    display: block;
-    object-fit: cover;
-}
-
-.chat-avatar-preview-placeholder {
-    font-size: 0.78rem;
-    letter-spacing: 0.12em;
-    font-weight: 700;
-    color: rgba(33, 95, 144, 0.66);
-}
-
-.chat-avatar-preview-card-meta {
-    min-width: 0;
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 10px;
-}
-
-.chat-avatar-preview-card-note {
-    font-size: 0.78rem;
-    line-height: 1.55;
-    color: rgba(36, 62, 84, 0.82);
-}
-
-.chat-avatar-preview-refresh-btn {
-    pointer-events: auto;
-    padding: 6px 12px;
-    border-radius: 999px;
-    border: 1px solid rgba(68, 183, 254, 0.24);
-    background: rgba(68, 183, 254, 0.08);
-    color: #2497d9;
-    cursor: pointer;
-    font-size: 0.76rem;
-    font-weight: 600;
-    transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease, opacity 0.2s ease;
-}
-
-.chat-avatar-preview-refresh-btn:hover:not(:disabled) {
-    background: rgba(68, 183, 254, 0.14);
-    border-color: rgba(68, 183, 254, 0.38);
-    color: #127dbc;
-}
-
-.chat-avatar-preview-refresh-btn:disabled {
-    opacity: 0.55;
-    cursor: progress;
-}
-
-/* Custom images are independent of model capture controls. */
-.chat-avatar-custom-controls {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-}
-.chat-avatar-custom-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-}
-.chat-avatar-custom-actions [hidden],
-#chat-avatar-preview-popup.is-cropping .chat-avatar-custom-controls {
-    display: none !important;
-}
-.chat-avatar-custom-help,
-.chat-avatar-custom-status {
-    font-size: 0.76rem;
-    line-height: 1.45;
-    color: rgba(38, 75, 102, 0.78);
-    overflow-wrap: anywhere;
-}
-.chat-avatar-custom-status:empty {
-    display: none;
-}
-.chat-avatar-custom-actions button:focus-visible {
-    outline: 2px solid #2497d9;
-    outline-offset: 3px;
-}
-[data-theme="dark"] .chat-avatar-custom-help,
-[data-theme="dark"] .chat-avatar-custom-status {
-    color: rgba(210, 231, 246, 0.85);
-}
-
-/* ──── Avatar Cropper (inline in popup) ──── */
-.chat-avatar-preview-crop-body {
-    display: none;
-    flex-direction: column;
-    gap: 10px;
-}
-#chat-avatar-preview-popup.is-cropping .chat-avatar-preview-card-body { display: none; }
-#chat-avatar-preview-popup.is-cropping .chat-avatar-preview-crop-body { display: flex; }
-#chat-avatar-preview-popup.is-cropping { width: auto; max-width: calc(100vw - 24px); }
-
-.avatar-cropper-canvas-wrap {
-    position: relative;
-    user-select: none;
-    -webkit-user-select: none;
-    touch-action: none;
-    overflow: hidden;
-    border-radius: 8px;
-    background: #0a0a0a;
-    align-self: center;
-    flex-shrink: 0;
-}
-
-.avatar-cropper-source-img {
-    display: block;
-    pointer-events: none;
-}
-
-.avatar-cropper-mask {
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-}
-
-.avatar-cropper-crop-box {
-    position: absolute;
-    cursor: move;
-    box-sizing: border-box;
-    border: 2px solid rgba(255, 255, 255, 0.85);
-    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.3);
-    overflow: visible;
-}
-
-.avatar-cropper-viewfinder {
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    overflow: hidden;
-}
-
-.avatar-cropper-grid-line {
-    position: absolute;
-    background: rgba(255, 255, 255, 0.35);
-}
-.avatar-cropper-grid-line.h1 { top: 33.33%; left: 0; right: 0; height: 1px; }
-.avatar-cropper-grid-line.h2 { top: 66.66%; left: 0; right: 0; height: 1px; }
-.avatar-cropper-grid-line.v1 { left: 33.33%; top: 0; bottom: 0; width: 1px; }
-.avatar-cropper-grid-line.v2 { left: 66.66%; top: 0; bottom: 0; width: 1px; }
-
-.avatar-cropper-circle-guide {
-    position: absolute;
-    inset: 4%;
-    border-radius: 50%;
-    border: 1px solid rgba(255, 255, 255, 0.3);
-    pointer-events: none;
-}
-
-/* 手柄：完全定位在 crop-box 外侧角落 */
-.avatar-cropper-handle {
-    position: absolute;
-    width: 24px;
-    height: 24px;
-    z-index: 2;
-}
-.avatar-cropper-handle::before,
-.avatar-cropper-handle::after {
-    content: '';
-    position: absolute;
-    background: #fff;
-    box-shadow: 0 0 5px rgba(0, 0, 0, 0.7);
-    border-radius: 1px;
-}
-.avatar-cropper-handle.tl { top: -26px; left: -26px; cursor: nwse-resize; }
-.avatar-cropper-handle.tr { top: -26px; right: -26px; cursor: nesw-resize; }
-.avatar-cropper-handle.bl { bottom: -26px; left: -26px; cursor: nesw-resize; }
-.avatar-cropper-handle.br { bottom: -26px; right: -26px; cursor: nwse-resize; }
-
-.avatar-cropper-handle.tl::before { bottom: 0; right: 0; width: 20px; height: 5px; }
-.avatar-cropper-handle.tl::after  { bottom: 0; right: 0; width: 5px; height: 20px; }
-.avatar-cropper-handle.tr::before { bottom: 0; left: 0; width: 20px; height: 5px; }
-.avatar-cropper-handle.tr::after  { bottom: 0; left: 0; width: 5px; height: 20px; }
-.avatar-cropper-handle.bl::before { top: 0; right: 0; width: 20px; height: 5px; }
-.avatar-cropper-handle.bl::after  { top: 0; right: 0; width: 5px; height: 20px; }
-.avatar-cropper-handle.br::before { top: 0; left: 0; width: 20px; height: 5px; }
-.avatar-cropper-handle.br::after  { top: 0; left: 0; width: 5px; height: 20px; }
-
-/* 右侧控制面板 */
-.avatar-cropper-controls {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 2px;
-    align-self: center;
-    flex-shrink: 0;
-}
-.avatar-cropper-controls-row {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-}
-.avatar-cropper-ctrl-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 28px;
-    height: 28px;
-    border: 1px solid rgba(255, 255, 255, 0.15);
-    border-radius: 6px;
-    background: rgba(0, 0, 0, 0.35);
-    color: rgba(255, 255, 255, 0.85);
-    font-size: 14px;
-    line-height: 1;
-    cursor: pointer;
-    transition: background 0.12s, border-color 0.12s;
-    padding: 0;
-}
-.avatar-cropper-ctrl-btn:hover {
-    background: rgba(68, 183, 254, 0.25);
-    border-color: rgba(68, 183, 254, 0.4);
-}
-.avatar-cropper-ctrl-btn:active {
-    background: rgba(68, 183, 254, 0.4);
-}
-.avatar-cropper-ctrl-btn svg {
-    width: 16px;
-    height: 16px;
-    fill: currentColor;
-}
-.avatar-cropper-ctrl-divider {
-    height: 6px;
-}
-
-.avatar-cropper-area {
-    display: flex;
-    gap: 10px;
-    align-items: stretch;
-}
-
-.avatar-cropper-buttons {
-    display: flex;
-    gap: 10px;
-    justify-content: space-between;
-    align-items: center;
-}
-
-.avatar-cropper-decision-buttons {
-    display: flex;
-    gap: 10px;
-    justify-content: flex-end;
-    align-items: center;
-}
-
-.avatar-cropper-btn {
-    padding: 6px 14px;
-    border-radius: 999px;
-    border: 1px solid rgba(68, 183, 254, 0.24);
-    background: rgba(68, 183, 254, 0.08);
-    color: #215f90;
-    font-size: 0.8rem;
-    font-weight: 600;
-    cursor: pointer;
-    transition: background 0.15s, border-color 0.15s;
-}
-.avatar-cropper-btn:hover {
-    background: rgba(68, 183, 254, 0.14);
-    border-color: rgba(68, 183, 254, 0.38);
-}
-.avatar-cropper-btn:disabled {
-    opacity: 0.55;
-    cursor: progress;
-}
-.avatar-cropper-btn.primary {
-    background: rgba(68, 183, 254, 0.22);
-    border-color: rgba(68, 183, 254, 0.4);
-    color: #127dbc;
-}
-.avatar-cropper-btn.primary:hover {
-    background: rgba(68, 183, 254, 0.32);
-}
-[data-theme="dark"] .avatar-cropper-btn {
-    color: #8fd4ff;
-    border-color: rgba(68, 183, 254, 0.22);
-    background: rgba(68, 183, 254, 0.06);
-}
-[data-theme="dark"] .avatar-cropper-btn:hover {
-    background: rgba(68, 183, 254, 0.14);
-}
-[data-theme="dark"] .avatar-cropper-btn.primary {
-    background: rgba(68, 183, 254, 0.18);
-    border-color: rgba(68, 183, 254, 0.38);
 }
 
 /* 旧的 .subtitle-prompt-message 注入式提示已下线：
@@ -3111,531 +2564,6 @@ body.react-chat-window-dragging {
     border: 1px solid rgba(68, 183, 254, 0.3);
 }
 
-/* ============ 截图裁切 overlay ============ */
-.crop-overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 100040;
-    display: block;
-    background: #090b10;
-    pointer-events: auto;
-    animation: crop-fade-in 0.2s ease;
-}
-
-@keyframes crop-fade-in {
-    from { opacity: 0; }
-    to   { opacity: 1; }
-}
-
-.crop-workspace {
-    position: absolute;
-    inset: 0;
-    overflow: hidden;
-}
-
-/* Top bar with tabs */
-.crop-topbar {
-    position: absolute;
-    top: 18px;
-    left: 50%;
-    transform: translateX(-50%);
-    height: 48px;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 0 10px;
-    background: rgba(8, 11, 18, 0.78);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 999px;
-    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.35);
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
-    z-index: 5;
-    user-select: none;
-}
-
-.crop-tab {
-    padding: 8px 16px;
-    border: none;
-    border-radius: 999px;
-    font-size: 0.84rem;
-    font-weight: 500;
-    cursor: pointer;
-    color: rgba(255, 255, 255, 0.72);
-    background: transparent;
-    transition: background 0.15s, color 0.15s, transform 0.12s ease;
-}
-
-.crop-tab:hover {
-    background: rgba(255, 255, 255, 0.1);
-    color: #fff;
-    transform: translateY(-1px);
-}
-
-.crop-tab-active {
-    background: rgba(68, 183, 254, 0.18);
-    color: #8bd8ff;
-    box-shadow: inset 0 0 0 1px rgba(68, 183, 254, 0.34);
-}
-
-.crop-tab-active:hover {
-    background: rgba(68, 183, 254, 0.28);
-}
-
-.crop-tab-cancel {
-    margin-left: auto;
-    color: #ff6b7a;
-}
-
-.crop-tab-cancel:hover {
-    background: rgba(220, 53, 69, 0.2);
-    color: #ff8a97;
-}
-
-.crop-tab:disabled {
-    opacity: 0.5;
-    cursor: wait;
-}
-
-.crop-tab:focus-visible,
-.crop-action-btn:focus-visible {
-    outline: 2px solid rgba(68, 183, 254, 0.85);
-    outline-offset: 2px;
-}
-
-/* Background image + canvas positioned below topbar */
-.crop-bg-image {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: auto;
-    height: auto;
-    object-fit: contain;
-    pointer-events: none;
-    user-select: none;
-    -webkit-user-select: none;
-}
-
-.crop-canvas {
-    position: absolute;
-    top: 0;
-    left: 0;
-    width: 100%;
-    height: 100%;
-    cursor: crosshair;
-    touch-action: none;
-    z-index: 1;
-}
-
-.crop-selection-box {
-    position: absolute;
-    z-index: 3;
-    border: 1px solid rgba(255, 255, 255, 0.92);
-    box-shadow:
-        0 0 0 1px rgba(68, 183, 254, 0.9),
-        inset 0 0 0 1px rgba(68, 183, 254, 0.25),
-        0 12px 30px rgba(0, 0, 0, 0.22);
-    pointer-events: none;
-}
-
-.crop-selection-grid-line {
-    position: absolute;
-    background: rgba(255, 255, 255, 0.38);
-}
-
-.crop-selection-grid-line.h1,
-.crop-selection-grid-line.h2 {
-    left: 0;
-    right: 0;
-    height: 1px;
-}
-
-.crop-selection-grid-line.v1,
-.crop-selection-grid-line.v2 {
-    top: 0;
-    bottom: 0;
-    width: 1px;
-}
-
-.crop-selection-grid-line.h1 { top: 33.333%; }
-.crop-selection-grid-line.h2 { top: 66.666%; }
-.crop-selection-grid-line.v1 { left: 33.333%; }
-.crop-selection-grid-line.v2 { left: 66.666%; }
-
-.crop-selection-handle {
-    position: absolute;
-    width: 10px;
-    height: 10px;
-    margin-left: -5px;
-    margin-top: -5px;
-    border-radius: 50%;
-    background: #fff;
-    border: 2px solid #44b7fe;
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
-}
-
-.crop-selection-handle.nw { left: 0; top: 0; }
-.crop-selection-handle.n  { left: 50%; top: 0; }
-.crop-selection-handle.ne { left: 100%; top: 0; }
-.crop-selection-handle.e  { left: 100%; top: 50%; }
-.crop-selection-handle.se { left: 100%; top: 100%; }
-.crop-selection-handle.s  { left: 50%; top: 100%; }
-.crop-selection-handle.sw { left: 0; top: 100%; }
-.crop-selection-handle.w  { left: 0; top: 50%; }
-
-.crop-selection-badge,
-.crop-pointer-badge {
-    position: absolute;
-    z-index: 4;
-    min-width: 70px;
-    padding: 6px 10px;
-    border-radius: 999px;
-    font-size: 12px;
-    line-height: 1;
-    color: #fff;
-    background: rgba(8, 11, 18, 0.82);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.26);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
-    pointer-events: none;
-    white-space: nowrap;
-}
-
-.crop-crosshair {
-    position: absolute;
-    z-index: 2;
-    pointer-events: none;
-    background: rgba(255, 255, 255, 0.2);
-}
-
-.crop-crosshair-x {
-    left: 0;
-    right: 0;
-    height: 1px;
-}
-
-.crop-crosshair-y {
-    top: 0;
-    bottom: 0;
-    width: 1px;
-}
-
-/* Floating ✓ / × buttons near selection */
-.crop-action-btns {
-    position: absolute;
-    display: flex;
-    gap: 8px;
-    z-index: 6;
-    pointer-events: auto;
-    animation: crop-fade-in 0.15s ease;
-    padding: 6px;
-    border-radius: 999px;
-    background: rgba(8, 11, 18, 0.82);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.32);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
-}
-
-.crop-action-btn {
-    width: 36px;
-    height: 36px;
-    border: none;
-    border-radius: 999px;
-    font-size: 1.1rem;
-    font-weight: 700;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    transition: background 0.15s, transform 0.1s;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
-}
-
-.crop-action-confirm {
-    background: #44b7fe;
-    color: #fff;
-}
-
-.crop-action-confirm:hover {
-    background: #2fa8f5;
-    transform: scale(1.08);
-}
-
-.crop-action-cancel {
-    background: rgba(255, 255, 255, 0.12);
-    color: #ff6b7a;
-    border: 1px solid rgba(220, 53, 69, 0.4);
-}
-
-.crop-action-cancel:hover {
-    background: rgba(220, 53, 69, 0.25);
-    transform: scale(1.08);
-}
-
-/* Mobile adjustments */
-@media (max-width: 768px) {
-    .crop-topbar {
-        top: 14px;
-        height: 42px;
-        padding: 0 8px;
-        max-width: calc(100vw - 20px);
-    }
-
-    .crop-tab {
-        padding: 6px 10px;
-        font-size: 0.78rem;
-    }
-
-    .crop-action-btn {
-        width: 36px;
-        height: 36px;
-        font-size: 1.2rem;
-    }
-
-    .crop-selection-badge,
-    .crop-pointer-badge {
-        font-size: 11px;
-        padding: 5px 9px;
-    }
-}
-
-/* ===== 截图标注工具栏 ===== */
-.crop-toolbar {
-    position: absolute;
-    z-index: 6;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px;
-    box-sizing: border-box;
-    max-width: calc(100vw - 24px);
-    padding: 6px 8px;
-    border-radius: 12px;
-    background: rgba(8, 11, 18, 0.85);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.4);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
-    pointer-events: auto;
-    user-select: none;
-    animation: crop-fade-in 0.15s ease;
-}
-
-.crop-tool-group {
-    display: flex;
-    flex: 0 0 auto;
-    align-items: center;
-    gap: 2px;
-}
-
-.crop-tool-divider {
-    flex: 0 0 auto;
-    width: 1px;
-    align-self: stretch;
-    margin: 4px;
-    background: rgba(255, 255, 255, 0.14);
-}
-
-/* 按钮观感对齐 react 输入框的 .composer-tool-btn */
-.crop-tool-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 32px;
-    height: 32px;
-    padding: 0;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: rgba(255, 255, 255, 0.82);
-    cursor: pointer;
-    transition: background 0.15s ease, color 0.15s ease;
-}
-
-.crop-tool-btn:hover {
-    background: rgba(68, 183, 254, 0.12);
-    color: #8bd8ff;
-}
-
-.crop-tool-btn.is-active {
-    background: rgba(68, 183, 254, 0.18);
-    color: #44b7fe;
-}
-
-.crop-tool-btn:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
-}
-
-.crop-tool-btn svg {
-    display: block;
-    pointer-events: none;
-}
-
-.crop-tool-btn:focus-visible,
-.crop-color-swatch:focus-visible,
-.crop-width-btn:focus-visible,
-.crop-opt-slider:focus-visible,
-.crop-opt-text:focus-visible {
-    outline: 2px solid rgba(68, 183, 254, 0.85);
-    outline-offset: 1px;
-}
-
-.crop-tool-confirm { color: #34c759; }
-.crop-tool-confirm:hover { background: rgba(52, 199, 89, 0.16); color: #4cd964; }
-.crop-tool-confirm.is-active { background: rgba(52, 199, 89, 0.16); color: #34c759; }
-
-.crop-tool-pin {
-    width: auto;
-    min-width: 48px;
-    padding: 0 10px;
-    color: #8bd8ff;
-    font-size: 13px;
-    white-space: nowrap;
-}
-
-.crop-tool-pin:hover {
-    background: rgba(68, 183, 254, 0.18);
-    color: #b9e9ff;
-}
-
-.crop-tool-cancel { color: #ff6b7a; }
-.crop-tool-cancel:hover { background: rgba(220, 53, 69, 0.18); color: #ff8a97; }
-
-/* 调色板 */
-.crop-color-swatch {
-    width: 18px;
-    height: 18px;
-    margin: 0 1px;
-    padding: 0;
-    border-radius: 50%;
-    border: 2px solid rgba(255, 255, 255, 0.25);
-    cursor: pointer;
-    transition: transform 0.12s ease, border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.crop-color-swatch:hover { transform: scale(1.12); }
-
-.crop-color-swatch.is-active {
-    border-color: #fff;
-    box-shadow: 0 0 0 2px rgba(68, 183, 254, 0.7);
-}
-
-/* 线宽 S / M / L */
-.crop-width-btn {
-    min-width: 26px;
-    height: 28px;
-    padding: 0 6px;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: rgba(255, 255, 255, 0.7);
-    font-size: 0.8rem;
-    font-weight: 600;
-    cursor: pointer;
-    transition: background 0.15s ease, color 0.15s ease;
-}
-
-.crop-width-btn:hover { background: rgba(68, 183, 254, 0.12); color: #8bd8ff; }
-.crop-width-btn.is-active { background: rgba(68, 183, 254, 0.18); color: #44b7fe; }
-
-/* 文字工具的浮层 textarea */
-.crop-text-editor {
-    position: absolute;
-    z-index: 7;
-    margin: 0;
-    padding: 1px 2px;
-    min-width: 40px;
-    border: 1px dashed rgba(68, 183, 254, 0.9);
-    border-radius: 3px;
-    background: rgba(0, 0, 0, 0.18);
-    color: #fff;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
-    font-weight: 600;
-    line-height: 1.28;
-    white-space: pre;
-    overflow: hidden;
-    outline: none;
-    resize: none;
-    pointer-events: auto;
-    caret-color: currentColor;
-}
-
-/* 上下文选项条：随当前工具浮在主工具栏旁，展示该工具的可调属性 */
-.crop-options-bar {
-    position: absolute;
-    z-index: 6;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 14px;
-    box-sizing: border-box;
-    max-width: calc(100vw - 24px);
-    padding: 8px 14px;
-    border-radius: 12px;
-    background: rgba(8, 11, 18, 0.85);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.4);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
-    pointer-events: auto;
-    user-select: none;
-    animation: crop-fade-in 0.15s ease;
-}
-
-.crop-opt-row {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-}
-
-.crop-opt-label {
-    color: rgba(255, 255, 255, 0.8);
-    font-size: 0.82rem;
-    font-weight: 500;
-    white-space: nowrap;
-}
-
-.crop-opt-slider {
-    width: 120px;
-    height: 4px;
-    cursor: pointer;
-    accent-color: #44b7fe;
-}
-
-.crop-opt-value {
-    min-width: 26px;
-    color: #8bd8ff;
-    font-size: 0.8rem;
-    font-variant-numeric: tabular-nums;
-    text-align: right;
-}
-
-.crop-opt-text {
-    width: 140px;
-    height: 28px;
-    padding: 0 8px;
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    border-radius: 6px;
-    background: rgba(255, 255, 255, 0.06);
-    color: #fff;
-    font-size: 0.85rem;
-    outline: none;
-}
-
-.crop-opt-text:focus {
-    border-color: rgba(68, 183, 254, 0.8);
-    background: rgba(68, 183, 254, 0.08);
-}
-
-/* 绘图工具激活时隐藏选区手柄与网格线，避免误触 */
-.crop-selection-box.crop-selection-box--drawing .crop-selection-handle,
-.crop-selection-box.crop-selection-box--drawing .crop-selection-grid-line {
-    display: none;
-}
-
 #text-input-row {
     display: flex;
     gap: 8px;
@@ -3777,101 +2705,6 @@ body.react-chat-window-dragging {
     display: none;
 }
 
-/* --- 最小化状态 --- */
-#chat-container.minimized::before {
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-    background: transparent;
-}
-
-#chat-container.minimized {
-    background: transparent;
-    box-shadow: none;
-    opacity: 1;
-    width: 51px !important;
-    height: 51px !important;
-    max-height: 51px !important;
-    min-width: 0 !important;
-    min-height: 0 !important;
-    padding: 0;
-    cursor: pointer;
-    border-radius: 50%;
-    transition: none;
-    animation: none;
-    will-change: auto;
-    image-rendering: auto !important;
-}
-
-#chat-container.minimized #chat-header {
-    display: none;
-}
-
-#chat-container.minimized #chat-content-wrapper {
-    /* 隐藏内容区域 */
-    opacity: 0;
-    visibility: hidden;
-    height: 0;
-    /* 确保不占空间 */
-    padding: 0;
-    overflow: hidden;
-    /* 隐藏滚动条 */
-}
-
-#chat-container.minimized #text-input-area {
-    display: none;
-}
-
-#chat-container.minimized #chat-tooltip,
-#chat-container.minimized .music-player-bar {
-    display: none !important;
-}
-
-#chat-container.minimized #toggle-chat-btn {
-    /* 将按钮充满整个容器 */
-    top: 0;
-    right: 0;
-    left: auto;
-    bottom: 0;
-    width: 100%;
-    height: 100%;
-    transform: none;
-    background: transparent;
-    border-radius: 0;
-}
-
-#chat-container.minimized #toggle-chat-btn:hover {
-    transform: none;
-}
-
-/* 拖动中：禁用昂贵的视觉效果，使用 transform 走 GPU 合成 */
-#chat-container.dragging {
-    transition: none !important;
-    animation: none !important;
-    will-change: transform;
-    transform-origin: 0 0;
-}
-
-#chat-container.dragging::before {
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
-    transition: none !important;
-}
-
-#chat-container.dragging #toggle-chat-btn {
-    transition: none !important;
-}
-
-#chat-container.dragging * {
-    animation: none !important;
-}
-
-#chat-container.minimized #toggle-chat-btn img {
-    width: 100% !important;
-    height: 100% !important;
-    object-fit: contain;
-    image-rendering: auto !important;
-}
-
 #input-row {
     display: flex;
     margin-top: 12px;
@@ -3910,14 +2743,14 @@ body.react-chat-window-dragging {
 
 @media only screen and (max-width: 768px) {
 
-    /* 手机端背景设为黑色（Electron Pet 窗口除外：html/body 都带 lanlan-pet-mode；
+    /* 手机端背景设为黑色（Electron Pet 窗口除外：html/body 都带 neko-pet-mode；
        Electron 紧凑聊天窗口 body.electron-chat-window 也排除，它要透明透出桌面） */
-    html:not(.lanlan-pet-mode),
-    body:not(.lanlan-pet-mode):not(.electron-chat-window) {
+    html:not(.neko-pet-mode),
+    body:not(.neko-pet-mode):not(.electron-chat-window) {
         background: #000 !important;
     }
 
-    :where(body:not(.lanlan-pet-mode)) #live2d-container {
+    :where(body:not(.neko-pet-mode)) #live2d-container {
         position: fixed;
         right: 0;
         bottom: 0;
@@ -3926,25 +2759,12 @@ body.react-chat-window-dragging {
         z-index: 5;
     }
 
-    :where(body:not(.lanlan-pet-mode)) #chat-container {
-        width: 90vw;
-        left: 5vw;
-        bottom: 10px;
-        max-height: 60vh;
-        height: 60vh;
-        padding: 0;
-        /* 禁用容器尺寸过渡，避免影响输入区 */
-        transition: none !important;
-        background: transparent;
-        box-shadow: none;
-    }
-
-    :where(body:not(.lanlan-pet-mode)) #chat-header {
+    :where(body:not(.neko-pet-mode)) #chat-header {
         height: 40px;
         font-size: 0.9rem;
     }
 
-    :where(body:not(.lanlan-pet-mode)) #chat-content-wrapper {
+    :where(body:not(.neko-pet-mode)) #chat-content-wrapper {
         padding: 12px;
         padding-top: 44px;
         /* 禁用内容区过渡，避免折叠时对子元素产生影响 */
@@ -3953,7 +2773,7 @@ body.react-chat-window-dragging {
         /* Fluent 背景层 */
     }
 
-    :where(body:not(.lanlan-pet-mode)) #text-input-area {
+    :where(body:not(.neko-pet-mode)) #text-input-area {
         padding: 8px;
         /* 输入区不参与任何过渡动画 */
         transition: none !important;
@@ -3964,146 +2784,72 @@ body.react-chat-window-dragging {
     }
 
     /* 输入区内部元素也不参与过渡，避免细微跳动 */
-    :where(body:not(.lanlan-pet-mode)) #text-input-row,
-    :where(body:not(.lanlan-pet-mode)) #textInputBox,
-    :where(body:not(.lanlan-pet-mode)) #button-group {
+    :where(body:not(.neko-pet-mode)) #text-input-row,
+    :where(body:not(.neko-pet-mode)) #textInputBox,
+    :where(body:not(.neko-pet-mode)) #button-group {
         transition: none !important;
     }
 
-    :where(body:not(.lanlan-pet-mode)) #textInputBox {
+    :where(body:not(.neko-pet-mode)) #textInputBox {
         font-size: 0.9rem;
         /* 移动端：按钮纵向排列，高度匹配按钮组总高度 */
         height: 92px;
     }
 
-    :where(body:not(.lanlan-pet-mode)) #button-group {
+    :where(body:not(.neko-pet-mode)) #button-group {
         gap: 4px;
     }
 
-    :where(body:not(.lanlan-pet-mode)) #textSendButton,
-    :where(body:not(.lanlan-pet-mode)) #screenshotButton {
+    :where(body:not(.neko-pet-mode)) #textSendButton,
+    :where(body:not(.neko-pet-mode)) #screenshotButton {
         padding: 6px 12px;
         font-size: 0.8rem;
         min-width: 70px;
     }
 
-    :where(body:not(.lanlan-pet-mode)) .screenshot-item {
+    :where(body:not(.neko-pet-mode)) .screenshot-item {
         width: 80px;
     }
 
-    :where(body:not(.lanlan-pet-mode)) .screenshot-thumbnail {
+    :where(body:not(.neko-pet-mode)) .screenshot-thumbnail {
         width: 80px;
         height: 60px;
     }
 
-    :where(body:not(.lanlan-pet-mode)) .chat-avatar-preview-card-body {
-        flex-direction: column;
-        align-items: stretch;
-    }
-
-    :where(body:not(.lanlan-pet-mode)) .chat-avatar-preview-image-shell {
-        width: 78px;
-        height: 78px;
-        border-radius: 22px;
-    }
-
-    :where(body:not(.lanlan-pet-mode)) #screenshots-title {
+    :where(body:not(.neko-pet-mode)) #screenshots-title {
         font-size: 0.8rem;
     }
 
-    :where(body:not(.lanlan-pet-mode)) #clear-all-screenshots {
+    :where(body:not(.neko-pet-mode)) #clear-all-screenshots {
         font-size: 0.7rem;
         padding: 2px 6px;
     }
 
-    :where(body:not(.lanlan-pet-mode)) .screenshot-index {
+    :where(body:not(.neko-pet-mode)) .screenshot-index {
         font-size: 0.65rem;
     }
 
-    :where(body:not(.lanlan-pet-mode)) .message {
+    :where(body:not(.neko-pet-mode)) .message {
         font-size: 0.9rem;
         max-width: 85%;
     }
 
     /* 移动端显示拍照，隐藏截图 */
-    :where(body:not(.lanlan-pet-mode)) .desktop-text {
+    :where(body:not(.neko-pet-mode)) .desktop-text {
         display: none;
     }
 
-    :where(body:not(.lanlan-pet-mode)) .mobile-text {
+    :where(body:not(.neko-pet-mode)) .mobile-text {
         display: inline;
     }
 }
 
 @media only screen and (max-width: 768px) {
 
-    /* 移动端：折叠时容器完全透明且不拦截触摸事件 */
-    :where(body:not(.lanlan-pet-mode)) #chat-container.mobile-collapsed {
-        width: 48px !important;
-        min-width: 48px !important;
-        max-width: 48px !important;
-        height: 48px;
-        min-height: 48px;
-        max-height: 48px;
-        overflow: hidden;
-        pointer-events: none !important;
-        background: transparent !important;
-        backdrop-filter: none !important;
-        -webkit-backdrop-filter: none !important;
-        box-shadow: none !important;
-        border: none !important;
-    }
-
-    :where(body:not(.lanlan-pet-mode)) #chat-container.mobile-collapsed::before {
-        backdrop-filter: none !important;
-        -webkit-backdrop-filter: none !important;
-        background: transparent !important;
-    }
-
-    /* 移动端：折叠时仅切换按钮可交互 */
-    :where(body:not(.lanlan-pet-mode)) #chat-container.mobile-collapsed #toggle-chat-btn {
-        pointer-events: auto !important;
-        left: 8px;
-        right: auto;
-        top: 8px;
-        transform: none;
-        position: relative;
-    }
-
-    /* 移动端：折叠时隐藏输入区和音乐调节条 */
-    :where(body:not(.lanlan-pet-mode)) #chat-container.mobile-collapsed #text-input-area,
-    :where(body:not(.lanlan-pet-mode)) #chat-container.mobile-collapsed .music-player-bar {
-        display: none !important;
-    }
-}
-
-@media only screen and (max-width: 768px) {
-
-    /* 移动端：最小化仅折叠内容区，输入区常驻显示 */
-    :where(body:not(.lanlan-pet-mode)) #chat-container.minimized #text-input-area {
-        display: block;
-    }
-
-    /* 移动端：最小化时保持容器尺寸，让输入区可见可用 */
-    :where(body:not(.lanlan-pet-mode)) #chat-container.minimized {
-        width: 90vw;
-        left: 5vw;
-        bottom: 5px;
-        height: auto;
-        max-height: none;
-        padding: 0;
-        cursor: default;
-        border-radius: 8px;
-        /* 移动端保持矩形圆角 */
-        animation: none;
-        /* 移动端不需要呼吸效果 */
-        background: transparent;
-    }
-
     /* React chat window 移动端规则仅作用于 index.html 等真正的浏览器手机端。
        chat.html 是 Electron 独立窗口（无论拖得多窄都应走 PC 逻辑），
        在 <body> 加 .electron-chat-window 从此媒体查询中排除。 */
-    body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
+    body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
         width: calc(100vw - 12px);
         height: auto;
         max-height: 85vh;
@@ -4117,7 +2863,7 @@ body.react-chat-window-dragging {
         overflow: hidden;
     }
 
-    body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
+    body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) {
         width: var(--compact-surface-width, calc(100vw - 16px)) !important;
         left: var(--compact-surface-left, 8px) !important;
         right: auto;
@@ -4127,19 +2873,19 @@ body.react-chat-window-dragging {
         overflow: visible;
     }
 
-    body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell #react-chat-window-root {
+    body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell #react-chat-window-root {
         height: 100%;
         flex: 1 1 auto;
         overflow: hidden;
         min-height: 0;
     }
 
-    body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root,
-    body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) .chat-window.chat-surface-mode-compact {
+    body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) #react-chat-window-root,
+    body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell[data-chat-surface-mode="compact"]:not(.is-minimized):not(.is-collapsing):not(.is-expanding) .chat-window.chat-surface-mode-compact {
         overflow: visible;
     }
 
-    body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell .app-shell {
+    body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell .app-shell {
         height: 100%;
         display: flex;
         flex-direction: column;
@@ -4150,7 +2896,7 @@ body.react-chat-window-dragging {
        overflow:hidden 保证输入区不会被消息挤出。shell 尺寸仍由
        syncMobileContentLayout() 写成显式像素（根据内容，最高 85vh；
        用户拖过顶部手柄后走 mobileUserHeight 持久化值）。 */
-    body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell .chat-window {
+    body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell .chat-window {
         height: 100%;
         display: grid;
         grid-template-rows: auto 1fr auto;
@@ -4158,12 +2904,12 @@ body.react-chat-window-dragging {
         overflow: hidden;
     }
 
-    body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell .chat-body {
+    body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell .chat-body {
         min-height: 0;
         overflow: hidden;
     }
 
-    body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell .message-list {
+    body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell .message-list {
         height: 100%;
         min-height: 0;
         overflow-y: auto;
@@ -4172,35 +2918,35 @@ body.react-chat-window-dragging {
 
     /* .is-mobile-content-capped 现在不再影响布局（message-list 始终可滚），
        保留空规则以免其他位置若有依赖时出现样式回退。 */
-    body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell.is-mobile-content-capped .message-list {
+    body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell.is-mobile-content-capped .message-list {
         overflow-y: auto;
     }
 
     /* Mobile: hide the divider between translate and jukebox plus the last tool button (jukebox)
        to reduce clutter on small screens. If the tool order changes, replace these positional
        selectors with a dedicated class or data attribute on the affected controls. */
-    body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell .composer-bottom-tools > .composer-tool-divider:nth-last-child(2),
-    body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell .composer-bottom-tools > .composer-tool-btn:last-child {
+    body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell .composer-bottom-tools > .composer-tool-divider:nth-last-child(2),
+    body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell .composer-bottom-tools > .composer-tool-btn:last-child {
         display: none;
     }
 
-    body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell.is-mobile-expand-guarding .composer-tool-btn,
-    body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell.is-mobile-expand-guarding .composer-tool-btn:hover,
-    body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell.is-mobile-expand-guarding .composer-tool-btn:active,
-    body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell.is-mobile-expand-guarding .composer-tool-btn:focus {
+    body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell.is-mobile-expand-guarding .composer-tool-btn,
+    body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell.is-mobile-expand-guarding .composer-tool-btn:hover,
+    body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell.is-mobile-expand-guarding .composer-tool-btn:active,
+    body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell.is-mobile-expand-guarding .composer-tool-btn:focus {
         background: transparent !important;
         pointer-events: none;
     }
 
-    body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-drag-handle {
+    body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-drag-handle {
         cursor: grab;
     }
 
     /* 手机端：仅显示顶部拖拽边缘用于调整高度，隐藏其余方向 */
-    body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell:not(.is-minimized) .react-chat-resize-edge {
+    body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell:not(.is-minimized) .react-chat-resize-edge {
         display: none;
     }
-    body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell:not(.is-minimized) .react-chat-resize-n {
+    body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell:not(.is-minimized) .react-chat-resize-n {
         display: block;
         height: 14px;
         top: -4px;
@@ -4210,7 +2956,7 @@ body.react-chat-window-dragging {
         /* 可视拖拽指示条 */
         background: transparent;
     }
-    body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell:not(.is-minimized) .react-chat-resize-n::after {
+    body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell:not(.is-minimized) .react-chat-resize-n::after {
         content: '';
         position: absolute;
         left: 50%;
@@ -4224,31 +2970,25 @@ body.react-chat-window-dragging {
 
     /* ---- 手机端最小化：51px 毛线球（与桌面端一致）----
        替代原先的全宽底部胶囊，使用圆形小球，可自由拖动 */
-    body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell.is-minimized {
+    body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell.is-minimized {
         width: 51px !important;
         height: 51px !important;
         border-radius: 50%;
     }
 
-    body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell.is-minimized #react-chat-window-drag-handle {
+    body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell.is-minimized #react-chat-window-drag-handle {
         display: flex;
         align-items: center;
         justify-content: center;
         cursor: pointer;
     }
 
-    body:not(.electron-chat-window):where(:not(.lanlan-pet-mode)) #react-chat-window-shell.is-minimized .react-chat-minimized-icon {
+    body:not(.electron-chat-window):where(:not(.neko-pet-mode)) #react-chat-window-shell.is-minimized .react-chat-minimized-icon {
         width: 100%;
         height: 100%;
         object-fit: contain;
         pointer-events: none;
         image-rendering: auto !important;
-    }
-
-    :where(body:not(.lanlan-pet-mode)) #chat-container.minimized::before {
-        backdrop-filter: none !important;
-        -webkit-backdrop-filter: none !important;
-        background: transparent !important;
     }
 }
 
@@ -4343,405 +3083,6 @@ body.yui-guide-compact-chat-fixed.subtitle-web-host:not(.neko-electron-runtime) 
     display: block;
 }
 
-/* ---------- Preview modal backdrop + panel ---------- */
-
-.chat-export-preview-backdrop {
-    position: fixed;
-    inset: 0;
-    background: rgba(17, 24, 39, 0.45);
-    backdrop-filter: blur(2px);
-    -webkit-backdrop-filter: blur(2px);
-    z-index: 100020;
-    opacity: 0;
-    transition: opacity 0.2s ease;
-    pointer-events: auto;
-}
-
-.chat-export-preview-backdrop.is-open {
-    opacity: 1;
-}
-
-.chat-export-preview-backdrop[hidden] {
-    display: none;
-}
-
-.chat-export-preview-panel {
-    position: fixed;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    width: min(920px, 94vw);
-    max-height: 90vh;
-    background: #ffffff;
-    border-radius: 16px;
-    box-shadow: 0 24px 60px rgba(15, 23, 42, 0.25);
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    overflow-y: auto;
-    z-index: 100021;
-    opacity: 0;
-    transition: opacity 0.2s ease, transform 0.2s ease;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-    color: #1f2937;
-    pointer-events: auto;
-}
-
-.chat-export-preview-panel.is-open {
-    opacity: 1;
-}
-
-.chat-export-preview-panel[hidden] {
-    display: none;
-}
-
-body.chat-export-modal-open {
-    overflow: hidden;
-}
-
-/* ---------- Header ---------- */
-
-.chat-export-preview-header {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    padding: 18px 22px 14px 22px;
-    border-bottom: 1px solid rgba(148, 163, 184, 0.2);
-    flex-shrink: 0;
-}
-
-.chat-export-preview-title {
-    margin: 0;
-    font-size: 1.15rem;
-    font-weight: 600;
-    color: #0f172a;
-}
-
-.chat-export-preview-summary {
-    font-size: 0.85rem;
-    color: #64748b;
-    flex: 1;
-}
-
-.chat-export-preview-close {
-    width: 36px;
-    height: 36px;
-    border: 0;
-    border-radius: 8px;
-    background: transparent;
-    font-size: 1.1rem;
-    line-height: 1;
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    transition: background 0.18s ease, transform 0.15s ease;
-    pointer-events: auto;
-}
-
-.chat-export-preview-close:hover {
-    background: rgba(239, 68, 68, 0.12);
-    transform: scale(1.15);
-}
-
-/* ---------- Selection section ---------- */
-
-.chat-export-selection-section {
-    padding: 14px 22px 10px 22px;
-    border-bottom: 1px solid rgba(148, 163, 184, 0.2);
-    flex-shrink: 0;
-}
-
-.chat-export-selection-toolbar {
-    display: flex;
-    gap: 8px;
-    margin-bottom: 10px;
-    flex-wrap: wrap;
-}
-
-.chat-export-selection-tool {
-    padding: 5px 12px;
-    border: 1px solid rgba(148, 163, 184, 0.4);
-    border-radius: 999px;
-    background: #ffffff;
-    color: #475569;
-    font-size: 0.8rem;
-    cursor: pointer;
-    transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease;
-}
-
-.chat-export-selection-tool:hover {
-    background: #e0f7ff;
-    border-color: #7dd3fc;
-    color: #0369a1;
-}
-
-.chat-export-selection-list {
-    max-height: 28vh;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    padding-right: 4px;
-}
-
-.chat-export-selection-list::-webkit-scrollbar {
-    width: 8px;
-}
-
-.chat-export-selection-list::-webkit-scrollbar-thumb {
-    background: rgba(148, 163, 184, 0.4);
-    border-radius: 4px;
-}
-
-.chat-export-selection-row {
-    display: flex;
-    gap: 10px;
-    padding: 8px 10px;
-    border-radius: 8px;
-    cursor: pointer;
-    transition: background 0.15s ease;
-}
-
-.chat-export-selection-row:hover {
-    background: rgba(241, 245, 249, 0.7);
-}
-
-.chat-export-selection-checkbox {
-    flex-shrink: 0;
-    margin-top: 3px;
-    width: 16px;
-    height: 16px;
-    accent-color: #38bdf8;
-    cursor: pointer;
-}
-
-.chat-export-selection-body {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-}
-
-.chat-export-selection-meta {
-    display: flex;
-    gap: 8px;
-    align-items: baseline;
-    font-size: 0.78rem;
-}
-
-.chat-export-selection-author {
-    font-weight: 600;
-    color: #334155;
-}
-
-.chat-export-selection-time {
-    color: #94a3b8;
-}
-
-.chat-export-selection-preview {
-    font-size: 0.82rem;
-    color: #64748b;
-    line-height: 1.4;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-/* ---------- Controls (format + style chips) ---------- */
-
-.chat-export-preview-controls {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 12px 18px;
-    padding: 12px 22px;
-    border-bottom: 1px solid rgba(148, 163, 184, 0.2);
-    align-items: center;
-    flex-shrink: 0;
-}
-
-.chat-export-format-group,
-.chat-export-style-group,
-.chat-export-image-format-group {
-    display: inline-flex;
-    gap: 6px;
-    flex-wrap: wrap;
-}
-
-.chat-export-image-options {
-    display: inline-flex;
-    gap: 14px;
-    flex-wrap: wrap;
-    align-items: center;
-}
-
-.chat-export-format-chip,
-.chat-export-style-chip,
-.chat-export-image-format-chip {
-    padding: 6px 14px;
-    border: 1px solid rgba(148, 163, 184, 0.4);
-    border-radius: 999px;
-    background: #ffffff;
-    color: #475569;
-    font-size: 0.82rem;
-    cursor: pointer;
-    transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
-}
-
-.chat-export-format-chip:hover,
-.chat-export-style-chip:hover,
-.chat-export-image-format-chip:hover {
-    background: #e0f7ff;
-    border-color: #7dd3fc;
-    color: #0369a1;
-}
-
-.chat-export-format-chip.is-active,
-.chat-export-style-chip.is-active,
-.chat-export-image-format-chip.is-active {
-    background: #dff6ff;
-    border-color: #38bdf8;
-    color: #0369a1;
-    box-shadow: 0 4px 10px rgba(56, 189, 248, 0.28);
-}
-
-/* ---------- Preview body ---------- */
-
-.chat-export-preview-body {
-    position: relative;
-    flex: 1 1 0;
-    min-height: 200px;
-    max-height: 40vh;
-    background: #f8fafc;
-    overflow: hidden;
-    display: flex;
-}
-
-.chat-export-preview-frame {
-    flex: 1 1 0;
-    width: 100%;
-    min-height: 0;
-    border: 0;
-    background: #ffffff;
-}
-
-.chat-export-preview-frame[hidden] {
-    display: none;
-}
-
-.chat-export-preview-image-wrap {
-    flex: 1;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    overflow: auto;
-    padding: 18px;
-}
-
-.chat-export-preview-image-wrap[hidden] {
-    display: none;
-}
-
-.chat-export-preview-image {
-    max-width: 100%;
-    max-height: 100%;
-    box-shadow: 0 8px 20px rgba(15, 23, 42, 0.15);
-    border-radius: 8px;
-    display: block;
-}
-
-.chat-export-preview-placeholder {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: rgba(248, 250, 252, 0.92);
-    color: #64748b;
-    font-size: 0.9rem;
-    text-align: center;
-    padding: 16px;
-    pointer-events: none;
-}
-
-.chat-export-preview-placeholder[hidden] {
-    display: none;
-}
-
-/* ---------- Footer actions ---------- */
-
-.chat-export-preview-footer {
-    display: flex;
-    gap: 10px;
-    justify-content: flex-end;
-    padding: 14px 22px;
-    border-top: 1px solid rgba(148, 163, 184, 0.2);
-    flex-shrink: 0;
-    flex-wrap: wrap;
-}
-
-.chat-export-preview-action {
-    padding: 9px 18px;
-    border-radius: 10px;
-    border: 1px solid rgba(148, 163, 184, 0.4);
-    background: #ffffff;
-    color: #334155;
-    font-size: 0.88rem;
-    font-weight: 500;
-    cursor: pointer;
-    transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
-}
-
-.chat-export-preview-action:hover:not(:disabled) {
-    background: #e0f7ff;
-    border-color: #7dd3fc;
-    color: #0369a1;
-}
-
-.chat-export-preview-action:disabled {
-    opacity: 0.5;
-    cursor: not-allowed;
-}
-
-.chat-export-preview-action-primary {
-    background: #0ea5e9;
-    border-color: #0ea5e9;
-    color: #ffffff;
-    box-shadow: 0 4px 12px rgba(14, 165, 233, 0.3);
-}
-
-.chat-export-preview-action-primary:hover:not(:disabled) {
-    background: #0284c7;
-    border-color: #0284c7;
-    color: #ffffff;
-    box-shadow: 0 6px 16px rgba(2, 132, 199, 0.35);
-}
-
-/* ---------- Small screens ---------- */
-
-@media (max-width: 720px) {
-    .chat-export-preview-panel {
-        width: 100vw;
-        height: 100vh;
-        max-height: 100vh;
-        border-radius: 0;
-    }
-
-    .chat-export-selection-list {
-        max-height: 22vh;
-    }
-
-    .chat-export-preview-footer {
-        justify-content: flex-start;
-    }
-
-    .chat-export-preview-action {
-        flex: 1;
-    }
-}
-
 /* Edge Peek lock fades only the visual art layer. */
 .is-cat1-edge-peek-locked .neko-idle-return-btn > .neko-idle-return-art,
 .neko-idle-return-btn.is-cat1-edge-peek-locked > .neko-idle-return-art { transition: opacity 160ms ease; }
@@ -4767,191 +3108,6 @@ body.chat-export-modal-open {
     color: var(--nts-tool-bubble-text, #f0e9ff);
     box-shadow: 0 5px 14px rgba(16, 10, 26, 0.28);
 }
-
-/* 串门对话框（出门确认、接待确认、邀请码、查看详情、举报、串门人设）：宿主页 DOM，文字一律 textContent */
-.visit-dialog-overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 100050;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 16px;
-    /* 桌面透明窗口里不铺整屏灰幕；只显示中间的白色串门卡片。 */
-    background: transparent;
-    /* 桌面聊天页的 html/body 默认穿透；透明背景继续不拦截，只让卡片本身接管输入。 */
-    pointer-events: none;
-}
-
-.visit-dialog {
-    box-sizing: border-box;
-    width: min(440px, 100%);
-    max-height: min(80vh, 720px);
-    overflow: auto;
-    padding: 18px 18px 14px;
-    border-radius: 16px;
-    background: #fff;
-    color: #273042;
-    box-shadow: 0 12px 36px rgba(30, 50, 80, 0.22);
-    font-size: 14px;
-    line-height: 1.55;
-    /* 覆盖 html/body 的 pointer-events:none，让输入框与按钮真正收到鼠标事件。 */
-    pointer-events: auto;
-    -webkit-app-region: no-drag;
-}
-
-/* 自我介绍复用 N.E.K.O 通用 modal 骨架；私人段落可能很长，只滚动正文，
-   标题与确认按钮始终留在可见区域。 */
-.modal-dialog.visit-persona {
-    min-width: 0;
-    width: min(500px, calc(100vw - 32px));
-    max-width: min(500px, calc(100vw - 32px));
-    max-height: min(82vh, 760px);
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    -webkit-app-region: no-drag;
-}
-
-/* Electron 透明桌面窗不铺整屏灰幕；保留通用 modal 布局，只让卡片接管输入。 */
-.modal-overlay.visit-persona-overlay {
-    box-sizing: border-box;
-    padding: 16px;
-    background: transparent;
-    pointer-events: none !important;
-}
-
-.visit-persona-overlay .visit-persona {
-    pointer-events: auto !important;
-}
-
-.visit-persona-body {
-    min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    padding-right: 4px;
-}
-
-.modal-dialog.visit-persona .visit-dialog-actions {
-    flex: 0 0 auto;
-    margin-top: 0;
-}
-
-.modal-dialog.visit-persona .modal-btn:disabled {
-    cursor: default;
-    opacity: 0.5;
-}
-
-.visit-dialog-title {
-    margin-bottom: 8px;
-    font-size: 16px;
-    font-weight: 700;
-}
-
-.visit-dialog-line {
-    margin: 4px 0;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-}
-
-.visit-dialog-line.is-warning { color: #b4561d; }
-.visit-dialog-line.is-success { color: #1f7a4a; }
-.visit-dialog-line.is-muted { color: #8a94a6; font-size: 12px; }
-
-.visit-dialog-actions {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 8px;
-    margin-top: 14px;
-}
-
-.visit-dialog-btn {
-    padding: 6px 14px;
-    border: 1px solid #c8d3e2;
-    border-radius: 999px;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    cursor: pointer;
-}
-
-/* 主按钮白字：底色加深到对比度 ≥4.5:1（#44b7fe 只有约 2.2:1） */
-.visit-dialog-btn.is-primary { border-color: #1a73b5; background: #1a73b5; color: #fff; }
-.visit-dialog-btn.is-danger { border-color: #e06060; color: #c03838; }
-.visit-dialog-btn:disabled { opacity: 0.5; cursor: default; }
-
-.visit-join-code,
-.visit-report-reason,
-.visit-report-note,
-.visit-persona-text {
-    box-sizing: border-box;
-    width: 100%;
-    margin-top: 8px;
-    padding: 8px 10px;
-    border: 1px solid #c8d3e2;
-    border-radius: 10px;
-    background: #fff;
-    color: inherit;
-    font: inherit;
-}
-
-.visit-join-code {
-    font-family: ui-monospace, Menlo, Consolas, monospace;
-    font-size: 18px;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-}
-
-.visit-report-note,
-.visit-persona-text {
-    min-height: 96px;
-    resize: vertical;
-}
-
-.modal-dialog.visit-persona .visit-persona-text {
-    margin-top: 10px;
-}
-
-.visit-report-include {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin-top: 8px;
-}
-
-.visit-persona-private-title { margin: 8px 0 2px; font-size: 12px; color: #6b7487; }
-.visit-persona-private-list { margin: 0; padding-left: 18px; font-size: 12px; color: #6b7487; }
-
-.visit-details-summary p { margin: 2px 0; }
-.visit-details-heading { margin-top: 10px !important; font-weight: 600; }
-
-.visit-details-row {
-    margin: 6px 0;
-    padding: 6px 8px;
-    border-radius: 10px;
-    background: #f4f7fb;
-}
-
-.visit-details-row.is-differ { background: #fff4e6; }
-.visit-details-mark { font-size: 11px; color: #8a94a6; }
-.visit-details-copy { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-top: 2px; }
-.visit-details-copy-label { font-size: 11px; color: #b4561d; }
-.visit-details-from { font-weight: 600; }
-.visit-details-text { white-space: pre-wrap; overflow-wrap: anywhere; }
-
-[data-theme="dark"] .visit-dialog,
-[data-theme="dark"] .visit-join-code,
-[data-theme="dark"] .visit-report-reason,
-[data-theme="dark"] .visit-report-note,
-[data-theme="dark"] .visit-persona-text {
-    background: #1f2633;
-    color: #e6ebf2;
-    border-color: #3a4558;
-}
-
-[data-theme="dark"] .visit-details-row { background: #283041; }
-[data-theme="dark"] .visit-details-row.is-differ { background: #3a2f24; }
 
 /* 串门（设计稿 §3.4.5 / OD-14 v2）：host 侧访客图层就是传输 iframe。
    z-index 必须低于模型容器（Pet / 桌面 10，非 Pet 移动端 5）且 pointer-events:none——命中测试落在本家画布上，

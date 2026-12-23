@@ -46,6 +46,46 @@ def test_user_preferred_model_skipped_for_intl(monkeypatch):
     assert get_cosyvoice_user_preferred_model('cosyvoice_intl') is None
 
 
+@pytest.mark.parametrize('slot_provider', ['', 'follow_core', 'follow_assist', 'cosyvoice'])
+def test_user_preferred_model_preserves_raw_cosyvoice_id_after_follow_migration(monkeypatch, slot_provider):
+    """Auto-migrating ttsModelProvider to follow_assist must keep a saved cosyvoice-v* model preference."""
+    class _CM:
+        def get_core_config(self):
+            return {'ENABLE_CUSTOM_API': True, 'TTS_MODEL': 'qwen3-tts-flash-realtime'}
+
+        def load_json_config(self, filename, default=None):
+            assert filename == 'core_config.json'
+            return {'ttsModelProvider': slot_provider, 'ttsModelId': 'cosyvoice-v3.5-flash'}
+
+    monkeypatch.setattr('utils.config_manager.get_config_manager', lambda: _CM())
+    assert get_cosyvoice_user_preferred_model('cosyvoice') == 'cosyvoice-v3.5-flash'
+    assert get_cosyvoice_user_preferred_model('cosyvoice_intl') is None
+
+
+@pytest.mark.parametrize(
+    ('enable_custom', 'slot_provider', 'raw_model'),
+    [
+        (False, 'follow_assist', 'cosyvoice-v3.5-flash'),
+        (True, 'vllm_omni', 'cosyvoice-v3.5-flash'),
+        (True, 'deepseek', 'cosyvoice-v3.5-flash'),
+        (True, 'follow_assist', 'tts-1'),
+    ],
+)
+def test_user_preferred_model_ignores_disabled_or_other_provider_raw_slot(
+    monkeypatch, enable_custom, slot_provider, raw_model,
+):
+    """Disabled custom API or another explicit TTS provider must not reuse stale raw cosyvoice ids."""
+    class _CM:
+        def get_core_config(self):
+            return {'ENABLE_CUSTOM_API': enable_custom, 'TTS_MODEL': ''}
+
+        def load_json_config(self, filename, default=None):
+            return {'ttsModelProvider': slot_provider, 'ttsModelId': raw_model}
+
+    monkeypatch.setattr('utils.config_manager.get_config_manager', lambda: _CM())
+    assert get_cosyvoice_user_preferred_model('cosyvoice') is None
+
+
 def test_fallback_profiles_mirror_api_providers_json():
     """Fallback profiles in config/api_profiles.py must mirror api_providers.json.
 
@@ -133,8 +173,10 @@ def test_retired_model_pattern_scope():
 #   - Bailian: decision-model-preview retires 2026-12-14
 #     (https://help.aliyun.com/zh/model-studio/decision-model-api); qwen3.5-plus (and its
 #     dated snapshots) and qwen3.5-397b-a17b retire 2027-01-19, Coding Plan included.
+#   - Numbered GPT text models below 6 (gpt-realtime-*, gpt-transcribe and gpt-oss are separate
+#     lines).
 _RETIRED_EXACT_MODEL = re.compile(
-    r'gpt-5-nano(?:-2025-08-07)?'
+    r'gpt-[0-5](?![0-9])[a-z0-9.-]*'
     r'|gpt-4o-mini-tts(?:-2025-03-20|-2025-12-15)?|tts-1(?:-hd)?'
     r'|gpt-realtime-mini(?:-2025-12-15)?|gpt-4o-mini-realtime'
     r'|gpt-4o-mini-transcribe(?:-2025-03-20|-2025-12-15)?|gpt-4o-transcribe(?:-diarize)?'
@@ -208,9 +250,10 @@ def test_shipped_defaults_scan_covers_the_known_sources():
 def test_retired_exact_pattern_scope():
     for model in ('gpt-4o-mini-tts', 'gpt-4o-mini-transcribe', 'gpt-4o-mini-transcribe-2025-12-15',
                   'decision-model-preview', 'Decision-Model-Preview ', 'qwen3.5-plus',
-                  'qwen3.5-plus-2026-02-15', 'qwen/qwen3.5-plus', 'gpt-5-nano', 'tts-1-hd'):
+                  'qwen3.5-plus-2026-02-15', 'qwen/qwen3.5-plus', 'gpt-5-nano', 'tts-1-hd',
+                  'gpt-5.6-luna', 'gpt-5.6-terra', 'openai/gpt-5.4-mini', 'gpt-5', 'gpt-4.1', 'gpt-3.5-turbo'):
         assert _is_retired(model), model
     for model in ('gpt-transcribe', 'gpt-live-transcribe', 'decision-model', 'qwen3.5-9b',
                   'qwen/qwen3.5-9b', 'qwen3.7-plus', 'qwen3.8-flash', 'gpt-realtime-2.1-mini',
-                  'gpt-6-luna', 'qwen3.5-flash'):
+                  'gpt-6-luna', 'gpt-6.2-sol', 'gpt-oss:120b', 'qwen3.5-flash'):
         assert not _is_retired(model), model

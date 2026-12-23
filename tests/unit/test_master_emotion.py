@@ -478,7 +478,7 @@ def test_gate_signal_for_registry(monkeypatch):
     # registry bridge, the freshness (turn) match, and the complexity fold.
     from main_logic.activity.master_emotion import gate_signal_for
 
-    # Unknown lanlan → None (fail-open: the agent gate runs the assessment).
+    # Unknown character → None (fail-open: the agent gate runs the assessment).
     assert gate_signal_for("nobody-here", "anything") is None
 
     fake, _ = _fake_tier('{"valence": 0, "arousal": 0, "external_intent": 0.7}')

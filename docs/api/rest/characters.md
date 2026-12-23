@@ -8,7 +8,7 @@ This router owns character profiles, avatar bindings, persona onboarding, charac
 
 | Method and path | Purpose |
 |---|---|
-| `GET /api/characters` | List character profiles. The response can localize editable profile labels from the request language. |
+| `GET /api/characters` | List character profiles as stored. Field values are never translated, so a profile that was read can be saved back unchanged. |
 | `POST /api/characters/catgirl` | Create a character from a JSON profile object. |
 | `PUT /api/characters/catgirl/{name}` | Update mutable fields of an existing character. |
 | `DELETE /api/characters/catgirl/{name}` | Delete a character by a safe path name. |
@@ -18,6 +18,8 @@ This router owns character profiles, avatar bindings, persona onboarding, charac
 | `POST /api/characters/reload` | Reload character configuration from storage. |
 | `POST /api/characters/master` | Update the master profile. |
 | `POST /api/characters/master/{old_name}/rename` | Rename the master profile. |
+| `GET`, `PUT /api/characters/master/avatar` | Read the user's own avatar, or choose one with `{ "choice": "<preset id>" \| "custom" \| "default" }`. The response's `url` is the picture to show, or `""` when nothing is chosen and the profile's gender field does not say which default fits. Local display data: never part of the profile, model prompts, or cloud saves. |
+| `GET`, `PUT`, `DELETE /api/characters/master/avatar/image` | Read, replace, or remove the uploaded avatar picture. The `PUT` body is a 320 × 320 PNG of at most 1 MiB. `DELETE` takes the `v` query from the picture's address and answers `409` if the picture has been replaced since. |
 | `POST`, `GET /api/characters/set_microphone`, `/get_microphone` | Save or read the selected microphone. POST expects `microphone_id`; `microphone_name` is optional. |
 
 Character names are validated for path safety and bounded length. Most write endpoints use an application envelope such as `{ "success": true }`; malformed JSON, invalid names, missing characters, conflicts, or a storage write fence can produce `400`, `404`, `409`, or `503` responses depending on the operation.
@@ -107,6 +109,11 @@ POST   /api/characters/current_catgirl
 POST   /api/characters/reload
 POST   /api/characters/master
 POST   /api/characters/master/{old_name}/rename
+GET    /api/characters/master/avatar
+PUT    /api/characters/master/avatar
+GET    /api/characters/master/avatar/image
+PUT    /api/characters/master/avatar/image
+DELETE /api/characters/master/avatar/image
 POST   /api/characters/catgirl
 PUT    /api/characters/catgirl/{name}
 POST   /api/characters/catgirl/delete

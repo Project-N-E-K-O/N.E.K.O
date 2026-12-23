@@ -249,7 +249,7 @@ async def test_agent_router_merges_questions_and_routes_self_settings_answers(mo
     monkeypatch.setattr(agent_router, "_remote_backend_block", lambda: None)
 
     outcome, card = cards.create_card(
-        lanlan_name="Lan",
+        character_name="Lan",
         lang="en",
         setting_key="autoMemoryRecallEnabled",
         risk="medium",
@@ -324,7 +324,7 @@ def test_agent_router_remote_501_exemption_only_for_self_settings_and_keeps_csrf
     monkeypatch.setattr(agent_router, "get_session_manager", lambda: {"Lan": mgr})
 
     _, card = cards.create_card(
-        lanlan_name="Lan",
+        character_name="Lan",
         lang="en",
         setting_key="autoMemoryRecallEnabled",
         risk="medium",
@@ -400,9 +400,11 @@ def test_agent_router_remote_501_exemption_only_for_self_settings_and_keeps_csrf
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("runtime_enabled", [False, True])
 async def test_e2e_tool_calling_real_preferences_real_ledger_broadcast_and_rest_rollback(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    runtime_enabled: bool,
 ):
     """End-to-end flow: ToolCallingMixin -> SelfSettingsService -> real utils.preferences -> real SQLite ledger -> REST rollback."""
     from utils import chat_avatar_connections, preferences as real_prefs
@@ -444,7 +446,16 @@ async def test_e2e_tool_calling_real_preferences_real_ledger_broadcast_and_rest_
         raising=False,
     )
 
+    from main_logic.role_runtime import composition
+    from utils.config_manager.reserved_schema import set_reserved
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1" if runtime_enabled else "0")
+    monkeypatch.setattr(composition, "install", lambda owner: None)
     mgr = _make_session_mixin(agent_enabled=False, lang="zh")
+    profile = {}
+    set_reserved(profile, "character_uid", "a" * 32)
+    mgr.character_basic_config = {"Lan": profile}
+    mgr.session = object()
     mgr._register_builtin_tools()
     configure_host(
         get_config_manager=lambda: real_cm,
@@ -503,6 +514,18 @@ async def test_e2e_tool_calling_real_preferences_real_ledger_broadcast_and_rest_
     snap_after = await real_prefs.aload_global_conversation_settings_snapshot()
     assert snap_after.settings["subtitleEnabled"] is False
 
+    if runtime_enabled:
+        # A retry after the user rolled the change back must not reapply it.
+        mgr._turn_acted_through_tools = False
+        retry = await mgr._on_tool_call(ToolCall(
+            call_id="tc-1", name="self_settings",
+            arguments={"action": "set", "request": "turn on subtitles"},
+            reply_owner=SimpleNamespace(speech_id="turn-42"),
+        ))
+        assert retry.output == "" and not mgr._turn_acted_through_tools
+        assert (await real_prefs.aload_global_conversation_settings_snapshot()).settings["subtitleEnabled"] is False
+        assert len(await test_ledger.list_changes()) == 2
+
     cards.reset_for_tests()
     service.reset_host_for_tests()
     ledger_mod.set_default_ledger(None)
@@ -530,7 +553,7 @@ async def test_agent_router_is_any_agent_enabled_supports_role_state_field_view_
     assert agent_router._is_any_agent_enabled() is False
 
     _, card = cards.create_card(
-        lanlan_name="Lan",
+        character_name="Lan",
         lang="en",
         setting_key="autoMemoryRecallEnabled",
         risk="medium",

@@ -14,7 +14,11 @@
 
 """Protocol constants shared by conversation-settings persistence paths."""
 
+WORK_COMPANION_KEYS = {"hobbies": "companionHobbies", "focus": "companionFocus"}
+FIRST_WORK_MARKER = ".companion-hobbies-default"
+
 ALLOWED_CONVERSATION_SETTINGS = frozenset({
+    *WORK_COMPANION_KEYS.values(),
     "activityContextPromptEnabled",
     "proactiveChatEnabled",
     "proactiveVisionEnabled",
@@ -25,7 +29,6 @@ ALLOWED_CONVERSATION_SETTINGS = frozenset({
     "proactivePersonalChatEnabled",
     "proactiveMusicEnabled",
     "proactiveMemeEnabled",
-    "proactiveMiniGameInviteEnabled",
     "proactiveTheaterInviteEnabled",
     "mergeMessagesEnabled",
     "focusModeEnabled",
@@ -34,6 +37,9 @@ ALLOWED_CONVERSATION_SETTINGS = frozenset({
     # MEMORY_SETTING_KEY in main_logic/turn_context.py.
     "autoMemoryRecallEnabled",
     "avatarReactionBubbleEnabled",
+    # Write what she says in the bubble beside her head while the chat is folded into the yarn ball
+    # (static/avatar/avatar-speech-words.js). Frontend only; default on.
+    "avatarBubbleTextEnabled",
     "slopFilterEnabled",
     # Mask N.E.K.O's own chat history / option regions in screen frames sent
     # to the model (static/app/app-capture-mask.js). Frontend only; default on.
@@ -53,14 +59,18 @@ ALLOWED_CONVERSATION_SETTINGS = frozenset({
     "visitEnabled",
     "visitMemoryEnabled",
     "visitVoiceEnabled",
-    # Chat composer typing effect (frontend/react-neko-chat/src/typingEffect.ts). Frontend only;
+    # Chat composer typing effect (frontend/react-neko-chat/src/composer/typingEffect.ts). Frontend only;
     # off by default. Kept here (not in per-window localStorage) because the desktop full chat
     # window lives in its own storage partition and only sees settings through this channel.
     "chatTypingEffectEnabled",
     "chatTypingEffectStyle",
 })
+
+# A complete archive from before work companions has neither optional key.
+REQUIRED_CONVERSATION_RESTORE_KEYS = ALLOWED_CONVERSATION_SETTINGS.difference(WORK_COMPANION_KEYS.values())
+
 # Accepted values for ``chatTypingEffectStyle``; the first frontend default is "glow-line".
-# Must match TYPING_EFFECT_STYLES in frontend/react-neko-chat/src/typingEffect.ts.
+# Must match TYPING_EFFECT_STYLES in frontend/react-neko-chat/src/composer/typingEffect.ts.
 CHAT_TYPING_EFFECT_STYLES = frozenset({"glow-line", "starburst", "combo", "paw", "notes"})
 # Accepted values for ``independentAsrProviderPreference``. "auto" follows the
 # Core route; every other value must be a user-selectable provider key in

@@ -492,18 +492,18 @@ async def test_startup_reconciles_existing_install_source_after_migration_before
         async def _start_plugin(
             plugin_id: str, restore_state: bool = False, *,
             refresh_registry: bool = True, persist_user_intent: bool = False,
-            start_deadline: float | None = None,
+            start_deadline: float | None = None, autostart: bool = False,
         ) -> dict[str, object]:
             assert restore_state is False
             assert persist_user_intent is False
+            assert autostart is True
             assert start_deadline is None
             calls.append(("start", f"{plugin_id}:{refresh_registry}"))
             return {"success": True, "plugin_id": plugin_id}
 
         monkeypatch.setattr(service._plugin_registry_service, "refresh_registry", _refresh_registry)
-        # Capture the shared implementation: waves call it directly, while
-        # serial starts reach it through the public per-plugin lock. Autostart
-        # must not persist manual user intent in either path.
+        # Wave and serial starts both carry the batch intent under their
+        # operation lock. Neither should persist manual user intent.
         monkeypatch.setattr(service._plugin_lifecycle_service, "_start_plugin_under_lock", _start_plugin)
 
         await service.startup()

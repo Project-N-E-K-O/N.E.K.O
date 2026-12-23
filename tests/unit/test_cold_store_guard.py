@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts.source_words import may_name
+
 ROOT = Path(__file__).resolve().parents[2]
 
 # Names of the cold directories and of the helpers that resolve them.
@@ -42,6 +44,8 @@ def _reads_full_cold_rows(text: str) -> bool:
     the dotted path, and importing the functions themselves
     (``from memory.cold_store import read_full``).
     """
+    if not may_name(text, "cold_store"):
+        return False  # every way above spells the module's name; skip the parse
     try:
         tree = ast.parse(text)
     except SyntaxError:
@@ -76,6 +80,7 @@ DIRECTORY_ALLOWED = {
     "memory/persona/facts.py": "event-sourced persona archiving",
     "memory/evidence_handlers.py": "event replay of archive writes and journal compaction",
     "memory/subject_archive.py": "group subject restore",
+    "utils/cloudsave_runtime/staging.py": "check legacy reflection retirement on export and retire obsolete receipts on import",
 }
 # Who may read full cold rows.
 FULL_READ_ALLOWED = {
@@ -99,6 +104,19 @@ def test_only_listed_files_name_cold_directories():
         "a new file names a cold directory; cold rows are read through memory/cold_store.py "
         "(stubs via cold_store.status). If it really must, add it to DIRECTORY_ALLOWED with the reason."
     )
+
+
+def test_cloudsave_staging_names_only_the_legacy_receipt_in_cold_storage():
+    text = (ROOT / "utils/cloudsave_runtime/staging.py").read_text(encoding="utf-8")
+    # This is the sole permitted reference, even if a different cold path is
+    # accessed without going through the full-row helpers.
+    paths = [node for node in ast.walk(ast.parse(text)) if isinstance(node, ast.BinOp)
+             and isinstance(node.op, ast.Div) and isinstance(node.right, ast.Name)
+             and node.right.id == "MIGRATION_SENTINEL_FILENAME"
+             and isinstance(node.left, ast.BinOp) and isinstance(node.left.right, ast.Constant)
+             and node.left.right.value == "reflection_archive"]
+    assert len(paths) == 1
+    assert len(list(_DIRECTORY_NAMES.finditer(text))) == 1
 
 
 def test_only_listed_files_read_full_cold_rows():

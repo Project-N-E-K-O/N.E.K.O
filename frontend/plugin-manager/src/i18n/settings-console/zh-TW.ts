@@ -6,8 +6,10 @@ const messages: SettingsMessages = {
   listSeparator: '，',
   nav: { common: '常用設定', advanced: '進階設定' },
   cards: {
+    power: '總開關',
     builtin: '內建能力',
     permissions: '權限',
+    pushes: '外掛推送',
     usage: '用量',
     storage: '儲存',
     changes: '設定變更',
@@ -18,6 +20,11 @@ const messages: SettingsMessages = {
     tools: '外部工具',
     projects: '程式專案',
     mirrors: '鏡像來源',
+  },
+  power: {
+    title: '喵能力',
+    name: '喵能力總開關',
+    hint: '關掉以後，外掛和使魔都會停下，正在辦的事會叫停；聊天照常。和左上角那顆星星是同一個開關。',
   },
   builtin: {
     keyboard: '讓使魔操作鍵鼠',
@@ -44,6 +51,17 @@ const messages: SettingsMessages = {
     some: '{count} 項{mode}',
     mixed: '{count} 項：{parts}',
   },
+  pushes: {
+    own: '外掛推送只能用自己的工具',
+    ownHint: '外掛主動找她說話時，不能派使魔、改設定，也不能用別的外掛',
+    ownMore: '播報、彈幕、提醒都算外掛推送。關掉以後，彈幕裡路人的一句話也可能讓她去辦事。你自己跟她說話不受影響。',
+    exempt: '不受限制的外掛',
+    exemptHint: '它們推來的事，她會直接去辦',
+    exemptNone: '沒有',
+    exemptUnread: '名單現在讀不出來，暫時改不了',
+    failed: '沒存上，請再試一次',
+    sourceUnknown: '沒存上：還查不到這個外掛是怎麼裝上的。重新啟動 N.E.K.O 後再設一次',
+  },
   usage: {
     limit: '一件事的用量上限',
     limitHint: '到了上限會停下來，問你要不要繼續',
@@ -68,6 +86,12 @@ const messages: SettingsMessages = {
     placesHint: '使魔的東西都放在哪',
   },
   changes: {
+    retryCleanup: '重試刪除復原副本',
+    cleanupHint: '只刪除這次變更時未能清理的副本。新對話和新副本都會保留。',
+    cleanupDone: '復原副本清理完成。',
+    cleanupFailed: '部分復原副本無法刪除。請稍後再試。',
+    cleanupExpired: '這次清理請求已過期，未刪除任何副本。',
+    cleanupIncomplete: '部分復原副本無法刪除。',
     hint: '在聊天裡改過的設定都記在這裡，隨時能換回去',
     pending: '等你確認（{count}）',
     older: '顯示更早的 {count} 條',

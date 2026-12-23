@@ -2424,8 +2424,17 @@ async def test_a_deferred_timeout_is_reported_the_way_the_plugin_asked(server, h
 
 
 async def _deferred(host: Any, commission_id: str) -> bool:
+    """Whether the commission is deferred and its timer is set.
+
+    The deadline is stored first. A test that went on in between would have the
+    timer it changes or checks replaced by the one still to be set.
+    """
     commission = await host.ledger.get(commission_id)
-    return commission is not None and commission.deferred_until is not None
+    return (
+        commission is not None
+        and commission.deferred_until is not None
+        and commission_id in host.brain._deferred_timers
+    )
 
 
 async def test_completing_something_that_is_not_deferred_is_refused(server, hosts, tmp_path):
@@ -2530,11 +2539,12 @@ async def test_query_with_nothing_on_record(server, hosts, tmp_path):
 @pytest.mark.parametrize(
     ("lang", "expected"),
     [
-        ("zh", "没有任务记录。查询只看已经交办的任务；要查资料、查状态或办事，请用派发。"),
+        ("zh", "没有任务记录。任务记录只包含已交办的任务；查资料、看状态或办事若有对应工具请直接调用，没有再派发。"),
         (
             "en",
-            "There is no task on record. A query only looks at tasks already handed over; "
-            "to look something up, check a status or get something done, dispatch it.",
+            "There is no task on record. Task records only cover assigned tasks; "
+            "for lookups, status checks, or actions, use a matching tool directly if available, "
+            "and dispatch otherwise.",
         ),
     ],
 )
@@ -2568,12 +2578,24 @@ def test_the_note_exists_in_every_language_and_stays_short():
     from config.prompts.prompts_nekopower_brain import QUERY_TEXTS
     from utils.tokenize import count_tokens
 
-    assert set(QUERY_TEXTS) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
+    dispatch_verbs = {
+        "zh": "派发",
+        "zh-TW": "派發",
+        "en": "dispatch",
+        "ja": "任せてください",
+        "ko": "맡기세요",
+        "ru": "поручите",
+        "es": "encárgalo",
+        "pt": "encarregue",
+    }
+    assert set(QUERY_TEXTS) == set(dispatch_verbs)
     for lang, words in QUERY_TEXTS.items():
         # The fact first, as before; then what to use instead.
         assert words["empty_asked"].startswith(words["empty"]), lang
         assert len(words["empty_asked"]) > len(words["empty"]) + 10, lang
         assert count_tokens(words["empty_asked"]) <= 60, lang
+        assert dispatch_verbs[lang] in words["empty_asked"], lang
+        assert words["empty_asked"].count(dispatch_verbs[lang]) == 1, lang
 
 
 async def test_query_lists_only_her_own_commissions(server, hosts, tmp_path):
@@ -2722,7 +2744,7 @@ async def test_receipts_render_in_every_language(server, hosts, tmp_path):
         assert len({frozenset(values) for values in table.values()}) == 1
     assert set(COMMISSION_STATUS_WORDS["en"]) == set(STATUSES)
     assert set(NO_CAPABILITY_REASONS["en"]) == {
-        "disabled", "not_installed", "not_enabled", "denied", "no_match", "stopped", "pr_under_review",
+        "disabled", "low_disk", "low_disk_project", "not_installed", "not_enabled", "denied", "no_match", "stopped", "pr_under_review",
         "pr_delivery_new_task_only", "pr_delivery_needs_task_agent", "pr_delivery_unconfirmed",
     }
     assert set(RECEIPT_TEXTS["en"]) == {

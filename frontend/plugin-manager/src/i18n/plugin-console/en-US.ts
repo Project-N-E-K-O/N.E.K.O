@@ -28,7 +28,7 @@ const messages = {
       undecided: '{count} plugin is waiting for your decision on permissions | {count} plugins are waiting for your decision on permissions',
       undecidedGo: 'Decide',
     },
-    state: { running: 'Running', off: 'Off', stopped: 'Stopped', starting: 'Starting', waiting: 'Waiting', deps: 'Needs its dependencies' },
+    state: { running: 'Running', standby: 'Standby', off: 'Off', stopped: 'Stopped', starting: 'Starting', waiting: 'Waiting', deps: 'Needs its dependencies' },
     diagnose: 'Diagnose',
     adapter: 'Adapter',
     openLabel: '{name}, details',

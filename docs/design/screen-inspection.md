@@ -18,7 +18,7 @@ The model chooses the window and region from the question and image evidence. Th
 
 Tool-image slots are released at the end of a turn. This and the rest of this section apply to the built-in reader; a tool of another source registered under `read_current_screen` keeps ordinary tool-result handling. Their history position receives a short localized receipt asking for a fresh `read_current_screen({})` on visual follow-ups. There is no appended recurring system notice and no promotion of window titles into system messages. Stale or invalid calls receive localized recovery instructions only when they fail. A refused call (`disabled` and other failures) carries no evidence and is not released: the model reads why it failed. Screen frames are copied to the plugin bus only after the provider answered and consent was checked again, once at the first chunk (a failure there releases the reply's screen evidence at once) and once more in the background copy itself, right before its batch is handed to the bus (one check for the whole batch, not one per frame: a revocation while that batch is being published does not hold back its remaining frames); a failure in the background copy also releases the screen evidence the reply held at that point. The tool loop does not wait for that copy, so the release reaches the next request only if the copy finished first; otherwise the next request's own consent check (with a fresh settings read) decides, as for any other request.
 
-Evidence instructions are short, appear once per result and preserve literal code characters. The pipe guard is relaxed only for turns with tool images, not arbitrary user attachments or proactive screenshots.
+Evidence instructions are short, appear once per result and preserve literal code characters. Literal pipes in titles and code pass in every turn: a reply is only ended where a line opens with the user's `Name |` label.
 
 ## Lifetime and permission boundaries
 
@@ -64,7 +64,7 @@ Historical three-tool revision (not the compact revision): fourteen live prompts
 ## Automated checks
 
 ```sh
-uv run pytest -q tests/unit/test_screen_inspection.py tests/unit/test_screen_inspection_streaming.py tests/frontend/test_screen_inspection_bridge.py
+uv run pytest -q tests/unit/test_screen_inspection.py tests/unit/test_screen_inspection_streaming.py
 node tests/frontend/screen_inspection.mjs
 ```
 

@@ -24,7 +24,7 @@ import re
 import sqlite3
 import time
 from contextlib import closing
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -57,15 +57,30 @@ class HistoryUnavailable(Exception):
 
 
 def _parse_timestamp(raw: Any) -> datetime | None:
-    """Parse an ISO-8601 archive timestamp string, returning None if absent or malformed."""
+    """Parse an archive timestamp into a UTC-aware instant for gap comparison.
+
+    Offset-aware imported rows convert directly to UTC so DST fall-back
+    transitions preserve true elapsed time. Naive rows (written by this process
+    in local wall-clock time) are interpreted in the host's local timezone
+    before converting to UTC.
+    """
     if not isinstance(raw, str):
         return None
     text = raw.strip()
     if not text:
         return None
     try:
-        return datetime.fromisoformat(text)
+        parsed = datetime.fromisoformat(text)
     except ValueError:
+        try:
+            parsed = datetime.strptime(text, "%Y-%m-%d %H:%M:%S.%f")
+        except ValueError:
+            return None
+    try:
+        return parsed.astimezone(timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        # Out of range once shifted (e.g. year 0001 at +14:00), or a naive
+        # pre-epoch cell on Windows where local conversion hits the C runtime.
         return None
 
 
@@ -77,9 +92,6 @@ def _within_sitting(
 ) -> bool:
     """Return whether two adjacent visible archive entries belong to the same sitting."""
     if curr_ts is not None and prev_ts is not None:
-        if (curr_ts.tzinfo is None) != (prev_ts.tzinfo is None):
-            curr_ts = curr_ts.replace(tzinfo=None)
-            prev_ts = prev_ts.replace(tzinfo=None)
         return abs((curr_ts - prev_ts).total_seconds()) <= _CONTEXT_SESSION_GAP_SECONDS
     return curr_entry["session"] == prev_entry["session"]
 

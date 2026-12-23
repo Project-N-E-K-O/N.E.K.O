@@ -13,12 +13,31 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Sequence
+from fnmatch import fnmatchcase
 from pathlib import Path
 
+from launcher_core.frontend_bundles import (
+    BundleIssue,
+    BundleValidationReport,
+    bundle_names_for_projects,
+    bundle_output_mtimes,
+    bundle_outputs_missing,
+    find_unrefreshed_stale_bundles,
+    format_bundle_issues,
+    validate_frontend_bundles,
+)
 from scripts.maintain_local import BUILD_OUTPUTS
+from utils.frontend_outputs import FRONTEND_BUNDLE_SPECS, FRONTEND_WORKSPACE_INPUTS, FRONTEND_WORKSPACES
 
 from .config import DEFAULT_UV_SYNC_TIMEOUT_SECONDS, LauncherConfig
 from .logbus import LogBus
+from .workspace import (
+    WORKSPACE_ROOT,
+    install_project,
+    workspace_dependencies_ready,
+    workspace_inputs_changed,
+    workspace_root,
+)
 
 #: Files whose changes mean "dependencies may have moved".
 DEPENDENCY_FILES = ("pyproject.toml", "uv.lock", "requirements.txt")
@@ -26,9 +45,17 @@ DEPENDENCY_FILES = ("pyproject.toml", "uv.lock", "requirements.txt")
 #: Frontend projects that can run a dev server.
 NODE_PROJECTS = ("frontend/plugin-manager", "frontend/react-neko-chat")
 
-#: Projects whose node dependencies ``build_frontend`` only installs conditionally
-#: (plugin-manager checks for vite; react-neko-chat already runs ``npm ci`` unconditionally).
-BUILD_INSTALL_PROJECTS = ("plugin-manager",)
+#: The workspace shares one lockfile across the apps and their local packages.
+BUILD_INSTALL_PROJECTS = FRONTEND_WORKSPACES
+
+# Use the same external build inputs as the bundle freshness checks.
+_FRONTEND_INPUT_FILES = frozenset(FRONTEND_WORKSPACE_INPUTS).union(
+    path for spec in FRONTEND_BUNDLE_SPECS for path in spec.extra_source_files
+)
+_FRONTEND_INPUT_DIRS = ("frontend/",) + tuple(
+    f"{path}/" for spec in FRONTEND_BUNDLE_SPECS for path in spec.extra_source_dirs
+)
+_FRONTEND_INPUT_GLOBS = tuple(pattern for spec in FRONTEND_BUNDLE_SPECS for pattern in spec.extra_source_globs)
 
 DEV_READY_TIMEOUT_SECONDS = 60.0
 
@@ -42,18 +69,11 @@ def needs_dependency_sync(paths: Sequence[str]) -> bool:
 
 def frontend_files_changed(paths: Sequence[str]) -> bool:
     for path in paths:
-        if path.startswith("frontend/"):
+        if path.startswith(_FRONTEND_INPUT_DIRS) or path in _FRONTEND_INPUT_FILES:
             return True
-        if path == "static/plugin-ui-sdk/display.js":
-            # plugin-manager's hosted UI kit embeds this external source via ?raw.
+        if any(fnmatchcase(path, pattern) for pattern in _FRONTEND_INPUT_GLOBS):
             return True
-        if path.endswith(".png") and path.startswith(
-            ("static/assets/tutorial/highlight/", "static/assets/tutorial/ghost-cursor/")
-        ):
-            # yui-guide-runtime.ts imports these images into the plugin-manager
-            # bundle. Tutorial audio is served directly and does not need a build.
-            return True
-        if path.startswith("scripts/unpack_builtin_pngtuber.py"):
+        if path in {"scripts/unpack_builtin_pngtuber.py", "scripts/unpack_builtin_live2d.py"}:
             return True
         if path in {"build_frontend.bat", "build_frontend.sh"}:
             return True
@@ -65,14 +85,24 @@ def frontend_files_changed(paths: Sequence[str]) -> bool:
 
 
 def frontend_outputs_missing(repo: Path) -> bool:
-    """True when one of ``maintain_local.BUILD_OUTPUTS`` is absent or empty."""
-    for relative in BUILD_OUTPUTS:
-        path = repo / relative
-        if not path.exists():
-            return True
-        if path.is_dir() and not any(path.iterdir()):
-            return True
-    return False
+    """True when any required frontend dist artifact is missing or empty."""
+    return bundle_outputs_missing(repo)
+
+
+def synthetic_missing_outputs_report(repo: Path) -> BundleValidationReport:
+    """Fallback report when ``frontend_outputs_missing`` signalled missing dist without file detail."""
+    return BundleValidationReport(
+        root=repo,
+        issues=(
+            BundleIssue(
+                bundle="frontend",
+                code="missing_output",
+                summary="One or more required frontend dist outputs are missing or empty",
+            ),
+        ),
+        checked_bundles=(),
+        skipped=False,
+    )
 
 
 def sync_dependencies(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> bool:
@@ -101,16 +131,25 @@ def sync_dependencies(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> 
     return True
 
 
+def _default_build_script(repo: Path) -> Path:
+    return repo / ("build_frontend.bat" if sys.platform == "win32" else "build_frontend.sh")
+
+
+def uses_default_build_script(config: LauncherConfig) -> bool:
+    configured = config.frontend.build_script
+    repo = config.repo.path
+    return not configured or (repo / configured).resolve() == _default_build_script(repo).resolve()
+
+
 def build_script_for(repo: Path, configured: str | None) -> Path:
     if configured:
         script = (repo / configured).resolve()
         if not script.is_file():
             raise FileNotFoundError(f"找不到前端构建脚本：{script}")
         return script
-    name = "build_frontend.bat" if sys.platform == "win32" else "build_frontend.sh"
-    script = repo / name
+    script = _default_build_script(repo)
     if not script.is_file():
-        raise FileNotFoundError(f"仓库里没有 {name}")
+        raise FileNotFoundError(f"仓库里没有 {script.name}")
     return script
 
 
@@ -134,7 +173,9 @@ def _kill_build_tree(process: subprocess.Popen, bus: LogBus) -> None:
         bus.write(f"无法停止前端构建进程：{exc}")
 
 
-def build_frontend(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> bool:
+def build_frontend(
+    config: LauncherConfig, bus: LogBus, *, dry_run: bool, workspace_prepared: bool = False
+) -> bool:
     repo = config.repo.path
     try:
         script = build_script_for(repo, config.frontend.build_script)
@@ -145,7 +186,12 @@ def build_frontend(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> boo
         bus.write(f"（模拟）将执行 {script.name}")
         return True
     bus.write(f"前端源码有变化，执行 {script.name} …")
+    before_output_mtimes = bundle_output_mtimes(repo)
     command = [str(script)] if sys.platform != "win32" else ["cmd", "/c", str(script)]
+    if workspace_prepared and uses_default_build_script(config):
+        # A process-local argument avoids sticky environment variables that
+        # could otherwise disable installation on a later manual build.
+        command.append("--deps-ready")
     process_options = (
         {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
         if sys.platform == "win32"
@@ -160,13 +206,40 @@ def build_frontend(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> boo
         exit_code = process.wait(timeout=config.frontend.build_timeout_seconds)
     except subprocess.TimeoutExpired:
         _kill_build_tree(process, bus)
-        bus.write("前端构建超时，继续用现有产物启动")
+        bus.write("前端构建超时，将校验现有前端产物状态")
         return False
     except BaseException:
         _kill_build_tree(process, bus)
         raise
     if exit_code != 0:
-        bus.write(f"前端构建失败（exit {exit_code}），继续用现有产物启动")
+        bus.write(f"前端构建失败（exit {exit_code}），将校验现有前端产物状态")
+        return False
+    # Verify required dist outputs and template/manifest contracts across every
+    # bundle (without Vite dev-server exemption) before declaring a full build
+    # complete and clearing pending build flags.
+    validation = validate_frontend_bundles(
+        repo,
+        check_missing=True,
+        check_freshness=False,
+        check_templates=True,
+    )
+    unrefreshed_issues, freshness_warnings = find_unrefreshed_stale_bundles(
+        repo,
+        before_output_mtimes=before_output_mtimes,
+    )
+    for warning in freshness_warnings:
+        bus.write(f"提示：{warning}")
+    combined_issues = (*validation.issues, *unrefreshed_issues)
+    if combined_issues:
+        combined_report = BundleValidationReport(
+            root=validation.root,
+            issues=combined_issues,
+            checked_bundles=validation.checked_bundles,
+            skipped=False,
+        )
+        bus.write("前端构建脚本已退出，但产物校验未通过：")
+        for line in format_bundle_issues(combined_report):
+            bus.write(f"  - {line}")
         return False
     bus.write("前端构建完成")
     return True
@@ -183,7 +256,12 @@ NODE_DEPENDENCY_FILES = ("package.json", "package-lock.json")
 
 def node_install_needed(directory: Path, *, reinstall: bool = False) -> bool:
     """True when ``ensure_node_dependencies`` would run npm for this project."""
-    return reinstall or not (directory / "node_modules").is_dir()
+    if reinstall:
+        return True
+    root = workspace_root(directory)
+    if root is not None:
+        return not workspace_dependencies_ready(root)
+    return not (directory / "node_modules").is_dir()
 
 
 def ensure_node_dependencies(
@@ -192,11 +270,18 @@ def ensure_node_dependencies(
     """Install with the lockfile when needed; skip a complete, up-to-date tree."""
     if not node_install_needed(directory, reinstall=reinstall):
         return True
+    root = workspace_root(directory)
+    if root is not None:
+        directory = root
+        for filename in NODE_DEPENDENCY_FILES:
+            if not (root / filename).is_file():
+                bus.write(f"仓库根目录缺少 {filename}，无法执行 npm ci")
+                return False
     npm = shutil.which("npm")
     if npm is None:
         bus.write(f"找不到 npm，无法为 {directory.name} 安装前端依赖")
         return False
-    command = [npm, "ci"] if (directory / "package-lock.json").is_file() else [npm, "install"]
+    command = [npm, "ci"] if root is not None or (directory / "package-lock.json").is_file() else [npm, "install"]
     bus.write(f"{directory.name} 需要安装前端依赖，执行 {' '.join(command)} …")
     try:
         completed = subprocess.run(
@@ -215,17 +300,24 @@ def ensure_node_dependencies(
         tail = (completed.stderr or completed.stdout or "").strip().splitlines()[-3:]
         bus.write(f"{directory.name} 前端依赖安装失败（exit {completed.returncode}）：{' / '.join(tail)}")
         return False
+    if root is not None and not workspace_dependencies_ready(root):
+        bus.write("npm ci 完成后，工作区依赖仍有缺失或与根锁文件不一致，无法继续构建")
+        return False
     bus.write(f"{directory.name} 前端依赖已安装")
     return True
 
 
 def project_directory(repo: Path, name: str) -> Path:
     """Accept both ``plugin-manager`` and ``frontend/plugin-manager``."""
+    if name == WORKSPACE_ROOT:
+        return repo
     return repo / name if "/" in name else repo / "frontend" / name
 
 
 def node_dependencies_stale(paths: Sequence[str], project_relative: str) -> bool:
     """True when this project's ``package.json`` / lockfile changed in the update."""
+    if project_relative == WORKSPACE_ROOT:
+        return workspace_inputs_changed(paths)
     prefix = project_relative.rstrip("/")
     return any(path in {f"{prefix}/{name}" for name in NODE_DEPENDENCY_FILES} for path in paths)
 
@@ -239,6 +331,14 @@ def dev_server_projects(repo: Path, names: Sequence[str]) -> tuple[str, ...]:
             continue
         projects.append(directory.relative_to(repo).as_posix())
     return tuple(projects)
+
+
+def excluded_dev_bundles(config: LauncherConfig) -> tuple[str, ...]:
+    """Bundle names currently served live by Vite dev servers in ``dev`` mode."""
+    if config.frontend.mode != "dev":
+        return ()
+    served = dev_server_projects(config.repo.path, config.frontend.dev_servers)
+    return bundle_names_for_projects(served)
 
 
 def static_frontend_changed(paths: Sequence[str], dev_projects: Sequence[str]) -> bool:
@@ -346,6 +446,7 @@ def start_dev_servers(
     dry_run: bool,
     changed_paths: Sequence[str] = (),
     pending: dict[str, bool] | None = None,
+    prepared_installs: dict[str, bool] | None = None,
     on_started: Callable[[DevServer], None] | None = None,
     on_deps_result: Callable[[str, bool], None] | None = None,
     plugin_server_port: int | None = None,
@@ -370,6 +471,9 @@ def start_dev_servers(
         env = {**os.environ, BACKEND_URL_ENV: f"http://localhost:{plugin_server_port}"}
     servers: list[DevServer] = []
     pending_flags = pending if pending is not None else {}
+    # All workspace servers share a single install result, including failure.
+    # Never replace node_modules under a running sibling dev server.
+    install_results = dict(prepared_installs or {})
     port = config.frontend.dev_port
     for name in config.frontend.dev_servers:
         if should_stop is not None and should_stop():
@@ -392,30 +496,34 @@ def start_dev_servers(
             )
             port += 1
             continue
-        reinstall = node_dependencies_stale(changed_paths, relative) or bool(pending_flags.get(relative))
-        if node_install_needed(directory, reinstall=reinstall):
-            # Record the obligation before npm starts: an interrupted first install
-            # leaves a partial node_modules behind that would otherwise look complete
-            # on the next launch and never be repaired.
-            pending_flags[relative] = True
+        project = install_project(repo, relative)
+        install_dir = project_directory(repo, project)
+        if project not in install_results:
+            reinstall = node_dependencies_stale(changed_paths, project) or bool(pending_flags.get(project))
+            if node_install_needed(install_dir, reinstall=reinstall):
+                # npm ci replaces the tree, so persist the retry before it can
+                # leave a partial installation after a cancellation.
+                pending_flags[project] = True
+                if on_deps_result is not None:
+                    on_deps_result(project, False)
+            if should_stop is not None and should_stop():
+                break
+            installed = ensure_node_dependencies(
+                install_dir, bus, timeout=config.frontend.build_timeout_seconds, reinstall=reinstall
+            )
+            install_results[project] = installed
+            if installed:
+                pending_flags.pop(project, None)
+            else:
+                pending_flags[project] = True
             if on_deps_result is not None:
-                on_deps_result(relative, False)
+                on_deps_result(project, installed)
         if should_stop is not None and should_stop():
             break
-        installed = ensure_node_dependencies(
-            directory, bus, timeout=config.frontend.build_timeout_seconds, reinstall=reinstall
-        )
-        if on_deps_result is not None:
-            on_deps_result(relative, installed)
-        if installed:
-            pending_flags.pop(relative, None)
-        else:
-            pending_flags[relative] = True
-        if should_stop is not None and should_stop():
-            break
-        if not installed:
+        if not install_results[project]:
             port += 1
             continue
+        workspace_args = [f"--workspace={relative}"] if project == WORKSPACE_ROOT else []
         popen_kwargs: dict[str, object] = {}
         if sys.platform == "win32":
             popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -425,8 +533,8 @@ def start_dev_servers(
             popen_kwargs["start_new_session"] = True
         try:
             process = subprocess.Popen(
-                [npm, "run", "dev", "--", "--port", str(port), "--strictPort"],
-                cwd=str(directory),
+                [npm, "run", "dev", *workspace_args, "--", "--port", str(port), "--strictPort"],
+                cwd=str(install_dir),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,

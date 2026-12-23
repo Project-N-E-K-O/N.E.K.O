@@ -10,10 +10,10 @@ memory/fact_dedup.py (near-dup nomination → arbiter ``replace``).
 Contracts under test:
 
   1. All three extraction tables carry the rule in all 8 locales, inside the
-     instruction block (never between the conversation watermarks), with the
+     instruction block (never inside the conversation block), with the
      exclusions (hypotheticals / third party / assistant guesses / another
      object) spelled out.
-  2. The insertion changed no placeholder and no watermark; the batch table,
+  2. The insertion changed no placeholder and no delimiter; the batch table,
      whose caller never substitutes {MASTER_NAME}, does not gain one.
   3. A correction fact written the way the rule asks for is nominated against
      the stale fact over the real near-dup index, and a ``replace`` decision

@@ -42,7 +42,7 @@ body.nk-standalone-page.character-card-manager-page {
   overflow: hidden;
 }
 
-/* ---------- 2. 左侧导轨（导航 / 实用入口 / 封面 / 折叠说明） ---------- */
+/* ---------- 2. 左侧导轨（导航 / 云存档 / 我的档案 / 折叠说明） ---------- */
 #sidebar {
   flex: 0 0 220px;
   width: 220px;
@@ -118,14 +118,12 @@ body.nk-standalone-page.character-card-manager-page {
   transition-duration: var(--nk-t-fast);
 }
 
-/* 左侧实用入口：我的档案 & 云存档管理 */
-.master-profile-section,
+/* 左侧实用入口：云存档管理 */
 .sidebar-cloudsave-section {
   display: flex;
   flex-direction: column;
 }
 
-.master-profile-header.nk-btn,
 .sidebar-cloudsave-btn.nk-btn {
   width: 100%;
   justify-content: flex-start;
@@ -140,13 +138,11 @@ body.nk-standalone-page.character-card-manager-page {
   line-height: 1.3;
 }
 
-.master-profile-header.nk-btn > span:last-child,
 .sidebar-cloudsave-btn.nk-btn > span:last-child {
   min-width: 0;
   overflow-wrap: break-word;
 }
 
-.sidebar-entry-icon,
 .sidebar-cloudsave-icon {
   display: inline-flex;
   align-items: center;
@@ -159,21 +155,8 @@ body.nk-standalone-page.character-card-manager-page {
   color: var(--nk-primary-ink);
 }
 
-.sidebar-entry-icon svg,
 .sidebar-cloudsave-icon svg {
-  width: 13px;
-  height: 13px;
   display: block;
-}
-
-.sidebar-profile-icon::before {
-  content: "";
-  display: block;
-  width: 13px;
-  height: 13px;
-  background: currentColor;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='8' r='4'/%3E%3Cpath d='M4 20a8 8 0 0 1 16 0'/%3E%3C/svg%3E") center / contain no-repeat;
-          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='8' r='4'/%3E%3Cpath d='M4 20a8 8 0 0 1 16 0'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 
 .sidebar-cloudsave-btn:hover:not(:disabled) {
@@ -189,89 +172,508 @@ body.nk-standalone-page.character-card-manager-page {
   outline-offset: 2px;
 }
 
-/* 角色卡封面预览区：克制嵌在卡框内，不越界 */
-.character-card-cover-section {
-  margin-top: var(--nk-s-1);
-}
-
-.character-card-cover {
-  position: relative;
-  width: 100%;
-  aspect-ratio: 3 / 4;
-  max-height: 268px;
-  padding: var(--nk-s-3);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  border-radius: var(--nk-r-card);
+/* ---------- 2.1 我的档案：一张立牌，头像居中、名字在下，点开往下展开 ---------- */
+.master-profile-section {
+  flex: none;
+  box-sizing: border-box;
   border: 1px solid var(--nk-card-edge);
+  border-radius: var(--nk-r-card);
   background: var(--nk-card);
   box-shadow: var(--nk-card-shadow);
 }
 
-.cover-image-stack {
+.master-profile-head {
   position: relative;
-  width: 100%;
-  height: 100%;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  border-radius: var(--nk-r-ctl);
-  background: var(--nk-surface-sunken);
+  gap: 2px;
+  padding: 18px var(--nk-s-3) var(--nk-s-3);
+  border-radius: inherit;
 }
 
-.cover-bg-bottom,
-.cover-bg-top {
-  display: none;
-}
-
-#character-card-cover-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-  border-radius: var(--nk-r-ctl);
-}
-
-.cover-placeholder {
+/* 开合的按钮铺满整块，上面的头像、名字不挡它 */
+.master-profile-header {
+  appearance: none;
   position: absolute;
-  inset: var(--nk-s-3);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--nk-s-3);
-  border-radius: var(--nk-r-ctl);
-  background: transparent;
-  text-align: center;
-}
-
-.character-card-cover:has(> .cover-placeholder:not([style*="display: none"])) {
-  aspect-ratio: auto;
-  min-height: 84px;
-  max-height: none;
-  padding: 14px 12px;
-  background: color-mix(in srgb, var(--nk-surface-sunken) 46%, transparent);
-  border: 1px dashed var(--nk-line);
-  box-shadow: none;
-}
-
-.character-card-cover:has(> .cover-placeholder:not([style*="display: none"])) .cover-image-stack {
-  display: none;
-}
-
-.character-card-cover:has(> .cover-placeholder:not([style*="display: none"])) .cover-placeholder {
-  position: static;
-  inset: auto;
+  inset: 0;
   padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color var(--nk-t-base) var(--nk-ease);
 }
 
-.cover-placeholder p {
-  margin: 0;
+.master-profile-header:hover {
+  background: color-mix(in srgb, var(--nk-primary-soft) 55%, transparent);
+}
+
+.master-profile-header:active {
+  background: var(--nk-primary-soft);
+}
+
+.master-profile-header:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: -3px;
+}
+
+.master-profile-photo,
+.master-profile-nameline,
+.master-profile-tag {
+  position: relative;
+  pointer-events: none;
+}
+
+.master-profile-photo {
+  display: grid;
+  grid-template: 100% / 100%;
+  place-items: center;
+  flex: none;
+  width: 92px;
+  height: 92px;
+  margin-bottom: 10px;
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-sunken);
+  box-shadow: 0 0 0 3px var(--nk-surface-solid), 0 0 0 4px var(--nk-line-strong);
+}
+
+.master-profile-photo > .nk-icon {
+  width: 42px;
+  height: 42px;
+}
+
+.master-profile-photo > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+
+/* 笔在名字右边，左边空出一样宽的一格，名字才真居中 */
+.master-profile-nameline {
+  display: grid;
+  grid-template-columns: 24px minmax(0, auto) 24px;
+  align-items: center;
+  max-width: 100%;
+}
+
+.master-profile-name {
+  grid-column: 2;
+  overflow: hidden;
+  color: var(--nk-ink);
+  font: var(--nk-fw-title-strong) var(--nk-fs-lg)/1.35 var(--nk-font-display);
+  letter-spacing: var(--nk-type-card-track);
+  padding-inline-start: var(--nk-type-card-track);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.master-profile-section.is-unnamed .master-profile-name {
+  color: var(--nk-ink-3);
   font: var(--nk-type-hint);
   letter-spacing: var(--nk-type-hint-track);
+  padding-inline-start: 0;
+}
+
+.master-profile-rename {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--nk-r-pill);
+  background: transparent;
+  color: var(--nk-primary-ink);
+  cursor: pointer;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: auto;
+  transition: opacity var(--nk-t-base) var(--nk-ease), background-color var(--nk-t-fast) var(--nk-ease);
+}
+
+.master-profile-section.open:not(.is-unnamed) .master-profile-rename {
+  opacity: 1;
+  visibility: visible;
+}
+
+.master-profile-rename:hover {
+  background: var(--nk-primary-soft);
+}
+
+.master-profile-rename:active {
+  transform: scale(var(--nk-press-sm));
+}
+
+.master-profile-rename:focus-visible,
+.master-avatar-upload:focus-visible,
+.master-avatar-edit:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+}
+
+.master-profile-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline-start: 20px;   /* 右边那个小箭头占的宽，左边补一份 */
+  color: var(--nk-primary-ink);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+}
+
+.master-profile-caret {
+  display: block;
+  transition: transform var(--nk-t-base) var(--nk-ease);
+}
+
+.master-profile-section.open .master-profile-caret {
+  transform: rotate(180deg);
+}
+
+/* 往下展开：高度跟着内容长出来，不突然出现 */
+.master-profile-content {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition: grid-template-rows var(--nk-t-base) var(--nk-ease), visibility 0s linear var(--nk-t-base);
+}
+
+.master-profile-section.open > .master-profile-content {
+  grid-template-rows: 1fr;
+  visibility: visible;
+  transition: grid-template-rows var(--nk-t-base) var(--nk-ease), visibility 0s;
+}
+
+.master-profile-body {
+  min-height: 0;
+  overflow: hidden;
+  padding-inline: var(--nk-s-3);
+}
+
+.master-profile-body::before,
+.master-profile-body::after {
+  content: "";
+  display: block;
+}
+
+.master-profile-body::before {
+  height: 14px;
+  border-top: 1px solid var(--nk-line);
+}
+
+.master-profile-body::after {
+  height: var(--nk-s-3);
+}
+
+/* 头像：一排三个，两张预制加自己的图 */
+.master-avatar-picker {
+  display: flex;
+  justify-content: center;
+  gap: var(--nk-s-3);
+  padding: 4px 4px var(--nk-s-2);
+}
+
+.master-avatar-picker[hidden] {
+  display: none;
+}
+
+.master-avatar-option {
+  position: relative;
+  display: block;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--nk-r-pill);
+  cursor: pointer;
+  transition: filter var(--nk-t-fast) var(--nk-ease);
+}
+
+.master-avatar-option > input {
+  appearance: none;
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  border-radius: inherit;
+  cursor: pointer;
+}
+
+.master-avatar-option > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+
+.master-avatar-option:hover {
+  filter: var(--nk-hover);
+}
+
+.master-avatar-option:active {
+  transform: scale(var(--nk-press-sm));
+}
+
+.master-avatar-option > input:checked {
+  box-shadow: 0 0 0 2px var(--nk-surface-solid), 0 0 0 4px var(--nk-primary);
+}
+
+.master-avatar-option > input:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 5px;
+}
+
+/* 选中的那一张角上一颗星（总纲 4.2：星是「唯一的那一个」） */
+.master-avatar-option:has(> input:checked)::after {
+  content: "";
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  z-index: 2;
+  width: 13px;
+  height: 13px;
+  background: var(--nk-star-corner);
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+          mask: var(--nk-star-mask) center / contain no-repeat;
+  filter: drop-shadow(0 0 .7px var(--nk-star-rim));
+  pointer-events: none;
+}
+
+.master-avatar-custom {
+  position: relative;
+  display: block;
+}
+
+.master-avatar-edit {
+  appearance: none;
+  position: absolute;
+  right: -7px;
+  bottom: -5px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--nk-line);
+  border-radius: var(--nk-r-pill);
+  background: var(--nk-surface-solid);
+  color: var(--nk-ink-2);
+  cursor: pointer;
+}
+
+.master-avatar-edit:hover {
+  border-color: var(--nk-primary);
+  color: var(--nk-primary-ink);
+}
+
+.master-avatar-upload {
+  appearance: none;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px dashed var(--nk-line-strong);
+  border-radius: var(--nk-r-pill);
+  background: transparent;
+  color: var(--nk-primary-ink);
+  cursor: pointer;
+  transition: background-color var(--nk-t-fast) var(--nk-ease), border-color var(--nk-t-fast) var(--nk-ease);
+}
+
+.master-avatar-upload:hover {
+  background: var(--nk-primary-soft);
+  border-color: var(--nk-primary);
+}
+
+.master-avatar-upload:active,
+.master-avatar-edit:active {
+  transform: scale(var(--nk-press-sm));
+}
+
+/* 信息：小字名在上、内容在下，一行细线隔开。平时像写好的卡，点进去才成形为输入框 */
+#master-form {
+  display: flex;
+  flex-direction: column;
+}
+
+#master-form .field-row-wrapper {
+  position: relative;
+  padding: 7px 0 5px;
+  border-bottom: 1px solid color-mix(in srgb, var(--nk-line) 60%, transparent);
+}
+
+#master-form .field-row-wrapper > label {
+  display: block;
+  margin: 0 0 1px;
+  padding-inline: 2px 24px;
   color: var(--nk-ink-3);
+  font: var(--nk-type-note);
+  letter-spacing: var(--nk-type-note-track);
+  overflow-wrap: anywhere;
+}
+
+/* 有了名字，名字就写在最上面，宽窗口里不再单独占一行 */
+#master-form .profile-row:has(> .field-row > input[readonly]) {
+  display: none;
+}
+
+#master-form .field-row input[type="text"],
+#master-form .field-row textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 28px;
+  padding: 3px 2px;
+  border: 1px solid transparent;
+  border-radius: var(--nk-r-row);
+  background: transparent;
+  color: var(--nk-ink);
+  font: var(--nk-fw-text) var(--nk-fs-sm)/1.55 var(--nk-font);
+  letter-spacing: var(--nk-type-hint-track);
+  resize: none;
+  cursor: pointer;
+  transition: background-color var(--nk-t-fast) var(--nk-ease), border-color var(--nk-t-fast) var(--nk-ease), box-shadow var(--nk-t-fast) var(--nk-ease);
+}
+
+#master-form .field-row textarea::placeholder {
+  color: var(--nk-ink-3);
+}
+
+#master-form .setting-field-row:hover textarea:not(:focus) {
+  background: color-mix(in srgb, var(--nk-surface-sunken) 60%, transparent);
+}
+
+#master-form .field-row input[type="text"]:not([readonly]) {
+  padding-inline: 8px;
+  border-color: var(--nk-edge);
+  background: var(--nk-surface-solid);
+  cursor: text;
+}
+
+#master-form .field-row input[readonly] {
+  cursor: default;
+}
+
+#master-form .field-row:has(textarea:focus) {
+  margin: 4px 3px 3px;
+}
+
+#master-form .field-row input[type="text"]:not([readonly]):focus,
+#master-form .field-row textarea:focus {
+  outline: none;
+  border-color: var(--nk-primary);
+  background: var(--nk-surface-solid);
+  box-shadow: 0 0 0 3px var(--nk-primary-soft);
+  cursor: text;
+}
+
+#master-form .field-row textarea:focus {
+  padding-inline: 6px;
+}
+
+/* 删掉这一条：平时不露，指到这一行、光标在这一行才出来。没有悬停的设备上一直在 */
+#master-form .setting-field-delete.nk-btn {
+  position: absolute;
+  top: 4px;
+  inset-inline-end: 0;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  min-width: 22px;
+  height: 22px;
+  min-height: 22px;
+  padding: 0;
+  border-radius: var(--nk-r-pill);
+  background: transparent;
+  color: var(--nk-ink-3);
+  opacity: 0;
+}
+
+#master-form .setting-field-row:is(:hover, :focus-within) .setting-field-delete.nk-btn {
+  opacity: 1;
+}
+
+#master-form .setting-field-delete.nk-btn:is(:hover, :focus-visible) {
+  background: var(--nk-danger-soft);
+  color: var(--nk-danger);
+}
+
+@media (hover: none) {
+  #master-form .setting-field-delete.nk-btn {
+    opacity: 1;
+  }
+}
+
+#master-form .rename-action.nk-btn {
+  position: absolute;
+  inset-inline-end: 0;
+  bottom: 6px;
+  width: 26px;
+  min-width: 26px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0;
+  justify-content: center;
+}
+
+#master-form .rename-action.nk-btn > span {
+  display: none;
+}
+
+#master-form .profile-row:has(> .rename-action:not(:disabled)) > .field-row {
+  padding-inline-end: 32px;
+}
+
+#master-form .profile-row > .rename-action:disabled {
+  display: none;
+}
+
+#master-form .settings-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding-top: 10px;
+  border: 0;
+}
+
+#master-form .settings-action-row:not(:has(button:not([style*="display: none"]))) {
+  display: none;
+}
+
+#master-form .settings-action-row .nk-btn,
+#master-form .add-field-area .nk-btn {
+  min-height: 32px;
+  height: auto;
+  padding: 5px 12px;
+  --nk-btn-r: 16px;
+  font-size: var(--nk-fs-sm);
+  justify-content: center;
+}
+
+#master-form .settings-save-action {
+  flex: 1 1 auto;
+}
+
+#master-form .settings-cancel-action.nk-btn {
+  padding-inline: 8px;
+}
+
+#master-form .add-field-area {
+  padding-top: 10px;
+}
+
+#master-form .add-field-area .nk-btn {
+  width: 100%;
+  gap: 6px;
 }
 
 /* 侧栏页脚折叠说明（反平铺：默认收起） */
@@ -305,18 +707,13 @@ body.nk-standalone-page.character-card-manager-page {
   display: none;
 }
 
-.sidebar-guide-summary::after {
-  content: "";
-  width: 7px;
-  height: 7px;
-  border-right: 1.5px solid currentColor;
-  border-bottom: 1.5px solid currentColor;
-  transform: rotate(45deg);
+.sidebar-guide-caret {
+  display: block;
   transition: transform var(--nk-t-base) var(--nk-ease);
 }
 
-.sidebar-guide-note[open] .sidebar-guide-summary::after {
-  transform: rotate(-135deg);
+.sidebar-guide-note[open] .sidebar-guide-caret {
+  transform: rotate(180deg);
 }
 
 .sidebar-guide-summary:hover {
@@ -426,14 +823,6 @@ body.nk-standalone-page.character-card-manager-page {
           mask: var(--nk-star-mask) center / contain no-repeat;
 }
 
-.card-info-paw,
-.description-paw,
-.tags-paw,
-.card-info-logo,
-.card-companion-header-paw {
-  display: none;
-}
-
 /* ---------- 4. 顶部一体式画廊工具簇（全部控件收束成组，消除左右分裂中空） ---------- */
 .chara-cards-toggle-bar {
   display: flex;
@@ -496,7 +885,8 @@ body.nk-standalone-page.character-card-manager-page {
 .chara-search-wrapper .search-icon,
 .search-input-wrapper .search-icon {
   position: absolute;
-  left: 11px;
+  left: 9px;
+  display: block;
   color: var(--nk-ink-3);
   pointer-events: none;
 }
@@ -596,16 +986,155 @@ body.nk-standalone-page.character-card-manager-page {
 
 /* ---------- 5. 角色卡网格视图与列表视图（高密度紧凑画廊） ---------- */
 .chara-cards-container {
+  container: chara-cards / inline-size;
   display: flex;
   flex-direction: column;
   gap: var(--nk-s-4);
 }
 
 .chara-cards-grid {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
   gap: 14px;
 }
+
+/* 主角位：当前角色的卡占两列两行，卡面跟着长高。
+   538px 正好放得下三列（170 × 3 加两道 14 的缝），再窄就回到一张一格；剩下的高度太矮时（has-lead-room 由脚本量）也一样。
+   窗口矮的时候大卡收到正好整张看得见（--ccm-lead-room），比旁边两行矮出来的那截，滚动时由它自己跟着走、不露空 */
+@container chara-cards (min-width: 538px) {
+  /* 吸顶的卡只认包着它的那一层：直接放在网格里，它会一路跟到网格底，压住后面几行，所以套一个格子 */
+  .has-lead-room .chara-cards-grid {
+    align-items: start;
+  }
+
+  .has-lead-room .card-lead-slot {
+    display: block;
+    grid-column: span 2;
+    grid-row: span 2;
+    align-self: stretch;
+  }
+
+  .has-lead-room .chara-card-item.active {
+    position: sticky;
+    top: var(--nk-s-4);
+    box-sizing: border-box;
+    height: 100%;
+    max-height: var(--ccm-lead-room);
+  }
+
+  .has-lead-room .chara-card-item.active > .card-avatar {
+    flex-shrink: 1;
+    min-height: 0;
+  }
+
+  /* 卡面被裁矮时留住上半截，脸在那儿 */
+  .has-lead-room .chara-card-item.active .card-face-img {
+    object-position: 50% 20%;
+  }
+
+  /* 大卡的牌框比小卡厚一档：外细里粗两道线，四角一颗星、往两边各伸一片细叶，左右和底边正中一颗菱（顶边正中是星冠）。画法和小卡那套一样（见下面 .card-frame） */
+  .has-lead-room .chara-card-item.active .card-frame {
+    --ccm-frame-mat: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='100%25' height='11.5'/%3E%3Crect y='100%25' width='100%25' height='11.5' transform='translate(0 -11.5)'/%3E%3Crect width='11.5' height='100%25'/%3E%3Crect x='100%25' width='11.5' height='100%25' transform='translate(-11.5)'/%3E%3Ccircle cx='11' cy='11' r='17'/%3E%3Ccircle cx='100%25' cy='11' r='17' transform='translate(-11)'/%3E%3Ccircle cx='11' cy='100%25' r='17' transform='translate(0 -11)'/%3E%3Ccircle cx='100%25' cy='100%25' r='17' transform='translate(-11 -11)'/%3E%3C/svg%3E");
+    --ccm-frame-line: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Cstyle%3Esvg svg%7Boverflow:visible%7D.t%7Bwidth:calc(100%25 - 56px)%7D.h%7Bwidth:calc(50%25 - 38px)%7D.v%7Bheight:calc(50%25 - 38px)%7D.o%7Bwidth:calc(100%25 - 22px)%7D.p%7Bheight:calc(100%25 - 22px)%7D%3C/style%3E%3Cdefs%3E%3Cg id='c'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.7' d='M28 11A17 17 0 0 1 11 28'/%3E%3Cpath fill='none' stroke='%23000' stroke-width='.8' d='M11 4.4H9A4.6 4.6 0 0 0 4.4 9V11'/%3E%3Cpath d='M14.4 5.8Q15.5 13.3 23 14.4 15.5 15.5 14.4 23 13.3 15.5 5.8 14.4 13.3 13.3 14.4 5.8Z'/%3E%3Cpath d='M27 7.7Q44 5.2 72 7.7 44 10.2 27 7.7ZM7.7 27Q5.2 44 7.7 72 10.2 44 7.7 27Z'/%3E%3Ccircle cx='77' cy='7.7' r='1.2'/%3E%3Ccircle cx='7.7' cy='77' r='1.2'/%3E%3C/g%3E%3Cg id='m'%3E%3Cpath d='M0 2.2L5.4 7.7 0 13.2-5.4 7.7Z'/%3E%3Cpath d='M9 7.7Q18 5.4 34 7.7 18 10 9 7.7ZM-9 7.7Q-18 5.4-34 7.7-18 10-9 7.7Z'/%3E%3C/g%3E%3C/defs%3E%3Crect class='t' x='28' y='10.2' height='1.7'/%3E%3Crect class='h' x='28' y='100%25' height='1.7' transform='translate(0 -11.9)'/%3E%3Crect class='h' x='50%25' y='100%25' height='1.7' transform='translate(10 -11.9)'/%3E%3Crect class='v' x='10.2' y='28' width='1.7'/%3E%3Crect class='v' x='10.2' y='50%25' width='1.7' transform='translate(0 10)'/%3E%3Crect class='v' x='100%25' y='28' width='1.7' transform='translate(-11.9)'/%3E%3Crect class='v' x='100%25' y='50%25' width='1.7' transform='translate(-11.9 10)'/%3E%3Crect class='o' x='11' y='4' height='.8'/%3E%3Crect class='o' x='11' y='100%25' height='.8' transform='translate(0 -4.8)'/%3E%3Crect class='p' x='4' y='11' width='.8'/%3E%3Crect class='p' x='100%25' y='11' width='.8' transform='translate(-4.8)'/%3E%3Cuse href='%23c'/%3E%3Csvg x='100%25'%3E%3Cuse href='%23c' transform='scale(-1 1)'/%3E%3C/svg%3E%3Csvg y='100%25'%3E%3Cuse href='%23c' transform='scale(1 -1)'/%3E%3C/svg%3E%3Csvg x='100%25' y='100%25'%3E%3Cuse href='%23c' transform='scale(-1 -1)'/%3E%3C/svg%3E%3Csvg x='50%25' y='100%25'%3E%3Cuse href='%23m' transform='scale(1 -1)'/%3E%3C/svg%3E%3Csvg y='50%25'%3E%3Cuse href='%23m' transform='rotate(-90)'/%3E%3C/svg%3E%3Csvg x='100%25' y='50%25'%3E%3Cuse href='%23m' transform='rotate(90)'/%3E%3C/svg%3E%3C/svg%3E");
+  }
+
+  /* 卡纸：晴窗是珠光纸（蓝、粉、白来回），星辉只在深靛里透一点金 */
+  .has-lead-room .chara-card-item.active .card-frame::before {
+    --ccm-mat-a: color-mix(in srgb, var(--nk-lit-a) calc(7% + var(--ccm-day) * 14%), var(--nk-surface-solid));
+    --ccm-mat-b: color-mix(in srgb, var(--nk-lit-b) calc(4% + var(--ccm-day) * 24%), var(--nk-surface-solid));
+    background: linear-gradient(135deg,
+      var(--ccm-mat-a), var(--ccm-mat-b) 34%, var(--nk-surface-solid) 52%, var(--ccm-mat-b) 70%, var(--ccm-mat-a));
+  }
+
+  .has-lead-room .chara-card-item.active .card-avatar > .card-face-img {
+    inset: 11px;
+    width: calc(100% - 22px);
+    height: calc(100% - 22px);
+  }
+
+  /* 外边一圈烫箔的边，和牌框的线是同一种箔 */
+  .has-lead-room .chara-card-item.active::before {
+    content: "";
+    position: absolute;
+    inset: -1px;
+    padding: 2px;
+    border-radius: inherit;
+    background: var(--ccm-foil-line);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+            mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+            mask-composite: exclude;
+    pointer-events: none;
+  }
+
+  /* 铭牌：名字放大居中，两边各一道渐隐的细线收在一颗星上，「当前」在名字底下 */
+  .has-lead-room .chara-card-item.active .card-header-row {
+    display: grid;
+    grid-template-columns: minmax(28px, 1fr) minmax(0, auto) minmax(28px, 1fr);
+    align-items: center;
+    gap: 1px 12px;
+    padding: 2px 6px 3px;
+  }
+
+  .has-lead-room .chara-card-item.active .card-header-row::before,
+  .has-lead-room .chara-card-item.active .card-header-row::after {
+    content: "";
+    grid-row: 1;
+    grid-column: 1;
+    height: 11px;
+    background: var(--ccm-foil-line);
+    -webkit-mask: linear-gradient(90deg, transparent, #000) 0 50% / calc(100% - 16px) 1.2px no-repeat, var(--nk-star-mask) 100% 50% / 11px 11px no-repeat;
+            mask: linear-gradient(90deg, transparent, #000) 0 50% / calc(100% - 16px) 1.2px no-repeat, var(--nk-star-mask) 100% 50% / 11px 11px no-repeat;
+  }
+
+  .has-lead-room .chara-card-item.active .card-header-row::after {
+    grid-column: 3;
+    transform: scaleX(-1);
+  }
+
+  .has-lead-room .chara-card-item.active .card-name {
+    grid-row: 1;
+    grid-column: 2;
+    font: var(--nk-fw-title-strong) var(--nk-fs-xl)/1.3 var(--nk-font-display);
+    letter-spacing: var(--nk-type-card-track);
+    padding-inline-start: var(--nk-type-card-track);   /* 字距加在每个字后面，前面补一份才真居中 */
+  }
+
+  .has-lead-room .chara-card-item.active .card-badge {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    justify-self: center;
+    height: 18px;
+    background: none;
+  }
+
+  .has-lead-room .chara-card-item.active > .card-crown {
+    --ccm-crown-d: 24px;
+    --ccm-crown-side: 10px;
+    --ccm-crown-w: 54px;
+  }
+
+  .has-lead-room .chara-card-item.active .card-avatar-placeholder {
+    font: var(--nk-type-hint);
+    letter-spacing: var(--nk-type-hint-track);
+  }
+
+  .has-lead-room .chara-card-item.active .card-avatar-placeholder > .nk-sticker {
+    --nk-sticker-w: 184px;
+  }
+
+  /* 大卡上的按钮（切换没成功时的重试、浏览器里的「在新窗口打开」）不跟着卡片拉宽 */
+  .has-lead-room .chara-card-item.active .card-action-btn:not(.is-leaving > *) {
+    flex: 0 0 auto;
+    align-self: flex-end;
+    min-width: 160px;
+    margin-inline-start: auto;
+  }
+}
+
+/* 不放大的时候这层格子当不存在，卡和别的卡一样排 */
+.card-lead-slot { display: contents; }
 
 .chara-card-item {
   position: relative;
@@ -614,8 +1143,9 @@ body.nk-standalone-page.character-card-manager-page {
   gap: 8px;
   padding: 9px;
   border-radius: var(--nk-r-ctl);
+  --ccm-card-fill: var(--nk-card);
   border: 1px solid var(--nk-card-edge);
-  background: var(--nk-card);
+  background: var(--ccm-card-fill);
   box-shadow: var(--nk-card-shadow);
   color: var(--nk-ink);
   transition:
@@ -631,8 +1161,14 @@ body.nk-standalone-page.character-card-manager-page {
 }
 
 .chara-card-item.active {
+  --ccm-card-fill: color-mix(in srgb, var(--nk-card) 86%, var(--nk-primary-soft));
+  /* 烫箔：点亮的那两个颜色来回渐变，中间夹两道反白。主角卡的牌框、外边、铭牌都是它。星辉里粉少一点，以金为主 */
+  --ccm-foil-b: color-mix(in srgb, var(--nk-lit-b) calc(40% + var(--ccm-day) * 60%), var(--nk-lit-a));
+  --ccm-foil-hi: color-mix(in srgb, var(--nk-lit-a) 30%, #fff);
+  --ccm-foil-line: linear-gradient(118deg,
+    var(--nk-lit-a), var(--ccm-foil-b) 22%, var(--ccm-foil-hi) 36%, var(--nk-lit-a) 50%,
+    var(--ccm-foil-b) 72%, var(--ccm-foil-hi) 86%, var(--nk-lit-a));
   border-color: var(--nk-primary);
-  background: color-mix(in srgb, var(--nk-card) 86%, var(--nk-primary-soft));
   box-shadow: var(--nk-lit-glow), var(--nk-card-shadow);
 }
 
@@ -696,6 +1232,18 @@ body.nk-standalone-page.character-card-manager-page {
   overflow: hidden;
 }
 
+/* 还没设卡面的：星辉里中间透一点靛光，不是一块死黑；晴窗不变 */
+.chara-cards-grid .card-avatar {
+  background:
+    radial-gradient(85% 70% at 50% 44%, color-mix(in srgb, var(--nk-line-strong) calc(30% - var(--ccm-day, 1) * 30%), transparent), transparent),
+    var(--nk-surface-sunken);
+}
+
+/* 当前角色的卡没有底下那一行按钮，省出来的高度给卡面 */
+.chara-card-item.active > .card-avatar {
+  flex: 1 0 auto;
+}
+
 .card-face-img {
   width: 100%;
   height: 100%;
@@ -703,13 +1251,200 @@ body.nk-standalone-page.character-card-manager-page {
   display: block;
 }
 
+/* 图放在牌框的里沿以内，不垫到卡纸底下去：用户自己做的卡面，画到最边上的东西不会被卡纸盖掉。图也不参与这一格有多高 */
+.card-avatar > .card-face-img {
+  position: absolute;
+  inset: 6px;
+  width: calc(100% - 12px);
+  height: calc(100% - 12px);
+}
+
+/* 牌框：卡面四周一圈卡纸，四角是内凹的圆口、角里一颗小珠，顶边底边正中各一颗小菱。
+   两张蒙版：一张是卡纸，一张是线、珠、菱。图里四个角各按自己那个角定位，四条边按百分比拉长，所以卡片多宽多高都对得上，
+   不跟着缩放。颜色不在图里，是这两层的底色。卡纸宽 6.5px，线压在它的里沿上 */
+.card-frame {
+  --ccm-frame-mat: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='100%25' height='7'/%3E%3Crect y='100%25' width='100%25' height='7' transform='translate(0 -7)'/%3E%3Crect width='7' height='100%25'/%3E%3Crect x='100%25' width='7' height='100%25' transform='translate(-7)'/%3E%3Ccircle cx='6.5' cy='6.5' r='9'/%3E%3Ccircle cx='100%25' cy='6.5' r='9' transform='translate(-6.5)'/%3E%3Ccircle cx='6.5' cy='100%25' r='9' transform='translate(0 -6.5)'/%3E%3Ccircle cx='100%25' cy='100%25' r='9' transform='translate(-6.5 -6.5)'/%3E%3C/svg%3E");
+  --ccm-frame-line: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Cstyle%3Esvg svg%7Boverflow:visible%7D.a%7Bfill:none;stroke:%23000;stroke-width:1.2%7D.h%7Bwidth:calc(50%25 - 23px)%7D.v%7Bheight:calc(100%25 - 31px)%7D%3C/style%3E%3Cg opacity='.8'%3E%3Crect class='h' x='15.5' y='6' height='1'/%3E%3Crect class='h' x='50%25' y='6' height='1' transform='translate(7.5)'/%3E%3Crect class='h' x='15.5' y='100%25' height='1' transform='translate(0 -7)'/%3E%3Crect class='h' x='50%25' y='100%25' height='1' transform='translate(7.5 -7)'/%3E%3Crect class='v' x='6' y='15.5' width='1'/%3E%3Crect class='v' x='100%25' y='15.5' width='1' transform='translate(-7)'/%3E%3Cpath class='a' d='M15.5 6.5A9 9 0 0 1 6.5 15.5'/%3E%3Csvg x='100%25'%3E%3Cpath class='a' d='M-15.5 6.5A9 9 0 0 0-6.5 15.5'/%3E%3C/svg%3E%3Csvg y='100%25'%3E%3Cpath class='a' d='M15.5-6.5A9 9 0 0 0 6.5-15.5'/%3E%3C/svg%3E%3Csvg x='100%25' y='100%25'%3E%3Cpath class='a' d='M-15.5-6.5A9 9 0 0 1-6.5-15.5'/%3E%3C/svg%3E%3C/g%3E%3Ccircle cx='9.9' cy='9.9' r='1.6'/%3E%3Ccircle cx='100%25' cy='9.9' r='1.6' transform='translate(-9.9)'/%3E%3Ccircle cx='9.9' cy='100%25' r='1.6' transform='translate(0 -9.9)'/%3E%3Ccircle cx='100%25' cy='100%25' r='1.6' transform='translate(-9.9 -9.9)'/%3E%3Csvg x='50%25'%3E%3Cpath d='M0 3.3L3.2 6.5 0 9.7-3.2 6.5Z'/%3E%3C/svg%3E%3Csvg x='50%25' y='100%25'%3E%3Cpath d='M0-3.3L3.2-6.5 0-9.7-3.2-6.5Z'/%3E%3C/svg%3E%3C/svg%3E");
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.card-frame::before,
+.card-frame::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.card-frame::before {
+  background: var(--nk-surface-solid);
+  -webkit-mask: var(--ccm-frame-mat) 0 0 / 100% 100% no-repeat;
+          mask: var(--ccm-frame-mat) 0 0 / 100% 100% no-repeat;
+}
+
+.card-frame::after {
+  background: var(--nk-line-strong);
+  -webkit-mask: var(--ccm-frame-line) 0 0 / 100% 100% no-repeat;
+          mask: var(--ccm-frame-line) 0 0 / 100% 100% no-repeat;
+}
+
+/* 当前角色：卡纸染一点主色，线、珠、菱换成主色 */
+.chara-card-item.active .card-frame::before {
+  background: color-mix(in srgb, var(--nk-primary) 14%, var(--nk-surface-solid));
+}
+
+.chara-card-item.active .card-frame::after {
+  background: var(--nk-primary);
+}
+
+/* 星冠：三颗星骑在当前那张卡的顶边正中，中间大、两边小而低。和点亮的东西角上的星同一个画法（晴窗粉，星辉金） */
+.card-crown {
+  --ccm-crown-d: 18px;
+  --ccm-crown-side: 8px;
+  --ccm-crown-w: 40px;
+  position: absolute;
+  top: 0;
+  left: 50%;
+  z-index: 2;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  filter: drop-shadow(0 0 .7px var(--nk-star-rim)) drop-shadow(0 0 .7px var(--nk-star-rim));
+}
+
+.card-crown::before,
+.card-crown::after {
+  content: "";
+  position: absolute;
+  background: var(--nk-star-corner);
+}
+
+.card-crown::before {
+  inset: calc(var(--ccm-crown-d) / -2);
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+          mask: var(--nk-star-mask) center / contain no-repeat;
+}
+
+.card-crown::after {
+  top: calc(2px - var(--ccm-crown-side) / 2);
+  left: calc(var(--ccm-crown-w) / -2);
+  width: var(--ccm-crown-w);
+  height: var(--ccm-crown-side);
+  -webkit-mask: var(--nk-star-mask) left / contain no-repeat, var(--nk-star-mask) right / contain no-repeat;
+          mask: var(--nk-star-mask) left / contain no-repeat, var(--nk-star-mask) right / contain no-repeat;
+}
+
+/* 鼠标移到卡上的那一下。晴窗：一道斜光从左到右扫过卡面（多亮、走多久用样式库 nk-sheen 的量，星辉里它的亮度是 0）；
+   星辉：卡面里沿亮起一圈金线再收（--nk-shell-fx 是 nk-edge-ignite），当前那张的星冠迸一下。跟手倾斜和闪卡反光在 character_card_motion.css */
+.card-avatar::before,
+.card-avatar::after {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.card-avatar::before {
+  top: -30%;
+  left: 0;
+  width: 62%;
+  height: 160%;
+  rotate: 18deg;
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / var(--nk-sheen-a, 0)), transparent);
+  translate: calc(var(--nk-sheen) * 400% - 130%) 0;
+}
+
+.card-avatar::after {
+  inset: 0;
+  border-radius: inherit;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .chara-card-item:hover > .card-avatar::before {
+    animation: nk-sheen var(--nk-t-shell) cubic-bezier(.45, 0, .35, 1) both;
+  }
+
+  .chara-card-item:hover > .card-avatar::after {
+    animation: var(--nk-shell-fx, nk-sheen) var(--nk-t-shell) cubic-bezier(.45, 0, .35, 1) both;
+  }
+
+  .chara-card-item:hover > .card-crown::before {
+    animation: var(--nk-star-fx, nk-twinkle) var(--nk-t-glow) var(--nk-ease) both;
+  }
+}
+
 .card-avatar-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--nk-s-1);
+  box-sizing: border-box;
+  width: 100%;
   padding: var(--nk-s-2);
   text-align: center;
   font: var(--nk-type-note);
   letter-spacing: var(--nk-type-note-track);
   color: var(--nk-ink-3);
 }
+
+.card-avatar-placeholder > .nk-sticker {
+  --nk-sticker-w: 112px;
+  --nk-sticker-rest: calc(.62 + var(--nk-sticker-day-mix) * .04);
+}
+
+/* 空相片（empty-photo.js）。晴窗是调淡的平涂，星辉是细线；--ep-day 晴窗 1、星辉 0，和贴纸用同一个量分，别的配色跟着自己建在哪一边走。
+   每个颜色写成 color-mix(晴窗的 , 星辉的)，都从样式库的变量来 */
+.empty-photo {
+  --ep-day: clamp(0, calc(var(--nk-refract-opacity, 0) / .78), 1);
+  --ep-on-day: calc(var(--ep-day) * 100%);
+  --ep-paper: var(--nk-surface-solid);
+  --ep-line: color-mix(in srgb, var(--nk-icon) calc(100% - var(--ep-day) * 68%), var(--ep-paper));
+  --ep-accent: color-mix(in srgb, color-mix(in srgb, var(--nk-pink) 88%, var(--ep-paper)) var(--ep-on-day), var(--nk-lit-a));
+  position: relative;
+  flex: 0 1 auto;
+  width: min(150px, 100%);
+  min-height: 0;
+  aspect-ratio: 168 / 172;
+  pointer-events: none;
+}
+
+.empty-photo > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; stroke-linecap: round; stroke-linejoin: round; }
+
+.ep-paper { fill: color-mix(in srgb, var(--nk-icon) calc(8% - var(--ep-day) * 8%), var(--ep-paper)); stroke: color-mix(in srgb, var(--nk-line-strong) calc(80% - var(--ep-day) * 42%), var(--ep-paper)); stroke-width: 1.2; }
+.ep-shadow { fill: color-mix(in srgb, var(--nk-pink) calc(24% + var(--ep-day) * 22%), var(--ep-paper)); }
+.ep-sky-top { stop-color: color-mix(in srgb, var(--nk-lit-a) calc(var(--ep-day) * 17%), var(--ep-paper)); }
+.ep-sky-mid { stop-color: color-mix(in srgb, var(--nk-lit-a) calc(var(--ep-day) * 8%), var(--ep-paper)); }
+.ep-sky-low { stop-color: color-mix(in srgb, var(--nk-pink) calc(16% + var(--ep-day) * 6%), var(--ep-paper)); }
+
+.ep-hair-top { stop-color: color-mix(in srgb, color-mix(in srgb, var(--nk-lit-a) 44%, var(--ep-paper)) var(--ep-on-day), color-mix(in srgb, var(--nk-icon) 10%, var(--ep-paper))); }
+.ep-hair-low { stop-color: color-mix(in srgb, color-mix(in srgb, var(--nk-lit-b) 64%, var(--ep-paper)) var(--ep-on-day), color-mix(in srgb, var(--nk-icon) 8%, var(--ep-paper))); }
+.ep-hair, .ep-hair-back { fill: var(--ep-hair); stroke: color-mix(in srgb, transparent var(--ep-on-day), var(--nk-icon)); stroke-width: 1; }
+.ep-hair-back { filter: brightness(.965); }
+.ep-strand, .ep-shine { fill: none; stroke: color-mix(in srgb, var(--ep-paper) var(--ep-on-day), var(--nk-icon)); }
+.ep-strand { stroke-opacity: .45; stroke-width: .85; }
+.ep-shine { stroke-opacity: calc(.16 + var(--ep-day) * .64); stroke-width: 2.6; }
+
+.ep-skin { fill: color-mix(in srgb, color-mix(in srgb, var(--nk-pink) 4%, var(--ep-paper)) var(--ep-on-day), color-mix(in srgb, var(--nk-icon) 18%, var(--ep-paper))); }
+.ep-neck { fill: color-mix(in srgb, color-mix(in srgb, var(--nk-pink) 12%, var(--ep-paper)) var(--ep-on-day), color-mix(in srgb, var(--nk-icon) 14%, var(--ep-paper))); }
+.ep-skin, .ep-neck { stroke: color-mix(in srgb, color-mix(in srgb, var(--nk-lit-b) 40%, var(--ep-paper)) var(--ep-on-day), var(--nk-icon)); stroke-width: .8; }
+.ep-cloth { fill: color-mix(in srgb, color-mix(in srgb, var(--nk-lit-a) 12%, var(--ep-paper)) var(--ep-on-day), color-mix(in srgb, var(--nk-icon) 14%, var(--ep-paper))); stroke: var(--ep-line); stroke-width: .9; }
+.ep-bow { fill: color-mix(in srgb, var(--nk-icon) calc(22% - var(--ep-day) * 22%), var(--ep-paper)); stroke: var(--ep-line); stroke-width: .9; }
+.ep-fold { fill: none; stroke: var(--ep-line); stroke-width: .8; }
+.ep-ear { fill: color-mix(in srgb, var(--nk-pink) 34%, var(--ep-paper)); }
+
+.ep-eye, .ep-lash { fill: none; stroke: color-mix(in srgb, color-mix(in srgb, var(--nk-icon) 82%, var(--ep-paper)) var(--ep-on-day), var(--nk-ink)); }
+.ep-eye { stroke-width: 1.5; }
+.ep-lash { stroke-width: 1.1; }
+.ep-mouth { fill: none; stroke: color-mix(in srgb, var(--nk-pink) 86%, var(--nk-ink)); stroke-width: 1.2; }
+.ep-blush { fill: var(--nk-pink); opacity: .45; }
+.ep-rose { fill: color-mix(in srgb, var(--nk-pink) 74%, var(--ep-paper)); }
+.ep-rose-line { fill: none; stroke: var(--ep-paper); stroke-width: .8; }
+.ep-clip { fill: none; stroke: var(--ep-accent); stroke-width: 1.7; }
+.ep-star { fill: var(--ep-accent); }
+.ep-star-far { fill: color-mix(in srgb, var(--nk-lit-a) calc(70% - var(--ep-day) * 12%), var(--ep-paper)); }
+.ep-rule { fill: none; stroke: color-mix(in srgb, var(--nk-line-strong) 42%, var(--ep-paper)); stroke-width: 1.2; }
 
 .card-header-row {
   display: flex;
@@ -878,8 +1613,8 @@ body.nk-standalone-page.character-card-manager-page {
 }
 
 .hidden-catgirl-arrow {
-  display: inline-block;
-  font-size: var(--nk-fs-xs);
+  display: block;
+  flex: none;
   transition: transform var(--nk-t-fast) var(--nk-ease);
 }
 
@@ -956,7 +1691,8 @@ body.nk-standalone-page.character-card-manager-page {
 
 .select-arrow-icon {
   position: absolute;
-  right: 12px;
+  right: 10px;
+  display: block;
   color: var(--nk-ink-3);
   pointer-events: none;
 }
@@ -1109,9 +1845,10 @@ body.nk-standalone-page.character-card-manager-page {
   transition: width var(--nk-t-base) var(--nk-ease);
 }
 
+/* 每颗一行；有一颗的动作名放不下要折两行时，几颗一起按最高的那颗排，不会一高两矮 */
 .workshop-card .card-actions {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-auto-rows: 1fr;
   gap: var(--nk-s-2);
   margin-top: auto;
   padding-top: var(--nk-s-2);
@@ -1120,6 +1857,12 @@ body.nk-standalone-page.character-card-manager-page {
 
 .workshop-card .card-actions .nk-btn {
   width: 100%;
+  /* 译文都按一行写；卡片再窄、再长的动作名就折行，别冲出胶囊，也别截断 */
+  height: auto;
+  min-height: 40px;
+  padding-block: 8px;
+  white-space: normal;
+  line-height: 1.4;
 }
 
 .pagination {
@@ -1190,6 +1933,10 @@ body.nk-standalone-page.character-card-manager-page {
 
 .catgirl-panel-wrapper.steam-compact-card-hidden .catgirl-panel-left {
   display: none;
+  /* 滑出期间仍绘制原尺寸的卡面，但它不再占用网格。 */
+  position: absolute;
+  inset: 0 auto auto 0;
+  pointer-events: none;
 }
 
 /* 左侧身份侧栏：正宗晴空 / 星辉夜空玻璃（与 neko-page.css 晴空三层一致） */
@@ -1232,8 +1979,10 @@ body.nk-standalone-page.character-card-manager-page {
   position: absolute;
   inset-inline: var(--nk-s-2);
   bottom: var(--nk-s-2);
-  display: flex;
-  flex-wrap: wrap;
+  /* 上下两颗，一样宽（跟着字长的那颗走）、一样高（一颗折行另一颗也按两行的高度） */
+  display: grid;
+  grid-template-columns: fit-content(100%);
+  grid-auto-rows: 1fr;
   gap: 6px;
   justify-content: center;
   opacity: 0;
@@ -1247,16 +1996,35 @@ body.nk-standalone-page.character-card-manager-page {
   transform: translateY(0);
 }
 
+/* 窄窗口的封面矮，字又可能排到三行：先把字放全，剩多高相片就缩到多高 */
+.catgirl-panel-card-image .card-avatar-placeholder {
+  max-height: 100%;
+}
+
+/* 两颗按钮出来时正好盖在「暂未设置卡面」上，字先让开 */
+.catgirl-panel-card-image .card-avatar-placeholder > [data-i18n] {
+  transition: opacity var(--nk-t-fast) var(--nk-ease);
+}
+
+.catgirl-panel-card-image:is(:hover, :focus-within) .card-avatar-placeholder > [data-i18n] {
+  opacity: 0;
+}
+
+/* 封面够宽时字一行写全；窄窗口的封面只有一百来像素宽，字折成两行，不截断 */
 .catgirl-panel-card-action.nk-btn {
   height: auto;
   min-height: 28px;
-  max-width: 100%;
   padding: 4px 10px;
   font-size: var(--nk-fs-xs);
   line-height: 1.25;
   white-space: normal;
   text-align: center;
   background: var(--nk-surface-solid);
+}
+
+/* 韩文折行时按词断，别把一个词拆到两行 */
+.catgirl-panel-card-action.nk-btn:lang(ko) {
+  word-break: keep-all;
 }
 
 /* 封面正下方角色铭牌：优雅 22px 衬线大字 + 紧随其侧的轻巧改名铅笔圆钮 */
@@ -1480,6 +2248,8 @@ body.nk-standalone-page.character-card-manager-page {
 }
 
 .card-panel-action-btn.export-btn > span {
+  /* 样式库把按钮里的字裁到大写字高，这里又要省略号（overflow: hidden）：留出上下，别把字削掉一半 */
+  padding-block: 4px;
   white-space: nowrap;
   line-height: 1.2;
   text-align: center;
@@ -1606,16 +2376,8 @@ body.nk-standalone-page.character-card-manager-page {
   color: var(--nk-primary-ink);
 }
 
-.panel-tab-icon {
-  width: 15px;
-  height: 15px;
-  object-fit: contain;
-  display: none;
-}
-
 /* 面板与弹窗关闭钮：对齐 .nk-winbtn 无框圆钮 */
 .panel-close-btn,
-.master-profile-dialog-close,
 .modal-close,
 .card-companion-close {
   position: relative;
@@ -1637,30 +2399,13 @@ body.nk-standalone-page.character-card-manager-page {
   transition: background-color var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
 }
 
-.panel-close-btn img {
-  display: none;
-}
-
-.panel-close-btn::before,
-.panel-close-btn::after {
-  content: "";
-  position: absolute;
-  width: 14px;
-  height: 1.6px;
-  border-radius: var(--nk-r-pill);
-  background: currentColor;
-}
-
-.panel-close-btn::before {
-  transform: rotate(45deg);
-}
-
-.panel-close-btn::after {
-  transform: rotate(-45deg);
+.panel-close-btn > .nk-icon,
+.modal-close > .nk-icon,
+.card-companion-close > .nk-icon {
+  display: block;
 }
 
 .panel-close-btn:hover,
-.master-profile-dialog-close:hover,
 .modal-close:hover,
 .card-companion-close:hover {
   background: var(--nk-danger-soft);
@@ -1668,7 +2413,6 @@ body.nk-standalone-page.character-card-manager-page {
 }
 
 .panel-close-btn:active,
-.master-profile-dialog-close:active,
 .modal-close:active,
 .card-companion-close:active {
   transform: scale(var(--nk-press-sm));
@@ -1687,43 +2431,20 @@ body.nk-standalone-page.character-card-manager-page {
   display: block;
 }
 
-.panel-tab-content.tab-exit {
+/* 紧凑布局下旧页随卡面一起退场，新旧正文都保持原宽，避免文字和预览逐帧重排。 */
+.panel-tab-content:not(.active) {
   position: absolute;
-  inset: 52px 0 0;
-  display: block;
-  opacity: 0;
+  inset: 52px 0 0 auto;
   pointer-events: none;
-}
-
-/* 幕布切页过渡（简化为克制遮罩，使用主题变量） */
-.panel-transition-curtain {
-  position: absolute;
-  inset: 0;
-  z-index: 50;
-  pointer-events: none;
-  overflow: hidden;
-}
-
-.curtain-sweep {
-  position: absolute;
-  inset: 0;
-  background: var(--nk-page-sky-layers);
-  opacity: 0;
-  animation: ccm-curtain-fade 560ms var(--nk-ease) both;
-}
-
-.curtain-icon,
-.curtain-center-icon {
-  display: none;
-}
-
-@keyframes ccm-curtain-fade {
-  0% { opacity: 0; }
-  45% { opacity: 0.72; }
-  100% { opacity: 0; }
 }
 
 /* ---------- 8. 设定表单网格排版（角色卡面板 + 我的档案复用） ---------- */
+/* 锁着等保存有结果。半秒内就等到的不变淡，免得闪一下 */
+.settings-form-layout form[inert] {
+  opacity: 0.5;
+  transition: opacity var(--nk-t-base) var(--nk-ease) 0.5s;
+}
+
 .settings-form-layout form {
   display: flex;
   flex-direction: column;
@@ -1919,6 +2640,27 @@ body.nk-standalone-page.character-card-manager-page {
   cursor: text;
 }
 
+/* 性别栏：字的右边放「女 / 男」两段，再往右是行尾那两颗图标的位置 */
+.catgirl-panel-wrapper .panel-profile-fields-list .setting-field-row > .field-row:has(> .setting-field-gender) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-inline-end: 60px;
+}
+
+.catgirl-panel-wrapper .panel-profile-fields-list .setting-field-row > .field-row:has(> .setting-field-gender) textarea {
+  flex: 1 1 0;
+  min-width: 0;
+  padding-inline-end: 8px;
+}
+
+.setting-field-gender { flex: 0 0 auto; }
+
+:root .setting-field-gender.nk-seg > button {
+  height: 24px;
+  padding: 0 10px;
+}
+
 /* 行尾编辑铅笔钮：与删除钮并排停靠在右内边距安全区内，悬停主亮、聚焦自动隐退 */
 .catgirl-panel-wrapper .panel-profile-fields-list .setting-field-edit-btn {
   grid-column: auto;
@@ -1993,8 +2735,8 @@ body.nk-standalone-page.character-card-manager-page {
 }
 
 .catgirl-panel-wrapper .panel-profile-fields-list .setting-field-delete.nk-btn::before {
-  width: 13px;
-  height: 13px;
+  width: 16px;
+  height: 16px;
 }
 
 .catgirl-panel-wrapper .panel-profile-fields-list .setting-field-row:hover:not(:has(textarea:focus)) .setting-field-delete.nk-btn {
@@ -2157,9 +2899,9 @@ body.nk-standalone-page.character-card-manager-page {
 }
 
 .catgirl-panel-wrapper .panel-runtime-card .voice-row .voice-select-header::after {
-  right: 9px;
-  width: 6px;
-  height: 6px;
+  right: 8px;
+  width: 10px;
+  height: 10px;
 }
 
 .catgirl-panel-wrapper .panel-runtime-card .voice-row .voice-select-options {
@@ -2210,20 +2952,16 @@ body.nk-standalone-page.character-card-manager-page {
   display: none;
 }
 
-.catgirl-panel-wrapper .panel-advanced-summary::after {
-  content: "";
+.catgirl-panel-wrapper .panel-advanced-caret {
+  display: block;
   flex: none;
   margin-inline-start: auto;
-  width: 7px;
-  height: 7px;
-  border-right: 1.5px solid var(--nk-ink-3);
-  border-bottom: 1.5px solid var(--nk-ink-3);
-  transform: translateY(-2px) rotate(45deg);
+  color: var(--nk-ink-3);
   transition: transform var(--nk-t-fast) var(--nk-ease);
 }
 
-.catgirl-panel-wrapper .panel-advanced-disclosure[open] .panel-advanced-summary::after {
-  transform: translateY(2px) rotate(-135deg);
+.catgirl-panel-wrapper .panel-advanced-disclosure[open] .panel-advanced-caret {
+  transform: rotate(180deg);
 }
 
 .catgirl-panel-wrapper .panel-advanced-title {
@@ -2356,10 +3094,19 @@ body.nk-standalone-page.character-card-manager-page {
   padding: 0 10px;
 }
 
-:is(:lang(ru), :lang(en), :lang(es), :lang(pt)) .master-profile-header.nk-btn,
 :is(:lang(ru), :lang(en), :lang(es), :lang(pt)) .sidebar-cloudsave-btn.nk-btn {
   font-size: var(--nk-fs-xs);
   padding: 6px 8px;
+}
+
+/* 这几种语言的提示语更长：右边有空位时搜索框放宽到 250px；换行仍按原来的 200px 算，窗口窄时工具栏不会提前折成两排 */
+:is(:lang(en), :lang(es), :lang(pt)) .filter-controls .search-group {
+  flex: 1 1 200px;
+  max-width: 250px;
+}
+
+:is(:lang(en), :lang(es), :lang(pt)) .search-input-wrapper {
+  flex: 1 1 auto;
 }
 
 :is(:lang(ru), :lang(en), :lang(es), :lang(pt)) .catgirl-panel-wrapper .panel-runtime-primary-grid .personality-select-action.nk-btn,
@@ -2462,14 +3209,15 @@ body.nk-standalone-page.character-card-manager-page {
   justify-content: center;
 }
 
+/* 和登记表 trash 同形（线宽 1.5、圆头圆角） */
 .settings-form-layout .setting-field-delete::before {
   content: "";
   display: block;
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   background: currentColor;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='3 6 5 6 21 6'/%3E%3Cpath d='M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6'/%3E%3Cpath d='M10 11v6'/%3E%3Cpath d='M14 11v6'/%3E%3Cpath d='M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2'/%3E%3C/svg%3E") center / contain no-repeat;
-          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='3 6 5 6 21 6'/%3E%3Cpath d='M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6'/%3E%3Cpath d='M10 11v6'/%3E%3Cpath d='M14 11v6'/%3E%3Cpath d='M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2'/%3E%3C/svg%3E") center / contain no-repeat;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 6.75H19.5M9.75 6.75v-0.75a2.25 2.25 0 0 1 4.5 0v0.75M6.75 6.75V17.75a2.5 2.5 0 0 0 2.5 2.5H14.75a2.5 2.5 0 0 0 2.5 -2.5V6.75M9.75 10.5V16.5M14.25 10.5V16.5'/%3E%3C/svg%3E") center / contain no-repeat;
+          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 6.75H19.5M9.75 6.75v-0.75a2.25 2.25 0 0 1 4.5 0v0.75M6.75 6.75V17.75a2.5 2.5 0 0 0 2.5 2.5H14.75a2.5 2.5 0 0 0 2.5 -2.5V6.75M9.75 10.5V16.5M14.25 10.5V16.5'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 
 .settings-form-layout .row-action-btn img,
@@ -2536,13 +3284,15 @@ body.nk-standalone-page.character-card-manager-page {
   border: 1px solid var(--nk-edge);
   background: var(--nk-surface-2);
   color: var(--nk-ink-2);
-  font-size: var(--nk-fs-xs);
-  font-weight: 500;
-  line-height: 1;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+
+.language-preference-help-button > .nk-icon {
+  width: 12px;
+  height: 12px;
 }
 
 .language-preference-tooltip {
@@ -2613,12 +3363,15 @@ body.nk-standalone-page.character-card-manager-page {
 .voice-select-header::after {
   content: "";
   position: absolute;
+  top: 0;
+  bottom: 0;
   right: 12px;
-  width: 7px;
-  height: 7px;
-  border-right: 1.5px solid var(--nk-ink-3);
-  border-bottom: 1.5px solid var(--nk-ink-3);
-  transform: translateY(-2px) rotate(45deg);
+  width: 12px;
+  height: 12px;
+  margin-block: auto;
+  background: var(--nk-ink-3);
+  -webkit-mask: var(--nk-caret-mask) center / contain no-repeat;
+          mask: var(--nk-caret-mask) center / contain no-repeat;
   transition: transform var(--nk-t-fast) var(--nk-ease);
 }
 
@@ -2628,7 +3381,7 @@ body.nk-standalone-page.character-card-manager-page {
 }
 
 .voice-custom-select.active .voice-select-header::after {
-  transform: translateY(2px) rotate(-135deg);
+  transform: rotate(180deg);
 }
 
 .voice-select-selected {
@@ -3015,21 +3768,20 @@ body.nk-standalone-page.character-card-manager-page {
   color: var(--nk-ink-3);
 }
 
-/* 环形预览占位文字 */
-.preview-ring-perspective {
-  perspective: 600px;
-}
-
-.preview-ring-tilt {
-  transform: rotateX(18deg);
-}
-
-.preview-ring-container {
+/* 还没有预览时，预览区中间的一句提示。显示、隐藏由脚本改行内的 display（显示时清空），所以排法写在这里 */
+.preview-placeholder {
   position: relative;
-  width: 160px;
-  height: 160px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: var(--nk-s-4);
+  box-sizing: border-box;
+  text-align: center;
   color: var(--nk-ink-3);
-  font-size: var(--nk-fs-sm);
+  font: var(--nk-type-hint);
+  letter-spacing: var(--nk-type-hint-track);
 }
 
 .tags-container {
@@ -3037,6 +3789,40 @@ body.nk-standalone-page.character-card-manager-page {
   flex-wrap: wrap;
   gap: var(--nk-s-2);
   margin-top: var(--nk-s-2);
+}
+
+/* 标签区：标签自己会折行，只有一个标签比整行还宽时才要左右滚，两颗钮那时才出来 */
+.character-card-tags-scroll-shell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: var(--nk-s-2);
+}
+
+.character-card-tags-scroll-shell .tags-container {
+  margin-top: 0;
+}
+
+#character-card-tags-wrapper {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tag-scroll-button.nk-iconbtn {
+  flex: none;
+  width: 24px;
+  height: 24px;
+}
+
+.tag-scroll-button.is-hidden {
+  display: none;
+}
+
+.tag-scroll-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .tag {
@@ -3049,6 +3835,22 @@ body.nk-standalone-page.character-card-manager-page {
   background: var(--nk-surface-2);
   color: var(--nk-ink);
   font: var(--nk-type-note);
+}
+
+.tag .tag-remove,
+.tag .tag-locked-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+
+.tag .tag-remove {
+  cursor: pointer;
+}
+
+.tag .tag-remove > .nk-icon,
+.tag .tag-locked-icon > .nk-icon {
+  display: block;
 }
 
 /* 语义提示条（中性纸底 + 左细竖线，不铺大面积警示底色） */
@@ -3117,84 +3919,66 @@ body.nk-standalone-page.character-card-manager-page {
   color: var(--nk-primary-ink);
 }
 
-/* ---------- 10. 我的档案弹窗 ---------- */
-.master-profile-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: var(--nk-z-sheet);
-  background: var(--nk-scrim);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--nk-t-fast) var(--nk-ease);
-}
-
-.master-profile-backdrop.open {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.master-profile-content {
-  position: fixed;
-  left: 50%;
-  top: 50%;
-  z-index: calc(var(--nk-z-sheet) + 1);
-  display: flex;
-  flex-direction: column;
-  width: min(920px, calc(100vw - 48px));
-  height: min(720px, calc(100vh - 80px));
-  overflow: hidden;
-  border-radius: var(--nk-r-panel);
-  border: 1px solid var(--nk-line-strong);
-  background: var(--nk-glass-ice);
-  box-shadow: var(--nk-shadow-2);
-  color: var(--nk-ink);
-  opacity: 0;
-  transform: translate(-50%, -48%) scale(0.97);
-  pointer-events: none;
-  transition: opacity var(--nk-t-fast) var(--nk-ease), transform var(--nk-t-fast) var(--nk-ease);
-}
-
-.master-profile-content.open {
-  opacity: 1;
-  transform: translate(-50%, -50%) scale(1);
-  pointer-events: auto;
-}
-
-.master-profile-dialog-header {
-  flex: 0 0 auto;
-  display: flex;
+/* ---------- 10. 裁自己的头像 ---------- */
+.avatar-cropper {
   align-items: center;
-  justify-content: space-between;
-  gap: var(--nk-s-3);
-  padding: var(--nk-s-4) var(--nk-s-6);
-  background: var(--nk-page-sky-layers);
-  background-blend-mode: normal, multiply, normal;
-  border-bottom: 1px solid var(--nk-line);
-  --nk-ink: var(--nk-ink-sky);
-  --nk-ink-2: var(--nk-ink-sky-2);
-  color: var(--nk-ink);
 }
 
-.master-profile-dialog-title {
-  font: var(--nk-type-card);
-  letter-spacing: var(--nk-type-card-track);
-  color: var(--nk-ink);
+.avatar-cropper > .ccm-modal-title {
+  align-self: flex-start;
 }
 
-.master-profile-dialog-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  padding: var(--nk-s-5) var(--nk-s-6);
+.avatar-cropper-stage {
+  position: relative;
+  flex: none;
+  width: 240px;
+  height: 240px;
+  overflow: hidden;
+  border-radius: var(--nk-r-ctl);
+  background: var(--nk-surface-sunken);
+  cursor: grab;
+  touch-action: none;
 }
 
-.master-profile-dialog-footer {
-  flex: 0 0 auto;
-  padding: var(--nk-s-3) var(--nk-s-6) var(--nk-s-4);
-  border-top: 1px solid var(--nk-line);
-  background: color-mix(in srgb, var(--nk-surface-solid) 75%, transparent);
+.avatar-cropper-stage:active {
+  cursor: grabbing;
+}
+
+.avatar-cropper-stage:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 3px;
+}
+
+.avatar-cropper-stage > img {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: none;
+  transform-origin: 0 0;
+  user-select: none;
+  pointer-events: none;
+}
+
+/* 圆外面盖暗一层，圆里就是头像 */
+.avatar-cropper-stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--nk-surface-solid), 0 0 0 120px var(--nk-scrim);
+  pointer-events: none;
+}
+
+.ccm-modal-dialog.avatar-cropper > input[type="range"] {
+  width: 240px;
+}
+
+.avatar-cropper-actions {
+  align-self: stretch;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--nk-s-2);
 }
 
 /* ---------- 11. 通用模态框（模板静态 modal + JS 动态 ccm-modal） ---------- */
@@ -3280,7 +4064,8 @@ body.nk-standalone-page.character-card-manager-page {
 }
 
 .ccm-modal-icon {
-  font-size: var(--nk-fs-lg);
+  display: block;
+  flex: none;
 }
 
 .ccm-modal-icon--info { color: var(--nk-primary-ink); }
@@ -3324,6 +4109,13 @@ body.nk-standalone-page.character-card-manager-page {
   color: var(--nk-ink-2);
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.ccm-modal-warning-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--nk-warn);
 }
 
 .ccm-modal-accent-hint {
@@ -3398,6 +4190,69 @@ body.nk-standalone-page.character-card-manager-page {
   color: var(--nk-ink);
 }
 
+/* 单选（选中是一颗星）、勾选（选中是一颗肉垫）：原来是浏览器自带的样子 */
+.ccm-modal-radio-row > input[type="radio"],
+.ccm-modal-check-row > input[type="checkbox"] {
+  position: relative;
+  appearance: none;
+  flex: none;
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  border: 1.5px solid var(--nk-edge);
+  border-radius: 50%;
+  background: var(--nk-surface-solid);
+  cursor: inherit;
+  transition: border-color var(--nk-t-fast) var(--nk-ease), background-color var(--nk-t-fast) var(--nk-ease);
+}
+
+.ccm-modal-check-row > input[type="checkbox"] {
+  border-radius: var(--nk-r-mark);
+}
+
+.ccm-modal-check-row {
+  align-items: flex-start;
+}
+
+.ccm-modal-radio-row > input[type="radio"]::after,
+.ccm-modal-check-row > input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  background: var(--nk-on-lit);
+  opacity: 0;
+  -webkit-mask: var(--nk-star-mask) center / contain no-repeat;
+  mask: var(--nk-star-mask) center / contain no-repeat;
+}
+
+.ccm-modal-check-row > input[type="checkbox"]::after {
+  -webkit-mask-image: var(--nk-paw-mask);
+  mask-image: var(--nk-paw-mask);
+}
+
+.ccm-modal-radio-row > input[type="radio"]:hover,
+.ccm-modal-check-row > input[type="checkbox"]:hover {
+  border-color: var(--nk-primary);
+}
+
+.ccm-modal-radio-row > input[type="radio"]:checked,
+.ccm-modal-check-row > input[type="checkbox"]:checked {
+  border-color: transparent;
+  background: var(--nk-lit);
+}
+
+.ccm-modal-radio-row > input[type="radio"]:checked::after,
+.ccm-modal-check-row > input[type="checkbox"]:checked::after {
+  opacity: 1;
+}
+
+.ccm-modal-radio-row > input[type="radio"]:focus-visible,
+.ccm-modal-check-row > input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--nk-primary-ink);
+  outline-offset: 2px;
+}
+
 .ccm-modal-mode-wrap {
   display: flex;
   flex-direction: column;
@@ -3408,6 +4263,37 @@ body.nk-standalone-page.character-card-manager-page {
 .ccm-modal-select {
   flex: 1 1 auto;
   min-width: 0;
+}
+
+/* 输入框本身就是 .nk-field（外面没有再包一层）：高度对齐下面的下拉框；聚焦只留 .nk-field 那一圈 */
+.ccm-modal-input.nk-field {
+  height: 38px;
+  min-height: 0;
+  background: var(--nk-surface-solid);
+  border: 1.5px solid var(--nk-edge);
+  font: var(--nk-type-hint);
+}
+
+.ccm-modal-input.nk-field:focus-visible {
+  outline: none;
+}
+
+/* 系统高对比度会去掉底色、阴影和渐变：勾选和单选换回系统自带的，聚焦给一圈系统色 */
+@media (forced-colors: active) {
+  .ccm-modal-radio-row > input[type="radio"],
+  .ccm-modal-check-row > input[type="checkbox"] {
+    appearance: auto;
+  }
+
+  .ccm-modal-radio-row > input[type="radio"]::after,
+  .ccm-modal-check-row > input[type="checkbox"]::after {
+    content: none;
+  }
+
+  .ccm-modal-input.nk-field:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 
 .control-group {
@@ -3445,6 +4331,8 @@ body.nk-standalone-page.character-card-manager-page {
   color: var(--nk-ink);
   font: var(--nk-type-hint);
   min-height: 36px;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .ccm-readonly-box--tall {
@@ -3460,6 +4348,8 @@ body.nk-standalone-page.character-card-manager-page {
 
 .ccm-snapshot-diff {
   position: relative;
+  white-space: normal;   /* 弹窗正文是 pre-line，模板里的换行会在这里变成大片空白 */
+  flex: none;   /* 正文放不下时由正文自己滚；它带 overflow: hidden，允许收缩会先被压没 */
   overflow: hidden;
   padding: var(--nk-s-3) var(--nk-s-4) var(--nk-s-3) calc(var(--nk-s-4) + 3px);
   border: 1px solid var(--nk-line);
@@ -3503,6 +4393,11 @@ body.nk-standalone-page.character-card-manager-page {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
   gap: var(--nk-s-3);
+}
+
+/* 字母语言的小标题和提示语放不进三列的格子：四格排成两行两列，标题各占一行，输入框也对得齐 */
+:is(:lang(ru), :lang(en), :lang(es), :lang(pt)) .ccm-form-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
 }
 
 .ccm-hint,
@@ -3599,30 +4494,19 @@ body.nk-standalone-page.character-card-manager-page {
   border-inline-start-color: var(--nk-danger);
 }
 
+.ccm-toast-icon {
+  display: block;
+  flex: none;
+  margin-block: calc((1lh - 16px) / 2);
+}
+
 .ccm-toast-spinner {
-  width: 16px;
-  height: 16px;
-  margin-top: 2px;
-  flex-shrink: 0;
-  border: 2px solid var(--nk-primary);
-  border-right-color: transparent;
-  border-radius: 50%;
+  color: var(--nk-primary);
   animation: ccm-toast-spin 0.8s linear infinite;
 }
 
 .ccm-toast-error-icon {
-  width: 18px;
-  height: 18px;
-  margin-top: 1px;
-  flex-shrink: 0;
-  border-radius: 50%;
-  background: var(--nk-danger);
-  color: var(--nk-on-lit);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: var(--nk-fs-xs);
-  font-weight: 500;
+  color: var(--nk-danger);
 }
 
 .ccm-toast-body {
@@ -3638,10 +4522,18 @@ body.nk-standalone-page.character-card-manager-page {
   background: transparent;
   color: var(--nk-ink-3);
   cursor: pointer;
-  padding: 2px 6px;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin-block: calc((1lh - 24px) / 2);
+  padding: 0;
   border-radius: var(--nk-r-mark);
-  font-size: var(--nk-fs-md);
-  line-height: 1;
+}
+
+.ccm-toast-close > .nk-icon {
+  display: block;
 }
 
 .ccm-toast-close:hover {
@@ -3872,12 +4764,22 @@ body.nk-standalone-page.character-card-manager-page {
 }
 
 .card-companion-bubble-system {
+  display: flex;
+  white-space: pre-line;
+  align-items: flex-start;
+  gap: 5px;
   align-self: center;
   padding: 4px 10px;
   border-radius: var(--nk-r-pill);
   background: var(--nk-surface-sunken);
   color: var(--nk-ink-2);
   font: var(--nk-type-note);
+}
+
+/* 图标对着第一行字的中线：盒子高取一行的行高，图标在里面居中 */
+.card-companion-bubble-system > .nk-icon,
+.ccm-modal-warning-line > .nk-icon {
+  height: 1lh;
 }
 
 .card-companion-bubble-system.card-companion-error {
@@ -3901,6 +4803,9 @@ body.nk-standalone-page.character-card-manager-page {
 
 .card-companion-chip,
 .card-companion-quick-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   appearance: none;
   padding: 4px 10px;
   border-radius: var(--nk-r-pill);
@@ -3988,6 +4893,11 @@ body.nk-standalone-page.character-card-manager-page {
     flex-direction: column;
   }
 
+  /* 几条入口并成一行，别各占一整行 */
+  .menu-section {
+    width: auto;
+  }
+
   #sidebar {
     flex: 0 0 auto;
     width: 100%;
@@ -4003,10 +4913,128 @@ body.nk-standalone-page.character-card-manager-page {
     flex: 1 1 200px;
   }
 
-  .master-profile-section,
   .sidebar-cloudsave-section,
   .workshop-integration-info {
     flex: 0 1 auto;
+  }
+
+  /* 我的档案收成这一行里的一颗胶囊，展开的是从这一行垂下来的一张，盖在列表上面 */
+  #sidebar {
+    position: relative;
+    z-index: 3;
+    overflow: visible;
+  }
+
+  .master-profile-section {
+    flex: 0 1 auto;
+    min-width: 0;
+    border-color: var(--nk-edge);
+    border-radius: 17px;
+    box-shadow: none;
+  }
+
+  .master-profile-head {
+    flex-direction: row;
+    gap: var(--nk-s-2);
+    height: 34px;
+    padding: 0 10px 0 4px;
+  }
+
+  .master-profile-photo {
+    width: 26px;
+    height: 26px;
+    margin: 0;
+    box-shadow: none;
+  }
+
+  .master-profile-photo > .nk-icon {
+    width: 18px;
+    height: 18px;
+  }
+
+  .master-profile-nameline {
+    display: block;
+    min-width: 0;
+    max-width: 112px;
+  }
+
+  .master-profile-name,
+  .master-profile-section.is-unnamed .master-profile-name {
+    display: block;
+    padding: 0;
+    color: var(--nk-primary-ink);
+    font: var(--nk-type-label);
+    letter-spacing: var(--nk-track);
+  }
+
+  .master-profile-rename,
+  .master-profile-tag > span {
+    display: none;
+  }
+
+  .master-profile-tag {
+    padding: 0;
+  }
+
+  .master-profile-content {
+    position: absolute;
+    top: calc(100% - 4px);
+    inset-inline: var(--nk-s-4);
+    z-index: 1;
+    display: block;
+    box-sizing: border-box;
+    max-height: calc(100vh - 170px);
+    overflow-y: auto;
+    border: 1px solid var(--nk-line-strong);
+    border-radius: var(--nk-r-card);
+    background: var(--nk-glass-ice);
+    box-shadow: var(--nk-shadow-2);
+    opacity: 0;
+    translate: 0 -8px;
+    transition: opacity var(--nk-t-base) var(--nk-ease), translate var(--nk-t-base) var(--nk-ease), visibility 0s linear var(--nk-t-base);
+  }
+
+  .master-profile-section.open > .master-profile-content {
+    opacity: 1;
+    translate: 0 0;
+    transition: opacity var(--nk-t-base) var(--nk-ease), translate var(--nk-t-base) var(--nk-ease), visibility 0s;
+  }
+
+  .master-profile-body {
+    overflow: visible;
+    padding-inline: var(--nk-s-5);
+  }
+
+  .master-profile-body::before {
+    border-top: 0;
+  }
+
+  .master-avatar-picker {
+    justify-content: flex-start;
+    padding-inline: 4px;
+  }
+
+  #master-form {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--nk-s-6);
+    align-items: start;
+  }
+
+  #master-form .profile-row:has(> .field-row > input[readonly]) {
+    display: block;
+  }
+
+  #master-form > :is(.settings-action-row, .add-field-area) {
+    grid-column: 1 / -1;
+  }
+
+  #master-form .settings-save-action {
+    flex: 0 1 auto;
+  }
+
+  #master-form .add-field-area .nk-btn {
+    width: auto;
   }
 
   .workshop-integration-info {
@@ -4017,10 +5045,6 @@ body.nk-standalone-page.character-card-manager-page {
 
   .workshop-integration-info:has(.sidebar-guide-note[open]) {
     flex: 1 0 100%;
-  }
-
-  .character-card-cover-section {
-    display: none;
   }
 
   .main-content {
@@ -4046,6 +5070,21 @@ body.nk-standalone-page.character-card-manager-page {
   .catgirl-panel-card-image {
     width: 120px;
     flex-shrink: 0;
+  }
+
+  /* 封面这么窄，两边的留白让一点给字，长的动作名才只折两行 */
+  .catgirl-panel-card-actions {
+    inset-inline: var(--nk-s-1);
+  }
+
+  .catgirl-panel-card-action.nk-btn {
+    padding-inline: 6px;
+  }
+
+  /* 上面这一条横着排：名字先占够自己的宽度，别被右边的来源、作者挤成一个字 */
+  .card-nameplate {
+    flex: 0 0 auto;
+    max-width: 45%;
   }
 
   .character-card-top-row,
@@ -4111,16 +5150,8 @@ body.nk-standalone-page.character-card-manager-page {
   }
 }
 
-@media (max-width: 640px) {
-  .master-profile-content {
-    width: calc(100vw - 20px);
-    height: calc(100vh - 20px);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .tab-content.active,
-  .curtain-sweep,
   .ccm-toast-spinner,
   .ccm-loading-spinner,
   .card-companion-typing-dot,
@@ -4133,11 +5164,33 @@ body.nk-standalone-page.character-card-manager-page {
   .workshop-card,
   .catgirl-panel-overlay,
   .catgirl-panel-wrapper,
-  .master-profile-backdrop,
   .master-profile-content,
   .panel-tabs-indicator,
   .card-companion-panel.card-companion-collapsing,
   .card-companion-panel.card-companion-expanding {
     transition: none !important;
+  }
+}
+
+/* 窗口又窄又矮：详情顶上那条封面缩小，高度让给下面的表单 */
+@media (max-width: 960px) and (max-height: 640px) {
+  .catgirl-panel-left {
+    padding-block: var(--nk-s-2);
+    align-items: center;
+  }
+
+  /* 悬停时封面上要放下「模型设置」「编辑卡面」两颗按钮，不能再窄 */
+  .catgirl-panel-card-image {
+    width: 96px;
+  }
+
+  /* 长的语言在这么小的封面里要排三四行，字收紧一点，高度留给相片 */
+  .catgirl-panel-card-image .card-avatar-placeholder {
+    padding: var(--nk-s-1);
+    line-height: 1.25;
+  }
+
+  .catgirl-panel-card-action.nk-btn {
+    padding-inline: 4px;
   }
 }

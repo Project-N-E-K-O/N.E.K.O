@@ -948,7 +948,7 @@ def test_jukebox_loader_fetches_all_parts_sequentially(mock_page: Page):
 
     assert loaded_parts == [part.name for part in JUKEBOX_PARTS]
     assert result == {
-        "keyCount": 205,
+        "keyCount": 212,
         "hasLoadSongs": True,
         "hasManager": True,
         "hasScriptTag": True,

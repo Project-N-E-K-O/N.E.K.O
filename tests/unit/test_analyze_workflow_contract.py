@@ -45,6 +45,7 @@ EXPECTED_COMMANDS = (
     'python scripts/check_no_nonascii_asset_names.py --base "origin/${BASE_REF}"',
     "python scripts/check_core_contracts.py",
     "python scripts/check_async_blocking.py",
+    'python scripts/check_py311_async_pitfalls.py --base "origin/${BASE_REF}"',
     "python scripts/check_no_loguru.py",
     "python scripts/check_no_tkinter.py",
     "python scripts/check_no_temperature.py",

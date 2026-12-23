@@ -70,6 +70,9 @@ class _EncoderRetirementOwner:
         self._confirmed = threading.Event()
         self._retry_delay = threading.Event()
         self.last_error: str | None = None
+        # The daemon reaper reports its end to the loop instead of being polled.
+        self._loop = asyncio.get_running_loop()
+        self._reap_finished = asyncio.Event()
         self._thread = threading.Thread(target=self._reap, name="neko-tse-encoder-retirement", daemon=True)
         self.retirement_task = asyncio.create_task(self._wait(), name="neko-tse-encoder-retirement")
         self._thread.start()
@@ -78,7 +81,21 @@ class _EncoderRetirementOwner:
     def confirmed_stopped(self) -> bool:
         return self._confirmed.is_set() and not self._thread.is_alive()
 
+    def _signal_reap_finished(self) -> None:
+        try:
+            self._loop.call_soon_threadsafe(self._reap_finished.set)
+        except RuntimeError:
+            # The loop is already closed; nothing is left to wake.
+            pass
+
     def _reap(self) -> None:
+        try:
+            self._retire()
+        finally:
+            if self._confirmed.is_set():
+                self._signal_reap_finished()
+
+    def _retire(self) -> None:
         while True:
             try:
                 _stop_encoder_process(self._process)
@@ -91,8 +108,10 @@ class _EncoderRetirementOwner:
                 return
 
     async def _wait(self) -> None:
+        await self._reap_finished.wait()
+        # The thread may need a moment after signalling before it is no longer alive.
         while not self.confirmed_stopped:
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(0.005)
 
 
 @dataclass

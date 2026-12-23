@@ -28,6 +28,6 @@
 
 ## 提示词起点
 
-> 阅读 `.agent/rules/neko-guide.md`，然后在 `.agent/skills/` 中查找并遵循与任务匹配的 skill。修改前追踪当前实现和测试。所有 Python 命令使用 `uv run`；i18n 修改同步八个 locale；保留 system prompt 水印；只写入当前仓库能证明的结论。
+> 阅读 `.agent/rules/neko-guide.md`，然后在 `.agent/skills/` 中查找并遵循与任务匹配的 skill。修改前追踪当前实现和测试。所有 Python 命令使用 `uv run`；i18n 修改同步八个 locale；只写入当前仓库能证明的结论。
 
 AI 生成的修改与人工修改接受相同审查。作者仍需对隐私、安全、许可证、正确性和测试证据负责。

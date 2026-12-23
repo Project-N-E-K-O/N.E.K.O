@@ -14,11 +14,12 @@
 # limitations under the License.
 
 import json
+from dataclasses import replace
 
 from utils.llm_client.messages import message_metadata
 from utils.screen_comment_guard import project_screen_history, strip_screen_labels
 
-from ._turn_context import _TurnContextMixin, is_turn_context_message
+from ._turn_context import CardProjection, TurnContext, _TurnContextMixin, is_turn_context_message
 from ._shared import (
     _chat_route_config,
     _clean_safety_reason_token,
@@ -46,7 +47,7 @@ from ._shared import (
     strip_thinking_segments,
 )
 
-from ._genai_support import (
+from utils.llm_client.genai_support import (
     _GenaiToolsUnsupported,
     _should_use_genai_sdk,
 )
@@ -172,10 +173,13 @@ class _ToolingMixin(_TurnContextMixin):
         Before all of this, the session's resident turn context (knowledge
         kept beside the history, ``_turn_context``) goes back right after the
         user messages it answered, so every request of the session carries it
-        at the same place.
+        at the same place. A reply she agreed to something in, and whose
+        task was then filed for her, goes out with that call and its receipt.
         """
+        if isinstance(instruction, TurnContext):
+            instruction = instruction.request_ephemeral()
         context_ids = self._turn_context_message_ids(instruction)
-        messages = self._with_resident_context(messages)
+        messages = self._with_filed_tasks(self._with_resident_context(messages))
         if instruction is not None:
             messages = self._with_instruction(messages, instruction, own_rounds)
         # The synthetic context blocks are not the user's turn: the screen
@@ -188,20 +192,31 @@ class _ToolingMixin(_TurnContextMixin):
     def _turn_request_view(self, overrides):
         """Pop a tool loop's turn parameters from ``overrides``.
 
-        Returns ``(tool_rounds, instruction, request_view)``. The turn's rounds
-        place its instruction in every request view, so a loop called without
-        the caller's list still keeps its own.
+        Returns ``(tool_rounds, instruction, request_view, card)``. The turn's rounds
+        place its instruction in every request view. Both providers preview
+        the same card, including when rebuilding after a tool refusal.
         """
         tool_rounds = overrides.pop("_tool_rounds", None)
         if tool_rounds is None:
             tool_rounds = []
         instruction = overrides.pop("_instruction", None)
+        card = instruction.read_card if isinstance(instruction, TurnContext) else None
+        if isinstance(card, CardProjection):
+            instruction = replace(instruction, read_card=card.preview)
+        else:
+            card = None
 
-        def request_view(messages):
+        def request_view(messages, *, images_only=False, with_tools=True):
+            # Role advice is text-only. Image preflight needs the original instruction
+            # but must not read live advice or consume a single-use proposal.
+            current = instruction.ephemeral if images_only and isinstance(instruction, TurnContext) else instruction
+            if not with_tools and isinstance(current, TurnContext):
+                # Never ask for a call in a request that carries no tools.
+                current = replace(current, task_note=None)
             return self._dialog_messages_for_provider(
-                messages, instruction=instruction, own_rounds=tool_rounds,
+                messages, instruction=current, own_rounds=tool_rounds,
             )
-        return tool_rounds, instruction, request_view
+        return tool_rounds, instruction, request_view, card
 
     def _proactive_round_generation(self, message):
         """The generation of the ``prompt_ephemeral`` reply that saved the
@@ -541,16 +556,26 @@ class _ToolingMixin(_TurnContextMixin):
             return "model"
         return "request"
 
+    def _resident_permissions_for_request(self, messages):
+        """Snapshot checks for the actual payload before another reader can prune entries."""
+        entries = getattr(self, "_resident_turn_context", None)
+        if not entries:
+            return ()
+        sent = {id(message) for message in messages}
+        return tuple(entry.valid for entry in entries if entry.valid is not None and id(entry.message) in sent)
+
     async def _astream_declining_tools(
         self,
         build_messages,
         overrides: dict,
         response_generation: Optional[int] = None,
         *,
+        before_request=None,
         before_retry=None,
         before_cache_retry=None,
         make_cache_retry_guard=None,
         rounds_spent=None,
+        card: CardProjection | None = None,
     ):
         """``self.llm.astream`` that survives an endpoint rejecting ``tools``.
 
@@ -563,9 +588,10 @@ class _ToolingMixin(_TurnContextMixin):
         other failure, or one after a chunk was already received, propagates
         unchanged.
 
-        ``build_messages`` builds the request view; it is called again for the
-        retry, after ``before_retry`` (screen consent revalidation) ran, so a
-        capture released while the refused request was pending is not resent.
+        ``build_messages(with_tools)`` builds the request view for a request
+        that carries tools or not; it is called again for the retry, after
+        ``before_retry`` (screen consent revalidation) ran, so a capture
+        released while the refused request was pending is not resent.
 
         ``make_cache_retry_guard`` (preferred, called fresh on every pass right
         before ``build_messages``) or ``before_cache_retry`` guards the client's
@@ -576,19 +602,32 @@ class _ToolingMixin(_TurnContextMixin):
         """
         generation_is_active = _generation_check(self, response_generation)
 
-        if not generation_is_active():
+        if not generation_is_active() or (before_request is not None and not before_request()):
             return
         active_cache_retry = (
             make_cache_retry_guard() if make_cache_retry_guard is not None else before_cache_retry
         )
-        messages = build_messages()
+        messages = build_messages("tools" in overrides)
+        permissions = self._resident_permissions_for_request(messages)
+        card_valid = card.cache_guard() if card is not None else None
+        if card_valid is not None:
+            permissions += (card_valid,)
         received_any = False
         cache_retry_vetoed = False
+        withdrawn = False
         cache_retry = {}
-        if active_cache_retry is not None:
+        if active_cache_retry is not None or permissions or before_request is not None:
             async def guarded_cache_retry():
-                nonlocal cache_retry_vetoed
-                if await active_cache_retry():
+                nonlocal cache_retry_vetoed, withdrawn
+                # Recheck the captured permissions *after* any asynchronous
+                # screen validation. All must still cover this exact payload.
+                screen_valid = active_cache_retry is None or await active_cache_retry()
+                # A withdrawn opener has no replacement payload. Stop instead
+                # of rebuilding and resending its original instruction.
+                if before_request is not None and not before_request():
+                    withdrawn = True
+                    return False
+                if screen_valid and all(valid() for valid in permissions):
                     return True
                 cache_retry_vetoed = True
                 return False
@@ -596,19 +635,24 @@ class _ToolingMixin(_TurnContextMixin):
             cache_retry = {"before_cache_retry": guarded_cache_retry}
         try:
             async for chunk in self.llm.astream(messages, **cache_retry, **overrides):  # noqa: LLM_INPUT_BUDGET  # dialog messages bounded by SESSION_ARCHIVE_TRIGGER_TOKENS + RECENT_PER_MESSAGE_MAX_TOKENS truncation; output budget set per-call via overrides.
+                if card is not None:
+                    card.consume()
+                    card = None
                 received_any = True
                 # No cancellation check here: the caller publishes what this
                 # request delivered on its first chunk, then checks.
                 yield chunk
             return
         except Exception as exc:
+            if withdrawn:
+                return
             if cache_retry_vetoed and not received_any:
                 # Released captures are receipts now; pass ``make_cache_retry_guard``
                 # so the rebuilt request still guards any remaining live screen
                 # captures (and gets None when none remain).
                 logger.info(
-                    "OmniOfflineClient: screen evidence was released while a "
-                    "request was pending; resending it without the screen captures"
+                    "OmniOfflineClient: request context revoked during cache fallback; "
+                    "rebuilding with current permissions"
                 )
                 retry_overrides = overrides
                 if rounds_spent is not None and rounds_spent():
@@ -618,13 +662,19 @@ class _ToolingMixin(_TurnContextMixin):
                     retry_overrides = {
                         k: v for k, v in overrides.items() if k not in ("tools", "tool_choice")
                     }
+                if card_valid is not None:
+                    # This rebuild replaces the client's one cache-free retry.
+                    # Do not probe the rejected markers again or change later turns.
+                    retry_overrides = dict(retry_overrides, explicit_cache=False, cache_conversation=False)
                 async for chunk in self._astream_declining_tools(
                     build_messages,
                     retry_overrides,
                     response_generation,
+                    before_request=before_request,
                     before_retry=before_retry,
                     make_cache_retry_guard=make_cache_retry_guard,
                     rounds_spent=rounds_spent,
+                    card=card,
                 ):
                     yield chunk
                 return
@@ -633,12 +683,18 @@ class _ToolingMixin(_TurnContextMixin):
                 refusal = self._classify_openai_tools_refusal(exc)
             if refusal is None:
                 raise
+            retry_card = None
+            if card is not None and card.can_retry_refusal(exc):
+                retry_card, card = card, None
             logger.warning(
                 "OpenAI-compat model %s declined tools (%s); retrying this "
                 "request without tools%s",
                 getattr(self, "model", None), exc,
                 " and disabling them for the session" if refusal == "model" else "",
             )
+        finally:
+            if card is not None:
+                card.consume()
         if refusal == "model":
             self._openai_tools_unsupported = True
         elif self._messages_carry_images(messages):
@@ -659,8 +715,10 @@ class _ToolingMixin(_TurnContextMixin):
             build_messages,
             overrides,
             response_generation,
+            before_request=before_request,
             before_cache_retry=before_cache_retry,
             make_cache_retry_guard=make_cache_retry_guard,
+            card=retry_card,
         ):
             # Same rule as the first attempt: the caller publishes what this
             # request delivered on its first chunk, then checks.
@@ -703,6 +761,7 @@ class _ToolingMixin(_TurnContextMixin):
         tool_bus_frames=None,
         generation_is_active=lambda: True,
         tool_rounds=None,
+        call_gate=None,
     ) -> int:
         """Run each tool call through ``on_tool_call`` and mutate
         ``messages`` in place: append one assistant turn announcing all
@@ -775,6 +834,8 @@ class _ToolingMixin(_TurnContextMixin):
                 arguments=parse_arguments_json(c.arguments),
                 call_id=c.id or f"call_{i}",
                 raw_arguments=c.arguments or "",
+                may_run=call_gate[0] if call_gate is not None else None,
+                never_ran=call_gate[2] if call_gate is not None else None,
             )
             for i, c in enumerate(calls)
         ]
@@ -1494,10 +1555,10 @@ class _ToolingMixin(_TurnContextMixin):
 
     @staticmethod
     def _has_tool_image_slots(slots) -> bool:
-        """Only delivered screen images relax the pipe guard.
+        """Whether a delivered screen image is among ``slots``.
 
-        Text receipts and other tools' images keep the pipe guard of main:
-        only screen reads routinely quote titles and code with literal pipes.
+        Text receipts and other tools' images do not count: only screen reads
+        earn the extra tool rounds (see ``_tool_rounds_spent``).
         """
         return any(
             slot[2].get("role") == "user" and _is_screen_image_message(slot[2])
@@ -1568,7 +1629,7 @@ class _ToolingMixin(_TurnContextMixin):
         False when THIS stream still owns the active pulse. Required for callers
         without an external unconditional clear — ``prompt_ephemeral``'s proactive /
         greeting / avatar turns clear the bubble only when a visible token reaches
-        ``send_lanlan_response``; a turn that reasons but commits no text (safety /
+        ``send_character_response``; a turn that reasons but commits no text (safety /
         empty / tool-only) would otherwise leave the bubble stuck on (Codex P2).
         ``stream_text``'s Focus path is cleared by core's own unconditional finally
         instead (it must also clear the Focus pre-pulse, which fires with no
@@ -1613,6 +1674,9 @@ class _ToolingMixin(_TurnContextMixin):
         call. The caller already checked its request before this call; the
         fallback is a fresh request that may be the first to reach a provider.
         """
+        # Each route checks this ephemeral guard before dispatch. Never
+        # forward it as a model parameter.
+        before_request = overrides.pop("_before_request", None)
         before_fallback_request = overrides.pop("_before_fallback_request", None)
         tool_leak_filter = overrides.pop("_tool_leak_filter", None)
         tool_leak_provider = overrides.pop("_tool_leak_provider", None)
@@ -1631,6 +1695,8 @@ class _ToolingMixin(_TurnContextMixin):
         # all came back nameless (no recorded round) included.
         genai_rounds_used = {}
         if self._use_genai_sdk and not self._genai_tools_unsupported:
+            if before_request is not None and not before_request():
+                return
             # Track whether Gemini yielded text upstream this turn. After text appears,
             # falling back to OpenAI compatibility would show users concatenated partial Gemini
             # output + regenerated OpenAI output in one turn.
@@ -1701,6 +1767,7 @@ class _ToolingMixin(_TurnContextMixin):
                 before_fallback_request()
         async for chunk in self._astream_openai_with_tools(
             messages,
+            _before_request=before_request,
             _tool_leak_filter=tool_leak_filter,
             _tool_leak_provider=tool_leak_provider,
             _tool_image_slots=tool_image_slots,
@@ -1800,6 +1867,31 @@ class _ToolingMixin(_TurnContextMixin):
         if chunk is not None:
             yield chunk
 
+    def _gate_tool_calls(self, calls: list, call_gate: tuple) -> set:
+        """The names among ``calls`` that ``prompt_ephemeral``'s ``may_call``
+        allows; the others are recorded as dropped. Both tool loops ask before
+        anything is executed, saved or reported to the round hooks, and end
+        the turn when nothing is left to run.
+
+        ``calls`` are ``(name, extra_content)``. Gemini signs only the first of
+        parallel calls and refuses a saved round whose first call is unsigned;
+        a signature cannot move to another call. So when the signed one goes
+        and an unsigned one would lead the round, all of them go."""
+        may_call, dropped, _never_ran = call_gate
+        names = [name for name, _extra in calls]
+        kept = [(name, extra) for name, extra in calls if may_call(name)]
+        if kept and not kept[0][1] and any(extra for _name, extra in calls):
+            kept = []
+        allowed = {name for name, _extra in kept}
+        turned_away = [name for name in names if name not in allowed]
+        if turned_away or not names:
+            dropped.extend(turned_away or ["unnamed"])
+            logger.info(
+                "OmniOfflineClient: dropped tool call(s) outside this turn's scope: %s",
+                turned_away or ["unnamed"],
+            )
+        return allowed
+
     def _filter_tool_leak_content(
         self,
         content: str,
@@ -1812,7 +1904,7 @@ class _ToolingMixin(_TurnContextMixin):
             log_tool_leak_filtered(event, provider=provider)
         return visible
 
-    async def _astream_openai_with_tools(self, messages, **overrides):
+    async def _astream_openai_with_tools(self, messages, *, _before_request=None, **overrides):
         """OpenAI Chat Completions tool loop. Streams text chunks; on
         ``finish_reason == "tool_calls"`` runs the tools, appends the
         results to ``messages``, and re-invokes — up to
@@ -1824,14 +1916,16 @@ class _ToolingMixin(_TurnContextMixin):
         tool_image_slots = overrides.pop("_tool_image_slots", None)
         tool_bus_frames = overrides.pop("_tool_bus_frames", None)
         tool_frames_turn_id = overrides.pop("_tool_frames_turn_id", None)
-        tool_rounds, instruction, request_view = self._turn_request_view(overrides)
+        call_gate = overrides.pop("_call_gate", None)
+        tool_rounds, instruction, request_view, card = self._turn_request_view(overrides)
+        proposal = instruction.proposal if isinstance(instruction, TurnContext) else None
         response_generation = overrides.pop("_response_generation", None)
 
         generation_is_active = _generation_check(self, response_generation)
 
         if not generation_is_active():
             return
-        tools_payload = self._openai_tools_payload()
+        tools_payload = self._openai_tools_payload() if overrides.pop("_allow_tools", True) else None
         if tools_payload and getattr(self, "_openai_tools_unsupported_with_images", False):
             # Revoked screen evidence is released first, so the check below
             # sees the request the first round will send.
@@ -1844,7 +1938,7 @@ class _ToolingMixin(_TurnContextMixin):
             # Judge the request actually sent: it carries a proactive turn's
             # instruction images, and earlier turns' screen evidence is
             # already projected to receipts there.
-            and self._messages_carry_images(request_view(messages))
+            and self._messages_carry_images(request_view(messages, images_only=True))
         ):
             tools_payload = None
         if tools_payload:
@@ -1892,9 +1986,11 @@ class _ToolingMixin(_TurnContextMixin):
                 # Rebuilt for the retry-after-tools-refusal too, after a fresh
                 # consent check: a screen capture released while the refused
                 # request was pending must not ride the retry.
-                lambda: request_view(messages),
+                lambda with_tools: request_view(messages, with_tools=with_tools),
                 overrides,
                 response_generation=response_generation,
+                before_request=_before_request,
+                card=card,
                 before_retry=lambda: self._revalidate_screen_capture_slots(
                     tool_image_slots, tool_bus_frames
                 ),
@@ -1920,6 +2016,13 @@ class _ToolingMixin(_TurnContextMixin):
                     # chunk so they publish their own pending bus copies.
                     yield _answered_chunk()
                     return
+                if proposal is not None:
+                    if chunk.tool_call_deltas:
+                        proposal.invalidate()
+                    if getattr(chunk, "reasoning_content", None):
+                        proposal.thought(chunk.reasoning_content)
+                    if chunk.content:
+                        chunk.content = proposal.feed(chunk.content)
                 if getattr(chunk, "content", None):
                     if tool_leak_filter is not None:
                         chunk.content = self._filter_tool_leak_content(
@@ -1973,6 +2076,9 @@ class _ToolingMixin(_TurnContextMixin):
                 yield chunk
             if not generation_is_active():
                 return
+            if proposal is not None and (tail := proposal.end(finish_reason)):
+                streamed_text_buffer += tail
+                yield LLMStreamChunk(content=tail)
             # Record this attempt's final finish_reason for upstream empty-completion
             # fallback warnings: safety / length / content_filter / stop can all
             # accompany empty content, crucial evidence for Gemini-via-OpenAI-compat silent
@@ -1997,6 +2103,14 @@ class _ToolingMixin(_TurnContextMixin):
                     getattr(self, "model", None),
                     getattr(self, "_last_prompt_tokens", None),
                 )
+            if call_gate is not None and deltas_per_chunk:
+                from utils.llm_client import ChatOpenAI as _ChatOpenAI
+                allowed_names = self._gate_tool_calls(
+                    [(call.name, call.extra_content) for call in _ChatOpenAI.collect_tool_calls(deltas_per_chunk)],
+                    call_gate,
+                )
+                if not allowed_names:
+                    return
             if (
                 finish_reason == "tool_calls"
                 and deltas_per_chunk
@@ -2023,6 +2137,8 @@ class _ToolingMixin(_TurnContextMixin):
                 from utils.llm_client import ChatOpenAI as _ChatOpenAI
                 from utils.llm_client import LLMStreamChunk as _LLMStreamChunk
                 calls = _ChatOpenAI.collect_tool_calls(deltas_per_chunk)
+                if call_gate is not None:
+                    calls = [call for call in calls if call.name in allowed_names]
                 executed_this_round = await self._execute_and_append_openai_tool_calls(
                     messages, calls,
                     # Strip any leaked <think> CoT before it lands in history:
@@ -2037,6 +2153,7 @@ class _ToolingMixin(_TurnContextMixin):
                     tool_bus_frames=tool_bus_frames,
                     generation_is_active=generation_is_active,
                     tool_rounds=tool_rounds,
+                    call_gate=call_gate,
                 )
                 if not generation_is_active():
                     # Calls that ran before the cancellation stay in history
@@ -2136,9 +2253,11 @@ class _ToolingMixin(_TurnContextMixin):
             return
         # No tools here, so only the cache-retry guard of this helper applies.
         async for chunk in self._astream_declining_tools(
-            lambda: request_view(messages),
+            lambda with_tools: request_view(messages, with_tools=with_tools),
             final_overrides,
             response_generation=response_generation,
+            before_request=_before_request,
+            card=card,
             make_cache_retry_guard=lambda: self._screen_cache_retry_guard(
                 tool_image_slots, tool_bus_frames
             ),
@@ -2181,12 +2300,16 @@ class _ToolingMixin(_TurnContextMixin):
                 and not chunk.usage_metadata
             ):
                 continue
+            if proposal is not None and chunk.content:
+                chunk.content = proposal.feed(chunk.content)
             if getattr(chunk, "content", None) and tool_leak_filter is not None:
                 chunk.content = self._filter_tool_leak_content(
                     chunk.content, tool_leak_filter, provider=tool_leak_provider
                 )
                 setattr(chunk, "_tool_leak_filtered", True)
             yield chunk
+        if proposal is not None and (tail := proposal.end(final_finish_reason)):
+            yield LLMStreamChunk(content=tail)
         # Keep prompt_tokens local and always write back after stream completion, matching genai: absent
         # usage on this forced finalization writes None, never stale previous-iteration
         # values that confuse upstream empty-completion diagnostics.

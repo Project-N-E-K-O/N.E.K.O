@@ -541,9 +541,10 @@ def test_every_simplified_keyword_has_a_traditional_sibling(table_name):
 
 
 def test_anger_cap_keyword_tables_live_in_config_prompts():
-    """Backend matcher tables belong under config/prompts, not in a router."""
+    """Backend matcher tables belong under config/prompts, not in a router or service."""
     from config.prompts import prompts_soccer
     from main_routers.game_router import balance
+    from services.game import balance as svc_balance
 
     for name in (
         "SOCCER_ANGER_CONTEXT_KEYWORDS",
@@ -552,6 +553,7 @@ def test_anger_cap_keyword_tables_live_in_config_prompts():
     ):
         table = getattr(prompts_soccer, name)
         assert isinstance(table, tuple) and table
+        assert getattr(svc_balance, name) is table, f"services.game.balance.{name} 不是同一个对象，可能被重新内联了"
         assert getattr(balance, name) is table, f"{name} 不是同一个对象，可能被重新内联了"
 
 

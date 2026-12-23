@@ -7389,7 +7389,7 @@ async def test_channel_adapter_round27_owner_notice_filters_and_unbind_outbox(tm
             peer_sender_id="10001",
             text="Normal authorized DM reply",
             semantic_key="norm_dm_after_unbind_1",
-            expected_lanlan_name="Xiao8",
+            expected_character_name="Xiao8",
         )
         assert norm_dm_enq["queued"] is True
         # Owner unbinds while DM policy stays authorized: expire_outbox_for_owner_unbind expires ONLY notice!

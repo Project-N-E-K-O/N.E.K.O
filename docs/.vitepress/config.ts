@@ -130,6 +130,7 @@ function guideSidebar(lang: 'en' | 'zh-CN' | 'ja') {
   const t = {
     en: {
       group: 'Getting Started',
+      philosophy: 'Design Philosophy',
       intro: 'Introduction', prereq: 'Prerequisites', dev: 'Development Setup',
       quick: 'Quick Start', struct: 'Project Structure', linux: 'Linux Desktop Runtime',
       buyerGroup: 'Evaluate N.E.K.O.',
@@ -138,6 +139,7 @@ function guideSidebar(lang: 'en' | 'zh-CN' | 'ja') {
     },
     'zh-CN': {
       group: '快速上手',
+      philosophy: '设计理念 · 写给开发者',
       intro: '简介', prereq: '前置条件', dev: '开发环境搭建',
       quick: '快速开始', struct: '项目结构', linux: 'Linux 桌面运行时',
       buyerGroup: '使用前评估',
@@ -146,6 +148,7 @@ function guideSidebar(lang: 'en' | 'zh-CN' | 'ja') {
     },
     ja: {
       group: 'はじめに',
+      philosophy: '設計思想',
       intro: 'はじめに', prereq: '前提条件', dev: '開発環境の構築',
       quick: 'クイックスタート', struct: 'プロジェクト構造', linux: 'Linux デスクトップランタイム',
       buyerGroup: '利用前ガイド',
@@ -160,6 +163,7 @@ function guideSidebar(lang: 'en' | 'zh-CN' | 'ja') {
       text: t.group,
       items: [
         { text: t.intro, link: `${p}/guide/` },
+        { text: t.philosophy, link: `${p}/guide/design-philosophy` },
         { text: t.prereq, link: `${p}/guide/prerequisites` },
         { text: t.dev, link: `${p}/guide/dev-setup` },
         { text: t.quick, link: `${p}/guide/quick-start` },
@@ -339,63 +343,81 @@ function pluginsSidebar(lang: 'en' | 'zh-CN' | 'ja') {
   const t = {
     en: {
       group: 'Plugin Development', overview: 'Overview',
-      agentStart: 'Build with Coding Agents',
-      journey: 'Getting Started', anatomy: 'Getting Started with Plugin Development', quick: 'Quick Start', cli: 'Publish a Plugin',
-      toml: 'Plugin Config (plugin.toml)',
-      entries: 'Entries & Parameters', router: 'Router (Code Splitting)',
-      sdk: 'Plugin Capabilities & SDK Reference', push: 'Message Delivery', migration: 'v0.9 Migration', dec: 'Decorators & Lifecycle', ex: 'Examples', adv: 'Adapters & Concurrency',
-      hosted: 'Hosted UI', themePackages: 'Theme packages', tool: 'LLM Tool Calling', best: 'Best Practices',
+      start: 'Start here', build: 'Build features', show: 'Show something', ship: 'Check and publish', reference: 'Reference',
+      agents: 'Build with an AI agent', quick: 'Quick start from source', runtime: 'How a plugin runs', rules: 'Rules and checklist',
+      entries: 'Entries and parameters', tools: 'Tools the character can call', push: 'Send messages', dialogue: 'Writing for the character',
+      tail: 'Images after a reply', storage: 'Settings, data and files', models: 'Call an AI model', permissions: 'Permissions', packages: 'Python packages',
+      hosted: 'Panels', cards: 'Chat cards', pages: 'Own web pages and services',
+      cli: 'Commands, checks and debugging', publish: 'Publish and update',
+      toml: 'plugin.toml', sdk: 'SDK', decorators: 'Lifecycle, timers and events', router: 'Split into files (PluginRouter)',
+      examples: 'Examples', adapters: 'Adapters', migration: 'Migrating older plugins', themes: 'Theme packages',
     },
     'zh-CN': {
       group: '插件开发', overview: '概览',
-      agentStart: '用 AI 零基础做插件',
-      journey: '旅程的起点', anatomy: '插件开发入门文档', quick: '快速开始', cli: '发布插件',
-      toml: '插件配置 (plugin.toml)',
-      entries: '入口与参数', router: 'Router（代码拆分）',
-      sdk: '插件能力与 SDK 参考', push: '消息推送与结果投递', migration: 'v0.9 迁移', dec: '装饰器与生命周期', ex: '示例', adv: 'Adapter 与并发编程',
-      hosted: 'Hosted UI', themePackages: '主题包（英文）', tool: 'LLM Tool Calling', best: '最佳实践',
+      start: '从这里开始', build: '做功能', show: '做界面', ship: '检查与发布', reference: '参考',
+      agents: '用 AI 零基础做插件', quick: '从源码快速开始', runtime: '插件怎么运行', rules: '规则和检查清单',
+      entries: '入口与参数', tools: '角色能调用的工具', push: '发消息', dialogue: '写给角色看的文字',
+      tail: '回复之后配图', storage: '设置、数据与文件', models: '调用 AI 模型', permissions: '权限', packages: 'Python 依赖',
+      hosted: '面板', cards: '聊天卡片', pages: '自己的网页和服务',
+      cli: '命令、检查与调试', publish: '发布和更新',
+      toml: 'plugin.toml', sdk: 'SDK', decorators: '生命周期、定时器与事件', router: '拆成多个文件（PluginRouter）',
+      examples: '示例', adapters: '适配器', migration: '迁移旧插件', themes: '主题包',
     },
     ja: {
       group: 'プラグイン開発', overview: '概要',
-      agentStart: 'AI エージェントで作る',
-      journey: 'はじめの一歩', anatomy: 'プラグイン開発入門ガイド', quick: 'クイックスタート', cli: 'プラグインを公開',
-      toml: 'プラグイン設定 (plugin.toml)',
-      entries: 'エントリーとパラメータ', router: 'Router（コード分割）',
-      sdk: 'プラグイン機能と SDK リファレンス', push: 'メッセージ配信', migration: 'v0.9 移行', dec: 'デコレーターとライフサイクル', ex: 'サンプル', adv: 'Adapter と並行処理',
-      hosted: 'Hosted UI', themePackages: 'テーマパック', tool: 'LLM ツール呼び出し', best: 'ベストプラクティス',
+      start: 'はじめに', build: '機能を作る', show: '画面を作る', ship: 'チェックと公開', reference: 'リファレンス',
+      agents: 'AI エージェントで作る', quick: 'ソースから始める', runtime: 'プラグインの動き方', rules: 'ルールとチェックリスト',
+      entries: 'エントリーとパラメーター', tools: 'キャラクターが呼べるツール', push: 'メッセージを送る', dialogue: 'キャラクターのための文章',
+      tail: '返信のあとに画像を出す', storage: '設定・データ・ファイル', models: 'AI モデルを呼ぶ', permissions: '権限', packages: 'Python パッケージ',
+      hosted: 'パネル', cards: 'チャットカード', pages: '自前のページとサービス',
+      cli: 'コマンド・チェック・デバッグ', publish: '公開と更新',
+      toml: 'plugin.toml', sdk: 'SDK', decorators: 'ライフサイクル・タイマー・イベント', router: 'ファイルを分ける（PluginRouter）',
+      examples: 'サンプル', adapters: 'アダプター', migration: '古いプラグインを移行する', themes: 'テーマパック',
     },
   }[lang]
-  const p = lang === 'en' ? '' : `/${lang}`
+  const base = `${lang === 'en' ? '' : `/${lang}`}/plugins`
+  const page = (text: string, name: string) => ({ text, link: `${base}/${name}` })
   return [
+    { text: t.group, items: [page(t.overview, '')] },
     {
-      text: t.group,
+      text: t.start,
       items: [
-        { text: t.overview, link: `${p}/plugins/` },
-        { text: t.agentStart, link: `${p}/plugins/coding-agents` },
-        {
-          text: t.journey,
-          collapsed: false,
-          items: [
-            { text: t.anatomy, link: `${p}/plugins/plugin-development` },
-            { text: t.quick, link: `${p}/plugins/quick-start` },
-            { text: t.cli, link: `${p}/plugins/cli` },
-            { text: t.toml, link: `${p}/plugins/plugin-toml` },
-            { text: t.entries, link: `${p}/plugins/entries` },
-            { text: t.router, link: `${p}/plugins/router` },
-          ],
-        },
-        { text: t.migration, link: `${p}/plugins/migration-v0.9` },
-        { text: t.sdk, link: `${p}/plugins/sdk-reference` },
-        { text: t.push, link: `${p}/plugins/push-message` },
-        { text: t.dec, link: `${p}/plugins/decorators` },
-        { text: t.tool, link: `${p}/plugins/tool-calling` },
-        ...(lang === 'ja' ? [] : [{ text: t.hosted, link: `${p}/plugins/hosted-ui` }]),
-        { text: t.themePackages, link: lang === 'ja' ? '/ja/plugins/theme-packages' : '/plugins/theme-packages' },
-        ...(lang === 'ja' ? [] : [{ text: lang === 'zh-CN' ? 'HTML 聊天卡片' : 'HTML Chat Cards', link: `${p}/plugins/chat-cards` }]),
-        ...(lang === 'en' ? [{ text: 'Workbench Python dependencies', link: '/plugins/project-python-packages' }] : []),
-        { text: t.ex, link: `${p}/plugins/examples` },
-        { text: t.adv, link: `${p}/plugins/advanced` },
-        { text: t.best, link: `${p}/plugins/best-practices` },
+        page(t.agents, 'coding-agents'),
+        page(t.quick, 'quick-start'),
+        page(t.runtime, 'runtime-model'),
+        page(t.rules, 'best-practices'),
+      ],
+    },
+    {
+      text: t.build,
+      items: [
+        page(t.entries, 'entries'),
+        page(t.tools, 'tool-calling'),
+        page(t.push, 'push-message'),
+        page(t.dialogue, 'character-dialogue'),
+        page(t.tail, 'reply-tail'),
+        page(t.storage, 'storage'),
+        page(t.models, 'models'),
+        page(t.permissions, 'permissions'),
+        page(t.packages, 'project-python-packages'),
+      ],
+    },
+    {
+      text: t.show,
+      items: [page(t.hosted, 'hosted-ui'), page(t.cards, 'chat-cards'), page(t.pages, 'static-ui')],
+    },
+    { text: t.ship, items: [page(t.cli, 'cli-reference'), page(t.publish, 'cli')] },
+    {
+      text: t.reference,
+      items: [
+        page(t.toml, 'plugin-toml'),
+        page(t.sdk, 'sdk-reference'),
+        page(t.decorators, 'decorators'),
+        page(t.router, 'router'),
+        page(t.examples, 'examples'),
+        page(t.adapters, 'advanced'),
+        page(t.migration, 'migration-v0.9'),
+        page(t.themes, 'theme-packages'),
       ],
     },
   ]
@@ -612,17 +634,17 @@ function buildSidebar(lang: 'en' | 'zh-CN' | 'ja') {
 function buildNav(lang: 'en' | 'zh-CN' | 'ja') {
   const t = {
     en: {
-      guide: 'Guide', arch: 'Architecture', api: 'API', plugins: 'Plugins',
+      about: 'About N.E.K.O.', guide: 'Guide', arch: 'Architecture', api: 'API', plugins: 'Plugins',
       config: 'Config', more: 'More', modules: 'Core Modules', frontend: 'Frontend',
       deploy: 'Deployment', contrib: 'Contributing', records: 'Project Records',
     },
     'zh-CN': {
-      guide: '指南', arch: '架构', api: 'API', plugins: '插件',
+      about: '关于 N.E.K.O.', guide: '指南', arch: '架构', api: 'API', plugins: '插件',
       config: '配置', more: '更多', modules: '核心模块', frontend: '前端',
       deploy: '部署', contrib: '贡献', records: '项目记录',
     },
     ja: {
-      guide: 'ガイド', arch: 'アーキテクチャ', api: 'API', plugins: 'プラグイン',
+      about: 'N.E.K.O. について', guide: 'ガイド', arch: 'アーキテクチャ', api: 'API', plugins: 'プラグイン',
       config: '設定', more: 'その他', modules: 'コアモジュール', frontend: 'フロントエンド',
       deploy: 'デプロイ', contrib: 'コントリビュート', records: 'プロジェクト記録',
     },
@@ -637,6 +659,7 @@ function buildNav(lang: 'en' | 'zh-CN' | 'ja') {
     {
       text: t.more,
       items: [
+        { text: t.about, link: `${p}/about` },
         { text: t.modules, link: `${p}/modules/` },
         { text: t.frontend, link: `${p}/frontend/` },
         { text: t.deploy, link: `${p}/deployment/` },
@@ -654,10 +677,10 @@ function buildNav(lang: 'en' | 'zh-CN' | 'ja') {
 export default defineConfig({
   rewrites: SOURCE_REWRITES,
   title: 'Project N.E.K.O.',
-  description: 'Code-backed developer documentation for Project N.E.K.O.',
+  description: 'Build an AI companion around Live models with N.E.K.O., an open-source framework for real-time voice, memory, avatars and tools.',
 
   head: [
-    ['link', { rel: 'icon', href: '/favicon.ico' }],
+    ['link', { rel: 'icon', href: '/favicon.ico?v=2' }],
   ],
 
   // Custom domain: project-neko.online → base must be '/'
@@ -666,6 +689,29 @@ export default defineConfig({
 
   lastUpdated: true,
   cleanUrls: true,
+  markdown: {
+    anchor: {
+      slugifyWithState(title, state) {
+        // GitHub drops full-width commas in this article's section links.
+        // Match its table of contents without changing existing URLs elsewhere.
+        if (state.env.relativePath === 'zh-CN/guide/design-philosophy.md') {
+          return this.slugify!(title.replaceAll('，', ''))
+        }
+        // VitePress decomposes Hangul. Keep Korean heading IDs in the same
+        // form as the Markdown links so they work on GitHub and on the site.
+        const slug = this.slugify!(title)
+        return state.env.localeIndex === 'ko' ? slug.normalize('NFC') : slug
+      },
+    },
+    config(md) {
+      // Vue evaluates {{ }} in the page, also inside inline code, where it is text to show.
+      const renderInlineCode = md.renderer.rules.code_inline!
+      md.renderer.rules.code_inline = (tokens, index, ...rest) => {
+        tokens[index].attrSet('v-pre', '')
+        return renderInlineCode(tokens, index, ...rest)
+      }
+    },
+  },
   sitemap: {
     hostname: SITE_ORIGIN,
     transformItems: filterSitemapItems,
@@ -750,6 +796,36 @@ export default defineConfig({
         },
       },
     },
+    // These editions have individual translations but no localized home yet.
+    // Keep the site logo and the stock switcher's fallback on the English home.
+    ko: {
+      label: '한국어',
+      lang: 'ko',
+      link: '/',
+      themeConfig: {
+        outline: { label: '이 페이지의 목차' },
+        langMenuLabel: '언어 변경',
+        lastUpdated: { text: '마지막 업데이트' },
+        editLink: {
+          pattern: 'https://github.com/Project-N-E-K-O/N.E.K.O/edit/main/docs/:path',
+          text: 'GitHub에서 이 페이지 편집하기',
+        },
+      },
+    },
+    ru: {
+      label: 'Русский',
+      lang: 'ru',
+      link: '/',
+      themeConfig: {
+        outline: { label: 'На этой странице' },
+        langMenuLabel: 'Изменить язык',
+        lastUpdated: { text: 'Последнее обновление' },
+        editLink: {
+          pattern: 'https://github.com/Project-N-E-K-O/N.E.K.O/edit/main/docs/:path',
+          text: 'Редактировать страницу на GitHub',
+        },
+      },
+    },
   },
 
   /* ---- Default (English) theme ---- */
@@ -759,7 +835,7 @@ export default defineConfig({
     // manifest to preserve corresponding-page switches where a mirror exists.
     i18nRouting: false,
     availablePageRoutes,
-    logo: '/logo.jpg',
+    logo: '/favicon.ico?v=2',
     siteTitle: 'N.E.K.O. Docs',
 
     nav: buildNav('en'),

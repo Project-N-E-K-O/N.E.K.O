@@ -16,7 +16,7 @@ import asyncio
 import logging
 from urllib.parse import urlparse
 
-import httpx
+import httpx2 as httpx
 from utils.social_base import (
     DEFAULT_SOCIAL_BASE_URL,
     configured_social_base_url,

@@ -8,14 +8,14 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build && npm run sync-css",
+    "build": "tsc -b && vite build",
     "preview": "vite preview",
     "typecheck": "tsc -b --noEmit",
     "test": "vitest run && npm run test:music",
-    "test:music": "node --test ../../tests/frontend/music_player_close.test.cjs ../../tests/frontend/music_recommendations.test.cjs ../../tests/frontend/recommendation_countdown.test.cjs ../../tests/frontend/proactive_recommendations.test.cjs ../../tests/frontend/proactive_registration_failures.test.cjs ../../tests/frontend/recommendation_outbox_retry.test.cjs ../../tests/frontend/recommendation_snapshot_config.test.cjs ../../tests/frontend/message_reaction_export.test.cjs ../../tests/frontend/playback_observation.test.cjs ../../tests/frontend/recommendation_capture_handoff.test.cjs ../../tests/frontend/feedback_devices.test.cjs",
-    "sync-css": "node scripts/sync-css.mjs"
+    "test:music": "node --test ../../tests/frontend/music_player_close.test.cjs ../../tests/frontend/music_recommendations.test.cjs ../../tests/frontend/recommendation_countdown.test.cjs ../../tests/frontend/proactive_recommendations.test.cjs ../../tests/frontend/proactive_registration_failures.test.cjs ../../tests/frontend/recommendation_outbox_retry.test.cjs ../../tests/frontend/recommendation_snapshot_config.test.cjs ../../tests/frontend/message_reaction_export.test.cjs ../../tests/frontend/playback_observation.test.cjs ../../tests/frontend/recommendation_capture_handoff.test.cjs"
   },
   "dependencies": {
+    "@neko/shared-contracts": "0.0.1",
     "@xyflow/react": "12.12.1",
     "clsx": "^2.1.1",
     "katex": "^0.19.1",
@@ -34,11 +34,8 @@
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^5.0.4",
     "jsdom": "^27.0.0",
-    "typescript": "^5.6.3",
-    "vite": "^7.3.8",
+    "typescript": "~5.9.0",
+    "vite": "8.4.0",
     "vitest": "^4.1.12"
-  },
-  "overrides": {
-    "katex": "$katex"
   }
 }

@@ -180,7 +180,7 @@ async def test_switch_while_waiting_for_save_lock_cannot_race_guard(application,
 @pytest.mark.asyncio
 @pytest.mark.parametrize('kind', ['live2d', 'vrm', 'pmx', 'pmd'])
 async def test_native_apply_http_reuses_real_save_and_duplicate_is_read_only(application, owner, no_network, tmp_path, monkeypatch, kind):
-    import httpx
+    import httpx2 as httpx
     from fastapi import FastAPI
     from main_routers import model_market_router as api
     from main_routers.system_router import _shared
@@ -222,7 +222,7 @@ async def test_native_apply_http_reuses_real_save_and_duplicate_is_read_only(app
 @pytest.mark.parametrize('kind', ['live2d', 'vrm', 'pmx', 'pmd'])
 async def test_one_pairing_saves_a_b_a_and_active_reselection_is_read_only(application, owner, no_network, tmp_path, monkeypatch, kind):
     """Use real installs, HTTP guards, persistence and runtime refresh for every choice."""
-    import httpx
+    import httpx2 as httpx
     from fastapi import FastAPI
     from main_routers import model_market_router as api
     from main_routers.system_router import _shared

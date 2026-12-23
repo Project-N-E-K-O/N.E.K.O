@@ -8,6 +8,15 @@ const messages: PluginDetailMessages = {
   update: { text: '有新版本 {version}', go: '去更新' },
   side: { label: '看哪一邊', detail: '詳情', unsaved: '有變更還沒儲存' },
   panel: { enlarge: '放大檢視', off: '它沒有在執行，開啟後就能看面板。', turnOn: '開啟' },
+  use: {
+    row: '用這個外掛',
+    busy: '切換中',
+    thenOn: '打開以後它會啟動，以後隨 N.E.K.O 一起啟動。',
+    thenOff: '關掉以後它會停下，以後也不隨 N.E.K.O 啟動。',
+    thenOffIdle: '關掉以後它不再隨 N.E.K.O 啟動。',
+    thenOnOnce: '打開以後它會啟動。',
+    thenOffOnce: '關掉以後它會停下。',
+  },
   menu: {
     label: '更多',
     profileNow: '目前使用「{name}」',

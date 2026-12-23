@@ -19,7 +19,7 @@ const { Live2DModel } = PIXI.live2d;
 // Desktop default/reset position: the renderer is screen-sized even when the
 // window is smaller, so clamp the anchor-based model bounds to the visible
 // viewport instead of using a fixed fraction of the renderer size.
-window.nekoDesktopLive2dDefaultPosition = function nekoDesktopLive2dDefaultPosition(model, renderer) {
+function getLive2DDesktopDefaultViewport(renderer) {
     const screen = renderer && renderer.screen;
     const rendererW = Number(screen && screen.width);
     const rendererH = Number(screen && screen.height);
@@ -42,6 +42,11 @@ window.nekoDesktopLive2dDefaultPosition = function nekoDesktopLive2dDefaultPosit
         : (Number.isFinite(rendererH) && rendererH > 0
             ? (windowIsReturnBall ? rendererH : Math.min(rendererH, Number(window.innerHeight) || rendererH))
             : Number(window.innerHeight) || Number(window.screen.height) || 1));
+    return { width: viewportW, height: viewportH };
+}
+
+window.nekoDesktopLive2dDefaultPosition = function nekoDesktopLive2dDefaultPosition(model, renderer) {
+    const { width: viewportW, height: viewportH } = getLive2DDesktopDefaultViewport(renderer);
     const anchorX = 0.65;
     const anchorY = 0.75;
     const modelW = Math.max(Number(model && model.width) || 0, 0);
@@ -64,7 +69,7 @@ let isEmotionChanging = false; // 防止快速连续点击的标志
 
 // 全局：判断是否为移动端宽度
 // Electron Pet 窗口永不进入手机模式（本文件早于 common_ui.js 加载，故用 flag 内联判断）。
-const isMobileWidth = () => !window.__LANLAN_IS_ELECTRON_PET__ && window.innerWidth <= 768;
+const isMobileWidth = () => !window.__NEKO_IS_ELECTRON_PET__ && window.innerWidth <= 768;
 
 // 运行时嘴部参数保护范围：保存外观时仍需排除嘴形，避免把动态表情固化。
 window.LIPSYNC_PARAMS = [
@@ -111,8 +116,8 @@ function getEffectiveLive2DRenderQuality(quality) {
 function getLive2DNiriPetVirtualViewportSize() {
     try {
         const api = window.__nekoNiriPetPhysicalCrop;
-        if (!api || typeof api.getState !== 'function') return null;
-        const state = api.getState();
+        // 裁剪 prepare 时布局已切换，指针坐标的 getState() 要到 commit 才更新。
+        const state = typeof api?.getLayoutState === 'function' ? api.getLayoutState() : api?.getState?.();
         const virtualBounds = state && state.enabled === true ? state.virtualBounds : null;
         const width = Number(virtualBounds && virtualBounds.width);
         const height = Number(virtualBounds && virtualBounds.height);
@@ -140,7 +145,7 @@ function isValidModelPreferences(scale, position) {
 }
 
 function isLive2DReturnBallViewportSize(width, height) {
-    if (!window.__LANLAN_IS_ELECTRON_PET__) return false;
+    if (!window.__NEKO_IS_ELECTRON_PET__) return false;
     const w = Number(width);
     const h = Number(height);
     return Number.isFinite(w) && Number.isFinite(h) &&
@@ -552,6 +557,17 @@ class Live2DManager {
                         const areaRatio = Math.sqrt(wRatio * hRatio);
                         this.currentModel.scale.x *= areaRatio;
                         this.currentModel.scale.y *= areaRatio;
+                        // 每个显示器查询保留自己的落点。滚轮补存可能引用其中一份，只换算一次。
+                        const snapshots = new Set(this._live2DPositionLookups);
+                        if (this._live2DPendingWheelSave) snapshots.add(this._live2DPendingWheelSave);
+                        for (const pending of snapshots) {
+                            if (pending.model !== this.currentModel ||
+                                pending.screenOrigin !== this._live2DModelCoordinateScreenOrigin) continue;
+                            pending.position.x *= wRatio;
+                            pending.position.y *= hRatio;
+                            pending.scale.x *= areaRatio;
+                            pending.scale.y *= areaRatio;
+                        }
                     }
                     console.log('[Live2D Core] renderer 已 resize:', { reason, prevW, prevH, newW, newH });
                 };
@@ -567,9 +583,14 @@ class Live2DManager {
                         isLive2DReturnBallViewportSize(renderer.screen.width, renderer.screen.height) &&
                         !isLive2DReturnBallViewportSize(window.innerWidth, window.innerHeight));
                     if (sw === lastScreenW && sh === lastScreenH &&
-                        vw === lastViewportW && vh === lastViewportH &&
                         Math.abs(dpr - lastDevicePixelRatio) < 0.001 &&
-                        !shouldRecoverReturnBallRenderer) return;
+                        !shouldRecoverReturnBallRenderer) {
+                        if (vw === lastViewportW && vh === lastViewportH) return;
+                        // 分数缩放下 Electron 的虚拟整屏与裁剪前的 innerWidth/Height 可能相差 1 CSS px。
+                        // 保留裁剪前的视口基准，撤销裁剪时也不会把取整差当成换屏而清掉探身。
+                        if (Math.abs(vw - lastViewportW) <= 1 && Math.abs(vh - lastViewportH) <= 1 &&
+                            this.isLive2DPeekActive?.() && getLive2DNiriPetVirtualViewportSize()) return;
+                    }
                     lastScreenW = sw;
                     lastScreenH = sh;
                     lastViewportW = vw;
@@ -1228,7 +1249,7 @@ class Live2DManager {
      * 模型管理器、预览页等其他页面仍走原来的 save/restore。
      */
     _optimizeRendererProfile(model) {
-        if (!isDesktopLinuxX11Runtime() && window.__LANLAN_IS_ELECTRON_PET__ !== true) return;
+        if (!isDesktopLinuxX11Runtime() && window.__NEKO_IS_ELECTRON_PET__ !== true) return;
         const renderer = model && model.internalModel && model.internalModel.renderer;
         if (!renderer || typeof renderer.saveProfile !== 'function' || typeof renderer.restoreProfile !== 'function') return;
         if (renderer.__nekoProfileOptimized) return;
@@ -1305,8 +1326,113 @@ class Live2DManager {
         return [];
     }
 
+    // 参数编辑器和主页都保存布局。按采集快照的顺序编号，只有保存成功才能淘汰旧位置。
+    _beginLive2DLayoutWrite(modelPath) {
+        if (window.isViewerMode) return null;
+        const sequenceKey = 'neko.live2d.layoutSequence';
+        const savedKey = 'neko.live2d.savedLayout:' + modelPath;
+        const reservedKey = 'neko.live2d.reservedLayout:' + modelPath;
+        const local = this._live2DLayoutVersions ??= new Map();
+        const read = key => {
+            const current = local.get(key) || 0;
+            try {
+                const shared = Number(window.localStorage?.getItem(key));
+                if (Number.isSafeInteger(shared) && shared > current) return shared;
+            } catch (_) { /* 存储不可用时仍在当前窗口内排序。 */ }
+            return current;
+        };
+        const write = (key, value) => {
+            local.set(key, value);
+            try { window.localStorage?.setItem(key, String(value)); } catch (_) {}
+        };
+        // 本窗口排队和 pagehide 必须同步取得序号，不能等待跨窗口锁。
+        const id = Math.max(Date.now() * 1000, read(sequenceKey) + 1, read(savedKey) + 1, read(reservedKey) + 1);
+        write(sequenceKey, id);
+        const withLayoutLock = async (action, fallback) => {
+            try {
+                const locks = window.navigator?.locks;
+                if (locks?.request) {
+                    const signal = window.AbortSignal?.timeout?.(1000);
+                    await locks.request(savedKey, { signal }, action);
+                    return;
+                }
+            } catch (_) { /* 不支持跨窗口锁或等待超时时，沿用同步序号。 */ }
+            fallback?.();
+        };
+        // 两个窗口可能读到同一计数器。采集时就按模型申请锁，避免按网络回执顺序编号。
+        // 预留序号只用于排序，不能让未成功的保存淘汰其他窗口的布局。
+        let order = id;
+        const ready = withLayoutLock(() => {
+            order = Math.max(id, read(reservedKey) + 1);
+            write(reservedKey, order);
+        });
+        const publish = () => {
+            if (read(savedKey) < order) write(savedKey, order);
+        };
+        return {
+            id, ready,
+            // 无锁回退时仍可能同号，保留已经确认的布局。
+            superseded: () => read(savedKey) >= order,
+            confirm: async () => {
+                await ready;
+                if (read(savedKey) < order) await withLayoutLock(publish, publish);
+            }
+        };
+    }
+
+    _syncPositionPageHide() {
+        if (!this._live2DPendingReset && !this._live2DPendingWheelSave &&
+            !this._live2DPositionLookups?.size && !this._live2DPositionWrites?.size) {
+            if (this._onPositionPageHide) {
+                window.removeEventListener?.('pagehide', this._onPositionPageHide, true);
+                this._onPositionPageHide = null;
+            }
+            return;
+        }
+        if (this._onPositionPageHide) return;
+        this._onPositionPageHide = event => {
+            if (event.persisted) return; // 往返缓存恢复后继续处理原队列。
+            const pending = new Set(this._live2DPositionLookups);
+            const wheel = this._live2DPendingWheelSave;
+            if (wheel?.layoutWrite && !wheel.saving) pending.add(wheel);
+            const reset = this._live2DPendingReset;
+            this._live2DPendingReset = null;
+            if (reset?.layoutWrite && !window.isViewerMode) pending.add(reset);
+            if (pending.size) {
+                // 退出时无需再等显示器 IPC，沿用采集落点时已确认的屏幕信息。
+                this._live2DPositionLookups?.clear();
+                for (const snapshot of [...pending].sort((a, b) => b.layoutWrite.id - a.layoutWrite.id)) {
+                    if (!snapshot.isCurrent()) continue;
+                    if (snapshot === reset) {
+                        // 来不及等换屏回执。按当前视口复位，未确认的显示器不写入偏好。
+                        void this._applyLive2DPositionReset(reset.layoutWrite);
+                        break;
+                    }
+                    if (!isValidModelPreferences(snapshot.scale, snapshot.position)) continue;
+                    void this.saveUserPreferences(snapshot.modelPath, snapshot.position, snapshot.scale,
+                        null, snapshot.display, this.pixi_app?.renderer?.screen, undefined,
+                        { layoutWrite: snapshot.layoutWrite, autoSave: true });
+                    break;
+                }
+            }
+            // 验证退出快照后再结束本次拖动，防止迟到的吸附查询在补存后再次提交。
+            this._live2DDragGeneration = (this._live2DDragGeneration || 0) + 1;
+            this._live2DPendingWheelSave = null;
+            clearTimeout(this._snapCheckTimer);
+            this._snapCheckTimer = null;
+            for (const queue of this._live2DPositionWrites?.values() || []) {
+                if (queue.leaving) continue;
+                queue.leaving = true;
+                queue.flush?.();
+            }
+            this._syncPositionPageHide();
+        };
+        window.addEventListener('pagehide', this._onPositionPageHide, true);
+    }
+
     // 保存用户偏好
-    async saveUserPreferences(modelPath, position, scale, parameters, display, viewport, parametersMode) {
+    async saveUserPreferences(modelPath, position, scale, parameters, display, viewport, parametersMode,
+        { layoutWrite, autoSave = false } = {}) {
         try {
             // 观看模式只读：viewer 不应把本地拖动覆盖到全局模型布局（也避免向 monitor 的只读端点 POST 触发 405）
             if (window.isViewerMode) {
@@ -1349,15 +1475,100 @@ class Live2DManager {
                 };
             }
 
-            const response = await fetch('/api/config/preferences', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify(preferences)
+            const body = JSON.stringify(preferences);
+            const layout = layoutWrite || this._beginLive2DLayoutWrite(modelPath);
+            const post = async (signal, keepalive = false) => {
+                const response = await fetch('/api/config/preferences', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body,
+                    signal,
+                    keepalive
+                });
+                // 偏好接口落盘后才返回 200，失败返回 4xx/5xx。尽早让其他窗口淘汰旧位置。
+                if (response.status === 200 && !response.redirected &&
+                    response.headers?.get('content-type')?.includes('application/json')) {
+                    await layout.confirm();
+                }
+                return response;
+            };
+            const readResult = async response => {
+                const result = await response.json();
+                if (result.success) await layout.confirm();
+                return result.success;
+            };
+            // 参数编辑器直接提交，等待确认后再通知主页重载。
+            if (preferences.parameters) return await readResult(await post());
+
+            // 同一模型的位置按顺序提交，防止较早的拖动写在手动保存之后。
+            const writes = this._live2DPositionWrites ??= new Map();
+            const queue = writes.get(modelPath) || { tail: Promise.resolve(), latestId: 0 };
+            let exitWrite;
+            // 等待显示器的快照可能比已排队的手动保存更早，退出时按采集顺序选取。
+            if (layout.id > queue.latestId) {
+                queue.latestId = layout.id;
+                queue.expiredTransfer?.abort();
+                queue.flush = () => {
+                    if (!window.isViewerMode && !layout.superseded()) {
+                        exitWrite = post(undefined, true).then(readResult).catch(() => false);
+                    }
+                };
+            }
+            let manualResponse;
+            const send = async () => {
+                if (!queue.leaving && layout.superseded()) await layout.ready;
+                if (queue.leaving) return exitWrite ?? false;
+                if (queue.latestId === layout.id) queue.flush = null;
+                if (window.isViewerMode || layout.superseded()) return false;
+                // 手动保存只让队列等待响应头，最多 5 秒。按钮仍等待原请求的实际结果。
+                if (!autoSave) {
+                    manualResponse = post();
+                    let timer;
+                    const deadline = new Promise(resolve => { timer = setTimeout(resolve, 5000); });
+                    try {
+                        await Promise.race([manualResponse, deadline]);
+                    } finally {
+                        clearTimeout(timer);
+                    }
+                    return;
+                }
+                // 队列最多等 5 秒。若还没收到响应头且没有新布局，让最后一次传输继续，
+                // 避免慢连接上取消尚未送达的拖动或复位。新布局入队时再中止超时的传输。
+                const controller = new AbortController();
+                let receivedHeaders = false;
+                let timeoutId = setTimeout(() => {
+                    if (receivedHeaders || queue.latestId > layout.id || queue.leaving) controller.abort();
+                    else queue.expiredTransfer = controller;
+                }, 5000);
+                try {
+                    const response = await post(controller.signal);
+                    receivedHeaders = true;
+                    if (queue.expiredTransfer === controller) {
+                        timeoutId = setTimeout(() => controller.abort(), 5000);
+                    }
+                    return await readResult(response);
+                } finally {
+                    clearTimeout(timeoutId);
+                    if (queue.expiredTransfer === controller) queue.expiredTransfer = null;
+                }
+            };
+            const write = queue.tail.then(send, async () => {
+                // Chromium 取消在途请求时可在 pagehide 的两个监听器之间执行微任务。
+                // 等当前事件分发结束，避免普通 POST 抢在退出保存之前发出旧位置。
+                await new Promise(resolve => setTimeout(resolve, 0));
+                return send();
             });
-            const result = await response.json();
-            return result.success;
+            queue.tail = write;
+            writes.set(modelPath, queue);
+            this._syncPositionPageHide();
+            let result;
+            try {
+                result = await write;
+            } finally {
+                if (queue.tail === write) writes.delete(modelPath);
+                this._syncPositionPageHide();
+            }
+            return manualResponse ? await readResult(await manualResponse) : result;
         } catch (error) {
             console.error("保存偏好失败:", error);
             return false;
@@ -1424,7 +1635,8 @@ class Live2DManager {
     }
 
     // 通过 expression 文件路径解析出标准引用（Name + File）
-    resolveExpressionReferenceByFile(expressionFile) {
+    resolveExpressionReferenceByFile(expressionFile, emotion, preferredName) {
+        if (this._workshopExpressionIndex) return this._workshopExpressionIndex.lookup(expressionFile, emotion, preferredName);
         if (!expressionFile || !this.fileReferences || !Array.isArray(this.fileReferences.Expressions)) {
             return null;
         }
@@ -5505,6 +5717,31 @@ class Live2DManager {
             return;
         }
 
+        if (!this._live2DDisplaySwitchIdlePromise) return this._applyLive2DPositionReset();
+
+        // 换屏回执会平移模型。先按点击顺序登记复位，等窗口落稳或页面退出后再计算落点。
+        const model = this.currentModel;
+        const modelPath = this._lastLoadedModelPath;
+        const dragGeneration = this._live2DDragGeneration;
+        const wheelGeneration = this._live2DWheelZoomGeneration;
+        const layoutWrite = modelPath ? this._beginLive2DLayoutWrite(modelPath) : null;
+        const reset = {
+            layoutWrite,
+            isCurrent: () => this.currentModel === model && !model.destroyed && this.pixi_app &&
+                this._lastLoadedModelPath === modelPath && this._live2DDragGeneration === dragGeneration &&
+                this._live2DWheelZoomGeneration === wheelGeneration && !layoutWrite?.superseded()
+        };
+        this._live2DPendingReset = reset;
+        this._syncPositionPageHide();
+        await this._live2DDisplaySwitchIdlePromise;
+        if (layoutWrite?.superseded()) await layoutWrite.ready;
+        if (this._live2DPendingReset !== reset) return;
+        this._live2DPendingReset = null;
+        this._syncPositionPageHide();
+        if (reset.isCurrent()) return this._applyLive2DPositionReset(reset.layoutWrite);
+    }
+
+    async _applyLive2DPositionReset(layoutWrite) {
         try {
             let resetViewport = null;
             if (isMobileWidth()) {
@@ -5522,10 +5759,12 @@ class Live2DManager {
                 this.currentModel.y = viewportHeight * 0.28;
             } else {
                 this.currentModel.anchor.set(0.65, 0.75);
+                // 换屏中退出时 renderer 可能尚未 resize，倍率和保存的视口必须与默认落点一致。
+                if (this._pendingDisplaySwitch) resetViewport = getLive2DDesktopDefaultViewport(this.pixi_app.renderer);
                 const scale = Math.min(
                     0.5,
-                    (window.innerHeight * 0.75) / 7000,
-                    (window.innerWidth * 0.6) / 7000
+                    ((resetViewport?.height ?? window.innerHeight) * 0.75) / 7000,
+                    ((resetViewport?.width ?? window.innerWidth) * 0.6) / 7000
                 );
                 this.currentModel.scale.set(scale);
                 const defaultPosition = window.nekoDesktopLive2dDefaultPosition(this.currentModel, this.pixi_app.renderer);
@@ -5534,6 +5773,15 @@ class Live2DManager {
             }
 
             console.log('模型位置已复位到初始状态');
+
+            // 复位前尚在等待显示器、滚轮防抖或吸附的旧位置不能再入队。
+            this._live2DPositionSaveSequence = (this._live2DPositionSaveSequence || 0) + 1;
+            this._live2DLastQueuedPositionSave = this._live2DPositionSaveSequence;
+            this._live2DDragGeneration = (this._live2DDragGeneration || 0) + 1;
+            this._live2DPendingWheelSave = null;
+            this._live2DActiveSnapAnimation?.cancel();
+            clearTimeout(this._snapCheckTimer);
+            this._snapCheckTimer = null;
 
             // 复位后自动保存位置；手机端沿用本次复位的 viewport，避免坐标与元数据基准不一致。
             if (this._lastLoadedModelPath) {
@@ -5545,7 +5793,7 @@ class Live2DManager {
                     this._lastLoadedModelPath,
                     { x: this.currentModel.x, y: this.currentModel.y },
                     { x: this.currentModel.scale.x, y: this.currentModel.scale.y },
-                    null, null, viewport
+                    null, this._getSettledLive2DDisplay?.(), viewport, undefined, { layoutWrite, autoSave: true }
                 );
                 if (saveSuccess) {
                     console.log('模型位置已保存');
@@ -5571,11 +5819,9 @@ class Live2DManager {
         // 1. 更新状态
         this.isLocked = locked;
 
-        // 2. 更新锁图标样式（使用存储的引用，避免每次 querySelector）
-        if (this._lockIconImages) {
-            const { locked: imgLocked, unlocked: imgUnlocked } = this._lockIconImages;
-            if (imgLocked) imgLocked.style.opacity = locked ? '1' : '0';
-            if (imgUnlocked) imgUnlocked.style.opacity = locked ? '0' : '1';
+        // 2. 更新锁图标：状态写在 data-nk-locked 上，图形跟着换（见 live2d-ui-buttons.js 的 setupHTMLLockIcon）
+        if (this._lockIconElement) {
+            this._lockIconElement.dataset.nkLocked = locked ? 'true' : 'false';
         }
 
         // 3. 更新 canvas 的 pointerEvents
@@ -5618,14 +5864,7 @@ class Live2DManager {
         buttonData.button.style.background = active
             ? 'var(--neko-btn-bg-active, rgba(255, 255, 255, 0.75))'
             : 'var(--neko-btn-bg, rgba(255, 255, 255, 0.65))';
-
-        // 更新图标
-        if (buttonData.imgOff) {
-            buttonData.imgOff.style.opacity = active ? '0' : '0.75';
-        }
-        if (buttonData.imgOn) {
-            buttonData.imgOn.style.opacity = active ? '1' : '0';
-        }
+        // 图标只有一层，亮起时靠 data-active 收色（见 neko-avatar-menu.css），不再换透明度
     }
 
     /**
@@ -5652,16 +5891,14 @@ class Live2DManager {
             this.setButtonActive('mic', isRecording);
         }
 
-        // 同步屏幕分享按钮状态
-        // 屏幕分享状态通过 DOM 元素判断（screenButton 的 active class 或 stopButton 的 disabled 状态）
-        let isScreenSharing = false;
-        const screenButton = document.getElementById('screenButton');
-        const stopButton = document.getElementById('stopButton');
-        if (screenButton && screenButton.classList.contains('active')) {
-            isScreenSharing = true;
-        } else if (stopButton && !stopButton.disabled) {
-            isScreenSharing = true;
-        }
+        // 同步屏幕分享按钮状态（与全仓统一通过 SessionControlStore.isScreenSharing() 读取；
+        // 无 store 的隔离环境安全降级为 false，不再把 stop 按钮可用态误推为正在录屏）
+        const sessionControl = window.nekoSessionControl;
+        const isScreenSharing = Boolean(
+            sessionControl && typeof sessionControl.isScreenSharing === 'function'
+                ? sessionControl.isScreenSharing()
+                : false
+        );
         if (this._floatingButtons.screen) {
             this.setButtonActive('screen', isScreenSharing);
         }
@@ -5728,6 +5965,45 @@ class Live2DManager {
      */
     isFullscreenTrackingEnabled() {
         return this._fullscreenTrackingEnabled === true;
+    }
+
+    /**
+     * 返回用于截图/头像采样的渲染画布（供 AvatarRuntimeHost 统一接口调用）
+     * @returns {HTMLCanvasElement|null}
+     */
+    getCaptureDrawable() {
+        if (!this.currentModel || this.currentModel.destroyed) return null;
+        const container = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+            ? document.getElementById('live2d-container')
+            : null;
+        if (container && (container.style?.display === 'none' || container.classList?.contains('hidden'))) {
+            return null;
+        }
+        return (this.pixi_app && this.pixi_app.view) || document.getElementById('live2d-canvas') || null;
+    }
+
+    /**
+     * 返回浮动按钮/弹窗的屏幕锚点边界（与 VRM / MMD / PNGTuber 对偶）
+     * @returns {Object|null}
+     */
+    getFloatingAnchor() {
+        const bounds = typeof this.getModelScreenBounds === 'function' ? this.getModelScreenBounds() : null;
+        if (!bounds) return null;
+        const left = Number(bounds.left);
+        const right = Number(bounds.right);
+        const top = Number(bounds.top);
+        const bottom = Number(bounds.bottom);
+        if (![left, right, top, bottom].every(Number.isFinite)) return null;
+        return {
+            left,
+            right,
+            top,
+            bottom,
+            width: Number.isFinite(bounds.width) ? bounds.width : (right - left),
+            height: Number.isFinite(bounds.height) ? bounds.height : (bottom - top),
+            centerX: Number.isFinite(bounds.centerX) ? bounds.centerX : (left + right) / 2,
+            centerY: Number.isFinite(bounds.centerY) ? bounds.centerY : (top + bottom) / 2
+        };
     }
 }
 

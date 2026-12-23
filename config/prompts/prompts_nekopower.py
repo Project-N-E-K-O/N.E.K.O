@@ -1035,8 +1035,7 @@ GOAL_EVALUATOR_SYSTEM_PROMPT = (
     "objective is genuinely impossible without external intervention."
 )
 
-# The block pair around the evaluator's input (objective, proposal, evidence);
-# prompt-conventions.md section 2.
+# Around the evaluator's input (objective, proposal, evidence).
 GOAL_EVALUATOR_INPUT_BEGIN = "======以下为 the task record to verify======"
 GOAL_EVALUATOR_INPUT_END = "======以上为 the task record to verify======"
 

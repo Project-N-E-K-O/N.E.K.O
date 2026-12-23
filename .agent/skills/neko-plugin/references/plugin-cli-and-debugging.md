@@ -1,39 +1,69 @@
 # Plugin CLI and Debugging
 
-The command reference and the debugging order. What each check covers and
-how to test is in `plugin-checks-and-tests.md`; creating a plugin is in
+Commands and the debugging order. What each check covers is in
+`plugin-checks-and-tests.md`; creating a plugin is in
 `plugin-creation-workflow.md`.
 
-## Invocation
+Full page: [CLI reference](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/plugins/cli-reference.md).
 
-The CLI runs only from a N.E.K.O source checkout: `uv run neko-plugin
-<command> <plugin>` from the checkout root, where `<plugin>` is an id under
-the checkout's plugin root or a path to `<plugin_dir>`. For a plugin project
-created outside the checkout while a checkout is reachable (Route A in
-`AGENTS.md`), use the command lines in its Verify block as written. Confirm
-arguments with `--help`; help output may be preceded by app start-up log lines, which are
-not a failure unless the command exits non-zero or prints `[FAIL]`.
+## Running the CLI
 
-Without a checkout (desktop build) no `neko-plugin` command runs: say so
-instead of guessing. App buttons still work (they are not the CLI):
-Start/Reload on the plugin page, its Logs tab, and Build package in the Plugin
-studio. To run checks, offer the setup below.
+The CLI needs a N.E.K.O source checkout (Route A):
+`uv run neko-plugin <command> <plugin>` from the checkout root. `<plugin>` is a
+folder name in the checkout's built-in plugin folder, or a path. For a plugin
+elsewhere, use the command lines in the Verify block of its `AGENTS.md` as they
+are. Confirm arguments with `--help`. Log lines before the output are not a
+failure; a non-zero exit code or `[FAIL]` is.
+
+| Command | What it does |
+|---|---|
+| `init <id> --name "<Name>"` | create a plugin (`--type adapter`, `--output <folder>`) |
+| `setup-repo <plugin>` | add missing support files; `--github-actions` adds the workflows |
+| `create-repo <plugin>` | create the public GitHub repository with `gh` and set `origin` |
+| `check <plugin>` | fast check; `-s` is strict, `-r` is the release check |
+| `lint <plugin>` | the pinned ruff check of Market CI; `# noqa` has no effect |
+| `sync <plugin> --clean` | rebuild `vendor/` |
+| `precheck <plugin>` | `lint`, `sync --clean`, `check -r`: the gates of Market CI |
+| `build <plugin>` | write a `.neko-plugin` package |
+| `analyze <plugin> <plugin>` | compare plugins for a bundle |
+| `publish <plugin>` | push the release tag, wait for the GitHub Release, tell the Market |
+| `install <package>` | does nothing; packages are imported in the app |
+
+Order before you report done: `check`, `lint`, `sync --clean`, `precheck`.
+Outside the checkout's built-in plugin folder, `check -r` and `precheck` fail on
+uncommitted changes. Do not commit unasked; report the result.
+
+## Without a Checkout
+
+On the desktop app alone (Route B) you cannot run `neko-plugin`. Say so instead
+of guessing. The app has its own buttons; ask the user to press them and to tell
+you what they see:
+
+| Where | What |
+|---|---|
+| Developer center > Plugin forge > the project | Open folder, View logs; on the Overview tab, Build package and the "In development" switch |
+| the project > Dependencies | Install / update: installs what `pyproject.toml` declares. Stop the plugin first |
+| the project > Publish | step 0, Prepare tools: Prepare plugin tools, once. Step 2, Verification workflow: Run check (lint, dependency sync, release check). It fails on uncommitted changes |
+| Plugins > the plugin | the switch "Use this plugin"; More > Reload |
+| Developer center > Plugin diagnosis > the plugin | Log; Entry points > Trigger runs an entry; Start, Stop, Reload |
+| Developer center > Runs | the result or the error of each call |
+
+No plugin runs while NekoPower is off: the star in the title bar of that window
+is the switch. On Route B, saving a file does not reload the plugin.
+
+While "In development" is on, the character does not use the plugin by herself:
+its `@llm_tool` tools are not registered and tasks from the chat do not pick it.
+It is off for a project the user creates and on for one a familiar creates.
 
 ## Setting Up Route A
 
-A source checkout is the recommended way to develop plugins: every check runs
-there. Ask the user first and do nothing until they agree; it installs tools
-and downloads N.E.K.O's source. Source of these steps: the
-[README quick start](https://github.com/Project-N-E-K-O/N.E.K.O#quick-start-source).
+Ask the user first and do nothing until they agree: it installs tools and
+downloads N.E.K.O's source. A first time takes a non-developer about half an
+hour to an hour.
 
 - Tools: [git](https://git-scm.com/downloads) and
-  [uv](https://docs.astral.sh/uv/) (it fetches Python 3.11 if needed); to run
-  N.E.K.O from source, also Node.js `^22.12.0 || >=24.0.0`.
-- Time: for a non-developer, plan on roughly half an hour to an hour the first
-  time, mostly installing tools and downloading (a rough estimate; it depends
-  on the connection).
-
-For checks only:
+  [uv](https://docs.astral.sh/uv/). To run N.E.K.O from source, also Node.js
+  `^22.12.0 || >=24.0.0`.
 
 ```bash
 git clone --filter=blob:none https://github.com/Project-N-E-K-O/N.E.K.O.git
@@ -41,55 +71,37 @@ cd N.E.K.O
 uv sync
 ```
 
-Then run the Verify lines of the plugin's `AGENTS.md` from that folder,
-replacing `<path-to-this-directory>` with the plugin's path.
+Then run the Verify lines of the plugin's `AGENTS.md` from that folder, with the
+plugin's path in place of `<path-to-this-directory>`.
 
-To also try the plugin in the source version:
+To try the plugin in the source version:
 
-1. Fully quit the desktop app first; the two cannot run at the same time.
-2. In the checkout: `./build_frontend.sh` (Windows: `.\build_frontend.bat`),
-   then `uv run python launcher.py`.
-3. Open the address the launcher prints in a browser.
+1. Quit the desktop app completely. While it runs, the launcher ends at once.
+2. In the checkout, once: `./build_frontend.sh` (Windows:
+   `.\build_frontend.bat`).
+3. Set the environment variable `NEKO_PLUGIN_HOT_RELOAD=true` and run
+   `uv run python launcher.py`. A running plugin is then reloaded whenever one of
+   its `.py` files or its `plugin.toml` is saved, unless it is marked
+   "In development".
+4. Open the address the launcher prints. If the plugin is not in the Plugin forge
+   there, use "Add existing project" and choose `<plugin_dir>`.
 
-The source version mostly uses the same user data as the desktop app, so
-installed plugins and settings are usually still there.
-
-## Commands
-
-| Command | What it does |
-|---|---|
-| `init <id> --type plugin\|adapter --name "<Name>"` | scaffold a plugin (only when none exists yet) |
-| `setup-repo <plugin>` | add missing support files (README, tests, `.gitignore`, `.vscode`, `--github-actions`) to an existing plugin |
-| `create-repo <plugin>` | create the GitHub repository with `gh` and set it as `origin` (the Market needs a public repository) |
-| `check <plugin>` | manifest, entries, dependencies; `-s/--strict` makes missing support files errors |
-| `check -r <plugin>` | release check: strict check, tests in `tests/`, package build, hash verification; `--skip-tests`; `--market-release` adds repository, tag, and workflow rules |
-| `lint <plugin>` | the pinned ruff check Market CI runs (`--ignore-noqa`: `# noqa` has no effect) |
-| `sync <plugin> --clean` | rebuild `vendor/` from `pyproject.toml` |
-| `precheck <plugin>` | lint, `sync --clean`, and `check -r`, as Market CI runs them |
-| `build <plugin>` | build a `.neko-plugin` package into the CLI's own `target/` folder |
-| `analyze <plugin> <plugin>...` | bundle candidates: ids, SDK versions, shared dependencies |
-| `publish <plugin>` | push the release tag, wait for the GitHub Release, notify the Market |
-| `install <package>` | installs nothing: prints that packages are imported through the Plugin Center and exits with code 2 |
-
-Validation order before reporting done: `check` → `lint` → `sync --clean` →
-`precheck`. Outside the checkout's built-in plugin folder, `check -r` and
-`precheck` fail on uncommitted changes (CI builds the pushed commit, not the
-working tree); do not commit for the user unasked, report the result.
-Dependencies, Market rules, and limits: `dependencies-and-market.md`.
+The source version mostly uses the same user data as the desktop app. To run
+both, or to keep the user's data out of it, follow "Two backends on one machine"
+in the [developer notes](https://github.com/Project-N-E-K-O/N.E.K.O/blob/main/docs/contributing/developer-notes.md).
 
 ## Debugging Order
 
-1. Is the plugin running, stopped, manual-start, crashed, or load-failed?
-   Read its log (Logs tab) first.
-2. Read `plugin.toml` and check the Identity Lock (`core-plugin-contract.md`).
+1. Read the plugin's log first; the first `ERROR` line is usually the cause. Is
+   the plugin running, stopped, on standby, crashed, or failed to load?
+2. Read `plugin.toml` and compare the Identity Lock (`core-plugin-contract.md`).
 3. Read the entry class and its decorators.
-4. Run `check` unless the symptom clearly points elsewhere.
-5. Match the symptom: start-up, loops, timers, reload in `runtime-model.md`;
-   dependency errors in `dependencies-and-market.md`; the symptom table in
-   `AGENTS.md`.
-6. Reproduce with the smallest command or plugin test.
-7. Fix only inside `<plugin_dir>`. If the cause is in N.E.K.O itself, stop
-   and escalate (`execution-boundary.md`).
+4. Run `check`.
+5. Match the symptom: the table in `AGENTS.md`; start, loops, timers, and reload
+   in `runtime-model.md`; packages in `dependencies-and-market.md`.
+6. Reproduce it with the smallest command or test.
+7. Fix it inside `<plugin_dir>`. If the cause is in N.E.K.O itself, stop and
+   escalate (`execution-boundary.md`).
 
-Host source, platform tests, and logs are read-only context. They are useful
-when the plugin's behaviour contradicts these guides; the code wins.
+A changed default that has no effect: the user's copy of the settings already
+holds the old value (`core-plugin-contract.md`, Manifest).

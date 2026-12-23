@@ -16,11 +16,13 @@ from __future__ import annotations
 import json
 import mimetypes
 import re
+from io import BytesIO
 from pathlib import Path
 from urllib.parse import urlparse
 
 import jinja2
 import pytest
+from PIL import Image
 from playwright.sync_api import Page
 
 from main_routers.pages_router import _vrm_defaults_ctx
@@ -336,6 +338,45 @@ def test_model_manager_stellar_typography_and_theme_tokens(page: Page, theme: st
     assert audit["maxWeight"] <= 500
     assert audit["fontIssues"] == []
     assert audit["colorIssues"] == []
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("theme,palette", [("light", "qingchuang"), ("dark", "xinghui"), ("dark", "blackgold")])
+def test_profiler_fps_values_meet_text_contrast(page: Page, theme: str, palette: str) -> None:
+    _mount_model_manager(page, theme=theme, palette=palette)
+    page.locator("#profiler-mount .profiler-header").click()
+    page.evaluate("""() => {
+        const ui = window._profilerUI;
+        ui.profiler.getFPSStats = () => ({current: 60, avg: 48, min: 14, max: 61, p1: 31});
+        ui._updateDisplay();
+    }""")
+    assert page.locator("html").get_attribute("data-nk-palette") == palette
+    grid = page.locator(".profiler-fps-grid").first
+
+    def luminance(rgb: tuple[int, ...] | list[int]) -> float:
+        channels = [v / 255 for v in rgb[:3]]
+        r, g, b = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in channels]
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    for level in ("good", "ok", "bad", "critical"):
+        value = grid.locator(f".profiler-fps-{level}")
+        # The card and sidebar are translucent. Sample the composited background beside the digits.
+        with Image.open(BytesIO(value.screenshot(scale="css"))) as image:
+            background = image.getpixel((3, image.height // 2))
+        foreground = value.evaluate(
+            """(el, bg) => {
+                const ctx = document.createElement('canvas').getContext('2d');
+                ctx.fillStyle = `rgb(${bg.join(',')})`;
+                ctx.fillRect(0, 0, 1, 1);
+                ctx.fillStyle = getComputedStyle(el).color;
+                ctx.fillRect(0, 0, 1, 1);
+                return Array.from(ctx.getImageData(0, 0, 1, 1).data);
+            }""",
+            background[:3],
+        )
+        low, high = sorted((luminance(foreground), luminance(background)))
+        ratio = (high + 0.05) / (low + 0.05)
+        assert ratio >= 4.5, f"{palette} {level} FPS contrast: {ratio:.2f}"
 
 
 @pytest.mark.frontend
@@ -1093,27 +1134,33 @@ def test_model_manager_review_regressions_keyboard_focus_guard_and_layout(page: 
     for item in profiler_checks["dotChecks"]:
         assert item["idleMatch"] is True and item["activeMatch"] is True, item
 
-    # 4b. Russian profiler rating labels wrap cleanly inside 2-column rating grid without overflow
+    # 4b. Russian profiler ratings stay on one line each; a name that does not fit ends in an ellipsis inside its own row
     rating_wrap = page.evaluate(
         """() => {
             const box = document.querySelector('#profiler-mount [data-section="assessment"]');
             const prev = box.innerHTML;
             box.innerHTML = '<div class="profiler-rating-grid">'
-                + '<div class="profiler-rating-item profiler-rating-low"><span class="profiler-rating-label">Граней (треугольники)</span><span class="profiler-rating-value">OK</span></div>'
-                + '<div class="profiler-rating-item profiler-rating-low"><span class="profiler-rating-label">Материалы</span><span class="profiler-rating-value">12</span></div>'
+                + '<div class="profiler-rating-item profiler-rating-low"><span class="profiler-rating-label">Граней (треугольники)</span><span class="profiler-rating-value">251.2K</span><span class="profiler-rating-tag">Очень тяжёлый</span></div>'
+                + '<div class="profiler-rating-item profiler-rating-low"><span class="profiler-rating-label">Материалов</span><span class="profiler-rating-value">12</span><span class="profiler-rating-tag">Тяжёлый</span></div>'
                 + '</div>';
-            const card = box.querySelector('.profiler-rating-item');
-            const lbl = card.querySelector('.profiler-rating-label');
-            const cr = card.getBoundingClientRect();
-            const lr = lbl.getBoundingClientRect();
-            const flexShrink = getComputedStyle(lbl).flexShrink;
-            const noOverflow = card.scrollWidth <= card.clientWidth + 1 && lr.right <= cr.right + 1;
+            const problems = [];
+            for (const card of box.querySelectorAll('.profiler-rating-item')) {
+                const cr = card.getBoundingClientRect();
+                const cells = [...card.children].map((cell) => cell.getBoundingClientRect());
+                if (card.scrollWidth > card.clientWidth + 1) problems.push('row overflows');
+                cells.forEach((cell, i) => {
+                    if (cell.right > cr.right + 1) problems.push('cell ' + i + ' leaves the row');
+                    if (i && cell.left < cells[i - 1].right - 1) problems.push('cell ' + i + ' overlaps');
+                    // These are labels: one line each, never folded.
+                    const lineHeight = parseFloat(getComputedStyle(card.children[i]).lineHeight);
+                    if (cell.height > lineHeight * 1.5) problems.push('cell ' + i + ' folds');
+                });
+            }
             box.innerHTML = prev;
-            return { flexShrink, noOverflow };
+            return problems;
         }"""
     )
-    assert rating_wrap["flexShrink"] != "0"
-    assert rating_wrap["noOverflow"] is True
+    assert rating_wrap == [], rating_wrap
     page.locator("#profiler-mount .profiler-header").click()
 
     # 4c. Voice-mode rejection keeps active tab on live2d, restores focus on arrow-key switch, and warns via status dot

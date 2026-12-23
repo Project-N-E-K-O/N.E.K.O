@@ -391,6 +391,8 @@ function kindLabel(kind: PackageResultRecord['kind']): string {
   padding: 10px var(--nk-s-3);
   font-size: var(--nk-fs-sm);
   color: var(--nk-ink-2);
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .result-block {

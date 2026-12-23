@@ -36,12 +36,14 @@ from plugin.core.child_settings import (
 from plugin.core.context import PluginContext
 from plugin.core.entry_points import normalize_plugin_entry_point, plugin_package_matches_directory
 from plugin.core.source_imports import ensure_plugins_namespace as _ensure_plugins_namespace
+from plugin.core.source_imports import expose_plugin_vendor
 from plugin.core.tenant_kernel import (
     TenantCommandKernel,
     apply_startup_config_snapshot,
     build_entry_executor_for_tenant,
     build_plugin_context,
     build_startup_result_payload,
+    ensure_async_lifecycle_handler,
     iter_autostart_custom_events,
     iter_autostart_interval_timers,
     rebuild_ui_context_map,
@@ -568,11 +570,6 @@ def _prepare_child_plugin_vendor_path(
     vendor_key: str | None = None,
 ) -> None:
     """Add the plugin's external ``.v/<vendor_key>/`` and bundled ``vendor/`` to ``sys.path``."""
-    vendor_dirs: list[Path] = []
-    bundled_vendor_dir = config_path.parent / "vendor"
-    if bundled_vendor_dir.is_dir():
-        vendor_dirs.append(bundled_vendor_dir)
-
     external_vendor_dir = _host_attr(
         "resolve_child_plugin_external_vendor_dir",
         resolve_child_plugin_external_vendor_dir,
@@ -581,17 +578,7 @@ def _prepare_child_plugin_vendor_path(
         plugin_id=plugin_id,
         vendor_key=vendor_key,
     )
-    if external_vendor_dir is not None:
-        vendor_dirs.append(external_vendor_dir)
-
-    # Insert bundled first, then external at sys.path[0] so external .v/<vendor_key>
-    # has top precedence when bound while pre-packaged vendor/ remains supported.
-    for vendor_dir in vendor_dirs:
-        value = str(vendor_dir)
-        if value in sys.path:
-            continue
-        sys.path.insert(0, value)
-        logger.info("[Plugin Process] Added plugin vendor path to sys.path: {}", vendor_dir)
+    expose_plugin_vendor(config_path.parent, logger, external=external_vendor_dir)
 
 
 def _is_target_module_missing(exc: ModuleNotFoundError, module_path: str) -> bool:
@@ -1531,6 +1518,7 @@ def _plugin_process_runner(
         startup_error: str | None = None
         if startup_fn:
             try:
+                ensure_async_lifecycle_handler(startup_fn, "startup")
                 with ctx._handler_scope("lifecycle.startup"):
                     asyncio.run(run_with_model_cleanup(ctx, _run_with_downlink(startup_fn())))
             except (KeyboardInterrupt, SystemExit):
@@ -1554,6 +1542,7 @@ def _plugin_process_runner(
         unfreeze_fn = lifecycle_events.get("unfreeze")
         if unfreeze_fn and _restored_from_freeze:
             try:
+                ensure_async_lifecycle_handler(unfreeze_fn, "unfreeze")
                 logger.info("[Plugin Process] Executing unfreeze lifecycle (restored from frozen state)...")
                 with ctx._handler_scope("lifecycle.unfreeze"):
                     asyncio.run(run_with_model_cleanup(ctx, _run_with_downlink(unfreeze_fn())))
@@ -1832,6 +1821,75 @@ def _plugin_process_runner(
             pass  # If queues also failed, abandon reporting.
         raise  # Reraise so the process exits.
 
+
+
+def _standby_shell_runner(
+    child_conn: Any,
+    stop_event: Any,
+    parent_pid: int | None = None,
+) -> None:
+    """Pre-warmed clean child subprocess waiting for one ``BIND_PLUGIN`` command.
+
+    Runs inside ``plugin.core.child_runner`` so spawned processes pre-import the
+    slimmed plugin runtime without loading any host-only modules, plugin code,
+    or credentials until claimed.
+    """
+    bind_msg: dict[str, Any] | None = None
+    try:
+        child_conn.send({"type": "STANDBY_READY", "pid": os.getpid()})
+        while stop_event is None or not stop_event.is_set():
+            if parent_pid is not None and parent_pid > 0 and os.getppid() != parent_pid:
+                return
+            if not child_conn.poll(0.2):
+                continue
+            try:
+                msg = child_conn.recv()
+            except (EOFError, OSError):
+                return
+            if not isinstance(msg, dict):
+                return
+            msg_type = msg.get("type")
+            if msg_type == "STOP":
+                return
+            if msg_type == "BIND_PLUGIN":
+                bind_msg = msg
+                child_conn.send({"type": "BIND_ACK"})
+                break
+            return
+    except (EOFError, OSError, KeyboardInterrupt):
+        return
+    finally:
+        try:
+            child_conn.close()
+        except Exception:
+            pass
+
+    if bind_msg is None:
+        return
+
+    neko_env = bind_msg.get("neko_env")
+    if isinstance(neko_env, dict):
+        for key in list(os.environ):
+            if key.startswith("NEKO_") and key not in neko_env:
+                os.environ.pop(key, None)
+        for key, value in neko_env.items():
+            if isinstance(key, str) and key.startswith("NEKO_") and isinstance(value, str):
+                os.environ[key] = value
+
+    _plugin_process_runner(
+        str(bind_msg["plugin_id"]),
+        str(bind_msg["entry_point"]),
+        Path(str(bind_msg["config_path"])),
+        str(bind_msg["downlink_endpoint"]),
+        str(bind_msg["uplink_endpoint"]),
+        str(bind_msg.get("uplink_token") or ""),
+        stop_event,
+        dict(bind_msg.get("startup_options") or {}),
+        message_uplink_endpoint=str(bind_msg["message_uplink_endpoint"]),
+        image_uplink_endpoint=bind_msg.get("image_uplink_endpoint"),
+        model_gateway_options=dict(bind_msg.get("model_gateway_options") or {}),
+        service_options=dict(bind_msg.get("service_options") or {}),
+    )
 
 
 _ORIGINAL_HOST_BINDINGS.update({

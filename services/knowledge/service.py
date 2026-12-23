@@ -98,6 +98,7 @@ from .passive import Calibration
 from .store import (
     MAX_CHUNKS_PER_PACK,
     MAX_TOTAL_CHUNKS,
+    ChunkPlanMismatch,
     KnowledgeStore,
     KnowledgeStoreError,
     StoredEntry,
@@ -148,7 +149,7 @@ class Embedder(Protocol):
     """
 
     def state(self) -> str:
-        """``ready`` / ``loading`` / ``disabled`` / ``unavailable``."""
+        """``ready`` / ``loading`` / ``model_missing`` / ``disabled`` / ``unavailable``."""
 
     def model_id(self) -> str | None:
         """Id of the loaded model; vectors are only comparable within one id."""
@@ -311,6 +312,7 @@ class KnowledgeService(
         # their refusal), by arrival number: the market page must be able to
         # see an import that has not become a job yet.
         self._incoming: dict[int, KnowledgeSubscription] = {}
+        self._notice_claims: dict[str, tuple[str, int, str, float]] = {}
         # Arrival numbers whose admission runs on its own (shielded), which
         # then owns removing the ``_incoming`` entry.
         self._admission_owned: set[int] = set()
@@ -410,6 +412,7 @@ class KnowledgeService(
 
     def _open_blocking(self) -> None:
         (self.root / PACKS_DIR).mkdir(parents=True, exist_ok=True)
+        self._exports.recover_export_deletions_blocking()
         registry = load_registry(self.root)
         try:
             self._store.initialize()
@@ -435,7 +438,7 @@ class KnowledgeService(
         self._clean_files_blocking(registry)
 
     def _load_jobs_blocking(self) -> None:
-        """Reconcile durable task facts against the registry's sole commit point."""
+        """Reconcile interrupted tasks against the published pack or export."""
         loaded = []
         for path in sorted((self.root / "jobs").glob("*.json")):
             if path.name.endswith(".pack.json"):
@@ -454,6 +457,7 @@ class KnowledgeService(
                     "job_id", "pack_id", "state", "created_at", "updated_at", "entries_total", "chunks_total", "reason",
                     "cancel_requested", "arrived_at", "staged_bytes", "staged_sha256", "committed", "kind", "origin",
                     "initial_enabled", "archive_sha256", "result", "export_format", "export_version", "frozen_input",
+                    "pending_export_id",
                 }}
                 if data.get("subscription") is not None:
                     fields["subscription"] = parse_subscription(data["subscription"], strict=False)
@@ -464,26 +468,43 @@ class KnowledgeService(
                     # The restart order below sorts by these; one damaged
                     # record must be skipped, not fail the whole start.
                     continue
-                if job.state in ACTIVE_JOB_STATES:
-                    record = self._registry.packs.get(job.pack_id)
-                    # A pack the startup reconcile found broken was not
-                    # repaired by this task, whatever its registry digest says.
-                    if (job.kind != "pack_export" and record is not None
-                            and job.pack_id not in self._broken_packs
-                            and record.pack_sha256 == job.staged_sha256
-                            and record.subscription == job.subscription
-                            and record.archive_sha256 == job.archive_sha256):
+                retry_export_recovery = (
+                    job.kind == "pack_export" and job.state == "failed"
+                    and job.reason == "process_interrupted" and bool(job.pending_export_id)
+                )
+                if job.state in ACTIVE_JOB_STATES or retry_export_recovery:
+                    if job.kind == "pack_export":
+                        try:
+                            job.result = self._exports.recover_published_export(job)
+                        except OSError as exc:
+                            # Keep the identity while recovery is waiting on the archive.
+                            job.result = None
+                            logger.warning("[Knowledge] export recovery deferred job=%s (%s)",
+                                           job.job_id, type(exc).__name__)
+                        else:
+                            job.pending_export_id = ""
+                        published = job.result is not None
+                    else:
+                        record = self._registry.packs.get(job.pack_id)
+                        # An older install can match every content field during
+                        # repair. Only this job's registry commit proves success.
+                        published = (record is not None and job.pack_id not in self._broken_packs
+                                     and record.import_job_id == job.job_id
+                                     and record.pack_sha256 == job.staged_sha256
+                                     and record.subscription == job.subscription
+                                     and record.archive_sha256 == job.archive_sha256)
+                    if published:
                         job.state, job.reason, job.committed, job.published = "active", "", True, True
                     else:
                         job.state, job.reason = "failed", "process_interrupted"
                     try:
-                        atomic_write_json(path, self._job_record(job))
+                        atomic_write_json(path, self._job_record(job), max_bytes=MAX_JOB_RECORD_BYTES)
                     except OSError:
                         # A valid task stays visible and retryable even when
                         # its reconciled status cannot be written back yet.
                         logger.warning("[Knowledge] job reconcile writeback failed job=%s", job.job_id)
                 loaded.append(job)
-            except (OSError, ValueError, TypeError):
+            except (OSError, ValueError, TypeError, RecursionError):
                 continue
         # UUID filenames have no chronological order. Keep the newest bounded
         # task window after restart, matching normal in-process admission.
@@ -493,11 +514,14 @@ class KnowledgeService(
     @staticmethod
     def _job_record(job: ImportJob) -> dict[str, Any]:
         """Freeze safe task metadata; source bodies and vector lists stay out."""
-        return {**job.to_json(), "cancel_requested": job.cancel_requested, "arrived_at": job.arrived_at,
-                "staged_bytes": job.staged_bytes, "staged_sha256": job.staged_sha256,
-                "committed": job.committed, "origin": job.origin, "initial_enabled": job.initial_enabled,
-                "archive_sha256": job.archive_sha256, "export_format": job.export_format,
-                "export_version": job.export_version, "frozen_input": job.frozen_input}
+        record = {**job.to_json(), "cancel_requested": job.cancel_requested, "arrived_at": job.arrived_at,
+                  "staged_bytes": job.staged_bytes, "staged_sha256": job.staged_sha256,
+                  "committed": job.committed, "origin": job.origin, "initial_enabled": job.initial_enabled,
+                  "archive_sha256": job.archive_sha256, "export_format": job.export_format,
+                  "export_version": job.export_version, "frozen_input": job.frozen_input}
+        if job.pending_export_id:
+            record["pending_export_id"] = job.pending_export_id
+        return record
 
     async def _persist_job(self, job: ImportJob) -> None:
         """Serialize writes so a late queued snapshot cannot replace terminal facts."""
@@ -505,7 +529,9 @@ class KnowledgeService(
             async with self._job_persist_lock:
                 if job.export_deleted:
                     return
-                await self._thread(atomic_write_json, self.root / "jobs" / (job.job_id + ".json"), self._job_record(job))
+                record = self._job_record(job)
+                await self._thread(atomic_write_json, self.root / "jobs" / (job.job_id + ".json"), record,
+                                   max_bytes=MAX_JOB_RECORD_BYTES, strict_dir_sync="pending_export_id" in record)
 
         # An in-flight disk write still runs after caller cancellation. Keep
         # the lock with the write so discard cannot remove the record early.
@@ -560,6 +586,15 @@ class KnowledgeService(
                 continue
             others = sum(value for key, value in reserved.items() if key != pack_id)
             plan = _budgeted_plan(pack, self._rebuild_options(record, "startup"), others)
+            if plan is not None:
+                options, chunks = plan
+                try:
+                    self._store.replace_pack(pack, pack_sha256=record.pack_sha256,
+                                             disabled_keys=record.disabled_titles, expected_chunks=chunks, **options)
+                except ChunkPlanMismatch:
+                    # Preserve the old rows and their reservation, just like a
+                    # budget refusal. Changing resources do not imply corruption.
+                    plan = None
             if plan is None:
                 # A capacity refusal is not SQLite corruption: keep the old
                 # rows/record and use the existing reimport repair path. Do not
@@ -570,15 +605,8 @@ class KnowledgeService(
                 # is never underestimated while the pack waits for repair.
                 if reserved[pack_id] > record.chunks:
                     registry = registry.with_pack(replace(record, chunks=reserved[pack_id]))
-                logger.warning("[Knowledge] rebuild of pack %s exceeds the chunk budget", pack_id)
+                logger.warning("[Knowledge] rebuild of pack %s could not honor the chunk budget", pack_id)
                 continue
-            options, chunks = plan
-            chunk_total = self._store.replace_pack(pack, pack_sha256=record.pack_sha256,
-                                                   disabled_keys=record.disabled_titles, **options)
-            # Heal both counts after rebuilding. Wrappers without a return
-            # value retain the verified token/seed plan, not a default layout.
-            if isinstance(chunk_total, int) and not isinstance(chunk_total, bool):
-                chunks = chunk_total
             actual_entries = len(pack.entries)
             reserved[pack_id] = chunks
             if actual_entries != record.entries or chunks != record.chunks:

@@ -40,10 +40,9 @@ from nekopower.host.permissions import (
 )
 from nekopower.host.plugin_runs import audited_run_entry
 from nekopower.host.preferences import feedback_text
-from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH
+from nekopower.runtime_drivers import plugin_command_owner
 from .types import (
     logger,
-    _PERMISSION_NOTE_PREFIX,
     WEB_SEARCH_PLUGIN_ID,
     WEB_SEARCH_ENTRY_ID,
     _WEB_SEARCH_PARALLEL,
@@ -141,25 +140,10 @@ class CallbacksMixin:
     async def _unload_idle_waiter(self, commission_id: str, session: _Session, question_id: str) -> None:
         """Unload a long-waiting ask_user runtime session when no background jobs/monitors/children are active."""
         from nekopower.host.ledger import ACTIVE_STATUSES
-        from nekopower.host.runtimes import RUNTIME_BUILTIN
-
-        def _live_session() -> Any:
-            if session.runtime_name != RUNTIME_BUILTIN:
-                return None
-            builtin = self._runtimes.get(RUNTIME_BUILTIN)
-            core = getattr(builtin, "_core", None) if builtin is not None else None
-            return getattr(core, "_sessions", {}).get(session.session_id) if core is not None else None
 
         def _has_active_bg() -> bool:
-            live = _live_session()
-            if live is not None:
-                return bool(
-                    live.jobs.running()
-                    or live.jobs.waking()
-                    or live.monitors.active_monitors()
-                    or live.monitors.waking()
-                )
-            return session.waking_jobs > 0
+            live = self._runtimes.live_view(session.session_id)
+            return live.background_activity() if live is not None else session.waking_jobs > 0
 
         if (
             self._closed
@@ -175,8 +159,8 @@ class CallbacksMixin:
         children = await self._ledger.select(parent_id=commission_id)
         if any(child.status in ACTIVE_STATUSES for child in children):
             return
-        live_sess = _live_session()
-        if live_sess is not None and getattr(live_sess, "_ephemeral_tasks", None):
+        live = self._runtimes.live_view(session.session_id)
+        if live is not None and live.answers_aside():
             # Defer unload while an ephemeral side-question is in flight so it finishes cleanly.
             self._schedule_wait_unload(commission_id, session, question_id)
             return
@@ -369,9 +353,11 @@ class CallbacksMixin:
         session = self._sessions.get(commission) if commission else None
         if session is None or session.session_id != session_id or session.closing:
             return {"allow": False}
-        kind = "dsh_native" if native else "runtime"
-        if native and session.runtime_name != RUNTIME_DSH:
+        driver = self._runtimes.driver_for(session.runtime_name) if native else None
+        actions = driver.capabilities.native_actions if driver is not None else None
+        if native and actions is None:
             return {"allow": False}
+        kind = actions.audit_kind if actions is not None else "runtime"
         if payload.get("phase") == "release" and native:
             session.job_sources.pop(payload.get("receipt"), None)
             return {"allow": False}
@@ -414,12 +400,11 @@ class CallbacksMixin:
             return {"allow": outcome.delivered}
         tool = payload.get("tool")
         if payload.get("phase") == "native_failure":
-            from nekopower.dsh.profile import GATED_TOOLS
             from nekopower.host import call_audit
 
-            if not native or tool not in (*GATED_TOOLS, *JOB_TOOLS):
+            if actions is None or tool not in (*actions.gated_tools(), *JOB_TOOLS):
                 return {"allow": False}
-            async with call_audit.call(self._ledger, commission, "dsh_native", tool) as record:
+            async with call_audit.call(self._ledger, commission, kind, tool) as record:
                 record.status = "failed"
                 record.reason = "native_failure"
             return {"allow": False}
@@ -428,7 +413,7 @@ class CallbacksMixin:
         category = payload.get("category")
         if category not in {"workdir_files", "outside_read", "outside_write", "run_command", "other"}:
             return {"allow": False}
-        if not native and session.runtime_name != RUNTIME_BUILTIN and tool != "web_fetch":
+        if not native and tool != "web_fetch" and self._runtimes.live_capabilities(session.runtime_name).native_tools:
             return {"allow": False}
         scope_ref = payload.get("scope_ref")
         if not isinstance(scope_ref, str) or len(scope_ref) != 64 or any(c not in "0123456789abcdef" for c in scope_ref):
@@ -491,7 +476,10 @@ class CallbacksMixin:
                     return {"allow": False}
                 decision = await self._permissions.check(
                     commission, category, detail={"tool": tool, "content_to": label},
-                    scope=GrantScope("dsh-stock" if native else "builtin-runtime", f"{tool}:{scope_ref}", recipient),
+                    scope=GrantScope(
+                        actions.grant_scope if actions is not None else "builtin-runtime",
+                        f"{tool}:{scope_ref}", recipient,
+                    ),
                 )
                 if decision.grant_id:
                     grants.append(decision.grant_id)
@@ -637,6 +625,18 @@ class CallbacksMixin:
             )
             if ruled is not None:
                 return ruled
+
+        plugin_driver = None
+        if category == "run_command":
+            plugin_command = str(payload.get("command") or "")
+            owner = plugin_command_owner(plugin_command)
+            if owner is not None:
+                plugin_driver = self._runtimes.driver_for(owner)
+                if plugin_driver is None:
+                    # Nobody else can approve the plugin of a runtime that is
+                    # not registered, even under a blanket run_command grant.
+                    return {"allow": False}
+
         if self._space is not None and category == "run_command":
             command, cwd = payload.get("command"), payload.get("cwd")
             if (isinstance(command, str) and await self._space.named_in(command)) or (
@@ -657,14 +657,34 @@ class CallbacksMixin:
                 if decision.allow and await self._permissions.forbidden("run_command"):
                     # Forbidden while the question was open.
                     return PermissionDecision(False, DENIED_BY_SETTINGS).to_json()
-                return decision.to_json()
+                # One that adds a plugin as well is asked about as that too, below.
+                if not decision.allow or plugin_driver is None:
+                    return decision.to_json()
+        if plugin_driver is not None:
+            # A dsh plugin runs inside dsh with all its rights and no
+            # sandbox, and its tools are not asked about later: the user
+            # is told when one is added, whatever they allowed before.
+            # What they say yes to here is what counts as confirmed.
+            if await self._permissions.forbidden("run_command"):
+                return PermissionDecision(False, DENIED_BY_SETTINGS).to_json()
+            decision = await self._permissions.ask_each_time(session_id, "run_command", detail=detail)
+            if decision.allow and await self._permissions.forbidden("run_command"):
+                return PermissionDecision(False, DENIED_BY_SETTINGS).to_json()
+            if decision.allow:
+                plugin_driver.approve_plugin(plugin_command, str(payload.get("cwd") or ""))
+            return decision.to_json()
         if before_check is not None:
             before_check(category)
         session = self._sessions.get(session_id)
-        if session is not None and session.runtime_name == RUNTIME_BUILTIN:
+        if session is not None and not self._runtimes.live_capabilities(session.runtime_name).native_tools:
             decision = await self._permissions.check_builtin(session_id, category, detail=detail, writes=writes, recipient=recipient)
         else:
-            stock_tool = session is not None and session.runtime_name == RUNTIME_DSH and payload.get("private_route") is True
+            stock_tool = (
+                session is not None
+                and payload.get("private_route") is True
+                and (driver := self._runtimes.driver_for(session.runtime_name)) is not None
+                and driver.capabilities.native_actions is not None
+            )
             decision = await self._permissions.check_native(session_id, category, detail=detail, stock_tool=stock_tool, recipient=recipient)
         if grants is not None and decision.grant_id:
             grants.append(decision.grant_id)

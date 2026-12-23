@@ -1,9 +1,9 @@
 import re
 from pathlib import Path
-from tests.static_app_parts import read_js_parts
+from tests.static_app_parts import read_js_parts, resolve_migrated_part_path
 
 
-APP_CHARACTER_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-character.js"
+APP_CHARACTER_PATH = resolve_migrated_part_path(Path(__file__).resolve().parents[2] / "static" / "app" / "app-character.js")
 APP_INTERPAGE_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage"
 APP_UI_PATH = Path(__file__).resolve().parents[2] / "static" / "app" / "app-ui"
 INDEX_CSS_PATH = Path(__file__).resolve().parents[2] / "static" / "css" / "index.css"
@@ -12,7 +12,7 @@ INDEX_CSS_PATH = Path(__file__).resolve().parents[2] / "static" / "css" / "index
 def test_character_switch_resets_avatar_lock_after_successful_model_load():
     source = APP_CHARACTER_PATH.read_text(encoding="utf-8")
 
-    assert "function resetAvatarLockForCharacterSwitch(modelType)" in source
+    assert "function resetAvatarLockForCharacterSwitch(modelType: Character.AvatarKind)" in source
     assert "window.vrmManager.core.setLocked(false)" in source
     assert "window.mmdManager.core.setLocked(false)" in source
     assert "window.live2dManager.setLocked(false, { updateFloatingButtons: !hiddenByModelManager })" in source
@@ -71,9 +71,9 @@ def test_character_switch_clears_goodbye_state_only_after_commit():
 def test_app_ui_exposes_shared_return_ball_hide_helper():
     source = read_js_parts(APP_UI_PATH)
 
-    assert "function hideReturnBallContainer(container, reason = 'return-ball-hide')" in source
+    assert "function hideReturnBallContainer(container" in source
     assert "scheduleIdleReturnBallDesktopBridge(reason || 'return-ball-hide', container)" in source
-    assert "window.hideNekoReturnBallContainer = hideReturnBallContainer" in source
+    assert "window.hideNekoReturnBallContainer = rt.hideReturnBallContainer" in source
     assert "window.hideAllNekoReturnBallContainers = function(reason = 'return-ball-hide')" in source
     assert "ensureMultiWindowReturnBallDrag(null)" in source
 
@@ -100,7 +100,8 @@ def test_character_switch_does_not_restore_full_container_pointer_events():
 
     assert "live2dContainer2.style.setProperty('pointer-events', 'none', 'important');" in interpage_source
     assert "live2dCanvas2.style.pointerEvents = 'auto';" in interpage_source
-    assert "live2dCanvas.style.setProperty('pointer-events', 'auto', 'important');" in app_ui_source
+    assert "live2dCanvas.style.setProperty('pointer-events', 'auto');" in app_ui_source
+    assert "live2dCanvas.style.setProperty('pointer-events', 'auto', 'important');" not in app_ui_source
 
 
 def test_character_model_switch_repeated_paths_keep_only_model_entities_interactive():
@@ -109,13 +110,23 @@ def test_character_model_switch_repeated_paths_keep_only_model_entities_interact
 
     assert "window.pngtuberManager.image.style.pointerEvents = 'auto';" in source
     assert "live2dCanvas2.style.pointerEvents = 'auto';" in interpage_source
-    assert "vrmCanvas.style.pointerEvents = 'auto';" in interpage_source
+    # The main surface gives input to the canvas via CSS. Inline auto on the
+    # full-screen parent would still intercept clicks when the canvas is blocked.
+    css = INDEX_CSS_PATH.read_text(encoding="utf-8")
+    template = (INDEX_CSS_PATH.parents[2] / "templates" / "index.html").read_text(encoding="utf-8")
+    for kind in ("vrm", "mmd"):
+        assert re.search(rf'<div\b[^>]*\bid="{kind}-container"[^>]*\bdata-neko-avatar-passthrough\b', template)
+        assert re.search(rf"#{kind}-container\s*\{{[^}}]*pointer-events:\s*none;", css)
+    assert re.search(r"#vrm-canvas\s*\{[^}]*pointer-events:\s*auto;", css)
+    assert "vrmCanvas.style.removeProperty('pointer-events');" in interpage_source
+    assert "vrmContainer.style.removeProperty('pointer-events');" in source
     assert "vrmContainer.style.removeProperty('pointer-events');" in interpage_source
     assert "mmdContainerShow.style.removeProperty('pointer-events');" in source
 
     for target in (
         "live2dContainer.style.pointerEvents = 'auto';",
         "live2dContainer2.style.pointerEvents = 'auto';",
+        "vrmContainer.style.pointerEvents = 'auto';",
         "pngtuberContainer.style.pointerEvents = 'auto';",
         "oldPngtuberContainer.style.pointerEvents = 'auto';",
     ):

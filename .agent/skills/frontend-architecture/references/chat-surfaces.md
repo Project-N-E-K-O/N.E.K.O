@@ -37,7 +37,7 @@
 
 `CompactChatApp` 里：`compactMessagePreview = compactCaptionPreview || compactMessagePreviewFromMessages`（小剧场进行中两者都不用）。
 
-1. **事件来源 `compactCaptionState`**。由 `neko-compact-caption-update` 和 `neko-assistant-turn-start` / `-ending` / `-end` 驱动，按 `turnId` 把同一轮的多段文本聚成一条（同 `segmentId` 替换、新 `segmentId` 追加）。一轮结束只标 `isEnded`，文本不清，等下一个 `turn-start` 才重置。派发方是真实对话的流式路径：`static/app/app-chat-adapter.js` 的 `emitCompactCaptionUpdate()`，要求 `window._nekoAssistantTurnId` 有值。
+1. **Store 字幕 slice / 兼容事件来源 `compactCaptionState`**。走 `mountWithStore(container, store)` 时，字幕由 `ChatStoreSlices.caption`（`store.setCaption(...)`）按 store 实例隔离驱动，React 侧不再监听全局 `window` `neko-compact-caption-update`（避免多 store 实例互相污染）；`static/app/app-chat-adapter.js` 的 `emitCompactCaptionUpdate()` 通过 `reactChatWindowHost.setCompactCaption()` 直接写入 store（并继续派发 `neko-compact-caption-update` 给 VRM 动作桥与传统 `mount()` 兜底），按 `turnId` 把同一轮的多段文本聚成一条（同 `segmentId` 替换、新 `segmentId` 追加）。传统 `mount()` 或直接渲染 `<App chatSurfaceMode="compact" />` 仍保留 `neko-compact-caption-update` 兜底监听。一轮结束只标 `isEnded`，文本不清，等下一个 `turn-start` 或 `setCaption(null)` 才重置。
 2. **消息回退 `getCompactMessagePreview(messages)`**。只在消息列表里存在「正在流式输出的助手消息」时返回内容；没有就返回 `null`，不显示历史。
 
 ⚠️ 不经过 adapter、直接往 React 推消息的来源只走第 2 条。新手教程的台词就是这样：`static/tutorial/yui-guide/director/chat-performance.js` 自己构造 `id` 以 `yui-guide-` 开头的消息（没有 `turnId`），用 `host.appendMessage()` 推进去，不派发字幕事件。后果和现行处理：
@@ -45,6 +45,11 @@
 - 这类台词流式播完、状态变成已发送的那一刻，回退返回 `null`，胶囊里的字幕就没了。普通回复有事件来源兜着，不受影响。
 - 没有 `turnId` 的相邻消息会按创建时间窗口合并成一条字幕；`getCompactMessagePreview` 里对 `yui-guide-` 消息单独加了边界，不和相邻消息合并。
 - 新增一种「自己往聊天里推台词」的功能时，先决定字幕走哪条：要和真实回复一样稳定，就带上 `turnId` 并派发 `neko-compact-caption-update`（新用户破冰 `static/tutorial/icebreaker/new-user-icebreaker.js` 是这么做的）。
+- 代码块和表格只在展开的聊天记录里显示。分段只在一处做：`app-chat-text-utils.ts` 的 `splitCaptionParts()`，要拿还带换行的原文去分，并成一行以后就看不出来了。`held: true` 的一截还可能变，那一段话说完之前别拿去显示。
+  - 聊天条：`neko-compact-caption-update` 的 `text` 和 store 的 caption 里已经没有代码、表格。`pauses` 是她要念、但没写出来的地方（表格），露字走到那里停下来等她；代码她不念，没有 `pauses`。
+  - 她头边：同一个事件里的 `parts`，自己决定怎么写。
+  - 毛线球上的气泡、从消息取的预览：`messagePreview.ts` 的 `spokenWords()`。
+  - 自己派发台词、内容是纯文字时，可以不带 `parts` 和 `pauses`。
 
 ## 5. 直接 `host.appendMessage()` 的消息不会自动带 `turnId`
 
@@ -97,7 +102,6 @@
 
 相关代码：`static/app/app-chat-avatar*.js`、`main_routers/characters_router/chat_avatar.py`、`utils/chat_avatar_store.py`。
 
-- **只需要角色 UID 时，请求 `/api/characters?language=zh-CN`**。不带语言参数会触发人设翻译，可能调用 LLM 而超时。
 - **写操作遇到 403 且 `error_code` 是 `csrf_validation_failed`**：刷新一次令牌，用同一个操作 ID 重发一次。刷新期间用户取消或换了角色就不发。「在途时取消」要单独记录、每次发送清零，只在准备重发时才转成取消——不能做成「取消一律记住」，因为结果不确定时用户会用同一个绑定显式重试，会被误拒。
 - **取凭据、等页面配置都要有期限**，超时报具体的错误码，不要无限等。
 - **每次打开头像弹窗都重新读一次服务端状态**。用这一条规则覆盖所有「弹窗里的数据是旧的」的情况，不要按错误类型逐个加标记。
@@ -105,3 +109,13 @@
 - **宿主给消息补头像时**，如果拿到的是本页显示过的自定义图（`appChatAvatarState.isCustomDataUrl()`），换成 `appChatAvatar.getModelAvatarDataUrl()`。自定义头像随时可能被用户恢复成默认，不能留在消息上当回退头像。
 - **后端配额**：统计占用时，把「UID 合法但不在现存角色里」的记录排除并尝试删除（删角色后清理失败留下的孤儿）。依据是角色 UID 不复用。
 - **存储迁移**：`chat_avatars` 只在 `utils/storage/migration.py` 的 `MIGRATED_RUNTIME_ENTRY_NAMES` 里，不在 `V1_MIGRATED_RUNTIME_ENTRY_NAMES` 里（v1 版本从没迁移过它）。以后新增运行时数据目录同理。
+
+## 11. `store-only` API 替换挂载失败时的 `I.mounted === true` 不变式
+
+宿主桥接 `static/app/app-react-chat-window/message-bundle-actions-and-prompts.js` 的 `mountWindow()` 支持用新的 `window.NekoChatWindow`（带 `createStore` + `mountWithStore`）替换已挂载的旧实例：
+
+- 若新 API **只提供 `store-only` 接口**（无传统 `mount` / `mountChatWindow` 回退），且在同一个已挂载 `root` 上调用 `api.mountWithStore(root, nextStore)` 抛错：
+  - `mountOrSyncWithStore` 会 `dispose()` 失败的新 store 并保留旧 `I.chatStore` / `I.chatStoreRoot`；
+  - `mountWindow()` 会**有意保持 `I.mounted === true`** 并通过旧 `I.chatStore` 继续同步增量切片更新（而不是把 `I.mounted` 清回 `false`），因为原有 React 子树仍然存活在该 `root` 上；
+  - 只有发生真正的 `root` 切换（`I.chatStoreRoot !== root`）时才会 `teardownOwnedChatStore(true)` 并清理 `I.mounted`。
+- 该契约由 `tests/unit/test_host_chat_store_bridge.test.js` 守护，改动 `mountWindow()` / `mountOrSyncWithStore()` 时不可破坏。

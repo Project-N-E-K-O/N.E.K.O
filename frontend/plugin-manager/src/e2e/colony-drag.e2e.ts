@@ -311,14 +311,35 @@ test('on a touch screen a swipe from the bare ground scrolls the page, and famil
     await colonyReady(page)
     await quietColony(page)
     const cdp = await context.newCDPSession(page)
-    const scroller = (to?: number) => page.locator('[data-testid="colony-field"]').evaluate((el, top) => {
+    const scroller = () => page.locator('[data-testid="colony-field"]').evaluate((el) => {
       let box = el.parentElement
       while (box && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement
-      const scrolls = box ?? document.scrollingElement!
-      if (typeof top === 'number') scrolls.scrollTop = top
-      return scrolls.scrollTop
-    }, to)
-    // A point of the canvas that is no familiar, pad, tag or button.
+      return (box ?? document.scrollingElement!).scrollTop
+    })
+    expect(await scroller()).toBe(0)
+
+    // Check the non-scrolling drags before swiping the bare ground: Chromium's compositor can still
+    // carry uncommitted touch-scroll deltas past a programmatic `scrollTop = 0` reset, which would
+    // bleed into the assertions below under CI load.
+    // A familiar pressed and moved upward: it is carried, and the page stays where it is.
+    const lead = await bodyPoint(page, 'lead')
+    await finger(cdp, lead, -60, -50, false)
+    expect((await colonyDebug(page)).cats.find((cat) => cat.id === 'lead')!.held).toBe(true)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    expect(await scroller()).toBe(0)
+    await colonySettled(page, 20_000)
+    expect((await colonyDebug(page)).manual).toBe(true)
+
+    // A pad pressed and moved: the whole group goes along, and the page still does not scroll.
+    const at = (await padPoint(page, 'project:Notes'))!
+    expect(at).toBeTruthy()
+    const was = (await colonyDebug(page)).pads['project:Notes']!
+    await finger(cdp, at, 0, -50)
+    expect(await scroller()).toBe(0)
+    await expect.poll(async () => Math.round(was.cy - (await colonyDebug(page)).pads['project:Notes']!.cy), { timeout: 10_000 }).toBeGreaterThan(20)
+    await colonySettled(page, 20_000)
+
+    // A point of the canvas that is no familiar, pad, tag or button: swiping it scrolls the page.
     const ground = await page.locator('[data-testid="colony-field"]').evaluate((field) => {
       const box = field.getBoundingClientRect()
       for (let j = 1; j < 30; j += 1) {
@@ -335,24 +356,6 @@ test('on a touch screen a swipe from the bare ground scrolls the page, and famil
     expect(await scroller()).toBe(0)
     await finger(cdp, ground!, 0, -180)
     await expect.poll(() => scroller()).toBeGreaterThan(40)
-    await scroller(0)
-
-    // A familiar pressed and moved: it is carried, and the page stays where it is.
-    const lead = await bodyPoint(page, 'lead')
-    await finger(cdp, lead, -60, 10, false)
-    expect((await colonyDebug(page)).cats.find((cat) => cat.id === 'lead')!.held).toBe(true)
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
-    expect(await scroller()).toBe(0)
-    await colonySettled(page, 20_000)
-    expect((await colonyDebug(page)).manual).toBe(true)
-
-    // A pad pressed and moved: the whole group goes along.
-    const at = (await padPoint(page, 'project:Notes'))!
-    expect(at).toBeTruthy()
-    const was = (await colonyDebug(page)).pads['project:Notes']!
-    await finger(cdp, at, 0, -50)
-    expect(await scroller()).toBe(0)
-    await expect.poll(async () => Math.round(was.cy - (await colonyDebug(page)).pads['project:Notes']!.cy), { timeout: 10_000 }).toBeGreaterThan(20)
   } finally {
     await context.close()
   }

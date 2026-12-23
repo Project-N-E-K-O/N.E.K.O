@@ -67,6 +67,8 @@ class ImportJob:
     # every newly admitted export is a complete v2 package.
     export_format: int = 2
     export_version: str = "1"
+    # Recorded before the ZIP is published so an interrupted task can find it.
+    pending_export_id: str = field(default="", kw_only=True)
     # Explicitly deleted/discarded jobs cannot be revived by a worker flush.
     # Evicted history is still persisted, so absence from _jobs is not enough.
     export_deleted: bool = field(default=False, repr=False, compare=False)
@@ -85,6 +87,7 @@ class ImportJob:
             "updated_at": self.updated_at,
             "subscription": self.subscription.to_json() if self.subscription else None,
             "kind": self.kind,
+            **({"is_update": True} if self.subscription and self.frozen_input and "update_base" in self.frozen_input else {}),
             "result": self.result,
         }
 

@@ -39,7 +39,7 @@
 
     <details v-if="detail.loaded" class="run-metadata">
       <summary class="run-metadata__summary">
-        <span class="run-metadata__caret" aria-hidden="true" />
+        <NekoIcon :icon="iconChevDown" class="run-metadata__caret" />
         <span class="nk-capbox">{{ t('runs.moreDetails') }}</span>
       </summary>
       <dl class="run-metadata__kv">
@@ -91,7 +91,7 @@
       <p v-if="errorMessage">{{ errorMessage }}</p>
       <details v-if="run.error" class="run-error__details">
         <summary class="run-error__summary">
-          <span class="run-metadata__caret" aria-hidden="true" />
+          <NekoIcon :icon="iconChevDown" class="run-metadata__caret" />
           <span class="nk-capbox">{{ t('runs.errorDetails') }}</span>
         </summary>
         <pre>{{ formattedError }}</pre>
@@ -103,6 +103,8 @@
 </template>
 
 <script setup lang="ts">
+import { iconChevDown } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useDocumentVisibility, useIntervalFn } from '@vueuse/core'
@@ -192,6 +194,8 @@ const formattedError = computed(() =>
   letter-spacing: 0;
   color: var(--nk-ink);
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .run-summary__plugin {
@@ -202,6 +206,8 @@ const formattedError = computed(() =>
   letter-spacing: 0;
   line-height: 1.4;
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .run-summary :deep(.run-status) {
@@ -240,6 +246,8 @@ const formattedError = computed(() =>
   font-weight: 500;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .run-fact--num {
@@ -302,12 +310,9 @@ const formattedError = computed(() =>
 }
 
 .run-metadata__caret {
-  display: inline-block;
   width: 12px;
   height: 12px;
   flex-shrink: 0;
-  background: currentColor;
-  mask: var(--nk-caret-mask) center / 10px 10px no-repeat;
   transform: rotate(-90deg);
   transition: transform var(--nk-t-fast) var(--nk-ease);
 }
@@ -346,6 +351,8 @@ const formattedError = computed(() =>
   font-size: var(--nk-fs-sm);
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 /* ── Active execution / progress bar ── */
@@ -434,6 +441,8 @@ const formattedError = computed(() =>
   font: var(--nk-type-hint);
   letter-spacing: var(--nk-type-hint-track);
   overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .run-error__details {

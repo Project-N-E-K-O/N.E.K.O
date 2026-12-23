@@ -9,11 +9,11 @@ file, so i18next finds no entry and renders the raw token - "errors.SOMETHING"
 straight into the UI, which is exactly the class of bug the new keys were added
 to fix.
 
-What this module can and cannot enforce, stated plainly so nobody mistakes it
-for more than it is. A static test reads the working tree, and the working tree
-is entirely under the author's control, so no assertion here can force a human
-to bump a version they have decided not to bump. What it can do is remove every
-*silent* path to the bug:
+The signature covers locale key paths, including array indices. Editing only
+the wording of an existing translation leaves it unchanged. Authors who need
+those edits to reach cached clients immediately must bump LOCALE_VERSION too.
+
+The checks catch several ways a key change can leave clients with stale data.
 
   * change the locale key set and LOCALE_KEY_SIGNATURE goes red, which drags the
     author into this file and in front of the instruction to bump;
@@ -24,9 +24,8 @@ to bump a version they have decided not to bump. What it can do is remove every
   * drop the ?v= from a load site, or add a third load site without it, and the
     load-site assertion goes red.
 
-The hole left is an author who reads the failure message, refreshes the
-signature, and deliberately leaves the version alone. That is a decision rather
-than an oversight, and it is visible in the diff.
+An author can still refresh the signature without changing the version.
+Reviewers can spot that omission in the diff.
 
 A git-based ratchet ("locales changed versus merge-base, therefore
 LOCALE_VERSION must differ from merge-base") would close that hole, and it was
@@ -66,15 +65,100 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        # Both sides of the 2026-12-22 chat-typing-effect main merge.
+        "2026-12-11-chat-typing-paw-notes",
+        "2026-12-22-model-write-confirmation-labels-merge",
         "2026-12-11-chat-typing-effect-history-merge",
         # Both sides of the second 2026-12-11 chat-typing-effect main merge.
         "2026-12-11-chat-typing-effect-main-merge",
-        "2026-12-11-memory-browser-chat-history",
         # Both sides of the 2026-12-11 chat-typing-effect main merge.
         "2026-12-09-chat-typing-combo",
-        "2026-12-11-console-settings-memory-merge",
         "2026-12-08-chat-typing-effect",
-        "2026-12-08-peek-power-save",
+        "2026-12-21-male-persona-character-terms-merge",
+        "2026-12-20-role-actions-card-panel-merge",
+        "2026-12-20-role-action-confirmations",
+        "2026-12-20-card-panel-follows-stored",
+        "2026-12-20-avatar-code-live-notices-merge",
+        "2026-12-20-task-hud-live-notices",
+        "2026-12-20-my-profile-avatar-long-code-merge",
+        "2026-12-20-live-plaintext-notice",
+        "2026-12-20-chat-sync-live-notice-merge",
+        "2026-12-20-bubble-live-notice-merge",
+        "2026-12-20-written-in-chat-task-hud-merge",
+        "2026-12-20-my-profile-avatar-hud-notices-merge",
+        "2026-12-20-task-hud-notices",
+        "2026-12-20-my-profile-avatar-one-style",
+        "2026-12-20-my-profile-avatar-chat-sync-merge",
+        "2026-12-20-my-profile-avatar",
+        "2026-12-20-head-words-code-and-tables",
+        "2026-12-20-chat-sync-delete-bubble-text-merge",
+        "2026-12-20-bubble-text-workshop-memory-merge",
+        "2026-12-19-status-text-icons-merge",
+        "2026-12-19-character-publication",
+        "2026-12-19-locale-icon-symbols",
+        "2026-12-18-browser-pairing-refresh",
+        "2026-12-14-memory-summary-failure-alerts",
+        "2026-12-14-chat-stickers",
+        "2026-12-14-chat-toolbar-memory-recovery-merge",
+        "2026-12-14-chat-toolbar-plugins",
+        "2026-12-14-watch-together-memory-recovery-merge",
+        "2026-12-14-watch-together-tts-clone-merge",
+        "2026-12-14-memory-recovery-tts-clone-merge",
+        "2026-12-14-watch-together-qingchuang",
+        "2026-12-13-tts-clone-provider-guidance",
+        "2026-12-13-retry-recent-backup-clear",
+        "2026-12-13-recent-clear-validation",
+        "2026-12-13-language-backup-retry",
+        "2026-12-13-recovery-warning-affected-voices",
+        "2026-12-13-recovery-backup-warning",
+        "2026-12-13-affected-voices-no-minigame-toggle-merge",
+        "2026-12-13-memory-proactive-merge",
+        "2026-12-13-memory-recovery-cleanup",
+        "2026-12-13-chat-bar-memory-recovery",
+        "2026-12-13-memory-browser-write-merge",
+        "2026-12-13-remove-minigame-proactive-toggle",
+        "2026-12-13-affected-voices-play-watch-merge",
+        "2026-12-13-affected-voices-memory-browser-merge",
+        "2026-12-13-chat-bar-play-watch",
+        "2026-12-13-memory-browser-rest-chat-bar-merge",
+        "2026-12-13-chat-buttons-memory-merge",
+        "2026-12-13-chat-bar-hanging-buttons",
+        "2026-12-13-memory-write-unknown",
+        "2026-12-13-memory-browser-rest",
+        "2026-12-13-ai-service-affected-voices",
+        "2026-12-13-memory-browser-profile-stage",
+        "2026-12-13-memory-browser-settlement-merge",
+        "2026-12-13-memory-browser-spread-ai-service-merge",
+        "2026-12-12-ai-service-memory-merge",
+        "2026-12-12-nodecode-quick-panel-memory-merge",
+        "2026-12-12-memory-write-pending",
+        "2026-12-12-chat-inspiration-memory-merge",
+        "2026-12-12-ambient-memory-merge",
+        "2026-12-12-chat-drawer-memory-merge",
+        "2026-12-12-storage-accept-paused-target",
+        "2026-12-12-background-memory-write-error",
+        "2026-12-12-ai-service-subscription-status",
+        "2026-12-12-memory-browser-spread-nodecode-merge",
+        "2026-12-12-nodecode-quick-panel-merge",
+        "2026-12-12-memory-browser-spread-quick-panel-merge",
+        "2026-12-12-quick-panel-power-inspiration-merge",
+        "2026-12-12-memory-browser-spread-chat-drawer-merge",
+        "2026-12-12-memory-browser-spread",
+        "2026-12-12-ai-service-nodecode-merge",
+        "2026-12-12-ai-service-quick-panel-merge",
+        "2026-12-12-chat-drawer-inspiration-name",
+        "2026-12-12-ai-service-inspiration-merge",
+        "2026-12-12-ai-service-ambient-chat-merge",
+        "2026-12-12-nodecode-assist-provider-merge",
+        "2026-12-10-nodecode-assist-provider",
+        "2026-12-12-ambient-reactions-chat-merge",
+        "2026-12-12-ai-service-home",
+        "2026-12-12-ambient-reactions",
+        "2026-12-11-chat-drawer-short-names",
+        "2026-12-11-nekopower-low-disk-merge",
+        "2026-12-11-console-settings-memory-merge",
+        "2026-12-11-memory-browser-chat-history",
+        "2026-12-11-nekopower-low-disk",
         "2026-12-11-chara-card-stellar-overhaul",
         "2026-11-29-memory-browser",
         "2026-12-11-console-settings-places",
@@ -109,6 +193,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-08-standalone-ui-polish-main-merge",
         "2026-12-08-standalone-ui-copy-polish",
         "2026-12-08-terminal-control-child-window-refused",
+        "2026-12-08-peek-power-save",
         "2026-12-07-terminal-control-pet-click-again",
         "2026-12-07-terminal-control-persona-v2-merge",
         "2026-12-07-terminal-control-locked-hint",
@@ -155,7 +240,6 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-11-17-standardcompute-assist-provider-main-merge",
         "2026-12-04-gravity-cat-yarn-mass",
         "2026-11-17-activity-context-main-merge",
-        "2026-11-17-standardcompute-assist-provider-main-merge",
         "2026-11-09-standardcompute-assist-provider",
         # Both sides of the #4318 main merge shipped their own version; keep every one of them.
         "2026-12-04-gal-curtain-consent-i18n-main-merge",
@@ -241,8 +325,6 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-11-25-theme-studio-chat-audio-merge",
         "2026-11-26-theme-studio-audio-glue-merge",
         "2026-11-26-theme-studio-devkit-port",
-        "2026-11-26-compact-ball-ask-badge",
-        "2026-11-25-chat-audio-message-glue",
         "2026-11-25-chat-audio-ui-only",
         "2026-11-25-bailian-api-host",
         "2026-11-25-chat-audio-main-merge-2",
@@ -836,25 +918,65 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-10-03-air-basketball-review-round2",
         "2026-10-01-theater-click-guide-memory-reactivation",
         "2026-11-23-knowledge-model-tiers-merge",
-        "2026-11-25-chat-audio-ui-main-merge",
-        "2026-11-25-chat-audio-ui-only",
-        "2026-11-25-bailian-api-host",
-        "2026-11-25-chat-audio-main-merge-2",
-        "2026-11-25-chat-audio-main-merge",
-        "2026-11-16-chat-audio-expired",
-        "2026-11-15-chat-audio-independent-asr",
-        "2026-11-15-chat-audio-main-rebase-4",
-        "2026-11-15-chat-audio-main-rebase-3",
-        "2026-11-14-chat-audio-theater-nekoclaw-merge",
-        "2026-11-15-chat-audio-main-rebase-2",
-        "2026-11-14-chat-audio-theater-nekoclaw-manual-unavailable",
-        "2026-11-15-chat-audio-main-rebase-1",
-        "2026-11-14-chat-audio-theater-nekoclaw-close-preview",
         "2026-11-11-chat-audio-messages",
         "2026-11-11-chat-audio-main-merge",
         "2026-11-12-chat-audio-atlascloud-main-merge",
         "2026-11-14-chat-audio-manual-unavailable",
         "2026-11-13-chat-audio-close-preview",
+        "2026-12-12-quick-panel-power-row",
+        "2026-12-13-memory-profile-settlement-merge",
+        "2026-12-15-summary-alerts-chat-stickers-merge",
+        "2026-12-16-pinned-character-window",
+        "2026-12-16-work-timer-bookmarks",
+        "2026-12-17-hobby-migration-recovery",
+        "2026-12-17-hobby-stage-review",
+        "2026-12-17-retained-hobby-paths",
+        "2026-12-16-life-album-cards",
+        "2026-12-17-note-hobby-paths-before-confirm",
+        "2026-12-17-album-paths-before-confirm",
+        "2026-12-17-retained-work-receipt",
+        "2026-12-17-unverified-retained-work",
+        "2026-12-17-game-handbook",
+        "2026-12-17-game-handbook-route",
+        "2026-12-17-game-hint-feedback",
+        "2026-12-17-game-command-status",
+        "2026-12-17-album-work-handoff",
+        "2026-12-18-browser-pairing",
+        "2026-12-18-game-handbook-and-album",
+        "2026-12-18-browser-pairing-merge",
+        "2026-12-18-browser-pairing-retry",
+        "2026-12-18-browser-pairing-confirmation",
+        "2026-12-18-chat-sync-cloud-delete",
+        "2026-12-18-chat-sync-cloud-delete-merge",
+        "2026-12-19-publication-icon-merge",
+        "2026-12-19-status-text-without-icons",
+        "2026-12-19-chat-sync-cloud-delete-merge",
+        "2026-12-19-chat-sync-delete-and-icons-merge",
+        "2026-12-19-avatar-crop-workshop-memory",
+        "2026-12-20-bubble-text-setting",
+        "2026-12-20-chat-sync-delete-avatar-crop-merge",
+        "2026-12-21-pinned-role-persona-merge",
+        "2026-12-21-long-translations-fit",
+        "2026-12-21-pinned-role-reselection",
+        "2026-12-21-male-persona-copy",
+        "2026-12-21-legacy-lanlan-terms",
+        "2026-12-21-duplex-asr",
+        "2026-12-21-duplex-character-merge",
+        "2026-12-21-duplex-persona-merge",
+        "2026-12-21-duplex-pinned-role-merge",
+        "2026-12-21-duplex-translations-merge",
+        "2026-12-21-pinned-role-translations-merge",
+        "2026-12-21-duplex-handoffs",
+        "2026-12-22-untranslated-model-manager-text",
+        "2026-12-22-model-manager-text-duplex-merge",
+        "2026-12-22-single-line-labels",
+        "2026-12-22-single-line-labels-merge",
+        "2026-12-22-leftover-chinese-text",
+        "2026-12-22-single-line-labels-leftover-text",
+        "2026-12-22-model-preview-settings-skipped",
+        "2026-12-22-model-preview-translations-merge",
+        "2026-12-22-model-save-timeout",
+        "2026-12-22-model-write-confirmation",
     }
 )
 
@@ -867,7 +989,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "bd04c2479640de52f345cdccfe87ad449c7b43c520400bbb4c755555d90329b6"
+LOCALE_KEY_SIGNATURE = "b2ff6d427ad7381f776f4b3d82edc73335b8aedc93664d99fa131c2350e7fcf7"
 
 
 _BUMP_INSTRUCTIONS = (

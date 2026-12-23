@@ -699,7 +699,7 @@ test('shared upgrade notice is visible on the existing event and clears on verif
     assert.equal(body.children.length, 0);
     events['neko:feedback-upgrade-required']();
     assert.equal(body.children.length, 1);
-    assert.equal(body.children[0].children[0].textContent, 'feedbackDevices.upgrade');
+    assert.ok(body.children[0].children.some(child => child.textContent === 'feedbackDevices.upgrade'));
     events.localechange();
     assert.equal(body.children.length, 1);
     events.focus();

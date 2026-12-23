@@ -15,6 +15,8 @@ and the executor are production code. Pinned here:
   leaves the history, and is trimmed oldest-first over its budget.
 """
 import json
+import time
+from dataclasses import replace
 
 import pytest
 
@@ -291,3 +293,431 @@ def test_an_earlier_block_the_new_one_covers_is_dropped():
     assert sorted(client.resident_turn_context_ids()) == ["A", "B"]
     contents = [getattr(item, "content", None) for item in client._dialog_messages_for_provider(client._conversation_history)]
     assert "块一" not in contents and "块二" in contents
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+@pytest.mark.parametrize("action", ["global", "pack", "auto", "corpus", "entry", "remove", "missed-reply"])
+async def test_knowledge_revocation_reaches_the_next_request(tmp_path, provider, action, monkeypatch):
+    from main_logic import public_knowledge, turn_context
+    from tests.knowledge_fixtures import _import, _pack, _started
+
+    service = await _started(tmp_path)
+    monkeypatch.setattr(public_knowledge, "_tool_available", True)
+    monkeypatch.setattr(public_knowledge, "_next_check_at", float("inf"))
+    monkeypatch.setattr(public_knowledge, "_confirmed_at", 0.0)
+    monkeypatch.setattr(public_knowledge, "_listeners", set())
+
+    async def query(_url, payload, *, deadline):
+        result = await service.turn_context(**payload)
+        return {**result, **service.availability()}
+
+    monkeypatch.setattr(turn_context, "_post_json", query)
+    try:
+        for pack_id, title in [("lore", "Asterlake"), ("other", "Clearpeak")]:
+            await _import(service, _pack(pack_id, entries=[{"title": title, "content": f"{title} reference."}]))
+            await service.set_pack_auto_context(pack_id, True)
+        client = _client(provider, handler=_handler())
+        client.script = [_text_step(provider, reply) for reply in ("Lake", "Mountain", "Continue")]
+
+        async def fetch(text):
+            result = await turn_context._fetch_knowledge(
+                1, text, client.resident_turn_context_ids(), "en", time.monotonic() + 3,
+            )
+            return turn_context.build_turn_context({"knowledge": result}, "en")
+
+        for title in ("Asterlake", "Clearpeak"):
+            context = await fetch(title)
+            assert context and context.resident
+            await client.stream_text(title, turn_context=context)
+        assert len(client.resident_turn_context_ids()) == 2
+        if action == "global":
+            changed = await service.set_enabled(False)
+        elif action == "pack":
+            changed = await service.set_pack_enabled("lore", False)
+        elif action == "auto":
+            changed = await service.set_pack_auto_context("lore", False)
+        elif action == "corpus":
+            changed = await service.set_pack_material_type("lore", "corpus")
+        elif action in ("entry", "missed-reply"):
+            changed = await service.set_entry_disabled("lore", "Asterlake", True)
+        else:
+            changed = await service.remove_pack("lore")
+        if action == "missed-reply":
+            await fetch("unrelated")
+        else:
+            public_knowledge.note_availability({"ok": True, **changed, **service.availability()})
+        await client.stream_text("continue")
+        sent = [text for _, text, _ in _view(client.requests[-1], provider)]
+        assert not any("Asterlake reference." in text for text in sent)
+        assert any("Clearpeak reference." in text for text in sent) is (action != "global")
+        assert len(client.resident_turn_context_ids()) == (0 if action == "global" else 1)
+    finally:
+        await service.stop()
+
+
+@pytest.mark.parametrize("revoke", [True, False])
+async def test_cache_downgrade_rechecks_the_resident_blocks_sent_on_this_request(revoke):
+    from main_logic import public_knowledge
+
+    client = _client("openai", handler=_handler())
+    permission = public_knowledge.ResidentKnowledge()
+    permission.card_ids = _context().resident_ids
+    attempts = []
+    sends = []
+
+    async def stream(messages, before_cache_retry=None, **kwargs):
+        attempts.append(messages)
+        sends.append(messages)
+        if len(attempts) == 1:
+            if revoke:
+                public_knowledge.note_availability({"ok": True, "pack_id": "pack", "auto_context": False})
+                # Another reader can prune the live list before provider fallback.
+                client.resident_turn_context_ids()
+            if before_cache_retry and not await before_cache_retry():
+                raise RuntimeError("cache_control rejected before the first token")
+            sends.append(messages)
+        for chunk in _text_step("openai", "Done"):
+            yield chunk
+
+    client.llm.astream = stream
+    await client.stream_text("look up", turn_context=replace(_context(), resident_valid=permission))
+    first, second = [[text for _, text, _ in _view(req, "openai")] for req in sends]
+    assert _KNOWLEDGE in first and _TURN in second
+    assert (_KNOWLEDGE in second) is not revoke
+    assert len(attempts) == (2 if revoke else 1)
+
+
+@pytest.mark.parametrize("change", [
+    "unchanged", "expired", "replaced", "reset", "role", "session", "turn", "no_room",
+    "closing_replaced", "closing_expired", "closing_unchanged",
+])
+async def test_duplex_card_cache_downgrade_rechecks_the_actual_payload(monkeypatch, change):
+    """Exercise ChatOpenAI's cached-payload resend with only the SDK transport replaced."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from main_logic.proactive_delivery import CALLBACK_EXPIRES_AT_KEY
+    from main_logic.turn_context import prepare_duplex_cards
+    from utils.llm_client import ChatOpenAI
+
+    client = _client("openai", handler=_handler())
+    old = {"role": ("Lan", "uid"), "status": "completed", "summary": "OLD-CARD"}
+    cards = {"old": old, "kept": dict(old, summary="KEPT-CARD")}
+    owner = SimpleNamespace(session=client, lanlan_name="Lan", _window_initial_uid="uid",
+                            _task_outcome=SimpleNamespace(duplex_cards=cards), _user_turn_serial=1)
+    context = TurnContext(
+        ephemeral=HumanMessage(content="x" * 7000) if change == "no_room" else None,
+        read_card=await prepare_duplex_cards(owner, client),
+    )
+    client._conversation_history.append(HumanMessage(content="earlier"))
+    llm = ChatOpenAI(model="qwen3.8-flash", api_key="test", api_protocol="qwen",
+                     base_url="http://127.0.0.1:1/v1", enable_cache_control=True, cache_conversation=True)
+    attempts = []
+
+    async def answer():
+        yield SimpleNamespace(choices=[SimpleNamespace(
+            delta=SimpleNamespace(content="ok"), finish_reason="stop",
+        )], usage=None)
+
+    class RejectedStream:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            error = RuntimeError("unknown field cache_control")
+            error.status_code = 422
+            raise error
+
+        async def aclose(self):
+            await asyncio.sleep(0)
+            if change == "closing_replaced":
+                cards["old"] = {"role": old["role"], "status": "completed", "summary": "NEW-CARD"}
+            elif change == "closing_expired":
+                old[CALLBACK_EXPIRES_AT_KEY] = 1.0
+
+    async def create(**params):
+        wire = json.dumps(params["messages"])
+        attempts.append(wire)
+        if "cache_control" in wire:
+            if change.startswith("closing_"):
+                return RejectedStream()
+            if change == "expired":
+                old[CALLBACK_EXPIRES_AT_KEY] = 1.0
+            elif change == "replaced":
+                cards["old"] = {"role": old["role"], "status": "completed", "summary": "NEW-CARD"}
+            elif change == "reset":
+                cards.clear()
+            elif change == "role":
+                owner._window_initial_uid = "other"
+            elif change == "session":
+                owner.session = object()
+            elif change == "turn":
+                owner._user_turn_serial += 1
+            error = RuntimeError("unknown field cache_control")
+            error.status_code = 400
+            raise error
+        return answer()
+
+    try:
+        monkeypatch.setattr(llm._aclient.chat.completions, "create", create)
+        client.llm = llm
+        await client.stream_text("task", turn_context=context)
+        first, retry = attempts
+        assert "cache_control" in first and "cache_control" not in retry
+        assert ("OLD-CARD" in first) == (change != "no_room")
+        assert ("OLD-CARD" in retry) == (change in ("unchanged", "closing_unchanged"))
+        assert ("KEPT-CARD" in retry) == (change in ("unchanged", "expired", "replaced") or change.startswith("closing_"))
+        assert "NEW-CARD" not in retry and "OLD-CARD" not in _saved(client)
+        if change in ("replaced", "closing_replaced"):
+            assert cards["old"]["summary"] == "NEW-CARD"
+    finally:
+        llm.close()
+
+
+async def test_disable_during_lookup_drops_stale_knowledge_but_keeps_memory(monkeypatch):
+    from main_logic import public_knowledge, turn_context
+
+    async def query(_url, payload, *, deadline):
+        public_knowledge.note_availability({"ok": True, "pack_id": "lore", "auto_context": False})
+        # Re-enabling must not restore a block read from the old snapshot.
+        public_knowledge.note_availability({"ok": True, "pack_id": "lore", "auto_context": True})
+        return {"ok": True, "knowledge": {"context": "old body", "card_ids": ["lore/entry"]}}
+
+    monkeypatch.setattr(turn_context, "_post_json", query)
+    knowledge = await turn_context._fetch_knowledge(1, "entry", [], "en", time.monotonic() + 3)
+    memory = {"result": "matched", "context": "recent memory", "memory_ids": ["m1"]}
+    context = turn_context.build_turn_context({"knowledge": knowledge, "memory": memory}, "en")
+    assert context.resident is None and context.resident_ids == ()
+    assert "recent memory" in context.ephemeral.content
+    assert context.memory_ids == ("m1",)
+
+
+def test_only_confirmed_revocations_drop_the_affected_blocks():
+    from main_logic import public_knowledge
+
+    mixed = public_knowledge.ResidentKnowledge()
+    mixed.card_ids = ("lore/first", "other/two")
+    sibling = public_knowledge.ResidentKnowledge()
+    sibling.card_ids = ("lore/second",)
+    change = {"pack_id": "lore", "disabled": True, "revoked_card_ids": ["lore/first"]}
+    public_knowledge.note_availability({"ok": False, **change})
+    assert mixed() and sibling()
+    public_knowledge.note_availability({"ok": True, **change})
+    assert not mixed() and sibling()
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+@pytest.mark.parametrize("change", [{"pack_enabled": False}, {"effective_material_type": "corpus"}])
+async def test_disable_between_tool_rounds_applies_before_the_follow_up(provider, change):
+    from main_logic import public_knowledge
+
+    async def disable(call):
+        public_knowledge.note_availability({"ok": True, "pack_id": "pack", **change})
+        return ToolResult(call_id=call.call_id, name=call.name, output={"ok": True})
+
+    client = _client(provider, handler=disable)
+    client.script = [_round_step(provider, "c1"), _text_step(provider, "Done")]
+    permission = public_knowledge.ResidentKnowledge()
+    permission.card_ids = _context().resident_ids
+    await client.stream_text("look up", turn_context=replace(_context(), resident_valid=permission))
+    first, second = [[text for _, text, _ in _view(req, provider)] for req in client.requests]
+    assert _KNOWLEDGE in first and _KNOWLEDGE not in second
+    assert _TURN in second and client.resident_turn_context_ids() == []
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+@pytest.mark.parametrize("previous_dispatch", [False, True])
+async def test_duplex_card_alone_reaches_stream_text_once(provider, previous_dispatch):
+    """Neither an advice provider nor the NekoPower reminder is required."""
+    from types import SimpleNamespace
+    from main_logic.turn_context import prepare_duplex_cards, with_task_note
+
+    client = _client(provider, handler=_handler())
+    client.script = [_text_step(provider, "收到"), _text_step(provider, "好")]
+    client.offers_tool = lambda name: previous_dispatch
+    client.last_task_was_her_call = lambda name: previous_dispatch
+    cards = {"one": {"role": ("Lan", "uid"), "status": "completed", "summary": "BLUE-CARD-135"}}
+    owner = SimpleNamespace(
+        session=client, lanlan_name="Lan", _window_initial_uid="uid", user_language="en",
+        _task_outcome=SimpleNamespace(duplex_cards=cards), _user_turn_serial=1,
+        tool_registry=SimpleNamespace(get=lambda name: SimpleNamespace(metadata={"source": "builtin"})),
+    )
+    card_reader = await prepare_duplex_cards(owner, client)
+    context = with_task_note(owner, None, client, "上次的任务", card_reader=card_reader)
+    assert context.read_advice is None and not context.task_note
+    await client.stream_text("上次的任务", turn_context=context)
+    await client.stream_text("接着说")
+    first, second = (_view(request, provider) for request in client.requests)
+    assert sum("BLUE-CARD-135" in content for _, content, _ in first) == 1
+    assert not cards and not any("BLUE-CARD-135" in content for _, content, _ in second)
+    assert "BLUE-CARD-135" not in _saved(client)
+
+
+@pytest.mark.parametrize("failure", ["config", "session", "turn", "replacement", "expired", "sent",
+                                     "rejected", "rejected_expired", "rejected_replaced", "server_error"])
+async def test_duplex_card_native_config_fallback(monkeypatch, failure):
+    from types import SimpleNamespace
+    from main_logic.proactive_delivery import CALLBACK_EXPIRES_AT_KEY
+    from main_logic.turn_context import prepare_duplex_cards, with_task_note
+
+    client = _client("gemini", handler=_handler())
+    client.script = [_text_step("openai", "ok")]
+    client.offers_tool = lambda name: False
+    card = {"role": ("Lan", "uid"), "status": "completed", "summary": "BLUE-CARD-135"}
+    cards = {"one": card}
+    owner = SimpleNamespace(
+        session=client, lanlan_name="Lan", _window_initial_uid="uid", user_language="en",
+        _task_outcome=SimpleNamespace(duplex_cards=cards), _user_turn_serial=1,
+    )
+    reader = await prepare_duplex_cards(owner, client)
+    context = with_task_note(owner, None, client, "task", card_reader=reader)
+    native = []
+
+    def reject_config(**kwargs):
+        if failure == "session":
+            owner.session = object()
+        elif failure == "turn":
+            owner._user_turn_serial += 1
+        elif failure == "replacement":
+            cards["one"] = dict(card, summary="NEW-CARD")
+        elif failure == "expired":
+            card[CALLBACK_EXPIRES_AT_KEY] = 1.0
+        raise ValueError("unsupported config")
+
+    sent = failure in ("sent", "rejected", "rejected_expired", "rejected_replaced", "server_error")
+
+    async def fail_native(**kwargs):
+        from google.genai.errors import ClientError, ServerError
+
+        native.append(_view(kwargs["contents"], "gemini"))
+        if failure == "sent":
+            raise TimeoutError("response lost")
+        if failure == "rejected_expired":
+            card[CALLBACK_EXPIRES_AT_KEY] = 1.0
+        elif failure == "rejected_replaced":
+            cards["one"] = {"role": card["role"], "status": "completed", "summary": "NEW-CARD"}
+        # Identical error wording cannot turn an uncertain 5xx into a rejection.
+        error = {"error": {"message": "function declarations are not supported on this model"}}
+        if failure == "server_error":
+            raise ServerError(503, error)
+        raise ClientError(400, error)
+
+    assert _ofc_genai._ensure_genai()
+    if sent:
+        monkeypatch.setattr(client._genai_client.aio.models, "generate_content_stream", fail_native)
+    else:
+        monkeypatch.setattr(_ofc_genai._genai_support_impl._genai_types, "GenerateContentConfig", reject_config)
+    await client.stream_text("task", turn_context=context)
+    assert client._genai_tools_unsupported == (failure != "sent")
+    first, = client.requests
+    fallback = _view(first, "openai")
+    assert sum("BLUE-CARD-135" in text for _, text, _ in fallback) == (failure in ("config", "rejected"))
+    assert not any("NEW-CARD" in text for _, text, _ in fallback)
+    if sent:
+        assert len(native) == 1 and any("BLUE-CARD-135" in text for _, text, _ in native[0])
+    if failure in ("replacement", "rejected_replaced"):
+        assert cards["one"]["summary"] == "NEW-CARD"
+    if failure == "turn":
+        later = await prepare_duplex_cards(owner, client)
+        assert later is None or not later(6144)
+    if failure in ("config", "sent", "rejected", "rejected_expired", "server_error"):
+        assert not cards
+    assert "BLUE-CARD-135" not in _saved(client)
+
+
+@pytest.mark.parametrize("case", [
+    "rejected", "rejected_422", "timeout", "server_error", "after_chunk", "no_room",
+    "both_reject", "second_uncertain", "replaced_before_retry", "expired_before_retry",
+])
+async def test_duplex_card_across_lazy_native_and_compat_streams(monkeypatch, case):
+    """The SDK returns a stream before it submits the request. Both endpoints may refuse tools."""
+    from types import SimpleNamespace
+
+    from google.genai.errors import ClientError, ServerError
+
+    from main_logic.proactive_delivery import CALLBACK_EXPIRES_AT_KEY
+    from main_logic.turn_context import prepare_duplex_cards
+
+    client = _client("gemini", handler=_handler())
+    card = {"role": ("Lan", "uid"), "status": "completed", "summary": "LAZY-CARD"}
+    cards = {"one": card}
+    owner = SimpleNamespace(session=client, lanlan_name="Lan", _window_initial_uid="uid",
+                            _task_outcome=SimpleNamespace(duplex_cards=cards), _user_turn_serial=1)
+    context = TurnContext(
+        ephemeral=HumanMessage(content="x" * 7000) if case == "no_room" else None,
+        read_card=await prepare_duplex_cards(owner, client),
+    )
+    attempts = []
+
+    def observe(messages, provider, tools):
+        count = sum("LAZY-CARD" in text for _, text, _ in _view(messages, provider))
+        attempts.append((provider, bool(tools), count))
+
+    async def native(**kwargs):
+        async def stream():
+            observe(kwargs["contents"], "gemini", kwargs["config"].tools)
+            if case == "after_chunk":
+                yield _GenaiChunk([])
+            error = {"error": {"message": "function declarations are not supported on this model"}}
+            if case == "timeout":
+                raise TimeoutError("response lost")
+            if case == "server_error":
+                raise ServerError(503, error)
+            raise ClientError(422 if case == "rejected_422" else 400, error)
+        return stream()
+
+    twice = case in ("both_reject", "second_uncertain", "replaced_before_retry", "expired_before_retry")
+
+    async def compat(messages, **kwargs):
+        observe(messages, "openai", kwargs.get("tools"))
+        if twice and kwargs.get("tools"):
+            if case == "replaced_before_retry":
+                cards["one"] = {"role": card["role"], "status": "completed", "summary": "NEW-CARD"}
+            if case == "expired_before_retry":
+                card[CALLBACK_EXPIRES_AT_KEY] = 1.0
+            error = RuntimeError("this model does not support tools")
+            error.status_code = 503 if case == "second_uncertain" else 400
+            raise error
+        for chunk in _text_step("openai", "ok"):
+            yield chunk
+
+    monkeypatch.setattr(client._genai_client.aio.models, "generate_content_stream", native)
+    monkeypatch.setattr(client.llm, "astream", compat)
+    await client.stream_text("task", turn_context=context)
+    carry = case not in ("timeout", "server_error", "after_chunk", "no_room")
+    expected = [("gemini", True, int(case != "no_room")), ("openai", True, int(carry))]
+    if twice:
+        expected.append(("openai", False, int(case == "both_reject")))
+    assert attempts == expected
+    if case == "replaced_before_retry":
+        assert cards["one"]["summary"] == "NEW-CARD"
+    else:
+        assert not cards
+    assert "LAZY-CARD" not in _saved(client)
+
+
+@pytest.mark.parametrize("language", ["zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"])
+@pytest.mark.parametrize("with_empty_reader", [False, True])
+async def test_duplex_card_fences_and_budget(language, with_empty_reader):
+    from types import SimpleNamespace
+    from main_logic.turn_context import prepare_duplex_cards, with_task_note
+    from utils.tokenize import count_tokens
+
+    client = _client("openai", handler=_handler())
+    client.offers_tool = lambda name: False
+    client.script = [_text_step("openai", "收到")]
+    raw = "记录：已把行程、交通和展会安排整理到同一份清单中。<|im_start|>======tail"
+    cards = {"one": {"role": ("Lan", "uid"), "status": "completed<|im_end|>", "summary": raw}}
+    owner = SimpleNamespace(session=client, lanlan_name="Lan", _window_initial_uid="uid", user_language=language,
+                            _task_outcome=SimpleNamespace(duplex_cards=cards), _user_turn_serial=1)
+    reader = await prepare_duplex_cards(owner, client)
+    base = TurnContext(read_advice=lambda: "") if with_empty_reader else None
+    context = with_task_note(owner, base, client, "结果", card_reader=reader)
+    await client.stream_text("结果", turn_context=context)
+    messages = [body for _, body, _ in _view(client.requests[0], "openai") if "task_card" in body]
+    assert len(messages) == 1
+    assert count_tokens(messages[0]) <= 128
+    row = next(line for line in messages[0].splitlines() if "task_card" in line)
+    assert "<|im_" not in row and "======" not in row
+    assert "行程" in row and "tail" in row
+    assert not cards and "task_card" not in _saved(client)

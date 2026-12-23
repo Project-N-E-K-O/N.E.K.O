@@ -99,7 +99,7 @@ import importlib  # noqa
 import inspect  # noqa
 import logging  # noqa
 import atexit  # noqa
-import httpx  # noqa
+import httpx2 as httpx  # noqa
 import time  # noqa
 import signal  # noqa
 from datetime import datetime, timezone  # noqa
@@ -123,7 +123,10 @@ from utils.cloudsave_runtime import (
 )
 from utils.config_manager import get_config_manager, get_reserved  # noqa
 from utils.root_state_lock import root_state_transaction
-from utils.storage_location_bootstrap import get_storage_startup_blocking_reason
+from utils.storage_location_bootstrap import (
+    STORAGE_STARTUP_BLOCKING_REASONS,
+    get_storage_startup_blocking_reason,
+)
 
 # Initialize logging early to persist import-time errors too.
 from utils.logger_config import install_httpx_filter, setup_logging  # noqa: E402
@@ -132,7 +135,10 @@ from utils.asyncio_executor import configure_default_executor  # noqa: E402
 from utils.asgi_body_limit import InboundBodySizeLimitMiddleware  # noqa: E402
 from utils.http.knowledge_proxy import PACK_BODY_MAX_BYTES  # noqa: E402
 from utils.avatar_tool_store import AVATAR_TOOL_MAX_MULTIPART_BODY_BYTES  # noqa: E402
+from utils.user_sticker_store import USER_STICKER_MAX_MULTIPART_BODY_BYTES  # noqa: E402
 from utils.host_origin_guard import HostOriginGuardMiddleware  # noqa: E402
+
+_heartbeat_tasks: set[asyncio.Task] = set()
 
 _main_log_level = getattr(
     logging, (os.environ.get("NEKO_LOG_LEVEL") or "INFO").upper(), logging.INFO
@@ -218,10 +224,12 @@ from main_routers.workshop_router import (
 )  # noqa
 from main_routers.local_access import is_direct_loopback_request  # noqa
 
+from main_logic.role_runtime.settings import enabled as role_runtime_enabled  # noqa
+
 # Resolve templates through _get_app_root.
 template_dir = _get_app_root()
-
 templates = Jinja2Templates(directory=template_dir)
+templates.env.globals["role_runtime_enabled"] = role_runtime_enabled
 templates.env.globals["theme_packages_available"] = is_direct_loopback_request
 
 
@@ -251,7 +259,10 @@ def initialize_steamworks(*, quiet: bool = False):
         steamworks = STEAMWORKS()
         # Show detailed Steamworks initialization logs.
         _trace("正在初始化Steamworks...")
-        steamworks.initialize()
+        # In merged mode the launcher's cloud import may have given up on a call
+        # that is about to succeed. Only the startup attempt (off the loop) waits
+        # for it; quiet lazy retries can run on the event loop.
+        steamworks.initialize(wait_for_pending=not quiet)
         steamworks.UserStats.RequestCurrentStats()
         # Retrieve app ID again after initialization to confirm.
         actual_app_id = steamworks.app_id
@@ -509,8 +520,8 @@ from .character_runtime import (  # noqa: F401
     initialize_character_data,
     join_sync_connector_tasks,
     join_sync_connector_threads,
-    lanlan_basic_config,
-    lanlan_prompt,
+    character_basic_config,
+    character_prompt,
     master_basic_config,
     master_name,
     name_mapping,
@@ -627,6 +638,14 @@ async def main_storage_limited_mode_guard(request: Request, call_next):
         return await call_next(request)
 
     if _is_main_limited_mode_allowed_path(request.url.path, request.method):
+        # A failed release still needs recovery even if root_state was repaired.
+        # Keep confirmation and /exit available without treating ordinary
+        # runtime initialization as a storage barrier.
+        storage_reason = _main_runtime_limited_mode_reason
+        if storage_reason == "runtime_initialization_failed":
+            storage_reason = "recovery_required"
+        request.state.storage_recovery_pending = storage_reason == "recovery_required"
+        request.state.storage_startup_blocked = storage_reason in STORAGE_STARTUP_BLOCKING_REASONS
         return await call_next(request)
 
     blocking_reason = _main_runtime_limited_mode_reason or "runtime_initializing"
@@ -665,6 +684,23 @@ def _avatar_tool_multipart_preflight(scope):
 # Work in the guard runs off-loop; Monitor only consumes read-only metadata.
 from app.model_workshop_static import ModelWorkshopRequestGate
 app.add_middleware(ModelWorkshopRequestGate, config_getter=lambda: _config_manager)
+
+
+def _sticker_multipart_preflight(scope):
+    rejected = _avatar_tool_multipart_preflight(scope)
+    if rejected is not None:
+        return rejected
+    content_types = [
+        value.strip().lower()
+        for key, value in (scope.get("headers") or ())
+        if key.lower() == b"content-type"
+    ]
+    if len(content_types) != 1 or not content_types[0].startswith(b"multipart/form-data"):
+        return JSONResponse(
+            status_code=415,
+            content={"detail": "Unsupported Media Type: expected multipart/form-data"},
+        )
+    return None
 
 
 def _emote_template_multipart_preflight(scope):
@@ -712,12 +748,28 @@ app.add_middleware(
     max_multipart_body_bytes=EMOTE_MAX_MULTIPART_BODY_BYTES,
     multipart_preflight=_emote_template_multipart_preflight,
 )
+app.add_middleware(
+    InboundBodySizeLimitMiddleware,
+    json_path_limits=_non_multipart_body_limits,
+    multipart_path_prefix="/api/stickers",
+    multipart_methods=("POST",),
+    max_multipart_body_bytes=USER_STICKER_MAX_MULTIPART_BODY_BYTES,
+    multipart_preflight=_sticker_multipart_preflight,
+)
 # Registered after the body guard so it is the outermost ASGI middleware and
 # rejects DNS-rebinding Host values before any HTTP or WebSocket route runs.
 from utils.instance_access import InstanceAccessMiddleware
 from main_routers.card_drop_router import authorize_community_handoff
 app.add_middleware(InstanceAccessMiddleware, community_handoff_authorizer=authorize_community_handoff)
-app.add_middleware(HostOriginGuardMiddleware)
+
+
+def _paired_caption_extension(scope):
+    from main_routers.browser_viewing import paired_caption_extension
+
+    return paired_caption_extension(scope)
+
+
+app.add_middleware(HostOriginGuardMiddleware, paired_extension=_paired_caption_extension)
 
 
 @app.exception_handler(MaintenanceModeError)
@@ -774,6 +826,7 @@ _preload_task: asyncio.Task = None
 _game_cleanup_task: asyncio.Task = None
 _facts_sync_worker_task: asyncio.Task = None
 _client_registration_task: asyncio.Task = None
+_workshop_claim_recovery_task: asyncio.Task | None = None
 _runtime_startup_init_lock = asyncio.Lock()
 _runtime_startup_init_completed = False
 
@@ -830,7 +883,14 @@ def _start_neko_servers_integration_workers() -> None:
 
 async def _stop_neko_servers_integration_workers() -> None:
     """Cancel storage-backed integration workers during graceful shutdown."""
-    global _facts_sync_worker_task, _client_registration_task
+    global _facts_sync_worker_task, _client_registration_task, _workshop_claim_recovery_task
+
+    await _cancel_task_if_running(
+        _workshop_claim_recovery_task,
+        name="workshop admission recovery",
+        timeout=1.0,
+    )
+    _workshop_claim_recovery_task = None
 
     await _cancel_task_if_running(
         _facts_sync_worker_task,
@@ -1020,6 +1080,7 @@ async def _ensure_main_server_runtime_initialized(*, reason: str) -> bool:
         steamworks, \
         _preload_task, \
         _game_cleanup_task, \
+        _workshop_claim_recovery_task, \
         agent_event_bridge, \
         _runtime_startup_init_completed
 
@@ -1031,6 +1092,17 @@ async def _ensure_main_server_runtime_initialized(*, reason: str) -> bool:
             return False
 
         try:
+            # Before the cloud import, so it reuses this handle instead of
+            # running its own SDK init + shutdown. Off the loop: in merged mode
+            # all three servers share it, and Steam may be slow right after boot.
+            logger.info("正在初始化 Steamworks...")
+            steamworks = await asyncio.to_thread(initialize_steamworks)
+
+            from main_routers.shared_state import set_steamworks
+
+            set_steamworks(steamworks)
+            await asyncio.to_thread(get_default_steam_info)
+
             if is_cloudsave_disabled():
                 logger.warning(
                     "Steam Auto-Cloud startup skipped because cloudsave is disabled for this session"
@@ -1048,6 +1120,7 @@ async def _ensure_main_server_runtime_initialized(*, reason: str) -> bool:
                         "import_if_needed",
                         reason="main_server_startup",
                         budget_seconds=10.0,
+                        **({"steamworks": steamworks} if steamworks is not None else {}),
                         **({"on_characters_removed": recorder} if recorder is not None else {}),
                     )
                     logger.info("Steam Auto-Cloud startup import: %s", import_result)
@@ -1064,21 +1137,14 @@ async def _ensure_main_server_runtime_initialized(*, reason: str) -> bool:
             # initialize_character_data creates fresh-install characters.json.
             # Failures log without blocking startup.
             try:
+                from main_logic.role_runtime.composition import backfill_startup_character_uids
                 from utils.character_memory import character_config_mutation_lock
 
                 async with character_config_mutation_lock:
-                    await _config_manager.abackfill_character_uids()
+                    await backfill_startup_character_uids(_config_manager, _iter_session_managers)
             except Exception as e:
                 logger.warning("角色稳定 id 补发失败，下次启动重试: %s", e)
             await _sync_memory_server_after_startup_import(import_result)
-
-            logger.info("正在初始化 Steamworks...")
-            steamworks = initialize_steamworks()
-
-            from main_routers.shared_state import set_steamworks
-
-            set_steamworks(steamworks)
-            get_default_steam_info()
 
             _preload_task = asyncio.create_task(_background_preload())
             # Start game-session timeout cleanup tasks.
@@ -1221,6 +1287,15 @@ async def _ensure_main_server_runtime_initialized(*, reason: str) -> bool:
             except Exception as _e:
                 logger.warning("[screenshot] cleanup janitor start failed: %s", _e)
 
+            # A retained role may have no Steam subscription left. Recovery
+            # belongs to this successful root activation, independently of UGC.
+            try:
+                from main_routers.workshop_router.unsubscribe import schedule_workshop_claim_recovery
+
+                _workshop_claim_recovery_task = schedule_workshop_claim_recovery(_config_manager)
+            except Exception as exc:
+                logger.warning("Workshop admission recovery not started: %s", type(exc).__name__)
+
             # Start heavyweight lazy-module background warmup after runtime init, preimporting the
             # SDKs the current config can reach (genai/mcp, router dependencies) before
             # first use. Avoid early on_startup placement, which competes for GIL with critical
@@ -1361,6 +1436,7 @@ async def on_startup():
         )
         set_steamworks_initializer(ensure_steamworks_initialized)
         _register_legacy_vision_notice(role_state)
+        _register_memory_summary_alert_notice(role_state)
         try:
             from .voice_identity_runtime import initialize_voice_identity_runtime
 
@@ -1401,7 +1477,9 @@ async def on_startup():
                         )
                     _last = _now
 
-            asyncio.create_task(_event_loop_heartbeat())
+            heartbeat_task = asyncio.create_task(_event_loop_heartbeat())
+            _heartbeat_tasks.add(heartbeat_task)
+            heartbeat_task.add_done_callback(_heartbeat_tasks.discard)
             logger.info("[asyncio] heartbeat enabled (stalls > 300ms will be logged)")
 
         # Health watchdog captures counters into the memory ring every 5 minutes,
@@ -1424,7 +1502,7 @@ async def on_startup():
         except Exception as _e:
             logger.warning("pending character operation journals could not be noted: %s", _e)
 
-        blocking_reason = get_storage_startup_blocking_reason(_config_manager)
+        blocking_reason = await asyncio.to_thread(get_storage_startup_blocking_reason, _config_manager)
         if blocking_reason:
             _enable_main_storage_limited_mode(blocking_reason)
             logger.info(
@@ -1518,6 +1596,21 @@ async def on_shutdown():
             )
         except Exception as e:
             logger.debug(f"voice identity cleanup failed: {e}")
+        # Revoke all active roles before the bounded shutdown step can be skipped.
+        if role_runtime_enabled():
+            from main_logic.role_runtime.runtime import begin_shutdown, close_all
+
+            owners = [mgr for _, mgr in _iter_session_managers()
+                      if getattr(mgr, "_role_runtime", None) is not None]
+            begin_shutdown(owners)
+            shutdown_cancellation = await _run_shutdown_step(
+                lambda: close_all(()),
+                what="role runtime cleanup",
+                deadline_monotonic=time.monotonic() + 3.0,
+                pending_cancellation=shutdown_cancellation,
+                cancellation_budget=cancellation_budget,
+            )
+
         cleanup()
         # join_sync_connector_threads already gathers joins concurrently.
         shutdown_cancellation = await _run_shutdown_step(
@@ -1592,26 +1685,6 @@ async def on_shutdown():
                     mgr.audio_resampler = None
         except Exception as e:
             logger.debug(f"soxr resampler cleanup failed: {e}")
-
-        # Close translation services.
-        try:
-            from utils import language_utils
-
-            close_fn = getattr(language_utils, "aclose_translation_service", None)
-            if callable(close_fn):
-                shutdown_cancellation = await _run_shutdown_step(
-                    close_fn,
-                    what="translation service cleanup",
-                    deadline_monotonic=time.monotonic() + 2.0,
-                    pending_cancellation=shutdown_cancellation,
-                    cancellation_budget=cancellation_budget,
-                )
-            else:
-                logger.debug(
-                    "Translation service cleanup skipped: function not implemented"
-                )
-        except Exception as e:
-            logger.debug(f"Translation service cleanup failed: {e}")
 
         # Save token usage.
         try:
@@ -2027,3 +2100,64 @@ def _register_legacy_vision_notice(role_state) -> None:
         return delivered
 
     register_notice_sink(_broadcast)
+
+
+def _register_memory_summary_alert_notice(role_state) -> None:
+    """Broadcast background summary failure alerts, falling back to prominent notice when offline."""
+    import json
+    from main_logic.core.notices import (
+        enqueue_prominent_notice,
+        remove_prominent_notices_by_codes,
+    )
+    from utils.memory_summary_alerts import (
+        ALERT_FALLBACK_MESSAGES,
+        RECOVERABLE_ALERT_CODES,
+        RECOVERABLE_PROMINENT_NOTICE_CODES,
+        get_clear_epoch,
+        register_notice_sink,
+    )
+
+    async def _broadcast(message: str) -> bool:
+        epoch_at_start = get_clear_epoch()
+        try:
+            parsed = json.loads(message)
+        except (TypeError, ValueError):
+            parsed = {}
+        code = str(parsed.get("code") or "").strip() if isinstance(parsed, dict) else ""
+        raw_details = parsed.get("details") if isinstance(parsed, dict) else None
+        details = dict(raw_details) if isinstance(raw_details, dict) else {}
+        is_recoverable = code in RECOVERABLE_ALERT_CODES
+
+        delivered = False
+        for rs in list(role_state.values()):
+            if is_recoverable and get_clear_epoch() != epoch_at_start:
+                # Recovery or config change landed while an earlier socket write
+                # was in flight; stop starting new sends for this stale alert.
+                return delivered
+            manager = getattr(rs, "session_manager", None)
+            send_status = getattr(manager, "send_status", None)
+            if send_status is None:
+                continue
+            try:
+                delivered = bool(await send_status(message)) or delivered
+            except Exception as exc:  # noqa: BLE001 - one closed page must not block the rest
+                logger.debug("memory summary alert not delivered: %s", exc)
+        if not delivered and code:
+            # Drop recoverable failure alerts if recovery/config change happened mid-broadcast;
+            # preserve historical hard-cap trim notices unconditionally.
+            if is_recoverable and get_clear_epoch() != epoch_at_start:
+                return False
+            enqueue_prominent_notice(
+                {
+                    "code": f"errors.{code}",
+                    "message": ALERT_FALLBACK_MESSAGES.get(code, ""),
+                    "details": details,
+                },
+                deduplicate_by_code=True,
+            )
+        return delivered
+
+    def _clear_stale_notices() -> None:
+        remove_prominent_notices_by_codes(RECOVERABLE_PROMINENT_NOTICE_CODES)
+
+    register_notice_sink(_broadcast, on_clear=_clear_stale_notices)

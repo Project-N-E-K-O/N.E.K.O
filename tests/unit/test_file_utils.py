@@ -110,6 +110,19 @@ def test_atomic_write_json_forwards_dumps_options(tmp_path):
     assert target.read_text(encoding="utf-8") == '{"a": 2, "b": 1}'
 
 
+def test_atomic_write_json_limit_counts_exact_encoded_bytes(tmp_path):
+    target = tmp_path / "state.json"
+    payload = {"name": "妮可"}
+    atomic_write_json(target, payload)
+    original = target.read_bytes()
+    target.unlink()
+    atomic_write_json(target, payload, max_bytes=len(original))
+    assert target.read_bytes() == original
+    with pytest.raises(OSError):
+        atomic_write_json(target, {"name": "另一"}, max_bytes=len(original) - 1)
+    assert target.read_bytes() == original
+
+
 def test_atomic_write_text_honours_encoding(tmp_path):
     target = tmp_path / "state.txt"
 
@@ -332,6 +345,29 @@ def test_a_busy_target_is_retried_until_the_other_handle_goes_away(tmp_path, mon
     assert read_json(target) == {"v": 2}
     assert len(attempts) == 3
     assert spy.delays == [0.005, 0.01], "只在被拒之后退避，且必须递增"
+    assert _tmp_siblings(target) == []
+
+
+def test_withdrawn_text_write_is_not_published_on_a_busy_retry(tmp_path, monkeypatch):
+    target = tmp_path / "choice"
+    target.write_text("previous", encoding="utf-8")
+    spy = _SleepSpy()
+    attempts = []
+
+    def busy(src, dst):
+        attempts.append(src)
+        raise _busy_error(32)
+
+    def check_current():
+        if spy.delays:
+            raise RuntimeError("superseded")
+
+    monkeypatch.setattr(os, "replace", busy)
+    monkeypatch.setattr(file_utils, "time", spy)
+    with pytest.raises(RuntimeError, match="superseded"):
+        atomic_write_text(target, "proposed", before_replace=check_current)
+    assert len(attempts) == 1
+    assert target.read_text(encoding="utf-8") == "previous"
     assert _tmp_siblings(target) == []
 
 

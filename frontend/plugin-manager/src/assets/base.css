@@ -1,7 +1,12 @@
 /* 晴窗与星辉基础排版、字重兜底与减少动效（零 600+ 粗体，等宽字距归零） */
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 html, body, #app { width: 100%; height: 100%; }
-html, body { overflow: hidden; }
+html { overflow: hidden; }
+/* 弹层（Element Plus 的菜单、下拉）挂在 body 里。body 只写 overflow: hidden 时它们仍然会把整页撑高，
+   焦点一落进露在窗口外的弹层，浏览器就把整页往上滚，标题栏跟着出窗口。
+   clip 不产生可滚动的余量；加上 position: relative，绝对定位的弹层才归它裁（写在 html 上没用：根元素的 clip 按 hidden 算）。 */
+body { position: relative; overflow: clip; }
+body.el-popup-parent--hidden { overflow: clip; }   /* 对话框开着时 Element Plus 会把 body 改回 overflow: hidden */
 #app { height: 100vh; }
 
 body {
@@ -11,6 +16,34 @@ body {
   letter-spacing: var(--nk-track);
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
+}
+
+/* 桌面应用默认禁止拖选界面壳层文字；输入、代码、提示正文与显式标记区域放行（:where 优先级为 0，组件规则可直接覆盖） */
+:where(html, body) {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+:where(
+  input,
+  textarea,
+  [contenteditable]:not([contenteditable="false"]),
+  pre,
+  code,
+  kbd,
+  samp,
+  .nk-mono,
+  .kn-mono,
+  .nk-selectable,
+  .markdown-body,
+  [role="alert"],
+  .el-message__content,
+  .el-message-box__message,
+  .el-alert__title,
+  .el-alert__description
+) {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 strong, b, th { font-weight: 500; }

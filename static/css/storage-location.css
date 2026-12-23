@@ -138,8 +138,8 @@ body.storage-location-modal-open {
 }
 
 :root .storage-location-close svg {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   display: block;
   pointer-events: none;
 }
@@ -239,6 +239,15 @@ body.storage-location-modal-open {
   border-radius: 50%;
   background: var(--sl-warn);
   box-shadow: 0 0 0 3px var(--sl-warn-soft);
+}
+
+.storage-location-banner,
+.storage-location-progress-label,
+.storage-location-completion-skipped {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .storage-location-banner[hidden] {
@@ -371,6 +380,8 @@ body.storage-location-modal-open {
   letter-spacing: 0;
   overflow-wrap: anywhere;
   word-break: break-word;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .storage-location-path-item--inline .storage-location-path {
@@ -412,6 +423,7 @@ body.storage-location-modal-open {
   font-family: var(--sl-font);
   color: var(--sl-ink-3);
   opacity: 1;
+  text-overflow: ellipsis;
 }
 
 :root .storage-location-input:hover:not(:disabled),
@@ -475,6 +487,8 @@ body.storage-location-modal-open {
   margin: 0;
   color: var(--sl-danger);
   font: var(--nk-type-hint, 400 13px/1.55 var(--sl-font));
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .storage-location-preview-note {
@@ -494,6 +508,7 @@ body.storage-location-modal-open {
   overflow: visible;
 }
 
+.storage-location-btn[hidden],
 .storage-location-actions[hidden],
 .storage-location-restart-actions[hidden] {
   display: none !important;
@@ -718,6 +733,7 @@ body.storage-location-modal-open {
   z-index: 2147483000;
   width: min(400px, calc(100vw - 24px));
   max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 32px);
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -732,6 +748,17 @@ body.storage-location-modal-open {
   pointer-events: auto;
   overflow: visible;
   animation: storage-location-scrim-in var(--sl-t-fast) var(--sl-ease) both;
+}
+
+/* 窗口矮时只有路径那一块自己滚，标题、关闭和按钮一直露着 */
+.storage-location-completion-card > * {
+  flex: none;
+}
+
+.storage-location-completion-card > .storage-location-completion-path-list {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .storage-location-completion-card[hidden] {
@@ -816,6 +843,8 @@ body.storage-location-modal-open {
 
 .storage-location-completion-skipped {
   display: flex;
+  max-height: 42vh;   /* 清理旧数据没清完时的说明最长，俄语、西语有十几行 */
+  overflow-y: auto;
   align-items: flex-start;
   gap: 8px;
   margin: 0;

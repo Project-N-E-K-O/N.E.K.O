@@ -17,41 +17,49 @@ _session_manager_getter: _SessionManagerGetter | None = None
 
 _DETAIL_TEMPLATES = {
     'en': {
+        'research': 'Use a detail from these notes naturally, or skip this topic: {summary}',
         'interest': 'Recent focus: {value}',
         'online': 'Online supplement: after searching "{query}", the concrete angle is: {angle}. Use one concrete detail naturally; if it cannot fit this turn, do not raise this topic.',
         'final': 'Generate only one natural opening sentence, as if it just came to mind. Do not say "based on your recent interests" and do not make it feel like a survey.'
     },
     'es': {
+        'research': 'Usa un detalle de estas notas con naturalidad o deja pasar el tema: {summary}',
         'interest': 'Lo que le importa ahora: {value}',
         'online': 'Complemento en línea: tras buscar "{query}", el ángulo concreto es: {angle}. Usa un detalle concreto de forma natural; si no encaja en este turno, no saques este tema.',
         'final': 'Genera solo una frase inicial natural, como si se te acabara de ocurrir. No digas "según tus intereses recientes" ni lo hagas sonar como una encuesta.'
     },
     'ja': {
+        'research': '次のメモから一つ自然に使えない場合は、この話題を見送ってください。調べた内容：{summary}',
         'interest': '最近気にしていること：{value}',
         'online': 'オンライン補足：「{query}」で調べた具体的な角度：{angle}。具体情報を一つだけ自然に使ってください。このターンで自然に使えないなら、この話題は持ち出さないでください。',
         'final': '自然な一言の切り出しだけを生成してください。ふと思い出したように短く。「最近の興味によると」のような言い方や、アンケートっぽい聞き方は避けてください。'
     },
     'ko': {
+        'research': '다음 메모에서 한 가지를 자연스럽게 쓸 수 없으면 이 화제는 건너뛰세요. 조사 메모: {summary}',
         'interest': '요즘 신경 쓰는 것: {value}',
         'online': '온라인 보충: "{query}" 검색 후 얻은 구체적인 각도: {angle}. 구체 정보 하나를 자연스럽게 사용하세요. 이번 턴에 자연스럽지 않다면 이 화제를 꺼내지 마세요.',
         'final': '자연스러운 첫 문장 하나만 생성하세요. 문득 떠올린 말처럼 짧게 말하세요. "최근 관심사에 따르면" 같은 표현이나 설문처럼 느껴지는 질문은 피하세요.'
     },
     'pt': {
+        'research': 'Use um detalhe destas notas com naturalidade ou deixe o assunto de lado: {summary}',
         'interest': 'O que anda importando: {value}',
         'online': 'Complemento online: após buscar "{query}", o ângulo concreto é: {angle}. Use um detalhe concreto com naturalidade; se não couber neste turno, não puxe este assunto.',
         'final': 'Gere apenas uma frase de abertura natural, como se tivesse acabado de lembrar. Não diga "com base nos seus interesses recentes" e não soe como um questionário.'
     },
     'ru': {
+        'research': 'Используй одну деталь из этих заметок естественно или пропусти тему: {summary}',
         'interest': 'Что сейчас занимает: {value}',
         'online': 'Онлайн-дополнение: после поиска "{query}" конкретный угол такой: {angle}. Естественно используй одну конкретную деталь; если она не подходит этому ходу, не поднимай эту тему.',
         'final': 'Сгенерируй только одну естественную вступительную фразу, будто она просто пришла в голову. Не говори "судя по твоим недавним интересам" и не делай это похожим на анкету.'
     },
     'zh': {
+        'research': '自然用上笔记中的一个具体信息，如果不合适就跳过这个话题。研究笔记：{summary}',
         'interest': '最近关注：{value}',
         'online': '联网补充：查询「{query}」后得到的具体角度：{angle}。必须自然用上其中一个具体信息；如果这轮用不上，就不要发起这个话题。',
         'final': '请只生成一句自然开场，像随口想起来，不要说“根据你的近期兴趣”，不要像问卷。'
     },
     'zh-TW': {
+        'research': '自然用上筆記中的一個具體資訊，如果不合適就跳過這個話題。研究筆記：{summary}',
         'interest': '最近關注：{value}',
         'online': '聯網補充：查詢「{query}」後得到的具體角度：{angle}。必須自然用上其中一個具體資訊；如果這輪用不上，就不要發起這個話題。',
         'final': '請只生成一句自然開場，像隨口想起來，不要說「根據你的近期興趣」，不要像問卷。'
@@ -97,11 +105,15 @@ def build_topic_hook_callback(material: Mapping[str, Any], *, lang: str) -> dict
     # We deliberately do not ship small-model-authored angle/opening/deepening
     # text — that is the Phase-2 model's job.
     template = _detail_template_for_lang(lang)
+    summary = material.get("_research_summary")
+    supplement = ""
+    if summary:
+        supplement = template["research"].format(summary=summary)
+    elif online_angle:
+        supplement = template["online"].format(query=online_query, angle=online_angle)
     detail_parts = [
         template["interest"].format(value=interest) if interest else "",
-        (
-            template["online"].format(query=online_query, angle=online_angle)
-        ) if online_angle else "",
+        supplement,
         template["final"],
     ]
     detail = "\n".join(part for part in detail_parts if part)
@@ -127,6 +139,8 @@ def build_topic_hook_callback(material: Mapping[str, Any], *, lang: str) -> dict
         },
         "context_type": "topic_hook",
     }
+    if summary:
+        callback["_speech_only"] = True
     release_available = material.get("_topic_release_available")
     if callable(release_available):
         callback["_topic_release_available"] = release_available
@@ -167,18 +181,18 @@ def _remove_callback_from_manager(mgr: Any, callback: Mapping[str, Any]) -> None
         ]
 
 
-def _resolve_topic_manager(lanlan_name: str) -> Any:
+def _resolve_topic_manager(character_name: str) -> Any:
     """Resolve the live session manager, logging why when it is unavailable."""
     if _session_manager_getter is None:
-        logger.info("[%s] topic hook delivery skipped: no session manager getter", lanlan_name)
+        logger.info("[%s] topic hook delivery skipped: no session manager getter", character_name)
         return None
-    mgr = _session_manager_getter(lanlan_name)
+    mgr = _session_manager_getter(character_name)
     if mgr is None:
-        logger.info("[%s] topic hook delivery skipped: no session manager", lanlan_name)
+        logger.info("[%s] topic hook delivery skipped: no session manager", character_name)
     return mgr
 
 
-def _topic_activity_gate_open(mgr: Any, lanlan_name: str) -> bool:
+def _topic_activity_gate_open(mgr: Any, character_name: str) -> bool:
     """Whether the activity propensity gate allows interrupting right now.
 
     Deep topic hooks are fresh text openers, so they respect the same gate as
@@ -197,12 +211,12 @@ def _topic_activity_gate_open(mgr: Any, lanlan_name: str) -> bool:
     if not allowed:
         logger.info(
             "[%s] topic hook delivery skipped: activity propensity restricts proactive interruption",
-            lanlan_name,
+            character_name,
         )
     return allowed
 
 
-def _topic_manager_release_gate_open(mgr: Any, lanlan_name: str) -> bool:
+def _topic_manager_release_gate_open(mgr: Any, character_name: str) -> bool:
     """Whether the proactive manager would release a submitted callback now."""
     gate = getattr(mgr, "_can_release_proactive", None)
     if not callable(gate):
@@ -210,38 +224,38 @@ def _topic_manager_release_gate_open(mgr: Any, lanlan_name: str) -> bool:
     try:
         allowed = bool(gate())
     except Exception as exc:
-        logger.debug("[%s] topic hook manager release preflight failed: %s", lanlan_name, exc)
+        logger.debug("[%s] topic hook manager release preflight failed: %s", character_name, exc)
         return False
     if not allowed:
         logger.info(
             "[%s] topic hook delivery skipped: proactive manager cannot release yet",
-            lanlan_name,
+            character_name,
         )
     return allowed
 
 
-def _topic_proactive_switch_open(lanlan_name: str) -> bool:
+def _topic_proactive_switch_open(character_name: str) -> bool:
     try:
         from utils.preferences import load_global_conversation_settings
         enabled = bool(load_global_conversation_settings().get("proactiveChatEnabled", True))
     except Exception as exc:
-        logger.debug("[%s] topic hook proactive switch check failed closed: %s", lanlan_name, exc)
+        logger.debug("[%s] topic hook proactive switch check failed closed: %s", character_name, exc)
         return False
     if not enabled:
-        logger.debug("[%s] topic hook delivery skipped: proactive chat is disabled", lanlan_name)
+        logger.debug("[%s] topic hook delivery skipped: proactive chat is disabled", character_name)
     return enabled
 
 
 def topic_hook_delivery_available(
-    lanlan_name: str,
+    character_name: str,
     *,
     include_manager_release: bool = True,
 ) -> bool:
     """Preflight whether a topic hook could be delivered right now."""
-    mgr = _resolve_topic_manager(lanlan_name)
+    mgr = _resolve_topic_manager(character_name)
     if mgr is None:
         return False
-    if not _topic_proactive_switch_open(lanlan_name):
+    if not _topic_proactive_switch_open(character_name):
         return False
     is_goodbye_silent = getattr(mgr, "is_goodbye_silent", None)
     has_silent_gate = (
@@ -253,18 +267,18 @@ def topic_hook_delivery_available(
             if bool(is_goodbye_silent()):
                 logger.info(
                     "[%s] topic hook delivery skipped: goodbye silence is active",
-                    lanlan_name,
+                    character_name,
                 )
                 return False
         except Exception as exc:
             logger.warning(
                 "[%s] topic hook goodbye-silent preflight failed open: %s",
-                lanlan_name,
+                character_name,
                 exc,
             )
-    if not _topic_activity_gate_open(mgr, lanlan_name):
+    if not _topic_activity_gate_open(mgr, character_name):
         return False
-    if include_manager_release and not _topic_manager_release_gate_open(mgr, lanlan_name):
+    if include_manager_release and not _topic_manager_release_gate_open(mgr, character_name):
         return False
     if callable(getattr(mgr, "submit_proactive_callback", None)):
         return True
@@ -291,7 +305,7 @@ def _live_topic_lang(mgr: Any, captured_lang: str) -> str:
     return live_lang if isinstance(live_lang, str) and live_lang else captured_lang
 
 
-async def _deliver_via_proactive_manager(mgr: Any, callback: dict, lanlan_name: str) -> bool:
+async def _deliver_via_proactive_manager(mgr: Any, callback: dict, character_name: str) -> bool:
     """Submit through the proactive manager and wait for the delivery ack."""
     future = asyncio.get_running_loop().create_future()
     callback[DELIVERY_ACK_FUTURE_KEY] = future
@@ -309,18 +323,18 @@ async def _deliver_via_proactive_manager(mgr: Any, callback: dict, lanlan_name: 
             return True
         raise
     except asyncio.TimeoutError:
-        logger.info("[%s] topic hook delivery timed out waiting for proactive ack", lanlan_name)
+        logger.info("[%s] topic hook delivery timed out waiting for proactive ack", character_name)
         return False
     finally:
         callback.pop(DELIVERY_ACK_FUTURE_KEY, None)
 
 
-async def _deliver_via_agent_callbacks(mgr: Any, callback: dict, lanlan_name: str) -> bool:
+async def _deliver_via_agent_callbacks(mgr: Any, callback: dict, character_name: str) -> bool:
     """Fallback delivery for managers without the proactive manager front stage."""
     enqueue = getattr(mgr, "enqueue_agent_callback", None)
     trigger = getattr(mgr, "trigger_agent_callbacks", None)
     if not callable(enqueue) or not callable(trigger):
-        logger.info("[%s] topic hook delivery skipped: manager cannot deliver callbacks", lanlan_name)
+        logger.info("[%s] topic hook delivery skipped: manager cannot deliver callbacks", character_name)
         return False
     enqueue(callback)
     return bool(await trigger())
@@ -328,7 +342,7 @@ async def _deliver_via_agent_callbacks(mgr: Any, callback: dict, lanlan_name: st
 
 async def trigger_topic_hook_once(
     *,
-    lanlan_name: str,
+    character_name: str,
     material: Mapping[str, Any],
     lang: str,
 ) -> bool:
@@ -340,11 +354,11 @@ async def trigger_topic_hook_once(
     pool may retry and mark used / burn quota.
     """
     if not topic_hook_delivery_available(
-        lanlan_name,
+        character_name,
         include_manager_release=False,
     ):
         return False
-    mgr = _resolve_topic_manager(lanlan_name)
+    mgr = _resolve_topic_manager(character_name)
     if mgr is None:
         return False
 
@@ -353,9 +367,9 @@ async def trigger_topic_hook_once(
 
     try:
         if callable(getattr(mgr, "submit_proactive_callback", None)):
-            delivered = await _deliver_via_proactive_manager(mgr, callback, lanlan_name)
+            delivered = await _deliver_via_proactive_manager(mgr, callback, character_name)
         else:
-            delivered = await _deliver_via_agent_callbacks(mgr, callback, lanlan_name)
+            delivered = await _deliver_via_agent_callbacks(mgr, callback, character_name)
     except BaseException:
         # Cancellation or a delivery error: drop the queued copy before
         # propagating so it cannot surface outside the pool's bookkeeping.

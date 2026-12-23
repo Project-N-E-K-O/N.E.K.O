@@ -16,15 +16,17 @@ import threading
 from types import TracebackType
 from typing import Any, ParamSpec, TypeVar
 
+from plugin.server.domain.operation_wait import (
+    _OPERATION_WAIT_BUDGET as _OPERATION_WAIT_BUDGET,
+    PluginOperationBusy as PluginOperationBusy,
+    _wait_deadline as _wait_deadline,
+    bounded_operation_wait as bounded_operation_wait,
+)
 from plugin.utils.asyncio_utils import await_cancellation_safe
 from plugin.utils.cross_loop_lock import CrossLoopLock
 
 P = ParamSpec("P")
 T = TypeVar("T")
-
-
-class PluginOperationBusy(Exception):
-    """The cross-process plugin lock was held past the caller's deadline."""
 
 
 class _CrossLoopLock(CrossLoopLock):
@@ -38,72 +40,9 @@ class _CrossLoopLock(CrossLoopLock):
         )
 
     async def acquire(self, deadline: float | None = None) -> None:  # type: ignore[override]
-        # Same-process contention occurs here before the file lock; two HTTP requests to one server
-        # block at this step. A file-lock-only deadline covers only the rarer half.
-        #
-        # Calculate the deadline once at the caller and share it across both locks. Separate budgets are spent twice
-        # under both local and cross-process contention: wait a full budget here, then restart it at the file lock.
-        # A nominal 20-second request may mutate state after the frontend has given up at 30 seconds (codex).
         if deadline is None:
             deadline = _wait_deadline()
         await super().acquire(deadline=deadline)
-
-
-# How long the caller will wait for the lock. None means unbounded, preserving existing behavior; unattended background
-# callers such as autostart reconciliation and install transactions should not fail merely for waiting too long.
-#
-# HTTP routes set deadlines because a person is waiting and the frontend gives up at 30 seconds. Worse, the operation
-# still completes afterward under asyncio.shield, making users see failure while the plugin actually starts/stops.
-# Prefer telling them immediately that another plugin operation is in progress.
-_OPERATION_WAIT_BUDGET: ContextVar[float | None] = ContextVar(
-    "plugin_operation_wait_budget", default=None
-)
-
-
-def _wait_deadline() -> float | None:
-    """Deadline for a lock wait starting now, or None when unbounded.
-
-    Store budget seconds rather than an absolute deadline, starting afresh for each acquisition. An absolute deadline
-    was incorrect: reload-all refreshes the registry before acquiring its first lock, potentially consuming
-    that refresh's entire budget and expiring the lock deadline before waiting, producing 409
-    without any contention (codex). The budget expresses how long the user will wait for the lock,
-    not the total duration allowed for the request.
-    """
-    budget = _OPERATION_WAIT_BUDGET.get()
-    return None if budget is None else time.monotonic() + budget
-
-
-class bounded_operation_wait:
-    """Give lock acquisition inside this block a deadline.
-
-    A class, not ``@contextmanager``, and that is load-bearing:
-    ``_GeneratorContextManager.__exit__`` assigns ``exc.__traceback__`` before
-    throwing back into the generator, and ``ServerDomainError`` refuses
-    attribute assignment — so wrapping an endpoint that raises one in a
-    generator-based manager turns a clean 409 into
-    ``TypeError: super(type, obj)``. A plain ``__exit__`` never touches the
-    exception, so anything raised inside propagates untouched.
-    """
-
-    __slots__ = ("_seconds", "_token")
-
-    def __init__(self, seconds: float) -> None:
-        self._seconds = max(0.0, float(seconds))
-        self._token: Token[float | None] | None = None
-
-    def __enter__(self) -> None:
-        self._token = _OPERATION_WAIT_BUDGET.set(self._seconds)
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        tb: TracebackType | None,
-    ) -> bool:
-        if self._token is not None:
-            _OPERATION_WAIT_BUDGET.reset(self._token)
-            self._token = None
-        return False
 
 
 class _FileLockAcquireCancelled(Exception):
@@ -477,3 +416,13 @@ def serialized_plugin_operation(
         )
 
     return wrapped
+
+
+__all__ = [
+    "_OPERATION_WAIT_BUDGET",
+    "PluginOperationBusy",
+    "_wait_deadline",
+    "bounded_operation_wait",
+    "plugin_operation_lock",
+    "serialized_plugin_operation",
+]

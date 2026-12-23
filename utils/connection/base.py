@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import collections
 from abc import ABC, abstractmethod
-from typing import Any, Literal, Optional, Protocol, TypedDict, runtime_checkable
+from typing import Any, Callable, Literal, Optional, Protocol, TypedDict, runtime_checkable
 
 
 class InboundMessage(TypedDict, total=False):
@@ -58,6 +58,25 @@ class InboundMessage(TypedDict, total=False):
     operator_id: str
     #: Notice messages only (group_ban: seconds, 0 on lift_ban or when unparsable).
     duration: int
+
+
+class OutboundNotSentError(RuntimeError):
+    """A text delivery that definitely was not accepted by the platform.
+
+    Raised only when the message provably never left or was explicitly rejected
+    (authentication failure, a transport that was not connected before the write,
+    an explicit 4xx rejection). A durable sender may safely retry after this.
+    Never raise it for a timeout, a 5xx, or a 2xx response carrying a business
+    code: in those cases the platform may already have accepted the message.
+
+    ``diagnostic`` is a short, secret-free label and ``err_code`` an optional
+    integer; callers must not put message bodies, URLs or credentials in either.
+    """
+
+    def __init__(self, reason: str = "", *, diagnostic: str = "", err_code: int | None = None) -> None:
+        super().__init__(reason)
+        self.diagnostic = diagnostic
+        self.err_code = err_code if type(err_code) is int else None
 
 
 class ConnectionBase(ABC):
@@ -106,6 +125,32 @@ class ConnectionBase(ABC):
     ) -> Optional[str]:
         """Send a private message (platform-native format); returns the message_id."""
         ...
+
+    async def send_text_delivery(
+        self,
+        *,
+        chat_type: Literal["dm", "group"],
+        chat_id: str,
+        text: str,
+        reply_to_message_id: str = "",
+    ) -> Optional[str]:
+        """Send one plain-text reply for a durable outbox and return its message id.
+
+        Raises :class:`OutboundNotSentError` only when the message provably was not
+        accepted. Any other failure (timeout, 5xx, ambiguous response) propagates
+        as-is so the caller keeps the delivery fenced instead of replaying it.
+        Platforms override this to tune plain-text delivery (no markup expansion,
+        error classification); the default sends one reply and one text segment.
+        """
+        segments: list[dict[str, Any]] = []
+        if reply_to_message_id:
+            segments.append({"type": "reply", "data": {"id": reply_to_message_id}})
+        segments.append({"type": "text", "data": {"text": text}})
+        if chat_type == "group":
+            return await self.send_group_message_segments(chat_id, segments)
+        if chat_type == "dm":
+            return await self.send_private_message_segments(chat_id, segments)
+        raise OutboundNotSentError("unsupported_chat_type", diagnostic="ValueError")
 
     @abstractmethod
     async def send_group_poke(self, group_id: str, user_id: str) -> bool:
@@ -203,6 +248,42 @@ class ConnectionBase(ABC):
         OneBot backends degrade to text before reaching this method, so it raises
         NotImplementedError as a fallback."""
         raise NotImplementedError("Ark rich cards are supported only on the Open Platform channel")
+
+    # ── connect notification (transport -> subscribers) ───────
+    _CONNECT_LISTENERS_ATTR = "_connect_listeners"
+
+    def add_connect_listener(self, callback: Callable[[], Any]) -> Callable[[], None]:
+        """Register a no-argument callback fired whenever a connection is (re)established.
+
+        Lets a durable sender sleep until the transport is usable instead of polling
+        ``is_connected()``. Callbacks must be cheap and non-blocking (for example
+        ``asyncio.Event.set``). Returns an idempotent function that removes the listener.
+        """
+        listeners = getattr(self, self._CONNECT_LISTENERS_ATTR, None)
+        if listeners is None:
+            listeners = set()
+            setattr(self, self._CONNECT_LISTENERS_ATTR, listeners)
+        listeners.add(callback)
+
+        def _unsubscribe() -> None:
+            current = getattr(self, self._CONNECT_LISTENERS_ATTR, None)
+            if current is not None:
+                current.discard(callback)
+
+        return _unsubscribe
+
+    def _notify_connected(self) -> None:
+        """Fire every connect listener; a failing listener never affects the connection."""
+        listeners = getattr(self, self._CONNECT_LISTENERS_ATTR, None)
+        if not listeners:
+            return
+        for callback in list(listeners):
+            try:
+                callback()
+            except Exception:
+                logger = getattr(self, "logger", None)
+                if logger:
+                    logger.debug("Connect listener failed (swallowed)", exc_info=True)
 
     # ── inbound broadcast hook (adapter -> subscribers) ────────
     # Any plugin may attach a sink via ``set_inbound_sink``: the connection layer
@@ -395,3 +476,23 @@ class ChatConnector(Protocol):
         self, group_id: str, ark_obj: dict[str, Any]
     ) -> bool: ...
     def set_inbound_sink(self, sink: Any | None, *, include_notices: bool = False) -> None: ...
+
+
+@runtime_checkable
+class TextDeliveryTransport(Protocol):
+    """The narrow surface a durable text sender needs from any connection.
+
+    Kept apart from :class:`ChatConnector` on purpose: that Protocol's member set
+    is pinned by external plugins, while an outbox sender only needs these two.
+    """
+
+    def is_connected(self) -> bool: ...
+
+    async def send_text_delivery(
+        self,
+        *,
+        chat_type: Literal["dm", "group"],
+        chat_id: str,
+        text: str,
+        reply_to_message_id: str = "",
+    ) -> Optional[str]: ...

@@ -59,7 +59,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
 
-import httpx
+import httpx2 as httpx
 import websockets
 
 START_SESSION_TIMEOUT_SECONDS = 15.0  # the page's own limit (static/app/app-buttons.js)
@@ -351,7 +351,7 @@ class HeadlessFrontend:
     def _on_message(self, message: dict[str, Any]) -> None:
         kind = str(message.get("type"))
         self.message_counts[kind] = self.message_counts.get(kind, 0) + 1
-        if kind == "gemini_response":
+        if kind == "assistant_response":
             turn = self._assembling
             if turn is None:
                 turn = Turn(kind="unsolicited")
@@ -691,7 +691,7 @@ class HeadlessFrontend:
 
     async def proactive_chat(
         self, *, enabled_modes: list[str], base_interval_seconds: float, now: float | None = None,
-        is_music_occupied: bool = False, mini_game_invite_enabled: bool = True, theater_invite_enabled: bool = True,
+        is_music_occupied: bool = False, theater_invite_enabled: bool = True,
         vision_chat_enabled: bool = True, vision_interval_seconds: float = MIN_SECONDS_BETWEEN_SCREEN_LOOKS,
     ) -> dict[str, Any]:
         """One firing of the page's proactive-chat timer. The message itself arrives on the websocket.
@@ -734,7 +734,6 @@ class HeadlessFrontend:
             "current_track": None,
             "music_cooldown": False,
             "theater_invite_enabled": bool(theater_invite_enabled),
-            "mini_game_invite_enabled": bool(mini_game_invite_enabled),
             "base_interval_seconds": base_interval_seconds,
             "i18n_language": self.language,
             "render_language": self.language,

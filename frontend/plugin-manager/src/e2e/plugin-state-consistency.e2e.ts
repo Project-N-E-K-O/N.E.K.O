@@ -1,5 +1,9 @@
 import { expect, test } from '@playwright/test'
-import { PREVIEW_ORIGIN, stubCorePluginManagerApis } from './plugin-manager-test-helpers'
+import { PREVIEW_ORIGIN, stubCorePluginManagerApis, stubPluginPageApis } from './plugin-manager-test-helpers'
+
+// The first test stopped once on CI until the 30 s ran out, with nothing in the log to say where (#5036).
+// A step that gets stuck now fails by itself, and the trace is kept with the failed run.
+test.use({ actionTimeout: 15_000, navigationTimeout: 15_000, trace: 'retain-on-failure' })
 
 const plugin = {
   id: 'runtime_snapshot_demo',
@@ -40,6 +44,9 @@ test.beforeEach(async ({ page }) => {
 test('nested runtime snapshots update list, detail and lifecycle buttons despite stale metadata', async ({
   page,
 }) => {
+  // Every visit of the plugin's page reads these too. Unanswered, a visit puts an error message over
+  // the buttons, and the next click waits seconds for it to go.
+  await stubPluginPageApis(page, plugin.id)
   await page.route('**/plugins?*', (route) =>
     route.fulfill({ json: { plugins: [plugin], message: '' } })
   )
@@ -74,7 +81,8 @@ test('nested runtime snapshots update list, detail and lifecycle buttons despite
     (response) => new URL(response.url()).pathname === '/plugin/status'
   )
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins`)
-  await (await initialStatus).finished()
+  // Not its `finished()`: that never settles when the page drops the request after the headers.
+  await initialStatus
   // The card says the state with a dot and a word; `data-state` is which one it shows.
   const card = page.locator(`.plugin-tile[data-plugin-id="${plugin.id}"]`)
   const opener = card.locator('[data-card-open]')
@@ -91,6 +99,7 @@ test('nested runtime snapshots update list, detail and lifecycle buttons despite
   await expect(page).toHaveURL(`${PREVIEW_ORIGIN}/ui/plugins/${plugin.id}`)
   const detailState = page.getByTestId('detail-state')
   await expect(detailState).toHaveAttribute('data-state', 'on')
+  await page.getByTestId('plugin-detail-state').click()
   await expect(page.locator('.plugin-detail .plugin-bar').getByRole('switch')).toBeChecked()
 
   // The page reads its plugin's state each time it opens.

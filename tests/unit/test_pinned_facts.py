@@ -230,12 +230,17 @@ def test_model_add_keeps_both_entries(tmp_path, monkeypatch):
         assert placeholder not in prompt
 
 
-def test_model_replace_keeps_id_and_moves_old_text_to_history(tmp_path, monkeypatch):
+@pytest.mark.parametrize("fence", [None, "JSON", "Json"])
+def test_model_replace_keeps_id_and_moves_old_text_to_history(tmp_path, monkeypatch, fence):
     store = _store(tmp_path)
     [exam] = asyncio.run(_seed(store, [("主人下周三考试", 14)]))
-    _install_model(monkeypatch, _Model([
-        {"candidate": 1, "action": "replace", "target": exam["id"]},
-    ]))
+    raw = json.dumps([{"candidate": 1, "action": "replace", "target": exam["id"]}])
+    if fence is not None:
+        raw = f"```{fence}\n{raw}\n```"
+    monkeypatch.setattr(
+        "memory.thinking_llm.ainvoke_thinking",
+        AsyncMock(return_value=(SimpleNamespace(content=raw), 0)),
+    )
     later = _T0 + 2 * _DAY
 
     counts = asyncio.run(store.aadmit_extracted(_NAME, [_pin("主人的考试改到下周五", 14)], now=later))
@@ -250,6 +255,14 @@ def test_model_replace_keeps_id_and_moves_old_text_to_history(tmp_path, monkeypa
     assert [(h["action"], h["text"], h["id"]) for h in history] == [
         ("replace", "主人下周三考试", exam["id"]),
     ]
+
+
+@pytest.mark.parametrize("fence", ["json", ""])
+def test_model_json_preserves_backticks_in_review_evidence(fence):
+    verdicts = [{"action": "retire", "evidence": "I used ```json as requested."}]
+    response = SimpleNamespace(content=f"```{fence}\n{json.dumps(verdicts)}\n```")
+
+    assert pinned_mod._parse_model_json(response) == verdicts
 
 
 def test_model_renew_extends_and_never_shortens(tmp_path, monkeypatch):

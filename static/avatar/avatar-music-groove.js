@@ -1,17 +1,9 @@
 /*
- * Music sway for Live2D models.
- *
- * While a known music app is playing (see utils/music_groove_meter.py and
- * GET /api/music/groove/stream), the model sways to the beat: a slow side
- * sway and head tilt for slow or loose songs, a nod on every beat plus a body
- * sway every two beats for steady faster songs. Other audio (videos, games,
- * the character's own voice) never starts it.
- *
- * The motion is added on top of whatever the model is doing through
- * live2dManager.setTemporaryPoseOverride at a low priority, so idle motions,
- * mouse tracking, blinking and lip sync keep working underneath. It fades out
- * during the tutorial, a theater show or an avatar performance that locks
- * motion, while the model is dragged, and drops to a third while she speaks.
+ * Music sway and game reactions for Live2D, VRM, MMD and PNGTuber.
+ * The same clock produces head/body offsets for all four renderers.
+ * Live2D uses a low-priority pose override. 3D bones are restored after
+ * drawing. PNGTuber composes small offsets with its own layout transform.
+ * Games bypass the music clock and only react to sudden effects.
  *
  * window.nekoMusicGroove.setEnabled(false) turns it off (remembered locally);
  * suppress(owner) / release(owner) let another module that drives the body
@@ -61,8 +53,9 @@
     let failures = 0, retryAt = 0;
     let feed = { mode: 'idle', energy: 0, onset: 0, punch: 0, bpm: 0, confidence: 0, phase: 0, app: null, self: false };
     let feedAt = 0;
-    let installedOn = null, installedEntry = null;
-    let speaking = 0;
+    let installedOn = null, installedEntry = null, installedModel = null;
+    const reactions = window.nekoAmbientReactions;
+    let speaking = 0, inTurn = false;
     let lastApplyAt = null, resync = false;
     // Local beat clock, locked to the server phase.
     let beat = 0, rate = 0, haveTempo = false, calmClock = 0;
@@ -86,11 +79,19 @@
     function smoothstep(lo, hi, v) { const t = clamp((v - lo) / (hi - lo), 0, 1); return t * t * (3 - 2 * t); }
     function approach(cur, target, dt, tau) { return cur + (target - cur) * (1 - Math.exp(-dt / Math.max(tau, 1e-3))); }
 
-    function live2dManager() {
-        const type = String(window.lanlan_config?.model_type || '').toLowerCase();
-        if (type && type !== 'live2d') return null;
-        const manager = window.live2dManager;
-        return manager && manager.currentModel && typeof manager.setTemporaryPoseOverride === 'function' ? manager : null;
+    function avatarManager() {
+        const cfg = window.lanlan_config || {};
+        let type = window.appAudioPlayback?.getActiveAvatarModelType?.() || cfg.model_type || 'live2d';
+        if (type === 'live3d') type = cfg.live3d_sub_type || '';
+        type = type.toLowerCase();
+        const manager = window[type + 'Manager'];
+        if (!manager || manager._renderingPaused) return null;
+        const container = document.getElementById?.(type + '-container') || manager.container;
+        if (container?.style?.display === 'none' || container?.classList?.contains('hidden')) return null;
+        if (type === 'pngtuber') return manager.image && manager.setAmbientMotion ? manager : null;
+        if (type === 'vrm') return manager.currentModel?.vrm ? manager : null;
+        if (type === 'mmd') return manager.currentModel?.mesh ? manager : null;
+        return type === 'live2d' && manager.currentModel && manager.setTemporaryPoseOverride ? manager : null;
     }
 
     // The shell's audio session also carries her voice, so it only counts as
@@ -110,7 +111,11 @@
     function closeStream(keepFeed) {
         if (source) source.close();
         source = null;
-        if (!keepFeed) feed = { ...feed, mode: 'idle' };
+        if (!keepFeed) {
+            feed = { ...feed, mode: 'idle' };
+            reactions?.listening(false);
+            reactions?.stop();
+        }
     }
 
     // Two kinds of failure: a network error (the port is closed while the
@@ -146,7 +151,9 @@
             source = null;
             return;
         }
+        const stream = source;
         source.addEventListener('groove', (event) => {
+            if (stream !== source) return;
             let data;
             try { data = JSON.parse(event.data); } catch (_) { return; }
             if (!data || typeof data !== 'object') return;
@@ -191,8 +198,13 @@
                 rate += (target - rate) * 0.1;
             }
         }
+        const mode = data.mode === 'music' || data.mode === 'game' ? data.mode : 'idle';
+        if (mode !== feed.mode || app !== feed.app) {
+            reactions?.stop();
+            if (mode === 'game' || feed.mode === 'game') uninstall();
+        }
         feed = {
-            mode: data.mode === 'music' ? 'music' : 'idle',
+            mode,
             energy: clamp(Number(data.energy) || 0, 0, 1),
             onset: clamp(Number(data.onset) || 0, 0, 1),
             punch: clamp(Number(data.punch) || 0, 0, 1),
@@ -201,7 +213,23 @@
             self: data.self === true
         };
         feedAt = now;
+        const manager = active();
+        reactions?.listening(!!manager && mode === 'music', sourceSelf);
+        if (manager && reactions && mode !== 'idle') {
+            reactions.update(manager, mode, data.reaction, !inTurn && allowedGate(manager) === 1);
+        }
         if (!installedHere()) maybeInstall();
+        // The 20 Hz stream also drives static PNGs that have no frame loop.
+        if (manager && installedOn === manager && manager === window.pngtuberManager) {
+            if (mode === 'idle' || !allowedGate(manager) || !advance(now)) {
+                uninstall();
+            } else {
+                const emphasis = reactions?.moving() ? 1 : 0.45;
+                const x = clamp(offsets.ParamBodyAngleZ * 6 * emphasis, -13, 13);
+                const y = clamp(-offsets.ParamAngleY * 5 * emphasis, -14, 8);
+                manager.setAmbientMotion(x, y);
+            }
+        }
     }
 
     // ---- motion -----------------------------------------------------------
@@ -212,7 +240,8 @@
 
     function allowedGate(manager) {
         if (suppressors.size > 0 || window.isInTutorial === true || theaterOnStage()) return 0;
-        if (manager._isDraggingModel) return 0;
+        if (manager._isDraggingModel || manager.isDragging || manager.interaction?.isDragging || manager._goodbyeClicked) return 0;
+        if (manager.animationModule?.isPaused || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return 0;
         try {
             if (typeof manager._allowsAvatarOperation === 'function' && !manager._allowsAvatarOperation({}, 'motion')) return 0;
         } catch (_) { return 0; }
@@ -324,14 +353,73 @@
         if (!coreModel || typeof coreModel.getParameterIndex !== 'function' || !installedOn) return;
         const now = Number.isFinite(context?.now) ? context.now : performance.now();
         if (lastApplyAt !== null && now - lastApplyAt < SAME_FRAME_MS) return;
+        if (advance(now)) writeOffsets(coreModel);
+    }
+
+    function advance(now) {
         const dt = lastApplyAt === null ? 1 / 60 : clamp((now - lastApplyAt) / 1000, 0, 0.1);
         lastApplyAt = now;
         const { strength, wanted } = step(dt, installedOn);
-        writeOffsets(coreModel);
-        if (!wanted && strength < 0.002) Promise.resolve().then(uninstall);
+        if (reactions?.moving()) {
+            if (allowedGate(installedOn) === 1 && !inTurn) reactions.apply(offsets);
+            else reactions.stop();
+        }
+        if (!wanted && strength < 0.002 && !reactions?.moving()) {
+            const owner = installedOn;
+            Promise.resolve().then(() => { if (owner === installedOn) uninstall(); });
+            return false;
+        }
+        return true;
+    }
+
+    // Borrow raw bones only for the draw. Restoring in the renderer's finally
+    // keeps these deltas out of animation mixers, IK and cursor-follow baselines.
+    let rig = null;
+    function resolveRig(manager) {
+        const model = manager.currentModel;
+        const humanoid = model.vrm?.humanoid;
+        const bones = model.mesh?.skeleton?.bones;
+        const named = names => bones?.find(bone => names.includes(bone.name));
+        const head = humanoid ? humanoid.getRawBoneNode('head') : named(['頭', 'head', 'Head', 'あたま']);
+        const body = humanoid ? (humanoid.getRawBoneNode('chest') || humanoid.getRawBoneNode('spine'))
+            : named(['上半身', 'upper body', 'spine', 'Spine']);
+        return [[head, 'ParamAngle'], [body, 'ParamBodyAngle']]
+            .filter(([bone]) => bone?.quaternion?.clone && bone.quaternion.copy && bone.rotateX && bone.rotateY && bone.rotateZ)
+            .map(([bone, prefix]) => ({ bone, prefix, saved: bone.quaternion.clone() }));
+    }
+
+    function pose3D(manager) {
+        if (manager !== installedOn || manager.currentModel !== installedModel || !installedModel) return;
+        if (!allowedGate(manager) || !advance(performance.now())) return;
+        if (!rig) {
+            try { rig = resolveRig(manager); }
+            catch (_) { rig = []; } // Nonstandard skeletons must still render.
+        }
+        if (!rig.length) return;
+        const frameRig = rig;
+        const rad = Math.PI / 180;
+        for (const { bone, saved } of frameRig) saved.copy(bone.quaternion);
+        const restore = () => {
+            for (const { bone, saved } of frameRig) bone.quaternion.copy(saved);
+        };
+        try {
+            for (const { bone, prefix } of rig) {
+                const angle = axis => {
+                    const id = prefix + axis;
+                    return clamp(offsets[id] * PARAMS[id].amp, -16, 16) * rad;
+                };
+                bone.rotateX(-angle('Y'));
+                bone.rotateY(angle('X'));
+                bone.rotateZ(angle('Z'));
+            }
+            return restore;
+        } catch (_) { restore(); }
     }
 
     function uninstall() {
+        if (installedOn && installedOn === window.pngtuberManager) installedOn.setAmbientMotion(0, 0);
+        installedModel = null;
+        rig = null;
         if (installedOn && installedEntry) {
             try { installedOn.clearTemporaryPoseOverride(SOURCE, installedEntry); } catch (_) { /* ignore */ }
         }
@@ -345,7 +433,9 @@
     // The manager rebuilds its override map when it loads another model, which
     // silently drops the entry: only the entry that is really there counts.
     function installedHere() {
-        if (!installedOn || installedOn !== window.live2dManager) return false;
+        if (!installedOn || installedOn !== active()) return false;
+        if (installedModel !== (installedOn.currentModel || installedOn.image)) return false;
+        if (installedOn !== window.live2dManager) return true;
         const map = installedOn._temporaryPoseOverrides;
         return !(map && typeof map.get === 'function') || map.get(SOURCE) === installedEntry;
     }
@@ -355,23 +445,26 @@
             ? manager._temporaryPoseOverrides.get(SOURCE) : null;
         if (installedOn === manager && current && current === installedEntry) return;
         uninstall();
-        const ok = manager.setTemporaryPoseOverride(SOURCE, onPoseFrame, { priority: PRIORITY });
+        const live = manager === window.live2dManager;
+        const ok = !live || manager.setTemporaryPoseOverride(SOURCE, onPoseFrame, { priority: PRIORITY });
         if (ok) {
             installedOn = manager;
-            installedEntry = manager._temporaryPoseOverrides.get(SOURCE) || null;
+            installedModel = manager.currentModel || manager.image;
+            installedEntry = live ? manager._temporaryPoseOverrides.get(SOURCE) : null;
             lastApplyAt = null;
             resync = true;
         }
     }
 
     function active() {
-        return enabled && !unsupported && !document.hidden ? live2dManager() : null;
+        return enabled && !unsupported && !document.hidden ? avatarManager() : null;
     }
 
     function maybeInstall() {
         if (installedOn && !installedHere()) uninstall();
         const manager = active();
-        if (!manager || feed.mode !== 'music' || feed.energy <= 0.03 || allowedGate(manager) <= 0) return;
+        if (!manager || performance.now() - feedAt >= 1500 || allowedGate(manager) <= 0) return;
+        if ((feed.mode !== 'music' || feed.energy <= 0.03) && !reactions?.moving()) return;
         install(manager);
     }
 
@@ -384,16 +477,23 @@
             if (installedOn) uninstall();
             return;
         }
+        if (performance.now() - feedAt >= 1500) {
+            reactions?.listening(false);
+            if (installedOn && installedOn !== window.live2dManager) uninstall();
+        }
         openStream();
         if (!installedHere()) maybeInstall();
     }
 
-    function onSpeech(delta) {
-        return () => { speaking = Math.max(0, speaking + delta); };
+    window.addEventListener('neko-assistant-turn-start', () => { inTurn = true; reactions?.stop(); });
+    window.addEventListener('neko-assistant-turn-end', () => { inTurn = false; });
+    window.addEventListener('neko-assistant-speech-start', () => { speaking++; reactions?.stop(); });
+    for (const kind of ['live2d', 'vrm', 'mmd', 'pngtuber']) {
+        window.addEventListener(kind + '-model-loaded', () => { reactions?.stop(); uninstall(); });
     }
-    window.addEventListener('neko-assistant-speech-start', onSpeech(1));
+    document.addEventListener?.('visibilitychange', housekeeping);
     window.addEventListener('neko-assistant-speech-end', () => { speaking = 0; });
-    window.addEventListener('neko-assistant-speech-cancel', () => { speaking = 0; });
+    window.addEventListener('neko-assistant-speech-cancel', () => { inTurn = false; speaking = 0; });
     window.addEventListener('neko-assistant-speech-unavailable', () => { speaking = 0; });
     window.addEventListener('neko-music-playback-change', () => { if (source) openStream(); });
     window.addEventListener('pagehide', (event) => {
@@ -406,6 +506,7 @@
     housekeeping();
 
     window.nekoMusicGroove = {
+        pose3D,
         setEnabled(value) {
             enabled = value !== false;
             try { window.localStorage.setItem(STORAGE_KEY, enabled ? 'true' : 'false'); } catch (_) { /* ignore */ }
@@ -414,7 +515,7 @@
         isEnabled: () => enabled,
         // The owner drives the body from now on: stop writing at once
         // instead of fading out underneath it.
-        suppress(owner) { suppressors.add(String(owner || 'unknown')); uninstall(); },
+        suppress(owner) { suppressors.add(String(owner || 'unknown')); reactions?.stop(); uninstall(); },
         release(owner) { suppressors.delete(String(owner || 'unknown')); },
         snapshot: () => ({
             enabled, unsupported, suppressed: [...suppressors],

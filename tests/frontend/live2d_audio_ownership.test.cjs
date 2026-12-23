@@ -1,12 +1,16 @@
+const { flatDomainScript } = require('../helpers/flat-domain-source.cjs');
 // Deterministic browser lifecycle tests. Audio nodes and frame delivery are controlled;
 // the app playback, global bridge and Live2D manager methods are production code.
+const { initWebSocketInContext } = require('../support/websocket-source.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { foundationScript } = require('./foundation-source.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const root = path.resolve(__dirname, '../..');
-const read = name => fs.readFileSync(path.join(root, name), 'utf8');
+const read = name => name === 'static/app/app-audio-playback.js' || name === 'static/app/app-muted-lipsync.js'
+    ? flatDomainScript(name) : fs.readFileSync(path.join(root, name), 'utf8');
 
 function fixture({ paced = false, playbackTransform = source => source } = {}) {
     const frames = new Map(), timers = new Map(), listeners = new Map();
@@ -53,8 +57,12 @@ function fixture({ paced = false, playbackTransform = source => source } = {}) {
         CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
         resetOggOpusDecoder: async () => {},
     });
-    const run = name => vm.runInContext(read(name), context, { filename: name });
-    run('static/app/app-state.js');
+    const run = name => vm.runInContext(
+        name === 'static/app/app-chat-text-utils.js' || name === 'static/app/app-chat-adapter.js'
+            ? flatDomainScript(name) : read(name),
+        context, { filename: name },
+    );
+    vm.runInContext(foundationScript('app-state'), context, { filename: 'app-state.ts' });
     run('static/live2d/live2d-core.js');
     run('static/live2d/live2d-emotion.js');
     run('static/live2d/live2d-model.js');
@@ -310,14 +318,14 @@ async function checkCharacterSwitchCancellation({ paced = false, speechActive = 
 
     // Use the production text-turn and character-switch entry points, not a
     // synthetic cancellation event. Text can advance before old audio drains.
-    f.run('static/app/app-websocket.js');
+    initWebSocketInContext(f.context);
     f.S.assistantTurnId = null;
     f.S.assistantPendingTurnServerId = 'text-turn';
     f.S.assistantTurnAwaitingBubble = true;
-    f.window.appWebSocket.ensureAssistantTurnStarted('gemini_response_first_chunk', 'text-turn');
+    f.window.appWebSocket.ensureAssistantTurnStarted('assistant_response_first_chunk', 'text-turn');
     assert.equal(f.S.assistantTurnId, 'text-turn');
     if (speechActive) assert.equal(f.S.assistantSpeechActiveTurnId, 'audio-turn');
-    vm.runInContext(characterTransform(read('static/app/app-character.js')), f.context);
+    vm.runInContext(characterTransform(flatDomainScript('static/app/app-character.js')), f.context);
     const switchTask = f.window.appCharacter.handleCatgirlSwitch('new-character', 'old-character');
     try {
         assert.deepEqual(requests, ['/api/characters']);
@@ -353,7 +361,7 @@ for (const paced of [false, true]) {
             checkCharacterSwitchCancellation({ paced, speechActive }));
     }
     test(`text-first cancellation mutation fails the real overlapping-turn regression (${paced ? 'paced timer' : 'rAF'})`, async () => {
-        const source = read('static/app/app-character.js');
+        const source = flatDomainScript('static/app/app-character.js');
         const mutant = source.replace(
             'var turnId = S.assistantSpeechActiveTurnId || S.assistantTurnId || null;',
             'var turnId = S.assistantTurnId || S.assistantSpeechActiveTurnId || null;');
@@ -392,14 +400,14 @@ for (const termination of ['socket_close', 'session_ended_by_server']) {
             f.window.location.protocol = 'http:';
             f.window.location.host = 'localhost:48911';
             f.window.lanlan_config.lanlan_name = '';
-            f.run('static/app/app-websocket.js');
+            initWebSocketInContext(f.context);
             f.window.appWebSocket.connectWebSocket();
             const source = f.schedule('audio-turn');
             const oldFrame = [...f.frames.values()][0];
             f.S.assistantTurnId = null;
             f.S.assistantPendingTurnServerId = 'text-turn';
             f.S.assistantTurnAwaitingBubble = true;
-            f.window.appWebSocket.ensureAssistantTurnStarted('gemini_response_first_chunk', 'text-turn');
+            f.window.appWebSocket.ensureAssistantTurnStarted('assistant_response_first_chunk', 'text-turn');
             assert.equal(f.S.assistantTurnId, 'text-turn');
             assert.equal(f.S.assistantSpeechActiveTurnId, 'audio-turn');
             const cancellations = [];
@@ -664,7 +672,7 @@ function streamingAudioFixture({ paced = false } = {}) {
         duration: length / sampleRate, sampleRate,
         copyToChannel(data) { this.pcm = [...data]; },
     });
-    f.run('static/app/app-websocket.js');
+    initWebSocketInContext(f.context);
     f.window.appWebSocket.connectWebSocket();
     f.window.__YuiGuideDirector = {
         shouldGuideAudioDriveMouth: () => true,
@@ -705,7 +713,7 @@ function mutedReplyFixture() {
         voice: f.window.appVolume.voice,
         reply(text, options = {}) {
             return f.S.socket.onmessage({
-                data: JSON.stringify({ type: 'gemini_response', turn_id: 't', isNewMessage: true, text, ...options })
+                data: JSON.stringify({ type: 'assistant_response', turn_id: 't', isNewMessage: true, text, ...options })
             });
         },
         advance(ms) {
@@ -1077,7 +1085,7 @@ for (const state of ['cancelled', 'cancelled-in-flight', 'skipped-header', 'text
             f.S.socket.onmessage({ data: JSON.stringify({ type: 'user_activity', interrupted_speech_id: 'previous' }) });
             if (state === 'skipped-header') f.header('previous');
             if (state === 'text-only') {
-                f.S.socket.onmessage({ data: JSON.stringify({ type: 'gemini_response', isNewMessage: true, turn_id: 'text-only', text: 'hello' }) });
+                f.S.socket.onmessage({ data: JSON.stringify({ type: 'assistant_response', isNewMessage: true, turn_id: 'text-only', text: 'hello' }) });
                 assert.equal(f.S.assistantTurnId, 'text-only');
             }
             const before = [f.S.interruptedSpeechId, f.S.incomingAudioEpoch, f.S.pendingDecoderReset];

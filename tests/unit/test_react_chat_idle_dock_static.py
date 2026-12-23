@@ -1,5 +1,8 @@
+import re
 from pathlib import Path
+from tests.support.shell_template import expand_init_domains
 from tests.static_app_parts import read_path_or_parts
+from tests.unit.avatar_ui_buttons_source import avatar_function_source
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -7,10 +10,14 @@ APP_REACT_CHAT_WINDOW_PATH = PROJECT_ROOT / "static" / "app" / "app-react-chat-w
 APP_UI_PATH = PROJECT_ROOT / "static" / "app" / "app-ui"
 AVATAR_UI_BUTTONS_PATH = PROJECT_ROOT / "static" / "avatar" / "avatar-ui-buttons"
 CHAT_TEMPLATE_PATH = PROJECT_ROOT / "templates" / "chat.html"
+_TS_ANY_PARAM_RE = re.compile(r"(\b[A-Za-z_$][\w$]*)\??:\s*any\b")
 
 
 def _read(path: Path) -> str:
-    return read_path_or_parts(path)
+    text = read_path_or_parts(path)
+    if path == APP_REACT_CHAT_WINDOW_PATH or APP_REACT_CHAT_WINDOW_PATH in path.parents:
+        return _TS_ANY_PARAM_RE.sub(r"\1", text)
+    return text
 
 
 def _between(source: str, start: str, end: str) -> str:
@@ -46,7 +53,7 @@ def test_idle_dock_does_not_pollute_normal_minimize_export_or_app_ui():
     export_block = _between(
         react_source,
         "Object.assign(window.reactChatWindowHost, {",
-        "\n    });",
+        "\n    }",  # Ends before the TypeScript satisfies clause.
     )
     assert "setMinimized:" not in export_block
     assert "setIdlePresentation" not in export_block
@@ -160,9 +167,9 @@ def test_electron_idle_dock_uses_desktop_return_ball_bridge():
 
 
 def test_full_chat_min_height_guard_recognizes_native_88px_collapsed_window():
-    source = CHAT_TEMPLATE_PATH.read_text(encoding="utf-8")
+    source = _read(APP_REACT_CHAT_WINDOW_PATH / "standalone-window-adapter.js")
 
-    assert "var ELECTRON_COLLAPSED_MAX_SIZE = 90;" in source
+    assert "ELECTRON_COLLAPSED_MAX_SIZE = 90;" in source
     assert "b.width <= ELECTRON_COLLAPSED_MAX_SIZE" in source
     assert "b.height <= ELECTRON_COLLAPSED_MAX_SIZE" in source
     assert "b.width <= BALL + 4 && b.height <= BALL + 4" not in source
@@ -174,7 +181,7 @@ def test_app_ui_broadcasts_return_ball_screen_rect_for_desktop_idle_dock():
     assert "action: 'idle_return_ball_state'" in source
     assert "function canPostIdleReturnBallDesktopState()" in source
     assert "electron-chat-window" in source
-    assert "function getIdleReturnBallScreenRect(container)" in source
+    assert "function getIdleReturnBallScreenRect(container" in source
     assert "window.screenX" in source
     assert "window.appInterpage && window.appInterpage.nekoBroadcastChannel" in source
     # Drag demotion and the cat waking up on her own are forwarded by name so the
@@ -235,11 +242,7 @@ def test_electron_chat_minimized_heartbeat_prefers_rendered_ball_over_carrier_bo
 
 def test_cat1_minimized_ball_target_wins_over_stale_compact_surface():
     source = _read(AVATAR_UI_BUTTONS_PATH)
-    target_block = _between(
-        source,
-        "function _getNekoIdleCat1Target(container, chatRect, options = {}) {",
-        "function _setNekoIdleCat1ContainerPosition",
-    )
+    target_block = avatar_function_source(source, "_getNekoIdleCat1Target")
 
     side_index = target_block.index("const minimizedSideTarget = _getNekoIdleCat1SideTarget(container, chatRect);")
     return_side_index = target_block.index(
@@ -260,16 +263,16 @@ def test_desktop_cat1_minimized_and_compact_surface_state_are_timestamp_ordered(
 
     state_init_block = _between(
         source,
-        "let _nekoIdleDesktopChatMinimizedState = {",
-        "function _getNekoIdleDesktopStateSourceUpdatedAt(detail, fallbackUpdatedAt) {",
+        "export function createInitialDesktopChatMinimizedState(): DesktopChatMinimizedState {",
+        "export function createInitialDesktopCompactSurfaceState(): DesktopCompactSurfaceState {",
     )
     assert "sourceUpdatedAt: 0" in state_init_block
     assert "lifecycleSequence: 0" in state_init_block
     assert "lifecycleTerminal: false" in state_init_block
     assert "expandedRecent: false" in state_init_block
-    assert "function _getNekoIdleDesktopStateSourceUpdatedAt(detail, fallbackUpdatedAt)" in source
-    assert "function _getNekoIdleDesktopStateLifecycleSequence(detail)" in source
-    assert "function _compareNekoIdleDesktopStateOrder(sourceUpdatedAt, lifecycleSequence, state)" in source
+    assert "function _getNekoIdleDesktopStateSourceUpdatedAt(detail?: any, fallbackUpdatedAt?: any)" in source
+    assert "function _getNekoIdleDesktopStateLifecycleSequence(detail?: any)" in source
+    assert "function _compareNekoIdleDesktopStateOrder(sourceUpdatedAt?: any, lifecycleSequence?: any, state?: any)" in source
     assert "function _isNekoIdleDesktopStateStaleAgainst(" in source
     assert "function _isNekoIdleDesktopStateNewerThan(" in source
     assert "function _makeNekoIdleDesktopChatMinimizedState(" in source
@@ -278,20 +281,20 @@ def test_desktop_cat1_minimized_and_compact_surface_state_are_timestamp_ordered(
 
     pair_move_block = _between(
         source,
-        "function _rememberNekoIdleDesktopChatPairMoveRect(screenRect) {",
-        "function _getNekoIdleDesktopChatPairMoveSignature(screenRect) {",
+        "function _rememberNekoIdleDesktopChatPairMoveRect(screenRect?: any) {",
+        "function _getNekoIdleDesktopChatPairMoveSignature(screenRect?: any) {",
     )
-    assert "_nekoIdleDesktopChatMinimizedState = _makeNekoIdleDesktopChatMinimizedState(" in pair_move_block
-    assert "_nekoIdleDesktopCompactSurfaceState = _makeNekoIdleDesktopCompactSurfaceState(" in pair_move_block
+    assert "avatarBaseState.desktopChatMinimizedState = _makeNekoIdleDesktopChatMinimizedState(" in pair_move_block
+    assert "avatarBaseState.desktopCompactSurfaceState = _makeNekoIdleDesktopCompactSurfaceState(" in pair_move_block
 
     desktop_compact_rect = _between(
         source,
         "function _getNekoIdleDesktopCompactSurfaceRect() {",
         "function _getNekoIdleChatCompactSurfaceRect() {",
     )
-    assert "_nekoIdleDesktopChatMinimizedState.minimized" in desktop_compact_rect
+    assert "avatarBaseState.desktopChatMinimizedState.minimized" in desktop_compact_rect
     assert "_isNekoIdleDesktopStateNewerThan(" in desktop_compact_rect
-    assert "_nekoIdleDesktopChatMinimizedState.lifecycleSequence" in desktop_compact_rect
+    assert "avatarBaseState.desktopChatMinimizedState.lifecycleSequence" in desktop_compact_rect
     assert "const virtualOrigin = _getNekoDesktopVirtualViewportOrigin();" in desktop_compact_rect
     assert "const screenLeft = virtualOrigin.x;" in desktop_compact_rect
 
@@ -300,49 +303,51 @@ def test_desktop_cat1_minimized_and_compact_surface_state_are_timestamp_ordered(
         "function _getNekoIdleDesktopChatMinimizedRect() {",
         "function _isNekoIdleDesktopChatExpandedRecent() {",
     )
-    assert "_nekoIdleDesktopCompactSurfaceState.visible" in desktop_minimized_rect
+    assert "avatarBaseState.desktopCompactSurfaceState.visible" in desktop_minimized_rect
     assert "_isNekoIdleDesktopStateNewerThan(" in desktop_minimized_rect
-    assert "_nekoIdleDesktopCompactSurfaceState.lifecycleSequence" in desktop_minimized_rect
+    assert "avatarBaseState.desktopCompactSurfaceState.lifecycleSequence" in desktop_minimized_rect
     assert "const virtualOrigin = _getNekoDesktopVirtualViewportOrigin();" in desktop_minimized_rect
     assert "const screenLeft = virtualOrigin.x;" in desktop_minimized_rect
 
-    minimized_listener = _between(
-        source,
-        "window.addEventListener('neko:idle-chat-minimized-state', (event) => {",
-        "window.addEventListener('neko:idle-chat-compact-surface-state', (event) => {",
+    # Follow each named callback through the shared observer to its desktop event.
+    observer = avatar_function_source(source, "observeIdleChatSurfaces")
+    assert observer.index("onMinimized:") < observer.index("onCompactSurface:")
+    assert "window.addEventListener('neko:idle-chat-minimized-state', onMinimized);" in observer
+    assert "window.addEventListener('neko:idle-chat-compact-surface-state', onCompactSurface);" in observer
+    bridge = avatar_function_source(source, "_ensureNekoIdleReturnPresentationBridge")
+    assert bridge.index("observeIdleChatSurfaces(onMinimized, onCompactSurface);") < bridge.index(
+        "const currentTier = _readNekoAutoGoodbyeVisualTier();"
     )
+    minimized_listener = _between(bridge, "const onMinimized = (event: any) => {", "\n    };")
     assert "const sourceUpdatedAt = _getNekoIdleDesktopStateSourceUpdatedAt(detail, receivedAt);" in minimized_listener
     assert "const lifecycleSequence = _getNekoIdleDesktopStateLifecycleSequence(detail);" in minimized_listener
     assert "const lifecycleTerminal = !targetAvailable;" in minimized_listener
     assert "_isNekoIdleDesktopStateStaleAgainst(" in minimized_listener
     assert "const compactSurfaceCurrentlyVisible = !!_getNekoIdleDesktopCompactSurfaceRect();" in minimized_listener
-    assert "_nekoIdleDesktopCompactSurfaceState.visible" in minimized_listener
-    assert "_nekoIdleDesktopCompactSurfaceState" in minimized_listener
-    assert "_nekoIdleDesktopCompactSurfaceState = _makeNekoIdleDesktopCompactSurfaceState(" in minimized_listener
+    assert "avatarBaseState.desktopCompactSurfaceState" in minimized_listener
+    assert "avatarBaseState.desktopCompactSurfaceState = _makeNekoIdleDesktopCompactSurfaceState(" in minimized_listener
     assert "!!(targetAvailable && detail && !detail.minimized && !compactSurfaceCurrentlyVisible)" in minimized_listener
     assert "const targetAvailable = !(detail && detail.available === false);" in minimized_listener
     assert "if (nextMinimized || !targetAvailable)" in minimized_listener
 
-    compact_listener = _between(
-        source,
-        "window.addEventListener('neko:idle-chat-compact-surface-state', (event) => {",
-        "const currentTier = _readNekoAutoGoodbyeVisualTier();",
-    )
+    compact_listener = _between(bridge, "const onCompactSurface = (event: any) => {", "\n    };")
     assert "const sourceUpdatedAt = _getNekoIdleDesktopStateSourceUpdatedAt(detail, receivedAt);" in compact_listener
     assert "const lifecycleSequence = _getNekoIdleDesktopStateLifecycleSequence(detail);" in compact_listener
     assert "_isNekoIdleDesktopStateStaleAgainst(" in compact_listener
-    assert "_nekoIdleDesktopChatMinimizedState.minimized" in compact_listener
-    assert "_nekoIdleDesktopChatMinimizedState" in compact_listener
+    assert "avatarBaseState.desktopChatMinimizedState" in compact_listener
+    assert "_handleNekoIdleCompactSurfaceMoveState(detail);" in compact_listener
     assert "const heartbeat = !!(detail && detail.heartbeat);" in compact_listener
-    assert "if (!heartbeat) {" in compact_listener
-    assert "_nekoIdleDesktopChatMinimizedState = _makeNekoIdleDesktopChatMinimizedState(" in compact_listener
+    non_heartbeat = _between(compact_listener, "if (!heartbeat) {", "\n        } else")
+    minimized_assignment = "avatarBaseState.desktopChatMinimizedState = _makeNekoIdleDesktopChatMinimizedState("
+    assert compact_listener.count(minimized_assignment) == 1
+    assert minimized_assignment in non_heartbeat
     # Heartbeat must retain original sourceUpdatedAt, avoiding fresh timestamps disrupting cross-state ordering.
     assert "prevCompactSourceUpdatedAt" in compact_listener
     # Reproduce later heartbeat catch-up: minimized confirmed false but compact cache not yet restored;
     # heartbeat restores compact visibility (Electron setMinimized returns early without compact event).
-    assert "!_nekoIdleDesktopChatMinimizedState.minimized" in compact_listener
+    assert "!avatarBaseState.desktopChatMinimizedState.minimized" in compact_listener
     # Reassign minimized state only inside !heartbeat branch.
-    minimized_reassign_line = compact_listener[compact_listener.index("_nekoIdleDesktopChatMinimizedState = _makeNekoIdleDesktopChatMinimizedState("):]
+    minimized_reassign_line = _between(non_heartbeat, minimized_assignment, ");")
     assert minimized_reassign_line.index("false") < minimized_reassign_line.index("null")
     assert minimized_reassign_line.index("null") < minimized_reassign_line.index("receivedAt")
     assert minimized_reassign_line.index("receivedAt") < minimized_reassign_line.index("sourceUpdatedAt")
@@ -386,7 +391,8 @@ def test_hidden_electron_chat_retires_minimized_and_compact_follow_targets():
     assert "document.addEventListener('visibilitychange'" in bridge_block
     assert "dispatchElectronChatIdleTargetUnavailable('visibility-hidden')" in bridge_block
 
-    assert "isIdleChatSurfaceAvailable = function isIdleChatSurfaceAvailable()" in interpage_source
+    assert "function isIdleChatSurfaceAvailable(): boolean" in interpage_source
+    assert "rt.isIdleChatSurfaceAvailable = isIdleChatSurfaceAvailable;" in interpage_source
     assert "postIdleChatCompactSurfaceUnavailable('heartbeat-window-hidden')" in interpage_source
     assert "postIdleChatCompactSurfaceUnavailable('visibility-hidden')" in interpage_source
     assert "republishCompactSurfaceLayoutChange('visibility-visible')" in interpage_source
@@ -398,11 +404,15 @@ def test_hidden_electron_chat_retires_minimized_and_compact_follow_targets():
 
 
 def test_electron_chat_loads_interpage_before_react_chat_for_desktop_cat1_sync():
-    source = _read(CHAT_TEMPLATE_PATH)
+    source = expand_init_domains(_read(CHAT_TEMPLATE_PATH))
 
     assert 'class="electron-chat-window subtitle-web-host nk-dialogs"' in source
-    assert source.index('/static/app/app-interpage') < source.index('/static/app/app-react-chat-window')
-    assert '/static/app/app-interpage/bootstrap-resources-and-model-reload.js?v={{ static_asset_version }}' in source
+    assert (
+        source.index('/static/dist/app-shell/neko-chat-shell.iife.js?v={{ static_asset_version }}')
+        < source.index('/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"')
+        < source.index('data-init-domain="chat-host-core"')
+    )
+    assert '/static/app/app-interpage' not in source
 
 
 def test_react_chat_applies_desktop_cat1_pair_move_bounds_when_collapsed():
@@ -482,29 +492,29 @@ def test_cat1_desktop_pair_move_skips_linux_runtime_native_bounds_sync():
     assert "runtime.isLinuxX11" in source
     assert "runtime.platform === 'linux'" in source
     assert "_NEKO_IDLE_CAT1_DESKTOP_PAIR_MOVE_SYNC_MIN_MS = 50" in source
-    assert "let _nekoIdleDesktopChatPairMoveLastDispatchAt = 0;" in source
-    assert "let _nekoIdleDesktopChatPairMoveLastDispatchSignature = '';" in source
-    assert "function _getNekoIdleDesktopChatPairMoveSignature(screenRect)" in source
+    assert "desktopChatPairMoveLastDispatchAt: 0," in source
+    assert "desktopChatPairMoveLastDispatchSignature: ''," in source
+    assert "function _getNekoIdleDesktopChatPairMoveSignature(screenRect?: any)" in source
 
     dispatch_block = _between(
         source,
-        "function _dispatchNekoIdleDesktopChatPairMoveBounds(screenRect, options = {}) {",
+        "function _dispatchNekoIdleDesktopChatPairMoveBounds(screenRect?: any, options: any = {}) {",
         "function _getNekoIdleCat1PairMoveChatTarget() {",
     )
     assert "const force = !!(options && options.force);" in dispatch_block
     assert "if (_isNekoDesktopLinuxRuntime() && !force) return false;" in dispatch_block
     assert "_rememberNekoIdleDesktopChatPairMoveRect(screenRect)" in dispatch_block
     assert "if (!force) {" in dispatch_block
-    assert "signature === _nekoIdleDesktopChatPairMoveLastDispatchSignature" in dispatch_block
-    assert "now - _nekoIdleDesktopChatPairMoveLastDispatchAt < _NEKO_IDLE_CAT1_DESKTOP_PAIR_MOVE_SYNC_MIN_MS" in dispatch_block
-    assert "_nekoIdleDesktopChatPairMoveLastDispatchAt = now;" in dispatch_block
-    assert "_nekoIdleDesktopChatPairMoveLastDispatchSignature = signature;" in dispatch_block
+    assert "signature === avatarBaseState.desktopChatPairMoveLastDispatchSignature" in dispatch_block
+    assert "now - avatarBaseState.desktopChatPairMoveLastDispatchAt < _NEKO_IDLE_CAT1_DESKTOP_PAIR_MOVE_SYNC_MIN_MS" in dispatch_block
+    assert "avatarBaseState.desktopChatPairMoveLastDispatchAt = now;" in dispatch_block
+    assert "avatarBaseState.desktopChatPairMoveLastDispatchSignature = signature;" in dispatch_block
     assert "timestamp: now" in dispatch_block
 
     plan_block = _between(
         source,
-        "function _getNekoIdleCat1PairMovePlan(button) {",
-        "function _easeNekoIdleCat1PairMove(progress) {",
+        "function _getNekoIdleCat1PairMovePlan(button?: any) {",
+        "function _easeNekoIdleCat1PairMove(progress?: any) {",
     )
     assert "chatTarget && chatTarget.mode === 'desktop' && _isNekoDesktopLinuxRuntime()" in plan_block
     assert "chatTarget && chatTarget.localRect ? chatTarget.localRect.left" in plan_block
@@ -529,15 +539,15 @@ def test_cat1_desktop_pair_move_skips_linux_runtime_native_bounds_sync():
 
     schedule_guard_block = _between(
         source,
-        "function _canScheduleNekoIdleCat1PairMove(button, state) {",
-        "function _finishNekoIdleCat1PairMove(button) {",
+        "function _canScheduleNekoIdleCat1PairMove(button?: any, state?: any) {",
+        "function _finishNekoIdleCat1PairMove(button?: any) {",
     )
     assert "chatTarget && chatTarget.mode === 'desktop' && _isNekoDesktopLinuxRuntime()" in schedule_guard_block
 
     pair_move_block = _between(
         source,
-        "function _applyNekoIdleCat1PairMovePlan(plan, progress) {",
-        "function _setNekoIdleCat1Substate(button, substate, options = {}) {",
+        "function _applyNekoIdleCat1PairMovePlan(plan?: any, progress?: any) {",
+        "function _setNekoIdleCat1Substate(button?: any, substate?: any, options: any = {}) {",
     )
     assert "force: progress >= 1" in pair_move_block
 
@@ -584,21 +594,14 @@ def test_desktop_compact_resize_broadcasts_surface_state_for_cat1_follow():
 def test_cat1_compact_follow_treats_resize_as_active_surface_adjustment():
     source = _read(AVATAR_UI_BUTTONS_PATH)
 
-    move_state_block = _between(
-        source,
-        "function _handleNekoIdleCompactSurfaceMoveState(detail) {",
-        "function _shouldRecheckNekoIdleCat1AfterManualMove(detail) {",
-    )
+    move_state_block = avatar_function_source(source, "_handleNekoIdleCompactSurfaceMoveState")
     assert "const resizeActive = !!(detail && detail.resizeActive);" in move_state_block
     assert "const activeSurfaceAdjustment = dragging || resizeActive;" in move_state_block
-    assert "_nekoIdleCompactSurfaceDragging = activeSurfaceAdjustment;" in move_state_block
+    assert "avatarBaseState.compactSurfaceDragging = activeSurfaceAdjustment;" in move_state_block
+    assert "_syncNekoIdleCat1CompactTopEdgeSurfaceFollow(detail);" in move_state_block
     assert "_interruptNekoIdleCat1PairMovesForRetarget({ scheduleSync: !activeSurfaceAdjustment });" in move_state_block
 
-    follow_block = _between(
-        source,
-        "function _syncNekoIdleCat1CompactTopEdgeSurfaceFollow(detail) {",
-        "function _isNekoIdleCat1Walking(button) {",
-    )
+    follow_block = avatar_function_source(source, "_syncNekoIdleCat1CompactTopEdgeSurfaceFollow")
     assert "const resizeActive = !!(detail && detail.resizeActive);" in follow_block
     assert "const fastMove = !resizeActive && motion.hasPrevious" in follow_block
     assert "reason: resizeActive ? 'compact-surface-resize' : 'compact-surface-drag'" in follow_block
@@ -657,7 +660,7 @@ def test_idle_dock_minimize_fallback_preserves_pending_surface_mode():
     assert "commitPendingMinimizedSurfaceMode();" in fallback_block
     assert "flushPendingChatSurfaceModeIfNeeded();" in fallback_block
     assert (
-        "if (!minimized || getCurrentChatSurfaceMode() !== 'minimized') {"
+        "if (!isSurfaceMinimized() || getCurrentChatSurfaceMode() !== 'minimized') {"
     ) in fallback_block
 
     flush_index = fallback_block.index("flushPendingChatSurfaceModeIfNeeded();")
@@ -690,7 +693,7 @@ def test_toggle_minimized_restores_position_before_expand_when_idle_docked():
         "function toggleMinimized() {",
         "function prewarmUserDisplayName()",
     )
-    assert "minimized && idleDockActive && idleDockSavedPosition" in toggle_block
+    assert "wasMinimized && idleDockActive && idleDockSavedPosition" in toggle_block
     assert "idleDockSavedPosition.left" in toggle_block
     assert "idleDockSavedPosition.top" in toggle_block
     assert "is-idle-docked" in toggle_block
@@ -718,7 +721,7 @@ def test_idle_dock_exit_clears_cat2_to_cat1_drag_binding():
     assert "preserveScreenRect: shouldPreserveCurrentPosition ? detail.screenRect : null" in source
     assert "await commitElectronIdleDockCollapsedBounds(bridge, preserveBounds, exitGeneration)" in source
     assert "wasActive && saved && !preserveCurrentPosition" in source
-    assert "wasActive && triggered && minimized && preserveCurrentPosition" in source
+    assert "wasActive && triggered && isSurfaceMinimized() && preserveCurrentPosition" in source
     assert "setChatSurfaceMode(coerceChatSurfaceModeForHost(lastRestorableChatSurfaceMode));" in source
 
 

@@ -103,9 +103,13 @@ def test_build_plugin_list_reports_source_missing_status(monkeypatch: pytest.Mon
             "consent": {"state": "analyzing", "decision": None, "upgraded": False, "blind_spots": 0, "analysis_incomplete": False},
             "runtime_source_missing": True,
             "status": "source_missing",
+            "runtime_activation": "always",
+            "runtime_idle_freeze_seconds": None,
+            "lazy_activatable": False,
             "i18n": {"messages": {}},
             "entries": [],
             "list_actions": [],
+            "has_panel": False,
             "install_source": {
                 "source": "unknown",
                 "reason": None,
@@ -568,6 +572,7 @@ def test_router_query_reports_source_missing_status(monkeypatch: pytest.MonkeyPa
             "version": "0.1.0",
             "sdk_version": "test",
             "status": "source_missing",
+            "enabled": True,
         }
     ]
 

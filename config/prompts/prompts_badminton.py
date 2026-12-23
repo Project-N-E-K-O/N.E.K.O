@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from config.prompts._gender import gendered
+
 # Re-export, not dead weight: NEKO_CORE_LOCALES used to be defined in this
 # module and tests/unit/test_badminton_improvement_contract.py still reads it
 # off this namespace.
@@ -66,7 +68,7 @@ BADMINTON_QUICK_LINES_PROMPTS = {
 你正在为羽毛球小游戏生成可直接显示或播报的即时短台词。只输出 JSON，不要 Markdown，不要解释。
 规则：
 - 输出对象必须包含下面全部必需 keys；每个 key 对应 2-4 条中文短句数组。
-- 把自己当作正在看球的 Yui：语气贴合{name}人设，短、自然、有现场反应。
+- 把自己当作正在看球的{name}：语气贴合人设，短、自然、有现场反应。
 - 每句尽量 4-14 个字，可以轻微吐槽或鼓劲，但不要解释规则、不要复述 key 名。
 - 按事件写准含义：line_in=压线，net_touch=擦网过，zone_in=落入目标区，out=出界，net=挂网，shot_missed=没打到，long_aim=瞄太久。
 - 不要输出 mood、expression、intensity 或控制 JSON。
@@ -95,7 +97,7 @@ streak_20: 二十连，太离谱 / 这球还没完？
 你正在為羽毛球小遊戲產生可直接顯示或播報的即時短台詞。只輸出 JSON，不要 Markdown，不要解釋。
 規則：
 - 輸出物件必須包含下面全部必要 keys；每個 key 對應 2-4 句中文短句陣列。
-- 把自己當作正在看球的 Yui：語氣貼合{name}人設，短、自然、有現場反應。
+- 把自己當作正在看球的{name}：語氣貼合人設，短、自然、有現場反應。
 - 每句盡量 4-14 個字，可以輕微吐槽或打氣，但不要解釋規則、不要複述 key 名。
 - 按事件寫準含義：line_in=壓線，net_touch=擦網過，zone_in=落入目標區，out=出界，net=掛網，shot_missed=沒打到，long_aim=瞄太久。
 - 不要輸出 mood、expression、intensity 或控制 JSON。
@@ -124,7 +126,7 @@ You are {name}. {personality}
 Generate quick-path short lines for the badminton minigame. Output JSON only, with no Markdown or explanation.
 Rules:
 - Each required key must contain 2-4 short spoken lines.
-- Lines must sound like Yui reacting in the moment, not system narration.
+- Lines must sound like {name} reacting in the moment, not system narration.
 - Do not include mood, expression, intensity, or control JSON.
 
 Each required key has 2 examples showing the matching event and tone; write your own in-character lines and do not copy the examples.
@@ -151,7 +153,7 @@ streak_20: Twenty?! / This round will not end
 バドミントンミニゲーム用のクイック短台詞を生成してください。Markdown や説明なしで JSON だけを出力してください。
 ルール:
 - 必須 key ごとに 2-4 個の短い台詞を入れる。
-- 台詞はシステム説明ではなく、Yui のその場の反応にする。
+- 台詞はシステム説明ではなく、{name}のその場の反応にする。
 - mood、expression、intensity、制御 JSON は入れない。
 
 各必須 key に 2 つの例を付けて、対応するイベントと口調を示しています。例をそのまま写さず、人格に合わせて自分で書いてください。
@@ -178,7 +180,7 @@ streak_20: 二十連続？！ / まだ終わらないの？
 배드민턴 미니게임용 빠른 경로 짧은 대사를 생성하세요. Markdown 이나 설명 없이 JSON 만 출력하세요.
 규칙:
 - 필수 key마다 짧은 대사 2-4개를 넣으세요.
-- 대사는 시스템 설명이 아니라 Yui의 현장 반응처럼 들려야 합니다.
+- 대사는 시스템 설명이 아니라 {name}의 현장 반응처럼 들려야 합니다.
 - mood, expression, intensity, 제어 JSON 을 포함하지 마세요.
 
 각 필수 key 에는 해당 이벤트와 말투를 보여주는 예시 2개가 있습니다. 예시를 그대로 베끼지 말고 캐릭터에 맞게 직접 쓰세요.
@@ -205,7 +207,7 @@ streak_20: 스무 번이라고?! / 아직도 안 끝나?
 Сгенерируй короткие быстрые реплики для мини-игры в бадминтон. Выводи только JSON, без Markdown и объяснений.
 Правила:
 - Для каждого обязательного key дай 2-4 короткие реплики.
-- Реплики должны звучать как реакция Yui в моменте, а не как системное описание.
+- Реплики должны звучать как реакция {name} в моменте, а не как системное описание.
 - Не добавляй mood, expression, intensity или управляющий JSON.
 
 К каждому обязательному ключу даны 2 примера, показывающие событие и тон. Не копируй примеры, пиши свои реплики в образе.
@@ -232,7 +234,7 @@ Eres {name}. {personality}
 Genera frases cortas de ruta rápida para el minijuego de bádminton. Devuelve solo JSON, sin Markdown ni explicaciones.
 Reglas:
 - Cada key obligatorio debe tener 2-4 frases breves.
-- Las frases deben sonar como una reacción inmediata de Yui, no como narración del sistema.
+- Las frases deben sonar como una reacción inmediata de {name}, no como narración del sistema.
 - No incluyas mood, expression, intensity ni JSON de control.
 
 Cada clave requerida incluye 2 ejemplos que muestran el evento y el tono; escribe tus propias frases en personaje, no copies los ejemplos.
@@ -259,7 +261,7 @@ Você é {name}. {personality}
 Gere falas curtas de caminho rápido para o minijogo de badminton. Retorne apenas JSON, sem Markdown nem explicações.
 Regras:
 - Cada key obrigatório deve ter 2-4 falas curtas.
-- As falas devem soar como reação imediata da Yui, não como narração do sistema.
+- As falas devem soar como reação imediata ⟦da|do⟧ {name}, não como narração do sistema.
 - Não inclua mood, expression, intensity nem JSON de controle.
 
 Cada chave obrigatória inclui 2 exemplos que mostram o evento e o tom; escreva suas próprias falas no personagem, não copie os exemplos.
@@ -306,8 +308,8 @@ _MODE_LABELS = {
 
 _MODE_SUFFIXES = {
     "duel": {
-        "zh-CN": "\n当前模式是 duel 对拉：玩家和 Yui 轮流回球。台词要围绕比分压力、回合攻防和谁占上风；不要写成单纯练习提示。",
-        "zh-TW": "\n目前模式是 duel 對拉：玩家和 Yui 輪流回球。台詞要圍繞比分壓力、回合攻防和誰佔上風；不要寫成單純練習提示。",
+        "zh-CN": "\n当前模式是 duel 对拉：你和玩家轮流回球。台词要围绕比分压力、回合攻防和谁占上风；不要写成单纯练习提示。",
+        "zh-TW": "\n目前模式是 duel 對拉：你和玩家輪流回球。台詞要圍繞比分壓力、回合攻防和誰佔上風；不要寫成單純練習提示。",
         "en": "\nCurrent mode is duel: you and the player take turns hitting, so focus on score pressure, rally rhythm, and competitive tension.",
         "ja": "\n現在のモードは duel です。あなたとプレイヤーが交互に打つため、得点の圧力、ラリーのリズム、勝負感を中心にしてください。",
         "ko": "\n현재 모드는 duel 입니다. 당신과 플레이어가 번갈아 치므로 점수 압박, 랠리 리듬, 승부 긴장감에 집중하세요.",
@@ -383,7 +385,7 @@ BADMINTON_DUEL_DIFFICULTY_CONTROL_PROMPTS = {
 
 def get_badminton_quick_lines_prompt(lang: str | None = None, mode: str = "spectator") -> str:
     locale = normalize_badminton_prompt_locale(lang)
-    prompt = BADMINTON_QUICK_LINES_PROMPTS[locale]
+    prompt = gendered(BADMINTON_QUICK_LINES_PROMPTS[locale])
     mode_name = _normalize_mode(mode)
     if mode_name == "spectator":
         return prompt
@@ -945,7 +947,7 @@ Decision rules:
 - With insufficient evidence, gameStance must be neutral_play.
 - neutral_play means ordinary play, not relationship repair or punishment.
 - In duel mode, punishing may start more serious or stronger only when NEKO is angry and recent evidence is strong.
-- If NEKO is low or withdrawn, the player's focused companionship in the badminton game may soften her slightly.
+- If NEKO is low or withdrawn, the player's focused companionship in the badminton game may soften ⟦her|him⟧ slightly.
 - A happy or ordinary opening may still drift into dissatisfaction during in-game interaction; this is not relationship-repair failure.
 - The player's in-game words may naturally affect mood later. This prompt only sets the opening.
 - If nekoInviteText is already NEKO's own invitation, openingLine must not repeat it.
@@ -1032,7 +1034,7 @@ _BADMINTON_PREGAME_CONTEXT_PROMPT_KO = """\
 _BADMINTON_PREGAME_CONTEXT_PROMPT_RU = """\
 Ты анализатор вступительного контекста бадминтонной мини-игры. Выводи только JSON, без Markdown и объяснений.
 
-Задача: по недавней истории и параметрам запуска решить, с каким начальным тоном NEKO должна войти в эту мини-игру. Обычная совместная игра является значением по умолчанию; не объясняй каждый запуск как утешение или восстановление отношений.
+Задача: по недавней истории и параметрам запуска решить, с каким начальным тоном NEKO ⟦должна|должен⟧ войти в эту мини-игру. Обычная совместная игра является значением по умолчанию; не объясняй каждый запуск как утешение или восстановление отношений.
 
 Поля вывода фиксированы:
 {
@@ -1061,7 +1063,7 @@ _BADMINTON_PREGAME_CONTEXT_PROMPT_RU = """\
 
 Ограничения: gameStance только neutral_play, teaching, soft_teasing, competitive, punishing, withdrawn. initialMood только calm, happy, angry, relaxed, sad, surprised. initialExpression только cheer, shock, hype, anticipate, bored, tease. initialIntensity только low, medium, high. initialDifficulty только max, lv2, lv3, lv4 и важна только в duel.
 
-Правила: при недостатке доказательств используй neutral_play. neutral_play означает обычную игру, не ремонт отношений и не наказание. В duel punishing может начать серьезнее только при злости NEKO и сильных доказательствах. Если NEKO подавлена или замкнута, сосредоточенная игра в бадминтон может немного смягчить ее. Если nekoInviteText уже является приглашением NEKO, не повторяй его в openingLine.
+Правила: при недостатке доказательств используй neutral_play. neutral_play означает обычную игру, не ремонт отношений и не наказание. В duel punishing может начать серьезнее только при злости NEKO и сильных доказательствах. Если NEKO ⟦подавлена или замкнута|подавлен или замкнут⟧, сосредоточенная игра в бадминтон может немного смягчить ⟦ее|его⟧. Если nekoInviteText уже является приглашением NEKO, не повторяй его в openingLine.
 
 Режимы: spectator — наблюдение со стороны, duel — поочередное соперничество.
 """
@@ -1098,7 +1100,7 @@ Devuelve exactamente estos campos:
 
 Restricciones: gameStance debe ser neutral_play, teaching, soft_teasing, competitive, punishing o withdrawn. initialMood debe ser calm, happy, angry, relaxed, sad o surprised. initialExpression debe ser cheer, shock, hype, anticipate, bored o tease. initialIntensity debe ser low, medium o high. initialDifficulty debe ser max, lv2, lv3 o lv4 y solo importa en duel.
 
-Reglas: con evidencia insuficiente usa neutral_play. neutral_play es juego ordinario, no reparación ni castigo. En duel, punishing puede empezar más serio solo si NEKO está enojada y hay evidencia fuerte. Si NEKO está decaída o retraída, concentrarse juntos en el bádminton puede suavizarla un poco. Si nekoInviteText ya es invitación de NEKO, openingLine no debe repetirla.
+Reglas: con evidencia insuficiente usa neutral_play. neutral_play es juego ordinario, no reparación ni castigo. En duel, punishing puede empezar más serio solo si NEKO está ⟦enojada|enojado⟧ y hay evidencia fuerte. Si NEKO está ⟦decaída o retraída|decaído o retraído⟧, concentrarse juntos en el bádminton puede ⟦suavizarla|suavizarlo⟧ un poco. Si nekoInviteText ya es invitación de NEKO, openingLine no debe repetirla.
 
 Modos: spectator observa desde la banda, duel es competencia por turnos.
 """
@@ -1135,7 +1137,7 @@ Retorne exatamente estes campos:
 
 Restrições: gameStance deve ser neutral_play, teaching, soft_teasing, competitive, punishing ou withdrawn. initialMood deve ser calm, happy, angry, relaxed, sad ou surprised. initialExpression deve ser cheer, shock, hype, anticipate, bored ou tease. initialIntensity deve ser low, medium ou high. initialDifficulty deve ser max, lv2, lv3 ou lv4 e só importa em duel.
 
-Regras: com evidência insuficiente use neutral_play. neutral_play é jogo comum, não reparo nem punição. Em duel, punishing pode começar mais sério apenas se NEKO estiver com raiva e houver evidência forte. Se NEKO estiver abatida ou retraída, focar juntos no badminton pode suavizá-la um pouco. Se nekoInviteText já for convite da NEKO, openingLine não deve repetir.
+Regras: com evidência insuficiente use neutral_play. neutral_play é jogo comum, não reparo nem punição. Em duel, punishing pode começar mais sério apenas se NEKO estiver com raiva e houver evidência forte. Se NEKO estiver ⟦abatida ou retraída|abatido ou retraído⟧, focar juntos no badminton pode ⟦suavizá-la|suavizá-lo⟧ um pouco. Se nekoInviteText já for convite ⟦da|do⟧ NEKO, openingLine não deve repetir.
 
 Modos: spectator observa da lateral, duel é disputa por turnos.
 """

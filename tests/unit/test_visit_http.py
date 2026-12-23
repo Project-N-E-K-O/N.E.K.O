@@ -22,7 +22,7 @@ import logging
 import time
 from urllib.parse import parse_qs
 
-import httpx
+import httpx2 as httpx
 import pytest
 from fastapi import FastAPI
 
@@ -892,14 +892,14 @@ async def test_join_rejects_an_unknown_crop_before_preview(env):
 async def test_invite_code_is_redacted_on_both_log_hops(env, caplog):
     from uvicorn.logging import AccessFormatter
 
-    caplog.set_level(logging.INFO, logger="httpx")
+    caplog.set_level(logging.INFO, logger="httpx2")
     caplog.set_level(logging.INFO, logger="uvicorn.access")
     await _preview(env)   # Outbound httpx request logs contain Servers preview URLs.
     # Inbound uvicorn access-log paths are argument three.
     logging.getLogger("uvicorn.access").info('%s - "%s %s HTTP/%s" %d', "127.0.0.1:5000", "GET",
                                              f"/api/visit/invites/{INVITE}/preview", "1.1", 200)
     hops = {r.name for r in caplog.records if "/invites/***/preview" in r.getMessage()}
-    assert hops == {"httpx", "uvicorn.access"}
+    assert hops == {"httpx2", "uvicorn.access"}
     assert INVITE not in caplog.text
     access = [r for r in caplog.records if r.name == "uvicorn.access"][-1]
     # uvicorn positional formatting retains argument count and remains valid after rewriting.

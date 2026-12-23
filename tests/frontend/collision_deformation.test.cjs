@@ -2,6 +2,30 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
+
+const repoRoot = path.resolve(__dirname, '..', '..');
+const {
+  readMigratedPartSource,
+  resolveMigratedPartPath,
+} = require(path.join(repoRoot, 'static/app-part-test-utils.cjs'));
+
+function loadCollisionDeformationApi() {
+  const legacyPath = 'static/avatar/avatar-ui-buttons/collision-deformation.js';
+  const resolvedPath = resolveMigratedPartPath(legacyPath, { repoRoot });
+  const compiled = readMigratedPartSource(legacyPath, {
+    repoRoot,
+    transpile: true,
+    format: 'cjs',
+  });
+  const mod = { exports: {} };
+  const wrapper = vm.runInThisContext(
+    `(function(exports, require, module, __filename, __dirname) {\n${compiled}\n})`,
+    { filename: resolvedPath }
+  );
+  wrapper(mod.exports, require, mod, resolvedPath, path.dirname(resolvedPath));
+  return mod.exports.createCollisionDeformationApi(globalThis);
+}
 
 const {
   computeCollisionDeformation,
@@ -9,9 +33,7 @@ const {
   renderCollisionDeformation,
   clearCollisionDeformation,
   isCollisionDeformationActive,
-} = require(
-  '../../static/avatar/avatar-ui-buttons/collision-deformation.js'
-);
+} = loadCollisionDeformationApi();
 
 function buttonFixture(art = null) {
   const classes = new Set();

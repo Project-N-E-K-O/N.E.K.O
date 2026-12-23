@@ -18,11 +18,15 @@
 voice_storage.json access, per-provider storage-key resolution, voice_id
 validation/normalization and the invalid voice_id cleanup pass.
 """
-import asyncio
 from copy import deepcopy
 
 from config import DEFAULT_CONFIG_DATA
 from config.api_profiles import TTS_KEY_BOOK_FIELDS as _TTS_KEY_BOOK_FIELDS
+from utils.core_config_secrets import normalize_usable_tts_api_key
+from utils.dashscope_region import (
+    dashscope_http_url_from_base,
+    dashscope_region_from_base,
+)
 from utils.doubao_tts import DOUBAO_VOICE_STORAGE_KEY
 from utils.glm_tts import GLM_VOICE_STORAGE_KEY
 from utils.tts.native_voice_registry import (
@@ -32,6 +36,7 @@ from utils.tts.native_voice_registry import (
 from utils.voice_config import read_legacy_voice_id
 
 from ._shared import _as_bool, logger
+from .mutation_service import get_mutation_service
 from .persona_payload import _DEPRECATED_FREE_YUI_VOICE_IDS
 from .reserved_schema import get_reserved, set_reserved
 from .imported_voices import (
@@ -56,11 +61,11 @@ class VoiceStorageMixin(ImportedVoiceStorageMixin):
 
     def save_voice_storage(self, data):
         """Save the voice config storage"""
-        try:
-            self.save_json_config('voice_storage.json', data)
-        except Exception as e:
-            logger.error("保存音色配置失败: %s", e)
-            raise
+        get_mutation_service(self).save_voice_storage(data, log=logger)
+
+    async def asave_voice_storage(self, data):
+        """Async dual of ``save_voice_storage`` executed off the event loop."""
+        await get_mutation_service(self).asave_voice_storage(data)
 
     @staticmethod
     def is_legacy_cosyvoice_id(voice_id: str) -> bool:
@@ -246,9 +251,10 @@ class VoiceStorageMixin(ImportedVoiceStorageMixin):
             normalized_provider = 'cosyvoice'
 
         qwen_provider = 'qwen_intl' if normalized_provider == 'cosyvoice_intl' else 'qwen'
+        expected_region = 'intl' if qwen_provider == 'qwen_intl' else 'domestic'
         key_field = 'ASSIST_API_KEY_QWEN_INTL' if qwen_provider == 'qwen_intl' else 'ASSIST_API_KEY_QWEN'
+        raw_key_field = 'assistApiKeyQwenIntl' if qwen_provider == 'qwen_intl' else 'assistApiKeyQwen'
         core_config = self.get_core_config()
-        api_key = (core_config.get(key_field) or '').strip()
 
         profile = get_assist_api_profiles().get(qwen_provider, {})
         raw_core_cfg = deepcopy(DEFAULT_CONFIG_DATA['core_config.json'])
@@ -259,32 +265,115 @@ class VoiceStorageMixin(ImportedVoiceStorageMixin):
         except Exception:
             pass
 
-        base_url = self._get_saved_provider_url(
-            raw_core_cfg,
-            'assist',
-            qwen_provider,
-            profile,
-            'OPENROUTER_URL',
-            'OPENROUTER_URLS',
+        # Preserve DashScope key provenance without double-read TOCTOU or
+        # overriding an explicit get_core_config() value with unrelated disk state:
+        # 1. Evaluate whether resolved_key echoes a foreign core provider's
+        #    CORE_API_KEY (from either snapshot). Only when it does, substitute
+        #    raw_dedicated_key — returning a newly saved dedicated key during a
+        #    concurrent save, respecting an explicitly identical Key Book entry,
+        #    and returning '' when no dedicated key exists (never leaking a
+        #    foreign coreApiKey).
+        # 2. Otherwise keep resolved_key directly (preserving same-provider
+        #    coreApi == qwen[_intl], dedicated keys, and get_core_config()
+        #    monkeypatches even when another file/key sits on disk).
+        # 3. If still empty, fall back to an enabled legacy tts_custom DashScope
+        #    slot over HTTPS/WSS matching expected_region (domestic & intl).
+        # All candidate keys pass normalize_usable_tts_api_key so redacted
+        # placeholders or masks never reach the DashScope SDK or voice preview.
+        raw_dedicated_key = normalize_usable_tts_api_key(raw_core_cfg.get(raw_key_field))
+        resolved_key = normalize_usable_tts_api_key(core_config.get(key_field))
+        core_api_type = str(
+            core_config.get('CORE_API_TYPE') or raw_core_cfg.get('coreApi') or ''
+        ).strip().lower()
+        core_api_key = normalize_usable_tts_api_key(core_config.get('CORE_API_KEY'))
+        raw_core_api_type = str(raw_core_cfg.get('coreApi') or '').strip().lower()
+        raw_core_api_key = normalize_usable_tts_api_key(raw_core_cfg.get('coreApiKey'))
+        is_foreign_core_echo = bool(
+            resolved_key
+            and (
+                (
+                    core_api_type != qwen_provider
+                    and bool(core_api_key)
+                    and resolved_key == core_api_key
+                )
+                or (
+                    bool(raw_core_api_type)
+                    and raw_core_api_type != qwen_provider
+                    and bool(raw_core_api_key)
+                    and resolved_key == raw_core_api_key
+                )
+            )
         )
+        api_key = raw_dedicated_key if is_foreign_core_echo else resolved_key
+
+        base_url = ''
+        if normalized_provider == 'cosyvoice_intl' and api_key:
+            # Prefer a migrated legacy intl DashScope clone endpoint pinned independently
+            # from resolvedProviderUrls['assist:qwen_intl'] so text-LLM connectivity
+            # probes and voice-rebinding previews never shift the clone scope_id.
+            pinned_intl_url = dashscope_http_url_from_base(
+                str(raw_core_cfg.get('cosyvoiceIntlBaseUrl') or ''),
+                require_https=True,
+            )
+            if (
+                pinned_intl_url
+                and dashscope_region_from_base(pinned_intl_url, require_https=True) == 'intl'
+            ):
+                base_url = pinned_intl_url
+        if not base_url:
+            base_url = self._get_saved_provider_url(
+                raw_core_cfg,
+                'assist',
+                qwen_provider,
+                profile,
+                'OPENROUTER_URL',
+                'OPENROUTER_URLS',
+            )
         if not base_url:
             base_url = profile.get('OPENROUTER_URL', '')
 
-        if normalized_provider == 'cosyvoice' and not api_key:
-            if not self._is_vllm_omni_tts_selected(core_config):
+        if not api_key and not self._is_vllm_omni_tts_selected(core_config):
+            slot_provider = str(raw_core_cfg.get('ttsModelProvider') or '').strip().lower()
+            raw_slot_key = normalize_usable_tts_api_key(raw_core_cfg.get('ttsModelApiKey'))
+            if (
+                _as_bool(core_config.get('ENABLE_CUSTOM_API'), False)
+                and not slot_provider.startswith('follow_')
+            ):
                 try:
                     legacy_tts_config = self.get_model_api_config('tts_custom')
                 except Exception:
                     legacy_tts_config = {}
-                legacy_key = (legacy_tts_config.get('api_key') or '').strip()
+                legacy_key = normalize_usable_tts_api_key(legacy_tts_config.get('api_key'))
                 legacy_url = (legacy_tts_config.get('base_url') or '').strip()
-                if legacy_key and not (
-                    'dashscope-intl.aliyuncs.com' in legacy_url
-                    or 'dashscope-us.aliyuncs.com' in legacy_url
+                legacy_echoes_foreign_core_key = (
+                    not raw_slot_key
+                    and (
+                        (
+                            core_api_type != qwen_provider
+                            and bool(core_api_key)
+                            and legacy_key == core_api_key
+                        )
+                        or (
+                            bool(raw_core_api_type)
+                            and raw_core_api_type != qwen_provider
+                            and bool(raw_core_api_key)
+                            and legacy_key == raw_core_api_key
+                        )
+                    )
+                )
+                # Only accept an enabled legacy tts_custom slot whose URL resolves
+                # to the matching DashScope region over HTTPS/WSS (domestic or intl);
+                # rejecting plaintext http:// and ws:// URLs and masked placeholders
+                # is intentional so credentials never fall back over cleartext, send
+                # redacted sentinels, or target a non-DashScope/cross-region endpoint.
+                if (
+                    legacy_tts_config.get('is_custom')
+                    and legacy_key
+                    and not legacy_echoes_foreign_core_key
+                    and dashscope_region_from_base(legacy_url, require_https=True) == expected_region
                 ):
                     api_key = legacy_key
-                    if legacy_url:
-                        base_url = legacy_url
+                    base_url = legacy_url
 
         if normalized_provider == 'cosyvoice_intl' and api_key:
             suffix = api_key[-8:] if len(api_key) >= 8 else api_key
@@ -621,12 +710,21 @@ class VoiceStorageMixin(ImportedVoiceStorageMixin):
         if not storage_key:
             raise ValueError("未配置 AUDIO_API_KEY")
 
-        voice_storage = self._load_voice_storage_for_write()
-        if storage_key not in voice_storage:
-            voice_storage[storage_key] = {}
+        def _mutate(voice_storage: dict):
+            if storage_key not in voice_storage:
+                voice_storage[storage_key] = {}
+            voice_storage[storage_key][voice_id] = voice_data
+            return True, None
 
-        voice_storage[storage_key][voice_id] = voice_data
-        self.save_voice_storage(voice_storage)
+        get_mutation_service(self).mutate_voice_storage(_mutate)
+
+    async def asave_voice_for_current_api(self, voice_id, voice_data):
+        """Async dual of ``save_voice_for_current_api`` executed off the event loop."""
+        return await get_mutation_service(self).run_async(
+            self.save_voice_for_current_api,
+            voice_id,
+            voice_data,
+        )
 
     @voice_storage_transaction
     def save_voice_for_api_key(self, api_key: str, voice_id: str, voice_data: dict):
@@ -634,16 +732,17 @@ class VoiceStorageMixin(ImportedVoiceStorageMixin):
         if not api_key:
             raise ValueError("API Key 不能为空")
 
-        voice_storage = self._load_voice_storage_for_write()
-        if api_key not in voice_storage:
-            voice_storage[api_key] = {}
+        def _mutate(voice_storage: dict):
+            if api_key not in voice_storage:
+                voice_storage[api_key] = {}
+            voice_storage[api_key][voice_id] = voice_data
+            return True, None
 
-        voice_storage[api_key][voice_id] = voice_data
-        self.save_voice_storage(voice_storage)
+        get_mutation_service(self).mutate_voice_storage(_mutate)
 
     async def asave_voice_for_api_key(self, api_key: str, voice_id: str, voice_data: dict):
         """Persist a registered voice without blocking an async request handler."""
-        return await asyncio.to_thread(
+        return await get_mutation_service(self).run_async(
             self.save_voice_for_api_key,
             api_key,
             voice_id,
@@ -727,46 +826,52 @@ class VoiceStorageMixin(ImportedVoiceStorageMixin):
         """Delete the given voice under the current TTS config (including standalone-provider voices)"""
         if is_imported_voice_ref(voice_id) and self.delete_imported_voice(voice_id):
             return True
-        voice_storage = self._load_voice_storage_for_write()
 
-        # First check prefixed independent-provider storage (including vLLM-Omni's fixed __VLLM_OMNI__ bucket).
-        for storage_key in list(voice_storage.keys()):
-            if (
-                storage_key.startswith('__MINIMAX__')
-                or storage_key.startswith('__MINIMAX_INTL__')
-                or storage_key.startswith('__ELEVENLABS__')
-                or storage_key.startswith('__MIMO__')
-                or storage_key.startswith(DOUBAO_VOICE_STORAGE_KEY)
-                or storage_key.startswith(GLM_VOICE_STORAGE_KEY)
-                or storage_key.startswith('__COSYVOICE_INTL__')
-                or storage_key.startswith('__VLLM_OMNI__')
-            ) and voice_id in voice_storage.get(storage_key, {}):
-                # Clone identity (including MiMo sample base64) lives in voice_data; deleting the entry removes it,
-                # without auxiliary local files to clean (symmetric with MiniMax/ElevenLabs).
-                del voice_storage[storage_key][voice_id]
-                self.save_voice_storage(voice_storage)
-                return True
+        def _mutate(voice_storage: dict):
+            # First check prefixed independent-provider storage (including vLLM-Omni's fixed __VLLM_OMNI__ bucket).
+            for storage_key in list(voice_storage.keys()):
+                if (
+                    storage_key.startswith('__MINIMAX__')
+                    or storage_key.startswith('__MINIMAX_INTL__')
+                    or storage_key.startswith('__ELEVENLABS__')
+                    or storage_key.startswith('__MIMO__')
+                    or storage_key.startswith(DOUBAO_VOICE_STORAGE_KEY)
+                    or storage_key.startswith(GLM_VOICE_STORAGE_KEY)
+                    or storage_key.startswith('__COSYVOICE_INTL__')
+                    or storage_key.startswith('__VLLM_OMNI__')
+                ) and voice_id in voice_storage.get(storage_key, {}):
+                    # Clone identity (including MiMo sample base64) lives in voice_data; deleting the entry removes it,
+                    # without auxiliary local files to clean (symmetric with MiniMax/ElevenLabs).
+                    del voice_storage[storage_key][voice_id]
+                    return True, True
 
-        # Then check the raw partition for current domestic/international Alibaba API keys.
-        for storage_key, _provider in self._get_cosyvoice_storage_keys():
-            if voice_id in voice_storage.get(storage_key, {}):
-                del voice_storage[storage_key][voice_id]
-                self.save_voice_storage(voice_storage)
-                return True
+            # Then check the raw partition for current domestic/international Alibaba API keys.
+            for storage_key, _provider in self._get_cosyvoice_storage_keys():
+                if voice_id in voice_storage.get(storage_key, {}):
+                    del voice_storage[storage_key][voice_id]
+                    return True, True
 
-        api_key = self._current_voice_storage_key()
+            api_key = self._current_voice_storage_key()
 
-        if not api_key:
-            return False
+            if not api_key:
+                return False, False
 
-        if api_key not in voice_storage:
-            return False
+            if api_key not in voice_storage:
+                return False, False
 
-        if voice_id in voice_storage[api_key]:
-            del voice_storage[api_key][voice_id]
-            self.save_voice_storage(voice_storage)
-            return True
-        return False
+            if voice_id in voice_storage[api_key]:
+                del voice_storage[api_key][voice_id]
+                return True, True
+            return False, False
+
+        return get_mutation_service(self).mutate_voice_storage(_mutate)
+
+    async def adelete_voice_for_current_api(self, voice_id):
+        """Async dual of ``delete_voice_for_current_api`` executed off the event loop."""
+        return await get_mutation_service(self).run_async(
+            self.delete_voice_for_current_api,
+            voice_id,
+        )
 
     def _is_selected_hosted_preset_voice(self, voice_id):
         """Whether voice_id is a built-in (preset) voice of the currently selected
@@ -1073,54 +1178,66 @@ class VoiceStorageMixin(ImportedVoiceStorageMixin):
             logger.info("[GeoIP] 区域判定尚未落定，跳过本轮无效 voice_id 清理，避免误删海外音色")
             return 0, []
 
-        character_data = self.load_characters()
-        cleaned_count = 0
-        migrated_count = 0
-        legacy_cosyvoice_names: list[str] = []
+        # vLLM-Omni speaks the voice entered in the settings whatever a character has saved,
+        # so a saved voice cannot fail there: it is only set aside until another service is picked.
+        voices_set_aside = self._is_vllm_omni_tts_selected(self.get_core_config())
 
-        catgirls = character_data.get('猫娘', {})
-        for name, config in catgirls.items():
-            # Accept flat strings and structured objects, remapping/validating both as legacy strings;
-            # cleanup does not convert valid entries to objects here (no bulk sweep; migrate only when users set voices).
-            voice_id = read_legacy_voice_id(get_reserved(config, 'voice_id', default='', legacy_keys=('voice_id',)))
-            if not voice_id:
-                continue
-            # An unavailable account is not a missing library entry. Preserve
-            # the binding until the user explicitly deletes or replaces it.
-            if is_imported_voice_ref(voice_id):
-                continue
-            # Deprecated free YUI preset: move to active yui_cn, then continue past subsequent invalid
-            # checks (the new value is valid in free_voices), preserving default YUI voices.
-            remapped = self.remap_deprecated_free_yui_voice_id(voice_id)
-            if remapped and remapped != voice_id:
-                set_reserved(config, 'voice_id', remapped)
-                migrated_count += 1
-                logger.info(
-                    "猫娘 '%s' 的废弃 YUI 预设音色 '%s' 已平移到 '%s'",
-                    name,
-                    voice_id,
-                    remapped,
-                )
-                continue
-            # Legacy CosyVoice voices: retain voice_id and record for notification only.
-            if self.is_legacy_cosyvoice_id(voice_id):
-                legacy_cosyvoice_names.append(name)
-                continue
-            # Clear other invalid voice_ids no longer present in storage.
-            if not self.validate_voice_id(voice_id):
-                logger.warning(
-                    "猫娘 '%s' 的 voice_id '%s' 在当前 API 的 voice_storage 中不存在，已清除",
-                    name,
-                    voice_id,
-                )
-                set_reserved(config, 'voice_id', '')
-                cleaned_count += 1
+        def _mutate(character_data: dict):
+            cleaned_count = 0
+            migrated_count = 0
+            legacy_cosyvoice_names: list[str] = []
 
-        if cleaned_count > 0 or migrated_count > 0:
-            self.save_characters(character_data)
-            if cleaned_count > 0:
-                logger.info("已清理 %d 个无效的 voice_id 引用", cleaned_count)
-            if migrated_count > 0:
-                logger.info("已平移 %d 个废弃 YUI 预设音色", migrated_count)
+            catgirls = character_data.get('猫娘', {})
+            for name, config in catgirls.items():
+                # Accept flat strings and structured objects, remapping/validating both as legacy strings;
+                # cleanup does not convert valid entries to objects here (no bulk sweep; migrate only when users set voices).
+                voice_id = read_legacy_voice_id(get_reserved(config, 'voice_id', default='', legacy_keys=('voice_id',)))
+                if not voice_id:
+                    continue
+                # An unavailable account is not a missing library entry. Preserve
+                # the binding until the user explicitly deletes or replaces it.
+                if is_imported_voice_ref(voice_id):
+                    continue
+                # Deprecated free YUI preset: move to active yui_cn, then continue past subsequent invalid
+                # checks (the new value is valid in free_voices), preserving default YUI voices.
+                remapped = self.remap_deprecated_free_yui_voice_id(voice_id)
+                if remapped and remapped != voice_id:
+                    set_reserved(config, 'voice_id', remapped)
+                    migrated_count += 1
+                    logger.info(
+                        "猫娘 '%s' 的废弃 YUI 预设音色 '%s' 已平移到 '%s'",
+                        name,
+                        voice_id,
+                        remapped,
+                    )
+                    continue
+                # Legacy CosyVoice voices: retain voice_id and record for notification only.
+                if self.is_legacy_cosyvoice_id(voice_id):
+                    legacy_cosyvoice_names.append(name)
+                    continue
+                # Clear other invalid voice_ids no longer present in storage.
+                if not voices_set_aside and not self.validate_voice_id(voice_id):
+                    logger.warning(
+                        "猫娘 '%s' 的 voice_id '%s' 在当前 API 的 voice_storage 中不存在，已清除",
+                        name,
+                        voice_id,
+                    )
+                    set_reserved(config, 'voice_id', '')
+                    cleaned_count += 1
+
+            should_persist = cleaned_count > 0 or migrated_count > 0
+            return should_persist, (cleaned_count, migrated_count, legacy_cosyvoice_names)
+
+        cleaned_count, migrated_count, legacy_cosyvoice_names = get_mutation_service(self).mutate_characters(
+            _mutate
+        )
+        if cleaned_count > 0:
+            logger.info("已清理 %d 个无效的 voice_id 引用", cleaned_count)
+        if migrated_count > 0:
+            logger.info("已平移 %d 个废弃 YUI 预设音色", migrated_count)
 
         return cleaned_count, legacy_cosyvoice_names
+
+    async def acleanup_invalid_voice_ids(self):
+        """Async dual of ``cleanup_invalid_voice_ids`` executed off the event loop."""
+        return await get_mutation_service(self).run_async(self.cleanup_invalid_voice_ids)

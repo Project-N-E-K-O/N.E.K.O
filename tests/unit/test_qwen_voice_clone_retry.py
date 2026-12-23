@@ -24,7 +24,7 @@ def _make_client() -> QwenVoiceCloneClient:
     "detail_rejected", "ambiguous", "missing_link",
 ])
 async def test_timeout_reconciles_only_the_uploaded_audio(monkeypatch, outcome):
-    import httpx
+    import httpx2 as httpx
 
     client = _make_client()
     audio_url = "https://example.test/this-upload.wav"
@@ -164,7 +164,7 @@ async def test_download_failed_still_retries_up_to_max_retries(monkeypatch):
 )
 def test_create_voice_preserves_direct_link_chinese_classification_markers(monkeypatch, mode, expected_marker):
     """Direct-link create_voice callers classify HTTP 408/415 via Chinese markers alongside clone_voice."""
-    import httpx
+    import httpx2 as httpx
 
     client = _make_client()
 
@@ -206,7 +206,7 @@ def test_create_voice_preserves_direct_link_chinese_classification_markers(monke
 @pytest.mark.asyncio
 async def test_clone_voice_retries_http_415_and_reconciles_http_504(monkeypatch):
     """Real create_voice HTTP 415 retries to success, while HTTP 504 reconciles without blind retry."""
-    import httpx
+    import httpx2 as httpx
 
     client = _make_client()
     audio_url = "https://example.test/audio.wav"
@@ -280,7 +280,7 @@ async def test_clone_voice_reconciles_gateway_5xx_without_duplicate_create(
     monkeypatch, status_code, body, remote_created
 ):
     """Gateway 5xx / HTML responses enter read-only reconciliation and never blindly repeat create_voice."""
-    import httpx
+    import httpx2 as httpx
 
     client = _make_client()
     audio_url = "https://example.test/audio.wav"

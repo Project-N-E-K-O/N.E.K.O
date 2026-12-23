@@ -72,6 +72,18 @@ DEVICE_VIEW_READY = f"{GUARD_READY} with device view"
 # The variable dsh reads the "key" of its one provider from: the token of the
 # driver's endpoint, of no use anywhere else.
 KEY_VARIABLE = "NEKOPOWER_DSH_ENDPOINT_TOKEN"
+# Where ``neko-dsh-plugin`` (``plugin_command``) reaches the host, and what it
+# shows there. dsh hands these on to the commands it runs, which it does with
+# no variable whose name holds KEY, TOKEN, SECRET or PASSWORD, nor with one
+# that starts with ``DSH_``: these names must not.
+PLUGINS_URL_VARIABLE = "NEKOPOWER_PLUGINS_URL"
+PLUGINS_PASS_VARIABLE = "NEKOPOWER_PLUGINS_PASS"
+# What dsh's ``acp`` profile is made of, in this order. Whatever else its list
+# of bundles names was added to it.
+OWN_BUNDLES: tuple[str, ...] = ("@deepseek-ai/dsh-base", "@deepseek-ai/dsh-acp-app")
+# Below the dsh root, beside dsh's home: the plugins the user confirmed to the
+# host (``plugins.DshPlugins``). Not in the home, where dsh and pnpm write.
+REGISTRY_FILE = "plugins.json"
 # The service the gateway is handed to dsh as; the host's own tools are
 # ``prompts_nekopower_dsh.HOST_SERVICE``.
 GATEWAY_SERVICE = "gateway"
@@ -498,6 +510,18 @@ class DshUnavailable(RuntimeError):
     """dsh cannot be used on this computer, or for this session; the text says why."""
 
 
+class DshPluginError(RuntimeError):
+    """A plugin of dsh could not be added, removed or switched.
+
+    ``code`` is for a page, which has words of its own for it; the text says
+    what happened, in English, with what dsh or pnpm said of it.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 # In a session directory: which dsh session belongs to it. The host looks
 # whether it is there (``nekopower.host.paths.DSH_SESSION_NAME``); a test keeps
 # the two names the same.
@@ -515,6 +539,8 @@ class DshLaunch:
     # Directories put in front of the PATH of the process, and so of the
     # commands it runs: where ``neko-dsh-plugin`` is (``plugin_command``).
     path: tuple[Path, ...] = ()
+    # Where the plugins the user confirmed are noted (``REGISTRY_FILE``); None: nowhere, so none is.
+    registry: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -686,24 +712,138 @@ def config_dir(home: Path) -> Path:
     return home / "nekopower"
 
 
+def profile_dir(home: Path) -> Path:
+    """Return the directory of the profile dsh is started with."""
+    return home / "profiles" / PROFILE
+
+
+def dependencies_of(package: Any) -> dict[str, str]:
+    """Return the packages a profile's ``package.json`` depends on and where each is from, as pnpm wrote it."""
+    merged: dict[str, str] = {}
+    for field in ("devDependencies", "dependencies", "optionalDependencies"):
+        listed = package.get(field) if isinstance(package, dict) else None
+        if isinstance(listed, dict):
+            merged.update((str(name), str(source)) for name, source in listed.items())
+    return merged
+
+
+def added_bundles(home: Path) -> dict[str, str | None] | None:
+    """Blocking: return what was added to dsh's own ACP profile, or None when it is not that profile.
+
+    Each bundle beside dsh's own, with the dependency pnpm got it as (a
+    version range, ``link:`` and a directory), or None for one that is no
+    dependency (one inside dsh's program). Nothing at all is the profile as
+    dsh made it. None when the profile was changed any other way, or cannot
+    be read: dsh's own bundles not first and in their order, a bundle named
+    twice, another setting beside the list, or a Cordis file that says
+    anything (one changes or replaces any part of dsh, a plugin's settings
+    included).
+    """
+    directory = profile_dir(home)
+    try:
+        package = json.loads((directory / "package.json").read_text(encoding="utf-8"))
+        settings = package["dsh"]["profile"]
+        bundles = settings["bundles"]
+        if set(settings) != {"bundles"} or not isinstance(bundles, list) or any(not isinstance(n, str) for n in bundles):
+            return None
+        if tuple(bundles[: len(OWN_BUNDLES)]) != OWN_BUNDLES or len(set(bundles)) != len(bundles):
+            return None
+        for filename in ("cordis.yml", "cordis.patch.yml"):
+            lines = (directory / filename).read_text(encoding="utf-8").splitlines()
+            if "".join(line.partition("#")[0].strip() for line in lines) != "[]":
+                return None
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    sources = dependencies_of(package)
+    return {name: sources.get(name) for name in bundles[len(OWN_BUNDLES) :]}
+
+
 def uses_stock_tool_presentation(home: Path) -> bool:
     """The pinned stock ACP recipe sends active MCP schemas natively on new and resume.
 
     A custom Cordis patch or agent preset can present tools through run_code
-    instead, or filter the scope. Leave those routes on normal discovery.
+    instead, or filter the scope. Leave those routes on normal discovery. A
+    plugin can do either as well, whoever confirmed it: this says nothing of
+    trust, which ``has_only_confirmed_plugins`` does.
     """
-    directory = home / "profiles" / PROFILE
+    return added_bundles(home) == {}
+
+
+def confirmed_plugins(registry: Path | None) -> dict[str, str | None]:
+    """Blocking: return the plugins the user confirmed to the host, each with where it was from then.
+
+    Nothing of a file that is missing or cannot be made out: a plugin counts
+    as confirmed only when the file says so.
+    """
+    if registry is None:
+        return {}
     try:
-        package = json.loads((directory / "package.json").read_text(encoding="utf-8"))
-        if package["dsh"]["profile"] != {"bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-acp-app"]}:
-            return False
-        for filename in ("cordis.yml", "cordis.patch.yml"):
-            lines = (directory / filename).read_text(encoding="utf-8").splitlines()
-            if "".join(line.partition("#")[0].strip() for line in lines) != "[]":
-                return False
-    except (OSError, ValueError, TypeError, KeyError):
+        listed = json.loads(registry.read_text(encoding="utf-8"))["plugins"]
+        return {
+            name: entry["source"]
+            for name, entry in listed.items()
+            if entry["source"] is None or isinstance(entry["source"], str)
+        }
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {}
+
+
+def has_only_confirmed_plugins(home: Path, registry: Path | None) -> bool:
+    """Blocking: whether dsh's profile is its own plus, at most, plugins the user confirmed to the host.
+
+    What the host asks before it lets a commission in dsh do more than work
+    on the files of its directory: the host vouches for the model each result
+    is given to, and code nobody told it of could pass it on elsewhere. The
+    user was told that a plugin has all the rights of dsh when they confirmed
+    it (``config/prompts/prompts_nekopower_brain.py``, ``dsh_plugin_add``).
+
+    A plugin counts by its name and by where it is from: the same name from
+    another source is another plugin. Which of the confirmed ones are on, and
+    in which order, is the user's to choose.
+    """
+    added = added_bundles(home)
+    if added is None:
         return False
-    return True
+    confirmed = confirmed_plugins(registry)
+    return all(name in confirmed and confirmed[name] == source for name, source in added.items())
+
+
+def installed_manifest(home: Path, name: str) -> dict[str, Any]:
+    """Blocking: return the ``package.json`` of a package installed in dsh's profile; nothing when there is none."""
+    try:
+        data = json.loads((profile_dir(home) / "node_modules" / name / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+# One plugin that is switched on: its name, where it is from, its version, and whether the user confirmed it.
+PluginState = tuple[str, "str | None", str, bool]
+
+
+def plugin_state(home: Path, registry: Path | None) -> tuple[PluginState, ...]:
+    """Blocking: return the plugins a dsh process started now would be given, in order.
+
+    dsh reads its plugins only when it starts: one that was started with
+    others than these has to be started again for a change to count.
+    """
+    try:
+        package = json.loads((profile_dir(home) / "package.json").read_text(encoding="utf-8"))
+        bundles = package["dsh"]["profile"]["bundles"]
+        names = [name for name in bundles if isinstance(name, str) and name not in OWN_BUNDLES]
+    except (OSError, ValueError, TypeError, KeyError):
+        return ()
+    sources = dependencies_of(package)
+    confirmed = confirmed_plugins(registry)
+    return tuple(
+        (
+            name,
+            sources.get(name),
+            str(installed_manifest(home, name).get("version") or ""),
+            name in confirmed and confirmed[name] == sources.get(name),
+        )
+        for name in names
+    )
 
 
 def write_profile(home: Path, patch: list[dict[str, Any]], *, tag: str = "") -> Path:
@@ -734,7 +874,7 @@ def launch_arguments(executable: Path, patch: Path, leading: tuple[str, ...] = (
 
 
 def child_environment(
-    base: Mapping[str, str], *, home: Path, token: str, path: tuple[Path, ...] = ()
+    base: Mapping[str, str], *, home: Path, token: str, path: tuple[Path, ...] = (), extra: Mapping[str, str] | None = None
 ) -> dict[str, str]:
     """Return the environment of a dsh process.
 
@@ -743,7 +883,8 @@ def child_environment(
     hands this environment on to the commands it runs for the user), without
     what would configure dsh or its vendor's services behind the host's back,
     and with dsh's directories set to ours. ``path`` goes in front of the PATH
-    (``DshLaunch.path``).
+    (``DshLaunch.path``); ``extra`` is added last. Without a ``token`` (dsh run
+    for something else than to serve sessions) there is no key to a model.
     """
     # Imported here, as this package does with ``config`` and runtime helpers
     # everywhere: reading the profile should not load the whole configuration.
@@ -755,7 +896,10 @@ def child_environment(
         if not name.upper().startswith(("DSH_", "DEEPSEEK_"))
     }
     environment.update(dsh_directories(home))
-    environment[KEY_VARIABLE] = token
+    environment.pop(KEY_VARIABLE, None)
+    if token:
+        environment[KEY_VARIABLE] = token
+    environment.update(extra or {})
     if path:
         # Windows names the variable in any case, and a copy of its
         # environment keeps the case it was given in.
@@ -769,8 +913,8 @@ def child_environment(
 def dsh_directories(home: Path) -> dict[str, str]:
     """Return the variables that point dsh at the data root's directories, ``home`` being its home.
 
-    ``neko-dsh-plugin`` (``plugin_command``) sets them as well: dsh takes
-    every ``DSH_`` variable out of the environment of the commands it runs.
+    dsh takes every ``DSH_`` variable out of the environment of the commands
+    it runs, so a dsh started by one of them would use the user's own home.
     """
     return {
         "DSH_HOME": str(home),

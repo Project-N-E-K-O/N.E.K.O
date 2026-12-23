@@ -761,3 +761,29 @@ def test_image_driven_overflow_still_points_at_the_upload_helper(
     reported = repr(logger.records)
     assert "ctx.images.upload" in reported
     assert "not what blew this cap" not in reported
+
+
+@pytest.mark.plugin_unit
+def test_only_an_old_silent_push_carries_legacy_silent_on_the_wire(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The host learns that a HUD text came from delivery="silent" / reply=False.
+
+    The key is left out otherwise, so a v2 push keeps the envelope (and the
+    size) it had before.
+    """
+    monkeypatch.setattr(context_module, "zmq", None)
+    queue = _Queue()
+    ctx, _logger = _context(tmp_path, message_queue=queue)
+
+    with pytest.warns(DeprecationWarning):
+        ctx.push_message(content="old status", delivery="silent")
+    with pytest.warns(DeprecationWarning):
+        ctx.push_message(content="old status", reply=False)
+    ctx.push_message(visibility=["hud"], ai_behavior="blind", parts=[{"type": "text", "text": "new status"}])
+
+    old_delivery, old_reply, new = queue.items
+    assert (old_delivery["visibility"], old_delivery.get("legacy_silent")) == (["hud"], True)
+    assert (old_reply["visibility"], old_reply.get("legacy_silent")) == (["hud"], True)
+    assert new["visibility"] == ["hud"] and "legacy_silent" not in new

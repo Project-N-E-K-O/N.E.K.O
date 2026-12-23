@@ -23,7 +23,7 @@ from plugin._types.plugin_types import (
     format_plugin_type_choice_error,
     format_removed_plugin_host,
 )
-from plugin.config.schema import PluginModelRequirementSchema, PluginModelUsageId
+from plugin.config.schema import PluginModelRequirementSchema, PluginModelUsageId, PluginToolbarSchema
 from plugin.core.capability_analysis import (
     analyze_capabilities,
     read_capability_sources,
@@ -55,9 +55,12 @@ from ..core.build_rules import BuildRuleSet, load_build_rules, reraise_walk_erro
 from ..core.fs_links import is_link
 from ..core.plugin_source import load_plugin_source
 from ..core.toml_utils import load_toml
+from ..core.uv_lock_install import LOCK_FILE_NAME
 from . import _permission_messages as permission_messages
 
 _PLUGIN_RUNTIME_TIMEOUT_MAX = 300.0
+# ToolRegisterRequest in main_routers/tool_router.py refuses more.
+_LLM_TOOL_TIMEOUT_MAX = 300
 _PLUGIN_ENTRIES_MAX = 1024
 _PLUGIN_ENTRY_FIELDS_MAX = 64
 _PLUGIN_ENTRY_KEY_LENGTH_MAX = 256
@@ -151,11 +154,13 @@ def validate_plugin_dir(
     plugin_dir: Path,
     *,
     strict: bool = False,
+    release: bool = False,
     require_matching_directory_name: bool = False,
     ignored_paths: Collection[str] = (),
 ) -> list[tuple[str, str]]:
     """``ignored_paths``: plugin-relative paths git ignores (see
-    repo_state.ignored_untracked_paths); the link scan skips them."""
+    repo_state.ignored_untracked_paths). Release checks reject ignored links
+    unless the build excludes them."""
     issues: list[tuple[str, str]] = []
     config_example_path = plugin_dir / "config.example.toml"
     config_example: dict[str, object] | None = None
@@ -250,6 +255,7 @@ def validate_plugin_dir(
         plugin_dir,
         issues,
         ignored_paths=ignored_paths,
+        release=release,
         build_rules=_build_rules_or_defaults(source.pyproject_toml) if ignored_paths else None,
     )
 
@@ -298,6 +304,7 @@ def _check_plugin_toml_schema(
         "i18n",
         "sdk",
         "ui",
+        "toolbar",
         "store",
         "service",
         "host",
@@ -310,6 +317,7 @@ def _check_plugin_toml_schema(
         "dependencies",
         "previous_ids",
         "shared",
+        "isolation",
     }
     _warn_unknown_keys(plugin_table, allowed_plugin_keys, "[plugin]", issues)
 
@@ -327,6 +335,7 @@ def _check_plugin_toml_schema(
     _check_optional_string(plugin_table, "description", "[plugin].description", issues)
     _check_optional_string(plugin_table, "short_description", "[plugin].short_description", issues)
     _check_optional_bool(plugin_table, "passive", "[plugin].passive", issues)
+    _check_isolation_field(plugin_table, "[plugin].isolation", issues)
     _check_string_list(plugin_table.get("keywords"), "[plugin].keywords", issues, required=False)
     _check_plugin_dependency_id_list(plugin_table.get("dependencies"), "[plugin].dependencies", plugin_id, issues)
     _check_previous_plugin_ids(plugin_table.get("previous_ids"), plugin_id, issues)
@@ -335,6 +344,7 @@ def _check_plugin_toml_schema(
     _check_sdk_table(plugin_table.get("sdk"), issues)
     _check_store_table(plugin_table.get("store"), issues)
     _check_service_table(plugin_table.get("service"), issues)
+    _check_toolbar_table(plugin_table.get("toolbar"), issues)
     _check_database_table(plugin_table.get("database"), issues)
     _check_models_table(plugin_table.get("models"), issues)
     _check_shared_table(plugin_table.get("shared"), issues)
@@ -563,6 +573,21 @@ def _check_service_table(value: object, issues: list[tuple[str, str]]) -> None:
     _warn_unknown_keys(value, {"enabled", "websocket"}, "[plugin.service]", issues)
     _check_optional_bool(value, "enabled", "[plugin.service].enabled", issues)
     _check_optional_bool(value, "websocket", "[plugin.service].websocket", issues)
+
+
+def _check_toolbar_table(value: object, issues: list[tuple[str, str]]) -> None:
+    """The host drops an invalid table without a word, so say it here."""
+    if value is None:
+        return
+    if not isinstance(value, dict):
+        issues.append(("error", "[plugin.toolbar] must be a table"))
+        return
+    try:
+        PluginToolbarSchema.model_validate(value)
+    except ValidationError as exc:
+        for error in exc.errors():
+            where = ".".join(["[plugin.toolbar]", *(str(part) for part in error["loc"])])
+            issues.append(("error", f"{where}: {error['msg']}"))
 
 
 def _check_database_table(value: object, issues: list[tuple[str, str]]) -> None:
@@ -1158,13 +1183,34 @@ def _check_ui_surface(
     _check_optional_bool(value, "available", f"{label}.available", issues)
 
 
+def _check_isolation_field(
+    table: dict[str, object],
+    label: str,
+    issues: list[tuple[str, str]],
+) -> None:
+    """Validate an optional ``isolation`` preference against auto/shared/dedicated."""
+    isolation = table.get("isolation")
+    if isolation is not None:
+        _check_enum(
+            isolation.strip().lower() if isinstance(isolation, str) else isolation,
+            label,
+            {"auto", "shared", "dedicated"},
+            issues,
+        )
+
+
 def _check_runtime_table(value: object, issues: list[tuple[str, str]]) -> None:
     if value is None:
         return
     if not isinstance(value, dict):
         issues.append(("error", "[plugin_runtime] must be a table"))
         return
-    _warn_unknown_keys(value, {"enabled", "auto_start", "priority", "timeout", "startup_failure"}, "[plugin_runtime]", issues)
+    _warn_unknown_keys(
+        value,
+        {"enabled", "auto_start", "priority", "timeout", "startup_failure", "isolation", "activation", "idle_freeze_seconds"},
+        "[plugin_runtime]",
+        issues,
+    )
     _check_optional_bool(value, "enabled", "[plugin_runtime].enabled", issues)
     _check_optional_bool(value, "auto_start", "[plugin_runtime].auto_start", issues)
     _check_optional_number(value, "priority", "[plugin_runtime].priority", issues, integer=True)
@@ -1180,6 +1226,15 @@ def _check_runtime_table(value: object, issues: list[tuple[str, str]]) -> None:
     startup_failure = value.get("startup_failure")
     if startup_failure is not None:
         _check_enum(startup_failure, "[plugin_runtime].startup_failure", {"warn", "fail", "ignore"}, issues)
+    _check_isolation_field(value, "[plugin_runtime].isolation", issues)
+    activation = value.get("activation")
+    if activation is not None:
+        _check_enum(activation, "[plugin_runtime].activation", {"always", "on_demand"}, issues)
+    _check_optional_number(value, "idle_freeze_seconds", "[plugin_runtime].idle_freeze_seconds", issues, integer=True)
+    idle_freeze = value.get("idle_freeze_seconds")
+    if isinstance(idle_freeze, int) and not isinstance(idle_freeze, bool):
+        if idle_freeze < 10 or idle_freeze > 86400:
+            issues.append(("error", "[plugin_runtime].idle_freeze_seconds must be between 10 and 86400"))
 
 
 def _check_plugin_state_table(value: object, issues: list[tuple[str, str]]) -> None:
@@ -1643,6 +1698,27 @@ def _check_python_decorators(
                         issues,
                         narrows=sdk_name in _PERMISSION_NARROWING_DECORATORS,
                     )
+                needs_async = sdk_name in {"plugin_entry", "llm_tool"} or (
+                    sdk_name == "lifecycle"
+                    and _decorator_keyword_string(decorator, "id") in {"startup", "freeze", "unfreeze"}
+                )
+                # A decorator of the plugin's own may turn it into a coroutine function.
+                if needs_async and isinstance(node, ast.FunctionDef) and all(
+                    id(other) in sdk_decorators for other in node.decorator_list
+                ):
+                    issues.append((
+                        "error",
+                        f"@{sdk_name} in {relative}:{node.lineno} must decorate an async def: "
+                        f"the host refuses to run '{node.name}'",
+                    ))
+                if sdk_name == "llm_tool":
+                    seconds = _decorator_keyword_literal(decorator, "timeout")
+                    if isinstance(seconds, (int, float)) and seconds > _LLM_TOOL_TIMEOUT_MAX:
+                        issues.append((
+                            "error",
+                            f"@llm_tool timeout in {relative}:{node.lineno} must be <= "
+                            f"{_LLM_TOOL_TIMEOUT_MAX}: the tool would not be registered",
+                        ))
                 if name == "plugin_entry":
                     entry_id = _decorator_keyword_string(decorator, "id") or node.name
                     _check_identifier(entry_id, f"@plugin_entry id in {relative}:{node.lineno}", issues)
@@ -1660,7 +1736,7 @@ def _check_python_decorators(
                         seen_ids[entry_id] = location
                 elif name == "lifecycle":
                     lifecycle_id = _decorator_keyword_string(decorator, "id")
-                    allowed = {"startup", "shutdown", "reload", "freeze", "unfreeze", "config_change"}
+                    allowed = {"startup", "shutdown", "reload", "freeze", "unfreeze", "can_freeze", "config_change"}
                     if not lifecycle_id:
                         issues.append(("error", f"@lifecycle in {relative}:{node.lineno} must declare a non-empty id"))
                     elif lifecycle_id not in allowed:
@@ -1951,6 +2027,11 @@ def _check_gitignore(path: Path, issues: list[tuple[str, str]], *, strict: bool)
 
 # Start of the error for links in the plugin source (other commands match it).
 SYMLINK_ERROR = "plugin source must not contain symbolic links"
+# Root files the build copies even when its rules exclude them.
+_FORCED_BUILD_FILES = frozenset({LOCK_FILE_NAME, "pyproject.toml"})
+# Root files the build always reads and writes into the package's profile
+# (load_plugin_source / write_default_profile), whatever its rules say.
+_READ_BUILD_FILES = frozenset({"plugin.toml", "config.example.toml"})
 
 
 def _build_rules_or_defaults(pyproject_toml: dict[str, object] | None) -> BuildRuleSet:
@@ -1967,6 +2048,7 @@ def _check_symlink_tree(
     issues: list[tuple[str, str]],
     *,
     ignored_paths: Collection[str] = (),
+    release: bool = False,
     build_rules: BuildRuleSet | None = None,
 ) -> None:
     # Market CI rejects any symlink in the mounted source; report the same
@@ -1974,11 +2056,8 @@ def _check_symlink_tree(
     # the checkout before dependency sync, so vendor/ (which pip may populate
     # with link wrappers) and .git/ are out of scope here too, and so is
     # anything git ignores (e.g. node_modules/): a checkout never holds it.
-    # Those links are still counted into one warning when a local
-    # ``neko-plugin build`` would package them (it ignores .gitignore and
-    # copies a link's target); links the build excludes anyway (.venv/ and
-    # the like, ``build_rules``) are not. Symlinks and Windows junctions
-    # follow the same rule.
+    # A local build ignores .gitignore. Warn about ignored links it would
+    # follow, and block release for any ignored link the build includes.
     ignored = {plugin_dir / path.rstrip("/") for path in ignored_paths}
     rules = build_rules or BuildRuleSet()
     # Without "exclude" (which matches a path, not its subtree), a skipped
@@ -2025,7 +2104,7 @@ def _check_symlink_tree(
                             # link whatever the rules say, and keep scanning.
                             ignored_links.append(path)
                             continue
-                        if link_is_dir and path.is_symlink():
+                        if not release and link_is_dir and path.is_symlink():
                             # The build's walk does not follow a directory
                             # symlink: it makes an empty directory and copies
                             # nothing from the target.
@@ -2033,13 +2112,34 @@ def _check_symlink_tree(
                         # The build walks into a junction, so it is judged as
                         # a subtree like the pruning above.
                         link_rules = tree_rules if link_is_dir else rules
-                        if not should_skip_path(path.relative_to(plugin_dir), is_dir=link_is_dir, rules=link_rules):
+                        # The build copies uv.lock and pyproject.toml beside
+                        # it whatever its rules say, when uv.lock is a file
+                        # (copy_plugin_runtime_files), and always reads
+                        # plugin.toml and config.example.toml into the
+                        # package's profile. Each only when it is a file (a
+                        # dangling link is neither read nor copied).
+                        forced = (
+                            base == plugin_dir
+                            and path.is_file()
+                            and (
+                                name in _READ_BUILD_FILES
+                                or (
+                                    name in _FORCED_BUILD_FILES
+                                    and (plugin_dir / LOCK_FILE_NAME).is_file()
+                                )
+                            )
+                        )
+                        if forced or not should_skip_path(
+                            path.relative_to(plugin_dir), is_dir=link_is_dir, rules=link_rules
+                        ):
                             ignored_links.append(path)
             directories[:] = [name for name in directories if name not in linked]
     except OSError as exc:
         # Still report the links found before the failure.
         issues.append(("warning", f"plugin source tree could not be scanned for links: {exc}"))
-    if ignored_links:
+    if release:
+        links.extend(ignored_links)
+    elif ignored_links:
         issues.append(
             (
                 "warning",
@@ -2270,6 +2370,66 @@ def collect_advisory_issues(plugin_dir: Path) -> list[tuple[str, str]]:
         issues.extend(("advisory", f"{code}: {location} -> AGENTS.md #{constraint}") for location in locations)
         issues.append(("advisory", _advisory_explanation(code)))
     return issues
+
+
+def collect_runtime_advisory_issues(plugin_dir: Path) -> list[tuple[str, str]]:
+    """Emit non-blocking runtime scheduling hints shared with ``/plugins/_runtime``."""
+    try:
+        from plugin.server.application.monitoring.advisor_service import (
+            analyze_plugin_dir_runtime_advisories,
+        )
+
+        raw = analyze_plugin_dir_runtime_advisories(plugin_dir)
+    except Exception:
+        return []
+
+    messages: dict[str, str] = {
+        "DEV_CANDIDATE_ON_DEMAND": (
+            'Pure request-response plugin candidate: consider adding activation = "on_demand" '
+            "and idle_freeze_seconds = 300 under [plugin_runtime] in config.example.toml (or plugin.toml)."
+        ),
+        "DEV_IDLE_WAKEUP_HINT": (
+            'Consider implementing @lifecycle(id="can_freeze") returning '
+            '{"allow": True, "wake_at": "<ISO8601>"} for clean idle hibernation.'
+        ),
+        "DEV_BLOCKED_FROM_SHARED_VENDOR": (
+            "Bundled vendor/ or private dependency lock restricts this plugin to a dedicated process."
+        ),
+        "DEV_BLOCKED_FROM_SHARED_NATIVE": (
+            "Native extension or ctypes/cffi loader restricts this plugin to a dedicated process."
+        ),
+        "DEV_BLOCKED_FROM_SHARED_GLOBAL_MUTATION": (
+            "Process-global state mutation (sys.path/os.environ/chdir/signal) restricts this plugin to a dedicated process."
+        ),
+        "DEV_BLOCKED_FROM_SHARED_DYNAMIC_EXEC": (
+            "Dynamic execution (exec/eval/compile/__import__) restricts this plugin to a dedicated process."
+        ),
+        "DEV_BLOCKED_FROM_SHARED_ASYNC_SUBPROCESS": (
+            "Starting child processes through asyncio restricts this plugin to a dedicated process: "
+            "on Windows it raises NotImplementedError in a shared one. "
+            "subprocess.run inside asyncio.to_thread works in both."
+        ),
+        "DEV_BLOCKED_FROM_SHARED_SERVICE": (
+            "Managed local [plugin.service] restricts this plugin to a dedicated process."
+        ),
+    }
+
+    result: list[tuple[str, str]] = []
+    for item in raw:
+        code = str(item.get("code") or "").strip()
+        if not code:
+            continue
+        summary = messages.get(code, code)
+        evidence = item.get("evidence") if isinstance(item.get("evidence"), dict) else {}
+        findings = evidence.get("findings") if isinstance(evidence.get("findings"), list) else []
+        location = ""
+        if findings and isinstance(findings[0], dict):
+            file_part = str(findings[0].get("file") or "").strip()
+            line_part = findings[0].get("line")
+            if file_part:
+                location = f" ({file_part}:{line_part})" if line_part else f" ({file_part})"
+        result.append(("runtime-hint", f"runtime[{code}]{location}: {summary}"))
+    return result
 
 
 def _advisory_explanation(code: str) -> str:

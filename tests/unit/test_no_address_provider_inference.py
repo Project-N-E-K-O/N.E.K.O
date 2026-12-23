@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts.source_words import spelled_out
+
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,7 +32,7 @@ PROVIDER_HOST_FRAGMENTS = (
     "siliconflow.c", "openrouter.ai", "requesty.ai", "opper.ai", "orcarouter.ai", "atlascloud.ai", "martllm.com",
     "tencentmaas.com", "ollama.com", "opencode.ai", "worldrouter.ai", "kimi.com", "kimi.ai", "volces.com", "stepfun.", "openai.com",
     "x.ai", "minimax.io", "minimaxi.com", "minimax.cn", "xiaomimimo.com", "lanlan.tech", "lanlan.app",
-    "stdcmpt.com", "cheaperinference.com", "baidubce.com", "api.gpt.ge",
+    "stdcmpt.com", "cheaperinference.com", "baidubce.com", "api.gpt.ge", "nodecode.ai",
 )
 _HOST_LIKE = re.compile(r"^[a-z0-9.\-:/@\[\]]+$")
 
@@ -59,6 +61,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("main_logic/omni_realtime_client/_shared.py", "lanlan.app"): _FREE_REALTIME,
     ("main_logic/omni_realtime_client/_shared.py", "lanlan.tech"): _FREE_REALTIME,
     ("main_logic/omni_realtime_client/_transport.py", "lanlan.app"): _FREE_REALTIME,
+    ("main_logic/role_runtime/review_input.py", "api.anthropic.com"):
+        "explicit Anthropic Messages provider; preserve official SDK base URL normalization and custom gateway paths",
     **{("main_routers/config_router/connectivity.py", lit): "same-provider region: MiMo Token Plan URL override check"
        for lit in ("token-plan-ams.xiaomimimo.com", "token-plan-cn.xiaomimimo.com", "token-plan-sgp.xiaomimimo.com")},
     ("plugin/server/infrastructure/host_model_slots.py", "api.anthropic.com"):
@@ -78,15 +82,12 @@ ALLOWED: dict[tuple[str, str], str] = {
     **{("utils/free_route.py", lit): "reads which free route the region rewrite produced; whether a slot is the "
        "free service comes from its explicit type, passed in by the caller"
        for lit in ("lanlan.tech", "lanlan.app")},
-    **{("utils/config_manager/voice_storage.py", lit): "key-leak guard / region: a mainland CosyVoice key is not "
-       "borrowed from an international DashScope TTS slot"
-       for lit in ("dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com")},
     **{("utils/dashscope_region.py", lit): "same-provider region selection (DashScope regions)"
        for lit in ("dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com")},
     ("utils/decision_client/client.py", "generativelanguage.googleapis.com"):
         "host check: a /v1beta/decisions URL maps to /v1beta/openai/ only on Google's own host "
         "(that service's URL layout; picks the chat fallback endpoint, not provider behaviour)",
-    **{("main_logic/omni_offline_client/_genai_support.py", lit):
+    **{("utils/llm_client/genai_support.py", lit):
        "host check: Google's own Gemini hosts keep the genai SDK's default endpoint (byte-identical for the "
        "built-in provider); any other host is the user's proxy and gets base_url"
        for lit in ("generativelanguage.googleapis.com", "aiplatform.googleapis.com")},
@@ -149,6 +150,9 @@ def find_address_checks(source: str) -> list[tuple[int, str]]:
     Comparisons and ``endswith``-style calls count whether the host is written
     inline or through a module-level constant bound to it."""
     found: list[tuple[int, str]] = []
+    lowered = spelled_out(source).lower()
+    if not any(fragment in lowered for fragment in PROVIDER_HOST_FRAGMENTS):
+        return found  # _provider_host accepts no literal without one of them
     tree = ast.parse(source)
     constants = _host_constants(tree)
 

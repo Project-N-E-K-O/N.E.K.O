@@ -257,7 +257,7 @@ class SurfacingMixin:
         persona._apply_record_mentions.
 
         ``stop_names`` are stripped before ``_is_mentioned``, so the
-        ever-present master/lanlan + nicknames don't get unrelated reflections
+        ever-present master/character + nicknames don't get unrelated reflections
         judged as mentioned.
         """
         return record_mentions(
@@ -290,7 +290,7 @@ class SurfacingMixin:
         )
 
     async def arecord_mentions(
-        self, lanlan_name: str, response_text: str, *, subjects=None,
+        self, character_name: str, response_text: str, *, subjects=None,
         include_legacy_private: bool | None = None,
     ) -> None:
         """After the AI finishes a reply, scan confirmed reflections and accumulate
@@ -299,9 +299,9 @@ class SurfacingMixin:
         """
         if not response_text:
             return
-        stop_names = await acollect_stop_names(self._config_manager, lanlan_name)
-        async with self._get_alock(lanlan_name):
-            reflections = await self._aload_reflections_full(lanlan_name)
+        stop_names = await acollect_stop_names(self._config_manager, character_name)
+        async with self._get_alock(character_name):
+            reflections = await self._aload_reflections_full(character_name)
             from memory.scopes import filter_entries_for_subjects
             mention_candidates = filter_entries_for_subjects(
                 reflections,
@@ -315,25 +315,32 @@ class SurfacingMixin:
                     r for r in reflections
                     if r.get('status') not in REFLECTION_TERMINAL_STATUSES
                 ]
-                await self.asave_reflections(lanlan_name, active)
+                await self.asave_reflections(character_name, active)
 
-    async def aupdate_suppressions(self, lanlan_name: str) -> None:
+    async def aupdate_suppressions(self, character_name: str) -> None:
         """Refresh suppress states before render: cooldown elapsed → lift; prune recent_mentions outside the window."""
-        async with self._get_alock(lanlan_name):
-            reflections = await self._aload_reflections_full(lanlan_name)
-            if self._apply_update_reflection_suppressions(reflections):
-                active = [
-                    r for r in reflections
-                    if r.get('status') not in REFLECTION_TERMINAL_STATUSES
-                ]
-                await self.asave_reflections(lanlan_name, active)
+        from memory.render_writes import await_render_io, render_write
+
+        async with self._get_alock(character_name):
+            with render_write(character_name) as admitted:
+                if not admitted:
+                    return
+                # Drain a cancelled load without starting a new save. Once
+                # saving starts, retire the archive and active file together.
+                reflections = await await_render_io(self._aload_reflections_full(character_name))
+                if self._apply_update_reflection_suppressions(reflections):
+                    active = [
+                        r for r in reflections
+                        if r.get('status') not in REFLECTION_TERMINAL_STATUSES
+                    ]
+                    await await_render_io(self.asave_reflections(character_name, active))
 
     def get_pending_reflections(
-        self, lanlan_name: str, *, subjects=None,
+        self, character_name: str, *, subjects=None,
         include_legacy_private: bool | None = None,
     ) -> list[dict]:
         """Get all pending (unconfirmed) reflections."""
-        reflections = self.load_reflections(lanlan_name)
+        reflections = self.load_reflections(character_name)
         from memory.scopes import filter_entries_for_subjects
         return filter_entries_for_subjects(
             [r for r in reflections if r.get('status') == 'pending'],
@@ -342,10 +349,10 @@ class SurfacingMixin:
         )
 
     async def aget_pending_reflections(
-        self, lanlan_name: str, *, subjects=None,
+        self, character_name: str, *, subjects=None,
         include_legacy_private: bool | None = None,
     ) -> list[dict]:
-        reflections = await self.aload_reflections(lanlan_name)
+        reflections = await self.aload_reflections(character_name)
         from memory.scopes import filter_entries_for_subjects
         return filter_entries_for_subjects(
             [r for r in reflections if r.get('status') == 'pending'],
@@ -373,26 +380,26 @@ class SurfacingMixin:
         )
 
     def get_confirmed_reflections(
-        self, lanlan_name: str, *, subjects=None,
+        self, character_name: str, *, subjects=None,
         include_legacy_private: bool | None = None,
     ) -> list[dict]:
         """Get all confirmed (soft persona) reflections that are still
         active — status='confirmed' AND score > 0 AND not mention-suppressed."""
         from memory.scopes import filter_entries_for_subjects
         return filter_entries_for_subjects(
-            self._filter_active_confirmed(self.load_reflections(lanlan_name)),
+            self._filter_active_confirmed(self.load_reflections(character_name)),
             subjects,
             include_legacy_private=include_legacy_private,
         )
 
     async def aget_confirmed_reflections(
-        self, lanlan_name: str, *, subjects=None,
+        self, character_name: str, *, subjects=None,
         include_legacy_private: bool | None = None,
     ) -> list[dict]:
         from memory.scopes import filter_entries_for_subjects
         return filter_entries_for_subjects(
             self._filter_active_confirmed(
-                await self.aload_reflections(lanlan_name),
+                await self.aload_reflections(character_name),
             ),
             subjects,
             include_legacy_private=include_legacy_private,
@@ -449,16 +456,16 @@ class SurfacingMixin:
             sample=weighted_sample_no_replace,
         )
 
-    def get_followup_topics(self, lanlan_name: str) -> list[dict]:
+    def get_followup_topics(self, character_name: str) -> list[dict]:
         """Get pending reflections suitable for natural mention in proactive chat.
 
         Returns candidates that have passed their cooldown period.
         Does NOT persist anything — call record_surfaced() after reply is sent.
         """
-        return self._filter_followup_candidates(self.get_pending_reflections(lanlan_name))
+        return self._filter_followup_candidates(self.get_pending_reflections(character_name))
 
-    async def aget_followup_topics(self, lanlan_name: str) -> list[dict]:
-        pending = await self.aget_pending_reflections(lanlan_name)
+    async def aget_followup_topics(self, character_name: str) -> list[dict]:
+        pending = await self.aget_pending_reflections(character_name)
         return self._filter_followup_candidates(pending)
 
     @staticmethod
@@ -531,7 +538,7 @@ class SurfacingMixin:
         return cooldown_changed, surfaced
 
     def record_surfaced(
-        self, lanlan_name: str, reflection_ids: list[str],
+        self, character_name: str, reflection_ids: list[str],
         *, spoken_text: str | None = None,
     ) -> None:
         """Record the reflections a delivered proactive line was offered.
@@ -544,11 +551,11 @@ class SurfacingMixin:
         if not reflection_ids:
             return
         stop_names = (
-            collect_stop_names(self._config_manager, lanlan_name)
+            collect_stop_names(self._config_manager, character_name)
             if spoken_text is not None else None
         )
-        surfaced = self.load_surfaced(lanlan_name)
-        reflections = self.load_reflections(lanlan_name)
+        surfaced = self.load_surfaced(character_name)
+        reflections = self.load_reflections(character_name)
         cooldown_changed, surfaced = self._apply_record_surfaced(
             reflection_ids, reflections, surfaced,
             spoken_ids=self._spoken_reflection_ids(
@@ -556,11 +563,11 @@ class SurfacingMixin:
             ),
         )
         if cooldown_changed:
-            self.save_reflections(lanlan_name, reflections)
-        self.save_surfaced(lanlan_name, surfaced)
+            self.save_reflections(character_name, reflections)
+        self.save_surfaced(character_name, surfaced)
 
     async def arecord_surfaced(
-        self, lanlan_name: str, reflection_ids: list[str],
+        self, character_name: str, reflection_ids: list[str],
         *, spoken_text: str | None = None,
     ) -> None:
         """P2.a.2: per-character asyncio.Lock serializes reflections.json /
@@ -568,12 +575,12 @@ class SurfacingMixin:
         if not reflection_ids:
             return
         stop_names = (
-            await acollect_stop_names(self._config_manager, lanlan_name)
+            await acollect_stop_names(self._config_manager, character_name)
             if spoken_text is not None else None
         )
-        async with self._get_alock(lanlan_name):
-            surfaced = await self.aload_surfaced(lanlan_name)
-            reflections = await self.aload_reflections(lanlan_name)
+        async with self._get_alock(character_name):
+            surfaced = await self.aload_surfaced(character_name)
+            reflections = await self.aload_reflections(character_name)
             cooldown_changed, surfaced = self._apply_record_surfaced(
                 reflection_ids, reflections, surfaced,
                 spoken_ids=self._spoken_reflection_ids(
@@ -581,14 +588,14 @@ class SurfacingMixin:
                 ),
             )
             if cooldown_changed:
-                await self.asave_reflections(lanlan_name, reflections)
-            await self.asave_surfaced(lanlan_name, surfaced)
+                await self.asave_reflections(character_name, reflections)
+            await self.asave_surfaced(character_name, surfaced)
 
     async def _snapshot_pending_surfaced_locked(
-        self, lanlan_name: str,
+        self, character_name: str,
     ) -> tuple[list[dict], dict[str, object]]:
         """Snapshot pending surfaced rows while holding the character lock."""
-        surfaced = await self.aload_surfaced(lanlan_name)
+        surfaced = await self.aload_surfaced(character_name)
         pending_surfaced = [
             dict(s) for s in surfaced
             if isinstance(s, dict)
@@ -702,12 +709,12 @@ class SurfacingMixin:
 
     async def _apply_check_feedback_locked(
         self,
-        lanlan_name: str,
+        character_name: str,
         snapshot_surfaced_at: dict[str, object],
         feedbacks: list[dict],
     ) -> list[dict]:
         """Reload surfaced rows under lock and apply verdicts only to unchanged pending entries."""
-        surfaced = await self.aload_surfaced(lanlan_name)
+        surfaced = await self.aload_surfaced(character_name)
         applied: list[dict] = []
         changed = False
         for fb in feedbacks:
@@ -739,10 +746,10 @@ class SurfacingMixin:
             if matched:
                 applied.append({'reflection_id': rid, 'feedback': feedback})
         if changed:
-            await self.asave_surfaced(lanlan_name, surfaced)
+            await self.asave_surfaced(character_name, surfaced)
         return applied
 
-    async def check_feedback(self, lanlan_name: str, user_messages: list[str]) -> list[dict] | None:
+    async def check_feedback(self, character_name: str, user_messages: list[str]) -> list[dict] | None:
         """Check if user's recent messages confirm/deny surfaced reflections.
 
         Returns list of applied {reflection_id, feedback} dicts, or None on
@@ -759,9 +766,9 @@ class SurfacingMixin:
         """
         if not user_messages:
             return []
-        async with self._get_alock(lanlan_name):
+        async with self._get_alock(character_name):
             pending_surfaced, snapshot_surfaced_at = (
-                await self._snapshot_pending_surfaced_locked(lanlan_name)
+                await self._snapshot_pending_surfaced_locked(character_name)
             )
         if not pending_surfaced:
             return []
@@ -770,17 +777,17 @@ class SurfacingMixin:
         if feedbacks is None:
             return None
 
-        async with self._get_alock(lanlan_name):
+        async with self._get_alock(character_name):
             return await self._apply_check_feedback_locked(
-                lanlan_name, snapshot_surfaced_at, feedbacks,
+                character_name, snapshot_surfaced_at, feedbacks,
             )
 
-    async def _check_feedback_locked(self, lanlan_name: str, user_messages: list[str]) -> list[dict] | None:
+    async def _check_feedback_locked(self, character_name: str, user_messages: list[str]) -> list[dict] | None:
         """Backwards-compatible inner helper for direct test callers without a lock."""
         if not user_messages:
             return []
         pending_surfaced, snapshot_surfaced_at = (
-            await self._snapshot_pending_surfaced_locked(lanlan_name)
+            await self._snapshot_pending_surfaced_locked(character_name)
         )
         if not pending_surfaced:
             return []
@@ -788,11 +795,11 @@ class SurfacingMixin:
         if feedbacks is None:
             return None
         return await self._apply_check_feedback_locked(
-            lanlan_name, snapshot_surfaced_at, feedbacks,
+            character_name, snapshot_surfaced_at, feedbacks,
         )
 
     async def check_feedback_for_confirmed(
-        self, lanlan_name: str, confirmed: list[dict], user_messages: list[str],
+        self, character_name: str, confirmed: list[dict], user_messages: list[str],
     ) -> list[dict] | None:
         """Check if recent user messages rebut any confirmed reflections.
 
@@ -914,49 +921,49 @@ class SurfacingMixin:
             reflections, reflection_id, status, now=datetime.now(),
         )
 
-    def confirm_promotion(self, lanlan_name: str, reflection_id: str) -> None:
+    def confirm_promotion(self, character_name: str, reflection_id: str) -> None:
         """Mark reflection as confirmed (soft persona). Does NOT write to persona yet.
 
         Confirmed reflections exist independently for AUTO_PROMOTE_DAYS days,
         during which they can still be rebutted. After that, auto_promote_stale()
         upgrades them to real persona entries.
         """
-        reflections = self.load_reflections(lanlan_name)
+        reflections = self.load_reflections(character_name)
         text = self._apply_promotion_status(reflections, reflection_id, 'confirmed')
         if text is not None:
-            logger.info(f"[Reflection] {lanlan_name}: 反思已确认(软persona) id={reflection_id} len={len(text)}")
-            print(f"[Reflection] {lanlan_name}: 反思已确认(软persona): {text[:50]}...")
-        self.save_reflections(lanlan_name, reflections)
-        self._mark_surfaced_handled(lanlan_name, reflection_id, 'confirmed')
+            logger.info(f"[Reflection] {character_name}: 反思已确认(软persona) id={reflection_id} len={len(text)}")
+            print(f"[Reflection] {character_name}: 反思已确认(软persona): {text[:50]}...")
+        self.save_reflections(character_name, reflections)
+        self._mark_surfaced_handled(character_name, reflection_id, 'confirmed')
 
-    async def aconfirm_promotion(self, lanlan_name: str, reflection_id: str) -> None:
-        async with self._get_alock(lanlan_name):
-            reflections = await self.aload_reflections(lanlan_name)
+    async def aconfirm_promotion(self, character_name: str, reflection_id: str) -> None:
+        async with self._get_alock(character_name):
+            reflections = await self.aload_reflections(character_name)
             text = self._apply_promotion_status(reflections, reflection_id, 'confirmed')
             if text is not None:
-                logger.info(f"[Reflection] {lanlan_name}: 反思已确认(软persona) id={reflection_id} len={len(text)}")
-                print(f"[Reflection] {lanlan_name}: 反思已确认(软persona): {text[:50]}...")
-            await self.asave_reflections(lanlan_name, reflections)
-            await self._amark_surfaced_handled(lanlan_name, reflection_id, 'confirmed')
+                logger.info(f"[Reflection] {character_name}: 反思已确认(软persona) id={reflection_id} len={len(text)}")
+                print(f"[Reflection] {character_name}: 反思已确认(软persona): {text[:50]}...")
+            await self.asave_reflections(character_name, reflections)
+            await self._amark_surfaced_handled(character_name, reflection_id, 'confirmed')
 
-    def reject_promotion(self, lanlan_name: str, reflection_id: str) -> None:
+    def reject_promotion(self, character_name: str, reflection_id: str) -> None:
         """Mark a reflection as denied — won't be promoted."""
-        reflections = self.load_reflections(lanlan_name)
+        reflections = self.load_reflections(character_name)
         text = self._apply_promotion_status(reflections, reflection_id, 'denied')
         if text is not None:
-            logger.info(f"[Reflection] {lanlan_name}: 反思被否定 id={reflection_id} len={len(text)}")
-            print(f"[Reflection] {lanlan_name}: 反思被否定: {text[:50]}...")
-        self.save_reflections(lanlan_name, reflections)
-        self._mark_surfaced_handled(lanlan_name, reflection_id, 'denied')
+            logger.info(f"[Reflection] {character_name}: 反思被否定 id={reflection_id} len={len(text)}")
+            print(f"[Reflection] {character_name}: 反思被否定: {text[:50]}...")
+        self.save_reflections(character_name, reflections)
+        self._mark_surfaced_handled(character_name, reflection_id, 'denied')
 
-    async def areject_promotion(self, lanlan_name: str, reflection_id: str) -> bool:
+    async def areject_promotion(self, character_name: str, reflection_id: str) -> bool:
         """Mark a reflection as denied under lock, skipping missing, protected, or retired rows.
 
         Returns True when the reflection's status was actually transitioned to
         ``'denied'`` and saved, or False when skipped.
         """
-        async with self._get_alock(lanlan_name):
-            reflections = await self.aload_reflections(lanlan_name)
+        async with self._get_alock(character_name):
+            reflections = await self.aload_reflections(character_name)
             target = next(
                 (
                     r for r in reflections
@@ -966,21 +973,21 @@ class SurfacingMixin:
             )
             if target is None:
                 logger.debug(
-                    f"[Reflection] {lanlan_name}: 跳过不存在的反思拒绝 id={reflection_id}"
+                    f"[Reflection] {character_name}: 跳过不存在的反思拒绝 id={reflection_id}"
                 )
                 return False
             if target.get('protected') or is_permanently_suppressed(target):
                 logger.debug(
-                    f"[Reflection] {lanlan_name}: 跳过受保护/已永久压制的反思拒绝 id={reflection_id}"
+                    f"[Reflection] {character_name}: 跳过受保护/已永久压制的反思拒绝 id={reflection_id}"
                 )
                 return False
             text = self._apply_promotion_status(reflections, reflection_id, 'denied')
             if text is None:
                 return False
-            logger.info(f"[Reflection] {lanlan_name}: 反思被否定 id={reflection_id} len={len(text)}")
-            print(f"[Reflection] {lanlan_name}: 反思被否定: {text[:50]}...")
-            await self.asave_reflections(lanlan_name, reflections)
-            await self._amark_surfaced_handled(lanlan_name, reflection_id, 'denied')
+            logger.info(f"[Reflection] {character_name}: 反思被否定 id={reflection_id} len={len(text)}")
+            print(f"[Reflection] {character_name}: 反思被否定: {text[:50]}...")
+            await self.asave_reflections(character_name, reflections)
+            await self._amark_surfaced_handled(character_name, reflection_id, 'denied')
             return True
 
     @staticmethod
@@ -991,18 +998,18 @@ class SurfacingMixin:
             surfaced, reflection_id, feedback, now=datetime.now(),
         )
 
-    def _mark_surfaced_handled(self, lanlan_name: str, reflection_id: str, feedback: str) -> None:
+    def _mark_surfaced_handled(self, character_name: str, reflection_id: str, feedback: str) -> None:
         """Mark surfaced record as handled so check_feedback won't reprocess it."""
-        surfaced = self.load_surfaced(lanlan_name)
+        surfaced = self.load_surfaced(character_name)
         if self._apply_mark_surfaced_handled(surfaced, reflection_id, feedback):
-            self.save_surfaced(lanlan_name, surfaced)
+            self.save_surfaced(character_name, surfaced)
 
     async def _amark_surfaced_handled(
-        self, lanlan_name: str, reflection_id: str, feedback: str,
+        self, character_name: str, reflection_id: str, feedback: str,
     ) -> None:
-        surfaced = await self.aload_surfaced(lanlan_name)
+        surfaced = await self.aload_surfaced(character_name)
         if self._apply_mark_surfaced_handled(surfaced, reflection_id, feedback):
-            await self.asave_surfaced(lanlan_name, surfaced)
+            await self.asave_surfaced(character_name, surfaced)
 
     def _apply_batch_mark(
         self, surfaced: list[dict], reflection_ids: list[str], feedback: str,
@@ -1016,7 +1023,7 @@ class SurfacingMixin:
         )
 
     def _batch_mark_surfaced_handled(
-        self, lanlan_name: str, reflection_ids: list[str], feedback: str,
+        self, character_name: str, reflection_ids: list[str], feedback: str,
     ) -> None:
         """Mark multiple surfaced records as handled in a single I/O round-trip.
 
@@ -1025,15 +1032,15 @@ class SurfacingMixin:
         """
         if not reflection_ids:
             return
-        surfaced = self.load_surfaced(lanlan_name)
+        surfaced = self.load_surfaced(character_name)
         if self._apply_batch_mark(surfaced, reflection_ids, feedback):
-            self.save_surfaced(lanlan_name, surfaced)
+            self.save_surfaced(character_name, surfaced)
 
     async def _abatch_mark_surfaced_handled(
-        self, lanlan_name: str, reflection_ids: list[str], feedback: str,
+        self, character_name: str, reflection_ids: list[str], feedback: str,
     ) -> None:
         if not reflection_ids:
             return
-        surfaced = await self.aload_surfaced(lanlan_name)
+        surfaced = await self.aload_surfaced(character_name)
         if self._apply_batch_mark(surfaced, reflection_ids, feedback):
-            await self.asave_surfaced(lanlan_name, surfaced)
+            await self.asave_surfaced(character_name, surfaced)

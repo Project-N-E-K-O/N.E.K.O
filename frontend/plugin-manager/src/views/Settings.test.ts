@@ -16,8 +16,10 @@ const stub = vi.hoisted(() => (id: string) => Promise.all([import('vue'), import
   __esModule: true,
   default: vue.defineComponent({ render: () => vue.h(card.default, { id: `set-${id}`, title: id }) }),
 })))
+vi.mock('@/components/settings/PowerSwitchCard.vue', () => stub('power'))
 vi.mock('@/components/power/BuiltinTab.vue', () => stub('builtin'))
 vi.mock('@/components/power/PermissionsTab.vue', () => stub('permissions'))
+vi.mock('@/components/settings/PluginPushCard.vue', () => stub('pushes'))
 vi.mock('@/components/power/UsageLimitCard.vue', () => stub('usage'))
 vi.mock('@/components/power/PlacesTab.vue', () => stub('storage'))
 vi.mock('@/components/power/SettingChangesTab.vue', () => stub('changes'))
@@ -161,7 +163,7 @@ describe('the settings’ pages', () => {
 
   it('goes to a part when it is chosen in the list, smoothly', async () => {
     const root = await mount(SettingsCommon)
-    list(root)[3]!.click()
+    list(root)[5]!.click()
     await flush()
     expect(scrolled.at(-1)?.behavior).toBe('smooth')
     expect(marked(root)).toBe('set-storage')

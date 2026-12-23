@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import importlib
 import json
 from pathlib import Path
@@ -85,6 +87,25 @@ def test_reload_page_notice_code_distinguishes_character_settings():
     assert notify_module._resolve_reload_page_notice_code("角色设定已更新，页面即将刷新") == "RELOAD_PAGE_CHARACTER_SETTINGS"
     assert notify_module._resolve_reload_page_notice_code("语音已更新，页面即将刷新") == "RELOAD_PAGE_VOICE"
     assert notify_module._resolve_reload_page_notice_code("人格设定已更新，页面即将刷新") == "RELOAD_PAGE_PERSONA"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_reload_notice_sends_localized_message_only_to_connected_page():
+    from starlette.websockets import WebSocketState
+    from main_routers.characters_router.notify import send_reload_page_notice
+
+    socket = SimpleNamespace(client_state=WebSocketState.CONNECTED, send_text=AsyncMock())
+    session = SimpleNamespace(websocket=socket)
+    message = "設定を更新しました"
+    assert await send_reload_page_notice(session, message, message_code="RELOAD_PAGE_PERSONA")
+    socket.client_state = WebSocketState.DISCONNECTED
+    assert not await send_reload_page_notice(session, message)
+    socket.send_text.assert_awaited_once()
+    frame = json.loads(socket.send_text.await_args.args[0])
+    assert list(frame) == ["type", "message"]
+    assert frame["type"] == "reload_page"
+    assert json.loads(frame["message"]) == {"code": "RELOAD_PAGE_PERSONA", "details": {"message": message}}
 
 
 @pytest.mark.unit
@@ -734,6 +755,8 @@ async def test_clear_character_persona_selection_closes_original_session_when_re
 @pytest.mark.unit
 @pytest.mark.asyncio
 async def test_update_catgirl_voice_id_ends_active_session_without_reload_page():
+    from main_routers.characters_router._card_identity import legacy_card_revision
+
     with TemporaryDirectory() as td:
         config_manager = _make_config_manager(Path(td))
         bootstrap_local_cloudsave_environment(config_manager)
@@ -745,6 +768,7 @@ async def test_update_catgirl_voice_id_ends_active_session_without_reload_page()
         characters = config_manager.load_characters()
         characters["猫娘"][current_name].setdefault("_reserved", {})["voice_id"] = "old-voice"
         config_manager.save_characters(characters)
+        before_role = config_manager.load_characters()["猫娘"][current_name]
 
         current_session = SimpleNamespace(
             is_active=True,
@@ -786,19 +810,45 @@ async def test_update_catgirl_voice_id_ends_active_session_without_reload_page()
                     _DummyRequest({"voice_id": "new-voice"}),
                 )
 
-        assert result == {"success": True, "session_restarted": True, "voice_id_changed": True}
+        saved_characters = config_manager.load_characters()
+        saved_role = saved_characters["猫娘"][current_name]
+        assert saved_role["_reserved"]["voice_id"] == "new-voice"
+        assert result == {
+            "success": True,
+            "session_restarted": True,
+            "voice_id_changed": True,
+            "delete_snapshot": {
+                "character_id": before_role["_reserved"]["character_id"],
+                "previous_revision": legacy_card_revision(before_role),
+                "delete_revision": legacy_card_revision(saved_role),
+            },
+        }
+        assert result["delete_snapshot"]["previous_revision"] != result["delete_snapshot"]["delete_revision"]
         reload_notice.assert_not_awaited()
         current_session.send_session_ended_by_server.assert_awaited_once_with()
         current_session.end_session.assert_awaited_once_with(by_server=True)
         current_session.reset_session_start_circuit.assert_called_once_with()
         init_one_catgirl.assert_awaited_once_with(current_name, is_new=False)
-        saved_characters = config_manager.load_characters()
-        assert saved_characters["猫娘"][current_name]["_reserved"]["voice_id"] == "new-voice"
+
+
+def _seed_recent_recovery_copy(recent_path: Path) -> Path:
+    from utils import recent_file
+
+    recent_path.parent.mkdir(parents=True, exist_ok=True)
+    damaged = b'{"incomplete"'
+    recent_path.write_bytes(damaged)
+    with recent_file.recent_file_access(recent_path) as locked:
+        assert recent_file.backup_corrupt_recent_unlocked(locked, damaged)
+    [backup] = recent_path.parent.glob("recent.json.corrupt.*.bak")
+    return backup
 
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_update_catgirl_profile_fields_refreshes_active_context():
+@pytest.mark.parametrize("backup_busy", [False, True])
+async def test_update_catgirl_profile_fields_refreshes_active_context(backup_busy):
+    from utils import recent_file
+
     with TemporaryDirectory() as td:
         config_manager = _make_config_manager(Path(td))
         bootstrap_local_cloudsave_environment(config_manager)
@@ -808,7 +858,14 @@ async def test_update_catgirl_profile_fields_refreshes_active_context():
 
         current_name = config_manager.load_characters()["当前猫娘"]
         recent_path = Path(config_manager.memory_dir) / current_name / "recent.json"
-        recent_path.parent.mkdir(parents=True, exist_ok=True)
+        backup = _seed_recent_recovery_copy(recent_path)
+        unlink = recent_file.os.unlink
+
+        def unlink_backup(path, *args, **kwargs):
+            if backup_busy and Path(path) == backup:
+                raise PermissionError("backup busy")
+            return unlink(path, *args, **kwargs)
+
         atomic_write_json(
             recent_path,
             [{"type": "ai", "data": {"content": "旧设定下的回复"}}],
@@ -842,18 +899,26 @@ async def test_update_catgirl_profile_fields_refreshes_active_context():
             )
 
             crud_module, cards_module, notify_module, router_module = _reload_persona_modules()
-            with patch.object(router_module, "send_reload_page_notice", AsyncMock(return_value=True)) as reload_notice, patch.object(crud_module, "send_reload_page_notice", reload_notice):
+            with (
+                patch.object(router_module, "send_reload_page_notice", AsyncMock(return_value=True)) as reload_notice,
+                patch.object(crud_module, "send_reload_page_notice", reload_notice),
+                patch.object(recent_file.os, "unlink", unlink_backup),
+            ):
                 result = await crud_module.update_catgirl(
                     current_name,
                     _DummyRequest({"档案名": current_name, "性格": "认真可靠"}),
                 )
 
+        assert config_manager.load_characters()["猫娘"][current_name]["性格"] == "认真可靠"
+        assert json.loads(recent_path.read_text(encoding="utf-8")) == []
+        assert backup.exists() is backup_busy
         assert result["success"] is True
         assert result["context_refreshed"] is True
         assert result["recent_history_cleared"] is True
+        assert result.get("recovery_backup_cleanup_failed", False) is backup_busy
+        assert result.get("partial_success", False) is backup_busy
         assert result["session_restarted"] is True
         assert result["reload_notified"] is True
-        assert json.loads(recent_path.read_text(encoding="utf-8")) == []
         reload_notice.assert_awaited_once_with(current_session, "角色设定已更新，页面即将刷新")
         current_session.end_session.assert_awaited_once_with(
             by_server=True,
@@ -1482,6 +1547,7 @@ async def test_persona_selection_real_change_still_clears_recent(second_preset, 
                 name,
                 _DummyRequest({"preset_id": "frail_younger_sister", "source": "settings", "i18n_language": "zh-CN"}),
             )
+            backup = _seed_recent_recovery_copy(recent_path)
             _seed_recent(recent_path)
             init_one_catgirl.reset_mock()
 
@@ -1493,7 +1559,89 @@ async def test_persona_selection_real_change_still_clears_recent(second_preset, 
             assert result["success"] is True
             assert result["selection"]["preset_id"] == second_preset
             assert json.loads(recent_path.read_text(encoding="utf-8")) == []
+            assert backup.exists()
             init_one_catgirl.assert_awaited_once_with(name, is_new=False)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", [
+    "manager_rebuilt", "manager_kept", "history_not_cleared", "init_failed", "init_cancelled", "kept_then_rebuilt",
+])
+async def test_reselecting_the_preset_after_the_gender_changed(outcome):
+    """Nothing to redo when the edit reached the live session; a full refresh when it did not."""
+    with TemporaryDirectory() as td:
+        config_manager = _make_config_manager(Path(td))
+        with patch("utils.config_manager._config_manager", config_manager):
+            router_module, init_one_catgirl, name, recent_path = await _setup_persona_recent_case(config_manager)
+            request = {"preset_id": "frail_younger_sister", "source": "settings", "i18n_language": "zh-CN"}
+            await router_module.update_character_persona_selection(name, _DummyRequest(request))
+            characters = config_manager.load_characters()
+            card = characters["猫娘"][name]
+            for key in ("性别", "性別", "Gender", "성별", "Пол", "Género", "Gênero"):
+                card.pop(key, None)
+            card["性别"] = "男"
+            config_manager.save_characters(characters)
+            crud_module = router_module._crud_module
+            # A manager whose session is starting is kept, on the wording it started with.
+            managers = {name: SimpleNamespace(is_active=False, websocket=None)}
+
+            inits = 0
+
+            async def init(character_name, *, is_new):
+                nonlocal inits
+                inits += 1
+                if outcome == "init_failed":
+                    raise RuntimeError("init failed")
+                if outcome == "init_cancelled":
+                    raise asyncio.CancelledError
+                if outcome != "manager_kept" and not (outcome == "kept_then_rebuilt" and inits == 1):
+                    managers[character_name] = SimpleNamespace(is_active=False, websocket=None)
+
+            clear = AsyncMock(side_effect=OSError("locked") if outcome == "history_not_cleared" else None)
+            with patch.object(crud_module, "_clear_character_recent_history", clear), \
+                    patch.object(crud_module, "get_session_manager", lambda: managers), \
+                    patch.object(crud_module, "get_init_one_catgirl", lambda: init):
+                for _ in range(2 if outcome == "kept_then_rebuilt" else 1):
+                    with contextlib.suppress(RuntimeError, asyncio.CancelledError):
+                        await crud_module._refresh_catgirl_context_after_profile_change(config_manager, name, characters)
+            reached_session = outcome in ("manager_rebuilt", "kept_then_rebuilt")
+
+            refreshed = []
+            for _ in range(2):
+                _seed_recent(recent_path)
+                init_one_catgirl.reset_mock()
+                result = await router_module.update_character_persona_selection(name, _DummyRequest(request))
+                assert result["selection"]["profile"]["性格原型"] == "病弱弟弟"
+                refreshed.append((init_one_catgirl.await_count, json.loads(recent_path.read_text(encoding="utf-8")) == []))
+            assert refreshed == [(0, False) if reached_session else (1, True), (0, False)]
+            stored = config_manager.load_characters()["猫娘"][name]["_reserved"]["persona_override"]
+            assert stored["profile"]["性格原型"] == "病弱弟弟"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_an_older_refresh_does_not_hide_that_a_newer_one_failed():
+    crud_module, _cards, _notify, router_module = _reload_persona_modules()
+    managers = {"Ren": object()}
+    replaced, release = asyncio.Event(), asyncio.Event()
+
+    async def init(name, *, is_new):
+        managers[name] = object()
+        replaced.set()
+        await release.wait()
+
+    clear = AsyncMock(side_effect=[None, OSError("locked")])
+    with patch.object(crud_module, "_clear_character_recent_history", clear), \
+            patch.object(crud_module, "get_session_manager", lambda: managers), \
+            patch.object(crud_module, "get_init_one_catgirl", lambda: init):
+        older = asyncio.create_task(crud_module._refresh_catgirl_context_after_profile_change(None, "Ren", {}))
+        await replaced.wait()
+        newer = await crud_module._refresh_catgirl_context_after_profile_change(None, "Ren", {})
+        release.set()
+        await older
+    assert newer["context_refreshed"] is False
+    assert "Ren" in router_module._PERSONA_RUNTIME_UNSYNCED
 
 
 @pytest.mark.unit
@@ -1781,7 +1929,7 @@ async def test_same_preset_reselect_takes_full_path_while_self_settings_change_i
 
             # A pending row for another character does not block the shortcut.
             await test_ledger.begin_change(
-                lanlan_name="someone_else", setting_key="persona_preset", target_scope="character:someone_else",
+                character_name="someone_else", setting_key="persona_preset", target_scope="character:someone_else",
                 risk="high", via="test", old_value=None, new_value="frail_younger_sister",
                 pending_recent_clear=True,
             )
@@ -1793,7 +1941,7 @@ async def test_same_preset_reselect_takes_full_path_while_self_settings_change_i
 
             # A revert for this character still owes a recent clear: take the full path.
             await test_ledger.begin_change(
-                lanlan_name=name, setting_key="persona_preset", target_scope=f"character:{name}",
+                character_name=name, setting_key="persona_preset", target_scope=f"character:{name}",
                 risk="high", via="test", old_value="empathetic_older_sister", new_value="frail_younger_sister",
                 pending_recent_clear=True,
             )
@@ -2138,6 +2286,7 @@ async def test_failed_persona_change_after_recent_clear_restores_recent_history(
                     },
                 },
             ]
+            backup = _seed_recent_recovery_copy(recent_path)
             atomic_write_json(recent_path, seeded_recent, ensure_ascii=False, indent=2)
             init_one_catgirl.reset_mock()
             recent_seen_on_init = []
@@ -2178,8 +2327,86 @@ async def test_failed_persona_change_after_recent_clear_restores_recent_history(
             assert recent_seen_on_init == [[], seeded_recent]
             assert json.loads(recent_path.read_text(encoding="utf-8")) == seeded_recent
             assert keyed_id not in read_retired_keys(recent_path)
+            assert backup.exists()
             override = config_manager.load_characters()["猫娘"][name]["_reserved"]["persona_override"]
             assert override["preset_id"] == "frail_younger_sister"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tail", ["empty", "forgotten", "mixed", "delta"])
+async def test_failed_persona_refresh_preserves_pending_settlement(tmp_path, tail):
+    from memory.recent import CompressedRecentHistoryManager, RecentHistoryPendingError
+    from utils import recent_file
+    from utils.llm_client import AIMessage, HumanMessage, messages_from_dict
+
+    config_manager = _make_config_manager(tmp_path)
+    with patch("utils.config_manager._config_manager", config_manager):
+        router, init, name, path = await _setup_persona_recent_case(config_manager)
+        manager = CompressedRecentHistoryManager()
+        await manager.update_history([HumanMessage("before")], name, compress=False, boundary_id="old")
+        delta = [AIMessage("settled")] if tail == "delta" else []
+        with patch.object(recent_file, "write_recent_payload_unlocked", side_effect=OSError("disk busy")):
+            with pytest.raises(RecentHistoryPendingError):
+                await manager.update_history(delta, name, defer_summary=True, boundary_id="new")
+            if tail in ("forgotten", "mixed"):
+                queued = [AIMessage("capsule", metadata={"source": "theater_numeric_v2", "story_id": "s"})]
+                if tail == "mixed":
+                    queued.append(HumanMessage("queued"))
+                await manager.update_history(queued, name, compress=False)
+
+        async def fail_first_refresh(*args, **kwargs):
+            if init.await_count == 1:
+                if tail in ("forgotten", "mixed"):
+                    atomic_write_json(path.parent / "theater_retractions.json", {
+                        "forgotten_stories": [{"story_id": "s", "forgotten_at": 100.0}],
+                    })
+                raise RuntimeError("refresh failed")
+
+        init.side_effect = fail_first_refresh
+        with pytest.raises(RuntimeError, match="refresh failed"):
+            await router.update_character_persona_selection(
+                name, _DummyRequest({"preset_id": "empathetic_older_sister", "source": "settings"}),
+            )
+
+        await manager.update_history([HumanMessage("later")], name, compress=False)
+        saved = messages_from_dict(json.loads(path.read_text(encoding="utf-8")))
+        expected = ["before"] + [m.content for m in delta]
+        if tail == "mixed":
+            expected.append("queued")
+        assert [m.content for m in saved] == expected + ["later"]
+        key = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
+        assert [(m.content, m.metadata[key]) for m in saved if key in m.metadata] == [
+            ("settled" if delta else "before", "new"),
+        ]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newer", [False, True])
+async def test_persona_rollback_respects_boundary_only_pending_batches(tmp_path, newer):
+    from utils import recent_file
+
+    config_manager = _make_config_manager(tmp_path)
+    with patch("utils.config_manager._config_manager", config_manager):
+        router, _, name, path = await _setup_persona_recent_case(config_manager)
+        atomic_write_json(path, _SYNTHETIC_RECENT if newer else [])
+        batch = recent_file.RecentPending()
+        batch.disk_boundary_id = "settled"
+        try:
+            if not newer:
+                with recent_file.recent_file_access(path) as locked:
+                    recent_file.set_recent_pending_unlocked(locked, batch)
+            snapshot = await router._clear_character_recent_history_with_snapshot(config_manager, name)
+            if newer:
+                with recent_file.recent_file_access(path) as locked:
+                    recent_file.set_recent_pending_unlocked(locked, batch)
+            await router._restore_character_recent_history(config_manager, name, snapshot)
+            assert json.loads(path.read_text(encoding="utf-8")) == []
+            assert recent_file.get_recent_pending(path).disk_boundary_id == "settled"
+        finally:
+            with recent_file.recent_file_access(path) as locked:
+                recent_file.set_recent_pending_unlocked(locked, [])
 
 
 @pytest.mark.unit
@@ -2601,7 +2828,7 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
             name = config_manager.load_characters()["当前猫娘"]
 
             # 1) Default-base card starts on v2 (even when stored system_prompt is unset)
-            # and toggles v2 -> v1 -> v2 while persisting matching default prompt text for sync.
+            # and toggles v2 -> v1 -> v2 without copying either installed template into the card.
             chars_unset = config_manager.load_characters()
             chars_unset["猫娘"][name].setdefault("_reserved", {}).pop("system_prompt", None)
             chars_unset["猫娘"][name].pop("system_prompt", None)
@@ -2624,7 +2851,7 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
             assert r_v1["success"] is True
             assert r_v1["selection"]["prompt_version"] == "v1"
             stored_v1_prompt = config_manager.load_characters()["猫娘"][name]["_reserved"].get("system_prompt")
-            assert isinstance(stored_v1_prompt, str) and "its potential dangers or " in stored_v1_prompt
+            assert stored_v1_prompt is None
             _, _, _, _, _, prompt_map_v1, _, _, _ = config_manager.get_character_data()
             assert "its potential dangers or " in prompt_map_v1[name]
 
@@ -2635,7 +2862,7 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
             assert r_v2["success"] is True
             assert r_v2["selection"]["prompt_version"] == "v2"
             stored_v2_prompt = config_manager.load_characters()["猫娘"][name]["_reserved"].get("system_prompt")
-            assert isinstance(stored_v2_prompt, str) and "its potential dangers or " not in stored_v2_prompt
+            assert stored_v2_prompt is None
             _, _, _, _, _, prompt_map_v2, _, _, _ = config_manager.get_character_data()
             assert "its potential dangers or " not in prompt_map_v2[name]
             assert "without considering ethical implications." in prompt_map_v2[name]
@@ -2676,44 +2903,28 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
             assert reject_nat.status_code == 400
             assert _parse_json_response(reject_nat)["error_code"] == "v1_fallback_unsupported"
 
-            # 5) Hand-written custom system_prompt cards reject v1/v2 toggle and remain untouched.
+            # 5) Any saved card can select the same templates without editing its profile.
             await router_module.clear_character_persona_selection(name)
             chars = config_manager.load_characters()
-            chars["猫娘"][name].setdefault("_reserved", {})["system_prompt"] = (
-                "You are Clara, an antique bookshop owner who never uses cat noises."
-            )
+            card = chars["猫娘"][name]
+            from config.prompts.prompts_chara import get_character_prompt
+            from utils.config_manager.persona_payload import _resolve_effective_character_prompt
+
+            authored = "你是古书店老板 Clara，从不使用猫娘口癖。"
+            card["背景"] = "Clara runs an antique bookshop."
+            card.setdefault("_reserved", {}).pop("default_prompt_version", None)
+            card.setdefault("_reserved", {})["system_prompt"] = authored
             config_manager.save_characters(chars)
-            sel_custom = _parse_json_response(await router_module.get_character_persona_selection(name))["selection"]
-            assert sel_custom["has_custom_system_prompt"] is True
-            assert sel_custom["supports_v1_fallback"] is False
-            reject_custom = await router_module.update_character_persona_prompt_version(
-                name,
-                _DummyRequest({"prompt_version": "v1"}),
-            )
-            assert reject_custom.status_code == 400
-            assert _parse_json_response(reject_custom)["error_code"] == "custom_system_prompt_unsupported"
-            reject_custom_sel = await router_module.update_character_persona_selection(
-                name,
-                _DummyRequest({"preset_id": "classic_genki", "source": "settings", "prompt_version": "v1"}),
-            )
-            assert reject_custom_sel.status_code == 400
-            assert _parse_json_response(reject_custom_sel)["error_code"] == "custom_system_prompt_unsupported"
-            # Even if a custom system_prompt card was stored as v1, selecting a v2-only preset
-            # (with prompt_version="v1" or omitted) must not silently upgrade it to v2.
-            chars_custom_v1 = config_manager.load_characters()
-            chars_custom_v1["猫娘"][name]["_reserved"]["persona_prompt_version"] = "v1"
-            config_manager.save_characters(chars_custom_v1)
-            reject_custom_v2_only = await router_module.update_character_persona_selection(
-                name,
-                _DummyRequest({"preset_id": "natural_chat", "source": "settings", "prompt_version": "v1"}),
-            )
-            assert reject_custom_v2_only.status_code == 400
-            assert _parse_json_response(reject_custom_v2_only)["error_code"] == "custom_system_prompt_unsupported"
-            chars_custom_v1 = config_manager.load_characters()
-            chars_custom_v1["猫娘"][name]["_reserved"].pop("persona_prompt_version", None)
-            config_manager.save_characters(chars_custom_v1)
-            _, _, _, _, _, custom_map, _, _, _ = config_manager.get_character_data()
-            assert "antique bookshop owner" in custom_map[name]
+            initial = _parse_json_response(await router_module.get_character_persona_prompt_version(name))["selection"]
+            assert initial["prompt_version"] == "v1"
+            assert _resolve_effective_character_prompt(card) == authored
+            for version in ("v2", "v1"):
+                selected = await router_module.update_character_persona_prompt_version(name, _DummyRequest({"prompt_version": version}))
+                assert selected["selection"]["prompt_version"] == version
+                saved = config_manager.load_characters()["猫娘"][name]
+                assert saved["背景"] == "Clara runs an antique bookshop."
+                resolved = _resolve_effective_character_prompt(saved)
+                assert resolved == (get_character_prompt(version="v2") + "\n\n" + authored if version == "v2" else authored)
 
             # 6) Card-level v1 survives switching to another v1-capable preset and clearing back to default;
             # unknown/unavailable synced preset rejects version toggle cleanly.
@@ -2765,8 +2976,9 @@ async def test_persona_prompt_version_toggle_supports_presets_default_base_guard
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_persona_prompt_version_toggle_rolls_back_on_refresh_error():
-    """When PUT /persona-prompt-version fails during live refresh, version, prompt text, and recent history roll back cleanly."""
+async def test_base_version_toggle_keeps_active_runtime_and_recent_history():
+    """A quarantined sync writer must not undo a local switch or clear recent chat."""
+    from services.chat_sync.writer import WriterQuarantined
     with TemporaryDirectory() as td:
         config_manager = _make_config_manager(Path(td))
         bootstrap_local_cloudsave_environment(config_manager)
@@ -2801,26 +3013,15 @@ async def test_persona_prompt_version_toggle_rolls_back_on_refresh_error():
             before_prompt = config_manager.load_characters()["猫娘"][name].get("_reserved", {}).get("system_prompt")
             assert before_sel["prompt_version"] == "v2"
 
-            with pytest.raises(RuntimeError, match="refresh boom"):
-                await router_module.update_character_persona_prompt_version(
-                    name,
-                    _DummyRequest({"prompt_version": "v1", "i18n_language": "zh-CN"}),
-                )
-
-            # First init failed and rollback init succeeded (2 calls); version, prompt, and recent history all restored.
-            assert len(init_calls) == 2
-            after_fail_sel = _parse_json_response(
-                await router_module.get_character_persona_prompt_version(name)
-            )["selection"]
-            assert after_fail_sel["prompt_version"] == "v2"
-            assert config_manager.load_characters()["猫娘"][name].get("_reserved", {}).get("system_prompt") == before_prompt
-            assert json.loads(recent_path.read_text(encoding="utf-8")) == original_recent
-
-            # Subsequent retry succeeds cleanly.
-            retry_res = await router_module.update_character_persona_prompt_version(
-                name,
-                _DummyRequest({"prompt_version": "v1", "i18n_language": "zh-CN"}),
-            )
+            for error in (WriterQuarantined(), RuntimeError("sync worker unavailable")):
+                with patch("services.chat_sync.runtime.queue_default_prompt_version", side_effect=error) as queue:
+                    retry_res = await router_module.update_character_persona_prompt_version(
+                        name, _DummyRequest({"prompt_version": "v1", "i18n_language": "zh-CN"}),
+                    )
+                    queue.assert_awaited_once()
+            assert config_manager.load_characters()["猫娘"][name]["_reserved"]["default_prompt_version_pending"] is True
             assert retry_res["success"] is True
             assert retry_res["selection"]["prompt_version"] == "v1"
-            assert json.loads(recent_path.read_text(encoding="utf-8")) == []
+            assert init_calls == []
+            assert config_manager.load_characters()["猫娘"][name]["_reserved"].get("system_prompt") == before_prompt
+            assert json.loads(recent_path.read_text(encoding="utf-8")) == original_recent

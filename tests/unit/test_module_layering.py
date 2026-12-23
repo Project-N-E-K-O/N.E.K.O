@@ -62,16 +62,17 @@ def test_live_repo_passes() -> None:
     a non-zero exit and a stderr explanation; both are surfaced in the
     pytest failure so the offending edges are immediately visible.
     """
-    # 30s timeout: the script normally finishes in <2s on this repo. The cap
-    # protects CI from hanging if the AST walker ever regresses into an
-    # infinite loop on a malformed file.
+    # 120s timeout: the script takes several seconds on an idle machine and
+    # grows with the repo; a Windows runner with every xdist worker busy can
+    # be many times slower. The cap only protects CI from hanging if the AST
+    # walker ever regresses into an infinite loop on a malformed file.
     try:
         result = subprocess.run(
             [sys.executable, str(SCRIPT_PATH)],
             cwd=str(PROJECT_ROOT),
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=120,
         )
     except subprocess.TimeoutExpired as exc:
         pytest.fail(

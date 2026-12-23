@@ -40,6 +40,8 @@ from utils.character_memory import (
     list_character_recent_paths,
 )
 from utils.recent_file import (
+    RECENT_CONTEXT_PATTERN,
+    RecentPending,
     acquire_recent_file_locks,
     activate_recent_paths,
     clear_recent_deletions,
@@ -109,6 +111,9 @@ from .snapshots import (
     build_cloudsave_character_detail,
 )
 from .staging import (
+    RuntimeTargets,
+    _apply_runtime_targets,
+    _replace_fact_archive,
     _build_manifest_fingerprint,
     _cleanup_empty_parent_dirs,
     _create_staging_workspace,
@@ -119,7 +124,9 @@ from .staging import (
     _normalize_tombstones_state,
     _save_local_tombstones_state,
     _sha256_file,
+    _stage_export_memory_file,
     _stage_file_copy,
+    _stage_imported_archives,
     _stage_json_file,
     retire_recent_keys_before_replace,
     _stage_memory_file,
@@ -483,32 +490,6 @@ def _stage_recent_memory_file(
         )
 
 
-def _stage_facts_archive_file(
-    stage_root: Path,
-    relative_path: str,
-    character_dir: Path,
-) -> Path | None:
-    """Stage ``facts_archive.json``, materializing sharded ``fact_archive/`` rows when present.
-
-    Steam Cloudsave keeps the flat ``memory/<char>/facts_archive.json`` wire
-    layout for mixed-version compatibility. Shares ``_materialize_facts_archive_bytes``
-    with local snapshot hashing so local and cloud fingerprints match byte-for-byte
-    after flat-to-shard migration without importing layer-2 ``memory``.
-    """
-    from .staging import _list_fact_archive_shard_paths, _materialize_facts_archive_bytes, _stage_bytes_file
-
-    flat_path = character_dir / "facts_archive.json"
-    if not _list_fact_archive_shard_paths(character_dir):
-        if not flat_path.is_file():
-            return None
-        return _stage_memory_file(stage_root, relative_path, flat_path)
-
-    materialized = _materialize_facts_archive_bytes(character_dir)
-    if materialized is None:
-        return None
-    return _stage_bytes_file(stage_root, relative_path, materialized[0])
-
-
 def _logical_managed_memory_delete_key(relative_path: str) -> tuple[str, str] | None:
     """Map a mirrored cloudsave memory path to ``(character_name, canonical_key)``.
 
@@ -830,26 +811,9 @@ def export_cloudsave_character_unit(
             binding_payload,
         )
 
-        character_memory_dir = Path(config_manager.memory_dir) / character_name
-        staged_memory_relative_paths: set[str] = set()
-        for filename in MANAGED_MEMORY_FILENAMES:
-            source_path = character_memory_dir / filename
-            relative_path = f"memory/{character_name}/{filename}"
-            if filename == "recent.json":
-                staged_path = _stage_recent_memory_file(stage_root, relative_path, source_path)
-                if staged_path is None:
-                    continue
-                staged_entries[relative_path] = staged_path
-            elif filename == "facts_archive.json":
-                staged_path = _stage_facts_archive_file(stage_root, relative_path, character_memory_dir)
-                if staged_path is None:
-                    continue
-                staged_entries[relative_path] = staged_path
-            else:
-                if not source_path.is_file():
-                    continue
-                staged_entries[relative_path] = _stage_memory_file(stage_root, relative_path, source_path)
-            staged_memory_relative_paths.add(relative_path)
+        staged_entries.update(_collect_memory_stage_entries(
+            config_manager, stage_root, [character_name], operation="single_character_upload",
+        ))
 
         single_character_entries, meta_payload = _stage_single_character_cloudsave_entries(
             config_manager,
@@ -1110,7 +1074,7 @@ def import_cloudsave_character_unit(
             cloud_state,
         )
 
-        runtime_targets: dict[Path, Path] = {
+        runtime_targets: RuntimeTargets = {
             Path(config_manager.get_runtime_config_path("characters.json")): characters_stage_path,
             config_manager.character_tombstones_state_path: tombstones_stage_path,
             config_manager.cloudsave_local_state_path: cloud_state_stage_path,
@@ -1125,18 +1089,16 @@ def import_cloudsave_character_unit(
             runtime_targets[Path(config_manager.memory_dir) / character_name / filename] = target_stage_path
             expected_memory_filenames.add(filename)
 
-        delete_file_targets: set[Path] = set()
-        delete_dir_targets: set[Path] = set()
         target_memory_dir = Path(config_manager.memory_dir) / character_name
+        delete_file_targets, delete_dir_targets = _stage_imported_archives(
+            stage_root, runtime_targets, [target_memory_dir],
+        )
         for filename in MANAGED_MEMORY_FILENAMES:
             if filename in expected_memory_filenames:
                 continue
             candidate = target_memory_dir / filename
             if candidate.exists():
                 delete_file_targets.add(candidate)
-        fact_archive_shard_dir = target_memory_dir / "fact_archive"
-        if fact_archive_shard_dir.exists():
-            delete_dir_targets.add(fact_archive_shard_dir)
         # Keyed local bookkeeping must advance/roll back with rewritten memories; retaining it would mark rolled-back writes complete/staged.
         delete_file_targets |= keyed_write_bookkeeping_paths(target_memory_dir)
         # Preserve tombstone fences against pre-clear requests, removing only the erased marker; restored data
@@ -1176,6 +1138,7 @@ def import_cloudsave_character_unit(
                 for recent_path in recent_state_paths
             }
             backup_records: list[dict[str, Any]] = []
+            touched: set[Path] = set()
             try:
                 # Hold locks across rollback snapshots, apply/delete, and internal rollback to close
                 # the copy/apply window for writers started before the fence.
@@ -1193,22 +1156,23 @@ def import_cloudsave_character_unit(
                     recent_deleted=deletion_snapshot,
                 )
 
-                for target_path, staged_path in runtime_targets.items():
-                    _facade._apply_runtime_file(staged_path, target_path)
+                _apply_runtime_targets(runtime_targets, delete_dir_targets, delete_file_targets, touched)
 
                 for target_path in sorted(delete_file_targets):
                     if target_path.exists():
                         retire_recent_keys_before_replace(target_path, None)
                         target_path.unlink()
+                        touched.add(target_path)
                         _cleanup_empty_parent_dirs(target_path, Path(config_manager.memory_dir))
-                for target_dir in sorted(delete_dir_targets, key=lambda path: len(path.parts), reverse=True):
-                    if target_dir.exists():
-                        shutil.rmtree(target_dir)
                 detail = build_cloudsave_character_detail(config_manager, character_name)
             except BaseException:
                 try:
                     _restore_backup_records(
-                        config_manager, backup_records, evict_sidecar_caches=False
+                        config_manager,
+                        [r for r in backup_records if r["target"] in touched or (
+                            r["target"] == target_memory_dir and r["backup"] is None and target_memory_dir.exists()
+                        )],
+                        evict_sidecar_caches=False, backup_root=backup_root,
                     )
                 finally:
                     for recent_path, messages in pending_snapshot.items():
@@ -1302,16 +1266,10 @@ def _collect_memory_stage_entries(
             relative_path = f"memory/{character_name}/{filename}"
             if filename == "recent.json":
                 staged_path = _stage_recent_memory_file(stage_root, relative_path, source_path)
-                if staged_path is not None:
-                    staged_entries[relative_path] = staged_path
-            elif filename == "facts_archive.json":
-                staged_path = _stage_facts_archive_file(stage_root, relative_path, character_dir)
-                if staged_path is not None:
-                    staged_entries[relative_path] = staged_path
-            elif source_path.is_file():
-                staged_entries[relative_path] = _stage_memory_file(
-                    stage_root, relative_path, source_path,
-                )
+            else:
+                staged_path = _stage_export_memory_file(stage_root, relative_path, source_path)
+            if staged_path is not None:
+                staged_entries[relative_path] = staged_path
     return staged_entries
 
 
@@ -1439,11 +1397,47 @@ def _memory_character_names_from_backup_records(config_manager, backup_records):
     return tuple(dict.fromkeys(restored)), tuple(dict.fromkeys(removed))
 
 
+def _is_fact_archive_target(config_manager, path: Path) -> bool:
+    # A character itself can be named "fact_archive". Only the managed
+    # directory one level below a character is a replaceable shard set.
+    return (
+        path.name == "fact_archive"
+        and path.parent.parent.resolve(strict=False) == Path(config_manager.memory_dir).resolve(strict=False)
+    )
+
+
+def _restore_backup_target(record: dict[str, Any]) -> None:
+    target = record["target"]
+    backup = record.get("backup")
+    if target.exists():
+        # A directory created during import was absent at backup time. Its
+        # removal still retires its character.
+        record["is_dir"] = target.is_dir()
+        if record["is_dir"]:
+            shutil.rmtree(target, ignore_errors=True)
+        else:
+            try:
+                target.unlink()
+            except PermissionError:
+                # A busy original can reject the forward replace without
+                # ever changing. Do not let it stop recovery.
+                if backup is not None and _sha256_file(target) == _sha256_file(backup):
+                    return
+                raise
+    if backup is None or not backup.exists():
+        return
+    if record.get("is_dir"):
+        shutil.copytree(backup, target, dirs_exist_ok=True)
+    else:
+        _facade._apply_runtime_file(backup, target)
+
+
 def _restore_backup_records(
     config_manager,
     backup_records: list[dict[str, Any]],
     *,
     evict_sidecar_caches: bool,
+    backup_root: Path | None = None,
 ) -> None:
     """Put backed-up targets back, evicting sidecar caches only on request.
 
@@ -1480,9 +1474,8 @@ def _restore_backup_records(
     # Reaching it on the error path is also the safer arm on its own terms:
     # the disk has changed either way, so a cache left loaded is stale
     # whether the loop finished or not.
-    # Only the records this call actually REACHED. The loop stops at the
-    # first raise, and a character whose directory was never touched has a
-    # cache that is still correct for what is on disk -- evicting it adopts
+    # Only the records this call actually REACHED. An untouched directory
+    # has a cache that still matches the files on disk. Evicting it adopts
     # an older state, advances the sequence fence past the pending flush,
     # and loses a reply that was already delivered. Measured: 2 decisions
     # expected, 1 on disk, with _written_seq bumped by the eviction alone.
@@ -1491,31 +1484,51 @@ def _restore_backup_records(
     # have happened, which is the whole reason this block moved into a
     # finally.
     processed: list[dict] = []
+    blocked: dict[Path, OSError] = {}
     try:
         for record in sorted(
             backup_records,
-            key=lambda item: len(item["target"].parts),
+            # Settle both parts of an archive before an unrelated locked
+            # file can interrupt the restore.
+            key=lambda item: (
+                _is_fact_archive_target(config_manager, item["target"]),
+                item["target"].name == "facts_archive.json",
+                len(item["target"].parts),
+            ),
             reverse=True,
         ):
-            processed.append(record)
             target_path = record["target"]
-            if target_path.exists():
-                # Refreshed from disk: the recorded flag is from BACKUP
-                # time, so a directory this operation created carries False
-                # and its character would never reach the lifecycle
-                # handling below.
-                record["is_dir"] = target_path.is_dir()
-                if target_path.is_dir():
-                    shutil.rmtree(target_path, ignore_errors=True)
-                else:
-                    target_path.unlink()
-            backup_path = record.get("backup")
-            if backup_path is None or not backup_path.exists():
+            # A busy shard set must keep its own flat file, receipt and
+            # parent directory together. Finish every other character.
+            if any(target_path.is_relative_to(directory) for directory in blocked):
                 continue
-            if record.get("is_dir"):
-                shutil.copytree(backup_path, target_path, dirs_exist_ok=True)
-            else:
-                _facade._apply_runtime_file(backup_path, target_path)
+            processed.append(record)
+            if _is_fact_archive_target(config_manager, target_path):
+                try:
+                    _replace_fact_archive(target_path, record.get("backup"))
+                except OSError as exc:
+                    blocked[target_path.parent] = exc
+                continue
+            try:
+                _restore_backup_target(record)
+            except OSError as exc:
+                if (
+                    backup_root is None or not (backup_root / "_operation.json").is_file()
+                    or target_path.parent.parent.resolve(strict=False) != Path(config_manager.memory_dir).resolve(strict=False)
+                ):
+                    raise
+                blocked[target_path.parent] = exc
+        if blocked:
+            error = next(iter(blocked.values()))
+            if backup_root is None:
+                raise error
+            reason = error.strerror or type(error).__name__
+            if getattr(error, "winerror", None) is not None:
+                reason = f"WinError {error.winerror}: {reason}"
+            raise OSError(
+                f"Character memory rollback failed ({reason}). "
+                f"Retry using the backup directory containing {backup_root / '_operation.json'}"
+            ) from error
     finally:
         if evict_sidecar_caches:
             restored, removed = _memory_character_names_from_backup_records(
@@ -1523,6 +1536,10 @@ def _restore_backup_records(
             )
             evict_character_runtime_caches(*restored)
             retire_character_runtime_caches(*removed)
+
+
+def _validated_recent_context(value: Any) -> str | None:
+    return value if isinstance(value, str) and re.fullmatch(RECENT_CONTEXT_PATTERN, value) else None
 
 
 def _write_operation_backup_metadata(
@@ -1557,6 +1574,16 @@ def _write_operation_backup_metadata(
                         _managed_target_relative_path(config_manager, Path(path))
                     ).replace("\\", "/"),
                     "messages": _recent_pending_payload(messages),
+                    # Keep one slot per row, including untagged messages. Only
+                    # local rollback metadata carries these persona contexts.
+                    "message_contexts": [
+                        _validated_recent_context(getattr(message, "_recent_context", None))
+                        for message in messages
+                    ],
+                    # A settlement can mark dialogue already on disk, even with an empty tail.
+                    "disk_boundary_id": getattr(messages, "disk_boundary_id", None),
+                    "disk_boundary_anchor": getattr(messages, "disk_boundary_anchor", None),
+                    "disk_boundary_context": getattr(messages, "disk_boundary_context", None),
                 }
                 for path, messages in recent_pending.items()
             ],
@@ -1620,6 +1647,9 @@ def restore_cloudsave_operation_backup(
             continue
         runtime_target = _resolve_managed_target_path(config_manager, relative_path)
         backup_path = backup_root_path / relative_path
+        if (target.get("had_backup") and _is_fact_archive_target(config_manager, runtime_target)
+                and not backup_path.is_dir()):
+            raise FileNotFoundError(f"Missing fact archive in {backup_root_path / '_operation.json'}")
         backup_records.append(
             {
                 "target": runtime_target,
@@ -1642,7 +1672,7 @@ def restore_cloudsave_operation_backup(
             current_deleted = snapshot_recent_deletions(list(backup_recent_paths))
             try:
                 _restore_backup_records(
-                    config_manager, backup_records, evict_sidecar_caches=True
+                    config_manager, backup_records, evict_sidecar_caches=True, backup_root=backup_root_path,
                 )
                 for path in backup_recent_paths:
                     set_recent_pending_unlocked(path, [])
@@ -1675,9 +1705,23 @@ def restore_cloudsave_operation_backup(
         messages = entry.get("messages")
         if not relative_path or not isinstance(messages, list):
             continue
-        pending_snapshot[_resolve_managed_target_path(config_manager, relative_path)] = (
-            messages_from_dict(messages)
-        )
+        pending = RecentPending(messages_from_dict(messages))
+        # Older backups have no contexts. A truncated list could assign a
+        # retired context to a different row, so require an exact match.
+        contexts = entry.get("message_contexts")
+        if isinstance(contexts, list) and len(contexts) == len(pending):
+            for message, value in zip(pending, contexts, strict=True):
+                if context := _validated_recent_context(value):
+                    message._recent_context = context
+        # Match HistoryRequest.boundary_id. Older backups contain only the messages.
+        boundary_id = entry.get("disk_boundary_id")
+        if isinstance(boundary_id, str) and 0 < len(boundary_id) <= 128:
+            pending.disk_boundary_id = boundary_id
+            anchor = entry.get("disk_boundary_anchor")
+            if isinstance(anchor, str) and len(anchor) <= 128:
+                pending.disk_boundary_anchor = anchor
+            pending.disk_boundary_context = _validated_recent_context(entry.get("disk_boundary_context"))
+        pending_snapshot[_resolve_managed_target_path(config_manager, relative_path)] = pending
 
     redirect_snapshot: dict[str, str] = {}
     for entry in recent_state.get("redirects") or []:
@@ -1711,7 +1755,7 @@ def restore_cloudsave_operation_backup(
         current_deleted = snapshot_recent_deletions(list(recent_paths))
         try:
             _restore_backup_records(
-                config_manager, backup_records, evict_sidecar_caches=True
+                config_manager, backup_records, evict_sidecar_caches=True, backup_root=backup_root_path,
             )
             for path in recent_paths:
                 set_recent_pending_unlocked(path, pending_snapshot.get(path, []))
@@ -2333,7 +2377,7 @@ def import_local_cloudsave_snapshot(
             "__runtime__/profiles/characters.json",
             characters_payload,
         )
-        runtime_targets: dict[Path, Path] = {
+        runtime_targets: RuntimeTargets = {
             Path(config_manager.get_runtime_config_path("characters.json")): characters_stage_path,
         }
 
@@ -2396,9 +2440,12 @@ def import_local_cloudsave_snapshot(
         )
         runtime_targets[config_manager.character_tombstones_state_path] = tombstones_state_stage_path
 
-        delete_file_targets: set[Path] = set()
+        # Only character-level deletions affect the recent.json registry.
         delete_dir_targets: set[Path] = set()
-        delete_shard_dir_targets: set[Path] = set()
+        delete_file_targets, delete_shard_dir_targets = _stage_imported_archives(
+            stage_root, runtime_targets,
+            (Path(config_manager.memory_dir) / name for name in applied_character_names),
+        )
         for character_name in applied_character_names:
             character_dir = Path(config_manager.memory_dir) / character_name
             for filename in MANAGED_MEMORY_FILENAMES:
@@ -2406,11 +2453,6 @@ def import_local_cloudsave_snapshot(
                 target_path = character_dir / filename
                 if relative_path not in staged_entries and target_path.exists():
                     delete_file_targets.add(target_path)
-            fact_archive_shard_dir = character_dir / "fact_archive"
-            if fact_archive_shard_dir.exists():
-                # Keep shard subdirectories separate from character-level delete_dir_targets
-                # so downstream recent.json cleanup never interprets "fact_archive" as a character name.
-                delete_shard_dir_targets.add(fact_archive_shard_dir)
             # Keyed local bookkeeping advances/rolls back with rewritten memories (see keyed_write_bookkeeping_paths).
             delete_file_targets |= keyed_write_bookkeeping_paths(character_dir)
             stripped_tombstones = keyed_tombstones_without_completion(character_dir)
@@ -2534,27 +2576,27 @@ def import_local_cloudsave_snapshot(
                 for recent_path in recent_state_paths
             }
             backup_records: list[dict[str, Any]] = []
+            touched: set[Path] = set()
+
+            def restorable_records():
+                # The deletion pass also skips migration workspaces. Never
+                # replace a tree still being written by another process.
+                return [record for record in backup_records if not _is_migration_workspace(record["target"])]
+
             try:
                 # Hold the recent lock across rollback backup, or pre-fence writers can
                 # persist between copy and apply, then be overwritten by stale backup on failure rollback.
-                for target_path in sorted(
-                    set(runtime_targets) | delete_file_targets | delete_dir_targets | delete_shard_dir_targets,
-                    key=lambda path: len(path.parts),
-                ):
-                    record = {
-                        "target": target_path,
-                        "backup": None,
-                        "is_dir": target_path.is_dir(),
-                    }
-                    if target_path.exists():
-                        backup_path = _build_backup_path(config_manager, backup_root, target_path)
-                        backup_path.parent.mkdir(parents=True, exist_ok=True)
-                        if target_path.is_dir():
-                            shutil.copytree(target_path, backup_path, dirs_exist_ok=True)
-                        else:
-                            shutil.copy2(target_path, backup_path)
-                        record["backup"] = backup_path
-                    backup_records.append(record)
+                targets = set(runtime_targets) | delete_file_targets | delete_dir_targets | delete_shard_dir_targets
+                backup_records = _snapshot_existing_targets(config_manager, backup_root, targets)
+                if any(_is_fact_archive_target(config_manager, path) for path in targets):
+                    # A failed directory swap may need to be retried after a
+                    # reader exits. Reuse the single-character recovery format.
+                    _write_operation_backup_metadata(
+                        config_manager, backup_root, operation="snapshot_download", character_name="",
+                        backup_records=restorable_records(),
+                        recent_pending=pending_snapshot, recent_redirects=redirect_snapshot,
+                        recent_deleted=deletion_snapshot,
+                    )
 
                 _assert_deadline_not_exceeded(
                     deadline_monotonic,
@@ -2568,17 +2610,17 @@ def import_local_cloudsave_snapshot(
                                               fresh_names=fresh_character_names, replaced=replaced_characters)
                     except Exception as exc:
                         logger.warning("cloudsave import: removed characters not recorded: %r", exc)
-                for target_path, staged_path in runtime_targets.items():
-                    _facade._apply_runtime_file(staged_path, target_path)
+                _apply_runtime_targets(runtime_targets, delete_shard_dir_targets, delete_file_targets, touched)
 
                 for target_path in sorted(delete_file_targets):
                     if target_path.exists():
                         retire_recent_keys_before_replace(target_path, None)
                         target_path.unlink()
+                        touched.add(target_path)
                         _cleanup_empty_parent_dirs(target_path, Path(config_manager.memory_dir))
 
                 for target_path in sorted(
-                    delete_dir_targets | delete_shard_dir_targets,
+                    delete_dir_targets,
                     key=lambda path: len(path.parts),
                     reverse=True,
                 ):
@@ -2596,6 +2638,7 @@ def import_local_cloudsave_snapshot(
                     if _is_migration_workspace(target_path):
                         continue
                     if target_path.exists():
+                        touched.add(target_path)
                         shutil.rmtree(target_path)
 
                 for recent_path in recent_state_paths:
@@ -2627,33 +2670,10 @@ def import_local_cloudsave_snapshot(
                 }
             except Exception:
                 try:
-                    for record in sorted(
-                        backup_records,
-                        key=lambda item: len(item["target"].parts),
-                        reverse=True,
-                    ):
-                        target_path = record["target"]
-                        # Rollback has to ask the same question the deletion
-                        # loop does. A workspace recorded after enumeration is
-                        # skipped there but is still in backup_records, so an
-                        # unrelated failure elsewhere would have this restore a
-                        # stale backup over a tree another process is writing
-                        # -- and leave that migration's seed unavailable for
-                        # the session.
-                        if _is_migration_workspace(target_path):
-                            continue
-                        if target_path.exists():
-                            if target_path.is_dir():
-                                shutil.rmtree(target_path, ignore_errors=True)
-                            else:
-                                target_path.unlink()
-                        backup_path = record["backup"]
-                        if backup_path is None or not backup_path.exists():
-                            continue
-                        if record["is_dir"]:
-                            shutil.copytree(backup_path, target_path, dirs_exist_ok=True)
-                        else:
-                            _facade._apply_runtime_file(backup_path, target_path)
+                    _restore_backup_records(
+                        config_manager, [r for r in restorable_records() if r["target"] in touched],
+                        evict_sidecar_caches=False, backup_root=backup_root,
+                    )
                 finally:
                     for recent_path, messages in pending_snapshot.items():
                         set_recent_pending_unlocked(recent_path, messages)

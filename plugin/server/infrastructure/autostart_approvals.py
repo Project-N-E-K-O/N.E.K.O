@@ -102,12 +102,18 @@ def clear_autostart_pending(plugin_id: str) -> bool:
 
 def get_autostart_pending_snapshot() -> frozenset[str]:
     """Read once for a projection of plugins awaiting explicit auto-start approval."""
+    pending, _readable = get_autostart_pending_snapshot_status()
+    return pending
+
+
+def get_autostart_pending_snapshot_status() -> tuple[frozenset[str], bool]:
+    """Return ``(pending_ids, store_readable)`` so callers fail closed on corrupt state."""
     with _lock:
         try:
             snap = _store().snapshot()
         except ServerDomainError:
-            return frozenset()
-        return frozenset(
+            return frozenset(), False
+        pending = frozenset(
             plugin_id
             for plugin_id, entry in snap["plugins"].items()
             if isinstance(plugin_id, str)
@@ -115,6 +121,7 @@ def get_autostart_pending_snapshot() -> frozenset[str]:
             and isinstance(entry.get("runtime"), dict)
             and entry["runtime"].get("autostart_gate") == "pending"
         )
+        return pending, True
 
 
 def is_autostart_approved(plugin_id: str, *, strict: bool = False) -> bool:

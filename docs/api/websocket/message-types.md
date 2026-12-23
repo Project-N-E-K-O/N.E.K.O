@@ -169,13 +169,13 @@ Any action may also include `language`.
 
 ### Text, audio, and recovery
 
-#### `gemini_response`
+#### `assistant_response`
 
-The name is historical and is used for streamed assistant text from multiple providers:
+Streaming assistant text from every provider.
 
 ```json
 {
-  "type": "gemini_response",
+  "type": "assistant_response",
   "text": "Hello",
   "isNewMessage": true,
   "turn_id": "server-turn-id",

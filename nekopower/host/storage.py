@@ -60,6 +60,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from nekopower.host.disk_space import disk_level
 from nekopower.host.ledger import ACTIVE_STATUSES, TREE_STATES_LEFT
 from nekopower.host.paths import (
     DEFAULT_PROJECT,
@@ -2503,9 +2504,10 @@ class StorageManager:
             total_bytes = sum(cat["bytes"] for cat in categories)
             total_whole = all(cat["bytes_whole"] for cat in categories)
             reclaimable_bytes = wt_reclaimable + work_dirs_reclaimable + transcript_reclaimable
+            disk = _disk_usage_of(root)
 
             return {
-                "disk": _disk_usage_of(root),
+                "disk": {**disk, "level": disk_level(disk["free"])} if disk is not None else None,
                 "total_bytes": total_bytes,
                 "total_whole": total_whole,
                 "reclaimable_bytes": reclaimable_bytes,

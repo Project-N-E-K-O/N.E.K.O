@@ -27,8 +27,12 @@ test('keeps the initial plugin manager payload within the cold-start budget', as
   // The entry chunk is only the bootstrap: the messages, the libraries and
   // the views live in other chunks, which the route-wide budget below bounds.
   // Lowered from 760_000, a limit from when every locale shipped in the
-  // entry; measured ~35.2 KB, +8%.
-  expect(entryBody.byteLength).toBeLessThan(38_000)
+  // entry; measured ~35.2 KB (+8% -> 38_000), raised to 40_000 (~38.6 KB
+  // measured after adding the lazy /plugins/_runtime route, its consoleNav
+  // tab entry, and Vite's preload manifest entries for the lazy RuntimeScheduler
+  // and DeveloperAdvisoryList chunks; all views and 8-locale runtime-scheduler
+  // words remain lazy-loaded off the initial route).
+  expect(entryBody.byteLength).toBeLessThan(40_000)
   expect(stylesheetBody.byteLength).toBeLessThan(80_000)
 })
 
@@ -93,10 +97,46 @@ test('keeps the complete initial route script and stylesheet payload bounded', a
   // a plain stand-in first), and to 998_000 with the knowledge base's redesign
   // (~994.5 KB measured, +2.4 KB over main at 992.1 KB after #4744: its three
   // tabs in the console's nav, and the list of chunks its page, its buttons in
-  // the head and its diagnostics load; all of those stay lazy-loaded), while
-  // RemoteUnlockCard, ChannelsTab,
-  // SettingChangesTab, AskBox, and the authoring dependency page stay
-  // lazy-loaded.
-  expect(scriptBytes).toBeLessThan(998_000)
-  expect(stylesheetBytes).toBeLessThan(138_000)
+  // the head and its diagnostics load; all of those stay lazy-loaded;
+  // ~989.9 KB JS / ~134.6 KB CSS since NekoPower's switch is the brand's star,
+  // the card it asks from and its words lazy-loaded as well), and to 1_005_000
+  // after #4778 (runtime advisor nav/standby wiring), #4824 (the hover-scroll
+  // section of static/neko-ui.js sliced into the same post-mount
+  // virtual:neko-floatbar.js chunk, growing it from ~13.0 KB to ~18.0 KB),
+  // #4827 (TitlebarPower refresh guard), and #4830 (~998.3 KB JS / ~136.6 KB
+  // CSS measured), while RemoteUnlockCard, ChannelsTab, SettingChangesTab,
+  // AskBox, RuntimeScheduler, DeveloperAdvisoryList, and the authoring
+  // dependency page stay lazy-loaded. The stylesheet budget is raised to
+  // 140_000 (+2.0 KB) with the shared icon registry (static/avatar/
+  // avatar-ui-icons.js, read at build time into virtual:neko-icons and drawn by
+  // NekoIcon.vue): measured before / after, entry 38_710 / 39_025 JS and
+  // 58_590 / 61_343 CSS, whole route 1_000_655 / 986_036 JS (-14.6 KB: the
+  // @element-plus/icons-vue components gone, each icon carried by the chunk of
+  // the file drawing it) and 136_604 / 138_789 CSS (+2.2 KB: the base .nk-icon
+  // rules and the entry icon's two layers, cut-paper and line, which the
+  // sidebar's entry icons need on the first screen). The icon motion section
+  // of neko-ui.css (~10.7 KB) waits for the first pointer move or key press
+  // (src/main.ts) and stays off the first screen. The stylesheet budget is
+  // raised to 142_000 (+2.0 KB) after #5154 (140_079 CSS measured on main): the
+  // shared Element Plus skins, the sidebar and the home page's familiar cards
+  // gained rules that fit long translated labels.
+  expect(scriptBytes).toBeLessThan(1_005_000)
+  expect(stylesheetBytes).toBeLessThan(142_000)
+})
+
+test('leaves the icon motion styles out until the pointer really moves', async ({ page }) => {
+  await stubCorePluginManagerApis(page)
+  const iconMotion = () => page.evaluate(() =>
+    performance.getEntriesByType('resource').some((entry) => entry.name.includes('icon-motion')))
+
+  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+  await expect(page.locator('.power-home')).toBeVisible()
+  // Chromium sends this by itself when the page is laid out under a pointer at rest
+  // (always on headless Linux), so it says nothing about the person using the page.
+  await page.locator('.power-home').dispatchEvent('pointerover')
+  await page.waitForTimeout(300)
+  expect(await iconMotion()).toBe(false)
+
+  await page.mouse.move(200, 200)
+  await expect.poll(iconMotion).toBe(true)
 })

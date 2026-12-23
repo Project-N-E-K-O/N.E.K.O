@@ -260,7 +260,16 @@ class SimEventLoop(_BaseLoop):  # type: ignore[misc, valid-type]
                     kind = "sleep"
                 elif kind == "timer" and name in _TIMEOUT_FRAME_NAMES:
                     kind = "timeout"
-            elif filename != _THIS_FILE:
+            elif (
+                filename == _THIS_FILE
+                or filename.endswith(os.path.normcase(os.path.join("app", "memory_server", "loop_scheduler.py")))
+                or (
+                    code.co_name == "_sleep"
+                    and os.path.normcase(os.path.join("app", "memory_server", "")) in filename
+                )
+            ):
+                pass
+            else:
                 break
             frame = frame.f_back
             depth += 1

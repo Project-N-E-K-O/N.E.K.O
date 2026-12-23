@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { VALID_CHAT_SURFACE_MODES, VALID_COMPACT_CHAT_STATES } from '@neko/shared-contracts/chat-surface-protocol';
 import {
   avatarInteractionPayloadSchema,
   avatarToolStatePayloadSchema,
@@ -59,6 +60,15 @@ const imageBlockSchema = z.object({
   height: z.number().finite().positive().optional(),
 });
 
+const stickerBlockSchema = z.object({
+  type: z.literal('sticker'),
+  stickerId: z.string().min(1),
+  url: z.string().min(1),
+  label: z.string().optional(),
+  description: z.string().optional(),
+  animated: z.boolean().optional(),
+});
+
 const linkBlockSchema = z.object({
   type: z.literal('link'),
   url: z.string().min(1),
@@ -116,8 +126,8 @@ const composerAttachmentSchema = z.object({
 // active `compact` floating bar and `minimized` ball. The host dispatcher routes
 // `full` to the isolated FullChatSurface; `compact`/`minimized` stay on the
 // active App. Keep all three valid at the parse boundary.
-const chatSurfaceModeSchema = z.enum(['full', 'compact', 'minimized']);
-const compactChatStateSchema = z.enum(['default', 'options', 'input']);
+const chatSurfaceModeSchema = z.enum(VALID_CHAT_SURFACE_MODES);
+const compactChatStateSchema = z.enum(VALID_COMPACT_CHAT_STATES);
 
 const galgameOptionSchema = z.object({
   label: z.string().min(1),
@@ -199,7 +209,7 @@ const avatarToolMenuOpenRequestSchema = z.object({
   reason: z.string().optional(),
 }).nullable();
 
-const compactToolFanOpenRequestSchema = z.object({
+const compactToolDrawerOpenRequestSchema = z.object({
   id: z.string().min(1),
   open: z.boolean(),
   reason: z.string().optional(),
@@ -208,23 +218,6 @@ const compactToolFanOpenRequestSchema = z.object({
 const compactHistoryOpenRequestSchema = z.object({
   id: z.string().min(1),
   open: z.boolean(),
-  reason: z.string().optional(),
-}).nullable();
-
-export const COMPACT_TOOL_WHEEL_POSITIONS = 7;
-
-const compactToolWheelRotateRequestSchema = z.object({
-  id: z.string().min(1),
-  // 1 rotates clockwise, -1 rotates counter-clockwise.
-  direction: z.union([z.literal(1), z.literal(-1)]),
-  stepCount: z.number().int().positive().max(COMPACT_TOOL_WHEEL_POSITIONS),
-  reason: z.string().optional(),
-  forceFast: z.boolean().optional(),
-}).nullable();
-
-const compactToolWheelIndexRequestSchema = z.object({
-  id: z.string().min(1),
-  index: z.number().int().min(0).max(COMPACT_TOOL_WHEEL_POSITIONS - 1),
   reason: z.string().optional(),
 }).nullable();
 
@@ -268,9 +261,10 @@ const nekopowerAskBlockSchema = z.object({
 });
 
 export const powerDetailRefSchema = z.object({
-  page: z.enum(['commission', 'familiar']),
+  page: z.enum(['commission', 'familiar', 'plugin']),
   commission: z.string().min(1).optional(),
   familiar: z.string().min(1).optional(),
+  plugin: z.string().min(1).optional(),
   project: z.string().min(1).optional(),
   tab: z.enum([
     'overview', 'trace', 'diff', 'plan', 'artifacts',
@@ -342,6 +336,7 @@ export const messageBlockSchema = z.discriminatedUnion('type', [
     audioUrl: z.string().optional(),
   }),
   imageBlockSchema,
+  stickerBlockSchema,
   linkBlockSchema,
   statusBlockSchema,
   buttonGroupBlockSchema,
@@ -401,6 +396,33 @@ export const chatMessageSchema = z.object({
   reaction: messageReactionSchema.optional(),
   status: z.enum(['sending', 'sent', 'failed', 'streaming']).optional(),
   sortKey: z.number().finite().optional(),
+});
+
+export const stickerBatchSubmitSchema = z.object({
+  requestId: z.string().min(1),
+  messageId: z.string().min(1),
+  visitMode: z.boolean().optional(),
+  items: z.array(z.object({
+    id: z.string().min(1),
+    url: z.string().min(1),
+    label: z.string().optional(),
+    description: z.string().optional(),
+    animated: z.boolean().optional(),
+  })).min(1).max(16),
+});
+
+export const stickerOptimisticUpdateSchema = z.object({
+  requestId: z.string().min(1),
+  messageId: z.string().min(1),
+  visitMode: z.boolean().optional(),
+  queuedWhileSpeaking: z.boolean().optional(),
+  items: z.array(z.object({
+    id: z.string().min(1),
+    url: z.string().min(1),
+    label: z.string().optional(),
+    description: z.string().optional(),
+    animated: z.boolean().optional(),
+  })).min(1).max(16),
 });
 
 export const composerSubmitSchema = z.object({
@@ -480,10 +502,10 @@ export const chatWindowPropsSchema = z.object({
   galgameLoadingLabel: z.string().optional(),
   theaterPresentation: theaterPresentationSchema.optional(),
   avatarToolMenuOpenRequest: avatarToolMenuOpenRequestSchema.optional(),
-  compactToolFanOpenRequest: compactToolFanOpenRequestSchema.optional(),
+  compactToolDrawerOpenRequest: compactToolDrawerOpenRequestSchema.optional(),
+  // Previous hosts and desktop preloads use this legacy spelling.
+  compactToolFanOpenRequest: compactToolDrawerOpenRequestSchema.optional(),
   compactHistoryOpenRequest: compactHistoryOpenRequestSchema.optional(),
-  compactToolWheelRotateRequest: compactToolWheelRotateRequestSchema.optional(),
-  compactToolWheelIndexRequest: compactToolWheelIndexRequestSchema.optional(),
   onMessageAction: hostCallback([chatMessageSchema, messageActionSchema]).optional(),
   onComposerImportImage: hostCallback([]).optional(),
   // 宿主的 handleComposerScreenshot 结尾是 return handled（布尔）——PC 主进程按 F4 时
@@ -519,7 +541,23 @@ export const chatWindowPropsSchema = z.object({
   // 打开使魔详文（桥接至 AgentHUD.openPowerWindow，严禁走 openExternalUrl）。
   // 必须在 schema 显式声明，否则 z.object().parse() 会默认 strip 未知键。
   onOpenPowerDetail: hostCallback([powerDetailRefSchema]).optional(),
+  onMiniGameLaunch: hostCallback([z.enum(['soccer', 'badminton', 'air_basketball', 'drawing_guess'])]).optional(),
+  onWatchTogetherLaunch: hostCallback([z.object({
+    mode: z.enum(['open', 'prepare', 'discover']),
+    url: z.string().optional(),
+    topic: z.string().optional(),
+  })]).optional(),
+  onStickerOptimisticUpdate: hostCallback([stickerOptimisticUpdateSchema]).optional(),
+  onStickerOptimisticDiscard: hostCallback([z.string()]).optional(),
+  onStickerBatchSubmit: hostCallback([stickerBatchSubmitSchema], z.unknown()).optional(),
 });
+
+export type MiniGameLaunchType = 'soccer' | 'badminton' | 'air_basketball' | 'drawing_guess';
+export type WatchTogetherLaunchRequest = {
+  mode: 'open' | 'prepare' | 'discover';
+  url?: string;
+  topic?: string;
+};
 
 export type ChatMessageRole = z.infer<typeof chatMessageSchema>['role'];
 export type MessageAction = z.infer<typeof messageActionSchema>;
@@ -527,6 +565,9 @@ export type TextBlock = z.infer<typeof textBlockSchema>;
 export type PowerDetailRef = z.infer<typeof powerDetailRefSchema>;
 export type TaskOutcomeBlock = z.infer<typeof taskOutcomeBlockSchema>;
 export type ImageBlock = z.infer<typeof imageBlockSchema>;
+export type StickerBlock = z.infer<typeof stickerBlockSchema>;
+export type StickerBatchSubmitPayload = z.infer<typeof stickerBatchSubmitSchema>;
+export type StickerOptimisticUpdatePayload = z.infer<typeof stickerOptimisticUpdateSchema>;
 export type LinkBlock = z.infer<typeof linkBlockSchema>;
 export type StatusBlock = z.infer<typeof statusBlockSchema>;
 export type ButtonGroupBlock = z.infer<typeof buttonGroupBlockSchema>;
@@ -546,6 +587,8 @@ export type MessageReaction = z.infer<typeof messageReactionSchema>;
 export type ChatMessage = z.infer<typeof chatMessageSchema>;
 export type ComposerSubmitPayload = z.infer<typeof composerSubmitSchema>;
 export type ChatWindowSchemaProps = z.infer<typeof chatWindowPropsSchema>;
+export const chatWindowNonMessagePropsSchema = chatWindowPropsSchema.omit({ messages: true });
+export type ChatWindowNonMessageSchemaProps = z.infer<typeof chatWindowNonMessagePropsSchema>;
 
 export function hasProactiveRecommendationContent(block: Extract<MessageBlock, { type: 'proactive_recommendation' }>): boolean {
   if (block.category === 'chat') return false;
@@ -566,6 +609,10 @@ export function isDirectScreenObservation(block: MessageBlock): boolean {
     && !block.content.url && !!block.content.title.trim();
 }
 
+export function isStickerOnlyMessage(message: ChatMessage): boolean {
+  return message.blocks.length > 0 && message.blocks.every(block => block.type === 'sticker');
+}
+
 export function hasVisibleMessageContent(message: ChatMessage): boolean {
   return !!message.actions?.length || message.blocks.some(block =>
     block.type !== 'proactive_recommendation'
@@ -577,10 +624,10 @@ export function parseChatMessage(input: unknown): ChatMessage {
 }
 const parsedCallbackCaches = new Map<string, WeakMap<object, unknown>>();
 
-function stabilizeParsedCallbackIdentities(
+export function stabilizeParsedCallbackIdentities<T extends Record<string, unknown>>(
   input: Record<string, unknown> | undefined,
-  parsed: ChatWindowSchemaProps,
-): ChatWindowSchemaProps {
+  parsed: T,
+): T {
   if (!input) return parsed;
 
   const parsedRecord = parsed as Record<string, unknown>;
@@ -607,6 +654,14 @@ function stabilizeParsedCallbackIdentities(
   });
 
   return parsed;
+}
+
+export function parseChatWindowNonMessageProps<T extends Record<string, unknown> | undefined>(
+  input: T,
+): ChatWindowNonMessageSchemaProps {
+  const source: Record<string, unknown> = input ?? {};
+  const parsed = chatWindowNonMessagePropsSchema.parse(source) as ChatWindowNonMessageSchemaProps;
+  return stabilizeParsedCallbackIdentities(input, parsed);
 }
 
 export function parseChatWindowProps<T extends Record<string, unknown> | undefined>(input: T) {
@@ -659,6 +714,7 @@ const DROPPABLE_OPTIONAL_MESSAGE_FIELDS = new Set([
 
 type RepairedChatMessage = {
   message: Record<string, unknown>;
+  parsed: ChatMessage;
   droppedBlocks: number;
   totalBlocks: number;
   droppedActions: number;
@@ -680,24 +736,26 @@ function repairChatMessage(record: Record<string, unknown>): RepairedChatMessage
     repaired.actions = validActions;
   }
   let droppedFields = 0;
-  const first = chatMessageSchema.safeParse(repaired);
-  if (!first.success) {
-    const badFields = new Set(first.error.issues.map(issue => String(issue.path[0])));
+  let parsed = chatMessageSchema.safeParse(repaired);
+  if (!parsed.success) {
+    const badFields = new Set(parsed.error.issues.map(issue => String(issue.path[0])));
     for (const field of badFields) {
       if (!DROPPABLE_OPTIONAL_MESSAGE_FIELDS.has(field)) return null;
       delete repaired[field];
       droppedFields += 1;
     }
-    if (!chatMessageSchema.safeParse(repaired).success) return null;
+    parsed = chatMessageSchema.safeParse(repaired);
+    if (!parsed.success) return null;
   }
   // A message whose every block was invalid would render as an empty bubble;
   // keep it only when it still has actions to show. System bubbles do not
   // render message actions, so they are never kept on actions alone.
-  const blocks = repaired.blocks as unknown[];
-  const actions = repaired.actions as unknown[] | undefined;
-  if (droppedBlocks > 0 && blocks.length === 0 && (!actions?.length || repaired.role === 'system')) return null;
+  const blocks = parsed.data.blocks;
+  const actions = parsed.data.actions;
+  if (droppedBlocks > 0 && blocks.length === 0 && (!actions?.length || parsed.data.role === 'system')) return null;
   return {
     message: repaired,
+    parsed: parsed.data,
     droppedBlocks,
     totalBlocks: blocks.length + droppedBlocks,
     droppedActions,
@@ -705,28 +763,32 @@ function repairChatMessage(record: Record<string, unknown>): RepairedChatMessage
   };
 }
 
-export function dropInvalidChatMessageParts(messages: unknown[]): unknown[] {
-  const kept: unknown[] = [];
+export function validateAndRepairMessage(raw: unknown, index = 0): ChatMessage | null {
+  const whole = chatMessageSchema.safeParse(raw);
+  if (whole.success) {
+    return whole.data;
+  }
+  const record = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
+  const repaired = record ? repairChatMessage(record) : null;
+  if (repaired) {
+    reportInvalidChatMessage(raw, index, whole.error, {
+      action: 'repaired',
+      droppedBlocks: repaired.droppedBlocks,
+      totalBlocks: repaired.totalBlocks,
+      droppedActions: repaired.droppedActions,
+      droppedFields: repaired.droppedFields,
+    });
+    return repaired.parsed;
+  }
+  reportInvalidChatMessage(raw, index, whole.error, { action: 'dropped_message' });
+  return null;
+}
+
+export function dropInvalidChatMessageParts(messages: unknown[]): ChatMessage[] {
+  const kept: ChatMessage[] = [];
   messages.forEach((raw, index) => {
-    const whole = chatMessageSchema.safeParse(raw);
-    if (whole.success) {
-      kept.push(raw);
-      return;
-    }
-    const record = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
-    const repaired = record ? repairChatMessage(record) : null;
-    if (repaired) {
-      reportInvalidChatMessage(raw, index, whole.error, {
-        action: 'repaired',
-        droppedBlocks: repaired.droppedBlocks,
-        totalBlocks: repaired.totalBlocks,
-        droppedActions: repaired.droppedActions,
-        droppedFields: repaired.droppedFields,
-      });
-      kept.push(repaired.message);
-      return;
-    }
-    reportInvalidChatMessage(raw, index, whole.error, { action: 'dropped_message' });
+    const validated = validateAndRepairMessage(raw, index);
+    if (validated) kept.push(validated);
   });
   return kept;
 }

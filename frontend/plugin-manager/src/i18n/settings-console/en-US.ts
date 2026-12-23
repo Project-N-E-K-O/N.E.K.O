@@ -9,8 +9,10 @@ const messages = {
   listSeparator: ', ',
   nav: { common: 'Common settings', advanced: 'Advanced settings' },
   cards: {
+    power: 'Main switch',
     builtin: 'Built-in abilities',
     permissions: 'Permissions',
+    pushes: 'Plugin pushes',
     usage: 'Usage',
     storage: 'Storage',
     changes: 'Setting changes',
@@ -21,6 +23,11 @@ const messages = {
     tools: 'External tools',
     projects: 'Code projects',
     mirrors: 'Download mirrors',
+  },
+  power: {
+    title: 'NekoPower',
+    name: 'NekoPower main switch',
+    hint: 'Switched off, plugins and familiars stop and work under way is called off; chat works as usual. It is the same switch as the star at the top left.',
   },
   builtin: {
     keyboard: 'Let familiars use the mouse and keyboard',
@@ -47,6 +54,17 @@ const messages = {
     some: '{count} {mode}',
     mixed: '{count}: {parts}',
   },
+  pushes: {
+    own: 'Plugin pushes only use their own tools',
+    ownHint: 'When a plugin speaks to her by itself, it cannot send a familiar, change settings or use another plugin',
+    ownMore: 'Commentary, live chat and reminders are all plugin pushes. Switched off, a stranger’s line in a live chat may set work off too. Talking to her yourself is not affected.',
+    exempt: 'Plugins without this limit',
+    exemptHint: 'She goes ahead with what these push',
+    exemptNone: 'None',
+    exemptUnread: 'The list can’t be read right now, so it can’t be changed',
+    failed: 'Not saved. Please try again',
+    sourceUnknown: 'Not saved: where this plugin was installed from isn’t known yet. Restart N.E.K.O, then set it again',
+  },
   usage: {
     limit: 'Most one task may use',
     limitHint: 'At the limit it stops and asks whether to go on',
@@ -71,6 +89,12 @@ const messages = {
     placesHint: 'Where everything is kept',
   },
   changes: {
+    retryCleanup: 'Retry deleting backups',
+    cleanupHint: 'Only backups from this change are affected. New conversations and backups are safe.',
+    cleanupDone: 'Backup cleanup complete.',
+    cleanupFailed: 'Some recovery backups could not be deleted. Try again later.',
+    cleanupExpired: 'This cleanup request has expired. No backups were deleted.',
+    cleanupIncomplete: 'Some recovery backups could not be deleted.',
     hint: 'What was changed while chatting; any of it can be put back',
     pending: 'Waiting for you ({count})',
     older: 'Show {count} older',

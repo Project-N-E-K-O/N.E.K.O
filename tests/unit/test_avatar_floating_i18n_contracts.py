@@ -193,7 +193,9 @@ def test_day3_voice_used_intro_requires_voice_usage_after_day1_end_before_day3_s
     assert "const roundStartedAt = normalizeAvatarFloatingGuideUsageTimestamp(state['day' + day + 'StartedAt']);" in usage_block
     assert "voiceUsedAt >= day1EndedAt" in usage_block
     assert "voiceUsedAt < roundStartedAt" in usage_block
-    assert "target.closest('#micButton')" in director_source
+    assert "target.closest('#micButton')" not in director_source
+    assert "const sessionControl = window.nekoSessionControl;" in director_source
+    assert "sessionControl.subscribe(function (nextState, prevState)" in director_source
     assert "recordAvatarFloatingGuideRoundEndForTermination(reason)" in director_source
     assert "getAvatarFloatingGuideActiveRound() === 1" in director_source
     assert "const voiceUsedAfterDay1End = hasAvatarFloatingGuideVoiceUsedAfterDay1EndBeforeRoundStart(3);" in scene_text_block

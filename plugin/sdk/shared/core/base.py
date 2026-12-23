@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 import functools
 import inspect
 import types
+import warnings
 from pathlib import Path
 from typing import Protocol, TypeVar, runtime_checkable
 
@@ -345,17 +346,58 @@ class NekoPluginBase:
     def _components_changed(self) -> None:
         self.__dict__["_components_generation_value"] = self._components_generation + 1
 
+    def _is_router_mounted(self, router: RouterProtocol) -> bool:
+        return any(item is router for item in self._routers)
+
     def include_router(self, router: RouterProtocol, *, prefix: str = "") -> None:
         # Bind first: binding can fail, and a failed include must not leave
         # the router with a changed prefix.
+        previous_prefix = getattr(router, "prefix", None)
+        prefix_changed = False
+        appended = False
         binder = getattr(router, "_bind", None)
         if callable(binder):
             binder(self)
-        if prefix != "":
-            router.set_prefix(prefix)
-        self._routers.append(router)
+        try:
+            if prefix != "":
+                router.set_prefix(prefix)
+                prefix_changed = True
+            self._routers.append(router)
+            appended = True
+            self._check_router_narrowing(router)
+            on_mount = getattr(router, "on_mount", None)
+            if callable(on_mount):
+                mount_result = on_mount()
+                if inspect.isawaitable(mount_result):
+                    if inspect.iscoroutine(mount_result):
+                        mount_result.close()
+                    name_fn = getattr(router, "name", None)
+                    router_name = name_fn() if callable(name_fn) else type(router).__name__
+                    warnings.warn(
+                        f"PluginRouter.on_mount() on {router_name!r} is synchronous and returned an awaitable; "
+                        "async on_mount() is not awaited by include_router().",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+        except BaseException:
+            if appended:
+                for idx in range(len(self._routers) - 1, -1, -1):
+                    if self._routers[idx] is router:
+                        del self._routers[idx]
+                        break
+            try:
+                if prefix_changed and isinstance(previous_prefix, str):
+                    set_prefix = getattr(router, "set_prefix", None)
+                    if callable(set_prefix):
+                        set_prefix(previous_prefix)
+            finally:
+                if not self._is_router_mounted(router) and getattr(router, "_main_plugin", self) is self:
+                    unbind = getattr(router, "_unbind", None)
+                    if callable(unbind):
+                        unbind()
+                self._components_changed()
+            raise
         self._components_changed()
-        self._check_router_narrowing(router)
 
     def _check_router_narrowing(self, router: RouterProtocol) -> None:
         """Run the narrowing check on the router's entries now, when it is included.
@@ -377,23 +419,44 @@ class NekoPluginBase:
             {key: item for key, item in collected.items() if isinstance(item, EventHandler)}
         )
 
+    def _detach_router(self, router: RouterProtocol) -> None:
+        for idx, item in enumerate(self._routers):
+            if item is router:
+                del self._routers[idx]
+                break
+        else:
+            return
+        self._components_changed()
+        try:
+            on_unmount = getattr(router, "on_unmount", None)
+            if callable(on_unmount):
+                unmount_result = on_unmount()
+                if inspect.isawaitable(unmount_result):
+                    if inspect.iscoroutine(unmount_result):
+                        unmount_result.close()
+                    name_fn = getattr(router, "name", None)
+                    router_name = name_fn() if callable(name_fn) else type(router).__name__
+                    warnings.warn(
+                        f"PluginRouter.on_unmount() on {router_name!r} is synchronous and returned an awaitable; "
+                        "async on_unmount() is not awaited by exclude_router().",
+                        UserWarning,
+                        stacklevel=3,
+                    )
+        finally:
+            if not self._is_router_mounted(router) and getattr(router, "_main_plugin", self) is self:
+                unbind = getattr(router, "_unbind", None)
+                if callable(unbind):
+                    unbind()
+
     def exclude_router(self, router: RouterProtocol | str) -> bool:
         if isinstance(router, str):
             for item in self._routers:
                 if item.name() == router:
-                    self._routers.remove(item)
-                    unbind = getattr(item, "_unbind", None)
-                    if callable(unbind):
-                        unbind()
-                    self._components_changed()
+                    self._detach_router(item)
                     return True
             return False
-        if router in self._routers:
-            self._routers.remove(router)
-            unbind = getattr(router, "_unbind", None)
-            if callable(unbind):
-                unbind()
-            self._components_changed()
+        if self._is_router_mounted(router):
+            self._detach_router(router)
             return True
         return False
 

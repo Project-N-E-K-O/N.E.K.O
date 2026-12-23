@@ -460,7 +460,7 @@ def _keyed_staging_matches(
 
 
 async def _generate_keyed_facts(
-    lanlan_name: str,
+    character_name: str,
     shape: str,
     contexts: list[dict],
     prompt_segments: list[dict] | None,
@@ -487,7 +487,7 @@ async def _generate_keyed_facts(
     if shape == "single":
         context = contexts[0]
         extracted = await fact_store._allm_extract_facts(
-            lanlan_name,
+            character_name,
             context["messages"],
             treat_malformed_as_failure=True,
             speaker_label=context.get("speaker_label"),
@@ -509,7 +509,7 @@ async def _generate_keyed_facts(
     # Send only uncleared segments; map results positionally to original indices, with empty outputs for cleared segments.
     live = [index for index in range(len(contexts)) if index not in skip]
     extracted = await fact_store._allm_extract_facts_batch(
-        lanlan_name, [prompt_segments[index] for index in live],
+        character_name, [prompt_segments[index] for index in live],
     )
     if extracted is None:
         raise failure
@@ -539,7 +539,7 @@ async def _generate_keyed_facts(
 
 
 async def _reserve_keyed_locale_orders(
-    lanlan_name: str, language: str | None, contexts: list[dict], key: str | None = None,
+    character_name: str, language: str | None, contexts: list[dict], key: str | None = None,
 ) -> list[int | None]:
     """Reserve one causal locale order per subject BEFORE the LLM call.
 
@@ -562,7 +562,7 @@ async def _reserve_keyed_locale_orders(
     forgotten: set[str] = set()
     if key is not None:
         try:
-            record = await idempotency.read_key(lanlan_name, key)
+            record = await idempotency.read_key(character_name, key)
             forgotten = _routes._forgotten_keys_of(record)
         except (idempotency.IdempotencyStateError, OSError) as exc:
             raise HTTPException(status_code=503, detail="idempotency state unreadable; retry later") from exc
@@ -589,7 +589,7 @@ async def _reserve_keyed_locale_orders(
     ]
     if stored is None:
         allocated = _routes.locale_state.allocate_subject_prompt_locale_orders(
-            lanlan_name, [contexts[index]["subject"] for index in live],
+            character_name, [contexts[index]["subject"] for index in live],
         )
         admission: list[int | None] = [None] * len(contexts)
         for index, order in zip(live, allocated):
@@ -605,13 +605,13 @@ async def _reserve_keyed_locale_orders(
             return {**old, "locale_orders": orders}
 
         try:
-            await idempotency.update_key(lanlan_name, key, _remember)
+            await idempotency.update_key(character_name, key, _remember)
         except (idempotency.IdempotencyStateError, OSError) as exc:
             raise HTTPException(status_code=503, detail="idempotency state unreadable; retry later") from exc
     if key is not None:
         # A clear may have added a segment to forgotten_keys during writes above; recheck before persisting reservations.
         try:
-            forgotten |= _routes._forgotten_keys_of(await idempotency.read_key(lanlan_name, key))
+            forgotten |= _routes._forgotten_keys_of(await idempotency.read_key(character_name, key))
         except (idempotency.IdempotencyStateError, OSError) as exc:
             raise HTTPException(status_code=503, detail="idempotency state unreadable; retry later") from exc
         live = [
@@ -622,7 +622,7 @@ async def _reserve_keyed_locale_orders(
     if reserve:
         await _routes.asyncio.to_thread(
             _routes.locale_state.reserve_subject_prompt_locale_orders,
-            lanlan_name,
+            character_name,
             [contexts[index]["subject"] for index in reserve],
             orders=[admission[index] for index in reserve],
         )
@@ -630,7 +630,7 @@ async def _reserve_keyed_locale_orders(
 
 
 async def _build_keyed_staging(
-    lanlan_name: str,
+    character_name: str,
     req: ScopedHistoryRequest,
     *,
     shape: str,
@@ -640,16 +640,16 @@ async def _build_keyed_staging(
     from . import idempotency
 
     key = req.idempotency_key
-    orders = await _reserve_keyed_locale_orders(lanlan_name, req.language, contexts, key)
+    orders = await _reserve_keyed_locale_orders(character_name, req.language, contexts, key)
     # Do not extract segments cleared during earlier attempts (forgotten_keys): output will be discarded,
     # and sending their retained original text to extraction models would disclose it again.
-    forgotten = _routes._forgotten_keys_of(await idempotency.read_key(lanlan_name, key))
+    forgotten = _routes._forgotten_keys_of(await idempotency.read_key(character_name, key))
     skip = {
         index for index, context in enumerate(contexts)
         if {context["wire_subject"].key, context["subject"].key} & forgotten
     }
     facts_per_context, dropped = await _generate_keyed_facts(
-        lanlan_name, shape, contexts, prompt_segments, skip=skip,
+        character_name, shape, contexts, prompt_segments, skip=skip,
     )
     segments = []
     items: list[dict] = []
@@ -727,7 +727,7 @@ async def _build_keyed_staging(
     }
 
 
-async def _apply_keyed_item(lanlan_name: str, item: dict, segment: dict, generation) -> dict:
+async def _apply_keyed_item(character_name: str, item: dict, segment: dict, generation) -> dict:
     from memory.scopes import coerce_subject
 
     subject = coerce_subject(segment["subject"])
@@ -736,7 +736,7 @@ async def _apply_keyed_item(lanlan_name: str, item: dict, segment: dict, generat
     if kind == _KEYED_ITEM_FACTS:
         reconciled: list[dict] = []
         created = await _routes.runtime.fact_store._apersist_new_facts(
-            lanlan_name,
+            character_name,
             list(item.get("facts") or []),
             subject=subject,
             speaker_provenance=item.get("speaker_provenance"),
@@ -768,7 +768,7 @@ async def _apply_keyed_item(lanlan_name: str, item: dict, segment: dict, generat
     elif kind == _KEYED_ITEM_LOCALE:
         await _routes.asyncio.to_thread(
             _routes.locale_state.record_subject_prompt_locale,
-            lanlan_name,
+            character_name,
             subject,
             item.get("language"),
             order=item.get("order"),
@@ -777,7 +777,7 @@ async def _apply_keyed_item(lanlan_name: str, item: dict, segment: dict, generat
     elif kind == _KEYED_ITEM_DISPLAY_NAME:
         # Setting a value is inherently idempotent; set names on existing sections only.
         await _stamp_subject_display_name(
-            lanlan_name, subject, item.get("display_name"), strict=True,
+            character_name, subject, item.get("display_name"), strict=True,
         )
         entry["display_name_stamped"] = True
     else:  # pragma: no cover - staging written by this module only
@@ -814,15 +814,15 @@ def _restore_missing_display_items(staging: dict, display_names: dict[int, str |
             })
 
 
-def _capture_forget_generations(lanlan_name: str, subjects: list) -> dict[int, int]:
+def _capture_forget_generations(character_name: str, subjects: list) -> dict[int, int]:
     """Segment index -> current forget generation of that segment's (routed) subject."""
     return {
-        index: _routes.runtime.fact_store._subject_forget_generation(lanlan_name, subject)
+        index: _routes.runtime.fact_store._subject_forget_generation(character_name, subject)
         for index, subject in enumerate(subjects)
     }
 
 
-async def _persist_fence_marks(lanlan_name: str, key: str, staging: dict, fenced: set[str]) -> None:
+async def _persist_fence_marks(character_name: str, key: str, staging: dict, fenced: set[str]) -> None:
     """Persist the segment drop marks a recheck just added, or answer 503 with a durable fallback.
 
     ``fenced`` are the journal subjects of the segments this recheck fenced
@@ -839,30 +839,30 @@ async def _persist_fence_marks(lanlan_name: str, key: str, staging: dict, fenced
     from . import idempotency
 
     try:
-        await idempotency.write_staging(lanlan_name, key, staging)
+        await idempotency.write_staging(character_name, key, staging)
         return
     except MaintenanceModeError:
         raise
     except _routes.asyncio.CancelledError:
         # Threaded write finished but success is unknown here: still record fallback, then re-raise cancellation.
-        fallback = await _record_fence_fallback(lanlan_name, key, fenced)
+        fallback = await _record_fence_fallback(character_name, key, fenced)
         _routes.logger.warning(
-            f"[scoped_history] {lanlan_name}: 清除丢弃标记的暂存写入时请求被取消（键记录兜底：{fallback}）"
+            f"[scoped_history] {character_name}: 清除丢弃标记的暂存写入时请求被取消（键记录兜底：{fallback}）"
         )
         raise
     except Exception as exc:
         journal_error = exc
     # Log original persistence error first: cancellation during fallback could make the later log unreachable.
-    _routes.logger.error(f"[scoped_history] {lanlan_name}: 清除丢弃标记的暂存落盘失败，改记键记录兜底: {journal_error}")
-    fallback = await _record_fence_fallback(lanlan_name, key, fenced)
-    _routes.logger.error(f"[scoped_history] {lanlan_name}: 清除丢弃标记的键记录兜底：{fallback}")
+    _routes.logger.error(f"[scoped_history] {character_name}: 清除丢弃标记的暂存落盘失败，改记键记录兜底: {journal_error}")
+    fallback = await _record_fence_fallback(character_name, key, fenced)
+    _routes.logger.error(f"[scoped_history] {character_name}: 清除丢弃标记的键记录兜底：{fallback}")
     raise HTTPException(
         status_code=503,
         detail="scoped history staging failed; retry with the same key",
     ) from journal_error
 
 
-async def _record_fence_fallback(lanlan_name: str, key: str, fenced: set[str]) -> str:
+async def _record_fence_fallback(character_name: str, key: str, fenced: set[str]) -> str:
     """Merge ``fenced`` into the pending key record's ``forgotten_keys``; return what happened.
 
     Runs to completion even when the calling task is cancelled meanwhile
@@ -882,7 +882,7 @@ async def _record_fence_fallback(lanlan_name: str, key: str, fenced: set[str]) -
             return None
         return {**old, "forgotten_keys": sorted(prior | fenced)}
 
-    task = _routes.asyncio.ensure_future(idempotency.update_key(lanlan_name, key, _remember))
+    task = _routes.asyncio.ensure_future(idempotency.update_key(character_name, key, _remember))
     cancellation = None
     while True:
         try:
@@ -912,7 +912,7 @@ async def _record_fence_fallback(lanlan_name: str, key: str, fenced: set[str]) -
         )
         break
     if cancellation is not None:
-        _routes.logger.warning(f"[scoped_history] {lanlan_name}: 请求被取消，清除丢弃标记的键记录兜底：{outcome}")
+        _routes.logger.warning(f"[scoped_history] {character_name}: 请求被取消，清除丢弃标记的键记录兜底：{outcome}")
         raise cancellation
     return outcome
 
@@ -957,7 +957,7 @@ def _staged_segment_subjects(staging: dict, contexts: list[dict]) -> list:
 
 
 async def _apply_keyed_staging(
-    lanlan_name: str,
+    character_name: str,
     key: str,
     staging: dict,
     generations: dict[int, int] | None = None,
@@ -1018,9 +1018,9 @@ async def _apply_keyed_staging(
                 generation = baseline[item["segment"]]
             else:
                 generation = _routes.runtime.fact_store._subject_forget_generation(
-                    lanlan_name, coerce_subject(segment["subject"]),
+                    character_name, coerce_subject(segment["subject"]),
                 )
-        tombstones = await idempotency.read_tombstones(lanlan_name)
+        tombstones = await idempotency.read_tombstones(character_name)
         tombstone_epoch = idempotency.tombstone_epoch(
             tombstones, segment.get("tombstone_keys") or [],
         )
@@ -1042,7 +1042,7 @@ async def _apply_keyed_staging(
                 to_apply, done_entry = item, None
             try:
                 applied_entry = (
-                    await _routes._apply_keyed_item(lanlan_name, to_apply, segment, None)
+                    await _routes._apply_keyed_item(character_name, to_apply, segment, None)
                     if to_apply is not None else None
                 )
                 entry = done_entry or applied_entry
@@ -1052,14 +1052,14 @@ async def _apply_keyed_staging(
                 attempts = int(item.get("display_attempts") or 0) + 1
                 if attempts < _DISPLAY_NAME_MAX_ATTEMPTS:
                     item["display_attempts"] = attempts
-                    await idempotency.write_staging(lanlan_name, key, staging)
+                    await idempotency.write_staging(character_name, key, staging)
                     raise
-                _routes.logger.warning(f"[scoped_history] {lanlan_name}: 显示名写入连续失败，放弃这一项")
+                _routes.logger.warning(f"[scoped_history] {character_name}: 显示名写入连续失败，放弃这一项")
                 entry = {"seq": seq, "display_name_gave_up": True}
         else:
-            entry = await _routes._apply_keyed_item(lanlan_name, item, segment, generation)
+            entry = await _routes._apply_keyed_item(character_name, item, segment, generation)
             if item.get("kind") == _KEYED_ITEM_FACTS and generation is not None and (
-                _routes.runtime.fact_store._subject_forget_generation(lanlan_name, coerce_subject(segment["subject"]))
+                _routes.runtime.fact_store._subject_forget_generation(character_name, coerce_subject(segment["subject"]))
                 != generation
             ):
                 # Generation-free clear advanced generation around application: fact layer silently discarded these writes. Mark this
@@ -1072,13 +1072,13 @@ async def _apply_keyed_staging(
         if fenced_now:
             # Persist new segment marks through _persist_fence_marks like the rechecks, falling back to key records on failure;
             # otherwise same-key retries baselined after clear could restore this segment's pre-clear facts.
-            await _persist_fence_marks(lanlan_name, key, staging, fenced_now)
+            await _persist_fence_marks(character_name, key, staging, fenced_now)
         else:
-            await idempotency.write_staging(lanlan_name, key, staging)
+            await idempotency.write_staging(character_name, key, staging)
     if generations is None and display_names:
         # Recovery retries reapply even previously written display-name items with current request values (idempotent set):
         # names are outside request identity; changes while pending must not finalize stale names. Do not rename cleared segments.
-        fenced = await _routes._fenced_segments(lanlan_name, staging)
+        fenced = await _routes._fenced_segments(character_name, staging)
         for item in staging.get("items") or []:
             if (
                 item.get("kind") == _KEYED_ITEM_DISPLAY_NAME and item.get("seq") in journaled_before
@@ -1089,14 +1089,14 @@ async def _apply_keyed_staging(
                     continue
                 try:
                     await _routes._apply_keyed_item(
-                        lanlan_name, {**item, "display_name": current}, segments[item["segment"]], None,
+                        character_name, {**item, "display_name": current}, segments[item["segment"]], None,
                     )
                 except MaintenanceModeError:
                     raise
                 except Exception as exc:
                     # Best-effort refresh only: persistently unwritable persona must not prevent done forever.
                     # Retry even previously abandoned display-name items: once writable, finalization retries can restore names.
-                    _routes.logger.warning(f"[scoped_history] {lanlan_name}: 恢复重试刷新显示名失败，跳过: {exc}")
+                    _routes.logger.warning(f"[scoped_history] {character_name}: 恢复重试刷新显示名失败，跳过: {exc}")
 
 
 def _keyed_response(
@@ -1171,7 +1171,7 @@ def _keyed_response(
 
 
 async def _process_scoped_history_keyed(
-    lanlan_name: str,
+    character_name: str,
     req: ScopedHistoryRequest,
     *,
     shape: str,
@@ -1219,9 +1219,9 @@ async def _process_scoped_history_keyed(
         for wire_key in sorted({context["wire_subject"].key for context in contexts})
         if req.subject_epochs and wire_key in req.subject_epochs
     }
-    async with idempotency.key_lock(lanlan_name, key):
+    async with idempotency.key_lock(character_name, key):
         try:
-            record = await idempotency.read_key(lanlan_name, key)
+            record = await idempotency.read_key(character_name, key)
             # In every state, validate recorded request identity first: pending keys with lost staging cannot let
             # another request regenerate under this key and overwrite its original identity.
             stored = record.get("request") if record is not None else None
@@ -1240,11 +1240,11 @@ async def _process_scoped_history_keyed(
                     raise idempotency.IdempotencyStateError("terminal key record has no request identity")
                 # Useless staging left after terminal finalization: delete now under key lock, without waiting for next startup cleanup
                 # (startup skips busy key locks).
-                await _routes._drop_leftover_staging(lanlan_name, key)
+                await _routes._drop_leftover_staging(character_name, key)
                 return _keyed_duplicate_response(shape, contexts)
-            staging = await idempotency.read_staging(lanlan_name, key)
+            staging = await idempotency.read_staging(character_name, key)
         except idempotency.IdempotencyStateError as exc:
-            _routes.logger.error(f"[scoped_history] {lanlan_name}: 幂等记录不可读: {exc}")
+            _routes.logger.error(f"[scoped_history] {character_name}: 幂等记录不可读: {exc}")
             raise HTTPException(
                 status_code=503,
                 detail="idempotency state unreadable; retry later",
@@ -1254,14 +1254,14 @@ async def _process_scoped_history_keyed(
             # treat as absent staging and regenerate, which would restore the cleared subject.
             try:
                 await idempotency.update_key(
-                    lanlan_name, key,
+                    character_name, key,
                     idempotency.transition(idempotency.KEY_STATE_CANCELLED, request=fingerprint),
                 )
-                await idempotency.delete_staging(lanlan_name, key)
+                await idempotency.delete_staging(character_name, key)
             except MaintenanceModeError:
                 raise
             except Exception as exc:
-                _routes.logger.error(f"[scoped_history] {lanlan_name}: 补记 cancelled 失败: {exc}")
+                _routes.logger.error(f"[scoped_history] {character_name}: 补记 cancelled 失败: {exc}")
                 raise HTTPException(
                     status_code=503,
                     detail="idempotency state unreadable; retry later",
@@ -1281,7 +1281,7 @@ async def _process_scoped_history_keyed(
         ):
             # Cancellation flag without clear's fully erased shape: one boolean cannot cancel the whole request
             # and delete output; treat as corrupt staging.
-            _routes.logger.error(f"[scoped_history] {lanlan_name}: 暂存取消标记形状不符，拒绝处理")
+            _routes.logger.error(f"[scoped_history] {character_name}: 暂存取消标记形状不符，拒绝处理")
             raise HTTPException(
                 status_code=503,
                 detail="idempotency state unreadable; retry later",
@@ -1310,7 +1310,7 @@ async def _process_scoped_history_keyed(
         ):
             # Corrupt staged items (out-of-range/negative segment indices, bad sequences, mismatched effect keys) must never apply;
             # negative indices would write facts to another subject.
-            _routes.logger.error(f"[scoped_history] {lanlan_name}: 暂存条目结构损坏，拒绝应用")
+            _routes.logger.error(f"[scoped_history] {character_name}: 暂存条目结构损坏，拒绝应用")
             raise HTTPException(
                 status_code=503,
                 detail="idempotency state unreadable; retry later",
@@ -1319,17 +1319,17 @@ async def _process_scoped_history_keyed(
             # Clear could not read key file and recorded cancellation in staging only: repair cancelled, delete staging, never apply.
             try:
                 await idempotency.update_key(
-                    lanlan_name,
+                    character_name,
                     key,
                     idempotency.transition(
                         idempotency.KEY_STATE_CANCELLED, request=fingerprint,
                     ),
                 )
-                await idempotency.delete_staging(lanlan_name, key)
+                await idempotency.delete_staging(character_name, key)
             except MaintenanceModeError:
                 raise
             except Exception as exc:
-                _routes.logger.error(f"[scoped_history] {lanlan_name}: 补记 cancelled 失败: {exc}")
+                _routes.logger.error(f"[scoped_history] {character_name}: 补记 cancelled 失败: {exc}")
                 raise HTTPException(
                     status_code=503,
                     detail="idempotency state unreadable; retry later",
@@ -1339,7 +1339,7 @@ async def _process_scoped_history_keyed(
             # Pending record without request identity or staging offers no proof this retry matches the original
             # (some effects may have applied before staging loss, causing sequence-derived effect-key collisions).
             # Cannot adopt it as a new request.
-            _routes.logger.error(f"[scoped_history] {lanlan_name}: pending 记录缺请求身份且无暂存，拒绝接手")
+            _routes.logger.error(f"[scoped_history] {character_name}: pending 记录缺请求身份且无暂存，拒绝接手")
             raise HTTPException(
                 status_code=503,
                 detail="idempotency state unreadable; retry later",
@@ -1349,7 +1349,7 @@ async def _process_scoped_history_keyed(
             # request identity, then apply; otherwise eventual done lacks identity to validate.
             try:
                 await idempotency.update_key(
-                    lanlan_name,
+                    character_name,
                     key,
                     idempotency.transition(
                         idempotency.KEY_STATE_PENDING,
@@ -1363,7 +1363,7 @@ async def _process_scoped_history_keyed(
             except MaintenanceModeError:
                 raise
             except Exception as exc:
-                _routes.logger.error(f"[scoped_history] {lanlan_name}: 补记 pending 失败: {exc}")
+                _routes.logger.error(f"[scoped_history] {character_name}: 补记 pending 失败: {exc}")
                 raise HTTPException(
                     status_code=503,
                     detail="scoped history staging failed; retry with the same key",
@@ -1375,7 +1375,7 @@ async def _process_scoped_history_keyed(
             # generation and restores old content.
             try:
                 await idempotency.update_key(
-                    lanlan_name,
+                    character_name,
                     key,
                     idempotency.transition(
                         idempotency.KEY_STATE_PENDING,
@@ -1389,7 +1389,7 @@ async def _process_scoped_history_keyed(
             except MaintenanceModeError:
                 raise
             except Exception as exc:
-                _routes.logger.error(f"[scoped_history] {lanlan_name}: 预记 pending 失败: {exc}")
+                _routes.logger.error(f"[scoped_history] {character_name}: 预记 pending 失败: {exc}")
                 raise HTTPException(
                     status_code=503,
                     detail="scoped history staging failed; retry with the same key",
@@ -1397,7 +1397,7 @@ async def _process_scoped_history_keyed(
             # Clear during an earlier attempt already put all segment subjects in forgotten_keys: all outputs will be
             # discarded; skip full extraction under key lock and finalize cancellation directly.
             try:
-                prior = await idempotency.read_key(lanlan_name, key)
+                prior = await idempotency.read_key(character_name, key)
             except idempotency.IdempotencyStateError as exc:
                 raise HTTPException(
                     status_code=503, detail="idempotency state unreadable; retry later",
@@ -1414,7 +1414,7 @@ async def _process_scoped_history_keyed(
             ):
                 try:
                     await idempotency.update_key(
-                        lanlan_name, key, idempotency.transition(idempotency.KEY_STATE_CANCELLED),
+                        character_name, key, idempotency.transition(idempotency.KEY_STATE_CANCELLED),
                     )
                 except MaintenanceModeError:
                     raise
@@ -1427,10 +1427,10 @@ async def _process_scoped_history_keyed(
             # retaining in memory only. Clear during generation (no staging to cancel yet,
             # and no tombstone without forget_epoch) advances generation, allowing fact storage
             # to discard this write during first application.
-            generations = _capture_forget_generations(lanlan_name, [context["subject"] for context in contexts])
+            generations = _capture_forget_generations(character_name, [context["subject"] for context in contexts])
             try:
                 staging = await _build_keyed_staging(
-                    lanlan_name,
+                    character_name,
                     req,
                     shape=shape,
                     contexts=contexts,
@@ -1448,12 +1448,12 @@ async def _process_scoped_history_keyed(
             # If clear advanced a subject's forget generation during generation, mark its output discarded
             # before persistence. Otherwise a crash after staging but before application leaves retries only the post-clear
             # generation, wrongly treating pre-clear facts as new and restoring them.
-            _routes._mark_items_forgotten_during_generation(lanlan_name, staging, contexts, generations)
+            _routes._mark_items_forgotten_during_generation(character_name, staging, contexts, generations)
             # Clear during this or earlier generation (key lock busy, so only records cleared subjects):
             # mark those segment outputs discarded too. After earlier generation failure/process kill, this retry arrives here
             # with post-clear generation; only the durable record identifies them.
             try:
-                forgotten_during = _routes._forgotten_keys_of(await idempotency.read_key(lanlan_name, key))
+                forgotten_during = _routes._forgotten_keys_of(await idempotency.read_key(character_name, key))
             except idempotency.IdempotencyStateError as exc:
                 raise HTTPException(
                     status_code=503, detail="idempotency state unreadable; retry later",
@@ -1461,11 +1461,11 @@ async def _process_scoped_history_keyed(
             if forgotten_during:
                 _routes._drop_segments_for_keys(staging, forgotten_during)
             try:
-                await idempotency.write_staging(lanlan_name, key, staging)
+                await idempotency.write_staging(character_name, key, staging)
             except MaintenanceModeError:
                 raise
             except Exception as exc:
-                _routes.logger.error(f"[scoped_history] {lanlan_name}: 暂存落盘失败: {exc}")
+                _routes.logger.error(f"[scoped_history] {character_name}: 暂存落盘失败: {exc}")
                 raise HTTPException(
                     status_code=503,
                     detail="scoped history staging failed; retry with the same key",
@@ -1474,16 +1474,16 @@ async def _process_scoped_history_keyed(
             # cancellation scan. It necessarily advanced generation before scanning, so this check sees it.
             # Later clears find/cancel staging under key lock. Persist newly marked segments like the other two rechecks via
             # _persist_fence_marks (fall back to key records on write failure).
-            newly = _routes._mark_items_forgotten_during_generation(lanlan_name, staging, contexts, generations)
+            newly = _routes._mark_items_forgotten_during_generation(character_name, staging, contexts, generations)
             if newly:
                 await _persist_fence_marks(
-                    lanlan_name, key, staging, _fenced_journal_keys(staging, newly),
+                    character_name, key, staging, _fenced_journal_keys(staging, newly),
                 )
         if generations is None:
             # Recovery retries likewise discard segments in recorded forgotten_keys: clear during generation marked only records,
             # then staging persisted but application failed; this recovery path must not restore cleared segments.
             try:
-                forgotten_now = _routes._forgotten_keys_of(await idempotency.read_key(lanlan_name, key))
+                forgotten_now = _routes._forgotten_keys_of(await idempotency.read_key(character_name, key))
             except idempotency.IdempotencyStateError as exc:
                 raise HTTPException(
                     status_code=503, detail="idempotency state unreadable; retry later",
@@ -1491,7 +1491,7 @@ async def _process_scoped_history_keyed(
             if forgotten_now & _routes._staged_subject_keys(staging):
                 _routes._drop_segments_for_keys(staging, forgotten_now)
                 try:
-                    await idempotency.write_staging(lanlan_name, key, staging)
+                    await idempotency.write_staging(character_name, key, staging)
                 except MaintenanceModeError:
                     raise
                 except Exception as exc:
@@ -1504,21 +1504,21 @@ async def _process_scoped_history_keyed(
         # facts and trust step isolates based on that same evidence.
         trust_generations = (
             generations if generations is not None
-            else _capture_forget_generations(lanlan_name, _staged_segment_subjects(staging, contexts))
+            else _capture_forget_generations(character_name, _staged_segment_subjects(staging, contexts))
         )
         newly = (
-            _routes._mark_items_forgotten_during_generation(lanlan_name, staging, contexts, trust_generations)
+            _routes._mark_items_forgotten_during_generation(character_name, staging, contexts, trust_generations)
             if generations is None else set()
         )
         if newly:
             # Symmetric with generation-path post-staging recheck: freshly taken baseline equals current generation, so only an active clear
             # triggers here. Fact layer rejects this segment without markers; mark first or later display names would recreate cleared subjects.
             await _persist_fence_marks(
-                lanlan_name, key, staging, _fenced_journal_keys(staging, newly),
+                character_name, key, staging, _fenced_journal_keys(staging, newly),
             )
         try:
             await _routes._apply_keyed_staging(
-                lanlan_name, key, staging, generations,
+                character_name, key, staging, generations,
                 {index: context.get("display_name") for index, context in enumerate(contexts)},
                 fact_generations=trust_generations,
             )
@@ -1526,7 +1526,7 @@ async def _process_scoped_history_keyed(
             raise
         except Exception as exc:
             _routes.logger.error(
-                f"[scoped_history] {lanlan_name}: 暂存应用中断（保留暂存，"
+                f"[scoped_history] {character_name}: 暂存应用中断（保留暂存，"
                 f"同键重试只补剩余项）: {exc}"
             )
             raise HTTPException(
@@ -1542,16 +1542,16 @@ async def _process_scoped_history_keyed(
         # activity/language items alone. Recheck against baseline under the fact-store persistence lock, together with trust writes:
         # clear advances generation under this same lock (abegin_subject_forget), matching compare-then-persist facts semantics;
         # no clear can intervene between recheck and trust persistence. Pool lock is a leaf, and no FactStore calls occur while held, avoiding cycles.
-        async with _routes.runtime.fact_store._get_persist_alock(lanlan_name):
-            newly = _routes._mark_items_forgotten_during_generation(lanlan_name, staging, contexts, trust_generations)
+        async with _routes.runtime.fact_store._get_persist_alock(character_name):
+            newly = _routes._mark_items_forgotten_during_generation(character_name, staging, contexts, trust_generations)
             if newly:
                 # Persist segment marks so same-key recovery retries are blocked even if pool persistence failed.
                 await _persist_fence_marks(
-                    lanlan_name, key, staging, _fenced_journal_keys(staging, newly),
+                    character_name, key, staging, _fenced_journal_keys(staging, newly),
                 )
             # Segments blocked by clear (tombstone/discard) lost their memory; their activity/channel must not reenter trust pools.
             try:
-                fenced = await _routes._fenced_segments(lanlan_name, staging)
+                fenced = await _routes._fenced_segments(character_name, staging)
             except idempotency.IdempotencyStateError as exc:
                 raise HTTPException(
                     status_code=503, detail="idempotency state unreadable; retry later",
@@ -1570,23 +1570,23 @@ async def _process_scoped_history_keyed(
             return response
         try:
             await idempotency.update_key(
-                lanlan_name,
+                character_name,
                 key,
                 idempotency.transition(idempotency.KEY_STATE_DONE),
             )
         except MaintenanceModeError:
             raise
         except Exception as exc:
-            _routes.logger.error(f"[scoped_history] {lanlan_name}: 键标 done 失败: {exc}")
+            _routes.logger.error(f"[scoped_history] {character_name}: 键标 done 失败: {exc}")
             raise HTTPException(
                 status_code=503,
                 detail="scoped history finalize failed; retry with the same key",
             ) from exc
         try:
-            await idempotency.delete_staging(lanlan_name, key)
+            await idempotency.delete_staging(character_name, key)
         except Exception as exc:  # noqa: BLE001 - key is done; leftover is swept by TTL
             _routes.logger.warning(
-                f"[scoped_history] {lanlan_name}: 删除暂存失败（键已 done，"
+                f"[scoped_history] {character_name}: 删除暂存失败（键已 done，"
                 f"残留由启动清理回收）: {exc}"
             )
         return response

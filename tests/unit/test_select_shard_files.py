@@ -21,6 +21,7 @@ main catches that after merge; these tests pin the forms used today before it.
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import subprocess
 import sys
@@ -318,15 +319,155 @@ def test_node_regressions_moved_from_the_react_job_still_run_on_pull_requests():
 def test_frontend_node_job_installs_the_jsdom_the_moved_suites_load():
     # click-guide / VRM / Live2D emotion suites resolve jsdom from
     # frontend/react-neko-chat/package.json, so the job that runs them on PRs
-    # must install that package before the first one.
+    # must install the workspace containing that package before the first one.
     steps = yaml.safe_load(SHARDS_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["frontend-node"]["steps"]
     install = [
         i for i, s in enumerate(steps)
-        if s.get("run", "").strip() == "npm ci" and s.get("working-directory") == "frontend/react-neko-chat"
+        if s.get("run", "").strip() == "npm ci" and not s.get("working-directory")
     ]
     assert len(install) == 1
     first_moved = next(i for i, s in enumerate(steps) if "click-guide.test.cjs" in s.get("run", ""))
     assert install[0] < first_moved
+
+
+def test_frontend_jobs_install_once_at_the_root_and_cache_the_workspace_lock():
+    app_shell_page_jobs = (
+        "cat-basic-interactions-browser",
+        "agent-task-hud-motion-browser",
+        "minimized-message-bubble-browser",
+        "remote-voice-chromium",
+        "voice-readiness-electron",
+    )
+    jobs_by_file = {
+        "frontend-app-shell.yml": ("app-shell-checks",),
+        "unit-tests.yml": ("plugin-manager-vitest", "plugin-manager-e2e", "react-neko-chat-checks"),
+        "unit-test-shards.yml": ("frontend-node", *app_shell_page_jobs),
+        "build-desktop.yml": ("build-python",),
+        "build-desktop-linux.yml": ("build-python",),
+    }
+    for file, names in jobs_by_file.items():
+        jobs = yaml.safe_load((SHARDS_WORKFLOW.parent / file).read_text(encoding="utf-8"))["jobs"]
+        for name in names:
+            steps = jobs[name]["steps"]
+            setup = [s["with"] for s in steps if s.get("uses", "").startswith("actions/setup-node@")]
+            assert len(setup) == 1, (file, name)
+            assert setup[0]["cache"] == "npm"
+            assert setup[0]["cache-dependency-path"] == "package-lock.json", (file, name)
+            if name == "build-python":
+                # Linux owns installation inside build_frontend.sh.
+                continue
+            installs = [
+                i for i, step in enumerate(steps)
+                for _ in re.finditer(r"(?m)^\s*npm ci\b", step.get("run", ""))
+            ]
+            assert len(installs) == 1, (file, name)
+            assert not steps[installs[0]].get("working-directory")
+            assert all(not step.get("working-directory") for step in steps if "npm " in step.get("run", ""))
+            if name in app_shell_page_jobs:
+                runs = [step.get("run", "") for step in steps]
+                build = next(
+                    i for i, run in enumerate(runs) if "npm run build --workspace=frontend/app-shell" in run.splitlines()
+                )
+                first_page = next(i for i, run in enumerate(runs) if "tests/frontend/" in run)
+                assert installs[0] < build < first_page, (file, name)
+
+
+def _parse_node_major(version: object) -> int:
+    """Return the integer major version from a setup-node ``node-version`` value."""
+    match = re.match(r"^(\d+)(?:\.|$)", str(version).strip())
+    assert match is not None, f"expected numeric Node major version, got {version!r}"
+    return int(match.group(1))
+
+
+def _command_runs_node_test(command: str, package_dir: Path, seen: set[tuple[Path, str]]) -> bool:
+    """Follow npm scripts across workspace boundaries, including a root aggregate."""
+    if re.search(r"\bnode\s+--test\b", command):
+        return True
+    for kind, args in re.findall(r"\bnpm\s+(run|test)\b([^;&|\n]*)", command):
+        # Docs jobs use working-directory. The app uses --workspace either
+        # before or after the script name. Ignore arguments sent to the script.
+        options = args.partition(" -- ")[0]
+        workspace = re.search(r"(?:^|\s)(?:--workspace|-w)(?:=|\s+)([\w./-]+)", options)
+        target = package_dir
+        if workspace:
+            target = REPO_ROOT / workspace[1]
+            options = options.replace(workspace[0], " ", 1)
+        name = "test" if kind == "test" else options.strip().partition(" ")[0]
+        key = (target, name)
+        manifest = target / "package.json"
+        if not name or key in seen or not manifest.is_file():
+            continue
+        seen.add(key)
+        scripts = json.loads(manifest.read_text(encoding="utf-8")).get("scripts") or {}
+        if _command_runs_node_test(scripts.get(name) or "", target, seen):
+            return True
+    return False
+
+
+def _step_runs_node_test(step: dict) -> bool:
+    directory = REPO_ROOT / (step.get("working-directory") or ".")
+    return _command_runs_node_test(step.get("run") or "", directory, set())
+
+
+@pytest.mark.parametrize(
+    ("command", "uses_runner"),
+    [
+        ("npm test", True),  # The root script delegates to the React workspace's test:music.
+        ("npm run test --workspace=frontend/react-neko-chat", True),
+        ("npm run --workspace=frontend/plugin-manager test:hosted-script", True),
+        ("npm run test --workspace=frontend/app-shell", False),
+        ("npm run test:boot:e2e --workspace=frontend/plugin-manager", False),
+    ],
+)
+def test_workflow_runner_guard_resolves_the_target_workspace(command, uses_runner):
+    assert _step_runs_node_test({"run": command}) is uses_runner
+
+
+def test_node_test_runner_ci_jobs_use_node_24_or_newer():
+    """Guard every CI job invoking ``node --test`` against the Node 22 framing crash.
+
+    Node 22's ``FileTest.#processRawBuffer`` does not re-check the V8 frame
+    header after consuming a message and reads the size with signed ``<< 24``.
+    Coalesced UTF-8 stdout bytes with bit 7 set at offset 2 (common in Chinese
+    logs) yield a negative length and crash ``deserializer.readHeader()`` with
+    ``ERR_TEST_FAILURE`` (fixed in Node 24 by nodejs/node#64706 and #66273;
+    unfixed in v22.x; issue #4865).
+    """
+    discovered: set[tuple[str, str]] = set()
+    workflow_dir = REPO_ROOT / ".github" / "workflows"
+    workflow_paths = sorted(p for p in workflow_dir.iterdir() if p.suffix in {".yml", ".yaml"})
+    assert len(workflow_paths) >= 5, "workflow discovery unexpectedly found too few workflows"
+    for workflow_path in workflow_paths:
+        jobs = (yaml.safe_load(workflow_path.read_text(encoding="utf-8")) or {}).get("jobs") or {}
+        for job_id, job in jobs.items():
+            steps = job.get("steps") or []
+            test_step_indices = [i for i, s in enumerate(steps) if _step_runs_node_test(s)]
+            if not test_step_indices:
+                continue
+            discovered.add((workflow_path.name, job_id))
+            setup_indices = [
+                i for i, s in enumerate(steps) if str(s.get("uses") or "").startswith("actions/setup-node@")
+            ]
+            assert len(setup_indices) == 1, f"{workflow_path.name}:{job_id} must configure setup-node exactly once"
+            assert setup_indices[0] < test_step_indices[0], (
+                f"{workflow_path.name}:{job_id} must set up Node before running node --test"
+            )
+            node_version = (steps[setup_indices[0]].get("with") or {}).get("node-version")
+            major = _parse_node_major(node_version)
+            assert major >= 24, (
+                f"{workflow_path.name}:{job_id} runs `node --test` on Node {node_version!r}; "
+                "require Node 24+ to avoid Node 22's #processRawBuffer framing crash (#4865)"
+            )
+
+    assert discovered >= {
+        ("frontend-app-shell.yml", "app-shell-checks"),
+        ("unit-test-shards.yml", "frontend-node"),
+        ("unit-tests.yml", "react-neko-chat-checks"),
+        ("unit-tests.yml", "plugin-manager-vitest"),
+        ("docs-check.yml", "build"),
+        ("docs.yml", "build"),
+        ("dataforseo.yml", "test"),
+    }, f"unexpected node --test job discovery set: {discovered!r}"
 
 
 def _unit_workflow_runs() -> str:

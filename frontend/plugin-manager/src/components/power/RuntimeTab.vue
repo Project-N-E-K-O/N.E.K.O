@@ -8,19 +8,17 @@
       <section class="panel">
         <h2>{{ t('power.runtime.choose.title') }}</h2>
         <el-radio-group
-          :model-value="view.dsh.preference"
+          :model-value="view.default"
           class="choices"
           :disabled="busy"
-          data-testid="runtime-preference"
+          data-testid="runtime-default"
           @change="choose"
         >
-          <el-radio value="auto">
-            <span class="choice">{{ t('power.runtime.choose.auto') }}<small>{{ t('power.runtime.choose.autoHint') }}</small></span>
-          </el-radio>
-          <el-radio value="builtin">
-            <span class="choice">{{ t('power.runtime.choose.builtin') }}<small>{{ t('power.runtime.choose.builtinHint') }}</small></span>
+          <el-radio v-for="item in view.runtimes" :key="item.name" :value="item.name">
+            <span class="choice">{{ item.name === 'builtin' ? t('power.runtime.choose.builtin') : item.name }}<small>{{ choiceHint(item) }}</small></span>
           </el-radio>
         </el-radio-group>
+        <p class="muted">{{ t('power.runtime.choose.note') }}</p>
       </section>
 
       <section class="panel">
@@ -98,8 +96,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { getRuntime, installDsh, setRuntimePreference, uninstallDsh } from '@/api/console'
-import type { RuntimeView } from '@/api/console'
+import { getRuntime, installDsh, setDefaultRuntime, uninstallDsh } from '@/api/console'
+import type { RuntimeListing, RuntimeView } from '@/api/console'
 import { describeConsoleError, formatBytes } from './powerFormat'
 
 const emit = defineEmits<{ loaded: [view: RuntimeView] }>()
@@ -203,7 +201,16 @@ async function act(work: () => Promise<RuntimeView>) {
   }
 }
 
-const choose = (value: unknown) => act(() => setRuntimePreference(value === 'builtin' ? 'builtin' : 'auto'))
+/** What choosing a runtime for new tasks comes to. One that is not installed may be chosen: it takes them once it is. */
+function choiceHint(item: RuntimeListing): string {
+  if (item.name === 'builtin') return t('power.runtime.choose.builtinHint')
+  return t(item.installed ? 'power.runtime.choose.optionalHint' : 'power.runtime.choose.missingHint')
+}
+// What the change answers is the choice alone; the rest of the page is as it was read last.
+const choose = (value: unknown) => act(async () => {
+  const chosen = await setDefaultRuntime(String(value))
+  return { ...view.value!, default: chosen.default, runtimes: chosen.runtimes }
+})
 const install = () => act(installDsh)
 function askUninstall() {
   purge.value = false
@@ -238,6 +245,6 @@ defineExpose({ load })
 .facts { margin: 12px 0; font-size: var(--nk-fs-sm); }
 .facts > div { display: flex; gap: 16px; margin: 6px 0; }
 .facts dt { color: var(--nk-ink-2); min-width: 140px; }
-.facts dd { margin: 0; overflow-wrap: anywhere; }
+.facts dd { margin: 0; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
 .actions { margin-top: 14px; }
 </style>

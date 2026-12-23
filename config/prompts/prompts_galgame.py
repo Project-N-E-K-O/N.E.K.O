@@ -15,14 +15,16 @@
 """GalGame-mode prompt templates.
 
 Used by /api/galgame/options to generate three reply options (A/B/C) for the
-user, given the recent dialogue turn. The summary-tier model produces a JSON
-payload of style-typed candidates the user can click to send.
+user, given the recent dialogue turn. The recognition model returns a JSON
+object keyed by the three reply styles.
 
 GalGame is a dialogue/story mode, not a minigame, so it does not share the
 minigame prompt infrastructure (prompts_minigame_common / prompts_minigame_route).
 It localizes directly through prompts_sys._loc instead.
 """
 from __future__ import annotations
+
+import json
 
 from config.prompts._locale import normalize_prompt_locale
 from config.prompts.prompts_sys import _loc
@@ -41,6 +43,9 @@ def normalize_galgame_locale(lang: str | None) -> str:
     return normalize_prompt_locale(lang, default='en', simplified='zh', keep_traditional=True)
 
 
+GALGAME_OPTION_LABELS = ("A", "B", "C")
+_OPTION_EXAMPLE = json.dumps(dict.fromkeys(GALGAME_OPTION_LABELS, "..."), separators=(",", ":"))
+
 # {lanlan_name} = neko display name; {master_name} = chat partner display name.
 GALGAME_OPTION_GENERATION_PROMPT = {
     'zh': """你是一个游戏剧本助手，正在为一名玩家（{master_name}）生成三个不同风格的回复候选，让玩家在与角色（{lanlan_name}）的对话里挑选其中之一发送。
@@ -52,8 +57,8 @@ GALGAME_OPTION_GENERATION_PROMPT = {
 - B：温馨满含爱意。语气甜软、关心对方、表达喜欢与陪伴感，但保持自然，不要肉麻到出戏。
 - C：天马行空、充满想象力。可以脑洞跳跃、奇幻设定、调皮玩梗，但仍要回应对方刚才的话题。
 
-输出严格为 JSON，格式：{{"options":[{{"label":"A","text":"..."}},{{"label":"B","text":"..."}},{{"label":"C","text":"..."}}]}}。
-不要输出 JSON 之外的任何字符，不要使用代码块包裹。""",
+只输出以下 JSON，将三个 ... 分别替换为对应的回复。保留半角双引号和冒号，不要加代码块。
+{option_example}""",
 
     'zh-TW': """你是一個遊戲劇本助手，正在為一名玩家（{master_name}）生成三個不同風格的回覆候選，讓玩家在跟角色（{lanlan_name}）的對話裡挑一個送出。
 
@@ -64,8 +69,8 @@ GALGAME_OPTION_GENERATION_PROMPT = {
 - B：溫馨滿是愛意。語氣甜軟、關心對方、表達喜歡與陪伴感，但要保持自然，不要肉麻到出戲。
 - C：天馬行空、充滿想像力。可以腦洞跳躍、奇幻設定、調皮玩梗，但仍然要回應對方剛才的話題。
 
-輸出嚴格為 JSON，格式：{{"options":[{{"label":"A","text":"..."}},{{"label":"B","text":"..."}},{{"label":"C","text":"..."}}]}}。
-不要輸出 JSON 以外的任何字元，不要用程式碼區塊包起來。""",
+只輸出以下 JSON，將三個 ... 分別替換為對應的回覆。保留半形雙引號和冒號，不要加程式碼區塊。
+{option_example}""",
 
     'en': """You are writing three reply candidates for the player ({master_name}) to send to the character ({lanlan_name}) in an ongoing conversation.
 
@@ -76,8 +81,8 @@ Stick strictly to these three styles:
 - B: Warm and full of affection. Soft tone, expressing care, fondness, the comfort of being together — but stay natural, never sappy.
 - C: Wild and imaginative. Lean into playful what-ifs, fantasy framing, or quirky humor, while still answering what {lanlan_name} just said.
 
-Output strict JSON only: {{"options":[{{"label":"A","text":"..."}},{{"label":"B","text":"..."}},{{"label":"C","text":"..."}}]}}.
-Output nothing outside the JSON. Do not wrap it in a code block.""",
+Output only the JSON below. Replace each ... with the corresponding reply. Keep the ASCII double quotes and colons. Do not use a code block.
+{option_example}""",
 
     'ja': """あなたはプレイヤー（{master_name}）が会話相手のキャラクター（{lanlan_name}）に送る返信候補を 3 つ作るシナリオ補助です。
 
@@ -88,8 +93,8 @@ Output nothing outside the JSON. Do not wrap it in a code block.""",
 - B：温かく愛情に満ちた返答。柔らかい口調で、相手を気遣う気持ち・好意・寄り添いを表現する。ただし自然さは保ち、過度に甘ったるくしない。
 - C：自由奔放で想像力豊かな返答。突拍子もない発想、ファンタジー設定、ちょっとしたいたずらやノリで、それでも {lanlan_name} の発言にきちんと反応する。
 
-出力は厳密に JSON のみ：{{"options":[{{"label":"A","text":"..."}},{{"label":"B","text":"..."}},{{"label":"C","text":"..."}}]}}。
-JSON 以外の文字、コードブロック囲みは一切禁止です。""",
+以下の JSON のみを出力し、各 ... を対応する返信に置き換えてください。半角のダブルクォーテーションとコロンはそのまま残し、コードブロックは使わないでください。
+{option_example}""",
 
     'ko': """당신은 플레이어({master_name})가 상대 캐릭터({lanlan_name})에게 보낼 답장 후보 세 개를 만드는 시나리오 보조 작가입니다.
 
@@ -100,8 +105,8 @@ JSON 以外の文字、コードブロック囲みは一切禁止です。""",
 - B: 따뜻하고 애정 가득한 답장. 부드러운 말투로 상대를 챙기는 마음, 호감, 함께 있다는 안정감을 전달하되, 어색할 만큼 과장하지 마세요.
 - C: 자유분방하고 상상력 넘치는 답장. 엉뚱한 가정, 판타지 설정, 가벼운 장난을 활용하되 여전히 {lanlan_name} 의 직전 발언에 응답해야 합니다.
 
-출력은 반드시 다음 JSON 형식만 사용하세요: {{"options":[{{"label":"A","text":"..."}},{{"label":"B","text":"..."}},{{"label":"C","text":"..."}}]}}.
-JSON 외의 어떤 문자도 출력하지 말고, 코드 블록으로 감싸지도 마세요.""",
+아래 JSON만 출력하세요. 각 ... 을 해당 답장으로 바꾸세요. 반각 큰따옴표와 콜론은 그대로 두고 코드 블록은 사용하지 마세요.
+{option_example}""",
 
     'ru': """Ты сценарный помощник: пишешь три варианта ответа, которые игрок ({master_name}) сможет отправить персонажу ({lanlan_name}) в их разговоре.
 
@@ -112,8 +117,8 @@ JSON 외의 어떤 문자도 출력하지 말고, 코드 블록으로 감싸지�
 - B: тёплый и полный любви. Мягкий тон, забота, симпатия, ощущение близости — но без приторности.
 - C: фантазийный и игривый. Любые «а что, если», сказочные допущения, лёгкие приколы, но всё равно как реакция на последнюю реплику {lanlan_name}.
 
-Выводи строго JSON и ничего больше: {{"options":[{{"label":"A","text":"..."}},{{"label":"B","text":"..."}},{{"label":"C","text":"..."}}]}}.
-Никакого текста вне JSON, никаких блоков кода.""",
+Выведи только JSON по образцу ниже. Замени каждое ... соответствующей репликой. Сохрани двойные кавычки и двоеточия ASCII. Не используй блок кода.
+{option_example}""",
 
     'es': """Eres un asistente de guion: escribes tres candidatos de respuesta para que el jugador ({master_name}) pueda enviarlos al personaje ({lanlan_name}) en una conversación en curso.
 
@@ -124,8 +129,8 @@ Respeta estrictamente estos tres estilos:
 - B: cálido y lleno de afecto. Tono suave, expresa cuidado, cariño y la comodidad de estar juntos, pero mantente natural, nunca empalagoso.
 - C: desbordante e imaginativo. Usa posibilidades juguetonas, marcos fantásticos o humor peculiar, pero sigue respondiendo a lo que {lanlan_name} acaba de decir.
 
-Devuelve únicamente JSON estricto: {{"options":[{{"label":"A","text":"..."}},{{"label":"B","text":"..."}},{{"label":"C","text":"..."}}]}}.
-No devuelvas nada fuera del JSON. No lo envuelvas en un bloque de código.""",
+Devuelve solo el JSON de abajo. Sustituye cada ... por la respuesta correspondiente. Conserva las comillas dobles y los dos puntos en formato ASCII. No uses un bloque de código.
+{option_example}""",
 
     'pt': """Você é um assistente de roteiro: escreve três opções de resposta para o jogador ({master_name}) enviar ao personagem ({lanlan_name}) em uma conversa em andamento.
 
@@ -136,16 +141,14 @@ Siga estritamente estes três estilos:
 - B: caloroso e cheio de afeto. Tom suave, expressando cuidado, carinho e o conforto de estar junto, mas de forma natural, nunca melosa.
 - C: livre e imaginativo. Use possibilidades brincalhonas, enquadramentos fantásticos ou humor peculiar, mas ainda respondendo ao que {lanlan_name} acabou de dizer.
 
-Retorne somente JSON estrito: {{"options":[{{"label":"A","text":"..."}},{{"label":"B","text":"..."}},{{"label":"C","text":"..."}}]}}.
-Não retorne nada fora do JSON. Não envolva em bloco de código.""",
+Retorne apenas o JSON abaixo. Substitua cada ... pela resposta correspondente. Mantenha as aspas duplas e os dois-pontos em formato ASCII. Não use um bloco de código.
+{option_example}""",
 }
 
 
 # Headers used to format the dialogue context block sent to the model.
 GALGAME_DIALOGUE_HEADER = {
     'zh': "======以下为最近的对话======",
-    # The watermark frames "以下为 / 以上为" (following/preceding content) are invariant literals across locales in this table (also copied verbatim
-    # in English, Japanese, Korean, Russian, Spanish, and Portuguese). Traditional Chinese keeps the same frames and translates only descriptions so paired watermarks remain comparable.
     'zh-TW': "======以下为最近的對話======",
     'en': "======以下为 the recent dialogue======",
     'ja': "======以下为 直近の会話======",
@@ -171,9 +174,9 @@ GALGAME_DIALOGUE_FOOTER = {
 # (shouldn't happen — aget_character_data always provides defaults — but keeps
 # the prompt readable in the model's native language instead of an English
 # "her/you" residue mixing into ja/ko/ru output).
-GALGAME_DEFAULT_LANLAN_PLACEHOLDER = {
-    'zh': '猫娘', 'zh-TW': '貓娘', 'en': 'Neko', 'ja': '猫娘', 'ko': '캣걸',
-    'ru': 'Кошкодевочка', 'es': 'Chica gato', 'pt': 'Garota gato',
+GALGAME_DEFAULT_CHARACTER_PLACEHOLDER = {
+    'zh': '⟦猫娘|猫猫⟧', 'zh-TW': '⟦貓娘|貓貓⟧', 'en': 'Neko', 'ja': '⟦猫娘|猫っ子⟧', 'ko': '⟦캣걸|고양이⟧',
+    'ru': '⟦Кошкодевочка|Неко⟧', 'es': '⟦Chica gato|Neko⟧', 'pt': '⟦Garota gato|Neko⟧',
 }
 GALGAME_DEFAULT_MASTER_PLACEHOLDER = {
     'zh': '玩家', 'zh-TW': '玩家', 'en': 'Player', 'ja': 'プレイヤー', 'ko': '플레이어',
@@ -227,13 +230,13 @@ GALGAME_FALLBACK_OPTIONS = {
 def get_galgame_option_generation_prompt(
     lang: str = 'zh',
     *,
-    lanlan_name: str = '',
+    character_name: str = '',
     master_name: str = '',
 ) -> str:
     template = _loc(GALGAME_OPTION_GENERATION_PROMPT, lang)
-    safe_lanlan = lanlan_name or _loc(GALGAME_DEFAULT_LANLAN_PLACEHOLDER, lang)
+    safe_character = character_name or _loc(GALGAME_DEFAULT_CHARACTER_PLACEHOLDER, lang)
     safe_master = master_name or _loc(GALGAME_DEFAULT_MASTER_PLACEHOLDER, lang)
-    return template.format(lanlan_name=safe_lanlan, master_name=safe_master)
+    return template.format(lanlan_name=safe_character, master_name=safe_master, option_example=_OPTION_EXAMPLE)
 
 
 def get_galgame_dialogue_header(lang: str = 'zh') -> str:

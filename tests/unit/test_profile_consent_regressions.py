@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from memory.user_profile import USER_PROFILE_RHYTHM_MIN_SAMPLES
@@ -390,7 +390,9 @@ def test_legacy_binding_history_protects_uncertain_rows_before_and_after_upgrade
     path = tmp_path / 'chat_sync' / 'state.sqlite3'
     DesktopSyncState(path)  # Keep the installation witness valid while recreating the old table shape.
     with sqlite3.connect(path) as db:
-        for column in ('activation_state', 'activated_once'):
+        db.execute('DROP TRIGGER block_pending_delete_activation')
+        db.execute('DROP TRIGGER clear_legacy_activation_tombstone')
+        for column in ('activation_state', 'activated_once', 'local_deleted_at', 'delete_cleanup_pending'):
             if column in {row[1] for row in db.execute('PRAGMA table_info(sync_bindings)')}:
                 db.execute(f'ALTER TABLE sync_bindings DROP COLUMN {column}')
         db.execute('INSERT INTO sync_bindings VALUES (?,?,?,?,0,?)', (UID, OWNER, 'request', binding_id, generation))

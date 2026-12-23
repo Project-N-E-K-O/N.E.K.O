@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import re
 import threading
@@ -1553,9 +1554,10 @@ def test_vmc_frontend_node_suites(suite_name: str) -> None:
         pytest.skip("node not found")
 
     suite_path = Path(__file__).resolve().parents[2] / "tests" / "frontend" / suite_name
+    # Keep require('../support/...') relative to the suite, not the staged launcher.
     result = run_node_script(
         node_path,
-        suite_path.read_text(encoding="utf-8"),
+        f"require({json.dumps(str(suite_path))});",
         cwd=Path(__file__).resolve().parents[2],
         capture_output=True,
         check=False,

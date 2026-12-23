@@ -73,8 +73,38 @@ if TYPE_CHECKING:
 _IN_HANDLER: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("plugin_in_handler", default=None)
 
 _CURRENT_RUN_ID: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("plugin_current_run_id", default=None)
-_CURRENT_LANLAN: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("plugin_current_lanlan", default=None)
+_CURRENT_CHARACTER: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("plugin_current_character", default=None)
 _DOWNLINK_PUMP_ACTIVE: contextvars.ContextVar[bool] = contextvars.ContextVar("plugin_downlink_pump_active", default=False)
+
+
+async def _wait_for_downlink_ready(
+    ready: Any,
+    *,
+    deadline: float,
+    timeout_message: str,
+    now_fn: Any,
+) -> None:
+    """Wait for the downlink gate to open, raising ``TimeoutError`` at ``deadline``.
+
+    The tenant gate wakes waiters when it is set (``wait_async``); other flag objects
+    keep the old short timed look.
+    """
+    wait_async = getattr(ready, "wait_async", None)
+    while not ready.is_set():
+        remaining = deadline - now_fn()
+        if remaining <= 0:
+            raise TimeoutError(timeout_message)
+        if callable(wait_async):
+            await wait_async(remaining)
+        elif isinstance(ready, asyncio.Event):
+            try:
+                async with asyncio.timeout(remaining):
+                    await ready.wait()
+            except TimeoutError:
+                # Gate did not open within remaining budget; loop re-checks and raises.
+                pass
+        else:
+            await asyncio.sleep(min(0.02, remaining))
 
 
 def _attach_parent_request_id(payload: Dict[str, Any]) -> None:
@@ -382,11 +412,13 @@ class PluginContext:
             raise ValueError("image upload timeout must be positive")
         deadline = deadline if deadline is not None else asyncio.get_running_loop().time() + timeout
         ready = getattr(self, "_downlink_ready", None)
-        while ready is not None and not ready.is_set():
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining <= 0:
-                raise TimeoutError(f"image upload timed out after {timeout}s (plugin downlink not ready)")
-            await asyncio.sleep(min(0.02, remaining))
+        if ready is not None and not ready.is_set():
+            await _wait_for_downlink_ready(
+                ready,
+                deadline=deadline,
+                timeout_message=f"image upload timed out after {timeout}s (plugin downlink not ready)",
+                now_fn=asyncio.get_running_loop().time,
+            )
         try:
             # SDK image normalization uses the caller loop's clock. Transfer
             # its remaining budget, never that loop's arbitrary clock epoch.
@@ -844,17 +876,17 @@ class PluginContext:
             _CURRENT_RUN_ID.reset(token)
 
     @contextlib.contextmanager
-    def _lanlan_scope(self, lanlan_name: Optional[str]):
-        token = _CURRENT_LANLAN.set(lanlan_name if isinstance(lanlan_name, str) and lanlan_name else None)
+    def _character_scope(self, lanlan_name: Optional[str]):
+        token = _CURRENT_CHARACTER.set(lanlan_name if isinstance(lanlan_name, str) and lanlan_name else None)
         try:
             yield
         finally:
-            _CURRENT_LANLAN.reset(token)
+            _CURRENT_CHARACTER.reset(token)
 
     @property
     def current_lanlan(self) -> Optional[str]:
         """Recipient of this invocation, never the last caller on another task."""
-        return _CURRENT_LANLAN.get()
+        return _CURRENT_CHARACTER.get()
 
     @property
     def call_chain(self) -> "CallChainView":
@@ -1349,8 +1381,8 @@ class PluginContext:
         """Push a message from a plugin to the host.
 
         The v2 (canonical) parameters are ``visibility`` (list of
-        ``"chat"`` / ``"hud"`` channels where the user sees the parts
-        verbatim), ``ai_behavior`` (one of ``"respond"`` / ``"read"`` /
+        ``"chat"`` / ``"hud"`` channels where the user sees the parts),
+        ``ai_behavior`` (one of ``"respond"`` / ``"read"`` /
         ``"blind"``), and ``parts`` (ordered list of content parts).
         See :mod:`plugin.sdk.shared.core.push_message_schema` for the full
         schema and example part shapes.
@@ -1358,8 +1390,8 @@ class PluginContext:
         All other parameters (``message_type``, ``content``, ``binary_data``,
         ``binary_url``, ``mime``, ``delivery``, ``reply``, ``description``,
         ``unsafe``, ``fast_mode``) are deprecated.  They still work for the
-        deprecation window but emit ``DeprecationWarning`` and are scheduled
-        for removal in v0.9 (see ``docs/changelog``).
+        deprecation window but emit ``DeprecationWarning`` and will be
+        removed in a later release (see ``docs/changelog``).
 
         The returned ``submitted`` flag only reports whether the SDK's
         authoritative local submission path accepted responsibility for the
@@ -1451,7 +1483,7 @@ class PluginContext:
         #   2. ``metadata["description"]`` (already-migrated v2 callers
         #      that moved the label there during the migration)
         #   3. empty string (native v2 callers that never set a label)
-        # TODO(v0.9): drop this field, the kwarg, the metadata fallback,
+        # TODO(push_message v1 removal): drop this field, the kwarg, the metadata fallback,
         # and the query_service fallback together; new callers should put
         # any human label in ``metadata`` if they want it surfaced.
         if isinstance(description, str):
@@ -1476,7 +1508,7 @@ class PluginContext:
             Legacy compatibility fields keep downstream readers stable while
             the canonical v2 schema crosses the dedicated message uplink.
             """
-            return {
+            wire: Dict[str, Any] = {
                 "type": "MESSAGE_PUSH",
                 "message_id": message_id,
                 "plugin_id": self.plugin_id,
@@ -1505,6 +1537,11 @@ class PluginContext:
                 "delivery": legacy_delivery,
                 "reply": legacy_reply,
             }
+            # Only present when true, so a v2 push sends the same envelope
+            # as before (translate_push_message explains the flag).
+            if canonical.get("legacy_silent") is True:
+                wire["legacy_silent"] = True
+            return wire
 
         def _reject_if_payload_too_large(payload: Dict[str, Any]) -> Optional["PushMessageRejected"]:
             """Refuse a push the host's ingest server would discard whole.
@@ -1803,13 +1840,14 @@ class PluginContext:
         ready = getattr(self, "_downlink_ready", None)
         if ready is not None and not _DOWNLINK_PUMP_ACTIVE.get():
             deadline = time.monotonic() + timeout_val
-            while not ready.is_set():
-                remaining = deadline - time.monotonic()
-                if remaining <= 0.0:
-                    raise TimeoutError(
-                        f"Plugin request '{method_name}' timed out after {timeout}s (plugin downlink not ready)"
-                    )
-                await asyncio.sleep(min(0.02, remaining))
+            await _wait_for_downlink_ready(
+                ready,
+                deadline=deadline,
+                timeout_message=(
+                    f"Plugin request '{method_name}' timed out after {timeout}s (plugin downlink not ready)"
+                ),
+                now_fn=time.monotonic,
+            )
             timeout_val = max(0.0, deadline - time.monotonic())
             if timeout_val <= 0.0:
                 raise TimeoutError(

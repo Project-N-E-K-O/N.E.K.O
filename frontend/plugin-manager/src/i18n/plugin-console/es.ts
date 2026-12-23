@@ -25,7 +25,7 @@ const messages: PluginConsoleMessages = {
       undecided: '{count} plugin espera tu decisión sobre permisos | {count} plugins esperan tu decisión sobre permisos',
       undecidedGo: 'Decidir',
     },
-    state: { running: 'En ejecución', off: 'Desactivado', stopped: 'Detenido', starting: 'Iniciando', waiting: 'En espera', deps: 'Dependencias sin instalar' },
+    state: { running: 'En ejecución', standby: 'En espera activa', off: 'Desactivado', stopped: 'Detenido', starting: 'Iniciando', waiting: 'En espera', deps: 'Dependencias sin instalar' },
     diagnose: 'Diagnosticar',
     adapter: 'Adaptador',
     openLabel: '{name}, detalles',

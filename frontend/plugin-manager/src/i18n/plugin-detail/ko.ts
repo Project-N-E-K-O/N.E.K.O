@@ -8,6 +8,15 @@ const messages: PluginDetailMessages = {
   update: { text: '새 버전 {version}이(가) 있습니다', go: '업데이트' },
   side: { label: '보기 전환', detail: '상세', unsaved: '저장하지 않은 변경이 있습니다' },
   panel: { enlarge: '크게 보기', off: '실행 중이 아닙니다. 켜면 패널을 볼 수 있습니다.', turnOn: '켜기' },
+  use: {
+    row: '이 플러그인 사용',
+    busy: '전환 중',
+    thenOn: '켜면 시작하고, 앞으로 N.E.K.O와 함께 시작해요.',
+    thenOff: '끄면 멈추고, 앞으로 N.E.K.O와 함께 시작하지 않아요.',
+    thenOffIdle: '끄면 앞으로 N.E.K.O와 함께 시작하지 않아요.',
+    thenOnOnce: '켜면 시작해요.',
+    thenOffOnce: '끄면 멈춰요.',
+  },
   menu: {
     label: '더 보기',
     profileNow: '「{name}」 사용 중',

@@ -1,25 +1,20 @@
-# Plugin Config (plugin.toml)
+# plugin.toml reference
 
-Every plugin has a `plugin.toml` in its root folder. It tells N.E.K.O what the package is, which Python class the host must load, and which optional capabilities it exposes.
+Look up any table or key of `plugin.toml` here. Each key has one line. A link leads to the page that explains it.
 
-::: warning Two different kinds of entry
-`[plugin].entry = "module.path:ClassName"` is a **host-loading entry point**. It imports one `NekoPluginBase` class when the plugin process starts. Runtime entry IDs such as `greet` come from `@plugin_entry(id="greet")` or `register_dynamic_entry(...)`; the Agent selects those IDs only after the plugin has loaded.
-:::
+## A complete example
 
-Below is a complete config for a fictional "Smart Notes" plugin. This plugin can search and create notes, has its own UI panel, supports multiple languages, and can be called by the AI agent.
-
-## Full example
+A plugin has two configuration files. `plugin.toml` says what the plugin is. The user never edits it:
 
 ```toml
 [plugin]
 id = "smart_notes"
 name = "Smart Notes"
-type = "plugin"
-description = "Manage your notes: search, create, organize, with AI-powered classification."
-short_description = "Note management with AI-powered organization."
-keywords = ["note", "笔记", "memo", "record", "メモ"]
 version = "1.2.0"
 entry = "plugin.plugins.smart_notes:SmartNotesPlugin"
+description = "Manage the user's notes: search, create, sort into folders."
+short_description = "Search, create and sort the user's notes."
+keywords = ['\bnotes?\b', "memo", "笔记", "メモ"]
 
 [plugin.author]
 name = "Alice"
@@ -28,431 +23,330 @@ name = "Alice"
 recommended = ">=0.1.0,<0.2.0"
 supported = ">=0.1.0,<0.3.0"
 
-[plugin.i18n]
-default_locale = "zh-CN"
-locales_dir = "i18n"
-
 [plugin.store]
 enabled = true
 
-[plugin.ui]
-enabled = true
+[plugin.models.sorting]
+label = "Sort notes into folders"
 
 [[plugin.ui.panel]]
 id = "main"
 title = "Smart Notes"
 entry = "ui/panel.tsx"
-context = "dashboard"
-permissions = ["state:read", "action:call"]
-
-[[plugin.ui.guide]]
-id = "quickstart"
-title = "User Guide"
-entry = "docs/guide.md"
-permissions = ["state:read"]
-
-[plugin_runtime]
-enabled = true
-auto_start = true
-
-[notes]
-max_per_page = 20
-auto_classify = true
-```
-
-## Section by section
-
-### `[plugin]` — Who is this plugin
-
-```toml
-[plugin]
-id = "smart_notes"
-name = "Smart Notes"
-version = "1.2.0"
-entry = "plugin.plugins.smart_notes:SmartNotesPlugin"
-```
-
-These four fields are **required** by the supported check and release workflow. `id` must be unique. The host loads any `id` matching `^[A-Za-z0-9_-]+$`, but `neko-plugin init` and the release check (`neko-plugin check -r`) require a Market ID: a lowercase letter first, then only `a-z`, `0-9`, and `_` (`^[a-z][a-z0-9_]*$`); `check -r` also limits it to 100 characters. Use that stricter form for any plugin you plan to publish. Legacy source discovery can still load some incomplete manifests or folder/ID mismatches, but package build and production installation require the declared ID, archive directory, executable destination, and entry package to stay aligned; no suffixed executable copy is created. `entry` must use `module.path:ClassName` and resolve to a `NekoPluginBase` subclass; a `PluginRouter` cannot be launched directly.
-
-For a normal plugin, `type = "plugin"` is optional because it is the default. Use `type = "adapter"` only for an Adapter package. The removed `extension` type and `[plugin.host]` table are rejected.
-
-Keep `id` stable across releases. Upgrades, reinstalls, and downgrades replace executable code while preserving runtime `config`, `data`, and `cache`; changing `id` creates a different plugin identity. Optional `previous_ids` only prevents an old and new identity from being installed together. It is not a runtime alias and does not migrate or delete old data. Any replacement requires explicit user confirmation.
-
-```toml
-description = "Manage your notes: search, create, organize, with AI-powered classification."
-short_description = "Note management with AI-powered organization."
-keywords = ["note", "笔记", "memo", "record", "メモ"]
-```
-
-These fields decide how the Agent (NekoPower) selects the plugin once the host has loaded it:
-
-- `description` — Full description used in plugin metadata and in the fine selection.
-- `short_description` — Compact description read by the coarse screen, which uses at most 150 tokens of it. **Write one.** If it is absent and `description` is longer than those 150 tokens, the host has the small model write one from `description` in the background, and keeps it in `nekopower/plugin_short_descriptions.json` under the data directory: one model request per plugin and description when it succeeds. An answer longer than 150 tokens is kept cut to 150. A request that fails is not kept and is tried again after 10 minutes, each try another request, at most 3 times a day for one version of `description` (restarts included); a changed `description` starts again. Until one is kept, the start of `description` is used instead.
-- `keywords` — Regular-expression patterns. A match puts the plugin among the coarse stage's candidates and marks it as a keyword match for the fine selection; it does not bypass the fine selection or guarantee execution.
-
-Selection has two stages. When the descriptions of all selectable plugins and their visible entries together exceed 3000 tokens, a coarse stage keeps the union of three sets: plugins whose keywords match, the ten best BM25 text matches (over the plugin's ID, name, descriptions, and its entries' IDs and descriptions), and the plugins a small model picks from the short descriptions. The fine selection then chooses a `plugin_id` and a runtime `entry_id` and fills in the arguments. At or below 3000 tokens the coarse stage is skipped and every selectable plugin goes to the fine selection.
-
-Selection runs only when the main dialogue model hands a task over: it called its `dispatch_task` tool, or it agreed out loud and the turn check dispatched for it. Finished turns are not analysed automatically, so a plugin that relied on being picked up from a passing remark of the user is selected less often. The text matched against keywords and BM25 is the user's own words together with the sentence the model dispatched. A keyword match in the user's words is also one of the signals that lets a turn through to the turn check.
-
-Set `passive = true` for a listener/integration that must never participate in Agent dispatch. A non-passive plugin also needs at least one Agent-visible runtime entry before it can become a candidate.
-
-The `plugin_id` and `entry_id` chosen by the fine selection are checked against the candidates it was shown. An invalid choice is not asked about again and no entry is called directly: the task goes to a task agent, or is reported as not doable when none is available. The fine selection can also answer that nothing can do the task, or that it is not a task at all (`route="none"`); nothing is started then. What happens when an entry is called is described under "How the Agent calls an entry" in [Entries](./entries).
-
-```toml
-version = "1.2.0"
-```
-
-Required by the check and release workflow. Used for version management and marketplace publishing.
-
----
-
-### `[plugin.author]` — Who wrote it
-
-```toml
-[plugin.author]
-name = "Alice"
-```
-
-Optional. Shown in Plugin Manager.
-
----
-
-### `[plugin.sdk]` — Which SDK version it's compatible with
-
-```toml
-[plugin.sdk]
-recommended = ">=0.1.0,<0.2.0"
-supported = ">=0.1.0,<0.3.0"
-```
-
-Tells the host which plugin SDK versions this package supports. Values use Python packaging specifier syntax.
-
-- `supported` — Versions accepted without an untested exception
-- `recommended` — Best-tested range; being outside it produces a warning
-- `untested` — Additional allowed range that produces a warning
-- `conflicts` — Explicitly rejected version ranges, even if another range matches
-
-If `supported` is present, a host outside both `supported` and `untested` is not loaded. Invalid specifiers are also rejected.
-
----
-
-### `[plugin_runtime]` — How it runs
-
-```toml
-[plugin_runtime]
-enabled = true
-auto_start = true
-priority = 0
-timeout = 10
-startup_failure = "warn"
-```
-
-- `timeout` - Number of seconds to wait for startup readiness; must satisfy `0 < timeout <= 300`. Omit it to use the system default.
-- `startup_failure` - What to do if `lifecycle.startup` raises after the process is alive. Omit it to default to `warn`: `warn` keeps the plugin running and marks startup as degraded, `fail` aborts startup, and `ignore` only logs the error.
-- `enabled` — Set to `false` to temporarily disable without deleting files
-- `auto_start` — Defaults to `false` when omitted. A saved user preference overrides this manifest value; automatic startup also requires approval.
-- `priority` — Optional integer runtime ordering hint
-
-Plugin Manager's independent auto-start switch controls the saved preference.
-A first local installation saves this preference as `false`, even if the package
-declares `auto_start = true`, so the switch initially appears off. Normal upgrades
-and reinstalls preserve the saved choice. Existing installations with an explicit
-manifest value keep that value unless a saved preference overrides it.
-
-By default, manual Start/Stop/Reload does not change the saved preference. Newly
-installed plugins remain pending auto-start approval until the independent
-switch is enabled; starting or reloading them manually never grants approval.
-
-Setting `NEKO_PLUGIN_SYNC_AUTO_START_ON_TOGGLE=1` opts into legacy preference
-synchronization: manual Start/Reload saves `auto_start=true`, and Stop saves
-`auto_start=false`. The switch's "manual start/stop does not change this" hint
-therefore describes the default mode. Even in legacy mode, a pending plugin
-still requires explicit approval through the independent auto-start switch.
-
----
-
-### `[plugin.i18n]` — Multi-language support
-
-```toml
-[plugin.i18n]
-default_locale = "zh-CN"
-locales_dir = "i18n"
-```
-
-If your plugin needs multiple languages, create an `i18n/` folder in your plugin directory with locale files:
-
-```text
-i18n/
-├── en.json
-└── zh-CN.json
-```
-
-Don't need i18n? Just don't include this section.
-
----
-
-### `[plugin.store]` — Persistent storage
-
-```toml
-[plugin.store]
-enabled = true
-```
-
-When enabled, you can use `self.store` in code to save and retrieve data (key-value pairs) that persists across restarts.
-
-Don't need storage? Just don't include this section (disabled by default).
-
----
-
-### `[plugin.database]` — SQLite database
-
-```toml
-[plugin.database]
-enabled = true
-name = "plugin.db"   # File name in the plugin's data directory (default: plugin.db)
-```
-
-When enabled, `self.db` uses a SQLite database file in the plugin's data directory: `async with unwrap(await self.db.session()) as session:` for SQL (`session()` returns a `Result`), or `self.db.kv` for key-value data. Disabled by default.
-
----
-
-### `[plugin_state]` — Save and restore instance attributes
-
-```toml
-[plugin_state]
-backend = "file"        # Where the state is kept
-persist_mode = "auto"   # When it is saved
-```
-
-The runtime saves the plugin instance attributes named in the class's `__freezable__` list and restores them when the plugin next starts; the saved state is cleared after a successful restore. `backend` is the switch: `"file"` keeps the state in a file in the plugin's data directory, so only it survives a restart of the plugin process; `"memory"` keeps it only while the plugin process runs. Without `backend` (or without this table) nothing is saved, as with `"off"` (or an empty string); a value other than `file` / `memory` / `off` (for example `sqlite`) makes the plugin fail to start. What counts is the effective configuration: the manifest merged with the runtime copy (`config/plugin.toml` in the plugin's user data directory, created on first use from `config.example.toml`, or from the manifest if there is none) and the active profile, so if the runtime copy also sets `backend`, removing it from the manifest alone does not turn saving off. To turn saving off, set `backend = "off"` where it takes effect: the runtime copy and the active profile override the manifest. `persist_mode` decides which entry calls save it: `"auto"` after every entry call that returns normally (an `Err` result counts; an exception or a strict output-contract failure does not; only calls dispatched by the runtime count, so calling an entry method directly inside the plugin, for example from a timer, does not save), `"manual"` only after entries declared with `@plugin_entry(persist=True)`, and `"off"` not after entry calls; an entry's `persist=True` / `persist=False` overrides `"auto"` / `"manual"`. The mode is resolved in this order: the class attribute `__persist_mode__` (default `"off"`), then `[plugin_state].persist_mode` if it is one of `auto` / `manual` / `off` (the runtime ignores other values; `neko-plugin check` reports `always` / `disabled` as errors and suggests `auto` / `off`). If the result is `"off"`, including an explicit `persist_mode = "off"`, a legacy `[plugin_checkpoint] freeze_mode` of `"auto"` or `"manual"` still overrides it. Independently of `persist_mode`, the state is also saved when the plugin is frozen.
-
----
-
-### `[plugin.shared]` — Reading another plugin's shared files
-
-```toml
-[plugin.shared]
-reads = ["weather"]
-```
-
-Every plugin has a shared directory, `<user data root>/plugin_shared/<plugin id>/`, for files it wants other plugins to be able to read. The plugin that owns it writes there through `self.shared_path(...)`. To read what another plugin published, list that plugin's id under `reads` and call `self.shared_path_of("weather", ...)`; without the declaration the call raises `ValidationError`.
-
-Three things to know:
-
-- **It is an agreement, not a security boundary.** Plugins are not sandboxed from each other, so nothing stops a plugin from writing into another plugin's directory. The declaration only keeps the dependency visible in the manifest. Treat another plugin's files as read-only, and never put secrets in your shared directory.
-- **It is not part of the plugin's private state.** The shared directory stays when the plugin that published it is removed, and it moves with the user's data when the storage location is changed.
-- **Keep links out of it.** Because the directory moves with the user's data, a symbolic link or junction anywhere inside it (a virtual environment, a git checkout, `node_modules`) makes a change of the storage location fail as a whole. Publish plain files and directories only.
-
-Publishing needs no declaration. If your plugin neither publishes nor reads shared files, leave this section out.
-
----
-
-### `[plugin.ui]` — Custom UI
-
-```toml
-[plugin.ui]
-enabled = true
-
-[[plugin.ui.panel]]
-id = "main"
-title = "Smart Notes"
-entry = "ui/panel.tsx"
-context = "dashboard"
-permissions = ["state:read", "action:call"]
-
-[[plugin.ui.guide]]
-id = "quickstart"
-title = "User Guide"
-entry = "docs/guide.md"
-permissions = ["state:read"]
-```
-
-If your plugin needs a custom interface in Plugin Manager:
-
-- `panel` — Interactive panel (written in TSX, can have buttons, tables, forms)
-- `guide` — Read-only documentation (written in Markdown)
-
-The file extension determines rendering: `.tsx` = interactive panel, `.md` = documentation.
-
-Don't need UI? Just don't include this section. See [Hosted UI](./hosted-ui) for details.
-
----
-
-### `[permissions]` — What the plugin needs from the user
-
-```toml
-[permissions.require]
-"system.network:connect" = { reason = "Look up the weather service", hosts = ["api.example.com"] }
 
 [permissions.ask]
-"plugin_sdk.main_agent.memory:read" = { reason = { en = "Use your home city for the forecast", zh-CN = "按你常住的城市给出天气" } }
-"plugin_sdk.models:invoke" = { reason = "Turn the forecast into one sentence" }
+"plugin_sdk.models:invoke" = { reason = "Sort new notes into folders" }
 ```
 
-> **Current status:** declarations are currently used only by `neko-plugin check` / `check -r`, which compare them with the code. Confirming `require` permissions at install time and asking for `ask` permissions on first use are planned for a later release and are not active yet.
-
-- `require`: the plugin cannot work without it; the user will be asked to agree when installing.
-- `ask`: the user will be asked the first time the plugin really uses it.
-- Every entry needs a `reason`. Users see it next to the permission, so write it for them. It is either one string or a table of language codes; languages you leave out fall back to one you wrote.
-- An `ask` entry may add `background = true` together with a `background_reason` when the plugin also needs it while the user is not using it.
-- `hosts` (only for `system.network:connect`) is shown to the user for reference.
-
-Choosing between `require` and `ask`:
-
-- A `require` permission covers background use as well, so `require` entries have no `background` key.
-- An `ask` entry the plugin also uses without the user triggering it (from a timer, at startup, in a listener or event callback, or on a background thread) must set `background = true` and a `background_reason`.
-- Reading environment variables for configuration, and starting programs that inherit the plugin's environment variables, are always `system.env:read` under `require`.
-- `system.network:listen` is always `require`.
-
-Permission ids:
-
-| Id | Meaning |
-|---|---|
-| `plugin_sdk.main_agent.memory:read` | Read memory |
-| `plugin_sdk.main_agent.conversations:read` | Read conversations |
-| `plugin_sdk.main_agent.messages:push` | Send messages, cards or reply attachments to N.E.K.O |
-| `plugin_sdk.models:invoke` | Call AI models |
-| `system.network:connect` | Connect to the network |
-| `system.network:listen` | Open a network port on this computer so other programs can connect to it |
-| `system.fs:read` / `system.fs:write` | Read / write files outside the plugin's own data directory |
-| `system.process:spawn` | Start other programs |
-| `system.env:read` | Read environment variables |
-
-`neko-plugin check` and `check -r` compare the declarations with a scan of the plugin's Python code:
-
-- Code that clearly uses a permission the plugin does not declare is an error and fails `check -r` (and therefore Market CI). Add the declaration with a reason. For now, a plugin with no `[permissions]` table at all gets a warning instead; this will become an error in a later release.
-- A possible use the scan cannot be sure about (an unresolved receiver, an import only, a file path that may be the plugin's own data) is a warning.
-- A declaration the scan found no use for is a warning; it is fine when the use is dynamic.
-- Code the scan cannot see through (dynamic imports, `getattr` with a computed name, `eval`/`exec`, `ctypes`, threads, `vendor/`, non-Python files) is listed as info. "No findings" never means the plugin was proven harmless.
-
-This top-level table is unrelated to the `permissions` list of `[[plugin.ui.panel]]` / `[[plugin.ui.guide]]`.
-
-#### Narrowing per component
-
-A component can say it needs only part of what the table declares, with `permissions=[...]` on its decorator: `@plugin_entry`, `@llm_tool`, the entry hooks (`@hook`, `@before_entry`, `@after_entry`, `@around_entry`, `@replace_entry`), `@on_event`, `@custom_event`, `@timer_interval`, and their `plugin.entry` / `plugin.event` / `plugin.hook` / `plugin.timer` / `plugin.custom_event` forms. `register_llm_tool`, `register_dynamic_entry` and `PluginRouter.add_entry` take the same argument.
-
-```python
-@llm_tool(name="weather", permissions=["plugin_sdk.main_agent.memory:read"])
-async def weather(self, **_): ...
-```
-
-- Leaving it out is the default: the component inherits every declared permission. Narrowing is only used to show which features stop working when the user turns a permission off; it does not restrict what the component can do.
-- When the plugin registers its components, every narrowing must be a subset of `[permissions.require]` + `[permissions.ask]`. A component that lists anything else is not registered (an entry is not callable, an event handler is not subscribed) and the plugin log says which one and why. `neko-plugin check` reports the same thing before you publish.
-- An entry hook's permissions are added to every entry its `target` matches. A hook that lists an undeclared permission closes those entries.
-  - Careful: a hook without `permissions=` needs everything declared, so every entry it targets inherits everything too. One such hook on `target="*"` cancels the narrowing of every entry; give the hook its own `permissions=` if the entries narrow.
-- A `PluginRouter` can narrow all of its entries with a `permissions = [...]` class attribute (or `PluginRouter(permissions=[...])`); an entry or `add_entry(..., permissions=...)` that names its own overrides it. `add_entry` on an included router returns `Err(PermissionDeniedError)` for an undeclared permission.
-- `@neko_plugin`, `@lifecycle`, `@message` and other non-component decorators do not take `permissions=`.
-
----
-
-### Custom sections — Your business config
+`config.example.toml`, next to it, holds the defaults the user can change:
 
 ```toml
+[plugin_runtime]
+enabled = true
+auto_start = false
+
 [notes]
 max_per_page = 20
-auto_classify = true
 ```
 
-Additional top-level sections are preserved as business config. Read them in code:
+`config.example.toml` is copied only once, before the first start. Later changes to it reach neither your users nor your own copy. See [Where a value comes from](./storage#where-a-value-comes-from).
 
-```python
-cfg = await self.config.dump()
-notes_cfg = cfg.get("notes", {})
-max_per_page = notes_cfg.get("max_per_page", 20)
-```
+`config.example.toml` must not contain `[plugin]`. Its tables also work in `plugin.toml`, but then `neko-plugin check` warns about `[plugin_runtime]` and about a table named like the plugin id.
 
-You can define as many custom sections as you want, named however you like, except `permissions`: the top-level `[permissions]` table is reserved for permission declarations (see above). A plugin that already uses `[permissions]` for its own settings should rename that section, otherwise `neko-plugin check` reports it as an invalid declaration.
+## All tables
 
----
+| Table | What it is for | Explained in |
+|---|---|---|
+| [`[plugin]`](#plugin) | Id, name, version, entry class, texts for the Agent | this page |
+| [`[plugin.author]`](#plugin-author) | Who wrote it | this page |
+| [`[plugin.sdk]`](#plugin-sdk) | SDK versions it works with | this page |
+| [`[plugin.i18n]`](#plugin-i18n) | Translations | this page |
+| [`[[plugin.dependency]]`](#plugin-dependency) | Other plugins it needs | this page |
+| [`[[plugin.entries]]`](#plugin-entries) | Override what an entry publishes | this page |
+| [`[plugin.toolbar]`](#plugin-toolbar) | What a click on its chat toolbar button does | this page |
+| [`[plugin.ui]`](#plugin-ui) | Panels and guides | [Hosted UI](./hosted-ui) |
+| [`[plugin.store]`, `[plugin.database]`, `[plugin.shared]`, `[plugin.config_profiles]`](#data-and-settings) | Data and settings | [Storage](./storage) |
+| [`[plugin_state]`](#data-and-settings) | Attributes kept across a freeze | [Storage](./storage#state-kept-across-a-freeze) |
+| [`[plugin.models.<usage>]`](#plugin-models-usage) | AI models it calls | [Models](./models) |
+| [`[plugin.service]`](#plugin-service) | A local web server in the plugin | [Local HTTP service](./static-ui#local-http-service) |
+| [`[plugin.safety]`](#plugin-safety) | Blocking calls on the event loop | [Event loops and blocking calls](./runtime-model#event-loops-and-blocking-calls) |
+| [`[plugin_runtime]`](#plugin-runtime) | Start, timeout, isolation | [How a plugin runs](./runtime-model) |
+| [`[permissions]`](#permissions) | What it asks from the user | [Permissions](./permissions) |
+| [`[adapter]`](#adapter) | Only for adapters | [Adapters](./advanced) |
+| [Any other table](#your-own-tables) | Your own settings | [Storage](./storage#settings) |
 
-## Directory structure for this plugin
+`neko-plugin check` reports an unknown key in these tables of `plugin.toml`, except in `[adapter]`. It does not report a misspelled top-level table such as `[plugin_runtme]`: that counts as a table of your own.
 
-```text
-plugin/plugins/smart_notes/
-├── plugin.toml              ← the file above
-├── __init__.py              ← plugin code
-├── i18n/                    ← locale files (because [plugin.i18n] is configured)
-│   ├── en.json
-│   └── zh-CN.json
-├── ui/                      ← interactive panel (because [[plugin.ui.panel]] is configured)
-│   └── panel.tsx
-├── docs/                    ← user guide (because [[plugin.ui.guide]] is configured)
-│   └── guide.md
-```
+Two things are set in `pyproject.toml` and not here: [Python packages](./project-python-packages), and [what goes into a package](./cli-reference#what-goes-into-a-package).
 
-Writable state is separate from the source or installed executable directory:
+## `[plugin]`
 
-```text
-<user data root>/plugins/smart_notes/
-├── config/plugin.toml      ← runtime copy of the configuration
-├── data/                   ← self.data_path()
-└── cache/                  ← self.cache_path()
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `id` | string | required | Unique id. Letters, digits, `_` and `-`. For the Market: a lowercase letter first, then `a-z`, `0-9`, `_`, at most 100 characters |
+| `name` | string | required | Name shown to the user |
+| `version` | string | required | `X.Y.Z`. More text may follow. On the Market at most 50 characters |
+| `entry` | string | required | `module.path:ClassName` of your plugin class, normally `plugin.plugins.<id>:ClassName` |
+| `type` | `"plugin"`, `"adapter"` | `"plugin"` | Use `"adapter"` only for an [adapter](./advanced) |
+| `description` | string | empty | What the plugin does. Read by the user and by the Agent |
+| `short_description` | string | made from `description` | One sentence for the Agent. At most 150 tokens are used |
+| `keywords` | list of strings | empty | Patterns that make the Agent consider the plugin |
+| `passive` | bool | `false` | `true`: the Agent never picks this plugin |
+| `dependencies` | list of strings | empty | Ids of [plugins it needs](#plugin-dependency). Not Python packages |
+| `previous_ids` | list of strings | empty | Former ids of this plugin |
+| `isolation` | `"auto"`, `"dedicated"` | `"auto"` | `"dedicated"`: always a process of its own. See [Where your plugin runs](./runtime-model#where-your-plugin-runs) |
 
-<user data root>/plugin_shared/smart_notes/   ← self.shared_path(), for plugins that declare they read it
-```
+- **Never change `id` after the first release.** The user's settings and data belong to the id. A new id is a new plugin with no data. `previous_ids` does not move anything. It only refuses the installation while a plugin with an old id is installed.
+- `entry` names the class that N.E.K.O loads. The class inherits from `NekoPluginBase` and has `@neko_plugin`. Do not mix it up with the ids you give to [`@plugin_entry`](./entries).
 
-Only `plugin.toml` and the importable Python module named by `[plugin].entry` are required. The module does not have to be `__init__.py`, although that is the common layout. Installed package code remains separate from this writable state.
+### How `description`, `short_description` and `keywords` are used
 
-## JSON Schema for the configuration panel
+The Agent reads these texts when the character hands it a task.
 
-Place an optional `config.schema.json` beside the installed plugin's `plugin.toml` to describe field names, help text, and controls on the generic Configuration tab. No manifest setting or custom UI is required. Ship this file with the plugin, not in its writable runtime/profile directory. If your package uses an include allow-list, include this file.
+- **`description`** is read when the Agent chooses a plugin and an entry. Say what the plugin does and when to use it.
+- **`short_description`** is read when so many plugins are installed that the Agent makes a first selection. Put the most important words first: with some model settings only the first 24 tokens are read. If you leave it out and `description` is longer than 150 tokens, N.E.K.O has a small model write one. That costs the user a model request.
+- **`keywords`** are regular expressions. They match anywhere in the text, and upper or lower case does not matter. So `"air"` also matches "repair". Write `'\bair\b'` in single quotes to match the whole word. Do not use `\b` for Chinese or Japanese words: there are no spaces between words, so it rarely matches. A match puts the plugin on the list. It does not force a call.
 
-For example, a schema for the `[notes]` section:
+How the Agent chooses and calls an entry: [Entries](./entries#how-the-agent-calls-an-entry).
+
+## `[plugin.author]`
+
+| Key | Type | Meaning |
+|---|---|---|
+| `name` | string | Shown on the plugin's page |
+| `email` | string | Shown when the user points at the name, or in its place if there is no name |
+
+`url` is accepted but not shown anywhere.
+
+## `[plugin.sdk]`
+
+| Key | Type | Meaning |
+|---|---|---|
+| `supported` | string | Versions the plugin works with |
+| `untested` | string | More versions it may run on. N.E.K.O writes a warning to the log |
+| `recommended` | string | Best tested versions. Outside of them only a warning is logged |
+| `conflicts` | list of strings | Versions it must not run on, even if another key allows them |
+
+The current SDK version is `0.1.0`. Write ranges like `">=0.1.0,<0.2.0"`.
+
+If `supported` is set and the version is in neither `supported` nor `untested`, the plugin is not loaded. A range in `supported`, `untested` or `conflicts` that cannot be read has the same effect. `neko-plugin check` warns when the table is missing.
+
+## `[plugin.i18n]`
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `default_locale` | string | `"en"` | Language to use when the user's language is missing |
+| `locales_dir` | string | `"i18n"` | Folder with one JSON file per language. Relative, inside the plugin folder |
+
+Leave the table out if the defaults fit. The files are called `en.json`, `zh-CN.json` and so on. Three keys translate your plugin's name and texts in the plugin manager. Write each key in full, as here; nested objects are not read:
 
 ```json
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "type": "object",
-  "properties": {
-    "notes": {
-      "type": "object",
-      "title": "Notes",
-      "properties": {
-        "max_per_page": {
-          "type": "integer",
-          "title": "Notes per page",
-          "description": "Maximum number of notes shown on a page.",
-          "x-title-i18n": { "en": "Notes per page", "zh-CN": "每页笔记数量" },
-          "x-description-i18n": { "en": "Maximum number of notes shown on a page.", "zh-CN": "每页最多显示多少条笔记。" },
-          "minimum": 1,
-          "maximum": 100,
-          "default": 20
-        },
-        "auto_classify": {
-          "type": "boolean",
-          "title": "Automatic classification",
-          "description": "Automatically organize new notes."
-        },
-        "sort_order": {
-          "type": "string",
-          "title": "Sort order",
-          "enum": ["newest", "oldest"]
-        }
-      }
-    }
-  }
+  "plugin.name": "Smart Notes",
+  "plugin.description": "Manage your notes: search, create, sort into folders.",
+  "plugin.short_description": "Search, create and sort your notes."
 }
 ```
 
-| Keyword | Form behavior |
-| --- | --- |
-| `properties` | Describes object fields using the actual configuration structure. Existing undeclared fields remain editable. |
-| `additionalProperties` | An object schema describes dynamic keys absent from `properties`, including password controls and preview masking. Named properties take precedence. Boolean values supply no field annotations; this editor does not enforce key admission. |
-| `title` / `description` | Plain-text label and help text. The raw key remains visible as secondary information and is the fallback label. |
-| `type` | A single `string`, `number`, `integer`, `boolean`, `object`, or `array` selects the corresponding control. Without it, the editor infers the type from the current value. |
-| `items` | One child schema for array elements, including nested objects and arrays. |
-| `enum` | A nonempty list of strings, numbers, or booleans produces a dropdown and preserves value types. |
-| `minimum` / `maximum` | Numeric control bounds; `integer` controls accept only integers. |
-| `maxLength` | Maximum text input length. |
-| `readOnly` | Disables editing of the field and its child controls. |
-| String fields with `writeOnly: true` | Uses a password input with a reveal toggle and masks non-empty values in baseline hints, change summaries, and JSON data views. Real values are retained for saving; this is display masking, not encryption or access control. |
-| `default` | Initial value when explicitly adding a field or array item; not a runtime configuration default. |
-| `x-title-i18n` / `x-description-i18n` | Optional locale-to-text maps. Standard `title` and `description` remain strings. |
+The Agent reads the translated texts too, in the language N.E.K.O is set to. Write them as carefully as the ones in `plugin.toml`.
 
-Translation fallback follows the panel's existing order: exact locale, primary language, `en-US`, `en`, the first nonempty map value, then `title` / `description`. The example only shows two languages; provide every language supported by your plugin when publishing.
+A text is looked up in this order: the user's language (`pt-BR`), its base language (`pt`), `zh-CN` for any other kind of Chinese, `default_locale`, `en`. The texts in `plugin.toml` are used only when none of these files has the key. For your own keys, see [Text in several languages](./sdk-reference#text-in-several-languages).
 
-This is a form presentation contract, **not a complete JSON Schema validator or a server-side authorization/validation boundary**. `required`, `pattern`, composition, `$ref`, boolean schemas, union types, and `null` controls are not supported by this form. The host never fetches `$schema` or `$ref` URLs. Plugins remain responsible for runtime validation; keep runtime defaults in `plugin.toml` / `config.example.toml`.
+## `[[plugin.dependency]]`
 
-Opening the page never inserts schema defaults or writes a profile. Schema-only fields are shown but are only written after editing. Object merging and whole-array replacement retain existing behavior. The top-level `plugin` section remains protected and excluded from profile editing.
+If your plugin needs another one, a list of ids is usually enough:
 
-The file must be UTF-8 JSON with an object root (`"type": "object"`), at most 256 KiB and at most 32 levels of `properties` / `items` / `additionalProperties` nesting. Missing files retain the old editor. Invalid files or malformed supported keywords produce a warning and fall back to generic editing. Configuration queries return metadata separately as `config_schema`; it never becomes part of `config` or the profile.
+```toml
+[plugin]
+dependencies = ["weather"]
+```
+
+To ask for a certain version, write one `[[plugin.dependency]]` block per plugin:
+
+```toml
+[[plugin.dependency]]
+id = "weather"
+untested = ">=1.0.0,<3.0.0"
+recommended = ">=1.2.0,<2.0.0"
+```
+
+| Key | Type | Meaning |
+|---|---|---|
+| `id` | string | This plugin must be installed and enabled. It does not have to run |
+| `providers` | list of strings | Like `id`, but any one of these plugins is enough |
+| `entry` | string | A running plugin must have this entry: `"entry_id"` or `"plugin_id:entry_id"` |
+| `custom_event` | string | A running plugin must have this custom event: `"type:id"` or `"plugin_id:type:id"`. Not together with `entry` |
+| `untested` | string | **Required**, except with `conflicts = true`. Versions you accept |
+| `supported` | string | More versions you accept |
+| `recommended` | string | Outside of it only a warning is logged |
+| `conflicts` | list of strings, or `true` | Versions you do not accept. `true`, together with `id`: your plugin does not start while that plugin is installed and enabled |
+
+Every block needs one of `id`, `providers`, `entry` or `custom_event`. For `entry`, a plugin that has it and is on [standby](./runtime-model#start-on-demand) is started first. If something is missing, your plugin does not start, with the error `PLUGIN_DEPENDENCY_CHECK_FAILED` and the reason. To use the other plugin, see [Call another plugin](./sdk-reference#call-another-plugin).
+
+## `[[plugin.entries]]`
+
+Rarely needed. A block changes what N.E.K.O publishes about one entry, without a change in the code:
+
+```toml
+[[plugin.entries]]
+id = "search"
+description = "Search the user's notes by keyword."
+timeout = 60
+```
+
+- `id` is the id of an existing entry, or the name of a plain method of the plugin class. Other plugins cannot call such a plain method. Give it [`@plugin_entry`](./entries) instead.
+- You can set `name`, `description`, `input_schema`, `timeout`, `metadata`, `llm_result_fields`, `llm_result_schema`, `quick_action` and `quick_action_config`. They mean the same as in [`@plugin_entry`](./entries#options-of-plugin-entry). Keys you leave out keep the value from the decorator.
+- If the decorator sets a `timeout` too, the shorter one applies.
+- `output_schema`, `strict_output`, `permissions` and `persist` have no effect here. Set them on the decorator.
+- The form `[plugin.entries.search]` has no effect. At most 1024 blocks are allowed.
+
+## `[plugin.toolbar]`
+
+The user can pin your plugin to the chat toolbar. This table recommends what a click on its button does:
+
+```toml
+[plugin.toolbar]
+default_action = "entry"
+entry_id = "new_note"
+motif = "envelope-heart"
+```
+
+| Key | Type | Meaning |
+|---|---|---|
+| `default_action` | string | One of the values below. Default `"auto"` |
+| `entry_id` | string | Only with `"entry"`, and required then. The entry must not have a required parameter. It does not need `@quick_action` |
+| `motif` | string | Picture on the button |
+
+| `default_action` | A click |
+|---|---|
+| `"auto"` | Does the first of the next three that the plugin has |
+| `"quick_actions"` | Shows the plugin's [`@quick_action`](./decorators#quick-action) entries |
+| `"panel"` | Opens its panel |
+| `"toggle"` | Turns the plugin on or off |
+| `"entry"` | Runs one entry |
+
+The user's own choice always wins. If the plugin cannot do what you recommend, for example `"panel"` without a panel, the button behaves like `"auto"`. If one key or value is wrong, the whole table is ignored.
+
+Motifs: `daimao`, `cat-bell`, `fish-cookie`, `yarn-ball`, `sleepy-cat`, `cat-teacup`, `cat-alarm`, `orbit-bridge`, `ears-hoops`, `heart-wings`, `crystal-wand`, `cloud-moon`, `crescent-lantern`, `sakura-blossom`, `ribbon`, `envelope-heart`, `paper-plane`, `four-leaf-clover`, `strawberry-cake`, `sunny-umbrella`, `music-note`, `retro-gamepad`, `cat-headphones`, `pocket-camera`, `star-loupe`, `magic-potion`, `paw`, `open-grimoire`, `hairpin`, `tail-star`.
+
+## `[plugin.ui]`
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `true` | `false` hides every panel and guide declared below |
+| `expose_legacy_static_panel` | bool | `true` | `false` hides the automatic panel of your [static page](./static-ui#register-a-static-page) |
+
+Each `[[plugin.ui.panel]]`, `[[plugin.ui.guide]]` or `[[plugin.ui.docs]]` block adds one page:
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `entry` | string | required | File inside the plugin folder. An HTML page must be in `static/`. With `mode = "service"`: a path of your service, default `"/"` |
+| `id` | string | from the file name, else `"main"` | Id of the page |
+| `title` | string, or `{ "$i18n" = "key", default = "..." }` | the `id` | Title shown to the user |
+| `mode` | `"hosted-tsx"`, `"markdown"`, `"static"`, `"service"` | from the file extension: `.tsx`, `.md`, `.html` | How the page is shown. `"service"` only for a panel |
+| `context` | string | the `id` | Which `@ui.context` provider gives the page its data |
+| `permissions` | list of strings | panel: `state:read`, `config:read`, `action:call`. Others: `state:read` | What the page may do. Not the same as [`[permissions]`](#permissions) |
+
+If you write `permissions`, your list replaces the default. `file:download` and `document:parse` are never on by default. `config:write`, `logs:read` and `runs:read`, and the keys `open_in`, `url`, `ui_path` and `available`, are accepted but have no effect. Examples: [Hosted UI](./hosted-ui).
+
+## Data and settings
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `[plugin.store].enabled` | bool | `false` | Turns on [`self.store`](./storage#key-value-store) |
+| `[plugin.database].enabled` | bool | `false` | Turns on [`self.db`](./storage#sqlite-database) |
+| `[plugin.database].name` | string | `"plugin.db"` | File name of the database, without a folder |
+| `[plugin.shared].reads` | list of strings | empty | Ids of the plugins whose [shared files](./storage#shared-files) you read |
+| `[plugin.config_profiles].files` | table | none | Names of setting profiles and their TOML files. A profile overrides [settings](./storage#settings). It must not contain `[plugin]` |
+| `[plugin.config_profiles].active` | string | none | The profile in use |
+| `[plugin_state].backend` | `"file"`, `"memory"`, `"off"` | `"off"` | Where the [saved attributes](./storage#state-kept-across-a-freeze) are kept |
+| `[plugin_state].persist_mode` | `"auto"`, `"manual"`, `"off"` | class attribute `__persist_mode__`, else `"off"` | Save after every entry call, only after entries with `persist=True`, or not after calls |
+
+Any other `backend` makes the plugin fail to start. Any other `persist_mode` is ignored at run time. `neko-plugin check` reports it as an error in `plugin.toml`, but not in `config.example.toml`.
+
+## `[plugin.models.<usage>]`
+
+One table for each purpose your plugin calls an AI model for. The user can pick a model for each. `<usage>` is a name you choose: a lowercase letter, then `a-z`, `0-9`, `_`, at most 64 characters.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `label` | string | required | Name shown to the user, at most 256 characters |
+| `description` | string | empty | Explanation for the user, at most 2048 characters |
+| `required` | bool | `true` | Whether the plugin needs it to work |
+| `capabilities` | list of strings | `["text"]` | What the model must be able to do: `text`, `image_input`, `tool_calling`, `streaming` |
+
+Any other key is an error. Declare the permission `plugin_sdk.models:invoke` too. How to call the model: [Models](./models).
+
+## `[plugin.service]`
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `false` | The plugin serves HTTP from its own process |
+| `websocket` | bool | `false` | Allow WebSocket connections too |
+
+Declare the permission `system.network:listen` under `require` too. See [Local HTTP service](./static-ui#local-http-service).
+
+## `[plugin.safety]`
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `sync_call_in_handler` | `"warn"`, `"reject"` | `"warn"` | A blocking SDK call on the event loop logs a warning, or raises `RuntimeError` |
+
+## `[plugin_runtime]`
+
+Put this table in `config.example.toml`.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `true` | `false`: the plugin is disabled until the user starts it |
+| `auto_start` | bool | `false` | Start together with N.E.K.O. See below |
+| `timeout` | number above 0, at most 300 | `10` | Seconds the plugin may take to [start](./runtime-model#timeouts) |
+| `startup_failure` | `"warn"`, `"fail"`, `"ignore"` | `"warn"` | When the `startup` handler raises: keep running and mark the start as degraded, stop, or only log it |
+| `activation` | `"always"`, `"on_demand"` | `"always"` | `"on_demand"`: start only when an entry is called. Ignored for many plugins, for example with a TSX panel or a chat tool. See [Start on demand](./runtime-model#start-on-demand) |
+| `idle_freeze_seconds` | integer, 10 to 86400 | none | Only with `"on_demand"`: stop again after this many idle seconds. Without it the plugin keeps running |
+| `isolation` | `"auto"`, `"dedicated"` | `"auto"` | Same as in [`[plugin]`](#plugin). `"dedicated"` in one of the two wins |
+
+`enabled` and `auto_start` are only suggestions: what the user chose wins. After an installation the plugin does not start by itself, whatever you write here. The user switches that on with **Use this plugin** or **More > Start with N.E.K.O**. The choice survives updates and is forgotten when the plugin is uninstalled.
+
+## `[permissions]`
+
+```toml
+[permissions.require]
+"system.network:connect" = { reason = "Look up the weather", hosts = ["api.example.com"] }
+
+[permissions.ask]
+"plugin_sdk.main_agent.memory:read" = { reason = "Use your home city for the forecast" }
+```
+
+| Key of one permission | Type | Default | Meaning |
+|---|---|---|---|
+| `reason` | string, or a table of language to text | required | Shown to the user |
+| `hosts` | list of strings | none | Only for `system.network:connect`. Shown to the user |
+| `background` | bool | `false` | Only under `ask`: also used while the user is not using the plugin |
+| `background_reason` | like `reason` | required with `background = true` | Why |
+
+All permission ids, and what the user sees: [Permissions](./permissions).
+
+## `[adapter]`
+
+Only for `type = "adapter"`.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `mode` | `"gateway"` | none | For information only. You can leave it out |
+| `priority` | integer | `0` | Adapters start before other plugins, the smallest number first |
+
+## Your own tables
+
+Every table that is not listed above is yours, for your own settings. Put the defaults in `config.example.toml`:
+
+```toml
+[notes]
+max_per_page = 20
+```
+
+```python
+max_per_page = await self.config.get_int("notes.max_per_page", default=20)
+```
+
+To give the user a form with labels and limits for these settings, see [Settings form](./storage#settings-form).

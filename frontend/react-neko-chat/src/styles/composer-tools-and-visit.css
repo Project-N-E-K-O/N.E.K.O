@@ -1,0 +1,789 @@
+.composer-icon-popover {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 6px);
+  transform: translateX(-50%);
+  z-index: 8;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 2px;
+  transform-origin: bottom center;
+  animation: bubblePopoverAppear 0.24s cubic-bezier(0.2, 0.9, 0.2, 1.15) both;
+}
+
+.composer-icon-popover .full-avatar-tool-settings-button {
+  animation-delay: -1.55s;
+}
+
+.composer-icon-popover .full-avatar-tool-settings-icon {
+  display: block;
+  width: 24px;
+  height: 24px;
+}
+
+.composer-icon-popover[data-avatar-tool-button-count="4"] .composer-icon-button:nth-child(1),
+.composer-icon-popover[data-avatar-tool-button-count="4"] .composer-icon-button:nth-child(4) {
+  top: 8px;
+}
+
+.composer-icon-popover[data-avatar-tool-button-count="4"] .composer-icon-button:nth-child(2),
+.composer-icon-popover[data-avatar-tool-button-count="4"] .composer-icon-button:nth-child(3) {
+  top: -2px;
+}
+
+.composer-icon-popover[data-avatar-tool-button-count="3"] .composer-icon-button:nth-child(1),
+.composer-icon-popover[data-avatar-tool-button-count="3"] .composer-icon-button:nth-child(3) {
+  top: 6px;
+}
+
+.composer-icon-popover[data-avatar-tool-button-count="3"] .composer-icon-button:nth-child(2) {
+  top: -3px;
+}
+
+.composer-icon-popover[data-avatar-tool-button-count="2"] .composer-icon-button,
+.composer-icon-popover[data-avatar-tool-button-count="1"] .composer-icon-button {
+  top: 0;
+}
+
+.composer-icon-button {
+  --composer-icon-bubble-scale: 1;
+  position: relative;
+  isolation: isolate;
+  width: 46px;
+  height: 46px;
+  border: 0;
+  border-radius: 999px;
+  background:
+    radial-gradient(circle at 30% 28%, rgba(255, 255, 255, 0.74) 0%, rgba(255, 255, 255, 0.58) 24%, rgba(236, 246, 255, 0.5) 72%, rgba(210, 232, 249, 0.42) 100%);
+  color: #12304f;
+  cursor: pointer;
+  font-size: 1.28rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  box-shadow:
+    0 10px 20px rgba(77, 122, 174, 0.2),
+    0 2px 6px rgba(113, 160, 212, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  backdrop-filter: blur(6px);
+  animation: bubbleFloat 3.2s ease-in-out infinite;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.composer-icon-popover .composer-icon-button:is(:hover, :focus-visible) {
+  animation-play-state: paused;
+}
+
+.composer-icon-button::before,
+.composer-icon-button::after {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.composer-icon-button::before {
+  top: 7px;
+  left: 9px;
+  width: 20px;
+  height: 12px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(255, 255, 255, 0.08) 100%);
+  transform: rotate(-18deg);
+  opacity: 0.92;
+}
+
+.composer-icon-button::after {
+  right: 8px;
+  bottom: 7px;
+  width: 18px;
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(135, 188, 231, 0.18);
+  filter: blur(3px);
+}
+
+.composer-icon-button-image {
+  position: relative;
+  z-index: 2;
+  width: 30px;
+  height: 30px;
+  object-fit: contain;
+  pointer-events: none;
+  transform-origin: center center;
+  will-change: transform;
+}
+
+.composer-icon-button:nth-child(1) {
+  top: 8px;
+  animation-delay: -0.45s;
+}
+
+.composer-icon-button:nth-child(2) {
+  top: -2px;
+  animation-delay: -1.2s;
+}
+
+.composer-icon-button:nth-child(3) {
+  top: 8px;
+  animation-delay: -0.8s;
+}
+
+.composer-icon-button:hover {
+  --composer-icon-bubble-scale: 1.14;
+  background:
+    radial-gradient(circle at 30% 28%, rgba(255, 255, 255, 0.8) 0%, rgba(255, 255, 255, 0.66) 24%, rgba(233, 246, 255, 0.6) 72%, rgba(212, 236, 255, 0.5) 100%);
+  box-shadow:
+    0 12px 24px rgba(77, 122, 174, 0.24),
+    0 3px 8px rgba(113, 160, 212, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.98);
+}
+
+.composer-icon-button:active {
+  --composer-icon-bubble-scale: 1.08;
+}
+
+.composer-icon-button.is-active {
+  --composer-icon-bubble-scale: 1.12;
+  background:
+    radial-gradient(circle at 30% 25%, rgba(255, 255, 255, 0.98) 0%, rgba(255, 255, 255, 0.86) 34%, rgba(238, 248, 255, 0.76) 72%, rgba(218, 239, 255, 0.64) 100%);
+  box-shadow:
+    0 0 0 2px rgba(126, 204, 245, 0.54),
+    0 12px 24px rgba(63, 168, 235, 0.18),
+    0 4px 12px rgba(107, 164, 215, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.98),
+    inset 0 -10px 18px rgba(177, 220, 247, 0.18);
+}
+
+.composer-icon-button.is-active:hover {
+  --composer-icon-bubble-scale: 1.18;
+}
+
+/* ===== 翻译开关按钮 ===== */
+.composer-translate-btn {
+  position: relative;
+}
+
+.composer-translate-btn img {
+  opacity: 0.45;
+  transition: opacity 0.18s ease;
+}
+
+.composer-translate-btn:hover img {
+  opacity: 0.7;
+}
+
+.composer-translate-btn.is-active img {
+  opacity: 1;
+}
+
+.composer-translate-btn.is-active:not(.compact-input-tool-item)::after {
+  content: '';
+  position: absolute;
+  bottom: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 16px;
+  height: 3px;
+  border-radius: 2px;
+  background: #2497d9;
+}
+
+/* ===== GalGame 模式开关 + 内嵌 A/B/C 选项 ===== */
+/* default/hover/active 三档对齐 .composer-translate-btn img 的 0.45 / 0.7 / 1
+   opacity 节奏；同色系，避免之前那个蓝灰冷灰看着像"未启用"的灰按钮。
+   border 从 1.5px 收到 1px，避免 active 时边框 + 700 字重双层勾画显得过重。 */
+.composer-galgame-btn {
+  position: relative;
+  color: rgba(36, 151, 217, 0.45);
+}
+
+.composer-galgame-btn-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid currentColor;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.composer-galgame-btn:hover {
+  color: rgba(36, 151, 217, 0.78);
+}
+
+.composer-galgame-btn.is-active {
+  color: #2497d9;
+}
+
+.composer-galgame-btn.is-active:not(.compact-input-tool-item)::after {
+  content: '';
+  position: absolute;
+  bottom: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 16px;
+  height: 3px;
+  border-radius: 2px;
+  background: #2497d9;
+}
+
+/* Slot 包住选项区，开/关靠 max-height + opacity 过渡。
+   collapsed 态自然占 0 高，输入壳跟着内容回到原本的紧凑高度，
+   下边缘和 PR 之前一样贴合面板底；展开时 shell 跟着 slot 长高，
+   bottom-bar 锚在 panel 底不动，textarea 顶端被往上推 → 视觉
+   是从下往上拉开。 */
+.composer-galgame-slot {
+  max-height: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition: max-height 220ms cubic-bezier(0.4, 0, 0.2, 1),
+              opacity 180ms ease;
+}
+
+.composer-galgame-slot.is-open {
+  /* 上限给到 3 个 30px 按钮 + 间距 + margin 余量；超出会被 overflow
+     裁掉，但实际内容只有 ~104px 用不到这么多。 */
+  max-height: 160px;
+  opacity: 1;
+}
+
+.composer-galgame-options {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 4px 0 2px;
+  /* 让选项列在窄窗口下能跟随 input-shell 收缩，而不被内部 nowrap 文本顶宽。 */
+  min-width: 0;
+}
+
+.composer-galgame-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  /* 关键：默认 min-width: auto 会让长文本沿 flex 链向上传染，把整个输入壳撑宽；
+     置 0 后按钮严格遵循 width:100%，长文本走下面的 ellipsis 路径。 */
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(127, 144, 170, 0.22);
+  background: rgba(244, 248, 254, 0.78);
+  color: #1f2329;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+  min-height: 30px;
+}
+
+.composer-galgame-option:hover:not(:disabled) {
+  background: rgba(220, 236, 252, 0.92);
+  border-color: rgba(64, 197, 241, 0.55);
+}
+
+.composer-galgame-option:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.composer-galgame-option:disabled,
+.composer-galgame-option.is-placeholder {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.composer-galgame-option-label {
+  flex: 0 0 auto;
+  font-weight: 600;
+  color: #2497d9;
+  font-size: 0.9em;
+}
+
+.composer-galgame-option-text {
+  flex: 1 1 auto;
+  /* min-width: 0 是 ellipsis 在 flex row 里真正生效的前置条件，
+     否则 flex item 默认 min-width:auto = 内容固有宽度，永远不会被裁。 */
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 0.9em;
+  line-height: 1.3;
+}
+
+.composer-galgame-option-text-inner {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: inherit;
+}
+
+.composer-galgame-option[data-composer-option-marquee="true"]:is(:hover, :focus-visible) .composer-galgame-option-text-inner {
+  width: max-content;
+  max-width: none;
+  overflow: visible;
+  text-overflow: clip;
+  animation: composer-option-marquee var(--composer-option-marquee-duration, 4800ms) linear forwards;
+  will-change: transform;
+}
+
+@keyframes composer-option-marquee {
+  from {
+    transform: translateX(0);
+  }
+
+  to {
+    transform: translateX(calc(-1 * var(--composer-option-marquee-distance, 0px)));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* 选项文本只有滚动起来才能读全，所以即便在「减少动画」偏好下也保留 hover 滚动，
+     只是放慢到 1.6×、位移更平缓——而不是像以前那样直接跳到句末，让句首和句中永远看不见。 */
+  .composer-galgame-option[data-composer-option-marquee="true"]:is(:hover, :focus-visible) .composer-galgame-option-text-inner {
+    animation-name: composer-option-marquee;
+    animation-duration: calc(var(--composer-option-marquee-duration, 4800ms) * 1.6);
+  }
+}
+
+@keyframes composer-option-swipe-reveal {
+  from {
+    text-overflow: ellipsis;
+  }
+
+  1%,
+  to {
+    text-overflow: clip;
+  }
+}
+
+/* 触屏没有悬停：照样一行加省略号，在字上左右滑动看全，滑动不算点选。
+   接了键盘时 Tab 选中的那条不走这里，仍然自己滚 */
+@media (hover: none) {
+  .composer-galgame-option:not(:focus-visible) .composer-galgame-option-text {
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    /* 按钮里的字平时不接指针，滑动要落在它自己身上 */
+    pointer-events: auto;
+    /* 省略号后面的字浏览器不画，滑过去是空白：只在没滑动时留省略号，一滑就撤掉。
+       认不得滚动时间线的浏览器停在 clip，少个省略号，但字能看全 */
+    text-overflow: clip;
+    animation-name: composer-option-swipe-reveal;
+    animation-timeline: scroll(self inline);
+  }
+
+  .composer-galgame-option:not(:focus-visible) .composer-galgame-option-text-inner {
+    display: inline;
+  }
+}
+
+.composer-galgame-options.is-loading .composer-galgame-option {
+  animation: composerGalgameLoadingPulse 1.6s ease-in-out infinite;
+}
+
+@keyframes composerGalgameLoadingPulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 0.85; }
+}
+
+/* ===== 圆形发送按钮 ===== */
+.send-button-circle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 0.15s ease, opacity 0.15s ease;
+}
+
+.send-button-circle:hover {
+  transform: scale(1.08);
+}
+
+.send-button-circle:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.send-button-circle img {
+  width: 36px;
+  height: 36px;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.composer-choice-layer {
+  min-width: 0;
+}
+
+.chat-window.chat-surface-mode-compact {
+  height: auto;
+  grid-template-rows: auto auto;
+  overflow: visible;
+  background: transparent;
+}
+
+.app-shell.chat-surface-mode-compact {
+  --compact-music-player-offset-y: 12px;
+  --compact-music-player-reserved-block-size: 88px;
+  --compact-music-player-history-gap: 14px;
+  height: auto;
+  position: relative;
+  overflow: visible;
+}
+
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] {
+  position: fixed;
+  left: calc(var(--compact-choice-surface-left, var(--desktop-compact-surface-left, var(--compact-surface-left, 50vw))) + (var(--compact-choice-surface-width, var(--desktop-compact-surface-width, var(--compact-surface-width, 430px))) / 2));
+  width: min(var(--compact-choice-surface-width, var(--desktop-compact-surface-width, var(--compact-surface-width, 430px))), 420px);
+  max-height: min(240px, var(--compact-choice-available-block-size, calc(100vh - 96px)));
+  height: max-content;
+  transform: translateX(-50%);
+  overflow-y: auto;
+  overflow-x: visible;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  z-index: 100002;
+  pointer-events: none;
+}
+
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"]::-webkit-scrollbar {
+  display: none;
+}
+
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-galgame-slot,
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] .composer-galgame-options {
+  pointer-events: none;
+}
+
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-choice-layer-open="false"] {
+  display: none;
+}
+
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-choice-placement="above"] {
+  top: auto;
+  bottom: calc(
+    100vh - var(--compact-choice-surface-top, var(--desktop-compact-surface-top, var(--compact-surface-top, 0px)))
+      + 12px + var(--compact-visit-layer-reserved-block-size, 0px)
+  );
+}
+
+/* 按钮往下挂着、下方放不下选项时，选项在条的上方：靠右、收到 360，不压住她身边那列圆钮（和候选面板一样） */
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-choice-placement="above"][data-compact-choice-beside-buttons] {
+  --compact-choice-beside-width: min(var(--compact-choice-surface-width, 430px), 360px);
+  left: calc(var(--compact-choice-surface-left, 50vw) + var(--compact-choice-surface-width, 430px) - var(--compact-choice-beside-width) / 2);
+  width: var(--compact-choice-beside-width);
+}
+
+body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-choice-placement="below"] {
+  top: calc(var(--compact-choice-surface-top, var(--desktop-compact-surface-top, var(--compact-surface-top, 0px))) + var(--compact-choice-surface-height, var(--desktop-compact-surface-height, var(--compact-surface-height, 58px))) + 8px);
+  bottom: auto;
+}
+
+body.electron-chat-window.subtitle-web-host > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] {
+  max-height: min(240px, var(--compact-choice-available-block-size, 240px));
+}
+
+/* 串门工具条使用独立 Portal：始终在聊天框上方，不再改变 Galgame 选项的上下位置。 */
+body > .compact-chat-visit-anchor[data-chat-surface-mode="compact"] {
+  position: fixed;
+  left: calc(var(--desktop-compact-surface-left, var(--compact-surface-left, 50vw)) + (var(--desktop-compact-surface-width, var(--compact-surface-width, 430px)) / 2));
+  /* 通常贴在聊天框上方 16px；聊天框拖到屏幕顶端时，用已经测得的工具条
+     高度把其顶部钳在 12px，避免整排按钮跑出视口。 */
+  top: max(
+    12px,
+    calc(
+      var(--desktop-compact-surface-top, var(--compact-surface-top, 0px))
+        - var(--compact-visit-layer-reserved-block-size, 22px) - var(--compact-tool-hang-reserve, 0px) + 6px
+    )
+  );
+  bottom: auto;
+  width: min(var(--desktop-compact-surface-width, var(--compact-surface-width, 430px)), 420px);
+  height: max-content;
+  transform: translateX(-50%);
+  overflow: visible;
+  z-index: 100003;
+  pointer-events: none;
+}
+
+.composer-visit-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--nts-panel-text, #334);
+  font-size: 12px;
+  line-height: 1.4;
+  pointer-events: none;
+}
+
+.composer-visit-bar .composer-visit-bar-action {
+  pointer-events: auto;
+}
+
+.composer-visit-bar-badge {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(68, 183, 254, 0.16);
+  color: #1d6fa5;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.composer-visit-bar.is-waiting .composer-visit-bar-badge {
+  background: rgba(255, 184, 77, 0.2);
+  color: #9a5b00;
+}
+
+.composer-visit-bar.is-warning .composer-visit-bar-badge {
+  background: rgba(240, 96, 96, 0.16);
+  color: #b03434;
+}
+
+.composer-visit-bar-detail {
+  color: var(--nts-panel-text-sub, inherit);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.composer-visit-bar-action,
+.full-visit-bar-action {
+  --visit-action-fill:
+    linear-gradient(145deg, rgba(255, 255, 255, 0.98), rgba(235, 247, 255, 0.94));
+  --visit-action-hover-fill:
+    linear-gradient(145deg, rgba(255, 255, 255, 1), rgba(220, 242, 255, 0.98));
+  --visit-action-shadow:
+    0 8px 18px rgba(20, 36, 64, 0.13),
+    0 2px 6px rgba(52, 141, 201, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.94);
+  max-width: 100%;
+  min-height: 28px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border: 1px solid rgba(137, 196, 234, 0.48);
+  border-radius: 999px;
+  padding: 3px 12px;
+  background: var(--visit-action-fill);
+  box-shadow: var(--visit-action-shadow);
+  color: #2497d9;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  -webkit-backdrop-filter: blur(12px) saturate(1.08);
+  backdrop-filter: blur(12px) saturate(1.08);
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    box-shadow 0.15s ease,
+    color 0.15s ease,
+    opacity 0.15s ease,
+    transform 0.15s ease;
+}
+
+.composer-visit-bar-action:hover:not(:disabled),
+.full-visit-bar-action:hover:not(:disabled) {
+  border-color: rgba(102, 187, 238, 0.66);
+  background: var(--visit-action-hover-fill);
+  box-shadow:
+    0 10px 22px rgba(20, 76, 116, 0.16),
+    0 3px 8px rgba(52, 141, 201, 0.13),
+    inset 0 1px 0 rgba(255, 255, 255, 0.98);
+  transform: translateY(-1px) scale(1.03);
+}
+
+.composer-visit-bar-action:active:not(:disabled),
+.full-visit-bar-action:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.composer-visit-bar-action:focus-visible,
+.full-visit-bar-action:focus-visible {
+  outline: 2px solid rgba(68, 183, 254, 0.72);
+  outline-offset: 2px;
+}
+
+.composer-visit-bar-action[aria-pressed="true"],
+.full-visit-bar-action[aria-pressed="true"] {
+  border-color: rgba(92, 196, 255, 0.68);
+  background:
+    radial-gradient(circle at 30% 25%, rgba(255, 255, 255, 1) 0%, rgba(240, 249, 255, 0.96) 48%, rgba(215, 239, 255, 0.9) 100%);
+  box-shadow:
+    0 0 0 2px rgba(126, 204, 245, 0.48),
+    0 10px 22px rgba(63, 168, 235, 0.18),
+    0 4px 12px rgba(107, 164, 215, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.98);
+  color: #167dbb;
+}
+
+.composer-visit-bar-action.is-danger,
+.full-visit-bar-action.is-danger {
+  border-color: rgba(220, 104, 104, 0.4);
+  color: #c04a4a;
+}
+
+.composer-visit-bar-action:disabled,
+.full-visit-bar-action:disabled {
+  opacity: 0.5;
+  cursor: default;
+  filter: saturate(0.68);
+  transform: none;
+}
+
+[data-theme="dark"] .composer-visit-bar {
+  color: var(--nts-panel-text, #e6ebf2);
+}
+
+[data-theme="dark"] .composer-visit-bar-badge {
+  color: #9fd8ff;
+}
+
+/* full（冻结的 legacy 界面）保留独立布局；操作按钮与 compact 共享同一套表面材质。 */
+.full-visit-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+  padding: 6px 8px;
+  border-radius: 12px;
+  background: rgba(68, 183, 254, 0.08);
+  color: #334;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.full-visit-bar-badge {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(68, 183, 254, 0.16);
+  color: #1d6fa5;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.full-visit-bar.is-waiting .full-visit-bar-badge {
+  background: rgba(255, 184, 77, 0.2);
+  color: #9a5b00;
+}
+
+.full-visit-bar.is-warning .full-visit-bar-badge {
+  background: rgba(240, 96, 96, 0.16);
+  color: #b03434;
+}
+
+.full-visit-bar-detail {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-theme="dark"] .full-visit-bar {
+  background: rgba(68, 183, 254, 0.12);
+  color: #e6ebf2;
+}
+
+[data-theme="dark"] .composer-visit-bar-action,
+[data-theme="dark"] .full-visit-bar-action {
+  --visit-action-fill:
+    linear-gradient(145deg, rgba(31, 47, 65, 0.96), rgba(15, 27, 41, 0.96));
+  --visit-action-hover-fill:
+    linear-gradient(145deg, rgba(39, 59, 80, 0.98), rgba(20, 38, 56, 0.98));
+  --visit-action-shadow:
+    0 8px 18px rgba(5, 12, 24, 0.38),
+    0 2px 7px rgba(7, 18, 31, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  border-color: rgba(166, 214, 246, 0.3);
+  color: #8ed9ff;
+}
+
+[data-theme="dark"] .composer-visit-bar-action:hover:not(:disabled),
+[data-theme="dark"] .full-visit-bar-action:hover:not(:disabled) {
+  border-color: rgba(142, 217, 255, 0.5);
+  box-shadow:
+    0 10px 22px rgba(5, 12, 24, 0.44),
+    0 3px 9px rgba(25, 111, 164, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+[data-theme="dark"] .composer-visit-bar-action[aria-pressed="true"],
+[data-theme="dark"] .full-visit-bar-action[aria-pressed="true"] {
+  border-color: rgba(92, 196, 255, 0.58);
+  background:
+    radial-gradient(circle at 30% 25%, rgba(92, 196, 255, 0.3) 0%, rgba(36, 68, 96, 0.96) 44%, rgba(17, 34, 51, 0.98) 100%);
+  box-shadow:
+    0 0 0 2px rgba(92, 196, 255, 0.4),
+    0 10px 22px rgba(0, 0, 0, 0.36),
+    0 4px 12px rgba(14, 83, 128, 0.3),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  color: #b8e9ff;
+}
+
+[data-theme="dark"] .composer-visit-bar-action.is-danger,
+[data-theme="dark"] .full-visit-bar-action.is-danger {
+  border-color: rgba(255, 132, 132, 0.4);
+  color: #ff9b9b;
+}
+
+[data-theme="dark"] .full-visit-bar-badge {
+  color: #9fd8ff;
+}
+
+.chat-window.chat-surface-mode-compact .window-topbar {
+  display: none;
+}
+
+.chat-window.chat-surface-mode-compact .chat-body {
+  background: transparent;
+  pointer-events: none;
+  display: block;
+  min-height: 0;
+}
+
+.chat-window.chat-surface-mode-compact .compact-chat-stage {
+  display: block;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.chat-window.chat-surface-mode-compact .composer-panel {
+  padding: 0;
+  background: transparent;
+  gap: 0;
+}
+
+.chat-window.chat-surface-mode-compact .composer {
+  min-width: 0;
+}

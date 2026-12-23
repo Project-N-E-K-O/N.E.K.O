@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 if TYPE_CHECKING:
     import concurrent.futures
 
-    import httpx
+    import httpx2 as httpx
 
 SERVICE_TOKEN_HEADER = "X-Neko-Plugin-Token"
 LISTEN_PERMISSION = "system.network:listen"
@@ -273,7 +273,7 @@ class PluginServiceRegistry:
 
     def get_http_client(self, grant: ServiceGrant) -> httpx.AsyncClient:
         """Return this grant's isolated loopback ``httpx.AsyncClient`` on the current event loop."""
-        import httpx
+        import httpx2 as httpx
 
         loop = asyncio.get_running_loop()
         stale_client: httpx.AsyncClient | None = None

@@ -1174,12 +1174,12 @@ async def test_same_batch_replaced_old_text_tracking_is_scoped_by_entity_and_sub
     master_entry["id"] = "live_master_tea"
     pm._get_section_facts(persona, "master").append(master_entry)
 
-    retired_lanlan = pm._normalize_entry("喜欢喝茶")
-    retired_lanlan["id"] = "retired_lanlan_tea"
-    retired_lanlan[PERMANENT_SUPPRESSION_KEY] = build_permanent_suppression(
+    retired_character = pm._normalize_entry("喜欢喝茶")
+    retired_character["id"] = "retired_lanlan_tea"
+    retired_character[PERMANENT_SUPPRESSION_KEY] = build_permanent_suppression(
         "redundant", "2026-11-01T00:00:00", issue="redundant",
     )
-    pm._get_section_facts(persona, "lanlan").append(retired_lanlan)
+    pm._get_section_facts(persona, "lanlan").append(retired_character)
 
     subj_a = MemorySubject.create("group_chat", "qq:room_1", scope="group_chat:qq:room_1:a")
     subj_b = MemorySubject.create("group_chat", "qq:room_1", scope="group_chat:qq:room_1:b")
@@ -1225,7 +1225,7 @@ async def test_same_batch_replaced_old_text_tracking_is_scoped_by_entity_and_sub
     assert await pm.aload_pending_corrections("小天") == []
     reloaded = await pm.aensure_persona("小天")
     master_live = [e["text"] for e in pm._get_section_facts(reloaded, "master") if not e.get(PERMANENT_SUPPRESSION_KEY)]
-    lanlan_live = [e["text"] for e in pm._get_section_facts(reloaded, "lanlan") if not e.get(PERMANENT_SUPPRESSION_KEY)]
+    character_live = [e["text"] for e in pm._get_section_facts(reloaded, "lanlan") if not e.get(PERMANENT_SUPPRESSION_KEY)]
     scoped_facts = pm._get_section_facts(reloaded, subj_a.persona_section_key)
     scope_a_live = [
         e["text"] for e in scoped_facts
@@ -1236,7 +1236,7 @@ async def test_same_batch_replaced_old_text_tracking_is_scoped_by_entity_and_sub
         if not e.get(PERMANENT_SUPPRESSION_KEY) and entry_matches_subject(e, subj_b)
     ]
     assert master_live == ["喜欢喝咖啡"]
-    assert lanlan_live == ["喜欢乌龙茶"]
+    assert character_live == ["喜欢乌龙茶"]
     assert scope_a_live == ["喜欢喝绿茶"]
     assert scope_b_live == ["喜欢普洱茶"]
 

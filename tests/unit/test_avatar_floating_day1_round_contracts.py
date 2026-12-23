@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 from tests.static_app_parts import read_js_parts
 
@@ -300,6 +301,11 @@ def test_day4_round_wrap_returns_to_capsule_input_like_day2_wrap():
     assert "cursorAction: 'move'" in wrap_block
     assert "operation: 'cleanup'" in wrap_block
     assert "petalTransition: true" in wrap_block
+    wrap_scene = wrap_block.split("petalTransition: true", 1)[0]
+    assert "cursorTarget: 'chat-capsule-input'" in wrap_scene
+    assert "petalCueMode" not in wrap_scene
+    assert "command: 'petal.play'" not in wrap_scene
+    assert "spotlightVariant: 'plain-capsule'" not in wrap_scene
 
 
 def test_day5_round_wrap_returns_to_capsule_input_like_day2_wrap():
@@ -405,24 +411,43 @@ def test_compact_chat_tutorial_bridge_exposes_new_targets_and_requests():
         ".send-button-circle.compact-input-tool-toggle",
         ".compact-input-tool-item-avatar",
         ".compact-input-tool-item-galgame",
-        "setCompactToolFanOpen",
+        "setCompactToolDrawerOpen",
         "setExternalizedChatCompactHistoryOpen",
     ]:
         assert token in director
 
     assert "yui_guide_set_compact_history_open" in interpage
+    assert "yui_guide_set_compact_tool_drawer_open" in interpage
     assert "yui_guide_set_compact_tool_fan_open" in interpage
+    assert "compactToolDrawerOpenRequest" in react_schema
     assert "compactToolFanOpenRequest" in react_schema
-    assert "compactToolFanOpenRequest" in react_app
-    assert "setCompactToolFanOpen" in react_host
+    assert "compactToolDrawerOpenRequest={extensions.avatarToolRequests.compactToolDrawerOpenRequest}" in react_app
+    drawer_import = re.search(r"import\s+\{\s*useCompactToolDrawer\s*\}\s+from\s+'(\./[^']+)'", react_app)
+    assert drawer_import, "App must import the compact drawer hook"
+    assert re.search(r"useCompactToolDrawer\(\{\s*host:\s*props,", react_app)
+    drawer = (REACT_APP_PATH.parent / drawer_import[1]).with_suffix(".ts").read_text(encoding="utf-8")
+    assert "compactToolDrawerOpenRequest" in drawer
+    assert "lastCompactToolDrawerOpenRequestIdRef" in drawer
+    request_effect = re.search(
+        r"const request = compactToolDrawerOpenRequest;(?P<body>.*?)^\s*\}, \[",
+        drawer,
+        re.MULTILINE | re.DOTALL,
+    )
+    assert request_effect, "The drawer must handle the guide request in its own effect"
+    request_body = request_effect["body"]
+    assert re.search(r"if \(!request\.open\) \{\s*closeCompactToolDrawer\(\);\s*return;", request_body)
+    assert "openCompactToolDrawer({ ignoreDisabled: true })" in request_body
+    assert "setCompactToolbarGuide(resolveCompactToolbarGuide(reason));" in request_body
+    assert "setCompactToolDrawerOpen" in react_host
+    assert "setCompactToolFanOpen:" in react_host
 
 
 def test_external_chat_cursor_retry_cannot_replay_stale_wobble_after_clear():
     source = read_js_parts(INTERPAGE_PATH)
 
     assert "yuiGuideChatCursorRequestToken" in source
-    assert "var cursorRequestToken = yuiGuideChatCursorRequestToken;" in source
-    assert "if (cursorRequestToken !== yuiGuideChatCursorRequestToken) {" in source
+    assert "const cursorRequestToken = rt.yuiGuideChatCursorRequestToken;" in source
+    assert "if (cursorRequestToken !== rt.yuiGuideChatCursorRequestToken) {" in source
 
 
 def test_tutorial_exit_clears_externalized_guide_chat_messages():
@@ -459,7 +484,7 @@ def test_tutorial_exit_clears_externalized_guide_chat_messages():
 
 def test_pc_external_chat_ghost_cursor_uses_overlay_with_dom_fallback():
     source = read_js_parts(INTERPAGE_PATH)
-    cursor_block = source.split("function applyYuiGuideChatCursor(kind, options)", 1)[1].split(
+    cursor_block = source.split("function applyYuiGuideChatCursor(", 1)[1].split(
         "function clearYuiGuideChatSpotlightTracking()",
         1,
     )[0]
@@ -479,7 +504,7 @@ def test_pc_external_chat_ghost_cursor_uses_overlay_with_dom_fallback():
 
 def test_pc_external_chat_spotlight_uses_overlay_without_dom_fallback():
     source = read_js_parts(INTERPAGE_PATH)
-    spotlight_block = source.split("function getYuiGuideChatSpotlightElement(createIfMissing)", 1)[1].split(
+    spotlight_block = source.split("function getYuiGuideChatSpotlightElement(", 1)[1].split(
         "function getYuiGuidePcOverlayHost",
         1,
     )[0]
@@ -489,9 +514,9 @@ def test_pc_external_chat_spotlight_uses_overlay_without_dom_fallback():
     )[0]
 
     assert "isYuiGuidePcOverlayAvailable()" in spotlight_block
-    assert "var pcOverlayAvailable = isYuiGuidePcOverlayAvailable();" in update_block
-    assert "getYuiGuideChatSpotlightElement(!pcOverlayAvailable)" in update_block
-    assert "sendYuiGuidePcOverlayPatch({ spotlights: pcRects }, false, patchOptions);" in update_block
+    assert "const pcOverlayAvailable = rt.isYuiGuidePcOverlayAvailable();" in update_block
+    assert "rt.getYuiGuideChatSpotlightElement(!pcOverlayAvailable)" in update_block
+    assert "rt.sendYuiGuidePcOverlayPatch({ spotlights: pcRects }, false, patchOptions);" in update_block
 
 
 def test_pc_external_chat_spotlight_reuses_last_rect_during_transient_layout_gaps():
@@ -500,30 +525,30 @@ def test_pc_external_chat_spotlight_reuses_last_rect_during_transient_layout_gap
         "function applyYuiGuideChatSpotlight",
         1,
     )[0]
-    apply_block = source.split("function applyYuiGuideChatSpotlight(kind, options)", 1)[1].split(
+    apply_block = source.split("function applyYuiGuideChatSpotlight(", 1)[1].split(
         "function applyYuiGuideChatCursorRelay",
         1,
     )[0]
 
     missing_rect_block = update_block.split("if (!sourceRect || sourceRect.width <= 0 || sourceRect.height <= 0) {", 1)[1].split(
-        "var padding = kind === 'window'",
+        "const padding = kind === 'window'",
         1,
     )[0]
-    assert "yuiGuideChatSpotlightLastPcKind === kind" in missing_rect_block
-    assert "yuiGuideChatSpotlightLastPcVariant === yuiGuideChatSpotlightVariant" in missing_rect_block
-    assert "yuiGuideChatSpotlightLastPcRects.length > 0" in missing_rect_block
-    assert "spotlights: yuiGuideChatSpotlightLastPcRects.map" in missing_rect_block
+    assert "rt.yuiGuideChatSpotlightLastPcKind === kind" in missing_rect_block
+    assert "rt.yuiGuideChatSpotlightLastPcVariant === rt.yuiGuideChatSpotlightVariant" in missing_rect_block
+    assert "rt.yuiGuideChatSpotlightLastPcRects.length > 0" in missing_rect_block
+    assert "spotlights: rt.yuiGuideChatSpotlightLastPcRects.map" in missing_rect_block
     assert "spotlights: []" not in missing_rect_block
-    assert "rememberYuiGuideChatPcSpotlightRects(kind, pcRects, yuiGuideChatSpotlightVariant);" in update_block
+    assert "rememberYuiGuideChatPcSpotlightRects(kind, pcRects, rt.yuiGuideChatSpotlightVariant);" in update_block
     assert "clearYuiGuideChatPcSpotlightRects();" in apply_block
-    assert "sendYuiGuidePcOverlayPatch({ spotlights: [] }, false, {" in apply_block
+    assert "rt.sendYuiGuidePcOverlayPatch({ spotlights: [] }, false, {" in apply_block
 
 
 def test_pc_external_chat_spotlight_preserves_highlight_during_resistance_pause():
     interpage_source = read_js_parts(INTERPAGE_PATH)
     takeover_source = (ROOT / "static" / "tutorial/core/interaction-takeover.js").read_text(encoding="utf-8")
     director_source = read_director_source(ROOT)
-    apply_block = interpage_source.split("function applyYuiGuideChatSpotlight(kind, options)", 1)[1].split(
+    apply_block = interpage_source.split("function applyYuiGuideChatSpotlight(", 1)[1].split(
         "function applyYuiGuideChatCursorRelay",
         1,
     )[0]
@@ -540,10 +565,10 @@ def test_pc_external_chat_spotlight_preserves_highlight_during_resistance_pause(
     assert "safeInvoke(this.isResistancePaused, [], false) === true" in takeover_block
     assert "message.preserveDuringResistance = true;" in takeover_block
     assert "options.preserveDuringResistance === true" in apply_block
-    assert "yuiGuideChatSpotlightKind" in apply_block
-    assert "updateYuiGuideChatSpotlight(yuiGuideChatSpotlightKind, pcOverlayRunId);" in apply_block
+    assert "rt.yuiGuideChatSpotlightKind" in apply_block
+    assert "updateYuiGuideChatSpotlight(rt.yuiGuideChatSpotlightKind, pcOverlayRunId);" in apply_block
     assert "clearYuiGuideChatSpotlightTracking();" in apply_block.split(
-        "updateYuiGuideChatSpotlight(yuiGuideChatSpotlightKind, pcOverlayRunId);",
+        "updateYuiGuideChatSpotlight(rt.yuiGuideChatSpotlightKind, pcOverlayRunId);",
         1,
     )[1]
 
@@ -566,10 +591,10 @@ def test_externalized_chat_spotlight_keeps_variant_pipeline_but_day1_uses_capsul
     assert "variant: typeof event.data.variant === 'string' ? event.data.variant : ''" in interpage_source
     assert "yuiGuideChatSpotlightVariant = '';" in interpage_source
     assert "yuiGuideChatSpotlightLastPcVariant = '';" in interpage_source
-    assert "toYuiGuideScreenRect({" in interpage_source
-    assert "}, kind, yuiGuideChatSpotlightVariant, pcWindowMetrics)" in interpage_source
-    assert "rememberYuiGuideChatPcSpotlightRects(kind, pcRects, yuiGuideChatSpotlightVariant);" in interpage_source
-    assert "yuiGuideChatSpotlightLastPcVariant === yuiGuideChatSpotlightVariant" in interpage_source
+    assert "const bounds = spotlightBounds(sourceRect, padding);" in interpage_source
+    assert "toYuiGuideScreenRect(bounds, kind, rt.yuiGuideChatSpotlightVariant, pcWindowMetrics)" in interpage_source
+    assert "rememberYuiGuideChatPcSpotlightRects(kind, pcRects, rt.yuiGuideChatSpotlightVariant);" in interpage_source
+    assert "rt.yuiGuideChatSpotlightLastPcVariant === rt.yuiGuideChatSpotlightVariant" in interpage_source
     assert "const sceneSpotlightVariant = scene && typeof scene.spotlightVariant === 'string'" in scene_source
     assert "variant: sceneSpotlightVariant" in scene_source
     assert "spotlightVariant: sceneSpotlightVariant" in scene_source
@@ -609,7 +634,7 @@ def test_pc_overlay_sequence_collision_retries_without_rotating_tutorial_run():
     assert "PC_OVERLAY_MAX_TOTAL_SAME_RUN_STALE_RETRIES = 6" in overlay_source
     assert "YUI_GUIDE_PC_OVERLAY_DEFERRED_RECONCILIATION_DELAY_MS = 48" in interpage_source
     assert "PC_OVERLAY_DEFERRED_RECONCILIATION_DELAY_MS = 48" in overlay_source
-    assert "function nextYuiGuidePcOverlaySequence(minimumSequence)" in interpage_source
+    assert "function nextYuiGuidePcOverlaySequence(minimumSequence" in interpage_source
     assert "const nextSequence = (minimumSequence) => {" in overlay_source
     assert "window.localStorage.getItem(YUI_GUIDE_PC_OVERLAY_SEQUENCE_KEY)" in interpage_source
     assert "window.localStorage.setItem(YUI_GUIDE_PC_OVERLAY_SEQUENCE_KEY" in interpage_source
@@ -619,9 +644,14 @@ def test_pc_overlay_sequence_collision_retries_without_rotating_tutorial_run():
     assert "sequence = nextSequence();" in overlay_source
     assert "yuiGuidePcOverlaySequence = Math.max(yuiGuidePcOverlaySequence + 1, Date.now() * 1000);" not in interpage_source
     assert "sequence = Math.max(sequence + 1, Date.now() * 1000);" not in overlay_source
-    assert "result.reason === 'stale-sequence'" in interpage_source
+    assert "const isSameRunSequenceStale = !!(" in interpage_source
+    same_run_retry_block = interpage_source.split("const isSameRunSequenceStale = !!(", 1)[1].split(
+        "if (isSameRunSequenceStale)",
+        1,
+    )[0]
+    assert "result.reason === 'stale-sequence'" in same_run_retry_block
     assert "result.reason === 'stale-sequence'" in overlay_source
-    assert "result.activeTutorialRunId === attemptedRunId" in interpage_source
+    assert "result.activeTutorialRunId === attemptedRunId" in same_run_retry_block
     assert "result.activeTutorialRunId === attemptedRunId" in overlay_source
     assert "nextYuiGuidePcOverlaySequence(result.activeSequence)" in interpage_source
     assert "nextSequence(result.activeSequence)" in overlay_source
@@ -651,16 +681,15 @@ def test_pc_overlay_screen_coordinates_use_niri_virtual_origin_and_crop_safe_are
     page_tutorial_source = PAGE_TUTORIAL_MANAGER_PATH.read_text(encoding="utf-8")
     yui_guide_css = YUI_GUIDE_CSS_PATH.read_text(encoding="utf-8")
     tutorial_styles_css = TUTORIAL_STYLES_CSS_PATH.read_text(encoding="utf-8")
-    index_css = INDEX_CSS_PATH.read_text(encoding="utf-8")
 
     assert "if (metrics && (metrics.contentBounds || metrics.bounds))" in interpage_source
-    assert "function getYuiGuideNiriPetPhysicalCropState(metrics)" in interpage_source
-    assert "function hasYuiGuideNiriPetPhysicalCropVirtualizedMetrics(metrics)" in interpage_source
+    assert "function getYuiGuideNiriPetPhysicalCropState(metrics" in interpage_source
+    assert "function hasYuiGuideNiriPetPhysicalCropVirtualizedMetrics(metrics" in interpage_source
     assert "metrics.niriPetPhysicalCropMetricsVirtualized === true" in interpage_source
     assert "metrics.niriPetPhysicalCropBounds || metrics.contentBounds || metrics.bounds" in interpage_source
-    assert "var api = typeof window !== 'undefined' ? window.__nekoNiriPetPhysicalCrop : null;" in interpage_source
+    assert "const api = typeof window !== 'undefined' ? window.__nekoNiriPetPhysicalCrop : null;" in interpage_source
     assert "return !getYuiGuideNiriPetPhysicalCropState(metrics);" in interpage_source
-    assert "var screenBounds = cropState.virtualBounds || cropState.cropBounds;" in interpage_source
+    assert "const screenBounds = cropState.virtualBounds || cropState.cropBounds;" in interpage_source
     assert "x: Number(screenBounds.x || 0) + Number(x || 0)" in interpage_source
     assert "y: Number(screenBounds.y || 0) + Number(y || 0)" in interpage_source
     assert "typeof api.toLayoutVirtualPoint === 'function'" in interpage_source
@@ -670,9 +699,9 @@ def test_pc_overlay_screen_coordinates_use_niri_virtual_origin_and_crop_safe_are
     assert "? api.toLayoutVirtualRect" in interpage_source
     assert ": api.toVirtualRect" in interpage_source
     assert "toYuiGuideNiriPetPhysicalCropVirtualPointWithState" in interpage_source
-    assert "if (cropState) {" in interpage_source
+    assert "if (cropState" in interpage_source
     assert "Number(cropState.offsetY || 0)" in interpage_source
-    assert "var viewport = shouldApplyYuiGuideVisualViewportOffset(metrics) ? (window.visualViewport || null) : null;" in interpage_source
+    assert "const viewport = shouldApplyYuiGuideVisualViewportOffset(metrics) ? (window.visualViewport || null) : null;" in interpage_source
     assert "if (metrics && (metrics.contentBounds || metrics.bounds))" in overlay_source
     assert "const getNiriPetPhysicalCropState = (metrics) => {" in overlay_source
     assert "const hasNiriPetPhysicalCropVirtualizedMetrics = (metrics) => {" in overlay_source
@@ -762,25 +791,23 @@ def test_pc_overlay_screen_coordinates_use_niri_virtual_origin_and_crop_safe_are
     assert "html.neko-niri-pet-physical-crop .yui-guide-overlay" in yui_guide_css
     assert "calc(var(--neko-niri-pet-crop-offset-x, 0) * 1px)" in yui_guide_css
     assert "calc(var(--neko-niri-pet-crop-offset-y, 0) * 1px)" in yui_guide_css
-    assert "--neko-status-toast-crop-safe-area-top: calc(var(--neko-niri-pet-crop-offset-y, 0) * 1px);" in index_css
-    assert "top: calc(20px + var(--neko-status-toast-crop-safe-area-top));" in index_css
-    assert "top: calc(10px + var(--neko-status-toast-crop-safe-area-top));" in index_css
+    notices_css = INDEX_CSS_PATH.with_name("neko-notices.css").read_text(encoding="utf-8")
+    assert "--neko-status-toast-crop-safe-area-top: calc(var(--neko-niri-pet-crop-offset-y, 0) * 1px);" in notices_css
+    assert "top: calc(20px + var(--neko-status-toast-crop-safe-area-top));" in notices_css
+    assert "top: calc(10px + var(--neko-status-toast-crop-safe-area-top));" in notices_css
     yui_skip_rule = yui_guide_css.split("#neko-tutorial-skip-btn", 1)[1].split("}", 1)[0]
-    tutorial_skip_rule = tutorial_styles_css.split("#neko-tutorial-skip-btn", 1)[1].split("}", 1)[0]
     page_skip_rule = tutorial_styles_css.split(".neko-page-tutorial-skip-btn", 1)[1].split("}", 1)[0]
     assert "--neko-tutorial-crop-safe-area-top: max(var(--neko-tutorial-safe-area-top, 0px), calc(var(--neko-niri-pet-crop-offset-y, 0) * 1px));" in yui_skip_rule
-    assert "--neko-tutorial-crop-safe-area-top: max(var(--neko-tutorial-safe-area-top, 0px), calc(var(--neko-niri-pet-crop-offset-y, 0) * 1px));" in tutorial_skip_rule
     assert "--neko-tutorial-crop-safe-area-top: max(var(--neko-tutorial-safe-area-top, 0px), calc(var(--neko-niri-pet-crop-offset-y, 0) * 1px));" in page_skip_rule
     assert "top: calc(max(14px, env(safe-area-inset-top)) + var(--neko-tutorial-crop-safe-area-top));" in yui_skip_rule
-    assert "top: calc(max(14px, env(safe-area-inset-top)) + var(--neko-tutorial-crop-safe-area-top));" in tutorial_skip_rule
     assert "top: calc(max(18px, env(safe-area-inset-top)) + var(--neko-tutorial-crop-safe-area-top));" in page_skip_rule
     assert "top: max(14px, env(safe-area-inset-top));" not in yui_skip_rule
-    assert "top: max(14px, env(safe-area-inset-top));" not in tutorial_skip_rule
+    assert "#neko-tutorial-skip-btn" not in tutorial_styles_css
     assert "top: 18px;" not in page_skip_rule
     assert "const getScreenCoordinateBounds = (metrics) => (" in overlay_source
     assert "const bounds = getScreenCoordinateBounds(metrics);" in overlay_source
-    assert "function getYuiGuideScreenCoordinateBounds(metrics)" in interpage_source
-    assert "var bounds = getYuiGuideScreenCoordinateBounds(metrics);" in interpage_source
+    assert "function getYuiGuideScreenCoordinateBounds(metrics" in interpage_source
+    assert "const bounds = getYuiGuideScreenCoordinateBounds(metrics);" in interpage_source
     assert "getGuideScreenCoordinateBounds(metrics)" in director_source
     assert "let bounds = this.getGuideScreenCoordinateBounds(metrics);" in director_source
     assert "- topInset" not in interpage_source
@@ -882,15 +909,15 @@ def test_externalized_resistance_restores_home_cursor_visibility_before_animatin
 
 def test_pc_overlay_cursor_effect_is_one_shot_not_persisted_on_external_chat_bridge():
     source = read_js_parts(INTERPAGE_PATH)
-    bridge_block = source.split("function sendYuiGuidePcOverlayPatch(patch, retried, options)", 1)[1].split(
+    bridge_block = source.split("function sendYuiGuidePcOverlayPatch(", 1)[1].split(
         "function isYuiGuidePcCursorOnlyMode()",
         1,
     )[0]
 
-    assert "function withoutTransientYuiGuideCursorEffect(cursor)" in source
-    assert "yuiGuidePcOverlayCursor = withoutTransientYuiGuideCursorEffect(patch.cursor);" in bridge_block
+    assert "function withoutTransientYuiGuideCursorEffect(cursor" in source
+    assert "rt.yuiGuidePcOverlayCursor = withoutTransientYuiGuideCursorEffect(patch.cursor);" in bridge_block
     assert "payload.cursor = patch.cursor || null;" in bridge_block
-    assert "payload.cursor = yuiGuidePcOverlayCursor;" in bridge_block
+    assert "payload.cursor = rt.yuiGuidePcOverlayCursor;" in bridge_block
 
 
 def test_day1_round_start_uses_avatar_floating_round_lifecycle():
@@ -977,7 +1004,7 @@ def test_avatar_floating_round_does_not_start_idle_sway_before_first_scene():
         "return {",
         1,
     )[0]
-    before_scene_loop = round_block.split("for (let index = 0; index < config.scenes.length; index += 1)", 1)[0]
+    before_scene_loop = round_block.split("await root.NekoGuideCore.playGuideSequence(", 1)[0]
 
     assert "ensureGuideIdleSwayPerformance()" not in before_scene_loop
 
@@ -988,14 +1015,17 @@ def test_day1_round_defers_cursor_look_at_until_capsule_mouse_hint():
         "return {",
         1,
     )[0]
-    scene_loop = round_block.split("for (let index = 0; index < config.scenes.length; index += 1)", 1)[1].split(
-        "const keepGoing = await director.playAvatarFloatingScene",
+    scene_loop = round_block.split("await root.NekoGuideCore.playGuideSequence(", 1)[1].split(
+        "return director.playAvatarFloatingScene",
         1,
     )[0]
 
+    assert "config.scenes," in scene_loop
+    assert "() => !director.isStopping()" in scene_loop
+    assert "if (!completed) return false;" in round_block
     assert "return await playScenes();" in round_block
     assert "return await director.withLookAt({" in round_block
-    assert "config.scenes[index].id === 'day1_capsule_drag_hint'" in scene_loop
+    assert "scene.id === 'day1_capsule_drag_hint'" in scene_loop
     assert "startDay1LookAt();" in scene_loop
 
 
@@ -1367,7 +1397,8 @@ def test_avatar_floating_intro_motion_reveals_prepared_tutorial_model():
 
     assert "async playScene(scene, day, index, total, roundContext = {})" in orchestrator_source
     assert "revealPrepared: roundContext.revealPrepared" in orchestrator_source
-    assert "config.scenes.length,\n                            options || {}" in orchestrator_source
+    assert "root.NekoGuideCore.playGuideSequence(" in orchestrator_source
+    assert "director.playAvatarFloatingScene(scene, roundNumber, index, total, options || {})" in orchestrator_source
 
     assert "async runAvatarFloatingSceneOperation(scene, primaryTarget, narrationStartedAt, narrationPromise, operationContext)" in director_source
     assert "this.operationRegistry.run(scene, primaryTarget, narrationStartedAt, narrationPromise, operationContext)" in director_source

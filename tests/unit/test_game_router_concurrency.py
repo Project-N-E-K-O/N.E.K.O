@@ -80,12 +80,12 @@ class _FakeOmniSession:
         pass
 
 
-def _activate_route(lanlan: str, game_type: str, session_id: str) -> dict:
+def _activate_route(character: str, game_type: str, session_id: str) -> dict:
     state = {
         "game_route_active": True,
         "game_type": game_type,
         "session_id": session_id,
-        "lanlan_name": lanlan,
+        "lanlan_name": character,
         "created_at": gr_runtime.time.time(),
         "last_heartbeat_at": gr_runtime.time.time(),
         "last_activity": gr_runtime.time.time(),
@@ -94,7 +94,7 @@ def _activate_route(lanlan: str, game_type: str, session_id: str) -> dict:
         "game_dialog_log": [],
         "_external_voice_seen_request_ids": None,
     }
-    gr_runtime._game_route_states[grs._route_state_key(lanlan, game_type)] = state
+    gr_runtime._game_route_states[grs._route_state_key(character, game_type)] = state
     return state
 
 
@@ -132,7 +132,7 @@ async def test_b5_finalize_or_merges_close_session_request(monkeypatch):
             "session": fake_session,
             "reply_chunks": [],
             "lanlan_name": "Lan",
-            "lanlan_prompt": "",
+            "character_prompt": "",
             "source": {},
             "last_activity": 0,
             "lock": asyncio.Lock(),
@@ -186,7 +186,7 @@ async def test_b5_finalize_late_close_request_after_inner_done(monkeypatch):
             "session": fake_session,
             "reply_chunks": [],
             "lanlan_name": "Lan",
-            "lanlan_prompt": "",
+            "character_prompt": "",
             "source": {},
             "last_activity": 0,
             "lock": asyncio.Lock(),
@@ -259,7 +259,7 @@ async def test_b5_finalize_late_close_request_during_inner_archive(monkeypatch):
             "session": fake_session,
             "reply_chunks": [],
             "lanlan_name": "Lan",
-            "lanlan_prompt": "",
+            "character_prompt": "",
             "source": {},
             "last_activity": 0,
             "lock": asyncio.Lock(),
@@ -422,7 +422,7 @@ async def test_b6_session_create_lock_serializes_concurrent_misses(monkeypatch):
         def _stub_char_info(name):
             return {
                 "lanlan_name": "Lan",
-                "lanlan_prompt": "",
+                "character_prompt": "",
                 "model": "stub",
                 "base_url": "https://stub.example.com",
                 "api_key": "stub",
@@ -482,7 +482,7 @@ async def test_b8_finalize_routes_for_character_closes_old_routes(monkeypatch):
                 "session": fake,
                 "reply_chunks": [],
                 "lanlan_name": "Lan",
-                "lanlan_prompt": "",
+                "character_prompt": "",
                 "source": {},
                 "last_activity": 0,
                 "lock": asyncio.Lock(),
@@ -552,7 +552,7 @@ async def test_postgame_bypass_runs_chat_after_finalize(monkeypatch):
         def _stub_char_info(name):
             return {
                 "lanlan_name": "Lan",
-                "lanlan_prompt": "",
+                "character_prompt": "",
                 "model": "stub",
                 "base_url": "https://stub.example.com",
                 "api_key": "stub",
@@ -637,7 +637,7 @@ async def test_postgame_text_bubble_closes_session_after_finalize(monkeypatch):
         def _stub_char_info(name):
             return {
                 "lanlan_name": "Lan",
-                "lanlan_prompt": "",
+                "character_prompt": "",
                 "model": "stub",
                 "base_url": "https://stub.example.com",
                 "api_key": "stub",
@@ -712,7 +712,7 @@ async def test_postgame_text_bubble_identity_gates_close(monkeypatch):
     cleanup must close ONLY the entry it built, never the cache slot
     blindly. After ``_complete_game_end_from_payload`` releases
     ``end_route_lock``, a fresh ``/route/start`` for the same
-    ``(lanlan, game_type, session_id)`` can replace the cache entry
+    ``(character, game_type, session_id)`` can replace the cache entry
     before postgame's ``finally`` runs. A key-based close would tear
     down the new route's freshly-built ``OmniOfflineClient``.
 
@@ -756,7 +756,7 @@ async def test_postgame_text_bubble_identity_gates_close(monkeypatch):
         def _stub_char_info(name):
             return {
                 "lanlan_name": "Lan",
-                "lanlan_prompt": "",
+                "character_prompt": "",
                 "model": "stub",
                 "base_url": "https://stub.example.com",
                 "api_key": "stub",
@@ -775,7 +775,7 @@ async def test_postgame_text_bubble_identity_gates_close(monkeypatch):
             "session": peer_session,
             "reply_chunks": [],
             "lanlan_name": "Lan",
-            "lanlan_prompt": "",
+            "character_prompt": "",
             "source": {},
             "last_activity": 0,
             "lock": asyncio.Lock(),
@@ -859,7 +859,7 @@ async def test_postgame_text_bubble_identity_gates_close(monkeypatch):
 async def test_postgame_session_isolated_from_concurrent_route_start_reuse(monkeypatch):
     """codex P1 follow-up (PR #1127 r3182591852): postgame's freshly-built
     session must live at a private cache key so a racing ``/route/start``
-    reusing the user-facing ``(lanlan, game_type, session_id)`` cannot land
+    reusing the user-facing ``(character, game_type, session_id)`` cannot land
     on the same ``_game_sessions`` slot.
 
     Pre-fix race window:
@@ -917,7 +917,7 @@ async def test_postgame_session_isolated_from_concurrent_route_start_reuse(monke
         def _stub_char_info(name):
             return {
                 "lanlan_name": "Lan",
-                "lanlan_prompt": "",
+                "character_prompt": "",
                 "model": "stub",
                 "base_url": "https://stub.example.com",
                 "api_key": "stub",
@@ -1098,7 +1098,7 @@ async def test_route_start_serializes_supersede_across_game_types_for_same_lanla
     one active route remains for that character.
 
     Without the per-lanlan supersede lock, each call holds a different
-    per-(lanlan, game_type) lock, both supersede scans miss the other's
+    per-(character, game_type) lock, both supersede scans miss the other's
     pending activation, and both call ``_activate_game_route(...)`` —
     leaving two active routes for the same character.
     """
@@ -1228,7 +1228,7 @@ async def test_slow_pregame_start_cannot_publish_after_new_generation_takes_over
             "",
         )
 
-    async def _capture_external(_lanlan_name, _message, *, expected_state=None):
+    async def _capture_external(_character_name, _message, *, expected_state=None):
         external_states.append(expected_state)
         return True
 
@@ -1313,7 +1313,7 @@ async def test_game_session_create_lock_evicted_with_session():
             "session": session,
             "reply_chunks": [],
             "lanlan_name": "Lan",
-            "lanlan_prompt": "",
+            "character_prompt": "",
             "source": {},
             "last_activity": 0,
             "lock": asyncio.Lock(),
@@ -1379,7 +1379,7 @@ async def test_get_or_create_session_canonical_key_mismatch_leaves_no_orphan_loc
             # Caller-supplied ``name`` is empty; canonicalize to "Lan".
             return {
                 "lanlan_name": "Lan",
-                "lanlan_prompt": "",
+                "character_prompt": "",
                 "model": "stub",
                 "base_url": "https://stub.example.com",
                 "api_key": "stub",
@@ -1483,7 +1483,7 @@ async def test_character_switch_finalize_blocks_concurrent_route_start_for_same_
             "session": fake_session,
             "reply_chunks": [],
             "lanlan_name": "Lan",
-            "lanlan_prompt": "",
+            "character_prompt": "",
             "source": {},
             "last_activity": 0,
             "lock": asyncio.Lock(),
@@ -1633,7 +1633,7 @@ async def test_get_or_create_session_evicts_create_lock_on_build_failure(monkeyp
         def _stub_char_info(name):
             return {
                 "lanlan_name": "Lan",
-                "lanlan_prompt": "",
+                "character_prompt": "",
                 "model": "stub",
                 "base_url": "https://stub.example.com",
                 "api_key": "stub",
@@ -1718,7 +1718,7 @@ async def test_get_or_create_session_keeps_create_lock_when_peer_waits(monkeypat
                 "session": _DummySession(),
                 "reply_chunks": [],
                 "lanlan_name": "Lan",
-                "lanlan_prompt": "",
+                "character_prompt": "",
                 "source": {},
                 "last_activity": 0,
                 "lock": _Lock(),
@@ -1745,7 +1745,7 @@ async def test_get_or_create_session_keeps_create_lock_when_peer_waits(monkeypat
         def _stub_char_info(name):
             return {
                 "lanlan_name": "Lan",
-                "lanlan_prompt": "",
+                "character_prompt": "",
                 "model": "stub",
                 "base_url": "https://stub.example.com",
                 "api_key": "stub",
@@ -1883,7 +1883,7 @@ async def test_partial_connect_race_does_not_orphan_session(monkeypatch):
         def _stub_char_info(name):
             return {
                 "lanlan_name": "Lan",
-                "lanlan_prompt": "",
+                "character_prompt": "",
                 "model": "stub",
                 "base_url": "https://stub.example.com",
                 "api_key": "stub",
@@ -1993,7 +1993,7 @@ async def test_build_session_cancellation_closes_half_open_client(monkeypatch):
         def _stub_char_info(name):
             return {
                 "lanlan_name": "Lan",
-                "lanlan_prompt": "",
+                "character_prompt": "",
                 "model": "stub",
                 "base_url": "https://stub.example.com",
                 "api_key": "stub",
@@ -2068,7 +2068,7 @@ async def test_close_and_remove_session_identity_gates_pop_after_lock_wait():
             "session": session_a,
             "reply_chunks": [],
             "lanlan_name": "Lan",
-            "lanlan_prompt": "",
+            "character_prompt": "",
             "source": {},
             "last_activity": 0,
             "lock": lock_a,
@@ -2125,7 +2125,7 @@ async def test_close_and_remove_session_identity_gates_pop_after_lock_wait():
             "session": session_b,
             "reply_chunks": [],
             "lanlan_name": "Lan",
-            "lanlan_prompt": "",
+            "character_prompt": "",
             "source": {},
             "last_activity": 0,
             "lock": asyncio.Lock(),
@@ -2210,7 +2210,7 @@ async def test_postgame_uses_snapshot_not_live_route_state(monkeypatch):
         snapshot = gr_runtime._build_postgame_context_snapshot(old_state)
 
         # Now simulate the racing /route/start: peer activates a new
-        # state at the SAME (lanlan, game_type) key — this REPLACES
+        # state at the SAME (character, game_type) key — this REPLACES
         # ``_game_route_states[key]`` per ``_activate_game_route``.
         new_state = _activate_route("Lan", "soccer", "match_snapshot")
         new_state["preGameContext"] = new_pre
@@ -2228,7 +2228,7 @@ async def test_postgame_uses_snapshot_not_live_route_state(monkeypatch):
         captured_game_contexts: list[Any] = []
 
         def _record_prompt(
-            game_type, lanlan, lanlan_prompt, pre_game_context, game_context, language,
+            game_type, character, character_prompt, pre_game_context, game_context, language,
         ):
             captured_pre_contexts.append(pre_game_context)
             captured_game_contexts.append(game_context)
@@ -2262,7 +2262,7 @@ async def test_postgame_uses_snapshot_not_live_route_state(monkeypatch):
         def _stub_char_info(name):
             return {
                 "lanlan_name": "Lan",
-                "lanlan_prompt": "",
+                "character_prompt": "",
                 "model": "stub",
                 "base_url": "https://stub.example.com",
                 "api_key": "stub",
@@ -2394,7 +2394,7 @@ async def test_postgame_refresh_failure_returns_metadata_for_cleanup(monkeypatch
         def _stub_char_info(name):
             return {
                 "lanlan_name": "Lan",
-                "lanlan_prompt": "",
+                "character_prompt": "",
                 "model": "stub",
                 "base_url": "https://stub.example.com",
                 "api_key": "stub",
@@ -2611,7 +2611,7 @@ async def test_postgame_cleanup_runs_after_cancelled_error(monkeypatch):
         def _stub_char_info(name):
             return {
                 "lanlan_name": "Lan",
-                "lanlan_prompt": "",
+                "character_prompt": "",
                 "model": "stub",
                 "base_url": "https://stub.example.com",
                 "api_key": "stub",
@@ -2849,7 +2849,7 @@ async def test_route_inactive_short_circuit_keeps_create_lock_when_peer_waits(
             "session": fake_session,
             "reply_chunks": [],
             "lanlan_name": "Lan",
-            "lanlan_prompt": "",
+            "character_prompt": "",
             "source": {},
             "last_activity": 0,
             "lock": asyncio.Lock(),

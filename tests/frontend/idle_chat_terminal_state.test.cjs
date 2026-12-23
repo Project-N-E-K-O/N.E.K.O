@@ -26,48 +26,32 @@ const CHAT_GEOMETRY_SOURCE = path.join(
     'app-react-chat-window',
     'geometry-and-messages.js'
 );
-const INTERPAGE_BROADCAST_SOURCE = path.join(
-    PROJECT_ROOT,
-    'static',
-    'app',
-    'app-interpage',
-    'cross-window-broadcast-and-bridge.js'
-);
-const INTERPAGE_BOOTSTRAP_SOURCE = path.join(
-    PROJECT_ROOT,
-    'static',
-    'app',
-    'app-interpage',
-    'bootstrap-resources-and-model-reload.js'
-);
-const INTERPAGE_RELAY_SOURCE = path.join(
-    PROJECT_ROOT,
-    'static',
-    'app',
-    'app-interpage',
-    'guide-message-relay.js'
-);
-const INTERPAGE_LISTENERS_SOURCE = path.join(
-    PROJECT_ROOT,
-    'static',
-    'app',
-    'app-interpage',
-    'listeners-and-api.js'
-);
+const {
+    readMigratedPartSource,
+    chatHostContext,
+    runMigratedPartInContext,
+} = require(path.join(PROJECT_ROOT, 'static', 'app-part-test-utils.cjs'));
+const {
+    readAvatarPartSource,
+    extractFunctionSource,
+} = require('./_avatar_base_vm_helper.cjs');
+const INTERPAGE_BROADCAST_PART = 'static/app/app-interpage/cross-window-broadcast-and-bridge.js';
+const INTERPAGE_BOOTSTRAP_PART = 'static/app/app-interpage/bootstrap-resources-and-model-reload.js';
+const INTERPAGE_RELAY_PART = 'static/app/app-interpage/guide-message-relay.js';
+const INTERPAGE_LISTENERS_PART = 'static/app/app-interpage/listeners-and-api.js';
+
+function readSource(sourcePath) {
+    if (sourcePath === DRAG_SOURCE || sourcePath === JOURNEY_SOURCE) {
+        return readAvatarPartSource(path.basename(sourcePath), { repoRoot: PROJECT_ROOT });
+    }
+    if (sourcePath === CHAT_GEOMETRY_SOURCE || sourcePath.startsWith('static/app/app-interpage/')) {
+        return readMigratedPartSource(sourcePath, { repoRoot: PROJECT_ROOT, transpile: true });
+    }
+    return fs.readFileSync(sourcePath, 'utf8');
+}
 
 function readFunction(sourcePath, name) {
-    const source = fs.readFileSync(sourcePath, 'utf8');
-    const start = source.indexOf(`function ${name}`);
-    assert.notEqual(start, -1, `missing function ${name}`);
-    const bodyStart = source.indexOf('{', start);
-    assert.notEqual(bodyStart, -1, `missing function body ${name}`);
-    let depth = 0;
-    for (let index = bodyStart; index < source.length; index += 1) {
-        if (source[index] === '{') depth += 1;
-        if (source[index] === '}') depth -= 1;
-        if (depth === 0) return source.slice(start, index + 1);
-    }
-    throw new Error(`unterminated function ${name}`);
+    return extractFunctionSource(readSource(sourcePath), name);
 }
 
 class CustomEventLike {
@@ -102,10 +86,10 @@ function createHarness() {
         CustomEvent: CustomEventLike,
         Date: { now: () => now },
         window,
-        document: {
+        document: Object.assign(new WindowLike(), {
             getElementById() { return null; },
             querySelectorAll() { return []; },
-        },
+        }),
         _NEKO_IDLE_RETURN_BUTTON_SELECTOR: '.neko-idle-return-btn',
         _NEKO_IDLE_CAT1_RECHECK_MOVE_DISTANCE_PX: 24,
         _NEKO_IDLE_DESKTOP_CHAT_RECT_STALE_MS: 10_000,
@@ -136,39 +120,43 @@ function createHarness() {
     const journey = [
         '_normalizeNekoIdleScreenRect',
         '_getNekoIdleDesktopCompactSurfaceRect',
+        'observeIdleChatSurfaces',
         '_ensureNekoIdleReturnPresentationBridge',
     ].map((name) => readFunction(JOURNEY_SOURCE, name)).join('\n');
 
     vm.runInContext(`
-        let _nekoIdleDesktopChatMinimizedState = {
-            minimized: false,
-            screenRect: null,
-            updatedAt: 0,
-            sourceUpdatedAt: 0,
-            lifecycleSequence: 0,
-            lifecycleTerminal: false,
-            expandedRecent: false
+        const avatarBaseState = {
+            returnPresentationBridgeInstalled: false,
+            desktopChatMinimizedState: {
+                minimized: false,
+                screenRect: null,
+                updatedAt: 0,
+                sourceUpdatedAt: 0,
+                lifecycleSequence: 0,
+                lifecycleTerminal: false,
+                expandedRecent: false
+            },
+            desktopCompactSurfaceState: {
+                visible: false,
+                screenRect: null,
+                updatedAt: 0,
+                sourceUpdatedAt: 0,
+                lifecycleSequence: 0,
+                lifecycleTerminal: false
+            },
+            compactSurfaceDragging: false
         };
-        let _nekoIdleDesktopCompactSurfaceState = {
-            visible: false,
-            screenRect: null,
-            updatedAt: 0,
-            sourceUpdatedAt: 0,
-            lifecycleSequence: 0,
-            lifecycleTerminal: false
-        };
-        let _nekoIdleCompactSurfaceDragging = false;
         function _handleNekoIdleCompactSurfaceMoveState(detail) {
-            _nekoIdleCompactSurfaceDragging = !!(detail && (detail.dragging || detail.resizeActive));
+            avatarBaseState.compactSurfaceDragging = !!(detail && (detail.dragging || detail.resizeActive));
         }
         ${support}
         ${journey}
         window.__getIdleChatTargetState = () => ({
-            minimized: JSON.parse(JSON.stringify(_nekoIdleDesktopChatMinimizedState)),
-            compact: JSON.parse(JSON.stringify(_nekoIdleDesktopCompactSurfaceState)),
-            compactDragging: _nekoIdleCompactSurfaceDragging
+            minimized: JSON.parse(JSON.stringify(avatarBaseState.desktopChatMinimizedState)),
+            compact: JSON.parse(JSON.stringify(avatarBaseState.desktopCompactSurfaceState)),
+            compactDragging: avatarBaseState.compactSurfaceDragging
         });
-        window.__setIdleCompactDragging = (active) => { _nekoIdleCompactSurfaceDragging = !!active; };
+        window.__setIdleCompactDragging = (active) => { avatarBaseState.compactSurfaceDragging = !!active; };
         _ensureNekoIdleReturnPresentationBridge();
     `, context);
 
@@ -197,9 +185,8 @@ test('compact lifecycle republish bypasses an unchanged geometry snapshot', () =
         getCurrentCompactSurfaceRect() { return COMPACT_RECT; },
         dispatchCompactSurfaceLayoutChange(detail) { published.push(detail); },
     };
-    vm.runInNewContext(fs.readFileSync(CHAT_GEOMETRY_SOURCE, 'utf8'), {
+    const hostContext = {
         window: {
-            __appReactChatWindowParts: parts,
             reactChatWindowHost: {},
         },
         document: {},
@@ -212,7 +199,9 @@ test('compact lifecycle republish bypasses an unchanged geometry snapshot', () =
         String,
         Boolean,
         JSON,
-    }, { filename: CHAT_GEOMETRY_SOURCE });
+    };
+    chatHostContext(hostContext, parts);
+    runMigratedPartInContext(CHAT_GEOMETRY_SOURCE, hostContext, { repoRoot: PROJECT_ROOT }).initGeometryAndMessages();
 
     assert.equal(parts.republishCompactSurfaceLayoutChange('visibility-visible'), true);
     assert.deepEqual(JSON.parse(JSON.stringify(published)), [{
@@ -235,10 +224,10 @@ test('persisted pageshow republishes and restarts compact target tracking', () =
     };
     const document = { hidden: false };
     const restoreSource = readFunction(
-        INTERPAGE_LISTENERS_SOURCE,
+        INTERPAGE_LISTENERS_PART,
         'restoreIdleChatCompactSurfaceAfterPageShow'
     );
-    const context = { I, window, document };
+    const context = { rt: I, window, document };
 
     vm.runInNewContext(`${restoreSource}\nrestoreIdleChatCompactSurfaceAfterPageShow({ persisted: false });`, context);
     assert.deepEqual(calls, []);
@@ -250,7 +239,7 @@ test('persisted pageshow republishes and restarts compact target tracking', () =
 });
 
 test('message dedup distinguishes same-millisecond lifecycle updates by sequence', () => {
-    const dedupSource = readFunction(INTERPAGE_BOOTSTRAP_SOURCE, 'isDuplicateMessage');
+    const dedupSource = readFunction(INTERPAGE_BOOTSTRAP_PART, 'isDuplicateMessage');
     const context = vm.createContext({ setTimeout() {} });
     vm.runInContext(`
         var _processedMsgKeys = Object.create(null);
@@ -263,12 +252,12 @@ test('message dedup distinguishes same-millisecond lifecycle updates by sequence
     assert.equal(context.isDuplicateMessage('idle_chat_compact_surface_state', 1000, 2), true);
     assert.equal(context.isDuplicateMessage('legacy_action', 1000), false);
     assert.equal(context.isDuplicateMessage('legacy_action', 1000), true);
-    assert.match(fs.readFileSync(INTERPAGE_RELAY_SOURCE, 'utf8'),
+    assert.match(readSource(INTERPAGE_RELAY_PART),
         /message\.timestamp,\s*message\.lifecycleSequence/);
 });
 
 test('desktop runtime ignores the renderer minimized-state broadcast geometry', () => {
-    const dispatchSource = readFunction(INTERPAGE_RELAY_SOURCE, 'dispatchIdleChatMinimizedState');
+    const dispatchSource = readFunction(INTERPAGE_RELAY_PART, 'dispatchIdleChatMinimizedState');
     const emitted = [];
     const window = {
         __NEKO_DESKTOP_RUNTIME__: { platform: 'darwin' },
@@ -300,10 +289,6 @@ test('desktop runtime ignores the renderer minimized-state broadcast geometry', 
 });
 
 test('pagehide cleanup keeps a failed compact terminal retryable until delivery succeeds', () => {
-    const source = fs.readFileSync(INTERPAGE_BROADCAST_SOURCE, 'utf8');
-    const lifecycleEnd = source.indexOf('    function scheduleYuiGuideChatMessageFlush');
-    assert.notEqual(lifecycleEnd, -1);
-    const lifecycleSource = `${source.slice(0, lifecycleEnd)}\n})();`;
     let attempts = 0;
     let available = true;
     let failNextPost = false;
@@ -333,7 +318,7 @@ test('pagehide cleanup keeps a failed compact terminal retryable until delivery 
                 terminalRetryCallback = null;
             },
         },
-        getCurrentLanlanName() { return 'test'; },
+        getCurrentCharacterName() { return 'test'; },
         isStandaloneChatPage() { return true; },
         clearYuiGuideChatFlushTimer() {},
         clearIcebreakerBridgeFlushTimer() {},
@@ -341,17 +326,19 @@ test('pagehide cleanup keeps a failed compact terminal retryable until delivery 
     };
     const window = {
         appInterpage: {},
-        __appInterpageParts: parts,
         reactChatWindowHost: {
             republishCompactSurfaceLayoutChange(reason) { compactRepublishReasons.push(reason); },
             scheduleCompactMinimizeBallTracking() { compactTrackingSchedules += 1; },
         },
         nekoChatWindow: { isIdleTargetAvailable() { return available; } },
         opener: null,
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() { return true; },
     };
-    vm.runInNewContext(lifecycleSource, {
+    const broadcastCtx = vm.createContext({
         window,
-        document: { hidden: false },
+        document: { hidden: false, addEventListener() {} },
         console,
         Date,
         Math,
@@ -361,7 +348,11 @@ test('pagehide cleanup keeps a failed compact terminal retryable until delivery 
         String,
         Boolean,
         JSON,
-    }, { filename: INTERPAGE_BROADCAST_SOURCE });
+    });
+    const broadcastMod = runMigratedPartInContext(INTERPAGE_BROADCAST_PART, broadcastCtx, {
+        repoRoot: PROJECT_ROOT,
+    });
+    broadcastMod.initCrossWindowBroadcastAndBridge(parts);
     parts.nekoBroadcastChannel = {
         postMessage(message) {
             attempts += 1;
@@ -384,10 +375,10 @@ test('pagehide cleanup keeps a failed compact terminal retryable until delivery 
     available = false;
     failNextPost = true;
     const cleanupSource = readFunction(
-        INTERPAGE_LISTENERS_SOURCE,
+        INTERPAGE_LISTENERS_PART,
         'cleanupAppInterpageTransientResources'
     );
-    vm.runInNewContext(`${cleanupSource}\ncleanupAppInterpageTransientResources();`, { I: parts });
+    vm.runInNewContext(`${cleanupSource}\ncleanupAppInterpageTransientResources();`, { rt: parts });
     assert.equal(clearIntervalCalls, 0, 'a failed terminal must keep the retry heartbeat alive');
     assert.equal(typeof terminalRetryCallback, 'function');
     const pagehideTerminalTimestamp = attemptedMessages.at(-1).timestamp;
@@ -401,11 +392,11 @@ test('pagehide cleanup keeps a failed compact terminal retryable until delivery 
         'positive heartbeat retries the pending terminal without refreshing its timestamp');
     assert.equal(clearIntervalCalls, 1, 'the successful retry retires the heartbeat');
     assert.equal(clearTimeoutCalls, 1, 'heartbeat delivery also retires the independent retry');
-    const relaySource = readFunction(INTERPAGE_LISTENERS_SOURCE, 'relayIdleChatMinimizedState');
+    const relaySource = readFunction(INTERPAGE_LISTENERS_PART, 'relayIdleChatMinimizedState');
     const deliveredTerminal = attemptedMessages.at(-1);
     const attemptsAfterTerminal = attempts;
     vm.runInNewContext(`${relaySource}\nrelayIdleChatMinimizedState(event);`, {
-        I: parts,
+        rt: parts,
         window,
         event: {
             detail: {
@@ -431,7 +422,7 @@ test('pagehide cleanup keeps a failed compact terminal retryable until delivery 
     window.__nekoIdleChatLifecycleSequence = reopenDetail.lifecycleSequence;
     failNextPost = true;
     vm.runInNewContext(`${relaySource}\nrelayIdleChatMinimizedState(event);`, {
-        I: parts,
+        rt: parts,
         window,
         event: { detail: reopenDetail },
     });
@@ -439,7 +430,7 @@ test('pagehide cleanup keeps a failed compact terminal retryable until delivery 
         'a failed recovery relay must preserve the delivered terminal');
     assert.equal(compactTrackingSchedules, 0);
     vm.runInNewContext(`${relaySource}\nrelayIdleChatMinimizedState(event);`, {
-        I: parts,
+        rt: parts,
         window,
         event: { detail: reopenDetail },
     });
@@ -469,7 +460,7 @@ test('pagehide cleanup keeps a failed compact terminal retryable until delivery 
         lifecycleSequence: parts.nextIdleChatLifecycleSequence(),
     };
     vm.runInNewContext(`${relaySource}\nrelayIdleChatMinimizedState(event);`, {
-        I: parts,
+        rt: parts,
         window,
         event: { detail: minimizedReopenDetail },
     });

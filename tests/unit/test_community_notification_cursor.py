@@ -1,6 +1,6 @@
 """Desktop relay pagination must follow the real Verse cursor contract."""
 
-import httpx
+import httpx2 as httpx
 import pytest
 
 from main_routers import community_remote_proxy as proxy

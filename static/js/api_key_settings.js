@@ -41,7 +41,7 @@ const MODEL_TYPES = ['conversation', 'memory', 'recognition', 'omni', 'agent', '
 // 'chat_template' = llama.cpp / vLLM / SGLang (thinking switch in chat_template_kwargs).
 const API_PROTOCOL_MODEL_TYPES = ['conversation', 'memory', 'recognition', 'decision', 'agent', 'agentAdvanced', 'agentSmall', 'gameMain', 'gameSummary', 'gameRecognition'];
 const API_PROTOCOL_OPTIONS = [
-    ['', 'api.apiProtocolOpenAI', 'OpenAI-compatible (default, no rewriting)'],
+    ['', 'api.apiProtocolOpenAI', 'OpenAI-compatible (default)'],
     ['anthropic', 'api.apiProtocolAnthropic', 'Anthropic Messages'],
     ['gemini', 'api.apiProtocolGemini', 'Google Gemini (native)'],
     ['dashscope', 'api.apiProtocolDashscope', 'Alibaba Cloud Bailian (DashScope)'],
@@ -61,6 +61,7 @@ const MASKED_SECRET_DISPLAY = '••••••••••••';
 // 显示局部遮蔽；绝不写入 localStorage、不会发送到后端，也不会让后端 GET 回显明文。
 let _secretDisplayCache = null;
 const MIMO_TOKEN_PLAN_PROVIDER_KEY = 'mimo_token_plan';
+const MIMO_ACTIVE_PROVIDER_KEY = 'mimo_active';
 const MIMO_TOKEN_PLAN_OPENROUTER_URLS = [
     'https://token-plan-cn.xiaomimimo.com/v1',
     'https://token-plan-sgp.xiaomimimo.com/v1',
@@ -139,6 +140,7 @@ const MODEL_CONFIG_EXPANSION_PATHS = {
     agentAdvanced: ['agent-advanced'],
     omni: ['omni'],
     tts: ['tts'],
+    asr: ['asr'],
 };
 const MODEL_PROVIDER_FIELD_BY_TYPE = {
     conversation: 'conversation_model',
@@ -163,6 +165,9 @@ let _ttsConfigDirty = false;
 let _customTtsDraft = null;
 // 看图档已从设置页隐藏：老用户存的看图配置保存时原样保留，只有「清空」时才一并清掉。
 let _clearLegacyVisionOnSave = false;
+// Legacy hidden/incapable TTS provider auto-migrated to follow_assist on load:
+// clear the stale shared-slot secret on save unless the user explicitly switches provider.
+let _clearMigratedTtsSlotKeyOnSave = false;
 function markTtsConfigDirty() {
     if (_isLoadingSavedConfig) return;
     _ttsConfigDirty = true;
@@ -203,8 +208,8 @@ function markTtsConfigDirty() {
         try {
             window.focus();
         } catch (_) {}
-        if (payload && payload.type === 'focus_api_key_book' && typeof expandAndScrollToKeyBook === 'function') {
-            setTimeout(() => expandAndScrollToKeyBook(), 0);
+        if (payload && payload.type === 'focus_api_key_book' && typeof handleFocusApiKeyBookMessage === 'function') {
+            setTimeout(() => handleFocusApiKeyBookMessage(payload), 0);
         }
     }
 
@@ -383,10 +388,10 @@ function updateMimoTokenPlanControls() {
         assistInput.readOnly = active;
         if (active) {
             assistInput.placeholder = window.t
-                ? window.t('api.mimoApiKeyLockedByTokenPlan')
+                ? window.t('api.mimoApiKeyLockedByTokenPlan', 'MiMo Token Plan is enabled; this key is not used')
                 : 'MiMo Token Plan is enabled; this key is not used';
         } else if (assistInput.dataset.disabledByFreeAssist !== 'true') {
-            assistInput.placeholder = window.t ? window.t('api.assistApiKeyPlaceholder') : '留空使用管理簿对应 Key';
+            assistInput.placeholder = window.t ? window.t('api.assistApiKeyPlaceholder', '留空使用管理簿对应 Key') : '留空使用管理簿对应 Key';
         }
     }
 
@@ -563,7 +568,7 @@ function showAliyunUsApiWarningModal() {
     if (!modal) {
         showStatus(
             window.t
-                ? window.t('api.aliyunUsApiWarning.message')
+                ? window.t('api.aliyunUsApiWarning.message', '当前使用了阿里的美国API，不支持TTS与实时语音，建议更换阿里的新加坡API')
                 : '当前使用了阿里的美国API，不支持TTS与实时语音，建议更换阿里的新加坡API',
             'error'
         );
@@ -854,17 +859,8 @@ function showCurrentApiKey(message, rawKey = '', hasKey = false) {
     const currentApiKeyDiv = document.getElementById('current-api-key');
     if (!currentApiKeyDiv) return;
 
-    // 清空现有内容
+    // 清空现有内容（这一块整个被样式表藏着，只当状态存放处用，不再放图标）
     currentApiKeyDiv.textContent = '';
-
-    // 创建图标
-    const img = document.createElement('img');
-    img.src = '/static/icons/exclamation.png';
-    img.alt = '';
-    img.style.width = '48px';
-    img.style.height = '48px';
-    img.style.verticalAlign = 'middle';
-    currentApiKeyDiv.appendChild(img);
 
     // 创建文本节点
     const textNode = document.createTextNode(message);
@@ -970,269 +966,15 @@ function waitForOptions(select, targetValue, { maxAttempts = 20, interval = 50, 
     checkAndSet();
 }
 
-let providerDropdownHandlersBound = false;
-
-function getProviderDropdownPlaceholder(select) {
-    const fallbackText = window.t ? window.t('api.providerSelectPlaceholder') : '请选择服务商';
-    if (!select) return fallbackText;
-
-    const label = select.id ? document.querySelector(`label[for="${select.id}"]`) : null;
-    const labelText = label ? label.querySelector('span')?.textContent?.trim() : '';
-    return labelText || fallbackText;
-}
-
-function closeProviderSelectDropdown(wrapper) {
-    if (!wrapper) return;
-
-    wrapper.classList.remove('open');
-
-    // 服务商下拉只有 trigger 带 aria-expanded；模型 ID 选择器的输入框和按钮也带
-    wrapper.querySelectorAll('[aria-expanded]').forEach(element => {
-        element.setAttribute('aria-expanded', 'false');
-    });
-}
-
-function closeAllProviderSelectDropdowns(exceptWrapper = null) {
-    document.querySelectorAll('.api-provider-dropdown.open').forEach(wrapper => {
-        if (wrapper !== exceptWrapper) {
-            closeProviderSelectDropdown(wrapper);
-        }
-    });
-}
-
-function openProviderSelectDropdown(wrapper) {
-    if (!wrapper || wrapper.classList.contains('disabled')) return;
-
-    closeAllProviderSelectDropdowns(wrapper);
-    wrapper.classList.add('open');
-
-    const trigger = wrapper.querySelector('.api-provider-dropdown-trigger');
-    if (trigger) {
-        trigger.setAttribute('aria-expanded', 'true');
-    }
-}
-
-function buildProviderSelectDropdownMenu(select) {
-    if (!select) return;
-
-    const wrapper = select.closest('.api-provider-dropdown');
-    const menu = wrapper ? wrapper.querySelector('.api-provider-dropdown-menu') : null;
-    const menuScroll = menu ? menu.querySelector('.api-provider-dropdown-menu-scroll') : null;
-    if (!wrapper || !menu || !menuScroll) return;
-
-    menuScroll.innerHTML = '';
-
-    const options = Array.from(select.options);
-    if (options.length === 0) {
-        const emptyState = document.createElement('div');
-        emptyState.className = 'api-provider-dropdown-empty';
-        emptyState.textContent = window.t ? window.t('api.noOptionsAvailable') : '暂无可选项';
-        menuScroll.appendChild(emptyState);
-        return;
-    }
-
-    options.forEach(option => {
-        const item = document.createElement('button');
-        item.type = 'button';
-        item.className = 'api-provider-dropdown-option';
-        item.setAttribute('role', 'option');
-        item.dataset.value = option.value;
-        item.textContent = option.textContent;
-
-        if (option.disabled) {
-            item.disabled = true;
-            item.setAttribute('aria-disabled', 'true');
-        }
-
-        item.addEventListener('click', event => {
-            event.preventDefault();
-
-            if (option.disabled || select.disabled) {
-                return;
-            }
-
-            select.value = option.value;
-            syncProviderSelectDropdowns(select);
-            select.dispatchEvent(new Event('change', { bubbles: true }));
-            closeProviderSelectDropdown(wrapper);
-            // Keep keyboard focus on the dropdown instead of losing it with the hidden menu.
-            wrapper.querySelector('.api-provider-dropdown-trigger')?.focus();
-        });
-
-        menuScroll.appendChild(item);
-    });
-}
-
-function syncProviderSelectDropdowns(targetSelect = null, { rebuild = false } = {}) {
-    // 下拉框被程序改值（加载配置、联动）时不会触发 change，这里顺手刷新 API Host 行。
-    if (!targetSelect || BAILIAN_WORKSPACE_PROVIDER_SELECTS.includes(targetSelect.id)) {
-        updateBailianWorkspaceControls();
-    }
-    const selects = targetSelect
-        ? [targetSelect]
-        : Array.from(document.querySelectorAll('.api-provider-select[data-dropdown-enhanced="true"]'));
-
-    selects.forEach(select => {
-        if (!select) return;
-
-        const wrapper = select.closest('.api-provider-dropdown');
-        const trigger = wrapper ? wrapper.querySelector('.api-provider-dropdown-trigger') : null;
-        const current = wrapper ? wrapper.querySelector('.api-provider-dropdown-current') : null;
-        const menu = wrapper ? wrapper.querySelector('.api-provider-dropdown-menu') : null;
-
-        if (!wrapper || !trigger || !current || !menu) return;
-
-        if (rebuild) {
-            buildProviderSelectDropdownMenu(select);
-        }
-
-        const selectedOption = select.options[select.selectedIndex] || null;
-        const placeholder = getProviderDropdownPlaceholder(select);
-
-        current.textContent = selectedOption ? selectedOption.textContent : placeholder;
-        current.classList.toggle('placeholder', !selectedOption);
-
-        trigger.disabled = !!select.disabled;
-        wrapper.classList.toggle('disabled', !!select.disabled);
-
-        menu.querySelectorAll('.api-provider-dropdown-option').forEach(item => {
-            const isSelected = item.dataset.value === select.value;
-            item.classList.toggle('selected', isSelected);
-            item.setAttribute('aria-selected', isSelected ? 'true' : 'false');
-        });
-
-        if (select.disabled) {
-            closeProviderSelectDropdown(wrapper);
-        }
-    });
-}
-
-function bindProviderDropdownGlobalHandlers() {
-    if (providerDropdownHandlersBound) return;
-
-    document.addEventListener('click', event => {
-        closeAllProviderSelectDropdowns(event.target.closest('.api-provider-dropdown'));
-    });
-
-    document.addEventListener('keydown', event => {
-        if (event.key === 'Escape') {
-            closeAllProviderSelectDropdowns();
-        }
-    });
-
-    window.addEventListener('resize', () => {
-        const focusedPicker = document.activeElement?.closest('.model-id-picker');
-        closeAllProviderSelectDropdowns(focusedPicker);
-    });
-
-    providerDropdownHandlersBound = true;
-}
-
-function initProviderSelectDropdown(select) {
-    if (!select || select.dataset.dropdownEnhanced === 'true') return;
-
-    bindProviderDropdownGlobalHandlers();
-
-    const wrapper = document.createElement('div');
-    wrapper.className = 'api-provider-dropdown';
-
-    select.parentNode.insertBefore(wrapper, select);
-    wrapper.appendChild(select);
-
-    const trigger = document.createElement('button');
-    trigger.type = 'button';
-    trigger.className = 'api-provider-dropdown-trigger';
-    trigger.setAttribute('aria-haspopup', 'listbox');
-    trigger.setAttribute('aria-expanded', 'false');
-    trigger.setAttribute('aria-label', getProviderDropdownPlaceholder(select));
-    trigger.innerHTML = '<span class="api-provider-dropdown-current"></span><span class="api-provider-dropdown-arrow" aria-hidden="true"></span>';
-
-    const menu = document.createElement('div');
-    menu.className = 'api-provider-dropdown-menu';
-    menu.setAttribute('role', 'listbox');
-
-    const menuScroll = document.createElement('div');
-    menuScroll.className = 'api-provider-dropdown-menu-scroll';
-
-    if (select.id) {
-        menu.id = `${select.id}-menu`;
-        trigger.id = `${select.id}-dropdown-trigger`;
-        trigger.setAttribute('aria-controls', menu.id);
-        // Name the button after its label and the current option, so screen readers
-        // announce both; aria-label alone would hide the current value.
-        const labelSpan = document.querySelector(`label[for="${select.id}"] span`);
-        if (labelSpan) {
-            if (!labelSpan.id) labelSpan.id = `${select.id}-label-text`;
-            const current = trigger.querySelector('.api-provider-dropdown-current');
-            current.id = `${select.id}-dropdown-current`;
-            trigger.removeAttribute('aria-label');
-            trigger.setAttribute('aria-labelledby', `${labelSpan.id} ${current.id}`);
-        }
-    }
-
-    menu.appendChild(menuScroll);
-    wrapper.appendChild(trigger);
-    wrapper.appendChild(menu);
-
-    select.classList.add('is-enhanced');
-    select.dataset.dropdownEnhanced = 'true';
-
-    trigger.addEventListener('click', event => {
-        event.preventDefault();
-
-        if (wrapper.classList.contains('open')) {
-            closeProviderSelectDropdown(wrapper);
-        } else {
-            openProviderSelectDropdown(wrapper);
-        }
-    });
-
-    select.addEventListener('change', () => syncProviderSelectDropdowns(select));
-
-    const observer = new MutationObserver(() => {
-        syncProviderSelectDropdowns(select, { rebuild: true });
-    });
-
-    observer.observe(select, {
-        childList: true,
-        subtree: true,
-        characterData: true,
-        attributes: true,
-        attributeFilter: ['disabled', 'label', 'value', 'selected']
-    });
-
-    syncProviderSelectDropdowns(select, { rebuild: true });
-}
-
-function initProviderSelectDropdowns() {
-    document.querySelectorAll('.api-provider-select').forEach(initProviderSelectDropdown);
-    syncProviderSelectDropdowns(null, { rebuild: true });
-}
-
-async function clearVoiceIds() {
-    try {
-        const response = await fetch('/api/characters/clear_voice_ids', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' }
-        });
-
-        if (!response.ok) {
-            const errorText = await response.text();
-            console.error(`自动清除Voice ID记录失败: HTTP ${response.status}`, errorText);
-            return;
-        }
-
-        const data = await response.json();
-
-        if (data.success) {
-            console.log(`API Key已更改，已自动清除 ${data.cleared_count} 个角色的Voice ID记录`);
-        } else {
-            console.error('自动清除Voice ID记录失败:', data.error);
-        }
-    } catch (error) {
-        console.error('自动清除Voice ID记录时出错:', error);
-    }
-}
+// 经典脚本里这些方法原本是全局函数。保留 window 上的绑定，供 ASR 页脚本和模板调用。
+var {
+    getProviderDropdownPlaceholder, openProviderSelectDropdown, buildProviderSelectDropdownMenu,
+    closeProviderSelectDropdown, closeAllProviderSelectDropdowns, fitProviderSelectDropdownMenu,
+    syncProviderSelectDropdowns, bindProviderDropdownGlobalHandlers,
+    initProviderSelectDropdown, initProviderSelectDropdowns,
+} = window.createApiSettingsProviderDropdowns({
+    window, document, BAILIAN_WORKSPACE_PROVIDER_SELECTS, updateBailianWorkspaceControls,
+});
 
 // ==================== Key Book 相关函数 ====================
 
@@ -1273,7 +1015,7 @@ function renderKeyBook(registry, providers) {
         const input = document.createElement('input');
         input.type = 'text';
         input.id = `keyBookInput_${providerKey}`;
-        input.placeholder = window.t ? window.t('api.keyBookKeyPlaceholder') : 'Enter API Key';
+        input.placeholder = window.t ? window.t('api.keyBookKeyPlaceholder', 'Enter API Key') : 'Enter API Key';
         input.dataset.providerKey = providerKey;
         attachMaskBehavior(input);
         row.appendChild(input);
@@ -1301,12 +1043,12 @@ const DOUBAO_VOICE_MANAGEMENT_FIELDS = [
 function createDoubaoVoiceManagementSettings() {
     const fieldset = document.createElement('fieldset');
     fieldset.className = 'doubao-voice-management-settings';
-    fieldset.style.cssText = 'margin: 8px 0 18px; padding: 12px; border: 1px solid #cbe6f2; border-radius: 10px;';
+    fieldset.style.cssText = 'margin: 8px 0 18px; padding: 12px; border: 1px solid var(--nk-line); border-radius: 10px;';
     const legend = document.createElement('legend');
-    legend.textContent = window.t ? window.t('voice.remote.managementTitle') : 'Doubao voice management';
+    legend.textContent = window.t ? window.t('voice.remote.managementTitle', 'Doubao voice management') : 'Doubao voice management';
     fieldset.appendChild(legend);
     const hint = document.createElement('p');
-    hint.textContent = window.t ? window.t('voice.remote.managementHint') : 'List queries require management credentials, plus ProjectName (new API) or AppId (legacy API). Manual import uses existing synthesis settings.';
+    hint.textContent = window.t ? window.t('voice.remote.managementHint', 'List queries require management credentials, plus ProjectName (new API) or AppId (legacy API). Manual import uses existing synthesis settings.') : 'List queries require management credentials, plus ProjectName (new API) or AppId (legacy API). Manual import uses existing synthesis settings.';
     fieldset.appendChild(hint);
     for (const [field, labelKey, secret] of DOUBAO_VOICE_MANAGEMENT_FIELDS) {
         const row = document.createElement('div');
@@ -1347,6 +1089,117 @@ function toggleKeyBook() {
     }
 }
 
+let _pendingKeyBookFocus = { requested: false, providerKey: '', requestId: '' };
+let _pendingKeyBookFocusTimer = null;
+let _scheduledKeyBookFocusRequestId = '';
+let _keyBookFocusHandledSinceLoad = false;
+const _completedKeyBookFocusRequestIds = new Set();
+const MAX_COMPLETED_KEY_BOOK_FOCUS_IDS = 64;
+
+function rememberCompletedKeyBookFocusRequestId(requestId) {
+    if (!requestId) return;
+    if (_completedKeyBookFocusRequestIds.size >= MAX_COMPLETED_KEY_BOOK_FOCUS_IDS) {
+        const oldest = _completedKeyBookFocusRequestIds.values().next().value;
+        if (oldest !== undefined) _completedKeyBookFocusRequestIds.delete(oldest);
+    }
+    _completedKeyBookFocusRequestIds.add(requestId);
+}
+
+function clearPendingKeyBookFocus({ keepRequestId = '' } = {}) {
+    const stalePendingId = _pendingKeyBookFocus.requestId;
+    if (stalePendingId && stalePendingId !== keepRequestId) {
+        rememberCompletedKeyBookFocusRequestId(stalePendingId);
+    }
+    const staleScheduledId = _scheduledKeyBookFocusRequestId;
+    if (staleScheduledId && staleScheduledId !== keepRequestId) {
+        rememberCompletedKeyBookFocusRequestId(staleScheduledId);
+    }
+    _pendingKeyBookFocus = { requested: false, providerKey: '', requestId: '' };
+    _scheduledKeyBookFocusRequestId = '';
+    if (_pendingKeyBookFocusTimer !== null) {
+        clearTimeout(_pendingKeyBookFocusTimer);
+        _pendingKeyBookFocusTimer = null;
+    }
+}
+
+function getKeyBookFocusRequestIdFromPayload(payload) {
+    if (!payload || typeof payload !== 'object') return '';
+    const raw = payload.requestId || payload.request_id || '';
+    return typeof raw === 'string' ? raw.trim() : '';
+}
+
+function resolveEffectiveKeyBookProviderKey(providerKey) {
+    const raw = typeof providerKey === 'string' ? providerKey.trim() : '';
+    if (raw === MIMO_ACTIVE_PROVIDER_KEY) {
+        return (typeof isMimoTokenPlanActive === 'function' && isMimoTokenPlanActive())
+            ? MIMO_TOKEN_PLAN_PROVIDER_KEY
+            : 'mimo';
+    }
+    return raw;
+}
+
+function executeKeyBookFocusRequest({ providerKey = '', requestId = '' } = {}) {
+    if (requestId && _completedKeyBookFocusRequestIds.has(requestId)) {
+        return false;
+    }
+    const expandFn = typeof window.expandAndScrollToKeyBook === 'function'
+        ? window.expandAndScrollToKeyBook
+        : (typeof expandAndScrollToKeyBook === 'function' ? expandAndScrollToKeyBook : null);
+    if (!expandFn) return false;
+
+    clearPendingKeyBookFocus({ keepRequestId: requestId });
+    _keyBookFocusHandledSinceLoad = true;
+    if (requestId) {
+        rememberCompletedKeyBookFocusRequestId(requestId);
+    }
+    const resolvedProviderKey = resolveEffectiveKeyBookProviderKey(providerKey);
+    expandFn(resolvedProviderKey ? { providerKey: resolvedProviderKey } : {});
+    return true;
+}
+
+function scheduleInitialKeyBookFocus() {
+    if (_pendingKeyBookFocus.requested) {
+        const focusProviderKey = _pendingKeyBookFocus.providerKey;
+        const focusRequestId = _pendingKeyBookFocus.requestId;
+        clearPendingKeyBookFocus({ keepRequestId: focusRequestId });
+        if (focusRequestId && _completedKeyBookFocusRequestIds.has(focusRequestId)) return;
+        _scheduledKeyBookFocusRequestId = focusRequestId;
+        _pendingKeyBookFocusTimer = setTimeout(() => {
+            _pendingKeyBookFocusTimer = null;
+            _scheduledKeyBookFocusRequestId = '';
+            executeKeyBookFocusRequest({ providerKey: focusProviderKey, requestId: focusRequestId });
+        }, 80);
+        return;
+    }
+    if (_keyBookFocusHandledSinceLoad || _pendingKeyBookFocusTimer !== null || !shouldFocusKeyBookFromLocation()) return;
+    const focusProviderKey = getKeyBookFocusProviderFromLocation();
+    clearPendingKeyBookFocus();
+    _pendingKeyBookFocusTimer = setTimeout(() => {
+        _pendingKeyBookFocusTimer = null;
+        executeKeyBookFocusRequest({ providerKey: focusProviderKey });
+    }, 80);
+}
+
+function resolveKeyBookTargetElement(providerKey) {
+    const rawProviderKey = resolveEffectiveKeyBookProviderKey(providerKey);
+    const effectiveKey = rawProviderKey && !isProviderRestricted(rawProviderKey) ? rawProviderKey : '';
+    const targetInputId = effectiveKey === MIMO_TOKEN_PLAN_PROVIDER_KEY
+        ? 'mimoTokenPlanKeyInput'
+        : (effectiveKey ? `keyBookInput_${effectiveKey}` : '');
+    const candidateInput = targetInputId ? document.getElementById(targetInputId) : null;
+    const candidateRow = candidateInput ? candidateInput.closest('.key-book-row, .field-row') : null;
+    const isTargetHidden = !candidateInput
+        || candidateInput.disabled
+        || candidateInput.hidden
+        || (candidateRow && (candidateRow.hidden || candidateRow.style.display === 'none'));
+    return {
+        effectiveKey,
+        targetInputId,
+        targetInput: isTargetHidden ? null : candidateInput,
+        targetRow: isTargetHidden ? null : candidateRow,
+    };
+}
+
 function expandAndScrollToKeyBook(options = {}) {
     const keyBookOptions = document.getElementById('key-book-options');
     const keyBookButton = document.getElementById('key-book-toggle-btn');
@@ -1356,12 +1209,8 @@ function expandAndScrollToKeyBook(options = {}) {
     }
 
     const section = document.getElementById('key-book-section');
-    const providerKey = typeof options.providerKey === 'string' ? options.providerKey : '';
-    const targetInputId = providerKey === MIMO_TOKEN_PLAN_PROVIDER_KEY
-        ? 'mimoTokenPlanKeyInput'
-        : (providerKey ? `keyBookInput_${providerKey}` : '');
-    const targetInput = targetInputId ? document.getElementById(targetInputId) : null;
-    const scrollTarget = targetInput?.closest('.key-book-row, .field-row') || section;
+    const { targetInput, targetRow } = resolveKeyBookTargetElement(options.providerKey);
+    const scrollTarget = (targetInput && targetRow) || section;
 
     if (scrollTarget) {
         scrollTarget.scrollIntoView({
@@ -1370,7 +1219,7 @@ function expandAndScrollToKeyBook(options = {}) {
         });
     }
 
-    if (targetInput) {
+    if (targetInput && document.activeElement !== targetInput) {
         targetInput.focus({ preventScroll: true });
         targetInput.select();
     }
@@ -1382,8 +1231,59 @@ function shouldFocusKeyBookFromLocation() {
         const focus = (params.get('focus') || params.get('target') || '').toLowerCase();
         if (focus === 'key_book' || focus === 'key-book' || focus === 'keybook') return true;
     } catch (_) { }
-    const hash = String(window.location.hash || '').toLowerCase();
-    return hash === '#key-book' || hash === '#key_book' || hash === '#keybook';
+    const hashBase = String(window.location.hash || '').split('?')[0].toLowerCase();
+    return hashBase === '#key-book' || hashBase === '#key_book' || hashBase === '#keybook';
+}
+
+function getKeyBookFocusProviderFromLocation() {
+    try {
+        const params = new URLSearchParams(window.location.search || '');
+        const fromSearch = (params.get('provider') || params.get('providerKey') || '').trim();
+        if (fromSearch) return fromSearch;
+    } catch (_) { }
+    try {
+        const hash = String(window.location.hash || '');
+        const queryIndex = hash.indexOf('?');
+        if (queryIndex !== -1) {
+            const hashParams = new URLSearchParams(hash.slice(queryIndex + 1));
+            const fromHash = (hashParams.get('provider') || hashParams.get('providerKey') || '').trim();
+            if (fromHash) return fromHash;
+        }
+    } catch (_) { }
+    return '';
+}
+
+function getKeyBookFocusProviderFromPayload(payload) {
+    if (!payload || typeof payload !== 'object') return '';
+    const raw = payload.providerKey || payload.provider || '';
+    return typeof raw === 'string' ? raw.trim() : '';
+}
+
+function handleFocusApiKeyBookMessage(payload) {
+    const providerKey = getKeyBookFocusProviderFromPayload(payload);
+    const requestId = getKeyBookFocusRequestIdFromPayload(payload);
+    if (requestId && _completedKeyBookFocusRequestIds.has(requestId)) {
+        return;
+    }
+    const expandFn = typeof window.expandAndScrollToKeyBook === 'function'
+        ? window.expandAndScrollToKeyBook
+        : (typeof expandAndScrollToKeyBook === 'function' ? expandAndScrollToKeyBook : null);
+    if (!expandFn) return;
+
+    if (!window.apiKeySettingsInitialized && providerKey === MIMO_ACTIVE_PROVIDER_KEY) {
+        clearPendingKeyBookFocus({ keepRequestId: requestId });
+        _pendingKeyBookFocus = { requested: true, providerKey, requestId };
+        return;
+    }
+
+    const { targetInputId, targetInput } = resolveKeyBookTargetElement(providerKey);
+    const targetReady = !targetInputId || !!targetInput;
+    if (!window.apiKeySettingsInitialized && !targetReady) {
+        clearPendingKeyBookFocus({ keepRequestId: requestId });
+        _pendingKeyBookFocus = { requested: true, providerKey, requestId };
+        return;
+    }
+    executeKeyBookFocusRequest({ providerKey, requestId });
 }
 
 /**
@@ -1472,6 +1372,11 @@ function getTtsProviderMeta(pk) {
     if (!pk) return null;
     const meta = _ttsProviders[pk];
     if (meta) return meta;
+    const aliasKey = Object.keys(_ttsProviders).find(k => {
+        const aliases = _ttsProviders[k] && _ttsProviders[k].aliases;
+        return Array.isArray(aliases) && aliases.includes(pk);
+    });
+    if (aliasKey) return _ttsProviders[aliasKey];
     if (isStructuralTtsOnlyProvider(pk)) {
         const p = _assistApiProviders[pk] || _keyBookApiProviders[pk] || {};
         return {
@@ -1599,7 +1504,7 @@ function keepPanelOnlyProvider(sel, modelType, providerKey) {
         hint.id = hintId;
         hint.className = 'field-row panel-only-provider-hint';
         const text = document.createElement('em');
-        text.style.cssText = 'font-weight: normal; color: #c0392b; font-size: 0.85em;';
+        text.style.cssText = 'font-weight: normal; color: var(--nk-danger); font-size: 0.85em;';
         hint.appendChild(text);
         const row = sel.closest('.field-row');
         if (row && row.parentNode) row.parentNode.insertBefore(hint, row.nextSibling);
@@ -1638,7 +1543,8 @@ function isTtsProviderVisibleInModelConfig(providerKey, meta = null) {
     if (isProviderFlagDisabled(profile.tts_config_visible) || isProviderFlagDisabled(profile.ttsConfigVisible)) {
         return false;
     }
-    if (meta && (isProviderFlagDisabled(meta.tts_config_visible) || isProviderFlagDisabled(meta.ttsConfigVisible))) {
+    const resolvedMeta = meta || getTtsProviderMeta(providerKey);
+    if (resolvedMeta && (isProviderFlagDisabled(resolvedMeta.tts_config_visible) || isProviderFlagDisabled(resolvedMeta.ttsConfigVisible))) {
         return false;
     }
     return true;
@@ -1792,7 +1698,7 @@ function ensureApiProtocolRow(modelType) {
     const hint = document.createElement('em');
     hint.setAttribute('data-i18n', 'api.apiProtocolHint');
     hint.style.fontWeight = 'normal';
-    hint.style.color = '#888';
+    hint.style.color = 'var(--nk-ink-3)';
     hint.style.fontSize = '0.85em';
     hint.textContent = translateOr('api.apiProtocolHint', 'If you use a provider\'s official URL, pick that provider in the provider list instead; "Custom API" is only for relays, self-hosted services and local inference engines');
     row.appendChild(hint);
@@ -1854,7 +1760,7 @@ function renderApiProtocolMigrationNotices() {
             box.id = `${mt}ApiProtocolMigrationNotice`;
             box.className = 'api-protocol-migration-notice';
             box.style.flexBasis = '100%';
-            box.style.color = '#b26a00';
+            box.style.color = 'var(--nk-warn)';
             box.style.fontSize = '0.85em';
             const text = document.createElement('span');
             text.className = 'api-protocol-migration-notice-text';
@@ -1969,6 +1875,7 @@ function populateModelProviderDropdowns() {
         if (mt === 'tts') {
             Object.keys(_ttsProviders).forEach(pk => {
                 if (_assistApiProviders[pk]) return; // 已在上面的循环里加过
+                if (isProviderRestricted(pk)) return;
                 const meta = _ttsProviders[pk];
                 if (!meta) return;
                 if (!isTtsProviderVisibleInModelConfig(pk, meta)) return;
@@ -1984,7 +1891,7 @@ function populateModelProviderDropdowns() {
         // custom
         const optCustom = document.createElement('option');
         optCustom.value = 'custom';
-        optCustom.textContent = window.t ? window.t('api.customModelProviderCustom') : '自定义';
+        optCustom.textContent = window.t ? window.t('api.customModelProviderCustom', '自定义') : '自定义';
         optCustom.setAttribute('data-i18n', 'api.customModelProviderCustom');
         sel.appendChild(optCustom);
 
@@ -2025,6 +1932,9 @@ function onCustomModelProviderChange(modelType, userInitiated = false) {
         && previousProvider !== provider) {
         modelIdInput.value = '';
     }
+    if (modelType === 'tts' && userInitiated && !_isLoadingSavedConfig) {
+        _clearMigratedTtsSlotKeyOnSave = false;
+    }
     if (modelType === 'tts' && previousProvider === 'custom' && provider !== 'custom'
         && userInitiated && !_isLoadingSavedConfig) {
         _customTtsDraft = {
@@ -2063,7 +1973,7 @@ function onCustomModelProviderChange(modelType, userInitiated = false) {
         if (!input) return;
         setMaskedInput(input, value || '');
         input.setAttribute('readonly', 'readonly');
-        input.placeholder = window.t ? window.t('api.keyAutoFilledFromKeyBook') : 'Key从API管理簿自动填充';
+        input.placeholder = window.t ? window.t('api.keyAutoFilledFromKeyBook', 'Key从API管理簿自动填充') : 'Key从API管理簿自动填充';
         ensureKeyBookLink(input, providerKey);
     };
 
@@ -2254,7 +2164,7 @@ function onCustomModelProviderChange(modelType, userInitiated = false) {
         setKeyReadonly(keyInput, bookKey, provider);
         if (pInfo.auth_type === 'oauth' && keyInput) {
             setMaskedInput(keyInput, '');
-            keyInput.placeholder = window.t ? window.t('api.chatgpt.managed') : 'Managed by ChatGPT sign-in';
+            keyInput.placeholder = window.t ? window.t('api.chatgpt.managed', 'Managed by ChatGPT sign-in') : 'Managed by ChatGPT sign-in';
             removeKeyBookLink(keyInput);
         }
     }
@@ -2359,6 +2269,29 @@ function updateGptSovitsTutorialLink() {
         : 'https://docs.qq.com/aio/DQ1dDcU9rdURQTWJE?p=Z7zYbDaFk1FIrs4EBk7spv&client_hint=0';
 }
 
+function updateTtsCloneProvidersHint() {
+    const textEl = document.getElementById('tts-clone-providers-hint-text');
+    if (textEl) {
+        const restricted = isProviderRestricted('elevenlabs')
+            || (isMainlandChinaUser && !_apiKeyRegistry.elevenlabs);
+        const key = restricted ? 'api.ttsCloneProvidersHintMainland' : 'api.ttsCloneProvidersHintGlobal';
+        const fallback = restricted
+            ? '云端声音克隆与音色导入服务商（阿里百炼 CosyVoice、MiniMax、豆包语音、智谱）无需在此处配置，请在「API 管理簿」中填写对应 API Key，并在「音色注册」页面管理音色。'
+            : '云端声音克隆与音色导入服务商（ElevenLabs、阿里百炼 / 国际版 CosyVoice、MiniMax、豆包语音、智谱）无需在此处配置，请在「API 管理簿」中填写对应 API Key，并在「音色注册」页面管理音色。';
+        textEl.setAttribute('data-i18n', key);
+        const translated = window.t ? window.t(key) : '';
+        textEl.textContent = translated && translated !== key ? translated : fallback;
+    }
+
+    const btn = document.getElementById('tts-clone-providers-keybook-btn');
+    if (btn) {
+        const btnKey = 'api.ttsCloneProvidersOpenKeyBook';
+        btn.setAttribute('data-i18n', btnKey);
+        const translated = window.t ? window.t(btnKey) : '';
+        btn.textContent = translated && translated !== btnKey ? translated : '前往 API 管理簿';
+    }
+}
+
 // 语言切换时同步更新教程文档链接（中文↔其它语言走不同文档）
 window.addEventListener('localechange', updateGptSovitsTutorialLink);
 window.addEventListener('localechange', () => updateLegacyVisionNotice());
@@ -2366,9 +2299,17 @@ window.addEventListener('localechange', () => renderApiProtocolMigrationNotices(
 window.addEventListener('localechange', () => {
     updateTtsProtocolHint(document.getElementById('ttsModelProvider')?.value || '');
     updateTtsVoiceFallbackHint();
+    updateTtsCloneProvidersHint();
 });
 document.addEventListener('input', (event) => {
     if (event.target && event.target.id === 'ttsVoiceId') updateTtsVoiceFallbackHint();
+});
+// 占位文字是一句说明，框窄时会用省略号收尾：框空着的时候，鼠标停上去能看到整句
+document.addEventListener('pointerover', (event) => {
+    const input = event.target;
+    if (!input || input.tagName !== 'INPUT' || !input.closest('.field-row, .key-book-row')) return;
+    if (input.placeholder && !input.value) input.title = input.placeholder;
+    else input.removeAttribute('title');
 });
 
 /**
@@ -2388,8 +2329,8 @@ function ensureKeyBookLink(input, providerKey = '') {
         link.href = 'javascript:void(0)';
         link.className = 'key-book-shortcut';
         link.setAttribute('data-i18n', 'api.goToKeyBook');
-        link.textContent = window.t ? window.t('api.goToKeyBook') : '前往管理簿';
-        link.style.cssText = 'font-size: 0.85em; color: #40C5F1; cursor: pointer; margin-left: 8px; white-space: nowrap;';
+        link.textContent = window.t ? window.t('api.goToKeyBook', '前往管理簿') : '前往管理簿';
+        link.style.cssText = 'font-size: 0.85em; color: var(--nk-primary-ink); cursor: pointer; white-space: nowrap;';
         link.addEventListener('click', (e) => {
             e.preventDefault();
             expandAndScrollToKeyBook({ providerKey: link.dataset.providerKey || '' });
@@ -2950,6 +2891,7 @@ async function openModelIdPicker(picker) {
 
     closeAllProviderSelectDropdowns(picker.wrapper);
     picker.wrapper.classList.add('open');
+    fitProviderSelectDropdownMenu(picker.wrapper);
     picker.wrapper.querySelectorAll('[aria-expanded]').forEach(element => {
         element.setAttribute('aria-expanded', 'true');
     });
@@ -3247,6 +3189,9 @@ async function loadApiProviders() {
                 // 隐藏大陆用户不可用的 Key Book 输入行
                 hideRestrictedKeyBookInputs();
 
+                // 按区域刷新语音合成面板的克隆服务商引导文案（中国大陆不提及 ElevenLabs）
+                updateTtsCloneProvidersHint();
+
                 // 动态渲染的元素需要重新翻译
                 if (window.updatePageTexts) window.updatePageTexts();
 
@@ -3284,6 +3229,7 @@ async function loadCurrentApiKey() {
     const assistApiKeyInput = document.getElementById('assistApiKeyInput');
     _ttsConfigDirty = false;
     _customTtsDraft = null;
+    _clearMigratedTtsSlotKeyOnSave = false;
 
     if (apiKeyInput) {
         setMaskedInput(apiKeyInput, '');
@@ -3309,16 +3255,16 @@ async function loadCurrentApiKey() {
                 : {};
             // 设置API Key显示
             if (data.enableCustomApi) {
-                showCurrentApiKey(window.t ? window.t('api.currentUsingCustomApi') : '当前使用：按功能单独指定模型', '', true);
+                showCurrentApiKey(window.t ? window.t('api.currentUsingCustomApi', '当前使用：按功能单独指定模型') : '当前使用：按功能单独指定模型', '', true);
             } else if (data.api_key) {
                 // 免费判定只看 core：assist=free 配付费 core 时 coreApiKey 是真实付费 Key。
                 if (data.api_key === 'free-access' || data.coreApi === 'free') {
-                    showCurrentApiKey(window.t ? window.t('api.currentUsingFreeVersion') : '当前使用：免费版（无需API Key）', 'free-access', true);
+                    showCurrentApiKey(window.t ? window.t('api.currentUsingFreeVersion', '当前使用：免费版（无需API Key）') : '当前使用：免费版（无需API Key）', 'free-access', true);
                 } else {
                     showCurrentApiKey(window.t ? window.t('api.currentApiKey', { key: maskApiKey(data.api_key) }) : `当前API Key: ${maskApiKey(data.api_key)}`, data.api_key, true);
                 }
             } else {
-                showCurrentApiKey(window.t ? window.t('api.currentNoApiKey') : '当前暂未设置API Key', '', false);
+                showCurrentApiKey(window.t ? window.t('api.currentNoApiKey', '当前暂未设置API Key') : '当前暂未设置API Key', '', false);
             }
 
             // 辅助函数：设置输入框的值和占位符
@@ -3336,7 +3282,7 @@ async function loadCurrentApiKey() {
             if (apiKeyInput) {
                 if (data.api_key === 'free-access' || data.coreApi === 'free') {
                     // 免费版本：显示用户友好的文本
-                    apiKeyInput.value = window.t ? window.t('api.freeVersionNoApiKey') : '免费版无需API Key';
+                    apiKeyInput.value = window.t ? window.t('api.freeVersionNoApiKey', '免费版无需API Key') : '免费版无需API Key';
                 } else if (data.api_key) {
                     // 有API Key时设置
                     setMaskedInput(apiKeyInput, data.api_key, data.api_key_display);
@@ -3567,15 +3513,24 @@ async function loadCurrentApiKey() {
                     onCustomModelProviderChange(mt);
                     return;
                 }
-                if (data[providerField] && !isProviderCapableForModelType(data[providerField], mt)) {
+                const savedProvider = String(data[providerField] || '').trim();
+                const isHiddenTtsProvider = mt === 'tts'
+                    && savedProvider !== 'custom'
+                    && !savedProvider.startsWith('follow_')
+                    && !isTtsProviderVisibleInModelConfig(savedProvider);
+                if (savedProvider && (!isProviderCapableForModelType(savedProvider, mt) || isHiddenTtsProvider)) {
                     // 存量配置里选中了一个该槽根本没有实现的服务商（TTS / 实时全模态
-                    // 下拉曾把辅助 LLM 全表铺开）。这个选择在后端从来没有生效过，但它
-                    // 自动填进去的 URL/Key 会污染该槽凭证，是「界面绿灯、实际无声」的来源。
+                    // 下拉曾把辅助 LLM 全表铺开），或选了一个已从 TTS 下拉隐藏的云端克隆
+                    // 服务商（如 elevenlabs / cosyvoice / minimax / minimax_intl / doubao_tts /
+                    // glm_tts，运行时按 voice_meta.provider 分流而非 ttsModelProvider）。
+                    // 这些选择在后端从来没有作为自定义 TTS 端点生效过，但它自动填进去的
+                    // URL/Key 会污染该槽凭证，是「界面绿灯、实际无声」的来源。
                     //
                     // 必须落回该槽默认值，**不能**走下面那条 'custom' 兜底：那会把一个
-                    // LLM 端点坐实成用户自配的 TTS/实时端点，反而让原本只是空转的配置
+                    // LLM/克隆端点坐实成用户自配的 TTS/实时端点，反而让原本只是空转的配置
                     // 真的被拿去请求。落回 follow_* 后 onCustomModelProviderChange 会用
                     // 被跟随方的值重写 URL/Key，残留污染一并清掉。
+                    if (mt === 'tts') _clearMigratedTtsSlotKeyOnSave = true;
                     sel.value = getDefaultProviderForModelType(mt);
                     onCustomModelProviderChange(mt);
                     return;
@@ -3618,11 +3573,11 @@ async function loadCurrentApiKey() {
             }
 
         } else {
-            showCurrentApiKey(window.t ? window.t('api.getCurrentApiKeyFailed') : '获取当前API Key失败', '', false);
+            showCurrentApiKey(window.t ? window.t('api.getCurrentApiKeyFailed', '获取当前API Key失败') : '获取当前API Key失败', '', false);
         }
     } catch (error) {
         console.error('loadCurrentApiKey error:', error);
-        showCurrentApiKey(window.t ? window.t('api.errorGettingCurrentApiKey') : '获取当前API Key时出错', '', false);
+        showCurrentApiKey(window.t ? window.t('api.errorGettingCurrentApiKey', '获取当前API Key时出错') : '获取当前API Key时出错', '', false);
     } finally {
         _isLoadingSavedConfig = false;
         // 缓存仅覆盖保存成功后的这一次重载。页面刷新或后续普通加载仍绝不回显密钥。
@@ -3741,7 +3696,7 @@ async function fetchGptSovitsVoices(silent = false) {
     const currentValue = hiddenInput ? hiddenInput.value : '';
 
     // 显示加载状态
-    grid.innerHTML = '<div class="gsv-voices-loading">' + _escHtml(window.t ? window.t('api.loadingConfig') : '正在加载...') + '</div>';
+    grid.innerHTML = '<div class="gsv-voices-loading">' + _escHtml(window.t ? window.t('api.loadingConfig', '正在加载...') : '正在加载...') + '</div>';
 
     try {
         const resp = await fetch('/api/config/gptsovits/list_voices', {
@@ -3755,7 +3710,7 @@ async function fetchGptSovitsVoices(silent = false) {
             grid.innerHTML = '';
 
             if (result.voices.length === 0) {
-                grid.innerHTML = '<div class="gsv-voices-empty">' + _escHtml(window.t ? window.t('api.gptsovitsNoVoices') : '-- 无可用配置 --') + '</div>';
+                grid.innerHTML = '<div class="gsv-voices-empty">' + _escHtml(window.t ? window.t('api.gptsovitsNoVoices', '-- 无可用配置 --') : '-- 无可用配置 --') + '</div>';
             } else {
                 let hasSelectedCard = false;
                 result.voices.forEach(v => {
@@ -3821,15 +3776,15 @@ async function fetchGptSovitsVoices(silent = false) {
             }
         } else {
             const _errMsg = (result.code && window.t) ? window.t('errors.' + result.code, result.details || {}) : result.error;
-            grid.innerHTML = '<div class="gsv-voices-empty">' + _escHtml(_errMsg || (window.t ? window.t('api.gptsovitsVoicesLoadFailed') : '获取语音列表失败')) + '</div>';
+            grid.innerHTML = '<div class="gsv-voices-empty">' + _escHtml(_errMsg || (window.t ? window.t('api.gptsovitsVoicesLoadFailed', '获取语音列表失败') : '获取语音列表失败')) + '</div>';
             if (!silent) {
-                showStatus(_errMsg || (window.t ? window.t('api.gptsovitsVoicesLoadFailed') : '获取语音列表失败'), 'error');
+                showStatus(_errMsg || (window.t ? window.t('api.gptsovitsVoicesLoadFailed', '获取语音列表失败') : '获取语音列表失败'), 'error');
             }
         }
     } catch (e) {
-        grid.innerHTML = '<div class="gsv-voices-empty">' + _escHtml(window.t ? window.t('api.gptsovitsVoicesLoadFailed') : '获取语音列表失败') + '</div>';
+        grid.innerHTML = '<div class="gsv-voices-empty">' + _escHtml(window.t ? window.t('api.gptsovitsVoicesLoadFailed', '获取语音列表失败') : '获取语音列表失败') + '</div>';
         if (!silent) {
-            showStatus(window.t ? window.t('api.gptsovitsVoicesLoadFailed') : '获取语音列表失败: ' + e.message, 'error');
+            showStatus(window.t ? window.t('api.gptsovitsVoicesLoadFailed', '获取语音列表失败') : '获取语音列表失败: ' + e.message, 'error');
         }
     }
 }
@@ -3880,7 +3835,7 @@ function updateAssistApiKeyInputAvailability() {
     assistApiKeyInput.required = false;
 
     if (isFreeAssistApi) {
-        const freeText = window.t ? window.t('api.freeVersionNoApiKey') : '免费版无需API Key';
+        const freeText = window.t ? window.t('api.freeVersionNoApiKey', '免费版无需API Key') : '免费版无需API Key';
         assistApiKeyInput.placeholder = freeText;
         assistApiKeyInput.dataset.realKey = '';
         delete assistApiKeyInput.dataset.maskedSecret;
@@ -3890,7 +3845,7 @@ function updateAssistApiKeyInputAvailability() {
         return;
     }
 
-    assistApiKeyInput.placeholder = window.t ? window.t('api.assistApiKeyPlaceholder') : '留空使用管理簿对应 Key';
+    assistApiKeyInput.placeholder = window.t ? window.t('api.assistApiKeyPlaceholder', '留空使用管理簿对应 Key') : '留空使用管理簿对应 Key';
     if (isFreeVersionText(getRealKey(assistApiKeyInput))) {
         setMaskedInput(assistApiKeyInput, '');
     }
@@ -3939,12 +3894,12 @@ function toggleCustomApi(skipAutoFill) {
     const freeVersionHint = document.getElementById('freeVersionHint');
     if (freeVersionHint) {
         if (isCustomEnabled) {
-            freeVersionHint.textContent = window.t ? window.t('api.customApiEnabledHint') : '（已开启按功能单独指定模型）';
-            freeVersionHint.style.color = '#ff6b35';
+            freeVersionHint.textContent = window.t ? window.t('api.customApiEnabledHint', '（已开启按功能单独指定模型）') : '（已开启按功能单独指定模型）';
+            freeVersionHint.style.color = 'var(--nk-warn)';
             freeVersionHint.style.display = 'inline';
         } else if (isFreeVersion) {
-            freeVersionHint.textContent = window.t ? window.t('api.freeVersionHint') : '（免费版无需填写）';
-            freeVersionHint.style.color = '#28a745';
+            freeVersionHint.textContent = window.t ? window.t('api.freeVersionHint', '（免费版无需填写）') : '（免费版无需填写）';
+            freeVersionHint.style.color = 'var(--nk-ok)';
             freeVersionHint.style.display = 'inline';
         } else {
             freeVersionHint.style.display = 'none';
@@ -4110,7 +4065,7 @@ function confirmClearCustomApi() {
     // 隐藏的旧看图配置没有输入框，清空时随这次保存一起清掉。
     _clearLegacyVisionOnSave = true;
     updateLegacyVisionNotice();
-    showStatus(window.t ? window.t('api.clearCustomApiSuccess') : '单独指定的模型已清空，请点击「保存设置」保存更改', 'success');
+    showStatus(window.t ? window.t('api.clearCustomApiSuccess', '单独指定的模型已清空，请点击「保存设置」保存更改') : '单独指定的模型已清空，请点击「保存设置」保存更改', 'success');
 }
 
 // 打开插件面板的 Plugin API 页：与 HUD「管理面板」同一套应用内窗口逻辑。
@@ -4251,6 +4206,16 @@ function buildKeyBookSecretPayload(allBookKeys, registry) {
     return payload;
 }
 
+// 保存被某一格拦下时带用户过去：那一格可能在别的屏，也可能在收起的模型卡里
+function goToSaveBlocker(fieldId, modelType = '') {
+    const field = document.getElementById(fieldId);
+    if (!field) return;
+    window.nekoAiServiceHome?.reveal(field);
+    if (modelType) navigateToCustomModelConfig(modelType);
+    else field.scrollIntoView({ block: 'center' });
+    field.focus({ preventScroll: true });
+}
+
 async function save_button_down(e) {
 
     if (e && e.preventDefault) e.preventDefault();
@@ -4259,12 +4224,8 @@ async function save_button_down(e) {
     const workspacePayload = bailianWorkspacePayload();
     if (!workspacePayload) {
         updateBailianWorkspaceControls();
-        const workspaceInput = document.getElementById('bailianWorkspaceIdInput');
-        if (workspaceInput) {
-            workspaceInput.scrollIntoView({ block: 'center' });
-            workspaceInput.focus();
-        }
-        showStatus(window.t ? window.t('api.bailianWorkspaceIdInvalid') : '百炼 API Host 格式不对：请粘贴控制台里的 API Host（如 ws-xxxx.cn-beijing.maas.aliyuncs.com），或只填业务空间 ID', 'error');
+        goToSaveBlocker('bailianWorkspaceIdInput');
+        showStatus(window.t ? window.t('api.bailianWorkspaceIdInvalid', '百炼 API Host 格式不对：请粘贴控制台里的 API Host（如 ws-xxxx.cn-beijing.maas.aliyuncs.com），或只填业务空间 ID') : '百炼 API Host 格式不对：请粘贴控制台里的 API Host（如 ws-xxxx.cn-beijing.maas.aliyuncs.com），或只填业务空间 ID', 'error');
         return;
     }
 
@@ -4301,7 +4262,7 @@ async function save_button_down(e) {
     // 绕过了下方的空 Key 校验时）会把空 coreApi 写盘，后端解析时会把空值兜底成别的
     // 服务商，导致免费版被悄悄切走、key 失效。一律中止保存并提示稍候重试，绝不写空 provider。
     if (!coreApi) {
-        showStatus(window.t ? window.t('api.configNotReady') : '配置尚未加载完成，请稍候重试', 'error');
+        showStatus(window.t ? window.t('api.configNotReady', '配置尚未加载完成，请稍候重试') : '配置尚未加载完成，请稍候重试', 'error');
         return;
     }
 
@@ -4423,7 +4384,8 @@ async function save_button_down(e) {
     if (gptsovitsEnabled && gptsovitsConfigForSave) {
         const url = gptsovitsConfigForSave.url || '';
         if (!/^https?:\/\//.test(url)) {
-            showStatus(window.t ? window.t('api.gptsovitsApiUrlRequired') : '请填写正确的 http/https API URL', 'error');
+            goToSaveBlocker('gptsovitsApiUrl', 'tts');
+            showStatus(window.t ? window.t('api.gptsovitsApiUrlRequired', '请填写正确的 http/https API URL') : '请填写正确的 http/https API URL', 'error');
             return;
         }
     }
@@ -4444,13 +4406,15 @@ async function save_button_down(e) {
 
     // 免费版和启用自定义API时不需要API Key检查
     if (!enableCustomApi && coreApi !== 'free' && !apiKeyForSave) {
-        showStatus(window.t ? window.t('api.pleaseEnterApiKeyError') : '请输入API Key', 'error');
+        goToSaveBlocker('apiKeyInput');
+        showStatus(window.t ? window.t('api.pleaseEnterApiKeyError', '请输入API Key') : '请输入API Key', 'error');
         return;
     }
 
     // 后端同样会拒绝这些语音识别配置，这里先拦下，提示才能是本地化的。
     const asrSlotError = typeof validateAsrSlotSettings === 'function' ? validateAsrSlotSettings() : null;
     if (asrSlotError) {
+        goToSaveBlocker('asrModelUrl', 'asr');
         showStatus(asrSlotError, 'error');
         return;
     }
@@ -4503,6 +4467,14 @@ async function save_button_down(e) {
             visionModelUrl: '', visionModelId: '', visionModelApiKey: '',
         });
     }
+    if (_clearMigratedTtsSlotKeyOnSave && selectedTtsProvider === getDefaultProviderForModelType('tts')) {
+        // Legacy hidden/incapable TTS provider auto-migrated to follow_assist on load:
+        // submit empty string so the backend clears the stale shared-slot secret instead of
+        // keeping it when the masked follow_assist preview placeholder is posted back.
+        // Legacy doubao_tts keys are still copied to assistApiKeyDoubaoTts first via
+        // stored_tts_slot_key in main_routers/config_router/core_config.py.
+        payload.ttsModelApiKey = '';
+    }
     if (gptsovitsEnabled) {
         payload.ttsProvider = 'gptsovits';
     } else if (selectedTtsProvider === 'mimo' || selectedTtsProvider === 'deepseek') {
@@ -4529,11 +4501,14 @@ async function save_button_down(e) {
         payload.disableTts = disableTtsEl.checked;
     }
 
-    // 检查是否已有API Key，如果有则显示警告
+    // 只有真的会让某些角色失去现在的音色时才先提醒，并列出是谁。
+    // 问不到时（null）退回老办法：已有 Key 就给一句笼统的提醒。
+    const affected = await fetchCharactersLosingVoice(payload);
     const currentApiKeyDiv = document.getElementById('current-api-key');
-    if (currentApiKeyDiv && currentApiKeyDiv.dataset.hasKey === 'true') {
+    const hasKey = Boolean(currentApiKeyDiv && currentApiKeyDiv.dataset.hasKey === 'true');
+    if (affected ? affected.length > 0 : hasKey) {
         pendingApiKey = payload;
-        showWarningModal();
+        showWarningModal(affected || []);
     } else {
         await saveApiKey(payload);
     }
@@ -4703,20 +4678,71 @@ function refreshAutoResolvedModelUrlsForSave(params) {
 }
 
 
-async function saveApiKey(params) {
-    if (_apiSaveInProgress) return;
-    const { apiKey, coreApi, assistApi, enableCustomApi } = params;
-
+// 保存请求的内容。空字符串也要带上，后端靠它清掉字段。
+function buildCoreApiRequestBody(params) {
+    const body = {};
     // 统一处理免费版 API Key 的保存值。只看 core 自己：
     // assist=free 的 free-access 由后端按辅助服务商 profile 解析，不落在 coreApiKey 上。
-    let finalApiKey = apiKey;
-    if (coreApi === 'free') {
-        finalApiKey = 'free-access';
+    body.coreApiKey = params.coreApi === 'free' ? 'free-access' : params.apiKey;
+    Object.keys(params).forEach(key => {
+        if (key === 'apiKey') return; // skip, we use coreApiKey
+        const val = params[key];
+        if (val !== undefined && val !== null) {
+            body[key] = val;
+        }
+    });
+    body.enableCustomApi = params.enableCustomApi ?? false;
+    return body;
+}
+
+// 发给保存接口；令牌过期（csrf_validation_failed）时换一个再试一次。
+async function postCoreApi(body) {
+    async function postOnce(forceRefresh) {
+        const csrfHeaders = await getSettingsMutationHeaders(forceRefresh);
+        return fetch('/api/config/core_api', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                ...csrfHeaders,
+            },
+            body: JSON.stringify(body)
+        });
     }
+    const response = await postOnce(false);
+    if (response.status === 403 && typeof response.clone === 'function') {
+        let shouldRetryCsrf = false;
+        try {
+            const errPayload = await response.clone().json();
+            shouldRetryCsrf = Boolean(errPayload && errPayload.error_code === 'csrf_validation_failed');
+        } catch (_) { /* keep original 403 */ }
+        if (shouldRetryCsrf) {
+            return postOnce(true);
+        }
+    }
+    return response;
+}
+
+// 这次保存会让哪些角色失去现在的音色（只问，不保存）。问不到时返回 null。
+async function fetchCharactersLosingVoice(params) {
+    setApiSaveInProgress(true);
+    try {
+        const response = await postCoreApi({ ...buildCoreApiRequestBody(params), previewVoiceChanges: true });
+        const result = response.ok ? await response.json() : null;
+        return result && result.success && Array.isArray(result.voices_affected) ? result.voices_affected : null;
+    } catch (_) {
+        return null;
+    } finally {
+        setApiSaveInProgress(false);
+    }
+}
+
+async function saveApiKey(params) {
+    if (_apiSaveInProgress) return;
+    const { apiKey, coreApi, enableCustomApi } = params;
 
     // 确保apiKey是有效的字符串
-    if (!enableCustomApi && coreApi !== 'free' && (!finalApiKey || typeof finalApiKey !== 'string')) {
-        showStatus(window.t ? window.t('api.apiKeyInvalid') : 'API Key无效', 'error');
+    if (!enableCustomApi && coreApi !== 'free' && (!apiKey || typeof apiKey !== 'string')) {
+        showStatus(window.t ? window.t('api.apiKeyInvalid', 'API Key无效') : 'API Key无效', 'error');
         return;
     }
 
@@ -4725,46 +4751,13 @@ async function saveApiKey(params) {
         await runConnectivityCheckBeforeSave(params);
         refreshAutoResolvedModelUrlsForSave(params);
 
-        // Build the request body from params
-        // Include empty strings so the backend can clear fields
-        const body = {};
-        body.coreApiKey = finalApiKey;
-        Object.keys(params).forEach(key => {
-            if (key === 'apiKey') return; // skip, we use coreApiKey
-            const val = params[key];
-            if (val !== undefined && val !== null) {
-                body[key] = val;
-            }
-        });
-        body.enableCustomApi = params.enableCustomApi ?? false;
-
-        async function postCoreApiOnce(forceRefresh) {
-            const csrfHeaders = await getSettingsMutationHeaders(forceRefresh);
-            return fetch('/api/config/core_api', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    ...csrfHeaders,
-                },
-                body: JSON.stringify(body)
-            });
-        }
-        let response = await postCoreApiOnce(false);
-        if (response.status === 403 && typeof response.clone === 'function') {
-            let shouldRetryCsrf = false;
-            try {
-                const errPayload = await response.clone().json();
-                shouldRetryCsrf = Boolean(errPayload && errPayload.error_code === 'csrf_validation_failed');
-            } catch (_) { /* keep original 403 */ }
-            if (shouldRetryCsrf) {
-                response = await postCoreApiOnce(true);
-            }
-        }
+        const response = await postCoreApi(buildCoreApiRequestBody(params));
 
         if (response.ok) {
             const result = await response.json();
             if (result.success) {
                 _clearLegacyVisionOnSave = false;
+                _clearMigratedTtsSlotKeyOnSave = false;
                 invalidateModelLists();
                 // 后端的 GET 响应不会回传密钥明文。先保留当前页面已有值，供下面
                 // loadCurrentApiKey() 在收到哨兵时显示为“前后部分可见”的遮蔽形式；
@@ -4774,7 +4767,7 @@ async function saveApiKey(params) {
                 if (result.sessions_ended && result.sessions_ended > 0) {
                     statusMessage = window.t ? window.t('api.saveSuccessWithReset', { count: result.sessions_ended }) : `API Key保存成功！已重置 ${result.sessions_ended} 个活跃对话，对话页面将自动刷新。`;
                 } else {
-                    statusMessage = window.t ? window.t('api.saveSuccessReload') : 'API Key保存成功！配置已重新加载，新配置将在下次对话时生效。';
+                    statusMessage = window.t ? window.t('api.saveSuccessReload', 'API Key保存成功！配置已重新加载，新配置将在下次对话时生效。') : 'API Key保存成功！配置已重新加载，新配置将在下次对话时生效。';
                 }
                 showStatus(statusMessage, 'success');
                 // The subscriptions panel marks which features a subscription took; a
@@ -4783,8 +4776,7 @@ async function saveApiKey(params) {
                     window.dispatchEvent(new CustomEvent('neko:core-config-saved'));
                 }
 
-                // 清除本地Voice ID记录
-                await clearVoiceIds();
+                // 换掉的服务商或 Key 名下的音色由后端在保存时清掉，别的角色不受影响。
                 // 通知其他页面API Key已更改
                 const targetOrigin = getTargetOrigin();
                 if (window.parent !== window) {
@@ -4807,11 +4799,11 @@ async function saveApiKey(params) {
                     });
                 }
             } else {
-                const errorMsg = result.error || (window.t ? window.t('common.unknownError') : '未知错误');
+                const errorMsg = result.error || (window.t ? window.t('common.unknownError', '未知错误') : '未知错误');
                 showStatus(window.t ? window.t('api.saveFailed', { error: errorMsg }) : '保存失败: ' + errorMsg, 'error');
             }
         } else {
-            showStatus(window.t ? window.t('api.saveNetworkError') : '保存失败，请检查网络连接', 'error');
+            showStatus(window.t ? window.t('api.saveNetworkError', '保存失败，请检查网络连接') : '保存失败，请检查网络连接', 'error');
         }
 
         // 无论成功还是失败，都重新加载当前API Key
@@ -4825,7 +4817,16 @@ async function saveApiKey(params) {
     }
 }
 
-function showWarningModal() {
+// names 有内容时列出会失去音色的角色；没有时显示那段笼统的提醒。
+function showWarningModal(names = []) {
+    const known = names.length > 0;
+    document.getElementById('warning-modal-affected').hidden = !known;
+    document.getElementById('warning-modal-general').hidden = known;
+    document.getElementById('warning-modal-names').replaceChildren(...names.map(name => {
+        const item = document.createElement('li');
+        item.textContent = name;
+        return item;
+    }));
     document.getElementById('warning-modal').style.display = 'flex';
 }
 
@@ -4840,7 +4841,7 @@ async function confirmApiKeyChange() {
         pendingApiKey = null;
         await saveApiKey(apiKeyToSave);
     } else {
-        showStatus(window.t ? window.t('api.apiKeyInvalidRetry') : 'API Key无效，请重新输入', 'error');
+        showStatus(window.t ? window.t('api.apiKeyInvalidRetry', 'API Key无效，请重新输入') : 'API Key无效，请重新输入', 'error');
         closeWarningModal();
         pendingApiKey = null;
     }
@@ -4852,7 +4853,7 @@ function isFreeVersionText(value) {
     const v = value.trim();
     if (!v) return false;
     if (v === 'free-access') return true;
-    const translated = (window.t ? window.t('api.freeVersionNoApiKey') : '免费版无需API Key');
+    const translated = (window.t ? window.t('api.freeVersionNoApiKey', '免费版无需API Key') : '免费版无需API Key');
     if (v === translated) return true;
     return false;
 }
@@ -4877,16 +4878,16 @@ function updateAssistApiRecommendation() {
     const freeOption = assistApiSelect.querySelector('option[value="free"]');
     if (freeOption) {
         freeOption.disabled = false;
-        freeOption.textContent = window.t ? window.t('api.freeVersion') : '免费版';
+        freeOption.textContent = window.t ? window.t('api.freeVersion', '免费版') : '免费版';
     }
 
     if (selectedCoreApi === 'free') {
         // core=free 仅锁核心 API Key，辅助 Key 输入是否可用由辅助服务商自身决定。
         if (apiKeyInput) {
             apiKeyInput.disabled = true;
-            apiKeyInput.placeholder = window.t ? window.t('api.freeVersionNoApiKey') : '免费版无需API Key';
+            apiKeyInput.placeholder = window.t ? window.t('api.freeVersionNoApiKey', '免费版无需API Key') : '免费版无需API Key';
             apiKeyInput.required = false;
-            apiKeyInput.value = window.t ? window.t('api.freeVersionNoApiKey') : '免费版无需API Key';
+            apiKeyInput.value = window.t ? window.t('api.freeVersionNoApiKey', '免费版无需API Key') : '免费版无需API Key';
         }
         if (freeVersionHint) {
             freeVersionHint.style.display = 'inline';
@@ -4908,7 +4909,7 @@ function updateAssistApiRecommendation() {
     } else {
         if (apiKeyInput) {
             apiKeyInput.disabled = false;
-            apiKeyInput.placeholder = window.t ? window.t('api.pleaseEnterApiKey') : '请输入您的API Key';
+            apiKeyInput.placeholder = window.t ? window.t('api.pleaseEnterApiKey', '请输入您的API Key') : '请输入您的API Key';
             apiKeyInput.required = true;
             if (isFreeVersionText(getRealKey(apiKeyInput))) {
                 setMaskedInput(apiKeyInput, '');
@@ -5073,64 +5074,11 @@ if (window.parent === window) {
     window.addEventListener('unload', sendBeacon);
 }
 
-// Tooltip 动态定位功能
-function positionTooltip(iconElement, tooltipElement) {
-    const viewportMargin = 20;
-    const tooltipGap = 10;
-    const iconRect = iconElement.getBoundingClientRect();
-    tooltipElement.style.removeProperty('--tooltip-max-height');
-    let tooltipRect = tooltipElement.getBoundingClientRect();
-
-    const spaceAbove = Math.max(0, iconRect.top - viewportMargin - tooltipGap);
-    const spaceBelow = Math.max(0, window.innerHeight - iconRect.bottom - viewportMargin - tooltipGap);
-    let opensBelow = false;
-
-    if (tooltipRect.height > spaceAbove) {
-        opensBelow = tooltipRect.height <= spaceBelow || spaceBelow > spaceAbove;
-    }
-
-    const availableHeight = opensBelow ? spaceBelow : spaceAbove;
-    // The outer card keeps overflow visible so its arrow is not clipped; only
-    // the inner content scrolls when neither side can fit the full explanation.
-    tooltipElement.style.setProperty(
-        '--tooltip-max-height',
-        Math.max(0, Math.floor(availableHeight - 2)) + 'px'
-    );
-    tooltipRect = tooltipElement.getBoundingClientRect();
-
-    let left = iconRect.left + iconRect.width / 2 - tooltipRect.width / 2;
-    let top = opensBelow
-        ? iconRect.bottom + tooltipGap
-        : iconRect.top - tooltipRect.height - tooltipGap;
-
-    let iconCenter = iconRect.left + iconRect.width / 2;
-
-    if (left < viewportMargin) {
-        left = viewportMargin;
-    }
-
-    if (left + tooltipRect.width > window.innerWidth - viewportMargin) {
-        left = window.innerWidth - tooltipRect.width - viewportMargin;
-    }
-
-    let arrowLeft = iconCenter - left;
-    arrowLeft = Math.max(15, Math.min(arrowLeft, tooltipRect.width - 15));
-
-    if (opensBelow) {
-        tooltipElement.setAttribute('data-position', 'bottom');
-    } else {
-        tooltipElement.setAttribute('data-position', 'top');
-    }
-
-    top = Math.max(
-        viewportMargin,
-        Math.min(top, window.innerHeight - tooltipRect.height - viewportMargin)
-    );
-
-    tooltipElement.style.left = left + 'px';
-    tooltipElement.style.top = top + 'px';
-    tooltipElement.style.setProperty('--arrow-left', arrowLeft + 'px');
-}
+var {
+    positionTooltip, initTooltips,
+} = window.createApiSettingsTooltips({
+    window, document,
+});
 
 const MODEL_CONFIG_ROW_PAIRS = Object.freeze({
     conversation: 'memory',
@@ -5147,123 +5095,11 @@ const MODEL_CONFIG_ROW_PAIRS = Object.freeze({
     image: 'game',
 });
 
-function finishModelConfigCollapse(content, pairedContent, transitionId) {
-    if (content.dataset.collapseTransitionId !== transitionId) return;
-
-    delete content.dataset.collapseTransitionId;
-    const expandedPair = pairedContent?.classList.contains('expanded') ? pairedContent : null;
-    if (expandedPair) {
-        expandedPair.classList.add('is-reflowing');
-        expandedPair.getBoundingClientRect();
-    }
-
-    content.classList.remove('is-collapsing');
-    content.style.removeProperty('max-height');
-
-    if (expandedPair) {
-        window.setTimeout(() => {
-            expandedPair.classList.remove('is-reflowing');
-        }, 260);
-    }
-}
-
-// 二级折叠功能：切换模型配置的展开/折叠状态
-function toggleModelConfig(modelType) {
-    const content = document.getElementById(`${modelType}-model-content`);
-    if (!content) return;
-
-    const header = content.previousElementSibling;
-    if (!header) return;
-
-    const icon = header.querySelector('.toggle-icon');
-    if (!icon) return;
-
-    if (content.classList.contains('expanded')) {
-        const pairedType = MODEL_CONFIG_ROW_PAIRS[modelType];
-        const pairedContent = pairedType
-            ? document.getElementById(`${pairedType}-model-content`)
-            : null;
-        const transitionId = `${Date.now()}-${Math.random()}`;
-
-        content.dataset.collapseTransitionId = transitionId;
-        content.classList.add('is-collapsing');
-        content.style.maxHeight = `${content.scrollHeight}px`;
-        content.getBoundingClientRect();
-        content.classList.remove('expanded');
-        icon.style.transform = 'rotate(0deg)';
-        header.setAttribute('aria-expanded', 'false');
-        content.setAttribute('aria-hidden', 'true');
-
-        window.requestAnimationFrame(() => {
-            if (content.dataset.collapseTransitionId === transitionId) {
-                content.style.maxHeight = '0px';
-            }
-        });
-
-        const handleTransitionEnd = event => {
-            if (event.target !== content || event.propertyName !== 'max-height') return;
-            content.removeEventListener('transitionend', handleTransitionEnd);
-            finishModelConfigCollapse(content, pairedContent, transitionId);
-        };
-        content.addEventListener('transitionend', handleTransitionEnd);
-        window.setTimeout(() => {
-            content.removeEventListener('transitionend', handleTransitionEnd);
-            finishModelConfigCollapse(content, pairedContent, transitionId);
-        }, 360);
-    } else {
-        delete content.dataset.collapseTransitionId;
-        content.classList.remove('is-collapsing');
-        content.style.removeProperty('max-height');
-        content.classList.add('expanded');
-        icon.style.transform = 'rotate(180deg)';
-        header.setAttribute('aria-expanded', 'true');
-        content.setAttribute('aria-hidden', 'false');
-    }
-}
-
-function navigateToCustomModelConfig(modelType) {
-    const expansionPath = MODEL_CONFIG_EXPANSION_PATHS[modelType];
-    if (!expansionPath) return false;
-
-    const customApiOptions = document.getElementById('custom-api-options');
-    const customApiToggleBtn = document.getElementById('custom-api-toggle-btn');
-    if (customApiOptions && getComputedStyle(customApiOptions).display === 'none') {
-        customApiOptions.style.display = 'block';
-        if (customApiToggleBtn) customApiToggleBtn.classList.add('rotated');
-    }
-
-    const customApiContainer = document.getElementById('custom-api-container');
-    if (customApiContainer && getComputedStyle(customApiContainer).display === 'none') {
-        customApiContainer.style.display = 'grid';
-    }
-
-    let expandedConfig = false;
-    expansionPath.forEach(configType => {
-        const content = document.getElementById(`${configType}-model-content`);
-        if (content && !content.classList.contains('expanded')) {
-            toggleModelConfig(configType);
-            expandedConfig = true;
-        }
-    });
-
-    const targetType = expansionPath[expansionPath.length - 1];
-    const targetContent = document.getElementById(`${targetType}-model-content`);
-    const targetHeader = targetContent?.previousElementSibling;
-    if (!targetHeader) return false;
-    const targetPanel = targetHeader.closest(
-        '.nested-model-config-container, .model-config-container'
-    ) || targetHeader;
-
-    const prefersReducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    window.setTimeout(() => {
-        targetPanel.scrollIntoView({
-            behavior: prefersReducedMotion ? 'auto' : 'smooth',
-            block: 'center'
-        });
-    }, expandedConfig ? 320 : 0);
-
-    return true;
-}
+var {
+    finishModelConfigCollapse, toggleModelConfig, navigateToCustomModelConfig,
+} = window.createApiSettingsModelPanels({
+    window, document, MODEL_CONFIG_ROW_PAIRS, MODEL_CONFIG_EXPANSION_PATHS,
+});
 
 // 页面加载完成后初始化折叠状态
 document.addEventListener('DOMContentLoaded', function () {
@@ -5280,6 +5116,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 icon.style.transform = 'rotate(0deg)';
                 if (header) header.setAttribute('aria-expanded', 'false');
                 content.setAttribute('aria-hidden', 'true');
+                content.inert = true;
             }
         }
     });
@@ -5290,73 +5127,6 @@ document.addEventListener('DOMContentLoaded', function () {
         toggleCustomApi(true);
     }
 });
-
-
-// 初始化所有tooltip
-function initTooltips() {
-    const tooltipContainers = document.querySelectorAll('.tooltip-container');
-
-    tooltipContainers.forEach(container => {
-        const icon = container.querySelector('.tooltip-icon');
-        const tooltip = container.querySelector('.tooltip-content');
-
-        if (!icon || !tooltip) return;
-
-        let hideTimeout = null;
-
-        function cancelHide() {
-            if (hideTimeout !== null) {
-                clearTimeout(hideTimeout);
-                hideTimeout = null;
-            }
-        }
-
-        function scheduleHide() {
-            cancelHide();
-            hideTimeout = setTimeout(() => {
-                hideTimeout = null;
-                tooltip.style.opacity = '0';
-                tooltip.style.visibility = 'hidden';
-            }, 180);
-        }
-
-        icon.addEventListener('mouseenter', function () {
-            cancelHide();
-            tooltip.style.visibility = 'visible';
-            tooltip.style.opacity = '0';
-
-            requestAnimationFrame(() => {
-                positionTooltip(icon, tooltip);
-                tooltip.style.opacity = '1';
-            });
-        });
-
-        icon.addEventListener('mouseleave', scheduleHide);
-        tooltip.addEventListener('mouseenter', function () {
-            cancelHide();
-            tooltip.style.visibility = 'visible';
-            tooltip.style.opacity = '1';
-        });
-        tooltip.addEventListener('mouseleave', scheduleHide);
-    });
-
-    let resizeTimeout;
-    window.addEventListener('resize', function () {
-        clearTimeout(resizeTimeout);
-        resizeTimeout = setTimeout(() => {
-            const visibleTooltips = document.querySelectorAll('.tooltip-content[style*="visibility: visible"]');
-            visibleTooltips.forEach(tooltip => {
-                const container = tooltip.closest('.tooltip-container');
-                if (container) {
-                    const icon = container.querySelector('.tooltip-icon');
-                    if (icon) {
-                        positionTooltip(icon, tooltip);
-                    }
-                }
-            });
-        }, 100);
-    });
-}
 
 // ==================== 连通性测试：指示灯 UI 组件 ====================
 
@@ -5371,185 +5141,13 @@ const LightStatus = {
     TESTING: 'testing',
 };
 
-function getCustomModelDisplayLabel(modelType) {
-    const labelMap = {
-        conversation: ['api.conversationModelConfig', '聊天模型'],
-        memory: ['api.summaryModelConfig', '记忆整理（大模型）'],
-        gameMain: ['api.gameMainModelConfig', '小游戏聊天模型'],
-        gameSummary: ['api.gameSummaryModelConfig', '小游戏记忆模型'],
-        gameRecognition: ['api.gameRecognitionModelConfig', '小游戏识别模型'],
-        recognition: ['api.emotionModelConfig', '识别模型（小模型）'],
-        decision: ['api.decisionModelConfig', '决策模型（专用接口）'],
-        agent: ['api.agentApiConfigTitle', '使魔模型·通用'],
-        omni: ['api.realtimeModelConfig', '实时语音（本地）'],
-        tts: ['api.ttsModelConfig', '语音合成'],
-        agentSmall: ['api.agentSmallApiConfigTitle', '使魔模型·小型'],
-        agentAdvanced: ['api.agentAdvancedApiConfigTitle', '使魔模型·高级'],
-    };
-    const [key, fallback] = labelMap[modelType] || ['', modelType];
-    if (!key || !window.t) return fallback;
-    const translated = window.t(key, fallback);
-    return translated && translated !== key ? translated : fallback;
-}
-
-function buildConnectivityLightTitle(lightElement, statusLabel) {
-    const tooltipLabel = lightElement.dataset.tooltipLabel || '';
-    if (!tooltipLabel) return statusLabel;
-
-    const modelType = lightElement.dataset.modelType || '';
-    const modelIdInput = modelType ? document.getElementById(`${modelType}ModelId`) : null;
-    const modelId = modelIdInput ? modelIdInput.value.trim() : '';
-
-    const firstLine = `${tooltipLabel} ${statusLabel}`;
-    if (modelId) {
-        const modelIdLabel = window.t ? window.t('api.modelId', '模型ID') : '模型ID';
-        return `${firstLine}\n${modelIdLabel}: ${modelId}`;
-    }
-
-    return firstLine;
-}
-
-/**
- * 创建指示灯 DOM 元素，插入到 inputElement 前方。
- * @param {HTMLElement} inputElement - 关联的输入框
- * @param {object} context - 上下文信息（用于后续 ConnectivityManager 注册）
- * @returns {HTMLElement} 创建的指示灯 <span> 元素
- */
-function createIndicatorLight(inputElement, context) {
-    const light = document.createElement('span');
-    light.className = 'connectivity-light';
-    light.dataset.status = LightStatus.NOT_CONFIGURED;
-    light.title = window.t ? window.t('connectivity.status.not_configured') : '未配置';
-
-    // 存储上下文信息，供后续 ConnectivityManager 使用
-    if (context) {
-        light.dataset.context = JSON.stringify(context);
-        if (context.type === 'custom' && context.modelType) {
-            light.dataset.modelType = context.modelType;
-            light.dataset.tooltipLabel = getCustomModelDisplayLabel(context.modelType);
-        }
-    }
-
-    // 将灯和 input 包在一个水平 flex 容器中，确保同行对齐
-    if (inputElement && inputElement.parentNode) {
-        const fieldRow = inputElement.closest('.field-row');
-        const wrapper = document.createElement('div');
-        wrapper.className = 'connectivity-input-row';
-        inputElement.parentNode.insertBefore(wrapper, inputElement);
-        wrapper.appendChild(light);
-        wrapper.appendChild(inputElement);
-
-        // 服务商配置可能先于连通性组件初始化。此时“前往管理簿”已经被
-        // 插入 field-row，需要一并移入横向容器，避免它留在输入框下一行。
-        const keyBookShortcut = fieldRow
-            ? Array.from(fieldRow.querySelectorAll('.key-book-shortcut')).find(
-                link => !link.dataset.sourceInputId || link.dataset.sourceInputId === inputElement.id
-            )
-            : null;
-        if (keyBookShortcut) {
-            wrapper.appendChild(keyBookShortcut);
-        }
-    }
-
-    return light;
-}
-
-/**
- * 更新指示灯的状态（颜色、tooltip、动画）。
- * @param {HTMLElement} lightElement - 指示灯 DOM 元素
- * @param {string} status - 状态值：connected | failed | untested | not_configured | testing
- */
-function updateLightStatus(lightElement, status) {
-    if (!lightElement) return;
-
-    lightElement.dataset.status = status;
-
-    // 通过 i18n 获取 tooltip 文本
-    const tooltipKey = `connectivity.status.${status}`;
-    const fallbackMap = {
-        [LightStatus.CONNECTED]: '已连通',
-        [LightStatus.FAILED]: '连接失败',
-        [LightStatus.UNTESTED]: '未测试',
-        [LightStatus.NOT_CONFIGURED]: '未配置',
-        [LightStatus.TESTING]: '测试中...',
-    };
-    const fallback = fallbackMap[status] || status;
-    const statusLabel = window.t ? window.t(tooltipKey, fallback) : fallback;
-    lightElement.title = buildConnectivityLightTitle(lightElement, statusLabel);
-    if (lightElement.classList.contains('connectivity-summary-light')) {
-        lightElement.setAttribute('aria-label', lightElement.title);
-    }
-}
-
-/** 决策槽位检测走了聊天回退时，指示灯提示里追加的说明；其他情况返回空串。 */
-function getDecisionFallbackNote(reason) {
-    if (reason === 'workspace_missing') {
-        return window.t
-            ? window.t('connectivity.decisionFallback.workspace_missing')
-            : '未填百炼 API Host，决策模型暂用聊天模型';
-    }
-    if (reason === 'region_unsupported') {
-        return window.t
-            ? window.t('connectivity.decisionFallback.region_unsupported')
-            : '当前地域没有原生决策接口，决策模型用聊天模型';
-    }
-    return '';
-}
-
-// ==================== 连通性测试：错误信息展示 UI 组件 ====================
-
-/**
- * 创建错误信息展示 DOM 元素，插入到 inputElement 后方。
- * @param {HTMLElement} inputElement - 关联的输入框
- * @returns {HTMLElement} 创建的错误信息 <span> 元素
- */
-function createErrorMessageDisplay(inputElement) {
-    const errorSpan = document.createElement('span');
-    errorSpan.className = 'connectivity-error-msg';
-    errorSpan.style.display = 'none';
-
-    // 插入到 inputElement 后方
-    if (inputElement && inputElement.parentNode) {
-        // insertBefore(newNode, referenceNode.nextSibling) 等效于 insertAfter
-        inputElement.parentNode.insertBefore(errorSpan, inputElement.nextSibling);
-    }
-
-    return errorSpan;
-}
-
-/**
- * 更新错误信息展示内容。
- * @param {HTMLElement} errorDisplayElement - 错误信息 DOM 元素
- * @param {string|null} errorCode - 错误代码（null 表示成功/重置，隐藏错误信息）
- * @param {string} errorDetail - 后端返回的原始错误描述（作为 i18n fallback）
- */
-function updateErrorMessage(errorDisplayElement, errorCode, errorDetail) {
-    if (!errorDisplayElement) return;
-
-    // 成功或重置：隐藏错误信息
-    if (!errorCode) {
-        errorDisplayElement.textContent = '';
-        errorDisplayElement.style.display = 'none';
-        return;
-    }
-
-    // 尝试从 i18n 获取本地化错误信息
-    const i18nKey = `connectivity.error.${errorCode}`;
-    let message = '';
-    if (window.t) {
-        const translated = window.t(i18nKey);
-        // i18next 在 key 不存在时返回 key 本身，需要判断
-        message = (translated && translated !== i18nKey) ? translated : '';
-    }
-
-    // i18n key 不存在时回退到 errorDetail
-    if (!message) {
-        message = errorDetail || errorCode;
-    }
-
-    errorDisplayElement.textContent = message;
-    errorDisplayElement.style.display = 'inline';
-}
+var {
+    getCustomModelDisplayLabel, buildConnectivityLightTitle,
+    createIndicatorLight, updateLightStatus, getDecisionFallbackNote,
+    createErrorMessageDisplay, updateErrorMessage,
+} = window.createApiSettingsConnectivityIndicators({
+    window, document, LightStatus,
+});
 
 function buildConnectivityCacheId(scope, providerKey, key, url, model = '') {
     // 内置 provider 的 cacheId 故意不带 url：URL 会在第一次 testKey 成功后从
@@ -6721,9 +6319,6 @@ function initConnectivityLights() {
         btnText.setAttribute('data-i18n', 'connectivity.testCustom');
         testButton.appendChild(btnText);
 
-        // 插入到 custom-api-container 顶部
-        customApiContainer.insertBefore(testButton, customApiContainer.firstChild);
-
         // ===== Issue 3: Summary lights row next to test button =====
         const summaryRow = document.createElement('span');
         summaryRow.className = 'connectivity-summary-row';
@@ -6751,12 +6346,12 @@ function initConnectivityLights() {
         btnWrapper.className = 'connectivity-test-btn-wrapper';
         btnWrapper.style.display = 'flex';
 
-        // Move button into wrapper (replace its position)
         testButton.style.marginBottom = '0';
-        customApiContainer.removeChild(testButton);
         btnWrapper.appendChild(testButton);
         btnWrapper.appendChild(summaryRow);
-        customApiContainer.insertBefore(btnWrapper, customApiContainer.firstChild);
+        // 和「清空」同在最上面那一行里，排在它前面：一行放不下时由那一行折行，两样不会叠在一起
+        const actionsRow = customApiContainer.querySelector('.custom-api-actions') || customApiContainer;
+        actionsRow.insertBefore(btnWrapper, actionsRow.firstChild);
 
         // 根据 enableCustomApi 状态显示/隐藏
         if (enableCustomApiCheckbox) {
@@ -7181,11 +6776,14 @@ async function waitForI18n(timeout = 3000) {
     return !!window.t;
 }
 
+let _apiKeySettingsInitializing = false;
+
 // 页面初始化函数 - 先加载配置再显示UI
 async function initializePage() {
-    if (window.apiKeySettingsInitialized) {
+    if (window.apiKeySettingsInitialized || _apiKeySettingsInitializing) {
         return;
     }
+    _apiKeySettingsInitializing = true;
 
     try {
         const loadingOverlay = document.getElementById('loading-overlay');
@@ -7205,7 +6803,7 @@ async function initializePage() {
         const providersLoaded = await loadApiProviders();
 
         if (!providersLoaded) {
-            throw new Error(window.t ? window.t('api.loadProvidersFailed') : '加载API服务商选项失败');
+            throw new Error(window.t ? window.t('api.loadProvidersFailed', '加载API服务商选项失败') : '加载API服务商选项失败');
         }
 
         await loadCurrentApiKey();
@@ -7224,13 +6822,13 @@ async function initializePage() {
 
             if (selectedCoreApi === 'free') {
                 apiKeyInput.disabled = true;
-                apiKeyInput.placeholder = window.t ? window.t('api.freeVersionNoApiKey') : '免费版无需API Key';
+                apiKeyInput.placeholder = window.t ? window.t('api.freeVersionNoApiKey', '免费版无需API Key') : '免费版无需API Key';
                 apiKeyInput.required = false;
-                apiKeyInput.value = window.t ? window.t('api.freeVersionNoApiKey') : '免费版无需API Key';
+                apiKeyInput.value = window.t ? window.t('api.freeVersionNoApiKey', '免费版无需API Key') : '免费版无需API Key';
                 freeVersionHint.style.display = 'inline';
             } else {
                 apiKeyInput.disabled = false;
-                apiKeyInput.placeholder = window.t ? window.t('api.pleaseEnterApiKey') : '请输入您的API Key';
+                apiKeyInput.placeholder = window.t ? window.t('api.pleaseEnterApiKey', '请输入您的API Key') : '请输入您的API Key';
                 apiKeyInput.required = true;
                 if (isFreeVersionText(getRealKey(apiKeyInput))) {
                     setMaskedInput(apiKeyInput, '');
@@ -7361,11 +6959,7 @@ async function initializePage() {
             toggleCustomApi(true);
         }, 0);
 
-        if (shouldFocusKeyBookFromLocation()) {
-            setTimeout(() => {
-                expandAndScrollToKeyBook();
-            }, 80);
-        }
+        scheduleInitialKeyBookFocus();
 
         // Task 6.3: Auto-test removed per maintainer feedback (Wehos).
         // Manual test buttons are sufficient; auto-test on page load could
@@ -7376,13 +6970,15 @@ async function initializePage() {
     } catch (error) {
         console.error('页面初始化失败:', error);
 
-        showStatus(window.t ? window.t('api.loadConfigFailed') : '加载配置失败，请刷新页面重试', 'error');
+        showStatus(window.t ? window.t('api.loadConfigFailed', '加载配置失败，请刷新页面重试') : '加载配置失败，请刷新页面重试', 'error');
 
         const loadingOverlay = document.getElementById('loading-overlay');
 
         if (loadingOverlay) {
             loadingOverlay.style.display = 'none';
         }
+    } finally {
+        _apiKeySettingsInitializing = false;
     }
 }
 
@@ -7392,13 +6988,13 @@ document.addEventListener('DOMContentLoaded', initializePage);
 window.addEventListener('message', event => {
     if (event.origin !== window.location.origin) return;
     if (event.data && event.data.type === 'focus_api_key_book') {
-        expandAndScrollToKeyBook();
+        handleFocusApiKeyBookMessage(event.data);
     }
 });
 
 // 兼容性：防止在某些情况下DOMContentLoaded不触发
 window.addEventListener('load', () => {
-    if (!window.apiKeySettingsInitialized) {
+    if (!window.apiKeySettingsInitialized && !_apiKeySettingsInitializing) {
         initializePage();
     }
     // Electron白屏修复：强制重绘

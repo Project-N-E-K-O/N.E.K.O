@@ -12,6 +12,7 @@ import {
   isSelfSettingsTaskId,
   listConsoleQuestions,
   listSettingChanges,
+  retryBackupCleanup,
   rollbackSettingChange,
   selfSettingsErrorCode,
 } from './selfSettings'
@@ -35,6 +36,14 @@ describe('selfSettings API client', () => {
       suppressErrorMessage: true,
       params: {},
     })
+  })
+
+  it('retries cleanup using only the encoded change ID', async () => {
+    requestMock.post.mockResolvedValue({ success: true })
+    await retryBackupCleanup('chg?1')
+    expect(requestMock.post).toHaveBeenCalledWith(
+      '/console/self-settings/changes/chg%3F1/retry-backup-cleanup', {}, { suppressErrorMessage: true },
+    )
   })
 
   it('calls POST /console/self-settings/changes/{id}/rollback with encoded id and force flag', async () => {

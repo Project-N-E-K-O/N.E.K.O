@@ -101,7 +101,9 @@ async def get_steam_language():
             logger.debug("读取 UI 语言覆盖失败", exc_info=True)
             ui_language = None
 
-        steamworks = ensure_steamworks()
+        # The frontend polls this during startup; a lazy SDK init may wait for a
+        # Steam client that is still booting, so keep it off the event loop.
+        steamworks = await asyncio.to_thread(ensure_steamworks)
         
         if steamworks is None:
             # Without Steam, default to a non-mainland user.

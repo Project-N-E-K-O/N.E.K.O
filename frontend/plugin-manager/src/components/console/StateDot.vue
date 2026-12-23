@@ -8,10 +8,11 @@
 
 <script setup lang="ts">
 /**
- * `on` running / done (green), `off` stopped (grey), `error` (danger, the word too),
+ * `on` running / done (green), `standby` ready on demand (hollow green ring),
+ * `off` stopped (grey), `error` (danger, the word too),
  * `wait` waiting on something (amber), `update` something new (primary).
  */
-export type StateKind = 'on' | 'off' | 'error' | 'wait' | 'update'
+export type StateKind = 'on' | 'standby' | 'off' | 'error' | 'wait' | 'update'
 
 defineProps<{ kind: StateKind; text?: string }>()
 </script>
@@ -29,6 +30,11 @@ defineProps<{ kind: StateKind; text?: string }>()
 }
 .state-dot__text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .state-dot--on .state-dot__dot { --dot: var(--nk-dot-ok); }
+.state-dot--standby .state-dot__dot {
+  --dot: var(--nk-dot-ok);
+  background: transparent;
+  box-shadow: inset 0 0 0 2px var(--dot), 0 0 0 3px color-mix(in srgb, var(--dot) 18%, transparent);
+}
 .state-dot--wait .state-dot__dot { --dot: var(--nk-dot-warn); }
 .state-dot--update .state-dot__dot { --dot: var(--nk-primary); }
 .state-dot--error .state-dot__dot { --dot: var(--nk-danger); }

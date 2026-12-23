@@ -5,39 +5,40 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title data-i18n="themePackages.title">Theme packages</title>
     <link rel="icon" href="/static/favicon.ico">
+    <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/window_controls.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/neko-page.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/theme_packages.css?v={{ static_asset_version }}">
     <script src="/static/i18n-i18next.js?v={{ static_asset_version }}"></script>
     <script src="/static/theme-manager.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version }}"></script>
+    <script src="/static/neko-ui.js?v={{ static_asset_version }}" defer></script>
     <script src="/static/js/window_controls.js?v={{ static_asset_version }}" defer></script>
     <script src="/static/js/theme-packages-settings.js?v={{ static_asset_version }}" defer></script>
 </head>
-<body>
-<header class="theme-heading">
-    <div class="theme-brand">
-        <img src="/static/icons/paw_ui.png" alt="" width="30" height="30" draggable="false">
-        <h1 data-i18n="themePackages.title">Theme packages</h1>
-    </div>
+<body class="nk nk-standalone-page theme-packages-page">
+<header class="theme-heading page-title-bar nk-page-header">
+    <h1 class="nk-page-header__title" data-i18n="themePackages.title">Theme packages</h1>
     <div class="neko-window-controls">
         <button type="button" class="neko-window-control-btn" data-neko-window-control="pin" data-i18n-aria="common.pinWindow" data-i18n-title="common.pinWindow" aria-label="Pin window" title="Pin window" aria-pressed="false" hidden>
-            <span class="neko-window-pin-icon" aria-hidden="true"></span>
+            <svg class="nk-icon nk-icon--sm neko-window-pin-icon" data-nk-icon="pin" aria-hidden="true"></svg>
         </button>
         <button type="button" class="neko-window-control-btn" data-neko-window-control="minimize" data-i18n-aria="common.minimize" data-i18n-title="common.minimize" aria-label="Minimize" title="Minimize" hidden>
-            <span class="neko-window-minimize-icon" aria-hidden="true"></span>
+            <svg class="nk-icon nk-icon--sm neko-window-minimize-icon" data-nk-icon="win-min" aria-hidden="true"></svg>
         </button>
         <button type="button" class="neko-window-control-btn" data-neko-window-control="maximize" data-i18n-aria="common.maximize" data-i18n-title="common.maximize" aria-label="Maximize" title="Maximize" hidden>
-            <span class="neko-window-maximize-icon" aria-hidden="true"></span>
+            <span class="neko-window-maximize-icon" aria-hidden="true"><svg class="nk-icon nk-icon--sm neko-window-max-shape" data-nk-icon="win-max" aria-hidden="true"></svg><svg class="nk-icon nk-icon--sm neko-window-restore-shape" data-nk-icon="win-restore" aria-hidden="true"></svg></span>
         </button>
-        <button type="button" class="close-page-btn" data-neko-window-control="close" data-i18n-aria="common.close" data-i18n-title="common.close" aria-label="Close" title="Close"></button>
+        <button type="button" class="close-page-btn" data-neko-window-control="close" data-i18n-aria="common.close" data-i18n-title="common.close" aria-label="Close" title="Close"><svg class="nk-icon nk-icon--sm neko-window-close-icon" data-nk-icon="x" aria-hidden="true"></svg></button>
     </div>
 </header>
 <main class="theme-settings">
     <p class="theme-intro" data-i18n="themePackages.intro">Apply a theme to the chat interface or import a new package.</p>
 
-    <section class="theme-card" aria-labelledby="theme-installed-title">
+    <section class="theme-card nk-card" aria-labelledby="theme-installed-title">
         <div class="theme-card-head">
             <h2 id="theme-installed-title" data-i18n="themePackages.current">Installed themes</h2>
-            <button type="button" class="theme-btn" id="theme-retry" data-i18n="common.retry" hidden>Retry</button>
+            <button type="button" class="nk-btn nk-btn--secondary nk-btn--sm" id="theme-retry" data-i18n="common.retry" hidden>Retry</button>
         </div>
         <div class="theme-active" id="theme-active" hidden>
             <span class="theme-active-icon" aria-hidden="true"></span>
@@ -48,7 +49,8 @@
         </div>
         <div id="theme-controls" hidden>
             <div class="theme-select">
-                <select id="theme-selection" aria-labelledby="theme-installed-title" disabled></select>
+                <select id="theme-selection" class="nk-field" aria-labelledby="theme-installed-title" disabled></select>
+                <svg class="nk-icon nk-icon--sm theme-select-caret" data-nk-icon="chev-down" aria-hidden="true"></svg>
             </div>
             <label class="theme-effects">
                 <span>
@@ -64,17 +66,17 @@
                 <p id="theme-pending" class="theme-status" role="status" data-i18n="themePackages.pending" hidden>Changes ready to apply</p>
                 <p id="theme-status" class="theme-status" role="status"></p>
             </div>
-            <button type="button" class="theme-btn theme-primary" id="theme-apply" data-i18n="themePackages.apply" disabled>Apply</button>
+            <button type="button" class="nk-btn nk-btn--primary" id="theme-apply" data-i18n="themePackages.apply" disabled>Apply</button>
         </div>
     </section>
 
-    <section class="theme-card" aria-labelledby="theme-import-title">
+    <section class="theme-card nk-card" aria-labelledby="theme-import-title">
         <div class="theme-card-head theme-import-head">
             <div>
                 <h2 id="theme-import-title" data-i18n="themePackages.import">Import a theme package</h2>
                 <p class="theme-detail"><bdi>.zip</bdi> · <bdi>.neko-theme</bdi> · 8 MiB</p>
             </div>
-            <label class="theme-btn theme-file">
+            <label class="nk-btn nk-btn--secondary theme-file">
                 <span id="theme-choose-file" data-i18n="themePackages.chooseFile">Choose file</span>
                 <input id="theme-file" type="file" accept=".zip,.neko-theme,application/zip" aria-labelledby="theme-choose-file">
             </label>
@@ -109,8 +111,8 @@
             </div>
             <p id="theme-preview-compatibility" class="theme-warning" data-i18n="themePackages.partial" role="status" hidden>Some settings in this package are unsupported by this version of N.E.K.O. and will be skipped.</p>
             <div class="theme-preview-actions">
-                <button type="button" class="theme-btn" id="theme-cancel" data-i18n="common.cancel">Cancel</button>
-                <button type="button" class="theme-btn theme-primary" id="theme-install" data-i18n="themePackages.install">Install</button>
+                <button type="button" class="nk-btn nk-btn--ghost" id="theme-cancel" data-i18n="common.cancel">Cancel</button>
+                <button type="button" class="nk-btn nk-btn--primary" id="theme-install" data-i18n="themePackages.install">Install</button>
             </div>
         </div>
         <p id="theme-import-status" class="theme-status theme-import-status" role="status"></p>

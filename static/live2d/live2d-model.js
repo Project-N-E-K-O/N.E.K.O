@@ -1165,6 +1165,12 @@ Live2DManager.prototype.loadModel = async function(modelPath, options = {}) {
         const preparedModel = options.preparedModel || (options.preservePreviousUntilLoaded
             ? await Live2DModel.from(modelPath, { autoFocus: false }) : null);
         requireCurrentRole(preparedModel);
+        if (!this._isLoadTokenActive(loadToken)) {
+            try { preparedModel && preparedModel.destroy && preparedModel.destroy({ children: true }); } catch (_) {}
+            const cancelError = new Error('Live2D load superseded by a newer model request.');
+            cancelError.name = 'LoadSuperseded';
+            throw cancelError;
+        }
         if (preserving) {
             this._modelLoadState = 'preparing';
             this._isModelReadyForInteraction = false;
@@ -1175,6 +1181,12 @@ Live2DManager.prototype.loadModel = async function(modelPath, options = {}) {
             await this.removeModel({
                 skipCloseWindows: !!options.skipCloseWindows
             });
+            if (!this._isLoadTokenActive(loadToken)) {
+                try { preparedModel && preparedModel.destroy && preparedModel.destroy({ children: true }); } catch (_) {}
+                const cancelError = new Error('Live2D load superseded by a newer model request.');
+                cancelError.name = 'LoadSuperseded';
+                throw cancelError;
+            }
         }
 
         const model = preparedModel || await Live2DModel.from(modelPath, { autoFocus: false });
@@ -1187,6 +1199,7 @@ Live2DManager.prototype.loadModel = async function(modelPath, options = {}) {
         }
         if ((window.lanlan_config?.model_type || '').toLowerCase() === 'pngtuber' && !isModelManagerPage) {
             try { model && model.destroy && model.destroy({ children: true }); } catch (_) {}
+            this._isLoadingModel = false;
             this._activeLoadToken = (this._activeLoadToken || 0) + 1;
             this.currentModel = null;
             this._modelLoadState = 'idle';
@@ -1199,6 +1212,14 @@ Live2DManager.prototype.loadModel = async function(modelPath, options = {}) {
 
         // 使用统一的模型配置方法
         await this._configureLoadedModel(model, modelPath, options, loadToken);
+        if (!this._isLoadTokenActive(loadToken)) {
+            if (model && this.currentModel !== model && !model.destroyed) {
+                try { model.destroy && model.destroy({ children: true }); } catch (_) {}
+            }
+            const cancelError = new Error('Live2D load superseded by a newer model request.');
+            cancelError.name = 'LoadSuperseded';
+            throw cancelError;
+        }
 
         return model;
     } catch (error) {
@@ -1208,6 +1229,11 @@ Live2DManager.prototype.loadModel = async function(modelPath, options = {}) {
         if (error && error.name === 'PNGTuberActiveLive2DSkip') {
             console.log('[Live2D] PNGTuber 模式已接管，取消 Live2D 加载且不回退默认模型');
             throw error;
+        }
+        if (!this._isLoadTokenActive(loadToken)) {
+            const cancelError = new Error('Live2D load superseded by a newer model request.');
+            cancelError.name = 'LoadSuperseded';
+            throw cancelError;
         }
         console.error('加载模型失败:', error);
         if (preserving) {
@@ -1233,15 +1259,43 @@ Live2DManager.prototype.loadModel = async function(modelPath, options = {}) {
                 // 回退加载前先清空，避免默认模型继承失败模型的元数据。
                 this._resetDerivedModelMetadata();
                 const model = await Live2DModel.from(defaultModelPath, { autoFocus: false });
+                if (!this._isLoadTokenActive(loadToken)) {
+                    try { model && model.destroy && model.destroy({ children: true }); } catch (_) {}
+                    const cancelError = new Error('Live2D fallback load superseded by a newer model request.');
+                    cancelError.name = 'LoadSuperseded';
+                    throw cancelError;
+                }
+                if ((window.lanlan_config?.model_type || '').toLowerCase() === 'pngtuber' && !isModelManagerPage) {
+                    try { model && model.destroy && model.destroy({ children: true }); } catch (_) {}
+                    this._isLoadingModel = false;
+                    this._activeLoadToken = (this._activeLoadToken || 0) + 1;
+                    this.currentModel = null;
+                    this._modelLoadState = 'idle';
+                    this._isModelReadyForInteraction = false;
+                    const cancelError = new Error('Live2D fallback load cancelled because PNGTuber mode became active.');
+                    cancelError.name = 'PNGTuberActiveLive2DSkip';
+                    throw cancelError;
+                }
                 this._resetDerivedModelMetadata();
                 this.currentModel = model;
 
                 // 使用统一的模型配置方法
                 await this._configureLoadedModel(model, defaultModelPath, options, loadToken);
+                if (!this._isLoadTokenActive(loadToken)) {
+                    if (model && this.currentModel !== model && !model.destroyed) {
+                        try { model.destroy && model.destroy({ children: true }); } catch (_) {}
+                    }
+                    const cancelError = new Error('Live2D fallback load superseded by a newer model request.');
+                    cancelError.name = 'LoadSuperseded';
+                    throw cancelError;
+                }
 
                 console.log('成功回退到默认模型: yui-lolita');
                 return model;
             } catch (fallbackError) {
+                if (fallbackError && (fallbackError.name === 'LoadSuperseded' || fallbackError.name === 'PNGTuberActiveLive2DSkip')) {
+                    throw fallbackError;
+                }
                 console.error('回退到默认模型也失败:', fallbackError);
                 throw new Error(`原始模型加载失败: ${error.message}，且回退模型也失败: ${fallbackError.message}`);
             }
@@ -1250,20 +1304,22 @@ Live2DManager.prototype.loadModel = async function(modelPath, options = {}) {
             throw error;
         }
     } finally {
-        // 无论成功还是失败，都要释放加载锁
-        this._isLoadingModel = false;
-        if (!(preserving && this.currentModel === previousModel)
-                && this._activeLoadToken === loadToken && this._modelLoadState !== 'ready') {
-            this._modelLoadState = 'idle';
-            this._isModelReadyForInteraction = false;
-        }
-        // 安全网：如果加载失败导致画布仍处于 CSS 隐藏状态，强制恢复可见性
-        try {
-            if (this.pixi_app && this.pixi_app.view && this.pixi_app.view.style.opacity === '0') {
-                this.pixi_app.view.style.transition = '';
-                this.pixi_app.view.style.opacity = '';
+        // 仅当前活跃加载拥有者负责释放加载锁与恢复画布，避免过期加载误清较新加载的锁或画布状态
+        if (this._activeLoadToken === loadToken) {
+            this._isLoadingModel = false;
+            if (!(preserving && this.currentModel === previousModel)
+                    && this._modelLoadState !== 'ready') {
+                this._modelLoadState = 'idle';
+                this._isModelReadyForInteraction = false;
             }
-        } catch (_) {}
+            // 安全网：如果加载失败导致画布仍处于 CSS 隐藏状态，强制恢复可见性
+            try {
+                if (this.pixi_app && this.pixi_app.view && this.pixi_app.view.style.opacity === '0') {
+                    this.pixi_app.view.style.transition = '';
+                    this.pixi_app.view.style.opacity = '';
+                }
+            } catch (_) {}
+        }
     }
 };
 
@@ -1382,6 +1438,7 @@ Live2DManager.prototype._resetDerivedModelMetadata = function() {
     this._displayInfo = null;
     this._autoNamedHitAreaIds = new Set();
     this.fileReferences = null;
+    this._workshopExpressionIndex = null;
     this.emotionMapping = null;
     this.savedModelParameters = null;
     this.effectiveModelParameters = {};
@@ -1628,7 +1685,18 @@ Live2DManager.prototype._preTickPhysics = async function(model, simulatedMs, ste
 Live2DManager.prototype.resolveMouthParameterId = function() { return null; };
 
 // 加载 DisplayInfo 文件（包含额外的模型显示信息）
-Live2DManager.prototype._loadDisplayInfo = async function(settings) {
+Live2DManager.prototype._loadDisplayInfo = async function(settings, loadToken) {
+    const expectedToken = (loadToken !== undefined && loadToken !== null) ? loadToken : this._activeLoadToken;
+    const isStillCurrent = () => {
+        if (expectedToken === undefined || expectedToken === null) return true;
+        if (typeof this._isLoadTokenActive === 'function') {
+            return this._isLoadTokenActive(expectedToken);
+        }
+        return expectedToken === this._activeLoadToken;
+    };
+    if (!isStillCurrent()) {
+        return null;
+    }
     this._displayInfo = null;
 
     const displayInfoPath = settings?.FileReferences?.DisplayInfo;
@@ -1643,14 +1711,23 @@ Live2DManager.prototype._loadDisplayInfo = async function(settings) {
 
     try {
         const response = await fetch(resolvedPath);
+        if (!isStillCurrent()) {
+            return null;
+        }
         if (!response.ok) {
             throw new Error(`HTTP ${response.status}`);
         }
-        this._displayInfo = await response.json();
+        const parsed = await response.json();
+        if (!isStillCurrent()) {
+            return null;
+        }
+        this._displayInfo = parsed;
         return this._displayInfo;
     } catch (error) {
         console.warn('[Live2D] 加载 DisplayInfo 失败:', displayInfoPath, error);
-        this._displayInfo = null;
+        if (isStillCurrent()) {
+            this._displayInfo = null;
+        }
         return null;
     }
 };
@@ -2461,6 +2538,100 @@ Live2DManager.prototype._playIdleMotion = async function(motionManager) {
     }
 };
 
+// Resolve a rendered Workshop URL once for both the home page and the model manager.
+// Some older callers leave literal percent signs beside escaped UTF-8 filenames.
+function workshopEntryApiUrl(modelPath, resource) {
+    if (typeof modelPath !== 'string' || !modelPath) return null;
+    let url;
+    try { url = new URL(modelPath, window.location.href); } catch (_) { return null; }
+    const match = url.origin === window.location.origin && url.pathname.match(/^\/workshop\/(\d+)\/(.+)$/);
+    if (!match) return null;
+    const entry = match[2].replace(/(?:%[0-9a-f]{2})+/gi, encoded => {
+        try { return decodeURIComponent(encoded); } catch (_) { return encoded; }
+    });
+    return `/api/live2d/${resource}/${match[1]}?${new URLSearchParams({ entry })}`;
+}
+
+// The listing returns local files as filesystem names and shared files as relative URLs.
+Live2DManager.workshopExpressionFile = file =>
+    file.startsWith('../') ? file : file.split('/').map(encodeURIComponent).join('/');
+
+function workshopExpressionIndex(files, settings, modelUrl, groups) {
+    const base = new URL(modelUrl, window.location.href);
+    const keyFor = (file, native = false) => {
+        if (typeof file !== 'string' || !file) return null;
+        try {
+            const url = native ? new URL(settings.resolveURL(file), document.baseURI) : new URL(file, base);
+            if (url.origin !== base.origin || url.search || url.hash) return null;
+            return decodeURIComponent(url.pathname.replace(/%(?![0-9a-f]{2})/gi, '%25')).replace(/\/{2,}/g, '/');
+        } catch { return null; }
+    };
+    const byPath = new Map();
+    const legacyPaths = new Map();
+    // Older configs match case-insensitively and may specify only a basename.
+    // Keep that fallback only where it identifies a single scanned file.
+    const rememberLegacy = (key, resource) => legacyPaths.set(key, legacyPaths.has(key) ? null : resource);
+    const previews = [];
+    for (const file of files) {
+        const path = Live2DManager.workshopExpressionFile(file);
+        const key = keyFor(path);
+        if (key === null || byPath.has(key)) continue;
+        const basename = key.split('/').pop();
+        const preview = { Name: basename.replace(/\.exp3\.json$/, ''), File: path };
+        previews.push(preview);
+        const resource = { preview, declared: [] };
+        byPath.set(key, resource);
+        rememberLegacy(key.toLowerCase(), resource);
+        rememberLegacy(basename.toLowerCase(), resource);
+    }
+    const groupNames = Object.keys(groups || {}).sort((a, b) => b.length - a.length);
+    const displayNames = new Set(previews.map(record => record.Name));
+    const nativeNames = new Set();
+    for (const record of Array.isArray(settings.expressions) ? settings.expressions : []) {
+        if (typeof record?.Name !== 'string' || !record.Name) continue;
+        // Cubism selects the first native definition with a given name.
+        const first = !nativeNames.has(record.Name);
+        nativeNames.add(record.Name);
+        const key = keyFor(record.File);
+        const resource = byPath.get(key);
+        if (!resource) continue;
+        if (!displayNames.has(record.Name)) {
+            previews.push({ Name: record.Name, File: resource.preview.File });
+            displayNames.add(record.Name);
+        }
+        // PIXI resolves literal parents before Chromium handles encoded dot segments.
+        // A declaration can point at a different existing file through the native loader.
+        resource.declared.push({
+            name: record.Name, file: record.File, native: first && keyFor(record.File, true) === key,
+            group: groupNames.find(group => record.Name.startsWith(group + '_')) ?? (record.Name.includes('_') ? record.Name.split('_')[0] : 'neutral')
+        });
+    }
+    function resourceFor(file) {
+        const key = keyFor(file);
+        if (key === null) return null;
+        return byPath.get(key) || legacyPaths.get(key.toLowerCase())
+            || (!/[\\/]/.test(file) && legacyPaths.get(key.split('/').pop().toLowerCase()));
+    }
+    return {
+        previews,
+        has: file => !!resourceFor(file),
+        lookup(file, emotion, preferredName) {
+            const resource = resourceFor(file);
+            if (!resource) return null;
+            const records = resource.declared;
+            const group = emotion ? records.filter(r => r.group === emotion) : [];
+            const candidates = group.length ? group : records;
+            const record = records.find(r => r.name === preferredName) || candidates.find(r => r.file === file) || candidates[0];
+            return { name: record?.native ? record.name : null, file: resource.preview.File };
+        }
+    };
+}
+
+Live2DManager.workshopModelFilesUrl = modelPath => workshopEntryApiUrl(modelPath, 'model_files_by_id');
+Live2DManager.workshopUploadFileUrl = modelPath => workshopEntryApiUrl(modelPath, 'upload_file');
+Live2DManager.emotionMappingUrl = (name, modelPath) => workshopEntryApiUrl(modelPath, 'emotion_mapping')
+    || `/api/live2d/emotion_mapping/${encodeURIComponent(name)}`;
+
 // 配置已加载的模型（私有方法，用于消除主路径和回退路径的重复代码）
 Live2DManager.prototype._configureLoadedModel = async function(model, modelPath, options, loadToken) {
     if (!this._isLoadTokenActive(loadToken)) return;
@@ -2535,6 +2706,10 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
     // CSS opacity=0 都能绝对保证用户看不到任何渲染瑕疵。
     // 画布仍然正常渲染（不同于 display:none），GL 资源得以完整预热。
     if (this.pixi_app.view) {
+        if (this._canvasRevealTimer) {
+            clearTimeout(this._canvasRevealTimer);
+            this._canvasRevealTimer = null;
+        }
         this.pixi_app.view.style.transition = 'none';
         this.pixi_app.view.style.opacity = '0';
     }
@@ -2625,13 +2800,15 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
     }
     if (settings && !minimalEmbed) {
         try {
-            await this._loadDisplayInfo(settings);
+            await this._loadDisplayInfo(settings, loadToken);
         } catch (_) {}
+        if (!this._isLoadTokenActive(loadToken)) return;
     } else {
         this._displayInfo = null;
     }
 
     // 加载 FileReferences 与 EmotionMapping
+    this._workshopExpressionIndex = null;
     if (options.loadEmotionMapping !== false) {
         if (settings) {
             // 保存原始 FileReferences
@@ -2641,11 +2818,10 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
             // model_manager 页面在加载前已手动注入；此处为 index 等其他页面补齐相同逻辑
             let verifiedExpressionBasenames = null;
             try {
-                const rootParts = this.modelRootPath.split('/').filter(Boolean);
-                let filesApiUrl = null;
-                if (rootParts[0] === 'workshop' && rootParts.length >= 2 && /^\d+$/.test(rootParts[1])) {
-                    filesApiUrl = `/api/live2d/model_files_by_id/${rootParts[1]}`;
-                } else if (this.modelName) {
+                const modelUrl = typeof modelPath === 'string' ? modelPath : modelPath.url;
+                const workshopApiUrl = Live2DManager.workshopModelFilesUrl(modelUrl);
+                let filesApiUrl = workshopApiUrl;
+                if (!filesApiUrl && this.modelName) {
                     filesApiUrl = `/api/live2d/model_files/${encodeURIComponent(this.modelName)}`;
                 }
                 if (filesApiUrl) {
@@ -2659,13 +2835,21 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
 
                         if (filesData.success !== false && Array.isArray(filesData.expression_files)) {
                             if (!this.fileReferences) this.fileReferences = {};
-                            this.fileReferences.Expressions = filesData.expression_files.map(file => ({
-                                Name: file.split('/').pop().replace('.exp3.json', ''),
-                                File: file
-                            }));
-                            verifiedExpressionBasenames = new Set(
-                                filesData.expression_files.map(f => f.split('/').pop().toLowerCase())
-                            );
+                            if (workshopApiUrl) {
+                                this._workshopExpressionIndex = workshopExpressionIndex(
+                                    filesData.expression_files, model.internalModel.settings, modelUrl, settings.EmotionMapping?.expressions
+                                );
+                                // Touch setup, touch playback and theater all consume this same list.
+                                this.fileReferences.Expressions = this._workshopExpressionIndex.previews;
+                            } else {
+                                this.fileReferences.Expressions = filesData.expression_files.map(file => ({
+                                    Name: file.split('/').pop().replace('.exp3.json', ''),
+                                    File: file
+                                }));
+                                verifiedExpressionBasenames = new Set(
+                                    filesData.expression_files.map(f => f.split('/').pop().toLowerCase())
+                                );
+                            }
                             console.log('已从服务器更新表情文件引用:', this.fileReferences.Expressions.length, '个表情');
                         }
                         if (filesData.success !== false && Array.isArray(filesData.motion_files)) {
@@ -2678,20 +2862,25 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
             } catch (e) {
                 console.warn('获取服务器端表情文件列表失败，将使用模型配置中的路径:', e);
             }
+            if (!this._isLoadTokenActive(loadToken)) return;
 
             // 优先使用顶层 EmotionMapping，否则从 FileReferences 推导
             if (settings.EmotionMapping && (settings.EmotionMapping.expressions || settings.EmotionMapping.motions)) {
                 this.emotionMapping = settings.EmotionMapping;
             } else {
-                this.emotionMapping = this.deriveEmotionMappingFromFileRefs(this.fileReferences || {});
+                const declared = model.internalModel.settings.expressions;
+                const refs = this._workshopExpressionIndex && declared?.length
+                    ? { ...this.fileReferences, Expressions: declared } : this.fileReferences;
+                this.emotionMapping = this.deriveEmotionMappingFromFileRefs(refs || {});
             }
 
             // 用服务器验证过的表情文件集过滤 emotionMapping，剔除磁盘上不存在的条目
-            if (verifiedExpressionBasenames && this.emotionMapping && this.emotionMapping.expressions) {
+            if ((verifiedExpressionBasenames || this._workshopExpressionIndex) && this.emotionMapping && this.emotionMapping.expressions) {
                 for (const emotion of Object.keys(this.emotionMapping.expressions)) {
                     const before = this.emotionMapping.expressions[emotion];
                     if (!Array.isArray(before)) continue;
                     this.emotionMapping.expressions[emotion] = before.filter(f => {
+                        if (this._workshopExpressionIndex) return this._workshopExpressionIndex.has(f);
                         const base = String(f).split('/').pop().toLowerCase();
                         return verifiedExpressionBasenames.has(base);
                     });
@@ -2731,8 +2920,10 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
             this._persistentParamsBackup = {};
         }
     } else {
-        try { await this.syncEmotionMappingWithServer({ replacePersistentOnly: true }); } catch(_) {}
+        try { await this.syncEmotionMappingWithServer({ replacePersistentOnly: true, loadToken, targetModel: model }); } catch(_) {}
+        if (!this._isLoadTokenActive(loadToken)) return;
         await this.setupPersistentExpressions();
+        if (!this._isLoadTokenActive(loadToken)) return;
     }
 
     // 调用常驻表情应用完成的回调（事件驱动方式，替代不可靠的 setTimeout）
@@ -2826,15 +3017,16 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
         return;
     }
     await this._preTickPhysics(model, minimalEmbed ? 480 : 2000, 16, loadToken);
+    if (!this._isLoadTokenActive(loadToken) || !model || model.destroyed) {
+        return;
+    }
 
     this._modelLoadState = 'settling';
-    if (this._isLoadTokenActive(loadToken)) {
-        await this._waitForModelVisualStability(model, loadToken, minimalEmbed ? {
-            requiredStableFrames: 2,
-            maxFrames: 18,
-            minElapsedMs: 96
-        } : {});
-    }
+    await this._waitForModelVisualStability(model, loadToken, minimalEmbed ? {
+        requiredStableFrames: 2,
+        maxFrames: 18,
+        minElapsedMs: 96
+    } : {});
     if (!this._isLoadTokenActive(loadToken) || !model || model.destroyed) {
         return;
     }
@@ -2843,11 +3035,17 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
     if (!minimalEmbed && typeof this._checkSnapRequired === 'function') {
         try {
             const snapInfo = await this._checkSnapRequired(model);
+            if (!this._isLoadTokenActive(loadToken) || !model || model.destroyed) {
+                return;
+            }
             if (snapInfo && Number.isFinite(snapInfo.targetX) && Number.isFinite(snapInfo.targetY)) {
                 model.x = snapInfo.targetX;
                 model.y = snapInfo.targetY;
             }
         } catch (e) {
+            if (!this._isLoadTokenActive(loadToken) || !model || model.destroyed) {
+                return;
+            }
             console.warn('[Live2D Model] 初次加载边界校正失败:', e);
         }
     }
@@ -2876,6 +3074,7 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
         // 过渡完成后清除内联样式，避免干扰后续功能
         if (this._canvasRevealTimer) clearTimeout(this._canvasRevealTimer);
         this._canvasRevealTimer = setTimeout(() => {
+            if (!this._isLoadTokenActive(loadToken)) return;
             cv.style.transition = '';
             cv.style.opacity = '';
             this._canvasRevealTimer = null;

@@ -13,7 +13,7 @@
         @keyup.enter="enterKey.up(search)"
         @input="searchSoon"
       >
-        <template #prefix><ConsoleIcon name="search" class="knowledge-entries__search-icon" /></template>
+        <template #prefix><NekoIcon :icon="iconSearch" class="knowledge-entries__search-icon" /></template>
       </el-input>
       <el-select
         v-model="packFilter"
@@ -84,7 +84,8 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { KnowledgeEntry, KnowledgePack } from '@/api/knowledge'
 import ConsoleEmpty from '@/components/console/ConsoleEmpty.vue'
-import ConsoleIcon from '@/components/console/ConsoleIcon.vue'
+import { iconSearch } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import ConsolePager from '@/components/console/ConsolePager.vue'
 import ListRow from '@/components/console/ListRow.vue'
 import StateDot from '@/components/console/StateDot.vue'
@@ -203,7 +204,7 @@ function entryPreview(row: KnowledgeEntry): string {
 <style scoped>
 .knowledge-entries__tools { display: flex; align-items: center; flex-wrap: wrap; gap: var(--nk-s-3) var(--nk-s-4); margin-bottom: var(--nk-s-5); }
 .knowledge-entries__search { flex: 0 1 320px; min-width: 200px; }
-.knowledge-entries__search-icon { font-size: 16px; color: var(--nk-ink-3); }
+.knowledge-entries__search-icon { width: 16px; height: 16px; color: var(--nk-ink-3); }
 .knowledge-entries__pack { width: 200px; flex: none; }
 .knowledge-entries__count { margin-inline-start: auto; color: var(--nk-ink-3); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); font-variant-numeric: tabular-nums; }
 

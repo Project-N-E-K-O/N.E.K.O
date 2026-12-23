@@ -571,7 +571,7 @@ def _get_avatar_font(size: int) -> ImageFont.FreeTypeFont:
 def overlay_avatar_annotation(
     image_b64: str,
     avatar_position: Optional[Dict] = None,
-    lanlan_name: str = '',
+    character_name: str = '',
     language: str = 'zh',
 ) -> str:
     """
@@ -580,13 +580,13 @@ def overlay_avatar_annotation(
     Parameters:
         image_b64:       plain base64-encoded JPEG (without the data:image/... prefix)
         avatar_position: normalized coordinates from the frontend {centerX, centerY, width, height}, range 0-1
-        lanlan_name:     character name, used to fill the text template
+        character_name:  character name, used to fill the text template
         language:        language code ('zh', 'zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru')
 
     Returns:
         The overlaid base64 string (without prefix); returns the original image_b64 when overlay is impossible
     """
-    if not avatar_position or not lanlan_name:
+    if not avatar_position or not character_name:
         return image_b64
 
     cx = avatar_position.get('centerX')
@@ -620,7 +620,7 @@ def overlay_avatar_annotation(
 
         # Get i18n text
         tpl = _AVATAR_ANNOTATION_I18N.get(language) or _AVATAR_ANNOTATION_I18N.get(language.split('-')[0]) or _AVATAR_ANNOTATION_I18N['en']
-        lines = [t.format(name=lanlan_name) for t in tpl]
+        lines = [t.format(name=character_name) for t in tpl]
 
         draw = ImageDraw.Draw(img)
 

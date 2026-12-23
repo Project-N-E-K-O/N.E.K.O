@@ -1,6 +1,13 @@
 (function () {
     'use strict';
 
+    const LEGACY_AVATAR_MANAGER_KEYS = {
+        live2d: 'live2dManager',
+        vrm: 'vrmManager',
+        mmd: 'mmdManager',
+        pngtuber: 'pngtuberManager'
+    };
+
     function safeInvoke(callback, args, fallbackValue) {
         if (typeof callback !== 'function') {
             return fallbackValue;
@@ -45,16 +52,32 @@
             }
         }
 
+        getAvatarManager(kind) {
+            const normalized = String(kind || '').trim().toLowerCase();
+            const host = this.window && this.window.AvatarRuntimeHost ? this.window.AvatarRuntimeHost : null;
+            if (host && typeof host.getAdapter === 'function') {
+                const adapter = host.getAdapter(normalized);
+                if (adapter && typeof adapter.getManager === 'function') {
+                    const manager = adapter.getManager();
+                    if (manager) {
+                        return manager;
+                    }
+                }
+            }
+            const legacyKey = LEGACY_AVATAR_MANAGER_KEYS[normalized];
+            return legacyKey && this.window ? (this.window[legacyKey] || null) : null;
+        }
+
         enableFaceForwardLock() {
             if (this.tutorialFaceForwardLockSnapshot) {
                 this.applyFaceForwardLock();
                 return;
             }
 
-            const live2dManager = this.window.live2dManager || null;
-            const vrmManager = this.window.vrmManager || null;
-            const pngtuberManager = this.window.pngtuberManager || null;
-            const mmdManager = this.window.mmdManager || null;
+            const live2dManager = this.getAvatarManager('live2d');
+            const vrmManager = this.getAvatarManager('vrm');
+            const pngtuberManager = this.getAvatarManager('pngtuber');
+            const mmdManager = this.getAvatarManager('mmd');
             this.tutorialFaceForwardLockSnapshot = {
                 hadWindowMouseTrackingEnabled: typeof this.window.mouseTrackingEnabled !== 'undefined',
                 windowMouseTrackingEnabled: this.window.mouseTrackingEnabled,
@@ -81,7 +104,7 @@
             this.window.nekoYuiGuideFaceForwardSuppressParamWrite = true;
             this.window.mouseTrackingEnabled = false;
 
-            const live2dManager = this.window.live2dManager || null;
+            const live2dManager = this.getAvatarManager('live2d');
             if (live2dManager && typeof live2dManager.setMouseTrackingEnabled === 'function') {
                 try {
                     live2dManager.setMouseTrackingEnabled(false);
@@ -90,7 +113,7 @@
                 }
             }
 
-            const vrmManager = this.window.vrmManager || null;
+            const vrmManager = this.getAvatarManager('vrm');
             if (vrmManager && typeof vrmManager.setMouseTrackingEnabled === 'function') {
                 try {
                     vrmManager.setMouseTrackingEnabled(false);
@@ -102,7 +125,7 @@
                 }
             }
 
-            const pngtuberManager = this.window.pngtuberManager || null;
+            const pngtuberManager = this.getAvatarManager('pngtuber');
             if (pngtuberManager && typeof pngtuberManager.setMouseTrackingEnabled === 'function') {
                 try {
                     pngtuberManager.setMouseTrackingEnabled(false);
@@ -111,8 +134,9 @@
                 }
             }
 
-            const mmdCursorFollow = this.window.mmdManager && this.window.mmdManager.cursorFollow
-                ? this.window.mmdManager.cursorFollow
+            const mmdManager = this.getAvatarManager('mmd');
+            const mmdCursorFollow = mmdManager && mmdManager.cursorFollow
+                ? mmdManager.cursorFollow
                 : null;
             if (mmdCursorFollow && typeof mmdCursorFollow.setEnabled === 'function') {
                 try {
@@ -143,7 +167,7 @@
             }
             const restoredMouseTrackingEnabled = this.window.mouseTrackingEnabled !== false;
 
-            const live2dManager = this.window.live2dManager || null;
+            const live2dManager = this.getAvatarManager('live2d');
             if (live2dManager && typeof live2dManager.setMouseTrackingEnabled === 'function') {
                 try {
                     live2dManager.setMouseTrackingEnabled(
@@ -156,7 +180,7 @@
                 }
             }
 
-            const vrmManager = this.window.vrmManager || null;
+            const vrmManager = this.getAvatarManager('vrm');
             if (vrmManager && typeof vrmManager.setMouseTrackingEnabled === 'function') {
                 try {
                     vrmManager.setMouseTrackingEnabled(
@@ -169,7 +193,7 @@
                 }
             }
 
-            const pngtuberManager = this.window.pngtuberManager || null;
+            const pngtuberManager = this.getAvatarManager('pngtuber');
             if (pngtuberManager && typeof pngtuberManager.setMouseTrackingEnabled === 'function') {
                 try {
                     pngtuberManager.setMouseTrackingEnabled(
@@ -182,8 +206,9 @@
                 }
             }
 
-            const mmdCursorFollow = this.window.mmdManager && this.window.mmdManager.cursorFollow
-                ? this.window.mmdManager.cursorFollow
+            const mmdManager = this.getAvatarManager('mmd');
+            const mmdCursorFollow = mmdManager && mmdManager.cursorFollow
+                ? mmdManager.cursorFollow
                 : null;
             if (mmdCursorFollow && typeof mmdCursorFollow.setEnabled === 'function') {
                 try {
@@ -293,7 +318,7 @@
             return null;
         }
 
-        resolveLanlanName() {
+        resolveCharacterName() {
             const appStateName = this.window && this.window.appState && this.window.appState.lanlan_name;
             if (typeof appStateName === 'string' && appStateName) {
                 return appStateName;
@@ -331,15 +356,19 @@
             }
 
             const normalizedOptions = options || {};
+            // BroadcastChannel has no capability handshake. Translate only at
+            // the wire boundary so a cached /chat can act on a single message.
+            const wireAction = normalizedAction === 'yui_guide_set_compact_tool_drawer_open'
+                ? 'yui_guide_set_compact_tool_fan_open' : normalizedAction;
             const message = Object.assign({
-                action: normalizedAction
+                action: wireAction
             }, payload || {});
             if (!Number.isFinite(message.timestamp)) {
                 message.timestamp = Date.now();
             }
             if (!message.lanlan_name) {
-                const lanlanName = this.resolveLanlanName();
-                message.lanlan_name = lanlanName;
+                const characterName = this.resolveCharacterName();
+                message.lanlan_name = characterName;
             }
             const tutorialRunId = this.getExternalizedChatTutorialRunId();
             if (tutorialRunId && !message.tutorialRunId) {
@@ -471,23 +500,12 @@
         }
 
         setExternalizedChatCompactToolFanOpen(open, reason) {
-            this.postExternalChatCommand('yui_guide_set_compact_tool_fan_open', {
+            return this.setExternalizedChatCompactToolDrawerOpen(open, reason);
+        }
+
+        setExternalizedChatCompactToolDrawerOpen(open, reason) {
+            this.postExternalChatCommand('yui_guide_set_compact_tool_drawer_open', {
                 open: open === true,
-                reason: typeof reason === 'string' ? reason : ''
-            });
-        }
-
-        rotateExternalizedChatCompactToolWheel(direction, stepCount, reason) {
-            this.postExternalChatCommand('yui_guide_rotate_compact_tool_wheel', {
-                direction: Number(direction) < 0 ? -1 : 1,
-                stepCount: Number.isFinite(Number(stepCount)) ? Math.max(1, Math.min(7, Math.floor(Number(stepCount)))) : 1,
-                reason: typeof reason === 'string' ? reason : ''
-            });
-        }
-
-        setExternalizedChatCompactToolWheelIndex(index, reason) {
-            this.postExternalChatCommand('yui_guide_set_compact_tool_wheel_index', {
-                index: Number.isFinite(Number(index)) ? Math.max(0, Math.min(6, Math.floor(Number(index)))) : 0,
                 reason: typeof reason === 'string' ? reason : ''
             });
         }
@@ -536,7 +554,7 @@
             this.setExternalizedChatCursor('');
             this.setExternalizedChatAvatarToolMenuOpen(false, 'clear-externalized-chat-fx');
             this.setExternalizedChatCompactHistoryOpen(false, 'clear-externalized-chat-fx');
-            this.setExternalizedChatCompactToolFanOpen(false, 'clear-externalized-chat-fx');
+            this.setExternalizedChatCompactToolDrawerOpen(false, 'clear-externalized-chat-fx');
         }
 
         onExternalChatReady() {

@@ -145,8 +145,8 @@ class FakeStream:
 class FakeHost:
     """``VisitHost`` double recording everything the runtime asks of the session manager."""
 
-    def __init__(self, lanlan_name: str) -> None:
-        self.lanlan_name = lanlan_name
+    def __init__(self, character_name: str) -> None:
+        self.lanlan_name = character_name
         self.current = True
         self.precondition: Optional[str] = None
         self.precondition_allow_goodbye_silent: list[bool] = []
@@ -621,6 +621,10 @@ async def finish(rt: rtm.VisitRuntime, clock: Optional[FakeClock] = None, *, tim
 
 async def teardown(*sides: Side, wire: Optional[Wire] = None, clock: Optional[FakeClock] = None) -> None:
     """Finish every runtime still alive (no files or tasks left behind)."""
+    # A reply still held back would be waited for until the close wait runs out (8 s).
+    for side in sides:
+        if side.replies.gate is not None:
+            side.replies.gate.set()
     for side in sides:
         rt = side.rt
         if rt is None:

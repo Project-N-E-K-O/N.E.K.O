@@ -27,12 +27,35 @@ let _charaSearchQuery = '';
 
 function filterCharaCards(query) {
     _charaSearchQuery = (query || '').trim().toLowerCase();
-    renderCharaCardsView();
+    renderCharaCardsView({ animate: false });   // 一边打字一边筛，结果当场出来，卡片不滑来滑去
 }
 window.filterCharaCards = filterCharaCards;
 
+// 当前角色那张大卡最高能有多高：从卡片区顶上到窗口底边。窗口多矮、工具栏折几行都会变，量出来交给样式表；
+// 剩下的地方太矮就不放大（笔记本上窗口会被屏幕压到六百来高，大卡得整张看得见）
+const LEAD_CARD_MIN_ROOM = 400;
+
+function syncLeadCardRoom() {
+    const container = document.getElementById('chara-cards-container');
+    const scroller = container && container.closest('.main-content');
+    if (!scroller || !container.offsetWidth) return;
+    // 按排版算，不按画面上的位置算：页面刚打开时这一块正从下面浮上来，量画面会多出那十几像素
+    let top = 0;
+    let node = container;
+    for (; node && node !== scroller && scroller.contains(node); node = node.offsetParent) top += node.offsetTop;
+    if (node !== scroller) top -= scroller.offsetTop;
+    const room = Math.floor(scroller.clientHeight - top - 16);
+    container.style.setProperty('--ccm-lead-room', room + 'px');
+    container.classList.toggle('has-lead-room', room >= LEAD_CARD_MIN_ROOM);
+}
+
+if (typeof ResizeObserver === 'function') {
+    const leadRoomObserver = new ResizeObserver(syncLeadCardRoom);
+    document.querySelectorAll('.main-content, .chara-cards-header-bg').forEach(el => leadRoomObserver.observe(el));
+}
+
 // 渲染角色卡视图
-function renderCharaCardsView() {
+function renderCharaCardsView(options) {
     const container = document.getElementById('chara-cards-container');
     if (!container) return;
 
@@ -70,7 +93,7 @@ function renderCharaCardsView() {
     const currentCatgirl = window._workshopCurrentCatgirl || '';
 
     if (charaCardsViewMode === 'card') {
-        renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys);
+        renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys, options);
     } else {
         renderCharaCardsList(container, cards, currentCatgirl, hiddenKeys);
     }
@@ -284,9 +307,9 @@ async function _dissolveCharaCardElement(target) {
     target.style.pointerEvents = '';
 }
 
-async function _deleteCharaCardWithParticle(name, targetCardElement, triggerButton) {
+async function _deleteCharaCardWithParticle(card, targetCardElement, triggerButton) {
     try {
-        const deleted = await workshopDeleteCatgirl(name, { skipReload: true });
+        const deleted = await workshopDeleteCatgirl(card, { skipReload: true });
         if (!deleted) {
             if (triggerButton) triggerButton.disabled = false;
             return false;
@@ -314,17 +337,129 @@ async function _deleteCharaCardWithParticle(name, targetCardElement, triggerButt
     }
 }
 
+function appendPinnedCharacterWindowButton(container, name, listView, card) {
+    const uid = card.rawData?._reserved?.character_uid;
+    if (typeof uid !== 'string' || !/^[0-9a-f]{32}$/.test(uid)) return;
+    if (window.document?.documentElement?.dataset?.nekoRoleRuntime !== '1') return;
+    // Only a regular browser can open another independent home page here.
+    if (window.electronShell || /\bElectron\//i.test(window.navigator?.userAgent || '')
+            || typeof window.open !== 'function' || typeof name !== 'string' || !name.trim()) return;
+
+    const label = window.t ? window.t('character.openInNewWindow') : '在新窗口打开';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = (listView ? 'list-action-btn' : 'card-action-btn') + ' open-window-btn nk-btn nk-btn--secondary';
+    button.title = label + ' ' + name;
+    button.setAttribute('aria-label', button.title);
+    button.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="external" aria-hidden="true"></svg>';
+    if (window.NekoIcons) window.NekoIcons.hydrate(button);
+    if (!listView) {
+        const caption = document.createElement('span');
+        caption.textContent = label;
+        button.appendChild(caption);
+    }
+    button.onclick = function (e) {
+        e.stopPropagation();
+        const query = new URLSearchParams({ lanlan_name: name, pin_role: '1', character_uid: uid });
+        window.open('/?' + query, '_blank', 'popup,noopener,noreferrer');
+    };
+    container.appendChild(button);
+}
+
+// 没设卡面的卡，「暂未设置卡面」上面放一幅画顶替空着的卡面：列表里是一张贴纸，点开以后左边的大卡面是空相片（empty-photo.js）。
+// 贴纸哪一款按角色名定，同一个角色每次都是同一款；只从「她的小物」里挑，手柄、相机、闹钟这类工具不拿来代表一个角色。
+const CARD_FACE_STICKERS = ['daimao', 'cat-bell', 'yarn-ball', 'sleepy-cat', 'cat-teacup', 'ears-hoops', 'heart-wings', 'crystal-wand',
+    'cloud-moon', 'crescent-lantern', 'sakura-blossom', 'ribbon', 'four-leaf-clover', 'strawberry-cake', 'hairpin', 'tail-star'];
+
+function pickCardFaceSticker(name) {
+    let hash = 2166136261;
+    for (let i = 0; i < name.length; i++) {
+        hash = Math.imul(hash ^ name.charCodeAt(i), 16777619) >>> 0;
+    }
+    return CARD_FACE_STICKERS[hash % CARD_FACE_STICKERS.length];
+}
+
+function createCardFaceSticker(name) {
+    return window.NekoStickers ? window.NekoStickers.create(pickCardFaceSticker(name), { className: 'nk-sticker--stage' }) : null;
+}
+
+// 画和字都在同一个占位里，卡面图加载出来时藏掉占位，画跟着藏。
+// 已经有卡面、图正在加载的不给画，不然每次打开都会先闪一下。
+function createCardFacePlaceholder(art) {
+    const placeholder = document.createElement('span');
+    placeholder.className = 'card-avatar-placeholder';
+    if (art) placeholder.appendChild(art);
+    const text = document.createElement('span');
+    text.dataset.i18n = 'steam.noCardImage';
+    const translated = window.t && window.t('steam.noCardImage');
+    text.textContent = translated && translated !== 'steam.noCardImage' ? translated : '暂未设置卡面';
+    placeholder.appendChild(text);
+    return placeholder;
+}
+
+const CARD_FACE_REFETCH_DELAY = 2200;   // 比换主角那一整段（晴窗约 1.8 秒）长一点
+
+// 牌框、星冠、反光这类只管好看的空壳：画在样式表里，读屏软件跳过，点击穿过去
+function createCardDeco(className) {
+    const deco = document.createElement('span');
+    deco.className = className;
+    deco.setAttribute('aria-hidden', 'true');
+    return deco;
+}
+
 // 卡片视图渲染
-function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys) {
+// 只有从存档构建的卡带 originalName。切换、删除和固定窗口都只能操作正式存档。
+function getCharaCardViewState(cards, currentCatgirl, hiddenKeys) {
+    const savedByName = new Map();
+    for (const card of cards) {
+        if (card.originalName) savedByName.set(card.originalName, card);
+    }
+    const lead = savedByName.get(currentCatgirl);
+    return {
+        lead,
+        forCard(card) {
+            const name = card.originalName || card.name;
+            const isSaved = savedByName.get(name) === card;
+            // 隐藏设置只按名字保存在本地。独立文件可照常隐藏，但不得连带隐藏同名存档。
+            const canToggleHidden = isSaved || (!savedByName.has(name) && name !== currentCatgirl);
+            return { name, isSaved, isCurrent: card === lead, isHidden: (hiddenKeys || []).includes(name), canToggleHidden };
+        }
+    };
+}
+
+function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys, options) {
     const grid = document.createElement('div');
     grid.className = 'chara-cards-grid';
+    grid.dataset.current = currentCatgirl || '';
+    // 页面刚打开：先画出了卡片，随后才知道当前是谁。不是谁换了谁，直接到位
+    const shownCurrent = container.querySelector('.chara-cards-grid')?.dataset.current;
+    const justOpened = !!currentCatgirl && !shownCurrent;
 
-    cards.forEach(card => {
-        const name = card.originalName || card.name;
-        const isCurrent = name === currentCatgirl;
-        const isHidden = (hiddenKeys || []).includes(name);
+    const view = getCharaCardViewState(cards, currentCatgirl, hiddenKeys);
+    const { lead } = view;
+    const ordered = lead ? [lead, ...cards.filter(card => card !== lead)] : cards;
+
+    // 重画前记下每张卡在哪、多大，卡面图是哪张
+    const before = new Map();
+    container.querySelectorAll('.chara-cards-grid .chara-card-item').forEach(item => {
+        const face = item.querySelector('.card-face-img');
+        before.set(item.dataset.cardKey, {
+            item,
+            rect: item.getBoundingClientRect(),
+            face: face && face.complete && face.naturalWidth > 0 ? face : null,
+        });
+    });
+
+    const sameName = new Map();
+    ordered.forEach(card => {
+        const { name, isSaved, isCurrent, isHidden, canToggleHidden } = view.forCard(card);
 
         const item = document.createElement('div');
+        // 重画前后靠它认出是同一张。只看名字会认错：模型目录里旧格式的角色卡（没有 originalName）可以和存档的同名，几个模型里的也可以同名
+        const source = `${card.originalName ? 'saved' : 'model'} ${name}`;
+        const nth = sameName.get(source) || 0;
+        sameName.set(source, nth + 1);
+        item.dataset.cardKey = `${source} ${nth}`;
         item.className = 'chara-card-item nk-card' + (isCurrent ? ' active' : '') + (isHidden ? ' hidden-catgirl-card' : '');
         if (isHidden) item.style.opacity = '0.6';
         item.style.cursor = 'pointer';
@@ -334,20 +469,22 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys) {
         };
 
         // 左上角隐藏/显示按钮
-        if (!isCurrent) {
+        if (!isCurrent && canToggleHidden) {
             const cornerBtn = document.createElement('button');
             cornerBtn.className = 'card-hide-corner';
             cornerBtn.type = 'button';
             if (isHidden) {
                 cornerBtn.title = window.t ? window.t('character.show') : '显示';
-                cornerBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+                cornerBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="eye" aria-hidden="true"></svg>';
+                if (window.NekoIcons) window.NekoIcons.hydrate(cornerBtn);
                 cornerBtn.onclick = function (e) {
                     e.stopPropagation();
                     workshopUnhideCatgirl(name);
                 };
             } else {
                 cornerBtn.title = window.t ? window.t('character.hideCatgirl') : '隐藏猫娘';
-                cornerBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+                cornerBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="eye-off" aria-hidden="true"></svg>';
+                if (window.NekoIcons) window.NekoIcons.hydrate(cornerBtn);
                 cornerBtn.onclick = function (e) {
                     e.stopPropagation();
                     workshopHideCatgirl(name);
@@ -359,27 +496,39 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys) {
         // 角色卡图片
         const avatar = document.createElement('div');
         avatar.className = 'card-avatar';
-        const placeholderSpan = document.createElement('span');
-        placeholderSpan.className = 'card-avatar-placeholder';
-        const translatedNoCardImage = window.t && window.t('steam.noCardImage');
-        placeholderSpan.textContent = translatedNoCardImage && translatedNoCardImage !== 'steam.noCardImage'
-            ? translatedNoCardImage
-            : '暂未设置卡面';
+        const hasCardFace = !!(window._cardFaceNames && window._cardFaceNames.has(name));
+        const placeholderSpan = createCardFacePlaceholder(hasCardFace ? null : createCardFaceSticker(name));
         avatar.appendChild(placeholderSpan);
 
         // 加载已有的卡面图片（仅在服务器侧确实存在时才请求，避免 404 噪声）
-        if (window._cardFaceNames && window._cardFaceNames.has(name)) {
+        if (hasCardFace) {
+            // 已经在页面上的图先接着用，新取的到了再换：不然每搜一个字、每换一次角色，卡面都要先闪回「暂未设置卡面」
+            const shownFace = before.get(item.dataset.cardKey)?.face || null;
+            const shownSrc = shownFace?.src;
+            if (shownFace) {
+                placeholderSpan.style.display = 'none';
+                avatar.insertBefore(shownFace, placeholderSpan);
+            }
             const avatarImg = document.createElement('img');
             avatarImg.className = 'card-face-img';
             avatarImg.alt = name;
             avatarImg.onload = () => {
+                avatarImg.onload = null;   // 用完就摘：它拽着被换下来的旧图，旧图又拽着更旧的，一张都放不掉
+                // 取图期间这一格已经换过图了（又重画过一次，旧图挪到新的那张卡里去了；或者用户刚存了新卡面）：手上这张更旧，不放
+                if (avatar.querySelector('.card-face-img') !== shownFace || shownFace?.src !== shownSrc) return;
                 placeholderSpan.style.display = 'none';
+                if (shownFace) shownFace.remove();
                 avatar.insertBefore(avatarImg, placeholderSpan);
             };
-            avatarImg.src = `/api/characters/catgirl/${encodeURIComponent(name)}/card-face?t=${Date.now()}`;
+            const fetchFace = () => { avatarImg.src = `/api/characters/catgirl/${encodeURIComponent(name)}/card-face?t=${Date.now()}`; };
+            // 手上有图的，等卡片挪完位置再去取新的：十来张图挤在动画那一下里解码，慢一点的机器会掉帧
+            if (shownFace) setTimeout(() => { if (avatar.isConnected) fetchFace(); }, CARD_FACE_REFETCH_DELAY);
+            else fetchFace();
         }
 
+        ['card-foil', 'card-pearl', 'card-glare', 'card-glitter', 'card-frame', 'card-shine'].forEach(layer => avatar.appendChild(createCardDeco(layer)));
         item.appendChild(avatar);
+        if (isCurrent) item.appendChild(createCardDeco('card-crown'));
 
         // 名称与当前标记同排展示（保持所有卡片等高、更紧凑）
         const headerRow = document.createElement('div');
@@ -399,41 +548,59 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys) {
         }
         item.appendChild(headerRow);
 
-        // 操作按钮（紧凑行：主切换钮 + 退边图标删除钮）
-        const actionsRow = document.createElement('div');
-        actionsRow.className = 'card-actions-row';
+        // 操作按钮（紧凑行：主切换钮 + 退边图标删除钮）。
+        // 当前角色用不着切换、也删不掉，这一行就不摆；只有上次切换没成功时，留一颗「切换角色」给用户重试
+        const canRetrySwitch = isCurrent && typeof isCatgirlSwitchRetryable === 'function' && isCatgirlSwitchRetryable(name);
+        if (!isCurrent || canRetrySwitch) {
+            const actionsRow = document.createElement('div');
+            actionsRow.className = 'card-actions-row';
 
-        const switchBtn = document.createElement('button');
-        switchBtn.type = 'button';
-        switchBtn.className = 'card-action-btn switch-btn nk-btn nk-btn--tonal';
-        switchBtn.title = window.t ? window.t('character.switchCard') : '切换角色';
-        switchBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>'
-            + '<span>' + (window.t ? window.t('character.switchCard') : '切换角色') + '</span>';
-        switchBtn.disabled = isCurrent && !(typeof isCatgirlSwitchRetryable === 'function' && isCatgirlSwitchRetryable(name));
-        switchBtn.onclick = function (e) {
-            e.stopPropagation();
-            workshopSwitchCatgirl(name);
-        };
-        actionsRow.appendChild(switchBtn);
+            const switchBtn = document.createElement('button');
+            switchBtn.type = 'button';
+            switchBtn.className = 'card-action-btn switch-btn nk-btn nk-btn--tonal';
+            switchBtn.title = window.t ? window.t('character.switchCard') : '切换角色';
+            switchBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="swap" aria-hidden="true"></svg>'
+                + '<span>' + (window.t ? window.t('character.switchCard') : '切换角色') + '</span>';
+            if (window.NekoIcons) window.NekoIcons.hydrate(switchBtn);
+            switchBtn.disabled = !isSaved;
+            switchBtn.onclick = function (e) {
+                e.stopPropagation();
+                if (!switchBtn.disabled) workshopSwitchCatgirl(name);
+            };
+            actionsRow.appendChild(switchBtn);
 
-        const deleteBtn = document.createElement('button');
-        deleteBtn.type = 'button';
-        deleteBtn.className = 'card-action-btn delete-btn card-action-btn--icon nk-btn nk-btn--danger';
-        const deleteCardLabel = window.t ? window.t('character.deleteCard') : '删除角色卡';
-        deleteBtn.title = deleteCardLabel;
-        deleteBtn.setAttribute('aria-label', deleteCardLabel);
-        deleteBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
-        deleteBtn.onclick = async function (e) {
-            e.stopPropagation();
-            if (deleteBtn.disabled) return;
-            deleteBtn.disabled = true;
-            const deleted = await _deleteCharaCardWithParticle(name, item, deleteBtn);
-            if (!deleted) deleteBtn.disabled = false;
-        };
-        actionsRow.appendChild(deleteBtn);
+            if (!isCurrent) {
+                const deleteBtn = document.createElement('button');
+                deleteBtn.type = 'button';
+                deleteBtn.className = 'card-action-btn delete-btn card-action-btn--icon nk-btn nk-btn--danger';
+                deleteBtn.disabled = !isSaved;
+                const deleteCardLabel = window.t ? window.t('character.deleteCard') : '删除角色卡';
+                deleteBtn.title = deleteCardLabel;
+                deleteBtn.setAttribute('aria-label', deleteCardLabel);
+                deleteBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="trash" aria-hidden="true"></svg>';
+                if (window.NekoIcons) window.NekoIcons.hydrate(deleteBtn);
+                deleteBtn.onclick = async function (e) {
+                    e.stopPropagation();
+                    if (deleteBtn.disabled) return;
+                    deleteBtn.disabled = true;
+                    const deleted = await _deleteCharaCardWithParticle(card, item, deleteBtn);
+                    if (!deleted) deleteBtn.disabled = false;
+                };
+                actionsRow.appendChild(deleteBtn);
+            }
 
-        item.appendChild(actionsRow);
-        grid.appendChild(item);
+            item.appendChild(actionsRow);
+        }
+        if (isSaved) appendPinnedCharacterWindowButton(item, name, false, card);
+        if (isCurrent) {
+            // 主角位是一个占两列两行的格子，卡放在里面：窗口矮、卡被压矮时，它只在这个格子里跟着滚，不会压到下面的卡
+            const slot = document.createElement('div');
+            slot.className = 'card-lead-slot';
+            slot.appendChild(item);
+            grid.appendChild(slot);
+        } else {
+            grid.appendChild(item);
+        }
     });
 
     const hiddenArea = container.querySelector('#hidden-catgirl-area');
@@ -443,17 +610,21 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys) {
     } else {
         container.appendChild(grid);
     }
+    if (before.size && !justOpened && (!options || options.animate !== false)) {   // 下面两个在 card-motion.js
+        moveCharaCards(grid, before);
+        if (shownCurrent && currentCatgirl && shownCurrent !== currentCatgirl) revealLeadCharaCard();
+    }
+    before.clear();   // 新卡上的点击处理和这张表在同一个函数里，会一直拽着它；不清空，每重画一次就多留一整页旧卡
 }
 
 // 列表视图渲染
 function renderCharaCardsList(container, cards, currentCatgirl, hiddenKeys) {
     const list = document.createElement('div');
     list.className = 'chara-cards-list';
+    const view = getCharaCardViewState(cards, currentCatgirl, hiddenKeys);
 
     cards.forEach(card => {
-        const name = card.originalName || card.name;
-        const isCurrent = name === currentCatgirl;
-        const isHidden = (hiddenKeys || []).includes(name);
+        const { name, isSaved, isCurrent, isHidden, canToggleHidden } = view.forCard(card);
 
         const item = document.createElement('div');
         item.className = 'chara-list-item nk-card' + (isCurrent ? ' active' : '') + (isHidden ? ' hidden-catgirl-item' : '');
@@ -489,34 +660,38 @@ function renderCharaCardsList(container, cards, currentCatgirl, hiddenKeys) {
         switchBtn.type = 'button';
         switchBtn.className = 'list-action-btn switch-btn nk-btn nk-btn--tonal';
         switchBtn.title = window.t ? window.t('character.switchCard') : '切换该角色';
-        switchBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>'
+        switchBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="swap" aria-hidden="true"></svg>'
             + '<span class="list-action-label">' + (window.t ? window.t('character.switchCard') : '切换该角色') + '</span>';
-        switchBtn.disabled = isCurrent && !(typeof isCatgirlSwitchRetryable === 'function' && isCatgirlSwitchRetryable(name));
+        if (window.NekoIcons) window.NekoIcons.hydrate(switchBtn);
+        switchBtn.disabled = !isSaved || (isCurrent && !(typeof isCatgirlSwitchRetryable === 'function' && isCatgirlSwitchRetryable(name)));
         switchBtn.onclick = function (e) {
             e.stopPropagation();
-            workshopSwitchCatgirl(name);
+            if (!switchBtn.disabled) workshopSwitchCatgirl(name);
         };
         actions.appendChild(switchBtn);
+        if (isSaved) appendPinnedCharacterWindowButton(actions, name, true, card);
 
-        if (isHidden) {
+        if (canToggleHidden && isHidden) {
             const unhideBtn = document.createElement('button');
             unhideBtn.type = 'button';
             unhideBtn.className = 'list-action-btn nk-btn nk-btn--secondary';
             unhideBtn.title = window.t ? window.t('character.show') : '显示';
-            unhideBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>'
+            unhideBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="eye" aria-hidden="true"></svg>'
                 + '<span class="list-action-label">' + (window.t ? window.t('character.show') : '显示') + '</span>';
+            if (window.NekoIcons) window.NekoIcons.hydrate(unhideBtn);
             unhideBtn.onclick = function (e) {
                 e.stopPropagation();
                 workshopUnhideCatgirl(name);
             };
             actions.appendChild(unhideBtn);
-        } else if (!isCurrent) {
+        } else if (canToggleHidden && !isCurrent) {
             const hideBtn = document.createElement('button');
             hideBtn.type = 'button';
             hideBtn.className = 'list-action-btn nk-btn nk-btn--secondary';
             hideBtn.title = window.t ? window.t('character.hideCatgirl') : '隐藏猫娘';
-            hideBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>'
+            hideBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="eye-off" aria-hidden="true"></svg>'
                 + '<span class="list-action-label">' + (window.t ? window.t('character.hideCatgirl') : '隐藏') + '</span>';
+            if (window.NekoIcons) window.NekoIcons.hydrate(hideBtn);
             hideBtn.onclick = function (e) {
                 e.stopPropagation();
                 workshopHideCatgirl(name);
@@ -527,14 +702,16 @@ function renderCharaCardsList(container, cards, currentCatgirl, hiddenKeys) {
         const deleteBtn = document.createElement('button');
         deleteBtn.type = 'button';
         deleteBtn.className = 'list-action-btn delete-btn nk-btn nk-btn--danger';
+        deleteBtn.disabled = !isSaved;
         deleteBtn.title = window.t ? window.t('character.deleteCard') : '删除角色卡';
-        deleteBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>'
+        deleteBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="trash" aria-hidden="true"></svg>'
             + '<span class="list-action-label">' + (window.t ? window.t('character.deleteCard') : '删除角色卡') + '</span>';
+        if (window.NekoIcons) window.NekoIcons.hydrate(deleteBtn);
         deleteBtn.onclick = async function (e) {
             e.stopPropagation();
             if (deleteBtn.disabled) return;
             deleteBtn.disabled = true;
-            const deleted = await _deleteCharaCardWithParticle(name, item, deleteBtn);
+            const deleted = await _deleteCharaCardWithParticle(card, item, deleteBtn);
             if (!deleted) deleteBtn.disabled = false;
         };
         actions.appendChild(deleteBtn);
@@ -556,15 +733,15 @@ function renderCharaCardsList(container, cards, currentCatgirl, hiddenKeys) {
 
 let _catgirlPanelOpen = false;
 const CATGIRL_PANEL_STEAM_COMPACT_WIDTH = 1280;
-let _catgirlPanelSteamLayoutRaf = null;
 
 function isCatgirlPanelSteamCompactWindow() {
     const width = window.innerWidth || document.documentElement.clientWidth || 0;
     return width > 0 && width < CATGIRL_PANEL_STEAM_COMPACT_WIDTH;
 }
 
-function refreshSteamPreviewAfterPanelLayoutChange() {
+function refreshSteamPreviewAfterPanelLayoutChange(panel) {
     requestAnimationFrame(function () {
+        if (!panel.isConnected || panel.closest('[data-closing="true"]') || !panel.querySelector('.panel-tab-steam.active')) return;
         if (typeof buildPreviewRing === 'function') buildPreviewRing();
         if (live2dPreviewManager && live2dPreviewManager.pixi_app) {
             const l2dContainer = document.getElementById('live2d-preview-content');
@@ -572,7 +749,9 @@ function refreshSteamPreviewAfterPanelLayoutChange() {
                 live2dPreviewManager.pixi_app.renderer.resize(l2dContainer.clientWidth, l2dContainer.clientHeight);
                 if (live2dPreviewManager.currentModel) {
                     live2dPreviewManager.applyModelSettings(live2dPreviewManager.currentModel, {});
-                    live2dPreviewManager.pixi_app.renderer.render(live2dPreviewManager.pixi_app.stage);
+                    if (live2dPreviewManager.pixi_app?.renderer) {
+                        live2dPreviewManager.pixi_app.renderer.render(live2dPreviewManager.pixi_app.stage);
+                    }
                 }
             }
         }
@@ -581,41 +760,30 @@ function refreshSteamPreviewAfterPanelLayoutChange() {
     });
 }
 
-function updateCatgirlPanelSteamCardLayout(wrapper) {
-    const panel = wrapper || document.getElementById('catgirl-panel-wrapper');
-    if (!panel) return;
-
+function updateCatgirlPanelSteamCardLayout(panel) {
     const activeTab = panel.querySelector('.panel-tab.active');
-    const shouldHideCardFace = !!(
-        activeTab
-        && activeTab.dataset.tab === 'steam'
-        && isCatgirlPanelSteamCompactWindow()
-    );
+    // 按钮在点击时就高亮，卡面布局要跟随实际显示的内容，避免淡出期间 resize 提前换布局。
+    const shouldHideCardFace = !!panel.querySelector('.panel-tab-steam.active') && isCatgirlPanelSteamCompactWindow();
     const wasHidden = panel.classList.contains('steam-compact-card-hidden');
     panel.classList.toggle('steam-compact-card-hidden', shouldHideCardFace);
+    panel.querySelector('.catgirl-panel-left').inert = shouldHideCardFace;
     const indicator = panel.querySelector('.panel-tabs-indicator');
     if (activeTab && indicator) {
         indicator.style.left = activeTab.offsetLeft + 'px';
         indicator.style.width = activeTab.offsetWidth + 'px';
     }
-    const changed = wasHidden !== shouldHideCardFace;
-    if (changed) {
-        setTimeout(refreshSteamPreviewAfterPanelLayoutChange, 430);
-    }
+    return wasHidden !== shouldHideCardFace;
 }
-
-function scheduleCatgirlPanelSteamCardLayoutUpdate() {
-    if (_catgirlPanelSteamLayoutRaf) cancelAnimationFrame(_catgirlPanelSteamLayoutRaf);
-    _catgirlPanelSteamLayoutRaf = requestAnimationFrame(function () {
-        _catgirlPanelSteamLayoutRaf = null;
-        updateCatgirlPanelSteamCardLayout();
-    });
-}
-
-window.addEventListener('resize', scheduleCatgirlPanelSteamCardLayoutUpdate);
 
 function openCatgirlPanel(card, originEl) {
     if (_catgirlPanelOpen) return;
+    // 编辑、导出和模型设置都按存档名寻址，冲突时只展示旧文件自己的说明。
+    if (card && !card.originalName && (card.name === window._workshopCurrentCatgirl
+            || window.characterCards?.some(saved => saved.originalName === card.name))) {
+        const warning = window.t ? window.t('cloudsave.error.localCharacterExists') : '本地已存在同名角色。';
+        void showAlertDialog([card.description, warning].filter(Boolean).join('\n'), { title: card.name, type: 'warning' });
+        return;
+    }
     _catgirlPanelOpen = true;
 
     const name = card ? (card.originalName || card.name) : null;
@@ -649,13 +817,8 @@ function openCatgirlPanel(card, originEl) {
 
     const cardImage = document.createElement('div');
     cardImage.className = 'catgirl-panel-card-image';
-    const imgPlaceholder = document.createElement('span');
-    imgPlaceholder.className = 'card-avatar-placeholder';
-    imgPlaceholder.dataset.i18n = 'steam.noCardImage';
-    const translatedNoCardImage = window.t && window.t('steam.noCardImage');
-    imgPlaceholder.textContent = translatedNoCardImage && translatedNoCardImage !== 'steam.noCardImage'
-        ? translatedNoCardImage
-        : '暂未设置卡面';
+    const hasCardFace = !!(name && window._cardFaceNames && window._cardFaceNames.has(name));
+    const imgPlaceholder = createCardFacePlaceholder(hasCardFace ? null : (window.createEmptyPhoto && window.createEmptyPhoto()));
     cardImage.appendChild(imgPlaceholder);
 
     const cardActionOverlay = document.createElement('div');
@@ -675,11 +838,12 @@ function openCatgirlPanel(card, originEl) {
     cardImage.appendChild(cardActionOverlay);
 
     // 加载已有的卡面图片（仅在服务器侧确实存在时才请求，避免 404 噪声）
-    if (name && window._cardFaceNames && window._cardFaceNames.has(name)) {
+    if (hasCardFace) {
         const cardFaceUrl = `/api/characters/catgirl/${encodeURIComponent(name)}/card-face`;
         const img = document.createElement('img');
         img.className = 'card-face-img';
-        img.alt = window.t ? window.t('steam.characterCardCover') : '角色卡面';
+        img.alt = window.t ? window.t('steam.characterCardCover', '角色卡面') : '角色卡面';
+        img.setAttribute('data-i18n-alt', 'steam.characterCardCover');
         img.dataset.i18nAlt = 'steam.characterCardCover';
         img.onload = () => {
             imgPlaceholder.style.display = 'none';
@@ -781,8 +945,9 @@ function openCatgirlPanel(card, originEl) {
         exportBtn.className = 'card-panel-action-btn export-btn nk-btn nk-btn--secondary';
         exportBtn.dataset.i18nTitle = 'character.exportCardOnly';
         exportBtn.title = window.t ? window.t('character.exportCardOnly') : '导出角色卡';
-        exportBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>'
+        exportBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="download" aria-hidden="true"></svg>'
             + '<span data-i18n="character.exportCardOnly">' + (window.t ? window.t('character.exportCardOnly') : '导出角色卡') + '</span>';
+        if (window.NekoIcons) window.NekoIcons.hydrate(exportBtn);
         exportBtn.onclick = function (e) {
             e.stopPropagation();
             exportCharacterCard(name);
@@ -804,17 +969,12 @@ function openCatgirlPanel(card, originEl) {
             : (window.t ? window.t('character.deleteCard') : '删除角色卡');
         deleteBtn.title = deleteTitle;
         deleteBtn.setAttribute('aria-label', deleteTitle);
-        deleteBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
-        deleteBtn.onclick = async function (e) {
-            e.stopPropagation();
-            // 不再用打开面板时快照的 isCurrentChara 拦截——workshopDeleteCatgirl 内部会用权威当前角色名做判断，
-            // 这样跨窗口切换、用户取消、后端拒绝等情况都会被正确处理，且只有真正删除成功后才关面板，避免提前关掉丢未保存改动
-            const deleted = await workshopDeleteCatgirl(name);
-            if (deleted) {
-                closeCatgirlPanel();
-            }
-        };
-        actions.appendChild(deleteBtn);
+        deleteBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="trash" aria-hidden="true"></svg>';
+        if (window.NekoIcons) window.NekoIcons.hydrate(deleteBtn);
+        if (card.originalName) {
+            bindCatgirlPanelDelete(deleteBtn, name, rawData);
+            actions.appendChild(deleteBtn);
+        }
 
         leftSection.appendChild(actions);
     }
@@ -842,11 +1002,6 @@ function openCatgirlPanel(card, originEl) {
     settingsTab.type = 'button';
     settingsTab.className = 'panel-tab active';
     settingsTab.dataset.tab = 'settings';
-    const settingsIcon = document.createElement('img');
-    settingsIcon.src = '/static/icons/set_on.png';
-    settingsIcon.className = 'panel-tab-icon';
-    settingsIcon.alt = '';
-    settingsTab.appendChild(settingsIcon);
     const settingsTabLabel = document.createElement('span');
     settingsTabLabel.dataset.i18n = 'character.settings';
     settingsTabLabel.textContent = window.t ? window.t('character.settings') : '设定';
@@ -859,11 +1014,6 @@ function openCatgirlPanel(card, originEl) {
         steamTab.type = 'button';
         steamTab.className = 'panel-tab';
         steamTab.dataset.tab = 'steam';
-        const steamIcon = document.createElement('img');
-        steamIcon.src = '/static/icons/Steam_icon_logo.png';
-        steamIcon.className = 'panel-tab-icon';
-        steamIcon.alt = '';
-        steamTab.appendChild(steamIcon);
         const publishTabLabel = document.createElement('span');
         publishTabLabel.dataset.i18n = 'character.publishTab';
         publishTabLabel.textContent = window.t ? window.t('character.publishTab') : '发布';
@@ -880,12 +1030,8 @@ function openCatgirlPanel(card, originEl) {
     closeBtn.dataset.i18nTitle = 'common.close';
     closeBtn.dataset.i18nAria = 'common.close';
     closeBtn.title = window.t ? window.t('common.close') : '关闭';
-    const closeBtnImg = document.createElement('img');
-    closeBtnImg.src = '/static/icons/close_button.png';
-    closeBtnImg.dataset.i18nAlt = 'common.close';
-    closeBtnImg.alt = window.t ? window.t('common.close') : '关闭';
-    closeBtnImg.draggable = false;
-    closeBtn.appendChild(closeBtnImg);
+    closeBtn.setAttribute('aria-label', closeBtn.title);
+    if (window.NekoIcons) closeBtn.appendChild(window.NekoIcons.create('x', { className: 'nk-icon--sm' }));
     closeBtn.onclick = closeCatgirlPanel;
     headerBar.appendChild(closeBtn);
 
@@ -897,6 +1043,12 @@ function openCatgirlPanel(card, originEl) {
     rightSection.appendChild(settingsContent);
     wrapper.appendChild(rightSection);
     buildCatgirlDetailForm(name, rawData, isNew, settingsContent);
+
+    const resizeSettingsTextareas = () => {
+        // 提前切到发布时，隐藏表单的 scrollHeight 为 0，不能拿它覆盖多行字段的高度。
+        if (!settingsContent.classList.contains('active')) return;
+        settingsContent.querySelectorAll('form textarea').forEach(_panelResizeTextarea);
+    };
 
     // 标签指示器同步（含切语种与容器尺寸变化实时贴合文字宽度，面板关闭时清理）
     const updateIndicator = function () {
@@ -915,13 +1067,51 @@ function openCatgirlPanel(card, originEl) {
         tabResizeObserver.observe(tabsContainer);
         tabsContainer.querySelectorAll('.panel-tab').forEach(tabEl => tabResizeObserver.observe(tabEl));
     }
+    let activeSlide = null;
+    const cancelSlide = () => {
+        activeSlide?.animations.forEach(animation => animation.cancel());
+        activeSlide = null;
+    };
+    let resizeFrame = null;
+    const onPanelResize = () => {
+        if (resizeFrame !== null) return;
+        resizeFrame = requestAnimationFrame(() => {
+            resizeFrame = null;
+            // 面板宽度封顶后，拖动窗口不一定改变布局。避开正在补间的实际高度。
+            const slideLayoutChanged = activeSlide && (!isCatgirlPanelSteamCompactWindow()
+                || wrapper.clientWidth !== activeSlide.width
+                || getComputedStyle(wrapper).maxHeight !== activeSlide.maxHeight
+                || getComputedStyle(leftSection).flexDirection !== activeSlide.direction);
+            if (slideLayoutChanged) cancelSlide();
+            // resize 监听器可能量到滑动锁定的宽度，释放后按最终布局重测预览。
+            const cardVisibilityChanged = updateCatgirlPanelSteamCardLayout(wrapper);
+            if (cardVisibilityChanged || slideLayoutChanged) {
+                refreshSteamPreviewAfterPanelLayoutChange(wrapper);
+            }
+        });
+    };
+    window.addEventListener('resize', onPanelResize);
     window.addEventListener('localechange', scheduleIndicatorSync);
     overlay._tabIndicatorCleanup = function () {
+        cancelSlide();
+        if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
+        window.removeEventListener('resize', onPanelResize);
         if (tabResizeObserver) {
             tabResizeObserver.disconnect();
             tabResizeObserver = null;
         }
         window.removeEventListener('localechange', scheduleIndicatorSync);
+    };
+
+    // 提前点发布时也走同一次初始化，切页前就能量到完整内容的高度。
+    const ensureSteamTabContent = () => {
+        clearTimeout(overlay._steamTabInitTimer);
+        overlay._steamTabInitTimer = null;
+        if (overlay.dataset.closing === 'true' || !overlay.isConnected) return;
+        const steamContent = rightSection.querySelector('.panel-tab-steam');
+        if (!steamContent || steamContent.dataset.initialized) return;
+        steamContent.dataset.initialized = 'true';
+        buildSteamTabContent(name, rawData, card, steamContent);
     };
 
     // === 发布（Steam 工坊）标签内容 ===
@@ -930,151 +1120,121 @@ function openCatgirlPanel(card, originEl) {
         steamContent.className = 'panel-tab-content panel-tab-steam';
         rightSection.appendChild(steamContent);
 
-        // 幕布转场特效
-        const CURTAIN_SCATTER_ICONS = [
-            '/static/icons/star.png',
-            '/static/icons/paw_ui.png',
-            '/static/icons/star.png',
-            '/static/icons/paw_ui.png'
-        ];
-        const spawnCurtainTransition = function (targetTabName, reverse, fullPanel) {
-            const curtain = document.createElement('div');
-            curtain.className = 'panel-transition-curtain'
-                + (reverse ? ' curtain-reverse' : '')
-                + (fullPanel ? ' full-panel' : '');
+        // 横排收左侧卡面，竖排收顶部卡面。先记录当前帧，反向点击时从当前位置接着滑。
+        const slideCard = (current, target, switchContent) => {
+            const before = rightSection.getBoundingClientRect();
+            const panelBefore = wrapper.getBoundingClientRect();
+            const oldWidth = current.offsetWidth;
+            const oldX = current.getBoundingClientRect().right - before.right;
+            cancelSlide();
 
-            // 幕布色块
-            const sweep = document.createElement('div');
-            sweep.className = 'curtain-sweep';
-            curtain.appendChild(sweep);
-
-            // 散落小图标（跟着幕布走）
-            for (let i = 0; i < 10; i++) {
-                const icon = document.createElement('img');
-                icon.className = 'curtain-icon';
-                icon.src = CURTAIN_SCATTER_ICONS[i % CURTAIN_SCATTER_ICONS.length];
-                const size = 18 + Math.random() * 20;
-                icon.style.width = size + 'px';
-                icon.style.height = size + 'px';
-                icon.style.top = (5 + Math.random() * 85) + '%';
-                icon.style.left = (5 + Math.random() * 85) + '%';
-                icon.style.animationDelay = (0.15 + i * 0.04) + 's';
-                sweep.appendChild(icon);
-            }
-
-            // 中央大图标 — 根据目标标签页显示不同图标
-            const centerIcon = document.createElement('img');
-            centerIcon.className = 'curtain-center-icon';
-            if (targetTabName === 'steam') {
-                centerIcon.src = '/static/icons/Steam_icon_logo.png';
-                centerIcon.classList.add('is-steam');
-            } else {
-                centerIcon.src = '/static/icons/set_on.png';
-                centerIcon.classList.add('is-settings');
-            }
-            centerIcon.style.animationDelay = '0.18s';
-            curtain.appendChild(centerIcon);
-
-            const curtainHost = fullPanel ? wrapper : rightSection;
-            curtainHost.appendChild(curtain);
-            setTimeout(function () { curtain.remove(); }, 900);
+            const hiding = target === steamContent;
+            const cardBefore = leftSection.getBoundingClientRect();
+            window.NekoUI.smoothSwap(wrapper, switchContent, { content: null });
+            const card = hiding ? cardBefore : leftSection.getBoundingClientRect();
+            const after = rightSection.getBoundingClientRect();
+            const panelAfter = wrapper.getBoundingClientRect();
+            const dx = before.left - panelBefore.left - (after.left - panelAfter.left);
+            const dy = before.top - panelBefore.top - (after.top - panelAfter.top);
+            const direction = getComputedStyle(leftSection).flexDirection;
+            const stacked = direction === 'row';
+            const endX = hiding && !stacked ? -card.width : 0;
+            const endY = hiding && stacked ? -card.height : 0;
+            const style = getComputedStyle(wrapper);
+            const timing = {
+                duration: parseFloat(style.getPropertyValue('--nk-t-base')),
+                easing: style.getPropertyValue('--nk-ease').trim(),
+            };
+            const newWidth = target.offsetWidth;
+            // 两页按右边缘对齐，始终相隔一个发布页的宽度，过渡中不会叠字或露底。
+            const distance = hiding ? newWidth : -oldWidth;
+            const cardSize = { display: 'flex', width: card.width + 'px', height: stacked ? card.height + 'px' : '100%' };
+            const outgoing = { display: 'block', width: oldWidth + 'px' };
+            const incoming = { alignSelf: 'flex-end', width: newWidth + 'px' };
+            const layout = { width: wrapper.clientWidth, maxHeight: style.maxHeight, direction };
+            const animations = [
+                leftSection.animate([
+                    { ...cardSize, translate: `${endX + dx}px ${endY + dy}px` },
+                    { ...cardSize, translate: `${endX}px ${endY}px` },
+                ], timing),
+                rightSection.animate({
+                    marginLeft: [dx + 'px', '0px'],
+                    marginTop: [dy + 'px', '0px'],
+                }, timing),
+                current.animate([
+                    { ...outgoing, translate: oldX + 'px' },
+                    { ...outgoing, translate: -distance + 'px' },
+                ], timing),
+                target.animate([
+                    { ...incoming, translate: (oldX + distance) + 'px' },
+                    { ...incoming, translate: '0px' },
+                ], timing),
+            ];
+            activeSlide = { animations, ...layout };
+            animations[0].onfinish = () => {
+                if (activeSlide?.animations === animations) activeSlide = null;
+            };
         };
 
-        let _tabSwitching = false;
+        let pendingLeave = null;
+        tabsContainer.querySelectorAll('.panel-tab').forEach(tab => {
+            tab.addEventListener('click', async () => {
+                if (tab.classList.contains('active') || overlay.dataset.closing === 'true') return;
+                const publishing = tab.dataset.tab === 'steam';
+                const target = publishing ? steamContent : settingsContent;
+                const current = rightSection.querySelector('.panel-tab-content.active');
 
-        // 初始化指示器位置（等 DOM 渲染后）
-        requestAnimationFrame(updateIndicator);
-
-        headerBar.querySelectorAll('.panel-tab').forEach(tab => {
-            tab.addEventListener('click', function () {
-                if (_tabSwitching) return;
-                const targetTab = this.dataset.tab;
-                const currentActive = rightSection.querySelector('.panel-tab-content.active');
-                const targetClass = 'panel-tab-' + targetTab;
-                const target = rightSection.querySelector('.' + targetClass);
-                if (!target || target === currentActive) return;
-
-                // 计算动画方向：点击位于当前激活 tab 左侧的则反向动画
-                const allTabs = Array.from(headerBar.querySelectorAll('.panel-tab'));
-                const currentActiveTabBtn = headerBar.querySelector('.panel-tab.active');
-                const currentIdx = currentActiveTabBtn ? allTabs.indexOf(currentActiveTabBtn) : -1;
-                const targetIdx = allTabs.indexOf(this);
-                const reverseDirection = (currentIdx >= 0 && targetIdx >= 0 && targetIdx < currentIdx);
-                const needsFullPanelCurtain = wrapper.classList.contains('steam-compact-card-hidden')
-                    || (targetTab === 'steam' && isCatgirlPanelSteamCompactWindow());
-
-                _tabSwitching = true;
-                headerBar.querySelectorAll('.panel-tab').forEach(t => t.classList.remove('active'));
-                this.classList.add('active');
+                tabsContainer.querySelector('.panel-tab.active').classList.remove('active');
+                tab.classList.add('active');
                 updateIndicator();
 
-                // 小窗口 Steam 切换会联动左侧卡面，幕布先覆盖整个面板再更新布局。
-                spawnCurtainTransition(targetTab, reverseDirection, needsFullPanelCurtain);
-                updateCatgirlPanelSteamCardLayout(wrapper);
+                // 淡出时点回原页，取消本次切换，保留表单和滚动位置。
+                if (pendingLeave) {
+                    pendingLeave.cancel();
+                    pendingLeave = null;
+                }
+                if (target === current) return;
+                if (publishing) ensureSteamTabContent();
 
-                // 根据当前激活状态切换设定齿轮图标 on/off
-                if (settingsIcon) {
-                    settingsIcon.src = (targetTab === 'settings')
-                        ? '/static/icons/set_on.png'
-                        : '/static/icons/set_off.png';
+                // 仅卡面需要收放时联动平移。宽窗口保留卡面和顶栏，只淡换正文。
+                const slide = isCatgirlPanelSteamCompactWindow() && window.NekoUI?.smoothSwap
+                    && wrapper.animate && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                if (!slide) cancelSlide();
+                const leave = !slide && window.NekoUI?.beginSwapLeave?.(current);
+                if (leave) {
+                    pendingLeave = leave;
+                    await leave.done;
+                    if (pendingLeave !== leave || !overlay.isConnected || overlay.dataset.closing === 'true') return;
+                    pendingLeave = null;
                 }
 
-                // 退出当前页 — absolute定位防止撑高容器
-                if (currentActive) {
-                    currentActive.classList.remove('active');
-                    currentActive.classList.add('tab-exit');
-                    if (reverseDirection) currentActive.classList.add('tab-reverse');
+                const switchContent = () => {
+                    current.inert = true;
+                    target.inert = false;
+                    current.classList.remove('active');
+                    target.classList.add('active');
+                    updateCatgirlPanelSteamCardLayout(wrapper);
+                    if (!publishing) resizeSettingsTextareas();
+                };
+                if (slide) {
+                    slideCard(current, target, switchContent);
+                } else if (window.NekoUI?.smoothSwap) {
+                    window.NekoUI.smoothSwap(wrapper, switchContent, { content: target });
+                } else {
+                    leave?.cancel();
+                    switchContent();
                 }
-
-                // 幕布扫过中央时切入新页
-                setTimeout(function () {
-                    if (currentActive) {
-                        currentActive.classList.remove('tab-exit');
-                        currentActive.classList.remove('tab-reverse');
-                    }
-                    target.classList.add('active', 'tab-enter');
-                    if (reverseDirection) target.classList.add('tab-reverse');
-
-                    // Steam 标签变为可见后，强制刷新模型预览尺寸并重新计算模型位置
-                    if (targetTab === 'steam') {
-                        requestAnimationFrame(function () {
-                            // Live2D resize + 重新应用模型设置
-                            if (live2dPreviewManager && live2dPreviewManager.pixi_app) {
-                                const l2dContainer = document.getElementById('live2d-preview-content');
-                                if (l2dContainer && l2dContainer.clientWidth > 0 && l2dContainer.clientHeight > 0) {
-                                    live2dPreviewManager.pixi_app.renderer.resize(l2dContainer.clientWidth, l2dContainer.clientHeight);
-                                    // 重新计算模型缩放和位置（修复在隐藏标签中加载导致的0尺寸问题）
-                                    if (live2dPreviewManager.currentModel) {
-                                        live2dPreviewManager.applyModelSettings(live2dPreviewManager.currentModel, {});
-                                        if (live2dPreviewManager.pixi_app && live2dPreviewManager.pixi_app.renderer) {
-                                            live2dPreviewManager.pixi_app.renderer.render(live2dPreviewManager.pixi_app.stage);
-                                        }
-                                    }
-                                }
-                            }
-                            // VRM / MMD resize：同步 renderer、camera 和 OutlineEffect，避免只改 canvas 尺寸导致 3D 预览横向变形。
-                            syncWorkshop3DPreviewSize(workshopVrmManager, 'vrm-preview-canvas');
-                            syncWorkshop3DPreviewSize(workshopMmdManager, 'mmd-preview-canvas');
-                        });
-                    }
-
-                    // 入场动画结束后清理class
-                    setTimeout(function () {
-                        target.classList.remove('tab-enter');
-                        target.classList.remove('tab-reverse');
-                        _tabSwitching = false;
-                    }, 460);
-                }, 320);
+                if (publishing) refreshSteamPreviewAfterPanelLayoutChange(wrapper);
             });
         });
-    } else {
-        // 单标签模式也初始化指示器
-        requestAnimationFrame(updateIndicator);
     }
 
+    requestAnimationFrame(updateIndicator);
     overlay.appendChild(wrapper);
     document.body.appendChild(overlay);
     updateCatgirlPanelSteamCardLayout(wrapper);
+    // 存过东西的卡，列表里的 rawData 不一定是最后存下的那份，换成后端存着的；还有保存没回来就先等它
+    if (_catgirlSaves.has(name)) reloadCatgirlForm(settingsContent.querySelector('form'), name, rawData);
 
     // 动画 Phase 1: 卡面移动到中间
     requestAnimationFrame(() => {
@@ -1085,54 +1245,14 @@ function openCatgirlPanel(card, originEl) {
             wrapper.classList.remove('phase-center');
             wrapper.classList.add('phase-expand');
 
-            // 在展开动画刚开始时立即测量并调整 textarea 高度，
-            // 这样多行内容（>3 行）的输入框在展开过程中就直接呈现出
-            // 「带滚动条+左下圆角」的最终形态，不再出现展开后才变化的延迟感。
-            // 因为 phase-expand 仅做 opacity / translateX 过渡（宽度已是终态），
-            // textarea 的 scrollHeight 已可正确测量。
-            const _resizeAllPanelTextareas = () => {
-                const settingsForm = rightSection.querySelector('form');
-                if (!settingsForm) return;
-                settingsForm.querySelectorAll('textarea').forEach(ta => {
-                    ta.style.height = 'auto';
-                    const cs = getComputedStyle(ta);
-                    const lineHeight = parseFloat(cs.lineHeight) || 20;
-                    const borderY = cs.boxSizing === 'border-box'
-                        ? ((parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0))
-                        : 0;
-                    const maxHeight = lineHeight * 3 + 12 + borderY;
-                    const scrollHeight = ta.scrollHeight + borderY;
-                    ta.style.height = Math.ceil(Math.min(scrollHeight, maxHeight)) + 'px';
-                    const fieldRow = ta.closest('.field-row');
-                    if (fieldRow) {
-                        if (scrollHeight > maxHeight) {
-                            ta.style.overflowY = 'auto';
-                            fieldRow.classList.add('has-scrollbar');
-                        } else {
-                            ta.style.overflowY = 'hidden';
-                            fieldRow.classList.remove('has-scrollbar');
-                        }
-                    }
-                });
-            };
-            // 双 rAF 等一次 layout flush，再做测量
-            requestAnimationFrame(() => requestAnimationFrame(_resizeAllPanelTextareas));
-            // 兜底：动画结束后再测量一次（处理字体延迟加载等情况）
-            setTimeout(_resizeAllPanelTextareas, 500);
+            // 展开时等一次布局完成就测量多行字段，动画结束后再兜底处理字体延迟加载。
+            requestAnimationFrame(() => requestAnimationFrame(resizeSettingsTextareas));
+            setTimeout(resizeSettingsTextareas, 500);
 
             // 延迟初始化 Steam 标签页内容（等待面板展开动画完成后）
             // 用 overlay 持有 timer id，关闭时统一 clearTimeout，避免在 closing 期间重建预览
             if (!isNew) {
-                const steamInitTimer = setTimeout(() => {
-                    overlay._steamTabInitTimer = null;
-                    if (overlay.dataset.closing === 'true' || !overlay.isConnected) return;
-                    const steamContainer = rightSection.querySelector('.panel-tab-steam');
-                    if (steamContainer && !steamContainer.dataset.initialized) {
-                        steamContainer.dataset.initialized = 'true';
-                        buildSteamTabContent(name, rawData, card, steamContainer);
-                    }
-                }, 500);
-                overlay._steamTabInitTimer = steamInitTimer;
+                overlay._steamTabInitTimer = setTimeout(ensureSteamTabContent, 500);
             }
         }, 500);
     });
@@ -1144,7 +1264,18 @@ function openNewCatgirlPanel() {
 }
 window.openNewCatgirlPanel = openNewCatgirlPanel;
 
-function buildCreatedCatgirlPanelActions(name) {
+function bindCatgirlPanelDelete(button, name, rawData) {
+    const selection = { name, expected: catgirlDeleteIdentity(rawData?._reserved) };
+    button._deleteSelection = selection;
+    button.onclick = async function (e) {
+        e.stopPropagation();
+        // 已打开的确认框仍持有点击时的身份对象，保存回执只影响下一次点击。
+        const deleted = await confirmCatgirlDeletion(name, selection.expected);
+        if (deleted && button.isConnected) closeCatgirlPanel();
+    };
+}
+
+function buildCreatedCatgirlPanelActions(name, rawData) {
     const actions = document.createElement('div');
     actions.className = 'card-panel-actions';
 
@@ -1153,8 +1284,9 @@ function buildCreatedCatgirlPanelActions(name) {
     exportBtn.className = 'card-panel-action-btn export-btn nk-btn nk-btn--secondary';
     exportBtn.dataset.i18nTitle = 'character.exportCardOnly';
     exportBtn.title = window.t ? window.t('character.exportCardOnly') : '导出角色卡';
-    exportBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>'
+    exportBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="download" aria-hidden="true"></svg>'
         + '<span data-i18n="character.exportCardOnly">' + (window.t ? window.t('character.exportCardOnly') : '导出角色卡') + '</span>';
+    if (window.NekoIcons) window.NekoIcons.hydrate(exportBtn);
     exportBtn.onclick = function (e) {
         e.stopPropagation();
         exportCharacterCard(name);
@@ -1172,70 +1304,79 @@ function buildCreatedCatgirlPanelActions(name) {
     deleteBtn.title = isCurrentChara
         ? (window.t ? window.t('character.cannotDeleteCurrentCard') : '当前正在使用的角色卡无法删除，请先切换到其他角色卡')
         : (window.t ? window.t('character.deleteCard') : '删除角色卡');
-    deleteBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>'
+    deleteBtn.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="trash" aria-hidden="true"></svg>'
         + '<span data-i18n="character.deleteCard">' + (window.t ? window.t('character.deleteCard') : '删除') + '</span>';
-    deleteBtn.onclick = async function (e) {
-        e.stopPropagation();
-        const deleted = await workshopDeleteCatgirl(name);
-        if (deleted) {
-            closeCatgirlPanel();
-        }
-    };
+    if (window.NekoIcons) window.NekoIcons.hydrate(deleteBtn);
+    bindCatgirlPanelDelete(deleteBtn, name, rawData);
     actions.appendChild(deleteBtn);
 
     return actions;
 }
 
-async function rollbackAutoCreatedCatgirl(form, targetName = '') {
-    if (!form) return;
-    const tempNames = Array.from(new Set(
-        (targetName
-            ? [targetName]
-            : [form._autoCreatedName, form._autoCreatedDetachedName]
-        ).filter(Boolean)
-    ));
-    if (!tempNames.length) return;
-    const deletedNames = [];
-    try {
-        for (const tempName of tempNames) {
-            const resp = await fetch('/api/characters/catgirl/' + encodeURIComponent(tempName), {
-                method: 'DELETE'
-            });
-            if (!resp.ok) {
-                const errData = await resp.json().catch(() => ({}));
-                console.warn('[角色面板] 回滚临时角色失败:', tempName, errData.error || resp.statusText);
+function isTemporaryCatgirlTargetUnavailable(status, result) {
+    // 404 can mean the checked route is missing. Never fall back to a
+    // name-only mutation. A temporary conflict such as VISIT_DATA_BUSY can retry.
+    return status === 404 || (status === 409 && result?.error_code === 'character_delete_target_changed');
+}
+
+async function rollbackAutoCreatedCatgirl(form, { only, except } = {}) {
+    const pending = form?._temporaryCatgirls;
+    if (!pending?.size) return;
+    let changed = false;
+    // 每一笔创建都有自己的 UID 和模型窗口。改名只会切断当前绑定，不丢弃旧回执。
+    for (const receipt of [...pending].reverse()) {
+        if (receipt === except || (only && receipt !== only) || receipt.deleting
+                || receipt.saveUnconfirmed || receipt.targetUnavailable) continue;
+        if (receipt.popup) observeTemporaryModelManager(form, receipt, receipt.popup);
+        if (!pending.has(receipt)) continue;
+        if (receipt.popup) {
+            receipt.rollbackWhenClosed = true;
+            continue;
+        }
+        const expected = catgirlDeleteIdentity({ character_uid: receipt.uid });
+        if (!expected) continue;
+        const { name } = receipt;
+        receipt.deleting = true;
+        try {
+            const resp = await requestCatgirlDeletion(name, expected, 'rollback');
+            const result = await resp.json().catch(() => null);
+            if (isTemporaryCatgirlTargetUnavailable(resp.status, result)) receipt.targetUnavailable = true;
+            if (!resp.ok || result?.success !== true) {
+                console.warn('[角色面板] 回滚临时角色失败:', name, result?.error || resp.statusText);
                 continue;
             }
-            deletedNames.push(tempName);
+            pending.delete(receipt);
+            if (form._autoCreated === receipt) form._autoCreated = null;
+            changed = true;
             if (typeof window.clearConversationLanguagePreference === 'function') {
-                window.clearConversationLanguagePreference(tempName);
+                window.clearConversationLanguagePreference(name);
             }
-            if (window._cardFaceNames) window._cardFaceNames.delete(tempName);
-            if (window._cardMetas) delete window._cardMetas[tempName];
+            if (window._cardFaceNames) window._cardFaceNames.delete(name);
+            if (window._cardMetas) delete window._cardMetas[name];
+        } catch (e) {
+            console.warn('[角色面板] 回滚临时角色请求失败:', name, e);
+        } finally {
+            receipt.deleting = false;
         }
-        if (!deletedNames.length) return;
-        if (deletedNames.includes(form._autoCreatedName)) {
-            form._autoCreated = false;
-            form._autoCreatedName = '';
-        }
-        if (deletedNames.includes(form._autoCreatedDetachedName)) {
-            form._autoCreatedDetachedName = '';
-        }
-        if (!form._autoCreatedName && !form._autoCreatedDetachedName) {
-            form._autoCreatedRollbackWhenDependentCloses = false;
-            form._autoCreatedDependentPopupSaved = false;
-        }
-        if (typeof loadCharacterCards === 'function') {
-            loadCharacterCards().catch(e => console.warn('刷新角色列表失败:', e));
-        }
-    } catch (e) {
-        console.warn('[角色面板] 回滚临时角色请求失败:', tempNames.join(', '), e);
+    }
+    if (changed && typeof loadCharacterCards === 'function') {
+        loadCharacterCards().catch(e => console.warn('刷新角色列表失败:', e));
     }
 }
 
-function hasOpenAutoCreatedDependentPopup(form) {
-    const popup = form && form._autoCreatedDependentPopup;
-    return !!(popup && !popup.closed);
+function observeTemporaryModelManager(form, receipt, popup) {
+    if (!receipt || receipt.popup !== popup) return;
+    try {
+        // 关闭可能早于下一次轮询。只查这一笔创建时打开的窗口，保存或归属不明都保留。
+        const owner = popup._modelManagerCharacterName;
+        if (popup._modelManagerHasSaved || (owner && owner !== receipt.name)) {
+            form._temporaryCatgirls.delete(receipt);
+        }
+        if (popup.closed) receipt.popup = null;
+    } catch (_) {
+        form._temporaryCatgirls.delete(receipt);
+        receipt.popup = null;
+    }
 }
 
 async function closeCatgirlPanel() {
@@ -1284,17 +1425,10 @@ async function closeCatgirlPanel() {
         window.removeEventListener('neko:character-personality-updated', currentForm._characterPersonalityUpdateHandler);
         delete currentForm._characterPersonalityUpdateHandler;
     }
-    // _autoCreatedDependentPopupSaved 由 500ms 轮询置位，存在 popup 已关到 timer 下次触发之间的窗口；
-    // 同时直接读 popup._modelManagerHasSaved 兜底，避免误把刚保存好的临时角色回滚掉
-    const dependentPopupForCheck = currentForm && currentForm._autoCreatedDependentPopup;
-    const dependentSaved = !!(currentForm && (
-        currentForm._autoCreatedDependentPopupSaved
-        || (dependentPopupForCheck && dependentPopupForCheck._modelManagerHasSaved)
-    ));
-    if (!dependentSaved && hasOpenAutoCreatedDependentPopup(currentForm)) {
-        currentForm._autoCreatedRollbackWhenDependentCloses = true;
-    } else if (!dependentSaved) {
-        await rollbackAutoCreatedCatgirl(currentForm);
+    if (currentForm) {
+        currentForm._cardPanelClosed = true;
+        // 正在显式保存的表单由提交方在结束时收尾，避免提前删掉正在写入的角色。
+        if (currentForm.dataset?.submitting !== 'true') await rollbackAutoCreatedCatgirl(currentForm);
     }
 
     // 取消所有预览加载：包括尚未完成的 Live2D/VRM/MMD 异步加载，避免清理后又把预览建回来

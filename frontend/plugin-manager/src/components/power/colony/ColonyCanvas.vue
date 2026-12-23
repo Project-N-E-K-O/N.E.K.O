@@ -39,6 +39,8 @@
               :dragging="heldId === cat.id" :lean="heldId === cat.id ? lean : 0" :success-cue="cat.successCue" :success-enabled="successEnabled"
             />
           </span>
+          <!-- What whoever shows the colony hangs on a familiar (the agency: the tag of its kind). It goes along, and is not turned with the face. -->
+          <slot name="cat" :id="cat.id" />
         </span>
       </div>
     </div>
@@ -94,7 +96,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowReactive, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, watch } from 'vue'
 import type { ComponentPublicInstance } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { GivenAnswer } from '../ask'
@@ -130,6 +132,8 @@ const props = defineProps<{
   links?: Record<string, string[]>
   openedTeam?: string | null
   successEnabled?: boolean
+  /** How a group stands, in the words of whoever shows it; the canvas's own where it has none. */
+  noteFor?: (land: string) => string
 }>()
 const emit = defineEmits<{
   /** A familiar was pressed (not dragged). */
@@ -176,7 +180,8 @@ function noteOf(land: Territory) {
   return { kind: 'rest', note: t('power.colony.tags.rest') }
 }
 const groupsNow = computed(() => props.lands.filter(land => counted(land).length).map(land => {
-  const { kind, note } = noteOf(land)
+  const { kind, note: usual } = noteOf(land)
+  const note = props.noteFor?.(land.key) || usual
   // A team of two or more with its leader there: its list is opened from beside the name.
   const teams = new Map<string, { id: string; leader: string | null; size: number }>()
   for (const m of counted(land)) {
@@ -339,7 +344,7 @@ function adoptPlaces(groups: Group[], W: number, ask: ArrangeInput['ask']): Arra
   }
   const saved = groups.map(g => [g, places.value[placeKey(g.key)]] as const).filter(([, at]) => !!at)
   if (!saved.length) return late
-  const L0 = workOut({ groups, W, room: roomHeight, ask }, memory)
+  const L0 = workOut({ groups, W, room: roomHeight, ask, pinned: inHand }, memory)
   memory.manual = { s: L0.s, mx: L0.mx, my: L0.my, h: L0.H }
   for (const [group, at] of saved) {
     if (inHand.has(group.key)) { adoptLater.add(group.key); continue }
@@ -371,7 +376,7 @@ function relayout() {
   const manualH = () => Math.max(roomHeight, memory.manual?.h ?? roomHeight)
   // Groups in the user's hand stay where they are while the others make room (a drag adds to where it began).
   const pinned = engine?.inHand()
-  let L = memory.manual ? arrange({ groups, W, H: manualH(), ask, pinned }, memory) : workOut({ groups, W, room: roomHeight, ask }, memory)
+  let L = memory.manual ? arrange({ groups, W, H: manualH(), ask, pinned }, memory) : workOut({ groups, W, room: roomHeight, ask, pinned }, memory)
   // Places read late: where the host keeps them on the canvas as it is drawn now (its scale and height), laid out
   // again (twice, as giving way may move them). The scale stays: worked out anew, it would move the groups the user
   // put somewhere on the canvas (and have them sent again); one that does not fit at it is kept inside by the edges.
@@ -489,8 +494,12 @@ const host: EngineHost = {
     if (land && !land.loose) emit('part', land.name)
   },
   moved: key => keepPlaces(key),
-  // A drag ended: a group held back while in hand takes the host's place now, unless it was moved.
-  released: () => { if (adoptLater.size) relayout() },
+  // A drag ended: a group held back while in hand takes the host's place now, unless it was moved. And what waited for
+  // the one in hand: all laid out anew, or parted from another in hand (a moment later: a drag may end amid a new layout).
+  released: () => {
+    if (adoptLater.size) relayout()
+    else void nextTick(() => { if (!unmounted) relayout() })
+  },
   gone(id) { leavingCats.delete(id) },
 }
 

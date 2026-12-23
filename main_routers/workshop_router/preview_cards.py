@@ -520,14 +520,8 @@ def _is_matching_workshop_character(catgirl_data: dict, item_id) -> bool:
         if not current_item_id:
             return False
 
-        # Ownership checks must match the unsubscribe-confirmation path (_is_confirmed_workshop_character):
-        #   - character_origin.source_id identifies the character's original Workshop item
-        #   - avatar.asset_source_id identifies the currently bound model's source
-        # Old/partially migrated data may have only an avatar binding (for example, live2d_item_id migration writes only
-        # avatar.asset_source_id, or manually binding a Workshop model in model settings writes only
-        # avatar.*). Checking only character_origin here would let unsubscribe match these characters by avatar,
-        # delete them, and set tombstones, while restoration cannot recognize them, leaving tombstones uncleared forever
-        # and /sync-character/{item_id} permanently returning 409. Both checks must remain symmetric.
+        # Restoration recognizes legacy avatar-only bindings as well as character provenance.
+        # Unsubscribe requires provenance for deletion, since a local role can wear the same avatar.
         origin_source = str(
             get_reserved(catgirl_data, 'character_origin', 'source', default='') or ''
         ).strip()

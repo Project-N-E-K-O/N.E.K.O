@@ -206,6 +206,9 @@ class WarmupConfig:
         (``_apply_voice_id_for_route``); when that leaves none, the custom-API
         voice ``TTS_VOICE_ID`` under the same conditions as start_session. Reads
         characters.json, core_config and (for the core api type) the realtime slot.
+        One step is left out: a default free voice may give way to the settings voice
+        (``settings_voice_over_default``). Neither voice is spoken by CosyVoice, the only
+        thing asked of this value.
         """
         from utils.config_manager.reserved_schema import get_reserved
         from utils.tts.native_voice_registry import is_free_preset_voice_id

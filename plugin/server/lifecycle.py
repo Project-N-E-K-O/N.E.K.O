@@ -193,55 +193,47 @@ class ServerLifecycleService:
 
     @staticmethod
     def _clear_runtime_state() -> None:
-        with state.acquire_plugin_hosts_write_lock():
-            stale_hosts = list(state.plugin_hosts.items())
-            for plugin_id, host in stale_hosts:
-                process_obj = getattr(host, "process", None)
-                if process_obj is None:
-                    continue
+        stale_hosts = state.runtime_registry.clear_all(clear_lazy_state=False)
+        for plugin_id, host in stale_hosts:
+            process_obj = getattr(host, "process", None)
+            if process_obj is None:
+                continue
+            try:
+                is_alive = bool(process_obj.is_alive())
+            except (AttributeError, RuntimeError, OSError, TypeError, ValueError):
+                is_alive = False
+            if not is_alive:
+                continue
+            try:
+                process_obj.terminate()
+                process_obj.join(timeout=1.0)
+            except (AttributeError, RuntimeError, OSError, TypeError, ValueError) as exc:
+                logger.warning(
+                    "failed to terminate stale plugin process: plugin_id={}, err_type={}, err={}",
+                    plugin_id,
+                    type(exc).__name__,
+                    str(exc),
+                )
+                continue
+            try:
+                still_alive = bool(process_obj.is_alive())
+            except (AttributeError, RuntimeError, OSError, TypeError, ValueError):
+                still_alive = False
+            if still_alive:
                 try:
-                    is_alive = bool(process_obj.is_alive())
-                except (AttributeError, RuntimeError, OSError, TypeError, ValueError):
-                    is_alive = False
-                if not is_alive:
-                    continue
-                try:
-                    process_obj.terminate()
-                    process_obj.join(timeout=1.0)
+                    process_obj.kill()
+                    process_obj.join(timeout=0.5)
                 except (AttributeError, RuntimeError, OSError, TypeError, ValueError) as exc:
                     logger.warning(
-                        "failed to terminate stale plugin process: plugin_id={}, err_type={}, err={}",
+                        "failed to kill stale plugin process: plugin_id={}, err_type={}, err={}",
                         plugin_id,
                         type(exc).__name__,
                         str(exc),
                     )
-                    continue
-                try:
-                    still_alive = bool(process_obj.is_alive())
-                except (AttributeError, RuntimeError, OSError, TypeError, ValueError):
-                    still_alive = False
-                if still_alive:
-                    try:
-                        process_obj.kill()
-                        process_obj.join(timeout=0.5)
-                    except (AttributeError, RuntimeError, OSError, TypeError, ValueError) as exc:
-                        logger.warning(
-                            "failed to kill stale plugin process: plugin_id={}, err_type={}, err={}",
-                            plugin_id,
-                            type(exc).__name__,
-                            str(exc),
-                        )
-                    else:
-                        logger.debug("killed stale plugin process after terminate timeout: plugin_id={}", plugin_id)
                 else:
-                    logger.debug("cleaned stale plugin process: plugin_id={}", plugin_id)
-            state.plugin_hosts.clear()
-
-        with state.acquire_plugins_write_lock():
-            state.plugins.clear()
-
-        with state.acquire_event_handlers_write_lock():
-            state.event_handlers.clear()
+                    logger.debug("killed stale plugin process after terminate timeout: plugin_id={}", plugin_id)
+            else:
+                logger.debug("cleaned stale plugin process: plugin_id={}", plugin_id)
 
     def _delivery_path_threads_alive(self) -> bool:
         """Whether the components a latched path promises are still running.
@@ -644,14 +636,10 @@ class ServerLifecycleService:
             self._delivery_path_shutting_down = False
         from plugin.core.shared_host import get_shared_host_manager
 
-        # Evict any already-drained retiring pools without blocking startup on stubborn
-        # workers, schedule tracked background retries for exited pools whose control
-        # transport has not closed yet, and reopen the shared host manager BEFORE
-        # lifting the plugin-operation gate (with no intervening await) so manual
-        # starts during restart keep returning retryable 409 instead of 500.
-        shared_mgr = get_shared_host_manager()
-        shared_mgr.settle_retiring_pools(schedule_retry=True)
-        shared_mgr.reopen()
+        # Reopen the shared host manager BEFORE lifting the plugin-operation gate
+        # (with no intervening await) so manual starts during restart keep
+        # returning retryable 409 instead of 500.
+        get_shared_host_manager().reopen()
         # Reset the plugin-operation gate too: the gate set during shutdown makes start_plugin reject launches,
         # so it must be released after restart or every plugin startup returns 409.
         from plugin.server.application.plugins import lifecycle_service as _lifecycle_module
@@ -732,6 +720,14 @@ class ServerLifecycleService:
 
         self._install_shared_host_migration_handler()
 
+        from plugin.core.standby_pool import get_standby_shell_pool
+        from plugin.server.application.runtime.lazy_activation_service import (
+            get_lazy_activation_service,
+        )
+
+        get_standby_shell_pool().reopen()
+        get_lazy_activation_service().reset_session_state()
+
         await self._refresh_registry_and_start_autostart_plugins()
         logger.debug("bus subscription manager started")
 
@@ -743,6 +739,13 @@ class ServerLifecycleService:
 
         await metrics_collector.start(plugin_hosts_getter=_get_hosts)
         logger.debug("metrics collector started")
+
+        from plugin.server.application.runtime.lazy_activation_service import (
+            get_lazy_activation_service,
+        )
+
+        await get_lazy_activation_service().start()
+        logger.debug("lazy activation service started")
 
         # No-op on shutdown: PLUGIN_HOT_RELOAD defaults to false and must be explicitly enabled.
         self._hot_reload_started = self._hot_reload_service.start()
@@ -1104,6 +1107,18 @@ class ServerLifecycleService:
 
         had_errors = False
 
+        # Stop the lazy-activation sweep before touching plugin hosts so an
+        # idle-freeze or wake_at trigger cannot race with server teardown.
+        try:
+            from plugin.server.application.runtime.lazy_activation_service import (
+                get_lazy_activation_service,
+            )
+
+            await get_lazy_activation_service().stop()
+        except Exception as exc:
+            had_errors = True
+            logger.warning("failed to stop lazy activation service: {}", exc)
+
         # Stop the hot-reload watcher before touching plugin hosts: its reload is a full
         # stop+start transaction, and concurrent shutdown could leave a plugin half-started. An in-flight
         # reload shielded from cancellation by the operation lock will finish its current step and exit.
@@ -1173,6 +1188,13 @@ class ServerLifecycleService:
                 except Exception as exc:
                     had_host_errors = True
                     logger.warning("failed to stop shared worker pools: {}", exc)
+                try:
+                    from plugin.core.standby_pool import get_standby_shell_pool
+
+                    await get_standby_shell_pool().shutdown(timeout=PLUGIN_SHUTDOWN_TIMEOUT)
+                except Exception as exc:
+                    had_host_errors = True
+                    logger.warning("failed to stop standby shell pool: {}", exc)
                 hosts_stopped.set()
             return had_host_errors
 
@@ -1226,12 +1248,7 @@ class ServerLifecycleService:
         # Keep the shutdown latch closed until then: an old reload may still finish.
         _lifecycle_module._hot_reload_failed.clear()
         try:
-            with state.acquire_plugin_hosts_write_lock():
-                state.plugin_hosts.clear()
-            with state.acquire_plugins_write_lock():
-                state.plugins.clear()
-            with state.acquire_event_handlers_write_lock():
-                state.event_handlers.clear()
+            state.runtime_registry.clear_all(clear_lazy_state=True)
         except Exception as exc:
             had_errors = True
             logger.warning("failed to clear plugin registry during shutdown: {}", exc)

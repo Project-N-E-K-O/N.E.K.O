@@ -13,7 +13,7 @@
 # limitations under the License.
 
 """
-This module forwards lanlan's messages to all related servers, including:
+This module forwards the character's messages to all related servers, including:
 1. Bullet Server: listens to real-time content and interacts with live-stream chat (danmaku).
 2. Memory Server: summarizes and analyzes conversation history and converts it into persistent memory.
 Note that the cross server is a one-way forwarder and never sends anything back to the main process. If a backchannel is needed, a dedicated bidirectional connection still has to be established.
@@ -23,9 +23,12 @@ import ssl
 import uuid
 import inspect
 import functools
+from collections import deque
+from typing import Any, Callable, NamedTuple
 from urllib.parse import quote
 
 import asyncio
+import threading
 import time
 import pickle
 import aiohttp
@@ -38,20 +41,105 @@ from config import (
 from datetime import datetime
 import json
 import re
-import httpx
+import httpx2 as httpx
+from config.prompts._gender import prompt_character
+from config.ws_events import WsEventType
 from utils.frontend_utils import replace_blank, is_only_punctuation
 from utils.internal_http_client import get_internal_http_client
 from utils.language_utils import is_supported_language_code
 from utils.llm_tool_leak_filter import strip_tool_call_leaks
 from utils.logger_config import get_module_logger
+from utils.recent_file import next_recent_context, queue_recent_context
 from main_logic.agent_event_bus import publish_turn_check_reliably
+from main_logic.memory_transport import memory_history_transport
 from services.chat_sync.source import LATE_TEXT_GRACE_SECONDS, AssistantOriginalBuffer
 
 # Setup logger for this module
 logger = get_module_logger(__name__, "Main")
+_session_close_tasks: set[asyncio.Task[Any]] = set()
+_SUMMARY_ALERT_SEND_TIMEOUT_S = 2.0
+_summary_alert_send_tasks: set[asyncio.Task[Any]] = set()
+_split_process_alert_state_lock = threading.Lock()
+_split_process_alert_seq_by_instance: dict[str, int] = {}
+_split_process_enqueued_recoverable_epoch: dict[str, int] = {}
+_split_process_max_clear_epoch_by_instance: dict[str, int] = {}
+
+
+def reset_split_process_summary_alert_state() -> None:
+    """Reset shared split-process summary alert watermarks and clear-epoch state (for tests)."""
+    with _split_process_alert_state_lock:
+        _split_process_alert_seq_by_instance.clear()
+        _split_process_enqueued_recoverable_epoch.clear()
+        _split_process_max_clear_epoch_by_instance.clear()
+
+
+def _record_split_process_clear_epoch_locked(inst: str, epoch: int) -> None:
+    prev_max = _split_process_max_clear_epoch_by_instance.get(inst)
+    if prev_max is None or epoch > prev_max:
+        _split_process_max_clear_epoch_by_instance[inst] = epoch
+        while len(_split_process_max_clear_epoch_by_instance) > 16:
+            oldest_key = next(iter(_split_process_max_clear_epoch_by_instance))
+            del _split_process_max_clear_epoch_by_instance[oldest_key]
+
+
+def reconcile_split_process_recoverable_notices(
+    resp_inst: str,
+    resp_epoch: int | None,
+    *,
+    force_if_untracked: bool = False,
+) -> bool:
+    """Withdraw stale split-process recoverable prominent notices using monotonic clear_epoch."""
+    from main_logic.core.notices import remove_prominent_notices_by_codes
+    from utils.memory_summary_alerts import RECOVERABLE_PROMINENT_NOTICE_CODES
+
+    inst = str(resp_inst or "").strip()
+    epoch = resp_epoch if (isinstance(resp_epoch, int) and not isinstance(resp_epoch, bool) and resp_epoch >= 0) else None
+    should_clear = False
+    with _split_process_alert_state_lock:
+        if epoch is not None:
+            _record_split_process_clear_epoch_locked(inst, epoch)
+        if _split_process_enqueued_recoverable_epoch:
+            expired_keys: list[str] = []
+            for tracked_inst, tracked_epoch in _split_process_enqueued_recoverable_epoch.items():
+                if epoch is not None:
+                    if inst and tracked_inst and inst != tracked_inst:
+                        expired_keys.append(tracked_inst)
+                    elif epoch > tracked_epoch:
+                        expired_keys.append(tracked_inst)
+                elif tracked_epoch < 0:
+                    expired_keys.append(tracked_inst)
+            for key in expired_keys:
+                _split_process_enqueued_recoverable_epoch.pop(key, None)
+            if expired_keys and not _split_process_enqueued_recoverable_epoch:
+                should_clear = True
+        elif force_if_untracked:
+            should_clear = True
+        if should_clear:
+            # Perform removal while holding _split_process_alert_state_lock (notices lock
+            # is a pure leaf lock) so concurrent fallback enqueues cannot interleave.
+            remove_prominent_notices_by_codes(RECOVERABLE_PROMINENT_NOTICE_CODES)
+    return should_clear
+
+
+def _on_summary_alert_send_done(task: asyncio.Task[Any]) -> None:
+    _summary_alert_send_tasks.discard(task)
+    if task.cancelled():
+        return
+    try:
+        exc = task.exception()
+    except Exception:
+        return
+    if exc is not None:
+        logger.debug("summary alert status_callback failed: %s", exc)
 AVATAR_INTERACTION_MEMORY_DEDUPE_WINDOW_MS = AVATAR_INTERACTION_DEDUPE_WINDOW_MS
 MEMORY_CACHE_SCOPE_AVATAR = "avatar interaction cache"
 MEMORY_CACHE_SCOPE_TURN_END = "turn end cache"
+_MEMORY_PRE_SEND_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, ConnectionRefusedError)
+_MEMORY_GUARD_CODES = ("character_publication_fenced", "storage_startup_blocked")
+_MEMORY_PRE_ADMISSION_CODES = (
+    "recent_pending_full", "recent_write_fenced", "recent_lock_unavailable", "recent_context_unavailable",
+    *_MEMORY_GUARD_CODES,
+)
 emoji_pattern = re.compile(r'[^\w\u4e00-\u9fff\s>][^\w\u4e00-\u9fff\s]{2,}[^\w\u4e00-\u9fff\s<]', flags=re.UNICODE)
 emoji_pattern2 = re.compile("["
         u"\U0001F600-\U0001F64F"  # emoticons
@@ -98,17 +186,29 @@ def _turn_to_check(messages: list[dict]) -> tuple[str, str, bool, str | None] | 
     return user_text, reply_text, bool(user_message.get("attachments")), source_ref
 
 
-def _snapshot_settings_write_generation(lanlan_name: str | None = None) -> int | None:
+def _line_before_turn(messages: list[dict]) -> str:
+    """What she said last before the latest user message; "" when the user spoke before that too."""
+    last_user = max(
+        (index for index, item in enumerate(messages) if isinstance(item, dict) and item.get("role") == "user"),
+        default=0,
+    )
+    before = messages[last_user - 1] if last_user else None
+    if not isinstance(before, dict) or before.get("role") != "assistant":
+        return ""
+    return str(before.get("content") or "").strip()
+
+
+def _snapshot_settings_write_generation(character_name: str | None = None) -> int | None:
     """Snapshot the monotonic self-settings write generation for staleness fencing."""
     try:
         from main_logic.self_settings.service import get_settings_write_generation
 
-        return int(get_settings_write_generation(lanlan_name))
+        return int(get_settings_write_generation(character_name))
     except Exception:
         return None
 
 
-def _builtin_toolkit_available(lanlan_name: str) -> bool:
+def _builtin_toolkit_available(character_name: str) -> bool:
     """Whether her toolkit is the built-in one (not disabled, no plugin holding the name).
 
     Unknown (no live session manager, or a lookup failure) counts as available.
@@ -117,7 +217,7 @@ def _builtin_toolkit_available(lanlan_name: str) -> bool:
         from main_logic.self_settings.service import resolve_session_manager
 
         mapping = resolve_session_manager(None)
-        mgr = mapping.get(lanlan_name) if mapping is not None else None
+        mgr = mapping.get(character_name) if mapping is not None else None
         is_builtin = getattr(mgr, "_toolkit_is_builtin", None) if mgr is not None else None
         return bool(is_builtin()) if callable(is_builtin) else True
     except Exception:
@@ -125,7 +225,7 @@ def _builtin_toolkit_available(lanlan_name: str) -> bool:
 
 
 async def _publish_turn_check_with_fallback(
-    lanlan_name: str,
+    character_name: str,
     trigger: str,
     messages: list[dict],
     *,
@@ -170,17 +270,17 @@ async def _publish_turn_check_with_fallback(
         if not has_attachments:
             try:
                 from main_logic.activity.master_emotion import gate_signal_for
-                external_intent = gate_signal_for(lanlan_name, user_text)
+                external_intent = gate_signal_for(character_name, user_text)
             except Exception:
                 external_intent = None
-        builtin_toolkit = _builtin_toolkit_available(lanlan_name)
+        builtin_toolkit = _builtin_toolkit_available(character_name)
         resolved_write_gen = (
             settings_write_generation
             if isinstance(settings_write_generation, int) and not isinstance(settings_write_generation, bool)
-            else _snapshot_settings_write_generation(lanlan_name)
+            else _snapshot_settings_write_generation(character_name)
         )
         sent = await publish_turn_check_reliably(
-            lanlan_name=lanlan_name,
+            character_name=character_name,
             user_text=user_text,
             reply_text=reply_text,
             ack_timeout_s=0.8,
@@ -189,17 +289,18 @@ async def _publish_turn_check_with_fallback(
             external_intent=external_intent,
             language=language,
             **({} if builtin_toolkit else {"builtin_toolkit": False}),
+            **({"before_text": before_text} if (before_text := _line_before_turn(messages)) else {}),
             **({"source_message_ref": source_ref} if source_ref else {}),
             **({"settings_write_generation": resolved_write_gen} if resolved_write_gen is not None else {}),
             **({"user_turn_serial": user_turn_serial} if _is_plain_int(user_turn_serial) else {}),
         )
         if sent:
-            logger.debug("[%s] turn check forwarded with ack: trigger=%s", lanlan_name, trigger)
+            logger.debug("[%s] turn check forwarded with ack: trigger=%s", character_name, trigger)
             return True
     except Exception as e:
         logger.info(
             "[%s] turn check forwarding exception: trigger=%s error=%s",
-            lanlan_name,
+            character_name,
             trigger,
             e,
         )
@@ -212,7 +313,7 @@ def _is_plain_int(value) -> bool:
 
 
 async def _run_local_self_settings_turn_check(
-    lanlan_name: str,
+    character_name: str,
     *,
     user_text: str,
     reply_text: str,
@@ -227,7 +328,7 @@ async def _run_local_self_settings_turn_check(
     from main_logic.self_settings.turn_check import run_local_self_settings_turn_check
 
     return await run_local_self_settings_turn_check(
-        lanlan_name=lanlan_name,
+        character_name=character_name,
         user_text=user_text,
         reply_text=reply_text,
         lang=language or "en",
@@ -797,6 +898,24 @@ def _build_recent_analyze_messages(
     return [msg for msg in recent if msg.get('content') or msg.get('attachments')]
 
 
+def _continue_held_turn(held: list[dict], recent: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Add what she went on to say to a turn whose check is held back.
+
+    Returns the exchange to hold from now on and the messages to check. Images
+    only come with the first part, so its user message stays. A session
+    renewal clears the history: her words since then follow the held exchange,
+    which itself stays as it was, since later parts repeat them.
+    """
+    def after_user(messages):
+        return next((i for i in range(len(messages), 0, -1) if messages[i - 1].get("role") == "user"), 0)
+
+    said_from = after_user(recent)
+    if not said_from:
+        return held, held + recent
+    held = held[:after_user(held)] + recent[said_from:]
+    return held, held
+
+
 async def _safe_close(target) -> None:
     """Unified fallback for closing ws / session. We are already in the cleanup phase, so a failed close must not affect the rest of the flow."""
     if target is None:
@@ -817,10 +936,10 @@ class _WSSlot:
     __slots__ = ("name", "url", "lanlan_name", "ws_kwargs",
                  "ws", "session", "reader", "maintainer", "dead_event")
 
-    def __init__(self, name: str, url: str, lanlan_name: str, *, ws_kwargs=None):
+    def __init__(self, name: str, url: str, character_name: str, *, ws_kwargs=None):
         self.name = name
         self.url = url
-        self.lanlan_name = lanlan_name
+        self.lanlan_name = character_name
         self.ws_kwargs = ws_kwargs or {}
         self.ws: aiohttp.ClientWebSocketResponse | None = None
         self.session: aiohttp.ClientSession | None = None
@@ -891,7 +1010,9 @@ async def _slot_maintainer(
         if old_reader is not None:
             old_reader.cancel()
         if old_session is not None:
-            asyncio.create_task(_safe_close(old_session))
+            close_task = asyncio.create_task(_safe_close(old_session))
+            _session_close_tasks.add(close_task)
+            close_task.add_done_callback(_session_close_tasks.discard)
 
         new_session = aiohttp.ClientSession()
         slot.session = new_session
@@ -905,7 +1026,9 @@ async def _slot_maintainer(
             raise
         except Exception as e:
             # Reap failed sessions in the background immediately to prevent lingering.
-            asyncio.create_task(_safe_close(new_session))
+            close_task = asyncio.create_task(_safe_close(new_session))
+            _session_close_tasks.add(close_task)
+            close_task.add_done_callback(_session_close_tasks.discard)
             slot.session = None
             logger.debug(
                 f"[{slot.lanlan_name}] {slot.name} ws_connect 失败: "
@@ -946,18 +1069,22 @@ async def _try_send_bytes(slot: _WSSlot | None, payload: bytes) -> bool:
 
 async def _post_memory_server(
     endpoint: str,
-    lanlan_name: str,
+    character_name: str,
     payload: list[dict],
     *,
     timeout_s: float,
     language: str | None = None,
     render_language: str | None = None,
+    detailed: bool | None = None,
+    summary_in_background: bool = False,
+    boundary_id: str | None = None,
+    recent_context: str | None = None,
 ) -> tuple[bool, str, dict]:
     """Post history payload to memory_server and treat only 2xx+valid JSON as success."""
-    encoded_name = quote(lanlan_name, safe="")
+    encoded_name = quote(character_name, safe="")
     url = f"http://127.0.0.1:{MEMORY_SERVER_PORT}/{endpoint}/{encoded_name}"
 
-    client = get_internal_http_client()
+    client = memory_history_transport(endpoint, MEMORY_SERVER_PORT, get_internal_http_client)
     history = []
     for message in payload:
         if _PROACTIVE_HISTORY_PARTS in message:
@@ -968,6 +1095,14 @@ async def _post_memory_server(
     request_payload = {
         "input_history": json.dumps(history, indent=2, ensure_ascii=False),
     }
+    if detailed is not None:
+        request_payload["detailed"] = detailed
+    if summary_in_background:
+        request_payload["summary_in_background"] = True
+    if boundary_id:
+        request_payload["boundary_id"] = boundary_id
+    if recent_context:
+        request_payload["recent_context"] = recent_context
     # Only a live explicit frontend/session locale is durable provenance.
     # A renderer locale is a request-local fallback, never a substitute for the
     # durable ``language`` field.  Keep the two wire fields mutually exclusive
@@ -985,7 +1120,17 @@ async def _post_memory_server(
     status_code = response.status_code
 
     if status_code < 200 or status_code >= 300:
-        return False, f"HTTP {status_code} (body_len={len(raw_body)})", {}
+        failure: dict = {"http_status": status_code}
+        if status_code == 409:
+            # Storage and publication guards run before the endpoint. Other conflicts
+            # may follow an append, so never forward arbitrary rejection codes.
+            try:
+                refusal = json.loads(raw_body)
+            except json.JSONDecodeError:
+                refusal = None
+            if isinstance(refusal, dict) and refusal.get("error_code") in _MEMORY_GUARD_CODES:
+                failure["error_code"] = refusal["error_code"]
+        return False, f"HTTP {status_code} (body_len={len(raw_body)})", failure
 
     try:
         result = json.loads(raw_body) if raw_body else {}
@@ -1005,14 +1150,43 @@ def _is_expected_memory_write_exception(exc: Exception) -> bool:
     return isinstance(exc, (asyncio.TimeoutError, aiohttp.ClientError, httpx.HTTPError, ConnectionError, OSError))
 
 
-def _mark_memory_cache_success(lanlan_name: str, scope: str, health_state: dict[str, bool]) -> None:
+class _DeferredMemoryWrite(NamedTuple):
+    endpoint: str
+    payload: list
+    options: dict
+    on_failure: Callable[[str], None] | None = None
+
+
+class _DeferredAvatarCache(NamedTuple):
+    messages: list
+    language: str | None
+    render_language: str | None
+    dedupe_key: str
+    written_entry: dict | None
+    prior_entry: dict | None
+
+
+def _memory_write_failure_code(result: dict | Exception) -> str:
+    # Request validation and routing refusals precede the append. A generic
+    # error (including a late 409 or an index failure) can follow it.
+    if isinstance(result, _MEMORY_PRE_SEND_ERRORS):
+        return "MEMORY_WRITE_FAILED"
+    if isinstance(result, dict) and (
+        result.get("error_code") in _MEMORY_PRE_ADMISSION_CODES
+        or result.get("http_status") in (400, 401, 403, 404, 405, 413, 415, 422)
+    ):
+        return "MEMORY_WRITE_FAILED"
+    return "MEMORY_WRITE_UNKNOWN"
+
+
+def _mark_memory_cache_success(character_name: str, scope: str, health_state: dict[str, bool]) -> None:
     if health_state.get(scope, False):
-        logger.info(f"[{lanlan_name}] {scope} 已恢复")
+        logger.info(f"[{character_name}] {scope} 已恢复")
     health_state[scope] = False
 
 
 def _mark_memory_cache_business_failure(
-    lanlan_name: str,
+    character_name: str,
     scope: str,
     detail: str,
     health_state: dict[str, bool],
@@ -1020,13 +1194,13 @@ def _mark_memory_cache_business_failure(
     was_unhealthy = health_state.get(scope, False)
     health_state[scope] = True
     if was_unhealthy:
-        logger.debug(f"[{lanlan_name}] {scope} 失败（持续）: {detail}")
+        logger.debug(f"[{character_name}] {scope} 失败（持续）: {detail}")
     else:
-        logger.debug(f"[{lanlan_name}] {scope} 失败（进入失败状态）: {detail}")
+        logger.debug(f"[{character_name}] {scope} 失败（进入失败状态）: {detail}")
 
 
 def _mark_memory_cache_exception(
-    lanlan_name: str,
+    character_name: str,
     scope: str,
     exc: Exception,
     health_state: dict[str, bool],
@@ -1034,7 +1208,7 @@ def _mark_memory_cache_exception(
     was_unhealthy = health_state.get(scope, False)
     health_state[scope] = True
     reason = "网络层" if _is_expected_memory_write_exception(exc) else "未知类型"
-    msg = f"[{lanlan_name}] {scope} 异常（{reason}{'，持续' if was_unhealthy else '，进入异常状态'}）: {type(exc).__name__}: {exc}"
+    msg = f"[{character_name}] {scope} 异常（{reason}{'，持续' if was_unhealthy else '，进入异常状态'}）: {type(exc).__name__}: {exc}"
     if was_unhealthy:
         logger.debug(msg)
     elif reason == "未知类型":
@@ -1043,7 +1217,7 @@ def _mark_memory_cache_exception(
         logger.warning(msg)
 
 
-async def _complete_session_end_memory_barrier(message: dict, lanlan_name: str) -> None:
+async def _complete_session_end_memory_barrier(message: dict, character_name: str) -> None:
     """Run an optional post-settlement callback and resolve its in-process ack.
 
     Language-preference changes attach this private control data to the ordinary
@@ -1065,7 +1239,7 @@ async def _complete_session_end_memory_barrier(message: dict, lanlan_name: str) 
     except Exception as exc:
         logger.warning(
             "[%s] session-end post-settlement callback failed: %s: %s",
-            lanlan_name,
+            character_name,
             type(exc).__name__,
             exc,
             exc_info=True,
@@ -1088,7 +1262,7 @@ MEMORY_LANE_BACKLOG_WARN = 50
 
 async def run_sync_connector(
     message_queue: asyncio.Queue,
-    lanlan_name,
+    character_name,
     config=None,
     status_callback=None,
     user_language_provider=None,
@@ -1096,6 +1270,7 @@ async def run_sync_connector(
     tool_names_provider=None,
     agent_enabled_provider=None,
     conversation_id_provider=None,
+    summary_alert_callback=None,
 ):
     """Async-native sync connector, running on the caller's main event loop.
 
@@ -1137,7 +1312,7 @@ async def run_sync_connector(
         try:
             selected = user_language_provider()
         except Exception as exc:
-            logger.debug("[%s] session language provider failed: %s", lanlan_name, exc)
+            logger.debug("[%s] session language provider failed: %s", character_name, exc)
             return None
         return selected if is_supported_language_code(selected) else None
 
@@ -1147,7 +1322,7 @@ async def run_sync_connector(
         try:
             selected = render_language_provider()
         except Exception as exc:
-            logger.debug("[%s] render language provider failed: %s", lanlan_name, exc)
+            logger.debug("[%s] render language provider failed: %s", character_name, exc)
             return None
         return selected if is_supported_language_code(selected) else None
 
@@ -1158,7 +1333,7 @@ async def run_sync_connector(
         try:
             return bool(agent_enabled_provider())
         except Exception as exc:
-            logger.debug("[%s] agent_enabled provider failed: %s", lanlan_name, exc)
+            logger.debug("[%s] agent_enabled provider failed: %s", character_name, exc)
             return False
 
     def _current_conversation_id() -> str | None:
@@ -1167,7 +1342,7 @@ async def run_sync_connector(
         try:
             cid = conversation_id_provider()
         except Exception as exc:
-            logger.debug("[%s] conversation_id provider failed: %s", lanlan_name, exc)
+            logger.debug("[%s] conversation_id provider failed: %s", character_name, exc)
             return None
         return cid.strip() if isinstance(cid, str) and cid.strip() else None
 
@@ -1209,7 +1384,7 @@ async def run_sync_connector(
             if _is_plain_int(user_turn_serial)
             and not toolkit_called
             and looks_like_builtin_request(user_text, reply_text)
-            and _builtin_toolkit_available(lanlan_name)
+            and _builtin_toolkit_available(character_name)
             else None
         )
         settings_candidate = looks_like_settings_request(user_text, reply_text)
@@ -1233,13 +1408,13 @@ async def run_sync_connector(
         resolved_write_gen = (
             settings_write_generation
             if isinstance(settings_write_generation, int) and not isinstance(settings_write_generation, bool)
-            else _snapshot_settings_write_generation(lanlan_name)
+            else _snapshot_settings_write_generation(character_name)
         )
 
         async def _runner() -> None:
             try:
                 await _run_local_self_settings_turn_check(
-                    lanlan_name,
+                    character_name,
                     user_text=user_text,
                     reply_text=reply_text,
                     conversation_id=conversation_id,
@@ -1253,9 +1428,10 @@ async def run_sync_connector(
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                logger.debug("[%s] local self_settings turn check failed: %s", lanlan_name, type(exc).__name__)
+                logger.debug("[%s] local self_settings turn check failed: %s", character_name, type(exc).__name__)
 
-        task = asyncio.create_task(_runner(), name=f"LocalSelfSettingsTurnCheck-{lanlan_name}")
+        with prompt_character(character_name):
+            task = asyncio.create_task(_runner(), name=f"LocalSelfSettingsTurnCheck-{character_name}")
         local_turn_check_task = task
         local_turn_check_is_settings = settings_candidate
 
@@ -1268,10 +1444,49 @@ async def run_sync_connector(
                 return
             exc = done_task.exception()
             if exc is not None:
-                logger.debug("[%s] local self_settings turn check raised: %s", lanlan_name, type(exc).__name__)
+                logger.debug("[%s] local self_settings turn check raised: %s", character_name, type(exc).__name__)
 
         task.add_done_callback(_clear_slot)
         return True
+
+    async def _check_ended_turn(
+        messages: list[dict],
+        *,
+        conversation_id: str | None,
+        language: str | None,
+        settings_write_generation: int | None,
+        user_turn_serial: int | None,
+        toolkit_called: bool,
+    ) -> None:
+        if not _is_agent_enabled():
+            _start_local_self_settings_turn_check(
+                messages,
+                conversation_id=conversation_id,
+                language=language,
+                settings_write_generation=settings_write_generation,
+                user_turn_serial=user_turn_serial,
+                toolkit_called=toolkit_called,
+            )
+            return
+        _cancel_local_turn_check()
+        sent = await _publish_turn_check_with_fallback(
+            character_name=character_name,
+            trigger="turn_end",
+            messages=messages,
+            conversation_id=conversation_id or uuid.uuid4().hex,
+            language=language,
+            settings_write_generation=settings_write_generation,
+            # Only a turn without a toolkit call may get a builtin follow-up,
+            # or a task filed for her put back into it.
+            user_turn_serial=None if toolkit_called else user_turn_serial,
+        )
+        if sent:
+            logger.debug(f"[{character_name}] turn check sent (turn_end), messages={len(messages)}")
+
+    # The latest ended turn whose check was skipped because she acted. GPT-Live
+    # may report afterwards that no action was offered ('turn check').
+    skipped_turn_check: dict[str, Any] | None = None
+    held_turn: list[dict] = []
 
     def _normalized_reply(text: str) -> str:
         tool_names = None
@@ -1279,7 +1494,7 @@ async def run_sync_connector(
             try:
                 tool_names = tool_names_provider()
             except Exception as exc:
-                logger.debug("[%s] tool names provider failed: %s", lanlan_name, exc)
+                logger.debug("[%s] tool names provider failed: %s", character_name, exc)
         return normalize_assistant_text(text, tool_names)
 
     def _current_memory_languages() -> tuple[str | None, str | None]:
@@ -1310,21 +1525,21 @@ async def run_sync_connector(
     if config['bullet']:
         bullet_slot = _WSSlot(
             'bullet',
-            f"wss://127.0.0.1:{COMMENTER_SERVER_PORT}/sync/{lanlan_name}",
-            lanlan_name,
+            f"wss://127.0.0.1:{COMMENTER_SERVER_PORT}/sync/{character_name}",
+            character_name,
             ws_kwargs={'ssl': ssl._create_unverified_context()},
         )
     slots: list[_WSSlot] = [s for s in (bullet_slot,) if s is not None]
     for s in slots:
         s.maintainer = asyncio.create_task(
             _slot_maintainer(s),
-            name=f"WSMaint-{s.name}-{lanlan_name}",
+            name=f"WSMaint-{s.name}-{character_name}",
         )
 
     user_input_cache = ''
     user_input_proof = None
     user_input_sources: set[str] = set()
-    text_output_cache = ''  # lanlan's current message.
+    text_output_cache = ''  # character's current message.
     text_output_request_id = None
     text_output_proof = None
     # Raw originals use server-created identities and never normalized memory text.
@@ -1352,12 +1567,13 @@ async def run_sync_connector(
     }
 
     # Memory-server writes run one at a time on this lane, in the order the loop produced them,
-    # and the loop never waits for them (#3601): a hot-reset /renew summary or a slow /cache must
+    # and the loop never waits for them (#3601): a hot-reset /settle or a slow /cache must
     # not hold up analyzer requests, bullet forwarding, or the next turn of a live conversation.
     memory_lane: asyncio.Queue = asyncio.Queue()
-    # Turn-end messages the memory server did not accept. The next ordinary write resends them,
-    # as the loop used to by leaving them past last_synced_index.
-    memory_carry: list = []
+    recent_context = queue_recent_context(message_queue)
+    # Undelivered caches, refused settlements and the turns held behind them
+    # drain in delivery order with their original language and boundary.
+    deferred_writes: deque[_DeferredMemoryWrite | _DeferredAvatarCache] = deque()
     # Avatar dedupe entries whose /cache failed while a later interaction already held the slot,
     # keyed by id (the tuple keeps the entry alive): {id(entry): (entry, its prior entry)}.
     avatar_unsaved_dedupe_entries: dict[int, tuple] = {}
@@ -1373,7 +1589,7 @@ async def run_sync_connector(
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                logger.error(f"[{lanlan_name}] 记忆写入任务异常: {type(e).__name__}: {e}", exc_info=True)
+                logger.error(f"[{character_name}] 记忆写入任务异常: {type(e).__name__}: {e}", exc_info=True)
             finally:
                 memory_lane_running.clear()
                 memory_lane.task_done()
@@ -1383,55 +1599,388 @@ async def run_sync_connector(
         # The loop no longer slows down when the memory server does; say so once the backlog grows.
         backlog = memory_lane.qsize()
         if backlog >= MEMORY_LANE_BACKLOG_WARN and backlog % MEMORY_LANE_BACKLOG_WARN == 0:
-            logger.warning(f"[{lanlan_name}] 记忆写入积压 {backlog} 个，记忆服务可能响应缓慢")
+            logger.warning(f"[{character_name}] 记忆写入积压 {backlog} 个，记忆服务可能响应缓慢")
 
     async def _resolve_memory_flush(done) -> None:
+        await _drain_memory_writes()
         if isinstance(done, asyncio.Future) and not done.done():
-            done.set_result(None)
+            # A refused head stays queued even though this flush job finished.
+            done.set_result(not deferred_writes)
 
-    def _take_memory_carry(messages: list) -> list:
-        payload = memory_carry + messages
-        memory_carry.clear()
-        return payload
+    def _notify_session_write(code: str) -> None:
+        if status_callback:
+            try:
+                status_callback(json.dumps({"code": code}))
+            except Exception:
+                pass  # A failed status push must not disrupt ordered writes.
+
+    async def _forward_summary_alert(result: object) -> None:
+        if not isinstance(result, dict):
+            return
+        raw_alerts = result.get("summary_alerts")
+        if isinstance(raw_alerts, list):
+            alerts = [item for item in raw_alerts if isinstance(item, dict)]
+        else:
+            single = result.get("summary_alert")
+            alerts = [single] if isinstance(single, dict) else []
+
+        raw_epoch = result.get("summary_alert_clear_epoch")
+        resp_epoch = raw_epoch if (_is_plain_int(raw_epoch) and raw_epoch >= 0) else None
+        resp_inst_raw = result.get("summary_alert_instance_id")
+        resp_inst = str(resp_inst_raw).strip() if isinstance(resp_inst_raw, str) else ""
+
+        from utils.memory_summary_alerts import RECOVERABLE_ALERT_CODES
+
+        has_recoverable = any(
+            isinstance(a.get("code"), str) and a["code"].strip() in RECOVERABLE_ALERT_CODES
+            for a in alerts
+        )
+        if not has_recoverable:
+            try:
+                reconcile_split_process_recoverable_notices(resp_inst, resp_epoch)
+            except Exception as clear_exc:
+                # Best-effort withdrawal of stale prominent notices must not disrupt ordered writes.
+                logger.debug("summary notice cleanup skipped: %s", clear_exc)
+        elif resp_epoch is not None:
+            try:
+                # Even when a response carries recoverable alerts at a newer epoch,
+                # advance max_clear_epoch and withdraw any older-epoch stranded notices
+                # first so they are never trapped behind the bumped epoch tracker.
+                if resp_inst:
+                    reconcile_split_process_recoverable_notices(resp_inst, resp_epoch)
+                else:
+                    seen_insts = {
+                        str(a.get("instance_id") or "").strip()
+                        for a in alerts
+                        if isinstance(a.get("instance_id"), str)
+                    } or {""}
+                    for a_inst in seen_insts:
+                        reconcile_split_process_recoverable_notices(a_inst, resp_epoch)
+            except Exception as clear_exc:
+                logger.debug("summary notice pre-enqueue reconcile skipped: %s", clear_exc)
+
+        failed_instances: set[str] = set()
+        for alert in alerts:
+            seq = alert.get("seq")
+            code = alert.get("code")
+            if not _is_plain_int(seq) or seq <= 0:
+                continue
+            if not isinstance(code, str) or not code.strip():
+                continue
+            code_str = code.strip()
+            inst_raw = alert.get("instance_id")
+            inst_key = str(inst_raw).strip() if isinstance(inst_raw, str) else ""
+            if inst_key in failed_instances:
+                continue
+            is_recoverable = code_str in RECOVERABLE_ALERT_CODES
+            epoch_lookup_key = inst_key or resp_inst
+            with _split_process_alert_state_lock:
+                max_seen_epoch = _split_process_max_clear_epoch_by_instance.get(epoch_lookup_key)
+                seen_seq = _split_process_alert_seq_by_instance.get(inst_key, 0)
+            if (
+                is_recoverable
+                and resp_epoch is not None
+                and max_seen_epoch is not None
+                and resp_epoch < max_seen_epoch
+            ):
+                # A newer clear_epoch already superseded this delayed recoverable alert;
+                # skip it while still allowing historical hard-cap trim alerts through.
+                continue
+            if seq <= seen_seq:
+                continue
+
+            payload: dict[str, Any] = {"code": code_str}
+            details = alert.get("details")
+            details_dict = dict(details) if isinstance(details, dict) else {}
+            if details_dict:
+                payload["details"] = details_dict
+            payload_str = json.dumps(payload, ensure_ascii=False)
+
+            alert_cb = summary_alert_callback or status_callback
+            delivered = False
+            if alert_cb:
+                try:
+                    cb_result = alert_cb(payload_str)
+                    if inspect.isawaitable(cb_result):
+                        if isinstance(cb_result, asyncio.Future):
+                            send_future: asyncio.Future[Any] = cb_result
+                        elif inspect.iscoroutine(cb_result):
+                            send_future = asyncio.ensure_future(cb_result)
+                        else:
+                            async def _await_cb(awaitable: Any) -> Any:
+                                return await awaitable
+
+                            send_future = asyncio.ensure_future(_await_cb(cb_result))
+                        if isinstance(send_future, asyncio.Task):
+                            _summary_alert_send_tasks.add(send_future)
+                            send_future.add_done_callback(_on_summary_alert_send_done)
+                        # Shield the in-flight send so a deadline miss never cancels a mid-frame
+                        # WebSocket write, while bounding how long the memory lane can stall.
+                        async with asyncio.timeout(_SUMMARY_ALERT_SEND_TIMEOUT_S):
+                            cb_result = await asyncio.shield(send_future)
+                    # A callback returning explicit False signals a disconnected socket / failed send.
+                    delivered = cb_result is not False
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    delivered = False
+
+            dropped_stale = False
+            watermark_recorded = False
+            if not delivered:
+                try:
+                    from main_logic.core.notices import (
+                        enqueue_prominent_notice,
+                        remove_prominent_notices_by_codes,
+                    )
+                    from utils.memory_summary_alerts import (
+                        ALERT_FALLBACK_MESSAGES,
+                        RECOVERABLE_PROMINENT_NOTICE_CODES,
+                    )
+
+                    with _split_process_alert_state_lock:
+                        if is_recoverable and resp_epoch is not None:
+                            latest_max_epoch = _split_process_max_clear_epoch_by_instance.get(
+                                epoch_lookup_key
+                            )
+                            if latest_max_epoch is not None and resp_epoch < latest_max_epoch:
+                                # Recovery or config-save reconciliation advanced clear_epoch
+                                # while awaiting status_callback; drop this stale recoverable
+                                # alert without enqueueing or advancing the watermark.
+                                dropped_stale = True
+                        if not dropped_stale and seq <= _split_process_alert_seq_by_instance.get(inst_key, 0):
+                            # Another connector already delivered or enqueued this seq while
+                            # we were awaiting status_callback; skip duplicate prominent enqueue.
+                            delivered = True
+                            watermark_recorded = True
+                        elif not dropped_stale:
+                            if is_recoverable:
+                                enqueued_epoch = resp_epoch if resp_epoch is not None else -1
+                                superseded_keys: list[str] = []
+                                for tracked_inst, tracked_epoch in _split_process_enqueued_recoverable_epoch.items():
+                                    if enqueued_epoch >= 0:
+                                        if inst_key and tracked_inst and inst_key != tracked_inst:
+                                            superseded_keys.append(tracked_inst)
+                                        elif enqueued_epoch > tracked_epoch:
+                                            superseded_keys.append(tracked_inst)
+                                if superseded_keys:
+                                    for key in superseded_keys:
+                                        _split_process_enqueued_recoverable_epoch.pop(key, None)
+                                    if not _split_process_enqueued_recoverable_epoch:
+                                        remove_prominent_notices_by_codes(
+                                            RECOVERABLE_PROMINENT_NOTICE_CODES
+                                        )
+                            enqueue_prominent_notice(
+                                {
+                                    "code": f"errors.{code_str}",
+                                    "message": ALERT_FALLBACK_MESSAGES.get(code_str, ""),
+                                    "details": details_dict,
+                                },
+                                deduplicate_by_code=True,
+                            )
+                            if is_recoverable:
+                                enqueued_epoch = resp_epoch if resp_epoch is not None else -1
+                                prev_epoch = _split_process_enqueued_recoverable_epoch.get(inst_key)
+                                if prev_epoch is None or enqueued_epoch >= prev_epoch:
+                                    _split_process_enqueued_recoverable_epoch[inst_key] = enqueued_epoch
+                            if seq > _split_process_alert_seq_by_instance.get(inst_key, 0):
+                                _split_process_alert_seq_by_instance[inst_key] = seq
+                                while len(_split_process_alert_seq_by_instance) > 16:
+                                    oldest_key = next(iter(_split_process_alert_seq_by_instance))
+                                    del _split_process_alert_seq_by_instance[oldest_key]
+                            delivered = True
+                            watermark_recorded = True
+                except Exception:
+                    delivered = False
+
+            if dropped_stale:
+                continue
+
+            if delivered:
+                if not watermark_recorded:
+                    with _split_process_alert_state_lock:
+                        if seq > _split_process_alert_seq_by_instance.get(inst_key, 0):
+                            _split_process_alert_seq_by_instance[inst_key] = seq
+                            while len(_split_process_alert_seq_by_instance) > 16:
+                                oldest_key = next(iter(_split_process_alert_seq_by_instance))
+                                del _split_process_alert_seq_by_instance[oldest_key]
+            else:
+                # Stop processing later alerts for this instance in this batch so a subsequent
+                # success cannot advance the single watermark past an undelivered seq.
+                failed_instances.add(inst_key)
+
+    def _discard_unsent_writes() -> None:
+        while deferred_writes:
+            write = deferred_writes.popleft()
+            if isinstance(write, _DeferredAvatarCache):
+                _finish_avatar_cache(write, failed=True)
+            elif write.on_failure:
+                write.on_failure("MEMORY_WRITE_FAILED")
+
+    async def _finish_memory_barrier(message, successor: str | None) -> None:
+        nonlocal recent_context
+        if successor:
+            # Even if preparing the terminal write raised, never carry the old
+            # context across a reset. Retry old requests only before this job.
+            _discard_unsent_writes()
+            recent_context = successor
+        await _complete_session_end_memory_barrier(message, character_name)
+
+    def _take_memory_carry(messages, language, render_language) -> list:
+        # Only a compatible trailing cache can join this write. Older turns
+        # keep their own options and cannot jump across a settlement.
+        if deferred_writes:
+            previous = deferred_writes[-1]
+            if (
+                isinstance(previous, _DeferredMemoryWrite)
+                and previous.endpoint == "cache"
+                and previous.options["language"] == language
+                and previous.options["render_language"] == render_language
+            ):
+                deferred_writes.pop()
+                return previous.payload + messages
+        return messages
+
+    async def _drain_memory_writes() -> None:
+        # Only the ordered memory lane calls this. Stop at the first refusal
+        # instead of spinning while recent.json is still unavailable.
+        while deferred_writes:
+            write = deferred_writes[0]
+            if isinstance(write, _DeferredAvatarCache):
+                # A refused context read leaves this interaction unadmitted.
+                # Keep it isolated and ahead of later turns until a retry.
+                deferred_writes.popleft()
+                if await _send_avatar_cache(write, defer_context_refusal=True):
+                    deferred_writes.appendleft(write)
+                    return
+                continue
+            endpoint, payload, options, on_failure = write
+            if endpoint == "cache":
+                retry = await _send_turn_cache(payload, **options)
+                if retry:
+                    return
+                deferred_writes.popleft()
+                continue
+            try:
+                ok, detail, result = await _post_memory_server(
+                    endpoint, character_name, payload, recent_context=recent_context, **options,
+                )
+            except _MEMORY_PRE_SEND_ERRORS:
+                return  # No request reached the server.
+            except asyncio.CancelledError:
+                # Shutdown interrupted an in-flight retry. Only subsequent
+                # entries are known to be unsent when the lane is discarded.
+                deferred_writes.popleft()
+                if on_failure:
+                    on_failure("MEMORY_WRITE_UNKNOWN")
+                raise
+            except Exception as exc:
+                ok, detail, result = False, type(exc).__name__, {}
+            if not ok and result.get("error_code") in _MEMORY_PRE_ADMISSION_CODES:
+                return
+            # Pending, a late index error or an ambiguous timeout may all
+            # follow admission. A second append would duplicate the turn.
+            deferred_writes.popleft()
+            if ok:
+                await _forward_summary_alert(result)
+            else:
+                logger.warning(f"[{character_name}] 记忆结算重试失败 ({endpoint}): {detail}")
+                if on_failure:
+                    on_failure(_memory_write_failure_code(result))
+
+    async def _send_initial_settlement(endpoint, payload, options, on_failure):
+        try:
+            return await _post_memory_server(
+                endpoint, character_name, payload, recent_context=recent_context, **options,
+            )
+        except asyncio.CancelledError:
+            # Even a terminal /cache may have reached the server before shutdown.
+            if on_failure:
+                on_failure("MEMORY_WRITE_UNKNOWN")
+            raise
+
+    async def _post_settlement(endpoint, payload, *, on_failure=None, **options):
+        if endpoint == "cache":  # The context-reset barrier forbids later replays.
+            return await _send_initial_settlement(endpoint, payload, options, on_failure)
+        try:
+            await _drain_memory_writes()
+        except asyncio.CancelledError:
+            # The drain owns the earlier requests. This settlement has neither
+            # started its own HTTP request nor joined the queue for cleanup.
+            if on_failure:
+                on_failure("MEMORY_WRITE_FAILED")
+            raise
+        if not deferred_writes:
+            try:
+                ok, detail, result = await _send_initial_settlement(endpoint, payload, options, on_failure)
+            except _MEMORY_PRE_SEND_ERRORS:
+                # No request reached the server. Even an empty /settle
+                # must retain the language for the session's summary check.
+                pass
+            else:
+                if ok or result.get("error_code") not in _MEMORY_PRE_ADMISSION_CODES:
+                    if ok:
+                        await _forward_summary_alert(result)
+                    return ok, detail, result
+        # An empty /settle still carries the session's language and summary check.
+        deferred_writes.append(_DeferredMemoryWrite(endpoint, payload, options, on_failure))
+        has_dialogue = any(isinstance(write, _DeferredMemoryWrite) and write.payload for write in deferred_writes)
+        steps = ["recent"] if has_dialogue else ["settle"]
+        return True, "", {"status": "pending", "pending_steps": steps}
 
     async def _cache_avatar_turn(messages, language, render_language, dedupe_key, written_entry, prior_entry):
-        cache_persist_failed = False
+        deferred_writes.append(_DeferredAvatarCache(
+            messages, language, render_language, dedupe_key, written_entry, prior_entry,
+        ))
+        await _drain_memory_writes()
+
+    async def _send_avatar_cache(write: _DeferredAvatarCache, *, defer_context_refusal: bool = False) -> bool:
+        ok = False
+        retry = False
         try:
-            ok, err_detail, _ = await _post_memory_server(
+            ok, err_detail, result = await _post_memory_server(
                 "cache",
-                lanlan_name,
-                messages,
+                character_name,
+                write.messages,
+                recent_context=recent_context,
                 timeout_s=10.0,
-                language=language,
-                render_language=render_language,
+                language=write.language,
+                render_language=write.render_language,
             )
             if ok:
                 _mark_memory_cache_success(
-                    lanlan_name,
+                    character_name,
                     MEMORY_CACHE_SCOPE_AVATAR,
                     memory_cache_health_state,
                 )
             else:
-                cache_persist_failed = True
                 _mark_memory_cache_business_failure(
-                    lanlan_name,
+                    character_name,
                     MEMORY_CACHE_SCOPE_AVATAR,
                     err_detail,
                     memory_cache_health_state,
                 )
+                # Never replay an ambiguous write or carry it across a reset.
+                retry = defer_context_refusal and result.get("error_code") == "recent_context_unavailable"
         except Exception as e:
-            cache_persist_failed = True
             _mark_memory_cache_exception(
-                lanlan_name,
+                character_name,
                 MEMORY_CACHE_SCOPE_AVATAR,
                 e,
                 memory_cache_health_state,
             )
+        finally:
+            if not retry:
+                _finish_avatar_cache(write, failed=not ok)
+        return retry
+
+    def _finish_avatar_cache(write: _DeferredAvatarCache, *, failed: bool):
+        dedupe_key, written_entry, prior_entry = write.dedupe_key, write.written_entry, write.prior_entry
         if not dedupe_key or written_entry is None:
             return
         # The next interaction on this key captured written_entry as its prior; once this
         # write is final, nothing else can restore prior_entry through it.
-        if not cache_persist_failed:
+        if not failed:
             avatar_unsaved_dedupe_entries.pop(id(prior_entry), None)
             return
         if avatar_interaction_memory_cache.get(dedupe_key) is not written_entry:
@@ -1453,108 +2002,158 @@ async def run_sync_connector(
             avatar_interaction_memory_cache.pop(dedupe_key, None)
 
     async def _cache_turn_end(messages, language, render_language):
-        payload = _take_memory_carry(messages)
+        # Combine an undelivered cache write with the next compatible
+        # turn. Keep held turns separate while an older settlement is blocked.
+        if len(deferred_writes) == 1:
+            messages = _take_memory_carry(messages, language, render_language)
+        deferred_writes.append(_DeferredMemoryWrite("cache", messages, {
+            "language": language, "render_language": render_language,
+        }))
+        await _drain_memory_writes()
+
+    async def _send_turn_cache(payload, language, render_language) -> bool:
+        """Return whether the whole batch is safe to retry."""
         try:
-            ok, err_detail, _ = await _post_memory_server(
+            ok, err_detail, result = await _post_memory_server(
                 "cache",
-                lanlan_name,
+                character_name,
                 payload,
+                recent_context=recent_context,
                 timeout_s=10.0,
                 language=language,
                 render_language=render_language,
             )
         except Exception as e:
-            memory_carry[:0] = payload
             _mark_memory_cache_exception(
-                lanlan_name,
+                character_name,
                 MEMORY_CACHE_SCOPE_TURN_END,
                 e,
                 memory_cache_health_state,
             )
-            return
+            # Reading the reply can fail after /cache has already appended the
+            # turn. A replay, even on flush or shutdown, would assign a new UID.
+            return isinstance(e, _MEMORY_PRE_SEND_ERRORS)
         if ok:
             _mark_memory_cache_success(
-                lanlan_name,
+                character_name,
                 MEMORY_CACHE_SCOPE_TURN_END,
                 memory_cache_health_state,
             )
-        else:
-            memory_carry[:0] = payload
-            _mark_memory_cache_business_failure(
-                lanlan_name,
-                MEMORY_CACHE_SCOPE_TURN_END,
-                err_detail,
-                memory_cache_health_state,
-            )
+            return False
+        _mark_memory_cache_business_failure(
+            character_name,
+            MEMORY_CACHE_SCOPE_TURN_END,
+            err_detail,
+            memory_cache_health_state,
+        )
+        # Only pre-admission refusals of this unkeyed, local endpoint are
+        # replayable. Malformed replies and late errors are ambiguous too.
+        return result.get("error_code") in _MEMORY_PRE_ADMISSION_CODES or result.get("http_status") in (409, 503)
 
-    async def _settle_hot_reset(messages, language, render_language):
-        # Failures are logged only: the conversation goes on in the new session, and its
-        # own writes are unaffected by this one.
-        payload = _take_memory_carry(messages)
-        # Select /renew for new messages, otherwise /settle to complete summaries/timestamps.
-        endpoint = "renew" if payload else "settle"
+    async def _settle_hot_reset(messages, language, render_language, boundary_id):
+        # Hot-reset failures are logged without interrupting the live session.
+        payload = _take_memory_carry(messages, language, render_language)
+        # Unified /settle handles both non-empty and empty payloads; detailed=True keeps the 800-char hot-reset summary.
+        endpoint = "settle"
         try:
-            ok, err_detail, _ = await _post_memory_server(
+            ok, err_detail, result = await _post_settlement(
                 endpoint,
-                lanlan_name,
                 payload,
-                timeout_s=30.0,
+                timeout_s=10.0,
                 language=language,
                 render_language=render_language,
+                detailed=True,
+                summary_in_background=True,
+                boundary_id=boundary_id,
             )
             if not ok:
-                logger.error(f"[{lanlan_name}] 热重置记忆处理失败 ({endpoint}): {err_detail}")
+                logger.error(f"[{character_name}] 热重置记忆处理失败 ({endpoint}): {err_detail}")
+            elif result.get("status") == "pending":
+                logger.warning(f"[{character_name}] 热重置记忆等待补写 ({endpoint})")
             else:
-                logger.info(f"[{lanlan_name}] 热重置记忆已成功上传到 memory_server ({endpoint})")
+                logger.info(f"[{character_name}] 热重置记忆已成功上传到 memory_server ({endpoint})")
         except RuntimeError as e:
             if "shutdown" in str(e).lower() or "closed" in str(e).lower():
-                logger.info(f"[{lanlan_name}] 进程正在关闭，{endpoint}请求已取消")
+                logger.info(f"[{character_name}] 进程正在关闭，{endpoint}请求已取消")
             else:
-                logger.exception(f"[{lanlan_name}] 调用 /{endpoint} API 失败: {type(e).__name__}: {e}")
+                logger.exception(f"[{character_name}] 调用 /{endpoint} API 失败: {type(e).__name__}: {e}")
         except Exception as e:
-            logger.exception(f"[{lanlan_name}] 调用 /{endpoint} API 失败: {type(e).__name__}: {e}")
+            logger.exception(f"[{character_name}] 调用 /{endpoint} API 失败: {type(e).__name__}: {e}")
 
     async def _settle_session_end(messages, is_context_reset_barrier, language, render_language):
-        payload = _take_memory_carry(messages)
-        # Ordinary-session settlement: /process with new messages, otherwise /settle.
+        payload = _take_memory_carry(messages, language, render_language)
+        # Ordinary session end always settles through unified /settle with detailed=False (500-char prompt).
         # The language-switch barrier authoritatively clears recent.json afterward, so skip
         # summaries destined for deletion; write only unsynced tails through lightweight /cache into
         # the time index/outbox. Without a tail, proceed directly to cleanup callbacks.
         if is_context_reset_barrier:
+            # This is the last permitted write of the old context. Never
+            # resurrect a refused turn after the isolation callback.
+            if payload:
+                # Let shutdown report this tail as unsent if an earlier batch
+                # is cancelled. Once dequeued, the HTTP call owns its status.
+                deferred_writes.append(_DeferredMemoryWrite("cache", payload, {
+                    "language": language, "render_language": render_language,
+                }, _notify_session_write))
+            held = []
+            while deferred_writes:
+                write = deferred_writes[0]
+                if isinstance(write, _DeferredAvatarCache):
+                    # Avatars must keep their own cache and rollback semantics
+                    # even when all earlier settlements become terminal writes.
+                    if held:
+                        await _send_session_end("cache", held, language, render_language)
+                        held = []
+                    deferred_writes.popleft()
+                    await _send_avatar_cache(write)
+                else:
+                    deferred_writes.popleft()
+                    held.extend(write.payload)
+            payload = held
             endpoint = "cache" if payload else None
         else:
-            endpoint = "process" if payload else "settle"
+            endpoint = "settle"
         if endpoint is None:
             return
+        await _send_session_end(endpoint, payload, language, render_language)
+
+    async def _send_session_end(endpoint, payload, language, render_language):
+        # Decide after folding in undelivered turns. An empty settlement
+        # cannot fail to save text already accepted by a previous /cache.
+        on_failure = _notify_session_write if payload else None
+        options: dict = {
+            "timeout_s": 10.0,
+            "language": language,
+            "render_language": render_language,
+            "summary_in_background": endpoint != "cache",
+        }
+        if endpoint != "cache":
+            options["detailed"] = False
         try:
-            ok, err_detail, _ = await _post_memory_server(
+            ok, err_detail, result = await _post_settlement(
                 endpoint,
-                lanlan_name,
                 payload,
-                timeout_s=10.0 if is_context_reset_barrier else 30.0,
-                language=language,
-                render_language=render_language,
+                on_failure=on_failure,
+                **options,
             )
-            if not ok:
-                logger.warning(f"[{lanlan_name}] session end 记忆结算失败 ({endpoint}): {err_detail}")
-                if status_callback:
-                    try:
-                        status_callback(f"⚠️ 记忆摘要失败: {err_detail}")
-                    except Exception:
-                        pass  # A failed status push must not mask the settlement result logged above.
-            else:
-                logger.info(f"[{lanlan_name}] session end 记忆结算完成（{endpoint}），{len(payload)} 条消息")
         except Exception as e:
-            logger.warning(f"[{lanlan_name}] session end 记忆结算失败 ({endpoint}): {e}")
-            if status_callback:
-                try:
-                    status_callback(f"⚠️ 记忆结算异常: {type(e).__name__}")
-                except Exception:
-                    pass  # A failed status push must not mask the settlement error logged above.
+            ok, err_detail, result = False, f"{type(e).__name__}: {e}", e
+        if not ok:
+            logger.warning(f"[{character_name}] session end 记忆写入失败 ({endpoint}): {err_detail}")
+            if on_failure:
+                on_failure(_memory_write_failure_code(result))
+        elif result.get("status") == "pending":
+            steps = result.get("pending_steps")
+            logger.warning(f"[{character_name}] session end 记忆等待补写 ({endpoint}): {steps}")
+            # An earlier turn may still be pending even on an empty settlement.
+            if isinstance(steps, list) and "recent" in steps:
+                _notify_session_write("MEMORY_WRITE_PENDING")
+        else:
+            logger.info(f"[{character_name}] session end 记忆结算完成（{endpoint}），{len(payload)} 条消息")
 
     memory_lane_task = asyncio.create_task(
         _run_memory_lane(),
-        name=f"MemoryLane-{lanlan_name}",
+        name=f"MemoryLane-{character_name}",
     )
 
     try:
@@ -1566,12 +2165,12 @@ async def run_sync_connector(
             if message is not None:
                 try:
                     if message["type"] == "json":
-                        # Only treat assistant turn when it's a gemini_response
-                        if message["data"].get("type") == "gemini_response":
+                        # Only treat assistant turn when it's an assistant reply frame
+                        if message["data"].get("type") == WsEventType.ASSISTANT_RESPONSE:
                             if is_mirror_assistant_message(message["data"]):
                                 logger.debug(
                                     "[%s] mirror assistant line skipped for ordinary memory: source=%s",
-                                    lanlan_name,
+                                    character_name,
                                     (message["data"].get("metadata") or {}).get("source"),
                                 )
                                 continue
@@ -1614,7 +2213,7 @@ async def run_sync_connector(
                                         binary_message = pickle.dumps(message_data)
                                         await _try_send_bytes(bullet_slot, binary_message)
                                     except Exception as e:
-                                        logger.error(f"[{lanlan_name}] Error when sending to commenter: {e}")
+                                        logger.error(f"[{character_name}] Error when sending to commenter: {e}")
 
                             # Append assistant streaming text
                             try:
@@ -1682,7 +2281,7 @@ async def run_sync_connector(
                             
                             elif message["data"] == "response_discarded_clear":
                                 original_output.discard()
-                                logger.debug(f"[{lanlan_name}] 收到 response_discarded_clear，清空当前输出缓存")
+                                logger.debug(f"[{character_name}] 收到 response_discarded_clear，清空当前输出缓存")
                                 text_output_cache = ''
                                 text_output_request_id = None
                                 text_output_proof = None
@@ -1697,10 +2296,10 @@ async def run_sync_connector(
                             if message["data"] == "renew session":
                                 # Check shutdown state.
                                 if shutdown_event.is_set():
-                                    logger.info(f"[{lanlan_name}] 进程正在关闭，跳过renew session处理")
+                                    logger.info(f"[{character_name}] 进程正在关闭，跳过renew session处理")
                                     break
                                 # The existing reset persists completed/partial output at this boundary.
-                                await original_output.finish(lanlan_name)
+                                await original_output.finish(character_name)
                                 
                                 # First process unfinished user-input buffers, if any.
                                 if user_input_cache:
@@ -1728,22 +2327,23 @@ async def run_sync_connector(
 
                                 # Recheck shutdown state.
                                 if shutdown_event.is_set():
-                                    logger.info(f"[{lanlan_name}] 进程正在关闭，跳过memory_server请求")
+                                    logger.info(f"[{character_name}] 进程正在关闭，跳过memory_server请求")
                                     chat_history.clear()
                                     turn_checked_history_len = 0
                                     break
                                 
-                                # Send only remaining messages not covered by /cache, triggering LLM settlement.
+                                # Settle only remaining messages, handing any summary off to the memory server.
                                 remaining = chat_history[last_synced_index:]
-                                logger.info(f"[{lanlan_name}] 热重置：聊天历史 {len(chat_history)} 条，增量 {len(remaining)} 条")
+                                logger.info(f"[{character_name}] 热重置：聊天历史 {len(chat_history)} 条，增量 {len(remaining)} 条")
                                 _enqueue_memory_write(functools.partial(
                                     _settle_hot_reset, remaining, *_current_memory_languages(),
+                                    boundary_id=message.get("boundary_id"),
                                 ))
                                 chat_history.clear()
                                 turn_checked_history_len = 0
                                 last_synced_index = 0
 
-                            if message["data"] in ('turn end', 'turn end agent_callback'): # lanlan's message ended.
+                            if message["data"] in ('turn end', 'turn end agent_callback'): # character's message ended.
                                 is_agent_callback_turn_end = (message["data"] == 'turn end agent_callback')
                                 # Backend labeling atomically binds meta to turn-end events, removing reliance on separate-channel
                                 # pending_* state. Truncate game-only soccer dialogue here before
@@ -1770,7 +2370,7 @@ async def run_sync_connector(
                                     # ``text_output_cache`` holds partial text
                                     # from a turn that never completes.  Without
                                     # cleanup the next post-takeover real
-                                    # ``gemini_response`` is treated as a
+                                    # ``assistant_response`` is treated as a
                                     # continuation, skipping the ``current_turn
                                     # == 'user'`` block that flushes
                                     # ``user_input_cache`` into chat_history → the
@@ -1786,15 +2386,15 @@ async def run_sync_connector(
                                         current_turn = 'user'
                                         current_turn_start_index = len(chat_history)
                                         had_user_input_this_turn = False
-                                    logger.debug("[%s] mirror turn end skipped for ordinary memory/analyzer", lanlan_name)
+                                    logger.debug("[%s] mirror turn end skipped for ordinary memory/analyzer", character_name)
                                     continue
                                 # Snapshot write generation and conversation_id BEFORE awaiting original_output.finish()
                                 # so concurrent writes or session switches during finish() never misbind the turn.
-                                turn_settings_write_generation = _snapshot_settings_write_generation(lanlan_name)
+                                turn_settings_write_generation = _snapshot_settings_write_generation(character_name)
                                 turn_conversation_id = _current_conversation_id()
                                 # Terminal metadata excludes avatar/tool output before raw persistence.
                                 await original_output.finish(
-                                    lanlan_name, message.get('chat_original_id'),
+                                    character_name, message.get('chat_original_id'),
                                     excluded=bool(turn_end_meta and turn_end_meta.get('kind') == 'avatar_interaction'),
                                 )
                                 current_turn = 'user'
@@ -1858,7 +2458,8 @@ async def run_sync_connector(
                                     )
                                     if should_persist_avatar_turn:
                                         avatar_memory_messages = [
-                                            {'role': 'user', 'content': [{'type': 'text', 'text': memory_note}]},
+                                            {'role': 'user', 'metadata': {'source': 'avatar_interaction'},
+                                             'content': [{'type': 'text', 'text': memory_note}]},
                                             {'role': 'assistant', 'content': [{'type': 'text', 'text': avatar_turn_assistant_text}]},
                                         ]
                                         _enqueue_memory_write(functools.partial(
@@ -1890,6 +2491,19 @@ async def run_sync_connector(
                                 # (main_logic.toolkit.turn_check holds a builtin verdict against them).
                                 turn_user_serial = message.get("user_turn_serial") if isinstance(message, dict) else None
                                 turn_toolkit_called = bool(message.get("toolkit_called")) if isinstance(message, dict) else False
+                                if (
+                                    skipped_turn_check is not None and message.get("check_held") is True
+                                    and turn_user_serial == skipped_turn_check["user_turn_serial"]
+                                ):
+                                    # Still the reply whose check waits for a card. Only its next
+                                    # caption clears this mark, and a breath or a laugh has none.
+                                    had_user_input_this_turn = False
+                                # The same reply can go on after a pause and end again. Only
+                                # new input or an action settles the check held for it.
+                                if not is_agent_callback_turn_end and (
+                                    had_user_input_this_turn or acted_through_tools
+                                ):
+                                    skipped_turn_check = None
                                 if not shutdown_event.is_set():
                                     selected_pending_user_images, remaining_pending_user_images = (
                                         _partition_pending_user_images_for_turn(
@@ -1911,55 +2525,52 @@ async def run_sync_connector(
                                             AVATAR_DROP_SOURCE,
                                         )
                                         logger.info(
-                                            f"[{lanlan_name}] turn_end analyze check: "
+                                            f"[{character_name}] turn_end analyze check: "
                                             f"history={len(chat_history)} recent={len(recent)} "
                                             f"has_user={has_user} had_input={had_user_input_this_turn} "
                                             f"agent_callback_turn={is_agent_callback_turn_end} "
                                             f"avatar_drop_turn={latest_user_is_avatar_drop}"
                                         )
-                                        if recent and has_user and latest_user_is_avatar_drop:
-                                            logger.info(f"[{lanlan_name}] turn check skipped (avatar_drop turn_end), messages={len(recent)}")
-                                        elif (
+                                        turn_check = {
+                                            "messages": recent,
+                                            "conversation_id": turn_conversation_id,
+                                            "language": _current_analyze_language(),
+                                            "settings_write_generation": turn_settings_write_generation,
+                                            "user_turn_serial": turn_user_serial,
+                                            "toolkit_called": turn_toolkit_called,
+                                        }
+                                        checkable = (
                                             recent
                                             and has_user
                                             and had_user_input_this_turn
                                             and not is_agent_callback_turn_end
-                                            and not acted_through_tools
-                                        ):
-                                            if _is_agent_enabled():
-                                                _cancel_local_turn_check()
-                                                sent = await _publish_turn_check_with_fallback(
-                                                    lanlan_name=lanlan_name,
-                                                    trigger="turn_end",
-                                                    messages=recent,
-                                                    conversation_id=turn_conversation_id or uuid.uuid4().hex,
-                                                    language=_current_analyze_language(),
-                                                    settings_write_generation=turn_settings_write_generation,
-                                                    # Only a turn without a toolkit call may get a builtin follow-up.
-                                                    user_turn_serial=None if turn_toolkit_called else turn_user_serial,
-                                                )
-                                                if sent:
-                                                    logger.debug(f"[{lanlan_name}] turn check sent (turn_end), messages={len(recent)}")
-                                            else:
-                                                _start_local_self_settings_turn_check(
-                                                    recent,
-                                                    conversation_id=turn_conversation_id,
-                                                    language=_current_analyze_language(),
-                                                    settings_write_generation=turn_settings_write_generation,
-                                                    user_turn_serial=turn_user_serial,
-                                                    toolkit_called=turn_toolkit_called,
-                                                )
+                                        )
+                                        if recent and has_user and latest_user_is_avatar_drop:
+                                            logger.info(f"[{character_name}] turn check skipped (avatar_drop turn_end), messages={len(recent)}")
+                                        elif checkable and not acted_through_tools:
+                                            await _check_ended_turn(**turn_check)
                                         elif acted_through_tools:
                                             _cancel_local_turn_check()
+                                            if checkable:
+                                                skipped_turn_check, held_turn = turn_check, recent
+                                        elif (
+                                            skipped_turn_check is not None and recent
+                                            and not is_agent_callback_turn_end
+                                            and turn_user_serial == skipped_turn_check["user_turn_serial"]
+                                        ):
+                                            held_turn, skipped_turn_check["messages"] = (
+                                                _continue_held_turn(held_turn, recent)
+                                            )
+                                            skipped_turn_check["toolkit_called"] |= turn_toolkit_called
                                     except asyncio.TimeoutError:
-                                        logger.debug(f"[{lanlan_name}] 发送轮次核对请求超时")
+                                        logger.debug(f"[{character_name}] 发送轮次核对请求超时")
                                     except RuntimeError as e:
                                         if "shutdown" in str(e).lower() or "closed" in str(e).lower():
-                                            logger.info(f"[{lanlan_name}] 进程正在关闭，跳过轮次核对请求")
+                                            logger.info(f"[{character_name}] 进程正在关闭，跳过轮次核对请求")
                                         else:
-                                            logger.debug(f"[{lanlan_name}] 发送轮次核对请求失败: {e}")
+                                            logger.debug(f"[{character_name}] 发送轮次核对请求失败: {e}")
                                     except Exception as e:
-                                        logger.debug(f"[{lanlan_name}] 发送轮次核对请求失败: {e}")
+                                        logger.debug(f"[{character_name}] 发送轮次核对请求失败: {e}")
                                     finally:
                                         pending_user_images = remaining_pending_user_images
                                 turn_checked_history_len = len(chat_history)
@@ -1967,25 +2578,37 @@ async def run_sync_connector(
                                 # Lightweight turn-end cache: write recent history only, without LLM summarization/organization.
                                 # Do not cache proactive chat; persist with the next ordinary turn after the user's response.
                                 if had_user_input_this_turn and not shutdown_event.is_set() and last_synced_index < len(chat_history):
-                                    # Handed to the memory lane; one it fails to deliver is resent from
-                                    # memory_carry with the next write.
+                                    # The memory lane retains undelivered turns in order.
                                     new_messages = chat_history[last_synced_index:]
                                     last_synced_index = len(chat_history)
                                     _enqueue_memory_write(functools.partial(
                                         _cache_turn_end, new_messages, *_current_memory_languages(),
                                     ))
 
+                            elif message["data"] == 'turn check':
+                                # The choice that held back this turn's check ended without a card.
+                                skipped, skipped_turn_check = skipped_turn_check, None
+                                if (
+                                    skipped is not None
+                                    and skipped["user_turn_serial"] == message.get("user_turn_serial")
+                                    and not shutdown_event.is_set()
+                                ):
+                                    # Checked now. That reply may still end again without a caption.
+                                    had_user_input_this_turn = False
+                                    await _check_ended_turn(**skipped)
+
                             elif message["data"] == 'session end': # Current session ended.
+                                skipped_turn_check = None
                                 is_context_reset_barrier = callable(
                                     message.get("_after_memory_settlement")
                                 )
                                 # Skip network operations during shutdown.
                                 if shutdown_event.is_set():
-                                    logger.info(f"[{lanlan_name}] 进程正在关闭，跳过session end处理")
+                                    logger.info(f"[{character_name}] 进程正在关闭，跳过session end处理")
                                     break
-                                session_settings_write_generation = _snapshot_settings_write_generation(lanlan_name)
+                                session_settings_write_generation = _snapshot_settings_write_generation(character_name)
                                 session_conversation_id = _current_conversation_id()
-                                await original_output.finish(lanlan_name)
+                                await original_output.finish(character_name)
                                 
                                 # First process any unfinished user-input buffers.
                                 if user_input_cache:
@@ -2038,18 +2661,18 @@ async def run_sync_connector(
                                             AVATAR_DROP_SOURCE,
                                         )
                                         if recent and has_user and latest_user_is_avatar_drop:
-                                            logger.info(f"[{lanlan_name}] turn check skipped (avatar_drop session_end), messages={len(recent)}")
+                                            logger.info(f"[{character_name}] turn check skipped (avatar_drop session_end), messages={len(recent)}")
                                         elif message.get("acted_through_tools"):
                                             # She called a tool that acts in the turn that was cut
                                             # off. Its result was the judgement of that turn; checking
                                             # her words now could dispatch the same task again.
                                             _cancel_local_turn_check()
-                                            logger.debug(f"[{lanlan_name}] turn check skipped (acted through a tool before session end)")
+                                            logger.debug(f"[{character_name}] turn check skipped (acted through a tool before session end)")
                                         elif recent and has_user and cut_off_mid_turn:
                                             if _is_agent_enabled():
                                                 _cancel_local_turn_check()
                                                 sent = await _publish_turn_check_with_fallback(
-                                                    lanlan_name=lanlan_name,
+                                                    character_name=character_name,
                                                     trigger="session_end",
                                                     messages=recent,
                                                     conversation_id=session_conversation_id or uuid.uuid4().hex,
@@ -2060,7 +2683,7 @@ async def run_sync_connector(
                                                     ),
                                                 )
                                                 if sent:
-                                                    logger.debug(f"[{lanlan_name}] turn check sent (session_end), messages={len(recent)}")
+                                                    logger.debug(f"[{character_name}] turn check sent (session_end), messages={len(recent)}")
                                             else:
                                                 _start_local_self_settings_turn_check(
                                                     recent,
@@ -2071,27 +2694,27 @@ async def run_sync_connector(
                                                     toolkit_called=bool(message.get("toolkit_called")),
                                                 )
                                     except asyncio.TimeoutError:
-                                        logger.debug(f"[{lanlan_name}] 发送轮次核对请求超时 (session end)")
+                                        logger.debug(f"[{character_name}] 发送轮次核对请求超时 (session end)")
                                     except RuntimeError as e:
                                         if "shutdown" in str(e).lower() or "closed" in str(e).lower():
-                                            logger.info(f"[{lanlan_name}] 进程正在关闭，跳过轮次核对请求")
+                                            logger.info(f"[{character_name}] 进程正在关闭，跳过轮次核对请求")
                                         else:
-                                            logger.debug(f"[{lanlan_name}] 发送轮次核对请求失败: {e} (session end)")
+                                            logger.debug(f"[{character_name}] 发送轮次核对请求失败: {e} (session end)")
                                     except Exception as e:
-                                        logger.debug(f"[{lanlan_name}] 发送轮次核对请求失败: {e} (session end)")
+                                        logger.debug(f"[{character_name}] 发送轮次核对请求失败: {e} (session end)")
                                     finally:
                                         pending_user_images = []
                                 
                                 # Recheck shutdown state.
                                 if shutdown_event.is_set():
-                                    logger.info(f"[{lanlan_name}] 进程正在关闭，跳过 session end 收尾")
+                                    logger.info(f"[{character_name}] 进程正在关闭，跳过 session end 收尾")
                                     chat_history.clear()
                                     turn_checked_history_len = 0
                                     last_synced_index = 0
                                     break
                                 
                                 remaining = chat_history[last_synced_index:]
-                                logger.info(f"[{lanlan_name}] 会话结束：聊天历史 {len(chat_history)} 条，增量 {len(remaining)} 条")
+                                logger.info(f"[{character_name}] 会话结束：聊天历史 {len(chat_history)} 条，增量 {len(remaining)} 条")
                                 _enqueue_memory_write(functools.partial(
                                     _settle_session_end,
                                     remaining,
@@ -2102,9 +2725,9 @@ async def run_sync_connector(
                                 turn_checked_history_len = 0
                                 last_synced_index = 0
                         except Exception as e:
-                            logger.error(f"[{lanlan_name}] System message error: {e}", exc_info=True)
+                            logger.error(f"[{character_name}] System message error: {e}", exc_info=True)
                 except Exception as e:
-                    logger.error(f"[{lanlan_name}] Message processing error: {e}", exc_info=True)
+                    logger.error(f"[{character_name}] Message processing error: {e}", exc_info=True)
                 finally:
                     is_memory_barrier = (
                         isinstance(message, dict)
@@ -2137,13 +2760,15 @@ async def run_sync_connector(
                         had_user_input_this_turn = False
                         current_turn_start_index = 0
                         pending_user_images = []
-                        # Behind the settlement on the memory lane, so the callback still follows
-                        # the terminal memory-server write without the loop waiting for it.
-                        _enqueue_memory_write(functools.partial(
-                            _complete_session_end_memory_barrier,
-                            message,
-                            lanlan_name,
-                        ))
+                        # The input queue has consumed the barrier. A restarted
+                        # connector must inherit the next context even if this
+                        # lane is cancelled before its terminal write finishes.
+                        successor = None
+                        if callable(message.get("_after_memory_settlement")):
+                            successor = message.get("_next_recent_context") or next_recent_context()
+                            message_queue._recent_context = successor
+                        # Advance the running lane only behind the terminal write.
+                        _enqueue_memory_write(functools.partial(_finish_memory_barrier, message, successor))
 
             # WS maintenance lives in independent _slot_maintainer tasks; the main loop no longer inspects it.
 
@@ -2161,7 +2786,7 @@ async def run_sync_connector(
             if still_pending_local:
                 logger.debug(
                     "[%s] %d local self_settings turn check task(s) did not finish within %.2fs drain budget",
-                    lanlan_name,
+                    character_name,
                     len(still_pending_local),
                     LOCAL_TURN_CHECK_DRAIN_TIMEOUT_S,
                 )
@@ -2170,15 +2795,21 @@ async def run_sync_connector(
         # is still queued after that is dropped, and a pending barrier falls back to its caller's
         # timeout (_wait_for_session_end_memory_barrier).
         try:
-            await asyncio.wait_for(memory_lane.join(), timeout=MEMORY_LANE_DRAIN_TIMEOUT_S)
+            async with asyncio.timeout(MEMORY_LANE_DRAIN_TIMEOUT_S):
+                await memory_lane.join()
+                # Give refused settlements and every turn held behind them
+                # one last attempt within the same bounded drain budget.
+                await _drain_memory_writes()
         except asyncio.TimeoutError:
             logger.warning(
-                f"[{lanlan_name}] 连接器退出时记忆写入未完成，已放弃："
-                f"执行中 {len(memory_lane_running)} 个，排队中 {memory_lane.qsize()} 个"
+                f"[{character_name}] 连接器退出时记忆写入未完成，已放弃："
+                f"执行中 {len(memory_lane_running)} 个，排队中 {memory_lane.qsize()} 个，"
+                f"待补写 {len(deferred_writes)} 批"
             )
         finally:
             memory_lane_task.cancel()
             await asyncio.gather(memory_lane_task, return_exceptions=True)
+            _discard_unsent_writes()
         # Completed replies may still wait out their late-transcript grace.
         try:
             await original_output.flush_terminated()

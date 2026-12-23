@@ -28,6 +28,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -102,3 +103,33 @@ def test_every_shard_selection_skips_it(gate):
             f"shard {marker} would install Chromium for {needing}; if that file really drives a"
             " browser, keep it out of the shard or accept the startup cost and update this test"
         )
+
+
+def test_frontend_browser_jobs_use_the_plugin_manager_workspace():
+    # Keep the browser-specific contract out of the lightweight node shard's
+    # source file, otherwise the conftest gate installs Chromium in that shard.
+    workflows = REPO_ROOT / ".github" / "workflows"
+    app = yaml.safe_load((workflows / "frontend-app-shell.yml").read_text(encoding="utf-8"))
+    triggers = app.get("on", app.get(True))
+    assert {
+        "docs/design/ui-overhaul/tools/playwright.cjs",
+        "docs/design/ui-overhaul/tools/palette-check.cjs",
+        "docs/design/ui-overhaul/tools/sticker-center.cjs",
+    } <= set(triggers["pull_request"]["paths"])
+
+    for file, job in (("unit-tests.yml", "plugin-manager-e2e"), ("unit-test-shards.yml", "remote-voice-chromium")):
+        steps = yaml.safe_load((workflows / file).read_text(encoding="utf-8"))["jobs"][job]["steps"]
+        install = next(i for i, step in enumerate(steps) if step.get("run", "").startswith("npm ci"))
+        browser = next(
+            i for i, step in enumerate(steps) if step.get("uses") == "./.github/actions/install-playwright-chromium"
+        )
+        assert install < browser
+        assert steps[browser]["with"]["playwright"] == "npx --no-install --workspace=frontend/plugin-manager playwright"
+        if job == "remote-voice-chromium":
+            resolve = next(
+                i for i, step in enumerate(steps)
+                if "NEKO_TEST_PLAYWRIGHT_MODULE=" in step.get("run", "") and "$GITHUB_ENV" in step["run"]
+            )
+            assert install < resolve < browser
+            assert "require.resolve('@playwright/test', { paths: ['frontend/plugin-manager'] })" in steps[resolve]["run"]
+            assert "frontend/plugin-manager/node_modules/" not in str(steps)

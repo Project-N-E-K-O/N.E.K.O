@@ -31,12 +31,12 @@ from config import CHARACTER_RESERVED_FIELDS, DEFAULT_LIVE2D_MODEL_PATH
 from utils.preferences_audit import JOURNAL_KEY, attach_journal, read_journal
 from utils.preferences_sanitize import is_finite_json_number, sanitize_preferences_payload
 from utils.conversation_settings_constants import (
-    ALLOWED_CONVERSATION_SETTINGS as _ALLOWED_CONVERSATION_SETTINGS,
     ASR_WRITE_ID_MAX_FUTURE_SKEW_MS as _ASR_WRITE_ID_MAX_FUTURE_SKEW_MS,
     CONVERSATION_SETTINGS_RESET_KEY as _CONVERSATION_SETTINGS_RESET_KEY,
     MAX_SAFE_ASR_WRITE_ID as _MAX_SAFE_ASR_WRITE_ID,
     MAX_SAFE_CONVERSATION_SETTINGS_REVISION
     as _MAX_SAFE_CONVERSATION_SETTINGS_REVISION,
+    REQUIRED_CONVERSATION_RESTORE_KEYS as _REQUIRED_CONVERSATION_RESTORE_KEYS,
 )
 
 from ._shared import GLOBAL_CONVERSATION_KEY, _utc_now_iso
@@ -135,8 +135,7 @@ def _build_runtime_preferences_payload(config_manager, conversation_settings: di
             and not is_finite_json_number(value)
         )
     }
-    restored_setting_keys = set(filtered_settings) & _ALLOWED_CONVERSATION_SETTINGS
-    if restored_setting_keys == _ALLOWED_CONVERSATION_SETTINGS:
+    if _REQUIRED_CONVERSATION_RESTORE_KEYS.issubset(filtered_settings):
         filtered_settings.pop(_CONVERSATION_SETTINGS_RESET_KEY, None)
     else:
         # The global entry is rebuilt solely from the archive, so every omitted

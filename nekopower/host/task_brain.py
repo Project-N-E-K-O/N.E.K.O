@@ -74,6 +74,7 @@ from nekopower.host.decision import (
     looks_like_a_task,
     quote_data,
 )
+from nekopower.host.disk_space import DiskGate, DiskShortage
 from nekopower.host.ledger import ACTIVE_STATUSES, ENDED_STATUSES, UNDER_WAY_STATUSES, Commission, Ledger
 from nekopower.host.permissions import has_github_pr_keyword
 from nekopower.host.permissions import DENIED_BY_USER, GrantScope, PermissionGate, PermissionStore
@@ -104,8 +105,11 @@ class Receipt:
     # "answered", "ambiguous", "nothing_active", "unclear_answer" or "stop_failed".
     kind: str
     commissions: list[Commission] = field(default_factory=list)
-    # For "no_capability": disabled, not_installed, not_enabled, denied or no_match.
+    # For "no_capability": disabled, not_installed, not_enabled, denied, no_match, low_disk or
+    # low_disk_project.
     reason: str = ""
+    # What the words of the reason are filled with (for low_disk: which disk, what is left on it).
+    reason_words: dict[str, str] = field(default_factory=dict)
     model_calls: int = 0
     # Whether what the sentence does with the work there is could not be
     # told in time (``Triage.unread``): it was taken for new work, and the
@@ -176,7 +180,9 @@ class TurnCheck:
     verdict: str
     # Why a turn was not checked: "disabled", "empty", "no_capability" or
     # "gate". Or why nothing followed its verdict: "stopped", when everything
-    # was stopped while the turn was being judged; "builtin", when it was
+    # was stopped while the turn was being judged; "low_disk", when she said
+    # it cannot be done and no new work is begun for want of disk space;
+    # "builtin", when it was
     # something she can do herself but main_server sent no turn to hold it
     # against (never dispatched to an agent).
     skipped: str = ""
@@ -197,6 +203,9 @@ class TurnCheck:
 
 # Receipts of a dispatch made for her that she has to act on at once.
 _RECEIPTS_TO_ACT_ON = frozenset({"no_capability", "ambiguous", "unclear_answer", "stop_failed"})
+# Receipts that say her sentence was taken up. Not "duplicate" (it was under
+# way already) nor "nothing_active": nothing was handed over then.
+_RECEIPTS_HANDED_OVER = frozenset({"accepted", "received", "stopped", "told", "answered"})
 
 # Told about a direct plugin call's progress: ``(commission, update)``.
 ProgressListener = Callable[[Commission, dict[str, Any]], None]
@@ -378,6 +387,8 @@ def render_receipt(receipt: Receipt, lang: str) -> str:
         note += f" {templates['also_new_not_dispatched']}"
     if receipt.kind == "no_capability":
         reason = _texts(NO_CAPABILITY_REASONS, lang).get(receipt.reason) or receipt.reason
+        if receipt.reason_words:
+            reason = reason.format(**receipt.reason_words)
         return templates["no_capability"].format(reason=reason) + note
     if receipt.kind == "duplicate" and first is not None:
         return templates["duplicate"].format(title=title, status=status_word(first.status, lang)) + note
@@ -412,6 +423,18 @@ def render_receipt(receipt: Receipt, lang: str) -> str:
     return rendered
 
 
+async def _turn_check_text(value: str, budget: int) -> str:
+    from utils.tokenize import atruncate_to_tokens, truncate_to_tokens
+
+    text = " ".join(str(value or "").split())
+    # The ACK has only been scheduled at this point. Encoding a long paste
+    # synchronously can stall that ACK and every other role on the loop.
+    # Length selects the executor only. Both paths apply the same token cap.
+    if len(text) > budget:
+        return await atruncate_to_tokens(text, budget)
+    return truncate_to_tokens(text, budget)
+
+
 class _CancelNotTaken(RuntimeError):
     """The plugin server did not take the cancel of every run of a stopped commission (the next stop asks again)."""
 
@@ -433,8 +456,10 @@ class TaskBrain:
         task_agents: Any = None,
         enabled: Callable[[], bool] | None = None,
         on_progress: ProgressListener | None = None,
+        disk_gate: DiskGate | None = None,
     ) -> None:
         self._on_progress = on_progress
+        self._disk_gate = disk_gate
         self._ledger = ledger
         self._preferences = preferences
         self._registry = registry
@@ -523,6 +548,37 @@ class TaskBrain:
             return False
         available, _reason = await self._task_agents.available()
         return available
+
+    async def _disk_shortage(self) -> DiskShortage | None:
+        """Return the full disk that keeps any new work from beginning; the user is not told of it."""
+        return await self._disk_gate.shortage() if self._disk_gate is not None else None
+
+    async def _room_to_work(self, commission: Commission) -> bool:
+        """Whether the disks a commission is to work on have room, once it is known where that is.
+
+        Its project is only settled as it is handed to a task agent, after
+        the sentence was taken. Without room it is put down as what nothing
+        can do, and she is told why.
+        """
+        if self._disk_gate is None:
+            return True
+        session = None
+        if commission.session_id:
+            try:
+                session = await self._ledger.get_session(commission.session_id)
+            except Exception:  # noqa: BLE001 - where it works cannot be told: that holds nothing up
+                logger.warning("the session of commission %s could not be read", commission.id, exc_info=True)
+        short = await self._disk_gate.refuse(
+            commission.lanlan_name,
+            project=commission.project or (session.project if session is not None else None),
+            directories=(commission.workdir, session.workdir if session is not None else None),
+        )
+        if short is None:
+            return True
+        await self._overturn_no_capability(
+            commission, f"too little room on {short.disk}", reason=short.reason, words=short.words()
+        )
+        return False
 
     async def _no_capability_reason(self) -> str:
         """Say why nothing can take a task: not installed, not switched on, forbidden."""
@@ -1146,6 +1202,20 @@ class TaskBrain:
         follows: dict[str, Any] | None = None,
         split_context: SplitTaskContext | None = None,
     ) -> Receipt:
+        if self._disk_gate is not None:
+            generation = self._dispatch_generation
+            short = await self._disk_gate.refuse(lanlan_name, project=(follows or {}).get("project"))
+            if short is not None:
+                return Receipt(
+                    kind="no_capability", reason=short.reason, reason_words=short.words(),
+                    model_calls=calls, unread=triage.unread,
+                )
+            # Read again after that wait: NekoPower may have been switched off, or everything stopped.
+            if not self._is_enabled():
+                return Receipt(kind="no_capability", reason="disabled", model_calls=calls, unread=triage.unread)
+            if generation != self._dispatch_generation:
+                return Receipt(kind="no_capability", reason="stopped", model_calls=calls, unread=triage.unread)
+
         from config.nekopower_settings import COMMISSION_TITLE_MAX_TOKENS
         from utils.tokenize import truncate_to_tokens
 
@@ -1392,7 +1462,8 @@ class TaskBrain:
                 # place: NekoPower may have been switched off meanwhile.
                 still_on, turned_away = self._asks_whether_on()
                 await self._task_agents.submit(
-                    commission, candidate_plugin_ids=selection.shown_plugin_ids, still_wanted=still_on
+                    commission, candidate_plugin_ids=selection.shown_plugin_ids, still_wanted=still_on,
+                    room_to_work=self._room_to_work,
                 )
                 # The task agents have it from here on (started, queued, or
                 # failed by them, with what was kept for it gone). Before
@@ -1441,15 +1512,20 @@ class TaskBrain:
 
         return still_on, turned_away
 
-    def _no_capability_text(self, commission: Commission, reason: str) -> str:
-        return Receipt(kind="no_capability", commissions=[commission], reason=reason).text(commission.lang or "en")
+    def _no_capability_text(self, commission: Commission, reason: str, words: dict[str, str] | None = None) -> str:
+        return Receipt(
+            kind="no_capability", commissions=[commission], reason=reason, reason_words=words or {}
+        ).text(commission.lang or "en")
 
-    async def _overturn_no_capability(self, commission: Commission, why: str, *, reason: str | None = None) -> None:
+    async def _overturn_no_capability(
+        self, commission: Commission, why: str, *, reason: str | None = None, words: dict[str, str] | None = None
+    ) -> None:
         """Accepted, yet nothing can do it: fail the commission and tell her.
 
         ``reason`` is what she is told when that is known already
         (``disabled``: NekoPower was switched off before anything had
-        the commission); else it is looked up.
+        the commission); else it is looked up. ``words`` is what the words
+        of that reason are filled with.
         """
         reason = reason or await self._no_capability_reason()
         moved = await self._ledger.transition(
@@ -1457,7 +1533,8 @@ class TaskBrain:
         )
         if moved.applied:
             await self._reporter.correction(
-                commission, reason="no_capability", detail=reason, text=self._no_capability_text(commission, reason)
+                commission, reason="no_capability", detail=reason,
+                text=self._no_capability_text(commission, reason, words),
             )
 
     async def _overturn_switched_off(self, commission: Commission) -> None:
@@ -1983,8 +2060,13 @@ class TaskBrain:
             return await self._query_by_id(target_id, lanlan_name=lanlan_name, lang=lang, words=words, now=now)
 
         if text and is_capability_question(text):
+            reason_words: dict[str, str] = {}
             if not self._is_enabled():
                 reason = "disabled"
+                can_do, calls, names = False, 0, []
+            elif (short := await self._disk_shortage()) is not None:
+                # As a dispatch would be answered now.
+                reason, reason_words = short.reason, short.words()
                 can_do, calls, names = False, 0, []
             else:
                 request = await self._request(text, "", lanlan_name, lang)
@@ -2002,7 +2084,8 @@ class TaskBrain:
             if can_do is None:
                 answer = words["unsure"]
             elif not can_do:
-                answer = words["cannot"].format(reason=_texts(NO_CAPABILITY_REASONS, lang).get(reason) or reason)
+                why = _texts(NO_CAPABILITY_REASONS, lang).get(reason) or reason
+                answer = words["cannot"].format(reason=why.format(**reason_words) if reason_words else why)
             elif names:
                 answer = words["can_plugin"].format(names=", ".join(names[:5]))
             else:
@@ -2416,8 +2499,14 @@ class TaskBrain:
         looked_up_status: bool,
         result: TurnCheck,
         created_at: float | None = None,
+        turn_key: str = "",
     ) -> TurnCheck:
-        """Execute the external-task branch for ``unable``, ``claimed_done``, or ``promised``."""
+        """Execute the external-task branch for ``unable``, ``claimed_done``, or ``promised``.
+
+        ``turn_key`` names the checked turn for main_server ("" when unknown):
+        what was handed over for her goes back with it, so that her
+        conversation shows it in the turn she agreed in.
+        """
         from config.nekopower_settings import SELF_SETTINGS_TURN_CHECK_TTL_SECONDS, TURN_CHECK_ENABLED
         from config.prompts.prompts_nekopower_brain import TURN_CHECK_TEXTS
 
@@ -2426,6 +2515,8 @@ class TaskBrain:
             request.dispatch_text, request.user_text = task, user_text
             # Local matching only, as a query does: no second model call.
             probe_res = await self._decision.probe(request, ask_model=False)
+            no_room = probe_res.kind == "new" and await self._disk_shortage() is not None
+            # After everything waited for: what is said now must hold now.
             if not TURN_CHECK_ENABLED or not self._is_enabled():
                 result.skipped = "disabled"
                 return result
@@ -2438,7 +2529,10 @@ class TaskBrain:
             ):
                 result.skipped = "expired"
                 return result
-            if probe_res.kind == "new":
+            if no_room:
+                # She said it cannot be done, and it cannot: a dispatch would be refused.
+                result.skipped = "low_disk"
+            elif probe_res.kind == "new":
                 await self._reporter.turn_notice(lanlan_name, reason="can_do", text=words["can_do"].format(task=task))
                 result.action = "corrected"
         elif verdict_kind == "claimed_done":
@@ -2486,14 +2580,20 @@ class TaskBrain:
             result.model_calls += receipt.model_calls
             failed = receipt.kind in _RECEIPTS_TO_ACT_ON
             reason = "promised_failed" if failed else "filed"
+            receipt_text = receipt.text(lang)
+            handed_over = receipt.kind in _RECEIPTS_HANDED_OVER and not receipt.left_running
             await self._reporter.turn_notice(
                 lanlan_name,
                 reason=reason,
-                text=words[reason].format(receipt=receipt.text(lang)),
+                text=words[reason].format(receipt=receipt_text),
                 # So a stop that left some of a project's work going on: the
                 # user is not to take it all for stopped meanwhile.
                 delivery_mode="proactive" if failed or receipt.left_running else "passive",
                 commission=receipt.first,
+                filed_task=(
+                    {"turn_key": turn_key, "task": task, "receipt": receipt_text}
+                    if turn_key and handed_over else None
+                ),
             )
         return result
 
@@ -2511,11 +2611,14 @@ class TaskBrain:
         settings_write_generation: int | None = None,
         user_turn_serial: int | None = None,
         builtin_toolkit: bool = True,
+        before_text: str = "",
     ) -> TurnCheck:
         """Check a finished turn in which she called no task tool.
 
         ``external_intent`` is the score the input-time model gave the user's
-        sentence, or None when there is none. See the module docstring.
+        sentence, or None when there is none. ``before_text`` is what she had
+        said before that sentence, which may be a mere "go ahead" to it. See
+        the module docstring.
         """
         from config.nekopower_settings import (
             SELF_SETTINGS_TURN_CHECK_TTL_SECONDS,
@@ -2524,11 +2627,11 @@ class TaskBrain:
             TURN_CHECK_STATUS_ANSWER_SECONDS,
             TURN_CHECK_USER_TEXT_MAX_TOKENS,
         )
-        from utils.tokenize import truncate_to_tokens
         from utils.turn_check import (
             looks_like_builtin_request,
             looks_like_settings_request,
             looks_like_strict_neko_setting,
+            user_turn_key,
         )
 
         lang = prompt_language(lang)
@@ -2540,8 +2643,14 @@ class TaskBrain:
             return TurnCheck("skipped", skipped="disabled")
         # As of the turn that is being checked; see the "promised" verdict below.
         generation = self._dispatch_generation
-        user_text = truncate_to_tokens(" ".join(str(user_text or "").split()), TURN_CHECK_USER_TEXT_MAX_TOKENS)
-        reply_text = truncate_to_tokens(" ".join(str(reply_text or "").split()), TURN_CHECK_REPLY_MAX_TOKENS)
+        # Of the words as they were sent, before they are cut for the judge.
+        turn_key = user_turn_key(conversation_id, user_turn_serial, user_text)
+        user_text = await _turn_check_text(user_text, TURN_CHECK_USER_TEXT_MAX_TOKENS)
+        reply_text = await _turn_check_text(reply_text, TURN_CHECK_REPLY_MAX_TOKENS)
+        # Long inputs yield before the first lookup. The host may have
+        # closed its ledger or been disabled while the tokenizer ran.
+        if not self._is_enabled():
+            return TurnCheck("skipped", skipped="disabled")
         if not user_text or not reply_text:
             return TurnCheck("skipped", skipped="empty")
         request = await self._request(user_text, "", lanlan_name, lang)
@@ -2565,7 +2674,7 @@ class TaskBrain:
         if has_external_cap and not external_gate_passed and not settings_candidate and not builtin_candidate:
             return TurnCheck("skipped", skipped="gate")
 
-        verdict = await self._decision.judge_turn(user_text, reply_text, lang)
+        verdict = await self._decision.judge_turn(user_text, reply_text, lang, before_text=before_text)
         if verdict.kind == "none":
             return TurnCheck("none", task="", model_calls=verdict.model_calls, scope="", raw_scope="")
 
@@ -2648,6 +2757,7 @@ class TaskBrain:
                     generation=generation,
                     looked_up_status=looked_up_status,
                     result=result,
+                    turn_key=turn_key,
                 )
         elif effective_scope == "settings":
             if verdict.kind == "promised" and generation != self._dispatch_generation:
@@ -2696,6 +2806,7 @@ class TaskBrain:
                             generation=generation,
                             looked_up_status=looked_up_status,
                             result=result,
+                            turn_key=turn_key,
                         )
                     except Exception as exc:
                         logger.warning(

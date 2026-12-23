@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -65,7 +66,7 @@ ProgressCallback = Callable[..., Awaitable[None]]
 
 
 def _default_client_factory(**kwargs: Any) -> Any:
-    import httpx
+    import httpx2 as httpx
     from utils.internal_http_client import merge_internal_service_event_hooks
 
     merged = dict(kwargs)
@@ -379,8 +380,12 @@ class PluginCatalog:
             return list(self._all)
 
     async def plugins(self, *, force_refresh: bool = False) -> list[dict[str, Any]]:
-        """Return the running plugins, which are the ones that can be called."""
-        return [plugin for plugin in await self.installed(force_refresh=force_refresh) if plugin.get("status") == "running"]
+        """Return the running or standby plugins, which are the ones that can be called."""
+        return [
+            plugin
+            for plugin in await self.installed(force_refresh=force_refresh)
+            if plugin.get("status") in {"running", "standby"}
+        ]
 
 
 # ---------------------------------------------------------------------------
@@ -476,7 +481,7 @@ class PluginRunner:
         return self._base_url or plugin_server_url()
 
     def _client(self) -> Any:
-        import httpx
+        import httpx2 as httpx
 
         return self._client_factory(timeout=httpx.Timeout(10.0, connect=2.0), proxy=None, trust_env=False)
 
@@ -770,8 +775,36 @@ class PluginRunner:
                     _reraise_swallowed_cancellation(exc)
                     logger.warning("the listener for new runs failed", exc_info=True)
             try:
+                wait_timeout = run_wait_timeout(entry_timeout)
+                if wait_timeout is not None:
+                    server_headroom = (
+                        created.get("wake_headroom_seconds")
+                        if isinstance(created, dict)
+                        else None
+                    )
+                    if (
+                        isinstance(server_headroom, (int, float))
+                        and not isinstance(server_headroom, bool)
+                        and math.isfinite(float(server_headroom))
+                        and server_headroom > 0
+                    ):
+                        wait_timeout += min(600.0, float(server_headroom))
+                    elif (
+                        plugin.get("status") == "standby"
+                        or plugin.get("runtime_activation") == "on_demand"
+                    ):
+                        raw_startup_timeout = plugin.get("runtime_timeout")
+                        wake_budget = 35.0
+                        if (
+                            isinstance(raw_startup_timeout, (int, float))
+                            and not isinstance(raw_startup_timeout, bool)
+                            and math.isfinite(float(raw_startup_timeout))
+                            and raw_startup_timeout > 0
+                        ):
+                            wake_budget = min(305.0, max(35.0, float(raw_startup_timeout) + 5.0))
+                        wait_timeout += wake_budget
                 completion = await self._await_completion(
-                    run_id, timeout=run_wait_timeout(entry_timeout), on_progress=on_progress
+                    run_id, timeout=wait_timeout, on_progress=on_progress
                 )
             except asyncio.CancelledError:
                 raise

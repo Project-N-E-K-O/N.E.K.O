@@ -21,7 +21,7 @@ choices currently feed into nothing — they do not enter the memory system and 
 not influence the model. The point is to capture the signal now so future work
 can consume it incrementally, without having to retrofit a store later.
 
-The file lives in the global config directory and is keyed by ``lanlan_name``
+The file lives in the global config directory and is keyed by ``character_name``
 so choices stay attributed to the character the user onboarded with.
 """
 from __future__ import annotations
@@ -215,7 +215,7 @@ def record_tutorial_choice(
     payload = payload or {}
     now_ms = _clamp_int(now_ms if now_ms is not None else _now_ms())
 
-    lanlan_name = _clean_str(payload.get("lanlan_name"), limit=_NAME_LIMIT)
+    character_name = _clean_str(payload.get("lanlan_name"), limit=_NAME_LIMIT)
     day_key = _clean_str(payload.get("day"), limit=_DAY_LIMIT)
     session_id = _clean_str(payload.get("session_id"), limit=_SESSION_LIMIT)
     candidate = _normalize_choice({
@@ -228,7 +228,7 @@ def record_tutorial_choice(
         "at": now_ms,
     })
 
-    if not lanlan_name:
+    if not character_name:
         return {"ok": False, "reason": "missing_lanlan_name"}
     if not day_key:
         return {"ok": False, "reason": "missing_day"}
@@ -241,7 +241,7 @@ def record_tutorial_choice(
     with _STATE_LOCK:
         state = load_tutorial_choices_state(config_manager)
         characters = state["characters"]
-        character = characters.get(lanlan_name)
+        character = characters.get(character_name)
         if not isinstance(character, dict):
             if len(characters) >= MAX_CHARACTERS:
                 # Character cap reached: evict least recently updated to accommodate this write; otherwise _normalize_state
@@ -249,7 +249,7 @@ def record_tutorial_choice(
                 oldest = min(characters, key=lambda n: _character_last_updated(characters.get(n)))
                 characters.pop(oldest, None)
             character = {"days": {}}
-            characters[lanlan_name] = character
+            characters[character_name] = character
         days = character.setdefault("days", {})
         day = days.get(day_key)
         if not isinstance(day, dict):
@@ -277,17 +277,17 @@ def record_tutorial_choice(
     return {
         "ok": True,
         "deduped": deduped,
-        "lanlan_name": lanlan_name,
+        "lanlan_name": character_name,
         "day": day_key,
     }
 
 
 def get_tutorial_choices_for_character(
-    lanlan_name: str,
+    character_name: str,
     *,
     config_manager=None,
 ) -> dict[str, Any]:
-    name = _clean_str(lanlan_name, limit=_NAME_LIMIT)
+    name = _clean_str(character_name, limit=_NAME_LIMIT)
     # Read under lock: load→save is a write critical section. atomic_write_json prevents torn JSON,
     # while locking guarantees the latest complete committed snapshot, ready for future consumers.
     with _STATE_LOCK:

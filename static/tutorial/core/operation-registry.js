@@ -125,7 +125,7 @@
             this.registerOperation('open-compact-history-during-narration', (context) => (
                 this.runOpenCompactHistoryDuringNarration(context.scene, context.narrationStartedAt)
             ));
-            this.registerOperation('open-compact-tool-fan', (context) => this.runOpenCompactToolFan(context.primaryTarget));
+            this.registerOperation('open-compact-tool-fan', (context) => this.runOpenCompactToolDrawer(context.primaryTarget));
             this.registerOperation('open-avatar-tool-menu', (context) => (
                 this.runOpenAvatarToolMenu(context.scene, context.primaryTarget)
             ));
@@ -591,7 +591,12 @@
             return true;
         }
 
-        async runOpenCompactToolFan(primaryTarget) {
+        openToolDrawer(reason) {
+            const command = this.director.setCompactToolDrawerOpen ?? this.director.setCompactToolFanOpen;
+            return command.call(this.director, true, reason);
+        }
+
+        async runOpenCompactToolDrawer(primaryTarget) {
             const director = this.director;
             const toggle = this.resolveTarget('chat-tool-toggle', primaryTarget);
             const isOpen = !!(toggle && (
@@ -601,14 +606,14 @@
             if (!director.isHomeChatExternalized() && toggle && typeof toggle.click === 'function' && !isOpen) {
                 toggle.click();
             }
-            director.setCompactToolFanOpen(true, 'avatar-floating-guide-open-tool-fan');
+            this.openToolDrawer('avatar-floating-guide-open-tool-fan');
             await director.waitForSceneDelay(360);
             return true;
         }
 
         async runOpenAvatarToolMenu(scene, primaryTarget) {
             const director = this.director;
-            director.setCompactToolFanOpen(true, 'avatar-floating-guide-open-avatar-tool-fan');
+            this.openToolDrawer('avatar-floating-guide-open-avatar-tool-fan');
             if (director.isHomeChatExternalized()) {
                 await director.waitForSceneDelay(960);
                 director.setChatAvatarToolMenuOpen(true, 'avatar-floating-guide-open-avatar-tool-menu');
@@ -661,16 +666,28 @@
                     : 0;
                 await director.waitForSceneDelay(Math.max(0, 360 - elapsedMs));
             };
+            // 道具就挂在聊天条外面，点一下是「拿起来」，引导不替用户点：只让聊天窗把三个都摆出来，光标跟着台词挨个指过去
+            const tourProps = async () => {
+                if (typeof director.tourAvatarToolMenuItems !== 'function') return;
+                const narrationMs = director.getAvatarFloatingNarrationDurationMs(
+                    scene && scene.voiceKey || '', scene && scene.text || '');
+                const elapsedMs = Number.isFinite(narrationStartedAt) ? Math.max(0, Date.now() - narrationStartedAt) : 0;
+                // 台词前一半说摸头和棒棒糖，后一半说小锤子：前两个各停约四分之一
+                const dwellMs = Math.min(2600, Math.max(180, (narrationMs - elapsedMs) / 4 - 420));
+                // 等点的那一下演完再挪
+                if (await director.waitForSceneDelay(460) === false) return;
+                await director.tourAvatarToolMenuItems(dwellMs);
+            };
             if (director.isHomeChatExternalized()) {
-                director.clickChatAvatarToolButton('avatar-floating-guide-open-avatar-tool-menu');
                 director.setChatAvatarToolMenuOpen(true, 'avatar-floating-guide-open-avatar-tool-menu');
+                await tourProps();
                 await waitForNarrationPromise();
-                director.clickChatAvatarToolButton('avatar-floating-guide-close-avatar-tool-menu-after-narration');
                 director.setChatAvatarToolMenuOpen(false, 'avatar-floating-guide-close-avatar-tool-menu-after-narration');
                 return true;
             }
             const button = this.resolveTarget('chat-avatar-tools', primaryTarget);
-            if (button && typeof button.click === 'function') {
+            const hangsOutside = !!(button && button.classList && button.classList.contains('compact-input-tool-item-avatar'));
+            if (!hangsOutside && button && typeof button.click === 'function') {
                 button.click();
             }
             if (!director.getVisibleChatAvatarToolMenuPopover()) {
@@ -682,29 +699,17 @@
                 toolTargets = await director.waitForAvatarToolMenuTargets(3, 1400);
             }
             director.keepAvatarToolButtonHighlightedAfterMenuOpen(button, scene);
+            if (hangsOutside) {
+                await tourProps();
+            }
             await waitForNarrationPromise();
-            if (button && typeof button.click === 'function') {
+            if (!hangsOutside && button && typeof button.click === 'function') {
                 button.click();
             }
             director.setChatAvatarToolMenuOpen(false, 'avatar-floating-guide-close-avatar-tool-menu-after-narration');
-            // 道具那一页收起后，工具那一页要横着滑回来：等「选项模式」那一格停稳，下一幕的光标才读到它停好以后的位置。
-            // 先等两帧让收起真的开始；那一页没有在动（已经停稳、或关了动效）就直接往下走，在动才等它停稳
-            const galgameTarget = this.resolveTarget('chat-galgame', null);
-            if (galgameTarget && typeof director.waitForStableElementRect === 'function') {
-                const nextFrame = () => new Promise((resolve) => {
-                    const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (callback) => setTimeout(callback, 16);
-                    raf(() => resolve());
-                });
-                await nextFrame();
-                await nextFrame();
-                const page = typeof galgameTarget.closest === 'function'
-                    ? galgameTarget.closest('.compact-input-tool-drawer-page')
-                    : null;
-                const pageMoving = !!page && typeof page.getAnimations === 'function'
-                    && page.getAnimations().some(animation => animation.playState === 'running');
-                if (pageMoving) {
-                    await director.waitForStableElementRect(galgameTarget, 900);
-                }
+            // 三个道具各自的高亮收掉，下一幕从「灵感」重新打
+            if (hangsOutside && typeof director.clearSceneExtraSpotlights === 'function') {
+                director.clearSceneExtraSpotlights();
             }
             return toolTargets.length >= 3;
         }

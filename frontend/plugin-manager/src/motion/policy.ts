@@ -99,12 +99,17 @@ export function sideSwapMotion(leaving: boolean, direction: number): { frames: K
       timing: { duration: Math.round(base * SIDE_SWAP.out), easing: style.getPropertyValue('--console-ease-exit').trim() || 'ease-in' },
     }
   }
-  const shift = Math.min(SIDE_SWAP.shiftMax, Math.max(SIDE_SWAP.shiftMin, base / SIDE_SWAP.shiftDivisor)) * Math.sign(direction)
+  const sign = Math.sign(direction)
+  const shift = Number.isFinite(sign) && sign !== 0
+    ? Math.min(SIDE_SWAP.shiftMax, Math.max(SIDE_SWAP.shiftMin, base / SIDE_SWAP.shiftDivisor)) * sign
+    : 0
   return {
-    frames: [
-      { opacity: SIDE_SWAP.from, transform: `translate3d(${shift}px, 0, 0)` },
-      { opacity: 1, transform: 'translate3d(0, 0, 0)' },
-    ],
+    frames: shift !== 0
+      ? [
+          { opacity: SIDE_SWAP.from, transform: `translate3d(${shift}px, 0, 0)` },
+          { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+        ]
+      : [{ opacity: SIDE_SWAP.from }, { opacity: 1 }],
     timing: { duration: Math.round(base), easing: style.getPropertyValue('--console-ease-enter').trim() || 'ease-out' },
   }
 }

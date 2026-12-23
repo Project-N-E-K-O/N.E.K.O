@@ -424,3 +424,33 @@ async def test_rebuild_and_rollback_refuse_when_no_plan_fits_and_keep_the_pack_r
             "total": 97, "ready": 97, "failed": 0}
     finally:
         await recovered.stop()
+
+
+@pytest.mark.parametrize("late", [False, True])
+async def test_legacy_archive_windows_reused_with_immediate_or_late_resources(tmp_path, late):
+    pack, path, _checked, spec = _archive(tmp_path)
+
+    class Provider(TokenProvider):
+        def count_tokens(self, texts):
+            return [len(text) for text in texts]
+
+        async def embed_documents(self, texts):
+            pytest.fail("the verified input already has an archived vector")
+
+    service = KnowledgeService(tmp_path / "library", embedder=None if late else Provider())
+    await service.start()
+    try:
+        await _stop_automatic_indexer(service)
+        assert (await _finished(service, await service.import_pack(path)))["state"] == "active"
+        assert count_pack_chunks(pack, fit=lambda text: len(text) <= spec["max_length"]) == 101
+
+        def stats():
+            return service._store.chunk_stats(spec["model_id"], specification=spec)[pack.pack_id]
+
+        assert stats()["ready"] == (0 if late else 97)
+        if late:
+            service.embedder = Provider()
+        assert await service._indexer._index_round() == 0
+        assert stats() == {"total": 97, "ready": 97, "failed": 0}
+    finally:
+        await service.stop()

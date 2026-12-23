@@ -4,6 +4,7 @@ import {
   type KnowledgeDiagnosticQuery,
   type KnowledgeEntry,
   type KnowledgePackJob,
+  type KnowledgeVectorState,
 } from '@/api/knowledge'
 
 export type KnowledgeTagType = 'success' | 'info' | 'warning' | 'danger' | 'primary'
@@ -35,6 +36,19 @@ export function visibleDiagnosticQueries(
   showMisses: boolean,
 ): KnowledgeDiagnosticQuery[] {
   return showMisses ? [...queries] : queries.filter((query) => query.result !== 'miss')
+}
+
+export const embeddingIssues = {
+  model_missing: { label: 'knowledge.embeddingMissing', hint: 'knowledge.embeddingMissingHint' },
+  disabled: { label: 'knowledge.embeddingDisabled', hint: 'knowledge.embeddingDisabledHint' },
+  unavailable: { label: 'knowledge.embeddingUnavailable', hint: 'knowledge.embeddingUnavailableHint' },
+}
+
+// A pack marked "unavailable" needs repair. A model issue only affects its vectors.
+export function vectorModelIssue(state?: KnowledgeVectorState) {
+  if (state === 'model_missing') return embeddingIssues.model_missing
+  if (state === 'model_disabled') return embeddingIssues.disabled
+  if (state === 'model_unavailable') return embeddingIssues.unavailable
 }
 
 export function vectorProgressPercent(ready: unknown, total: unknown): number {

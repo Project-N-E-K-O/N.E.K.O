@@ -6,8 +6,10 @@ const messages: SettingsMessages = {
   listSeparator: '，',
   nav: { common: '常用设置', advanced: '进阶设置' },
   cards: {
+    power: '总开关',
     builtin: '内置能力',
     permissions: '权限',
+    pushes: '插件推送',
     usage: '用量',
     storage: '存储',
     changes: '设置变更',
@@ -18,6 +20,11 @@ const messages: SettingsMessages = {
     tools: '外部工具',
     projects: '代码项目',
     mirrors: '镜像源',
+  },
+  power: {
+    title: '喵能力',
+    name: '喵能力总开关',
+    hint: '关掉以后，插件和使魔都会停下，正在办的事会叫停；聊天照常。和左上角那颗星星是同一个开关。',
   },
   builtin: {
     keyboard: '让使魔操作键鼠',
@@ -44,6 +51,17 @@ const messages: SettingsMessages = {
     some: '{count} 项{mode}',
     mixed: '{count} 项：{parts}',
   },
+  pushes: {
+    own: '插件推送只能用自己的工具',
+    ownHint: '插件自己找她说话时，不能派使魔、改设置，也不能用别的插件',
+    ownMore: '播报、弹幕、提醒都算插件推送。关掉以后，弹幕里路人的一句话也可能让她去办事。你自己跟她说话不受影响。',
+    exempt: '不受限制的插件',
+    exemptHint: '它们推来的事，她会直接去办',
+    exemptNone: '没有',
+    exemptUnread: '名单现在读不出来，暂时改不了',
+    failed: '没存上，请再试一次',
+    sourceUnknown: '没存上：还查不到这个插件是怎么装上的。重启 N.E.K.O 后再设一次',
+  },
   usage: {
     limit: '一件事的用量上限',
     limitHint: '到了上限会停下来，问你要不要继续',
@@ -68,6 +86,12 @@ const messages: SettingsMessages = {
     placesHint: '使魔的东西都放在哪',
   },
   changes: {
+    retryCleanup: '重试删除恢复副本',
+    cleanupHint: '只删除这次变更时未能清理的副本。新对话和新副本都会保留。',
+    cleanupDone: '恢复副本清理完成。',
+    cleanupFailed: '部分恢复副本未能删除。请稍后重试。',
+    cleanupExpired: '这次清理请求已过期，未删除任何副本。',
+    cleanupIncomplete: '部分恢复副本未能删除。',
     hint: '在聊天里改过的设置都记在这里，随时能换回去',
     pending: '等你确认（{count}）',
     older: '显示更早的 {count} 条',

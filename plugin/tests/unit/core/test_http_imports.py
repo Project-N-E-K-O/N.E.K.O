@@ -15,11 +15,11 @@ pytestmark = pytest.mark.plugin_unit
 async def test_first_http_backend_import_runs_off_event_loop(monkeypatch):
     owner = threading.current_thread()
     seen = []
-    backend = ModuleType("httpx")
+    backend = ModuleType("httpx2")
     monkeypatch.setattr(module, "_backend", None)
 
     def load(name):
-        assert name == "httpx"
+        assert name == "httpx2"
         seen.append(threading.current_thread())
         return backend
 
@@ -61,7 +61,7 @@ async def test_cancelled_import_does_not_leave_a_partial_backend(monkeypatch):
     entered = threading.Event()
     release = threading.Event()
     finished = threading.Event()
-    backend = ModuleType("httpx")
+    backend = ModuleType("httpx2")
     monkeypatch.setattr(module, "_backend", None)
 
     def load(name):

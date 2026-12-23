@@ -6,8 +6,10 @@ const messages: SettingsMessages = {
   listSeparator: '、',
   nav: { common: 'よく使う設定', advanced: '詳細設定' },
   cards: {
+    power: 'メインスイッチ',
     builtin: '内蔵機能',
     permissions: '権限',
+    pushes: 'プラグインのプッシュ',
     usage: '使用量',
     storage: 'ストレージ',
     changes: '設定の変更',
@@ -18,6 +20,11 @@ const messages: SettingsMessages = {
     tools: '外部ツール',
     projects: 'コードのプロジェクト',
     mirrors: 'ミラー',
+  },
+  power: {
+    title: 'にゃんパワー',
+    name: 'にゃんパワーのメインスイッチ',
+    hint: 'オフにすると、プラグインと使い魔が止まり、進行中の用事は中止されます。おしゃべりはいつもどおりです。左上の星と同じスイッチです。',
   },
   builtin: {
     keyboard: '使い魔にマウスとキーボードを使わせる',
@@ -44,6 +51,17 @@ const messages: SettingsMessages = {
     some: '{mode} {count} 件',
     mixed: '{count} 件：{parts}',
   },
+  pushes: {
+    own: 'プッシュでは自分のツールだけを使う',
+    ownHint: 'プラグインから話しかけたときは、使い魔を出す、設定を変える、ほかのプラグインを使うことはできません',
+    ownMore: '実況、弾幕、リマインダーはどれもプラグインのプッシュです。オフにすると、弾幕の見知らぬ人のひと言でも用事が始まることがあります。あなたが話しかけるときには影響しません。',
+    exempt: '制限しないプラグイン',
+    exemptHint: 'ここからのプッシュは、そのまま取りかかります',
+    exemptNone: 'なし',
+    exemptUnread: '今は一覧を読み込めないため、変更できません',
+    failed: '保存できませんでした。もう一度お試しください',
+    sourceUnknown: '保存できませんでした。このプラグインの入手元がまだ分かりません。N.E.K.O を再起動してから、もう一度設定してください',
+  },
   usage: {
     limit: '1 件あたりの使用量の上限',
     limitHint: '上限に達すると止まり、続けるか確認します',
@@ -68,6 +86,12 @@ const messages: SettingsMessages = {
     placesHint: '使い魔のものの置き場所',
   },
   changes: {
+    retryCleanup: '復旧用コピーの削除を再試行',
+    cleanupHint: 'この変更時に削除できなかったコピーだけを削除します。新しい会話とコピーは残ります。',
+    cleanupDone: '復旧用コピーの削除が完了しました。',
+    cleanupFailed: '一部の復旧用コピーを削除できませんでした。後でもう一度お試しください。',
+    cleanupExpired: '削除の依頼は期限切れです。コピーは削除されませんでした。',
+    cleanupIncomplete: '一部の復旧用コピーを削除できませんでした。',
     hint: '会話の中で変えた設定はここに残り、いつでも元に戻せます',
     pending: '確認待ち（{count}）',
     older: '以前の {count} 件を表示',

@@ -367,6 +367,7 @@ test('F0053: deleteSelectedModels preserves vrm/mmd selection and saveModelToCha
         mmdModelSelect,
         modelSelect: null,
         t: (_k, fb) => fb,
+        setModelManagerLocalizedText(element, _key, fallback) { element.textContent = fallback; },
         showStatus: () => {},
         showConfirm: async () => true,
         showAlert: async () => {},
@@ -969,6 +970,7 @@ test('PR3976 #14 & #15: switchModelDisplay aborts stale live2d switch before MMD
         mmdModelSelect,
         modelSelect: null,
         t: (_k, fb) => fb,
+        setModelManagerLocalizedText(element, _key, fallback) { element.textContent = fallback; },
         showStatus() {},
         showConfirm: async () => true,
         showAlert: async () => {},
@@ -1025,6 +1027,7 @@ test('PR3976 #14 & #15: switchModelDisplay aborts stale live2d switch before MMD
         mmdModelSelect,
         modelSelect: null,
         t: (_k, fb) => fb,
+        setModelManagerLocalizedText(element, _key, fallback) { element.textContent = fallback; },
         showStatus() {},
         showConfirm: async () => true,
         showAlert: async () => {},
@@ -1173,7 +1176,7 @@ test('PR3976 U8 + T12 + T13: rapid MMD model switch A -> B isolates session clea
     const mmdSelectedHistory = [];
     const idleStarted = [];
     const lightingCtx = vm.createContext({
-        getLanlanName: async () => 'CatA',
+        getCharacterName: async () => 'CatA',
         RequestHelper: {
             async fetchJson(url) {
                 if (url === '/api/characters') {

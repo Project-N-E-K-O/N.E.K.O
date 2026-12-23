@@ -1309,7 +1309,7 @@ class DemoPlugin:
         assert path == "__init__.py"
         assert line.isdigit()
         assert "migrate to" in detail
-        assert "before removal in v0.9" in detail
+        assert "will be removed in a later release" in detail
         assert "已弃用" in detail
         assert "非推奨" in detail
 
@@ -2903,9 +2903,6 @@ def test_advanced_scaffold_with_github_actions_uses_ruff_clean_imports(
                 "lifecycle",
                 "entry_point",
                 "timer",
-                "message",
-                "store",
-                "settings",
             ],
             create_github_actions=True,
         ),
@@ -2920,17 +2917,43 @@ def test_advanced_scaffold_with_github_actions_uses_ruff_clean_imports(
 from plugin.sdk.plugin import (
     NekoPluginBase,
     Ok,
-    PluginSettings,
-    PluginStore,
     lifecycle,
-    message,
     neko_plugin,
     plugin_entry,
     timer_interval,
 )
 '''
     )
-    assert "    class Settings(PluginSettings):\n        pass\n" in plugin_source
+
+
+def test_advanced_scaffold_always_generates_async_lifecycle_and_timer_handlers(
+    tmp_path: Path,
+) -> None:
+    target_dir = tmp_path / "async_default_demo"
+    generate_plugin(
+        PluginSpec(
+            plugin_id="async_default_demo",
+            features=[
+                "lifecycle",
+                "entry_point",
+                "timer",
+            ],
+            create_github_actions=True,
+        ),
+        target_dir,
+        repo_root=tmp_path,
+    )
+
+    plugin_source = (target_dir / "__init__.py").read_text(encoding="utf-8")
+    assert "    async def on_startup(self, **_):" in plugin_source
+    assert "    async def on_shutdown(self, **_):" in plugin_source
+    assert "    async def heartbeat(self, **_):" in plugin_source
+    assert "\n    def on_startup(" not in plugin_source
+    assert "\n    def on_shutdown(" not in plugin_source
+    assert "\n    def heartbeat(" not in plugin_source
+
+    issues = validate_plugin_dir(target_dir, strict=True)
+    assert not [msg for level, msg in issues if level == "error"], issues
 
 
 def test_init_documents_and_exposes_dependency_sync(tmp_path: Path) -> None:
@@ -3411,6 +3434,93 @@ def test_release_check_runs_out_of_tree_tests_like_ci(tmp_path: Path) -> None:
     assert not (neko_plugin_cli.resolve_default_paths().plugins_root / "pytest_demo").exists()
 
 
+@pytest.mark.parametrize("location", ["plugins_root", "own_directory"])
+def test_plugin_tests_import_their_own_vendor_wherever_the_plugin_is(tmp_path, monkeypatch, location):
+    plugin_root = tmp_path / "checkout" / "plugin"
+    plugins_root = plugin_root / "plugins"
+    defaults = CliDefaults(plugin_root, tmp_path / "target", plugins_root, tmp_path / "profiles")
+    parent = plugins_root if location == "plugins_root" else tmp_path / "elsewhere"
+    plugin_dir = parent / "vendor_demo"
+    for owner, package in ((plugin_dir, "neko_vendored_probe"), (plugins_root / "sibling", "neko_sibling_probe")):
+        (owner / "vendor").mkdir(parents=True)
+        (owner / "vendor" / f"{package}.py").write_text(f"OWNER = {owner.name!r}\n", encoding="utf-8")
+    tests_dir = plugin_dir / "tests"
+    tests_dir.mkdir()
+    # Already while conftest.py loads, as a plugin module may import it at the top.
+    (tests_dir / "conftest.py").write_text("import neko_vendored_probe  # noqa: F401\n", encoding="utf-8")
+    (tests_dir / "test_vendor.py").write_text(
+        "import importlib.util\nimport logging\n\nimport neko_vendored_probe\n\n\n"
+        "def test_only_the_own_vendor_is_importable():\n"
+        "    assert neko_vendored_probe.OWNER == 'vendor_demo'\n"
+        "    assert importlib.util.find_spec('neko_sibling_probe') is None\n\n\n"
+        "def test_the_import_hook_opened_no_log_file():\n"
+        "    handlers = [h for name in logging.root.manager.loggerDict for h in logging.getLogger(name).handlers]\n"
+        "    assert not [h for h in handlers if isinstance(h, logging.FileHandler)]\n",
+        encoding="utf-8",
+    )
+    # The stand-in checkout holds no N.E.K.O code; the test run finds it here.
+    monkeypatch.setenv("PYTHONPATH", str(neko_plugin_cli.resolve_default_paths().repo_root))
+
+    assert release_cmd._run_tests(plugin_dir, plugin_id="vendor_demo", defaults=defaults, skip_tests=False) == "passed"
+
+
+def _stand_in_checkout(tmp_path, monkeypatch) -> CliDefaults:
+    """A checkout with only a pytest.ini; the test run finds the N.E.K.O code here."""
+    root = tmp_path / "checkout"
+    (root / "plugin" / "plugins").mkdir(parents=True)
+    (root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    # Added to what is there: that is how the real-data write guard reaches the run.
+    paths = [str(neko_plugin_cli.resolve_default_paths().repo_root), os.environ["PYTHONPATH"]]
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(paths))
+    return CliDefaults(root / "plugin", tmp_path / "target", root / "plugin" / "plugins", tmp_path / "profiles")
+
+
+def test_tests_of_a_plugin_in_its_own_directory_do_not_look_at_the_directories_around_it(tmp_path, monkeypatch):
+    defaults = _stand_in_checkout(tmp_path, monkeypatch)
+    plugin_dir = tmp_path / "elsewhere" / "demo"
+    (plugin_dir / "tests").mkdir(parents=True)
+    (plugin_dir / "tests" / "test_demo.py").write_text("def test_demo():\n    pass\n", encoding="utf-8")
+    # Stands for a system directory, or one that another program is deleting:
+    # pytest looks for __init__.py in each directory it collects, and that raises.
+    (tmp_path / "elsewhere" / "unreadable").mkdir()
+    probe_dir = tmp_path / "probe"
+    probe_dir.mkdir()
+    (probe_dir / "neko_unreadable_probe.py").write_text(
+        "import pytest\n\n\n"
+        "@pytest.hookimpl(tryfirst=True)\n"
+        "def pytest_collect_directory(path):\n"
+        "    if path.name == 'unreadable':\n"
+        "        raise OSError(f'cannot read {path}')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([os.environ["PYTHONPATH"], str(probe_dir)]))
+    monkeypatch.setenv("PYTEST_PLUGINS", "neko_unreadable_probe")
+
+    assert release_cmd._run_tests(plugin_dir, plugin_id="demo", defaults=defaults, skip_tests=False) == "passed"
+
+
+# The checkout may also hold the plugin under its Market repository name.
+@pytest.mark.parametrize("directory", ["demo", "n.e.k.o_plugin_demo"])
+def test_tests_of_a_plugin_in_the_checkout_load_the_checkout_conftest(tmp_path, monkeypatch, directory):
+    defaults = _stand_in_checkout(tmp_path, monkeypatch)
+    # The real one turns usage reporting off and blocks writes to the user's data.
+    (defaults.plugin_root / "conftest.py").write_text(
+        "import os\n\nos.environ['NEKO_CHECKOUT_CONFTEST_PROBE'] = 'loaded'\n", encoding="utf-8"
+    )
+    tests_dir = defaults.plugins_root / directory / "tests"
+    tests_dir.mkdir(parents=True)
+    (tests_dir / "test_demo.py").write_text(
+        "import os\n\n\n"
+        "def test_demo():\n"
+        "    assert os.environ.get('NEKO_CHECKOUT_CONFTEST_PROBE') == 'loaded'\n",
+        encoding="utf-8",
+    )
+
+    assert (
+        release_cmd._run_tests(tests_dir.parent, plugin_id="demo", defaults=defaults, skip_tests=False) == "passed"
+    )
+
+
 def test_external_repository_can_use_a_plugin_plugins_subdirectory(tmp_path):
     from plugin.neko_plugin_cli.commands import release_cmd
     root = tmp_path / "external"
@@ -3448,6 +3558,7 @@ def test_run_tests_uses_the_packaged_test_config(tmp_path, monkeypatch):
     config.parent.mkdir()
     config.write_text("[pytest]\n", encoding="utf-8")
     monkeypatch.setenv("NEKO_PLUGIN_TEST_CONFIG", str(config))
+    monkeypatch.delenv("NEKO_DO_NOT_TRACK")
     root = tmp_path / "checkout"
     (root / "pytest.ini").parent.mkdir(parents=True)
     (root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
@@ -3460,9 +3571,119 @@ def test_run_tests_uses_the_packaged_test_config(tmp_path, monkeypatch):
 
     monkeypatch.setattr(release_cmd.subprocess, "run", run)
     assert release_cmd._run_tests(source, plugin_id="demo", defaults=defaults, skip_tests=False) == "passed"
-    command, _ = calls[0]
+    command, kwargs = calls[0]
     assert command[command.index("-c") + 1] == str(config)
     assert command[command.index("--rootdir") + 1] == str(source)
+    # The packaged CLI ships no tests/, which plugin/conftest.py loads its guards from.
+    assert "plugin.conftest" not in command
+    assert kwargs["env"]["NEKO_DO_NOT_TRACK"] == "1"
+
+
+_PLUGIN_OBJECT = """
+from plugin.sdk.plugin import NekoPluginBase
+
+
+class Ctx:
+    plugin_id = "guard_demo"
+    logger = None
+
+    def __init__(self, config_path):
+        self.config_path = config_path
+
+
+def make_plugin(tmp_path):
+    manifest = tmp_path / "plugin.toml"
+    manifest.write_text('[plugin]\\nid = "guard_demo"\\n', encoding="utf-8")
+    return NekoPluginBase(Ctx(manifest))
+
+
+def save(plugin):
+    target = plugin.data_path("notes.txt")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("from a test", encoding="utf-8")
+"""
+
+
+@pytest.fixture
+def user_data(tmp_path, monkeypatch):
+    """A directory that plays the user's real data root for the test runs of a plugin."""
+    from tests import real_data_write_guard
+
+    core = real_data_write_guard.core
+    home = tmp_path / "home"
+    root = home / "Library" / "Application Support" / "N.E.K.O"
+    root.mkdir(parents=True)
+    # Where the SDK looks for it on Windows and on Linux.
+    monkeypatch.setenv("LOCALAPPDATA", str(root.parent))
+    monkeypatch.setenv("XDG_DATA_HOME", str(root.parent))
+    if sys.platform == "darwin":
+        # There it goes by the home directory. Elsewhere that stays the real one:
+        # the guard knows the log directory in it, and would not know a made-up one.
+        monkeypatch.setenv("HOME", str(home))
+    # A shell started from the app has these.
+    monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(root))
+    monkeypatch.setenv("NEKO_STORAGE_ANCHOR_ROOT", str(root))
+    monkeypatch.setenv(core.ROOTS_ENV, core.encode_roots([*core.roots(), core.normalize(root)]))
+    return root
+
+
+def _run_guard_demo(tmp_path: Path, test: str) -> str:
+    plugin_dir = tmp_path / "guard_demo"
+    (plugin_dir / "tests").mkdir(parents=True)
+    (plugin_dir / "tests" / "test_guard.py").write_text(_PLUGIN_OBJECT + test, encoding="utf-8")
+    return release_cmd._run_tests(
+        plugin_dir, plugin_id="guard_demo", defaults=neko_plugin_cli.resolve_default_paths(), skip_tests=False
+    )
+
+
+def test_plugin_tests_outside_the_checkout_cannot_write_real_data(tmp_path, user_data, capsys):
+    # The write fails the test even when the plugin hides the error.
+    with pytest.raises(RuntimeError, match="tests failed"):
+        _run_guard_demo(
+            tmp_path,
+            "\n\ndef test_saves(tmp_path):\n"
+            "    try:\n        save(make_plugin(tmp_path))\n"
+            "    except OSError:\n        pass\n",
+        )
+    assert list(user_data.iterdir()) == []
+    error = capsys.readouterr().err
+    assert str(user_data).casefold() in error.casefold()
+    assert 'monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(tmp_path))' in error
+
+
+def test_plugin_tests_outside_the_checkout_may_log_and_save_to_tmp_path(tmp_path, user_data):
+    assert (
+        _run_guard_demo(
+            tmp_path,
+            "\n\ndef test_logs(tmp_path):\n"
+            "    make_plugin(tmp_path).logger.info('hello')\n"
+            "\n\ndef test_saves(tmp_path, monkeypatch):\n"
+            "    monkeypatch.setenv('NEKO_STORAGE_SELECTED_ROOT', str(tmp_path))\n"
+            "    plugin = make_plugin(tmp_path)\n"
+            "    save(plugin)\n"
+            "    assert plugin.data_path('notes.txt').is_relative_to(tmp_path)\n",
+        )
+        == "passed"
+    )
+    assert list(user_data.iterdir()) == []
+
+
+@pytest.mark.parametrize("in_checkout", [False, True])
+def test_a_plugin_conftest_may_log_while_it_is_imported(tmp_path, monkeypatch, user_data, in_checkout):
+    defaults = _stand_in_checkout(tmp_path, monkeypatch) if in_checkout else neko_plugin_cli.resolve_default_paths()
+    plugin_dir = (defaults.plugins_root if in_checkout else tmp_path) / "guard_demo"
+    (plugin_dir / "tests").mkdir(parents=True)
+    # As a package, pytest imports it under the name "tests", which N.E.K.O's own must not hold.
+    (plugin_dir / "tests" / "__init__.py").touch()
+    (plugin_dir / "tests" / "conftest.py").write_text(
+        "from plugin.logging_config import get_logger\n\nget_logger('guard_demo').info('hello')\n", encoding="utf-8"
+    )
+    (plugin_dir / "tests" / "test_demo.py").write_text("def test_demo():\n    pass\n", encoding="utf-8")
+
+    assert (
+        release_cmd._run_tests(plugin_dir, plugin_id="guard_demo", defaults=defaults, skip_tests=False) == "passed"
+    )
+    assert list(user_data.iterdir()) == []
 
 
 def test_test_import_hook_exposes_the_plugin_vendor_directory(tmp_path, monkeypatch):
@@ -3483,6 +3704,28 @@ def test_test_import_hook_exposes_the_plugin_vendor_directory(tmp_path, monkeypa
     plugin_import_alias.pytest_load_initial_conftests()
 
     assert sys.path[0] == str(vendor)
+
+
+def test_test_import_hook_leaves_a_mounted_plugin_to_the_ordinary_import(tmp_path, monkeypatch):
+    import sys
+
+    from plugin.neko_plugin_cli import plugin_import_alias
+
+    source = tmp_path / "plugin" / "plugins" / "demo"
+    (source / "vendor").mkdir(parents=True)
+    hook = tmp_path / "plugin" / "neko_plugin_cli" / "plugin_import_alias.py"
+    monkeypatch.setattr(plugin_import_alias, "__file__", str(hook))
+    monkeypatch.setenv(plugin_import_alias.PLUGIN_SOURCE_ENV, str(source))
+    monkeypatch.setenv(plugin_import_alias.PLUGIN_ID_ENV, "demo")
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
+    finders = list(sys.meta_path)
+
+    plugin_import_alias.pytest_load_initial_conftests()
+
+    assert sys.path[0] == str(source / "vendor")
+    # plugin.plugins.demo is already this directory, as in the plugin process.
+    assert sys.meta_path == finders
 
 
 def _validate_with_extra_toml(tmp_path: Path, extra: str) -> list[tuple[str, str]]:
@@ -3812,6 +4055,8 @@ def test_link_scan_skips_paths_git_ignores(
         f"[WARNING] 1 symbolic link(s) in gitignored paths ({Path('node_modules/.pnpm/pkg')}): "
         "Market CI will not see them, but a local neko-plugin build may copy their targets"
     ) in captured.out
+    assert _release_check(plugin_dir, tmp_path / "target") == 1
+    assert str(Path("node_modules/.pnpm/pkg")) in capsys.readouterr().err
 
 
 def test_link_scan_still_reports_a_tracked_link_that_matches_an_ignore_rule(
@@ -3829,7 +4074,92 @@ def test_link_scan_still_reports_a_tracked_link_that_matches_an_ignore_rule(
     assert f"plugin source must not contain symbolic links: {Path('node_modules/.pnpm/pkg')}\n" in err
 
 
-def test_link_scan_ignores_no_paths_in_the_builtin_root(
+def test_nested_plugin_skips_only_ignored_build_excluded_links(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    if shutil.which("git") is None:
+        pytest.skip("git is not available")
+    root = tmp_path / "neko"
+    defaults = CliDefaults(root / "plugin", root / "target", root / "plugin/plugins", root / "profiles")
+    monkeypatch.setattr(neko_plugin_cli, "resolve_default_paths", lambda: defaults)
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    plugin_dir = defaults.plugins_root / "nested_demo"
+    assert neko_plugin_cli.main(["init", "nested_demo", "--output", str(plugin_dir)]) == 0
+    with (plugin_dir / ".gitignore").open("a", encoding="utf-8") as gitignore:
+        gitignore.write("frontend/node_modules/\n")
+    with (plugin_dir / "pyproject.toml").open("a", encoding="utf-8") as pyproject:
+        pyproject.write('\n[tool.neko.build]\nexclude_dirs = ["frontend"]\n')
+    _commit_all(plugin_dir)
+    link = plugin_dir / "frontend/node_modules/.bin/tool"
+    link.parent.mkdir(parents=True)
+    try:
+        link.symlink_to(plugin_dir / "README.md")
+    except OSError:
+        pytest.skip("symlinks are not available here")
+    capsys.readouterr()
+
+    assert neko_plugin_cli.main(["check", "nested_demo"]) == 0
+    assert "symbolic link" not in capsys.readouterr().out
+    assert _release_check(plugin_dir, root / "target") == 0
+    with zipfile.ZipFile(root / "target/nested_demo.neko-plugin") as archive:
+        assert not any("/frontend/" in name for name in archive.namelist())
+
+    # A tracked link reaches the checkout even when the build excludes it.
+    subprocess.run(["git", "add", "-f", str(link)], cwd=plugin_dir, check=True)
+    for args in (["check", "nested_demo"], ["check", "-r", "nested_demo"]):
+        assert neko_plugin_cli.main(args) == 1
+        assert str(link.relative_to(plugin_dir)) in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        # The build copies uv.lock (and pyproject.toml) whatever its rules say.
+        ("uv.lock", "SECRET-OUTSIDE-BYTES\n"),
+        # The build writes config.example.toml into the package's profile.
+        ("config.example.toml", '[nested_demo]\napi_key = "SECRET-OUTSIDE-BYTES"\n'),
+    ],
+)
+def test_nested_plugin_still_counts_an_ignored_excluded_link_the_build_reads(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+    content: str,
+) -> None:
+    if shutil.which("git") is None:
+        pytest.skip("git is not available")
+    root = tmp_path / "neko"
+    defaults = CliDefaults(root / "plugin", root / "target", root / "plugin/plugins", root / "profiles")
+    monkeypatch.setattr(neko_plugin_cli, "resolve_default_paths", lambda: defaults)
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    plugin_dir = defaults.plugins_root / "nested_demo"
+    assert neko_plugin_cli.main(["init", "nested_demo", "--output", str(plugin_dir)]) == 0
+    with (plugin_dir / ".gitignore").open("a", encoding="utf-8") as gitignore:
+        gitignore.write(f"{name}\n")
+    with (plugin_dir / "pyproject.toml").open("a", encoding="utf-8") as pyproject:
+        pyproject.write(f'\n[tool.neko.build]\nexclude_files = ["{name}"]\n')
+    # init writes config.example.toml: drop it so git never tracks the path.
+    (plugin_dir / name).unlink(missing_ok=True)
+    _commit_all(plugin_dir)
+    outside = tmp_path / f"outside-{name}"
+    outside.write_text(content, encoding="utf-8")
+    try:
+        (plugin_dir / name).symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are not available here")
+    capsys.readouterr()
+
+    assert neko_plugin_cli.main(["check", "nested_demo"]) == 0
+    assert f"1 symbolic link(s) in gitignored paths ({name})" in capsys.readouterr().out
+    assert _release_check(plugin_dir, root / "target") == 1
+    assert f"plugin source must not contain symbolic links: {name}\n" in capsys.readouterr().err
+    assert not (root / "target/nested_demo.neko-plugin").exists()
+
+
+def test_link_scan_ignores_no_paths_without_a_nested_repository_in_the_builtin_root(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -4006,6 +4336,9 @@ def test_check_says_when_git_cannot_list_ignored_paths(
         f"{Path('assets/pkg')}, {Path('node_modules/.pnpm/pkg')}\n"
     ) in captured.err
 
+    assert _release_check(plugin_dir, tmp_path / "target") == 1
+    assert str(Path("node_modules/.pnpm/pkg")) in capsys.readouterr().err
+
     # No link to report: nothing to explain either.
     (plugin_dir / "assets" / "pkg").unlink()
     (plugin_dir / "node_modules" / ".pnpm" / "pkg").unlink()
@@ -4131,6 +4464,13 @@ def test_ignored_link_warning_skips_what_the_build_excludes(
     assert "symbolic links" not in captured.err
     assert f"[WARNING] 1 symbolic link(s) in gitignored paths ({Path('local_cache/config.txt')})" in captured.out
 
+    # Release also rejects the directory link, but keeps build exclusions.
+    assert _release_check(plugin_dir, tmp_path / "target") == 1
+    assert (
+        "plugin source must not contain symbolic links: "
+        f"{Path('local_cache/config.txt')}, {Path('local_cache/shared')}\n"
+    ) in capsys.readouterr().err
+
     # Build-excluded ignored directories are not even walked by the link scan.
     from plugin.neko_plugin_cli.core.build_rules import load_build_rules
     from plugin.neko_plugin_cli.core.toml_utils import load_toml
@@ -4246,3 +4586,200 @@ def test_validate_plugin_dir_supports_plugin_service_and_service_panel(tmp_path:
     errors_mode_rules = [msg for level, msg in issues_mode_rules if level == "error"]
     assert any("url" in msg.lower() for msg in errors_mode_rules)
     assert any("guide" in msg.lower() or "panel" in msg.lower() for msg in errors_mode_rules)
+
+
+def test_validate_plugin_dir_accepts_can_freeze_lifecycle_and_lazy_runtime_fields(
+    tmp_path: Path,
+) -> None:
+    plugin_dir = _make_plugin_dir(tmp_path)
+    init_py = plugin_dir / "__init__.py"
+    init_py.write_text(
+        init_py.read_text(encoding="utf-8")
+        + "\nfrom plugin.sdk import lifecycle\n\n"
+        + "@lifecycle(id=\"can_freeze\")\n"
+        + "async def _can_freeze():\n"
+        + "    return {\"allow\": True}\n",
+        encoding="utf-8",
+    )
+    manifest = plugin_dir / "plugin.toml"
+    base_toml = manifest.read_text(encoding="utf-8")
+    runtime_header = "[plugin_runtime]\n"
+    assert runtime_header in base_toml
+    manifest.write_text(
+        base_toml.replace(
+            runtime_header,
+            runtime_header + 'activation = "on_demand"\nidle_freeze_seconds = 300\n',
+            1,
+        ),
+        encoding="utf-8",
+    )
+    issues = validate_plugin_dir(plugin_dir)
+    assert not [msg for level, msg in issues if level == "error"], issues
+    assert not [
+        msg for _level, msg in issues
+        if "activation" in msg or "idle_freeze_seconds" in msg or "can_freeze" in msg
+    ], issues
+
+    # Invalid runtime lazy fields still fail validation cleanly.
+    manifest.write_text(
+        base_toml.replace(
+            runtime_header,
+            runtime_header + 'activation = "bogus"\nidle_freeze_seconds = 5\n',
+            1,
+        ),
+        encoding="utf-8",
+    )
+    bad_issues = validate_plugin_dir(plugin_dir)
+    bad_errors = [msg for level, msg in bad_issues if level == "error"]
+    assert any("[plugin_runtime].activation" in msg for msg in bad_errors), bad_errors
+    assert any("[plugin_runtime].idle_freeze_seconds" in msg for msg in bad_errors), bad_errors
+
+
+def test_validate_plugin_dir_supports_isolation_in_plugin_and_runtime_tables(
+    tmp_path: Path,
+) -> None:
+    plugin_dir = _make_plugin_dir(tmp_path)
+    manifest = plugin_dir / "plugin.toml"
+    base_toml = manifest.read_text(encoding="utf-8")
+    plugin_header = "[plugin]\n"
+    runtime_header = "[plugin_runtime]\n"
+    assert plugin_header in base_toml
+    assert runtime_header in base_toml
+
+    valid_toml = base_toml.replace(
+        plugin_header,
+        plugin_header + 'isolation = "dedicated"\n',
+        1,
+    ).replace(
+        runtime_header,
+        runtime_header + 'isolation = "AUTO"\n',
+        1,
+    )
+    manifest.write_text(valid_toml, encoding="utf-8")
+    issues = validate_plugin_dir(plugin_dir)
+    assert not [msg for level, msg in issues if level == "error"], issues
+    assert not [msg for _level, msg in issues if "isolation" in msg], issues
+
+    for bad_plugin_iso, bad_runtime_iso in [('"bogus"', '"bogus"'), ("true", "123")]:
+        bad_toml = base_toml.replace(
+            plugin_header,
+            plugin_header + f"isolation = {bad_plugin_iso}\n",
+            1,
+        ).replace(
+            runtime_header,
+            runtime_header + f"isolation = {bad_runtime_iso}\n",
+            1,
+        )
+        manifest.write_text(bad_toml, encoding="utf-8")
+        bad_issues = validate_plugin_dir(plugin_dir)
+        bad_errors = [msg for level, msg in bad_issues if level == "error"]
+        assert any("[plugin].isolation" in msg for msg in bad_errors), bad_errors
+        assert any("[plugin_runtime].isolation" in msg for msg in bad_errors), bad_errors
+
+@pytest.mark.parametrize("table, complaint", [
+    ('default_action = "entry"\nentry_id = "hello"\nmotif = "cat-bell"\n', None),
+    ('default_action = "entry"\n', "toolbar.entry_id is required"),
+    ('default_action = "anything"\n', "[plugin.toolbar].default_action"),
+    ('colour = "red"\n', "[plugin.toolbar].colour"),
+])
+def test_check_knows_the_toolbar_table_and_says_what_the_host_would_drop(tmp_path: Path, table, complaint) -> None:
+    plugin_dir = _make_plugin_dir(tmp_path)
+    manifest = plugin_dir / "plugin.toml"
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8") + f"\n[plugin.toolbar]\n{table}", encoding="utf-8",
+    )
+    said = [(level, msg) for level, msg in validate_plugin_dir(plugin_dir) if "toolbar" in msg]
+    assert [level for level, _msg in said] == ([] if complaint is None else ["error"])
+    assert complaint is None or complaint in said[0][1]
+
+
+@pytest.mark.parametrize("decorator, refused", [
+    ('@plugin_entry(id="late")', True),
+    ('@llm_tool(name="late")', True),
+    ('@lifecycle(id="startup")', True),
+    ('@lifecycle(id="unfreeze")', True),
+    # These two may be plain functions.
+    ('@lifecycle(id="shutdown")', False),
+    ('@lifecycle(id="can_freeze")', False),
+    # What a decorator of the plugin's own returns cannot be told from the source.
+    ('@plugin_entry(id="late")\n@make_async', False),
+])
+def test_check_reports_a_handler_the_host_refuses_to_run(tmp_path: Path, decorator, refused) -> None:
+    plugin_dir = _make_plugin_dir(tmp_path)
+    source = plugin_dir / "__init__.py"
+    before = source.read_text(encoding="utf-8")
+    for word, expected in (("def", refused), ("async def", False)):
+        source.write_text(
+            before + "\nfrom plugin.sdk.plugin import lifecycle, llm_tool, plugin_entry\n\n"
+            f"{decorator}\n{word} late(self):\n    return None\n",
+            encoding="utf-8",
+        )
+        said = [level for level, msg in validate_plugin_dir(plugin_dir) if "must decorate an async def" in msg]
+        assert said == (["error"] if expected else []), word
+
+
+@pytest.mark.parametrize("timeout, refused", [(300, False), (300.5, True)])
+def test_check_reports_a_tool_timeout_main_server_refuses(tmp_path: Path, timeout, refused) -> None:
+    from main_routers.tool_router import ToolRegisterRequest
+    from pydantic import ValidationError
+
+    plugin_dir = _make_plugin_dir(tmp_path)
+    source = plugin_dir / "__init__.py"
+    source.write_text(
+        source.read_text(encoding="utf-8") + "\nfrom plugin.sdk.plugin import llm_tool\n\n"
+        f'@llm_tool(name="slow", timeout={timeout})\nasync def slow(self):\n    return None\n',
+        encoding="utf-8",
+    )
+    said = [level for level, msg in validate_plugin_dir(plugin_dir) if "@llm_tool timeout" in msg]
+    assert said == (["error"] if refused else [])
+    # The bound is main_server's.
+    request = {"name": "slow", "callback_url": "http://127.0.0.1/x", "timeout_seconds": timeout}
+    if refused:
+        with pytest.raises(ValidationError):
+            ToolRegisterRequest(**request)
+    else:
+        ToolRegisterRequest(**request)
+
+
+def test_market_check_reads_origin_of_a_plugin_in_the_builtin_root(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """init puts the plugin, with a repository of its own, where git checks are skipped."""
+    if shutil.which("git") is None:
+        pytest.skip("git is not available")
+    for name in ("GITHUB_REPOSITORY", "GITHUB_REF_NAME", "GITHUB_REF_TYPE"):
+        monkeypatch.delenv(name, raising=False)
+    root = tmp_path / "neko"
+    monkeypatch.setattr(neko_plugin_cli, "resolve_default_paths", lambda: CliDefaults(
+        root / "plugin", root / "target", root / "plugin/plugins", root / "profiles",
+    ))
+    plugin_dir = root / "plugin" / "plugins" / "builtin_demo"
+    assert neko_plugin_cli.main(["init", "builtin_demo", "--output", str(plugin_dir)]) == 0
+    check = ["check", "-r", "--market-release", "--skip-tests", "builtin_demo"]
+    capsys.readouterr()
+
+    assert neko_plugin_cli.main(check) == 1
+    err = capsys.readouterr().err
+    assert "git remote 'origin' is not configured for market release" in err
+    assert "[ERROR] git working tree has uncommitted or untracked files" in err
+    subprocess.run(
+        ["git", "remote", "add", "origin", "https://github.com/alice/n.e.k.o_plugin_builtin_demo.git"],
+        cwd=plugin_dir, check=True, capture_output=True,
+    )
+    _commit_all(plugin_dir)
+    # The opt-in scan reads that repository as well, not only the package.
+    monkeypatch.setenv("NEKO_PLUGIN_MARKET_SECURITY_CHECKS", "1")
+    capsys.readouterr()
+    assert neko_plugin_cli.main(check) == 0
+    out = capsys.readouterr().out
+    assert "market_check_mode=source-security" in out
+    assert "git checks are skipped" not in out
+
+    # The Market builds the pushed commit, this command packs the working tree.
+    (plugin_dir / "extra.py").write_text("", encoding="utf-8")
+    assert neko_plugin_cli.main(check) == 1
+    assert "[ERROR] git working tree has uncommitted or untracked files: extra.py" in capsys.readouterr().err
+    # Without the option it may be the copy Market CI mounts there.
+    assert neko_plugin_cli.main([arg for arg in check if arg != "--market-release"]) == 0

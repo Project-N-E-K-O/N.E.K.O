@@ -26,7 +26,8 @@ export interface DshStatus {
   downloaded_bytes?: number | null
   last_error: string | null
   last_error_code: string | null
-  preference: 'auto' | 'builtin'
+  /** The runtime new work goes to, by name. */
+  preference: string
   in_use?: boolean
   sessions: number
   fallback_reason?: string | null
@@ -38,7 +39,45 @@ export interface DshPlugin {
   enabled: boolean
 }
 
-export interface RuntimeView {
+/** What a runtime can do. A page goes by this and never by the runtime's name. */
+export interface RuntimeCapabilities {
+  /** What was said in it is kept by the runtime itself, and cannot be read here. */
+  owns_transcript: boolean
+  /** False: all its sessions use the familiar model, whatever is set for one of them. */
+  per_session_model: boolean
+  /** Its tools are its own, and the host cannot take them from a session. */
+  native_tools: boolean
+  counts_requests: boolean
+  redirect: boolean
+  ephemeral_ask: boolean
+  steer_mid_turn: boolean
+  host_compacts: boolean
+  images: boolean
+  resume: boolean
+  usage: 'full' | 'context' | 'none'
+  asks_before: 'every_tool' | 'writes_and_commands' | 'none'
+  model_route: 'host' | 'forwarded' | 'own'
+}
+
+export interface RuntimeListing {
+  name: string
+  installed: boolean
+  default: boolean
+  capabilities: RuntimeCapabilities
+  /** Why it could not be used the last time a task was to run in it. */
+  last_error: string | null
+  sessions: number
+  installing: boolean
+  install_error: string | null
+}
+
+export interface RuntimesView {
+  /** The runtime new tasks go to when nothing says otherwise, by name. */
+  default: string
+  runtimes: RuntimeListing[]
+}
+
+export interface RuntimeView extends RuntimesView {
   dsh: DshStatus
   plugins: DshPlugin[]
 }
@@ -667,8 +706,9 @@ export const getResume = (sessionId: string, before?: number) =>
   get<FamiliarResume>(`/console/familiars/${encodeURIComponent(sessionId)}/resume`, before ? { before } : undefined)
 export const describeProject = (project: string, description: string) =>
   send<{ project: SpaceProject }>('post', '/console/space/projects/description', { project, description })
-export const tellCommission = (commissionId: string, text: string) =>
-  send<{ success: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/tell`, { text })
+/** `seen`: the question the user had before them (null: none). Said while another waits, it is not taken for the answer to that one. */
+export const tellCommission = (commissionId: string, text: string, seen?: { question_id: string | null }) =>
+  send<{ success: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/tell`, { text, ...seen })
 export const redirectCommission = (commissionId: string, text: string, spareBackgroundJobs = true) =>
   send<{ success: boolean }>(
     'post',
@@ -698,7 +738,10 @@ export const askEphemeralCommission = (commissionId: string, question: string, t
  * Answer what a familiar asks: `choice` for a request for approval, `text` for words, `selected`
  * for the options of its questions that were picked (by each question's id). `note` is a sentence
  * added to a choice, passed on to the familiar once the answer is in: `note_taken` says whether it was
- * (null: it took longer than the route waits for it, and is still being passed on).
+ * (null: it took longer than the route waits for it, and is still being passed on). `then_stop`: once
+ * the answer is taken, the run that asked is stopped as well; `stopped` says whether it was, and what worked on it closed.
+ * Where it is false it can be stopped once more, also when it is down as stopped. What fails once the answer is taken is not
+ * an error of the request.
  */
 export interface CommissionAnswer {
   text?: string
@@ -706,9 +749,10 @@ export interface CommissionAnswer {
   question_id?: string
   selected?: Record<string, string[]>
   note?: string
+  then_stop?: boolean
 }
 export const answerCommission = (commissionId: string, answer: CommissionAnswer) =>
-  send<{ success: boolean; note_taken?: boolean | null }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/answer`, answer)
+  send<{ success: boolean; note_taken?: boolean | null; stopped?: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/answer`, answer)
 export const stopCommission = (commissionId: string) =>
   send<{ status: string }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/stop`)
 
@@ -721,8 +765,8 @@ export const addMember = (project: string, form: { preset?: string; title?: stri
     lanlan_name: form.lanlan_name || undefined,
   })
 /** Give a project its leader; `made` false when it had one. */
-export const giveLeader = (project: string, lanlanName?: string | null) =>
-  send<{ session_id: string; made: boolean }>('post', '/console/space/projects/leader', { project, lanlan_name: lanlanName || undefined })
+export const giveLeader = (project: string, characterName?: string | null) =>
+  send<{ session_id: string; made: boolean }>('post', '/console/space/projects/leader', { project, lanlan_name: characterName || undefined })
 
 // -- the git worktrees familiars work in, and landing what they changed ------------------
 
@@ -882,9 +926,9 @@ export interface TranscriptEntry {
 }
 
 export interface TranscriptPage {
-  /** False for a session dsh holds (`reason` "dsh") or one nothing was said in (`reason` "empty"). */
+  /** A missing local record is either empty or held by a separate runtime. */
   readable: boolean
-  reason?: 'dsh' | 'empty' | (string & {})
+  reason?: 'dsh' | 'other_runtime' | 'empty' | (string & {})
   entries: TranscriptEntry[]
   /** What to pass as `before` for the page before this one; null at the beginning. */
   before: number | null
@@ -934,7 +978,7 @@ export interface TranscriptHit {
 
 export interface TranscriptSearch {
   readable: boolean
-  reason?: 'dsh' | 'empty' | (string & {})
+  reason?: TranscriptPage['reason']
   /** The latest first. */
   hits: TranscriptHit[]
   /** How many places there are in all. */
@@ -1269,8 +1313,9 @@ export const setUsageLimit = (tokens: number | null) => send<UsageLimit>('post',
 // -- the runtime --------------------------------------------------------------
 
 export const getRuntime = () => get<RuntimeView>('/console/runtime')
-export const setRuntimePreference = (preference: 'auto' | 'builtin') =>
-  send<RuntimeView>('post', '/console/runtime/preference', { preference })
+export const getRuntimes = () => get<RuntimesView>('/console/runtimes')
+export const setDefaultRuntime = (runtime: string) =>
+  send<RuntimesView>('post', '/console/runtimes/default', { runtime })
 export const installDsh = () => send<RuntimeView>('post', '/console/runtime/dsh/install')
 export const uninstallDsh = (purge: boolean) => send<RuntimeView>('post', '/console/runtime/dsh/uninstall', { purge })
 
@@ -1287,10 +1332,34 @@ export const setWindow = (changes: WindowChanges) => send<{ window: ModelWindow 
 
 // -- where things are & disk space management -----------------------------------
 
+/** How much room a disk has for new work: `low` is worth saying, `blocked` means nothing new is begun. */
+export type DiskLevel = 'ok' | 'low' | 'blocked'
+
 export interface DiskUsage {
   total: number
   used: number
   free: number
+  /** Missing from a service older than this page. */
+  level?: DiskLevel
+}
+
+export interface LowDisk {
+  /** As the user knows it: `C:` on Windows, the mount point elsewhere. */
+  disk: string
+  free: number
+  level: DiskLevel
+  /** Whether NekoPower's own data is on it. */
+  data: boolean
+  /** The projects that work on it. */
+  projects: string[]
+}
+
+export interface DiskSpace {
+  level: DiskLevel
+  low_bytes: number
+  block_bytes: number
+  /** The disks that are low, the fullest first. */
+  disks: LowDisk[]
 }
 
 export type StorageCategoryKey =
@@ -1417,6 +1486,7 @@ export type StorageOpenKind = 'place' | 'work_dir' | 'worktree'
 
 export const getPlaces = () => get<{ places: Place[] }>('/console/places')
 export const openPlace = (key: string) => send<{ success: boolean }>('post', '/console/places/open', { key })
+export const getDiskSpace = () => get<DiskSpace>('/console/storage/space')
 export const getStorage = () => get<StorageOverview>('/console/storage')
 export const setStorageSettings = (changes: Partial<StorageSettingsValues>) =>
   send<{ settings: StorageSettings }>('post', '/console/storage/settings', changes)
@@ -1573,8 +1643,8 @@ export interface CronJobUpdate {
   expires_at?: number | null
 }
 
-export const listCronJobs = (lanlanName?: string | null) =>
-  get<{ jobs: CronJob[] }>('/console/cron/jobs', lanlanName ? { lanlan_name: lanlanName } : undefined)
+export const listCronJobs = (characterName?: string | null) =>
+  get<{ jobs: CronJob[] }>('/console/cron/jobs', characterName ? { lanlan_name: characterName } : undefined)
 export const createCronJob = (payload: CronJobCreate) =>
   send<{ job: CronJob }>('post', '/console/cron/jobs', payload)
 export const updateCronJob = (jobId: string, payload: CronJobUpdate) =>
@@ -1582,6 +1652,6 @@ export const updateCronJob = (jobId: string, payload: CronJobUpdate) =>
 export const deleteCronJob = (jobId: string) =>
   send<{ success: boolean }>('delete', `/console/cron/jobs/${encodeURIComponent(jobId)}`)
 export const runCronJobNow = (jobId: string) =>
-  send<{ success: boolean; status?: 'dispatched' | 'skipped' | (string & {}); commission_id?: string | null; job?: CronJob }>(
+  send<{ success: boolean; status?: 'dispatched' | 'skipped' | 'low_disk' | (string & {}); commission_id?: string | null; job?: CronJob }>(
     'post', `/console/cron/jobs/${encodeURIComponent(jobId)}/run`,
   )

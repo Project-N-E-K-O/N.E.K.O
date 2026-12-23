@@ -59,7 +59,7 @@ def _expected_llm_kwargs():
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_galgame_uses_summary_model_without_temperature(monkeypatch):
+async def test_galgame_uses_recognition_model_without_temperature(monkeypatch):
     captured = {}
     config_manager = FakeConfigManager(
         {
@@ -124,6 +124,67 @@ async def test_galgame_uses_summary_model_without_temperature(monkeypatch):
     assert captured["kwargs"] == _expected_llm_kwargs()
     assert config_manager.calls == ["recognition"]
     assert "刚才那件事你怎么看？" in captured["messages"][1].content
+
+
+_FREE_TEXT_URL = "https://www.lanlan.tech/text/v1"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("protocol,model,provider_type,url,strict", [
+    ("free", "free-mini-model", "openai_compatible", _FREE_TEXT_URL, True),
+    ("free", "free-mini-model", None, "https://www.lanlan.app/text/v1/", True),
+    ("free", "free-mini-model", "openai_compatible", "http://localhost:8080/tok/text/v1", False),
+    ("free", "free-mini-model", "openai_compatible", "https://www.lanlan.tech/tok/text/v1", False),
+    ("free", "other-model", "openai_compatible", _FREE_TEXT_URL, False),
+    ("", "free-mini-model", "openai_compatible", _FREE_TEXT_URL, False),
+    ("anthropic", "custom-model", "anthropic", "https://example.test/v1", False),
+    ("free", "free-mini-model", "Anthropic", _FREE_TEXT_URL, False),
+    ("free", "free-mini-model", "chatgpt", _FREE_TEXT_URL, False),
+])
+async def test_galgame_constrains_generation_only_on_verified_models(
+    monkeypatch, protocol, model, provider_type, url, strict,
+):
+    config = FakeConfigManager({
+        "model": model, "base_url": url, "api_protocol": protocol,
+        "provider_type": provider_type,
+    })
+    calls = []
+
+    class FakeLLM:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def ainvoke(self, messages, **kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(content='{"C":"快看“月亮邮局”！","A":"怎么了？","B":"我想说：你好呀。"}')
+
+    monkeypatch.setattr(galgame_router, "get_config_manager", lambda: config)
+    monkeypatch.setattr("utils.llm_client.create_chat_llm", lambda *a, **kw: FakeLLM())
+    response = await galgame_router.generate_galgame_options(FakeRequest({
+        "messages": [{"role": "assistant", "text": "你刚才说什么？"}], "language": "zh-CN",
+    }))
+    assert _decode_response(response) == {"success": True, "options": [
+        {"label": "A", "text": "怎么了？"},
+        {"label": "B", "text": "我想说：你好呀。"},
+        {"label": "C", "text": "快看“月亮邮局”！"},
+    ]}
+    assert len(calls) == 1
+    if not strict:
+        assert "response_format" not in calls[0]
+        return
+    fmt = calls[0]["response_format"]
+    assert fmt["type"] == "json_schema"
+    assert fmt["json_schema"]["strict"] is True
+    assert fmt["json_schema"]["schema"] == {
+        "type": "object",
+        "properties": {label: {"type": "string"} for label in "ABC"},
+        "required": ["A", "B", "C"],
+        "additionalProperties": False,
+    }
 
 
 @pytest.mark.unit
@@ -360,8 +421,10 @@ async def test_galgame_duplicate_labeled_entry_does_not_leak_to_other_labels(mon
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_galgame_partial_options_filled_from_fallback(monkeypatch):
+async def test_galgame_partial_options_filled_from_fallback(monkeypatch, capsys):
     """Model returned only A and B — C must be filled from fallback, not the whole batch discarded."""
+    monkeypatch.setenv("NEKO_DEBUG_GALGAME", "1")
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
     config_manager = FakeConfigManager(
         {
             "model": "local-summary",
@@ -408,12 +471,14 @@ async def test_galgame_partial_options_filled_from_fallback(monkeypatch):
     assert data["missing_labels"] == ["C"]
     fb = get_galgame_fallback_options("zh")
     assert _option_texts(data) == ["先确认你刚才说的重点。", "我在这里陪你慢慢说。", fb[2]]
+    assert "我在这里陪你慢慢说。" not in capsys.readouterr().out
 
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_galgame_unparseable_output_returns_fallback(monkeypatch, caplog):
-    """Garbage output → full fallback. INFO log must carry metadata only,
+@pytest.mark.parametrize("debug,terminal", [(False, True), (True, False), (True, True)])
+async def test_galgame_unparseable_output_returns_fallback(monkeypatch, caplog, capsys, debug, terminal):
+    """Garbage output → full fallback. Logs must carry metadata only,
     never the raw model text (privacy: the raw output is generated from
     recent chat context)."""
     config_manager = FakeConfigManager(
@@ -424,7 +489,12 @@ async def test_galgame_unparseable_output_returns_fallback(monkeypatch, caplog):
         }
     )
 
-    raw_content = "抱歉，我不太理解你的问题。"
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: terminal)
+    if debug:
+        monkeypatch.setenv("NEKO_DEBUG_GALGAME", "1")
+    else:
+        monkeypatch.delenv("NEKO_DEBUG_GALGAME", raising=False)
+    raw_content = '{"options":[{"label":"B","text：“测试回复"}]}'
 
     class GarbageLLM:
         async def __aenter__(self):
@@ -450,7 +520,7 @@ async def test_galgame_unparseable_output_returns_fallback(monkeypatch, caplog):
     prev_level = galgame_logger.level
     galgame_logger.addHandler(caplog.handler)
     galgame_logger.propagate = False
-    galgame_logger.setLevel(logging.INFO)
+    galgame_logger.setLevel(logging.DEBUG)
     try:
         response = await galgame_router.generate_galgame_options(
             FakeRequest(
@@ -481,7 +551,13 @@ async def test_galgame_unparseable_output_returns_fallback(monkeypatch, caplog):
     joined = " ".join(info_messages)
     assert "raw_len=" in joined
     assert "parse_error=" in joined
-    assert raw_content not in joined
+    assert all("测试回复" not in record.getMessage() for record in caplog.records)
+    console = capsys.readouterr().out
+    if debug and terminal:
+        assert repr(raw_content) in console
+        assert "missing=A,B,C" in console
+    else:
+        assert "测试回复" not in console
 
 
 @pytest.mark.unit
@@ -636,9 +712,11 @@ def test_galgame_option_prompt_pins_player_voice_in_every_locale(lang):
 
     assert lang in GALGAME_OPTION_GENERATION_PROMPT
     prompt = get_galgame_option_generation_prompt(
-        lang, lanlan_name='NEKO_X', master_name='PLAYER_Y',
+        lang, character_name='NEKO_X', master_name='PLAYER_Y',
     )
     assert _LOCALE_TIC_EXAMPLE[lang] in prompt
+    assert json.loads(prompt.splitlines()[-1]) == {"A": "...", "B": "...", "C": "..."}
+    assert '"options"' not in prompt
     # The voice sentence names the player as speaker and the character as
     # addressee, on top of the intro and the "last line" sentences.
     assert prompt.count('PLAYER_Y') >= 5

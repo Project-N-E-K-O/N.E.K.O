@@ -1,7 +1,7 @@
-import { transform } from 'sucrase'
 import type { PluginUiContext, PluginUiSurface } from '@/types/api'
 import { buildUiKitBundle } from './uiKitBundle'
-import { bundleHostedTsxSource } from './hostedTsxModule.mjs'
+import { HOSTED_TSX_POLICY } from './hostedSandbox'
+import { compileHostedTsxBundle } from './hostedTsxModule.mjs'
 import type { HostedTsxDependency } from './hostedTsxModule.mjs'
 
 export type HostedTsxErrorLabels = {
@@ -13,6 +13,13 @@ export type HostedTsxErrorLabels = {
 
 type BuildHostedTsxDocumentOptions = {
   source: string
+  /**
+   * Path of the file `source` came from, relative to the plugin root (the
+   * `/hosted-ui/source` `source_path`). For a localized entry it differs from
+   * `surface.entry`; using it as the entry module name keeps an import of the
+   * unsuffixed sibling (`./panel`) from resolving back to the entry itself.
+   */
+  sourcePath?: string
   dependencies?: HostedTsxDependency[]
   pluginId: string
   surface: PluginUiSurface
@@ -51,40 +58,11 @@ function escapeHtmlAttribute(value: string) {
     .replace(/>/g, '&gt;')
 }
 
-// Bundling, dependency linking, and the import/export contract live in the
-// shared hostedTsxModule.mjs so this runtime and the check gate
-// (scripts/check-hosted-tsx.mjs) never drift. This file only owns the
-// browser-specific steps: compiling the bundled source with sucrase and
-// assembling the sandboxed iframe document.
+// Per-module Sucrase compilation, CJS linking, and the runtime import/export
+// contract all live in the shared hostedTsxModule.mjs so this runtime and the
+// check gate (scripts/check-hosted-tsx.mjs) execute the exact same pipeline.
 function compileHostedTsx(source: string, dependencies: HostedTsxDependency[] = [], entryPath = 'entry.tsx') {
-  const compiled = transform(bundleHostedTsxSource(source, dependencies, entryPath), {
-    transforms: ['typescript', 'jsx'],
-    jsxPragma: 'h',
-    jsxFragmentPragma: 'Fragment',
-    production: true,
-  }).code
-
-  const defaultFunctionPattern = /\bexport\s+default\s+function\s+([A-Za-z_$][\w$]*)?\s*\(/
-  const defaultAsyncFunctionPattern = /\bexport\s+default\s+async\s+function\s+([A-Za-z_$][\w$]*)?\s*\(/
-  const defaultExpressionPattern = /\bexport\s+default\s+/
-
-  if (defaultFunctionPattern.test(compiled)) {
-    return compiled.replace(
-      defaultFunctionPattern,
-      (_match, name) => `const __Panel = function ${name || ''}(`,
-    )
-  }
-  if (defaultAsyncFunctionPattern.test(compiled)) {
-    return compiled.replace(
-      defaultAsyncFunctionPattern,
-      (_match, name) => `const __Panel = async function ${name || ''}(`,
-    )
-  }
-  if (defaultExpressionPattern.test(compiled)) {
-    return compiled.replace(defaultExpressionPattern, 'const __Panel = ')
-  }
-
-  return `${compiled}\nconst __Panel = typeof Panel === 'function' ? Panel : null;`
+  return compileHostedTsxBundle(source, dependencies, entryPath)
 }
 
 function buildPayload(options: BuildHostedTsxDocumentOptions) {
@@ -104,7 +82,11 @@ function buildPayload(options: BuildHostedTsxDocumentOptions) {
 }
 
 export function buildHostedTsxDocument(options: BuildHostedTsxDocumentOptions) {
-  const compiled = compileHostedTsx(options.source, options.dependencies, options.surface.entry || 'entry.tsx')
+  const compiled = compileHostedTsx(
+    options.source,
+    options.dependencies,
+    options.sourcePath || options.surface.entry || 'entry.tsx',
+  )
   const payload = escapeJsonForInlineScript(JSON.stringify(buildPayload(options)))
   const errorLabels = escapeJsonForInlineScript(JSON.stringify({
     renderFailed: options.errorLabels?.renderFailed || DEFAULT_HOSTED_ERROR_LABELS.renderFailed,
@@ -113,12 +95,13 @@ export function buildHostedTsxDocument(options: BuildHostedTsxDocumentOptions) {
     openLogs: options.errorLabels?.openLogs || DEFAULT_HOSTED_ERROR_LABELS.openLogs,
   }))
   const locale = escapeHtmlAttribute(options.locale)
-  const uiKit = buildUiKitBundle()
+  const uiKit = buildUiKitBundle(options.locale)
 
   return `<!doctype html>
 <html lang="${locale}">
 <head>
   <meta charset="utf-8" />
+  ${HOSTED_TSX_POLICY}
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <style>${uiKit.styles}</style>
 </head>

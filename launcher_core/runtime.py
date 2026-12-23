@@ -88,10 +88,20 @@ from utils.storage_layout import (
     resolve_storage_layout,
 )
 from utils.storage_migration import load_storage_migration, run_pending_storage_migration
-from utils.storage_policy import paths_equal
+from utils.storage_policy import is_runtime_root_available, load_storage_policy, paths_equal
 from services.character_operation_journal import (
     carry_pending_character_operations,
     recover_pending_character_operations,
+)
+from .frontend_bundles import (
+    DEV_BUNDLES_ENV as FRONTEND_BUNDLE_DEV_BUNDLES_ENV,
+    SKIP_CHECK_ENV as FRONTEND_BUNDLE_SKIP_ENV,
+    STRICT_CHECK_ENV as FRONTEND_BUNDLE_STRICT_ENV,
+    format_bundle_issues,
+    format_launcher_warning_banner,
+    has_source_frontend_layout,
+    parse_dev_bundles_env,
+    validate_frontend_bundles,
 )
 
 
@@ -413,6 +423,7 @@ def _carry_character_operation_journals(config_manager, migration_result: dict, 
     """
     try:
         if migration_result.get("completed") is True:
+            checkpoint = migration_result.get("payload") or {}
             source_root = migration_result.get("source_root")
             target_root = migration_result.get("target_root")
         else:
@@ -424,7 +435,9 @@ def _carry_character_operation_journals(config_manager, migration_result: dict, 
             # Only into the root this launch runs from.
             if not target_root or not paths_equal(target_root, config_manager.app_docs_dir):
                 return
-        if not source_root or not target_root:
+        # Accepting an existing target did not copy the source's character
+        # data. Its rollback journals belong with the original data only.
+        if checkpoint.get("accepted_existing_target") is True or not source_root or not target_root:
             return
         carried = carry_pending_character_operations(source_root, target_root)
     except Exception as exc:
@@ -492,6 +505,22 @@ def _resolve_storage_layout_for_launch() -> dict:
             if migration_result.get("completed") is True
             else ""
         )
+        # Accepting an existing target completes the checkpoint *before* restart.
+        # Only follow that exact policy transition, including on later launches
+        # that already inherited the target. An unavailable root must go through
+        # the normal recovery at the anchor, never get recreated as an override.
+        checkpoint = migration_result.get("payload") or {}
+        if (
+            checkpoint.get("status") == "completed"
+            and checkpoint.get("accepted_existing_target") is True
+            and checkpoint.get("target_root")
+            and checkpoint.get("source_root")
+            and any(paths_equal(isolated_selected_root, checkpoint[key]) for key in ("source_root", "target_root"))
+        ):
+            policy = load_storage_policy(resolved_config_manager, **anchor_kwargs) or {}
+            if policy.get("selected_root") and paths_equal(policy["selected_root"], checkpoint["target_root"]):
+                target = checkpoint["target_root"]
+                committed_target = target if is_runtime_root_available(target) else isolated_layout["anchor_root"]
         selected_root = Path(committed_target or resolved_config_manager.app_docs_dir).resolve(strict=False)
         layout = {**isolated_layout, "selected_root": str(selected_root)}
     else:
@@ -1224,6 +1253,49 @@ from ._runtime_lifecycle import (
 )
 
 
+def _preflight_frontend_bundles(project_root: Path | None = None) -> bool:
+    """Validate source-mode frontend dist bundles before booting servers.
+
+    Always returns True in frozen builds, when explicitly skipped via
+    ``NEKO_SKIP_FRONTEND_BUNDLE_CHECK``, or outside a frontend source layout.
+    In source checkouts with missing, stale, or template-mismatched dist bundles,
+    emits a high-visibility diagnostic banner and fails fast when
+    ``NEKO_STRICT_FRONTEND_BUNDLES=1``.
+    """
+    if IS_FROZEN:
+        return True
+    if os.environ.get(FRONTEND_BUNDLE_SKIP_ENV, "").strip().lower() in {"1", "true", "yes", "on"}:
+        return True
+    root = Path(bundle_dir) if project_root is None else Path(project_root)
+    if not has_source_frontend_layout(root):
+        return True
+    dev_bundles = parse_dev_bundles_env(os.environ.get(FRONTEND_BUNDLE_DEV_BUNDLES_ENV))
+    report = validate_frontend_bundles(
+        root,
+        is_frozen=IS_FROZEN,
+        exclude_freshness_bundles=dev_bundles,
+    )
+    if report.ok:
+        for warning in report.warnings:
+            print(f"[Launcher] WARNING: {warning}", flush=True)
+        return True
+    strict = os.environ.get(FRONTEND_BUNDLE_STRICT_ENV, "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    print(format_launcher_warning_banner(report, strict=strict), flush=True)
+    if strict:
+        summary = "; ".join(format_bundle_issues(report, max_issues=5))
+        report_startup_failure(
+            f"Startup aborted: frontend dist bundle validation failed: {summary}",
+            show_dialog=False,
+        )
+        return False
+    return True
+
+
 def main():
     """Main entry point"""
     # Support frozen Windows multiprocessing.
@@ -1244,6 +1316,9 @@ def main():
     allow_storage_restart = False
     exit_code = 0
     try:
+        if not _preflight_frontend_bundles():
+            exit_code = 1
+            return 1
         port_result = apply_port_strategy()
         if port_result == "attach":
             # Existing N.E.K.O backend needs no relaunch. **Do not** write runtime records here:

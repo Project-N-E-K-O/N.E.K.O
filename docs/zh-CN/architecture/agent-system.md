@@ -11,11 +11,11 @@
 ```text
 主服务器                                      智能体服务器 (:48915)
 ┌───────────────────────────┐                 ┌──────────────────────────────────┐
-│ LLMSessionManager         │  HTTP           │ 喵能力宿主 (nekopower/host/)      │
+│ LLMSessionManager         │  ASGI / HTTP    │ 喵能力宿主 (nekopower/host/)      │
 │  工具：dispatch_task      │ ──────────────> │  ├─ 任务大脑                     │
 │        query_tasks        │ <──── 回执 ──── │  │   台账 · 决策模型             │
 │ cross_server.py           │                 │  ├─ task agent 管理              │
-│ MainServerAgentBridge     │  ZeroMQ         │  ├─ 能力网关                     │
+│ MainServerAgentBridge     │  local / ZMQ    │  ├─ 能力网关                     │
 │ pending_agent_callbacks   │ ── 事后检查 ──> │  └─ 权限                         │
 │                           │ <──── 汇报 ──── │ 内嵌插件服务 (:48916)            │
 └───────────────────────────┘                 └──────────────────────────────────┘
@@ -137,16 +137,16 @@ task agent 留给以后委托用的东西（界面上叫使魔空间）放在 `<
 
 ### dsh：可选的 agent runtime
 
-dsh（DeepSeek Harness）是用户可以另外下载的第二个 agent runtime（`nekopower/dsh/`），内置的那个始终都在。没装 dsh 的用户什么都不变：它的模块不会被导入，也不起任何进程。
+task agent 跑在宿主登记的某一种 runtime 上。内置的那个始终都在；旁边可以登记任意多种，每一种交一张能力表（`nekopower/runtime_drivers.py` 的 `RuntimeCapabilities`），宿主和控制台只看这张表，不看名字。现在随程序提供的另一种是 dsh（DeepSeek Harness），用户可以另外下载（`nekopower/dsh/`）。没装 dsh 的用户什么都不变：它的模块不会被导入，也不起任何进程。
 
-- **用哪个**（`nekopower/host/runtimes.py`）。每个会话在第一次有委托开工时定下 runtime，记在台账里，之后不换。新委托在 dsh 上办，条件是 dsh 已安装、用户没有选「只用内置」、委托的模型走 OpenAI 兼容接口；否则在内置 runtime 上办。接着办的委托回到它开工时的 runtime，因为对话记录只有那个 runtime 读得了；task agent 起的 task agent 跟着起它的那个。
-- **dsh 用不了时**。dsh 起不来、没有确认权限守卫已加载，或者没给这件委托开成会话，这件委托改由内置 runtime 办，原因记进委托的事件里；之后 5 分钟新委托不再试 dsh。开工在 dsh 上、而 dsh 已被卸载的委托，在内置 runtime 上从头办。dsh 进程中途退出时，在办的委托记为失败，可以接着办。
+- **用哪个**（`nekopower/host/runtimes.py`）。每个会话在第一次有委托开工时定下 runtime，记在台账里，之后不换。按这个顺序定，前面的有了就不看后面的：会话里说过的话存在哪种 runtime（只有它读得了）；这个会话点名要哪一种（用户召唤使魔时选的，或者职能模板的 `runtime` 字段写的）；起它的那个 task agent 在哪种；新委托的默认，用户没改过就是内置 runtime。装了 dsh 不会改变默认。职能限了模型请求次数、或者单配了模型，而那种 runtime 做不到时：没点名的落到内置 runtime，点了名的在选的那一刻就拒掉。
+- **dsh 用不了时**。dsh 起不来、没有确认权限守卫已加载，或者没给这件委托开成会话时，没点名要 dsh 的委托改由内置 runtime 办，原因记进委托的事件里，之后 5 分钟这类委托不再试 dsh；会话点名要 dsh、而且还没在任何 runtime 里说过话的不换，记成卡住并写明原因，用户可以让内置 runtime 接手（`POST /console/commissions/{id}/use-builtin`；同一个会话后来已经有别的委托开了工，就回 409，因为会话要留在存着它对话的那个 runtime）。已经在 dsh 上开了工的会话，不管当初是不是点名的，都按下一句办。开工在 dsh 上、而 dsh 已被卸载的委托，在内置 runtime 上从头办。dsh 进程中途退出时，在办的委托记为失败，可以接着办。
 - **怎么连**（`driver.py`、`acp.py`）。dsh 是一个子进程，经标准输入输出按 ACP（JSON-RPC）通信。一个进程带多个会话，用到时才起，所有会话空闲 5 分钟后退出。驱动把 ACP 的通知翻译成和内置 runtime 一样的事件，所以宿主的其余部分不区分两者。
 - **模型请求**（`forward.py`、`endpoint.py`）。dsh 的模型请求发到本机回环地址上的一个转发口，由它换上真正的模型名和 key、补上各厂商需要的参数，再转给用户配置的地址。key 不交给 dsh，每次请求的用量由转发口读出来。转发口端口随机，每个 dsh 进程一个随机令牌，带 `Origin` 头的请求一律拒绝。
 - **权限**（`profile.py`）。dsh 自己的沙箱关闭；随配置带上的一个守卫让 dsh 在每次工具调用之前先问，问到的都交给宿主同一段权限代码判断。经能力网关的调用在发出之前判权限、问用户，调用到达网关时不再问。
 - **宿主的工具**（`host_tools.py`）。汇报、记经验、网页搜索和抓取、子 task agent 以一个 MCP 服务的形式提供给 dsh，定义和内置 runtime 用的是同一份；dsh 自带的网页搜索和抓取关掉了，所以抓网页和内置 runtime 一样只到公网地址。能力网关按 MCP 直接挂给 dsh。
 - **装在哪**（`install.py`）。`<数据根>/nekopower/dsh/`：程序、dsh 自己的配置和对话记录都在这里，不随存储位置迁移。下载的版本固定，文件按 sha256 和大小校验。
-- **装 dsh 插件**（`plugin_command.py`）。`dsh plugin add` 只是把参数转给电脑上的 `pnpm`，dsh 自己不带。宿主每次启动 dsh 时在 `<数据根>/nekopower/dsh/bin/` 写一条 `neko-dsh-plugin` 命令（Windows 上 PATH 里只有 `.cmd`，它调用的 PowerShell 脚本在 `bin/lib/`），并把这个目录放进 dsh 进程的 PATH，task agent 在 dsh 里跑 `neko-dsh-plugin add <包名>` 就能装。第一次用时下载不依赖 Node.js 的 pnpm：先 npm 官方源，不通换 npmmirror，按大小和 sha256 校验。插件从实际送达 pnpm 的那个源装；装不成时，再依次换后面的源。`list`、`remove` 这类本地命令在 pnpm 已就位时不探测任何源。pnpm 的仓库和缓存也放在 `nekopower/dsh/pnpm/` 下，卸载 dsh 时一起删。插件和 dsh 同进程、全权限、没有沙箱，所以装之前要说清并得到同意：提示词里有这条规矩；需要问用户时，这条命令的权限问话和界面上的回答框也会写明。但如果用户之前对「运行命令」答过「这次会话都允许」或「总是允许」，装插件时就不会再弹问话，只靠提示词。装好以后，插件带来的工具归「其它」这一类，是否要问看「其它」的权限设置，默认放行。插件在 dsh 进程启动时加载，下一个 dsh 进程起才有。macOS Intel 上没有对应的 pnpm，装不了。
+- **dsh 插件**（`plugins.py`、`pnpm.py`、`plugin_command.py`）。插件和 dsh 同进程、全权限、没有沙箱，所以没有用户确认就不装、不开：控制台的安装接口必须带 `confirmed: true`；task agent 在 dsh 里跑 `neko-dsh-plugin add <包名>` 时每次都问用户，哪怕之前对「运行命令」答过「总是允许」，宿主只执行用户点了同意的那条命令里写明的内容。确认过的插件按名字和来源登记在 `nekopower/dsh/plugins.json`。只有当 dsh 的配置里除了它自己就是登记过的插件时，dsh 上的委托才能跑命令、访问工作目录以外；绕开宿主加进去的插件会让它们失去这些权限，直到用户确认或删掉它。装和删要 pnpm，第一次用时下载不依赖 Node.js 的版本：先 npm 官方源，不通换 npmmirror，按大小和 sha256 校验，仓库和缓存也放在 `nekopower/dsh/pnpm/`。失败、取消或超时都退回原来的依赖清单。dsh 只在启动时读插件：没有委托在上面时宿主立刻结束它，否则等最后一个离开，或者用户要求马上重启（正在跑的委托记为失败，可以接着办）。插件带来的工具归「其它」这一类，默认放行。macOS Intel 上没有对应的 pnpm，那里只能开 dsh 自带的可选插件。
 
 在 dsh 上有几处和内置 runtime 不同：途中插话要等当前一段结束才送达；回复整条到达，不是逐字；经能力网关的一次调用最长 60 秒；没有「提问并原地等回答」的工具，改用汇报里的等回话；宿主的工具和内置 runtime 是同一套，所以 dsh 里的会话也有 `more_tools`，带宿主执行的那几组（`sessions`、`agents`、`staff`、`plugins`），没有 `goal` 组（dsh 有自己的目标工具）；这里同样没有等子 task agent 的工具：dsh 一轮中途不收话，子 task agent 交回的结果等这一轮结束，成为会话的下一轮；dsh 自己压缩对话，所以压缩之后不会重新告诉会话开头说过的那些话；仅在标准配置且首轮挂载了设备工具时，守卫会在压缩后通知宿主刷新设备清单并清空已交付的内置工具组记录，未首轮挂载设备的纯按需路径仍不上报、不会重新交内置工具组。
 
@@ -186,7 +186,7 @@ task agent 的工具清单里只有网关的两个工具，办哪件委托都一
 
 ## 汇报回流
 
-每条汇报先写进台账的 outbox，再经 ZeroMQ 发给主服务器。发送失败后 1 秒重试，之后每次翻倍，最长 5 分钟；上一个进程没发出去的汇报，在宿主下一次被用到时补发。
+每条汇报先写进台账的 outbox，再经事件桥发给主服务器。发送失败后 1 秒重试，之后每次翻倍，最长 5 分钟；上一个进程没发出去的汇报，在宿主下一次被用到时补发。
 
 | outbox 类型 | 含义 | 发送时的事件 |
 |---|---|---|
@@ -211,14 +211,19 @@ task agent 的工具清单里只有网关的两个工具，办哪件委托都一
 |---|---|
 | 没事，或她有意不办 | 什么都不做 |
 | 她说做不到，但本地匹配找得到办法 | 提醒她，由她自己更正 |
-| 她答应了，却没派发 | 替她派发，并告诉她 |
+| 她答应了，却没派发 | 替她派发，并如实记进她答应的那条回复（见下） |
 | 她说办完了，但她名下没有一件对得上的委托是 `done` | 提醒她，由她自己更正：还在办（对得上的委托是 `queued`、`working` 或 `waiting_user`）、没办成（以 `failed`、`blocked` 或 `cancelled` 结束），或者没有这件事的记录。只对顶层委托，不看任务代理派出的子委托；`done`、`failed`、`cancelled` 只看最近 24 小时内更新过的，`blocked` 不论多久都算没办成。如果她刚用 `query_tasks` 查过、而且查到的结果里有一件是 `done`，就改成随她下一轮问她一句 |
 
 检查本身没有执行权：只有她派发了，或口头答应了，才会立案。
 
+文字会话（打字，或独立语音识别转写）里另有两处，防止「答应了没办」越积越多。两处都只体现在发给模型的请求里，不改保存的历史。
+
+- **任务提醒。** 用户消息后面附一条简短通知（`TURN_CONTEXT_TASK_NOTE`，由 `main_logic/turn_context.py::with_task_note` 加上），要求在同一轮发出调用，只随这一轮的请求。她在这个会话里自己调用过 `dispatch_task` 之后就不再带；只有对话里最近的一件是后台替她派发并补记的，才重新带上。补记的位置之后她又自己派过，就不带。她自己发起的轮次不带。
+- **补记。** 「已替你派发」的通知会带上 `filed_task`：那一轮的标识（`utils/turn_check.py::user_turn_key`）、任务和回执。当前会话里还找得到那一轮时，她答应的那条回复此后发出时会带上这次调用和回执（`record_filed_task`），排队中的通知在这个会话接下一轮时作废；那时会话已经换了，就照常通知。那一轮认不准时（会话已替换、历史已清空、她被打断、实时语音会话）不记，通知照旧随她下一轮带上。没派出去或重复的派发一律不记。
+
 ## 传输映射
 
-HTTP 负责控制和查询，监听 `127.0.0.1:48915`；内嵌插件服务监听 `127.0.0.1:48916`。事件走同步 ZeroMQ socket，在后台线程接收，因此也兼容 Windows Proactor 事件循环。
+[合并模式](/zh-CN/architecture/three-servers)下，内部请求默认直连 ASGI，事件在共享循环上投递。多进程下，控制和查询走 `127.0.0.1:48915` 的 HTTP 服务，事件走下表的 ZeroMQ socket。后台线程负责同步接收，支持 Windows Proactor 事件循环。内嵌插件服务仍在 `127.0.0.1:48916` 监听 HTTP。
 
 | 默认地址 | 模式 | 方向 | 用途 |
 |---|---|---|---|
@@ -256,10 +261,10 @@ Manager 和智能体服务器构造时这些开关均为关闭。首次真实 `g
 |---|---|
 | 任务工具和处理函数 | `main_logic/core/tool_calling.py`、`config/prompts/prompts_task_tools.py` |
 | 轮次结束时触发事后检查 | `main_logic/cross_server.py` |
-| ZeroMQ 桥及 ACK/重试 | `main_logic/agent_event_bus.py` |
+| 事件 桥及 ACK/重试 | `main_logic/agent_event_bus.py` |
 | 派发、查询、事后检查 | `nekopower/host/task_brain.py` |
 | 插件筛选和决策模型 | `nekopower/host/selection.py`、`decision.py` |
-| 台账、outbox、汇报、等级成长 | `nekopower/host/ledger.py`、`outbox.py`、`reports.py`、`growth.py` |
+| 台账、outbox、汇报、等级成长 | `nekopower/host/ledger/`、`outbox.py`、`reports.py`、`growth.py` |
 | 新委托的去向、家族、老大和成员 | `nekopower/host/orchestrator.py`、`families.py`、`tests/unit/nekopower/fixtures/orchestrator_scenarios.json` |
 | 工作副本、分支/PR 交付、依赖链接、非 git 副本 | `nekopower/host/worktrees.py`、`_copy_trees.py`、`tree_work.py` |
 | 职能预设和模板、卡片、看板、召唤使魔的表单 | `nekopower/host/templates.py`、`board.py`、`drafts.py`、`config/prompts/prompts_nekopower_presets.py` |

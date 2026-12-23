@@ -52,7 +52,7 @@
                 <button
                   type="button" class="detail-link" :data-testid="`commission-row-detail-${row.item.id}`"
                   @click.stop="openDetail(row.item)"
-                >{{ t('power.commissions.openDetail') }} ↗</button>
+                ><span class="nk-capbox">{{ t('power.commissions.openDetail') }}</span><NekoIcon :icon="iconChevRight" class="detail-link__icon" /></button>
               </div>
             </td>
             <td>{{ doer(row.item) }}</td>
@@ -92,7 +92,9 @@
               <div v-if="sideAnswer && sideAnswer.commissionId === row.item.id" class="side-answer" data-testid="commission-side-answer">
                 <div class="side-answer-head">
                   <span class="muted">{{ t('power.space.familiars.sideAnswerLabel') }}</span>
-                  <button type="button" class="side-close" @click="sideAnswer = null">×</button>
+                  <button type="button" class="side-close" :aria-label="t('common.close')" :title="t('common.close')" @click="sideAnswer = null">
+                    <NekoIcon :icon="iconX" class="side-close__icon" />
+                  </button>
                 </div>
                 <p class="text">{{ sideAnswer.text }}</p>
               </div>
@@ -100,7 +102,7 @@
                 <span v-if="note" class="muted" role="status">{{ note }}</span>
                 <span class="grow" />
                 <el-button size="small" type="primary" plain data-testid="commission-open-detail" @click.stop="openDetail(row.item)">
-                  {{ t('power.commissions.openDetail') }} ↗
+                  <span class="nk-capbox">{{ t('power.commissions.openDetail') }}</span><NekoIcon :icon="iconChevRight" />
                 </el-button>
                 <el-button v-if="row.item.session_id" size="small" data-testid="commission-familiar" @click.stop="openFamiliar(row.item)">
                   {{ t('power.commissions.openFamiliar') }}
@@ -122,6 +124,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { iconChevRight, iconX } from 'virtual:neko-icons'
+import NekoIcon from '@/components/common/NekoIcon.vue'
 import { useConsoleEmbedded } from '@/components/layout/consoleNav'
 import { useRouter } from 'vue-router'
 import {
@@ -402,14 +406,17 @@ h1 { margin: 0 0 8px; font: var(--nk-type-page-title); letter-spacing: var(--nk-
 .rows { width: 100%; border-collapse: collapse; background: var(--nk-card); border: 1px solid var(--nk-card-edge); border-radius: var(--nk-r-card); }
 .rows th, .rows td { text-align: left; padding: 9px 10px; border-top: 1px solid var(--nk-card-edge); vertical-align: top; }
 .rows th { font-weight: 500; font-size: var(--nk-fs-sm); color: var(--nk-ink-2); border-top: 0; }
+/* A heading keeps to one line while the table has a window wide enough for it. */
+@media (min-width: 900px) { .rows th { white-space: nowrap; } }
 .row { cursor: pointer; }
 .row:hover, .row.open { background: var(--nk-surface-2); }
 .row.child .what { padding-left: 28px; }
 .what { overflow-wrap: anywhere; }
 .what-cell { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .title { font: inherit; color: inherit; text-align: left; background: none; border: 0; padding: 0; cursor: pointer; overflow-wrap: anywhere; }
-.detail-link { flex: none; font: inherit; font-size: var(--nk-fs-xs); color: var(--nk-primary-ink); background: none; border: 0; padding: 0; cursor: pointer; white-space: nowrap; }
+.detail-link { display: inline-flex; align-items: center; gap: 2px; flex: none; font: inherit; font-size: var(--nk-fs-xs); color: var(--nk-primary-ink); background: none; border: 0; padding: 0; cursor: pointer; white-space: nowrap; }
 .detail-link:hover { text-decoration: underline; }
+.detail-link__icon { width: 12px; height: 12px; }
 .num { white-space: nowrap; font-family: var(--nk-font-num); font-variant-numeric: tabular-nums; }
 .state { display: inline-block; padding: 0 8px; font-size: var(--nk-fs-xs); white-space: nowrap; border-radius: var(--nk-r-pill); color: var(--nk-ink-2); background: var(--nk-surface-sunken); }
 .state--working { color: var(--nk-ok); background: var(--nk-ok-soft); }
@@ -422,6 +429,8 @@ h1 { margin: 0 0 8px; font: var(--nk-type-page-title); letter-spacing: var(--nk-
 .say .el-button + .el-button { margin-left: 0; }
 .side-answer { margin-top: 8px; padding: 8px 12px; border: 1px solid var(--nk-card-edge); border-left: 3px solid var(--nk-primary); border-radius: var(--nk-r-ctl); background: var(--nk-card); }
 .side-answer-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
-.side-close { border: 0; background: none; font-size: var(--nk-fs-lg); line-height: 1; cursor: pointer; color: var(--nk-ink-2); }
+.side-close { display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; background: none; cursor: pointer; color: var(--nk-ink-2); }
+.side-close:hover { background: var(--nk-primary-soft); color: var(--nk-ink); }
+.side-close__icon { width: 16px; height: 16px; }
 .grow { flex: 1; }
 </style>

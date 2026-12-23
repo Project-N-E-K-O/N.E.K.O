@@ -27,7 +27,7 @@ per session, owned alongside ``UserActivityTracker`` / ``FocusScorer``.
     arousal × negative valence); later by memory / UI / proactive reactions.
 
 Hard boundaries:
-  * This is NOT the ``OUTWARD_EMOTION_ANALYSIS`` pipeline that drives lanlan's
+  * This is NOT the ``OUTWARD_EMOTION_ANALYSIS`` pipeline that drives the character's
     avatar face — that analyzes the *character's* reply. This analyzes the
     *user's* own utterance and never touches the avatar channel.
   * Privacy-independent BY CONSTRUCTION: the input is what the user said, not
@@ -43,7 +43,9 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+import os
 import re
+import threading
 import time
 import weakref
 from dataclasses import dataclass, replace
@@ -243,18 +245,29 @@ def reading_from_decision(answers, *, now: float, source: str) -> Optional[Maste
     )
 
 
-# Per-lanlan registry of live trackers, so an out-of-band caller — the
+# Per-character registry of live trackers, so an out-of-band caller — the
 # cross-server analyze_request publisher at turn_end — can read the latest
 # ``external_intent`` without holding the session / core handle. A
 # ``WeakValueDictionary`` so a torn-down session's tracker auto-evicts (no leak
 # across sessions); a stale entry is harmless anyway since ``.latest`` is
 # TTL-gated.
-_TRACKERS_BY_LANLAN: "weakref.WeakValueDictionary[str, MasterEmotionTracker]" = (
+_TRACKERS_BY_CHARACTER: "weakref.WeakValueDictionary[str, MasterEmotionTracker]" = (
     weakref.WeakValueDictionary()
 )
+_TRACKERS_BY_CHARACTER_LOCK = threading.Lock()
 
 
-def gate_signal_for(lanlan_name: str, user_text: str) -> Optional[float]:
+def _reset_trackers_lock_after_fork() -> None:
+    """Reinitialize the tracker registry lock in a fork child without acquiring the parent's lock."""
+    global _TRACKERS_BY_CHARACTER_LOCK
+    _TRACKERS_BY_CHARACTER_LOCK = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_trackers_lock_after_fork)
+
+
+def gate_signal_for(character_name: str, user_text: str) -> Optional[float]:
     """Combined agent-relevance signal for the cheap analyzer pre-gate, or
     ``None`` when there is no usable, current signal (→ the agent fails open and
     runs its assessment). Purely an optimization hint, never a hard brake.
@@ -271,7 +284,8 @@ def gate_signal_for(lanlan_name: str, user_text: str) -> Optional[float]:
     turn (high complexity — e.g. a multi-step reasoning request) keeps the gate
     open even at low external_intent.
     """
-    tracker = _TRACKERS_BY_LANLAN.get(lanlan_name)
+    with _TRACKERS_BY_CHARACTER_LOCK:
+        tracker = _TRACKERS_BY_CHARACTER.get(character_name)
     if tracker is None:
         return None
     reading = tracker.latest
@@ -288,14 +302,15 @@ def gate_signal_for(lanlan_name: str, user_text: str) -> Optional[float]:
 class MasterEmotionTracker:
     """Per-session instantaneous master-emotion state. Async-fed, throttled."""
 
-    def __init__(self, lanlan_name: str) -> None:
-        self.lanlan_name = lanlan_name
+    def __init__(self, character_name: str) -> None:
+        self.lanlan_name = character_name
         self._latest: Optional[MasterEmotionReading] = None
         self._last_attempt_at: float = 0.0
         self._seq: int = 0
         # Register so the cross-server analyze_request publisher can read the
-        # latest external_intent by lanlan_name without the core/session handle.
-        _TRACKERS_BY_LANLAN[lanlan_name] = self
+        # latest external_intent by character_name without the core/session handle.
+        with _TRACKERS_BY_CHARACTER_LOCK:
+            _TRACKERS_BY_CHARACTER[character_name] = self
 
     # ── public API ──────────────────────────────────────────────────
     @property

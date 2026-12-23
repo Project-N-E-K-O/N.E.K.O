@@ -95,12 +95,57 @@ async function fetchVoiceCloneLoaderJson(url, options = {}) {
     return data;
 }
 
-function notifyApiSettingsKeyBookFocus(win) {
+const VOICE_CLONE_KEY_BOOK_SKIP_PROVIDERS = new Set(['vllm_omni']);
+const VOICE_CLONE_MIMO_TOKEN_PLAN_KEY_FIELD = 'assistApiKeyMimoTokenPlan';
+const VOICE_CLONE_MIMO_TOKEN_PLAN_PROVIDER_KEY = 'mimo_token_plan';
+const VOICE_CLONE_MIMO_ACTIVE_PROVIDER_KEY = 'mimo_active';
+
+function resolveVoiceCloneKeyBookProviderKey(provider, cfg = voiceCloneApiConfigState.cfg) {
+    const raw = typeof provider === 'string' && provider.trim()
+        ? provider.trim()
+        : ((document.getElementById('voiceProvider') || {}).value || '').trim();
+    if (!raw || VOICE_CLONE_KEY_BOOK_SKIP_PROVIDERS.has(raw)) {
+        return '';
+    }
+    if (raw === 'mimo') {
+        if (!cfg) {
+            return VOICE_CLONE_MIMO_ACTIVE_PROVIDER_KEY;
+        }
+        return getActiveMimoKeyField(cfg) === VOICE_CLONE_MIMO_TOKEN_PLAN_KEY_FIELD
+            ? VOICE_CLONE_MIMO_TOKEN_PLAN_PROVIDER_KEY
+            : 'mimo';
+    }
+    const registryKey = getVoiceCloneProviderRegistryKey(raw);
+    return registryKey && !VOICE_CLONE_KEY_BOOK_SKIP_PROVIDERS.has(registryKey)
+        ? registryKey
+        : '';
+}
+
+function buildApiKeySettingsUrl(focusKeyBook, providerKey = '') {
+    if (!focusKeyBook) return '/api_key';
+    const normalizedProvider = typeof providerKey === 'string' ? providerKey.trim() : '';
+    if (!normalizedProvider) return '/api_key?focus=key_book';
+    return `/api_key?focus=key_book&provider=${encodeURIComponent(normalizedProvider)}`;
+}
+
+let apiKeyBookFocusRequestSeq = 0;
+
+function createApiKeyBookFocusRequestId() {
+    apiKeyBookFocusRequestSeq += 1;
+    return `kb-focus-${Date.now().toString(36)}-${apiKeyBookFocusRequestSeq}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function notifyApiSettingsKeyBookFocus(win, providerKey = '') {
     if (!win) return;
+    const normalizedProvider = typeof providerKey === 'string' ? providerKey.trim() : '';
+    const requestId = createApiKeyBookFocusRequestId();
+    const payload = normalizedProvider
+        ? { type: 'focus_api_key_book', providerKey: normalizedProvider, requestId }
+        : { type: 'focus_api_key_book', requestId };
     [250, 800, 1500].forEach(delay => {
         setTimeout(() => {
             try {
-                win.postMessage({ type: 'focus_api_key_book' }, window.location.origin);
+                win.postMessage(payload, window.location.origin);
             } catch (_) { }
         }, delay);
     });
@@ -109,9 +154,23 @@ function notifyApiSettingsKeyBookFocus(win) {
 // 打开API设置页（带弹窗拦截回退）
 let noApiModalHideEpoch = 0;
 function openApiSettings(options = {}) {
-    const focusKeyBook = !!(options && options.focusKeyBook);
-    const triggerButton = options && options.triggerButton ? options.triggerButton : null;
-    const url = focusKeyBook ? '/api_key?focus=key_book' : '/api_key';
+    const safeOptions = (options && typeof options === 'object'
+        && !(typeof Event !== 'undefined' && options instanceof Event))
+        ? options
+        : {};
+    const focusKeyBook = !!safeOptions.focusKeyBook;
+    const triggerButton = safeOptions.triggerButton || null;
+    const explicitProviderKey = typeof safeOptions.providerKey === 'string'
+        ? safeOptions.providerKey.trim()
+        : '';
+    const providerKey = focusKeyBook
+        ? (explicitProviderKey && !VOICE_CLONE_KEY_BOOK_SKIP_PROVIDERS.has(explicitProviderKey)
+            ? explicitProviderKey
+            : (typeof safeOptions.provider === 'string'
+                ? resolveVoiceCloneKeyBookProviderKey(safeOptions.provider)
+                : ''))
+        : '';
+    const url = buildApiKeySettingsUrl(focusKeyBook, providerKey);
     const windowName = 'neko_api_key';
     const features = typeof window.buildApiKeySettingsWindowFeatures === 'function'
         ? window.buildApiKeySettingsWindowFeatures()
@@ -142,15 +201,28 @@ function openApiSettings(options = {}) {
             } catch (_) {}
         }
         if (focusKeyBook) {
-            notifyApiSettingsKeyBookFocus(win);
+            notifyApiSettingsKeyBookFocus(win, providerKey);
         }
     } else {
         location.href = url;
     }
 }
 
-function openApiSettingsKeyBook() {
-    openApiSettings({ focusKeyBook: true });
+function openApiSettingsKeyBook(options = {}) {
+    const safeOptions = (options && typeof options === 'object'
+        && !(typeof Event !== 'undefined' && options instanceof Event)
+        && !('target' in options && 'type' in options))
+        ? options
+        : {};
+    const explicitProviderKey = typeof safeOptions.providerKey === 'string' ? safeOptions.providerKey.trim() : '';
+    const providerKey = explicitProviderKey
+        ? (VOICE_CLONE_KEY_BOOK_SKIP_PROVIDERS.has(explicitProviderKey) ? '' : explicitProviderKey)
+        : resolveVoiceCloneKeyBookProviderKey(safeOptions.provider);
+    openApiSettings({
+        ...safeOptions,
+        focusKeyBook: true,
+        providerKey,
+    });
 }
 
 // 安全地解析 fetch 响应：当后端/反向代理返回 HTML（404/502/504/网关错误等）时
@@ -294,8 +366,8 @@ function appendVoiceApplyStatus(resultDiv, message, className = '') {
     resultDiv.appendChild(statusSpan);
 }
 
-function notifyVoiceIdUpdated(voiceId, lanlanName, sessionRestarted) {
-    const payload = { type: 'voice_id_updated', voice_id: voiceId, lanlan_name: lanlanName, session_restarted: sessionRestarted };
+function notifyVoiceIdUpdated(voiceId, characterName, sessionRestarted) {
+    const payload = { type: 'voice_id_updated', voice_id: voiceId, lanlan_name: characterName, session_restarted: sessionRestarted };
     if (window.parent !== window) {
         try { window.parent.postMessage(payload, window.location.origin); } catch (e) { }
     }
@@ -304,17 +376,17 @@ function notifyVoiceIdUpdated(voiceId, lanlanName, sessionRestarted) {
     }
 }
 
-function createVoiceConfigSwitchOpId(lanlanName) {
-    return 'voice-config-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8) + '-' + (lanlanName || 'current');
+function createVoiceConfigSwitchOpId(characterName) {
+    return 'voice-config-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8) + '-' + (characterName || 'current');
 }
 
-function notifyVoiceConfigSwitching(lanlanName, active, opId) {
+function notifyVoiceConfigSwitching(characterName, active, opId) {
     const payload = {
         action: 'voice_config_switching',
         type: 'voice_config_switching',
         active: !!active,
         op_id: opId || '',
-        lanlan_name: lanlanName || '',
+        lanlan_name: characterName || '',
         timestamp: Date.now()
     };
 
@@ -339,23 +411,23 @@ function notifyVoiceConfigSwitching(lanlanName, active, opId) {
 }
 
 async function saveVoiceIdToCurrentCharacter(voiceId) {
-    const lanlanInput = document.getElementById('lanlan_name');
-    const lanlanName = (lanlanInput && lanlanInput.value ? lanlanInput.value : '').trim();
-    if (!lanlanName) {
+    const characterNameInput = document.getElementById('lanlan_name');
+    const characterName = (characterNameInput && characterNameInput.value ? characterNameInput.value : '').trim();
+    if (!characterName) {
         throw new Error(window.t ? window.t('voice.noCurrentCharacterForApply') : '未找到当前角色，无法应用音色');
     }
 
-    const switchOpId = createVoiceConfigSwitchOpId(lanlanName);
-    notifyVoiceConfigSwitching(lanlanName, true, switchOpId);
+    const switchOpId = createVoiceConfigSwitchOpId(characterName);
+    notifyVoiceConfigSwitching(characterName, true, switchOpId);
     let resp;
     try {
-        resp = await fetch(`/api/characters/catgirl/voice_id/${encodeURIComponent(lanlanName)}`, {
+        resp = await fetch(`/api/characters/catgirl/voice_id/${encodeURIComponent(characterName)}`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ voice_id: voiceId })
         });
     } finally {
-        notifyVoiceConfigSwitching(lanlanName, false, switchOpId);
+        notifyVoiceConfigSwitching(characterName, false, switchOpId);
     }
     const { data, nonJson, text } = await safeReadResponse(resp);
     if (!resp.ok) {
@@ -370,16 +442,16 @@ async function saveVoiceIdToCurrentCharacter(voiceId) {
     if (!data || data.success === false) {
         throw new Error((data && data.error) || (window.t ? window.t('common.unknownError') : '未知错误'));
     }
-    notifyVoiceIdUpdated(voiceId, lanlanName, data.session_restarted);
-    return { lanlanName, result: data };
+    notifyVoiceIdUpdated(voiceId, characterName, data.session_restarted);
+    return { lanlanName: characterName, result: data };
 }
 
 async function getCurrentCharacterVoiceId() {
-    const lanlanInput = document.getElementById('lanlan_name');
-    const lanlanName = (lanlanInput && lanlanInput.value ? lanlanInput.value : '').trim();
-    if (!lanlanName) return '';
+    const characterNameInput = document.getElementById('lanlan_name');
+    const characterName = (characterNameInput && characterNameInput.value ? characterNameInput.value : '').trim();
+    if (!characterName) return '';
 
-    const resp = await fetchVoiceCloneLoaderResponse('/api/characters?language=zh-CN', { cache: 'no-store' });
+    const resp = await fetchVoiceCloneLoaderResponse('/api/characters', { cache: 'no-store' });
     const { data, nonJson, text } = await safeReadResponse(resp);
     if (!resp.ok) {
         if (data && (data.error || data.detail)) {
@@ -392,7 +464,7 @@ async function getCurrentCharacterVoiceId() {
     }
 
     const catgirls = data && data['猫娘'];
-    const currentCatgirl = catgirls && catgirls[lanlanName];
+    const currentCatgirl = catgirls && catgirls[characterName];
     if (!currentCatgirl || typeof currentCatgirl !== 'object') return '';
     return String(currentCatgirl.voice_id || '').trim();
 }
@@ -518,8 +590,6 @@ function getVoiceCloneProviderKeyField(provider) {
 // （token plan 激活取 assistApiKeyMimoTokenPlan，否则取 assistApiKeyMimo）。前端可用性判定必须
 // 镜像同一条规则，否则会出现「OR 判定有 key 但后端取的是另一个空字段 → 上传后 400」的假阳性
 // （Codex review #1851）。
-const VOICE_CLONE_MIMO_TOKEN_PLAN_KEY_FIELD = 'assistApiKeyMimoTokenPlan';
-
 function getActiveMimoKeyField(cfg) {
     const tokenPlanActive = String((cfg && cfg.assistApi) || '').trim().toLowerCase() === 'mimo'
         && !!(cfg && cfg.useMimoTokenPlan);
@@ -548,7 +618,8 @@ function getVoiceCloneProviderRegistryKey(provider) {
 
 function isLocalVoiceCloneServerConfigured(cfg) {
     if (!cfg || typeof cfg !== 'object') return false;
-    const ttsUrl = String(cfg.ttsModelUrl || '');
+    if (String(cfg.ttsModelProvider || '').trim().toLowerCase() === 'vllm_omni') return false;
+    const ttsUrl = String(cfg.ttsModelUrl || '').trim();
     return !!(cfg.enableCustomApi && (ttsUrl.startsWith('ws://') || ttsUrl.startsWith('wss://')));
 }
 
@@ -776,7 +847,8 @@ function applyVoiceCloneProviderRestrictions(providerSelect) {
 const voiceCloneSelectControls = new WeakMap();
 
 function getVoiceCloneDropdownPlaceholder(select) {
-    const fallbackText = window.t ? window.t('api.providerSelectPlaceholder') : '请选择服务商';
+    const defaultText = '请选择服务商';
+    const fallbackText = window.t ? window.t('api.providerSelectPlaceholder', defaultText) : defaultText;
     if (!select) return fallbackText;
 
     const label = select.id ? document.querySelector(`label[for="${select.id}"]`) : null;
@@ -1039,12 +1111,12 @@ function updateVoiceCloneProviderNoticeText(noticeDiv, provider) {
         'glm_tts': 'voice.glmTtsApiRequired',
     };
     const fallbackMap = {
-        'cosyvoice_intl': '请先在 API 设置中填写阿里国际版 API Key',
-        'elevenlabs': '请先在 API 设置中填写 ElevenLabs API Key',
-        'mimo': '请先在 API 设置中填写 MiMo API Key',
+        'cosyvoice_intl': '请先在 API 管理簿中填写阿里国际版 API Key',
+        'elevenlabs': '请先在 API 管理簿中填写 ElevenLabs API Key',
+        'mimo': '请先在 API 管理簿中填写 MiMo API Key',
         'vllm_omni': '本地 vLLM-Omni 服务，无需 API Key',
         'doubao_tts': 'Please save a Doubao Speech (Volcengine) API Key in the API Key Book.',
-        'glm_tts': '请先在 API 设置中填写智谱 GLM API Key',
+        'glm_tts': '请先在 API 管理簿中填写智谱 GLM API Key',
     };
     const i18nKey = keyMap[provider] || 'voice.alibabaApiRequired';
     span.setAttribute('data-i18n', i18nKey);
@@ -1308,7 +1380,8 @@ function closeVoiceClonePage() {
     }
 }
 
-// 更新文件选择显示
+// 更新文件选择显示。语言包加载失败时 localechange 也会来一次，
+// 那时的 window.t 没有译文，要把默认文案一起传进去，否则显示的是键名
 function updateFileDisplay() {
     const fileInput = document.getElementById('audioFile');
     const fileNameDisplay = document.getElementById('fileNameDisplay');
@@ -1318,12 +1391,12 @@ function updateFileDisplay() {
     if (fileInput.files.length > 0) {
         fileNameDisplay.textContent = fileInput.files[0].name;
     } else if (workshopReferenceFile) {
-        const workshopPreloadedSuffix = (window.t && typeof window.t === 'function')
-            ? window.t('voice.workshopPreloaded')
-            : '（创意工坊预载入）';
+        const fallbackSuffix = '（创意工坊预载入）';
+        const workshopPreloadedSuffix = window.t ? window.t('voice.workshopPreloaded', fallbackSuffix) : fallbackSuffix;
         fileNameDisplay.textContent = `${workshopReferenceFile.name}${workshopPreloadedSuffix}`;
     } else {
-        fileNameDisplay.textContent = window.t ? window.t('voice.noFileSelected') : '未选择文件';
+        const fallbackText = '未选择文件';
+        fileNameDisplay.textContent = window.t ? window.t('voice.noFileSelected', fallbackText) : fallbackText;
     }
 }
 
@@ -1359,35 +1432,15 @@ function updateRegisterButtonText() {
     }
 }
 
-// 监听 i18n 更新事件，同步更新 data-text
-if (window.i18n) {
-    window.i18n.on('languageChanged', function () {
-        updateFileButtonText();
-        updateRegisterButtonText();
-        syncVoiceCloneSelectDropdowns(null, { rebuild: true });
-    });
-    // 监听所有翻译更新
-    const originalChangeLanguage = window.i18n.changeLanguage;
-    if (originalChangeLanguage) {
-        window.i18n.changeLanguage = function (...args) {
-            const result = originalChangeLanguage.apply(this, args);
-            if (result && typeof result.then === 'function') {
-                result.then(() => {
-                    setTimeout(() => {
-                        updateFileButtonText();
-                        updateRegisterButtonText();
-                    }, 100);
-                });
-            } else {
-                setTimeout(() => {
-                    updateFileButtonText();
-                    updateRegisterButtonText();
-                }, 100);
-            }
-            return result;
-        };
-    }
-}
+// 语言包到位或切换语言后重画脚本写进去的文字。
+// 本脚本执行时 window.i18n 还没有（i18n 要等语言包加载完才挂上去），所以只能听 localechange
+window.addEventListener('localechange', () => {
+    // 选了文件时显示的是文件名，不用译；重写会抹掉裁剪后加上的「[已裁剪]」标记
+    if (!document.getElementById('audioFile')?.files?.length) updateFileDisplay();
+    updateFileButtonText();
+    updateRegisterButtonText();
+    syncVoiceCloneSelectDropdowns(null, { rebuild: true });
+});
 
 // 使用 MutationObserver 监听文字内容变化
 const fileTextObserver = new MutationObserver(function (mutations) {
@@ -1454,7 +1507,7 @@ if (window.i18n && window.i18n.isInitialized) {
 }
 
 // 页面加载时获取 lanlan_name
-(async function initLanlanName() {
+(async function initCharacterName() {
     // Electron白屏修复
     if (document.body) {
         void document.body.offsetHeight;
@@ -1465,24 +1518,24 @@ if (window.i18n && window.i18n.isInitialized) {
         });
     }
 
-    const lanlanInput = document.getElementById('lanlan_name');
+    const characterNameInput = document.getElementById('lanlan_name');
 
     try {
         // 优先从 URL 获取 lanlan_name
         const urlParams = new URLSearchParams(window.location.search);
-        let lanlanName = urlParams.get('lanlan_name') || "";
+        let characterName = urlParams.get('lanlan_name') || "";
 
         // 如果 URL 中没有，从 API 获取
-        if (!lanlanName) {
+        if (!characterName) {
             const data = await fetchVoiceCloneLoaderJson('/api/config/page_config');
             if (data.success) {
-                lanlanName = data.lanlan_name || "";
+                characterName = data.lanlan_name || "";
             }
         }
 
         // 设置到隐藏字段
-        if (lanlanInput) {
-            lanlanInput.value = lanlanName;
+        if (characterNameInput) {
+            characterNameInput.value = characterName;
         }
         // lanlan_name 就绪后再刷新音色列表，确保当前音色选中态正确
         if (typeof loadVoices === 'function') {
@@ -1490,8 +1543,8 @@ if (window.i18n && window.i18n.isInitialized) {
         }
     } catch (error) {
         console.error('获取 lanlan_name 失败:', error);
-        if (lanlanInput) {
-            lanlanInput.value = "";
+        if (characterNameInput) {
+            characterNameInput.value = "";
         }
     }
 
@@ -1535,7 +1588,7 @@ document.addEventListener('DOMContentLoaded', function initProviderSwitch() {
     noticeDiv.setAttribute('role', 'button');
     noticeDiv.setAttribute('tabindex', '0');
     noticeDiv.style.cursor = 'pointer';
-    noticeDiv.addEventListener('click', openApiSettingsKeyBook);
+    noticeDiv.addEventListener('click', () => openApiSettingsKeyBook());
     noticeDiv.addEventListener('keydown', event => {
         if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault();
@@ -2238,8 +2291,8 @@ async function registerVoice() {
                     }
                 }, 1000);
                 // 自动更新voice_id到后端
-                const lanlanName = document.getElementById('lanlan_name').value;
-                if (lanlanName) {
+                const characterName = document.getElementById('lanlan_name').value;
+                if (characterName) {
                     saveVoiceIdToCurrentCharacter(data.voice_id).then(({ result: res }) => {
                         const successMsg = document.createElement('span');
                         successMsg.textContent = (window.t ? window.t('voice.voiceIdSaved') : 'voice_id已自动保存到角色');
@@ -2337,6 +2390,10 @@ function showVoicePreviewErrorNotice(message, options = {}) {
     const mark = document.createElement('span');
     mark.className = 'voice-preview-notice-mark';
     mark.setAttribute('aria-hidden', 'true');
+    // 图标走登记表（static/avatar/avatar-ui-icons.js，模板里先加载）；没加载到时只留圆底
+    if (window.NekoIcons && typeof window.NekoIcons.create === 'function') {
+        mark.appendChild(window.NekoIcons.create('warning'));
+    }
 
     const title = document.createElement('h3');
     title.className = 'voice-preview-notice-title';
@@ -2561,9 +2618,12 @@ function setVoicePreviewButtonState(btn, state) {
         if (!voicePreviewOriginalButtonContents.has(btn)) {
             voicePreviewOriginalButtonContents.set(btn, btn.innerHTML);
         }
-        btn.textContent = state === 'playing'
+        // 这两态的图标在 ::before 上（voice_clone.css），这里只放字；字包一层 span 和平时一样对齐
+        const stateLabel = document.createElement('span');
+        stateLabel.textContent = state === 'playing'
             ? (window.t ? window.t('voice.previewing') : '正在预览')
             : (window.t ? window.t('voice.loading') : '...');
+        btn.replaceChildren(stateLabel);
         btn.disabled = true;
         btn.dataset.previewState = state;
     });
@@ -2792,6 +2852,18 @@ async function playPreview(voiceId, btn, options = {}) {
 
 // 加载音色列表
 let voiceListLoadGeneration = 0;
+
+// 列表行里的操作按钮：登记表图标（static/avatar/avatar-ui-icons.js，模板里先加载；没加载到时只出字）
+// 加一段 <span> 字（span 才吃得到 .nk-btn > span 的字高裁切，图标和字才对得齐）
+function fillVoiceActionButton(btn, iconName, text) {
+    if (window.NekoIcons && typeof window.NekoIcons.create === 'function') {
+        btn.appendChild(window.NekoIcons.create(iconName, { className: 'nk-icon--xs' }));
+    }
+    const label = document.createElement('span');
+    label.textContent = text;
+    btn.appendChild(label);
+}
+
 async function loadVoices() {
     const generation = ++voiceListLoadGeneration;
     const container = document.getElementById('voice-list-container');
@@ -2942,11 +3014,7 @@ async function loadVoices() {
                 previewBtn.className = 'voice-preview-btn';
                 previewBtn.classList.add('nk-btn', 'nk-btn--tonal', 'nk-btn--sm');
                 const previewText = window.t ? window.t('voice.preview') : '预览';
-                const previewImg = document.createElement('img');
-                previewImg.src = '/static/icons/sound.png';
-                previewImg.alt = '';
-                previewBtn.appendChild(previewImg);
-                previewBtn.appendChild(document.createTextNode(previewText));
+                fillVoiceActionButton(previewBtn, 'volume', previewText);
                 attachVoicePreviewButton(voiceId, previewBtn);
                 previewBtn.onclick = (event) => {
                     event.stopPropagation();
@@ -3024,11 +3092,7 @@ async function loadVoices() {
             previewBtn.className = 'voice-preview-btn';
             previewBtn.classList.add('nk-btn', 'nk-btn--tonal', 'nk-btn--sm');
             const previewText = window.t ? window.t('voice.preview') : '预览';
-            const previewImg = document.createElement('img');
-            previewImg.src = '/static/icons/sound.png';
-            previewImg.alt = '';
-            previewBtn.appendChild(previewImg);
-            previewBtn.appendChild(document.createTextNode(previewText));
+            fillVoiceActionButton(previewBtn, 'volume', previewText);
             const previewOptions = { source, provider, origin, overwrite_status, overwrite_operation_id, remote_revision };
             const previousPreview = activeVoicePreviewSessions.get(String(voiceId));
             if (previousPreview && previousPreview.cacheIdentity !== voicePreviewCacheIdentity(previewOptions)) {
@@ -3043,11 +3107,7 @@ async function loadVoices() {
             const deleteBtn = document.createElement('button');
             deleteBtn.className = 'voice-delete-btn nk-btn nk-btn--danger nk-btn--sm';
             const deleteText = window.t ? window.t('voice.delete') : '删除';
-            const deleteImg = document.createElement('img');
-            deleteImg.src = '/static/icons/delete.png';
-            deleteImg.alt = '';
-            deleteBtn.appendChild(deleteImg);
-            deleteBtn.appendChild(document.createTextNode(deleteText));
+            fillVoiceActionButton(deleteBtn, 'trash', deleteText);
             deleteBtn.onclick = (event) => {
                 event.stopPropagation();
                 deleteVoice(voiceId, displayName);
@@ -3175,11 +3235,7 @@ async function loadVoices() {
                 previewBtn.className = 'voice-preview-btn';
                 previewBtn.classList.add('nk-btn', 'nk-btn--tonal', 'nk-btn--sm');
                 const previewText = window.t ? window.t('voice.preview') : '预览';
-                const previewImg = document.createElement('img');
-                previewImg.src = '/static/icons/sound.png';
-                previewImg.alt = '';
-                previewBtn.appendChild(previewImg);
-                previewBtn.appendChild(document.createTextNode(previewText));
+                fillVoiceActionButton(previewBtn, 'volume', previewText);
                 attachVoicePreviewButton(voiceId, previewBtn);
                 previewBtn.onclick = (event) => {
                     event.stopPropagation();
@@ -3262,11 +3318,7 @@ async function loadVoices() {
                     previewBtn.className = 'voice-preview-btn';
                     previewBtn.classList.add('nk-btn', 'nk-btn--tonal', 'nk-btn--sm');
                     const previewText = window.t ? window.t('voice.preview') : '预览';
-                    const previewImg = document.createElement('img');
-                    previewImg.src = '/static/icons/sound.png';
-                    previewImg.alt = '';
-                    previewBtn.appendChild(previewImg);
-                    previewBtn.appendChild(document.createTextNode(previewText));
+                    fillVoiceActionButton(previewBtn, 'volume', previewText);
                     attachVoicePreviewButton(voiceId, previewBtn);
                     previewBtn.onclick = (event) => {
                         event.stopPropagation();

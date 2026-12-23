@@ -85,8 +85,14 @@
             if (!toolbar || !toolbar.style) {
                 return false;
             }
-            if (toolbar.dataset && toolbar.dataset.yuiGuideForcedHidden === 'true') {
+            const wasGuideForcedHidden = !!(toolbar.dataset && toolbar.dataset.yuiGuideForcedHidden === 'true');
+            if (wasGuideForcedHidden) {
                 delete toolbar.dataset.yuiGuideForcedHidden;
+            }
+            if (window.NekoPointerGate && typeof window.NekoPointerGate.unblockElement === 'function') {
+                window.NekoPointerGate.unblockElement(toolbar, 'yui-guide-preparing', { clearLegacyInlineNone: true });
+            } else if (wasGuideForcedHidden && typeof toolbar.removeAttribute === 'function') {
+                toolbar.removeAttribute('data-neko-pe-blocked');
             }
             toolbar.style.removeProperty('display');
             toolbar.style.removeProperty('visibility');
@@ -95,7 +101,7 @@
             toolbar.style.setProperty('display', 'flex', 'important');
             toolbar.style.setProperty('visibility', 'visible', 'important');
             toolbar.style.setProperty('opacity', '1', 'important');
-            toolbar.style.setProperty('pointer-events', 'auto', 'important');
+            toolbar.style.setProperty('pointer-events', 'auto');
             return true;
         },
 
@@ -496,11 +502,16 @@
         },
 
         getChatAvatarToolMenuTargets(limit) {
+            const maxItems = Number.isFinite(limit) ? Math.max(1, Math.floor(limit)) : 3;
+            // 聊天条外面挂着的那一串里，道具和工具混在一起、先后由用户定：要指的三个按名字找，跟着台词的先后
+            const hangingTargets = this.getHangingChatPropTargets();
+            if (hangingTargets.length) {
+                return hangingTargets.slice(0, maxItems);
+            }
             const popover = this.getVisibleChatAvatarToolMenuPopover();
             if (!popover || typeof popover.querySelectorAll !== 'function' || !this.isElementVisible(popover)) {
                 return [];
             }
-            const maxItems = Number.isFinite(limit) ? Math.max(1, Math.floor(limit)) : 3;
             const targets = Array.from(popover.querySelectorAll('.composer-icon-button[data-avatar-tool-id]'));
             const fallbackTargets = targets.length
                 ? targets
@@ -510,10 +521,17 @@
                 .slice(0, maxItems);
         },
 
+        getHangingChatPropTargets() {
+            return ['fist', 'lollipop', 'hammer']
+                .map((toolId) => this.getVisibleChatComposerElement(
+                    '.compact-input-tool-item-avatar[data-avatar-tool-id="' + toolId + '"]'
+                ))
+                .filter(Boolean);
+        },
+
         getVisibleChatAvatarToolMenuPopover() {
             const selectors = [
                 '#composer-tool-popover',
-                '#composer-tool-popover-compact',
                 '#react-chat-window-root .composer-icon-popover',
                 '.composer-icon-popover'
             ];
@@ -671,22 +689,21 @@
             return false;
         },
 
+        // Compatibility for an older operation registry loaded with a new director.
         setCompactToolFanOpen(open, reason) {
+            return this.setCompactToolDrawerOpen(open, reason);
+        },
+
+        setCompactToolDrawerOpen(open, reason) {
             const desiredOpen = open === true;
             const actionReason = reason || 'avatar-floating-guide';
-            if (
-                this.chatWindowAdapter
-                && typeof this.chatWindowAdapter.setCompactToolFanOpen === 'function'
-                && this.chatWindowAdapter.setCompactToolFanOpen(desiredOpen, actionReason)
-            ) {
-                return true;
-            }
-            if (
-                this.isHomeChatExternalized()
-                && this.interactionTakeover
-                && typeof this.interactionTakeover.setExternalizedChatCompactToolFanOpen === 'function'
-            ) {
-                this.interactionTakeover.setExternalizedChatCompactToolFanOpen(desiredOpen, actionReason);
+            const command = this.chatWindowAdapter?.setCompactToolDrawerOpen
+                ?? this.chatWindowAdapter?.setCompactToolFanOpen;
+            if (command?.call(this.chatWindowAdapter, desiredOpen, actionReason)) return true;
+            const send = this.interactionTakeover?.setExternalizedChatCompactToolDrawerOpen
+                ?? this.interactionTakeover?.setExternalizedChatCompactToolFanOpen;
+            if (this.isHomeChatExternalized() && typeof send === 'function') {
+                send.call(this.interactionTakeover, desiredOpen, actionReason);
                 return true;
             }
             if (this.isHomeChatExternalized()) {
@@ -1155,7 +1172,7 @@
                     || this.getAvatarFloatingBaseTarget('chat-window');
             }
             if (selector === 'chat-avatar-tools') {
-                const button = this.getVisibleChatComposerElement('.compact-input-tool-item-avatar .composer-emoji-btn')
+                const button = this.getVisibleChatComposerElement('.compact-input-tool-item-avatar[data-avatar-tool-id="fist"]')
                     || this.getVisibleChatComposerElement('.compact-input-tool-item-avatar')
                     || this.getVisibleChatComposerElement('.composer-emoji-btn');
                 if (button) {
@@ -1246,6 +1263,10 @@
             const spotlightVariant = typeof normalizedOptions.spotlightVariant === 'string'
                 ? normalizedOptions.spotlightVariant.trim()
                 : '';
+            // 引导已经在收场：别再点亮、别再藏首页光标，收场那边刚还原过
+            if (this.isStopping()) {
+                return false;
+            }
             this.clearHomeSpotlightsForExternalizedChat();
             this.interactionTakeover.setExternalizedChatSpotlight(normalizedKind, {
                 variant: spotlightVariant
@@ -1267,19 +1288,21 @@
             return true;
         },
 
-        async tourAvatarToolMenuItems() {
+        // dwellMs：每个道具停多久（台词一句说一样，光标跟着走）
+        async tourAvatarToolMenuItems(dwellMs) {
+            const dwell = Number.isFinite(dwellMs) ? Math.max(180, Math.floor(dwellMs)) : 180;
             if (this.isHomeChatExternalized()) {
                 return this.tourExternalizedChatTargets('avatar-tool-items', 3, {
                     effect: 'move',
-                    firstPauseMs: 560,
-                    pauseMs: 420
+                    firstPauseMs: 380 + dwell,
+                    pauseMs: 240 + dwell
                 });
             }
             return this.tourPlainCircularTargets(this.getChatAvatarToolMenuTargets(3), {
                 padding: 6,
                 firstMoveMs: 560,
                 moveMs: 420,
-                pauseMs: 180
+                pauseMs: dwell
             });
         },
 
@@ -1315,7 +1338,7 @@
                 );
             }
             if (targetKey === 'chat-avatar-tools') {
-                const button = await this.getChatComposerToolButton('.compact-input-tool-item-avatar .composer-emoji-btn')
+                const button = await this.getChatComposerToolButton('.compact-input-tool-item-avatar[data-avatar-tool-id="fist"]')
                     || await this.getChatComposerToolButton('.compact-input-tool-item-avatar')
                     || await this.getChatComposerToolButton('.composer-emoji-btn');
                 if (button) {
@@ -1458,18 +1481,18 @@
                 await this.ensureSettingsMenuVisible(operation.split(':')[1] || '');
             }
             if (operation === 'open-avatar-tool-menu') {
-                this.setCompactToolFanOpen(true, 'avatar-floating-guide-prepare-avatar-tools');
+                this.setCompactToolDrawerOpen(true, 'avatar-floating-guide-prepare-avatar-tools');
                 this.setChatAvatarToolMenuOpen(false, 'avatar-floating-guide-prepare');
             }
             if (
                 operation === 'toggle-avatar-tool-after-narration'
                 || operation === 'show-avatar-tools-then-hide-after-narration'
             ) {
-                this.setCompactToolFanOpen(true, 'avatar-floating-guide-prepare-tool-fan');
+                this.setCompactToolDrawerOpen(true, 'avatar-floating-guide-prepare-tool-fan');
             }
             if (scene.target === 'chat-galgame' || scene.cursorTarget === 'chat-galgame') {
-                // 「选项模式」在工具抽屉里：抽屉收着时它不在页面上，光标和高亮都找不到它
-                this.setCompactToolFanOpen(true, 'avatar-floating-guide-prepare-galgame');
+                // 「灵感」挂在聊天条外面那一串里：收着时它不在页面上，光标和高亮都找不到它
+                this.setCompactToolDrawerOpen(true, 'avatar-floating-guide-prepare-galgame');
             }
             if (operation === 'day3-settings-detail') {
                 await this.closeAgentPanel().catch(() => {});
@@ -2023,7 +2046,7 @@
         },
 
         closeChatToolPopover() {
-            this.setCompactToolFanOpen(false, 'avatar-floating-guide-close-tool-fan');
+            this.setCompactToolDrawerOpen(false, 'avatar-floating-guide-close-tool-fan');
             let closed = this.setChatAvatarToolMenuOpen(false, 'avatar-floating-guide-close-avatar-tool-menu');
             if (!closed) {
                 const activeToolButton = this.resolveElement('#react-chat-window-root .composer-emoji-btn.is-active');

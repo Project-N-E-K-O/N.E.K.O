@@ -6,11 +6,25 @@ from playwright.sync_api import expect
 MASK = "__NEKO_SECRET_MASKED__"
 
 
+def _open_screen(page, view):
+    """Show one screen of the one-screen-per-step page without waiting for the swap animation.
+
+    The page opens on its home screen; the form lives behind it: "key" holds the two
+    provider dropdowns and their keys, "plans" the subscriptions, "advanced" the key
+    book, the per-feature models, the TTS switch and the plugin link.
+    """
+    page.wait_for_function("() => !!window.nekoAiServiceHome")
+    page.evaluate("view => window.nekoAiServiceHome.show(view, { instant: true })", view)
+    page.wait_for_selector(f'#ai-main[data-view="{view}"]', state="attached", timeout=5000)
+
+
 def _open(mock_page, running_server, core_api):
     mock_page.add_init_script("localStorage.setItem('neko_tutorial_settings', 'true')")
     mock_page.route("**/api/config/core_api", lambda route: route.fulfill(json=core_api))
     mock_page.goto(running_server + "/api_key")
     expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=15000)
+    # The speech-recognition card and the key book are both on the advanced screen.
+    _open_screen(mock_page, "advanced")
 
 
 @pytest.mark.frontend
@@ -196,6 +210,8 @@ def test_asr_test_result_goes_away_when_the_core_key_it_used_changes(mock_page, 
     expect(result).to_have_attribute("data-state", "ok")
     assert tests[-1]["api_key"] == "sk-qwen-old"
 
+    # The core key box is on the provider-and-key screen.
+    _open_screen(mock_page, "key")
     core_key = mock_page.locator("#apiKeyInput")
     core_key.click()
     core_key.press("Control+A")

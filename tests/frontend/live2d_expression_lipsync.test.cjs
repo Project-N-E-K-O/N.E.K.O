@@ -63,6 +63,21 @@ function resident(manager) {
     manager.persistentExpressionParamsByName = { resident: parameters };
 }
 
+test('resident expressions use author aliases only when the mapping omits the group', () => {
+    const { manager } = fixture();
+    const file = 'expressions/smile.exp3.json';
+    manager.fileReferences = { Expressions: [{ Name: '常驻_smile', File: file }] };
+    manager.emotionMapping = { expressions: {} };
+    assert.deepEqual(Array.from(manager.collectPersistentExpressionFiles()), [file]);
+
+    manager.emotionMapping.expressions['常驻'] = [];
+    assert.deepEqual(Array.from(manager.collectPersistentExpressionFiles()), []);
+
+    // Older models may store a single mapped path as a string.
+    manager.emotionMapping.expressions['常驻'] = 'expressions/blush.exp3.json';
+    assert.deepEqual(Array.from(manager.collectPersistentExpressionFiles()), ['expressions/blush.exp3.json']);
+});
+
 test('expression baseline records shape while saved appearance and amplitude protections remain', () => {
     const { manager } = fixture();
     assert.equal(manager.initialParameters[FORM], 0.2);

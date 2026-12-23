@@ -72,7 +72,7 @@ On success the response is `{"success": true, "models": [{"id": "...", "name": "
 | Method and path | Purpose |
 |---|---|
 | `GET /api/config/core_api` | Read the effective core/assist/audio provider configuration. Stored secrets are masked before they are returned. |
-| `POST /api/config/core_api` | Merge validated provider settings into the core configuration and notify/restart affected sessions. A masked secret sent back by the UI is not treated as a replacement key. |
+| `POST /api/config/core_api` | Merge validated provider settings into the core configuration and notify/restart affected sessions. A masked secret sent back by the UI is not treated as a replacement key. Characters whose voice loses its provider or account through this save have that voice cleared; other voices are kept. With `previewVoiceChanges: true` nothing is saved and the answer lists those characters in `voices_affected`. |
 | `GET /api/config/api_providers` | Return the provider catalog and frontend metadata loaded from the runtime provider configuration. |
 | `GET /api/config/tts_mute` | Read whether her voice is muted: `{ "success": true, "muted": bool }`, the saved `disableTts` switch. |
 | `POST /api/config/tts_mute` | Save `{ "muted": bool }` as `disableTts` without the reset of `POST /api/config/core_api`: no page reload, no session ended. Answers with the saved value. |
