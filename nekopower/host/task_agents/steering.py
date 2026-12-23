@@ -935,11 +935,15 @@ class SteeringMixin:
             return False
         if self._closed or self._sessions.get(commission_id) is not session or session.closing:
             return False
+        # Before it is put on record: a refusal names the text by this (``error``), and another may be
+        # on its way by then. (One that is not sent after all leaves its number unused.)
+        session.serial += 1
+        serial = session.serial
         try:
             await self._ledger.append_event(
                 commission_id,
                 "redirected",
-                {"text": text, "spare_background_jobs": spare_background_jobs},
+                {"text": text, "spare_background_jobs": spare_background_jobs, "serial": serial},
             )
         except Exception:  # noqa: BLE001 - best-effort redirect audit failure aborts redirect
             logger.warning("recording soft redirect for commission %s failed", commission_id, exc_info=True)
@@ -948,8 +952,6 @@ class SteeringMixin:
             return False
         session.sent += 1
         number = session.sent
-        session.serial += 1
-        serial = session.serial
         session.numbered[serial] = number
         session.idle = False
         try:

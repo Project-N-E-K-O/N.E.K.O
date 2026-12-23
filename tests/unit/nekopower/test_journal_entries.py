@@ -496,6 +496,16 @@ def test_what_it_was_redirected_with_and_its_runtime_refused_is_not_shown_as_sai
     assert [(entry["text"], entry["turn"]) for entry in _by_type(made, "brief")] == [
         ("tidy the notes", first["id"]), ("the short way", second["id"]),
     ]
+    # Two at about the same time, the first of them refused as the second is on its way: the one it names.
+    two = (
+        ("redirected", {"text": "do it otherwise", "serial": 2}), ("redirected", {"text": "the short way", "serial": 3}),
+        ("error", {**refused[1], "serial": 2}), ("ended", {"reason": "aborted", "redirected": True}), ("turn_start", {}),
+    )
+    made = normalize(_facts(), _rows(*begun[:2], *two))
+    assert [entry["text"] for entry in _by_type(made, "brief")] == ["tidy the notes", "the short way"]
+    # A runtime that names none means the last.
+    made = normalize(_facts(), _rows(*begun[:2], *two[:2], refused, *two[3:]))
+    assert [entry["text"] for entry in _by_type(made, "brief")] == ["tidy the notes", "do it otherwise"]
     # Refused while none was at work: at no time shown, so that nothing is to be taken back.
     idle = _rows(
         ("turn_start", {}), ("ended", {"reason": "completed"}), ("redirected", {"text": "and the kitchen"}), refused, ("turn_start", {}),

@@ -793,9 +793,15 @@ class _Builder:
         self._entry("notice", row, **values)
 
     def _on_error(self, row: Row, payload: Mapping[str, Any]) -> None:
-        if payload.get("command") == "redirect" and self.redirects:
-            # It never took what it was redirected with last, and goes on as it was.
-            self.redirects.pop()
+        if payload.get("command") == "redirect":
+            # It never took that one, and goes on as it was: the one of the number it names, which need
+            # not be the last. The last where it names none, or where the row says none (one from before
+            # that was said).
+            serial = payload.get("serial")
+            refused = next(
+                (said for said in reversed(self.redirects) if serial is None or said.payload.get("serial") in (serial, None)), None
+            )
+            self.redirects = [said for said in self.redirects if said is not refused]
         # What a runtime refused, said as it said it.
         self._entry("notice", row, code="runtime_error", level="error", detail=str(payload.get("message") or ""))
 

@@ -825,6 +825,9 @@ async def test_a_redirect_its_runtime_refuses_is_not_in_the_journal_as_said_to_i
         await wait_until(refused, what="the redirect being refused")
     finally:
         session._compacting = False
+    # The refusal names the one it is of.
+    of = {event.type: event.payload.get("serial") for event in await host.ledger.events(cid) if event.type in ("redirected", "error")}
+    assert isinstance(of["redirected"], int) and of["redirected"] == of["error"]
     gate.set()
     await _over(host, cid)
     entries = (await host.journal.page(sid, before=None, limit=50))["entries"]
