@@ -712,15 +712,19 @@ async def test_what_passes_to_a_member_on_a_merge_is_new_there_read_and_pushed(h
     assert any(note.event == "item" and note.data["entry"]["commission"] == waiting.id for note in told)
 
 
-async def test_what_the_user_writes_to_a_session_is_given_to_it_once_and_whole_and_nothing_of_the_main_dialogue(hosts, tmp_path):
-    from nekopower.host.conversation import ROLE_USER
+async def test_what_the_user_writes_to_a_session_is_given_to_it_once_and_whole_and_nothing_of_the_main_dialogue(hosts, tmp_path, monkeypatch):
+    from nekopower.host.conversation import ROLE_USER, RecentConversation
     from utils.tokenize import count_tokens
 
     llm = ScriptedLLM([[say("On it."), *_report("ready", "sorted")]])
     host = _builtin(hosts, tmp_path, llm)
+    # A main dialogue of its own: what the process keeps is every host's that is not given one.
+    own = RecentConversation()
+    monkeypatch.setattr(host, "conversation", own)
+    monkeypatch.setattr(host.task_agents, "_conversation", own)
     sid = (await host.open_session("Lan", "Moving"))["session_id"]
     # Said to her before, in the main dialogue: not to the session.
-    host.conversation.note("Lan", ROLE_USER, "PRIVATE-CHAT I had a fight with my mother")
+    own.note("Lan", ROLE_USER, "PRIVATE-CHAT I had a fight with my mother")
     rules = "\n".join(f"rule {n}: leave shelf {n} as it is" for n in range(1, 120)) + "\nlast: do not touch the footer"
     assert count_tokens(rules) > 600 * 2
     await wait_status(host, await host.commission_in_session(sid, rules), "done")
