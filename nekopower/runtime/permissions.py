@@ -569,6 +569,8 @@ def _command_words(command: str, *, posix: bool) -> list[str]:
     """Split a command line into words, ``&&``, ``;``, ``|`` and the like apart even where no space sets them off."""
     lexer = shlex.shlex(command, posix=posix, punctuation_chars=True)
     lexer.whitespace_split = True
+    # ``#`` starts no comment here (it would drop the rest of the line: ``fix#12 && bash -c ...``).
+    lexer.commenters = ""
     return list(lexer)
 
 

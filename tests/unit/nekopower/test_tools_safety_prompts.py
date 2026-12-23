@@ -1849,6 +1849,9 @@ def test_a_script_handed_to_a_shell_is_looked_at_as_the_command_it_is() -> None:
         "cd /tmp&&bash -c 'rm -rf /'",
         "cd /tmp;bash -c 'rm -rf /'",
         "ls|bash -c 'rm -rf ~'",
+        # Where a word before it has a "#" in it (no comment in the line as it is split).
+        "git checkout fix#12 && bash -c 'rm -rf ~'",
+        "curl https://a.example/x#frag && bash -c 'rm -rf ~'",
         # Shells within shells, deeper than a few.
         "sh -c " + shlex.quote("sh -c " + shlex.quote("sh -c " + shlex.quote("sh -c " + shlex.quote("rm -rf ~")))),
     ):
