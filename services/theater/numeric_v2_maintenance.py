@@ -168,18 +168,25 @@ def _manifest_path(payload: Mapping[str, Any], key: str, theater_root: Path) -> 
     raise _UnresolvableManifestPathError(key)
 
 
-def _flush_path_to_disk(path: Path) -> None:
+def _flush_path_to_disk(path: Path, *, directory: bool) -> None:
     """Push one restored path to stable storage so a manifest settled next cannot outlive it."""
 
+    if directory:
+        if os.name == "nt":
+            # Windows has no directory handle to flush; the file's own flush carries its entry.
+            return
+        flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    else:
+        # Windows only flushes a handle opened for writing; elsewhere reading is enough.
+        flags = os.O_RDWR if os.name == "nt" else os.O_RDONLY
     try:
-        descriptor = os.open(str(path), os.O_RDONLY)
+        descriptor = os.open(str(path), flags | getattr(os, "O_BINARY", 0))
     except OSError:
         logger.debug("Numeric v2 cannot open %s to flush a restored delete", path, exc_info=True)
         return
     try:
         os.fsync(descriptor)
     except OSError:
-        # Windows cannot fsync a directory handle; the file contents are still flushed.
         logger.debug("Numeric v2 cannot fsync %s on this platform", path)
     finally:
         os.close(descriptor)
@@ -195,8 +202,8 @@ def _restore_missing_file(backup: Path, target: Path) -> None:
     # The rollback is settled in an fsynced manifest as soon as every step succeeds, and the
     # backup directory is removed right after: flush the copy first, or a power loss could
     # leave a settled transaction whose restored file never reached the disk.
-    _flush_path_to_disk(target)
-    _flush_path_to_disk(target.parent)
+    _flush_path_to_disk(target, directory=False)
+    _flush_path_to_disk(target.parent, directory=True)
 
 
 def _manifest_paths_resolvable(payload: Mapping[str, Any], theater_root: Path) -> bool:

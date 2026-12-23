@@ -825,9 +825,9 @@ async def test_restored_delete_files_are_flushed_before_the_transaction_is_settl
     original_flush = numeric_v2_maintenance._flush_path_to_disk
     original_write = numeric_v2_maintenance._atomic_write_manifest
 
-    def record_flush(path):
+    def record_flush(path, **kwargs):
         events.append(("flush", Path(path)))
-        return original_flush(path)
+        return original_flush(path, **kwargs)
 
     def record_write(path, payload):
         events.append(("settle", Path(path)))
@@ -844,3 +844,47 @@ async def test_restored_delete_files_are_flushed_before_the_transaction_is_settl
     settle_at = events.index(("settle", manifest_path))
     assert settle_at == len(events) - 1
     assert all(kind == "flush" for kind, _path in events[:settle_at])
+
+
+def test_flush_path_to_disk_commits_a_file_through_a_writable_handle(tmp_path, monkeypatch):
+    """Windows only flushes a handle opened for writing; a read-only open is a silent no-op (review 5026363208)."""
+
+    target = tmp_path / "restored.json"
+    target.write_text("{}", encoding="utf-8")
+    flags, synced = [], []
+    original_open = os.open
+    original_fsync = os.fsync
+
+    def record_open(path, flag, *args, **kwargs):
+        flags.append(flag)
+        return original_open(path, flag, *args, **kwargs)
+
+    def record_fsync(descriptor):
+        original_fsync(descriptor)
+        synced.append(descriptor)
+
+    monkeypatch.setattr(numeric_v2_maintenance.os, "open", record_open)
+    monkeypatch.setattr(numeric_v2_maintenance.os, "fsync", record_fsync)
+    numeric_v2_maintenance._flush_path_to_disk(target, directory=False)
+
+    binary = getattr(os, "O_BINARY", 0)
+    expected = (os.O_RDWR if os.name == "nt" else os.O_RDONLY) | binary
+    assert flags == [expected]
+    # fsync must actually commit: a handle the platform refuses to flush raises here.
+    assert len(synced) == 1
+
+
+def test_flush_path_to_disk_skips_the_directory_on_windows(tmp_path, monkeypatch):
+    """A directory handle cannot be flushed on Windows, so the call must not even try (review 5026363208)."""
+
+    flags = []
+    original_open = os.open
+
+    def record_open(path, flag, *args, **kwargs):
+        flags.append(flag)
+        return original_open(path, flag, *args, **kwargs)
+
+    monkeypatch.setattr(numeric_v2_maintenance.os, "open", record_open)
+    numeric_v2_maintenance._flush_path_to_disk(tmp_path, directory=True)
+
+    assert (flags == []) is (os.name == "nt")
