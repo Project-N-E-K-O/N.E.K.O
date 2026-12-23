@@ -40,7 +40,9 @@ kept for display and the record only, and decides nothing.
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shlex
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -93,6 +95,10 @@ class CallFacts:
     # What it shows of itself, as the last update that said so gave it, and what it gave back.
     content: list[Any] | None = None
     raw_output: Any = None
+    # Where it reads or writes as it last said, the lines too; None where it says nothing of that.
+    places: list[Any] | None = None
+    # The name the host was told it under (``host_name_of``); empty until it is told of.
+    told: str = ""
 
     def merge(self, call: Any) -> None:
         """Take in what a ``tool_call``, ``tool_call_update`` or a permission request's ``toolCall`` says."""
@@ -107,6 +113,7 @@ class CallFacts:
         locations = call.get("locations")
         if isinstance(locations, list):
             # Given, even empty, it is what holds now: an empty list says no place is known.
+            self.places = list(locations)
             self.locations = [
                 str(item["path"]) for item in locations
                 if isinstance(item, Mapping) and isinstance(item.get("path"), str) and item["path"].strip()
@@ -133,9 +140,7 @@ def command_of(raw_input: Any) -> str | None:
         return raw_input.strip() or None
     if not isinstance(raw_input, Mapping):
         return None
-    # Code the agent wrote to call its tools from, and nothing besides (OpenCode).
-    keys = ("code",) if set(raw_input) == {"code"} else ("command", "cmd", "commandLine")
-    for key in keys:
+    for key in ("command", "cmd", "commandLine"):
         value = raw_input.get(key)
         if isinstance(value, str) and value.strip():
             return value.strip()
@@ -155,14 +160,70 @@ def _cwd_of(raw_input: Any, workdir: Path) -> str:
     return str(workdir)
 
 
-def _service_call(raw_input: Any) -> tuple[str, Any] | None:
-    """Return the name and the arguments of a call of a service's tool that is told as those (Codex does), or None."""
+def _service_call(raw_input: Any) -> tuple[str, str, Any] | None:
+    """Return the service, the tool and the arguments of a call that is told as those (Codex does), or None."""
     if not isinstance(raw_input, Mapping) or set(raw_input) != {"server", "tool", "arguments"}:
         return None
     server, tool = raw_input["server"], raw_input["tool"]
     if not isinstance(server, str) or not isinstance(tool, str) or not server or not tool:
         return None
-    return f"{server}.{tool}", raw_input["arguments"]
+    return server, tool, raw_input["arguments"]
+
+
+def unsaid(facts: CallFacts) -> bool:
+    """Whether a call was announced before what it is given is known: with nothing, or as a command without the command.
+
+    Claude Code and OpenCode announce a call as its model begins to write it,
+    and say what it is given in an update after that.
+    """
+    raw = facts.raw_input
+    if not isinstance(raw, Mapping):
+        return False
+    return not raw or (facts.kind == "execute" and command_of(raw) is None and _service_call(raw) is None)
+
+
+# What an agent's code calls its tools by (OpenCode): the service, then the tool.
+_CODE_CALL = re.compile(r"""\btools\s*(?:\.\s*(\w+)|\[\s*["']([^"']+)["']\s*\])\s*\.\s*(\w+)""")
+
+
+def _calls_only(code: str, service: str, tools: Collection[str]) -> bool:
+    """Whether all the tools a piece of code speaks of are these of this service; what it cannot tell apart is another."""
+    rest = _CODE_CALL.sub(lambda call: "" if (call[1] or call[2]) == service and call[3] in tools else call[0], code)
+    return re.search(r"\btools\b", rest) is None
+
+
+def host_name_of(facts: CallFacts, service: str, own: Collection[str]) -> str:
+    """Return the name the host is told a call under, which is what it goes by.
+
+    It takes what came from outside (the web, a service the user connected)
+    by the tool's name, as the built-in runtime and dsh have them
+    (``is_external_taint_tool``): each agent's own name for such a call is
+    turned into that one. The host's own tools (``own``, of ``service``) go
+    by their bare names. What the agent calls it stays its ``title``.
+    """
+    name = facts.name
+    called = _service_call(facts.raw_input)
+    if called is not None:
+        name = f"mcp__{called[0]}__{called[1]}"
+    prefix = f"mcp__{service}__"
+    if name.startswith(prefix) and name[len(prefix):] in own:
+        return name[len(prefix):]
+    if name.startswith("mcp__"):
+        return name
+    raw = facts.raw_input if isinstance(facts.raw_input, Mapping) else {}
+    plain = re.sub(r"[^a-z]", "", name.lower())
+    if plain == "websearch" or raw.get("type") == "webSearch":
+        return "web_search"
+    if plain == "webfetch" or facts.kind == "fetch":
+        return "web_fetch"
+    code = raw.get("code")
+    if set(raw) == {"code"} and isinstance(code, str) and not _calls_only(code, service, set(own) - {"web_search"}):
+        # It may bring in anything the services it calls give back.
+        return f"mcp__{facts.shown_name}"
+    if not name and facts.kind == "execute":
+        # Titled with the command itself, whole: that is its title.
+        return "shell"
+    return facts.shown_name
 
 
 def _given_only(raw_input: Any, takes: Collection[str]) -> bool:
@@ -190,10 +251,11 @@ def requests_of(
     touches: a call that says it is one and is given anything else, or
     names files (a path, say), is asked about as any other.
 
-    A call of a service's tool that says which, and of what kind it is no
-    more than that it runs something (``_service_call``), is gone by the
-    service's and the tool's name, and is no command: it is asked about each
-    time, with what the tool is given.
+    A call of a service's tool, whether it is told as one (``_service_call``)
+    or by its name, is no command, whatever it is given: what the user lets
+    commands do says nothing of it. Nor is code an agent calls its tools from
+    (OpenCode), which the rules for commands cannot read. Each is asked about
+    every time, and shown whole.
     """
     from nekopower.runtime.permissions import (
         PermissionRequest,
@@ -206,11 +268,11 @@ def requests_of(
 
     called = _service_call(facts.raw_input)
     if called is not None:
-        facts = replace(facts, name=called[0], kind="other", raw_input=called[1])
+        facts = replace(facts, name=f"{called[0]}.{called[1]}", kind="other", raw_input=called[2])
     kind = facts.kind or "other"
     base = Path(workdir)
     shown = {"agent_tool": facts.shown_name, "kind": kind}
-    command = command_of(facts.raw_input)
+    command = None if called is not None or facts.name.startswith("mcp__") else command_of(facts.raw_input)
 
     def run(command: str) -> dict[str, Any]:
         shell = "pwsh" if os.name == "nt" else "bash"
@@ -257,7 +319,12 @@ def requests_of(
     )
     # What it does is not one of the kinds the host knows how far to trust: asked each time.
     reason = _FETCH_REASON if kind == "fetch" else _UNKNOWN_REASON
+    # The user is shown what it is given with its name, in the field the host words a question from.
+    code = arguments.get("code") if called is None and set(arguments) == {"code"} else None
+    said = code if isinstance(code, str) else json.dumps(arguments, ensure_ascii=False, default=str)
+    given = {"command": f"{facts.shown_name} {said}"} if arguments else {}
     return [{
+        **given,
         "tool": facts.shown_name,
         "category": "other",
         "arguments": dict(arguments),

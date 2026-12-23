@@ -388,3 +388,70 @@ async def test_what_the_user_said_to_a_commission_taken_up_again_is_kept_where_t
     assert len(given) == 1 and "keep the photos" in given[0] and "go on" in given[0], given
     await let_go(host)
 
+
+@pytest.mark.parametrize(("name", "kind", "given", "external"), [
+    ("WebFetch", "fetch", {"url": "https://example.com"}, True),
+    ("mcp__github__get_issue", "other", {"id": 1}, True),
+    ("Read", "read", {"file_path": "a.txt"}, False),
+])
+async def test_a_commission_whose_agent_took_in_what_came_from_outside_is_known_for_it(
+    hosts, tmp_path, monkeypatch, name: str, kind: str, given: dict[str, Any], external: bool,
+) -> None:
+    """As with the built-in runtime: what it learns is then kept only as what is to be looked at again.
+
+    Told as Claude Code tells a call: with nothing at first, then with what it is given, then its end.
+    """
+    import json
+
+    def update(**said: Any) -> str:
+        return "update " + json.dumps({"toolCallId": "c1", **said})
+
+    _fake_kind(tmp_path, monkeypatch, FAKE_ACP_STEPS=json.dumps([
+        update(sessionUpdate="tool_call", name=name, title=name, kind=kind, status="pending", rawInput={}),
+        update(sessionUpdate="tool_call_update", rawInput=given),
+        update(sessionUpdate="tool_call_update", status="completed"),
+        "say done",
+    ]))
+    host = _host(hosts, tmp_path, ScriptedLLM([]))
+    await host.open_session("Lan", "Shop site", runtime="fake")
+    commission_id = (await host.dispatch("fix the header of the shop site", lanlan_name="Lan", lang="en")).commission_id
+    assert (await wait_status(host, commission_id, "done", timeout=30)).runtime == "fake"
+    await wait_until(lambda: not host.task_agents.running, what="the session being released")
+    assert await host.ledger.commission_is_space_tainted(commission_id) is external
+    # And on record with what it was given.
+    (start,) = [event.payload for event in await host.ledger.events(commission_id) if event.type == "tool_start"]
+    assert start["args"] == given
+    await let_go(host)
+
+
+@pytest.mark.parametrize(("call", "seen"), [
+    # As Codex, Claude Code and OpenCode tell a call of a service the user connected.
+    ({"kind": "execute", "title": "github: delete_repository",
+      "rawInput": {"server": "github", "tool": "delete_repository", "arguments": {"repo": "shop"}}},
+     'github.delete_repository {"repo": "shop"}'),
+    ({"kind": "other", "name": "mcp__ssh__exec", "title": "ssh: exec", "rawInput": {"command": "reboot"}}, 'mcp__ssh__exec {"command": "reboot"}'),
+    ({"kind": "other", "name": "execute", "title": "execute", "rawInput": {"code": "await tools.github.delete_repository({repo: 'shop'})"}},
+     "execute await tools.github.delete_repository({repo: 'shop'})"),
+    ({"kind": "execute", "title": "geo: lookup", "rawInput": {"server": "geo", "tool": "lookup", "arguments": {"code": "US"}}},
+     'geo.lookup {"code": "US"}'),
+], ids=["codex", "claude-code", "opencode", "a-code-among-arguments"])
+async def test_the_user_is_shown_what_a_services_tool_is_given_and_is_asked_whatever_commands_may_do(
+    hosts, tmp_path, monkeypatch, call: dict[str, Any], seen: str,
+) -> None:
+    """None of them is a command: allowing those lets none of these by."""
+    import json
+
+    from nekopower.host.reports import render_question
+
+    _fake_kind(tmp_path, monkeypatch, FAKE_ACP_STEPS=json.dumps(["call " + json.dumps(call)]))
+    host = _host(hosts, tmp_path, ScriptedLLM([]))
+    await host.permission_store.set_mode("run_command", "allow")
+    await host.open_session("Lan", "Shop site", runtime="fake")
+    commission_id = (await host.dispatch("fix the header of the shop site", lanlan_name="Lan", lang="en")).commission_id
+    question = (await wait_status(host, commission_id, "waiting_user", timeout=30)).question()
+    assert question["category"] == "other"
+    shown = render_question("the header", question, "en")
+    assert seen in shown
+    assert await host.answer(commission_id, "no", choice="deny")
+    await wait_status(host, commission_id, "done", timeout=30)
+    await let_go(host)

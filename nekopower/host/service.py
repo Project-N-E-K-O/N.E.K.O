@@ -2133,7 +2133,7 @@ class NekoPowerHost:
         """
         default = await self.default_runtime()
         names = self.task_agents.runtime_names()
-        return {"default": default, "runtimes": [await self._runtime_view(name, default) for name in names]}
+        return {"default": default, "runtimes": await asyncio.gather(*(self._runtime_view(name, default) for name in names))}
 
     async def _runtime_view(self, name: str, default: str) -> dict[str, Any]:
         driver = self._runtime_drivers.get(name)

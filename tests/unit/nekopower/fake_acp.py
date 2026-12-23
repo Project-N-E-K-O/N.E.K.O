@@ -22,6 +22,7 @@ the shapes the agents of the catalog take (design ``02``, section 12):
 * ``FAKE_ACP_MODES``: the modes it has, the one it starts in first.
 * ``FAKE_ACP_REFUSED_ENDS=1``: it ends its turn as ``cancelled`` once a call is refused.
 * ``FAKE_ACP_AUTH=required``: every ``session/new`` fails as not signed in.
+* ``FAKE_ACP_STEPS``: the steps (a JSON list, as below) of a prompt that has none.
 * ``FAKE_ACP_ECHO_SECONDS``: how long a prompt without steps takes.
 * ``FAKE_ACP_FAIL_FIRST=1``: the first prompt without steps it is sent
   (in its home, whatever process) says a word, then fails.
@@ -41,11 +42,13 @@ with ``!`` is a step, carried out in order::
     !call <json>             a tool call: ``{"kind", "title", "name",
                              "locations": [paths], "rawInput", "ask": bool,
                              "rawOutput", "diff": [path, old, new],
-                             "progress": [texts], "end_bare": bool, "after_end": text}``;
+                             "progress": [texts], "end_bare": bool, "after_end": text,
+                             "asked": {what the request says of it besides}}``;
                              announced, asked about where ``ask`` (default true), then
                              carried out; ``after_end`` is shown in an update after its end
     !host <tool> <json>      a call of a tool of the MCP server named "host"
     !host-async <tool> <json>  the same, not waited for (as by an agent whose turn is stopped meanwhile)
+    !update <json>           an update as it is given
     !plan <json entries>     a plan
     !mode <id>               it changed its mode by itself
     !usage <used> <size>     how full its context is
@@ -242,6 +245,7 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
     cancel: threading.Event = session["cancel"]
     cancel.clear()
     steps = [line[1:].strip() for line in text.splitlines() if line.startswith("!")]
+    steps = steps or json.loads(os.environ.get("FAKE_ACP_STEPS") or "[]")
     said: list[str] = []
     failed_first = HOME / "fake-failed-first"
     if not steps and os.environ.get("FAKE_ACP_FAIL_FIRST") == "1" and not failed_first.exists():
@@ -269,6 +273,8 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
             update(session_id, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": rest}})
         elif verb == "think":
             update(session_id, {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": rest}})
+        elif verb == "update":
+            update(session_id, json.loads(rest))
         elif verb == "stop":
             return {"stopReason": "cancelled"}
         elif verb == "call":
@@ -282,7 +288,9 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
                 call["locations"] = [{"path": path} for path in spec["locations"]]
             if spec.get("announce", True):
                 update(session_id, {"sessionUpdate": "tool_call", **call})
-            outcome = asked(session_id, {"toolCallId": call_id, **({} if spec.get("announce", True) else call)}) if spec.get("ask", True) else "unasked"
+            outcome = asked(session_id, {
+                "toolCallId": call_id, **({} if spec.get("announce", True) else call), **(spec.get("asked") or {}),
+            }) if spec.get("ask", True) else "unasked"
             record("call", session=session_id, call=call_id, outcome=outcome)
             for piece in spec.get("progress") or []:
                 update(session_id, {"sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": "in_progress",

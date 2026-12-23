@@ -68,7 +68,7 @@ from typing import TYPE_CHECKING, Any
 
 from nekopower.acp.connection import METHOD_NOT_FOUND, AcpClosed, AcpConnection, AcpError
 from nekopower.acp.errors import AcpUnavailable
-from nekopower.acp.permissions import CallFacts
+from nekopower.acp.permissions import CallFacts, host_name_of, unsaid
 from nekopower.runtime import protocol
 from nekopower.runtime.host import HostBridge, NoHost
 from nekopower.runtime.protocol import EventSink
@@ -1009,30 +1009,15 @@ class AcpRuntime:
         session.reply_open = False
         facts = session.calls.get(call_id)
         if facts is None:
-            # A call first heard of in an update is announced by it.
             facts = session.calls[call_id] = CallFacts()
-            facts.merge(update)
-            session.tool_calls[call_id] = (facts.shown_name, facts.raw_input)
             if session.in_turn:
                 session.prompt_calls.add(call_id)
-            started = protocol.dump(
-                protocol.ToolStartEvent(
-                    session_id=session.id, tool_call_id=call_id, tool_name=facts.shown_name,
-                    args=updates.tool_arguments(facts.raw_input),
-                )
-            )
-            started.pop("seq", None)
-            started.pop("session_id", None)
-            self._emit_raw(session, {
-                **started,
-                "tool_kind": updates.tool_kind(facts.kind),
-                "title": facts.title or None,
-                "locations": updates.locations_of(update),
-            })
-        else:
-            facts.merge(update)
-            session.tool_calls[call_id] = (facts.shown_name, facts.raw_input)
+        facts.merge(update)
+        session.tool_calls[call_id] = (facts.shown_name, facts.raw_input)
         status = update.get("status")
+        if not unsaid(facts) or status not in (None, "pending") or update.get("content"):
+            # Told of once what it is given is known, and at the latest as it runs.
+            self._announce(session, call_id, facts)
         text = updates.tool_text(update)
         if status in ("completed", "failed"):
             # What it showed and gave back over all its updates, the last that said so of each.
@@ -1047,7 +1032,7 @@ class AcpRuntime:
             session.denied.discard(call_id)
             ended = protocol.dump(
                 protocol.ToolEndEvent(
-                    session_id=session.id, tool_call_id=call_id, tool_name=facts.shown_name,
+                    session_id=session.id, tool_call_id=call_id, tool_name=facts.told,
                     is_error=status == "failed", text=text,
                 )
             )
@@ -1071,9 +1056,32 @@ class AcpRuntime:
                 self._emit(
                     session,
                     protocol.ToolUpdateEvent(
-                        session_id=session.id, tool_call_id=call_id, tool_name=facts.shown_name, text=text[len(before):],
+                        session_id=session.id, tool_call_id=call_id, tool_name=facts.told, text=text[len(before):],
                     ),
                 )
+
+    def _announce(self, session: AcpSession, call_id: str, facts: CallFacts) -> None:
+        """Tell the host of a call, once: by the name it goes by, with what it is given."""
+        from config.prompts.prompts_nekopower_dsh import HOST_SERVICE
+        from nekopower.acp import updates
+
+        if facts.told:
+            return
+        facts.told = host_name_of(facts, HOST_SERVICE, OFFERED_TOOLS)
+        started = protocol.dump(
+            protocol.ToolStartEvent(
+                session_id=session.id, tool_call_id=call_id, tool_name=facts.told,
+                args=updates.tool_arguments(facts.raw_input),
+            )
+        )
+        started.pop("seq", None)
+        started.pop("session_id", None)
+        self._emit_raw(session, {
+            **started,
+            "tool_kind": updates.tool_kind(facts.kind),
+            "title": facts.title or None,
+            "locations": updates.locations_of({"locations": facts.places}),
+        })
 
     async def _on_request(self, process: AcpProcess, method: str, params: dict[str, Any]) -> dict[str, Any] | None:
         from nekopower.acp.permissions import CANCELLED, answer, requests_of
@@ -1100,6 +1108,10 @@ class AcpRuntime:
                     "locations": [{"path": path} for path in known.locations], "rawInput": known.raw_input,
                 })
             facts.merge(call)
+            if known is not None and not known.told:
+                # Told of before the user is asked about it.
+                known.merge(call)
+                self._announce(session, call_id, known)
             while session.limit_asked is not None and not session.limit_asked.done():
                 # The commission waits for the user to say whether it may go on.
                 await asyncio.shield(session.limit_asked)

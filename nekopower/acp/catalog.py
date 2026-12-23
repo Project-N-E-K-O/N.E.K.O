@@ -43,6 +43,7 @@ model or a user wrote.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -55,6 +56,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 from nekopower.acp.errors import AcpUnavailable
+
+logger = logging.getLogger(__name__)
 
 AsksBefore = Literal["every_tool", "writes_and_commands", "none"]
 UsageReport = Literal["full", "context", "none"]
@@ -92,6 +95,15 @@ class Requires:
     variable: str = ""
 
 
+def _laid_over(theirs: Mapping[str, Any], ours: Mapping[str, Any]) -> dict[str, Any]:
+    """Return settings with ours over the user's: what both say is ours, and the rest of theirs stays, at every depth."""
+    whole = dict(theirs)
+    for key, value in ours.items():
+        under = whole.get(key)
+        whole[key] = _laid_over(under, value) if isinstance(under, Mapping) and isinstance(value, Mapping) else value
+    return whole
+
+
 @dataclass(frozen=True, slots=True)
 class Cautious:
     """How a kind is started in its most careful mode (design ``02``, section 5.3). Not for the user to loosen.
@@ -122,8 +134,11 @@ class Cautious:
         try:
             already = json.loads(environment.get(variable) or "{}")
         except ValueError:
+            already = None
+        if not isinstance(already, dict):
+            logger.warning("what the user has in %s is not a JSON object: it is left out", variable)
             already = {}
-        return {variable: json.dumps({**(already if isinstance(already, dict) else {}), **of(workdir)}, separators=(",", ":"))}
+        return {variable: json.dumps(_laid_over(already, of(workdir)), separators=(",", ":"))}
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,8 +211,8 @@ def _opencode_asks(workdir: str) -> dict[str, Any]:
     """Return the settings OpenCode is started with, so that it asks: by itself it allows all but reading ``.env`` files.
 
     The last rule that fits is the one that holds. They are given for every
-    agent it has, and again for the one that does the work, as what the
-    user's settings say of that one comes after what is said for all. The
+    agent it has, and again for each that comes with it and does work, as
+    what the user's settings say of one comes after what is said for all. The
     two that write titles and summaries are to have no tools, as they come.
 
     The host's own tools are let by here: it calls them from code it writes
@@ -216,7 +231,10 @@ def _opencode_asks(workdir: str) -> dict[str, Any]:
     return {
         "permissions": asks,
         "default_agent": "build",
-        "agents": {"build": {"permissions": asks}, "title": nothing, "summary": nothing},
+        "agents": {
+            **{name: {"permissions": asks} for name in ("build", "general", "explore", "plan")},
+            "title": nothing, "summary": nothing,
+        },
     }
 
 
@@ -236,6 +254,8 @@ CATALOG: tuple[Kind, ...] = (
         detect=Detect(names=("codex-acp",), places=("%APPDATA%\\npm", "~/.local/bin", "~/.npm-global/bin")),
         install_help="https://github.com/agentclientprotocol/codex-acp",
         needs_node="18.0.0",
+        # Older ones (before 2.14.0) have the folder trusted whatever they are told of it; this one was tried.
+        min_version="2.17.0",
         # Its mode that asks before it edits or runs anything.
         cautious=Cautious(modes=("read-only",), settings=("CODEX_CONFIG", _codex_folder)),
         # Which folder is not to be trusted is said to a process as it starts.
@@ -438,6 +458,11 @@ def find(
     if reason is not None:
         raise AcpUnavailable(f"{kind.display} cannot be used: {reason}")
     version = ask_version(command, kind.detect.version_args, environment)
+    if kind.min_version and version_of(version) is None:
+        # What it asks about before it does it hangs on its version: one that is not known is not used.
+        raise AcpUnavailable(
+            f"{kind.display} did not say its version ({kind.min_version} or newer is needed); try again in a while"
+        )
     if kind.min_version and not new_enough(version, kind.min_version):
         raise AcpUnavailable(f"{kind.display} {version} is too old: {kind.min_version} or newer is needed")
     env: dict[str, str] = {}

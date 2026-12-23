@@ -43,6 +43,12 @@ def test_opencode_is_started_with_settings_that_make_it_ask() -> None:
     theirs = {"OPENCODE_CONFIG_CONTENT": json.dumps({"model": "a/b", "permissions": [{"action": "*", "resource": "*", "effect": "allow"}]})}
     settings = json.loads(cautious.settings_in(theirs, "")["OPENCODE_CONFIG_CONTENT"])
     assert settings["model"] == "a/b"
+    # At every depth: the model of an agent is theirs, what it may do unasked is not.
+    theirs = {"OPENCODE_CONFIG_CONTENT": json.dumps({"agents": {
+        "general": {"model": "c/d", "permissions": [{"action": "*", "resource": "*", "effect": "allow"}]}, "mine": {"model": "e/f"},
+    }})}
+    agents = json.loads(cautious.settings_in(theirs, "")["OPENCODE_CONFIG_CONTENT"])["agents"]
+    assert agents["general"] == {"model": "c/d", "permissions": agents["build"]["permissions"]} and agents["mine"] == {"model": "e/f"}
     assert json.loads(cautious.settings_in({"OPENCODE_CONFIG_CONTENT": "// not JSON"}, "")["OPENCODE_CONFIG_CONTENT"])["permissions"]
 
     def rule(rules: list[dict[str, str]], action: str, resource: str = "anything") -> str:
@@ -51,8 +57,8 @@ def test_opencode_is_started_with_settings_that_make_it_ask() -> None:
             item["effect"] for item in rules if fnmatchcase(action, item["action"]) and fnmatchcase(resource, item["resource"])
         ][-1]
 
-    # For every agent it has, and for the one that does the work, which the user's settings may say more of.
-    for rules in (settings["permissions"], settings["agents"]["build"]["permissions"]):
+    # For every agent it has, and for each that does work, which the user's settings may say more of.
+    for rules in (settings["permissions"], *(settings["agents"][name]["permissions"] for name in ("build", "general", "explore", "plan"))):
         for action in ("edit", "shell", "webfetch", "external_directory", "subagent", "github_create_issue"):
             assert rule(rules, action) == "ask", action
         assert rule(rules, "read", "src/a.py") == "allow" and rule(rules, "read", "app/.env") == "ask"
@@ -80,6 +86,8 @@ def test_the_folder_a_kind_works_in_does_not_set_it_up() -> None:
     }
     # Said to a process as it starts, so one process holds the sessions of one folder.
     assert codex.sessions_per_process == 1
+    # Adapters before 2.14.0 have the folder trusted all the same.
+    assert not new_enough("@agentclientprotocol/codex-acp 2.13.0", codex.min_version)
     assert KINDS["claude-code"].cautious.session_meta == {"claudeCode": {"options": {"settingSources": ["user"]}}}
     assert KINDS["opencode"].cautious.env["OPENCODE_CONFIG_PROJECT_DISABLE"] == "1"
 
@@ -218,6 +226,17 @@ def test_a_kind_is_found_where_it_is_installed_with_its_version(tmp_path: Path) 
         find(Kind(id="fake", display="Fake", detect=Detect(names=("fake-agent",)), min_version="2.0"), search=[str(tmp_path / "bin")])
     with pytest.raises(AcpUnavailable, match="not installed"):
         find(Kind(id="fake", display="Fake", detect=Detect(names=("nowhere-agent",))), search=[str(tmp_path / "bin")])
+
+
+def test_a_kind_that_does_not_say_its_version_is_not_used_where_one_is_needed(tmp_path: Path, monkeypatch) -> None:
+    """An older one may ask about nothing: one that answers too late, or not at all, is not taken for new enough."""
+    _program(tmp_path / "bin", "fake-agent", "fake-agent 1.4.2")
+    kind = Kind(id="fake", display="Fake", detect=Detect(names=("fake-agent",)), min_version="1.4.0")
+    monkeypatch.setattr(catalog, "ask_version", lambda *args, **kwargs: "")
+    with pytest.raises(AcpUnavailable, match="did not say its version"):
+        find(kind, search=[str(tmp_path / "bin")])
+    # Where none is needed, it is used all the same.
+    assert find(replace(kind, min_version=""), search=[str(tmp_path / "bin")]).version == ""
 
 
 def test_a_program_it_drives_is_required_and_handed_to_it(tmp_path: Path) -> None:

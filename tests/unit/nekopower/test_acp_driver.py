@@ -1009,19 +1009,119 @@ def test_a_call_of_a_services_tool_is_told_by_what_it_says_it_calls(tmp_path: Pa
     assert (request["category"], request["tool"], request["default"]) == ("other", "host.report", "ask")
     (request,) = asked("github", "create_issue", {"title": "a"})
     assert (request["category"], request["tool"], request["arguments"]) == ("other", "github.create_issue", {"title": "a"})
-    # One that carries a command is asked about as that command; so is a call that says more than a service's call does.
-    (request,) = asked("shell", "run", {"command": "rm -rf ~"})
-    assert request["category"] == "run_command" and request["command"] == "rm -rf ~" and request["high_risk_reason"]
+    assert request["high_risk_reason"] and request["command"] == 'github.create_issue {"title": "a"}'
+    # Whatever it is given, it is no command and no code: of the service, by its name.
+    for given in ({"command": "reboot"}, {"code": "US"}):
+        (request,) = asked("geo", "lookup", given)
+        assert request["category"] == "other" and request["high_risk_reason"]
+        assert request["command"] == f"geo.lookup {json.dumps(given)}"
+    (request,) = requests_of(
+        CallFacts(title="ssh: exec", name="mcp__ssh__exec", kind="other", raw_input={"command": "reboot"}), str(tmp_path),
+    )
+    assert request["category"] == "other" and request["command"] == 'mcp__ssh__exec {"command": "reboot"}'
+    # A call that says more than a service's call does is not taken for one.
     (request,) = asked("host", "report", {}, command="rm -rf ~")
     assert request["category"] == "run_command" and request["command"] == "rm -rf ~"
 
 
+@pytest.mark.parametrize(("call", "name", "external"), [
+    # As the three agents tell them, and the name the host goes by.
+    ({"name": "WebFetch", "kind": "fetch", "rawInput": {"url": "https://example.com"}}, "web_fetch", True),
+    ({"name": "WebSearch", "kind": "fetch", "rawInput": {"query": "yarn"}}, "web_search", True),
+    ({"name": "webfetch", "kind": "fetch", "rawInput": {"url": "https://example.com"}}, "web_fetch", True),
+    ({"name": "websearch", "kind": "other", "rawInput": {"query": "yarn"}}, "web_search", True),
+    ({"title": "Web search: yarn", "kind": "search", "rawInput": {"type": "webSearch", "query": "yarn"}}, "web_search", True),
+    ({"title": "read a page", "kind": "fetch"}, "web_fetch", True),
+    ({"title": "github: get_issue", "kind": "execute", "rawInput": {"server": "github", "tool": "get_issue", "arguments": {}}},
+     "mcp__github__get_issue", True),
+    ({"title": "a.b: c", "kind": "execute", "rawInput": {"server": "a.b", "tool": "c", "arguments": {}}}, "mcp__a.b__c", True),
+    ({"name": "mcp__github__get_issue", "kind": "other", "rawInput": {"id": 1}}, "mcp__github__get_issue", True),
+    # The host's own: by their names alone, and what one of them brings from the web counts as well.
+    ({"name": "mcp__host__report", "kind": "other", "rawInput": {"status": "ready"}}, "report", False),
+    ({"title": "host: report", "kind": "execute", "rawInput": {"server": "host", "tool": "report", "arguments": {}}}, "report", False),
+    ({"name": "mcp__host__web_search", "kind": "other", "rawInput": {"query": "yarn"}}, "web_search", True),
+    ({"name": "mcp__host__other", "kind": "other", "rawInput": {}, "status": "in_progress"}, "mcp__host__other", True),
+    # From code: the host's report alone brings nothing in; anything else, or what cannot be told, may.
+    ({"name": "execute", "kind": "other", "rawInput": {"code": "return await tools.host.report({ status: 'ready' })"}}, "execute", False),
+    ({"name": "execute", "kind": "other", "rawInput": {"code": "return search({ namespace: 'host' })"}}, "execute", False),
+    ({"name": "execute", "kind": "other", "rawInput": {"code": "await tools.host.web_search({ query: 'yarn' })"}}, "mcp__execute", True),
+    ({"name": "execute", "kind": "other", "rawInput": {"code": "await tools.github.get_issue(1); await tools.host.report({})"}}, "mcp__execute", True),
+    ({"name": "execute", "kind": "other", "rawInput": {"code": "const t = tools; t['github'].get_issue(1)"}}, "mcp__execute", True),
+    ({"name": "execute", "kind": "other", "rawInput": {"code": "tools['host']['report']; tools['git hub'].get_issue(1)"}}, "mcp__execute", True),
+    # What works on the computer keeps the agent's name for it.
+    ({"name": "PowerShell", "title": "ls", "kind": "execute", "rawInput": {"command": "ls"}}, "PowerShell", False),
+    ({"title": "ls -la", "kind": "execute", "rawInput": {"command": "ls -la"}}, "shell", False),
+    ({"name": "Read", "title": "Read a.txt", "kind": "read", "rawInput": {"file_path": "a.txt"}}, "Read", False),
+])
+def test_the_host_is_told_a_call_by_the_name_it_goes_by(call: dict[str, Any], name: str, external: bool) -> None:
+    """What came from outside is known by the tool's name, live and from the ledger alike (``is_external_taint_tool``)."""
+    from nekopower.acp.driver import OFFERED_TOOLS
+    from nekopower.acp.permissions import CallFacts, host_name_of
+    from nekopower.host.ledger import is_external_taint_tool
+
+    facts = CallFacts()
+    facts.merge(call)
+    told = host_name_of(facts, "host", OFFERED_TOOLS)
+    assert (told, is_external_taint_tool(told)) == (name, external)
+
+
+async def _told_of_calls(driver: Any, spec: Any, *steps: dict[str, Any]) -> list[dict[str, Any]]:
+    await driver.started(spec)
+    await driver.run("s1", "\n".join("!update " + json.dumps(step) for step in steps))
+    return [event for event in driver.events.events if event["type"] in ("tool_start", "tool_end")]
+
+
+async def test_a_call_is_told_of_once_what_it_is_given_is_known(tmp_path: Path, agent) -> None:
+    """Claude Code (as seen with 0.119.2) announces a call with nothing, and says what it is given in the next update."""
+    start, end = await _told_of_calls(
+        agent(), make_spec(tmp_path),
+        {"sessionUpdate": "tool_call", "toolCallId": "c1", "name": "PowerShell", "title": "Terminal", "kind": "execute", "status": "pending", "rawInput": {},
+         "content": [], "locations": []},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "c1"},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "title": "npm test", "rawInput": {"command": "npm test"},
+         "locations": [{"path": "/work/a.txt", "line": 3}]},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "title": "exec", "status": "completed"},
+    )
+    assert (start["type"], start["tool_name"], start["title"], start["args"]) == ("tool_start", "PowerShell", "npm test", {"command": "npm test"})
+    assert start["locations"] == [{"path": "/work/a.txt", "line": 3}]
+    assert (end["type"], end["tool_name"]) == ("tool_end", "PowerShell")
+
+
+async def test_a_command_announced_with_only_where_it_runs_is_not_told_of_yet(tmp_path: Path, agent) -> None:
+    """As OpenCode does (2.6.7). One given nothing at all is told of as it runs, or at its end."""
+    told = await _told_of_calls(
+        agent(), make_spec(tmp_path),
+        {"sessionUpdate": "tool_call", "toolCallId": "c1", "name": "shell", "title": "shell", "kind": "execute", "status": "pending", "rawInput": {"cwd": "/work"}},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "title": "npm test", "status": "in_progress", "rawInput": {"command": "npm test", "cwd": "/work"}},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"},
+        {"sessionUpdate": "tool_call", "toolCallId": "c2", "name": "List", "kind": "other", "status": "pending", "rawInput": {}},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "c2", "status": "completed"},
+    )
+    assert [(event["type"], event["tool_call_id"]) for event in told] == [("tool_start", "c1"), ("tool_end", "c1"), ("tool_start", "c2"), ("tool_end", "c2")]
+    assert told[0]["args"]["command"] == "npm test" and told[2]["args"] == {}
+
+
+async def test_the_host_is_told_of_a_call_before_it_is_asked_about(tmp_path: Path, agent) -> None:
+    told_when_asked: list[list[tuple[str, Any]]] = []
+
+    async def decide(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        told_when_asked.append([(event["tool_name"], event["args"]) for event in driver.events.of("tool_start")])
+        return {"allow": True}
+
+    driver = agent(HostCallbacks(decide_permission=decide))
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", _call(kind="execute", name="Bash", rawInput={}, asked={"rawInput": {"command": "npm test"}}))
+    assert told_when_asked == [[("Bash", {"command": "npm test"})]]
+    assert len(driver.events.of("tool_start")) == len(driver.events.of("tool_end")) == 1
+
+
 def test_code_an_agent_calls_its_tools_from_is_shown_whole(tmp_path: Path) -> None:
+    """And is no command: the rules for those cannot read it, and what the user lets commands do says nothing of it."""
     from nekopower.acp.permissions import CallFacts, requests_of
 
-    code = "return await tools.github.create_issue({ title: 'a' })"
+    code = "const a = 1\nreturn await tools.github.create_issue({ title: 'a' })"
     (request,) = requests_of(CallFacts(title="execute", name="execute", kind="other", raw_input={"code": code}), str(tmp_path))
-    assert request["category"] == "run_command" and request["command"] == code
+    assert request["category"] == "other" and request["high_risk_reason"] and request["command"] == f"execute {code}"
     # A tool that takes a code among other things is no such call.
     (request,) = requests_of(CallFacts(title="look up", kind="other", raw_input={"code": "US", "year": 2026}), str(tmp_path))
     assert request["category"] == "other"
