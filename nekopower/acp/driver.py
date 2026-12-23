@@ -185,6 +185,13 @@ class _Given(str):
         return made
 
 
+def _late_result(tool: str, result: str, origin: int) -> _Own:
+    """Return what the agent is told of a call of the host's ``tool`` that it was told goes on, now that it is done."""
+    from config.prompts.prompts_nekopower_acp import ACP_TOOL_LATE_RESULT
+
+    return _Own(ACP_TOOL_LATE_RESULT.replace("<<TOOL>>", tool).replace("<<RESULT>>", result), origin, what=tool)
+
+
 class _HostUnsure(Exception):
     """The host could not say whether a commission may be worked on (``_standing``), or could not be told that it gets
     nowhere (``_may_go_on_without``): the run ends in an error saying so."""
@@ -756,18 +763,15 @@ class AcpRuntime:
         stopped since, it waits for what the host sends next
         (``_queue_own``): the agent is not set going again by it.
         """
-        from config.prompts.prompts_nekopower_acp import ACP_TOOL_LATE_RESULT
-
         session = self._sessions.get(session_id)
         if session is None:
             logger.info("%s session %s is over: what came of %s late is not sent", self._name, session_id, tool)
             return
-        text = ACP_TOOL_LATE_RESULT.replace("<<TOOL>>", tool).replace("<<RESULT>>", text)
-        origin = origin if origin is not None else session.turn
+        late = _late_result(tool, text, origin if origin is not None else session.turn)
         if session.closing is not None or self._shutdowns:
-            self._owe(session, _Own(text, origin, what=tool), told=False)
+            self._owe(session, late, told=False)
             return
-        self._queue_own(session, text, origin=origin, what=tool)
+        self._queue_own(session, late, origin=late.origin, what=tool)
 
     # -- processes --------------------------------------------------------
 
@@ -1842,7 +1846,9 @@ class AcpRuntime:
                 session.queue.append(text)
         if self._sessions.get(session.id) is not session:
             return
-        cut_off = self._tools.late_tools(session.id)
+        done, cut_off = self._tools.take_late(session.id)
+        for tool, result, origin in done:
+            self._owe(session, _late_result(tool, result, origin if origin is not None else session.turn), told=False)
         if not cut_off:
             return
         # From here none of them can come in after all.
@@ -1981,6 +1987,10 @@ class AcpRuntime:
                         self._turn_settled(session)
                         session.prompt_calls.clear()
                         session.turns += 1
+                except asyncio.CancelledError:
+                    # Given up on as its session closes (``_do_close``): whether it got them is not known either.
+                    session.owed = [*late, *session.owed]
+                    raise
                 except AcpClosed:
                     # The process is gone: announced where it was noticed, or below (``gone``).
                     # What it was sent of late results it may not have got: sent again (twice does no harm).
@@ -2260,6 +2270,8 @@ class AcpRuntime:
                 await asyncio.wait({run}, timeout=close_seconds)
                 if not run.done():
                     run.cancel()
+                    # What its turn was sent of late results is owed again as it ends, and noted below.
+                    await asyncio.wait({run}, timeout=close_seconds)
         except Exception:  # noqa: BLE001 - a failing close still removes the session
             logger.exception("closing %s session %s failed", self._name, session.id)
         finally:

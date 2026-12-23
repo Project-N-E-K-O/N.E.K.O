@@ -1677,7 +1677,7 @@ def _noted(spec: TaskAgentSpec) -> dict[str, Any]:
     return json.loads(Path(spec.session_dir, NOTE_FILE).read_text(encoding="utf-8"))
 
 
-async def _with_a_late_result(tmp_path: Path, agent, monkeypatch, seconds: float) -> tuple[Agent, TaskAgentSpec, str]:
+async def _with_a_late_result(tmp_path: Path, agent, monkeypatch, seconds: float, **env: str) -> tuple[Agent, TaskAgentSpec, str]:
     """A session whose calls of ``note_lesson`` outlast their answer, and are done after ``seconds``; and such a call."""
     monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 0.3)
 
@@ -1685,7 +1685,7 @@ async def _with_a_late_result(tmp_path: Path, agent, monkeypatch, seconds: float
         await asyncio.sleep(seconds)
         return {"ok": True, "title": "kept"}
 
-    driver = agent(HostCallbacks(note_lesson=note_lesson))
+    driver = agent(HostCallbacks(note_lesson=note_lesson), **env)
     spec = make_spec(tmp_path)
     await driver.started(spec)
     lesson = {"title": "a", "content": "b", "category": "lesson", "confidence": "observed"}
@@ -1754,6 +1754,59 @@ async def test_a_late_result_sent_with_a_turn_that_fails_is_sent_again(tmp_path:
     assert _late_then(driver.record("session/prompt")[-1]["text"], "!fail once more")
     await driver.run("s1", "go on")
     assert _late_then(driver.record("session/prompt")[-1]["text"], "go on")
+
+
+async def test_a_late_result_in_a_turn_given_up_on_as_its_session_closes_is_sent_again(tmp_path: Path, agent, monkeypatch) -> None:
+    """The agent goes on with its turn whatever it is told: the session is closed without waiting for it any longer."""
+    monkeypatch.setattr(nekopower_settings, "ACP_CLOSE_SECONDS", 0.5)
+    driver, spec, call = await _with_a_late_result(tmp_path, agent, monkeypatch, 0.6, FAKE_ACP_CLOSE_FAILS="1", FAKE_ACP_IGNORE_CANCEL="1")
+    await driver.run("s1", f"{call}\n!sleep 1\n!fail out of sorts")
+    await driver.runtime.prompt("s1", "!sleep 30")
+    for _ in range(200):
+        if len(driver.record("session/prompt")) == 2:
+            break
+        await asyncio.sleep(0.02)
+    assert _late_then(driver.record("session/prompt")[-1]["text"], "!sleep 30")
+    await _closed(driver)
+    assert [item["tool"] for item in _noted(spec)["late"]] == ["note_lesson"]
+    assert (await driver.started(spec))["resumed"] is True
+    await driver.run("s1", "go on")
+    assert _late_then(driver.record("session/prompt")[-1]["text"], "go on")
+
+
+async def test_a_call_done_the_moment_its_session_closes_has_its_result_kept(tmp_path: Path, agent, monkeypatch) -> None:
+    """It is done, and what hands its result on (a callback of its task) has not run yet: neither cut off nor passed over."""
+    from types import SimpleNamespace
+
+    driver, spec, _call_of_it = await _with_a_late_result(tmp_path, agent, monkeypatch, 60)
+    await driver.run("s1", "hello")
+    done: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+    done.set_result(SimpleNamespace(content=[SimpleNamespace(text="kept as a lesson")]))
+    driver.runtime._tools._offers["s1"].late[done] = ("note_lesson", 1)
+    await _closed(driver)
+    (late,) = _noted(spec)["late"]
+    assert late["tool"] == "note_lesson" and "kept as a lesson" in late["text"]
+    assert (await driver.started(spec))["resumed"] is True
+    await driver.run("s1", "go on")
+    sent = driver.record("session/prompt")[-1]["text"]
+    assert _late_then(sent, "go on") and "kept as a lesson" in sent
+
+
+async def test_a_result_taken_as_its_session_closes_is_not_handed_on_as_well(tmp_path: Path, agent, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    driver, _spec, _call_of_it = await _with_a_late_result(tmp_path, agent, monkeypatch, 60)
+    await driver.run("s1", "hello")
+    tools = driver.runtime._tools
+    handed: list[Any] = []
+    monkeypatch.setattr(tools, "_on_late", lambda *what: handed.append(what))
+    offer = tools._offers["s1"]
+    done: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+    done.set_result(SimpleNamespace(content=[SimpleNamespace(text="kept as a lesson")]))
+    offer.late[done] = ("note_lesson", 1)
+    assert tools.take_late("s1") == ([("note_lesson", "kept as a lesson", 1)], [])
+    tools._deliver_late("s1", "note_lesson", offer, done, 1)
+    assert handed == []
 
 
 async def test_a_session_begun_anew_is_told_no_late_result_of_the_one_before(tmp_path: Path, agent, monkeypatch) -> None:
