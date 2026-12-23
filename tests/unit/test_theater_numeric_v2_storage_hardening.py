@@ -1038,3 +1038,45 @@ async def test_failed_mode_restore_does_not_leak_the_flush_handle(tmp_path, monk
 
     assert opened, "the retry after the read-only error should have opened the file"
     assert closed == opened, "a failed mode restore must not leak the open handle"
+
+
+@pytest.mark.asyncio
+async def test_settled_recovery_is_kept_when_the_read_back_fails(tmp_path, monkeypatch):
+    """A successful settling write lifts the block even if confirming the read then fails (5026624275)."""
+
+    monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {})
+    story_id, _session_id, manifest_path, _manifest = await _prepared_interrupted_delete(tmp_path)
+    original_rmtree = numeric_v2_maintenance.shutil.rmtree
+
+    def leave_the_directory_behind(path, *args, **kwargs):
+        if Path(path) == manifest_path.parent:
+            return
+        return original_rmtree(path, *args, **kwargs)
+
+    def unreadable(path):
+        raise OSError(errno.EIO, "read back failed")
+
+    monkeypatch.setattr(numeric_v2_maintenance.shutil, "rmtree", leave_the_directory_behind)
+    monkeypatch.setattr(numeric_v2_maintenance, "_delete_transaction_settled", unreadable)
+    recovered = set()
+    blocked = numeric_v2_maintenance.recover_numeric_v2_delete_transactions(tmp_path, recovered)
+
+    assert blocked == set()
+    assert recovered == {story_id}
+    assert json.loads(manifest_path.read_text(encoding="utf-8"))["state"] == "rolled_back"
+    assert numeric_v2_maintenance.numeric_v2_story_recovery_pending(tmp_path, story_id) is False
+
+
+@pytest.mark.asyncio
+async def test_rolled_back_transaction_stops_blocking_its_story(tmp_path, monkeypatch):
+    """A transaction settled by an earlier pass must lift the block it left behind (review 5026624275)."""
+
+    monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {})
+    story_id, _session_id, manifest_path, manifest = await _prepared_interrupted_delete(tmp_path)
+    settled = {**manifest, "state": "rolled_back"}
+    manifest_path.write_text(json.dumps(settled), encoding="utf-8")
+    recovered = set()
+    blocked = numeric_v2_maintenance.recover_numeric_v2_delete_transactions(tmp_path, recovered)
+
+    assert blocked == set()
+    assert recovered == {story_id}

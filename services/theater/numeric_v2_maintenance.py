@@ -428,6 +428,7 @@ def recover_numeric_v2_delete_transactions(
             continue
         state = payload.get("state")
         restored_story = ""
+        settled_write = False
         if state == "prepared":
             if not _manifest_paths_resolvable(payload, theater_root):
                 # A legacy absolute manifest from an unrecognised layout: restoring
@@ -466,6 +467,13 @@ def recover_numeric_v2_delete_transactions(
                     transaction_dir,
                     exc_info=True,
                 )
+            else:
+                settled_write = True
+        elif state == "rolled_back":
+            # An earlier pass restored and settled this story; observing that is enough, so a block
+            # recorded against it must not outlive the transaction that has already been rolled back.
+            restored_story = str(payload.get("story_id") or "").strip()
+            settled_write = True
         elif state not in _SETTLED_DELETE_TRANSACTION_STATES:
             # Unknown state: keep the backup rather than guess.
             logger.warning(
@@ -475,11 +483,12 @@ def recover_numeric_v2_delete_transactions(
             )
             continue
         shutil.rmtree(transaction_dir, ignore_errors=True)
-        # Only a transaction that reads back as settled lets the story stop counting as blocked: when
-        # the settling write fails the prepared manifest survives, and the dispatcher reads that file,
-        # so an in-memory "recovered" would disagree with the barrier actually being enforced.
-        if restored_story and recovered is not None and _delete_transaction_settled(manifest_path):
-            recovered.add(restored_story)
+        # A successful settling write is itself the result, so a transient failure to read the file
+        # back must not keep a block this process would then never revisit. Only a failed write falls
+        # through to the read: a prepared manifest still on disk does keep blocking that story.
+        if restored_story and recovered is not None:
+            if settled_write or _delete_transaction_settled(manifest_path):
+                recovered.add(restored_story)
     return blocked
 
 
