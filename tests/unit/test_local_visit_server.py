@@ -424,6 +424,33 @@ def test_pending_cancel_is_scoped_to_account_and_client_id(server):
     assert client.post("/api/visit/rooms/pending/cancel").status_code == 401
 
 
+def test_pending_cancel_preserves_active_rooms_from_request(server):
+    client, _state = server
+    active_code = _host(client, visit_id=VISIT_ID, client_id="client-a").json()["invite_code"]
+    assert _guest(client, active_code, visit_id=VISIT_ID).status_code == 200
+    pending_code = _host(
+        client, visit_id=VISIT_ID_B, client_id="client-a",
+    ).json()["invite_code"]
+
+    headers = {**_headers(HOST_TOKEN, "client-a"), "X-Neko-Visit-Active-Visit-Ids": VISIT_ID}
+    resp = client.post("/api/visit/rooms/pending/cancel", headers=headers)
+    assert resp.status_code == 200 and resp.json() == {"ok": True, "cancelled": 1}
+    assert _guest(client, active_code, visit_id=VISIT_ID).status_code == 200
+    assert _guest(client, pending_code, visit_id=VISIT_ID_B).status_code == 403
+
+    from_body_code = _host(
+        client, visit_id=VISIT_ID_C, client_id="client-a",
+    ).json()["invite_code"]
+    assert _guest(client, from_body_code, visit_id=VISIT_ID_C).status_code == 200
+    resp = client.post(
+        "/api/visit/rooms/pending/cancel", headers=_headers(HOST_TOKEN, "client-a"),
+        json={"active_visit_ids": [VISIT_ID, VISIT_ID_C]},
+    )
+    assert resp.status_code == 200 and resp.json() == {"ok": True, "cancelled": 0}
+    assert _guest(client, active_code, visit_id=VISIT_ID).status_code == 200
+    assert _guest(client, from_body_code, visit_id=VISIT_ID_C).status_code == 200
+
+
 # ── LiveKit JWT ─────────────────────────────────────────────────────────────
 
 

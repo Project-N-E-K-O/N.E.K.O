@@ -332,9 +332,12 @@ async def cancel_visit_room(
     )
 
 
-async def cancel_pending_host_invites() -> int:
+async def cancel_pending_host_invites(
+    *, active_visit_ids: Iterable[str] | None = None,
+) -> int:
     """Invalidate unused invitations owned by this desktop's previous run."""
     return await _svc.cancel_pending_host_invites(
+        active_visit_ids=active_visit_ids,
         servers_session_fn=lambda: _servers_session(),
         send_fn=_send,
     )

@@ -795,9 +795,38 @@ def create_app(config: ServerConfig) -> FastAPI:
             return _err(401, "unauthenticated")
         now = clock()
         client_id = (request.headers.get("x-client-id") or "").strip()
+        # The client may name locally confirmed active host rooms (the stable
+        # desktop session knows them even though this stand-in has no vendor join
+        # event).  Skip those for the bulk cleanup, while still cancelling rooms
+        # whose guest merely received credentials.
+        preserve: set[str] = set()
+        active_header = request.headers.get("x-neko-visit-active-visit-ids") or ""
+        for raw_id in active_header.split(","):
+            raw_id = raw_id.strip()
+            if VISIT_ID_RE.fullmatch(raw_id):
+                preserve.add(raw_id)
+        raw_body = await request.body()
+        if raw_body:
+            try:
+                body = json.loads(raw_body)
+            except ValueError:
+                return _err(400, "bad_request")
+            if not isinstance(body, dict):
+                return _err(400, "bad_request")
+            active_body = body.get("active_visit_ids")
+            if active_body is not None:
+                if not isinstance(active_body, list):
+                    return _err(400, "bad_request")
+                for value in active_body:
+                    if not isinstance(value, str):
+                        return _err(400, "bad_request")
+                    if VISIT_ID_RE.fullmatch(value):
+                        preserve.add(value)
         cancelled = 0
         for room in list(state.rooms.values()):
             if room.host_account != user.account_id:
+                continue
+            if room.visit_id in preserve:
                 continue
             if _room_end_reason(room, now) is not None:
                 continue

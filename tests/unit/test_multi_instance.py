@@ -429,6 +429,33 @@ def test_profile_env_carries_instance_identity_and_owner_relaunch(monkeypatch):
     assert old_env["NEKO_STORAGE_ANCHOR_ROOT"] == "/tmp/data"
 
 
+def test_profile_env_prefers_committed_policy_over_stale_manifest(tmp_path, monkeypatch):
+    data_root = tmp_path / "data"
+    moved = tmp_path / "moved"
+    moved.mkdir(parents=True)
+    (data_root / "state").mkdir(parents=True)
+    policy_path = data_root / "state" / "storage_policy.json"
+    policy_path.write_text(json.dumps({
+        "selected_root": str(moved), "anchor_root": str(data_root),
+    }), encoding="utf-8")
+    profile = {
+        "ports": mi.ports_for_base(49611),
+        "data_root": str(data_root),
+        "storage_selected_root": str(data_root),
+        "runtime_dir": str(tmp_path / "runtime"),
+        "user_data_dir": str(tmp_path / "userdata"),
+    }
+    env = mi._profile_env(profile, social_base=None, livekit_dev_url=None, allow_cloudsave=False)
+    assert Path(env["NEKO_STORAGE_SELECTED_ROOT"]).resolve() == moved.resolve()
+    assert env["NEKO_STORAGE_ANCHOR_ROOT"] == str(data_root)
+
+    policy_path.write_text(json.dumps({
+        "selected_root": str(tmp_path / "gone"),
+    }), encoding="utf-8")
+    env = mi._profile_env(profile, social_base=None, livekit_dev_url=None, allow_cloudsave=False)
+    assert Path(env["NEKO_STORAGE_SELECTED_ROOT"]).resolve() == data_root.resolve()
+
+
 def test_init_default_source_follows_storage_policy(tmp_path, monkeypatch, capsys):
     stale = tmp_path / "default-data"
     (stale / "config").mkdir(parents=True)
@@ -855,6 +882,38 @@ def test_shutdown_keeps_newer_registration(tmp_path, monkeypatch):
     finally:
         _kill_quietly(old)
         _kill_quietly(new)
+
+
+def test_shutdown_rechecks_shell_registered_after_snapshot(tmp_path, monkeypatch):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    backend = _spawn_sleeper()
+    shell = _spawn_sleeper()
+    try:
+        backend_token = mi._proc_start_token(backend.pid)
+        shell_token = mi._proc_start_token(shell.pid)
+        mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
+            "pid": backend.pid, "pid_token": backend_token,
+        }))
+        snapshot = _read_json(root / "profiles.json")["profiles"]["beta"]
+        original_terminate = mi._terminate
+
+        def terminate_and_register(pid, token, *, group):
+            original_terminate(pid, token, group=group)
+            if pid == backend.pid:
+                mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
+                    "shell_pid": shell.pid, "shell_token": shell_token,
+                }))
+
+        monkeypatch.setattr(mi, "_terminate", terminate_and_register)
+        assert mi._shutdown_profile(dict(snapshot), root) is False
+        saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+        assert saved["shell_pid"] == shell.pid
+        assert mi._alive(shell.pid, shell_token)
+    finally:
+        _kill_quietly(backend)
+        _kill_quietly(shell)
 
 
 def test_stale_stop_snapshot_does_not_mark_new_generation_stopping(tmp_path):
@@ -1305,6 +1364,11 @@ def test_spawn_shell_checks_generation_and_records_under_lock(tmp_path, monkeypa
     shell.write_bytes(b"")
     assert mi._spawn_shell_for_generation(root, "beta", "A", shell, {}) is None
     assert calls == []
+
+    mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({"stopping": True}))
+    assert mi._spawn_shell_for_generation(root, "beta", "B", shell, {}) is None
+    assert calls == []
+    mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({"stopping": False}))
 
     sproc = mi._spawn_shell_for_generation(root, "beta", "B", shell, {})
     try:
@@ -1771,6 +1835,27 @@ def test_manifest_permissions_are_private_on_posix(tmp_path):
     assert (root / "profiles.json").stat().st_mode & 0o777 == 0o600
 
 
+def test_manifest_temp_is_born_0600_before_chmod_fallback(tmp_path, monkeypatch):
+    if os.name != "posix":
+        pytest.skip("POSIX file modes only")
+    root = tmp_path / "instances"
+    seen = []
+    original_restrict = mi._restrict_file_permissions
+
+    def check(path, mode):
+        seen.append((Path(path).name, Path(path).stat().st_mode & 0o777))
+        original_restrict(path, mode)
+
+    monkeypatch.setattr(mi, "_restrict_file_permissions", check)
+    old_umask = os.umask(0o022)
+    try:
+        mi.save_manifest(root, {"version": 1, "profiles": {}})
+    finally:
+        os.umask(old_umask)
+    assert seen and seen[0][1] == 0o600
+    assert (root / "profiles.json").stat().st_mode & 0o777 == 0o600
+
+
 def test_owner_relaunch_carries_storage_layout_and_commits_new_ports(tmp_path):
     root = tmp_path / "instances"
     runtime = tmp_path / "runtime"
@@ -1779,7 +1864,7 @@ def test_owner_relaunch_carries_storage_layout_and_commits_new_ports(tmp_path):
     moved = tmp_path / "moved-data"
     cloud = tmp_path / "cloudsave"
     (tmp_path / "launcher.py").write_text(
-        "import http.server, json, os, pathlib\n"
+        "import http.server, json, os, pathlib, time\n"
         f"runtime = pathlib.Path({str(runtime)!r})\n"
         f"moved = {str(moved)!r}\n"
         f"cloud = {str(cloud)!r}\n"
@@ -1792,6 +1877,7 @@ def test_owner_relaunch_carries_storage_layout_and_commits_new_ports(tmp_path):
         f"'payload': {{'relaunch': 'owner', 'layout': {{'selected_root': moved, "
         f"'anchor_root': {str(data_root)!r}, 'cloudsave_root': cloud}}}}}}), flush=True)\n"
         "    raise SystemExit(0)\n"
+        "time.sleep(0.8)\n"
         "class Handler(http.server.BaseHTTPRequestHandler):\n"
         "    def do_GET(self):\n"
         "        if self.path != '/health':\n"
@@ -1833,7 +1919,7 @@ def test_owner_relaunch_carries_storage_layout_and_commits_new_ports(tmp_path):
     }}})
     code = (
         "import os, sys, pathlib, types\n"
-        "os.environ['NEKO_OWNER_RELAUNCH_READY_TIMEOUT'] = '8'\n"
+        "os.environ['NEKO_OWNER_RELAUNCH_READY_TIMEOUT'] = '0.3'\n"
         f"sys.path.insert(0, {str(SCRIPT.parent)!r})\n"
         "import multi_instance as mi\n"
         f"mi.REPO_ROOT = pathlib.Path({str(tmp_path)!r})\n"

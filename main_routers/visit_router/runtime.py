@@ -290,6 +290,20 @@ def live_runtimes() -> list["VisitRuntime"]:
     return list(_runtimes.values())
 
 
+def active_host_visit_ids() -> list[str]:
+    """Host rooms with a verified peer, to keep during a bulk invitation reset."""
+    active: list[str] = []
+    for rt in live_runtimes():
+        if getattr(rt, "side", None) != "host":
+            continue
+        if getattr(rt, "peer", None) is None:
+            continue
+        visit_id = getattr(rt, "visit_id", None)
+        if isinstance(visit_id, str) and visit_id and visit_id not in active:
+            active.append(visit_id)
+    return active
+
+
 def end_visits_disabled() -> int:
     """``visitEnabled`` was switched off: end every live visit now (``visit_disabled``, design §3.7.6).
 
@@ -1381,4 +1395,5 @@ __all__ = [
     "get_runtime", "get_runtime_by_visit", "recent_runtime", "live_runtimes", "on_page_signal",
     "hold_character_lifecycle", "hold_account_for_push", "end_visits_for_account_change", "account_change",
     "cancel_background_writes", "reset_pending_host_invites_for_desktop_restart",
+    "active_host_visit_ids",
 ]

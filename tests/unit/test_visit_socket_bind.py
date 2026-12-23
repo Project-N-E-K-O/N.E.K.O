@@ -492,6 +492,35 @@ async def test_desktop_restart_runtime_reset_only_ends_unused_host_invitations(m
     assert consumed.reasons == [] and guest.reasons == []
 
 
+def test_active_host_visit_ids_only_keeps_confirmed_host_peers(monkeypatch):
+    active = SimpleNamespace(side="host", peer=object(), visit_id=vid(1))
+    pending = SimpleNamespace(side="host", peer=None, visit_id=vid(2))
+    guest = SimpleNamespace(side="guest", peer=object(), visit_id=vid(3))
+    monkeypatch.setattr(runtime, "live_runtimes", lambda: [active, pending, guest])
+    assert runtime.active_host_visit_ids() == [vid(1)]
+
+
+async def test_desktop_restart_remote_cancel_preserves_active_host_rooms(monkeypatch):
+    from main_routers.visit_router import credentials
+
+    calls = []
+
+    async def reset_pending():
+        return 0
+
+    async def cancel_pending(*, active_visit_ids=None):
+        calls.append(active_visit_ids)
+        return 0
+
+    monkeypatch.setattr(runtime, "reset_pending_host_invites_for_desktop_restart", reset_pending)
+    monkeypatch.setattr(runtime, "active_host_visit_ids", lambda: [vid(1)])
+    monkeypatch.setattr(credentials, "cancel_pending_host_invites", cancel_pending)
+    await display_socket._reset_for_new_desktop_run(bind(desktop_run_id="desktop-a"))
+    await display_socket._reset_for_new_desktop_run(bind(desktop_run_id="desktop-b"))
+    assert await display_socket.wait_desktop_restart_reset() is None
+    assert calls == [[vid(1)]]
+
+
 # ── Input on unbound connections ────────────────────────────────────────
 
 

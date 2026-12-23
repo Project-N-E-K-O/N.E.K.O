@@ -141,10 +141,10 @@ def _read_json(path: Path) -> Any:
         return json.load(fh)
 
 
-def _selected_root_from_default_policy() -> Path | None:
-    """The storage root the everyday app actually uses (read-only probe)."""
+def _selected_root_from_policy_root(data_root: Path) -> Path | None:
+    """Read the committed storage policy at *data_root* (read-only probe)."""
     try:
-        policy = _read_json(default_data_root() / "state" / "storage_policy.json")
+        policy = _read_json(data_root / "state" / "storage_policy.json")
     except (OSError, ValueError):
         return None
     if not isinstance(policy, dict):
@@ -159,6 +159,20 @@ def _selected_root_from_default_policy() -> Path | None:
     if not candidate.is_absolute() or not candidate.is_dir():
         return None
     return candidate
+
+
+def _selected_root_from_default_policy() -> Path | None:
+    return _selected_root_from_policy_root(default_data_root())
+
+
+def _selected_root_from_profile_policy(profile: dict[str, Any]) -> Path | None:
+    try:
+        data_root = Path(str(profile.get("data_root") or ""))
+    except (TypeError, ValueError):
+        return None
+    if not str(profile.get("data_root") or "").strip():
+        return None
+    return _selected_root_from_policy_root(data_root)
 
 
 def default_source_data_root() -> Path:
@@ -198,10 +212,31 @@ def save_manifest(root: Path, data: dict[str, Any]) -> None:
     root.mkdir(parents=True, exist_ok=True)
     path = root / MANIFEST_NAME
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    # The manifest stores the runtime shutdown token; keep it owner-readable
-    # where the filesystem supports POSIX modes.  Windows relies on the
-    # per-user ACL inherited by the default %LOCALAPPDATA% profile root.
+    payload = json.dumps(data, ensure_ascii=False, indent=2)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
+    fd = os.open(tmp, flags, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fd = -1
+            fh.write(payload)
+    except BaseException:
+        if fd != -1:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    # The manifest stores shutdown/owner tokens.  Create the temporary file as
+    # 0600 from the start (umask can only remove bits); keep the chmod as a
+    # fallback for a pre-existing temp file, since os.open's mode only applies
+    # when the file is created.  Windows relies on the per-user ACL inherited
+    # by the default %LOCALAPPDATA% profile root.
     _restrict_file_permissions(tmp, 0o600)
     tmp.replace(path)
 
@@ -924,6 +959,21 @@ def _shutdown_profile(profile: dict[str, Any], root: Path, *, timeout: float = 1
     while time.monotonic() < deadline and _live_roles(profile):
         time.sleep(0.2)
     still = _live_roles(profile)
+    if name:
+        try:
+            current = load_manifest(root)["profiles"].get(name)
+        except (OSError, ValueError, SystemExit):
+            current = None
+        if (
+            isinstance(current, dict)
+            and current.get("instance_id") == profile.get("instance_id")
+            and current.get("build_id") == profile.get("build_id")
+            and not any(label == "shell" for label, _ in still)
+            and _alive(current.get("shell_pid"), current.get("shell_token"))
+        ):
+            # A shell may have been registered after this call took its snapshot.
+            # Re-read it before deciding that stop succeeded.
+            still.append(("shell", int(current["shell_pid"])))
     still_labels = {label for label, _ in still}
     dead_labels = {"owner", "backend", "shell"} - still_labels
     if name:
@@ -1199,6 +1249,8 @@ def _spawn_shell_for_generation(
         manifest = load_manifest(root)
         entry = manifest["profiles"].get(name)
         if not isinstance(entry, dict) or str(entry.get("instance_id") or "") != str(instance_id):
+            return None
+        if entry.get("stopping"):
             return None
         shell_kwargs: dict[str, Any] = {
             "cwd": str(shell_path.parent), "env": shell_env,
@@ -1528,7 +1580,15 @@ def _profile_env(
     env = os.environ.copy()
     for key, value in profile["ports"].items():
         env[f"NEKO_{key}"] = str(value)
-    selected_root = str(profile.get("storage_selected_root") or profile["data_root"])
+    # The anchor's storage_policy.json is the commit point for a storage move.
+    # The manifest cache may lag behind if the owner died or its write failed
+    # after the move committed, so prefer the policy at launch time.
+    policy_selected = _selected_root_from_profile_policy(profile)
+    selected_root = str(
+        policy_selected
+        if policy_selected is not None
+        else (profile.get("storage_selected_root") or profile["data_root"])
+    )
     env["NEKO_STORAGE_SELECTED_ROOT"] = selected_root
     env["NEKO_STORAGE_ANCHOR_ROOT"] = profile["data_root"]
     env.pop("NEKO_STORAGE_CLOUDSAVE_ROOT", None)
@@ -1824,11 +1884,21 @@ def cmd_owner(args: argparse.Namespace) -> int:
         reader.start()
         if relaunches > 0:
             timeout = _owner_ready_timeout()
-            if timeout > 0 and not _handoff_relaunched_ports(
-                root, args.name, instance_id, profile, env, child.pid,
-            ):
-                print(f"[multi-instance] relaunched launcher not ready within {timeout:g}s; "
-                      "ports not committed", file=sys.stderr)
+            if timeout > 0:
+                warned = False
+                while child.poll() is None:
+                    if _handoff_relaunched_ports(
+                        root, args.name, instance_id, profile, env, child.pid,
+                    ):
+                        break
+                    if child.poll() is not None:
+                        break
+                    if not warned:
+                        print(f"[multi-instance] relaunched launcher not ready within "
+                              f"{timeout:g}s; keeping the port handoff retry active",
+                              file=sys.stderr)
+                        warned = True
+                    time.sleep(1.0)
         rc = child.wait()
         reader.join(timeout=2.0)
         if reader.is_alive():
@@ -2076,7 +2146,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
                 rc = 1
                 continue
             if sproc is None:
-                print(f"{name}: profile changed while launching; skipping shell",
+                print(f"{name}: profile is stopping or changed while launching; skipping shell",
                       file=sys.stderr)
                 rc = 1
                 continue

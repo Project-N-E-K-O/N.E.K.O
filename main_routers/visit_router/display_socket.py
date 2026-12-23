@@ -103,7 +103,7 @@ async def _perform_desktop_run_reset(local: asyncio.Task[int], previous: Optiona
     raised (login required, banned, unreachable), anything else as an
     unfinished reset -- the same contract as the startup invitation reset.
     """
-    from main_routers.visit_router import credentials
+    from main_routers.visit_router import credentials, runtime
 
     try:
         reset = await asyncio.shield(local)
@@ -112,7 +112,16 @@ async def _perform_desktop_run_reset(local: asyncio.Task[int], previous: Optiona
             await asyncio.wait([previous])
         # Connect scopes this bulk reset by both the authenticated account and
         # X-Client-Id, the stable local installation id (not the public OAuth client id).
-        cancelled = await credentials.cancel_pending_host_invites()
+        # Host rooms that still hold a verified peer are active; the local reset
+        # above only ended pending invitations.  Tell the endpoint to preserve
+        # those rooms so the bulk cleanup cannot revoke their renewals.
+        active_visit_ids = runtime.active_host_visit_ids()
+        if active_visit_ids:
+            cancelled = await credentials.cancel_pending_host_invites(
+                active_visit_ids=active_visit_ids,
+            )
+        else:
+            cancelled = await credentials.cancel_pending_host_invites()
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # noqa: BLE001 - Returned to the admission fence, which retries it.
