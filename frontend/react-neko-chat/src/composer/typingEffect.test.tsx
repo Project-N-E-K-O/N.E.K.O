@@ -36,7 +36,6 @@ import {
   hasLineAbove,
   isSentenceEndInsert,
   isWordEndInsert,
-  nextEnergy,
   notifyTypingEffectSend,
   readTypingEffectEnabled,
   readTypingEffectStyle,
@@ -537,15 +536,6 @@ describe('glow line trail', () => {
     typeText('abcdefghijklmnopqrstu');
     expect(count('trail')).toBe(1);
     expect(px(liveTrails()[0], '--fx-w')).toBeLessThanOrEqual(GLOW_TRAIL_MAX_PX);
-  });
-
-  it('gets brighter while typing fast and cools down when slowing', () => {
-    let fast = 0;
-    for (let i = 0; i < 10; i += 1) fast = nextEnergy(fast, 80);
-    expect(fast).toBeGreaterThan(0.9);
-    expect(nextEnergy(fast, 1000)).toBeLessThan(fast);
-    expect(nextEnergy(0, Infinity)).toBe(0);
-    expect(nextEnergy(0, 0)).toBeLessThan(1);
   });
 
   it('pulls the head back on delete', () => {

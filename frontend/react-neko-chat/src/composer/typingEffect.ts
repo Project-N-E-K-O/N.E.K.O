@@ -318,16 +318,6 @@ export const GLOW_TIP_MIN_GAP_MS = 180;
 // 词尾星的中心在光带下面一点：星的上尖刚好够到字脚。
 const GLOW_TIP_DROP_PX = 2;
 
-// 两次输入隔多久算「很快」「很慢」（ms）。
-const ENERGY_FAST_MS = 90;
-const ENERGY_SLOW_MS = 420;
-
-/** 打字的劲头（0..1）：按这次和上次隔了多久，往快或慢的那头挪一截，不一下跳过去。 */
-export function nextEnergy(current: number, elapsedMs: number): number {
-  const speed = Math.min(1, Math.max(0, (ENERGY_SLOW_MS - elapsedMs) / (ENERGY_SLOW_MS - ENERGY_FAST_MS)));
-  return current + (speed - current) * 0.35;
-}
-
 export function createGlowLineEffect(): TypingEffectInstance {
   let trail: HTMLElement | null = null;
   let target: HTMLTextAreaElement | null = null;
@@ -337,9 +327,6 @@ export function createGlowLineEffect(): TypingEffectInstance {
   let lineTop = 0;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let lastTipAt = -Infinity;
-  // 打得多快（0..1）：越快光越亮，慢下来就暗一点，光跟着手走。
-  let energy = 0;
-  let lastInsertAt = -Infinity;
 
   const clearIdle = () => {
     if (idleTimer !== null) {
@@ -369,14 +356,10 @@ export function createGlowLineEffect(): TypingEffectInstance {
     if (!trail) return;
     trail.style.setProperty('--fx-x', `${tail.toFixed(1)}px`);
     trail.style.setProperty('--fx-w', `${Math.max(4, head.x - tail).toFixed(1)}px`);
-    trail.style.setProperty('--fx-e', energy.toFixed(2));
   };
 
   return {
     onInsert: (textarea, insert) => {
-      const now = Date.now();
-      energy = nextEnergy(energy, now - lastInsertAt);
-      lastInsertAt = now;
       const endPosition = textarea.selectionEnd ?? textarea.value.length;
       const head = getVisibleCaretBox(textarea, endPosition);
       if (!head) {
@@ -408,6 +391,7 @@ export function createGlowLineEffect(): TypingEffectInstance {
           layer.appendChild(trail);
         }
       }
+      const now = Date.now();
       if (insert.wordEnd && now - lastTipAt >= GLOW_TIP_MIN_GAP_MS) {
         lastTipAt = now;
         placeItem(doc, 'tip', gapCenter(textarea, endPosition, head, insert.text), baseline + GLOW_TIP_DROP_PX);

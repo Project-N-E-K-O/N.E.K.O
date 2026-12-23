@@ -17,12 +17,12 @@
 }
 
 /* 混色只能写在整层上（层自己就是一个层叠上下文，写在里面的元素上混不到页面）。
-   连击的计数是要读的字，带着描边，不混色。 */
-.neko-typing-effect-layer:not(:has(.neko-typing-fx--combo)) {
+   连击的计数是要读的字，带着描边，不混色；字光一直跟在光标底下，要稳、要淡，也不混。 */
+.neko-typing-effect-layer:not(:has(.neko-typing-fx--combo, .neko-typing-fx--trail, .neko-typing-fx--tip)) {
   mix-blend-mode: multiply;
 }
 
-[data-theme="dark"] .neko-typing-effect-layer:not(:has(.neko-typing-fx--combo)) {
+[data-theme="dark"] .neko-typing-effect-layer:not(:has(.neko-typing-fx--combo, .neko-typing-fx--trail, .neko-typing-fx--tip)) {
   mix-blend-mode: screen;
 }
 
@@ -34,19 +34,17 @@
   will-change: transform, opacity;
 }
 
-/* 四芒星（攒着的星、迸开的星、字光词尾的小星共用）：::after 是身边化开的一团光，::before 是星本身，
+/* 四芒星（攒着的星、迸开的星共用）：::after 是身边化开的一团光，::before 是星本身，
    中间最亮、往四个尖上变色，不是一块剪出来的平色。 */
 .neko-typing-fx--charge,
-.neko-typing-fx--burst,
-.neko-typing-fx--tip {
+.neko-typing-fx--burst {
   width: var(--fx-s);
   height: var(--fx-s);
   margin: calc(var(--fx-s) / -2) 0 0 calc(var(--fx-s) / -2);
 }
 
 .neko-typing-fx--charge::before,
-.neko-typing-fx--burst::before,
-.neko-typing-fx--tip::before {
+.neko-typing-fx--burst::before {
   content: '';
   position: absolute;
   inset: 0;
@@ -59,8 +57,7 @@
 }
 
 .neko-typing-fx--charge::after,
-.neko-typing-fx--burst::after,
-.neko-typing-fx--tip::after {
+.neko-typing-fx--burst::after {
   content: '';
   position: absolute;
   inset: -70%;
@@ -71,15 +68,13 @@
 }
 
 [data-theme="dark"] .neko-typing-fx--charge::before,
-[data-theme="dark"] .neko-typing-fx--burst::before,
-[data-theme="dark"] .neko-typing-fx--tip::before {
+[data-theme="dark"] .neko-typing-fx--burst::before {
   background: radial-gradient(circle closest-side,
     #fffdf4 22%, #fff3cf 40%, var(--fx-lit-a) 75%, color-mix(in srgb, var(--fx-lit-b) 60%, transparent));
 }
 
 [data-theme="dark"] .neko-typing-fx--charge::after,
-[data-theme="dark"] .neko-typing-fx--burst::after,
-[data-theme="dark"] .neko-typing-fx--tip::after {
+[data-theme="dark"] .neko-typing-fx--burst::after {
   inset: -80%;
   background: radial-gradient(circle closest-side,
     color-mix(in srgb, var(--fx-lit-a) 48%, transparent),
@@ -89,56 +84,30 @@
 }
 
 /* ── 字光：跟着光标拖的一道光（整条一个元素）──
-   ::before 是那道光：芯是一条细线，外面一层很淡的光晕，尾巴往左渐隐（最多渐隐 56px，短的时候不至于整条都是虚的）。
-   ::after 是光头：贴着光标的一小团光，线从它那里拖出来，不会在光标前面齐刷刷地断掉。
-   --fx-e（0..1）是打字的劲头：打得快光就热一点、粗一点，慢下来就暗一点。
-   光头跟着光标走，位置和长度有过渡，不跳；不再每打一个字闪一下。 */
+   芯是一条细线，外面一层很淡的光晕（用背景画，不用阴影：阴影会被下面的渐隐遮罩裁掉）。
+   尾巴往左渐隐（最多渐隐 56px，短的时候不至于整条都是虚的）。光头跟着光标走，位置和长度有过渡，不跳。
+   不再每打一个字闪一下：亮度一直是稳的，也不随打字快慢变，光头不加光团（试过，盯着打字时晃眼）。 */
 .neko-typing-fx--trail {
   width: var(--fx-w, 8px);
-  height: 10px;
-  margin-top: -5px;
-  opacity: calc(0.62 + var(--fx-e, 0) * 0.38);
-  transform-origin: right center;
-  transition: translate 90ms ease-out, width 90ms ease-out, opacity 240ms ease-out;
-  animation: neko-typing-trail-in 90ms ease-out;
-}
-
-.neko-typing-fx--trail::before {
-  content: '';
-  position: absolute;
-  inset: 0;
+  height: 8px;
+  margin-top: -4px;
   background:
     var(--fx-lit) center / 100% 2px no-repeat,
-    linear-gradient(0deg, transparent, color-mix(in srgb, var(--fx-lit-a) 20%, transparent) 50%, transparent) center / 100% 100% no-repeat;
-  -webkit-mask-image: linear-gradient(90deg, transparent, #000 min(56px, 60%), #000 calc(100% - 4px), transparent);
-  mask-image: linear-gradient(90deg, transparent, #000 min(56px, 60%), #000 calc(100% - 4px), transparent);
-}
-
-.neko-typing-fx--trail::after {
-  content: '';
-  position: absolute;
-  top: 50%;
-  right: 0;
-  width: 26px;
-  height: 14px;
-  margin: -7px -9px 0 0;
-  background: radial-gradient(ellipse closest-side, color-mix(in srgb, var(--fx-lit-b) 48%, transparent), transparent);
-  scale: calc(0.7 + var(--fx-e, 0) * 0.5);
-  transition: scale 240ms ease-out;
+    linear-gradient(0deg, transparent, color-mix(in srgb, var(--fx-lit-a) 16%, transparent) 50%, transparent) center / 100% 8px no-repeat;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 min(56px, 60%));
+  mask-image: linear-gradient(90deg, transparent, #000 min(56px, 60%));
+  transform-origin: right center;
+  transition: translate 140ms ease-out, width 140ms ease-out;
+  animation: neko-typing-trail-in 160ms ease-out;
 }
 
 /* 星辉：金线，光头那一端偏白、像是光从那里出来；光晕更亮一些 */
-[data-theme="dark"] .neko-typing-fx--trail::before {
+[data-theme="dark"] .neko-typing-fx--trail {
+  height: 10px;
+  margin-top: -5px;
   background:
     linear-gradient(90deg, var(--fx-lit-b), var(--fx-lit-a) 70%, #fff3cf) center / 100% 2px no-repeat,
-    linear-gradient(0deg, transparent, color-mix(in srgb, var(--fx-lit-a) 32%, transparent) 50%, transparent) center / 100% 100% no-repeat;
-}
-
-[data-theme="dark"] .neko-typing-fx--trail::after {
-  width: 34px;
-  height: 18px;
-  margin: -9px -12px 0 0;
-  background: radial-gradient(ellipse closest-side, rgb(255 243 207 / 0.9), color-mix(in srgb, var(--fx-lit-a) 40%, transparent) 35%, transparent);
+    linear-gradient(0deg, transparent, color-mix(in srgb, var(--fx-lit-a) 30%, transparent) 50%, transparent) center / 100% 10px no-repeat;
 }
 
 /* 停下来：尾巴往光头收、淡掉 */
@@ -149,11 +118,18 @@
 /* 打完一个词，词后空隙下面落一颗小四芒星：出来要快，停一下让人看清，再原地缩小淡掉（不往上飘，上面是字）。晴窗轻轻转四分之一圈 */
 .neko-typing-fx--tip {
   --fx-s: 10px;
+  width: var(--fx-s);
+  height: var(--fx-s);
+  margin: calc(var(--fx-s) / -2) 0 0 calc(var(--fx-s) / -2);
+  background: var(--fx-lit);
+  -webkit-mask: var(--fx-star-mask) center / contain no-repeat;
+  mask: var(--fx-star-mask) center / contain no-repeat;
   animation: neko-typing-tip-twinkle 900ms cubic-bezier(0.45, 0.05, 0.25, 1) forwards;
 }
 
 /* 星辉：词尾星迸一下星芒再落回 */
 [data-theme="dark"] .neko-typing-fx--tip {
+  background: linear-gradient(135deg, #fff3cf, var(--fx-lit-a) 55%, var(--fx-lit-b));
   animation: neko-typing-tip-burst 900ms cubic-bezier(0.1, 0.8, 0.2, 1) forwards;
 }
 
@@ -165,11 +141,10 @@
   to { opacity: 0; transform: scaleX(0.15); }
 }
 
-/* 约 0.1 秒转出来（跟得上手），停住让人看清，最后四成原地缩小淡掉 */
+/* 前两成转出来，中间停住（看得清），最后四成原地缩小淡掉 */
 @keyframes neko-typing-tip-twinkle {
   0% { opacity: 0; transform: rotate(-90deg) scale(0.4); }
-  12% { opacity: 1; transform: rotate(0deg) scale(1.08); }
-  25% { opacity: 1; transform: rotate(0deg) scale(1); }
+  20% { opacity: 1; transform: rotate(0deg) scale(1); }
   60% { opacity: 1; transform: rotate(0deg) scale(1); }
   100% { opacity: 0; transform: rotate(0deg) scale(0.6); }
 }
