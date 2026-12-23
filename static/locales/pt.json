@@ -1184,7 +1184,7 @@
         "stickerErrNotFound": "Esta figurinha não existe mais",
         "stickerErrManifestCorrupted": "A biblioteca de figurinhas precisa de recuperação antes de salvar",
         "stickerErrMaintenance": "Backup na nuvem em andamento; tente novamente em instantes",
-        "stickerErrVerification": "Não foi possível verificar a solicitação. Recarregue a página e tente novamente.",
+        "stickerErrVerification": "Não foi possível verificar a solicitação. Tente novamente.",
         "stickerErrGeneric": "A solicitação falhou. Tente novamente",
         "playGameSoccer": "Futebol",
         "playGameBadminton": "Badminton",

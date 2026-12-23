@@ -1184,7 +1184,7 @@
         "stickerErrNotFound": "このスタンプは見つかりません",
         "stickerErrManifestCorrupted": "スタンプ一覧に異常があるため保存を中止しました",
         "stickerErrMaintenance": "クラウド保存が処理中です。少し待ってからお試しください",
-        "stickerErrVerification": "リクエストを確認できませんでした。ページを再読み込みして、もう一度お試しください。",
+        "stickerErrVerification": "リクエストを確認できませんでした。もう一度お試しください。",
         "stickerErrGeneric": "処理に失敗しました。もう一度お試しください",
         "playGameSoccer": "サッカー",
         "playGameBadminton": "バドミントン",

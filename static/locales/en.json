@@ -1184,7 +1184,7 @@
         "stickerErrNotFound": "Sticker no longer exists",
         "stickerErrManifestCorrupted": "Sticker library needs recovery before saving",
         "stickerErrMaintenance": "Cloud backup is busy; please try again shortly",
-        "stickerErrVerification": "Could not verify this request. Reload the page and try again.",
+        "stickerErrVerification": "Could not verify this request. Please try again.",
         "stickerErrGeneric": "Sticker request failed. Please try again",
         "playGameSoccer": "Soccer",
         "playGameBadminton": "Badminton",

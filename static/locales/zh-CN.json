@@ -1184,7 +1184,7 @@
         "stickerErrNotFound": "这张表情包已经不存在了",
         "stickerErrManifestCorrupted": "表情库清单异常，暂不执行覆盖写入",
         "stickerErrMaintenance": "云存档正在同步，请稍后再试",
-        "stickerErrVerification": "请求验证失败，请刷新页面后重试。",
+        "stickerErrVerification": "请求验证失败，请重试。",
         "stickerErrGeneric": "操作没成功，请稍后再试",
         "playGameSoccer": "足球",
         "playGameBadminton": "羽毛球",

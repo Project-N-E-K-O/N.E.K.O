@@ -138,7 +138,7 @@ export function formatStickerErrorMessage(code?: string, fallback?: string): str
     case 'maintenance_mode':
       return i18n('chat.stickerErrMaintenance', 'Cloud backup is busy; please try again shortly');
     case 'csrf_validation_failed':
-      return i18n('chat.stickerErrVerification', 'Could not verify this request. Reload the page and try again.');
+      return i18n('chat.stickerErrVerification', 'Could not verify this request. Please try again.');
     default:
       return fallback || i18n('chat.stickerErrGeneric', 'Sticker request failed. Please try again');
   }

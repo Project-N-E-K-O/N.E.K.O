@@ -1184,7 +1184,7 @@
         "stickerErrNotFound": "Стикер больше не найден",
         "stickerErrManifestCorrupted": "Повреждён список стикеров, запись приостановлена",
         "stickerErrMaintenance": "Идёт синхронизация облака, попробуйте чуть позже",
-        "stickerErrVerification": "Не удалось проверить запрос. Обновите страницу и попробуйте ещё раз.",
+        "stickerErrVerification": "Не удалось проверить запрос. Попробуйте ещё раз.",
         "stickerErrGeneric": "Не удалось выполнить действие. Попробуйте снова",
         "playGameSoccer": "Футбол",
         "playGameBadminton": "Бадминтон",

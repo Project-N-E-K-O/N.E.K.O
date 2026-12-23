@@ -7,6 +7,7 @@ import {
   DEFAULT_STICKER_LIMITS,
   STICKER_BURST_MERGE_MS,
   STICKER_MAX_CLIENT_BATCH,
+  StickerApiError,
   deleteUserSticker,
   fetchStickerCatalog,
   getCurrentUiLanguage,
@@ -371,19 +372,28 @@ export function useCompactToolbarStickers({
     }
   }, [refresh]);
 
+  // A rejected edit or preference update must not replay its snapshot. Refresh the
+  // catalog before re-enabling manual retry, leaving the popover's draft intact.
+  const handleRejectedUpdate = useCallback(async (error: unknown): Promise<never> => {
+    if (error instanceof StickerApiError && error.status === 403 && error.code === 'csrf_validation_failed') {
+      await refresh({ silent: true });
+    }
+    throw error;
+  }, [refresh]);
+
   const editSticker = useCallback(async (
     stickerId: string,
     patch: { label?: string; description?: string },
   ) => {
     setMutating(true);
     try {
-      const updated = await updateUserSticker(stickerId, patch);
+      const updated = await updateUserSticker(stickerId, patch).catch(handleRejectedUpdate);
       setItems(prev => prev.map(entry => (entry.id === stickerId ? updated : entry)));
       return updated;
     } finally {
       setMutating(false);
     }
-  }, []);
+  }, [handleRejectedUpdate]);
 
   const removeSticker = useCallback(async (stickerId: string) => {
     setMutating(true);
@@ -406,12 +416,12 @@ export function useCompactToolbarStickers({
     nextOrder.splice(target, 0, moved);
     setMutating(true);
     try {
-      const catalog = await updateUserStickerPreferences({ order: nextOrder });
+      const catalog = await updateUserStickerPreferences({ order: nextOrder }).catch(handleRejectedUpdate);
       applyCatalog(catalog);
     } finally {
       setMutating(false);
     }
-  }, [applyCatalog, items, order]);
+  }, [applyCatalog, handleRejectedUpdate, items, order]);
 
   const toggleBuiltinHidden = useCallback(async (stickerId: string) => {
     const isHidden = hiddenBuiltins.includes(stickerId);
@@ -420,12 +430,12 @@ export function useCompactToolbarStickers({
       : [...hiddenBuiltins, stickerId];
     setMutating(true);
     try {
-      const catalog = await updateUserStickerPreferences({ hiddenBuiltins: nextHidden });
+      const catalog = await updateUserStickerPreferences({ hiddenBuiltins: nextHidden }).catch(handleRejectedUpdate);
       applyCatalog(catalog);
     } finally {
       setMutating(false);
     }
-  }, [applyCatalog, hiddenBuiltins]);
+  }, [applyCatalog, handleRejectedUpdate, hiddenBuiltins]);
 
   const visibleItems = useMemo(
     () => items.filter(item => !item.hidden),

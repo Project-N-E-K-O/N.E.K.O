@@ -503,6 +503,53 @@ describe('CompactStickerPopoverContent views', () => {
     };
   }
 
+  it.each(['save-edit', 'move-down', 'toggle-hidden'])(
+    'refreshes the catalog and keeps the edit draft after a rejected %s',
+    async action => {
+      const props = addStickerProps();
+      const methods: string[] = [];
+      let rejected = false;
+      window.nekoLocalMutationSecurity = {
+        getMutationHeaders: () => ({ 'X-CSRF-Token': 'old' }),
+        refreshToken: vi.fn(),
+      };
+      vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+        if (init.method !== 'GET') {
+          rejected = true;
+          methods.push(init.method!);
+          return Response.json({ error_code: 'csrf_validation_failed' }, { status: 403 });
+        }
+        if (rejected) methods.push('GET');
+        const items = rejected ? [SAMPLE_ITEMS[0], { ...SAMPLE_ITEMS[1], label: 'new' }] : SAMPLE_ITEMS;
+        return Response.json({ ok: true, items });
+      });
+      function Manager() {
+        const stickers = useCompactToolbarStickers({
+          enabled: true, popoverOpen: true, assistantSpeaking: false, visitActive: false,
+          voiceActive: false, characterKey: 'Yui',
+        });
+        return <CompactStickerPopoverContent {...props} view="manage" initialEditId={SAMPLE_ITEMS[1].id}
+          items={stickers.items} mutating={stickers.mutating} onEditSticker={stickers.editSticker}
+          onMoveSticker={stickers.moveSticker} onToggleBuiltinHidden={stickers.toggleBuiltinHidden} />;
+      }
+      const { container, unmount } = render(<Manager />);
+      try {
+        const input = await screen.findByDisplayValue(SAMPLE_ITEMS[1].description);
+        fireEvent.change(input, { target: { value: 'unsaved meaning' } });
+        fireEvent.click(container.querySelector(`[data-sticker-manage-action="${action}"]`)!);
+        await screen.findByText('Could not verify this request. Please try again.');
+        expect(methods).toEqual([action === 'save-edit' ? 'PATCH' : 'PUT', 'GET']);
+        expect(screen.getByText('new')).toBeTruthy();
+        expect(screen.getByDisplayValue('unsaved meaning')).toBe(input);
+      } finally {
+        unmount();
+        delete window.nekoLocalMutationSecurity;
+        resetCachedToolbarCsrfTokenForTest();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it.each([
     ['ok', '', 'ok', 'auto-captioned'],
     ['manual', 'My meaning', 'ok', 'Added'],
