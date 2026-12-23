@@ -932,8 +932,8 @@ def summarize_sync_removals(
     explicit fact retirement evidence) from silent omissions. ``lost`` are the
     removed entries whose text is kept nowhere else on this device. The
     ``baseline_*`` counts cover only entries of ``base_document``; without a
-    base both sides share, they cover every local entry. ``lost_texts`` is
-    private memory content and must never be logged.
+    base both sides share, they cover every local entry. ``lost_entries``
+    carries private memory text and must never be logged.
     """
     before = _private_active_entries(existing, reflection_aliases=reflection_aliases)
     before_keys = set(before)
@@ -993,7 +993,7 @@ def summarize_sync_removals(
         'baseline_kept_by_kind': _count_by_kind(baseline_keys & after_keys),
         'baseline_unexplained_by_kind': _count_by_kind(baseline_unexplained),
         'lost_total': len(lost_keys),
-        'lost_texts': sorted({before[key] for key in lost_keys}),
+        'lost_entries': sorted((*key, before[key]) for key in lost_keys),
         'before_total': len(before_keys),
         'after_total': len(after_keys),
         'removed_total': len(removed_keys),

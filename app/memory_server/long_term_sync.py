@@ -1178,7 +1178,7 @@ def _create_pre_sync_delete_snapshot(name, directory, remote, removal_summary):
             label=f"Before sync delete (rev {remote['revision']})",
             reason='pre_sync_delete',
             memory_dir=directory.parent,
-            reuse_if_holds=removal_summary['lost_texts'] if small else (),
+            reuse_if_holds=removal_summary['lost_entries'] if small else (),
             defer_rollout=True,
         )
     except OSError as error:

@@ -412,11 +412,33 @@ def _snapshot_matches_live_files(char_dir: Path, snapshot_id: str, managed: list
         return False
 
 
-def _snapshot_holding_texts(char_dir: Path, root: Path, now: datetime, texts: Iterable[str]) -> dict | None:
-    """The oldest recent sync-deletion backup whose active files contain every one of ``texts``."""
+def _snapshot_entries(staged: dict[str, bytes]) -> set[tuple[str, str, str, str]]:
+    """``(kind, subject, id, text)`` of every entry in the active files of a stored snapshot."""
     from memory.archive_shards import is_fact_archive_relative
 
-    wanted = set(texts)
+    rows: list[tuple[str, Any, Any]] = []
+    for relpath, raw in staged.items():
+        if relpath == "persona.json":
+            data = json.loads(raw.decode("utf-8"))
+            for subject, section in (data.items() if isinstance(data, dict) else ()):
+                facts = section.get("facts") if isinstance(section, dict) else None
+                rows += [("persona", subject, row) for row in (facts if isinstance(facts, list) else ())]
+        elif relpath in ("reflections.json", "facts.json", "facts_archive.json") or is_fact_archive_relative(relpath):
+            data = json.loads(raw.decode("utf-8"))
+            kind = "reflection" if relpath == "reflections.json" else "fact"
+            rows += [(kind, row.get("entity"), row) for row in (data if isinstance(data, list) else ())
+                     if isinstance(row, dict)]
+    return {
+        (kind, subject, row["id"], row["text"]) for kind, subject, row in rows
+        if isinstance(row, dict) and all(isinstance(value, str) for value in (subject, row.get("id"), row.get("text")))
+    }
+
+
+def _snapshot_holding_entries(
+    char_dir: Path, root: Path, now: datetime, entries: Iterable[tuple[str, str, str, str]],
+) -> dict | None:
+    """The oldest recent sync-deletion backup that can bring back every one of ``entries``."""
+    wanted = set(entries)
     if not wanted:
         return None
     recent: list[tuple[datetime, dict]] = []
@@ -434,13 +456,7 @@ def _snapshot_holding_texts(char_dir: Path, root: Path, now: datetime, texts: It
             _meta, _files, staged = _load_snapshot_source(char_dir, meta["snapshot_id"])
         except (FileNotFoundError, ValueError, OSError):
             continue
-        held: set[str] = set()
-        for relpath, raw in staged.items():
-            if relpath in ("persona.json", "reflections.json", "facts.json", "facts_archive.json") or (
-                    is_fact_archive_relative(relpath)):
-                held.update(row["text"] for row in _walk_dicts(json.loads(raw.decode("utf-8")))
-                            if isinstance(row.get("text"), str))
-        if wanted <= held:
+        if wanted <= _snapshot_entries(staged):
             return meta
     return None
 
@@ -454,7 +470,7 @@ def create_snapshot_sync(
     max_keep: int = MEMORY_BROWSER_SNAPSHOT_MAX_KEEP,
     auto_max_keep: int = MEMORY_BROWSER_AUTO_SNAPSHOT_MAX_KEEP,
     protect: Iterable[str] = (),
-    reuse_if_holds: Iterable[str] = (),
+    reuse_if_holds: Iterable[tuple[str, str, str, str]] = (),
     defer_rollout: bool = False,
 ) -> dict[str, Any]:
     """Synchronously create a safety snapshot of core long-term memory JSON files.
@@ -466,7 +482,8 @@ def create_snapshot_sync(
     new slot. ``defer_rollout``
     keeps one snapshot over the quota until ``finish_sync_delete_rollout``,
     so a write that fails afterwards costs no older backup. With
-    ``reuse_if_holds``, the texts a small deletion is about to remove, it also
+    ``reuse_if_holds``, the entries (``(kind, subject, id, text)``) a small
+    deletion is about to remove, it also
     reuses one from the last ``SYNC_DELETE_REUSE_SECONDS`` that holds them all,
     so routine deletions do not roll out the backup of a larger loss.
     ``protect`` names snapshot ids pruning must leave alone (the one a restore
@@ -500,7 +517,7 @@ def create_snapshot_sync(
         recent = _recent_snapshot_meta(root, clean_reason, now, float("inf"))
         if recent is not None and _snapshot_matches_live_files(char_dir, recent["snapshot_id"], managed):
             return recent
-        holding = _snapshot_holding_texts(char_dir, root, now, reuse_if_holds)
+        holding = _snapshot_holding_entries(char_dir, root, now, reuse_if_holds)
         if holding is not None:
             return holding
 

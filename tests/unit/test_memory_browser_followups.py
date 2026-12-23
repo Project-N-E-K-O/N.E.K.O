@@ -657,31 +657,34 @@ def test_small_sync_deletions_share_the_backup_that_already_holds_them(tmp_path)
     rows = [{"id": f"f{index}", "entity": "master", "text": f"fact {index}"} for index in range(6)]
     _write_json(char_dir / "facts.json", rows)
 
-    def before_deleting(*texts):
-        return create_snapshot_sync(NAME, reason="pre_sync_delete", memory_dir=tmp_path, reuse_if_holds=texts)
+    def before_deleting(*gone):
+        entries = [("fact", row["entity"], row["id"], row["text"]) for row in gone]
+        return create_snapshot_sync(NAME, reason="pre_sync_delete", memory_dir=tmp_path, reuse_if_holds=entries)
 
     large = before_deleting()
     # Deleted one at a time afterwards: the first backup still holds every one of them.
     for index in range(4):
         rows = rows[1:]
         _write_json(char_dir / "facts.json", rows)
-        assert before_deleting(rows[0]["text"])["snapshot_id"] == large["snapshot_id"]
-    # A fact learned since is in no earlier backup, so deleting it needs a new one.
-    rows.append({"id": "late", "entity": "master", "text": "learned later"})
+        assert before_deleting(rows[0])["snapshot_id"] == large["snapshot_id"]
+    # A fact learned since is in no earlier backup, even when another entry there
+    # reads the same: restoring that one would not bring this one back.
+    rows.append({"id": "late", "entity": "master", "text": "fact 0"})
     _write_json(char_dir / "facts.json", rows)
-    assert before_deleting("learned later")["snapshot_id"] != large["snapshot_id"]
+    assert before_deleting(rows[-1])["snapshot_id"] != large["snapshot_id"]
 
-    # An old backup is no longer shared, even though it holds the text.
+    # An old backup is no longer shared, even though it holds the entry.
     for snap in list_snapshots(NAME, memory_dir=tmp_path):
         meta_path = char_dir / "browser_snapshots" / snap["snapshot_id"] / "meta.json"
         meta = _read_json(meta_path)
-        meta["created_at"] = (datetime.now() - timedelta(hours=25)).isoformat()
+        # Shifted, not stamped anew: the order of the two must not change.
+        meta["created_at"] = (datetime.fromisoformat(meta["created_at"]) - timedelta(hours=25)).isoformat()
         _write_json(meta_path, meta)
     known = {snap["snapshot_id"] for snap in list_snapshots(NAME, memory_dir=tmp_path)}
     # Unless nothing changed since: a write that keeps failing for days takes no second slot.
-    assert before_deleting(rows[0]["text"])["snapshot_id"] in known
+    assert before_deleting(rows[0])["snapshot_id"] in known
     _write_json(char_dir / "facts.json", rows[:1])
-    assert before_deleting(rows[0]["text"])["snapshot_id"] not in known
+    assert before_deleting(rows[0])["snapshot_id"] not in known
 
 
 @pytest.mark.asyncio
