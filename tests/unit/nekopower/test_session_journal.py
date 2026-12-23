@@ -1414,20 +1414,23 @@ async def test_work_said_in_the_agency_that_was_begun_and_failed_as_the_host_shu
     assert (filed.id, filed.status) == (cid, "failed") and filed.started_at is not None
 
 
-# Of three pieces of a call's output, which found no room, which could not be put on record, and how
-# much of it there is to read then (None: nothing that is said to be all of it).
+# Of three pieces of a call's output: which found no room, which could not be put on record, which
+# was put on record and stopped before it was handed over to be written; how much its entry says
+# there is, and how much of it is read (None: nothing).
 @pytest.mark.parametrize(
-    ("no_room", "failing", "whole"),
+    ("no_room", "failing", "stopped", "said", "read"),
     [
-        (None, None, 12000),
-        (0, None, None), (1, None, None), (2, None, None),
-        (None, 0, None), (None, 1, None), (0, 0, None), (1, 1, None),
+        (None, None, None, 12000, 12000),
+        (0, None, None, None, None), (1, None, None, None, None), (2, None, None, None, None),
+        (None, 0, None, None, None), (None, 1, None, None, None), (0, 0, None, None, None), (1, 1, None, None, None),
         # The last of them is on no record: what is there is all that was put on it.
-        (None, 2, 8000), (2, 2, 8000),
+        (None, 2, None, 8000, 8000), (2, 2, None, 8000, 8000),
+        # On record, and not there: never what is there as if it were all.
+        (None, None, 0, 12000, None), (None, None, 1, 12000, None), (None, None, 2, 12000, None),
     ],
 )
 async def test_output_is_read_whole_where_its_entry_says_so_and_not_where_it_misses_a_piece(
-    hosts, tmp_path, monkeypatch, no_room, failing, whole
+    hosts, tmp_path, monkeypatch, no_room, failing, stopped, said, read
 ):
     from types import SimpleNamespace
 
@@ -1447,7 +1450,9 @@ async def test_output_is_read_whole_where_its_entry_says_so_and_not_where_it_mis
     async def appending(*args: Any) -> Any:
         if at["piece"] == failing:
             raise OSError("the ledger is busy")
-        return await append_events(*args)
+        await append_events(*args)
+        if at["piece"] == stopped:
+            raise asyncio.CancelledError
 
     async def keeping(*args: Any) -> bool:
         return at["piece"] != no_room and await may_keep(*args)
@@ -1460,17 +1465,29 @@ async def test_output_is_read_whole_where_its_entry_says_so_and_not_where_it_mis
             await manager._flush(session)
         except OSError:
             assert at["piece"] == failing
+        except asyncio.CancelledError:
+            assert at["piece"] == stopped
 
-    async def said_and_read() -> tuple[int | None, int | None]:
+    async def as_it_stands() -> tuple[int | None, int | None]:
         entries = (await host.journal.page(sid, before=None, limit=50))["entries"]
-        said = next(entry for entry in entries if entry["type"] == "tool")["result_full"]
-        read = await host.journal.content(sid, cid, seq, "output", 0)
-        return said and said["size"], read and read["size"]
+        ref = next(entry for entry in entries if entry["type"] == "tool")["result_full"]
+        found = await host.journal.content(sid, cid, seq, "output", 0)
+        return ref and ref["size"], found and found["size"]
 
-    assert await said_and_read() == (whole, whole)
+    assert await as_it_stands() == (said, read)
     # Also once its turn is over with no end of the call.
     await host.ledger.append_event(cid, "ended", {"reason": "aborted"})
-    assert await said_and_read() == (whole, whole)
+    assert await as_it_stands() == (said, read)
+    if read is not None:
+        # More is added between the look at its entry and the reading of it: not what was looked at.
+        texts, reading = manager.journal_texts, manager.journal_texts.read
+
+        async def added_to_first(directory: Any, *args: Any) -> Any:
+            texts.put(directory, cid, seq, "output", "later", append=True, opens=False)
+            return await reading(directory, *args)
+
+        monkeypatch.setattr(texts, "read", added_to_first)
+        assert await as_it_stands() == (said, None)
 
 
 async def test_work_said_in_the_agency_that_waits_for_a_place_is_not_begun_once_nekopower_is_switched_off(hosts, tmp_path, monkeypatch):

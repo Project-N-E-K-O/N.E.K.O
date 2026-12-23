@@ -325,11 +325,13 @@ class Journal:
     async def content(self, session_id: str, commission_id: str, seq: int, field: str, offset: int) -> dict[str, Any] | None:
         """Return a piece of a whole (``FullTexts.read``) after looking that its row is of this session; None otherwise.
 
-        Of the output of a call only while its entry says that there is a whole of it: it is
-        written as it comes, and what is there of one that misses a piece is not to be read as all of it.
+        Of the output of a call only while its entry says that there is a whole of it, and only as
+        long as it says: it is written as it comes, and what is there of one that misses a piece
+        (stopped before it was handed over, say) is not to be read as all of it.
         """
         if field not in FIELDS or self._session_dir_of is None:
             return None
+        size = None
         if field == "output":
             _marks_read, made, _between_read = await self._commissions(session_id)
             entries = made[commission_id].entries if commission_id in made else ()
@@ -337,6 +339,7 @@ class Journal:
             said = call.get("result_full") if call is not None else None
             if said is None or said["field"] != field:
                 return None
+            size = said["size"]
         wanted = _FIELD_ROWS[field]
 
         def work(conn: sqlite3.Connection) -> list[Any]:
@@ -371,7 +374,7 @@ class Journal:
                 continue
             read = await self._texts.read(Path(directory), commission_id, int(seq), field, max(0, int(offset)))
             if read is not None:
-                return read
+                return read if size in (None, read["size"]) else None
         return None
 
     # -- what a session's row says of its journal --------------------------
