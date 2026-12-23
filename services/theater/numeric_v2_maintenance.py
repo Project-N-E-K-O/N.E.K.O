@@ -230,6 +230,23 @@ def _flush_path_to_disk(path: Path, *, directory: bool) -> None:
         os.close(descriptor)
 
 
+def _copy_private_file(backup: Path, staged: Path) -> None:
+    """Copy the body into a staging file only its owner can read, before any publish."""
+
+    descriptor = os.open(
+        str(staged),
+        os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0),
+        0o600,
+    )
+    try:
+        copy_target = os.fdopen(descriptor, "wb")
+    except BaseException:
+        os.close(descriptor)
+        raise
+    with copy_target, open(backup, "rb") as source:
+        shutil.copyfileobj(source, copy_target)
+
+
 def _discard_staged_file(staged: Path) -> None:
     """Drop a staging copy; one that cannot be removed fails the rollback instead of lingering."""
 
@@ -268,7 +285,7 @@ def _restore_missing_file(backup: Path, target: Path) -> None:
         # Copy beside the target and only then give it the real name: an interrupted copy
         # must not leave a truncated file that a later rollback accepts as restored.
         try:
-            shutil.copyfile(backup, staged)
+            _copy_private_file(backup, staged)
             _flush_path_to_disk(staged, directory=False)
             published = _publish_restored_file(staged, target)
         except BaseException:

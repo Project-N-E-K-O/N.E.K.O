@@ -975,18 +975,17 @@ async def test_interrupted_restore_never_publishes_a_partial_target(tmp_path, mo
     monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {})
     story_id, _session_id, manifest_path, _manifest = await _prepared_interrupted_delete(tmp_path)
     package = tmp_path / "numeric_v2" / "packages" / f"{story_id}.json"
-    real_copy = numeric_v2_maintenance.shutil.copyfile
+    real_copy = numeric_v2_maintenance.shutil.copyfileobj
     interrupted = {"count": 0}
 
     def break_the_package_copy(source, destination, *args, **kwargs):
-        result = real_copy(source, destination, *args, **kwargs)
-        if Path(source).name == "package.json":
+        if Path(getattr(source, "name", "")).name == "package.json":
             interrupted["count"] += 1
-            Path(destination).write_bytes(b"{")
+            destination.write(b"{")
             raise OSError(errno.EIO, "copy interrupted")
-        return result
+        return real_copy(source, destination, *args, **kwargs)
 
-    monkeypatch.setattr(numeric_v2_maintenance.shutil, "copyfile", break_the_package_copy)
+    monkeypatch.setattr(numeric_v2_maintenance.shutil, "copyfileobj", break_the_package_copy)
     blocked = numeric_v2_maintenance.recover_numeric_v2_delete_transactions(tmp_path)
 
     assert interrupted["count"] == 1
@@ -1067,6 +1066,31 @@ def test_restore_drops_a_staging_copy_left_by_an_interrupted_attempt(tmp_path):
     numeric_v2_maintenance._restore_missing_file(backup, target)
 
     assert [path.name for path in target.parent.iterdir()] == ["abc.json"]
+    assert target.read_text(encoding="utf-8") == '{"session_id": "abc"}'
+
+
+def test_restore_creates_the_staging_copy_private(tmp_path, monkeypatch):
+    """Losing the publish race must not leave a body every local user can read (5027484318)."""
+
+    backup = tmp_path / "sessions" / "abc.json"
+    backup.parent.mkdir(parents=True)
+    backup.write_text('{"session_id": "abc"}', encoding="utf-8")
+    target = tmp_path / "restored" / "abc.json"
+    target.parent.mkdir(parents=True)
+    real_open = numeric_v2_maintenance.os.open
+    created = []
+
+    def record_open(path, flags, mode=None, *args, **kwargs):
+        if mode is None:
+            return real_open(path, flags, *args, **kwargs)
+        if str(path).endswith(".restore"):
+            created.append(mode)
+        return real_open(path, flags, mode, *args, **kwargs)
+
+    monkeypatch.setattr(numeric_v2_maintenance.os, "open", record_open)
+    numeric_v2_maintenance._restore_missing_file(backup, target)
+
+    assert created == [0o600], "the staging copy must be created owner-only"
     assert target.read_text(encoding="utf-8") == '{"session_id": "abc"}'
 
 
