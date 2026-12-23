@@ -513,6 +513,115 @@ async def test_one_that_reports_nothing_says_on_the_hud_that_it_stopped(hosts, t
     await let_go(host)
 
 
+async def test_the_note_that_it_stopped_is_stored_with_the_stop_or_not_at_all(hosts, tmp_path, monkeypatch) -> None:
+    """Of one that reports nothing it is all the user hears: tried again with the stop, and never lost beside it."""
+    from config import nekopower_settings
+    from nekopower.host.ledger import Ledger
+    from nekopower.host.task_agents.types import _REFUSED_REASON
+
+    monkeypatch.setattr(nekopower_settings, "REST_LOOK_RETRY_DELAYS", (0.05, 0.05))
+    host, _home = await _refused_again_and_again(hosts, tmp_path, monkeypatch)
+    manager = host.task_agents
+    stuck, transition, tries = manager._stuck_over_refusals, Ledger.transition, []
+
+    async def asked_to_be_silent(session: Any, turns: int, inputs: Any) -> Any:
+        await host.ledger.update(session.commission_id, delivery="silent")
+        return await stuck(session, turns, inputs)
+
+    async def locked_once(self: Any, commission_id: str, status: str, **values: Any) -> Any:
+        if status == "blocked":
+            tries.append([kind for kind, _payload in values.get("outbox") or ()])
+            if len(tries) == 1:
+                raise RuntimeError("database is locked")
+        return await transition(self, commission_id, status, **values)
+
+    async def no_note(*args: Any, **values: Any) -> int:
+        raise RuntimeError("database is locked")
+
+    async def cannot(*args: Any, **values: Any) -> None:
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(manager, "_stuck_over_refusals", asked_to_be_silent)
+    monkeypatch.setattr(Ledger, "transition", locked_once)
+    # Nothing is written beside the stop, and what fails after it does not make it a failure.
+    monkeypatch.setattr(host.ledger, "outbox_add", no_note)
+    monkeypatch.setattr(manager, "_end_what_it_started", cannot)
+    commission_id = (await host.dispatch("fix the header of the shop site", lanlan_name="Lan", lang="en")).commission_id
+    await wait_status(host, commission_id, "blocked", timeout=30)
+    await wait_until(lambda: not manager.running, what="the session being released")
+    ended = await host.ledger.get(commission_id)
+    assert (ended.status, ended.status_reason) == ("blocked", _REFUSED_REASON) and tries == [["receipt"], ["receipt"]]
+    (note,) = [row.payload for row in await outbox(host, "receipt") if row.payload.get("receipt") == "refused_stopped"]
+    assert (note["delivery_mode"], note["visibility"]) == ("silent", ["hud"])
+    await let_go(host)
+
+
+async def test_one_whose_session_cannot_be_closed_stays_stuck(hosts, tmp_path, monkeypatch) -> None:
+    """Its run then ends as stopped, which is no word that the commission was cancelled."""
+    host, _home = await _refused_again_and_again(hosts, tmp_path, monkeypatch)
+    manager = host.task_agents
+    close, failed = manager._close_session, []
+
+    async def fails_once(session: Any) -> None:
+        if not failed:
+            failed.append(session.session_id)
+            raise RuntimeError("cannot be closed")
+        await close(session)
+
+    monkeypatch.setattr(manager, "_close_session", fails_once)
+    commission_id = (await host.dispatch("fix the header of the shop site", lanlan_name="Lan", lang="en")).commission_id
+    await wait_status(host, commission_id, "blocked", timeout=30)
+    await wait_until(lambda: failed and not manager.running, timeout=20, what="its session being released all the same")
+    assert (await host.ledger.get(commission_id)).status == "blocked"
+    await let_go(host)
+
+
+async def test_an_answer_the_user_gave_is_acted_on_and_not_stopped_over(hosts, tmp_path) -> None:
+    """It asked, and went on in the same run: the answer waits for the end of that run, and is no text on its way."""
+    question = call("report", {"status": "waiting", "summary": "Which colour?"}, "call-w")
+    llm = ScriptedLLM([
+        [question, finish("tool_calls")],
+        [call("report", {"status": "ready", "summary": "done in blue"}, "call-r"), finish("tool_calls")],
+    ])
+    host = _host(hosts, tmp_path, llm)
+    commission_id = (await host.dispatch("paint the fence", lanlan_name="Lan", lang="en")).commission_id
+    await wait_status(host, commission_id, "waiting_user")
+    session = host.task_agents._sessions[commission_id]
+    await wait_until(lambda: session.run_ended, what="the run that asked being over")
+    session.run_ended = False
+    assert await host.answer(commission_id, "blue")
+    assert session.held_answer == "blue"
+    told = {"work": {"refused_turns": 3, "inputs": session.sent}}
+    assert await host.task_agents._cb_budget(session.session_id, told) == {"stop": True}
+    await wait_status(host, commission_id, "done", timeout=30)
+    assert any("blue" in str(request) for request in llm.requests)
+    assert [row for row in await outbox(host, "task_result") if row.payload.get("status") == "blocked"] == []
+    await let_go(host)
+
+
+async def test_a_question_of_one_that_is_stopped_takes_no_answer_that_would_be_lost(hosts, tmp_path, monkeypatch) -> None:
+    llm = ScriptedLLM([[call("report", {"status": "waiting", "summary": "Which colour?"}, "call-w"), finish("tool_calls")]])
+    host = _host(hosts, tmp_path, llm)
+    commission_id = (await host.dispatch("paint the fence", lanlan_name="Lan", lang="en")).commission_id
+    await wait_status(host, commission_id, "waiting_user")
+    manager = host.task_agents
+    session, end, taken = manager._sessions[commission_id], manager._end, []
+    await wait_until(lambda: session.run_ended, what="the run that asked being over")
+    session.run_ended = False
+
+    async def answered_meanwhile(*args: Any, **values: Any) -> bool:
+        taken.append(await manager.answer(commission_id, "blue"))
+        return await end(*args, **values)
+
+    monkeypatch.setattr(manager, "_end", answered_meanwhile)
+    told = {"work": {"refused_turns": 3, "inputs": session.sent}}
+    assert await manager._cb_budget(session.session_id, told) == {"stop": True}
+    # Not taken: whoever gave it is told so, and says it to the commission instead.
+    assert taken == [False] and session.held_answer is None
+    await wait_status(host, commission_id, "blocked")
+    await let_go(host)
+
+
 async def test_a_commission_is_not_stopped_over_refusals_as_the_user_says_how_to_go_on(hosts, tmp_path) -> None:
     host, commission_id, session_id, release = await _at_work(hosts, tmp_path)
     session = host.task_agents._sessions[commission_id]
