@@ -901,8 +901,12 @@ def test_private_visit_files_are_owner_only_on_posix(tmp_path):
 
     # A pre-existing loose key is tightened before the server keeps using it.
     state.key_file.chmod(0o644)
-    lvs.VisitState(lvs.ServerConfig(data_dir=data_dir, users=USERS))
-    assert state.key_file.stat().st_mode & 0o777 == 0o600
+    state.close()
+    reopened = lvs.VisitState(lvs.ServerConfig(data_dir=data_dir, users=USERS))
+    try:
+        assert state.key_file.stat().st_mode & 0o777 == 0o600
+    finally:
+        reopened.close()
 
 
 def test_private_write_does_not_replace_target_when_mode_tightening_fails(tmp_path, monkeypatch):
