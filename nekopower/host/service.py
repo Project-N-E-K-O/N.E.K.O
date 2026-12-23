@@ -1093,7 +1093,9 @@ class NekoPowerHost:
         under way in it (the user says more to that one instead),
         ``not_taking_work`` for one that takes none (put away, or no more),
         ``switched_off`` while NekoPower or its task agents are switched off
-        (nothing is filed), ``too_long`` for more than a task agent is given
+        (nothing is filed; switched off as it is handed over or set up, what
+        was filed is down as stopped before it began, the ledger's rows being
+        kept), ``too_long`` for more than a task agent is given
         whole (``AGENCY_COMMISSION_TEXT_MAX_TOKENS``; nothing is filed), and
         ``no_room`` where a disk it is to work on is too full (it is on
         record as failed, and she is not told: the user is, by this). No
@@ -1110,9 +1112,15 @@ class NekoPowerHost:
             short_of_room = not room
             return room
 
-        commission_id = await self.task_agents.commission_in_session(
-            session_id, text, still_wanted=self._agency_takes_work, room_to_work=room_to_work
-        )
+        try:
+            commission_id = await self.task_agents.commission_in_session(
+                session_id, text, still_wanted=self._agency_takes_work, room_to_work=room_to_work
+            )
+        except ValueError as refused:
+            if str(refused) == "not_taking_work" and not self._agency_takes_work():
+                # Not taken because it was switched off meanwhile: said so, not as a session that takes none.
+                raise ValueError("switched_off") from refused
+            raise
         if short_of_room:
             raise ValueError("no_room")
         if not self._agency_takes_work():

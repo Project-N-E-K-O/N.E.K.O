@@ -334,7 +334,7 @@ async def test_a_stop_that_could_not_close_what_worked_fails_as_before_and_says_
     assert stopped.json()["detail"] == {"code": "stop_unclosed", "status": "cancelled"}
 
 
-async def test_a_stop_whose_cancel_the_plugin_server_did_not_take_is_not_said_to_be_stopped(agency, monkeypatch):
+async def test_a_stop_whose_cancel_the_plugin_server_did_not_take_is_not_said_to_be_stopped_where_its_run_is_named(agency, monkeypatch):
     from nekopower.host.task_brain import _CancelNotTaken
 
     client, host, llm = agency
@@ -343,20 +343,29 @@ async def test_a_stop_whose_cancel_the_plugin_server_did_not_take_is_not_said_to
     async def held() -> None:
         await gate.wait()
 
-    llm.turns.extend([[held, say("ok"), finish()]])
-    sid = await _session(client)
-    cid = (await client.post(f"/console/sessions/{sid}/commissions", json={"text": "one"}, headers=HEADERS)).json()["commission_id"]
-    await wait_status(host, cid, "working")
+    llm.turns.extend([[held, say("ok"), finish()], [held, say("ok"), finish()]])
+    working = []
+    for name in ("Moving", "Packing"):
+        sid = await _session(client, name)
+        cid = (await client.post(f"/console/sessions/{sid}/commissions", json={"text": "one"}, headers=HEADERS)).json()["commission_id"]
+        await wait_status(host, cid, "working")
+        working.append(cid)
 
     async def not_taken(commission_id: str, *, reason: str, notify: bool) -> Any:
         moved = await host.ledger.transition(commission_id, "cancelled", reason=reason)
         return moved.commission, True, _CancelNotTaken("the plugin server did not take the cancel of every run")
 
     monkeypatch.setattr(host.brain, "_stop", not_taken)
+    plain, named = working
     try:
-        stopped = await client.post(f"/console/commissions/{cid}/stop", headers=HEADERS)
+        as_before = await client.post(f"/console/commissions/{plain}/stop", headers=HEADERS)
+        run = await host.run_of(named)
+        stopped = await client.post(f"/console/commissions/{named}/stop", json={"run": run}, headers=HEADERS)
     finally:
         gate.set()
+    # Not saying which run it means (the pages from before): how it stands, as it always was.
+    assert as_before.status_code == 200 and as_before.json()["status"] == "cancelled"
+    # Saying which (the agency's): not said to be stopped.
     assert stopped.status_code == 500
     assert stopped.json()["detail"] == {"code": "stop_unclosed", "status": "cancelled"}
     # Everywhere else it is passed over, as before.

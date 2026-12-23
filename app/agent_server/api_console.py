@@ -1747,7 +1747,7 @@ def build_console_router(
                 if not await host.answer(commission_id, text, choice=choice, question_id=question_id, selected=selected):
                     return None
                 # The run that asked is the one stopped: the answer to its question was just taken.
-                return await stop_and_say(host, commission_id)
+                return await stop_and_say(host, commission_id, all_told=True)
 
             # Both, or the answer alone where it is not taken: as a task of its own, kept referenced, so
             # that a page that goes away between the two (the request cancelled) leaves no answer in
@@ -1833,13 +1833,15 @@ def build_console_router(
             body["governance_unavailable"] = True
         return body
 
-    async def stop_and_say(host: Any, commission_id: str) -> dict[str, Any]:
+    async def stop_and_say(host: Any, commission_id: str, *, all_told: bool) -> dict[str, Any]:
         """Stop a commission's work; say how it stands, and whether it was stopped and what worked on it told to close.
 
-        ``stopped`` true: it is down as stopped, closing what worked on it
-        raised nothing, and the plugin server took the cancel of every run of
-        it. A runtime in a process of its own is told to close, not waited
-        for: that it is gone is not what this says.
+        ``stopped`` true: it is down as stopped and closing what worked on it
+        raised nothing; with ``all_told`` (asked by a caller that says which
+        run it means, as the agency does), the plugin server took the cancel of
+        every run of it as well. Without, one it did not take is passed over,
+        as it always was. A runtime in a process of its own is told to close,
+        not waited for: that it is gone is not what this says.
 
         Raises ``LookupError`` for one not on record. Where closing what
         worked on it fails, it is down as stopped all the same (written
@@ -1847,8 +1849,8 @@ def build_console_router(
         it once more closes what is left.
         """
         try:
-            # Also where the plugin server did not take the cancel of a run of it: not stopped, then.
-            stopped = await host.abort(commission_id, reason="stopped", all_told=True)
+            # With ``all_told``, also where the plugin server did not take the cancel of a run of it: not stopped, then.
+            stopped = await host.abort(commission_id, reason="stopped", all_told=all_told)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - told as not stopped; stopped once more, what is left is closed
@@ -1871,7 +1873,9 @@ def build_console_router(
         Without it, as it always was. Where what worked on it could not be
         closed it is down as stopped all the same, and this fails as it did
         (500), with the code ``stop_unclosed`` and how it stands: stopped
-        once more, what is left is closed.
+        once more, what is left is closed. With ``run``, a cancel of a run of
+        it the plugin server did not take fails so too; without, it is passed
+        over as before.
         """
         run = (payload or {}).get("run")
         if run is not None and (isinstance(run, bool) or not isinstance(run, int)):
@@ -1880,7 +1884,7 @@ def build_console_router(
         if run is not None and await host.run_of(commission_id) != run:
             raise _refuse(409, "not_taken")
         try:
-            said = await stop_and_say(host, commission_id)
+            said = await stop_and_say(host, commission_id, all_told=run is not None)
         except LookupError:
             raise _refuse(404, "no_commission") from None
         if not said["stopped"] and said.get("code"):

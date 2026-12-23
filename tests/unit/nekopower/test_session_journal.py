@@ -1177,6 +1177,24 @@ async def test_no_work_is_taken_in_the_agency_while_nekopower_is_switched_off(ho
 
 
 
+async def test_work_said_in_the_agency_and_switched_off_as_it_is_handed_over_is_refused_as_switched_off(hosts, tmp_path, monkeypatch):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([[say("begun"), finish()]]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    manager = host.task_agents
+    submit = manager.submit
+
+    async def switched_off_meanwhile(*args: Any, **kwargs: Any) -> bool:
+        # Filed, and being handed over: NekoPower is switched off now.
+        host._enabled_switch = lambda: False
+        return await submit(*args, **kwargs)
+
+    monkeypatch.setattr(manager, "submit", switched_off_meanwhile)
+    with pytest.raises(ValueError, match="switched_off"):
+        await host.commission_in_session(sid, "sort the list by weight")
+    [filed] = await host.ledger.select(session_id=sid)
+    assert filed.status == "cancelled" and filed.started_at is None
+
+
 async def test_work_said_in_the_agency_that_waits_for_a_place_is_not_begun_once_nekopower_is_switched_off(hosts, tmp_path, monkeypatch):
     gate = asyncio.Event()
 
