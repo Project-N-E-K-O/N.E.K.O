@@ -1111,6 +1111,52 @@ def test_restore_keeps_a_read_only_backup_read_only(tmp_path):
     assert [path.name for path in target.parent.iterdir()] == ["abc.json"]
 
 
+def test_restore_applies_the_backup_mode_before_the_copy_takes_its_name(tmp_path, monkeypatch):
+    """A restore that dies right after the publish must not leave a writable file (5027522170)."""
+
+    backup = tmp_path / "sessions" / "abc.json"
+    backup.parent.mkdir(parents=True)
+    backup.write_text('{"session_id": "abc"}', encoding="utf-8")
+    backup.chmod(0o444)
+    target = tmp_path / "restored" / "abc.json"
+    target.parent.mkdir(parents=True)
+    real_publish = numeric_v2_maintenance._publish_restored_file
+    seen = []
+
+    def record_publish(staged, destination):
+        seen.append(Path(staged).stat().st_mode & 0o777)
+        return real_publish(staged, destination)
+
+    monkeypatch.setattr(numeric_v2_maintenance, "_publish_restored_file", record_publish)
+    numeric_v2_maintenance._restore_missing_file(backup, target)
+
+    assert seen == [0o444], "the copy must carry the backup's mode before it is published"
+    assert target.read_text(encoding="utf-8") == '{"session_id": "abc"}'
+    assert target.stat().st_mode & 0o200 == 0
+
+
+def test_restore_drops_a_read_only_copy_left_before_the_publish(tmp_path):
+    """A read-only staging copy a lost publish left behind goes without widening the target."""
+
+    backup = tmp_path / "sessions" / "abc.json"
+    backup.parent.mkdir(parents=True)
+    backup.write_text('{"session_id": "abc"}', encoding="utf-8")
+    backup.chmod(0o444)
+    target = tmp_path / "restored" / "abc.json"
+    target.parent.mkdir(parents=True)
+    target.write_text('{"session_id": "abc"}', encoding="utf-8")
+    target.chmod(0o444)
+    staged = target.parent / f".{target.name}.restore"
+    staged.write_text('{"session_id": "abc"}', encoding="utf-8")
+    staged.chmod(0o444)
+
+    numeric_v2_maintenance._restore_missing_file(backup, target)
+
+    assert [path.name for path in target.parent.iterdir()] == ["abc.json"]
+    assert target.read_text(encoding="utf-8") == '{"session_id": "abc"}'
+    assert target.stat().st_mode & 0o200 == 0
+
+
 @pytest.mark.asyncio
 async def test_unsettled_recovery_never_reports_the_story_as_recovered(tmp_path, monkeypatch):
     """A failed settling write keeps the prepared manifest, so the story must stay blocked (review 6471717091)."""

@@ -247,21 +247,45 @@ def _copy_private_file(backup: Path, staged: Path) -> None:
         shutil.copyfileobj(source, copy_target)
 
 
-def _discard_staged_file(staged: Path) -> None:
+def _discard_staged_file(staged: Path, target: Path) -> None:
     """Drop a staging copy; one that cannot be removed fails the rollback instead of lingering."""
 
     try:
         staged.unlink()
     except FileNotFoundError:
         return
+    except PermissionError:
+        # Windows refuses to unname a read-only file. A hard-linked name shares that mode with
+        # the published target, so lifting the bit there would widen the restored file instead.
+        if target.exists():
+            try:
+                shares_target = os.path.samefile(staged, target)
+            except OSError:
+                shares_target = False
+            if shares_target:
+                raise
+        mode = stat.S_IMODE(os.lstat(staged).st_mode)
+        os.chmod(staged, mode | stat.S_IWRITE)
+        try:
+            staged.unlink()
+        except OSError:
+            os.chmod(staged, mode)
+            raise
 
 
 def _publish_restored_file(staged: Path, target: Path) -> bool:
     """Give a fully written copy its final name, never replacing a file that appeared there."""
 
+    if os.name == "nt":
+        # Windows will not unname a read-only file, so the copy arrives by rename: that lands the
+        # real name and drops the staging name in one step, metadata already carried over.
+        try:
+            os.rename(staged, target)
+        except FileExistsError:
+            return False
+        return True
     try:
         os.link(staged, target)
-        return True
     except FileExistsError:
         # A newer file landed between the copy and the publish; it wins.
         return False
@@ -271,6 +295,9 @@ def _publish_restored_file(staged: Path, target: Path) -> bool:
             return False
         os.replace(staged, target)
         return True
+    # Dropping the second name needs only the directory entry, so a read-only copy still goes.
+    staged.unlink()
+    return True
 
 
 def _restore_missing_file(backup: Path, target: Path) -> None:
@@ -278,27 +305,26 @@ def _restore_missing_file(backup: Path, target: Path) -> None:
     # either untouched or newer (re-import, new round) and must not be overwritten.
     staged = target.parent / f".{target.name}.restore"
     # A copy an earlier attempt published but never dropped still holds the body: drop it now.
-    _discard_staged_file(staged)
+    _discard_staged_file(staged, target)
     if not target.exists():
         target.parent.mkdir(parents=True, exist_ok=True)
-        published = False
         # Copy beside the target and only then give it the real name: an interrupted copy
         # must not leave a truncated file that a later rollback accepts as restored.
         try:
             _copy_private_file(backup, staged)
             _flush_path_to_disk(staged, directory=False)
-            published = _publish_restored_file(staged, target)
+            # The backup's mode, a read-only bit included, travels with the copy before it takes
+            # the real name: a retry that finds a target already there never applies it again.
+            shutil.copystat(backup, staged)
+            _publish_restored_file(staged, target)
         except BaseException:
             try:
-                _discard_staged_file(staged)
+                _discard_staged_file(staged, target)
             except OSError:
                 logger.warning("Numeric v2 cannot drop an incomplete restore copy", exc_info=True)
             raise
         # A copy left behind here would outlive the settled transaction and keep the body.
-        _discard_staged_file(staged)
-        if published:
-            # copyfile carries the body only; the backup's own mode (a read-only bit) follows.
-            shutil.copystat(backup, target)
+        _discard_staged_file(staged, target)
     # The rollback is settled in an fsynced manifest as soon as every step succeeds, and the
     # backup directory is removed right after: flush even a target an earlier attempt already
     # restored, so a retried rollback settles only after the copy on disk is durable.
