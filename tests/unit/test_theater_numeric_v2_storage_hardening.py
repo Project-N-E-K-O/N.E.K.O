@@ -30,6 +30,46 @@ def test_completed_maintenance_does_not_resolve_unrelated_character_ids(tmp_path
         tmp_path, NumericV2PackageRegistry(tmp_path / 'packages'), character_ids_by_name=fail_ids) is None
 
 
+def _break_manifest_reads(monkeypatch):
+    """Make reading any persisted manifest fail the way a broken share would."""
+
+    original = Path.read_text
+
+    def failing_read(self, *args, **kwargs):
+        if self.name == "manifest.json":
+            raise OSError(5, "manifest unreadable")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", failing_read)
+
+
+def test_unreadable_delete_manifest_blocks_the_story_its_directory_names(tmp_path, monkeypatch):
+    """A manifest this pass cannot read still blocks its story from the cleanup (5027901453)."""
+
+    transactions = tmp_path / "numeric_v2" / "delete_transactions"
+    transaction = transactions / ("stale_story-" + "a" * 32)
+    transaction.mkdir(parents=True)
+    (transaction / "manifest.json").write_text("{}", encoding="utf-8")
+    _break_manifest_reads(monkeypatch)
+
+    blocked = numeric_v2_maintenance.recover_numeric_v2_delete_transactions(tmp_path)
+
+    assert blocked == {"stale_story"}
+
+
+def test_unattributable_delete_transaction_fails_the_recovery_pass(tmp_path, monkeypatch):
+    """A transaction that cannot be read or attributed must stop the pass, not pass silently."""
+
+    transactions = tmp_path / "numeric_v2" / "delete_transactions"
+    transaction = transactions / "not_one_of_ours"
+    transaction.mkdir(parents=True)
+    (transaction / "manifest.json").write_text("{}", encoding="utf-8")
+    _break_manifest_reads(monkeypatch)
+
+    with pytest.raises(OSError):
+        numeric_v2_maintenance.recover_numeric_v2_delete_transactions(tmp_path)
+
+
 def test_maintenance_barrier_kept_from_an_earlier_pass_still_guards_the_cleanup(tmp_path, monkeypatch):
     """A story blocked by an earlier pass must keep its receipts even when this pass cannot read it."""
 
@@ -1232,6 +1272,77 @@ def test_restore_leaves_a_newer_file_with_its_own_mode(tmp_path):
     assert target.read_text(encoding="utf-8") == '{"newer": true}'
     # Windows only models the write bit, so compare that: the backup's read-only mode must not land.
     assert target.stat().st_mode & 0o200, "a newer file must keep its own mode"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows only models the read-only bit")
+def test_restore_leaves_a_rebuilt_copy_its_own_narrower_mode(tmp_path):
+    """Same bytes, a mode of the operator's own: not this transaction's restoration (5027901439)."""
+
+    backup = tmp_path / "sessions" / "abc.json"
+    backup.parent.mkdir(parents=True)
+    backup.write_text('{}', encoding="utf-8")
+    backup.chmod(0o444)
+    target = tmp_path / "restored" / "abc.json"
+    target.parent.mkdir(parents=True)
+    target.write_text('{}', encoding="utf-8")
+    target.chmod(0o600)
+
+    numeric_v2_maintenance._restore_missing_file(backup, target)
+
+    assert target.stat().st_mode & 0o777 == 0o600, "a rebuilt copy keeps the mode it was given"
+
+
+def _mode_holder(mode):
+    return SimpleNamespace(stat=lambda: SimpleNamespace(st_mode=mode))
+
+
+def test_mode_guard_repairs_only_a_mode_a_flush_widened():
+    """Only added write bits mark this transaction's copy; a rebuilt file keeps its mode."""
+
+    guard = numeric_v2_maintenance._adds_only_write_bits
+    assert guard(_mode_holder(0o644), _mode_holder(0o444)), "the flush's own widening"
+    assert guard(_mode_holder(0o666), _mode_holder(0o444)), "Windows widens to full write bits"
+    assert not guard(_mode_holder(0o600), _mode_holder(0o444)), "a rebuilt copy's own mode"
+    assert not guard(_mode_holder(0o444), _mode_holder(0o444)), "nothing to repair"
+    assert not guard(_mode_holder(0o544), _mode_holder(0o444)), "an exec bit nobody added"
+
+
+def test_restore_flushes_the_repaired_mode_before_it_settles(tmp_path, monkeypatch):
+    """The mode put back must be on disk before the rollback drops the backup (5027901448)."""
+
+    # The read-only flush that carries the mode exists off Windows; take that branch here.
+    monkeypatch.setattr(numeric_v2_maintenance, "_READ_ONLY_FLUSH_CARRIES_MODE", True)
+
+    backup = tmp_path / "sessions" / "abc.json"
+    backup.parent.mkdir(parents=True)
+    backup.write_text('{"session_id": "abc"}', encoding="utf-8")
+    backup.chmod(0o444)
+    target = tmp_path / "restored" / "abc.json"
+    target.parent.mkdir(parents=True)
+    target.write_text('{"session_id": "abc"}', encoding="utf-8")
+    target.chmod(0o644)
+
+    events: list[tuple[str, object]] = []
+    real_copystat = shutil.copystat
+    real_flush = numeric_v2_maintenance._flush_path_to_disk
+
+    def tracking_copystat(source, destination, *args, **kwargs):
+        events.append(("copystat", destination))
+        return real_copystat(source, destination, *args, **kwargs)
+
+    def tracking_flush(path, *, directory):
+        events.append(("flush-file" if not directory else "flush-dir", path))
+        return real_flush(path, directory=directory)
+
+    monkeypatch.setattr(numeric_v2_maintenance.shutil, "copystat", tracking_copystat)
+    monkeypatch.setattr(numeric_v2_maintenance, "_flush_path_to_disk", tracking_flush)
+
+    numeric_v2_maintenance._restore_missing_file(backup, target)
+
+    repaired_at = events.index(("copystat", target))
+    after = events[repaired_at + 1:]
+    assert after and after[0] == ("flush-file", target), after
+    assert target.stat().st_mode & 0o222 == 0
 
 
 def test_restore_drops_a_read_only_copy_left_before_the_publish(tmp_path):

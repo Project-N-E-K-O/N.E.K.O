@@ -205,6 +205,11 @@ def _open_file_for_flush(path: Path, flags: int) -> int:
         return descriptor
 
 
+# Windows only flushes a handle opened for writing, so pushing a read-only file's own metadata
+# there would have to widen it again; elsewhere reading the file is enough.
+_READ_ONLY_FLUSH_CARRIES_MODE = os.name != "nt"
+
+
 def _flush_path_to_disk(path: Path, *, directory: bool) -> None:
     """Push one restored path to stable storage; only an unsyncable directory is tolerated."""
 
@@ -291,6 +296,24 @@ def _same_content(left: Path, right: Path) -> bool:
                 return True
 
 
+_WRITE_BITS = stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH
+
+
+def _adds_only_write_bits(candidate: Path, original: Path) -> bool:
+    """Whether ``candidate`` is ``original``'s mode with write bits added and none taken away.
+
+    The flush lifts the read-only bit for the length of its handle and puts it back, so a pass
+    that dies in that window can only leave extra write bits behind. A file rebuilt with the same
+    body but a mode of its own (an operator's ``0600`` copy, say) takes bits away and is not this
+    transaction's restoration, whatever its bytes say.
+    """
+
+    original_mode = stat.S_IMODE(original.stat().st_mode)
+    candidate_mode = stat.S_IMODE(candidate.stat().st_mode)
+    added = candidate_mode & ~original_mode
+    return bool(added) and not added & ~_WRITE_BITS and not original_mode & ~candidate_mode
+
+
 def _publish_restored_file(staged: Path, target: Path) -> bool:
     """Give a fully written copy its final name, never replacing a file that appeared there."""
 
@@ -350,8 +373,15 @@ def _restore_missing_file(backup: Path, target: Path) -> None:
     # Flushing a read-only file has to widen its mode for the duration of the handle. A process
     # that dies in that window leaves the copy writable, and every later attempt skips the copy
     # branch; the same bytes this transaction backed up must still get their mode back.
-    if _same_content(backup, target):
+    if _same_content(backup, target) and _adds_only_write_bits(target, backup):
         shutil.copystat(backup, target)
+        if _READ_ONLY_FLUSH_CARRIES_MODE:
+            # The mode just put back has to reach the disk before the rollback settles and drops
+            # the backup. Elsewhere the file flushes through a read-only handle, so this adds no
+            # second window in which the mode is widened again.
+            _flush_path_to_disk(target, directory=False)
+        # Windows cannot flush a file without opening it for writing, which would put the widened
+        # mode back; its directory flush below covers the entry that holds the attribute.
     _flush_path_to_disk(target.parent, directory=True)
 
 
@@ -473,6 +503,16 @@ def _delete_transaction_dir_names_story(transaction_dir: Path, story_id: str) ->
     return stem == story_id
 
 
+def _story_named_by_transaction_dir(transaction_dir: Path) -> str | None:
+    """The story a transaction directory is named for, or ``None`` when the name is not ours."""
+
+    stem, _, suffix = transaction_dir.name.rpartition("-")
+    if len(suffix) != 32 or any(char not in "0123456789abcdef" for char in suffix):
+        # Not one of this repository's transaction directories: it can be attributed to nobody.
+        return None
+    return stem or None
+
+
 def _delete_transaction_on_disk_blocks(transactions: Path, story_id: str) -> bool:
     """Whether an unsettled delete transaction of ``story_id`` is readable under ``transactions``.
 
@@ -553,7 +593,27 @@ def recover_numeric_v2_delete_transactions(
             continue
         try:
             payload = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError):
+        except OSError:
+            # A manifest this pass cannot read may belong to a story whose destructive phase already
+            # ran: its sessions can then exist only in the backup, so the cleanup that follows must
+            # not judge them from disk. Attribute the transaction by its name, or fail the pass.
+            named_story = _story_named_by_transaction_dir(transaction_dir)
+            if named_story is None:
+                logger.error(
+                    "Numeric v2 delete transaction %s cannot be read and its directory names no "
+                    "story; keeping this pass from cleaning up what it cannot attribute",
+                    transaction_dir,
+                )
+                raise
+            logger.warning(
+                "Numeric v2 delete transaction %s cannot be read; blocking story %r until it is "
+                "restored",
+                transaction_dir,
+                named_story,
+            )
+            blocked.add(named_story)
+            continue
+        except (UnicodeError, json.JSONDecodeError):
             continue
         if not isinstance(payload, dict) or payload.get("schema") != DELETE_TRANSACTION_SCHEMA:
             continue
