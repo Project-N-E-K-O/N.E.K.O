@@ -3607,6 +3607,7 @@ async def _delete_catgirl_transaction(_config_manager, characters, name: str):
                     recent_transaction=recent_transaction,
                     before_remove=_backup_late_memory_entry_sync,
                     on_skip_shared=_drop_shared_memory_snapshot_sync,
+                    detach_directories=True,
                 )
             except BaseException:
                 # It retires the name as its first act, so a raise partway

@@ -72,6 +72,10 @@ from utils.logger_config import get_module_logger
 logger = get_module_logger(__name__, "Main")
 
 JOURNAL_SCHEMA = "neko.character-operation.v1"
+# Older launchers ignore unknown schemas. Only the rollback path needs the
+# newer reader: v1 has no protection against replay over a later rename.
+_ROLLBACK_SCHEMA = "neko.character-operation.v2"
+_ROLLBACK_NOTE = "rollback.started"
 JOURNAL_FILENAME = "journal.json"
 BACKUP_ROOT_DIRNAME = ".rollback_tmp"
 # Directories created by this module carry the tag in their name. Directories
@@ -169,9 +173,17 @@ def restore_character_path(
             keep_previous = True
         try:
             os.rename(staged, target)
-        except BaseException:
+        except BaseException as publish_error:
             if keep_previous and not os.path.lexists(target):
-                os.rename(previous, target)
+                try:
+                    os.rename(previous, target)
+                except OSError as restore_error:
+                    if not isinstance(publish_error, Exception):
+                        raise publish_error from restore_error
+                    raise OSError(
+                        f"Publishing snapshot failed ({publish_error}), "
+                        f"putting back the original also failed ({restore_error})"
+                    ) from restore_error
                 keep_previous = False
             raise
         keep_previous = False
@@ -568,11 +580,22 @@ class CharacterOperationJournal:
                 return
             payload = dict(self._payload)
             payload["step"] = step
+            if step == STEP_ROLLING_BACK:
+                payload["schema"] = _ROLLBACK_SCHEMA
             try:
                 if records is not None:
                     payload["records"] = self._encode_records(records)
                 _write_journal(self.path, payload)
             except Exception as exc:
+                if step == STEP_ROLLING_BACK:
+                    # The roster may already have the new name. If a crash
+                    # leaves both directories, their presence alone cannot
+                    # tell a rollback from a stray directory.
+                    try:
+                        (self.path / _ROLLBACK_NOTE).touch()
+                        _flush_directory(self.path)
+                    except OSError:
+                        logger.warning("Could not mark rollback in %s", self.path.name)
                 logger.warning(
                     "character operation journal %s could not note step %s: %r",
                     self.path.name, step, exc,
@@ -586,10 +609,17 @@ class CharacterOperationJournal:
             if self._payload is None:
                 return
             self._rollback_pending = True
-            payload = dict(self._payload, step=STEP_ROLLING_BACK, deferred=True, roster_restored=roster_restored)
+            payload = dict(
+                self._payload, schema=_ROLLBACK_SCHEMA, step=STEP_ROLLING_BACK,
+                deferred=True, roster_restored=roster_restored,
+            )
             # A failed request returns control to a running application. A
             # later launch must leave the entries already restored alone.
             try:
+                # Even if flushing a restored entry fails, preserve later
+                # writes on the first retry. Publish done marks only after flush.
+                _write_journal(self.path, payload)
+                self._payload = payload
                 done = set()
                 for record in records:
                     if not record.get("restored"):
@@ -677,14 +707,22 @@ class _Recovery:
             raise _Unrecoverable("journal names no character")
         characters = self._read_characters()
         names = characters["猫娘"]
-        if self.payload.get("roster_restored") and self.old_name not in names:
-            # A later rename or deletion committed after the request returned.
-            # Rolling it back would resurrect the character under the old name.
-            raise _Unrecoverable("character changed after the failed rollback")
+        if self.payload.get("roster_restored"):
+            from utils.config_manager import get_reserved
+
+            # A round trip through another name preserves the character ID.
+            # Compare the timestamped rename history with the saved roster.
+            saved = get_reserved(self.payload.get("roster_entry"), "ai_context", "rename_events", default=[])
+            current = get_reserved(names.get(self.old_name), "ai_context", "rename_events", default=[])
+            if self.old_name not in names or current != saved:
+                raise _Unrecoverable("character changed after the failed rollback")
         # Once the in-process rollback had started, characters.json may hold
         # either state while the files are already partly restored: finish
         # the rollback instead of building on them.
-        rollback_started = self.payload.get("step") == STEP_ROLLING_BACK
+        rollback_started = (
+            self.payload.get("step") == STEP_ROLLING_BACK
+            or (self.directory / _ROLLBACK_NOTE).is_file()
+        )
         if self.operation == OPERATION_RENAME:
             if not isinstance(self.new_name, str) or not self.new_name:
                 raise _Unrecoverable("rename journal names no target")
@@ -698,7 +736,7 @@ class _Recovery:
             if has_new and not rollback_started and self._renamed_memory_is_missing():
                 # The roster is written after the memory moved. Her memory under
                 # neither name while its backup exists means the in-process
-                # rollback had begun (it clears the new name first) and its
+                # rollback had begun (older builds cleared the new name first) and its
                 # note never reached the disk: completing the rename now would
                 # drop the only copy left.
                 rollback_started = True
@@ -1098,7 +1136,7 @@ def _recover_directory(config_manager, directory: Path) -> dict[str, Any]:
         logger.warning("character operation journal %s is unreadable; leaving it in place: %r", directory, exc)
         report["outcome"] = "unreadable"
         return report
-    if not isinstance(payload, dict) or payload.get("schema") != JOURNAL_SCHEMA:
+    if not isinstance(payload, dict) or payload.get("schema") not in (JOURNAL_SCHEMA, _ROLLBACK_SCHEMA):
         logger.warning("character operation journal %s has an unknown schema; leaving it in place", directory)
         report["outcome"] = "unreadable"
         return report
