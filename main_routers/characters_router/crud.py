@@ -1107,14 +1107,14 @@ async def _resume_released_character_admission(
     return ""
 
 
-def _restore_snapshot_paths(records) -> None:
+def _restore_snapshot_paths(records, restore=restore_character_path) -> None:
     # Restore originals before removing anything created by the operation.
     # The latter may still contain the only live copy if a restore fails.
     for record in records:
         if record.get("backup") is not None:
             os.lstat(record["backup"])
     for record in sorted(records, key=lambda item: (item.get("backup") is None, -len(item["target"].parts))):
-        restore_character_path(record["target"], record.get("backup"))
+        restore(record["target"], record.get("backup"))
         # Record publication before the sync. Even on a sync error the live
         # path can receive new writes once this request returns.
         record["restored"] = True
@@ -1225,9 +1225,11 @@ async def _rollback_character_operation(
     fence_character_runtime_writes(*fenced_names)
     try:
         try:
-            if journal is None or journal.started:
+            if journal is None:
+                await asyncio.to_thread(_restore_snapshot_paths, memory_snapshot_records)
+            elif journal.started:
                 await asyncio.to_thread(
-                    _restore_snapshot_paths, memory_snapshot_records,
+                    _restore_snapshot_paths, memory_snapshot_records, journal.restore_path,
                 )
         except Exception as exc:
             rollback_errors.append(f"memory restore failed: {exc}")

@@ -182,6 +182,25 @@ def _write_story_session_slots(
     )
 
 
+def restore_missing_character_slots(
+    index: Path, backup: Path, *, character_id: str, session_ids: set[str],
+) -> None:
+    """During startup rollback, keep later writes and restore only this character's missing slots."""
+    stories = _read_story_session_slots(index)
+    changed = False
+    for story, slots in _read_story_session_slots(backup).items():
+        for key, session in slots.items():
+            # Legacy slots may use a name instead of the immutable ID.
+            if key != character_id and session not in session_ids:
+                continue
+            current = stories.setdefault(story, {})
+            if key not in current and session not in current.values():
+                current[key] = session
+                changed = True
+    if changed:
+        _write_story_session_slots(index, stories)
+
+
 def _atomic_write_json_payload(path: Path, payload: Mapping[str, Any]) -> None:
     encoded = json.dumps(
         payload,
