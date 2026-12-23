@@ -1294,6 +1294,31 @@ async def test_work_said_in_the_agency_and_switched_off_as_it_is_handed_over_is_
     assert filed.status == "cancelled" and filed.started_at is None
 
 
+async def test_work_said_in_the_agency_that_the_host_shuts_down_on_as_it_is_handed_over_is_refused(hosts, tmp_path, monkeypatch):
+    from nekopower.host.task_agents.types import _SHUT_DOWN_REASON
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([[say("begun"), finish()]]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    manager = host.task_agents
+    read_limit = manager._read_limit
+
+    async def shutting_down(*args: Any, **kwargs: Any) -> Any:
+        # Filed, and being handed over: the host is shutting down now.
+        manager._closed = True
+        return await read_limit(*args, **kwargs)
+
+    monkeypatch.setattr(manager, "_read_limit", shutting_down)
+    try:
+        with pytest.raises(ValueError, match="not_taking_work"):
+            await host.commission_in_session(sid, "sort the list by weight")
+    finally:
+        # (Shut down for real as the test ends.)
+        manager._closed = False
+    [filed] = await host.ledger.select(session_id=sid)
+    assert (filed.status, filed.started_at) == ("failed", None)
+    assert any(event.payload.get("reason") == _SHUT_DOWN_REASON for event in await host.ledger.events(filed.id) if event.type == "status")
+
+
 async def test_work_said_in_the_agency_that_waits_for_a_place_is_not_begun_once_nekopower_is_switched_off(hosts, tmp_path, monkeypatch):
     gate = asyncio.Event()
 

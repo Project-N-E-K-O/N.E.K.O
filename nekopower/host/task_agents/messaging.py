@@ -2518,8 +2518,9 @@ class MessagingMixin:
             raise
         if not handed:
             stands = await self._ledger.get(commission.id)
-            if stands is not None and stands.status == "queued":
-                # Nothing took it (the host is shutting down): not left on record as taken.
+            if stands is not None and (stands.status == "queued" or self._closed):
+                # Nothing took it (the host is shutting down; one it shut down on as it was handed over is
+                # down as failed for that already): not left on record as taken.
                 await self._ledger.transition(commission.id, "cancelled", reason=_NOT_HANDED_OVER, only_from=("queued",))
                 raise ValueError("not_taking_work")
         return commission.id
