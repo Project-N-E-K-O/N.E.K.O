@@ -865,6 +865,25 @@ async def test_a_whole_that_could_not_be_written_is_none_and_nothing_is_added_to
         texts.close()
 
 
+async def test_output_that_grew_longer_than_one_whole_may_be_is_not_read_as_if_it_ended_there(tmp_path, monkeypatch):
+    from config import nekopower_settings
+    from nekopower.host.journal.fulltext import FullTexts
+
+    monkeypatch.setattr(nekopower_settings, "JOURNAL_FULL_TEXT_MAX_BYTES", 10)
+    texts = FullTexts()
+    try:
+        session = tmp_path / "s1"
+        texts.put(session, CID, 3, "output", "first ", append=True, opens=True)
+        assert (await texts.read(session, CID, 3, "output", 0))["text"] == "first "
+        texts.put(session, CID, 3, "output", "second", append=True, opens=False)
+        assert await texts.read(session, CID, 3, "output", 0) is None
+        # Nor what comes after it, though that would fit.
+        texts.put(session, CID, 3, "output", "end", append=True, opens=False)
+        assert await texts.read(session, CID, 3, "output", 0) is None
+    finally:
+        texts.close()
+
+
 async def test_a_whole_left_in_part_that_could_not_be_removed_is_none_either(tmp_path, monkeypatch):
     from pathlib import Path
 

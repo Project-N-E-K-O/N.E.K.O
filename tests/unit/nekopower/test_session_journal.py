@@ -1393,6 +1393,55 @@ async def test_work_said_in_the_agency_that_the_host_shuts_down_on_as_it_is_hand
     assert any(event.payload.get("reason") == _SHUT_DOWN_REASON for event in await host.ledger.events(filed.id) if event.type == "status")
 
 
+async def test_work_said_in_the_agency_that_was_begun_and_failed_as_the_host_shuts_down_was_taken(hosts, tmp_path, monkeypatch):
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    manager = host.task_agents
+
+    async def begun_and_failed(commission: Any, **_kwargs: Any) -> bool:
+        await host.ledger.transition(commission.id, "working", reason="taken up")
+        await host.ledger.transition(commission.id, "failed", reason="its start failed")
+        manager._closed = True
+        return False
+
+    monkeypatch.setattr(manager, "submit", begun_and_failed)
+    try:
+        # Its number is given: said to be refused, it would be said again, and done twice over.
+        cid = await host.commission_in_session(sid, "sort the list by weight")
+    finally:
+        manager._closed = False
+    [filed] = await host.ledger.select(session_id=sid)
+    assert (filed.id, filed.status) == (cid, "failed") and filed.started_at is not None
+
+
+async def test_output_a_piece_of_which_is_not_kept_is_not_read_without_it(hosts, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    cid = (await host.ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="dispatch", session_id=sid))[0].id
+    manager = host.task_agents
+    seq = await host.ledger.append_event(cid, "tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {}})
+    session = SimpleNamespace(
+        commission_id=cid, session_id=sid, text=[], text_size=0, updates={}, update_names={}, reply_id=None,
+        output_sizes={}, output_pending={}, call_seqs={"a": seq},
+    )
+    room = [True, False, True]
+
+    async def may_keep(_session: Any, _text: str) -> bool:
+        return room.pop(0)
+
+    # The second piece finds no room left for the session, the third does again.
+    monkeypatch.setattr(manager, "_may_keep", may_keep)
+    directory = await manager._journal_dir(session)
+    read: list[Any] = []
+    for piece in ("one ", "two ", "three"):
+        session.updates["a"] = [piece]
+        await manager._flush(session)
+        read.append(await manager.journal_texts.read(directory, cid, seq, "output", 0))
+    assert read[0]["text"] == "one " and read[1:] == [None, None]
+
+
 async def test_work_said_in_the_agency_that_waits_for_a_place_is_not_begun_once_nekopower_is_switched_off(hosts, tmp_path, monkeypatch):
     gate = asyncio.Event()
 

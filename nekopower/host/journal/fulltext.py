@@ -81,6 +81,18 @@ def _broken_mark(target: Path) -> Path:
     return target.with_name(target.name + ".broken")
 
 
+def _drop(target: Path) -> None:
+    """Keep nothing of a whole there is only a part of: a part is not to be read as all there was."""
+    try:
+        target.unlink(missing_ok=True)
+    except OSError:
+        # Where it cannot be removed, it is said beside it that it is not whole.
+        try:
+            _broken_mark(target).touch()
+        except OSError:
+            logger.warning("a journal whole left in part could not be marked so", exc_info=True)
+
+
 class FullTexts:
     """Writes and reads what is kept whole, for every session, on a thread of its own."""
 
@@ -149,7 +161,8 @@ class FullTexts:
         A piece added that does not open the whole (``opens`` False) is added
         only to a file that is there: where what came before it was not
         written, no whole is kept from there on. A whole that could not be
-        written is not left in part: none is kept of it, and it reads as such.
+        written, or that grew longer than one may be, is not left in part:
+        none is kept of it, and it reads as such.
         """
         if field not in FIELDS:
             raise ValueError(f"no whole is kept of {field!r}")
@@ -172,6 +185,7 @@ class FullTexts:
                 if append and target.is_file():
                     # Added to piece by piece (the output of a call as it runs): no longer than one whole may be.
                     if target.stat().st_size + len(text.encode("utf-8", "surrogatepass")) > JOURNAL_FULL_TEXT_MAX_BYTES:
+                        _drop(target)
                         return
                 elif append and not opens:
                     # What came before it is not there (not written, or cleaned away): no whole from here on.
@@ -197,20 +211,20 @@ class FullTexts:
             except OSError:
                 logger.warning("the whole of a journal row could not be kept; its preview stays", exc_info=True)
                 # Not left in part: none is kept of it, and nothing is added to it from here on.
-                try:
-                    target.unlink(missing_ok=True)
-                except OSError:
-                    # Where it cannot be removed, it is said beside it that it is not whole.
-                    try:
-                        _broken_mark(target).touch()
-                    except OSError:
-                        logger.warning("a journal whole left in part could not be marked so", exc_info=True)
+                _drop(target)
 
         try:
             self._pool().submit(write)
         except RuntimeError:
             # Shut down: kept as a preview only.
             pass
+
+    def drop(self, session_dir: Path | str, commission_id: str, seq: int, field: str) -> None:
+        """Keep nothing of a whole a piece of which is left out, on the writing thread; never waited for."""
+        try:
+            self._pool().submit(_drop, Path(session_dir) / JOURNAL_DIR_NAME / name_of(commission_id, seq, field))
+        except RuntimeError:
+            pass  # Shut down.
 
     async def read(self, session_dir: Path | str, commission_id: str, seq: int, field: str, offset: int) -> dict[str, Any] | None:
         """Return ``{"text", "next", "size"}`` of a whole from ``offset`` (characters) on; None where none is kept.
