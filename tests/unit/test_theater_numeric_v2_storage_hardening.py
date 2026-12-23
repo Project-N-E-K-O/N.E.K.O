@@ -737,6 +737,17 @@ def test_unreadable_delete_manifest_keeps_the_story_pending(tmp_path, monkeypatc
     assert numeric_v2_maintenance.numeric_v2_story_recovery_pending(tmp_path, "other_story") is False
 
 
+def test_unreadable_manifest_does_not_block_a_story_whose_id_is_a_prefix(tmp_path, monkeypatch):
+    """Story ids may contain hyphens, so a prefix must not borrow another story's block (5026758642)."""
+
+    monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {})
+    transaction = _pending_delete_transaction(tmp_path, name=f"story-extra-{'0' * 32}")
+    (transaction / "manifest.json").mkdir(parents=True)
+
+    assert numeric_v2_maintenance.numeric_v2_story_recovery_pending(tmp_path, "story-extra") is True
+    assert numeric_v2_maintenance.numeric_v2_story_recovery_pending(tmp_path, "story") is False
+
+
 def test_unlistable_delete_transaction_directory_keeps_the_story_pending(tmp_path, monkeypatch):
     """A transaction directory that cannot be listed fails closed instead of yielding no items (review 5025593145)."""
 

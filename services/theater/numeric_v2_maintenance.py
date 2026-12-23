@@ -348,9 +348,17 @@ def numeric_v2_story_recovery_pending(theater_root: Path, story_id: str) -> bool
 
 
 def _delete_transaction_dir_names_story(transaction_dir: Path, story_id: str) -> bool:
-    """Whether ``transaction_dir`` is named for ``story_id``; every one is ``<story_id>-<uuid>``."""
+    """Whether ``transaction_dir`` is named for ``story_id``; every one is ``<story_id>-<uuid>``.
 
-    return transaction_dir.name.startswith(f"{story_id}-")
+    The story id may itself contain hyphens, so the trailing ``-<uuid hex>`` is stripped first and the
+    remainder compared whole: ``story-extra`` is not ``story``.
+    """
+
+    stem, _, suffix = transaction_dir.name.rpartition("-")
+    if len(suffix) != 32 or any(char not in "0123456789abcdef" for char in suffix):
+        # Not one of this repository's transaction directories: it can be attributed to nobody.
+        return False
+    return stem == story_id
 
 
 def _delete_transaction_on_disk_blocks(transactions: Path, story_id: str) -> bool:
