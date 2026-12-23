@@ -27,6 +27,7 @@ import hashlib
 import hmac
 import importlib.util
 import json
+import os
 import re
 import sys
 import time
@@ -373,16 +374,17 @@ def test_cancel_pending_invite_invalidates_code_and_ends_room(server):
     assert second.status_code == 403 and second.json() == {"code": "invite_invalid"}
 
 
-def test_cancel_after_guest_bound_returns_guest_joined(server):
+def test_cancel_after_guest_credentials_ends_room(server):
     client, _state = server
     host_payload = _host(client).json()
     code = host_payload["invite_code"]
     assert _guest(client, code).status_code == 200
+    # Issuing credentials is not proof of a LiveKit join; the host keeps the
+    # right to cancel and the room ends for credential renewals.
     resp = client.post(f"/api/visit/rooms/{VISIT_ID}/cancel", headers=_headers(HOST_TOKEN))
-    assert resp.status_code == 409 and resp.json() == {"code": "guest_joined"}
-    # the room stays usable: the guest can still renew
+    assert resp.status_code == 200 and resp.json() == {"ok": True}
     renew = _guest(client, code)
-    assert renew.status_code == 200
+    assert renew.status_code == 410 and renew.json() == {"code": "room_ended"}
 
 
 def test_pending_cancel_is_scoped_to_account_and_client_id(server):
@@ -406,10 +408,12 @@ def test_pending_cancel_is_scoped_to_account_and_client_id(server):
     assert none.status_code == 200 and none.json() == {"ok": True, "cancelled": 0}
 
     resp = client.post("/api/visit/rooms/pending/cancel", headers=_headers(HOST_TOKEN, "client-a"))
-    assert resp.status_code == 200 and resp.json() == {"ok": True, "cancelled": 1}
-    # only room A (this account + this client id + unbound) was cancelled
+    assert resp.status_code == 200 and resp.json() == {"ok": True, "cancelled": 2}
+    # Credentials were issued for B but no join event exists, so this
+    # account/client's rooms A and B both end; other client/account rooms stay.
     assert _guest(client, unbound_code).status_code == 403
-    assert _guest(client, bound_code, visit_id=VISIT_ID_B).status_code == 200
+    assert _guest(client, bound_code, visit_id=VISIT_ID_B).status_code == 410
+    assert _guest(client, bound_code, visit_id=VISIT_ID_B).json() == {"code": "room_ended"}
     for code in (other_code, foreign_code):
         assert client.get(
             f"/api/visit/invites/{code}/preview", headers=_headers(GUEST_TOKEN),
@@ -722,3 +726,38 @@ def test_history_and_details_keep_stable_end_time_for_expired_room(tmp_path):
         assert history2[0]["ended_at"] == history1[0]["ended_at"]
         assert details2["ended_at"] == details1["ended_at"]
         assert details2["duration_s"] == details1["duration_s"]
+
+
+def test_private_visit_files_are_owner_only_on_posix(tmp_path):
+    if os.name != "posix":
+        pytest.skip("POSIX file modes only")
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(mode=0o755)
+    state = lvs.VisitState(lvs.ServerConfig(data_dir=data_dir, users=USERS))
+    assert data_dir.stat().st_mode & 0o777 == 0o700
+    state.visit_uid_for(HOST_ID)  # persists visit_accounts.json
+    for path in (
+        state.key_file,
+        data_dir / lvs.SERVER_SECRET_FILENAME,
+        data_dir / lvs.ACCOUNTS_FILENAME,
+    ):
+        assert path.stat().st_mode & 0o777 == 0o600
+
+    # A pre-existing loose key is tightened before the server keeps using it.
+    state.key_file.chmod(0o644)
+    lvs.VisitState(lvs.ServerConfig(data_dir=data_dir, users=USERS))
+    assert state.key_file.stat().st_mode & 0o777 == 0o600
+
+
+def test_private_write_does_not_replace_target_when_mode_tightening_fails(tmp_path, monkeypatch):
+    target = tmp_path / "secret.txt"
+    target.write_text("old", encoding="utf-8")
+
+    def failing_chmod(path, mode):
+        raise OSError("chmod denied")
+
+    monkeypatch.setattr(lvs.os, "chmod", failing_chmod)
+    with pytest.raises(OSError):
+        lvs._write_private_text(target, "new")
+    assert target.read_text(encoding="utf-8") == "old"
+    assert not list(tmp_path.glob(".secret.txt.*.tmp"))

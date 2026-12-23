@@ -398,10 +398,13 @@ def test_http_get_json_bypasses_proxy_and_catches_bad_status(monkeypatch):
 def test_profile_env_carries_instance_identity_and_owner_relaunch(monkeypatch):
     profile = {
         "ports": mi.ports_for_base(49611),
-        "data_root": "/tmp/data", "runtime_dir": "/tmp/runtime", "user_data_dir": "/tmp/userdata",
+        "data_root": "/tmp/data", "storage_selected_root": "/tmp/moved",
+        "runtime_dir": "/tmp/runtime", "user_data_dir": "/tmp/userdata",
     }
     monkeypatch.setenv("NEKO_OWNER_PID", "123")
     monkeypatch.setenv("NEKO_OWNER_START_TOKEN", "stale")
+    monkeypatch.setenv("NEKO_STORAGE_CLOUDSAVE_ROOT", "/tmp/stale-cloud")
+    monkeypatch.setenv("NEKO_STORAGE_RUNTIME_LAYOUT", "{}")
     env = mi._profile_env(
         profile, social_base=None, livekit_dev_url=None, allow_cloudsave=True,
         instance_id="abc", shutdown_token="def",
@@ -409,9 +412,21 @@ def test_profile_env_carries_instance_identity_and_owner_relaunch(monkeypatch):
     assert env["NEKO_OWNER_RELAUNCH"] == "1"
     assert env["NEKO_INSTANCE_ID"] == "abc"
     assert env["NEKO_RUNTIME_SHUTDOWN_TOKEN"] == "def"
+    assert env["NEKO_STORAGE_SELECTED_ROOT"] == "/tmp/moved"
+    assert env["NEKO_STORAGE_ANCHOR_ROOT"] == "/tmp/data"
+    assert "NEKO_STORAGE_CLOUDSAVE_ROOT" not in env
+    assert "NEKO_STORAGE_RUNTIME_LAYOUT" not in env
     assert "NEKO_OWNER_PID" not in env
     assert "NEKO_OWNER_START_TOKEN" not in env
     assert "NEKO_CLOUDSAVE_DISABLED" not in env
+
+    old_profile = dict(profile)
+    old_profile.pop("storage_selected_root")
+    old_env = mi._profile_env(
+        old_profile, social_base=None, livekit_dev_url=None, allow_cloudsave=False,
+    )
+    assert old_env["NEKO_STORAGE_SELECTED_ROOT"] == "/tmp/data"
+    assert old_env["NEKO_STORAGE_ANCHOR_ROOT"] == "/tmp/data"
 
 
 def test_init_default_source_follows_storage_policy(tmp_path, monkeypatch, capsys):
@@ -593,6 +608,17 @@ def test_shutdown_requests_runtime_endpoint_and_kills_shell(tmp_path):
         f"port_file = pathlib.Path({str(port_file)!r})\n"
         f"marker = pathlib.Path({str(marker)!r})\n"
         "class Handler(http.server.BaseHTTPRequestHandler):\n"
+        "    def do_GET(self):\n"
+        "        if self.path != '/health':\n"
+        "            self.send_response(404)\n"
+        "            self.end_headers()\n"
+        "            return\n"
+        "        body = json.dumps({'service': 'main', 'instance_id': 'iid'}).encode()\n"
+        "        self.send_response(200)\n"
+        "        self.send_header('Content-Type', 'application/json')\n"
+        "        self.send_header('Content-Length', str(len(body)))\n"
+        "        self.end_headers()\n"
+        "        self.wfile.write(body)\n"
         "    def do_POST(self):\n"
         "        headers = self.headers\n"
         "        ok = (self.path == '/api/runtime/shutdown'\n"
@@ -829,6 +855,54 @@ def test_shutdown_keeps_newer_registration(tmp_path, monkeypatch):
     finally:
         _kill_quietly(old)
         _kill_quietly(new)
+
+
+def test_stale_stop_snapshot_does_not_mark_new_generation_stopping(tmp_path):
+    root = tmp_path / "instances"
+    old = _spawn_sleeper()
+    new = _spawn_sleeper()
+    try:
+        old_token = mi._proc_start_token(old.pid)
+        new_token = mi._proc_start_token(new.pid)
+        mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+            "name": "beta", "role": "BETA", "build_id": "b1",
+            "instance_id": "new", "pid": new.pid, "pid_token": new_token,
+            "stopping": False,
+        }}})
+        stale = {
+            "name": "beta", "role": "BETA", "build_id": "b1",
+            "instance_id": "old", "pid": old.pid, "pid_token": old_token,
+            "stopping": False,
+        }
+        assert mi._shutdown_profile(dict(stale), root) is False
+        saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+        assert saved["instance_id"] == "new"
+        assert saved["stopping"] is False
+        assert saved["pid"] == new.pid
+        assert mi._alive(new.pid, new_token)
+        assert mi._alive(old.pid, old_token)
+    finally:
+        _kill_quietly(old)
+        _kill_quietly(new)
+
+
+def test_graceful_shutdown_requires_matching_health_identity(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        mi, "fetch_health",
+        lambda port, timeout=2.0: {"service": "main", "instance_id": "other"},
+    )
+    monkeypatch.setattr(
+        mi, "_post_json",
+        lambda *args, **kwargs: calls.append((args, kwargs)) or (0, None),
+    )
+    profile = {
+        "instance_id": "iid", "shutdown_token": "tok",
+        "ports": {"MAIN_SERVER_PORT": 51001},
+        "pid": os.getpid(), "pid_token": mi._proc_start_token(os.getpid()),
+    }
+    assert mi._graceful_backend_shutdown(profile, timeout=0.1) is False
+    assert calls == []
 
 
 def test_clear_helper_keeps_fields_of_newer_registration(tmp_path):
@@ -1504,12 +1578,86 @@ def test_begin_launch_generation_refuses_pending_removal(tmp_path):
     }}})
     journal = mi._remove_journal_path(root, "beta")
     mi.write_json(journal, {"name": "beta", "build_id": "b1", "instance_id": None})
-    assert mi._begin_launch_generation(root, "beta", "new") is False
+    token = mi._proc_start_token(os.getpid())
+    assert mi._begin_launch_generation(
+        root, "beta", "new", expected_build_id=None, expected_instance_id=None,
+        launch_pid=os.getpid(), launch_token=token,
+    ) is False
     assert _read_json(root / "profiles.json")["profiles"]["beta"]["instance_id"] is None
     journal.unlink()
-    assert mi._begin_launch_generation(root, "beta", "new") is True
+    assert mi._begin_launch_generation(
+        root, "beta", "new", expected_build_id=None, expected_instance_id=None,
+        launch_pid=os.getpid(), launch_token=token,
+    ) is True
     saved = _read_json(root / "profiles.json")["profiles"]["beta"]
     assert saved["instance_id"] == "new" and saved["owner_pid"] is None
+    assert saved["launch_pid"] == os.getpid() and saved["launch_token"] == token
+
+
+def test_begin_launch_generation_refuses_active_reservation_and_live_processes(tmp_path):
+    root = tmp_path / "instances"
+    running = _spawn_sleeper()
+    try:
+        running_token = mi._proc_start_token(running.pid)
+        mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+            "name": "beta", "role": "BETA", "build_id": "b1", "instance_id": "A",
+            "launch_pid": running.pid, "launch_token": running_token,
+        }}})
+        own_token = mi._proc_start_token(os.getpid())
+        assert mi._begin_launch_generation(
+            root, "beta", "B", expected_build_id="b1", expected_instance_id="A",
+            launch_pid=os.getpid(), launch_token=own_token,
+        ) is False
+        saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+        assert saved["instance_id"] == "A" and saved["launch_pid"] == running.pid
+
+        mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
+            "launch_pid": None, "launch_token": None,
+            "pid": running.pid, "pid_token": running_token,
+        }))
+        assert mi._begin_launch_generation(
+            root, "beta", "B", expected_build_id="b1", expected_instance_id="A",
+            launch_pid=os.getpid(), launch_token=own_token,
+        ) is False
+        saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+        assert saved["instance_id"] == "A" and saved["pid"] == running.pid
+
+        mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
+            "pid": None, "pid_token": None,
+        }))
+        assert mi._begin_launch_generation(
+            root, "beta", "B", expected_build_id="b1", expected_instance_id="stale",
+            launch_pid=os.getpid(), launch_token=own_token,
+        ) is False
+        assert mi._begin_launch_generation(
+            root, "beta", "B", expected_build_id="stale", expected_instance_id="A",
+            launch_pid=os.getpid(), launch_token=own_token,
+        ) is False
+        assert mi._begin_launch_generation(
+            root, "beta", "B", expected_build_id="b1", expected_instance_id="A",
+            launch_pid=os.getpid(), launch_token=own_token,
+        ) is True
+        saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+        assert saved["instance_id"] == "B" and saved["launch_pid"] == os.getpid()
+    finally:
+        _kill_quietly(running)
+
+
+def test_begin_launch_generation_replaces_dead_reservation(tmp_path):
+    root = tmp_path / "instances"
+    dead = _spawn_sleeper()
+    dead_token = mi._proc_start_token(dead.pid)
+    _kill_quietly(dead)
+    mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+        "name": "beta", "role": "BETA", "build_id": "b1", "instance_id": "A",
+        "launch_pid": dead.pid, "launch_token": dead_token,
+    }}})
+    assert mi._begin_launch_generation(
+        root, "beta", "B", expected_build_id="b1", expected_instance_id="A",
+        launch_pid=os.getpid(), launch_token=mi._proc_start_token(os.getpid()),
+    ) is True
+    saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+    assert saved["instance_id"] == "B" and saved["launch_pid"] == os.getpid()
 
 
 def test_owner_registration_requires_existing_generation(tmp_path):
@@ -1522,6 +1670,62 @@ def test_owner_registration_requires_existing_generation(tmp_path):
     assert "pid" not in saved
     assert mi._owner_register(root, "beta", "B", {"pid": 2}) is True
     assert _read_json(root / "profiles.json")["profiles"]["beta"]["pid"] == 2
+
+
+def test_owner_registration_rejects_pending_rebuild_or_remove_journal(tmp_path):
+    root = tmp_path / "instances"
+    mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+        "name": "beta", "instance_id": "B",
+    }}})
+    rebuild = mi._rebuild_journal_path(root, "beta")
+    mi.write_json(rebuild, {"name": "beta", "build_id": "b1"})
+    assert mi._owner_register(root, "beta", "B", {"owner_pid": 1}) is False
+    rebuild.unlink()
+    remove = mi._remove_journal_path(root, "beta")
+    mi.write_json(remove, {"name": "beta", "build_id": "b1", "instance_id": "B"})
+    assert mi._owner_register(root, "beta", "B", {"owner_pid": 1}) is False
+    remove.unlink()
+    assert mi._owner_register(root, "beta", "B", {"owner_pid": 1}) is True
+    assert _read_json(root / "profiles.json")["profiles"]["beta"]["owner_pid"] == 1
+
+
+def test_fallback_owner_registration_checks_generation_and_live_owner(tmp_path):
+    root = tmp_path / "instances"
+    owner = _spawn_sleeper()
+    try:
+        owner_token = mi._proc_start_token(owner.pid)
+        mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+            "name": "beta", "instance_id": "B",
+            "owner_pid": owner.pid, "owner_token": owner_token,
+        }}})
+        assert mi._owner_register_fallback(
+            root, "beta", "B", {"owner_pid": 2, "owner_token": "x"},
+        ) is True
+        saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+        assert saved["owner_pid"] == owner.pid and saved["owner_token"] == owner_token
+
+        mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({
+            "owner_pid": None, "owner_token": None,
+        }))
+        assert mi._owner_register_fallback(
+            root, "beta", "A", {"owner_pid": 2, "owner_token": "y"},
+        ) is False
+        saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+        assert saved.get("owner_pid") is None
+
+        rebuild = mi._rebuild_journal_path(root, "beta")
+        mi.write_json(rebuild, {"name": "beta", "build_id": "b1"})
+        assert mi._owner_register_fallback(
+            root, "beta", "B", {"owner_pid": 2, "owner_token": "y"},
+        ) is False
+        rebuild.unlink()
+        assert mi._owner_register_fallback(
+            root, "beta", "B", {"owner_pid": 2, "owner_token": "y"},
+        ) is True
+        saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+        assert saved["owner_pid"] == 2
+    finally:
+        _kill_quietly(owner)
 
 
 def test_owner_does_not_launch_when_generation_mismatches(tmp_path):
@@ -1565,6 +1769,110 @@ def test_manifest_permissions_are_private_on_posix(tmp_path):
     root = tmp_path / "instances"
     mi.save_manifest(root, {"version": 1, "profiles": {}})
     assert (root / "profiles.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_owner_relaunch_carries_storage_layout_and_commits_new_ports(tmp_path):
+    root = tmp_path / "instances"
+    runtime = tmp_path / "runtime"
+    userdata = tmp_path / "userdata"
+    data_root = tmp_path / "data"
+    moved = tmp_path / "moved-data"
+    cloud = tmp_path / "cloudsave"
+    (tmp_path / "launcher.py").write_text(
+        "import http.server, json, os, pathlib\n"
+        f"runtime = pathlib.Path({str(runtime)!r})\n"
+        f"moved = {str(moved)!r}\n"
+        f"cloud = {str(cloud)!r}\n"
+        f"env_file = pathlib.Path({str(tmp_path / 'env.json')!r})\n"
+        "runs = pathlib.Path(__file__).with_name('runs.txt')\n"
+        "n = int(runs.read_text()) if runs.exists() else 0\n"
+        "runs.write_text(str(n + 1))\n"
+        "if n == 0:\n"
+        f"    print('NEKO_EVENT ' + json.dumps({{'event': 'storage_migration_restart', "
+        f"'payload': {{'relaunch': 'owner', 'layout': {{'selected_root': moved, "
+        f"'anchor_root': {str(data_root)!r}, 'cloudsave_root': cloud}}}}}}), flush=True)\n"
+        "    raise SystemExit(0)\n"
+        "class Handler(http.server.BaseHTTPRequestHandler):\n"
+        "    def do_GET(self):\n"
+        "        if self.path != '/health':\n"
+        "            self.send_response(404)\n"
+        "            self.end_headers()\n"
+        "            return\n"
+        "        body = json.dumps({'service': 'main', 'instance_id': 'iid'}).encode()\n"
+        "        self.send_response(200)\n"
+        "        self.send_header('Content-Type', 'application/json')\n"
+        "        self.send_header('Content-Length', str(len(body)))\n"
+        "        self.end_headers()\n"
+        "        self.wfile.write(body)\n"
+        "    def log_message(self, *args):\n"
+        "        pass\n"
+        "runtime.mkdir(parents=True, exist_ok=True)\n"
+        "server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)\n"
+        "port = server.server_address[1]\n"
+        "record = {\n"
+        "    'state': 'ready', 'instance_id': 'iid',\n"
+        "    'ports': {'MAIN_SERVER_PORT': port, 'MEMORY_SERVER_PORT': port + 1,\n"
+        "              'TOOL_SERVER_PORT': port + 5},\n"
+        "    'internal_ports': {'USER_PLUGIN_SERVER_PORT': port + 6},\n"
+        "}\n"
+        "(runtime / 'launcher.json').write_text(json.dumps(record), encoding='utf-8')\n"
+        "env_file.write_text(json.dumps({\n"
+        "    'NEKO_STORAGE_SELECTED_ROOT': os.environ.get('NEKO_STORAGE_SELECTED_ROOT'),\n"
+        "    'NEKO_STORAGE_ANCHOR_ROOT': os.environ.get('NEKO_STORAGE_ANCHOR_ROOT'),\n"
+        "    'NEKO_STORAGE_CLOUDSAVE_ROOT': os.environ.get('NEKO_STORAGE_CLOUDSAVE_ROOT'),\n"
+        "}), encoding='utf-8')\n"
+        "server.serve_forever()\n",
+        encoding="utf-8",
+    )
+    old_ports = mi.ports_for_base(49611)
+    mi.save_manifest(root, {"version": 1, "profiles": {"beta": {
+        "name": "beta", "role": "BETA", "instance_id": "iid", "build_id": "b1",
+        "ports": old_ports, "data_root": str(data_root),
+        "storage_selected_root": str(data_root),
+        "runtime_dir": str(runtime), "user_data_dir": str(userdata),
+    }}})
+    code = (
+        "import os, sys, pathlib, types\n"
+        "os.environ['NEKO_OWNER_RELAUNCH_READY_TIMEOUT'] = '8'\n"
+        f"sys.path.insert(0, {str(SCRIPT.parent)!r})\n"
+        "import multi_instance as mi\n"
+        f"mi.REPO_ROOT = pathlib.Path({str(tmp_path)!r})\n"
+        "args = types.SimpleNamespace(root="
+        f"{str(root)!r}, name='beta', python=sys.executable, social_base=None, "
+        "livekit_dev_url=None, allow_cloudsave=False, instance_id='iid', shutdown_token='tok')\n"
+        "raise SystemExit(mi.cmd_owner(args))\n"
+    )
+    owner = subprocess.Popen([sys.executable, "-c", code])
+    try:
+        def relaunched():
+            if not (runtime / "launcher.json").is_file() or not (tmp_path / "env.json").is_file():
+                return False
+            current = _read_json(root / "profiles.json")["profiles"]["beta"]
+            return (
+                current.get("storage_selected_root") == str(moved.resolve())
+                and current["ports"]["MAIN_SERVER_PORT"] != old_ports["MAIN_SERVER_PORT"]
+                and (userdata / "core_config.txt").is_file()
+            )
+
+        assert _wait_for(relaunched, timeout=25)
+        current = _read_json(root / "profiles.json")["profiles"]["beta"]
+        env_info = _read_json(tmp_path / "env.json")
+        assert env_info["NEKO_STORAGE_SELECTED_ROOT"] == str(moved.resolve())
+        assert env_info["NEKO_STORAGE_ANCHOR_ROOT"] == str(data_root)
+        assert env_info["NEKO_STORAGE_CLOUDSAVE_ROOT"] == str(cloud)
+        core = _read_json(userdata / "core_config.txt")
+        assert core["customPorts"]["MAIN_SERVER_PORT"] == current["ports"]["MAIN_SERVER_PORT"]
+        assert core["apiBaseUrl"] == f"http://localhost:{current['ports']['MAIN_SERVER_PORT']}/"
+        assert _read_json(userdata / "port_config.json") == current["ports"]
+        assert mi._shutdown_profile(dict(current), root) is True
+        assert owner.wait(timeout=10) is not None
+    finally:
+        _kill_quietly(owner)
+        current = _read_json(root / "profiles.json")["profiles"]["beta"]
+        if current.get("pid"):
+            token = mi._proc_start_token(current["pid"])
+            if token:
+                mi._terminate(current["pid"], token, group=False)
 
 
 def test_owner_relaunches_on_delegation_event_even_with_normal_root_state(tmp_path):

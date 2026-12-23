@@ -25,8 +25,8 @@ Servers.  It implements the subset the client actually calls:
 * ``GET  /api/visit/pubkeys``                  -- Ed25519 keys for identity tickets
 * ``POST /api/visit/credentials``              -- host/guest tickets + LiveKit JWT
 * ``GET  /api/visit/invites/{code}/preview``   -- read-only invitation preview
-* ``POST /api/visit/rooms/{id}/cancel``        -- host cancels a pending invite
-* ``POST /api/visit/rooms/pending/cancel``     -- startup cleanup of old invites
+* ``POST /api/visit/rooms/{id}/cancel``        -- host cancels an invite/room
+* ``POST /api/visit/rooms/pending/cancel``     -- startup cleanup of unfinished invites
 * ``POST /api/visit/transcripts``, ``GET /api/visit/history``,
   ``GET /api/visit/details/{id}``, ``POST /api/visit/reports`` -- harmless local
   receipts so the client's background tasks do not log errors
@@ -124,20 +124,63 @@ def _err(status: int, code: str, **extra: Any) -> JSONResponse:
 # ── Files ───────────────────────────────────────────────────────────────────
 
 
-def _write_private_text(path: Path, text: str) -> None:
-    """Atomically write a small text file, owner-only where the OS supports it."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
-    tmp.write_text(text, encoding="utf-8")
+def _ensure_private_dir(path: Path) -> None:
+    """Create a directory and make it owner-only *before* any private file is written."""
+    path.mkdir(parents=True, exist_ok=True)
     try:
-        tmp.chmod(0o600)
+        os.chmod(path, 0o700)
     except OSError:
-        pass
-    tmp.replace(path)
+        if os.name != "nt":
+            raise
+
+
+def _restrict_existing_private_file(path: Path) -> None:
+    """Tighten a pre-existing key/secret/account file where the OS supports modes."""
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        if os.name != "nt":
+            raise
+
+
+def _write_private_text(path: Path, text: str, *, private_dir: bool = False) -> None:
+    """Atomically write a private text file that is owner-only from creation."""
+    if private_dir:
+        _ensure_private_dir(path.parent)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
+    fd = os.open(tmp, flags, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fd = -1
+            fh.write(text)
+        # The file was born 0600 (umask can only remove bits); verify the final
+        # mode and refuse to replace the real file if tightening fails.
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        if fd != -1:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def _load_or_create_key(path: Path) -> Ed25519PrivateKey:
     """Load an Ed25519 key (any format identity accepts) or create a PEM one."""
+    try:
+        _restrict_existing_private_file(path)
+    except FileNotFoundError:
+        pass
     try:
         data = path.read_bytes()
     except FileNotFoundError:
@@ -157,6 +200,10 @@ def _load_or_create_key(path: Path) -> Ed25519PrivateKey:
 
 def _load_or_create_server_secret(path: Path) -> bytes:
     try:
+        _restrict_existing_private_file(path)
+    except FileNotFoundError:
+        pass
+    try:
         text = path.read_text(encoding="ascii").strip()
     except FileNotFoundError:
         text = secrets.token_hex(32)
@@ -171,6 +218,10 @@ def _load_or_create_server_secret(path: Path) -> bytes:
 
 
 def _load_account_uids(path: Path) -> dict[str, str]:
+    try:
+        _restrict_existing_private_file(path)
+    except FileNotFoundError:
+        pass
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (FileNotFoundError, ValueError):
@@ -318,7 +369,7 @@ class VisitState:
         self.config = config
         self.clock = config.clock
         self.data_dir = Path(config.data_dir)
-        self.data_dir.mkdir(parents=True, exist_ok=True)
+        _ensure_private_dir(self.data_dir)
 
         if not (1 <= len(config.kid) <= 16) or config.kid == identity.VISIT_DEV_KID:
             raise ValueError(
@@ -746,7 +797,7 @@ def create_app(config: ServerConfig) -> FastAPI:
         client_id = (request.headers.get("x-client-id") or "").strip()
         cancelled = 0
         for room in list(state.rooms.values()):
-            if room.host_account != user.account_id or room.guest_uid is not None:
+            if room.host_account != user.account_id:
                 continue
             if _room_end_reason(room, now) is not None:
                 continue
@@ -767,11 +818,10 @@ def create_app(config: ServerConfig) -> FastAPI:
             return _err(403, "invite_invalid")
         if _room_end_reason(room, now) is not None:
             return _err(403, "invite_invalid")
-        if room.guest_uid is not None:
-            # Local stand-in has no vendor join webhook: a bound guest (who has
-            # credentials) is treated as "already joined", so the host cannot
-            # cancel the room any more (contract: 409 guest_joined).
-            return _err(409, "guest_joined")
+        # Issuing guest credentials is not evidence that the guest entered the
+        # LiveKit room: this stand-in has no vendor join event.  Keep the host's
+        # cancellation right until the room actually ends; already-issued JWTs
+        # still live until their own expiry (documented limitation).
         _end_room(state, room, now, "cancelled")
         return {"ok": True}
 
@@ -981,7 +1031,10 @@ def print_session_config(
                 file=sys.stderr,
             )
             return 2
-        _write_private_text(primary, json.dumps(record, ensure_ascii=False, indent=2) + "\n")
+        _write_private_text(
+            primary, json.dumps(record, ensure_ascii=False, indent=2) + "\n",
+            private_dir=True,
+        )
         info["written"] = str(primary)
     print(json.dumps(info, ensure_ascii=False, indent=2))
     return 0

@@ -59,6 +59,12 @@ visit_uid / 名字**，直接照抄即可。日志/配置初始化输出都在 s
 `<data-dir>/visit_accounts.json`；`server_secret` 在 `<data-dir>/server_secret.hex`。同一个 data-dir
 重启后 uid/vid 规则不变；删掉 data-dir 会换 uid（房间本来就只在内存里）。
 
+私有文件权限：`--data-dir`（以及 `--write-session` 的 `NEKO_USER_DATA_DIR`）会先设为 `0700`；身份票私钥、
+`server_secret.hex`、`visit_accounts.json` 与 `social_session.json` 都以 `0600` 创建（先写临时文件、确认
+权限后再原子替换；收紧失败就放弃替换）。已有但权限过宽的密钥/账号文件会先收紧到 `0600`。Windows 上
+`os.chmod` 只影响只读位、不改变 ACL：默认 data-dir 位于用户 profile 下会继承每用户 ACL，若把 `--data-dir`
+指到其他本机账号可访问的自定义目录，请自行用 Windows ACL 限制访问（与 `profiles.json` 的约定一致）。
+
 ## 1.1 同一台机器上的语音（避免回声）
 
 - 每个 N.E.K.O 实例的页面都会用**自己的** TTS 播放本机角色的台词（`static/visit/voice-relay.js`：
@@ -206,11 +212,14 @@ $env:NEKO_USER_DATA_DIR = "D:\neko-visit-guest-userdata"
     409 `role_taken`。
 - `GET /api/visit/invites/{code}/preview`：`{visit_id, host_display_name, host_short_code, cross_region:false,
   expires_at, host_visit_uid}`；只读、不消耗，guest 绑定后到邀请码过期前仍可读。
-- `POST /api/visit/rooms/{visit_id}/cancel`：host 取消，guest 尚未绑定 → 200 `{ok:true}`，邀请码立即失效、
-  后续 guest 兑换 403 `invite_invalid`、host 续期 410 `room_ended`；guest 已绑定 → 409 `guest_joined`
-  （客户端把这两种都当作“已无可取消”）；非 host 或房间不存在 → 403 `invite_invalid`。
-- `POST /api/visit/rooms/pending/cancel`：作废本账号**且**同一 `X-Client-Id` 下、guest 尚未绑定的 host
-  房间，返回 `{ok:true, cancelled:N}`（0..100）。只按账号匹配、请求不带 `X-Client-Id` 时也会作废。
+- `POST /api/visit/rooms/{visit_id}/cancel`：host 取消，房间尚未结束 → 200 `{ok:true}`，邀请码立即失效、
+  后续 guest 兑换/续期按是否已绑定 guest 返回 403 `invite_invalid` 或 410 `room_ended`；非 host 或房间
+  不存在/已结束 → 403 `invite_invalid`。本地替身没有 LiveKit 入房事件，**不会把 guest 领过凭证当作已入房**
+  而返回 409 `guest_joined`：已签出的 LiveKit JWT 仍会有效到自身 `exp`，但房间状态结束，不能再用旧邀请码
+  兑换或续期（见第 8 节）。
+- `POST /api/visit/rooms/pending/cancel`：作废本账号**且**同一 `X-Client-Id` 下尚未结束的 host 房间，
+  返回 `{ok:true, cancelled:N}`（0..100）；已领过 guest 凭证但尚无入房证据的房间也会被结束。只按账号匹配、
+  请求不带 `X-Client-Id` 时也会作废。
 - `POST /api/visit/transcripts`：校验 `visit_id`/`role` 属于当前账号；单份返回 201 `{ok:true}`（重复
   200 `{ok:true,duplicate:true}`）；分块（`part`/`parts`）每个回执都带 `accepted_parts` 与 `complete`。
 - `GET /api/visit/history`：当前账号已绑定 guest 的场次列表（`items[]`，含 `role`/对端名字/短码/起止时间）。
@@ -246,9 +255,9 @@ $env:NEKO_USER_DATA_DIR = "D:\neko-visit-guest-userdata"
   `report_id`，不保存举报原因/备注/证据引用。需要保留内容时请接真实 Servers，或在本地另存一份转录/举报数据；
   这个替身只用于驱动客户端流程。
 - **不调用 LiveKit 管理 API**：取消/到期不会 DeleteRoom，也不会踢已入房的客户端；`--dev` 的 LiveKit
-  会自己回收空房。
-- **没有配额/并发/封禁/跨区/限速**，也没有 `visited_at` 入房证据；`guest_joined` 的判据是"guest 已领过
-  凭证"，比线上的"真的进了 vendor 房"更保守。
+  会自己回收空房。已签出的凭据在自身有效期内仍可能用于入房；本服务能撤销的是房间状态与后续兑换/续期。
+- **没有配额/并发/封禁/跨区/限速**，也没有 `visited_at` 入房证据。本地替身不把 guest 领到凭证视为已入房，
+  取消会结束房间；这与线上 Servers 用真实 `joined_at` 决定是否返回 409 `guest_joined` 不同。
 - 客户端 `NEKO_SOCIAL_BASE_URL` 指向本服务后，**其它**社区功能（云存档、好友通知、OAuth 登录等）也会
   打到这个只实现了上面这些端点的服务上，会失败；只建议在专门的两个本地测试 profile 里这样设。
 - 服务器只绑 `127.0.0.1`，没有鉴权隔离；不要把固定 token 的它暴露到局域网。

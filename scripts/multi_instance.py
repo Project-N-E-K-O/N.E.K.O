@@ -91,6 +91,7 @@ ASSET_DIRS = ("live2d", "vrm", "mmd", "pngtuber", "character_cards", "card_faces
 PROCESS_FIELDS = (("owner_pid", "owner_token"), ("pid", "pid_token"), ("shell_pid", "shell_token"))
 GRACEFUL_SHUTDOWN_TIMEOUT = 50.0
 OWNER_MAX_RELAUNCHES = 5
+OWNER_RELAUNCH_READY_TIMEOUT = 120.0
 REBUILD_JOURNAL_PREFIX = ".rebuild-"
 REMOVE_JOURNAL_PREFIX = ".remove-"
 
@@ -717,6 +718,26 @@ def _unverified_live_roles(profile: dict[str, Any]) -> list[tuple[str, int]]:
     return unverified
 
 
+def _launch_reservation_info(profile: dict[str, Any]) -> tuple[str, int] | None:
+    """Return ``(state, pid)`` while a launch command still holds its reservation.
+
+    A launch records its own process identity before spawning the owner/backend, so
+    two launches cannot both pass the unlocked liveness check and then overwrite the
+    process records of the other.  ``live`` means the start token matches; ``unknown``
+    means the PID is alive but has no recorded token and is therefore still blocking.
+    """
+    pid, token = profile.get("launch_pid"), profile.get("launch_token")
+    if pid in (None, "", 0):
+        return None
+    try:
+        pid_i = int(pid)
+    except (TypeError, ValueError):
+        return None
+    if token:
+        return ("live", pid_i) if _alive(pid_i, token) else None
+    return ("unknown", pid_i) if _proc_start_token(pid_i) is not None else None
+
+
 def _unverified_message(name: str, unverified: list[tuple[str, int]]) -> str:
     detail = ", ".join(f"{label} pid {pid}" for label, pid in unverified)
     return (f"{name or '?'}: recorded process(es) have no start token and are still alive "
@@ -743,15 +764,23 @@ def _clear_profile_process_fields(
                 entry[kt] = None
         if not clear_instance or entry.get("instance_id") != snapshot.get("instance_id"):
             return
+        reservation = _launch_reservation_info(entry)
+        if reservation is not None and reservation[1] != os.getpid():
+            return
         for _label, kp, kt in (("owner", "owner_pid", "owner_token"),
                                ("backend", "pid", "pid_token"),
                                ("shell", "shell_pid", "shell_token")):
             if (entry.get(kp) not in (None, snapshot.get(kp))
                     or entry.get(kt) not in (None, snapshot.get(kt))):
                 return
+        for kp in ("launch_pid", "launch_token"):
+            if entry.get(kp) not in (None, snapshot.get(kp)):
+                return
         entry["instance_id"] = None
         entry["shutdown_token"] = None
         entry["stopping"] = False
+        entry["launch_pid"] = None
+        entry["launch_token"] = None
 
     update_manifest(root, mutate)
 
@@ -806,6 +835,15 @@ def _graceful_backend_shutdown(profile: dict[str, Any], *, timeout: float = GRAC
     instance_id = str(profile.get("instance_id") or "")
     if instance_id:
         headers["X-Neko-Instance-Id"] = instance_id
+    # The port may belong to another listener after a delegated storage restart or
+    # if the manifest is stale.  Never hand the shutdown credential to an endpoint
+    # that has not proved it is this instance's main service.
+    health = fetch_health(port)
+    if instance_id:
+        if not _health_matches(health, instance_id):
+            return False
+    elif not (isinstance(health, dict) and health.get("service") == "main"):
+        return False
     status, body = _post_json(f"http://127.0.0.1:{port}/api/runtime/shutdown", {}, headers)
     if status not in (200, 202) or not isinstance(body, dict) or body.get("success") is not True:
         return False
@@ -824,8 +862,32 @@ def _shutdown_profile(profile: dict[str, Any], root: Path, *, timeout: float = 1
     if unverified:
         print(_unverified_message(str(name or "?"), unverified), file=sys.stderr)
         return False
+    reservation = _launch_reservation_info(profile)
+    if reservation is not None and reservation[1] != os.getpid():
+        print(f"{name or '?'}: launch pid {reservation[1]} is still in progress; "
+              "not stopping", file=sys.stderr)
+        return False
     if name:
-        update_manifest(root, lambda m: _update_profile_fields(m, name, {"stopping": True}))
+        def _mark_stopping(manifest: dict[str, Any]) -> bool:
+            entry = manifest["profiles"].get(name)
+            if not isinstance(entry, dict):
+                return False
+            if entry.get("instance_id") != profile.get("instance_id"):
+                return False
+            if entry.get("build_id") != profile.get("build_id"):
+                return False
+            for kp, kt in (("owner_pid", "owner_token"),
+                           ("pid", "pid_token"),
+                           ("shell_pid", "shell_token"),
+                           ("launch_pid", "launch_token")):
+                if entry.get(kp) != profile.get(kp) or entry.get(kt) != profile.get(kt):
+                    return False
+            entry["stopping"] = True
+            return True
+
+        if not update_manifest(root, _mark_stopping):
+            print(f"{name}: profile changed while stopping; abandoning stop", file=sys.stderr)
+            return False
     graceful = False
     live_backend = (
         _alive(profile.get("owner_pid"), profile.get("owner_token"))
@@ -1014,7 +1076,7 @@ def wait_for_launch_ready(
                 health = fetch_health(ports["MAIN_SERVER_PORT"])
                 if _health_matches(health, expected_instance_id):
                     return record, ports
-        time.sleep(0.5)
+        time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
     return None
 
 
@@ -1073,17 +1135,43 @@ def _commit_launch_ready(
             return None
         _write_electron_ports(entry, actual_ports)
         entry["ports"] = actual_ports
+        entry["launch_pid"] = None
+        entry["launch_token"] = None
         save_manifest(root, manifest)
         return dict(entry)
 
 
-def _begin_launch_generation(root: Path, name: str, instance_id: str) -> bool:
-    """Write the launch generation unless a removal is pending or the profile is gone."""
+def _begin_launch_generation(
+    root: Path,
+    name: str,
+    instance_id: str,
+    *,
+    expected_build_id: str | None,
+    expected_instance_id: str | None,
+    launch_pid: int,
+    launch_token: str,
+) -> bool:
+    """Reserve a new generation in one manifest transaction.
+
+    The unlocked checks in ``cmd_launch`` can race another launch or a rebuild.
+    Re-check the expected build/generation, both pending journals, every verified
+    or unverified recorded process, and any still-active launch reservation while
+    holding the manifest lock before clearing process records.
+    """
     def mutate(manifest: dict[str, Any]) -> bool:
         entry = manifest["profiles"].get(name)
         if not isinstance(entry, dict):
             return False
-        if _remove_journal_path(root, name).exists():
+        if entry.get("build_id") != expected_build_id:
+            return False
+        if entry.get("instance_id") != expected_instance_id:
+            return False
+        if (_rebuild_journal_path(root, name).exists()
+                or _remove_journal_path(root, name).exists()):
+            return False
+        if _live_roles(entry) or _unverified_live_roles(entry):
+            return False
+        if _launch_reservation_info(entry) is not None:
             return False
         entry.update({
             "instance_id": instance_id,
@@ -1095,6 +1183,8 @@ def _begin_launch_generation(root: Path, name: str, instance_id: str) -> bool:
             "pid_token": None,
             "shell_pid": None,
             "shell_token": None,
+            "launch_pid": launch_pid,
+            "launch_token": launch_token,
         })
         return True
 
@@ -1249,6 +1339,12 @@ def cmd_init(args: argparse.Namespace) -> int:
         unverified = _unverified_live_roles(existing)
         if unverified:
             raise SystemExit(_unverified_message(args.name, unverified))
+        reservation = _launch_reservation_info(existing)
+        if reservation is not None:
+            raise SystemExit(
+                f"profile {args.name!r}: launch pid {reservation[1]} is still in progress; "
+                "wait for it to finish before rebuilding"
+            )
     if existing is not None and _live_roles(existing):
         if not _shutdown_profile(dict(existing), root):
             raise SystemExit(f"profile {args.name!r} is running and could not be stopped; nothing rebuilt")
@@ -1286,6 +1382,12 @@ def cmd_init(args: argparse.Namespace) -> int:
                 unverified = _unverified_live_roles(current)
                 if unverified:
                     raise SystemExit(_unverified_message(args.name, unverified))
+                reservation = _launch_reservation_info(current)
+                if reservation is not None:
+                    raise SystemExit(
+                        f"profile {args.name!r}: launch pid {reservation[1]} is still in progress; "
+                        "wait for it to finish before rebuilding"
+                    )
             if current is not None and _live_roles(current):
                 raise SystemExit(f"profile {args.name!r} is running; stop it before rebuilding")
 
@@ -1316,6 +1418,7 @@ def cmd_init(args: argparse.Namespace) -> int:
                 "port_base": base,
                 "ports": ports,
                 "data_root": str(prof_dir / "data"),
+                "storage_selected_root": str(prof_dir / "data"),
                 "runtime_dir": str(prof_dir / "runtime"),
                 "user_data_dir": str(prof_dir / "userdata"),
                 "build_id": build_id,
@@ -1328,6 +1431,8 @@ def cmd_init(args: argparse.Namespace) -> int:
                 "pid_token": None,
                 "shell_pid": None,
                 "shell_token": None,
+                "launch_pid": None,
+                "launch_token": None,
                 "created_at": utc_now(),
                 "source_data_root": str(source),
             }
@@ -1423,8 +1528,11 @@ def _profile_env(
     env = os.environ.copy()
     for key, value in profile["ports"].items():
         env[f"NEKO_{key}"] = str(value)
-    env["NEKO_STORAGE_SELECTED_ROOT"] = profile["data_root"]
+    selected_root = str(profile.get("storage_selected_root") or profile["data_root"])
+    env["NEKO_STORAGE_SELECTED_ROOT"] = selected_root
     env["NEKO_STORAGE_ANCHOR_ROOT"] = profile["data_root"]
+    env.pop("NEKO_STORAGE_CLOUDSAVE_ROOT", None)
+    env.pop("NEKO_STORAGE_RUNTIME_LAYOUT", None)
     env["NEKO_RUNTIME_STATE_DIR"] = profile["runtime_dir"]
     env["NEKO_USER_DATA_DIR"] = profile["user_data_dir"]
     env["PYTHONUTF8"] = "1"
@@ -1471,6 +1579,17 @@ def _owner_stop_requested(root: Path, name: str) -> bool:
     return bool(entry and entry.get("stopping"))
 
 
+def _owner_generation_matches(root: Path, name: str, instance_id: str) -> bool:
+    try:
+        entry = load_manifest(root)["profiles"].get(name)
+    except (OSError, ValueError, SystemExit):
+        return False
+    return (
+        isinstance(entry, dict)
+        and str(entry.get("instance_id") or "") == str(instance_id)
+    )
+
+
 def _owner_register(
     root: Path, name: str, instance_id: str, fields: dict[str, Any],
 ) -> bool:
@@ -1481,13 +1600,121 @@ def _owner_register(
             return False
         if instance_id and str(entry.get("instance_id") or "") != str(instance_id):
             return False
+        if (_rebuild_journal_path(root, name).exists()
+                or _remove_journal_path(root, name).exists()):
+            return False
         entry.update(fields)
         return True
 
     return bool(update_manifest(root, mutate))
 
 
-def _pump_launcher_stdout(stream: Any, state: dict[str, bool]) -> None:
+def _owner_register_fallback(
+    root: Path, name: str, instance_id: str, fields: dict[str, Any],
+) -> bool:
+    """Late CLI registration; never overwrite a live owner or a pending transaction."""
+    def mutate(manifest: dict[str, Any]) -> bool:
+        entry = manifest["profiles"].get(name)
+        if not isinstance(entry, dict):
+            return False
+        if str(entry.get("instance_id") or "") != str(instance_id):
+            return False
+        if (_rebuild_journal_path(root, name).exists()
+                or _remove_journal_path(root, name).exists()):
+            return False
+        owner_pid = entry.get("owner_pid")
+        if owner_pid:
+            if entry.get("owner_token") and _alive(owner_pid, entry.get("owner_token")):
+                return True
+            try:
+                if _proc_start_token(int(owner_pid)) is not None:
+                    return True
+            except (TypeError, ValueError):
+                pass
+        entry.update(fields)
+        return True
+
+    return bool(update_manifest(root, mutate))
+
+
+def _persist_storage_selected_root(
+    root: Path, name: str, instance_id: str, selected_root: str,
+) -> bool:
+    """Remember a committed storage move for future `launch` commands."""
+    def mutate(manifest: dict[str, Any]) -> bool:
+        entry = manifest["profiles"].get(name)
+        if not isinstance(entry, dict):
+            return False
+        current = str(entry.get("instance_id") or "")
+        if current and current != str(instance_id):
+            return False
+        entry["storage_selected_root"] = selected_root
+        return True
+
+    return bool(update_manifest(root, mutate))
+
+
+def _apply_layout_env(env: dict[str, str], layout: Any) -> str | None:
+    """Apply a committed storage layout to the next launcher environment."""
+    if not isinstance(layout, dict):
+        return None
+    selected = str(layout.get("selected_root") or "").strip()
+    if selected:
+        try:
+            selected = str(Path(selected).expanduser().resolve())
+        except (OSError, RuntimeError, ValueError):
+            pass
+        env["NEKO_STORAGE_SELECTED_ROOT"] = selected
+    anchor = str(layout.get("policy_anchor_root") or layout.get("anchor_root") or "").strip()
+    if anchor:
+        env["NEKO_STORAGE_ANCHOR_ROOT"] = anchor
+    cloudsave = str(layout.get("cloudsave_root") or "").strip()
+    if cloudsave:
+        env["NEKO_STORAGE_CLOUDSAVE_ROOT"] = cloudsave
+    else:
+        env.pop("NEKO_STORAGE_CLOUDSAVE_ROOT", None)
+    env.pop("NEKO_STORAGE_RUNTIME_LAYOUT", None)
+    return selected or None
+
+
+def _owner_ready_timeout() -> float:
+    raw = os.environ.get("NEKO_OWNER_RELAUNCH_READY_TIMEOUT", "").strip()
+    if raw:
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            pass
+    return OWNER_RELAUNCH_READY_TIMEOUT
+
+
+def _handoff_relaunched_ports(
+    root: Path, name: str, instance_id: str, profile: dict[str, Any], env: dict[str, str],
+    child_pid: int,
+) -> bool:
+    """Run the same record + health handoff for a launcher started by the owner."""
+    result = wait_for_launch_ready(
+        profile, instance_id, _owner_ready_timeout(), watch_pid=child_pid,
+    )
+    if result is None:
+        return False
+    _record, actual_ports = result
+    try:
+        committed = _commit_launch_ready(root, name, instance_id, actual_ports)
+    except OSError as exc:
+        print(f"_owner: could not commit relaunched ports: {exc}", file=sys.stderr)
+        return False
+    if committed is None:
+        return False
+    for key, value in actual_ports.items():
+        env[f"NEKO_{key}"] = str(value)
+    if isinstance(profile.get("ports"), dict):
+        profile["ports"] = actual_ports
+    print(f"[multi-instance] relaunched launcher ready: main={actual_ports['MAIN_SERVER_PORT']}",
+          flush=True)
+    return True
+
+
+def _pump_launcher_stdout(stream: Any, state: dict[str, Any]) -> None:
     """Forward launcher output to the owner's log and watch for a relaunch event."""
     try:
         while True:
@@ -1513,6 +1740,8 @@ def _pump_launcher_stdout(stream: Any, state: dict[str, bool]) -> None:
                     and isinstance(payload, dict)
                     and payload.get("relaunch") == "owner"):
                 state["relaunch"] = True
+                layout = payload.get("layout")
+                state["layout"] = layout if isinstance(layout, dict) else None
     except Exception:
         pass
 
@@ -1557,7 +1786,7 @@ def cmd_owner(args: argparse.Namespace) -> int:
     rc = 0
     relaunches = 0
     while True:
-        state = {"relaunch": False}
+        state = {"relaunch": False, "layout": None}
         try:
             child = subprocess.Popen(
                 [_backend_python(args.python or None), "launcher.py"],
@@ -1593,15 +1822,38 @@ def cmd_owner(args: argparse.Namespace) -> int:
             target=_pump_launcher_stdout, args=(child.stdout, state), daemon=True,
         )
         reader.start()
+        if relaunches > 0:
+            timeout = _owner_ready_timeout()
+            if timeout > 0 and not _handoff_relaunched_ports(
+                root, args.name, instance_id, profile, env, child.pid,
+            ):
+                print(f"[multi-instance] relaunched launcher not ready within {timeout:g}s; "
+                      "ports not committed", file=sys.stderr)
         rc = child.wait()
         reader.join(timeout=2.0)
         if reader.is_alive():
-            try:
-                child.stdout.close()
-            except Exception:
-                pass
-            reader.join(timeout=1.0)
-        if _owner_stop_requested(root, args.name):
+            # Closing a pipe while its reader thread is blocked in readline() can
+            # wait forever for the buffer lock.  Let the daemon reader finish when
+            # the last inherited write end closes instead of closing it here.
+            print("[multi-instance] owner: launcher stdout reader still open; "
+                  "leaving it to drain asynchronously", file=sys.stderr)
+        layout = state.get("layout")
+        if isinstance(layout, dict):
+            selected = _apply_layout_env(env, layout)
+            if selected:
+                try:
+                    persisted = _persist_storage_selected_root(
+                        root, args.name, instance_id, selected,
+                    )
+                except OSError as exc:
+                    print(f"_owner: could not persist selected storage root: {exc}",
+                          file=sys.stderr)
+                    persisted = False
+                if not persisted:
+                    print("_owner: selected storage root was not saved "
+                          "(profile changed or manifest update failed)", file=sys.stderr)
+        if (_owner_stop_requested(root, args.name)
+                or not _owner_generation_matches(root, args.name, instance_id)):
             break
         relaunch_due = state["relaunch"] or _storage_restart_pending(profile.get("data_root"))
         if relaunches < OWNER_MAX_RELAUNCHES and relaunch_due:
@@ -1661,6 +1913,12 @@ def cmd_launch(args: argparse.Namespace) -> int:
             print(f"unknown profile: {name}", file=sys.stderr)
             rc = 1
             continue
+        reservation = _launch_reservation_info(profile)
+        if reservation is not None:
+            print(f"{name}: launch pid {reservation[1]} is still in progress; "
+                  "refusing a concurrent launch", file=sys.stderr)
+            rc = 1
+            continue
         unverified = _unverified_live_roles(profile)
         if unverified:
             print(_unverified_message(name, unverified), file=sys.stderr)
@@ -1682,9 +1940,19 @@ def cmd_launch(args: argparse.Namespace) -> int:
                 rc = 1
                 continue
 
+        expected_build_id = profile.get("build_id")
+        expected_instance_id = profile.get("instance_id")
         instance_id = uuid.uuid4().hex
-        if not _begin_launch_generation(root, name, instance_id):
-            print(f"{name}: profile is gone or being removed; try again", file=sys.stderr)
+        launch_token = _proc_start_token(os.getpid()) or ""
+        if not _begin_launch_generation(
+            root, name, instance_id,
+            expected_build_id=expected_build_id,
+            expected_instance_id=expected_instance_id,
+            launch_pid=os.getpid(),
+            launch_token=launch_token,
+        ):
+            print(f"{name}: profile is gone, being changed, or a launch/transaction is "
+                  "pending; try again", file=sys.stderr)
             rc = 1
             continue
         # Do not delete a stale launcher record here: acquire_single_instance()
@@ -1737,11 +2005,34 @@ def cmd_launch(args: argparse.Namespace) -> int:
                 break
             time.sleep(0.1)
         if not registered:
-            update_manifest(root, lambda m: _update_profile_fields(m, name, {
+            if owner.poll() is not None:
+                print(f"{name}: owner helper exited before registering; abandoning launch",
+                      file=sys.stderr)
+                _cleanup_failed_launch(root, name, instance_id)
+                rc = 1
+                continue
+            if not _owner_register_fallback(root, name, instance_id, {
                 "owner_pid": owner.pid,
                 "owner_token": owner_token,
-            }))
+            }):
+                print(f"{name}: profile changed, a transaction is pending, or the owner "
+                      "helper exited; abandoning launch", file=sys.stderr)
+                if owner_token:
+                    _terminate(owner.pid, owner_token, group=True)
+                else:
+                    owner.kill()
+                _cleanup_failed_launch(root, name, instance_id)
+                rc = 1
+                continue
         current = load_manifest(root)["profiles"].get(name) or {}
+        if str(current.get("instance_id") or "") != str(instance_id):
+            print(f"{name}: profile changed before the launch was registered; abandoning",
+                  file=sys.stderr)
+            if not registered and owner_token and _alive(owner.pid, owner_token):
+                _terminate(owner.pid, owner_token, group=True)
+            _cleanup_failed_launch(root, name, instance_id)
+            rc = 1
+            continue
         effective_owner = int(current.get("owner_pid") or owner.pid)
         preview_port = int(profile["ports"]["MAIN_SERVER_PORT"])
         print(f"{name}: owner pid={effective_owner}, waiting for http://127.0.0.1:{preview_port} ...",
@@ -1814,6 +2105,12 @@ def cmd_stop(args: argparse.Namespace) -> int:
             print(_unverified_message(name, unverified), file=sys.stderr)
             rc = 1
             continue
+        reservation = _launch_reservation_info(profile)
+        if reservation is not None:
+            print(f"{name}: launch pid {reservation[1]} is still in progress; "
+                  "not stopping", file=sys.stderr)
+            rc = 1
+            continue
         live = _live_roles(profile)
         if not live:
             print(f"{name}: not running")
@@ -1872,6 +2169,12 @@ def cmd_remove(args: argparse.Namespace) -> int:
     unverified = _unverified_live_roles(profile)
     if unverified:
         raise SystemExit(_unverified_message(args.name, unverified))
+    reservation = _launch_reservation_info(profile)
+    if reservation is not None:
+        raise SystemExit(
+            f"profile {args.name!r}: launch pid {reservation[1]} is still in progress; "
+            "not removing"
+        )
     live = _live_roles(profile)
     stopped = False
     if live:
@@ -1896,6 +2199,12 @@ def cmd_remove(args: argparse.Namespace) -> int:
             unverified = _unverified_live_roles(current)
             if unverified:
                 raise SystemExit(_unverified_message(args.name, unverified))
+            reservation = _launch_reservation_info(current)
+            if reservation is not None:
+                raise SystemExit(
+                    f"profile {args.name!r}: launch pid {reservation[1]} started while removing; "
+                    "nothing removed"
+                )
         if current and _live_roles(current):
             raise SystemExit("profile started again while removing; stop it first")
         if current is not None:
