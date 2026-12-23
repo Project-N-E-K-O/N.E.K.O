@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from nekopower.acp import catalog
-from nekopower.acp.catalog import CATALOG, KINDS, Detect, Kind, Requires, command_for, find, new_enough, version_of
+from nekopower.acp.catalog import CATALOG, KINDS, Detect, Kind, Requires, Verified, command_for, find, new_enough, version_of
 from nekopower.acp.errors import AcpUnavailable
 from nekopower.acp.handshake import HandshakeRefused, negotiate
 from nekopower.acp.provider import AcpKindDriver, capabilities_of
@@ -115,7 +115,8 @@ def test_a_session_kept_by_a_kind_is_known_by_its_note(tmp_path: Path) -> None:
 def test_a_kind_no_one_tried_on_a_real_computer_is_registered_only_by_the_switch(monkeypatch) -> None:
     from nekopower.acp.provider import UNVERIFIED_VARIABLE
 
-    tried = tuple(replace(kind, verified=()) if kind.id == "opencode" else kind for kind in CATALOG)
+    here = Verified(catalog.this_platform(), "1", "2026-12-23")
+    tried = tuple(replace(kind, verified=() if kind.id == "opencode" else (here,)) for kind in CATALOG)
     monkeypatch.setattr(catalog, "CATALOG", tried)
     monkeypatch.delenv(UNVERIFIED_VARIABLE, raising=False)
     assert [driver.name for driver in shipped_drivers()] == [RUNTIME_DSH, "codex", "claude-code"]
@@ -125,6 +126,24 @@ def test_a_kind_no_one_tried_on_a_real_computer_is_registered_only_by_the_switch
     drivers = shipped_drivers()
     assert [driver.name for driver in drivers] == [RUNTIME_DSH, "codex", "claude-code", "opencode"]
     assert [driver.display for driver in drivers[1:]] == ["Codex", "Claude Code", "OpenCode"]
+
+
+@pytest.mark.parametrize(("system", "registered"), [
+    ("win32", ["codex", "claude-code", "opencode"]), ("darwin", ["codex"]), ("linux", []),
+])
+def test_a_kind_is_registered_only_on_a_system_it_was_tried_on(monkeypatch, system: str, registered: list[str]) -> None:
+    """What it asks about can hang on the system: tried on one, it is not known for another."""
+    from nekopower.acp.provider import UNVERIFIED_VARIABLE, catalog_drivers
+
+    windows, macos = Verified("windows", "1", "2026-12-23"), Verified("macos", "1", "2026-12-24")
+    monkeypatch.setattr(catalog, "CATALOG", tuple(
+        replace(kind, verified=(windows, macos) if kind.id == "codex" else (windows,)) for kind in CATALOG
+    ))
+    monkeypatch.setattr(catalog.sys, "platform", system)
+    monkeypatch.delenv(UNVERIFIED_VARIABLE, raising=False)
+    assert [driver.name for driver in catalog_drivers()] == registered
+    monkeypatch.setenv(UNVERIFIED_VARIABLE, "1")
+    assert [driver.name for driver in catalog_drivers()] == ["codex", "claude-code", "opencode"]
 
 
 @pytest.mark.parametrize(

@@ -455,3 +455,31 @@ async def test_the_user_is_shown_what_a_services_tool_is_given_and_is_asked_what
     assert await host.answer(commission_id, "no", choice="deny")
     await wait_status(host, commission_id, "done", timeout=30)
     await let_go(host)
+
+
+async def test_an_agent_refused_again_and_again_comes_to_the_limit_of_messages(hosts, tmp_path, monkeypatch) -> None:
+    """A setting refuses with nobody there: each word to go on is a message counted, so that it does not go round for ever."""
+    import json
+
+    from config import nekopower_settings
+    from config.prompts.prompts_nekopower_acp import ACP_NOT_ALLOWED_GO_ON
+
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 4)
+    # Whatever it is told, it asks for the same again, and ends its turn where it is refused.
+    call = "call " + json.dumps({"kind": "execute", "title": "npm test", "rawInput": {"command": "npm test"}})
+    home = _fake_kind(tmp_path, monkeypatch, FAKE_ACP_REFUSED_ENDS="1", FAKE_ACP_STEPS=json.dumps([call]))
+    host = _host(hosts, tmp_path, ScriptedLLM([]))
+    await host.permission_store.set_mode("run_command", "deny")
+    await host.open_session("Lan", "Shop site", runtime="fake")
+    commission_id = (await host.dispatch("fix the header of the shop site", lanlan_name="Lan", lang="en")).commission_id
+    waiting = await wait_status(host, commission_id, "waiting_user", timeout=30)
+    assert waiting.question()["category"] == "work_message_limit"
+    # The opening and three words to go on: four messages, and nobody was asked till then.
+    assert _prompts(home)[1:] == [ACP_NOT_ALLOWED_GO_ON] * 3
+    # Allowed no more, it has one turn to hand over in; refused in that one too, it gets no word after it.
+    assert await host.answer(commission_id, "no", choice="deny")
+    await wait_status(host, commission_id, "blocked", timeout=30)
+    await wait_until(lambda: not host.task_agents.running, what="the session being released")
+    assert len(_prompts(home)) == 5
+    await let_go(host)

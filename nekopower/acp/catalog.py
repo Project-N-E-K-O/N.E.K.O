@@ -145,9 +145,15 @@ class Cautious:
 class Verified:
     """Where a kind was tried on a real computer, and what with."""
 
+    # As ``this_platform`` names it.
     platform: str
     version: str
     date: str
+
+
+def this_platform() -> str:
+    """Return the name ``Verified.platform`` has for the system this runs on."""
+    return {"win32": "windows", "darwin": "macos"}.get(sys.platform, sys.platform)
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,6 +194,11 @@ class Kind:
     # What is known to go wrong, for a page to say when it is installed or summoned.
     known_issues: tuple[str, ...] = ()
     verified: tuple[Verified, ...] = ()
+
+    @property
+    def verified_here(self) -> bool:
+        """Whether it was tried on a computer of this system: what it asks about can hang on that (its sandbox does)."""
+        return any(tried.platform == this_platform() for tried in self.verified)
 
     @property
     def shown_asks_before(self) -> AsksBefore:

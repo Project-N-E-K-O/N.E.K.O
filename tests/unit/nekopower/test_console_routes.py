@@ -73,8 +73,10 @@ async def a_model() -> dict[str, Any]:
 
 
 @pytest.fixture
-async def console(tmp_path: Path) -> Any:
+async def console(tmp_path: Path, monkeypatch) -> Any:
     """``(client, host, opened)``: a client of the routes, the host behind them, the directories shown."""
+    # Every agent of the catalog, whatever system this runs on.
+    monkeypatch.setenv("NEKO_ACP_UNVERIFIED_KINDS", "1")
     installation = Installation()
     host = make_host(tmp_path, None, dsh=installation, task_agent_model=a_model)
     host.installation = installation

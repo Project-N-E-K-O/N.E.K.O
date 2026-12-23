@@ -106,6 +106,8 @@ class Third:
 async def with_a_third(tmp_path, monkeypatch) -> Any:
     from nekopower import runtime_drivers
 
+    # Beside every agent of the catalog, whatever system this runs on.
+    monkeypatch.setenv("NEKO_ACP_UNVERIFIED_KINDS", "1")
     shipped = runtime_drivers.shipped_drivers
     hosts: list[Any] = []
 

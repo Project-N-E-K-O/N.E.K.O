@@ -222,9 +222,9 @@ def unverified_kinds_registered() -> bool:
 
 
 def catalog_drivers() -> tuple[AcpKindDriver, ...]:
-    """Return a driver for every kind of the catalog that was tried on a real computer, in its order.
+    """Return a driver for every kind of the catalog that was tried on a real computer of this system, in its order.
 
-    One that was not (``Kind.verified`` empty) is not registered: no page
+    One that was not (``Kind.verified_here``) is not registered: no page
     lists it, no work goes to it, and it cannot be made the default. For
     trying one out, ``NEKO_ACP_UNVERIFIED_KINDS=1`` registers them all. What
     a kind can do is known by its name either way (``shipped_capabilities``),
@@ -233,4 +233,4 @@ def catalog_drivers() -> tuple[AcpKindDriver, ...]:
     from nekopower.acp.catalog import CATALOG
 
     every = unverified_kinds_registered()
-    return tuple(AcpKindDriver(kind) for kind in CATALOG if kind.verified or every)
+    return tuple(AcpKindDriver(kind) for kind in CATALOG if kind.verified_here or every)
