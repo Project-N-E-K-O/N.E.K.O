@@ -383,6 +383,20 @@ def test_task_agents_said_to_be_started_by_calls_of_ids_never_written_are_on_tho
     assert "child" not in _by_type(made, "tool")[0]
     over = normalize(_facts(status="blocked"), [*blocked, *_rows(("ended", {"reason": "aborted"}), start=200)])
     assert _by_type(over, "tool")[0]["child"]["name"] == "Counter"
+    # Stopped: read after its status, and the call it was started by written late, before its run ends.
+    stopped = _rows(
+        ("turn_start", {}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "subagent", "args": {"description": "count"}}),
+        ("subagent_started", {"name": "Weigher", "commission_id": "k2", "tool_call_id": "b"}),
+        ("status", {"from": "working", "to": "cancelled"}),
+        ("tool_start", {"tool_call_id": "b", "tool_name": "subagent", "args": {"description": "weigh"}}),
+        ("ended", {"reason": "aborted"}),
+    )
+    (read,) = _by_type(normalize(_facts(status="cancelled"), stopped[:4]), "tool")
+    assert "child" not in read
+    first, second = _by_type(normalize(_facts(status="cancelled"), stopped), "tool")
+    # What a page read of it is never newer than what it reads after: nothing to take back.
+    assert "child" not in first and second["child"]["name"] == "Weigher" and first["rev"] > read["rev"]
 
 
 def test_what_the_user_redirected_it_with_begins_the_turn_after_the_one_it_ended():
