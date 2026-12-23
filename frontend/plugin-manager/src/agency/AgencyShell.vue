@@ -1,6 +1,6 @@
 <template>
   <div class="agency" :class="{ 'agency--strip': strip, 'is-dragging': dragging }" :style="{ '--rail-w': `${strip ? STRIP : width}px` }">
-    <SessionRail ref="rail" :current="current" :strip="strip" @home="router.push({ name: 'Agency' })" @open="open" @summon="summon" @console="toConsole()" />
+    <SessionRail ref="rail" :current="current" :strip="strip" :at-usage="route.name === 'AgencyUsage'" @usage="router.push({ name: 'AgencyUsage' })" @home="router.push({ name: 'Agency' })" @open="open" @summon="summon" @console="toConsole()" />
     <!-- The edge between the two can be moved; nothing is drawn there. -->
     <div
       v-if="!strip" class="agency__edge" role="separator" aria-orientation="vertical" tabindex="0" :aria-label="t('shell.resize')"
@@ -13,7 +13,7 @@
       <!-- One screen gives way to another by its opacity alone, the old one gone before the new one comes. -->
       <router-view v-slot="{ Component, route: shown }">
         <Transition name="agency-swap" mode="out-in">
-          <component :is="Component" :key="shown.fullPath" class="agency__screen" v-on="shown.name === 'Agency' ? { summon, open } : {}" />
+          <component :is="Component" :key="shown.fullPath" class="agency__screen" v-on="shown.name === 'Agency' ? { summon, open } : shown.name === 'AgencyUsage' ? { open } : {}" />
         </Transition>
       </router-view>
     </main>
@@ -50,7 +50,7 @@ rememberAsks()
 const current = computed(() => (route.name === 'AgencySession' ? String(route.params.session) : null))
 const row = computed(() => (current.value ? store.rowOf(current.value) : null))
 watch(current, (session) => store.show(session), { immediate: true, flush: 'sync' })
-watchEffect(() => { document.title = `${row.value?.name ?? t('title')} - ${tt('app.titleSuffix')}` })
+watchEffect(() => { document.title = `${row.value?.name ?? t(route.name === 'AgencyUsage' ? 'board.usage.title' : 'title')} - ${tt('app.titleSuffix')}` })
 
 const open = (session: string) => void router.push({ name: 'AgencySession', params: { session } })
 /** The console has a window of its own as well: this one stays where it is. */

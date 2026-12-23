@@ -1,7 +1,7 @@
 <template>
-  <!-- The conversation and, beside it, the place kept for what came of the work (the overview, a later step): `data-overview`
-       is `off` until there is something to show there, `side` on a wide window, `over` where it lies over the talk. -->
-  <div class="session" data-overview="off" data-testid="agency-session">
+  <!-- The conversation and, beside it, what came of the work: `data-overview` is `off` where there is nothing to show or it
+       was put away, `side` on a wide window, `over` where it lies over the talk. -->
+  <div class="session" :class="{ 'is-dragging': dragging }" :data-overview="place" :style="{ '--overview-w': panel ? PANEL_W : `${overview.width.value}px` }" data-testid="agency-session">
     <div class="session__talk">
       <TalkStream v-if="journal && row" :journal="journal" :row="row" @back="back" />
       <p v-else-if="absent" class="session__gone">{{ absent }}</p>
@@ -30,16 +30,29 @@
           </div>
           <p v-if="wrong" class="session__draft is-bad" role="status">{{ wrong }}</p>
           <p v-if="(question || elsewhere) && draft.trim()" class="session__draft" data-testid="draft-kept"><NekoIcon :icon="iconEdit" :size="14" /><span>{{ t('composer.kept') }}<em>{{ t('composer.quoted', { text: draft.trim() }) }}</em></span></p>
-          <UnderBar v-else-if="!wrong && !question && !elsewhere" :row="row" :abilities="abilities" />
+          <UnderBar v-else-if="!wrong && !question && !elsewhere" :row="row" :abilities="abilities">
+            <SmallNumbers :session="session" :meter="meter" @usage="toUsage" />
+          </UnderBar>
           <div v-else-if="!wrong" class="session__under" />
         </div>
       </div>
     </div>
+    <Transition name="overview">
+      <div v-if="row && place !== 'off'" class="session__overview">
+        <!-- Its edge can be moved, as that of the list on the left. -->
+        <div
+          v-if="place === 'side' && !panel" class="session__edge" role="separator" aria-orientation="vertical" tabindex="0" :aria-label="t('board.overview.resize')"
+          :aria-valuenow="overview.width.value" :aria-valuemin="OVERVIEW.narrowest" :aria-valuemax="OVERVIEW.widest"
+          @pointerdown="grab" @keydown.left.prevent="overview.setWidth(overview.width.value + 12)" @keydown.right.prevent="overview.setWidth(overview.width.value - 12)" @dblclick="overview.setWidth(OVERVIEW.usual)"
+        />
+        <OverviewBar v-model:panel="panel" :row="row" :task="task" :meter="meter" @go="go" @usage="toUsage" @leave="overview.leave" />
+      </div>
+    </Transition>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, provide, ref, shallowReactive, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, provide, ref, shallowReactive, watch, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { iconEdit, iconX } from 'virtual:neko-icons'
@@ -49,6 +62,11 @@ import type { BoardAsk } from '@/api/console'
 import { answerBody, describeAnswerError } from '@/components/power/ask'
 import type { GivenAnswer } from '@/components/power/ask'
 import { describeConsoleError } from '@/components/power/powerFormat'
+import { useMeter } from './board/meter'
+import { OVERVIEW, PANEL, useOverview } from './board/overview'
+import OverviewBar from './board/OverviewBar.vue'
+import SmallNumbers from './board/SmallNumbers.vue'
+import { readTask, taskOf } from './board/task'
 import AskCard from './components/AskCard.vue'
 import ComposerBox from './components/ComposerBox.vue'
 import ProseText from './components/ProseText'
@@ -199,6 +217,36 @@ async function back(id: number) {
   composer.value?.focus()
 }
 
+// -- what came of the work, and how much it took ----------------------------------------------------
+const meter = useMeter(session, () => journal, () => row.value)
+const overview = useOverview()
+const panel = ref<'task' | 'changes' | 'made' | null>(null)
+const PANEL_W = `clamp(${PANEL.narrowest}px, 100% - ${PANEL.talk}px, ${PANEL.widest}px)`
+const task = computed(() => (journal && commission.value ? taskOf(journal, commission.value) : null))
+/** Nothing was asked of it yet: there is nothing to show beside the conversation either. */
+const place = computed(() => (row.value?.commission && !row.value.archived ? overview.place.value : 'off'))
+watchEffect(() => { if (journal && commission.value && place.value !== 'off') readTask(journal, commission.value) })
+const toUsage = () => void router.push({ name: 'AgencyUsage' })
+const go = (to: string) => void router.push({ name: 'AgencySession', params: { session: to } })
+const dragging = ref(false)
+function grab(event: PointerEvent) {
+  if (event.button !== 0) return
+  const edge = event.currentTarget as HTMLElement
+  const from = event.clientX + overview.width.value
+  dragging.value = true
+  edge.setPointerCapture(event.pointerId)
+  const move = (at: PointerEvent) => overview.setWidth(from - at.clientX)
+  const drop = () => {
+    dragging.value = false
+    edge.removeEventListener('pointermove', move)
+    edge.removeEventListener('pointerup', drop)
+    edge.removeEventListener('pointercancel', drop)
+  }
+  edge.addEventListener('pointermove', move)
+  edge.addEventListener('pointerup', drop)
+  edge.addEventListener('pointercancel', drop)
+}
+
 // -- stop, and call back ---------------------------------------------------------------------------
 async function stop() {
   const held = hold.value
@@ -239,7 +287,20 @@ async function recall() {
 </script>
 
 <style scoped>
-.session { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; }
+.session { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; }
+.session[data-overview="side"] { grid-template-columns: minmax(0, 1fr) var(--overview-w); }
+.session.is-dragging { cursor: col-resize; user-select: none; }
+.session__overview { position: relative; display: grid; grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); min-width: 0; min-height: 0; }
+/* No room beside the conversation: it lies over its right edge, on glass of its own. */
+.session[data-overview="over"] .session__overview { position: absolute; inset: 0 0 0 auto; z-index: 4; width: min(var(--overview-w), 100% - 48px); padding: 12px 0 0 16px; border-radius: var(--nk-r-card) 0 0 0; background: var(--nk-surface-solid); box-shadow: var(--nk-shadow-2), 0 0 0 .75px var(--nk-card-edge); }
+.session__edge { position: absolute; left: -8px; top: 0; bottom: 0; z-index: 5; width: 8px; cursor: col-resize; touch-action: none; outline: none; }
+.session__edge::after { content: ""; position: absolute; inset: 0 3px; border-radius: 2px; background: var(--nk-line-strong); opacity: 0; transition: opacity var(--nk-t-base) var(--nk-ease); }
+.session__edge:is(:hover, :focus-visible)::after, .is-dragging .session__edge::after { opacity: .5; }
+.overview-enter-active { transition: opacity var(--nk-t-base) var(--nk-ease), translate var(--nk-t-base) var(--nk-ease); }
+.overview-leave-active { transition: opacity calc(var(--nk-t-base) * .4) var(--nk-ease); }
+.overview-enter-from { opacity: 0; translate: var(--nk-side-shift) 0; }
+.overview-leave-to { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .overview-enter-active, .overview-leave-active, .session__edge::after { transition: none; } }
 .session__talk { display: grid; grid-template-rows: minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); min-width: 0; min-height: 0; }
 .session__dock { padding: 4px 0 12px; }
 .session__col { width: min(720px, 100% - 48px); margin-inline: auto; }

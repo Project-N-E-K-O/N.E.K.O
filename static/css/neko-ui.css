@@ -3217,6 +3217,73 @@ html[data-nk-scrollbar="float"]::-webkit-scrollbar { display: none !important; w
 .nk-diff__line:is(.nk-diff__line--add, .nk-diff__line--del) > .nk-diff__no { color: var(--nk-ink-2); }
 .nk-diff__gap { padding: 0 14px 0 56px; color: var(--nk-ink-3); }
 
+/* ---------- 9.95 看板的零件：小圆环、带匀速刻度的条、分段横条、方格的深浅 ----------
+   喵能力事务所的三个小数字、概览栏、用量页用；别的页面要画「用了多少」时也用这一份，不另画。
+
+   小圆环：<i class="nk-ring" style="--p: 61"></i>（--p 是 0 到 100 的数）。旁边要写着那个数，圆环只帮着看。
+   条：
+     <span class="nk-gauge" style="--p: 58%; --p-inv: 1.72; --pace: 43%">
+       <i class="nk-gauge__fill"></i><i class="nk-gauge__pace"></i>          后一个是「照匀速现在该用到哪」，没有周期的额度不画
+     </span>
+   --p-inv 是 1 / 用掉的比例，和音量条一样：渐变横跨整条，走到哪露到哪。
+   两样都认 data-tone="high"（快满了）、"full"（满了）。
+
+   分段横条：一整份分成几段，段和段之间空 2px，每段给 --part（占多少，flex 的数）。哪一段是什么，由下面同样顺序的图例行写清楚，
+   不只靠颜色。颜色固定跟着那样东西走：--main 是主色，--2 --3 --5 是分类色（这三个按这个顺序挨着最好分），--free、--kept 是空着和留着的两段灰。
+     <div class="nk-split"><i class="nk-split__part nk-split__part--main" style="--part: 91"></i>…</div>
+     <i class="nk-swatch nk-split__part--main"></i>                          图例里的小方块，颜色是同一组类
+
+   方格的深浅：--nk-heat-0（没有）到 --nk-heat-5（最多），一个色相由浅到深；夜里由暗到亮。
+
+   --nk-side-shift：同一块地方侧着换内容时，新的一层从多远移进来（概览栏换成一块的全部内容）。 */
+:root {
+  --nk-heat-0: color-mix(in srgb, var(--nk-ink-3) 9%, transparent);
+  --nk-heat-1: color-mix(in srgb, var(--nk-primary) 24%, transparent);
+  --nk-heat-2: color-mix(in srgb, var(--nk-primary) 50%, transparent);
+  --nk-heat-3: color-mix(in srgb, var(--nk-primary) 86%, transparent);
+  --nk-heat-4: color-mix(in oklab, var(--nk-primary) 50%, var(--nk-primary-ink-base));
+  --nk-heat-5: color-mix(in oklab, var(--nk-primary) 6%, var(--nk-primary-ink-base));
+  --nk-side-shift: 12px;
+}
+[data-theme="dark"] {
+  --nk-heat-0: color-mix(in srgb, var(--nk-ink-3) 10%, transparent);
+  --nk-heat-1: color-mix(in srgb, var(--nk-primary) 17%, transparent);
+  --nk-heat-2: color-mix(in srgb, var(--nk-primary) 34%, transparent);
+  --nk-heat-3: color-mix(in srgb, var(--nk-primary) 55%, transparent);
+  --nk-heat-4: color-mix(in srgb, var(--nk-primary) 78%, transparent);
+  --nk-heat-5: var(--nk-primary);
+  --nk-side-shift: 5px;
+}
+
+.nk-ring {
+  --p: 0; --nk-ring-a: var(--nk-lit-a); --nk-ring-b: var(--nk-lit-b);
+  display: block; flex: none; width: var(--nk-ring-size, 16px); height: var(--nk-ring-size, 16px); border-radius: 50%;
+  background: conic-gradient(var(--nk-ring-a), var(--nk-ring-b) calc(var(--p) * 1%), var(--nk-groove) 0);
+  mask: radial-gradient(closest-side, transparent calc(100% - var(--nk-ring-w, 2.5px) - .5px), #000 calc(100% - var(--nk-ring-w, 2.5px)));
+}
+.nk-ring[data-tone="high"] { --nk-ring-a: var(--nk-boost); --nk-ring-b: var(--nk-boost); }
+.nk-ring[data-tone="full"] { --nk-ring-a: var(--nk-danger); --nk-ring-b: var(--nk-danger); }
+
+.nk-gauge { --p: 0%; --p-inv: 200; position: relative; display: block; height: 6px; border-radius: 6px; background: var(--nk-groove); }
+.nk-gauge__fill {
+  position: absolute; inset: 0 auto 0 0; width: min(100%, var(--p)); border-radius: inherit;
+  background: var(--nk-gauge-fill, linear-gradient(90deg, var(--nk-lit-a), var(--nk-lit-b) calc(100% * var(--p-inv))));
+}
+.nk-gauge__pace { position: absolute; left: var(--pace, 0%); top: -4px; bottom: -4px; width: 1.5px; margin-left: -.75px; border-radius: 1px; background: var(--nk-ink); }
+.nk-gauge[data-tone="high"] { --nk-gauge-fill: var(--nk-boost); }
+.nk-gauge[data-tone="full"] { --nk-gauge-fill: var(--nk-danger); }
+
+.nk-split { display: flex; gap: 2px; height: var(--nk-split-h, 8px); overflow: hidden; border-radius: 8px; }
+.nk-split__part { flex: var(--part, 0) 1 0; min-width: 0; background: var(--nk-split-c, var(--nk-groove)); }
+.nk-swatch { display: block; flex: none; width: 10px; height: 10px; border-radius: 3px; background: var(--nk-split-c, var(--nk-groove)); }
+.nk-split__part--main { --nk-split-c: var(--nk-primary); }
+.nk-split__part--1 { --nk-split-c: var(--nk-cat-1); }
+.nk-split__part--2 { --nk-split-c: var(--nk-cat-2); }
+.nk-split__part--3 { --nk-split-c: var(--nk-cat-3); }
+.nk-split__part--5 { --nk-split-c: var(--nk-cat-5); }
+.nk-split__part--free { --nk-split-c: var(--nk-groove); }
+.nk-split__part--kept { --nk-split-c: color-mix(in srgb, var(--nk-ink-3) 52%, transparent); }
+
 /* ---------- 10. 各语言的字体 ---------- */
 /* 标题、正文用思源系列各语言的姊妹版（都是 OFL），和简体中文是同一套设计。
    字母语言（英、俄、西、葡）用 Source Serif 4 和 Source Sans 3：思源宋体、思源黑体里的拉丁和西里尔字母就是这两款，字形一样，文件小得多。

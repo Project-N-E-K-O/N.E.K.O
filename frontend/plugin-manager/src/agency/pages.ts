@@ -2,3 +2,4 @@
 export { default as AgencyShell } from './AgencyShell.vue'
 export { default as AgencyHome } from './AgencyHome.vue'
 export { default as AgencySession } from './AgencySession.vue'
+export { default as AgencyUsage } from './board/UsagePage.vue'
