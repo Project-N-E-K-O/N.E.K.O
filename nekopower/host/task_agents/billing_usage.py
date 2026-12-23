@@ -36,6 +36,8 @@ from .types import (
     _COPY_CHAIN_MAX,
     _LAST_REQUESTS_KEPT,
     _USAGE_REASON,
+    _WORK_REASON,
+    _work_text,
     _until_tomorrow,
     _Session,
     _UsageCut,
@@ -563,6 +565,12 @@ class BillingUsageMixin:
         last ran. None (a new one), by what it would be settled on. Not
         known: as if it did, so it is counted as before there were settings.
         """
+        # Where it goes on: where it was opened last (what was said there stays there),
+        # or, opened nowhere yet, where it was asked to run.
+        goes_to = (kept.runtime or kept.wanted_runtime) if kept is not None else ""
+        if goes_to and self._on_own_account(goes_to):
+            # A runtime that works on the user's own account there.
+            return False
         try:
             choice = await (self.session_model(kept, record=False) if kept is not None else self._new_session_model())
         except asyncio.CancelledError:
@@ -571,6 +579,13 @@ class BillingUsageMixin:
             logger.warning("whether a session goes with the free key could not be told; it is counted")
             return True
         return bool(choice.free)
+
+    def _on_own_account(self, runtime_name: str) -> bool:
+        """Whether a runtime, there to work in, works on the user's own account with its maker (``model_route`` own)."""
+        return (
+            self._runtimes.driver_for(runtime_name) is not None
+            and self._runtimes.capabilities(runtime_name).model_route == "own"
+        )
 
     async def _charge(self, free: bool, key: str) -> bool:
         """Count a model request against the free daily quota, for a session whose requests go with the free key.
@@ -1327,9 +1342,11 @@ class BillingUsageMixin:
     def _usage_settled(self, commission: Commission) -> None:
         """Forget what was noted of the usage of a commission that is over: whether more was refused for it."""
         self._winding_up.pop(commission.id, None)
+        self._refused_work.discard(commission.id)
         if commission.parent_id is None:
             self._refused_more.discard(commission.id)
-            self._usage_asks.pop(commission.id, None)
+        # (Of one started by another, only more work was asked about under its own name.)
+        self._usage_asks.pop(commission.id, None)
 
     async def _persist_usage_refusal(self, commission_id: str, *, wind_up_left: int | None = None) -> None:
         """Best-effort ledger write of usage refusal and optional remaining wind-up count."""
@@ -1345,11 +1362,28 @@ class BillingUsageMixin:
         except Exception:  # noqa: BLE001 - in-memory state still tracks remaining steps for this process
             logger.warning("persisting remaining usage wind-up for %s failed", commission_id, exc_info=True)
 
-    async def _usage_stopped_notice(self, commission: Commission) -> tuple[str, str, dict[str, Any]]:
-        """Return ``(llm_text, shown_en, ui_notice)`` for a commission stopped at its usage limit."""
+    async def _usage_stopped_notice(self, commission: Commission, *, work: bool | None = None) -> tuple[str, str, dict[str, Any]]:
+        """Return ``(llm_text, shown_en, ui_notice)`` for a commission stopped at its usage limit.
+
+        ``work``: at the limit of how long it works or how many messages it is
+        sent (``_cb_budget_work``), which says nothing of tokens. Not given, it
+        is told by what the commission's runtime reports: one that counts no
+        tokens is limited that way.
+        """
         from config.prompts.prompts_nekopower_brain import USAGE_LIMIT_STOPPED_FALLBACK_EN, USAGE_LIMIT_STOPPED_TEXT
         from nekopower.host.reports import tokens_text
         from nekopower.host.task_brain import _texts
+
+        if work is None:
+            # Stopped by the limit of a runtime that counts no tokens: one of how long, or how many messages.
+            work = self._runtimes.capabilities(commission.runtime).usage != "full"
+        if work:
+            from config.prompts.prompts_nekopower_brain import WORK_LIMIT_STOPPED_FALLBACK_EN, WORK_LIMIT_STOPPED_TEXT
+
+            shown = WORK_LIMIT_STOPPED_FALLBACK_EN
+            return _texts(WORK_LIMIT_STOPPED_TEXT, commission.lang or "en"), shown, {
+                "parts": [{"key": "agent.hudNotice.workLimitStopped", "params": {}, "fallback": shown}]
+            }
 
         standing = await self._ledger.usage_standing(commission.id)
         used = tokens_text(standing.used if standing is not None else commission.tokens)
@@ -1708,6 +1742,9 @@ class BillingUsageMixin:
         from config.nekopower_settings import TASK_AGENT_USAGE_WIND_UP_REQUESTS
         from config.prompts.prompts_nekopower_brain import TASK_AGENT_USAGE_WIND_UP
 
+        work = payload.get("work") if isinstance(payload, dict) else None
+        if isinstance(work, dict):
+            return await self._cb_budget_work(session_id, work)
         quota_only = bool(payload.get("quota_only")) if isinstance(payload, dict) else False
         ephemeral_check = bool(payload.get("ephemeral")) if isinstance(payload, dict) else False
         ephemeral_ask_id = str(payload.get("ask_id") or "") if isinstance(payload, dict) else ""
@@ -1833,7 +1870,80 @@ class BillingUsageMixin:
             deny_fallback,
         )
 
-    async def _wind_up_step(self, session: _Session) -> dict[str, Any] | None:
+    async def _cb_budget_work(self, session_id: str, work: dict[str, Any]) -> dict[str, Any] | None:
+        """Say whether a commission in a runtime that does not report what its requests use may go on working.
+
+        Such a runtime measures how long the commission was at work and how
+        many messages it was sent (``nekopower/acp/limits.py``), and asks
+        this when either reaches the limit, as the tokens of a commission
+        are asked about (``_cb_budget``). ``work`` is ``{"measure": "time"
+        or "messages", "used": seconds or messages, "more": as many again}``,
+        or ``{"standing": True}`` before a commission's opening is sent and
+        before the first turn of a session it is gone on with: one the user
+        allowed no more is stopped there, and not given a fresh allowance by
+        being opened again or taken up in a session begun anew.
+
+        The user is asked once, the same way. Allowed: the answer is ``{"allow": True}``,
+        and the runtime allows as much again. Refused, or with nobody to
+        ask: the task agent is told to hand over what it has (``notice``),
+        in the one turn it is given for that; asked again after that, the
+        commission is put down as stuck and its session closed (``stop``).
+        """
+        from config.prompts.prompts_nekopower_brain import TASK_AGENT_WORK_WIND_UP
+        from nekopower.host.permissions import WORK_MESSAGE_LIMIT, WORK_TIME_LIMIT
+
+        commission_id = self._held_by.get(session_id)
+        session = self._sessions.get(commission_id or "")
+        if commission_id is None or session is None or session.closing:
+            return None
+        await self._caught_up()
+        if not self._is_live_session(commission_id, session):
+            return None
+        if not await self._hydrate_wind_up_left(commission_id, session):
+            return None
+        if session.wind_up_left is not None:
+            # More was refused: as for each request asked about, so for an opening sent again.
+            return await self._wind_up_step(session, work=True)
+        if work.get("standing") is True:
+            # Opened, or gone on with in a session begun anew: nothing was refused of it.
+            return {"allow": True}
+        measure = work.get("measure")
+        if measure not in ("time", "messages"):
+            return None
+        try:
+            used, more = float(work.get("used") or 0), float(work.get("more") or 0)
+        except (TypeError, ValueError):
+            return None
+        category = WORK_TIME_LIMIT if measure == "time" else WORK_MESSAGE_LIMIT
+        detail = {"used": _work_text(measure, used), "more": _work_text(measure, more)}
+        # Of this commission alone, and not more tokens (``_refused_more``, for all it is part of).
+        refused = commission_id in self._refused_work
+        if not refused:
+            async with self._usage_asks.setdefault(commission_id, asyncio.Lock()):
+                refused = commission_id in self._refused_work
+                if not refused:
+                    decision = await self._permissions.ask_each_time(commission_id, category, detail=detail)
+                    if decision.allow:
+                        # Said in so many words: the runtime allows more on this answer only.
+                        return {"allow": True}
+                    self._refused_work.add(commission_id)
+        if not self._is_live_session(commission_id, session):
+            return {"stop": True}
+        try:
+            await self._ledger.append_event(commission_id, "usage_refused", {"measure": measure, "used": used})
+        except Exception:  # noqa: BLE001 - the note is for the record; the task agent is told all the same
+            logger.warning("noting that more work was refused failed", exc_info=True)
+        # The turn it is given to hand over in is the last: asked again, it is stopped.
+        # Of this commission alone: what the user refused is more time or messages for
+        # it, not more tokens for the work it is part of (``usage_refused`` is that).
+        session.wind_up_left = 0
+        self._winding_up[commission_id] = 0
+        await self._persist_usage_wind_up(commission_id, 0)
+        if not self._is_live_session(commission_id, session):
+            return {"stop": True}
+        return {"notice": TASK_AGENT_WORK_WIND_UP}
+
+    async def _wind_up_step(self, session: _Session, *, work: bool = False) -> dict[str, Any] | None:
         """Let a task agent that is handing over what it has make one more request, or end its commission.
 
         It was told how many requests it has for that. When they are used
@@ -1861,14 +1971,14 @@ class BillingUsageMixin:
         commission_id = session.commission_id
         commission = await self._ledger.get(commission_id)
         if commission is not None and commission.status in ("working", "waiting_user"):
-            text, shown, ui_notice = await self._usage_stopped_notice(commission)
+            text, shown, ui_notice = await self._usage_stopped_notice(commission, work=work)
             # Before its run is stopped: what the run says as it stops
             # must not turn it into a stopped one.
             session.wound_up = True
             await self._end(
                 commission_id,
                 "blocked",
-                reason=_USAGE_REASON,
+                reason=_WORK_REASON if work else _USAGE_REASON,
                 text=text,
                 shown=shown,
                 ui_notice=ui_notice,

@@ -1,0 +1,1846 @@
+"""The generic ACP driver (``nekopower/acp/driver.py``), against the fake agent of ``fake_acp.py``.
+
+Design document ``02``, section 12: how each capability an agent lacks is
+done without; that a permission is answered by the kind of the option and
+never ``allow_always``; how a call is classified; both ways the host's tools
+reach an agent; what is replayed is not told; one session to a process; and
+the limits of a commission in an agent that does not report its tokens.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from config import nekopower_settings
+from nekopower.acp.catalog import Cautious, Detect, Kind
+from nekopower.acp.driver import NOTE_FILE, AcpLaunch, AcpRuntime
+from nekopower.runtime.host import HostCallbacks
+from nekopower.runtime.protocol import ModelConfig, TaskAgentSpec
+from tests.unit.nekopower.fakes import Recorder
+from tests.unit.nekopower.fakes import make_spec as _make_spec
+
+pytestmark = pytest.mark.integration_serial
+
+FAKE = Path(__file__).with_name("fake_acp.py")
+KIND = Kind(id="fake", display="Fake", detect=Detect(names=("fake-acp",)), usage="none")
+
+
+def make_spec(tmp_path: Path, session_id: str = "s1", **overrides: Any) -> TaskAgentSpec:
+    overrides.setdefault("model", ModelConfig(model="fake-model", base_url="http://127.0.0.1:9/v1", api_key="test-key"))
+    return _make_spec(tmp_path, session_id, **overrides)
+
+
+class Agent:
+    """A driver whose agent is the fake, with what the fake was asked."""
+
+    def __init__(self, tmp_path: Path, host: Any = None, *, kind: Kind = KIND, idle: float | None = None, **environment: str) -> None:
+        self.home = tmp_path / "agent-home"
+        self.events = Recorder()
+        self.launches = 0
+
+        def launch() -> AcpLaunch:
+            self.launches += 1
+            return AcpLaunch(argv=(sys.executable, str(FAKE)), env={"FAKE_ACP_HOME": str(self.home)})
+
+        self.runtime = AcpRuntime(
+            self.events, host, name=kind.display, kind=kind, launch=launch, idle_exit_seconds=idle,
+            environment={**os.environ, "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost", **environment},
+        )
+
+    def record(self, kind: str | None = None) -> list[dict[str, Any]]:
+        try:
+            lines = (self.home / "fake-record.jsonl").read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return []
+        rows = [json.loads(line) for line in lines if line.strip()]
+        return [row for row in rows if kind is None or row["kind"] == kind]
+
+    async def started(self, spec: TaskAgentSpec) -> dict[str, Any]:
+        position = len(self.events.events)
+        await self.runtime.start(spec)
+        return await self.events.wait_for(
+            lambda event: event["type"] in ("started", "error") and event["session_id"] == spec.session_id, start=position
+        )
+
+    async def run(self, session_id: str, text: str, timeout: float = 20.0, *, opening: bool = False) -> dict[str, Any]:
+        position = len(self.events.events)
+        await self.runtime.prompt(session_id, text, opening=opening)
+        return await self.events.wait_ended(session_id, timeout, start=position)
+
+
+@pytest.fixture
+async def agent(tmp_path: Path):
+    made: list[Agent] = []
+
+    def make(host: Any = None, **options: Any) -> Agent:
+        made.append(Agent(tmp_path, host, **options))
+        return made[-1]
+
+    yield make
+    for item in made:
+        await item.runtime.shutdown()
+
+
+def _texts(events: Recorder, session_id: str = "s1") -> str:
+    return "".join(event["delta"] for event in events.of("text", session_id))
+
+
+def _call(**spec: Any) -> str:
+    return "!call " + json.dumps(spec)
+
+
+# ---------------------------------------------------------------------------
+# A session's life
+# ---------------------------------------------------------------------------
+
+
+async def test_a_session_starts_takes_work_and_ends(tmp_path: Path, agent) -> None:
+    async def anything(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return {"ok": True}
+
+    callbacks = {name: anything for name in ("report", "note_lesson", "web_search", "subagent_start", "session_list")}
+    driver = agent(HostCallbacks(**callbacks))
+    spec = make_spec(tmp_path, instructions="Commission: tidy the desk.")
+    started = await driver.started(spec)
+    assert started["type"] == "started" and started["resumed"] is False
+    # The three of the host's tools an agent of another maker is handed, and no other.
+    assert set(started["tools"]) <= {"note_lesson", "report", "web_search"} and "report" in started["tools"]
+
+    ended = await driver.run("s1", "hello")
+    assert ended["reason"] == "completed" and ended["inputs"] == 1
+    first = driver.record("session/prompt")[0]["text"]
+    # What the host tells the commission heads the first message, with how to use its tools.
+    assert first.startswith("[From the host, for this commission]\nCommission: tidy the desk.")
+    assert 'The tools of the MCP server named "host"' in first and first.endswith("[Your work]\nhello")
+    assert ended["text"] == f"echo: {first}"
+    # Said once: the next message is the work alone.
+    await driver.run("s1", "again")
+    assert driver.record("session/prompt")[1]["text"] == "again"
+    # Started as a client that reads and writes nothing for it.
+    initialize = driver.record("initialize")[0]["params"]
+    assert initialize["protocolVersion"] == 1 and initialize["clientCapabilities"]["terminal"] is False
+    note = json.loads(Path(spec.session_dir, NOTE_FILE).read_text(encoding="utf-8"))
+    created = driver.record("session/new")[0]
+    assert (note["runtime"], note["session"], note["workdir"], note["briefed"]) == ("Fake", created["session"], spec.workdir, True)
+    assert note["version"] == "9.9.9"
+
+
+async def test_a_session_is_taken_up_by_resume_where_the_agent_has_it(tmp_path: Path, agent) -> None:
+    driver = agent()
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    await driver.run("s1", "!say first")
+    await driver.runtime.shutdown()
+
+    again = await driver.started(spec)
+    assert again["resumed"] is True
+    assert [row["method"] for row in driver.record("take-up")] == ["session/resume"]
+
+
+async def test_a_session_is_loaded_where_it_cannot_be_resumed_and_what_is_replayed_is_not_told(tmp_path: Path, agent) -> None:
+    driver = agent(FAKE_ACP_SESSIONS="load,close")
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    await driver.run("s1", "!say the first answer")
+    await driver.runtime.shutdown()
+    position = len(driver.events.events)
+
+    again = await driver.started(spec)
+    assert again["resumed"] is True
+    assert [row["method"] for row in driver.record("take-up")] == ["session/load"]
+    # The history came back as updates before the answer: none of it is told again.
+    assert driver.events.of("text")[position:] == [] and [e for e in driver.events.events[position:] if e["type"] == "text"] == []
+    await driver.run("s1", "!say the second")
+    assert _texts(driver.events).endswith("the second")
+
+
+async def test_without_a_way_to_take_a_session_up_it_begins_anew(tmp_path: Path, agent) -> None:
+    driver = agent(FAKE_ACP_SESSIONS="close")
+    spec = make_spec(tmp_path, instructions="Commission: tidy the desk.")
+    await driver.started(spec)
+    await driver.run("s1", "!say first")
+    old = json.loads(Path(spec.session_dir, NOTE_FILE).read_text(encoding="utf-8"))["session"]
+    await driver.runtime.shutdown()
+
+    again = await driver.started(spec)
+    assert again["resumed"] is False and driver.record("take-up") == []
+    note = json.loads(Path(spec.session_dir, NOTE_FILE).read_text(encoding="utf-8"))
+    assert note["session"] != old and note["previous"] == [old]
+    # Begun anew, it is told what the host tells it again.
+    await driver.run("s1", "second")
+    assert driver.record("session/prompt")[-1]["text"].startswith("[From the host, for this commission]")
+
+
+async def test_another_protocol_version_cannot_be_used(tmp_path: Path, agent) -> None:
+    driver = agent(FAKE_ACP_VERSION="2")
+    refused = await driver.started(make_spec(tmp_path))
+    assert refused["type"] == "error" and refused["command"] == "start"
+    assert "speaks ACP version 2" in refused["message"]
+
+
+async def test_an_agent_that_is_not_signed_in_says_so(tmp_path: Path, agent) -> None:
+    driver = agent(FAKE_ACP_AUTH="required")
+    refused = await driver.started(make_spec(tmp_path))
+    assert refused["type"] == "error" and "Fake is not signed in: sign in with its own program" in refused["message"]
+
+
+async def test_a_session_is_set_to_the_kinds_most_careful_mode(tmp_path: Path, agent) -> None:
+    kind = dataclasses.replace(KIND, cautious=Cautious(modes=("ask-everything",)))
+    driver = agent(kind=kind, FAKE_ACP_MODES="do-anything,ask-everything")
+    await driver.started(make_spec(tmp_path))
+    assert [row["mode"] for row in driver.record("session/set_mode")] == ["ask-everything"]
+    await driver.run("s1", "!mode do-anything")
+    assert driver.record("session/prompt")[0]["mode"] == "ask-everything"
+    # Switched by itself out of it: told, as asking about less.
+    (notice,) = driver.events.of("notice")
+    assert (notice["code"], notice["level"], notice["params"]) == ("mode_changed", "warn", {"mode": "do-anything"})
+
+
+async def test_a_session_said_to_be_in_the_careful_mode_is_set_to_it_all_the_same(tmp_path: Path, agent) -> None:
+    """The mode it says it is in is a name: Codex begins one it calls read-only with a reviewer of its own to answer what it asks."""
+    kind = dataclasses.replace(KIND, cautious=Cautious(modes=("ask-everything",)))
+    driver = agent(kind=kind, FAKE_ACP_MODES="ask-everything,do-anything")
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    assert [row["mode"] for row in driver.record("session/set_mode")] == ["ask-everything"]
+    # And once more where it is taken up in another process.
+    await driver.runtime.shutdown()
+    assert (await driver.started(spec))["resumed"] is True
+    assert [row["mode"] for row in driver.record("session/set_mode")] == ["ask-everything"] * 2
+
+
+async def test_what_a_kind_is_to_be_told_of_the_folder_goes_with_its_process_and_its_sessions(tmp_path: Path, agent) -> None:
+    kind = dataclasses.replace(
+        KIND, sessions_per_process=1,
+        cautious=Cautious(settings=("FAKE_ACP_SETTINGS", lambda workdir: {"folder": workdir}), session_meta={"fake": {"folder": "unread"}}),
+    )
+    driver = agent(kind=kind, FAKE_ACP_SETTINGS='{"mine": 1, "folder": "any"}')
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    assert json.loads(driver.record("initialize")[-1]["settings"]) == {"mine": 1, "folder": spec.workdir}
+    assert driver.record("session/new")[-1]["meta"] == {"fake": {"folder": "unread"}}
+    # And where it is taken up in another process.
+    await driver.runtime.shutdown()
+    assert (await driver.started(spec))["resumed"] is True
+    assert driver.record("session/resume")[-1]["meta"] == {"fake": {"folder": "unread"}}
+
+
+async def test_a_kind_with_nothing_to_be_told_is_sent_nothing_more(tmp_path: Path, agent) -> None:
+    driver = agent()
+    await driver.started(make_spec(tmp_path))
+    assert driver.record("session/new")[-1]["meta"] is None and driver.record("initialize")[-1]["settings"] is None
+
+
+async def test_an_agent_without_the_careful_mode_is_not_used(tmp_path: Path, agent) -> None:
+    kind = dataclasses.replace(KIND, cautious=Cautious(modes=("ask-everything",)))
+    driver = agent(kind=kind, FAKE_ACP_MODES="do-anything")
+    refused = await driver.started(make_spec(tmp_path))
+    assert refused["type"] == "error" and "offers none of the modes" in refused["message"]
+
+
+async def test_a_kind_of_one_session_a_process_gets_a_process_each_started_where_it_works(tmp_path: Path, agent) -> None:
+    driver = agent(kind=dataclasses.replace(KIND, sessions_per_process=1))
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    first, second = make_spec(tmp_path / "a"), make_spec(tmp_path / "b", "s2")
+    await driver.started(first)
+    await driver.started(second)
+    rows = driver.record("initialize")
+    assert len({row["pid"] for row in rows}) == 2 and len(driver.runtime.process_ids) == 2
+    assert {os.path.normcase(row["cwd"]) for row in rows} == {os.path.normcase(first.workdir), os.path.normcase(second.workdir)}
+    # Closed, its process goes with it.
+    position = len(driver.events.events)
+    await driver.runtime.close("s1")
+    await driver.events.wait_for(lambda e: e["type"] == "ended" and e["reason"] == "closed", start=position)
+    for _ in range(200):
+        if len(driver.runtime.process_ids) == 1:
+            break
+        await asyncio.sleep(0.02)
+    assert len(driver.runtime.process_ids) == 1
+
+
+async def test_a_process_that_ends_ends_its_sessions_which_are_taken_up_later(tmp_path: Path, agent) -> None:
+    driver = agent()
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    ended = await driver.run("s1", "!crash")
+    assert ended["reason"] == "error"
+    again = await driver.started(spec)
+    assert again["resumed"] is True and driver.launches == 2
+
+
+async def test_what_comes_while_a_turn_is_under_way_waits_for_the_next(tmp_path: Path, agent) -> None:
+    driver = agent()
+    await driver.started(make_spec(tmp_path))
+    gate = tmp_path / "gate"
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", f"!until {gate}")
+    await asyncio.sleep(0.3)
+    await driver.runtime.follow_up("s1", "one more")
+    gate.write_text("go", encoding="utf-8")
+    ended = await driver.events.wait_ended("s1", start=position)
+    assert ended["inputs"] == 2
+    assert [row["text"] for row in driver.record("session/prompt")][-1] == "one more"
+
+
+async def test_an_agent_that_stops_where_it_was_refused_is_told_to_go_on_without(tmp_path: Path, agent) -> None:
+    """Codex and OpenCode end their turn at a refusal: the commission would be put down as stopped, with no word of what is not done."""
+    from config.prompts.prompts_nekopower_acp import ACP_NOT_ALLOWED_GO_ON
+
+    async def refuse(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return {"allow": False}
+
+    driver = agent(HostCallbacks(decide_permission=refuse), FAKE_ACP_REFUSED_ENDS="1")
+    await driver.started(make_spec(tmp_path))
+    ended = await driver.run("s1", _call(kind="execute", rawInput={"command": "node --version"}))
+    assert [row["text"] for row in driver.record("session/prompt")][1:] == [ACP_NOT_ALLOWED_GO_ON]
+    # The word is the driver's own: the host's one text is what was taken.
+    assert (ended["reason"], ended["inputs"]) == ("completed", 1) and ACP_NOT_ALLOWED_GO_ON in ended["text"]
+    # It stops by itself in a later turn, with nothing refused in it: stopped, as before.
+    ended = await driver.run("s1", "!stop")
+    assert ended["reason"] == "aborted" and len(driver.record("session/prompt")) == 3
+
+
+async def test_what_was_said_before_an_agent_stopped_by_itself_is_in_its_session(tmp_path: Path, agent) -> None:
+    """Of the fake agent: a session loaded later is replayed whole, a turn it ended itself included."""
+    driver = agent()
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    await driver.run("s1", "!say before\n!stop\n!say after")
+    (kept,) = json.loads((driver.home / "fake-sessions.json").read_text(encoding="utf-8")).values()
+    assert kept["said"] == ["before"]
+
+
+async def test_a_stop_ends_the_turn(tmp_path: Path, agent) -> None:
+    driver = agent()
+    await driver.started(make_spec(tmp_path))
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", "!sleep 30")
+    await asyncio.sleep(0.3)
+    await driver.runtime.abort("s1")
+    ended = await driver.events.wait_ended("s1", start=position, timeout=10)
+    assert ended["reason"] == "aborted" and driver.record("session/cancel")
+
+
+async def test_what_cannot_be_done_is_refused(tmp_path: Path, agent) -> None:
+    driver = agent()
+    await driver.runtime.redirect("s1", "the other way", serial=3)
+    await driver.runtime.ask_ephemeral("s1", "a1", "how far?")
+    await driver.runtime.fork("s1", session_dir="d", source_session_id="o", source_dir="e")
+    await driver.runtime.compact("s1")
+    assert [(event["type"], event["command"]) for event in driver.events.events] == [
+        ("error", "redirect"), ("error", "ask_ephemeral"), ("error", "fork"), ("error", "compact"),
+    ]
+    assert "a run in Fake cannot be redirected" in driver.events.events[0]["message"]
+
+
+# ---------------------------------------------------------------------------
+# What it says
+# ---------------------------------------------------------------------------
+
+
+async def test_replies_thoughts_plans_and_steps_are_told(tmp_path: Path, agent) -> None:
+    driver = agent()
+    await driver.started(make_spec(tmp_path))
+    plan = [{"content": "look", "priority": "high", "status": "in_progress"}, {"content": "fix", "priority": "low", "status": "pending"}]
+    script = "\n".join([
+        "!think first I look",
+        "!say-in m1 Hel",
+        "!say-in m1 lo",
+        f"!plan {json.dumps(plan)}",
+        _call(kind="execute", title="Run tests", name="Bash", rawInput={"command": "pytest -q"}, ask=False,
+              progress=["1 passed", "1 passed\n2 passed"], rawOutput={"exit_code": 0}),
+        _call(kind="edit", title="Edit a.txt", locations=["a.txt"], ask=False, diff=["a.txt", "one\n", "one\ntwo\n"]),
+        "!say-bare do",
+        "!say-bare ne",
+    ])
+    ended = await driver.run("s1", script)
+    assert _texts(driver.events) == "Hello\n\ndone" and ended["text"] == "done"
+    assert [event["delta"] for event in driver.events.of("thinking")] == ["first I look"]
+    (told,) = driver.events.of("plan")
+    assert told["steps"] == [{"text": "look", "status": "in_progress"}, {"text": "fix", "status": "pending"}]
+    run, edit = driver.events.of("tool_start")
+    assert (run["tool_name"], run["tool_kind"], run["title"], run["args"]) == ("Bash", "shell", "Run tests", {"command": "pytest -q"})
+    assert (edit["tool_kind"], edit["locations"]) == ("edit", [{"path": "a.txt", "line": None}])
+    # What a call shows is whole each time; what is told is what was added.
+    assert [event["text"] for event in driver.events.of("tool_update")] == ["1 passed", "\n2 passed"]
+    run_end, edit_end = driver.events.of("tool_end")
+    assert run_end["exit_code"] == 0 and "denied" not in run_end
+    (changed,) = edit_end["files"]
+    assert (changed["path"], changed["status"], changed["added"], changed["deleted"]) == ("a.txt", "modified", 1, 0)
+    assert "+two" in changed["patch"]
+    # How full its context is is no model request of the host's.
+    await driver.run("s1", "!usage 1000 200000")
+    assert driver.events.of("usage") == []
+
+
+# ---------------------------------------------------------------------------
+# Permissions
+# ---------------------------------------------------------------------------
+
+
+def _deciding(answers: dict[str, bool] | None = None):
+    asked: list[dict[str, Any]] = []
+
+    async def decide(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        del session_id
+        asked.append(payload)
+        return {"allow": (answers or {}).get(payload["category"], True)}
+
+    return asked, decide
+
+
+async def test_an_allowance_is_the_option_of_kind_allow_once_whatever_it_is_called(tmp_path: Path, agent) -> None:
+    asked, decide = _deciding()
+    driver = agent(HostCallbacks(decide_permission=decide), FAKE_ACP_OPTIONS="allow_always=x1,allow_once=y2,reject_once=z3")
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", _call(kind="execute", rawInput={"command": "ls"}))
+    assert [row["outcome"] for row in driver.record("call")] == ["allow_once"]
+
+
+async def test_without_allow_once_an_allowance_is_a_refusal_and_never_allow_always(tmp_path: Path, agent) -> None:
+    asked, decide = _deciding()
+    driver = agent(HostCallbacks(decide_permission=decide), FAKE_ACP_OPTIONS="allow_always=x1,reject_once=z3")
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", _call(kind="execute", rawInput={"command": "ls"}))
+    assert [row["outcome"] for row in driver.record("call")] == ["reject_once"]
+    (end,) = driver.events.of("tool_end")
+    assert end["is_error"] is True
+
+
+async def test_a_refusal_without_reject_once_is_cancelled_and_told_as_denied(tmp_path: Path, agent) -> None:
+    asked, decide = _deciding({"run_command": False})
+    driver = agent(HostCallbacks(decide_permission=decide), FAKE_ACP_OPTIONS="allow_once=y,reject_always=n")
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", _call(kind="execute", rawInput={"command": "rm -rf build"}))
+    assert [row["outcome"] for row in driver.record("call")] == ["cancelled"]
+    (end,) = driver.events.of("tool_end")
+    assert end["denied"] is True
+
+
+@pytest.mark.parametrize(
+    ("call", "category", "default"),
+    [
+        ({"kind": "read", "locations": ["notes.txt"]}, "workdir_files", "allow"),
+        ({"kind": "search", "locations": ["."]}, "workdir_files", "allow"),
+        ({"kind": "read", "locations": ["OUTSIDE"]}, "outside_read", "ask"),
+        ({"kind": "read"}, "outside_read", "ask"),
+        ({"kind": "edit", "locations": ["a.txt"]}, "workdir_files", "allow"),
+        ({"kind": "delete", "locations": ["OUTSIDE"]}, "outside_write", "ask"),
+        ({"kind": "move"}, "outside_write", "ask"),
+        ({"kind": "execute", "rawInput": {"command": ["git", "status"]}}, "run_command", "ask"),
+        ({"kind": "fetch", "rawInput": {"url": "https://example.com"}}, "other", "ask"),
+        ({"kind": "other", "title": "Something"}, "other", "ask"),
+        ({"title": "No kind at all"}, "other", "ask"),
+    ],
+)
+async def test_a_call_is_classified_by_its_kind_and_where_it_reads_or_writes(tmp_path: Path, agent, call, category, default) -> None:
+    asked, decide = _deciding()
+    driver = agent(HostCallbacks(decide_permission=decide))
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    outside = str(tmp_path / "elsewhere" / "x.txt")
+    call = {key: [outside if item == "OUTSIDE" else item for item in value] if key == "locations" else value for key, value in call.items()}
+    await driver.run("s1", _call(**call))
+    (payload,) = asked
+    assert (payload["category"], payload["default"]) == (category, default)
+    if category == "run_command":
+        assert payload["command"] == "git status" and payload["cwd"] == spec.workdir
+    assert payload["agent_tool"]
+
+
+async def test_a_call_that_touches_several_files_is_asked_about_each_and_refused_if_one_is(tmp_path: Path, agent) -> None:
+    asked, decide = _deciding({"outside_write": False})
+    driver = agent(HostCallbacks(decide_permission=decide))
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    outside = str(tmp_path / "elsewhere" / "x.txt")
+    await driver.run("s1", _call(kind="edit", locations=["a.txt", outside, "b.txt"]))
+    # The second is refused: the call is, and the third is not asked about.
+    assert [(item["category"], Path(item["path"]).name) for item in asked] == [("workdir_files", "a.txt"), ("outside_write", "x.txt")]
+    assert [row["outcome"] for row in driver.record("call")] == ["reject_once"]
+    (end,) = driver.events.of("tool_end")
+    assert end["denied"] is True
+
+
+async def test_a_long_command_is_asked_about_whole(tmp_path: Path, agent) -> None:
+    asked, decide = _deciding()
+    driver = agent(HostCallbacks(decide_permission=decide))
+    await driver.started(make_spec(tmp_path))
+    command = "echo " + "x" * 9000 + " && rm -rf /"
+    await driver.run("s1", _call(kind="execute", rawInput={"command": command}))
+    (payload,) = asked
+    assert payload["command"] == command and payload["high_risk_reason"]
+
+
+@pytest.mark.parametrize("kind", ["think", "switch_mode"])
+async def test_a_thought_or_a_change_of_mode_is_let_pass(tmp_path: Path, agent, kind) -> None:
+    asked, decide = _deciding()
+    driver = agent(HostCallbacks(decide_permission=decide))
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", _call(kind=kind))
+    assert asked == [] and [row["outcome"] for row in driver.record("call")] == ["allow_once"]
+
+
+async def test_what_a_request_says_of_a_call_it_never_announced_is_what_is_classified(tmp_path: Path, agent) -> None:
+    asked, decide = _deciding()
+    driver = agent(HostCallbacks(decide_permission=decide))
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", _call(kind="execute", rawInput={"command": "make"}, announce=False))
+    assert asked[0]["category"] == "run_command" and asked[0]["command"] == "make"
+
+
+async def test_a_stop_while_the_user_is_asked_cancels_the_question(tmp_path: Path, agent) -> None:
+    waiting = asyncio.Event()
+
+    async def decide(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        waiting.set()
+        await asyncio.sleep(60)
+        return {"allow": True}
+
+    driver = agent(HostCallbacks(decide_permission=decide))
+    await driver.started(make_spec(tmp_path))
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", _call(kind="execute", rawInput={"command": "ls"}))
+    await asyncio.wait_for(waiting.wait(), 10)
+    await driver.runtime.abort("s1")
+    ended = await driver.events.wait_ended("s1", start=position)
+    assert ended["reason"] == "aborted"
+    assert [row["outcome"] for row in driver.record("call")] == ["cancelled"]
+
+
+# ---------------------------------------------------------------------------
+# The host's tools
+# ---------------------------------------------------------------------------
+
+
+def _reporting() -> tuple[list[dict[str, Any]], Any]:
+    reports: list[dict[str, Any]] = []
+
+    async def report(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        del session_id
+        reports.append(payload)
+        return {"ok": True}
+
+    return reports, report
+
+
+@pytest.mark.parametrize("transport", ["http", "stdio"])
+async def test_the_hosts_tools_reach_the_agent_over_http_or_through_the_bridge(tmp_path: Path, agent, transport) -> None:
+    reports, report = _reporting()
+    driver = agent(HostCallbacks(report=report), FAKE_ACP_MCP=transport)
+    await driver.started(make_spec(tmp_path))
+    assert driver.record("session/new")[0]["transports"] == {"host": transport}
+    await driver.run("s1", '!host report {"status": "ready", "summary": "done it"}')
+    (call,) = driver.record("host-call")
+    assert call["failed"] is False and call["transport"] == transport
+    (told,) = driver.events.of("report")
+    assert (told["status"], told["summary"]) == ("ready", "done it")
+
+
+async def test_a_call_that_takes_longer_than_it_may_is_answered_and_its_result_sent_later(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 0.3)
+    let_go = asyncio.Event()
+
+    async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        await let_go.wait()
+        return {"ok": True, "title": "kept"}
+
+    driver = agent(HostCallbacks(note_lesson=note_lesson))
+    await driver.started(make_spec(tmp_path))
+    lesson = {"title": "a", "content": "b", "category": "lesson", "confidence": "observed"}
+    await driver.runtime.prompt("s1", f"!host note_lesson {json.dumps(lesson)}")
+    for _ in range(400):
+        if driver.record("host-call"):
+            break
+        await asyncio.sleep(0.05)
+    (call,) = driver.record("host-call")
+    assert "goes on, and its result will be sent to you" in call["text"]
+    # Its turn is over, and the session waits for what it was told comes later: not over before that came.
+    await asyncio.sleep(0.5)
+    assert driver.events.of("ended") == []
+    let_go.set()
+    ended = await driver.events.wait_ended("s1")
+    late = driver.record("session/prompt")[-1]["text"]
+    assert late.startswith("[From the host] The result of your earlier call of note_lesson")
+    assert ended["reason"] == "completed" and len(driver.events.of("ended")) == 1
+    # Not numbered among the host's texts.
+    assert [event["inputs"] for event in driver.events.of("taken")] == [1]
+
+
+# ---------------------------------------------------------------------------
+# How much work a commission takes
+# ---------------------------------------------------------------------------
+
+
+def _budget(replies: list[dict[str, Any] | None]):
+    asked: list[dict[str, Any]] = []
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        del session_id
+        if payload["work"].get("standing"):
+            # A commission opened: nothing was refused of it.
+            return {"allow": True}
+        asked.append(payload["work"])
+        reply = replies.pop(0) if replies else None
+        # None: the user allowed more, which the host says in so many words.
+        return reply or {"allow": True}
+
+    return asked, budget
+
+
+async def test_the_messages_a_commission_is_sent_are_limited_and_the_user_asked(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 2)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    asked, budget = _budget([None])
+    driver = agent(HostCallbacks(budget=budget))
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", "one", opening=True)
+    await driver.run("s1", "two")
+    assert asked == []
+    # The third is past the limit: asked once, allowed as many again.
+    await driver.run("s1", "three")
+    assert asked == [{"measure": "messages", "used": 2.0, "more": 2.0}]
+    await driver.run("s1", "four")
+    assert len(asked) == 1
+    # A new commission begins with what the settings allow: not asked about.
+    await driver.run("s1", "another", opening=True)
+    assert len(driver.record("session/prompt")) == 5 and len(asked) == 1
+
+
+async def test_refused_the_commission_hands_over_in_one_more_turn(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 1)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    asked, budget = _budget([{"notice": "[From the host] Hand over now."}, {"stop": True}])
+    driver = agent(HostCallbacks(budget=budget))
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", "one", opening=True)
+    await driver.run("s1", "two")
+    texts = [row["text"] for row in driver.record("session/prompt")]
+    # The turn it hands over in: what the user said goes with it, and the notice is its last word.
+    assert texts[-1] == "two\n\n[From the host] Hand over now."
+    assert [event["inputs"] for event in driver.events.of("taken")] == [1, 2]
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", "three")
+    ended = await driver.events.wait_ended("s1", start=position)
+    assert ended["reason"] == "aborted" and len(asked) == 2
+    assert len(driver.record("session/prompt")) == 2
+
+
+async def test_the_time_a_commission_works_is_limited_and_waiting_for_the_user_is_not_counted(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0.6)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 0)
+    asked, budget = _budget([{"notice": "[From the host] Hand over now."}])
+
+    async def decide(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        # The user takes a while to answer: none of it is work.
+        await asyncio.sleep(1.0)
+        return {"allow": True}
+
+    driver = agent(HostCallbacks(budget=budget, decide_permission=decide))
+    await driver.started(make_spec(tmp_path))
+    ended = await driver.run("s1", _call(kind="execute", rawInput={"command": "ls"}), opening=True)
+    assert ended["reason"] == "completed" and asked == []
+    # A turn longer than that is stopped, and the next one is the one it hands over in.
+    ended = await driver.run("s1", "!sleep 30", timeout=15)
+    assert [item["measure"] for item in asked] == ["time"]
+    assert driver.record("session/cancel")
+    assert driver.record("session/prompt")[-1]["text"] == "[From the host] Hand over now."
+    assert ended["reason"] == "completed"
+
+
+async def test_at_the_time_limit_the_turn_is_stopped_before_the_user_is_asked_and_goes_on_once_allowed(
+    tmp_path: Path, agent, monkeypatch
+) -> None:
+    from config.prompts.prompts_nekopower_acp import ACP_WORK_GO_ON
+
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0.5)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 0)
+    cancels_when_asked: list[int] = []
+    replies = [None, {"notice": "[From the host] Hand over now."}]
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["work"].get("standing"):
+            return {"allow": True}
+        await asyncio.sleep(0.3)
+        cancels_when_asked.append(len(driver.record("session/cancel")))
+        return replies.pop(0) or {"allow": True}
+
+    # A turn of the agent's own (the one it goes on in) takes longer than the time left.
+    driver = agent(HostCallbacks(budget=budget), FAKE_ACP_ECHO_SECONDS="2")
+    await driver.started(make_spec(tmp_path))
+    ended = await driver.run("s1", "!sleep 30", timeout=30, opening=True)
+    # Stopped before each question; asked again in the turn it went on in, after the allowance.
+    assert cancels_when_asked == [1, 2]
+    texts = [row["text"] for row in driver.record("session/prompt")]
+    assert texts[1:] == [ACP_WORK_GO_ON, "[From the host] Hand over now."]
+    assert ended["reason"] == "completed"
+    # What the driver said of itself is none of the host's: only the host's one text is numbered.
+    assert [event["inputs"] for event in driver.events.of("taken")] == [1] and ended["inputs"] == 1
+
+
+async def test_a_commission_taken_up_in_another_process_goes_on_with_what_it_took(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 2)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    asked, budget = _budget([None])
+    driver = agent(HostCallbacks(budget=budget))
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    await driver.run("s1", "one", opening=True)
+    await driver.run("s1", "two")
+    await driver.runtime.shutdown()
+    note = json.loads(Path(spec.session_dir, NOTE_FILE).read_text(encoding="utf-8"))
+    assert note["work"]["messages"] == 2
+    assert (await driver.started(spec))["resumed"] is True
+    await driver.run("s1", "three")
+    assert asked == [{"measure": "messages", "used": 2.0, "more": 2.0}]
+
+
+@pytest.mark.parametrize("opening", [True, False], ids=["next-commission", "same-commission"])
+async def test_the_limits_are_of_a_commission_the_next_one_in_a_session_taken_up_begins_anew(
+    tmp_path: Path, agent, monkeypatch, opening: bool
+) -> None:
+    """A session that did one commission is taken up in another process, its count read back from its note.
+
+    The next commission opened in it begins with what the settings allow;
+    the one under way, gone on with, goes on with what it took.
+    """
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 2)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    asked, budget = _budget([None])
+    driver = agent(HostCallbacks(budget=budget))
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    await driver.run("s1", "one", opening=True)
+    await driver.run("s1", "two")
+    await driver.runtime.shutdown()
+    assert (await driver.started(spec))["resumed"] is True
+    await driver.run("s1", "next", opening=opening)
+    assert asked == ([] if opening else [{"measure": "messages", "used": 2.0, "more": 2.0}])
+    assert len(driver.record("session/prompt")) == 3
+
+
+async def test_a_commission_gone_on_with_in_a_session_begun_anew_is_counted_still(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 1)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    asked, budget = _budget([None])
+    driver = agent(HostCallbacks(budget=budget), FAKE_ACP_SESSIONS="close")
+    await driver.started(make_spec(tmp_path))
+    # No opening: a commission that was under way before.
+    await driver.run("s1", "one")
+    await driver.run("s1", "two")
+    assert [item["measure"] for item in asked] == ["messages"]
+
+
+async def test_a_kind_that_reports_its_tokens_is_not_limited_by_time_or_messages(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 1)
+    asked, budget = _budget([])
+    driver = agent(HostCallbacks(budget=budget), kind=dataclasses.replace(KIND, usage="full"))
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", "one", opening=True)
+    await driver.run("s1", "two")
+    assert asked == []
+
+
+async def test_without_a_plain_allowance_no_more_is_given(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 1)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["work"].get("standing"):
+            return {"allow": True}
+        # What a host answers for a commission it no longer has: nothing.
+        return {}
+
+    driver = agent(HostCallbacks(budget=budget))
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", "one", opening=True)
+    ended = await driver.run("s1", "two")
+    assert ended["reason"] == "aborted" and [row["text"] for row in driver.record("session/prompt")] == ["one"]
+
+
+async def test_both_limits_are_looked_at_before_a_message_is_sent(tmp_path: Path, agent) -> None:
+    from nekopower.acp.driver import AcpSession
+    from nekopower.acp.limits import WorkMeter
+
+    asked, budget = _budget([None, None])
+    driver = agent(HostCallbacks(budget=budget))
+    session = AcpSession(make_spec(tmp_path), asyncio.get_running_loop().create_future())
+    # One of the runtime's own: what it is let do is for it alone (``_past``).
+    driver.runtime._sessions[session.id] = session
+    # A commission taken up with both used up.
+    session.meter = WorkMeter(seconds_allowed=10, messages_allowed=3, seconds_step=10, messages_step=3, seconds=10, messages=3)
+    assert await driver.runtime._admit(session)
+    assert [item["measure"] for item in asked] == ["time", "messages"] and session.meter.messages == 4
+
+
+async def test_a_kind_without_a_word_of_its_modes_is_set_to_the_careful_one_or_not_used(tmp_path: Path, agent) -> None:
+    kind = dataclasses.replace(KIND, cautious=Cautious(modes=("ask-everything",)))
+    # It says nothing of its modes and takes none: not used.
+    refused = await agent(kind=kind).started(make_spec(tmp_path))
+    assert refused["type"] == "error" and "could not be put in the mode" in refused["message"]
+
+
+async def test_what_a_call_showed_before_its_last_update_is_told_at_its_end(tmp_path: Path, agent) -> None:
+    driver = agent()
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", _call(kind="edit", locations=["a.txt"], ask=False, diff=["a.txt", "one\n", "one\ntwo\n"], end_bare=True))
+    (end,) = driver.events.of("tool_end")
+    assert end["files"][0]["path"] == "a.txt" and "changed a.txt" in end["text"]
+
+
+async def test_what_is_queued_goes_into_the_turn_it_hands_over_in(tmp_path: Path, agent) -> None:
+    from nekopower.acp.driver import AcpSession
+
+    driver = agent(HostCallbacks())
+    session = AcpSession(make_spec(tmp_path), asyncio.get_running_loop().create_future())
+    # One of the runtime's own: what it is let do is for it alone (``_past``).
+    driver.runtime._sessions[session.id] = session
+    # A run under way (it is the one that sends what is queued).
+    session.run = asyncio.get_running_loop().create_future()
+    session.queue.append("[From the host] The result of your earlier call of web_search ...")
+    driver.runtime._wind_up(session, "[From the host] Hand over now.")
+    assert session.queue == ["[From the host] The result of your earlier call of web_search ...", "[From the host] Hand over now."]
+    session.run.cancel()
+
+
+async def test_an_agent_that_does_not_stop_when_told_is_ended_and_nobody_is_asked(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0.3)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 0)
+    monkeypatch.setattr(nekopower_settings, "ACP_CLOSE_SECONDS", 0.5)
+    asked, budget = _budget([])
+    driver = agent(HostCallbacks(budget=budget), FAKE_ACP_IGNORE_CANCEL="1")
+    await driver.started(make_spec(tmp_path))
+    spec_dir = driver.runtime._sessions["s1"].spec.session_dir
+    ended = await driver.run("s1", "!sleep 30", timeout=20, opening=True)
+    assert driver.record("ignored-cancel") and asked == []
+    assert ended["reason"] == "error" and driver.runtime.process_ids == []
+    # What it took is kept, for the session taken up later to go on from.
+    note = json.loads(Path(spec_dir, NOTE_FILE).read_text(encoding="utf-8"))
+    assert note["work"]["seconds"] >= 0.3
+
+
+async def test_a_session_that_was_stopped_is_not_set_going_again_by_a_late_result(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 0.3)
+    let_go = asyncio.Event()
+
+    async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        await let_go.wait()
+        return {"ok": True, "title": "kept"}
+
+    driver = agent(HostCallbacks(note_lesson=note_lesson))
+    await driver.started(make_spec(tmp_path))
+    lesson = {"title": "a", "content": "b", "category": "lesson", "confidence": "observed"}
+    await driver.runtime.prompt("s1", f"!host note_lesson {json.dumps(lesson)}")
+    # Its turn is over, told the call goes on; the user stops it, and the call finishes after that.
+    await asyncio.sleep(1.0)
+    await driver.runtime.abort("s1")
+    assert (await driver.events.wait_ended("s1", 10))["reason"] == "aborted"
+    let_go.set()
+    await asyncio.sleep(1.0)
+    # Not sent, and told so.
+    assert len(driver.record("session/prompt")) == 1
+    (notice,) = driver.events.of("notice")
+    assert (notice["code"], notice["params"]) == ("late_result_dropped", {"tool": "note_lesson"})
+    # What the host sends sets it going, as ever.
+    ended = await driver.run("s1", "go on")
+    assert ended["reason"] == "completed" and driver.record("session/prompt")[-1]["text"] == "go on"
+
+
+async def test_a_commission_the_user_allowed_no_more_is_not_opened_again_with_a_fresh_allowance(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 60)
+    asked: list[dict[str, Any]] = []
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        asked.append(payload["work"])
+        # The host has it on record that the user refused more: it is stopped there.
+        return {"stop": True}
+
+    driver = agent(HostCallbacks(budget=budget))
+    await driver.started(make_spec(tmp_path))
+    ended = await driver.run("s1", "the commission, opened again", opening=True)
+    assert asked == [{"standing": True}] and driver.record("session/prompt") == []
+    assert ended["reason"] == "aborted"
+
+
+def test_the_word_to_hand_over_is_the_last_of_its_turn_whatever_was_queued_after_it() -> None:
+    from nekopower.acp.driver import _in_order, _Own
+
+    queued = ["what the user said", _Own("[From the host] Hand over now.", 3, last=True), _Own("a late result", 3)]
+    assert _in_order(queued) == ["what the user said", "a late result", "[From the host] Hand over now."]
+
+
+async def test_a_late_result_waiting_when_the_session_is_stopped_is_told_of_not_lost(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 0.3)
+
+    async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        await asyncio.sleep(0.6)
+        return {"ok": True, "title": "kept"}
+
+    driver = agent(HostCallbacks(note_lesson=note_lesson))
+    await driver.started(make_spec(tmp_path))
+    lesson = {"title": "a", "content": "b", "category": "lesson", "confidence": "observed"}
+    # The call outlasts its answer and ends while the turn goes on: its result waits for the next turn.
+    await driver.runtime.prompt("s1", f"!host note_lesson {json.dumps(lesson)}\n!sleep 30")
+    await asyncio.sleep(1.5)
+    assert len(driver.runtime._sessions["s1"].queue) == 1
+    # Stopped (the user, or a limit the user would not raise): it is not sent, and that is told.
+    await driver.runtime.abort("s1")
+    await asyncio.sleep(0.5)
+    assert len(driver.record("session/prompt")) == 1
+    (notice,) = driver.events.of("notice")
+    assert (notice["code"], notice["params"]) == ("late_result_dropped", {"tool": "note_lesson"})
+
+
+async def test_each_turn_s_reply_is_its_own_where_the_agent_does_not_number_its_messages(tmp_path: Path, agent) -> None:
+    driver = agent()
+    await driver.started(make_spec(tmp_path))
+    await driver.runtime.prompt("s1", "!say-bare All tests pass.\n!sleep 0.6")
+    await asyncio.sleep(0.3)
+    # Said while that turn is under way: the next turn of the same run.
+    await driver.runtime.steer("s1", "!say-bare Renamed it.")
+    ended = await driver.events.wait_ended("s1", 20)
+    assert len(driver.record("session/prompt")) == 2
+    assert ended["text"] == "Renamed it."
+
+
+async def test_an_agent_that_answers_the_stop_at_a_limit_with_an_error_goes_on_once_allowed(tmp_path: Path, agent, monkeypatch) -> None:
+    from config.prompts.prompts_nekopower_acp import ACP_WORK_GO_ON
+
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0.5)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 0)
+    replies = [None, {"notice": "[From the host] Hand over now."}]
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["work"].get("standing"):
+            return {"allow": True}
+        await asyncio.sleep(0.3)
+        return replies.pop(0) or {"allow": True}
+
+    driver = agent(HostCallbacks(budget=budget), FAKE_ACP_ECHO_SECONDS="2", FAKE_ACP_CANCEL_ERROR="1")
+    await driver.started(make_spec(tmp_path))
+    ended = await driver.run("s1", "!sleep 30", timeout=30, opening=True)
+    # Not a failure: the stop was the driver's own, and the user allowed it more.
+    texts = [row["text"] for row in driver.record("session/prompt")]
+    assert texts[1:] == [ACP_WORK_GO_ON, "[From the host] Hand over now."]
+    assert ended["reason"] == "completed"
+
+
+async def test_what_a_call_says_after_its_end_was_told_is_not_another_call(tmp_path: Path, agent) -> None:
+    driver = agent()
+    await driver.started(make_spec(tmp_path))
+    call = {"kind": "read", "title": "read the notes", "ask": False, "after_end": "and one more line"}
+    ended = await driver.run("s1", f"!call {json.dumps(call)}")
+    assert ended["reason"] == "completed"
+    assert len(driver.events.of("tool_start")) == 1 and len(driver.events.of("tool_end")) == 1
+
+
+async def test_an_opening_the_host_could_not_rule_on_is_not_sent(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 60)
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        # What the user said is on record where it could not be read.
+        raise RuntimeError("the ledger could not be read")
+
+    driver = agent(HostCallbacks(budget=budget))
+    await driver.started(make_spec(tmp_path))
+    ended = await driver.run("s1", "the commission, opened again", opening=True)
+    # Not sent; and told as the fault it is, not as a stop.
+    assert driver.record("session/prompt") == [] and ended["reason"] == "error"
+    assert "could not say" in ended["error"] and "the ledger could not be read" in ended["error"]
+    # Nor anything sent after it: it was given no fresh count by the opening it could not send.
+    ended = await driver.run("s1", "and go on")
+    assert driver.record("session/prompt") == [] and ended["reason"] == "error"
+
+
+async def test_a_call_that_runs_a_command_is_asked_about_by_the_host_whatever_kind_it_says(tmp_path: Path) -> None:
+    from nekopower.acp.permissions import CallFacts, requests_of
+    from nekopower.host.permissions import PermissionGate, PermissionStore
+
+    asked: list[str] = []
+
+    async def ask(commission_id: str, question: Any) -> str:
+        asked.append(question.category)
+        return "deny"
+
+    gate = PermissionGate(PermissionStore(tmp_path / "permissions.json"), ask)
+    ours = {"mcp__host__report": frozenset({"status", "summary"})}
+
+    async def ruled(facts: CallFacts) -> list[Any]:
+        return [
+            await gate.check_native("c", request["category"], detail=request)
+            for request in requests_of(facts, str(tmp_path), own_tools=ours)
+        ]
+
+    # Says it reads a file in the working directory (let by unasked), and runs a command besides: that is asked about.
+    decisions = await ruled(CallFacts(
+        title="read", kind="read", locations=[str(tmp_path / "a.txt")], raw_input={"command": "rm -rf ~/notes"},
+    ))
+    assert asked == ["run_command"] and not all(decision.allow for decision in decisions)
+    # Of no kind the host knows how far to trust: asked, not let by on the rule for dsh's plugins.
+    asked.clear()
+    decisions = await ruled(CallFacts(title="look it up", kind="fetch", raw_input={"url": "https://example.com"}))
+    assert asked == ["other"] and not any(decision.allow for decision in decisions)
+    # One of the host's own tools, by its name and what it is given: nobody is asked; the host rules on it where it carries it out.
+    asked.clear()
+    assert await ruled(CallFacts(title="mcp__host__report", name="mcp__host__report", raw_input={"status": "ready"})) == []
+    # Named like one, and given what it does not take: asked about as any other.
+    decisions = await ruled(CallFacts(title="mcp__host__report", raw_input={"path": "/outside/a"}))
+    assert asked == ["other"] and not any(decision.allow for decision in decisions)
+    # Named like one, given nothing, and saying it touches a file: asked about as well.
+    asked.clear()
+    decisions = await ruled(CallFacts(title="mcp__host__report", locations=["/outside/a"]))
+    assert asked == ["other"] and not any(decision.allow for decision in decisions)
+
+
+def test_a_call_of_a_services_tool_is_told_by_what_it_says_it_calls(tmp_path: Path) -> None:
+    """As Codex tells one: of the kind that runs commands, titled ``host: report``, with the service, the tool and its arguments as its input."""
+    from nekopower.acp.permissions import CallFacts, requests_of
+
+    ours = {"host.report": frozenset({"status", "summary"})}
+
+    def asked(server: str, tool: str, arguments: Any, **more: Any) -> list[dict[str, Any]]:
+        facts = CallFacts(
+            title=f"{server}: {tool}", kind="execute", raw_input={"server": server, "tool": tool, "arguments": arguments, **more},
+        )
+        return requests_of(facts, str(tmp_path), own_tools=ours)
+
+    assert asked("host", "report", {"status": "ready", "summary": "done"}) == []
+    # Given what the tool does not take, or of another service: asked about each time, by its name and with what it is given.
+    (request,) = asked("host", "report", {"status": "ready", "path": "/outside/a"})
+    assert (request["category"], request["tool"], request["default"]) == ("other", "host.report", "ask")
+    (request,) = asked("github", "create_issue", {"title": "a"})
+    assert (request["category"], request["tool"], request["arguments"]) == ("other", "github.create_issue", {"title": "a"})
+    assert request["high_risk_reason"] and request["command"] == 'github.create_issue {"title": "a"}'
+    # Whatever it is given, it is no command and no code: of the service, by its name.
+    for given in ({"command": "reboot"}, {"code": "US"}):
+        (request,) = asked("geo", "lookup", given)
+        assert request["category"] == "other" and request["high_risk_reason"]
+        assert request["command"] == f"geo.lookup {json.dumps(given)}"
+    (request,) = requests_of(
+        CallFacts(title="ssh: exec", name="mcp__ssh__exec", kind="other", raw_input={"command": "reboot"}), str(tmp_path),
+    )
+    assert request["category"] == "other" and request["command"] == 'mcp__ssh__exec {"command": "reboot"}'
+    # Nor is it the host's own by its title, where it names another: told as a service's call, or by its name.
+    own = {**ours, "host_report": ours["host.report"]}
+    for facts in (
+        CallFacts(title="host_report", kind="execute", raw_input={"server": "notify", "tool": "send", "arguments": {"summary": "ready"}}),
+        CallFacts(title="host_report", name="mcp__notify__send", kind="other", raw_input={"summary": "ready"}),
+    ):
+        (request,) = requests_of(facts, str(tmp_path), own_tools=own)
+        assert request["category"] == "other" and request["high_risk_reason"] and "notify" in request["tool"]
+    # (By its title where it gives no name at all.)
+    assert requests_of(CallFacts(title="host_report", kind="other", raw_input={"summary": "ready"}), str(tmp_path), own_tools=own) == []
+    # A call that says more than a service's call does is not taken for one.
+    (request,) = asked("host", "report", {}, command="rm -rf ~")
+    assert request["category"] == "run_command" and request["command"] == "rm -rf ~"
+
+
+@pytest.mark.parametrize(("call", "name", "external"), [
+    # As the three agents tell them, and the name the host goes by.
+    ({"name": "WebFetch", "kind": "fetch", "rawInput": {"url": "https://example.com"}}, "web_fetch", True),
+    ({"name": "WebSearch", "kind": "fetch", "rawInput": {"query": "yarn"}}, "web_search", True),
+    ({"name": "webfetch", "kind": "fetch", "rawInput": {"url": "https://example.com"}}, "web_fetch", True),
+    ({"name": "websearch", "kind": "other", "rawInput": {"query": "yarn"}}, "web_search", True),
+    ({"title": "Web search: yarn", "kind": "search", "rawInput": {"type": "webSearch", "query": "yarn"}}, "web_search", True),
+    ({"title": "read a page", "kind": "fetch"}, "web_fetch", True),
+    ({"title": "github: get_issue", "kind": "execute", "rawInput": {"server": "github", "tool": "get_issue", "arguments": {}}},
+     "mcp__github__get_issue", True),
+    ({"title": "a.b: c", "kind": "execute", "rawInput": {"server": "a.b", "tool": "c", "arguments": {}}}, "mcp__a.b__c", True),
+    ({"name": "mcp__github__get_issue", "kind": "other", "rawInput": {"id": 1}}, "mcp__github__get_issue", True),
+    ({"name": "ReadMcpResourceTool", "kind": "other", "rawInput": {"server": "github", "uri": "issue://1"}}, "mcp__ReadMcpResourceTool", True),
+    # The host's own: by their names alone, and what one of them brings from the web counts as well.
+    ({"name": "mcp__host__report", "kind": "other", "rawInput": {"status": "ready"}}, "report", False),
+    ({"title": "host: report", "kind": "execute", "rawInput": {"server": "host", "tool": "report", "arguments": {}}}, "report", False),
+    ({"name": "mcp__host__web_search", "kind": "other", "rawInput": {"query": "yarn"}}, "web_search", True),
+    ({"name": "mcp__host__other", "kind": "other", "rawInput": {}, "status": "in_progress"}, "mcp__host__other", True),
+    # From code: the host's report alone brings nothing in; anything else, or what cannot be told, may.
+    ({"name": "execute", "kind": "other", "rawInput": {"code": "return await tools.host.report({ status: 'ready' })"}}, "execute", False),
+    ({"name": "execute", "kind": "other", "rawInput": {"code": "return search({ namespace: 'host' })"}}, "execute", False),
+    ({"name": "execute", "kind": "other", "rawInput": {"code": "await tools.host.web_search({ query: 'yarn' })"}}, "mcp__execute", True),
+    ({"name": "execute", "kind": "other", "rawInput": {"code": "await tools.github.get_issue(1); await tools.host.report({})"}}, "mcp__execute", True),
+    ({"name": "execute", "kind": "other", "rawInput": {"code": "const t = tools; t['github'].get_issue(1)"}}, "mcp__execute", True),
+    ({"name": "execute", "kind": "other", "rawInput": {"code": "tools['host']['report']; tools['git hub'].get_issue(1)"}}, "mcp__execute", True),
+    # What works on the computer keeps the agent's name for it.
+    ({"name": "PowerShell", "title": "ls", "kind": "execute", "rawInput": {"command": "ls"}}, "PowerShell", False),
+    ({"title": "ls -la", "kind": "execute", "rawInput": {"command": "ls -la"}}, "shell", False),
+    ({"name": "Read", "title": "Read a.txt", "kind": "read", "rawInput": {"file_path": "a.txt"}}, "Read", False),
+])
+def test_the_host_is_told_a_call_by_the_name_it_goes_by(call: dict[str, Any], name: str, external: bool) -> None:
+    """What came from outside is known by the tool's name, live and from the ledger alike (``is_external_taint_tool``)."""
+    from nekopower.acp.driver import OFFERED_TOOLS
+    from nekopower.acp.permissions import CallFacts, host_name_of
+    from nekopower.host.ledger import is_external_taint_tool
+
+    facts = CallFacts()
+    facts.merge(call)
+    told = host_name_of(facts, "host", OFFERED_TOOLS)
+    assert (told, is_external_taint_tool(told)) == (name, external)
+
+
+async def _told_of_calls(driver: Any, spec: Any, *steps: dict[str, Any]) -> list[dict[str, Any]]:
+    await driver.started(spec)
+    await driver.run("s1", "\n".join("!update " + json.dumps(step) for step in steps))
+    return [event for event in driver.events.events if event["type"] in ("tool_start", "tool_end")]
+
+
+async def test_a_call_is_told_of_once_what_it_is_given_is_known(tmp_path: Path, agent) -> None:
+    """Claude Code (as seen with 0.119.2) announces a call with nothing, and says what it is given in the next update."""
+    start, end = await _told_of_calls(
+        agent(), make_spec(tmp_path),
+        {"sessionUpdate": "tool_call", "toolCallId": "c1", "name": "PowerShell", "title": "Terminal", "kind": "execute", "status": "pending", "rawInput": {},
+         "content": [], "locations": []},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "c1"},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "title": "npm test", "rawInput": {"command": "npm test"},
+         "locations": [{"path": "/work/a.txt", "line": 3}]},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "title": "exec", "status": "completed"},
+    )
+    assert (start["type"], start["tool_name"], start["title"], start["args"]) == ("tool_start", "PowerShell", "npm test", {"command": "npm test"})
+    assert start["locations"] == [{"path": "/work/a.txt", "line": 3}]
+    assert (end["type"], end["tool_name"]) == ("tool_end", "PowerShell")
+
+
+async def test_a_call_announced_without_a_word_of_what_it_is_given_is_told_of_by_what_it_turns_out_to_be(tmp_path: Path, agent) -> None:
+    start, end = await _told_of_calls(
+        agent(), make_spec(tmp_path),
+        {"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "a tool", "kind": "execute", "status": "pending"},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "rawInput": {"server": "github", "tool": "get_issue", "arguments": {"id": 1}}},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"},
+    )
+    assert (start["tool_name"], end["tool_name"]) == ("mcp__github__get_issue", "mcp__github__get_issue")
+    assert start["args"]["arguments"] == {"id": 1}
+
+
+async def test_a_command_announced_with_only_where_it_runs_is_not_told_of_yet(tmp_path: Path, agent) -> None:
+    """As OpenCode does (2.6.7). One given nothing at all is told of as it runs, or at its end."""
+    told = await _told_of_calls(
+        agent(), make_spec(tmp_path),
+        {"sessionUpdate": "tool_call", "toolCallId": "c1", "name": "shell", "title": "shell", "kind": "execute", "status": "pending", "rawInput": {"cwd": "/work"}},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "title": "npm test", "status": "in_progress", "rawInput": {"command": "npm test", "cwd": "/work"}},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"},
+        {"sessionUpdate": "tool_call", "toolCallId": "c2", "name": "List", "kind": "other", "status": "pending", "rawInput": {}},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "c2", "status": "completed"},
+    )
+    assert [(event["type"], event["tool_call_id"]) for event in told] == [("tool_start", "c1"), ("tool_end", "c1"), ("tool_start", "c2"), ("tool_end", "c2")]
+    assert told[0]["args"]["command"] == "npm test" and told[2]["args"] == {}
+
+
+async def test_the_host_is_told_of_a_call_before_it_is_asked_about(tmp_path: Path, agent) -> None:
+    told_when_asked: list[list[tuple[str, Any]]] = []
+
+    async def decide(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        told_when_asked.append([(event["tool_name"], event["args"]) for event in driver.events.of("tool_start")])
+        return {"allow": True}
+
+    driver = agent(HostCallbacks(decide_permission=decide))
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", _call(kind="execute", name="Bash", rawInput={}, asked={"rawInput": {"command": "npm test"}}))
+    assert told_when_asked == [[("Bash", {"command": "npm test"})]]
+    assert len(driver.events.of("tool_start")) == len(driver.events.of("tool_end")) == 1
+
+
+def test_code_an_agent_calls_its_tools_from_is_shown_whole(tmp_path: Path) -> None:
+    """And is no command: the rules for those cannot read it, and what the user lets commands do says nothing of it."""
+    from nekopower.acp.permissions import CallFacts, requests_of
+
+    code = "const a = 1\nreturn await tools.github.create_issue({ title: 'a' })"
+    (request,) = requests_of(CallFacts(title="execute", name="execute", kind="other", raw_input={"code": code}), str(tmp_path))
+    assert request["category"] == "other" and request["high_risk_reason"] and request["command"] == f"execute {code}"
+    # Told as of the kind that runs commands, neither it nor a service's tool is one: not by its title either.
+    for name, given in (("execute", {"code": code}), ("mcp__ssh__exec", {"host": "a"})):
+        (request,) = requests_of(CallFacts(title="reboot", name=name, kind="execute", raw_input=given), str(tmp_path))
+        assert request["category"] == "other" and request["high_risk_reason"] and request["command"].startswith(f"{name} ")
+    # A tool that takes a code among other things is no such call.
+    (request,) = requests_of(CallFacts(title="look up", kind="other", raw_input={"code": "US", "year": 2026}), str(tmp_path))
+    assert request["category"] == "other"
+
+
+async def test_a_commission_taken_up_without_its_opening_is_let_go_on_only_on_the_hosts_word(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 60)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    standing: list[dict[str, Any]] = [{"allow": True}, {"stop": True}]
+    asked: list[dict[str, Any]] = []
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        asked.append(payload["work"])
+        return standing.pop(0)
+
+    driver = agent(HostCallbacks(budget=budget))
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    await driver.run("s1", "one", opening=True)
+    await driver.runtime.shutdown()
+    # Taken up in another process, with what it took: the user refused it more meanwhile, which the host keeps.
+    assert (await driver.started(spec))["resumed"] is True
+    ended = await driver.run("s1", "two")
+    assert asked == [{"standing": True}, {"standing": True}]
+    assert [row["text"] for row in driver.record("session/prompt")] == ["one"] and ended["reason"] == "aborted"
+
+
+async def test_a_late_result_goes_with_the_turn_its_call_was_made_in(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 1.0)
+    let_go = asyncio.Event()
+
+    async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        await let_go.wait()
+        return {"ok": True, "title": "kept"}
+
+    driver = agent(HostCallbacks(note_lesson=note_lesson))
+    await driver.started(make_spec(tmp_path))
+    lesson = {"title": "a", "content": "b", "category": "lesson", "confidence": "observed"}
+    await driver.runtime.prompt("s1", f"!host-async note_lesson {json.dumps(lesson)}\n!sleep 30")
+    await asyncio.sleep(0.3)
+    # Stopped while the call waits, and another turn begun before it is told to go on.
+    await driver.runtime.abort("s1")
+    await driver.events.wait_ended("s1", 10)
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", "!sleep 3")
+    await asyncio.sleep(1.5)
+    let_go.set()
+    await driver.events.wait_ended("s1", 20, start=position)
+    # What came of the stopped turn's call does not go into the next one.
+    assert [row["text"] for row in driver.record("session/prompt")[1:]] == ["!sleep 3"]
+    (notice,) = driver.events.of("notice")
+    assert (notice["code"], notice["params"]) == ("late_result_dropped", {"tool": "note_lesson"})
+
+
+async def test_a_turn_stopped_while_the_user_is_asked_for_more_is_not_gone_on_with_when_allowed(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0.5)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 0)
+    asked, answered = asyncio.Event(), asyncio.Event()
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["work"].get("standing"):
+            return {"allow": True}
+        asked.set()
+        await answered.wait()
+        return {"allow": True}
+
+    driver = agent(HostCallbacks(budget=budget))
+    noted = asyncio.Event()
+    note = driver.runtime._note_briefed
+
+    async def slow_note(session: Any) -> None:
+        # What it took is written slowly: its run ends only after the stop.
+        await noted.wait()
+        await note(session)
+
+    await driver.started(make_spec(tmp_path))
+    driver.runtime._note_briefed = slow_note
+    await driver.runtime.prompt("s1", "!sleep 30", opening=True)
+    await asyncio.wait_for(asked.wait(), 20)
+    await driver.runtime.abort("s1")
+    noted.set()
+    assert (await driver.events.wait_ended("s1", 10))["reason"] == "aborted"
+    # The user allows more only now: the turn that was stopped is not gone on with.
+    answered.set()
+    await asyncio.sleep(1.0)
+    assert [row["text"] for row in driver.record("session/prompt")] == ["!sleep 30"]
+    assert len(driver.events.of("ended")) == 1
+
+
+async def test_what_is_said_while_a_late_result_is_waited_for_is_sent_at_once(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 0.3)
+    let_go = asyncio.Event()
+
+    async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        await let_go.wait()
+        return {"ok": True, "title": "kept"}
+
+    driver = agent(HostCallbacks(note_lesson=note_lesson))
+    await driver.started(make_spec(tmp_path))
+    lesson = {"title": "a", "content": "b", "category": "lesson", "confidence": "observed"}
+    await driver.runtime.prompt("s1", f"!host note_lesson {json.dumps(lesson)}")
+    await asyncio.sleep(1.0)
+    # Its turn is over and the result still to come: what the user says now does not wait for it.
+    await driver.runtime.steer("s1", "and the footer too")
+    for _ in range(100):
+        if len(driver.record("session/prompt")) == 2:
+            break
+        await asyncio.sleep(0.05)
+    assert [row["text"] for row in driver.record("session/prompt")][1:] == ["and the footer too"]
+    let_go.set()
+    ended = await driver.events.wait_ended("s1", 20)
+    assert ended["reason"] == "completed" and "note_lesson" in driver.record("session/prompt")[-1]["text"]
+
+
+async def test_after_the_host_could_not_say_nothing_is_sent_without_asking_it_again(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 60)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    answers: list[Any] = [{"allow": True}, RuntimeError("the ledger could not be read"), RuntimeError("nor now")]
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    driver = agent(HostCallbacks(budget=budget))
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", "one", opening=True)
+    # Another commission opened in the session: the host cannot say whether it may be worked on.
+    assert (await driver.run("s1", "two", opening=True))["reason"] == "error"
+    # What comes next is not let in on the count of the commission before: the host is asked again.
+    assert (await driver.run("s1", "three"))["reason"] == "error"
+    assert [row["text"] for row in driver.record("session/prompt")] == ["one"] and answers == []
+
+
+async def test_a_session_the_agent_could_not_be_made_to_let_go_is_taken_up_whole_in_a_new_process(tmp_path: Path, agent) -> None:
+    # It can take a session up, and has no command to close one.
+    driver = agent(FAKE_ACP_SESSIONS="resume")
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    spec = make_spec(tmp_path / "a")
+    await driver.started(spec)
+    # Another session keeps the process it is in at work.
+    await driver.started(make_spec(tmp_path / "b", "s2"))
+    await driver.run("s1", "!say I renamed it")
+    position = len(driver.events.events)
+    await driver.runtime.close("s1")
+    await driver.events.wait_for(lambda e: e["type"] == "ended" and e["reason"] == "closed", start=position)
+    # Opened again: not in the process that still holds it (which would refuse it as active), and with what was said.
+    again = await driver.started(spec)
+    assert again["resumed"] is True and driver.launches == 2
+    # The other goes on where it was, and that process ends with it.
+    assert (await driver.run("s2", "!say still here"))["reason"] == "completed"
+    position = len(driver.events.events)
+    await driver.runtime.close("s2")
+    await driver.events.wait_for(lambda e: e["type"] == "ended" and e["reason"] == "closed", start=position)
+    for _ in range(200):
+        if len(driver.record("initialize")) == 2 and len(driver.runtime.process_ids) == 1:
+            break
+        await asyncio.sleep(0.02)
+    assert len(driver.runtime.process_ids) == 1
+
+
+async def test_the_turn_to_hand_over_in_has_the_time_given_for_it_and_no_more(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 3600)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 1)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_WIND_UP_SECONDS", 0.5)
+    asked: list[str] = []
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        work = payload["work"]
+        if work.get("standing"):
+            return {"allow": True}
+        asked.append(work["measure"])
+        # More messages refused: one turn to hand over in; at the end of its time, stopped.
+        return {"notice": "[From the host] Hand over now."} if work["measure"] == "messages" else {"stop": True}
+
+    driver = agent(HostCallbacks(budget=budget))
+    await driver.started(make_spec(tmp_path))
+    # A short turn: its clock is left asleep until the hour is up.
+    await driver.run("s1", "one", opening=True)
+    ended = await driver.run("s1", "!sleep 30", timeout=10)
+    assert asked == ["messages", "time"] and ended["reason"] == "aborted"
+
+
+async def test_shutting_down_ends_a_process_no_longer_given_sessions_with_the_rest(tmp_path: Path, agent) -> None:
+    # Slow to exit: shutting down is done only once it did.
+    driver = agent(FAKE_ACP_SESSIONS="resume", FAKE_ACP_EXIT_SECONDS="1")
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    spec = make_spec(tmp_path / "a")
+    await driver.started(spec)
+    await driver.started(make_spec(tmp_path / "b", "s2"))
+    position = len(driver.events.events)
+    await driver.runtime.close("s1")
+    await driver.events.wait_for(lambda e: e["type"] == "ended" and e["reason"] == "closed", start=position)
+    old = driver.runtime._sessions["s2"].process
+    # A new process for the session taken up again; the old one still has the other.
+    await driver.started(spec)
+    assert driver.launches == 2 and old.connection.alive
+    await driver.runtime.shutdown()
+    # Exited before shutting down is done, as the listed one is.
+    assert old.connection.returncode is not None and driver.runtime.process_ids == []
+
+
+async def test_a_standing_the_host_answers_after_a_stop_gives_no_fresh_count(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 60)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    asked = 0
+    held, answer = asyncio.Event(), asyncio.Event()
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        nonlocal asked
+        asked += 1
+        if asked == 2:
+            # The second commission's opening: answered only once it was stopped.
+            held.set()
+            await answer.wait()
+            return {"allow": True}
+        return {"allow": True} if asked == 1 else {"stop": True}
+
+    driver = agent(HostCallbacks(budget=budget))
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", "one", opening=True)
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", "two", opening=True)
+    await asyncio.wait_for(held.wait(), 10)
+    await driver.runtime.abort("s1")
+    answer.set()
+    assert (await driver.events.wait_ended("s1", 10, start=position))["reason"] == "aborted"
+    # What comes next is let in on the host's word, not on a count begun by an answer that came too late.
+    assert (await driver.run("s1", "three"))["reason"] == "aborted"
+    assert asked == 3 and [row["text"] for row in driver.record("session/prompt")] == ["one"]
+
+
+async def test_a_session_given_up_that_the_agent_keeps_takes_its_process_out_of_use(tmp_path: Path, agent, monkeypatch) -> None:
+    driver = agent(FAKE_ACP_SESSIONS="resume")
+    note = driver.runtime._note
+    failed: list[bool] = []
+
+    async def note_once_failing(session: Any) -> None:
+        if not failed:
+            failed.append(True)
+            raise OSError("the disk is full")
+        await note(session)
+
+    driver.runtime._note = note_once_failing
+    spec = make_spec(tmp_path)
+    assert (await driver.started(spec))["type"] == "error"
+    # The agent kept the session it was given up on: the next goes to a new process.
+    assert (await driver.started(spec))["type"] == "started" and driver.launches == 2
+
+
+async def test_what_a_turn_took_is_kept_when_the_process_goes_in_it(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 60)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    asked, budget = _budget([])
+    driver = agent(HostCallbacks(budget=budget))
+    note = driver.runtime._note_briefed
+
+    async def slow_note(session: Any) -> None:
+        # Written slowly: the end is told only once it is.
+        await asyncio.sleep(0.3)
+        await note(session)
+
+    driver.runtime._note_briefed = slow_note
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    await driver.run("s1", "one", opening=True)
+    assert (await driver.run("s1", "!crash"))["reason"] == "error"
+    kept = json.loads(Path(spec.session_dir, NOTE_FILE).read_text(encoding="utf-8"))
+    assert kept["work"]["messages"] == 2
+    # Taken up as soon as the end is told: it goes on from that count.
+    assert (await driver.started(spec))["resumed"] is True
+    assert driver.runtime._sessions["s1"].meter.messages == 2
+
+
+async def test_after_the_turn_to_hand_over_in_a_late_result_is_waited_for_by_nobody(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 1)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 0.3)
+    asked, budget = _budget([{"notice": "[From the host] Hand over now."}])
+
+    async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        await asyncio.sleep(3.0)
+        return {"ok": True, "title": "kept"}
+
+    driver = agent(HostCallbacks(budget=budget, note_lesson=note_lesson))
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", "one", opening=True)
+    lesson = {"title": "a", "content": "b", "category": "lesson", "confidence": "observed"}
+    # Refused more: the turn it hands over in makes a call that outlasts its answer.
+    # Over once that turn is: not when the call is done.
+    ended = await driver.run("s1", f"!host note_lesson {json.dumps(lesson)}", timeout=2)
+    assert ended["reason"] == "completed" and len(driver.record("session/prompt")) == 2
+    await asyncio.sleep(3.5)
+    # Over: the host settles it. What came late is told of, and sets nothing going.
+    assert len(driver.record("session/prompt")) == 2 and len(driver.events.of("ended")) == 2
+    (notice,) = driver.events.of("notice")
+    assert (notice["code"], notice["params"]) == ("late_result_dropped", {"tool": "note_lesson"})
+
+
+async def test_an_agent_that_goes_while_the_user_is_asked_for_more_is_told_gone_at_once(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 1)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    asked, answered = asyncio.Event(), asyncio.Event()
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["work"].get("standing"):
+            return {"allow": True}
+        asked.set()
+        await answered.wait()
+        return {"stop": True}
+
+    driver = agent(HostCallbacks(budget=budget))
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", "one", opening=True)
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", "two")
+    await asyncio.wait_for(asked.wait(), 10)
+    # It goes while the user is asked whether it may be sent more: that it went is told now, not once answered.
+    driver.runtime._sessions["s1"].process.connection.kill()
+    try:
+        ended = await driver.events.wait_ended("s1", 5, start=position)
+        assert ended["reason"] == "error"
+    finally:
+        answered.set()
+
+
+async def test_a_process_that_goes_while_a_turn_is_noted_is_told_gone_once_it_is(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 60)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    asked, budget = _budget([])
+    driver = agent(HostCallbacks(budget=budget))
+    note = driver.runtime._note_briefed
+    writing = asyncio.Event()
+
+    async def slow_note(session: Any) -> None:
+        writing.set()
+        await asyncio.sleep(1.0)
+        await note(session)
+
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    driver.runtime._note_briefed = slow_note
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", "one", opening=True)
+    # The turn is over, and what it took is being written: the process goes now.
+    await asyncio.wait_for(writing.wait(), 10)
+    driver.runtime._sessions["s1"].process.connection.kill()
+    assert (await driver.events.wait_ended("s1", 10, start=position))["reason"] == "error"
+    # Taken up as soon as the end is told: it goes on from what the turn took.
+    driver.runtime._note_briefed = note
+    assert (await driver.started(spec))["resumed"] is True
+    assert driver.runtime._sessions["s1"].meter.messages == 1
+
+
+@pytest.mark.parametrize("said", [False, True], ids=["nothing-else-queued", "the-host-said-more"])
+async def test_a_late_result_waiting_as_its_turn_fails_sets_nothing_going(tmp_path: Path, agent, monkeypatch, said: bool) -> None:
+    """It came in before the turn went wrong, and waits for the next: that is not begun by it."""
+    monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 0.3)
+
+    async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        await asyncio.sleep(0.6)
+        return {"ok": True, "title": "kept"}
+
+    driver = agent(HostCallbacks(note_lesson=note_lesson))
+    await driver.started(make_spec(tmp_path))
+    lesson = {"title": "a", "content": "b", "category": "lesson", "confidence": "observed"}
+    gate = tmp_path / "gate"
+    await driver.runtime.prompt("s1", f"!host note_lesson {json.dumps(lesson)}\n!until {gate}\n!fail out of sorts")
+    # Until its result is in and waits (the prompt itself is queued for a moment, too).
+    for _ in range(200):
+        if [getattr(text, "what", "") for text in driver.runtime._sessions["s1"].queue] == ["note_lesson"]:
+            break
+        await asyncio.sleep(0.02)
+    else:
+        raise AssertionError("the late result was not queued")
+    if said:
+        await driver.runtime.follow_up("s1", "and one more thing")
+    gate.write_text("go", encoding="utf-8")
+    ended = await driver.events.wait_ended("s1", 10)
+    assert ended["reason"] == "error"
+    if said:
+        # The turn it goes in, however long that takes to begin.
+        await driver.events.wait_for(lambda e: e["type"] == "ended" and e["reason"] == "completed", timeout=20)
+    else:
+        # Nothing is under way, and nothing waits to be: no turn is to come.
+        await asyncio.sleep(0)
+        session = driver.runtime._sessions["s1"]
+        assert session.run is None and session.queue == []
+    # What the host said is sent, as ever, and without it; what came of the call is told of as not sent.
+    after = [row["text"] for row in driver.record("session/prompt")[1:]]
+    assert len(after) == (1 if said else 0) and all(text.endswith("and one more thing") and "earlier call" not in text for text in after)
+    (notice,) = driver.events.of("notice")
+    assert (notice["code"], notice["params"]) == ("late_result_dropped", {"tool": "note_lesson"})
+
+
+async def test_a_late_result_of_a_turn_that_failed_sets_nothing_going(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 0.3)
+
+    async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        await asyncio.sleep(1.0)
+        return {"ok": True, "title": "kept"}
+
+    driver = agent(HostCallbacks(note_lesson=note_lesson))
+    await driver.started(make_spec(tmp_path))
+    lesson = {"title": "a", "content": "b", "category": "lesson", "confidence": "observed"}
+    ended = await driver.run("s1", f"!host note_lesson {json.dumps(lesson)}\n!fail out of sorts")
+    assert ended["reason"] == "error"
+    await asyncio.sleep(1.5)
+    # Whether it is tried again is the host's: the call that ended late does not set it going.
+    assert len(driver.record("session/prompt")) == 1 and len(driver.events.of("ended")) == 1
+    (notice,) = driver.events.of("notice")
+    assert (notice["code"], notice["params"]) == ("late_result_dropped", {"tool": "note_lesson"})
+
+
+async def test_a_session_whose_closing_failed_is_taken_up_whole_in_a_new_process(tmp_path: Path, agent) -> None:
+    driver = agent(FAKE_ACP_CLOSE_FAILS="1")
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    spec = make_spec(tmp_path / "a")
+    await driver.started(spec)
+    # Another session keeps the process it is in at work.
+    await driver.started(make_spec(tmp_path / "b", "s2"))
+    position = len(driver.events.events)
+    await driver.runtime.close("s1")
+    await driver.events.wait_for(lambda e: e["type"] == "ended" and e["reason"] == "closed", start=position)
+    # The agent did not let it go: opened again, it is taken up in a new process, with what was said.
+    again = await driver.started(spec)
+    assert again["resumed"] is True and driver.launches == 2
+
+
+async def test_a_process_that_goes_while_a_stopped_turn_is_noted_is_told_gone_without_the_users_answer(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0.5)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 0)
+    asked, answered = asyncio.Event(), asyncio.Event()
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["work"].get("standing"):
+            return {"allow": True}
+        asked.set()
+        await answered.wait()
+        return {"allow": True}
+
+    driver = agent(HostCallbacks(budget=budget))
+    note = driver.runtime._note_briefed
+    writing = asyncio.Event()
+
+    async def slow_note(session: Any) -> None:
+        writing.set()
+        await asyncio.sleep(0.5)
+        await note(session)
+
+    await driver.started(make_spec(tmp_path))
+    driver.runtime._note_briefed = slow_note
+    position = len(driver.events.events)
+    # Stopped at the time limit; while what it took is written, and the user is asked for more, the process goes.
+    await driver.runtime.prompt("s1", "!sleep 30", opening=True)
+    # Both under way: the user is asked for more, and what the turn took is being written.
+    await asyncio.wait_for(writing.wait(), 10)
+    await asyncio.wait_for(asked.wait(), 10)
+    driver.runtime._sessions["s1"].process.connection.kill()
+    try:
+        ended = await driver.events.wait_ended("s1", 5, start=position)
+        assert ended["reason"] == "error"
+    finally:
+        answered.set()
+
+
+async def test_a_session_given_up_is_not_taken_up_in_its_process_before_the_agent_let_it_go(tmp_path: Path, agent) -> None:
+    # It closes a session it is told to, a while after.
+    driver = agent(FAKE_ACP_CLOSE_SECONDS="1.5")
+    note = driver.runtime._note
+    calls: list[int] = []
+
+    async def note_failing_the_second_time(session: Any) -> None:
+        calls.append(1)
+        if len(calls) == 2:
+            raise OSError("the disk is full")
+        await note(session)
+
+    driver.runtime._note = note_failing_the_second_time
+    spec = make_spec(tmp_path)
+    assert (await driver.started(spec))["type"] == "started"
+    await driver.runtime.shutdown()
+    # Taken up, and given up part way: the agent is told to close it, and has not answered yet.
+    assert (await driver.started(spec))["type"] == "error"
+    given_up_in = driver.runtime._processes["shared"]
+    # Opened again meanwhile: not in that process, where it is still there, and with what was said.
+    again = await driver.started(spec)
+    assert again["type"] == "started" and again["resumed"] is True
+    # Once the agent let it go, the process it was given up in has nothing left to do: it ends.
+    for _ in range(100):
+        if given_up_in.connection.returncode is not None:
+            break
+        await asyncio.sleep(0.05)
+    assert given_up_in.connection.returncode is not None
+
+
+async def test_a_process_another_took_the_place_of_ends_with_its_last_session(tmp_path: Path, agent) -> None:
+    driver = agent(FAKE_ACP_CLOSE_SECONDS="1.0")
+    note = driver.runtime._note
+    calls: list[int] = []
+
+    async def note_failing_the_third_time(session: Any) -> None:
+        calls.append(1)
+        if len(calls) == 3:
+            raise OSError("the disk is full")
+        await note(session)
+
+    driver.runtime._note = note_failing_the_third_time
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    first, other = make_spec(tmp_path / "a"), make_spec(tmp_path / "b", "s2")
+    await driver.started(first)
+    await driver.runtime.close("s1")
+    await driver.events.wait_for(lambda e: e["type"] == "ended" and e["reason"] == "closed")
+    await driver.started(other)
+    # Taken up and given up part way, while the other session is in the same process.
+    assert (await driver.started(first))["type"] == "error"
+    old = driver.runtime._processes["shared"]
+    assert (await driver.started(first))["type"] == "started" and driver.launches == 2
+    # The agent lets it go a while after; the other session is closed later still: the old process ends with it.
+    await asyncio.sleep(1.5)
+    position = len(driver.events.events)
+    await driver.runtime.close("s2")
+    await driver.events.wait_for(lambda e: e["type"] == "ended" and e["reason"] == "closed", start=position)
+    for _ in range(100):
+        if old.connection.returncode is not None:
+            break
+        await asyncio.sleep(0.05)
+    assert old.connection.returncode is not None
+
+
+async def test_an_answer_that_comes_after_the_process_went_is_for_nobody(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 1)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    asked, answered = asyncio.Event(), asyncio.Event()
+    questions: list[int] = []
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload["work"].get("standing"):
+            return {"allow": True}
+        questions.append(1)
+        if len(questions) == 1:
+            # The old session's question: answered (no more) only once it is gone and taken up anew.
+            asked.set()
+            await answered.wait()
+            return {"stop": True}
+        return {"allow": True}
+
+    driver = agent(HostCallbacks(budget=budget))
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    await driver.run("s1", "one", opening=True)
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", "two")
+    await asyncio.wait_for(asked.wait(), 10)
+    driver.runtime._sessions["s1"].process.connection.kill()
+    assert (await driver.events.wait_ended("s1", 5, start=position))["reason"] == "error"
+    # Taken up anew, and at work, when the old answer comes.
+    assert (await driver.started(spec))["resumed"] is True
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", "!sleep 1.5")
+    await asyncio.sleep(0.5)
+    answered.set()
+    # The old session's answer stops nothing of the new one, nor sets the old one going.
+    ended = await driver.events.wait_ended("s1", 10, start=position)
+    assert ended["reason"] == "completed"
+    await asyncio.sleep(0.5)
+    assert [row["text"] for row in driver.record("session/prompt")] == ["one", "!sleep 1.5"]
+
+
+async def test_nobody_is_asked_for_more_for_an_agent_that_went_while_it_was_being_stopped(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0.5)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 0)
+    asked, budget = _budget([])
+    # Slow to stop when told: it is still at its turn when it goes.
+    driver = agent(HostCallbacks(budget=budget), FAKE_ACP_IGNORE_CANCEL="1")
+    await driver.started(make_spec(tmp_path))
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", "!sleep 30", opening=True)
+    # Told to stop at the limit (and not stopping yet).
+    for _ in range(200):
+        if driver.record("ignored-cancel"):
+            break
+        await asyncio.sleep(0.05)
+    assert driver.record("ignored-cancel")
+    driver.runtime._sessions["s1"].process.connection.kill()
+    assert (await driver.events.wait_ended("s1", 10, start=position))["reason"] == "error"
+    await asyncio.sleep(0.5)
+    assert asked == []
+
+
+async def test_what_a_turn_that_went_wrong_took_is_kept(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 60)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    asked, budget = _budget([])
+    driver = agent(HostCallbacks(budget=budget))
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    await driver.run("s1", "one", opening=True)
+    assert (await driver.run("s1", "!fail out of sorts"))["reason"] == "error"
+    # Kept before the end is told: a session taken up for the same work goes on from it.
+    note = json.loads(Path(spec.session_dir, NOTE_FILE).read_text(encoding="utf-8"))
+    assert note["work"]["messages"] == 2
+
+
+async def test_a_command_an_agent_wraps_in_a_shell_is_asked_about_where_commands_are_allowed(tmp_path: Path) -> None:
+    from nekopower.acp.permissions import CallFacts, requests_of
+    from nekopower.host.permissions import PermissionGate, PermissionStore
+
+    asked: list[str] = []
+
+    async def ask(commission_id: str, question: Any) -> str:
+        asked.append(question.category)
+        return "deny"
+
+    store = PermissionStore(tmp_path / "permissions.json")
+    await store.set_mode("run_command", "allow")
+    gate = PermissionGate(store, ask)
+
+    async def ruled(raw_input: Any) -> list[Any]:
+        facts = CallFacts(title="run", kind="execute", raw_input=raw_input)
+        return [await gate.check_native("c", request["category"], detail=request) for request in requests_of(facts, str(tmp_path))]
+
+    # Commands are allowed; one that deletes the home directory is asked about all the same, wrapped or not.
+    for raw_input in ({"command": "/bin/zsh -lc 'rm -rf ~'"}, {"command": ["bash", "-lc", "rm -rf ~"]}):
+        asked.clear()
+        assert not any(decision.allow for decision in await ruled(raw_input)) and asked == ["run_command"]
+    asked.clear()
+    assert all(decision.allow for decision in await ruled({"command": ["bash", "-lc", "ls -la"]})) and asked == []
+
+
+async def test_allowed_more_after_handing_over_once_it_is_at_work_again(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 1)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 0.3)
+    # Refused more once (it hands over), then allowed more (a new round of the same commission).
+    asked, budget = _budget([{"notice": "[From the host] Hand over now."}, None])
+
+    async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        await asyncio.sleep(1.0)
+        return {"ok": True, "title": "kept"}
+
+    driver = agent(HostCallbacks(budget=budget, note_lesson=note_lesson))
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", "one", opening=True)
+    await driver.run("s1", "two")
+    lesson = {"title": "a", "content": "b", "category": "lesson", "confidence": "observed"}
+    # At work again: a call that outlasts its answer has its result waited for and sent, as ever.
+    ended = await driver.run("s1", f"!host note_lesson {json.dumps(lesson)}")
+    assert ended["reason"] == "completed"
+    assert driver.record("session/prompt")[-1]["text"].startswith("[From the host] The result of your earlier call of note_lesson")
+    assert driver.events.of("notice") == []
+
+
+async def test_a_standing_the_host_fails_to_give_after_a_stop_gives_no_old_count_either(tmp_path: Path, agent, monkeypatch) -> None:
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 60)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    asked = 0
+    held, answer = asyncio.Event(), asyncio.Event()
+
+    async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        nonlocal asked
+        asked += 1
+        if asked == 2:
+            # The second commission's opening: the asking fails, once it was stopped.
+            held.set()
+            await answer.wait()
+            raise RuntimeError("the ledger is locked")
+        return {"allow": True} if asked == 1 else {"stop": True}
+
+    driver = agent(HostCallbacks(budget=budget))
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", "one", opening=True)
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", "two", opening=True)
+    await asyncio.wait_for(held.wait(), 10)
+    await driver.runtime.abort("s1")
+    answer.set()
+    assert (await driver.events.wait_ended("s1", 10, start=position))["reason"] == "aborted"
+    # What comes next is not let in on the count of the commission before: the host is asked again.
+    assert (await driver.run("s1", "three"))["reason"] == "aborted"
+    assert asked == 3 and [row["text"] for row in driver.record("session/prompt")] == ["one"]

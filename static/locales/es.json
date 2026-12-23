@@ -5846,6 +5846,8 @@
                     "managed_delivery_value": "entregar el resultado al programa {{detail}}",
                     "managed_delivery_content": "entregar contenido al modelo {{detail}}",
                     "usage_limit": "seguir gastando unos {{more}} tokens más, tras lo cual volverá a preguntar (ya ha gastado {{used}} tokens, el límite fijado para una tarea)",
+                    "work_time_limit": "seguir trabajando unas {{more}} horas más, tras lo cual volverá a preguntar (ya lleva {{used}} horas de trabajo, el límite fijado para una tarea)",
+                    "work_message_limit": "seguir con unos {{more}} mensajes más, tras lo cual volverá a preguntar (ya ha recibido {{used}} mensajes, el límite fijado para una tarea)",
                     "mcp_server": "usar el servidor MCP {{detail}}",
                     "staffing_leader": "dar al proyecto «{{detail}}» un gato jefe, que repartirá sus tareas a partir de ahora",
                     "open_session": "dejar que «{{by}}» invoque otro familiar ({{role}}) para esta tarea: {{detail}}",
@@ -5949,6 +5951,7 @@
             "lowDiskProject": "En el disco {{disk}} solo quedan {{free}}: los proyectos de ese disco no aceptan tareas nuevas ni ejecutan las programadas por ahora. Seguirán cuando ese disco tenga {{needed}} libres.",
             "modelWindowReminder": "El modelo «{{model}}» admite menos contexto que los {{was}} tokens con los que se contaba, así que NekoPower ha pasado por sí mismo a contar con {{window}} tokens para él. Más adelante tendrás que fijar por tu cuenta la longitud de contexto de este modelo; todavía no hay pantalla para cambiar ese número.",
             "usageLimitStopped": "Esta tarea llegó al límite de gasto fijado para una tarea ({{used}} tokens gastados) y el usuario no permitió seguir, así que se detuvo. El familiar no entregó un resultado en los pocos pasos que se le dejaron para ello; hasta dónde llegó puede verse en sus informes anteriores y en los archivos que dejó.",
+            "workLimitStopped": "Esta tarea llegó al límite de tiempo o de mensajes fijado para una tarea y el usuario no permitió seguir, así que se detuvo. El familiar no entregó un resultado en el turno que se le dejó para ello; hasta dónde llegó puede verse en sus informes anteriores y en los archivos que dejó.",
             "taskFailed": {
                 "start": "El familiar no pudo empezar.",
                 "run": "El familiar se detuvo a mitad por un error.",
