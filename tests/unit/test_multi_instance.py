@@ -190,6 +190,23 @@ def test_process_identity_rejects_recycled_pid():
     assert not mi._alive(99999999, token)
 
 
+def test_manifest_save_retries_transient_replace_denial(tmp_path, monkeypatch):
+    root = tmp_path / "instances"
+    original = Path.replace
+    calls = []
+
+    def flaky_replace(self, target):
+        calls.append((self, target))
+        if len(calls) <= 2:
+            raise PermissionError("reader holds the manifest")
+        return original(self, target)
+
+    monkeypatch.setattr(Path, "replace", flaky_replace)
+    mi.save_manifest(root, {"version": 1, "profiles": {"a": {"name": "a"}}})
+    assert len(calls) == 3
+    assert _read_json(root / "profiles.json")["profiles"]["a"]["name"] == "a"
+
+
 def test_manifest_updates_reload_under_lock(tmp_path):
     root = tmp_path / "instances"
     mi.save_manifest(root, {"version": 1, "profiles": {"a": {"name": "a"}}})
@@ -452,10 +469,9 @@ def test_profile_env_prefers_committed_policy_over_stale_manifest(tmp_path, monk
     policy_path.write_text(json.dumps({
         "selected_root": str(tmp_path / "gone"),
     }), encoding="utf-8")
-    env = mi._profile_env(profile, social_base=None, livekit_dev_url=None, allow_cloudsave=False)
-    # An absolute committed root is passed even when it is currently unavailable;
-    # falling back to the stale manifest cache would silently reopen the old root.
-    assert Path(env["NEKO_STORAGE_SELECTED_ROOT"]) == tmp_path / "gone"
+    with pytest.raises(SystemExit) as exc:
+        mi._profile_env(profile, social_base=None, livekit_dev_url=None, allow_cloudsave=False)
+    assert "committed storage root is unavailable" in str(exc.value)
 
     monkeypatch.setattr(mi, "default_data_root", lambda: data_root)
 
@@ -465,8 +481,9 @@ def test_profile_env_prefers_committed_policy_over_stale_manifest(tmp_path, monk
     monkeypatch.setattr(Path, "is_dir", denied_is_dir)
     assert mi._selected_root_from_default_policy() is None
     assert mi._selected_root_from_profile_policy(profile) == tmp_path / "gone"
-    env = mi._profile_env(profile, social_base=None, livekit_dev_url=None, allow_cloudsave=False)
-    assert Path(env["NEKO_STORAGE_SELECTED_ROOT"]) == tmp_path / "gone"
+    with pytest.raises(SystemExit) as exc:
+        mi._profile_env(profile, social_base=None, livekit_dev_url=None, allow_cloudsave=False)
+    assert "committed storage root is unavailable" in str(exc.value)
 
 
 def test_init_default_source_follows_storage_policy(tmp_path, monkeypatch, capsys):
@@ -711,6 +728,53 @@ def test_shutdown_requests_runtime_endpoint_and_kills_shell(tmp_path):
     finally:
         _kill_quietly(backend)
         _kill_quietly(shell)
+
+
+def test_port_handoff_journal_recovers_interrupted_commit(tmp_path, monkeypatch):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({"instance_id": "iid"}))
+    before = _read_json(root / "profiles.json")["profiles"]["beta"]
+    old_ports = before["ports"]
+    actual = mi.ports_for_base(51011)
+    original = mi._write_electron_ports
+
+    def failing(entry, ports):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(mi, "_write_electron_ports", failing)
+    with pytest.raises(OSError):
+        mi._commit_launch_ready(root, "beta", "iid", actual)
+    journal = mi._port_handoff_journal_path(root, "beta")
+    assert journal.is_file()
+    assert _read_json(root / "profiles.json")["profiles"]["beta"]["ports"] == old_ports
+
+    monkeypatch.setattr(mi, "_write_electron_ports", original)
+    assert mi.main(["--root", str(root), "status"]) == 0
+    saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+    assert saved["ports"] == actual
+    user_data = Path(saved["user_data_dir"])
+    assert _read_json(user_data / "core_config.txt")["customPorts"] == actual
+    assert _read_json(user_data / "port_config.json") == actual
+    assert not journal.exists()
+
+
+def test_port_handoff_journal_for_old_generation_is_discarded(tmp_path):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    before = _read_json(root / "profiles.json")["profiles"]["beta"]
+    journal = mi._port_handoff_journal_path(root, "beta")
+    mi.write_json(journal, {
+        "name": "beta", "instance_id": "old", "ports": mi.ports_for_base(51011),
+    })
+    mi._recover_pending_port_handoffs(root)
+    saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+    assert saved["ports"] == before["ports"]
+    user_data = Path(saved["user_data_dir"])
+    assert _read_json(user_data / "core_config.txt")["customPorts"] == before["ports"]
+    assert not journal.exists()
 
 
 def test_owner_relaunches_launcher_after_storage_restart(tmp_path):

@@ -94,6 +94,7 @@ OWNER_MAX_RELAUNCHES = 5
 OWNER_RELAUNCH_READY_TIMEOUT = 120.0
 REBUILD_JOURNAL_PREFIX = ".rebuild-"
 REMOVE_JOURNAL_PREFIX = ".remove-"
+PORT_HANDOFF_JOURNAL_PREFIX = ".ports-"
 
 # Local requests (health / runtime shutdown) must never go through an HTTP proxy.
 _LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -245,7 +246,20 @@ def save_manifest(root: Path, data: dict[str, Any]) -> None:
     # when the file is created.  Windows relies on the per-user ACL inherited
     # by the default %LOCALAPPDATA% profile root.
     _restrict_file_permissions(tmp, 0o600)
-    tmp.replace(path)
+    for attempt in range(6):
+        try:
+            tmp.replace(path)
+            break
+        except PermissionError:
+            # Windows can briefly deny replacing a manifest that another
+            # process (status / test polling) is reading at that instant.
+            if attempt == 5:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+                raise
+            time.sleep(0.02 * (attempt + 1))
 
 
 @contextmanager
@@ -569,6 +583,77 @@ def _recover_pending_removals(root: Path, *, allow_live: bool = False) -> None:
         manifest = load_manifest(root)
         for journal_path in journals:
             _resolve_remove_journal_locked(root, manifest, journal_path, allow_live=allow_live)
+
+
+def _port_handoff_journal_path(root: Path, name: str) -> Path:
+    return root / f"{PORT_HANDOFF_JOURNAL_PREFIX}{name}.json"
+
+
+def _validated_handoff_ports(journal_path: Path, raw: Any) -> dict[str, int]:
+    if not isinstance(raw, dict):
+        raise SystemExit(f"malformed port handoff journal {journal_path}; fix it before running commands")
+    ports: dict[str, int] = {}
+    for key in PORT_KEYS:
+        value = raw.get(key)
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise SystemExit(
+                f"malformed port handoff journal {journal_path}: invalid {key}"
+            )
+        ports[key] = value
+    return ports
+
+
+def _resolve_port_handoff_locked(
+    root: Path, manifest: dict[str, Any], journal_path: Path,
+) -> None:
+    """Finish an Electron config + manifest port handoff interrupted mid-commit."""
+    try:
+        journal = read_json(journal_path)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(
+            f"cannot read port handoff journal {journal_path}: {exc}; fix it before running commands"
+        ) from exc
+    if not isinstance(journal, dict):
+        raise SystemExit(f"malformed port handoff journal {journal_path}; fix it before running commands")
+    name = str(journal.get("name") or "")
+    if not NAME_RE.fullmatch(name) or journal_path.name != f"{PORT_HANDOFF_JOURNAL_PREFIX}{name}.json":
+        raise SystemExit(f"port handoff journal has an unexpected name: {journal_path}")
+    instance_id = journal.get("instance_id")
+    if not isinstance(instance_id, str) or not instance_id.strip():
+        raise SystemExit(f"malformed port handoff journal {journal_path}: missing instance_id")
+    ports = _validated_handoff_ports(journal_path, journal.get("ports"))
+    current = manifest["profiles"].get(name)
+    if (
+        not isinstance(current, dict)
+        or str(current.get("instance_id") or "") != instance_id
+    ):
+        # The generation moved on (or the profile was removed); the journal has
+        # nothing to apply and must not overwrite a newer generation's config.
+        _unlink_journal(journal_path)
+        return
+    try:
+        _write_electron_ports(current, ports)
+        current["ports"] = ports
+        save_manifest(root, manifest)
+    except OSError as exc:
+        raise SystemExit(
+            f"cannot complete port handoff for {name!r}: {exc}; "
+            f"port handoff journal {journal_path.name} kept for retry"
+        ) from exc
+    _unlink_journal(journal_path)
+
+
+def _recover_pending_port_handoffs(root: Path) -> None:
+    root = Path(root).resolve()
+    if not root.is_dir():
+        return
+    with _manifest_lock(root):
+        journals = sorted(root.glob(f"{PORT_HANDOFF_JOURNAL_PREFIX}*.json"))
+        if not journals:
+            return
+        manifest = load_manifest(root)
+        for journal_path in journals:
+            _resolve_port_handoff_locked(root, manifest, journal_path)
 
 
 def read_json(path: Path) -> Any:
@@ -1190,11 +1275,18 @@ def _commit_launch_ready(
         entry = manifest["profiles"].get(name)
         if not isinstance(entry, dict) or str(entry.get("instance_id") or "") != str(instance_id):
             return None
+        journal_path = _port_handoff_journal_path(root, name)
+        write_json(journal_path, {
+            "name": name,
+            "instance_id": instance_id,
+            "ports": actual_ports,
+        })
         _write_electron_ports(entry, actual_ports)
         entry["ports"] = actual_ports
         entry["launch_pid"] = None
         entry["launch_token"] = None
         save_manifest(root, manifest)
+        _unlink_journal(journal_path)
         return dict(entry)
 
 
@@ -1591,6 +1683,15 @@ def _profile_env(
     # The manifest cache may lag behind if the owner died or its write failed
     # after the move committed, so prefer the policy at launch time.
     policy_selected = _selected_root_from_profile_policy(profile)
+    if policy_selected is not None:
+        try:
+            available = policy_selected.is_dir()
+        except OSError as exc:
+            raise SystemExit(
+                f"committed storage root is unavailable: {policy_selected} ({exc})"
+            ) from exc
+        if not available:
+            raise SystemExit(f"committed storage root is unavailable: {policy_selected}")
     selected_root = str(
         policy_selected
         if policy_selected is not None
@@ -2418,12 +2519,14 @@ def main(argv: list[str] | None = None) -> int:
     allow_live = args.command == "stop"
     _recover_pending_rebuilds(root, allow_live=allow_live)
     _recover_pending_removals(root, allow_live=allow_live)
+    _recover_pending_port_handoffs(root)
     rh = int(args.func(args) or 0)
     if allow_live and rh == 0:
         # The verified processes should be gone now; retry any recovery that
         # was skipped above so `stop` leaves the profile consistent.
         _recover_pending_rebuilds(root)
         _recover_pending_removals(root)
+        _recover_pending_port_handoffs(root)
     return rh
 
 

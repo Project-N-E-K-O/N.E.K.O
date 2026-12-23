@@ -473,6 +473,42 @@ def test_single_cancel_rejects_occupied_room_and_latches_join_evidence(server):
     assert resp.status_code == 409 and resp.json() == {"code": "guest_joined"}
 
 
+def test_single_cancel_rechecks_room_end_after_probe(server, monkeypatch):
+    client, state = server
+    payload = _host(client, visit_id=VISIT_ID, client_id="client-a").json()
+
+    async def race(_state, rooms):
+        for room in rooms:
+            room.ended_at = 101.0
+            room.end_reason = "cancelled"
+
+    monkeypatch.setattr(lvs, "_refresh_join_evidence", race)
+    resp = client.post(
+        f"/api/visit/rooms/{VISIT_ID}/cancel", headers=_headers(HOST_TOKEN, "client-a"),
+    )
+    assert resp.status_code == 403 and resp.json() == {"code": "invite_invalid"}
+    assert state.rooms[VISIT_ID].ended_at == 101.0
+    assert payload["invite_code"]
+
+
+def test_pending_cancel_skips_room_ended_during_probe(server, monkeypatch):
+    client, state = server
+    assert _host(client, visit_id=VISIT_ID, client_id="client-a").status_code == 200
+    assert _host(client, visit_id=VISIT_ID_B, client_id="client-a").status_code == 200
+
+    async def race(_state, _rooms):
+        state.rooms[VISIT_ID_B].ended_at = 101.0
+        state.rooms[VISIT_ID_B].end_reason = "cancelled"
+
+    monkeypatch.setattr(lvs, "_refresh_join_evidence", race)
+    resp = client.post(
+        "/api/visit/rooms/pending/cancel", headers=_headers(HOST_TOKEN, "client-a"),
+    )
+    assert resp.status_code == 200 and resp.json() == {"ok": True, "cancelled": 1}
+    assert state.rooms[VISIT_ID_B].ended_at == 101.0
+    assert state.rooms[VISIT_ID].ended_at is not None
+
+
 def test_cancel_returns_503_when_livekit_probe_fails(server):
     client, state = server
     payload = _host(client, visit_id=VISIT_ID, client_id="client-a").json()
@@ -532,7 +568,8 @@ def test_pending_cancel_stays_within_contract_limit(server):
     first = client.post(
         "/api/visit/rooms/pending/cancel", headers=_headers(HOST_TOKEN, "client-a"),
     )
-    assert first.status_code == 200 and first.json() == {"ok": True, "cancelled": 100}
+    assert first.status_code == 503
+    assert first.json() == {"code": "cleanup_incomplete", "cancelled": 100}
     second = client.post(
         "/api/visit/rooms/pending/cancel", headers=_headers(HOST_TOKEN, "client-a"),
     )
@@ -878,6 +915,43 @@ def test_private_write_does_not_replace_target_when_mode_tightening_fails(tmp_pa
     assert not list(tmp_path.glob(".secret.txt.*.tmp"))
 
 
+def test_restart_rejects_reused_visit_id_for_old_receipts(tmp_path):
+    first = lvs.create_app(lvs.ServerConfig(data_dir=tmp_path / "data", users=USERS))
+    with TestClient(first) as client:
+        assert _host(client, visit_id=VISIT_ID, client_id="client-a").status_code == 200
+
+    second = lvs.create_app(lvs.ServerConfig(data_dir=tmp_path / "data", users=USERS))
+    with TestClient(second) as client:
+        retry = _host(client, visit_id=VISIT_ID, client_id="client-a")
+        assert retry.status_code == 409 and retry.json() == {"code": "role_taken"}
+        old_receipt = client.post(
+            "/api/visit/transcripts", headers=_headers(HOST_TOKEN, "client-a"),
+            json={"visit_id": VISIT_ID, "role": "host", "parts": 1, "part": 0, "lines": []},
+        )
+        assert old_receipt.status_code == 404 and old_receipt.json() == {"code": "unknown_visit"}
+        assert _host(client, visit_id=VISIT_ID_B, client_id="client-a").status_code == 200
+
+
+def test_host_creation_fails_closed_when_visit_id_cannot_be_persisted(tmp_path, monkeypatch):
+    app = lvs.create_app(lvs.ServerConfig(data_dir=tmp_path / "data", users=USERS))
+    original = lvs._write_private_text
+
+    def fail(path, text):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(lvs, "_write_private_text", fail)
+    with TestClient(app) as client:
+        failed = _host(client)
+        assert failed.status_code == 503 and failed.json() == {"code": "storage_unavailable"}
+        state = app.state.visit
+        assert VISIT_ID not in state.rooms
+        assert state.invite_index == {}
+        assert VISIT_ID not in state.seen_visit_ids
+        monkeypatch.setattr(lvs, "_write_private_text", original)
+        retry = _host(client)
+        assert retry.status_code == 200 and retry.json()["invite_code"]
+
+
 def test_announce_does_not_print_bearer_tokens(tmp_path, capsys):
     from types import SimpleNamespace
 
@@ -886,9 +960,10 @@ def test_announce_does_not_print_bearer_tokens(tmp_path, capsys):
         data_dir=tmp_path / "data", users={custom_token: {"id": HOST_ID, "name": "Custom"}},
     ))
     lvs._announce(app.state.visit, SimpleNamespace(port=48990))
-    out = capsys.readouterr().out
-    assert custom_token not in out
-    assert HOST_ID in out and "Custom" in out
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert custom_token not in captured.err
+    assert HOST_ID in captured.err and "Custom" in captured.err
 
 
 def test_livekit_guest_probe_checks_participant_identity(tmp_path, monkeypatch):

@@ -111,6 +111,7 @@ INVITE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 DEFAULT_KEY_FILENAME = "visit_ed25519_key.pem"
 SERVER_SECRET_FILENAME = "server_secret.hex"
 ACCOUNTS_FILENAME = "visit_accounts.json"
+SEEN_VISITS_FILENAME = "visit_seen_rooms.json"
 
 # Two fixed local accounts; the tokens are bearer tokens for this dev server
 # only.  Their UUIDs are what /api/users/me returns as user.id.
@@ -240,6 +241,26 @@ def _load_account_uids(path: Path) -> dict[str, str]:
         str(account): uid
         for account, uid in raw.items()
         if isinstance(account, str) and isinstance(uid, str) and VISIT_UID_RE.fullmatch(uid)
+    }
+
+
+def _load_seen_visit_ids(path: Path) -> set[str]:
+    """Visit ids issued by an earlier process; their rooms must not be reused."""
+    try:
+        _restrict_existing_private_file(path)
+    except FileNotFoundError:
+        pass
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return set()
+    if isinstance(raw, dict):
+        raw = raw.get("visit_ids")
+    if not isinstance(raw, list):
+        return set()
+    return {
+        value for value in raw
+        if isinstance(value, str) and VISIT_ID_RE.fullmatch(value)
     }
 
 
@@ -401,6 +422,8 @@ class VisitState:
         self.server_secret = _load_or_create_server_secret(self.data_dir / SERVER_SECRET_FILENAME)
         self._accounts_path = self.data_dir / ACCOUNTS_FILENAME
         self.account_uids = _load_account_uids(self._accounts_path)
+        self._seen_visits_path = self.data_dir / SEEN_VISITS_FILENAME
+        self.seen_visit_ids = _load_seen_visit_ids(self._seen_visits_path)
 
         self.users: dict[str, User] = {}
         for token, spec in resolve_user_specs(config.users or default_users()).items():
@@ -438,6 +461,14 @@ class VisitState:
                 # this process either way.
                 pass
         return uid
+
+    def remember_visit_id(self, visit_id: str) -> None:
+        updated = self.seen_visit_ids | {visit_id}
+        _write_private_text(
+            self._seen_visits_path,
+            json.dumps(sorted(updated), ensure_ascii=False, indent=2) + "\n",
+        )
+        self.seen_visit_ids = updated
 
     # -- LiveKit grant ----------------------------------------------------
     def livekit_token(self, *, vid: str, room: str, name: str, now: float, role: str) -> str:
@@ -859,6 +890,10 @@ def create_app(config: ServerConfig) -> FastAPI:
                 if _room_end_reason(room, now) is not None:
                     return _err(410, "room_ended")
             else:
+                if visit_id in state.seen_visit_ids:
+                    # The room lived in an earlier process and may still have
+                    # queued transcript/report receipts; never rebind the id.
+                    return _err(409, "role_taken")
                 room = Room(
                     visit_id=visit_id,
                     host_uid=uid,
@@ -869,6 +904,12 @@ def create_app(config: ServerConfig) -> FastAPI:
                     created_at=now,
                     direct=direct,
                 )
+                try:
+                    state.remember_visit_id(visit_id)
+                except OSError as exc:
+                    print(f"local_visit_server: could not persist visit id {visit_id}: {exc}",
+                          file=sys.stderr)
+                    return _err(503, "storage_unavailable")
                 if direct:
                     room.invite_expires_at = now + INVITE_TTL_S
                 else:
@@ -977,12 +1018,20 @@ def create_app(config: ServerConfig) -> FastAPI:
         except Exception as exc:  # noqa: BLE001 - read-only probe failure
             print(f"local_visit_server: cannot check room occupancy: {exc}", file=sys.stderr)
             return _err(503, "livekit_unavailable")
-        cancellable = [room for room in candidates if not room.guest_joined_ever]
-        # ``cancelled`` is contracted as 0..100; cancel at most that many now and
-        # let the next cleanup call handle any remaining unused invitations.
+        now = clock()
+        cancellable = [
+            room for room in candidates
+            if _room_end_reason(room, now) is None and not room.guest_joined_ever
+        ]
+        # ``cancelled`` is contracted as 0..100.  When more remain, cancel one
+        # batch and return an error so the caller retries instead of admitting a
+        # new room while unused invitations can still be redeemed.
+        incomplete = len(cancellable) > MAX_BATCH_CANCEL
         to_cancel = cancellable[:MAX_BATCH_CANCEL]
         for room in to_cancel:
             _end_room(state, room, now, "cancelled_pending")
+        if incomplete:
+            return _err(503, "cleanup_incomplete", cancelled=len(to_cancel))
         return {"ok": True, "cancelled": len(to_cancel)}
 
     @app.post("/api/visit/rooms/{visit_id}/cancel")
@@ -1002,6 +1051,9 @@ def create_app(config: ServerConfig) -> FastAPI:
             print(f"local_visit_server: cannot check room occupancy for {visit_id}: {exc}",
                   file=sys.stderr)
             return _err(503, "livekit_unavailable")
+        now = clock()
+        if _room_end_reason(room, now) is not None:
+            return _err(403, "invite_invalid")
         if room.guest_joined_ever:
             return _err(409, "guest_joined")
         # Guest credentials alone are not join evidence; an unoccupied (or not
@@ -1295,27 +1347,26 @@ def _resolve_cli_users(path: str | None) -> dict[str, dict[str, str]]:
 
 
 def _announce(state: VisitState, args: argparse.Namespace) -> None:
+    def out(text: str) -> None:
+        print(text, file=sys.stderr, flush=True)
+
     base = f"http://{LOCAL_HOST}:{args.port}"
-    print("N.E.K.O local Visit Servers (development only)", flush=True)
-    print(f"  base URL      : {base}", flush=True)
-    print(f"  data dir      : {state.data_dir}", flush=True)
-    print(f"  key file      : {state.key_file} (kid={state.kid})", flush=True)
-    print(f"  pubkey        : {state.public_key_b64url()}", flush=True)
-    print(f"  livekit URL   : {state.config.livekit_url}", flush=True)
-    print(f"  livekit key   : {state.config.livekit_api_key}", flush=True)
-    print("  users (community uuid / visit_uid / name; bearer tokens are not printed):", flush=True)
+    out("N.E.K.O local Visit Servers (development only)")
+    out(f"  base URL      : {base}")
+    out(f"  data dir      : {state.data_dir}")
+    out(f"  key file      : {state.key_file} (kid={state.kid})")
+    out(f"  pubkey        : {state.public_key_b64url()}")
+    out(f"  livekit URL   : {state.config.livekit_url}")
+    out(f"  livekit key   : {state.config.livekit_api_key}")
+    out("  users (community uuid / visit_uid / name; bearer tokens are not printed):")
     for user in state.users_by_account.values():
-        print(
-            f"    - {user.account_id}  {state.visit_uid_for(user.account_id)}  {user.name}",
-            flush=True,
-        )
-    print("  social_session helper: --print-session-config <token> [--write-session]", flush=True)
-    print(
+        out(f"    - {user.account_id}  {state.visit_uid_for(user.account_id)}  {user.name}")
+    out("  social_session helper: --print-session-config <token> [--write-session]")
+    out(
         "  Set on both N.E.K.O instances: "
         f"NEKO_SOCIAL_BASE_URL={base}  NEKO_VISIT_DEV_LIVEKIT_URL={state.config.livekit_url}",
-        flush=True,
     )
-    print("  Do not expose this server: tokens are fixed and there is no isolation.", flush=True)
+    out("  Do not expose this server: tokens are fixed and there is no isolation.")
 
 
 def main(argv: list[str] | None = None) -> int:

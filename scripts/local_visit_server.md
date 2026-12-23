@@ -221,14 +221,18 @@ $env:NEKO_USER_DATA_DIR = "D:\neko-visit-guest-userdata"
   `invite_invalid`。只领过 guest 凭证但 guest 还没进房时仍可取消；只有 host 在房间里不算 guest 入房。
   已签出的 JWT 在自身 `exp` 前仍可能进房，这是本地替身无法撤回的边界（见第 8 节）。
   入房证据来自只读 `ListRooms`（看 `num_participants`）加 `ListParticipants`（按 `identity == guest_vid`
-  判断），不是 guest 是否领过凭证，也不是“房间里有任何人”。查询在 worker thread 中执行，不阻塞事件循环。
+  判断），不是 guest 是否领过凭证，也不是“房间里有任何人”。查询在 worker thread 中执行，不阻塞事件循环；
+  探测返回后会用当前时钟重新检查房间是否已结束，若已被并发请求结束则拒绝且不覆盖 `ended_at`。
 - `POST /api/visit/rooms/pending/cancel`：作废本账号**且**完全匹配非空 `X-Client-Id` 下尚未结束的 host
   房间，返回 `{ok:true, cancelled:N}`（0..100）；请求或房间缺少 `X-Client-Id`（首次签发允许为空的历史
-  记录）都不匹配，避免清理到另一个安装。每次最多结束 100 个房间，超过的留给下一次清理。待邀请直接作废；
-  已领过 guest 凭证的房间按上面的 guest-vid 入房证据判断，guest 在房的跳过，未入房的撤销；查询失败时
-  在改动任何房间前返回 503 `livekit_unavailable`。批量清理把所有候选房间一起交给一次 worker-thread 探测，
-  保留决定只来自服务端查询，**不采用调用方传来的活动列表**，因此同一账号/安装下真正未使用的邀请不会被
-  请求方“保留”。
+  记录）都不匹配，避免清理到另一个安装。待邀请直接作废；已领过 guest 凭证的房间按上面的 guest-vid 入房
+  证据判断，guest 在房的跳过，未入房的撤销；查询失败时在改动任何房间前返回 503 `livekit_unavailable`。
+  探测返回后重新检查当前结束状态，跳过已被并发请求结束的房间并据此计算取消数，不重复结束。若本范围内
+  仍有超过 100 个可取消房间，本次只结束 100 个并返回 503 `cleanup_incomplete`（附 `cancelled:100`），
+  让调用方重试而不是在旧邀请仍可兑换时误以为清理完成；客户端把非 2xx 视为清理失败，在建房前会重试清理，
+  不会带着旧邀请直接开新房间。批量清理把所有候选房间一起交给一次 worker-thread
+  探测，保留决定只来自服务端查询，**不采用调用方传来的活动列表**，因此同一账号/安装下真正未使用的邀请
+  不会被请求方“保留”。
 - `POST /api/visit/transcripts`：校验 `visit_id`/`role` 属于当前账号；单份返回 201 `{ok:true}`（重复
   200 `{ok:true,duplicate:true}`）；分块（`part`/`parts`）每个回执都带 `accepted_parts` 与 `complete`。
 - `GET /api/visit/history`：当前账号已绑定 guest 的场次列表（`items[]`，含 `role`/对端名字/短码/起止时间）。
@@ -257,7 +261,11 @@ $env:NEKO_USER_DATA_DIR = "D:\neko-visit-guest-userdata"
 
 ## 8. 已知边界
 
-- **房间状态仅在内存**：重启脚本后旧 `visit_id`/邀请码全部失效（`visit_uid`/密钥仍持久化）。
+- **房间状态仅在内存，`visit_id` 有持久占位**：重启脚本后旧房间状态和邀请码全部失效（`visit_uid`/密钥仍持久化）。
+  新建 host 房间时，服务端在数据目录的 `visit_seen_rooms.json` 里记下签发过的 `visit_id`（先原子写、0600，
+  写失败则返回 503 `storage_unavailable`，不创建房间/邀请），重启后若客户端再拿同一个 `visit_id` 建房会
+  返回 409 `role_taken`，因此旧会话的转录/举报回执不会在重启后被映射到同 `visit_id` 的新房间；旧回执查询
+  通常得到 404 `unknown_visit`。这个占位只阻止同 id 复用，不恢复旧房间、邀请码或回执。
 - **转录只保存回执，不保存正文**：`POST /api/visit/transcripts` 成功/分块完成后只记下 `(visit_id, role)` 的完成标记，
   `details.lines` 为空。客户端把成功回执当作服务器已接管，会清掉本地待上传文件；因此之后导出、举报或重启后
   都拿不到这场串门的转录正文（重启还会让标记和房间一起消失）。`POST /api/visit/reports` 同样只保留内存里的
@@ -270,9 +278,14 @@ $env:NEKO_USER_DATA_DIR = "D:\neko-visit-guest-userdata"
   `livekit_unavailable` 并且不改房间。没有持续监听入房事件，因此一次成功看到 guest 入房后会记住该房间，
   但若 guest 在从未被查询到的空档里进过又离开，本地替身可能仍把它当作未入房。
 - **没有配额/并发/封禁/跨区/限速**。`pending/cancel` 要求请求与房间的 `X-Client-Id` 都非空且相等，
-  否则不命中；它不依赖调用方传来的活动列表，按服务端只读 guest-vid 入房结果保留已入房房间；每次最多
-  返回/执行 100 个取消。这与线上 Servers 用持久 `joined_at` 拒绝单房取消（409 `guest_joined`）的判据
+  否则不命中；它不依赖调用方传来的活动列表，按服务端只读 guest-vid 入房结果保留已入房房间；一次最多
+  结束 100 个，超过时先结束 100 个并返回 503 `cleanup_incomplete`（`cancelled:100`），调用方需要重试到
+  不再返回 503 才算清理完成。这与线上 Servers 用持久 `joined_at` 拒绝单房取消（409 `guest_joined`）的判据
   仍不完全相同。
+- **同一账号下 `X-Client-Id` 的归属无法独立证明**：本地替身只有两个固定账号，非空且相等的
+  `X-Client-Id` 就视为同一安装；知道另一个安装 `X-Client-Id` 的同账号调用方可以取消那个安装尚未入房的
+  房间。要真正隔离不同安装需要客户端携带可验证的设备凭据/签名协议，超出本地替身的范围；这里只做精确
+  匹配与不信任调用方活动列表，不把 `X-Client-Id` 当作强身份认证。
 - 客户端 `NEKO_SOCIAL_BASE_URL` 指向本服务后，**其它**社区功能（云存档、好友通知、OAuth 登录等）也会
   打到这个只实现了上面这些端点的服务上，会失败；只建议在专门的两个本地测试 profile 里这样设。
 - 服务器只绑 `127.0.0.1`，没有鉴权隔离；不要把固定 token 的它暴露到局域网。
