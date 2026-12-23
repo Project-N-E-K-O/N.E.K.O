@@ -61,6 +61,8 @@ export interface RuntimeCapabilities {
 
 export interface RuntimeListing {
   name: string
+  /** What a page calls a kind of agent of another maker; the built-in runtime and dsh have none. */
+  display?: string
   installed: boolean
   default: boolean
   capabilities: RuntimeCapabilities

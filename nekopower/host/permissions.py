@@ -215,6 +215,14 @@ SPACE_COMMAND = "space_command"
 # allowed is allowed once.
 USAGE_LIMIT = "usage_limit"
 
+# Nor are these two: a commission in a runtime that does not say what its
+# model requests use (an agent of another maker, on the user's own account)
+# was at work as long, or was sent as many messages, as one commission may
+# (``nekopower/acp/limits.py``), and the user is asked whether it is to go on
+# with as much again. Asked each time; what is allowed is allowed once.
+WORK_TIME_LIMIT = "work_time_limit"
+WORK_MESSAGE_LIMIT = "work_message_limit"
+
 # Nor are these three: a task agent that finds the browser, the keyboard and
 # mouse or the user plugins switched off asks the user to turn them on
 # (``CapabilityGateway`` and its ``enable_capability``), asked each time

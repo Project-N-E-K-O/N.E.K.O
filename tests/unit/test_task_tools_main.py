@@ -1863,18 +1863,20 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
 
 @pytest.mark.asyncio
 async def test_r3_3_local_turn_check_drain_wait_does_not_hang_on_uncancellable_cleanup(monkeypatch):
-    import time
-
     async def memory(
         endpoint, name, payload, *, timeout_s, language=None, render_language=None,
         detailed=None, summary_in_background=False, boundary_id=None, recent_context=None,
     ):
+        remembered.set()
         return True, "", {}
 
+    remembered = asyncio.Event()
     started = asyncio.Event()
     release_cleanup = asyncio.Event()
+    checks = []
 
     async def stubborn_local_check(*args, **kwargs):
+        checks.append(asyncio.current_task())
         started.set()
         try:
             await asyncio.sleep(30.0)
@@ -1885,7 +1887,6 @@ async def test_r3_3_local_turn_check_drain_wait_does_not_hang_on_uncancellable_c
 
     monkeypatch.setattr(cross_server, "_post_memory_server", memory)
     monkeypatch.setattr(cross_server, "_run_local_self_settings_turn_check", stubborn_local_check)
-    monkeypatch.setattr(cross_server, "LOCAL_TURN_CHECK_DRAIN_TIMEOUT_S", 0.05)
 
     queue: asyncio.Queue = asyncio.Queue()
     task = asyncio.create_task(
@@ -1900,14 +1901,25 @@ async def test_r3_3_local_turn_check_drain_wait_does_not_hang_on_uncancellable_c
     try:
         for item in (_said("帮我打开悬浮字幕"), _replied("好的"), {"type": "system", "data": "turn end"}):
             queue.put_nowait(item)
-        await _drained(queue)
-        await asyncio.wait_for(started.wait(), timeout=2.0)
+        # Not a deadline under test, only a guard against waiting forever.
+        await asyncio.wait_for(asyncio.gather(started.wait(), remembered.wait()), timeout=30.0)
 
-        t0 = time.monotonic()
-        task.cancel()
-        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=1.0)
-        elapsed = time.monotonic() - t0
-        assert elapsed < 0.8
+        # Measure the stop in loop time that only this test moves. A real clock also counts
+        # however long the machine froze, which is not a wait the connector chose.
+        loop = asyncio.get_running_loop()
+        began = now = loop.time()
+        with monkeypatch.context() as clock:
+            clock.setattr(loop, "time", lambda: now)
+            task.cancel()
+            while not task.done() and now - began < 5.0:
+                now += 0.01
+                for _ in range(10):
+                    await asyncio.sleep(0)
+        assert task.cancelled()
+        # It gave up on the check rather than seeing it end, and within that check's own budget.
+        assert not checks[0].done()
+        assert now - began < cross_server.LOCAL_TURN_CHECK_DRAIN_TIMEOUT_S + 0.05
     finally:
         release_cleanup.set()
-        await asyncio.sleep(0.02)
+        task.cancel()
+        await asyncio.gather(task, *checks, return_exceptions=True)
