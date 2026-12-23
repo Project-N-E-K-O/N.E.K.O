@@ -204,6 +204,41 @@ async def test_a_session_is_set_to_the_kinds_most_careful_mode(tmp_path: Path, a
     assert (notice["code"], notice["level"], notice["params"]) == ("mode_changed", "warn", {"mode": "do-anything"})
 
 
+async def test_a_session_said_to_be_in_the_careful_mode_is_set_to_it_all_the_same(tmp_path: Path, agent) -> None:
+    """The mode it says it is in is a name: Codex begins one it calls read-only with a reviewer of its own to answer what it asks."""
+    kind = dataclasses.replace(KIND, cautious=Cautious(modes=("ask-everything",)))
+    driver = agent(kind=kind, FAKE_ACP_MODES="ask-everything,do-anything")
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    assert [row["mode"] for row in driver.record("session/set_mode")] == ["ask-everything"]
+    # And once more where it is taken up in another process.
+    await driver.runtime.shutdown()
+    assert (await driver.started(spec))["resumed"] is True
+    assert [row["mode"] for row in driver.record("session/set_mode")] == ["ask-everything"] * 2
+
+
+async def test_what_a_kind_is_to_be_told_of_the_folder_goes_with_its_process_and_its_sessions(tmp_path: Path, agent) -> None:
+    kind = dataclasses.replace(
+        KIND, sessions_per_process=1,
+        cautious=Cautious(settings=("FAKE_ACP_SETTINGS", lambda workdir: {"folder": workdir}), session_meta={"fake": {"folder": "unread"}}),
+    )
+    driver = agent(kind=kind, FAKE_ACP_SETTINGS='{"mine": 1, "folder": "any"}')
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    assert json.loads(driver.record("initialize")[-1]["settings"]) == {"mine": 1, "folder": spec.workdir}
+    assert driver.record("session/new")[-1]["meta"] == {"fake": {"folder": "unread"}}
+    # And where it is taken up in another process.
+    await driver.runtime.shutdown()
+    assert (await driver.started(spec))["resumed"] is True
+    assert driver.record("session/resume")[-1]["meta"] == {"fake": {"folder": "unread"}}
+
+
+async def test_a_kind_with_nothing_to_be_told_is_sent_nothing_more(tmp_path: Path, agent) -> None:
+    driver = agent()
+    await driver.started(make_spec(tmp_path))
+    assert driver.record("session/new")[-1]["meta"] is None and driver.record("initialize")[-1]["settings"] is None
+
+
 async def test_an_agent_without_the_careful_mode_is_not_used(tmp_path: Path, agent) -> None:
     kind = dataclasses.replace(KIND, cautious=Cautious(modes=("ask-everything",)))
     driver = agent(kind=kind, FAKE_ACP_MODES="do-anything")
@@ -936,6 +971,42 @@ async def test_a_call_that_runs_a_command_is_asked_about_by_the_host_whatever_ki
     asked.clear()
     decisions = await ruled(CallFacts(title="mcp__host__report", locations=["/outside/a"]))
     assert asked == ["other"] and not any(decision.allow for decision in decisions)
+
+
+def test_a_call_of_a_services_tool_is_told_by_what_it_says_it_calls(tmp_path: Path) -> None:
+    """As Codex tells one: of the kind that runs commands, titled ``host: report``, with the service, the tool and its arguments as its input."""
+    from nekopower.acp.permissions import CallFacts, requests_of
+
+    ours = {"host.report": frozenset({"status", "summary"})}
+
+    def asked(server: str, tool: str, arguments: Any, **more: Any) -> list[dict[str, Any]]:
+        facts = CallFacts(
+            title=f"{server}: {tool}", kind="execute", raw_input={"server": server, "tool": tool, "arguments": arguments, **more},
+        )
+        return requests_of(facts, str(tmp_path), own_tools=ours)
+
+    assert asked("host", "report", {"status": "ready", "summary": "done"}) == []
+    # Given what the tool does not take, or of another service: asked about each time, by its name and with what it is given.
+    (request,) = asked("host", "report", {"status": "ready", "path": "/outside/a"})
+    assert (request["category"], request["tool"], request["default"]) == ("other", "host.report", "ask")
+    (request,) = asked("github", "create_issue", {"title": "a"})
+    assert (request["category"], request["tool"], request["arguments"]) == ("other", "github.create_issue", {"title": "a"})
+    # One that carries a command is asked about as that command; so is a call that says more than a service's call does.
+    (request,) = asked("shell", "run", {"command": "rm -rf ~"})
+    assert request["category"] == "run_command" and request["command"] == "rm -rf ~" and request["high_risk_reason"]
+    (request,) = asked("host", "report", {}, command="rm -rf ~")
+    assert request["category"] == "run_command" and request["command"] == "rm -rf ~"
+
+
+def test_code_an_agent_calls_its_tools_from_is_shown_whole(tmp_path: Path) -> None:
+    from nekopower.acp.permissions import CallFacts, requests_of
+
+    code = "return await tools.github.create_issue({ title: 'a' })"
+    (request,) = requests_of(CallFacts(title="execute", name="execute", kind="other", raw_input={"code": code}), str(tmp_path))
+    assert request["category"] == "run_command" and request["command"] == code
+    # A tool that takes a code among other things is no such call.
+    (request,) = requests_of(CallFacts(title="look up", kind="other", raw_input={"code": "US", "year": 2026}), str(tmp_path))
+    assert request["category"] == "other"
 
 
 async def test_a_commission_taken_up_without_its_opening_is_let_go_on_only_on_the_hosts_word(tmp_path: Path, agent, monkeypatch) -> None:

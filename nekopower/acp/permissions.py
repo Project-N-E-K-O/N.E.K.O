@@ -133,7 +133,9 @@ def command_of(raw_input: Any) -> str | None:
         return raw_input.strip() or None
     if not isinstance(raw_input, Mapping):
         return None
-    for key in ("command", "cmd", "commandLine"):
+    # Code the agent wrote to call its tools from, and nothing besides (OpenCode).
+    keys = ("code",) if set(raw_input) == {"code"} else ("command", "cmd", "commandLine")
+    for key in keys:
         value = raw_input.get(key)
         if isinstance(value, str) and value.strip():
             return value.strip()
@@ -151,6 +153,16 @@ def _cwd_of(raw_input: Any, workdir: Path) -> str:
 
                 return str(resolve_path(workdir, value))
     return str(workdir)
+
+
+def _service_call(raw_input: Any) -> tuple[str, Any] | None:
+    """Return the name and the arguments of a call of a service's tool that is told as those (Codex does), or None."""
+    if not isinstance(raw_input, Mapping) or set(raw_input) != {"server", "tool", "arguments"}:
+        return None
+    server, tool = raw_input["server"], raw_input["tool"]
+    if not isinstance(server, str) or not isinstance(tool, str) or not server or not tool:
+        return None
+    return f"{server}.{tool}", raw_input["arguments"]
 
 
 def _given_only(raw_input: Any, takes: Collection[str]) -> bool:
@@ -177,6 +189,11 @@ def requests_of(
     takes (``own_tools``: name -> parameters), and it says of no files it
     touches: a call that says it is one and is given anything else, or
     names files (a path, say), is asked about as any other.
+
+    A call of a service's tool that says which, and of what kind it is no
+    more than that it runs something (``_service_call``), is gone by the
+    service's and the tool's name, and is no command: it is asked about each
+    time, with what the tool is given.
     """
     from nekopower.runtime.permissions import (
         PermissionRequest,
@@ -187,6 +204,9 @@ def requests_of(
     )
     from nekopower.runtime.tools.base import resolve_path
 
+    called = _service_call(facts.raw_input)
+    if called is not None:
+        facts = replace(facts, name=called[0], kind="other", raw_input=called[1])
     kind = facts.kind or "other"
     base = Path(workdir)
     shown = {"agent_tool": facts.shown_name, "kind": kind}

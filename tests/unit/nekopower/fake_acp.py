@@ -380,7 +380,7 @@ def _mode_state() -> dict[str, Any] | None:
 def dispatch(method: str, params: dict[str, Any]) -> dict[str, Any]:
     capabilities = session_capabilities()
     if method == "initialize":
-        record("initialize", params=params, cwd=os.getcwd(), argv=sys.argv[1:], env={
+        record("initialize", params=params, cwd=os.getcwd(), argv=sys.argv[1:], settings=os.environ.get("FAKE_ACP_SETTINGS"), env={
             name: os.environ[name] for name in os.environ if name.startswith("FAKE_ACP_SEEN_")
         })
         declared: dict[str, Any] = {name: {} for name in capabilities & {"resume", "close", "list"}}
@@ -425,7 +425,7 @@ def dispatch(method: str, params: dict[str, Any]) -> dict[str, Any]:
                 update(session_id, {"sessionUpdate": "agent_message_chunk", "messageId": uuid.uuid4().hex, "content": {"type": "text", "text": text}})
         remember(session_id, cwd)
         record(method, session=session_id, cwd=cwd, services={name: service.tools for name, service in services.items()},
-               transports={name: service.transport for name, service in services.items()})
+               transports={name: service.transport for name, service in services.items()}, meta=params.get("_meta"))
         answer: dict[str, Any] = {"sessionId": session_id} if method == "session/new" else {}
         mode_state = _mode_state()
         if mode_state is not None:

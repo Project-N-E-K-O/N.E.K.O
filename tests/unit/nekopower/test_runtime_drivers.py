@@ -624,7 +624,7 @@ def test_recorded_provider_policy_is_lightweight_and_does_not_inspect_an_install
         assert recorded_capabilities(RUNTIME_DSH).owns_transcript
         assert not recorded_capabilities(RUNTIME_BUILTIN).owns_transcript
         installation = SimpleNamespace(installed=Mock())
-        (driver,) = shipped_drivers(installation)
+        driver, *_ = shipped_drivers(installation)
         assert _registry(driver).driver_for(RUNTIME_DSH) is driver
         installation.installed.assert_not_called()
 

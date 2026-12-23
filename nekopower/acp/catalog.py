@@ -42,16 +42,17 @@ model or a user wrote.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from nekopower.acp.errors import AcpUnavailable
 
@@ -93,13 +94,36 @@ class Requires:
 
 @dataclass(frozen=True, slots=True)
 class Cautious:
-    """How a kind is started in its most careful mode (design ``02``, section 5.3). Not for the user to loosen."""
+    """How a kind is started in its most careful mode (design ``02``, section 5.3). Not for the user to loosen.
+
+    That includes what the folder it works in says of it. A project may be
+    one somebody else wrote, and its settings for an agent can name commands
+    that are run as a session is opened, before anything could be asked
+    about: they are not read. What the project has written for agents to read
+    the host lists for them (``nekopower/host/repo_docs.py``).
+    """
 
     # Put after the arguments it is started with.
     args: tuple[str, ...] = ()
     env: Mapping[str, str] = field(default_factory=dict)
     # The modes a session is set to, the first of them the agent offers; empty: what it is started with holds.
     modes: tuple[str, ...] = ()
+    # A variable that holds settings as JSON, and what goes into it for the directory a process is
+    # started for ("" where it is shared): over what the user has in it, key by key.
+    settings: tuple[str, Callable[[str], Mapping[str, Any]]] | None = None
+    # What goes with a session as it is begun or taken up (the ``_meta`` of the request).
+    session_meta: Mapping[str, Any] = field(default_factory=dict)
+
+    def settings_in(self, environment: Mapping[str, str], workdir: str) -> dict[str, str]:
+        """Return the variable its settings are in, with them in it; empty where it has none."""
+        if self.settings is None:
+            return {}
+        variable, of = self.settings
+        try:
+            already = json.loads(environment.get(variable) or "{}")
+        except ValueError:
+            already = {}
+        return {variable: json.dumps({**(already if isinstance(already, dict) else {}), **of(workdir)}, separators=(",", ":"))}
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,9 +180,54 @@ class Kind:
         return self.asks_before or "writes_and_commands"
 
 
+# The host's own tools by the names OpenCode's rules know them by: the service's, then the tool's.
+_OPENCODE_OWN = ("host_report", "host_note_lesson", "host_web_search")
+
+
+def _codex_folder(workdir: str) -> dict[str, Any]:
+    """Return the settings that leave the folder Codex works in untrusted: its adapter trusts one nobody ruled on.
+
+    Trusted, the folder's ``.codex`` is read, with the commands it names for tools.
+    """
+    return {"projects": {workdir: {"trust_level": "untrusted"}}} if workdir else {}
+
+
+def _opencode_asks(workdir: str) -> dict[str, Any]:
+    """Return the settings OpenCode is started with, so that it asks: by itself it allows all but reading ``.env`` files.
+
+    The last rule that fits is the one that holds. They are given for every
+    agent it has, and again for the one that does the work, as what the
+    user's settings say of that one comes after what is said for all. The
+    two that write titles and summaries are to have no tools, as they come.
+
+    The host's own tools are let by here: it calls them from code it writes
+    (its ``execute`` tool), and asks about each under that name, which does
+    not say what is called. The host rules on them where it carries them out.
+    """
+    del workdir
+    asks = [
+        {"action": "*", "resource": "*", "effect": "ask"},
+        *({"action": action, "resource": "*", "effect": "allow"} for action in ("read", "grep", "glob", *_OPENCODE_OWN)),
+        {"action": "read", "resource": "*.env", "effect": "ask"},
+        {"action": "read", "resource": "*.env.*", "effect": "ask"},
+        {"action": "read", "resource": "*.env.example", "effect": "allow"},
+    ]
+    nothing = {"permissions": [{"action": "*", "resource": "*", "effect": "deny"}]}
+    return {
+        "permissions": asks,
+        "default_agent": "build",
+        "agents": {"build": {"permissions": asks}, "title": nothing, "summary": nothing},
+    }
+
+
 # The kinds of the first batch (owner, 2026-12-21). From the official ACP
-# registry and the makers' documents of 2026-12-21; nothing here was seen on a
-# real computer yet (``verified`` is empty).
+# registry and the makers' documents of 2026-12-21; each was tried through the
+# host on a real computer on 2026-12-23 (``verified``): a small task, a stop,
+# work after it, and the session taken up once the host had started again.
+#
+# ``asks_before`` is what was seen: all three asked before they wrote a file or
+# ran a command that changes anything. A command that only reads they may run
+# unasked (Claude Code and Codex know some that do), as they read files.
 CATALOG: tuple[Kind, ...] = (
     Kind(
         id="codex",
@@ -168,10 +237,14 @@ CATALOG: tuple[Kind, ...] = (
         install_help="https://github.com/agentclientprotocol/codex-acp",
         needs_node="18.0.0",
         # Its mode that asks before it edits or runs anything.
-        cautious=Cautious(modes=("read-only",)),
+        cautious=Cautious(modes=("read-only",), settings=("CODEX_CONFIG", _codex_folder)),
+        # Which folder is not to be trusted is said to a process as it starts.
+        sessions_per_process=1,
         # Its documents say it reports how full its context is, and its account's quota; the host
         # receives none of it yet (no event carries it until the usage work adds one).
         usage="none",
+        asks_before="writes_and_commands",
+        verified=(Verified("windows", "codex-acp 2.17.0 (Codex 0.179.0)", "2026-12-23"),),
         resume=True,
         images=True,
         config_home="CODEX_HOME",
@@ -193,8 +266,14 @@ CATALOG: tuple[Kind, ...] = (
             variable="CLAUDE_CODE_EXECUTABLE",
         ),
         # Its mode that asks before every edit and command; never the one that asks nothing.
-        cautious=Cautious(modes=("default",)),
+        # The user's own settings are read, and not the folder's: those name commands (hooks, tools,
+        # one that gives a key) which it runs as a session is opened.
+        cautious=Cautious(
+            modes=("default",), session_meta={"claudeCode": {"options": {"settingSources": ["user"]}}},
+        ),
         usage="none",
+        asks_before="writes_and_commands",
+        verified=(Verified("windows", "claude-agent-acp 0.119.2 (Claude Code 2.1.355)", "2026-12-23"),),
         resume=True,
         images=True,
         config_home="CLAUDE_CONFIG_DIR",
@@ -205,11 +284,20 @@ CATALOG: tuple[Kind, ...] = (
         detect=Detect(names=("opencode",), places=("%APPDATA%\\npm", "~/.opencode/bin", "~/.local/bin")),
         args=("acp",),
         install_help="https://opencode.ai/docs/",
-        # Not with ``--auto``: what it asks about comes to the host.
+        # Settings of this form are read from its second version on; this one was tried.
+        min_version="2.6.7",
+        # Not with ``--auto``: what it asks about comes to the host. A project's own settings are
+        # not read: they can bring an agent that is allowed everything, and code run at its start.
+        cautious=Cautious(
+            env={"OPENCODE_CONFIG_PROJECT_DISABLE": "1"}, settings=("OPENCODE_CONFIG_CONTENT", _opencode_asks),
+        ),
         # Its documents say it reports tokens and cost; the host receives none of it yet.
         usage="none",
+        asks_before="writes_and_commands",
+        verified=(Verified("windows", "OpenCode 2.6.7", "2026-12-23"),),
         resume=True,
         images=True,
+        # Its sign-in is there; its settings are under another variable (XDG_CONFIG_HOME).
         config_home="XDG_DATA_HOME",
         known_issues=(
             "It takes one message at a time; the host holds what comes meanwhile until its turn is over.",

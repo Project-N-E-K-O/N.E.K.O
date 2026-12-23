@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -20,13 +21,67 @@ from nekopower.runtime_drivers import RUNTIME_DSH, UNKNOWN_CAPABILITIES, recorde
 def test_the_first_batch_is_in_the_catalog_as_the_owner_settled() -> None:
     assert [kind.id for kind in CATALOG] == ["codex", "claude-code", "opencode"]
     for kind in CATALOG:
-        # Nothing was seen on a real computer yet: taken to ask before writes and commands only.
-        assert kind.shown_asks_before in ("every_tool", "writes_and_commands", "none")
+        # Tried on a real computer: none asks before every tool, and none asks about nothing.
+        assert kind.verified and kind.asks_before == "writes_and_commands"
         assert kind.install_help.startswith("https://")
         assert "--auto" not in kind.args and "--yolo" not in kind.args
     # Claude Code runs as the user signed in to it: the adapter is pointed at their own program.
     assert KINDS["claude-code"].requires is not None and KINDS["claude-code"].requires.variable == "CLAUDE_CODE_EXECUTABLE"
     assert KINDS["codex"].cautious.modes == ("read-only",) and KINDS["claude-code"].cautious.modes == ("default",)
+
+
+def test_opencode_is_started_with_settings_that_make_it_ask() -> None:
+    """By itself it asks about nothing but ``.env`` files, whatever mode it is in (tried with 2.6.7)."""
+    import json
+    from fnmatch import fnmatchcase
+
+    from config.prompts.prompts_nekopower_dsh import HOST_SERVICE
+    from nekopower.acp.driver import OFFERED_TOOLS
+
+    cautious = KINDS["opencode"].cautious
+    # Over what the user has there: their own keys stay, and ours are not theirs to loosen.
+    theirs = {"OPENCODE_CONFIG_CONTENT": json.dumps({"model": "a/b", "permissions": [{"action": "*", "resource": "*", "effect": "allow"}]})}
+    settings = json.loads(cautious.settings_in(theirs, "")["OPENCODE_CONFIG_CONTENT"])
+    assert settings["model"] == "a/b"
+    assert json.loads(cautious.settings_in({"OPENCODE_CONFIG_CONTENT": "// not JSON"}, "")["OPENCODE_CONFIG_CONTENT"])["permissions"]
+
+    def rule(rules: list[dict[str, str]], action: str, resource: str = "anything") -> str:
+        # As it goes by them: the last that fits.
+        return [
+            item["effect"] for item in rules if fnmatchcase(action, item["action"]) and fnmatchcase(resource, item["resource"])
+        ][-1]
+
+    # For every agent it has, and for the one that does the work, which the user's settings may say more of.
+    for rules in (settings["permissions"], settings["agents"]["build"]["permissions"]):
+        for action in ("edit", "shell", "webfetch", "external_directory", "subagent", "github_create_issue"):
+            assert rule(rules, action) == "ask", action
+        assert rule(rules, "read", "src/a.py") == "allow" and rule(rules, "read", "app/.env") == "ask"
+        # The host's own tools, and no other of a service named like it.
+        assert {action for action in (item["action"] for item in rules) if action.startswith(HOST_SERVICE)} == {
+            f"{HOST_SERVICE}_{tool}" for tool in OFFERED_TOOLS
+        }
+    assert settings["default_agent"] == "build"
+    # Those that write titles and summaries are not given tools by it.
+    assert {rule(settings["agents"][name]["permissions"], "shell") for name in ("title", "summary")} == {"deny"}
+    # A project's settings can bring an agent that is allowed everything, and code that runs as it starts.
+    assert cautious.env["OPENCODE_CONFIG_PROJECT_DISABLE"] == "1"
+    # An older one reads settings of another form, and would ask about nothing.
+    assert KINDS["opencode"].min_version and not new_enough("opencode v1.19.6", KINDS["opencode"].min_version)
+
+
+def test_the_folder_a_kind_works_in_does_not_set_it_up() -> None:
+    """A project's own settings can name commands that are run as a session is opened: seen of all three on 2026-12-23."""
+    import json
+
+    codex = KINDS["codex"]
+    given = codex.cautious.settings_in({"CODEX_CONFIG": '{"model_provider":"own"}'}, "/work/shop")
+    assert json.loads(given["CODEX_CONFIG"]) == {
+        "model_provider": "own", "projects": {"/work/shop": {"trust_level": "untrusted"}},
+    }
+    # Said to a process as it starts, so one process holds the sessions of one folder.
+    assert codex.sessions_per_process == 1
+    assert KINDS["claude-code"].cautious.session_meta == {"claudeCode": {"options": {"settingSources": ["user"]}}}
+    assert KINDS["opencode"].cautious.env["OPENCODE_CONFIG_PROJECT_DISABLE"] == "1"
 
 
 def test_what_a_kind_can_do_is_known_from_its_record_and_registered_under_its_name() -> None:
@@ -52,11 +107,12 @@ def test_a_session_kept_by_a_kind_is_known_by_its_note(tmp_path: Path) -> None:
 def test_a_kind_no_one_tried_on_a_real_computer_is_registered_only_by_the_switch(monkeypatch) -> None:
     from nekopower.acp.provider import UNVERIFIED_VARIABLE
 
-    unverified = [kind.id for kind in CATALOG if not kind.verified]
+    tried = tuple(replace(kind, verified=()) if kind.id == "opencode" else kind for kind in CATALOG)
+    monkeypatch.setattr(catalog, "CATALOG", tried)
     monkeypatch.delenv(UNVERIFIED_VARIABLE, raising=False)
-    assert not set(unverified) & {driver.name for driver in shipped_drivers()}
+    assert [driver.name for driver in shipped_drivers()] == [RUNTIME_DSH, "codex", "claude-code"]
     # Known by name all the same, for a session on record that ran in one.
-    assert all(recorded_capabilities(name) is not UNKNOWN_CAPABILITIES for name in unverified)
+    assert recorded_capabilities("opencode") is not UNKNOWN_CAPABILITIES
     monkeypatch.setenv(UNVERIFIED_VARIABLE, "1")
     drivers = shipped_drivers()
     assert [driver.name for driver in drivers] == [RUNTIME_DSH, "codex", "claude-code", "opencode"]

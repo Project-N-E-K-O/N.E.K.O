@@ -435,6 +435,8 @@ class AcpRuntime:
         for name in launch.unset:
             base.pop(name, None)
         base.update(launch.env)
+        if self._kind is not None:
+            base.update(self._kind.cautious.settings_in(base, key.workdir if isinstance(key, OwnProcess) else ""))
         await self._endpoint.start()
         # A process of one session is started where that session works (some
         # agents work nowhere else); a shared one where no session does, as each says its own.
@@ -514,6 +516,11 @@ class AcpRuntime:
             ],
         }]
 
+    def _session_meta(self) -> dict[str, Any]:
+        """Return what goes with a request that begins a session or takes one up: what its kind is to be told, if anything."""
+        meta = self._kind.cautious.session_meta if self._kind is not None else None
+        return {"_meta": dict(meta)} if meta else {}
+
     def _can_take_up(self, process: AcpProcess) -> bool:
         return process.agent is not None and process.agent.takes_up
 
@@ -524,7 +531,7 @@ class AcpRuntime:
         method = "session/resume" if process.agent is not None and process.agent.resume else "session/load"
         return await process.connection.request(
             method,
-            {"sessionId": agent_id, "cwd": session.spec.workdir, "mcpServers": servers},
+            {"sessionId": agent_id, "cwd": session.spec.workdir, "mcpServers": servers, **self._session_meta()},
             timeout=self._timeouts().request,
         )
 
@@ -546,36 +553,30 @@ class AcpRuntime:
         process = session.process
         assert process is not None
         modes = answer.get("modes") if isinstance(answer, Mapping) else None
-        if not isinstance(modes, Mapping):
-            # It says nothing of its modes (on taking a session up, say): it is set to the first
-            # all the same, and one that cannot be set to it is not used.
-            try:
-                await process.connection.request(
-                    "session/set_mode", {"sessionId": session.agent_id, "modeId": cautious.modes[0]},
-                    timeout=self._timeouts().request,
-                )
-            except AcpClosed:
-                raise
-            except AcpError as exc:
-                raise self.Unavailable(
-                    f"{self._name} could not be put in the mode it is to be started in ({cautious.modes[0]}): {exc.detail}"
-                ) from exc
-            session.mode = cautious.modes[0]
-            return
+        # One that says nothing of its modes (on taking a session up, say) is set to the first
+        # all the same.
         available = {
             str(mode.get("id")) for mode in modes.get("availableModes") or [] if isinstance(mode, Mapping)
-        }
-        wanted = next((mode for mode in cautious.modes if mode in available), None)
+        } if isinstance(modes, Mapping) else None
+        wanted = next((mode for mode in cautious.modes if available is None or mode in available), None)
         if wanted is None:
             raise self.Unavailable(
                 f"{self._name} offers none of the modes it is to be started in ({', '.join(cautious.modes)})"
             )
         session.mode = wanted
-        if modes.get("currentModeId") == wanted:
-            return
-        await process.connection.request(
-            "session/set_mode", {"sessionId": session.agent_id, "modeId": wanted}, timeout=self._timeouts().request
-        )
+        # Set also where the agent says it is in that mode already. What it says is the name of
+        # the mode, and not that the mode's rules hold: Codex begins a session it calls read-only
+        # with what it asks about answered by a reviewer of its own, until it is set to that mode.
+        try:
+            await process.connection.request(
+                "session/set_mode", {"sessionId": session.agent_id, "modeId": wanted}, timeout=self._timeouts().request
+            )
+        except AcpClosed:
+            raise
+        except AcpError as exc:
+            raise self.Unavailable(
+                f"{self._name} could not be put in the mode it is to be started in ({wanted}): {exc.detail}"
+            ) from exc
 
     def _can_close(self, process: AcpProcess) -> bool:
         return process.agent is not None and process.agent.close
@@ -1602,7 +1603,8 @@ class AcpRuntime:
             session.previous = (*session.previous, known["session"])
         if not resumed:
             answer = await connection.request(
-                "session/new", {"cwd": spec.workdir, "mcpServers": servers}, timeout=timeouts.request
+                "session/new", {"cwd": spec.workdir, "mcpServers": servers, **self._session_meta()},
+                timeout=timeouts.request,
             )
             agent_id = answer.get("sessionId") if isinstance(answer, dict) else None
             if not isinstance(agent_id, str) or not agent_id:
