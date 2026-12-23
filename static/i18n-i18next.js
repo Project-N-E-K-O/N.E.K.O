@@ -25,11 +25,30 @@
     }
     window.i18nInitialized = true;
 
+    // The classic Ogg Opus bundle exports its decoder, but also writes its
+    // private factory to a top-level "var t". Restore the translator before
+    // page startup can call that factory for a chat status message. When no
+    // translation has loaded yet, leave t unset for the app's normal fallback.
+    let pageTranslator = window.t;
+    function restoreTranslator(event) {
+        const script = event.target;
+        if (script?.tagName === 'SCRIPT'
+            && script.getAttribute('src')?.split('?')[0] === '/static/libs/ogg-opus-decoder.min.js') {
+            window.t = pageTranslator;
+        }
+    }
+    // Resource loads reach document in capture, not window. All three hosts
+    // include the decoder as a parser-blocking script before DOMContentLoaded.
+    document.addEventListener?.('load', restoreTranslator, true);
+    document.addEventListener?.('DOMContentLoaded', () => {
+        document.removeEventListener?.('load', restoreTranslator, true);
+    }, { once: true });
+
     // 支持的语言列表
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    const LOCALE_VERSION = '2026-12-21-duplex-handoffs';
+    const LOCALE_VERSION = '2026-12-22-model-write-confirmation-labels-merge';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;
@@ -959,7 +978,7 @@
             console.warn('[i18n] Using fallback functions due to initialization failure');
         }
 
-        window.t = function (key, params = {}) {
+        pageTranslator = window.t = function (key, params = {}) {
             // 回退时没有翻译资源：调用方给了默认文案就用默认文案，和 i18next.t 一样，
             // 第二个参数可以是字符串，也可以是带 defaultValue 的对象（支持 {{变量}}）。
             // 没给默认文案才返回 key。
@@ -1197,7 +1216,7 @@
     function exportNormalFunctions() {
         i18nInitSettled = true;
         // 导出翻译函数
-        window.t = function (key, params = {}) {
+        pageTranslator = window.t = function (key, params = {}) {
             if (!key) return '';
 
             // 处理 providerKey 参数（与现有代码兼容）
@@ -1349,7 +1368,9 @@
             }
 
             // 如果翻译文本包含 HTML 标签（如 <br>、<img> 等），使用 innerHTML，否则使用 textContent
-            if (text.includes('<br>') || text.includes('<BR>') || text.includes('<br/>') || text.includes('<img>') || text.includes('<IMG>') || text.includes('<img ')) {
+            // data-i18n-plain：参数里带外来文字（文件名、报错原文）的元素，一律按纯文本写
+            if (!element.hasAttribute('data-i18n-plain')
+                && (text.includes('<br>') || text.includes('<BR>') || text.includes('<br/>') || text.includes('<img>') || text.includes('<IMG>') || text.includes('<img '))) {
                 // 安全过滤：仅允许 <br> 和 <img> 标签，且 <img> 仅允许安全属性
                 const tempDiv = document.createElement('div');
                 tempDiv.innerHTML = text;

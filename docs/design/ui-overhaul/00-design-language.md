@@ -291,7 +291,7 @@ nekoTheme.palettes.register({ id, base, labelKey, label, released })
 | `--nk-font-voice-hand` | 悠哉字体（Yozai）→ 正文字体 | 她说的话，等身形象（Live2D、VRM、MMD） |
 | `--nk-font-voice-round` | 寒蝉全圆体（ChillRoundF）→ 正文字体 | 她说的话，Q 版小人（PNGTuber） |
 | `--nk-font-num` | Rajdhani → Bahnschrift → DIN Alternate → Barlow | 数字、时长、数量，开等宽数字 |
-| `--nk-font-mono` | Cascadia Mono → JetBrains Mono → Consolas → Menlo；里面的中文走黑体（思源黑体 → 微软雅黑 UI） | Key、模型名、路径、命令、代码 |
+| `--nk-font-mono` | Cascadia Mono → JetBrains Mono → Consolas → 各系统自带的等宽字（Menlo、DejaVu Sans Mono 这些，列全的在样式库）；里面的中文走黑体（思源黑体 → 微软雅黑 UI），排在所有西文等宽字后面 | Key、模型名、路径、命令、代码 |
 
 **字的角色。** 同一种角色的字，在哪个面板里都是同一套字体、字号、字重、字距。新面板直接用角色变量，不自己拼字号字重。写法：`font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track);`。
 

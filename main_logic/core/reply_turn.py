@@ -25,6 +25,7 @@ from config.ws_events import WsEventType
 
 from ._collaborator import SessionCollaborator
 from ._shared import _ReplyTurn, logger
+from .proactive_stream import ProactiveDeliveryCoordinator
 from .session_records import SessionIdentity
 
 
@@ -1041,7 +1042,14 @@ class ReplyTurnCoordinator(SessionCollaborator):
                         })
 
                 # 2. Agent results trigger immediate warm-up for pending extra prompts, without 40s waits.
-                has_extra = bool(getattr(host, 'pending_extra_replies', None))
+                #    The rest of a split voice batch needs no new session: it goes out on
+                #    this one as soon as she has finished the part before it, and newer
+                #    notices follow it.
+                extras = getattr(host, 'pending_extra_replies', None) or []
+                has_extra = False
+                if extras:
+                    callbacks = ProactiveDeliveryCoordinator.for_manager(host).callbacks
+                    has_extra = bool(callbacks.ahead_of_voice_tail(extras))
                 if (has_extra and not host.is_preparing_new_session
                         and getattr(host.session, "_is_openai_live", False) is not True):
                     await host._trigger_immediate_preparation_for_extra()
@@ -1074,7 +1082,7 @@ class ReplyTurnCoordinator(SessionCollaborator):
 
         # After each turn: deliver any queued agent task callbacks via LLM rephrase
         if host.pending_agent_callbacks:
-            host._fire_task(host.trigger_agent_callbacks())
+            ProactiveDeliveryCoordinator.for_manager(host).callbacks.wake()
 
         # Flush any non-interrupting stickers queued during this turn once TTS
         # generation is also complete (or immediately when TTS is disabled/unused).

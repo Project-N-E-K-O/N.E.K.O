@@ -1,0 +1,325 @@
+/**
+ * What the agency reads from the host: the sessions, what happened in one of them (its journal),
+ * and what is pushed while a window is open.
+ *
+ * The design is `docs/design/nekopower-agency/03-session-journal-and-stream.md`. The host makes these
+ * entries out of the ledger's rows as they are read; a page never sees a raw row, and goes by
+ * `tool_kind`, never by a tool's name. An entry of a `type` that is not known here is passed over.
+ *
+ * Moments are seconds since the epoch. A cursor is where a row stands in the ledger (its `rowid`):
+ * later is larger, in one session and across all.
+ */
+import type { BoardAsk } from '@/api/console'
+
+// -- sessions ---------------------------------------------------------------------------------
+
+/** The host works it out; the page only picks which of several things to show (`sessions/status.ts`). */
+export type SessionState = 'waiting_user' | 'working' | 'compacting' | 'idle' | 'asleep'
+
+export interface SessionCommission {
+  id: string
+  title: string
+  /** As the ledger has it: `queued`, `working`, `waiting_user`, `done`, `blocked`, `failed`, `cancelled`; or `resting`. */
+  status: string
+  started_at: number | null
+  /** It names a kind of familiar that cannot be started: the kind, and why. Null otherwise. */
+  stuck_on_runtime?: { wanted: string; code?: string | null; reason: string } | null
+}
+
+export interface SessionRow {
+  id: string
+  /** The ledger's row this row is as new as: of two of the same session the one with the larger counts. Whatever changes in it, it goes up. */
+  rev: number
+  name: string
+  /** Which kind of familiar it is: the name of its runtime (`builtin`, `dsh`, ...). */
+  runtime: string
+  /** What it does (its preset), and which figure that is drawn as. */
+  preset: string
+  avatar: string
+  label: string
+  title: string
+  leader: boolean
+  project: string | null
+  parent_id: string | null
+  forked_from: string | null
+  lanlan_name: string | null
+  state: SessionState
+  /** How many it started that are still at work. */
+  subagents_running: number
+  /** Something ended since the user last looked. */
+  unread: boolean
+  /** The last thing that ended did not get done, or got stuck, and the user has not looked since. */
+  last_failed: boolean
+  /** What it changed waits to be merged. */
+  unlanded: boolean
+  archived: boolean
+  last_active_at: number
+  /** What it is at in a few words, or the beginning of the last thing it said. */
+  doing: string
+  /** What it has in hand; the last one it had when it has nothing. */
+  commission: SessionCommission | null
+  /** The question it waits on, and how many more wait behind that one. */
+  ask: BoardAsk | null
+  asks_behind: number
+  workdir: string | null
+  model: string | null
+  /** The end of its journal, and how far the user has read. */
+  cursor: number
+  read_cursor: number
+}
+
+/** `cursor`: the ledger's last row when it was read. A session that is not in it and is newer than that was not left out. */
+export interface SessionList { sessions: SessionRow[]; next: number | null; cursor: number }
+
+// -- the journal ------------------------------------------------------------------------------
+
+export type ToolKind =
+  | 'read' | 'search' | 'edit' | 'write' | 'shell' | 'web' | 'plugin' | 'agent' | 'ask' | 'todo' | 'other'
+export type ToolState = 'running' | 'ok' | 'failed' | 'denied' | 'interrupted'
+/** How a turn ended. Null while it goes on. */
+export type TurnEnd = 'done' | 'stopped' | 'failed' | 'blocked' | 'closed'
+/** Who put something to a familiar. */
+export type BriefFrom = 'user' | 'character' | 'familiar' | 'schedule' | 'host'
+
+/** Where the whole of something cut short is read (`GET …/journal/content`): never a path. */
+export interface FullRef {
+  commission: string
+  seq: number
+  field: string
+  /** How long the whole is, in characters. */
+  size: number
+}
+
+interface EntryBase {
+  /** Stays the same while the entry grows or is finished: an entry with an id already there takes its place. */
+  id: string
+  /** The row it begins with. */
+  cursor: number
+  /** The latest row that went into it: how new this state of it is. The same as `cursor` until something changes in it. */
+  rev: number
+  at: number
+  /** The turn it belongs to; null for what happened between turns. */
+  turn: string | null
+  commission: string | null
+}
+
+export interface TurnUsage { requests: number; tokens: number }
+
+export interface TurnEntry extends EntryBase {
+  type: 'turn'
+  ended_at: number | null
+  end: TurnEnd | null
+  /** Why it ended as it did, for one that was not done: what happened, in the user's language. */
+  reason?: string
+  /** The same by its code, where it has one (`trouble.why` of the words): the page says it in its own words then. */
+  code?: string | null
+  usage?: TurnUsage
+}
+export interface BriefEntry extends EntryBase {
+  type: 'brief'
+  from: BriefFrom
+  /** Whether a person wrote it. */
+  human: boolean
+  /** Who, of a familiar: its name. */
+  name?: string
+  text: string
+}
+export interface ReplyEntry extends EntryBase { type: 'reply'; text: string }
+export interface ThinkingEntry extends EntryBase {
+  type: 'thinking'
+  /** The beginning. */
+  text: string
+  full: FullRef | null
+  ended_at: number | null
+}
+
+/** One file a call changed. `patch` is a unified diff, cut to a preview; null where none is known. */
+export interface FileChange {
+  path: string
+  status: 'added' | 'modified' | 'deleted' | 'renamed'
+  added: number | null
+  deleted: number | null
+  patch?: string | null
+}
+
+export interface ToolEntry extends EntryBase {
+  type: 'tool'
+  call_id: string
+  tool: string
+  tool_kind: ToolKind
+  state: ToolState
+  ended_at: number | null
+  /** The one thing it is about: the path, the command, the words looked for, the page, the plugin's entry. */
+  subject: string
+  /** What stands beside it: the directory a command ran in, a plugin's name. */
+  detail?: string
+  args: string
+  args_full: FullRef | null
+  /** Its output: the beginning, or of a command and of one still running the end. */
+  result: string
+  result_full: FullRef | null
+  exit_code?: number | null
+  /** Lines read, or places found. */
+  count?: number | null
+  files?: FileChange[]
+  /** Pages found by a search of the web. */
+  links?: { title: string; url: string }[]
+  /** The familiar it started. */
+  child?: { session_id: string; name: string; preset: string; avatar: string; runtime: string; state: SessionState | 'done' | 'failed' }
+}
+
+export interface PlanEntry extends EntryBase {
+  type: 'plan'
+  steps: { text: string; status: 'pending' | 'in_progress' | 'completed' }[]
+}
+export interface AskEntry extends EntryBase {
+  type: 'ask'
+  question_id: string
+  kind: 'permission' | 'confirmation' | 'questions' | 'report'
+  /** What it asks, for a person to read. */
+  summary: string
+  /** What it wants to do, as with a call. Where that is done to a path or is a command, `summary` is that and nothing else. */
+  tool_kind?: ToolKind | null
+  state: 'open' | 'answered' | 'withdrawn'
+  /** The choice that was made (`once`, `deny`, ...), and the words of the answer. */
+  choice?: string
+  answer?: string
+}
+export interface Artifact { id: string; name: string; mime: string; bytes: number }
+export interface ReportEntry extends EntryBase {
+  type: 'report'
+  status: 'progress' | 'need_reply' | 'done' | 'blocked' | 'failed'
+  text: string
+  artifacts: Artifact[]
+}
+export interface CompactedEntry extends EntryBase {
+  type: 'compacted'
+  tokens_before: number | null
+  summary: string
+}
+export interface NoticeEntry extends EntryBase {
+  type: 'notice'
+  /** `woken`, `usage_limit`, `model_fallback`, `runtime_fallback`, `runtime_changed`, `retry`, ...; its words are the page's. */
+  code: string
+  level: 'info' | 'warn' | 'error'
+  /** What goes into the words: `attempt`, `model`, `runtime`, ... */
+  params?: Record<string, string | number>
+  /** As the other side said it. */
+  detail?: string
+}
+
+export type JournalEntry =
+  | TurnEntry | BriefEntry | ReplyEntry | ThinkingEntry | ToolEntry | PlanEntry
+  | AskEntry | ReportEntry | CompactedEntry | NoticeEntry
+
+/** One turn in the table of contents: enough to draw it before its entries are read. */
+export interface TurnOutline {
+  turn: string
+  commission: string
+  /** The rows it begins and ends with. */
+  first: number
+  last: number
+  /** The latest of what its entries are at (`rev`). */
+  rev: number
+  at: number
+  ended_at: number | null
+  end: TurnEnd | null
+  from: BriefFrom
+  human: boolean
+  /** The beginning of what it was told. */
+  brief: string
+  /** How many steps, and how many of each kind; `thinking` among them. */
+  steps: number
+  kinds: Partial<Record<ToolKind | 'thinking', number>>
+  failed: number
+  has_reply: boolean
+  files_changed: number
+}
+
+/** `between`: what belongs to no turn (`turn` null), whole. */
+export interface JournalOutline { turns: TurnOutline[]; between: JournalEntry[] }
+export interface JournalPage {
+  /** Oldest first. */
+  entries: JournalEntry[]
+  /** Passed as `before` for what is older; null at the beginning. */
+  before: number | null
+}
+/**
+ * What has a newer row than the one asked about, whether it is new or was changed: the oldest change first. Entries of
+ * one `rev` are never on two pages: asked for what is newer than `next`, the host would leave out the rest of them.
+ */
+export interface JournalChanges {
+  entries: JournalEntry[]
+  /** Passed as `since` for the rest; null where that is all. */
+  next: number | null
+}
+export interface JournalText {
+  text: string
+  /** Passed as `offset` for what follows; null at the end. */
+  next: number | null
+  size: number
+}
+
+// -- what is pushed ---------------------------------------------------------------------------
+
+/** The rows that changed, whole: one that was put away as well (`archived`). And those that are gone for good. */
+export interface SessionsEvent { sessions: SessionRow[]; gone?: string[] }
+export interface EntryEvent { session: string; entry: JournalEntry }
+/**
+ * Something not written down yet: the next piece of a reply, of a thought, of a tool's output.
+ * `entry` is the id the entry will have, so that the finished one takes the draft's place.
+ */
+export interface DeltaEvent {
+  session: string
+  entry: string
+  type: 'reply' | 'thinking' | 'tool'
+  turn: string | null
+  commission: string | null
+  /** How much of the entry's text there is before this piece. */
+  offset: number
+  text: string
+}
+export interface AskEvent {
+  session: string
+  commission: string
+  question_id: string
+  state: 'open' | 'answered' | 'withdrawn'
+  /** With `open`. */
+  ask?: BoardAsk
+  /** With `answered`. */
+  choice?: string
+}
+
+export interface StreamEvents {
+  sessions: SessionsEvent
+  item: EntryEvent
+  delta: DeltaEvent
+  ask: AskEvent
+  /** This connection missed something: what is shown is read anew. */
+  gap: Record<string, never>
+}
+
+// -- what a kind of familiar can do (GET /console/runtimes, the first pull request's) ------------
+
+export interface KindAbilities {
+  owns_transcript: boolean
+  per_session_model: boolean
+  native_tools: boolean
+  counts_requests: boolean
+  redirect: boolean
+  ephemeral_ask: boolean
+  steer_mid_turn: boolean
+  host_compacts: boolean
+  images: boolean
+  resume: boolean
+  usage: 'full' | 'context' | 'none'
+  asks_before: 'every_tool' | 'writes_and_commands' | 'none'
+  model_route: 'host' | 'forwarded' | 'own'
+}
+export interface KindListing {
+  name: string
+  installed: boolean
+  default: boolean
+  capabilities: KindAbilities
+  last_error: string | null
+}

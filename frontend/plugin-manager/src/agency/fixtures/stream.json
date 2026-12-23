@@ -1,0 +1,191 @@
+[
+  {
+    "event": "delta",
+    "data": {
+      "session": "s-xiaodi",
+      "entry": "c-2:117",
+      "type": "tool",
+      "turn": "c-2/112",
+      "commission": "c-2",
+      "offset": 0,
+      "text": "厨房 8 箱\n"
+    }
+  },
+  {
+    "event": "delta",
+    "data": {
+      "session": "s-xiaodi",
+      "entry": "c-2:117",
+      "type": "tool",
+      "turn": "c-2/112",
+      "commission": "c-2",
+      "offset": 7,
+      "text": "对得上\n"
+    }
+  },
+  {
+    "event": "item",
+    "data": {
+      "session": "s-xiaodi",
+      "entry": {
+        "type": "tool",
+        "id": "c-2:117",
+        "cursor": 117,
+        "rev": 259,
+        "at": 1766299982,
+        "turn": "c-2/112",
+        "commission": "c-2",
+        "call_id": "call-117",
+        "tool": "bash",
+        "tool_kind": "shell",
+        "state": "ok",
+        "ended_at": 1766300000,
+        "subject": "python tools/check.py --room 厨房",
+        "args": "python tools/check.py --room 厨房",
+        "args_full": null,
+        "result": "厨房 8 箱\n对得上\n",
+        "result_full": null,
+        "exit_code": 0
+      }
+    }
+  },
+  {
+    "event": "delta",
+    "data": {
+      "session": "s-xiaodi",
+      "entry": "c-2:260",
+      "type": "reply",
+      "turn": "c-2/112",
+      "commission": "c-2",
+      "offset": 0,
+      "text": "厨房的 8 箱已经加进总表，"
+    }
+  },
+  {
+    "event": "delta",
+    "data": {
+      "session": "s-xiaodi",
+      "entry": "c-2:260",
+      "type": "reply",
+      "turn": "c-2/112",
+      "commission": "c-2",
+      "offset": 14,
+      "text": "也导出了 `搬家清单.xlsx`。"
+    }
+  },
+  {
+    "event": "item",
+    "data": {
+      "session": "s-xiaodi",
+      "entry": {
+        "type": "reply",
+        "id": "c-2:260",
+        "cursor": 260,
+        "rev": 260,
+        "at": 1766300000,
+        "turn": "c-2/112",
+        "commission": "c-2",
+        "text": "厨房的 8 箱已经加进总表，也导出了 `搬家清单.xlsx`。"
+      }
+    }
+  },
+  {
+    "event": "ask",
+    "data": {
+      "session": "s-xiaodi",
+      "commission": "c-2",
+      "question_id": "q-rm",
+      "state": "open",
+      "ask": {
+        "id": "q-rm",
+        "kind": "permission",
+        "category": "run_command",
+        "options": [
+          "once",
+          "session",
+          "always",
+          "deny"
+        ],
+        "detail": {
+          "command": "rm -r 清单/旧版/",
+          "cwd": "D:\\搬家",
+          "reason": "里面是上周的草稿，和现在的表对不上"
+        }
+      }
+    }
+  },
+  {
+    "event": "ask",
+    "data": {
+      "session": "s-xiaodi",
+      "commission": "c-2",
+      "question_id": "q-rm",
+      "state": "answered",
+      "choice": "once"
+    }
+  },
+  {
+    "event": "item",
+    "data": {
+      "session": "s-xiaodi",
+      "entry": {
+        "type": "turn",
+        "id": "c-2/112",
+        "cursor": 112,
+        "rev": 262,
+        "at": 1766299628,
+        "turn": "c-2/112",
+        "commission": "c-2",
+        "ended_at": 1766300000,
+        "end": "done",
+        "usage": {
+          "requests": 7,
+          "tokens": 40100
+        }
+      }
+    }
+  },
+  {
+    "event": "sessions",
+    "data": {
+      "sessions": [
+        {
+          "id": "s-xiaodi",
+          "name": "猫小弟",
+          "runtime": "dsh",
+          "preset": "general",
+          "avatar": "general",
+          "label": "",
+          "title": "",
+          "leader": false,
+          "project": "搬家清单",
+          "parent_id": null,
+          "forked_from": null,
+          "lanlan_name": "YUI",
+          "state": "idle",
+          "subagents_running": 0,
+          "unread": true,
+          "last_failed": false,
+          "unlanded": false,
+          "archived": false,
+          "last_active_at": 1766300000,
+          "doing": "厨房的 8 箱已经加进总表",
+          "commission": {
+            "id": "c-2",
+            "title": "把厨房加进总表，导出成表格文件",
+            "status": "done",
+            "started_at": 1766299628,
+            "stuck_on_runtime": null
+          },
+          "ask": null,
+          "asks_behind": 0,
+          "workdir": "D:\\搬家",
+          "model": "familiar-model",
+          "cursor": 262,
+          "read_cursor": 117,
+          "rev": 263
+        }
+      ]
+    }
+  }
+]

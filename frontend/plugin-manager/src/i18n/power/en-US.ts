@@ -177,6 +177,7 @@ const messages = {
     create: 'Summon familiar',
     view: 'How the familiars are shown',
     views: { colony: 'Colony', list: 'List' },
+    agency: 'Open the agency',
     createTitle: 'Summon familiar',
     createHint: 'Summon a familiar for something lasting: it gets a project of its own, and she hands it what belongs there. Nothing starts until there is something to do.',
     about: 'What is it for?',

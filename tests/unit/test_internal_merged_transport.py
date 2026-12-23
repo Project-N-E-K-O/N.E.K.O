@@ -13,7 +13,7 @@ from starlette.responses import JSONResponse
 from utils.http import internal_client
 from utils.merged_runtime import bind_merged_runtime
 
-pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+pytestmark = pytest.mark.unit
 _PORTS = {"Memory": 49812, "Agent": 49813, "Main": 49811}
 _MEMORY = "http://127.0.0.1:49812"
 _ROLE = ContextVar("calling_role", default="fresh")
@@ -50,6 +50,7 @@ def _merged(apps, *, ready=True):
         yield servers
 
 
+@pytest.mark.asyncio
 async def test_shared_client_dispatches_by_owner_with_original_wire_data(network, monkeypatch):
     async def sign(request):
         request.headers["x-test-proof"] = f"{request.method}:{request.url.port}:{request.url.raw_path.split(b'?')[0].decode()}"
@@ -102,6 +103,7 @@ async def test_shared_client_dispatches_by_owner_with_original_wire_data(network
     assert responses[3].json()["tag"] == "raw" and responses[3].json()["body"] == '{ "a": 1 }'
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("case", [
     "standalone", "starting", "stopping", "other_loop", "wrong_port", "remote", "health",
     "memory_http", "internal_http", "stream", "upload",
@@ -149,6 +151,7 @@ async def test_requests_requiring_network_use_it_exactly_once(network, monkeypat
     assert network == [(method, url, b"onetwo" if case == "upload" else b"")]
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_abandoned_write_remains_owned_by_the_service_without_replay(network, cancel):
     entered, release = asyncio.Event(), asyncio.Event()
@@ -185,6 +188,7 @@ async def test_abandoned_write_remains_owned_by_the_service_without_replay(netwo
             await asyncio.gather(caller, *tasks, return_exceptions=True)
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("shared", [True, False])
 async def test_request_cannot_follow_a_new_launcher_while_its_hook_waits(network, monkeypatch, shared):
     preparing, resume = asyncio.Event(), asyncio.Event()
@@ -218,6 +222,7 @@ async def test_request_cannot_follow_a_new_launcher_while_its_hook_waits(network
         await client.aclose()
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("body", [b"", b"too-long"])
 async def test_direct_response_must_honor_the_declared_body_length(network, body):
     calls = []
@@ -233,6 +238,7 @@ async def test_direct_response_must_honor_the_declared_body_length(network, body
     assert not network
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("history", [False, True])
 async def test_bound_http_default_port_reaches_the_app_as_port_80(network, monkeypatch, history):
     from main_logic.memory_transport import memory_history_transport
@@ -253,6 +259,7 @@ async def test_bound_http_default_port_reaches_the_app_as_port_80(network, monke
     assert seen == [("127.0.0.1", 80)]
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("method", "status", "length", "chunks"), [
     ("HEAD", 200, b"12", [b""]),
     ("GET", 304, b"12", [b""]),
@@ -273,6 +280,7 @@ async def test_valid_service_responses_preserve_http_body_semantics(network, met
     assert not network
 
 
+@pytest.mark.asyncio
 async def test_unbound_plugin_request_keeps_its_http_route_during_launcher_restart(network, monkeypatch):
     preparing, resume = asyncio.Event(), asyncio.Event()
 
@@ -295,3 +303,37 @@ async def test_unbound_plugin_request_keeps_its_http_route_during_launcher_resta
     finally:
         resume.set()
         await asyncio.gather(caller, return_exceptions=True)
+
+
+# ---------------------------------------------------------------------------
+# Merged from test_internal_http_client.py
+# ---------------------------------------------------------------------------
+
+
+
+def test_internal_http_client_is_reused_per_event_loop():
+    from utils.internal_http_client import (
+        aclose_internal_http_client_current_loop,
+        get_internal_http_client,
+    )
+
+    async def get_two_clients():
+        first = get_internal_http_client()
+        second = get_internal_http_client()
+        return first, second
+
+    loop_a = asyncio.new_event_loop()
+    loop_b = asyncio.new_event_loop()
+    try:
+        client_a, client_a_again = loop_a.run_until_complete(get_two_clients())
+        client_b, client_b_again = loop_b.run_until_complete(get_two_clients())
+
+        assert client_a is client_a_again
+        assert client_b is client_b_again
+        assert client_a is not client_b
+
+        loop_a.run_until_complete(aclose_internal_http_client_current_loop())
+        loop_b.run_until_complete(aclose_internal_http_client_current_loop())
+    finally:
+        loop_a.close()
+        loop_b.close()

@@ -6,12 +6,13 @@ import asyncio
 import base64
 import json
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from contextlib import AsyncExitStack, suppress
 import time
 
 from ._live_dialogue import LiveDialogue
-from ._shared import ToolCall, ToolDefinition, logger, normalize_gemini_tts_voice
+from ._shared import ToolCall, ToolDefinition, ToolResult, logger, normalize_gemini_tts_voice
 from ._transport_contract import (
     RealtimeTransportCapabilities, RealtimeTransportKind, WebSocketRealtimeTransportAdapter,
 )
@@ -36,6 +37,7 @@ class _UnsentReceipt:
     arguments: str
     payload: str
     reply_epoch: int | None
+    delivery_check: Callable[[], ToolResult | None] | None
 
 
 def _client(api_key):
@@ -127,6 +129,7 @@ class DuplexConnection:
         self.gap_bytes = 0
         self.dialogue = LiveDialogue(
             client, self.current, output_caption=lambda *_: None, on_reply_end=self._retire_reply,
+            blank_ends_input=True,
         )
         self.dialogue.timeline.shared_media_clock = False
         self.streams = {}
@@ -348,7 +351,16 @@ class DuplexConnection:
                     or self._reply_expired(pending.reply_epoch) or not self._registered(pending.name)
                     or not self.client._tool_task_owner_is_current(pending.owner)):
                 return
-            await self.socket.send(json.loads(pending.payload))
+            # The provider requested this exact call again. Never replay a
+            # stale body. Only an attempted action still bound to this role
+            # and tool may substitute its no-retry status for the result.
+            replacement = pending.delivery_check() if pending.delivery_check is not None else None
+            receipt = json.loads(pending.payload)
+            if replacement is not None:
+                if not replacement.silent_receipt:
+                    return
+                receipt["is_error"], receipt["result"] = _tool_receipt(replacement, withhold=True)
+            await self.socket.send(receipt)
             if self.current() and not self.dialogue.muted and self.client._tool_task_owner_is_current(pending.owner):
                 self.client._note_live_result_sent()
 
@@ -405,7 +417,8 @@ class DuplexConnection:
                 if reply.expires_with_reply or reply.screen_evidence:
                     temporary_epoch = reply_epoch
                 failed, result = _tool_receipt(
-                    reply, withhold=self._reply_expired(temporary_epoch, first_send=True) or not self._registered(name),
+                    reply.for_delivery(),
+                    withhold=self._reply_expired(temporary_epoch, first_send=True) or not self._registered(name),
                 )
             receipt = {
                 "event_type": "function_result", "call_id": call_id,
@@ -426,7 +439,7 @@ class DuplexConnection:
                                 self._unsent.pop(next(iter(self._unsent)))
                             self._unsent[call_id] = _UnsentReceipt(
                                 self._leg_ending, self.id, owner, name, original, encoded,
-                                temporary_epoch,
+                                temporary_epoch, reply.delivery_check,
                             )
                 raise
             if valid() and not self.dialogue.muted:

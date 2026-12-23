@@ -34,6 +34,7 @@ class FakeElement {
   set textContent(value) { this._text = String(value); this.children = []; }
   setAttribute(name, value) { this.attributes[name] = String(value); }
   getAttribute(name) { return this.attributes[name]; }
+  removeAttribute(name) { delete this.attributes[name]; }
   append(...nodes) { this.children.push(...nodes); }
   appendChild(node) { this.children.push(node); return node; }
   addEventListener(name, fn) { this.listeners[name] = fn; }
@@ -110,6 +111,29 @@ def test_selector_rerenders_script_texts_on_localechange():
     if node is None:
         pytest.skip("node is not installed")
     result = run_node_stdin(node, SCRIPT, cwd=str(ROOT), capture_output=True, check=False, timeout=10)
+    assert result.returncode == 0, f"Node regression failed:\n{result.stdout}\n{result.stderr}"
+    assert result.stdout == "ok", "async scenario did not complete"
+
+
+def test_failed_story_list_feedback_can_be_retranslated():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    # 语言包没到时只能先写中文，之后由 updatePageTexts 按 data-i18n 重译；清空后不许留键，否则会把字写回来。
+    script = SCRIPT.split("async function run() {")[0] + r"""
+async function run() {
+  docListeners.DOMContentLoaded();
+  const index = requests.findIndex(r => /\/stories$/.test(r.url));
+  requests.splice(index, 1)[0].resolve({ status: 500, ok: false, json: async () => ({}) });
+  await tick(); await tick(); await tick();
+  const feedback = element('#theater-inline-feedback');
+  assert.equal(feedback.hidden, false);
+  assert.match(feedback.textContent, /剧本列表加载失败/);
+  assert.equal(feedback.getAttribute('data-i18n'), 'theater.storyListFailed');
+}
+run().then(() => process.stdout.write('ok')).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    result = run_node_stdin(node, script, cwd=str(ROOT), capture_output=True, check=False, timeout=10)
     assert result.returncode == 0, f"Node regression failed:\n{result.stdout}\n{result.stderr}"
     assert result.stdout == "ok", "async scenario did not complete"
 

@@ -539,8 +539,15 @@
         }
     }
 
+    // 传函数，切语言时才能按新语言重译（出错常早于语言包到位）；清空时传 ''
+    let messageSource = '';
+    function messageText() {
+        return (typeof messageSource === 'function' ? messageSource() : messageSource) || '';
+    }
+
     function setMessage(message, isError) {
-        elements.message.textContent = message || '';
+        messageSource = message;
+        elements.message.textContent = messageText();
         elements.message.classList.toggle('error', Boolean(isError));
         if (typeof elements.message.setAttribute === 'function') {
             elements.message.setAttribute('role', isError ? 'alert' : 'status');
@@ -1507,7 +1514,7 @@
             } catch (_) {}
         }
         if (!state.cancelPending && !state.closeStarted) {
-            setMessage(enrollmentErrorMessage(new Error('stale_enrollment')), true);
+            setMessage(() => enrollmentErrorMessage(new Error('stale_enrollment')), true);
         }
         return false;
     }
@@ -1704,7 +1711,7 @@
                         if (!retryable || !state.enrollmentId) throw error;
                         state.saving = false;
                         state.segmentPhase = 'retry'; state.uiPhase = 'retry';
-                        setMessage(enrollmentErrorMessage(error), true);
+                        setMessage(() => enrollmentErrorMessage(error), true);
                         render();
                         const proceed = await waitForSegmentAdvance();
                         if (!proceed || isStale()) return;
@@ -1747,12 +1754,12 @@
                             state.segmentPhase = 'retry'; state.uiPhase = 'retry';
                             if (nextSegment === 1) {
                                 state.segmentIndex = 1;
-                                setMessage(translate(
+                                setMessage(() => translate(
                                     'voiceIdentity.errorInconsistentSegments',
                                     '参考录音需要重新开始，请从第 1 段录入。',
                                 ), true);
                             } else {
-                                setMessage(verificationRetryMessage(verification), true);
+                                setMessage(() => verificationRetryMessage(verification), true);
                             }
                             render();
                             const proceed = await waitForSegmentAdvance();
@@ -1798,7 +1805,7 @@
                                     state.saving = false;
                                     state.segmentIndex = 1;
                                     state.segmentPhase = 'retry'; state.uiPhase = 'retry';
-                                    setMessage(enrollmentErrorMessage(error), true);
+                                    setMessage(() => enrollmentErrorMessage(error), true);
                                     render();
                                     const proceed = await waitForSegmentAdvance();
                                     if (!proceed || isStale()) return;
@@ -1814,7 +1821,7 @@
                         segmentRequestPending = false;
                         state.saving = false;
                         state.segmentPhase = 'retry'; state.uiPhase = 'retry';
-                        setMessage(enrollmentErrorMessage(error), true);
+                        setMessage(() => enrollmentErrorMessage(error), true);
                         render();
                         const proceed = await waitForSegmentAdvance();
                         if (!proceed || isStale()) return;
@@ -1851,7 +1858,7 @@
             state.profileId = null;
             state.completionResult = finalVerification || { passed: true, matchPercent: null };
             state.uiPhase = 'success';
-            setMessage(enrollmentCompleteMessage(), false);
+            setMessage(() => enrollmentCompleteMessage(), false);
         } catch (error) {
             stopOwnedMicrophone();
             if (isStale()) return;
@@ -1869,13 +1876,13 @@
                 // that path finalVerification is absent, so never invent a
                 // score from the ordinary status response.
                 state.completionResult = finalVerification || { passed: true, matchPercent: null };
-                setMessage(enrollmentCompleteMessage(), false);
+                setMessage(() => enrollmentCompleteMessage(), false);
             } else if (preserveActiveSession && state.enrollmentId) {
-                setMessage(enrollmentErrorMessage(error), true);
+                setMessage(() => enrollmentErrorMessage(error), true);
             } else {
                 try { await cancelSession({ timeoutMs: CANCEL_REQUEST_TIMEOUT_MS }); } catch (_) {}
                 const microphoneError = error && (error.name === 'NotAllowedError' || error.name === 'NotFoundError' || error.name === 'NotReadableError' || error.message === 'audio_worklet_unavailable' || error.message === 'media_devices_unavailable');
-                if (!isStale()) setMessage(microphoneError ? translate('voiceIdentity.microphoneDenied', '无法使用麦克风，请检查权限和设备。') : enrollmentErrorMessage(error), true);
+                if (!isStale()) setMessage(() => microphoneError ? translate('voiceIdentity.microphoneDenied', '无法使用麦克风，请检查权限和设备。') : enrollmentErrorMessage(error), true);
             }
         } finally {
             stopOwnedMicrophone();
@@ -1928,7 +1935,7 @@
                 const reconciled = await reconcileStatus({ timeoutMs: CANCEL_STATUS_TIMEOUT_MS });
                 if (!config.silent && (!reconciled || state.enrollmentId)) {
                     setMessage(
-                        translate('voiceIdentity.requestFailed', '操作失败，请稍后重试。'),
+                        () => translate('voiceIdentity.requestFailed', '操作失败，请稍后重试。'),
                         true
                     );
                 }
@@ -1980,7 +1987,7 @@
             const reconciled = await reconcileStatus();
             if (!reconciled || state.profileAvailable) {
                 setMessage(
-                    translate('voiceIdentity.requestFailed', '操作失败，请稍后重试。'),
+                    () => translate('voiceIdentity.requestFailed', '操作失败，请稍后重试。'),
                     true
                 );
             }
@@ -2018,7 +2025,7 @@
                     window.NekoUI.cancelFlash(flashTarget);
                 }
                 setMessage(
-                    translate('voiceIdentity.requestFailed', '操作失败，请稍后重试。'),
+                    () => translate('voiceIdentity.requestFailed', '操作失败，请稍后重试。'),
                     true
                 );
             }
@@ -2044,7 +2051,7 @@
         elements.finish.addEventListener('click', function () {
             if (!state.recording || !state.captureFinish) return;
             if (!state.captureReady) {
-                setMessage(translate(
+                setMessage(() => translate(
                     'voiceIdentity.finishTooSoon',
                     '录音尚未满 1.5 秒，请继续录制。',
                 ), false);
@@ -2094,6 +2101,9 @@
             });
         }
         if (elements.retry) elements.retry.addEventListener('click', retryConnection);
+        window.addEventListener('localechange', function () {
+            elements.message.textContent = messageText();
+        });
         window.addEventListener('localechange', render);
         const refreshVisibleStatus = function () {
             if (state.busy || state.filterPending || state.cancelPending || state.closeStarted || document.visibilityState === 'hidden') return;
@@ -2134,7 +2144,7 @@
                 if (restoreEpoch !== state.statusEpoch) return;
                 if (!cancellationSettled) {
                     setMessage(
-                        translate('voiceIdentity.requestFailed', '操作失败，请稍后重试。'),
+                        () => translate('voiceIdentity.requestFailed', '操作失败，请稍后重试。'),
                         true
                     );
                     // The keepalive request may never settle after a BFCache
@@ -2177,7 +2187,7 @@
                 } else {
                     if (!state.initialized) state.initializationError = true;
                     setMessage(
-                        translate('voiceIdentity.requestFailed', '操作失败，请稍后重试。'),
+                        () => translate('voiceIdentity.requestFailed', '操作失败，请稍后重试。'),
                         true
                     );
                 }
@@ -2231,7 +2241,7 @@
             if (retryEpoch !== state.statusEpoch) return;
             state.completionResult = null;
             state.initializationError = true;
-            setMessage(enrollmentErrorMessage(error), true);
+            setMessage(() => enrollmentErrorMessage(error), true);
         } finally {
             if (retryEpoch === state.statusEpoch) {
                 state.busy = false;
@@ -2346,7 +2356,7 @@
         } catch (error) {
             state.completionResult = null;
             state.initializationError = true;
-            setMessage(enrollmentErrorMessage(error), true);
+            setMessage(() => enrollmentErrorMessage(error), true);
         } finally {
             state.busy = false;
             render();

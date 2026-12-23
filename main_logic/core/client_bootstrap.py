@@ -54,6 +54,21 @@ def _voice_model(provider, model, base_url=None, *, is_custom=None):
     return model
 
 
+async def duplex_selected(host) -> bool:
+    """Whether a voice start opens Duplex, before it gets to build its client."""
+    manager = host._config_manager
+    core = await manager.aget_core_config()
+    realtime = await manager.aget_model_api_config("realtime", core_config=core)
+    provider = realtime.get("api_type") or core.get("CORE_API_TYPE") or ""
+    model = _voice_model(
+        provider, realtime.get("model") or "", realtime.get("base_url", ""), is_custom=realtime.get("is_custom"),
+    )
+    return (
+        provider.strip().lower() == "gemini"
+        and model.strip().lower().removeprefix("models/") == "gemini-live-duplex-1"
+    )
+
+
 def _live_delegate(host, session):
     """Read only current, role-owned facts. Delegation metadata is never a tool call."""
     from main_logic.omni_realtime_client._live_dialogue import LiveResult

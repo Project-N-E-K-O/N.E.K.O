@@ -978,7 +978,7 @@ def leaks_thinking_in_content(model: str) -> bool:
 
 
 # ────────────────────────────────────────────────────────────────
-# Cache Provider configuration (formerly tests/test_cco_capacity.py PROVIDER_CACHE_CONFIG).
+# Cache Provider configuration (verified by tests/unit/test_explicit_prompt_cache.py).
 # ────────────────────────────────────────────────────────────────
 
 @dataclass(frozen=True)

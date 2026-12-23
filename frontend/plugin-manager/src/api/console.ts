@@ -706,8 +706,9 @@ export const getResume = (sessionId: string, before?: number) =>
   get<FamiliarResume>(`/console/familiars/${encodeURIComponent(sessionId)}/resume`, before ? { before } : undefined)
 export const describeProject = (project: string, description: string) =>
   send<{ project: SpaceProject }>('post', '/console/space/projects/description', { project, description })
-export const tellCommission = (commissionId: string, text: string) =>
-  send<{ success: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/tell`, { text })
+/** `seen`: the question the user had before them (null: none). Said while another waits, it is not taken for the answer to that one. */
+export const tellCommission = (commissionId: string, text: string, seen?: { question_id: string | null }) =>
+  send<{ success: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/tell`, { text, ...seen })
 export const redirectCommission = (commissionId: string, text: string, spareBackgroundJobs = true) =>
   send<{ success: boolean }>(
     'post',
@@ -737,7 +738,10 @@ export const askEphemeralCommission = (commissionId: string, question: string, t
  * Answer what a familiar asks: `choice` for a request for approval, `text` for words, `selected`
  * for the options of its questions that were picked (by each question's id). `note` is a sentence
  * added to a choice, passed on to the familiar once the answer is in: `note_taken` says whether it was
- * (null: it took longer than the route waits for it, and is still being passed on).
+ * (null: it took longer than the route waits for it, and is still being passed on). `then_stop`: once
+ * the answer is taken, the run that asked is stopped as well; `stopped` says whether it was, and what worked on it closed.
+ * Where it is false it can be stopped once more, also when it is down as stopped. What fails once the answer is taken is not
+ * an error of the request.
  */
 export interface CommissionAnswer {
   text?: string
@@ -745,9 +749,10 @@ export interface CommissionAnswer {
   question_id?: string
   selected?: Record<string, string[]>
   note?: string
+  then_stop?: boolean
 }
 export const answerCommission = (commissionId: string, answer: CommissionAnswer) =>
-  send<{ success: boolean; note_taken?: boolean | null }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/answer`, answer)
+  send<{ success: boolean; note_taken?: boolean | null; stopped?: boolean }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/answer`, answer)
 export const stopCommission = (commissionId: string) =>
   send<{ status: string }>('post', `/console/commissions/${encodeURIComponent(commissionId)}/stop`)
 

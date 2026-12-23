@@ -695,6 +695,18 @@ declare module 'virtual:neko-icons' {
   export const iconExclaim: NekoIconDef
   /** exclaim：入口图标（还没有剪纸层，照旧画细线） */
   export const iconExclaimEntry: NekoIconDef
+  /** terminal：小图标（细线） */
+  export const iconTerminal: NekoIconDef
+  /** terminal：入口图标（还没有剪纸层，照旧画细线） */
+  export const iconTerminalEntry: NekoIconDef
+  /** diff：小图标（细线） */
+  export const iconDiff: NekoIconDef
+  /** diff：入口图标（还没有剪纸层，照旧画细线） */
+  export const iconDiffEntry: NekoIconDef
+  /** think：小图标（细线） */
+  export const iconThink: NekoIconDef
+  /** think：入口图标（还没有剪纸层，照旧画细线） */
+  export const iconThinkEntry: NekoIconDef
   /** tag：小图标（细线） */
   export const iconTag: NekoIconDef
   /** tag：入口图标（还没有剪纸层，照旧画细线） */

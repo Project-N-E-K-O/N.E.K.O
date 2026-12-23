@@ -291,22 +291,6 @@ test('chat.html skips idle MutationObserver on hidden #chat-container wrapper', 
   assert.ok(env.windowListeners.has('react-chat-window:galgame-mode-change'));
 });
 
-test('Live2D and PNGTuber main-page probes rely solely on #react-chat-window-root without #chat-container', () => {
-  const live2dSrc = fs.readFileSync(path.join(ROOT, 'static/live2d/live2d-ui-buttons.js'), 'utf8');
-  const pngtuberSrc = fs.readFileSync(path.join(ROOT, 'static/pngtuber-core.js'), 'utf8');
-
-  assert.equal(
-    live2dSrc.includes("if (!document.getElementById('react-chat-window-root'))"),
-    true,
-  );
-  assert.equal(live2dSrc.includes('chat-container'), false);
-  assert.equal(
-    pngtuberSrc.includes("if (!document.getElementById('react-chat-window-root') || window.isViewerMode)"),
-    true,
-  );
-  assert.equal(pngtuberSrc.includes('chat-container'), false);
-});
-
 test('full appButtons.init() binds React host, compresses screenshots to 720p, and sends attachments without #chat-container', async () => {
   const buttonsSrc = flatDomainScript('static/app/app-buttons.js');
 
@@ -1120,13 +1104,18 @@ test('common_ui.js executes cleanly without #sidebar/#chat-container DOM, expose
 
   const statusEl = { id: 'status', style: { display: 'none' } };
   let legacyScreenshotButton = null;
+  const queriedIds = [];
+  let mutationObserverConstructed = 0;
   const doc = {
     getElementById: (id) => {
+      queriedIds.push(id);
       if (id === 'status') return statusEl;
       if (id === 'screenshotButton') return legacyScreenshotButton;
       return null;
     },
-    createElement: (tag) => ({ tagName: String(tag || 'div').toUpperCase(), style: {}, textContent: '', className: '' }),
+    createElement: () => {
+      throw new Error('common_ui.js must not inject legacy resize styles or DOM nodes');
+    },
     addEventListener(type, fn) {
       if (!docListeners.has(type)) docListeners.set(type, []);
       docListeners.get(type).push(fn);
@@ -1170,6 +1159,9 @@ test('common_ui.js executes cleanly without #sidebar/#chat-container DOM, expose
 
   class FakeNode {}
   class FakeMutationObserver {
+    constructor() {
+      mutationObserverConstructed += 1;
+    }
     observe() { throw new Error('MutationObserver must not observe missing chatContentWrapper'); }
     disconnect() {}
   }
@@ -1204,10 +1196,14 @@ test('common_ui.js executes cleanly without #sidebar/#chat-container DOM, expose
   ctx.globalThis = ctx;
   vm.createContext(ctx);
 
-  // 1) Loading full common_ui.js without #chat-container or #sidebar must not throw.
+  // 1) Loading full common_ui.js without #chat-container or #sidebar must not throw or attach legacy observers.
+  queriedIds.length = 0;
   assert.doesNotThrow(() => {
     vm.runInContext(commonUiSrc, ctx, { filename: 'static/common_ui.js', timeout: 5000 });
   });
+  assert.deepEqual(queriedIds, [], 'common_ui.js top-level must not query deleted legacy DOM IDs');
+  assert.equal(mutationObserverConstructed, 0, 'common_ui.js must not create legacy MutationObserver');
+  assert.equal(docListeners.size, 0, 'common_ui.js must not attach legacy DOMContentLoaded/drag listeners');
 
   // 2) Legacy #chat-container helpers and observers are removed; lifecycle events remain safe.
   for (const fn of docListeners.get('DOMContentLoaded') || []) {

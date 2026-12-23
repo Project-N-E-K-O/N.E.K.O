@@ -252,15 +252,8 @@ function _getSelectedIdleAnimationsGlobal(containerId) {
         .filter(Boolean);
 }
 
-// 采集当前所有可保存设置的快照（模型选择 + 打光 + 待机动作）
-function captureSettingsSnapshot() {
-    const modelSelect = document.getElementById('model-select');
-    const vrmModelSelect = document.getElementById('vrm-model-select');
+function captureVrmLightingSnapshot() {
     return {
-        modelType: typeof currentModelType !== 'undefined' ? currentModelType : '',
-        live2d: modelSelect ? modelSelect.value : '',
-        live3d: vrmModelSelect ? vrmModelSelect.value : '',
-        // VRM 打光
         ambient: document.getElementById('ambient-light-slider')?.value ?? '',
         mainLight: document.getElementById('main-light-slider')?.value ?? '',
         fillLight: document.getElementById('fill-light-slider')?.value ?? '',
@@ -270,7 +263,11 @@ function captureSettingsSnapshot() {
         exposure: document.getElementById('exposure-slider')?.value ?? '',
         toneMapping: document.getElementById('tonemapping-select')?.value ?? '',
         outlineWidth: document.getElementById('vrm-outline-width-slider')?.value ?? '',
-        // MMD 打光
+    };
+}
+
+function captureMmdLightingSnapshot() {
+    return {
         mmdAmbientIntensity: document.getElementById('mmd-ambient-intensity-slider')?.value ?? '',
         mmdAmbientColor: document.getElementById('mmd-ambient-color-picker')?.value ?? '',
         mmdDirectionalIntensity: document.getElementById('mmd-directional-intensity-slider')?.value ?? '',
@@ -278,6 +275,19 @@ function captureSettingsSnapshot() {
         mmdExposure: document.getElementById('mmd-exposure-slider')?.value ?? '',
         mmdToneMapping: document.getElementById('mmd-tonemapping-select')?.value ?? '',
         mmdOutline: String(document.getElementById('mmd-outline-toggle')?.checked ?? false),
+    };
+}
+
+// 采集当前所有可保存设置的快照（模型选择 + 打光 + 待机动作）
+function captureSettingsSnapshot() {
+    const modelSelect = document.getElementById('model-select');
+    const vrmModelSelect = document.getElementById('vrm-model-select');
+    return {
+        modelType: typeof currentModelType !== 'undefined' ? currentModelType : '',
+        live2d: modelSelect ? modelSelect.value : '',
+        live3d: vrmModelSelect ? vrmModelSelect.value : '',
+        ...captureVrmLightingSnapshot(),
+        ...captureMmdLightingSnapshot(),
         // 待机动作（多选，序列化为 JSON 数组）
         live2dIdleAnimation: document.getElementById('motion-select')?.value ?? '',
         idleAnimation: JSON.stringify(_getSelectedIdleAnimationsGlobal('vrm-idle-animation-multiselect')),
@@ -357,9 +367,10 @@ function isModelManagerSaveContextCurrent(context, currentState = {}) {
         && snapshotsEqual(context.settingsSnapshot, currentSnapshot);
 }
 
-// 仅当本页确实保存过配置时，才触发主界面重载（避免退出就把主界面模型/位置”复位”）
+// 仅当本页确实保存过配置时，才向角色卡标记保存成功。主页刷新还可来自回执丢失后核对过的绑定。
 Object.assign(window, {
     _modelManagerHasSaved: false,
+    _modelManagerReloadCharacterName: '',
     _modelManagerCharacterName: new URLSearchParams(window.location.search).get('lanlan_name') || '',
     _modelManagerModelChangedSinceSave: false,
     _modelManagerLoadedFallbackModel: false,
@@ -405,24 +416,37 @@ async function suppressModelManagerChange(fn) {
 }
 
 function modelManagerText(key, fallback, params = {}) {
+    let text = fallback;
     try {
         if (window.t && typeof window.t === 'function') {
             const translated = window.t(key, params);
-            if (translated && translated !== key) return translated;
+            // i18next 在缺失 key 时通常会直接返回 key 本身，这里统一回退到 fallback
+            if (translated && translated !== key) text = translated;
         }
     } catch (e) {
         console.error(`[i18n] Translation failed for key "${key}":`, e);
     }
-    return fallback;
+    // 状态栏写字时按文字找回键，见 writeModelManagerStatusText。译文常常先存进变量或
+    // 错误对象，中间又翻译了别的，才轮到它显示，所以不能只记最近一次。
+    const sources = window._nekoModelManagerTranslations || (window._nekoModelManagerTranslations = new Map());
+    sources.delete(text);
+    sources.set(text, { key, params });
+    if (sources.size > 500) sources.delete(sources.keys().next().value);
+    return text;
+}
+
+// 写字时把键一起写上：语言包晚到或中途切语言，由 updatePageTexts 重译
+function setModelManagerLocalizedText(element, key, fallback, params) {
+    element.textContent = modelManagerText(key, fallback, params);
+    element.setAttribute('data-i18n', key);
+    element.setAttribute('data-i18n-plain', '');
+    if (params) element.setAttribute('data-i18n-params', JSON.stringify(params));
+    else element.removeAttribute('data-i18n-params');
 }
 
 function setModelManagerStatusText(message) {
     window._nekoModelManagerStatusSeq = (window._nekoModelManagerStatusSeq || 0) + 1;
-    const statusSpan = document.getElementById('status-text');
-    if (statusSpan) {
-        statusSpan.textContent = message;
-        statusSpan.title = String(message ?? '');
-    }
+    window.writeModelManagerStatusText(document.getElementById('status-text'), message);
 }
 
 const MODEL_MANAGER_SETTINGS_WAITING_EVENT = 'neko-model-manager-settings-waiting-change';

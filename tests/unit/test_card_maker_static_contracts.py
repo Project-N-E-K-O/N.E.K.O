@@ -777,3 +777,11 @@ sandbox._companionTryAutoSave = async () => {{}};
     assert data["applied"] == ["applied:1"]
     assert data["history1Len"] == 1
     assert data["history2Len"] == 1
+
+
+def test_model_menu_names_wrap_on_touch():
+    """A tap on a menu item selects it and closes the menu, so touch has to show the whole name at rest."""
+    styles = (PROJECT_ROOT / "static/css/model_manager.css").read_text(encoding="utf-8")
+    touch = "".join(re.findall(r"@media \(hover: none\) \{(.*?)\n\}", styles, re.S))
+    rule = re.search(r"\n\s*\.mm-select-wrapper > \.mm-dropdown \.dropdown-item-text \{([^}]*)\}", touch)
+    assert rule and "white-space: normal" in rule.group(1) and "overflow-wrap: anywhere" in rule.group(1)

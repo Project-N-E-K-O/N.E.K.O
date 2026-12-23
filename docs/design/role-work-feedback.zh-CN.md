@@ -1,6 +1,6 @@
 # 工作模式、反馈和临时思路书签
 
-角色运行时默认关闭。启动服务前设置 `NEKO_ROLE_RUNTIME=1`。在 PowerShell 中可先运行 `$env:NEKO_ROLE_RUNTIME = "1"`，再在同一窗口照常启动服务。若服务已在运行，请重启。开关与回退方式见[角色运行时首次接入](role-runtime-host.zh-CN.md)。
+角色运行时默认启用。工作台保留偏好，默认只在相关请求时提供工作背景。显式设置 `NEKO_ROLE_RUNTIME=1` 时延续旧有的持续背景。关闭时设为 `0` 并重启，见[启动与回退](role-runtime-preview.zh-CN.md)。
 
 在普通文字聊天中输入“一起工作吧”或 `/neko work` 进入工作模式。专注计时、音乐状态和已完成的情绪读数不会启动新模型。原有普通聊天仍按普通回复处理。
 
@@ -22,7 +22,7 @@
 全局的主动搭话设置决定前端是否发起普通搭话。开启后，角色仍可因工作、显式静默或临时暂停而保持安静。调高全局频率不会解除角色暂停，恢复角色的主动聊天也不会打开已关闭的全局开关。全局的专注预设调整搭话来源和间隔，计时仍需单独启动。
 
 - 休闲时，“先别打扰我”和“说短点”分别调整主动聊天、回答长度，各保留 90 秒。说“可以主动找我了”可提前结束临时暂停。暂停期间调整节奏或回答长度不会提前解除暂停。切换场景清除临时反馈。
-- 休闲时，已确认的角色休息倾向暂缓可选开场。若当前用户情绪读数的负向强度和置信度都达到项目的消息反应阈值，可选开场同样暂缓。手动选择优先。读数消失后恢复。用户情绪不会写成角色心情。工作及游戏不接受普通休闲开场。
+- 休闲时，已确认的角色休息倾向暂缓可选开场。若当前用户情绪读数的负向强度和置信度都达到项目的消息反应阈值，可选开场同样暂缓。手动选择优先。读数消失后恢复。用户情绪不会写成角色心情。工作时不接受普通休闲开场。说过“陪我玩游戏吧”或“陪我看视频吧”后，默认配置不会因此停止主动搭话，对局或共看进行中仍由原有流程暂停。显式设置 `NEKO_ROLE_RUNTIME=1` 时，陪玩陪看同样不接受休闲开场。
 - 明确进入休闲后，同一角色的语音和文字共用普通闲聊候选的最短间隔。安静暂缓，沉稳至少间隔 45 秒，活跃至少间隔 15 秒。沉稳只保留原有权重筛选后最新鲜的一种可选来源，活跃沿用原筛选结果。原本独立的画面来源不参与排序。已确认的活泼倾向可在 90 秒内临时切到活跃。
 - 这些数值是试用初值。假如每 15 秒有一次可用机会，含第 0 秒到第 60 秒，三档分别允许 0、2、5 个候选。实际开口还取决于原有触发时机、内容和资源。不会提前唤醒、补发过期内容或加快用户设置的慢间隔。查询、空来源、已有明确跟进和到点提醒不占用普通候选间隔。此处只用本地时钟与已有读数，不额外调用模型，也不占用独立深度判断额度。
 - 一起听歌沿用现有播放器。工作时，只在本角色有播放中记录时提供当前曲名与歌手。歌曲情绪只取现有高置信缓存。暂停、歌曲更换和缓存缺失都在读回时重新判断。
@@ -57,5 +57,5 @@
 ## 回归入口
 
 ```powershell
-uv run --offline --no-sync --no-env-file python -m pytest tests/unit/test_work_note_ingress.py tests/unit/test_work_feedback.py tests/unit/test_installed_work.py tests/unit/test_leisure_initiative.py tests/unit/test_work_action_state.py tests/unit/test_work_action_settings.py
+uv run --offline --no-sync --no-env-file python -m pytest tests/unit/test_work_note_ingress.py tests/unit/test_work_feedback.py tests/unit/test_installed_work.py tests/unit/test_leisure_initiative.py tests/unit/test_work_action_state.py tests/unit/test_installed_work.py
 ```

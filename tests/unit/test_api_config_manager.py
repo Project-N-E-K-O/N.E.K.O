@@ -3059,3 +3059,112 @@ def test_agent_readiness_accepts_oauth_without_api_key(
     ready, reasons = config_manager.is_agent_api_ready()
     assert ready is expected_ready
     assert bool(reasons) is not expected_ready
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "enable_custom",
+    [True, False],
+    ids=["custom_on", "custom_off"],
+)
+def test_backend_ignores_empty_core_api_and_preserves_free_provider(
+    config_manager, monkeypatch, enable_custom
+):
+    """Blank coreApi/assistApi submissions must preserve stored free config before key checks."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from main_routers import config_router
+    from main_routers.system_router._shared import AUTOSTART_CSRF_TOKEN
+
+    _write_core_config(
+        config_manager,
+        {
+            "coreApiKey": "free-access",
+            "coreApi": "free",
+            "assistApi": "free",
+            "enableCustomApi": False,
+        },
+    )
+    monkeypatch.setattr("utils.config_manager.get_config_manager", lambda *a, **kw: config_manager)
+    monkeypatch.setattr("utils.module_warmup.request_config_rewarm", lambda *a, **kw: None)
+    monkeypatch.setattr("main_routers.config_router.core_config.get_session_manager", lambda: {})
+
+    async def _noop_init():
+        return None
+
+    monkeypatch.setattr(
+        "main_routers.config_router.core_config.get_initialize_character_data",
+        lambda: _noop_init,
+    )
+
+    app = FastAPI()
+    app.include_router(config_router.router)
+    client = TestClient(app, base_url="http://localhost:48911")
+    headers = {
+        "Origin": "http://localhost:48911",
+        "X-CSRF-Token": AUTOSTART_CSRF_TOKEN,
+    }
+    resp = client.post(
+        "/api/config/core_api",
+        headers=headers,
+        json={
+            "coreApiKey": "",
+            "coreApi": "   ",
+            "assistApi": "   ",
+            "enableCustomApi": enable_custom,
+        },
+    )
+    save_json = resp.json()
+    assert save_json.get("success") is True, save_json
+    readback = client.get("/api/config/core_api").json()
+    assert readback["coreApi"] == "free"
+    assert readback["assistApi"] == "free"
+
+
+@pytest.mark.unit
+def test_backend_requires_key_when_switching_free_core_to_qwen(config_manager, monkeypatch):
+    """assistApi=free must not waive the required API key when switching coreApi to paid qwen."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from main_routers import config_router
+    from main_routers.system_router._shared import AUTOSTART_CSRF_TOKEN
+
+    _write_core_config(
+        config_manager,
+        {
+            "coreApiKey": "free-access",
+            "coreApi": "free",
+            "assistApi": "free",
+            "enableCustomApi": False,
+        },
+    )
+    monkeypatch.setattr("utils.config_manager.get_config_manager", lambda *a, **kw: config_manager)
+    monkeypatch.setattr("utils.module_warmup.request_config_rewarm", lambda *a, **kw: None)
+    monkeypatch.setattr("main_routers.config_router.core_config.get_session_manager", lambda: {})
+
+    async def _noop_init():
+        return None
+
+    monkeypatch.setattr(
+        "main_routers.config_router.core_config.get_initialize_character_data",
+        lambda: _noop_init,
+    )
+
+    app = FastAPI()
+    app.include_router(config_router.router)
+    client = TestClient(app, base_url="http://localhost:48911")
+    headers = {
+        "Origin": "http://localhost:48911",
+        "X-CSRF-Token": AUTOSTART_CSRF_TOKEN,
+    }
+    resp = client.post(
+        "/api/config/core_api",
+        headers=headers,
+        json={"coreApiKey": "", "coreApi": "qwen", "enableCustomApi": False},
+    )
+    save_json = resp.json()
+    assert save_json.get("success") is False, save_json
+    assert "API Key" in save_json.get("error", "")
+    readback = client.get("/api/config/core_api").json()
+    assert readback["coreApi"] == "free"
+    assert readback["assistApi"] == "free"
