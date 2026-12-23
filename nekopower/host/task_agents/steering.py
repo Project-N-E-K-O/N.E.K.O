@@ -1291,6 +1291,7 @@ class SteeringMixin:
 
         async def _account_usage(usage_ev: dict[str, Any]) -> None:
             await self._note_usage(session_id, commission_id, usage_ev)
+            await self._note_request_of_session(session_id, {**usage_ev, "ephemeral": True})
             if uses_free:
                 clock = getattr(self._ledger, "_clock", None)
                 checked_at: float | None = clock() if callable(clock) else None

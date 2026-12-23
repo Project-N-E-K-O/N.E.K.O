@@ -662,6 +662,12 @@ class UsageEvent(_SessionEvent):
     # Wall-clock epoch seconds when this model request began (used by host
     # prompt-cache TTL learning so generation latency never inflates ttl_low).
     request_started_at: float | None = None
+    # How long the request took, how long the first of the answer took to come,
+    # and which model answered. Only shown (``host/usage_board.py``); left out
+    # by a runtime that does not know.
+    duration_ms: int | None = None
+    first_output_ms: int | None = None
+    model: str | None = None
 
 
 class EphemeralAnswerEvent(_SessionEvent):

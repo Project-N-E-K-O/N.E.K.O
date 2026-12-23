@@ -1757,6 +1757,21 @@ class TaskAgentManager(
             raise
         except Exception:  # noqa: BLE001 - best-effort ledger accounting
             logger.debug("recording dialogue session usage failed for %s", session_id, exc_info=True)
+        await self._note_request_of_session(
+            session_id,
+            {
+                "input": input_tokens,
+                "output": output_tokens,
+                "cache_read": cache_read,
+                "cache_write": cache_write,
+                "context_tokens": context_tokens or 0,
+                "summary": summary,
+                "fallback": fallback,
+                "prefix_changed": prefix_changed,
+                "request_started_at": request_started_at,
+                "model": resolved_model,
+            },
+        )
         still_allowed = True
         if free:
             now = self._ledger._clock()

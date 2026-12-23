@@ -31,7 +31,7 @@ from fastapi import FastAPI, HTTPException
 from starlette.requests import Request
 
 from app.agent_server.api_console import TOKEN_HEADER, build_console_router
-from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
+from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say, usage
 from tests.unit.nekopower.host_fakes import make_host, scripted_runtime, wait_status, wait_until
 from tests.unit.nekopower.test_host_dsh_wiring import Installation
 
@@ -444,3 +444,49 @@ def test_the_plugin_server_serves_the_stream_with_what_passes_it_on():
 
     (route,) = [each for each in console_proxy.router.routes if getattr(each, "path", "").endswith("/stream")]
     assert route.endpoint is console_proxy.stream_console and "GET" in route.methods
+
+
+async def test_what_was_used_is_read_through_the_routes(tmp_path):
+    llm = ScriptedLLM([[say("On it."), usage(100), finish()]])
+    host = make_host(
+        tmp_path, None, task_agent_model=a_model, runtime_factory=scripted_runtime(lambda spec: llm),
+        dsh=Installation(installed=False),
+    )
+    asked: list[Any] = []
+
+    async def get_host() -> Any:
+        return host
+
+    async def free_quota(metered: bool | None) -> dict[str, Any]:
+        asked.append(metered)
+        return {"limited": True, "used": 3, "limit": 300, "exceeded": False}
+
+    app = FastAPI()
+    app.include_router(build_console_router(get_host, lambda: TOKEN, free_quota=free_quota))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://agent.test") as client:
+        sid = await _session(client)
+        handed = await client.post(f"/console/sessions/{sid}/commissions", json={"text": "sort it"}, headers=HEADERS)
+        cid = handed.json()["commission_id"]
+        await wait_until(lambda: llm.closed_streams == 1, what="the request being answered")
+        await host.task_agents.settle()
+
+        async def read(path: str, status: int = 200) -> dict[str, Any]:
+            answered = await client.get(f"/console/{path}", headers=HEADERS)
+            assert answered.status_code == status, answered.text
+            return answered.json()
+
+        meter = await read(f"sessions/{sid}/meter")
+        assert meter["success"] and meter["kind"] == "builtin" and meter["allowance"]["commission"]["id"] == cid
+        # The model is not the free one: its quota is nobody's to show, and is not asked for.
+        assert meter["allowance"]["daily"] is None and asked == []
+        assert (await read(f"sessions/{sid}/meter/context"))["parts"]["messages"] > 0
+        week = await read("usage")
+        assert len(week["days"]) == 7 and week["total"]["requests"] == 1
+        assert week["daily"]["parts"] == [{"of": "requests", "used": 3, "limit": 300}] and asked == [None]
+        [request] = (await read(f"usage/requests?session={sid}"))["requests"]
+        assert request["commission"]["id"] == cid
+        assert (await read("sessions/nobody/meter", 404))["detail"]["code"] == "no_session"
+        assert (await read("sessions/nobody/meter/context", 404))["detail"]["code"] == "no_session"
+        for wrong in ("usage?days=0", "usage?days=31", "usage/requests?days=0", "usage/requests?before=0", "usage/requests?limit=201"):
+            await read(wrong, 400)
+    await host.shutdown()

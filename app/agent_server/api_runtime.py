@@ -1588,6 +1588,13 @@ def _console_token() -> str:
     return AUTOSTART_CSRF_TOKEN
 
 
+async def _console_free_quota(metered: bool | None) -> Dict[str, Any]:
+    """Where today's free quota stands, for the console: looked at only, and nobody is told that it is used up."""
+    from utils.config_manager import get_config_manager
+
+    return await get_config_manager().aget_agent_quota_status(metered=metered)
+
+
 async def _console_switches() -> Dict[str, Any]:
     """Where the switches stand, for the console. Unlike ``/agent/state``, the notification is left for the main page."""
     from app import agent_server as _agent_server_facade
@@ -1879,5 +1886,5 @@ def hud_status(status: str) -> str:
 app.include_router(build_console_router(
     ready_host, _console_token, character=_console_character,
     switches=_console_switches, read_browser=_console_read_browser, write_browser=_console_write_browser,
-    close_browser=_console_close_browser,
+    close_browser=_console_close_browser, free_quota=_console_free_quota,
 ))

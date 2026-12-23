@@ -833,6 +833,7 @@ class IdleCompactMixin:
             call_type=call_type,
         )
         await self._note_usage(session_id, None, event)
+        await self._note_request_of_session(session_id, event)
         if free:
             ledger = getattr(self, "_ledger", None)
             clock = getattr(ledger, "_clock", None)
@@ -842,6 +843,21 @@ class IdleCompactMixin:
                     self._note_quota(False, now=checked_at)
                 else:
                     self._note_quota(False)
+
+    async def _note_request_of_session(self, session_id: str, event: dict[str, Any]) -> None:
+        """Put a request made for no commission on record among the rows of its session (``SESSION_ROWS_PREFIX``).
+
+        What the counts of the session do not tell: when it was made, and how much of what it read it had read
+        before (``host/usage_board.py``). A row that cannot be written is left out; what it used is counted already.
+        """
+        from nekopower.host.ledger import SESSION_ROWS_PREFIX
+
+        try:
+            await self._ledger.append_event(f"{SESSION_ROWS_PREFIX}{session_id}", "usage", self._compact(event))
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - only shown
+            logger.debug("noting a request of session %s failed", session_id, exc_info=True)
 
     async def _idle_compact_over(
         self,

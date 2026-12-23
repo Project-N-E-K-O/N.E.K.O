@@ -2484,6 +2484,30 @@ class SchemaLifecycleMixin:
 
         return await loop.run_in_executor(executor, call)
 
+    async def read(self, work: Callable[[sqlite3.Connection], T]) -> T:
+        """Run ``work(connection)`` on a worker thread, over a connection of its own that only reads.
+
+        For what takes long to add up: the ledger's thread, which every
+        write waits for, goes on meanwhile. ``work`` sees the ledger as it
+        was at one moment.
+        """
+        await self.open()
+        path = self._where()
+
+        def call() -> T:
+            conn = _ledger_facade.sqlite3.connect(
+                str(path), timeout=_ledger_facade._BUSY_TIMEOUT_SECONDS, isolation_level=None
+            )
+            try:
+                conn.row_factory = _ledger_facade.sqlite3.Row
+                conn.execute("PRAGMA query_only=ON")
+                conn.execute("BEGIN")
+                return work(conn)
+            finally:
+                conn.close()
+
+        return await asyncio.to_thread(call)
+
     def run_sync(self, work: Callable[[sqlite3.Connection], T]) -> T:
         """Synchronously run ``work(connection)`` on the ledger thread inside one transaction."""
         if self._closed:
