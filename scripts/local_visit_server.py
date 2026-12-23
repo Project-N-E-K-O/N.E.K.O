@@ -49,6 +49,7 @@ See ``scripts/local_visit_server.md`` for the two-instance walkthrough.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import contextlib
 import hashlib
 import hmac
@@ -368,11 +369,13 @@ class ServerConfig:
     two instances run on different machines / audio devices.
     """
     clock: Callable[[], float] = time.time
-    room_occupied: Callable[[str], bool] | None = None
-    """Read-only LiveKit occupancy probe; ``main()`` installs the real one.
+    guest_joined_probe: Callable[[list[tuple[str, str]]], set[str]] | None = None
+    """Read-only LiveKit probe for guest vids; ``main()`` installs the real one.
 
-    ``None`` means "no probe" (used by unit tests and direct ``create_app``
-    callers); endpoints then treat a guest-credentialed room as not yet joined.
+    Input is ``[(visit_id, guest_vid), ...]``; output is the subset of visit ids
+    whose guest vid is in the room.  ``None`` means "no probe" (unit tests and
+    direct ``create_app`` callers); endpoints then treat guest-credentialed
+    rooms as not yet joined.
     """
 
 
@@ -500,7 +503,9 @@ def _livekit_http_base(livekit_url: str) -> str:
     return f"{scheme}://{parsed.netloc}{parsed.path.rstrip('/')}"
 
 
-def _livekit_list_rooms_token(*, api_key: str, api_secret: str, now: float) -> str:
+def _livekit_admin_token(
+    *, api_key: str, api_secret: str, now: float, video: dict[str, Any],
+) -> str:
     iat = int(now)
     header = {"alg": "HS256", "typ": "JWT"}
     payload = {
@@ -508,7 +513,7 @@ def _livekit_list_rooms_token(*, api_key: str, api_secret: str, now: float) -> s
         "sub": "neko-local-visit-admin",
         "nbf": iat,
         "exp": iat + 15,
-        "video": {"roomList": True},
+        "video": video,
     }
     signing_input = (
         identity.b64url_encode(json.dumps(header, separators=(",", ":")).encode("utf-8"))
@@ -521,16 +526,16 @@ def _livekit_list_rooms_token(*, api_key: str, api_secret: str, now: float) -> s
     return f"{signing_input}.{identity.b64url_encode(signature)}"
 
 
-def _livekit_occupied_rooms(config: "ServerConfig", names: list[str]) -> set[str]:
-    """Read-only ListRooms probe; raises RuntimeError when LiveKit cannot answer."""
-    token = _livekit_list_rooms_token(
+def _livekit_rpc(config: "ServerConfig", endpoint: str, body: dict[str, Any], *, video: dict[str, Any]) -> dict[str, Any]:
+    token = _livekit_admin_token(
         api_key=config.livekit_api_key,
         api_secret=config.livekit_api_secret,
         now=config.clock(),
+        video=video,
     )
     request = urllib.request.Request(
-        f"{_livekit_http_base(config.livekit_url)}/twirp/livekit.RoomService/ListRooms",
-        data=json.dumps({"names": names}).encode("utf-8"),
+        f"{_livekit_http_base(config.livekit_url)}/twirp/livekit.RoomService/{endpoint}",
+        data=json.dumps(body).encode("utf-8"),
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         method="POST",
     )
@@ -538,17 +543,26 @@ def _livekit_occupied_rooms(config: "ServerConfig", names: list[str]) -> set[str
         with _LOCAL_OPENER.open(request, timeout=_LIVEKIT_PROBE_TIMEOUT_S) as response:
             raw = response.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
-        raise RuntimeError(f"LiveKit ListRooms failed with HTTP {exc.code}") from None
+        raise RuntimeError(f"LiveKit {endpoint} failed with HTTP {exc.code}") from None
     except (OSError, ValueError, urllib.error.URLError) as exc:
-        raise RuntimeError(f"LiveKit ListRooms failed: {exc}") from None
+        raise RuntimeError(f"LiveKit {endpoint} failed: {exc}") from None
     try:
         payload = json.loads(raw) if raw.strip() else None
     except ValueError:
         payload = None
-    rooms = payload.get("rooms") if isinstance(payload, dict) else None
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"LiveKit {endpoint} returned an unexpected payload")
+    return payload
+
+
+def _livekit_room_counts(config: "ServerConfig", names: list[str]) -> dict[str, int]:
+    payload = _livekit_rpc(
+        config, "ListRooms", {"names": names}, video={"roomList": True},
+    )
+    rooms = payload.get("rooms")
     if not isinstance(rooms, list):
         raise RuntimeError("LiveKit ListRooms returned an unexpected payload")
-    occupied: set[str] = set()
+    counts: dict[str, int] = {}
     for room in rooms:
         if not isinstance(room, dict):
             continue
@@ -556,17 +570,51 @@ def _livekit_occupied_rooms(config: "ServerConfig", names: list[str]) -> set[str
         if not isinstance(name, str):
             continue
         try:
-            count = int(room.get("num_participants") or 0)
+            counts[name] = int(room.get("num_participants") or 0)
         except (TypeError, ValueError):
-            count = 0
-        if count > 0:
-            occupied.add(name)
-    return occupied
+            counts[name] = 0
+    return counts
 
 
-def _make_livekit_room_probe(config: "ServerConfig") -> Callable[[str], bool]:
-    def probe(visit_id: str) -> bool:
-        return visit_id in _livekit_occupied_rooms(config, [visit_id])
+def _livekit_participants(config: "ServerConfig", room_name: str) -> list[dict[str, Any]]:
+    payload = _livekit_rpc(
+        config,
+        "ListParticipants",
+        {"room": room_name},
+        video={"roomAdmin": True, "room": room_name},
+    )
+    participants = payload.get("participants")
+    if not isinstance(participants, list):
+        raise RuntimeError("LiveKit ListParticipants returned an unexpected payload")
+    return [item for item in participants if isinstance(item, dict)]
+
+
+def _livekit_joined_guests(
+    config: "ServerConfig", targets: list[tuple[str, str]],
+) -> set[str]:
+    """Return visit ids whose *guest* vid is currently in the LiveKit room."""
+    if not targets:
+        return set()
+    expected = {visit_id: guest_vid for visit_id, guest_vid in targets}
+    counts = _livekit_room_counts(config, list(expected))
+    joined: set[str] = set()
+    for visit_id, guest_vid in expected.items():
+        if counts.get(visit_id, 0) <= 0:
+            continue
+        identities = {
+            str(item.get("identity"))
+            for item in _livekit_participants(config, visit_id)
+        }
+        if guest_vid in identities:
+            joined.add(visit_id)
+    return joined
+
+
+def _make_livekit_guest_joined_probe(
+    config: "ServerConfig",
+) -> Callable[[list[tuple[str, str]]], set[str]]:
+    def probe(targets: list[tuple[str, str]]) -> set[str]:
+        return _livekit_joined_guests(config, targets)
 
     return probe
 
@@ -709,19 +757,24 @@ def _credentials_payload(
 # ── App ─────────────────────────────────────────────────────────────────────
 
 
-def _room_has_joined(state: VisitState, room: Room) -> bool:
-    """Whether the guest has join evidence (latched after a positive probe)."""
-    if room.guest_uid is None:
-        return False
-    if room.guest_joined_ever:
-        return True
-    probe = state.config.room_occupied
-    if probe is None:
-        return False
-    occupied = bool(probe(room.visit_id))
-    if occupied:
-        room.guest_joined_ever = True
-    return occupied
+async def _refresh_join_evidence(state: VisitState, rooms: list[Room]) -> None:
+    """Query guest-vid occupancy off the event loop and latch positive evidence."""
+    targets: list[tuple[str, str]] = []
+    for room in rooms:
+        if room.guest_joined_ever or room.guest_uid is None:
+            continue
+        if not room.guest_vid:
+            continue
+        targets.append((room.visit_id, room.guest_vid))
+    probe = state.config.guest_joined_probe
+    if not targets or probe is None:
+        return
+    joined = set(await asyncio.to_thread(probe, targets))
+    if not joined:
+        return
+    for room in rooms:
+        if room.visit_id in joined:
+            room.guest_joined_ever = True
 
 
 def create_app(config: ServerConfig) -> FastAPI:
@@ -919,16 +972,12 @@ def create_app(config: ServerConfig) -> FastAPI:
             if _room_end_reason(room, now) is not None:
                 continue
             candidates.append(room)
-        cancellable: list[Room] = []
-        for room in candidates:
-            try:
-                if _room_has_joined(state, room):
-                    continue
-            except Exception as exc:  # noqa: BLE001 - read-only probe failure
-                print(f"local_visit_server: cannot check room occupancy for "
-                      f"{room.visit_id}: {exc}", file=sys.stderr)
-                return _err(503, "livekit_unavailable")
-            cancellable.append(room)
+        try:
+            await _refresh_join_evidence(state, candidates)
+        except Exception as exc:  # noqa: BLE001 - read-only probe failure
+            print(f"local_visit_server: cannot check room occupancy: {exc}", file=sys.stderr)
+            return _err(503, "livekit_unavailable")
+        cancellable = [room for room in candidates if not room.guest_joined_ever]
         # ``cancelled`` is contracted as 0..100; cancel at most that many now and
         # let the next cleanup call handle any remaining unused invitations.
         to_cancel = cancellable[:MAX_BATCH_CANCEL]
@@ -948,12 +997,12 @@ def create_app(config: ServerConfig) -> FastAPI:
         if _room_end_reason(room, now) is not None:
             return _err(403, "invite_invalid")
         try:
-            joined = _room_has_joined(state, room)
+            await _refresh_join_evidence(state, [room])
         except Exception as exc:  # noqa: BLE001 - read-only probe failure
             print(f"local_visit_server: cannot check room occupancy for {visit_id}: {exc}",
                   file=sys.stderr)
             return _err(503, "livekit_unavailable")
-        if joined:
+        if room.guest_joined_ever:
             return _err(409, "guest_joined")
         # Guest credentials alone are not join evidence; an unoccupied (or not
         # yet joined) room remains cancellable.  Already-issued JWTs still live
@@ -1298,7 +1347,7 @@ def main(argv: list[str] | None = None) -> int:
         livekit_api_secret=args.livekit_api_secret,
         audio_bridge=args.audio_bridge,
     )
-    config.room_occupied = _make_livekit_room_probe(config)
+    config.guest_joined_probe = _make_livekit_guest_joined_probe(config)
     try:
         app = create_app(config)
     except (OSError, ValueError) as exc:

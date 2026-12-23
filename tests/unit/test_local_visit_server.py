@@ -435,7 +435,9 @@ def test_pending_cancel_uses_occupancy_probe_not_client_assertions(server):
         client, visit_id=VISIT_ID_C, client_id="client-a",
     ).json()["invite_code"]
     assert _guest(client, unoccupied_code, visit_id=VISIT_ID_C).status_code == 200
-    state.config.room_occupied = lambda visit_id: visit_id == VISIT_ID
+    state.config.guest_joined_probe = (
+        lambda targets: {visit_id for visit_id, _guest_vid in targets if visit_id == VISIT_ID}
+    )
 
     # A caller-supplied "active" list cannot preserve its own unused invites.
     headers = {
@@ -456,15 +458,17 @@ def test_single_cancel_rejects_occupied_room_and_latches_join_evidence(server):
     client, state = server
     payload = _host(client, visit_id=VISIT_ID, client_id="client-a").json()
     assert _guest(client, payload["invite_code"], visit_id=VISIT_ID).status_code == 200
-    state.config.room_occupied = lambda visit_id: visit_id == VISIT_ID
+    state.config.guest_joined_probe = (
+        lambda targets: {visit_id for visit_id, _guest_vid in targets if visit_id == VISIT_ID}
+    )
 
     resp = client.post(f"/api/visit/rooms/{VISIT_ID}/cancel", headers=_headers(HOST_TOKEN, "client-a"))
     assert resp.status_code == 409 and resp.json() == {"code": "guest_joined"}
     assert _guest(client, payload["invite_code"], visit_id=VISIT_ID).status_code == 200
 
-    # A room already proven occupied stays non-cancellable even if a later probe
-    # sees zero participants (a transient disconnect).
-    state.config.room_occupied = lambda visit_id: False
+    # A room already proven joined by its guest stays non-cancellable even if a
+    # later probe sees no matching participant (a transient disconnect).
+    state.config.guest_joined_probe = lambda targets: set()
     resp = client.post(f"/api/visit/rooms/{VISIT_ID}/cancel", headers=_headers(HOST_TOKEN, "client-a"))
     assert resp.status_code == 409 and resp.json() == {"code": "guest_joined"}
 
@@ -474,10 +478,10 @@ def test_cancel_returns_503_when_livekit_probe_fails(server):
     payload = _host(client, visit_id=VISIT_ID, client_id="client-a").json()
     assert _guest(client, payload["invite_code"], visit_id=VISIT_ID).status_code == 200
 
-    def fail(visit_id):
+    def fail(targets):
         raise RuntimeError("livekit offline")
 
-    state.config.room_occupied = fail
+    state.config.guest_joined_probe = fail
     single = client.post(
         f"/api/visit/rooms/{VISIT_ID}/cancel", headers=_headers(HOST_TOKEN, "client-a"),
     )
@@ -887,10 +891,13 @@ def test_announce_does_not_print_bearer_tokens(tmp_path, capsys):
     assert HOST_ID in out and "Custom" in out
 
 
-def test_livekit_occupancy_probe_uses_read_only_list_rooms(tmp_path, monkeypatch):
-    captured = {}
+def test_livekit_guest_probe_checks_participant_identity(tmp_path, monkeypatch):
+    calls = []
 
     class Response:
+        def __init__(self, payload):
+            self.payload = payload
+
         def __enter__(self):
             return self
 
@@ -898,23 +905,52 @@ def test_livekit_occupancy_probe_uses_read_only_list_rooms(tmp_path, monkeypatch
             return False
 
         def read(self):
-            return json.dumps({"rooms": [
-                {"name": "room-a", "num_participants": 2},
-                {"name": "room-b", "num_participants": 0},
-            ]}).encode("utf-8")
+            return json.dumps(self.payload).encode("utf-8")
 
-    class Opener:
-        def open(self, request, timeout):
-            captured["url"] = request.full_url
-            captured["headers"] = {k.lower(): v for k, v in request.header_items()}
-            captured["body"] = json.loads(request.data.decode("utf-8"))
-            return Response()
+    def make_opener():
+        class Opener:
+            def open(self, request, timeout):
+                headers = {k.lower(): v for k, v in request.header_items()}
+                calls.append({
+                    "url": request.full_url,
+                    "headers": headers,
+                    "body": json.loads(request.data.decode("utf-8")),
+                })
+                if request.full_url.endswith("/ListRooms"):
+                    return Response({"rooms": [
+                        {"name": "room-a", "num_participants": 2},
+                        {"name": "room-b", "num_participants": 1},
+                    ]})
+                if request.full_url.endswith("/ListParticipants"):
+                    body = calls[-1]["body"]
+                    participants = (
+                        [{"identity": "host-a"}, {"identity": "guest-a"}]
+                        if body["room"] == "room-a" else [{"identity": "host-b"}]
+                    )
+                    return Response({"participants": participants})
+                raise AssertionError(request.full_url)
+        return Opener()
 
-    monkeypatch.setattr(lvs, "_LOCAL_OPENER", Opener())
+    monkeypatch.setattr(lvs, "_LOCAL_OPENER", make_opener())
     config = lvs.ServerConfig(
         data_dir=tmp_path / "data", users=USERS, livekit_url="ws://127.0.0.1:7880",
     )
-    assert lvs._livekit_occupied_rooms(config, ["room-a", "room-b"]) == {"room-a"}
-    assert captured["url"] == "http://127.0.0.1:7880/twirp/livekit.RoomService/ListRooms"
-    assert captured["body"] == {"names": ["room-a", "room-b"]}
-    assert captured["headers"]["authorization"].startswith("Bearer ")
+    joined = lvs._livekit_joined_guests(
+        config,
+        [("room-a", "guest-a"), ("room-b", "guest-b"), ("room-c", "guest-c")],
+    )
+    assert joined == {"room-a"}
+    assert calls[0]["url"] == "http://127.0.0.1:7880/twirp/livekit.RoomService/ListRooms"
+    assert calls[0]["body"] == {"names": ["room-a", "room-b", "room-c"]}
+    _, list_rooms_claims = _decode_and_verify_jwt(
+        calls[0]["headers"]["authorization"].split(" ", 1)[1], "secret",
+    )
+    assert list_rooms_claims["video"] == {"roomList": True}
+    participant_calls = [call for call in calls if call["url"].endswith("/ListParticipants")]
+    assert {call["body"]["room"] for call in participant_calls} == {"room-a", "room-b"}
+    for call in participant_calls:
+        _, claims = _decode_and_verify_jwt(
+            call["headers"]["authorization"].split(" ", 1)[1], "secret",
+        )
+        assert claims["video"]["roomAdmin"] is True
+        assert claims["video"]["room"] == call["body"]["room"]

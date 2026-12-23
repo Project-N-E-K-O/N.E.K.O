@@ -214,19 +214,21 @@ $env:NEKO_USER_DATA_DIR = "D:\neko-visit-guest-userdata"
     409 `role_taken`。
 - `GET /api/visit/invites/{code}/preview`：`{visit_id, host_display_name, host_short_code, cross_region:false,
   expires_at, host_visit_uid}`；只读、不消耗，guest 绑定后到邀请码过期前仍可读。
-- `POST /api/visit/rooms/{visit_id}/cancel`：host 取消；房间尚未结束且没有入房证据 → 200 `{ok:true}`，
-  邀请码立即失效、后续 guest 兑换/续期按是否已绑定 guest 返回 403 `invite_invalid` 或 410 `room_ended`；
-  LiveKit 查询确认已有参与者（或之前已确认过入房）→ 409 `guest_joined`；查询失败 → 503
-  `livekit_unavailable`（不改房间）；非 host 或房间不存在/已结束 → 403 `invite_invalid`。只领过 guest 凭证
-  但房间还没人时仍可取消；已签出的 JWT 在自身 `exp` 前仍可能进房，这是本地替身无法撤回的边界（见第 8 节）。
-  入房证据来自只读查询 `POST /twirp/livekit.RoomService/ListRooms`（按房间名看 `num_participants`），不是
-  guest 是否领过凭证。
+- `POST /api/visit/rooms/{visit_id}/cancel`：host 取消；房间尚未结束且没有 guest 入房证据 → 200
+  `{ok:true}`，邀请码立即失效、后续 guest 兑换/续期按是否已绑定 guest 返回 403 `invite_invalid` 或 410
+  `room_ended`；LiveKit 查询确认**该房 guest 的 `vid`** 在参与者中（或之前已确认过）→ 409
+  `guest_joined`；查询失败 → 503 `livekit_unavailable`（不改房间）；非 host 或房间不存在/已结束 → 403
+  `invite_invalid`。只领过 guest 凭证但 guest 还没进房时仍可取消；只有 host 在房间里不算 guest 入房。
+  已签出的 JWT 在自身 `exp` 前仍可能进房，这是本地替身无法撤回的边界（见第 8 节）。
+  入房证据来自只读 `ListRooms`（看 `num_participants`）加 `ListParticipants`（按 `identity == guest_vid`
+  判断），不是 guest 是否领过凭证，也不是“房间里有任何人”。查询在 worker thread 中执行，不阻塞事件循环。
 - `POST /api/visit/rooms/pending/cancel`：作废本账号**且**完全匹配非空 `X-Client-Id` 下尚未结束的 host
   房间，返回 `{ok:true, cancelled:N}`（0..100）；请求或房间缺少 `X-Client-Id`（首次签发允许为空的历史
   记录）都不匹配，避免清理到另一个安装。每次最多结束 100 个房间，超过的留给下一次清理。待邀请直接作废；
-  已领过 guest 凭证的房间按上面的 LiveKit 只读占房查询判断，有参与者的跳过，未占房的撤销；查询失败时
-  在改动任何房间前返回 503 `livekit_unavailable`。保留决定只来自服务端的占房查询，**不采用调用方传来的
-  活动列表**，因此同一账号/安装下真正未使用的邀请不会被请求方“保留”。
+  已领过 guest 凭证的房间按上面的 guest-vid 入房证据判断，guest 在房的跳过，未入房的撤销；查询失败时
+  在改动任何房间前返回 503 `livekit_unavailable`。批量清理把所有候选房间一起交给一次 worker-thread 探测，
+  保留决定只来自服务端查询，**不采用调用方传来的活动列表**，因此同一账号/安装下真正未使用的邀请不会被
+  请求方“保留”。
 - `POST /api/visit/transcripts`：校验 `visit_id`/`role` 属于当前账号；单份返回 201 `{ok:true}`（重复
   200 `{ok:true,duplicate:true}`）；分块（`part`/`parts`）每个回执都带 `accepted_parts` 与 `complete`。
 - `GET /api/visit/history`：当前账号已绑定 guest 的场次列表（`items[]`，含 `role`/对端名字/短码/起止时间）。
@@ -263,12 +265,14 @@ $env:NEKO_USER_DATA_DIR = "D:\neko-visit-guest-userdata"
   这个替身只用于驱动客户端流程。
 - **不调用 LiveKit 写管理 API**：取消/到期不会 DeleteRoom，也不会踢已入房的客户端；`--dev` 的 LiveKit
   会自己回收空房。已签出的凭据在自身有效期内仍可能用于入房；本服务能撤销的是房间状态与后续兑换/续期。
-  取消前只读调用 `RoomService.ListRooms` 看 `num_participants`；查询失败返回 503 `livekit_unavailable`
-  并且不改房间。没有持续监听入房事件，因此一次成功看到占房后会记住该房间已入房，但若 guest 在从未被查询
-  到的空档里进过又离开，本地替身可能仍把它当作未入房。
+  取消前只读调用 `RoomService.ListRooms` 看 `num_participants`，再对非空房间调用 `ListParticipants`
+  核对参与者里是否有该房 guest 的 `vid`（只有 host 不算 guest 入房）；查询失败返回 503
+  `livekit_unavailable` 并且不改房间。没有持续监听入房事件，因此一次成功看到 guest 入房后会记住该房间，
+  但若 guest 在从未被查询到的空档里进过又离开，本地替身可能仍把它当作未入房。
 - **没有配额/并发/封禁/跨区/限速**。`pending/cancel` 要求请求与房间的 `X-Client-Id` 都非空且相等，
-  否则不命中；它不依赖调用方传来的活动列表，按服务端只读占房结果保留已入房房间；每次最多返回/执行
-  100 个取消。这与线上 Servers 用持久 `joined_at` 拒绝单房取消（409 `guest_joined`）的判据仍不完全相同。
+  否则不命中；它不依赖调用方传来的活动列表，按服务端只读 guest-vid 入房结果保留已入房房间；每次最多
+  返回/执行 100 个取消。这与线上 Servers 用持久 `joined_at` 拒绝单房取消（409 `guest_joined`）的判据
+  仍不完全相同。
 - 客户端 `NEKO_SOCIAL_BASE_URL` 指向本服务后，**其它**社区功能（云存档、好友通知、OAuth 登录等）也会
   打到这个只实现了上面这些端点的服务上，会失败；只建议在专门的两个本地测试 profile 里这样设。
 - 服务器只绑 `127.0.0.1`，没有鉴权隔离；不要把固定 token 的它暴露到局域网。
