@@ -1936,11 +1936,11 @@ async def test_a_note_that_cannot_be_read_now_is_not_taken_for_none(tmp_path: Pa
             raise PermissionError(13, "in use by another program")
         return read(path, *args, **kwargs)
 
-    monkeypatch.setattr(acp_driver, "_NOTE_READ_PAUSES", (0.01, 0.01))
+    monkeypatch.setattr(acp_driver, "_NOTE_PAUSES", (0.01, 0.01), raising=False)
     with monkeypatch.context() as patched:
         patched.setattr(Path, "read_text", in_use)
         answer = await driver.started(spec)
-    assert failed
+    assert len(failed) == (3 if for_good else 1)
     if for_good:
         assert answer["type"] == "error" and "could not be read" in str(answer)
         assert _noted(spec) == before
@@ -1948,6 +1948,66 @@ async def test_a_note_that_cannot_be_read_now_is_not_taken_for_none(tmp_path: Pa
     assert answer["type"] == "started" and answer["resumed"] is True
     await driver.run("s1", "go on")
     assert _late_then(driver.record("session/prompt")[-1]["text"], "go on")
+
+
+@pytest.mark.parametrize("gone", [False, True])
+async def test_a_late_result_it_has_is_not_sent_again_where_noting_that_failed(tmp_path: Path, agent, monkeypatch, gone: bool) -> None:
+    """What the note still says it is owed is put right as the session ends, closed or with its process."""
+    from nekopower.acp import driver as acp_driver
+
+    driver, spec, _call_of_it = await _with_a_late_result(tmp_path, agent, monkeypatch, 60)
+    await driver.run("s1", "hello")
+    session = driver.runtime._sessions["s1"]
+    session.stopped_upto = session.turn
+    driver.runtime._on_late_result("s1", "note_lesson", "kept", session.turn)
+    await _closed(driver)
+    assert (await driver.started(spec))["resumed"] is True
+
+    def broken(session_dir: str, note: Any) -> None:
+        raise OSError("the disk is full")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(acp_driver, "_write_note", broken)
+        await driver.run("s1", "go on")
+    assert _late_then(driver.record("session/prompt")[-1]["text"], "go on") and _noted(spec)["late"]
+    if gone:
+        position = len(driver.events.events)
+        driver.runtime._sessions["s1"].process.connection.kill()
+        await driver.events.wait_ended("s1", 10, start=position)
+    else:
+        await _closed(driver)
+    assert "late" not in _noted(spec)
+    assert (await driver.started(spec))["resumed"] is True
+    await driver.run("s1", "and now")
+    assert driver.record("session/prompt")[-1]["text"] == "and now"
+
+
+async def test_a_note_that_cannot_be_written_now_is_written_a_moment_later(tmp_path: Path, monkeypatch) -> None:
+    from nekopower.acp import driver as acp_driver
+
+    replace, failed = os.replace, []
+
+    def in_use(source: Any, target: Any) -> None:
+        if len(failed) < 2:
+            failed.append(target)
+            raise PermissionError(13, "in use by another program")
+        replace(source, target)
+
+    monkeypatch.setattr(acp_driver, "_NOTE_PAUSES", (0.01, 0.01), raising=False)
+    monkeypatch.setattr(acp_driver.os, "replace", in_use)
+    acp_driver._write_note(str(tmp_path), {"session": "a"})
+    assert len(failed) == 2 and acp_driver._read_note(str(tmp_path)) == {"session": "a"}
+
+
+async def test_a_note_with_something_else_where_a_list_belongs_still_takes_the_session_up(tmp_path: Path, agent) -> None:
+    driver = agent()
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    await driver.run("s1", "hello")
+    await _closed(driver)
+    note = {**_noted(spec), "previous": True, "late": 5}
+    Path(spec.session_dir, NOTE_FILE).write_text(json.dumps(note), encoding="utf-8")
+    assert (await driver.started(spec)).get("resumed") is True
 
 
 async def test_what_a_commission_took_stays_on_record_where_the_host_could_not_say(tmp_path: Path, agent, monkeypatch) -> None:

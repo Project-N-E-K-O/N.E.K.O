@@ -349,6 +349,8 @@ class AcpSession:
     took: dict[str, Any] | None = None
     # Its note is written once at a time, in order (``_note``).
     note_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # Writing it failed last: it says what was so before, and is written again as the session ends.
+    note_behind: bool = False
     # What each call showed last, whole.
     shown: dict[str, str] = field(default_factory=dict)
     # The mode it is in, as it last said or was set to.
@@ -367,40 +369,55 @@ def _same_directory(left: str, right: str) -> bool:
     return os.path.normcase(os.path.abspath(left)) == os.path.normcase(os.path.abspath(right))
 
 
-# How long is waited, in seconds, before a note that could not be read is read again.
-_NOTE_READ_PAUSES = (0.2, 0.5)
+# How long is waited, in seconds, before a note that could not be got at is tried again.
+_NOTE_PAUSES = (0.2, 0.5)
+
+
+def _tried_again(what: Callable[[], Any]) -> Any:
+    """Blocking: do ``what`` with a note's file, again a moment later where something else holds it (a virus scanner, say)."""
+    for pause in _NOTE_PAUSES:
+        try:
+            return what()
+        except (FileNotFoundError, NotADirectoryError):
+            raise
+        except OSError:
+            time.sleep(pause)
+    return what()
+
+
+def _listed(value: Any) -> list[Any]:
+    """What a note lists; nothing where it says something else there."""
+    return value if isinstance(value, list) else []
 
 
 def _read_note(session_dir: str) -> dict[str, Any] | None:
     """Blocking: return what a session directory's note says, or None where there is none.
 
-    One that is there and cannot be read (a virus scanner holds it, say) is
-    no missing one, and raises: the session begun anew for it would write its
-    own note over the only word of which session of the agent this was, and
-    of the results that one is owed.
+    One that is there and cannot be read is no missing one, and raises: the
+    session begun anew for it would write its own note over the only word of
+    which session of the agent this was, and of the results that one is owed.
     """
-    note = Path(session_dir, NOTE_FILE)
-    for pause in (*_NOTE_READ_PAUSES, None):
-        try:
-            data = json.loads(note.read_text(encoding="utf-8"))
-        except (FileNotFoundError, NotADirectoryError, ValueError):
-            return None
-        except OSError as exc:
-            if pause is None:
-                raise AcpUnavailable(f"the note of its session could not be read, try again: {exc}") from exc
-            time.sleep(pause)
-        else:
-            return data if isinstance(data, dict) else None
-    return None
+    try:
+        data = json.loads(_tried_again(lambda: Path(session_dir, NOTE_FILE).read_text(encoding="utf-8")))
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return None
+    except OSError as exc:
+        raise AcpUnavailable(f"the note of its session could not be read, try again: {exc}") from exc
+    return data if isinstance(data, dict) else None
 
 
 def _write_note(session_dir: str, note: Mapping[str, Any]) -> None:
     """Blocking: write a session directory's note."""
     directory = Path(session_dir)
-    directory.mkdir(parents=True, exist_ok=True)
     temporary = directory / f"{NOTE_FILE}.tmp"
-    temporary.write_text(json.dumps(dict(note), ensure_ascii=False), encoding="utf-8")
-    os.replace(temporary, directory / NOTE_FILE)
+    text = json.dumps(dict(note), ensure_ascii=False)
+
+    def write() -> None:
+        directory.mkdir(parents=True, exist_ok=True)
+        temporary.write_text(text, encoding="utf-8")
+        os.replace(temporary, directory / NOTE_FILE)
+
+    _tried_again(write)
 
 
 class AcpRuntime:
@@ -940,7 +957,7 @@ class AcpRuntime:
                 # turns, waiting for the user say, nothing of it is unkept: told at once.)
                 session.gone = True
                 continue
-            if session.owed:
+            if session.owed or session.note_behind:
                 # Noted first, for the same reason.
                 task = asyncio.ensure_future(self._note_and_tell_gone(session))
                 self._closing_quietly.add(task)
@@ -1677,7 +1694,7 @@ class AcpRuntime:
         resumed = False
         answer: Any = None
         if known is not None:
-            session.previous = tuple(item for item in known.get("previous") or () if isinstance(item, str))
+            session.previous = tuple(item for item in _listed(known.get("previous")) if isinstance(item, str))
         if resumable and known is not None and self._can_take_up(process):
             try:
                 # Not yet known by the agent's id: what a load replays is of no session here, and not told.
@@ -1719,7 +1736,7 @@ class AcpRuntime:
             # (One begun anew was promised none of it.)
             session.owed = [
                 _Own(item["text"], 0, what=item["tool"], failed=item["failed"] if type(item.get("failed")) is int else None)
-                for item in known.get("late") or ()
+                for item in _listed(known.get("late"))
                 if isinstance(item, dict) and isinstance(item.get("text"), str) and isinstance(item.get("tool"), str)
             ]
         await self._session_opened(session, answer)
@@ -1786,7 +1803,9 @@ class AcpRuntime:
         # what this one says put together: a close gives up on a turn that
         # takes too long, and that may still be writing its own.
         async with session.note_lock:
+            session.note_behind = True
             await to_thread_through_cancellation(_write_note, session.spec.session_dir, self._session_note(session))
+            session.note_behind = False
 
     async def _note_turn(self, session: AcpSession) -> None:
         """Write the note at the end of a turn; the process going meanwhile is told of only after (``_on_process_gone``)."""
@@ -1923,9 +1942,13 @@ class AcpRuntime:
             self._owe(session, _Own(ACP_TOOL_CUT_OFF.replace("<<TOOL>>", tool), session.turn, what=tool), told=False)
 
     async def _keep_owed(self, session: AcpSession) -> None:
-        """Note what the agent of a session about to be let go of is owed, for when it is taken up."""
+        """Note what the agent of a session about to be let go of is owed, for when it is taken up.
+
+        Also that it is owed nothing any more, where noting that failed: it
+        would be sent once more what it has.
+        """
         self._stop_late(session)
-        if session.owed:
+        if session.owed or session.note_behind:
             await self._note_briefed(session)
 
     def _drop_past(self, session: AcpSession) -> None:
