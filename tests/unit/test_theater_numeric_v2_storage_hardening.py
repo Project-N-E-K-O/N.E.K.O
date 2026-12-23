@@ -969,6 +969,90 @@ async def test_retried_rollback_flushes_a_target_it_did_not_restore(tmp_path, mo
 
 
 @pytest.mark.asyncio
+async def test_interrupted_restore_never_publishes_a_partial_target(tmp_path, monkeypatch):
+    """A copy that dies halfway must not leave a truncated target a retry accepts (5026758635)."""
+
+    monkeypatch.setattr(numeric_v2_maintenance, "_RECOVERY_BLOCKED_STORIES", {})
+    story_id, _session_id, manifest_path, _manifest = await _prepared_interrupted_delete(tmp_path)
+    package = tmp_path / "numeric_v2" / "packages" / f"{story_id}.json"
+    real_copy = numeric_v2_maintenance.shutil.copy2
+    interrupted = {"count": 0}
+
+    def break_the_package_copy(source, destination, *args, **kwargs):
+        real_copy(source, destination, *args, **kwargs)
+        if Path(source).name == "package.json":
+            interrupted["count"] += 1
+            Path(destination).write_bytes(b"{")
+            raise OSError(errno.EIO, "copy interrupted")
+        return Path(destination)
+
+    monkeypatch.setattr(numeric_v2_maintenance.shutil, "copy2", break_the_package_copy)
+    blocked = numeric_v2_maintenance.recover_numeric_v2_delete_transactions(tmp_path)
+
+    assert interrupted["count"] == 1
+    assert blocked == {story_id}
+    # Nothing half written was published under the real name, so the package stays restorable.
+    assert not package.exists()
+    assert json.loads(manifest_path.read_text(encoding="utf-8"))["state"] == "prepared"
+
+
+def test_restore_publishes_the_whole_file_without_leaving_a_staging_copy(tmp_path):
+    """The staged copy takes the real name and then disappears from the directory."""
+
+    backup = tmp_path / "sessions" / "abc.json"
+    backup.parent.mkdir(parents=True)
+    backup.write_text('{"session_id": "abc"}', encoding="utf-8")
+    target = tmp_path / "restored" / "abc.json"
+    target.parent.mkdir(parents=True)
+
+    numeric_v2_maintenance._restore_missing_file(backup, target)
+
+    assert target.read_text(encoding="utf-8") == '{"session_id": "abc"}'
+    assert [path.name for path in target.parent.iterdir()] == ["abc.json"]
+
+
+def test_restore_falls_back_when_hard_links_are_unavailable(tmp_path, monkeypatch):
+    """A filesystem without hard links still gets the complete file under the real name."""
+
+    backup = tmp_path / "sessions" / "abc.json"
+    backup.parent.mkdir(parents=True)
+    backup.write_text('{"session_id": "abc"}', encoding="utf-8")
+    target = tmp_path / "restored" / "abc.json"
+    target.parent.mkdir(parents=True)
+
+    def refuse_link(source, destination):
+        raise OSError(errno.EPERM, "hard links unsupported")
+
+    monkeypatch.setattr(numeric_v2_maintenance.os, "link", refuse_link)
+    numeric_v2_maintenance._restore_missing_file(backup, target)
+
+    assert target.read_text(encoding="utf-8") == '{"session_id": "abc"}'
+    assert [path.name for path in target.parent.iterdir()] == ["abc.json"]
+
+
+def test_restore_keeps_a_file_that_appears_while_the_copy_is_staged(tmp_path, monkeypatch):
+    """A newer file that lands mid-restore keeps the name; the staged copy is only dropped."""
+
+    backup = tmp_path / "sessions" / "abc.json"
+    backup.parent.mkdir(parents=True)
+    backup.write_text('{"session_id": "abc"}', encoding="utf-8")
+    target = tmp_path / "restored" / "abc.json"
+    target.parent.mkdir(parents=True)
+    original_flush = numeric_v2_maintenance._flush_path_to_disk
+
+    def land_a_newer_file(path, *, directory):
+        original_flush(path, directory=directory)
+        if Path(path).name.endswith(".restore"):
+            target.write_text('{"newer": true}', encoding="utf-8")
+
+    monkeypatch.setattr(numeric_v2_maintenance, "_flush_path_to_disk", land_a_newer_file)
+    numeric_v2_maintenance._restore_missing_file(backup, target)
+
+    assert target.read_text(encoding="utf-8") == '{"newer": true}'
+    assert [path.name for path in target.parent.iterdir()] == ["abc.json"]
+
+
+@pytest.mark.asyncio
 async def test_unsettled_recovery_never_reports_the_story_as_recovered(tmp_path, monkeypatch):
     """A failed settling write keeps the prepared manifest, so the story must stay blocked (review 6471717091)."""
 
