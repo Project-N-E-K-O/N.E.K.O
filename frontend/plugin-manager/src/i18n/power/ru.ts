@@ -884,6 +884,8 @@ const messages: PowerMessages = {
     categories: {
       mcp_server: 'Использовать MCP-сервер',
       usage_limit: 'Продолжить сверх лимита расхода',
+      work_time_limit: 'Продолжить сверх лимита времени',
+      work_message_limit: 'Продолжить сверх лимита сообщений',
       browser_reopen: 'Снова открыть браузер',
       enable_browser: 'Включить управление браузером',
       enable_headless_browser: 'Включить безголовый браузер',

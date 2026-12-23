@@ -884,6 +884,8 @@ const messages: PowerMessages = {
     categories: {
       mcp_server: 'Usar um servidor MCP',
       usage_limit: 'Continuar depois de atingir o limite de uso',
+      work_time_limit: 'Continuar depois de atingir o limite de tempo',
+      work_message_limit: 'Continuar depois de atingir o limite de mensagens',
       browser_reopen: 'Abrir o navegador de novo',
       enable_browser: 'Ativar o controle do navegador',
       enable_headless_browser: 'Ativar o navegador sem interface',

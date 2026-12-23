@@ -1108,6 +1108,7 @@ def test_voice_dispatched_survives_discard_until_terminal_commission_end():
     mgr._requeueing = set()
     mgr._winding_up = {}
     mgr._refused_more = set()
+    mgr._refused_work = set()
     mgr._usage_asks = {}
     mgr._tree_commission_changed = lambda _c, _p: None
 
