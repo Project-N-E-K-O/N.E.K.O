@@ -73,7 +73,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from nekopower.acp.connection import METHOD_NOT_FOUND, AcpClosed, AcpConnection, AcpError
-from nekopower.acp.errors import AcpUnavailable
+from nekopower.acp.errors import AcpSessionUnread, AcpUnavailable
 from nekopower.acp.permissions import CallFacts, host_name_of, unsaid
 from nekopower.runtime import protocol
 from nekopower.runtime.host import HostBridge, NoHost
@@ -407,7 +407,7 @@ def _read_note(session_dir: str) -> dict[str, Any] | None:
     except (FileNotFoundError, NotADirectoryError, ValueError):
         return None
     except OSError as exc:
-        raise AcpUnavailable(f"the note of its session could not be read, try again: {exc}") from exc
+        raise AcpSessionUnread(f"the note of its session could not be read, try again: {exc}") from exc
     return data if isinstance(data, dict) else None
 
 
@@ -468,6 +468,8 @@ class AcpRuntime:
         self._starting: list[AcpSession] = []
         # Keeps the tasks alive that tell the agent to drop a session nobody got.
         self._closing_quietly: set[asyncio.Task[None]] = set()
+        # By session: the task that tells the end of one whose process went, while its note is being written.
+        self._ending: dict[str, asyncio.Task[None]] = {}
         # Keeps active session-close tasks alive until completion.
         self._closing_tasks: set[asyncio.Task[None]] = set()
         # Processes being ended for having been idle; shutting down waits for them.
@@ -974,13 +976,16 @@ class AcpRuntime:
             else:
                 self._tell_gone(session)
                 continue
-            task = asyncio.ensure_future(self._note_and_tell_gone(session, over))
+            task = self._ending[session.id] = asyncio.ensure_future(self._note_and_tell_gone(session, over))
             self._closing_quietly.add(task)
             task.add_done_callback(self._closing_quietly.discard)
 
     async def _note_and_tell_gone(self, session: AcpSession, run: asyncio.Task[None] | None) -> None:
-        await self._note_last(session, run)
-        self._tell_gone(session)
+        try:
+            await self._note_last(session, run)
+        finally:
+            del self._ending[session.id]
+            self._tell_gone(session)
 
     def _tell_gone(self, session: AcpSession) -> None:
         self._emit(
@@ -1618,11 +1623,22 @@ class AcpRuntime:
         return session
 
     async def start(self, spec: protocol.TaskAgentSpec) -> None:
+        """Open a session. That it is not opened is told in an event; ``AcpSessionUnread`` alone is raised.
+
+        A host takes the event for the agent's refusal, and may give the
+        session to another runtime for good. One whose note cannot be read
+        just now is this agent's still: its start failed, and nothing else.
+        """
         session_id = spec.session_id
         while True:
             if self._shutdowns:
                 self._reject(session_id, "start", "the runtime is shutting down")
                 return
+            ending = self._ending.get(session_id)
+            if ending is not None:
+                # The end of its predecessor, whose process went, is told first: it would be taken for this one's.
+                await asyncio.wait({ending})
+                continue
             current = self._sessions.get(session_id)
             if current is None:
                 break
@@ -1654,6 +1670,9 @@ class AcpRuntime:
                 raise
             # Given up by ``shutdown``, not by whoever started it.
             self._reject(session_id, "start", "the runtime is shutting down")
+        except AcpSessionUnread:
+            self._abandon(session)
+            raise
         except AcpUnavailable as exc:
             self._abandon(session)
             self._reject(session_id, "start", str(exc))
@@ -2322,7 +2341,9 @@ class AcpRuntime:
             await asyncio.shield(session.opening)
             session = self._sessions.get(session_id)
         if session is None:
-            self._reject(session_id, "close", f'unknown session "{session_id}"')
+            if session_id not in self._ending:
+                self._reject(session_id, "close", f'unknown session "{session_id}"')
+            # (Its process went: that end is on its way, and is the one of this close.)
             return
         # Not waited for, as in the built-in runtime: the host calls this
         # from the one task that takes in every session's events, and the

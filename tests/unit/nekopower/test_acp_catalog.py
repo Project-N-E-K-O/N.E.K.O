@@ -305,9 +305,12 @@ def test_a_program_is_asked_its_version_with_nobodys_secrets(tmp_path: Path, mon
                 requires=Requires(detect=Detect(names=("fake-cli",)), min_version="9.0.0"))
     secrets = {"OPENAI_API_KEY": "a", "Anthropic_Auth_Token": "b", "GITHUB_TOKEN": "c", "AWS_SECRET_ACCESS_KEY": "d",
                "NEKO_INSTANCE_ACCESS_KEY": "e", "SHOP_PASSWORD": "f", "GITHUB_PAT": "g", "DB_PASS": "h", "MYSQL_PWD": "i",
-               "SSH_PASSPHRASE": "j", "DATABASE_URL": "k", "SENTRY_DSN": "l"}
+               "SSH_PASSPHRASE": "j", "DATABASE_URL": "k", "SENTRY_DSN": "l",
+               # Not by its name: an address with a password in it, whatever it is called.
+               "MONGO_URI": "mongodb+srv://shop:m@db.example/shop", "APP_QUEUE": "amqp://:n@queue.example"}
     # What a version manager of Node finds its programs by stays: without it none would be started.
-    kept = {"VOLTA_HOME": "v", "FNM_MULTISHELL_PATH": "f", "NVM_HOME": "n", "KEYBOARD_LAYOUT": "de", "PWD": "w", "OLDPWD": "o"}
+    kept = {"VOLTA_HOME": "v", "FNM_MULTISHELL_PATH": "f", "NVM_HOME": "n", "KEYBOARD_LAYOUT": "de", "PWD": "w", "OLDPWD": "o",
+            "NVM_NODEJS_ORG_MIRROR": "https://mirror.example:8443/node/@latest", "HTTPS_PROXY": "http://me:p@proxy.example:8080"}
     find(kind, search=[str(tmp_path / "bin")], environment={**os.environ, **secrets, **kept})
     assert len(given) == 2
     for environment in given:

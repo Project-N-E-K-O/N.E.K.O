@@ -10,6 +10,7 @@ over in one more turn, and asked again after that the commission is stuck.
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from typing import Any
 
@@ -276,6 +277,49 @@ async def test_a_commission_the_agent_was_never_given_is_given_in_full_when_take
     await wait_status(host, second, "done", timeout=30)
     given = _prompts(home)[told:]
     assert len(given) == 1 and "fix the header of the shop site" in given[0] and "please try again" in given[0], given
+    await let_go(host)
+
+
+async def test_a_session_whose_note_cannot_be_read_now_stays_with_its_agent(hosts, tmp_path, monkeypatch) -> None:
+    """The commission fails with the reason; the built-in runtime does not take the session over, and the next one goes on in it."""
+    from nekopower.acp import driver as acp_driver
+
+    home = _fake_kind(tmp_path, monkeypatch)
+    # (What the built-in runtime would answer, were it given the commission.)
+    host = _host(hosts, tmp_path, ScriptedLLM([[call("report", {"status": "ready", "summary": "done"}, "call-r"), finish("tool_calls")]]))
+    await host.open_session("Lan", "Shop site", runtime="fake")
+    first = (await host.dispatch("fix the footer of the shop site", lanlan_name="Lan", lang="en")).commission_id
+    session_id = (await wait_status(host, first, "done", timeout=30)).session_id
+    await wait_until(lambda: not host.task_agents.running, what="the session being released")
+    said = _failures(host.task_agents, monkeypatch)
+    read, told = Path.read_text, len(_prompts(home))
+
+    def in_use(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path.name == acp_driver.NOTE_FILE:
+            raise PermissionError(13, "in use by another program")
+        return read(path, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(acp_driver, "_NOTE_PAUSES", (0.01, 0.01))
+        patched.setattr(Path, "read_text", in_use)
+        second = (await host.dispatch("fix the header of the shop site", lanlan_name="Lan", lang="en")).commission_id
+        over = await wait_status(host, second, "failed", "blocked", "done", timeout=30)
+        await wait_until(lambda: not host.task_agents.running, what="the session being released")
+    assert (over.status, over.runtime, over.session_id, said) == ("failed", "fake", session_id, ["start"])
+    assert "could not be read" in over.status_reason and len(_prompts(home)) == told
+    assert "runtime_fallback" not in [event.type for event in await host.ledger.events(second)]
+    assert (await host.ledger.get_session(session_id)).runtime == "fake"
+    # It says nothing of the agent: other work goes to it as before.
+    assert host.task_agents._runtimes.last_error_of("fake") is None
+
+    assert await host.tell(second, "please try again")
+    done = await wait_status(host, second, "done", timeout=30)
+    assert (done.runtime, done.session_id) == ("fake", session_id)
+    given = _prompts(home)[told:]
+    assert len(given) == 1 and "fix the header of the shop site" in given[0] and "please try again" in given[0], given
+    # The agent's own session, taken up: a second one was never made.
+    kinds = [json.loads(line)["kind"] for line in (home / "fake-record.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert kinds.count("session/new") == 1
     await let_go(host)
 
 

@@ -23,6 +23,7 @@ import pytest
 from config import nekopower_settings
 from nekopower.acp.catalog import Cautious, Detect, Kind
 from nekopower.acp.driver import NOTE_FILE, AcpLaunch, AcpRuntime
+from nekopower.acp.errors import AcpSessionUnread
 from nekopower.runtime.host import HostCallbacks
 from nekopower.runtime.protocol import ModelConfig, TaskAgentSpec
 from tests.unit.nekopower.fakes import Recorder
@@ -1937,13 +1938,18 @@ async def test_a_note_that_cannot_be_read_now_is_not_taken_for_none(tmp_path: Pa
         return read(path, *args, **kwargs)
 
     monkeypatch.setattr(acp_driver, "_NOTE_PAUSES", (0.01, 0.01), raising=False)
+    position = len(driver.events.events)
     with monkeypatch.context() as patched:
         patched.setattr(Path, "read_text", in_use)
-        answer = await driver.started(spec)
+        if for_good:
+            # Raised: told as an error it would be the agent's refusal, and the host would give the session to another.
+            with pytest.raises(AcpSessionUnread, match="could not be read"):
+                await driver.runtime.start(spec)
+        else:
+            answer = await driver.started(spec)
     assert len(failed) == (3 if for_good else 1)
     if for_good:
-        assert answer["type"] == "error" and "could not be read" in str(answer)
-        assert _noted(spec) == before
+        assert driver.events.events[position:] == [] and _noted(spec) == before
         answer = await driver.started(spec)
     assert answer["type"] == "started" and answer["resumed"] is True
     await driver.run("s1", "go on")
@@ -2037,6 +2043,46 @@ async def test_a_note_that_does_not_get_written_keeps_no_session_from_ending(tmp
     assert [path.name for path in Path(spec.session_dir).glob(f"{NOTE_FILE}*")] == [NOTE_FILE]
     # Told once, also when the write it was given up on came through after all.
     assert [event["type"] for event in driver.events.events[position:]].count("ended") == 1
+
+
+@pytest.mark.parametrize("closed", [False, True])
+async def test_a_session_is_not_opened_again_before_the_end_of_the_one_whose_process_went_is_told(
+    tmp_path: Path, agent, monkeypatch, closed: bool,
+) -> None:
+    """The host would take that end for the new one's. Closed meanwhile, it is that end the host hears."""
+    from nekopower.acp import driver as acp_driver
+
+    driver, spec, _call_of_it = await _with_a_late_result(tmp_path, agent, monkeypatch, 60)
+    await driver.run("s1", "hello")
+    session = driver.runtime._sessions["s1"]
+    session.stopped_upto = session.turn
+    driver.runtime._on_late_result("s1", "note_lesson", "kept", session.turn)
+    write, held, go_on = acp_driver._write_note, threading.Event(), threading.Event()
+
+    def slow_once(*args: Any) -> None:
+        if not held.is_set():
+            held.set()
+            assert go_on.wait(20)
+        write(*args)
+
+    monkeypatch.setattr(acp_driver, "_write_note", slow_once)
+    position = len(driver.events.events)
+    try:
+        session.process.connection.kill()
+        assert await asyncio.to_thread(held.wait, 10)
+        if closed:
+            # Does not wait: it is called by whoever takes in the events.
+            await asyncio.wait_for(driver.runtime.close("s1"), 1)
+        again = asyncio.ensure_future(driver.runtime.start(spec))
+        await asyncio.wait({again}, timeout=0.5)
+        assert not again.done() and driver.events.events[position:] == []
+    finally:
+        go_on.set()
+    await asyncio.wait_for(again, 20)
+    told = [(event["type"], event.get("reason")) for event in driver.events.events[position:]]
+    assert told == [("ended", "error"), ("started", None)]
+    assert driver.runtime._ending == {} and driver.runtime._sessions["s1"].resumed
+    assert (await driver.run("s1", "go on"))["reason"] == "completed"
 
 
 async def test_a_session_whose_process_went_in_a_turn_is_noted_once_its_run_is_over(tmp_path: Path, agent, monkeypatch) -> None:

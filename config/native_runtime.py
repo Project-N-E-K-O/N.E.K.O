@@ -39,6 +39,7 @@ such programs an environment without it.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Collection, Mapping, MutableMapping
 
 OPENBLAS_THREADS_ENV = "OPENBLAS_NUM_THREADS"
@@ -323,36 +324,44 @@ def scrub_sensitive_env(
 # What names a secret in a variable of any program's, besides the internal tokens
 # (``GITHUB_PAT``, ``DB_PASS``, ``MYSQL_PWD``, ``SENTRY_DSN``). ``PWD`` alone is the shell's directory.
 _ANY_SECRET_ENV_TOKENS: tuple[str, ...] = (*INTERNAL_SENSITIVE_ENV_TOKENS, "PAT", "PASS", "PWD", "PASSPHRASE", "DSN")
-# Addresses that commonly have a password in them.
+# Addresses that commonly have a password in them, also where it is not where an address has it.
 _ANY_SECRET_ENV_NAMES: tuple[str, ...] = ("DATABASE_URL", "REDIS_URL", "MONGODB_URI", "MONGO_URL")
+# An address with a password in it, whatever the variable is called.
+_ADDRESS_WITH_PASSWORD = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s/?#@:]*:[^\s/?#@]+@")
 
 
 def env_without_secrets(environ: Mapping[str, str]) -> dict[str, str]:
-    """Return a copy of ``environ`` without any variable whose name says it holds a secret, whoever's it is.
+    """Return a copy of ``environ`` without any variable that says it holds a secret, whoever's it is.
 
     For a program that is only asked something about itself (its version, say)
     and needs none of them. By the same names as the internal secrets and
     some more, but in every variable: ``OPENAI_API_KEY`` and ``GITHUB_TOKEN``
-    are left out here. By the name only: one that does not say so is kept.
-    What a program needs to be started stays (its paths, a version manager's
-    own variables).
+    are left out here. So is one whose value is an address with a password
+    in it. One that shows neither is kept. What a program needs to be started
+    stays (its paths, the proxy, a version manager's own variables).
     """
     tokens = _normalize_env_names(_ANY_SECRET_ENV_TOKENS)
-    return {
-        name: value
-        for name, value in environ.items()
-        if not _is_sensitive_env_name(
+    exact_names = _normalize_env_names((*INTERNAL_SENSITIVE_ENV_NAMES, *_ANY_SECRET_ENV_NAMES))
+    compound_suffixes = tuple(sorted(tokens & _COMPOUND_SENSITIVE_SUFFIXES))
+    protected_names = _normalize_env_names((*PROTECTED_USER_ENV_NAMES, "PWD"))
+    protected_prefixes = tuple(prefix.upper() for prefix in PROTECTED_USER_ENV_PREFIXES)
+
+    def tells(name: str, value: str) -> bool:
+        if _is_protected_env_name(name.upper(), protected_names=protected_names, protected_prefixes=protected_prefixes):
+            return False
+        return _ADDRESS_WITH_PASSWORD.search(value) is not None or _is_sensitive_env_name(
             name,
-            exact_names=_normalize_env_names((*INTERNAL_SENSITIVE_ENV_NAMES, *_ANY_SECRET_ENV_NAMES)),
+            exact_names=exact_names,
             # Every name begins with it.
             sensitive_prefixes=("",),
             sensitive_tokens=tokens,
-            compound_suffixes=tuple(sorted(tokens & _COMPOUND_SENSITIVE_SUFFIXES)),
-            protected_names=_normalize_env_names((*PROTECTED_USER_ENV_NAMES, "PWD")),
-            protected_prefixes=tuple(prefix.upper() for prefix in PROTECTED_USER_ENV_PREFIXES),
+            compound_suffixes=compound_suffixes,
+            protected_names=protected_names,
+            protected_prefixes=protected_prefixes,
             extra_names=frozenset(),
         )
-    }
+
+    return {name: value for name, value in environ.items() if not tells(name, value)}
 
 
 def env_for_user_programs(
