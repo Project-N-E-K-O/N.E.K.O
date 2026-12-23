@@ -22,6 +22,8 @@ the shapes the agents of the catalog take (design ``02``, section 12):
 * ``FAKE_ACP_MODES``: the modes it has, the one it starts in first.
 * ``FAKE_ACP_AUTH=required``: every ``session/new`` fails as not signed in.
 * ``FAKE_ACP_ECHO_SECONDS``: how long a prompt without steps takes.
+* ``FAKE_ACP_FAIL_FIRST=1``: the first prompt without steps it is sent
+  (in its home, whatever process) says a word, then fails.
 * ``FAKE_ACP_IGNORE_CANCEL=1``: it does not stop a turn when told to.
 * ``FAKE_ACP_CANCEL_ERROR=1``: a turn it is told to stop ends in an error, not ``cancelled``.
 * ``FAKE_ACP_EXIT_SECONDS``: how long it takes to exit once its input ends.
@@ -239,6 +241,11 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
     cancel.clear()
     steps = [line[1:].strip() for line in text.splitlines() if line.startswith("!")]
     said: list[str] = []
+    failed_first = HOME / "fake-failed-first"
+    if not steps and os.environ.get("FAKE_ACP_FAIL_FIRST") == "1" and not failed_first.exists():
+        failed_first.touch()
+        update(session_id, {"sessionUpdate": "agent_message_chunk", "messageId": uuid.uuid4().hex, "content": {"type": "text", "text": "looking"}})
+        raise RpcError(-32603, "Internal error: the disk is full")
     if not steps:
         # ``FAKE_ACP_ECHO_SECONDS``: a turn without steps takes that long (a cancel ends it).
         cancel.wait(float(os.environ.get("FAKE_ACP_ECHO_SECONDS") or 0))

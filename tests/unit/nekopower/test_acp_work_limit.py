@@ -18,7 +18,7 @@ import pytest
 from config.prompts import prompts_nekopower_brain as brain_texts
 from nekopower.host.conversation import RecentConversation
 from nekopower.host.task_agents.types import _WORK_REASON
-from tests.unit.nekopower.fakes import ScriptedLLM, call, finish
+from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
 from tests.unit.nekopower.host_fakes import (
     FakeDecisionLLM,
     fake_model,
@@ -165,3 +165,226 @@ async def test_an_agent_that_goes_while_the_user_is_asked_for_more_leaves_no_que
     assert (kept.status, kept.question()) == ("failed", None)
     assert kept.status_reason == "the runtime process exited"
     await let_go(host)
+
+
+def _fake_kind(tmp_path: Path, monkeypatch: Any, **env: str) -> Path:
+    """A kind of the catalog whose program is the fake agent, its sessions taken up again; returns where it records."""
+    import os
+    import sys
+
+    from nekopower import runtime_drivers
+    from nekopower.acp.catalog import Detect, Kind
+    from nekopower.acp.driver import AcpLaunch
+    from nekopower.acp.provider import AcpKindDriver
+
+    fake = Path(__file__).with_name("fake_acp.py")
+    home = tmp_path / "agent-home"
+
+    class FakeKind(AcpKindDriver):
+        def installed(self) -> bool:
+            return True
+
+        def launch(self) -> Any:
+            return AcpLaunch(argv=(sys.executable, str(fake)), env={"FAKE_ACP_HOME": str(home), **env})
+
+    kind = Kind(id="fake", display="Fake", detect=Detect(names=("fake-acp",)), usage="none", resume=True)
+    driver = FakeKind(kind, environment={**os.environ, "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"})
+    shipped = runtime_drivers.shipped_drivers
+    monkeypatch.setattr(runtime_drivers, "shipped_drivers", lambda *args, **more: (*shipped(*args, **more), driver))
+    return home
+
+
+def _failures(manager: Any, monkeypatch: Any) -> list[str]:
+    """What each failure of a commission is told as (``said``), as the host puts it down."""
+    told: list[str] = []
+    fail = manager._fail
+
+    async def noted(commission_id: str, reason: str, **how: Any) -> Any:
+        told.append(how["said"])
+        return await fail(commission_id, reason, **how)
+
+    monkeypatch.setattr(manager, "_fail", noted)
+    return told
+
+
+def _ends_seen(manager: Any, monkeypatch: Any, *, without_inputs: bool = False) -> list[tuple[Any, int]]:
+    """Each error end of a run as the host gets it: the inputs it says were taken, and how many were sent.
+
+    ``without_inputs``: the end does not say (as a runtime may not), the host is given it so.
+    """
+    seen: list[tuple[Any, int]] = []
+    handle = type(manager)._handle
+
+    async def watched(self: Any, event: dict[str, Any]) -> Any:
+        if event.get("type") == "ended" and event.get("reason") == "error":
+            if without_inputs:
+                event = {key: value for key, value in event.items() if key != "inputs"}
+            session = self._sessions.get(self._held_by.get(event.get("session_id"), ""))
+            seen.append((event.get("inputs"), session.sent if session is not None else -1))
+        return await handle(self, event)
+
+    monkeypatch.setattr(type(manager), "_handle", watched)
+    return seen
+
+
+def _prompts(home: Path) -> list[str]:
+    import json
+
+    record = home / "fake-record.jsonl"
+    if not record.exists():
+        return []
+    return [entry["text"] for entry in map(json.loads, record.read_text(encoding="utf-8").splitlines()) if entry["kind"] == "session/prompt"]
+
+
+async def test_a_commission_the_agent_was_never_given_is_given_in_full_when_taken_up_again(hosts, tmp_path, monkeypatch) -> None:
+    """The host could not say whether a commission may be worked on, so its opening was never sent: it is not on record as opened.
+
+    The run ends in an error before the agent is sent anything. Taken up
+    again, the agent is told what the commission is, and not only what the
+    user said since.
+    """
+    home = _fake_kind(tmp_path, monkeypatch)
+    host = _host(hosts, tmp_path, ScriptedLLM([]))
+    await host.open_session("Lan", "Shop site", runtime="fake")
+    first = (await host.dispatch("fix the footer of the shop site", lanlan_name="Lan", lang="en")).commission_id
+    assert (await wait_status(host, first, "done", timeout=30)).runtime == "fake"
+    await wait_until(lambda: not host.task_agents.running, what="the session being released")
+
+    manager = host.task_agents
+    asks = manager._cb_budget_work
+    failed: list[str] = []
+
+    async def locked_once(session_id: str, work: dict[str, Any]) -> Any:
+        if work.get("standing") and not failed:
+            failed.append(session_id)
+            raise RuntimeError("the ledger is locked")
+        return await asks(session_id, work)
+
+    monkeypatch.setattr(manager, "_cb_budget_work", locked_once)
+    said = _failures(manager, monkeypatch)
+    told = len(_prompts(home))
+    second = (await host.dispatch("fix the header of the shop site", lanlan_name="Lan", lang="en")).commission_id
+    await wait_status(host, second, "failed", timeout=30)
+    await wait_until(lambda: not host.task_agents.running, what="the session being released")
+    assert failed and len(_prompts(home)) == told and (await host.ledger.get(second)).runtime == "fake"
+    events = [event.type for event in await host.ledger.events(second)]
+    # Not opened: it could not start, rather than stopped.
+    assert ("opened" not in events, said) == (True, ["start"]), events
+
+    assert await host.tell(second, "please try again")
+    await wait_status(host, second, "done", timeout=30)
+    given = _prompts(home)[told:]
+    assert len(given) == 1 and "fix the header of the shop site" in given[0] and "please try again" in given[0], given
+    await let_go(host)
+
+
+async def test_the_same_commission_without_word_of_what_its_run_took_is_put_down_as_before(hosts, tmp_path, monkeypatch) -> None:
+    """Where the error that ends a run does not say how many texts it took, the host goes by what it sent, as before."""
+    home = _fake_kind(tmp_path, monkeypatch)
+    host = _host(hosts, tmp_path, ScriptedLLM([]))
+    await host.open_session("Lan", "Shop site", runtime="fake")
+    manager = host.task_agents
+    asks = manager._cb_budget_work
+
+    async def locked(session_id: str, work: dict[str, Any]) -> Any:
+        if work.get("standing"):
+            raise RuntimeError("the ledger is locked")
+        return await asks(session_id, work)
+
+    monkeypatch.setattr(manager, "_cb_budget_work", locked)
+    said = _failures(manager, monkeypatch)
+    ends = _ends_seen(manager, monkeypatch, without_inputs=True)
+    commission_id = (await host.dispatch("fix the header of the shop site", lanlan_name="Lan", lang="en")).commission_id
+    await wait_status(host, commission_id, "failed", timeout=30)
+    await wait_until(lambda: not host.task_agents.running, what="the session being released")
+    assert ends == [(None, 1)] and _prompts(home) == []
+    events = [event.type for event in await host.ledger.events(commission_id)]
+    assert ("opened" in events, said) == (True, ["run"]), events
+    await let_go(host)
+
+
+@pytest.mark.parametrize("at_work", [True, False], ids=["at-work", "not-yet-at-work"])
+async def test_a_run_that_took_its_opening_and_fails_before_taking_what_came_next_is_put_down_as_before(hosts, tmp_path, monkeypatch, at_work: bool) -> None:
+    """A run of the built-in runtime that took its opening fails with what the user said since not yet taken: it stopped, as before.
+
+    Its opening is on record as in the session, and what it was to send is
+    not kept to be said again: also where nothing yet showed it at work.
+    """
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def hold() -> None:
+        entered.set()
+        await release.wait()
+
+    gone = RuntimeError("the model went away")
+    llm = ScriptedLLM([[*([say("looking at the folder")] if at_work else []), hold, gone], *([[gone]] * 8)])
+    host = _host(hosts, tmp_path, llm)
+    manager = host.task_agents
+    said = _failures(manager, monkeypatch)
+    ends = _ends_seen(manager, monkeypatch)
+    commission_id = (await host.dispatch("tidy the folder", lanlan_name="Lan", lang="en")).commission_id
+    await asyncio.wait_for(entered.wait(), 20)
+    # What the user says next is on its way to the session as its run fails: not taken by it.
+    runtime = manager.runtime_instance(manager._sessions[commission_id].runtime_name)
+    on_its_way = asyncio.Event()
+    for command in ("steer", "follow_up"):
+        sends = getattr(runtime, command)
+
+        async def late(*args: Any, _sends: Any = sends, **more: Any) -> Any:
+            on_its_way.set()
+            await wait_until(lambda: bool(ends), timeout=20, what="the run's end")
+            return await _sends(*args, **more)
+
+        monkeypatch.setattr(runtime, command, late)
+    telling = asyncio.ensure_future(host.tell(commission_id, "keep the photos"))
+    await asyncio.wait_for(on_its_way.wait(), 20)
+    release.set()
+    await wait_status(host, commission_id, "failed", timeout=30)
+    await asyncio.gather(telling, return_exceptions=True)
+    # Its opening taken, what came after it not.
+    assert len(ends) == 1 and 1 <= ends[0][0] < ends[0][1], ends
+    events = [event.type for event in await host.ledger.events(commission_id)]
+    assert ("opened" in events, said, manager._carried.get(commission_id)) == (True, ["run"], None), events
+    await let_go(host)
+
+
+async def test_what_the_user_said_to_a_commission_taken_up_again_is_kept_where_the_agent_was_never_given_it(hosts, tmp_path, monkeypatch) -> None:
+    """A commission opened before is taken up again, and the host cannot say whether it may go on: what the user said is kept.
+
+    The run ends before the agent is sent anything. The commission had
+    started before, so it stopped rather than did not start; what the user
+    said is told with what is said next, not lost.
+    """
+    home = _fake_kind(tmp_path, monkeypatch, FAKE_ACP_FAIL_FIRST="1")
+    host = _host(hosts, tmp_path, ScriptedLLM([]))
+    await host.open_session("Lan", "Shop site", runtime="fake")
+    # Opened, and its run fails at work (the agent took its opening).
+    commission_id = (await host.dispatch("fix the footer of the shop site", lanlan_name="Lan", lang="en")).commission_id
+    assert (await wait_status(host, commission_id, "failed", timeout=30)).runtime == "fake"
+    await wait_until(lambda: not host.task_agents.running, what="the session being released")
+    assert "opened" in [event.type for event in await host.ledger.events(commission_id)]
+
+    manager = host.task_agents
+    asks = manager._cb_budget_work
+    failed: list[str] = []
+
+    async def locked_once(session_id: str, work: dict[str, Any]) -> Any:
+        if work.get("standing") and not failed:
+            failed.append(session_id)
+            raise RuntimeError("the ledger is locked")
+        return await asks(session_id, work)
+
+    monkeypatch.setattr(manager, "_cb_budget_work", locked_once)
+    said = _failures(manager, monkeypatch)
+    told = len(_prompts(home))
+    assert await host.tell(commission_id, "keep the photos")
+    await wait_status(host, commission_id, "failed", timeout=30)
+    await wait_until(lambda: not host.task_agents.running, what="the session being released")
+    assert (failed != [], len(_prompts(home)), said) == (True, told, ["run"])
+
+    assert await host.tell(commission_id, "go on")
+    await wait_status(host, commission_id, "done", timeout=30)
+    given = _prompts(home)[told:]
+    assert len(given) == 1 and "keep the photos" in given[0] and "go on" in given[0], given
+    await let_go(host)
+

@@ -1353,14 +1353,21 @@ class RuntimeEventsMixin:
                     raise
                 except Exception:  # noqa: BLE001 - classification note is diagnostic only
                     logger.debug("noting classified error failed", exc_info=True)
-            if session.sent == 0:
+            # A start's texts are numbered from 1, its first work (its opening, where it has
+            # one) first: a run that says it took none of them (it ended before it was sent
+            # anything: the host could not say it may be worked on, say) took nothing this start sent.
+            inputs = event.get("inputs")
+            if session.sent == 0 or (isinstance(inputs, int) and inputs == 0):
                 # Ended before its prompt was sent (the runtime process
-                # went away meanwhile): what it was to send is kept, and
-                # again once the failure is written, for what came meanwhile.
+                # went away meanwhile), or before it was taken: what it was
+                # to send is kept, and again once the failure is written,
+                # for what came meanwhile.
                 self._keep_unsent(session)
                 error = str(event.get("error") or "")
-                # Nothing of it was taken: it did not start, rather than stop.
-                await self._fail(commission_id, error or "the run failed", said="start", detail=error, free=session.free)
+                # Nothing of it was taken: it did not start, rather than stop. (Not so of a
+                # commission opened by an earlier start, which this one only went on with.)
+                said = "start" if session.sent == 0 or session.opening_sent else "run"
+                await self._fail(commission_id, error or "the run failed", said=said, detail=error, free=session.free)
                 self._keep_unsent(session)
             else:
                 # A run takes its prompt into the session's transcript before
