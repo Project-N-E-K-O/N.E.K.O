@@ -1541,7 +1541,14 @@ async def test_a_late_result_waiting_as_its_turn_fails_sets_nothing_going(tmp_pa
     gate.write_text("go", encoding="utf-8")
     ended = await driver.events.wait_ended("s1", 10)
     assert ended["reason"] == "error"
-    await asyncio.sleep(0.8)
+    if said:
+        # The turn it goes in, however long that takes to begin.
+        await driver.events.wait_for(lambda e: e["type"] == "ended" and e["reason"] == "completed", timeout=20)
+    else:
+        # Nothing is under way, and nothing waits to be: no turn is to come.
+        await asyncio.sleep(0)
+        session = driver.runtime._sessions["s1"]
+        assert session.run is None and session.queue == []
     # What the host said is sent, as ever, and without it; what came of the call is told of as not sent.
     after = [row["text"] for row in driver.record("session/prompt")[1:]]
     assert len(after) == (1 if said else 0) and all(text.endswith("and one more thing") and "earlier call" not in text for text in after)
