@@ -412,3 +412,28 @@ async def test_a_stream_lets_its_listener_go_where_the_page_went_before_its_firs
     with pytest.raises(Exception):  # noqa: B017 - whichever way the server says the page went
         await told({"type": "http", "asgi": {"spec_version": "2.4"}}, nothing, gone)
     assert let_go == [True] and begun == []
+
+
+async def test_the_plugin_server_closes_the_stream_it_passes_on_where_the_page_went_before_its_first_piece():
+    from plugin.server.routes.console_proxy import _ClosingStream
+
+    begun: list[bool] = []
+    closed: list[bool] = []
+
+    async def pieces() -> Any:
+        begun.append(True)
+        yield b"retry: 3000\n\n"
+
+    async def close() -> None:
+        closed.append(True)
+
+    async def gone(message: Any) -> None:
+        raise OSError("the page went away")
+
+    async def nothing() -> Any:
+        return {"type": "http.disconnect"}
+
+    passed_on = _ClosingStream(pieces(), close=close, media_type="text/event-stream")
+    with pytest.raises(Exception):  # noqa: B017 - whichever way the server says the page went
+        await passed_on({"type": "http", "asgi": {"spec_version": "2.4"}}, nothing, gone)
+    assert closed == [True] and begun == []
