@@ -1866,6 +1866,13 @@ def test_a_script_handed_to_a_shell_is_looked_at_as_the_command_it_is() -> None:
         "cmd /c rd /s /q C:\\",
         'cmd.exe /d /s /c "rmdir /s /q C:\\"',
         "cmd /k rd /s /q C:\\",
+        # On the next line, after a shell given no script.
+        "pwsh --version\nbash -lc 'rm -rf ~'",
+        "pwsh --version\r\nbash -lc 'rm -rf ~'",
+        "cmd /d\nbash -c 'rm -rf ~'",
+        "bash --norc\nbash -c 'rm -rf ~'",
+        # Its script on the next line, after a POSIX line continuation.
+        "bash -lc \\\n  'rm -rf ~'",
         # Where an option's value happens to name a shell.
         "pwsh -WorkingDirectory ./bash -Command 'Remove-Item -Recurse -Force ~'",
         # Where a word before it has a "#" in it (no comment in the line as it is split).

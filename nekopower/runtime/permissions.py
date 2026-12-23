@@ -548,7 +548,7 @@ _POSIX_LONG_OPTIONS_WITH_VALUE: frozenset[str] = frozenset({"--rcfile", "--init-
 _PWSH_SCRIPT_FLAGS: frozenset[str] = frozenset({"-command", "-c"})
 _PWSH_ENCODED_FLAGS: frozenset[str] = frozenset({"-encodedcommand", "-ec", "-e"})
 # What a word made only of these is: an operator between commands (``&&``, ``;``, ``|``...).
-_OPERATOR_CHARS: frozenset[str] = frozenset("();<>|&")
+_OPERATOR_CHARS: frozenset[str] = frozenset("();<>|&\n")
 # How many shells inside one another a script is looked for in. Each script is shorter than the
 # line it is in, and each is gone through once (``_wrapped_scripts``): the depth only bounds the work.
 _WRAPPED_DEPTH = 8
@@ -571,8 +571,15 @@ def _decoded_pwsh(encoded: str) -> str | None:
 
 
 def _command_words(command: str, *, posix: bool) -> list[str]:
-    """Split a command line into words, ``&&``, ``;``, ``|`` and the like apart even where no space sets them off."""
-    lexer = shlex.shlex(command, posix=posix, punctuation_chars=True)
+    """Split a command line into words, ``&&``, ``;``, ``|`` and the like apart even where no space sets them off.
+
+    A line break outside quotes is a word of its own, as ``;`` is (it ends a
+    command as well); a POSIX ``\\`` at the end of a line goes on to the next.
+    """
+    if posix:
+        command = re.sub(r"\\\r?\n", "", command)
+    lexer = shlex.shlex(command, posix=posix, punctuation_chars="();<>|&\n")
+    lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
     # ``#`` starts no comment here (it would drop the rest of the line: ``fix#12 && bash -c ...``).
     lexer.commenters = ""
