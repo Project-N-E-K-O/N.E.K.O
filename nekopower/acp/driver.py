@@ -64,6 +64,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -366,13 +367,31 @@ def _same_directory(left: str, right: str) -> bool:
     return os.path.normcase(os.path.abspath(left)) == os.path.normcase(os.path.abspath(right))
 
 
+# How long is waited, in seconds, before a note that could not be read is read again.
+_NOTE_READ_PAUSES = (0.2, 0.5)
+
+
 def _read_note(session_dir: str) -> dict[str, Any] | None:
-    """Blocking: return what a session directory's note says, or None."""
-    try:
-        data = json.loads(Path(session_dir, NOTE_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
+    """Blocking: return what a session directory's note says, or None where there is none.
+
+    One that is there and cannot be read (a virus scanner holds it, say) is
+    no missing one, and raises: the session begun anew for it would write its
+    own note over the only word of which session of the agent this was, and
+    of the results that one is owed.
+    """
+    note = Path(session_dir, NOTE_FILE)
+    for pause in (*_NOTE_READ_PAUSES, None):
+        try:
+            data = json.loads(note.read_text(encoding="utf-8"))
+        except (FileNotFoundError, NotADirectoryError, ValueError):
+            return None
+        except OSError as exc:
+            if pause is None:
+                raise AcpUnavailable(f"the note of its session could not be read, try again: {exc}") from exc
+            time.sleep(pause)
+        else:
+            return data if isinstance(data, dict) else None
+    return None
 
 
 def _write_note(session_dir: str, note: Mapping[str, Any]) -> None:

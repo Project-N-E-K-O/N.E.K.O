@@ -1916,6 +1916,40 @@ async def test_a_note_written_slowly_does_not_replace_the_one_its_closing_leaves
     assert any("kept" in late["text"] for late in _noted(spec)["late"])
 
 
+@pytest.mark.parametrize("for_good", [False, True])
+async def test_a_note_that_cannot_be_read_now_is_not_taken_for_none(tmp_path: Path, agent, monkeypatch, for_good: bool) -> None:
+    """Begun anew instead, its note would replace the one with the agent's session and what that is owed."""
+    from nekopower.acp import driver as acp_driver
+
+    driver, spec, _call_of_it = await _with_a_late_result(tmp_path, agent, monkeypatch, 60)
+    await driver.run("s1", "hello")
+    session = driver.runtime._sessions["s1"]
+    session.stopped_upto = session.turn
+    driver.runtime._on_late_result("s1", "note_lesson", "kept", session.turn)
+    await _closed(driver)
+    before, read, failed = _noted(spec), Path.read_text, []
+    assert before["late"]
+
+    def in_use(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path.name == NOTE_FILE and (for_good or not failed):
+            failed.append(path)
+            raise PermissionError(13, "in use by another program")
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(acp_driver, "_NOTE_READ_PAUSES", (0.01, 0.01))
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "read_text", in_use)
+        answer = await driver.started(spec)
+    assert failed
+    if for_good:
+        assert answer["type"] == "error" and "could not be read" in str(answer)
+        assert _noted(spec) == before
+        answer = await driver.started(spec)
+    assert answer["type"] == "started" and answer["resumed"] is True
+    await driver.run("s1", "go on")
+    assert _late_then(driver.record("session/prompt")[-1]["text"], "go on")
+
+
 async def test_what_a_commission_took_stays_on_record_where_the_host_could_not_say(tmp_path: Path, agent, monkeypatch) -> None:
     """Its count is let go of then; noted for what the agent is owed, the session still says what it took."""
     can_say = True
