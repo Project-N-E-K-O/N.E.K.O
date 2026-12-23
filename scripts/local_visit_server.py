@@ -112,6 +112,7 @@ DEFAULT_KEY_FILENAME = "visit_ed25519_key.pem"
 SERVER_SECRET_FILENAME = "server_secret.hex"
 ACCOUNTS_FILENAME = "visit_accounts.json"
 SEEN_VISITS_FILENAME = "visit_seen_rooms.json"
+DATA_DIR_LOCK_FILENAME = ".visit_server.lock"
 
 # Two fixed local accounts; the tokens are bearer tokens for this dev server
 # only.  Their UUIDs are what /api/users/me returns as user.id.
@@ -141,6 +142,67 @@ def _ensure_private_dir(path: Path) -> None:
     except OSError:
         if os.name != "nt":
             raise
+
+
+class _DataDirLock:
+    def __init__(self, fd: int, path: Path) -> None:
+        self._fd: int | None = fd
+        self.path = path
+
+    def release(self) -> None:
+        fd = self._fd
+        if fd is None:
+            return
+        self._fd = None
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _acquire_data_dir_lock(data_dir: Path) -> _DataDirLock:
+    """One server process per data directory; the lock is held until shutdown."""
+    lock_path = data_dir / DATA_DIR_LOCK_FILENAME
+    flags = os.O_RDWR | os.O_CREAT
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
+    fd = os.open(lock_path, flags, 0o600)
+    try:
+        try:
+            os.chmod(lock_path, 0o600)
+        except OSError:
+            if os.name != "nt":
+                raise
+        if os.name == "nt":
+            import msvcrt
+
+            if os.fstat(fd).st_size == 0:
+                os.write(fd, b"\0")
+            os.lseek(fd, 0, os.SEEK_SET)
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                raise OSError(
+                    f"data directory {data_dir} is already in use by another local visit server "
+                    f"(lock file {lock_path}): {exc}"
+                ) from exc
+        else:
+            import fcntl
+
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                raise OSError(
+                    f"data directory {data_dir} is already in use by another local visit server "
+                    f"(lock file {lock_path}): {exc}"
+                ) from exc
+        return _DataDirLock(fd, lock_path)
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
 
 
 def _restrict_existing_private_file(path: Path) -> None:
@@ -251,17 +313,27 @@ def _load_seen_visit_ids(path: Path) -> set[str]:
     except FileNotFoundError:
         pass
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return set()
+    except OSError as exc:
+        raise OSError(f"cannot read visit id file {path}: {exc}") from exc
+    try:
+        raw = json.loads(text)
+    except ValueError as exc:
+        raise ValueError(f"visit id file {path} is not valid JSON: {exc}") from None
     if isinstance(raw, dict):
         raw = raw.get("visit_ids")
     if not isinstance(raw, list):
-        return set()
-    return {
-        value for value in raw
-        if isinstance(value, str) and VISIT_ID_RE.fullmatch(value)
-    }
+        raise ValueError(f"visit id file {path} must hold a JSON list of visit ids")
+    if not raw:
+        raise ValueError(f"visit id file {path} is empty")
+    if any(
+        not isinstance(value, str) or VISIT_ID_RE.fullmatch(value) is None
+        for value in raw
+    ):
+        raise ValueError(f"visit id file {path} contains an invalid visit id")
+    return set(raw)
 
 
 # ── Users ───────────────────────────────────────────────────────────────────
@@ -408,34 +480,44 @@ class VisitState:
         self.clock = config.clock
         self.data_dir = Path(config.data_dir)
         _ensure_private_dir(self.data_dir)
-
-        if not (1 <= len(config.kid) <= 16) or config.kid == identity.VISIT_DEV_KID:
-            raise ValueError(
-                f"kid must be 1..16 chars and not the reserved {identity.VISIT_DEV_KID!r}",
+        self._data_dir_lock: _DataDirLock | None = _acquire_data_dir_lock(self.data_dir)
+        try:
+            if not (1 <= len(config.kid) <= 16) or config.kid == identity.VISIT_DEV_KID:
+                raise ValueError(
+                    f"kid must be 1..16 chars and not the reserved {identity.VISIT_DEV_KID!r}",
+                )
+            self.kid = config.kid
+            self.key_file = (
+                Path(config.key_file) if config.key_file is not None
+                else self.data_dir / DEFAULT_KEY_FILENAME
             )
-        self.kid = config.kid
-        self.key_file = (
-            Path(config.key_file) if config.key_file is not None
-            else self.data_dir / DEFAULT_KEY_FILENAME
-        )
-        self.key = _load_or_create_key(self.key_file)
-        self.server_secret = _load_or_create_server_secret(self.data_dir / SERVER_SECRET_FILENAME)
-        self._accounts_path = self.data_dir / ACCOUNTS_FILENAME
-        self.account_uids = _load_account_uids(self._accounts_path)
-        self._seen_visits_path = self.data_dir / SEEN_VISITS_FILENAME
-        self.seen_visit_ids = _load_seen_visit_ids(self._seen_visits_path)
+            self.key = _load_or_create_key(self.key_file)
+            self.server_secret = _load_or_create_server_secret(self.data_dir / SERVER_SECRET_FILENAME)
+            self._accounts_path = self.data_dir / ACCOUNTS_FILENAME
+            self.account_uids = _load_account_uids(self._accounts_path)
+            self._seen_visits_path = self.data_dir / SEEN_VISITS_FILENAME
+            self.seen_visit_ids = _load_seen_visit_ids(self._seen_visits_path)
 
-        self.users: dict[str, User] = {}
-        for token, spec in resolve_user_specs(config.users or default_users()).items():
-            self.users[token] = User(token=token, account_id=spec["id"], name=spec["name"])
-        self.users_by_token: dict[str, User] = dict(self.users)
-        self.users_by_account: dict[str, User] = {u.account_id: u for u in self.users.values()}
+            self.users: dict[str, User] = {}
+            for token, spec in resolve_user_specs(config.users or default_users()).items():
+                self.users[token] = User(token=token, account_id=spec["id"], name=spec["name"])
+            self.users_by_token: dict[str, User] = dict(self.users)
+            self.users_by_account: dict[str, User] = {u.account_id: u for u in self.users.values()}
 
-        self.rooms: dict[str, Room] = {}
-        self.invite_index: dict[str, str] = {}
-        self.completed_transcripts: set[tuple[str, str]] = set()
-        self.transcript_groups: dict[tuple[str, str, int], set[int]] = {}
-        self.reports: dict[tuple[str, str], str] = {}
+            self.rooms: dict[str, Room] = {}
+            self.invite_index: dict[str, str] = {}
+            self.completed_transcripts: set[tuple[str, str]] = set()
+            self.transcript_groups: dict[tuple[str, str, int], set[int]] = {}
+            self.reports: dict[tuple[str, str], str] = {}
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        lock = getattr(self, "_data_dir_lock", None)
+        if lock is not None:
+            lock.release()
+            self._data_dir_lock = None
 
     # -- identity ---------------------------------------------------------
     def public_key_b64url(self) -> str:
@@ -810,11 +892,20 @@ async def _refresh_join_evidence(state: VisitState, rooms: list[Room]) -> None:
 
 def create_app(config: ServerConfig) -> FastAPI:
     state = VisitState(config)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            state.close()
+
     app = FastAPI(
         title="N.E.K.O local Visit Servers (dev)",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        lifespan=lifespan,
     )
     app.state.visit = state
 

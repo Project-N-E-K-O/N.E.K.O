@@ -777,6 +777,113 @@ def test_port_handoff_journal_for_old_generation_is_discarded(tmp_path):
     assert not journal.exists()
 
 
+def test_commit_survives_port_journal_cleanup_failure(tmp_path, monkeypatch):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    mi.update_manifest(root, lambda m: m["profiles"]["beta"].update({"instance_id": "iid"}))
+    actual = mi.ports_for_base(51011)
+    journal = mi._port_handoff_journal_path(root, "beta")
+    original_unlink = Path.unlink
+
+    def failing_unlink(self, *args, **kwargs):
+        if self.name == journal.name:
+            raise PermissionError("journal is locked")
+        return original_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", failing_unlink)
+    committed = mi._commit_launch_ready(root, "beta", "iid", actual)
+    assert committed is not None and committed["ports"] == actual
+    assert journal.exists()
+    saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+    assert saved["ports"] == actual
+    assert _read_json(Path(saved["user_data_dir"]) / "core_config.txt")["customPorts"] == actual
+
+    monkeypatch.setattr(Path, "unlink", original_unlink)
+    mi._recover_pending_port_handoffs(root)
+    assert not journal.exists()
+
+
+def test_stop_all_does_not_wait_for_port_handoff_repair(tmp_path, monkeypatch, capsys):
+    source = _make_source(tmp_path / "source-data")
+    root = tmp_path / "instances"
+    _init_beta(root, source)
+    first = _spawn_sleeper()
+    second = _spawn_sleeper()
+    try:
+        first_token = mi._proc_start_token(first.pid)
+        second_token = mi._proc_start_token(second.pid)
+        mi.update_manifest(root, lambda m: m["profiles"].update({
+            "beta": {
+                **m["profiles"]["beta"],
+                "build_id": "b1", "instance_id": "iid",
+                "pid": first.pid, "pid_token": first_token,
+            },
+            "gamma": {
+                "name": "gamma", "role": "GAMMA", "build_id": "g1", "instance_id": "gid",
+                "ports": mi.ports_for_base(51111),
+                "pid": second.pid, "pid_token": second_token,
+            },
+        }))
+        before = _read_json(root / "profiles.json")["profiles"]["beta"]
+        journal = mi._port_handoff_journal_path(root, "beta")
+        mi.write_json(journal, {
+            "name": "beta", "instance_id": "iid", "build_id": "b1",
+            "ports": mi.ports_for_base(51011),
+        })
+        original = mi._write_electron_ports
+
+        def locked(entry, ports):
+            raise OSError("core_config is locked")
+
+        monkeypatch.setattr(mi, "_write_electron_ports", locked)
+        assert mi.main(["--root", str(root), "stop", "all"]) == 0
+        assert first.wait(timeout=10) is not None
+        assert second.wait(timeout=10) is not None
+        assert journal.exists()
+        saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+        assert saved["instance_id"] is None and saved["ports"] == before["ports"]
+        assert "continuing without repairing ports" in capsys.readouterr().err
+
+        monkeypatch.setattr(mi, "_write_electron_ports", original)
+        assert mi.main(["--root", str(root), "status"]) == 0
+        assert not journal.exists()
+        saved = _read_json(root / "profiles.json")["profiles"]["beta"]
+        assert saved["ports"] == mi.ports_for_base(51011)
+    finally:
+        _kill_quietly(first)
+        _kill_quietly(second)
+
+
+def test_write_electron_ports_preserves_core_config_on_read_failure(tmp_path, monkeypatch):
+    user_data = tmp_path / "userdata"
+    user_data.mkdir()
+    core = user_data / "core_config.txt"
+    ports = mi.ports_for_base(51011)
+    profile = {"user_data_dir": str(user_data)}
+
+    core.write_text("{broken", encoding="utf-8")
+    with pytest.raises(OSError):
+        mi._write_electron_ports(profile, ports)
+    assert core.read_text(encoding="utf-8") == "{broken"
+
+    core.write_text('{"marker": "keep"}', encoding="utf-8")
+    original = mi.read_json
+
+    def denied(path):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(mi, "read_json", denied)
+    with pytest.raises(OSError):
+        mi._write_electron_ports(profile, ports)
+    assert core.read_text(encoding="utf-8") == '{"marker": "keep"}'
+
+    monkeypatch.setattr(mi, "read_json", original)
+    mi._write_electron_ports(profile, ports)
+    saved = _read_json(core)
+    assert saved["marker"] == "keep" and saved["customPorts"] == ports
+
+
 def test_owner_relaunches_launcher_after_storage_restart(tmp_path):
     root = tmp_path / "instances"
     data_root = tmp_path / "data"

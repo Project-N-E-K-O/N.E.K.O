@@ -61,8 +61,16 @@ token 的 session 记录，请自行保护它的输出）。
 `<data-dir>/visit_accounts.json`；`server_secret` 在 `<data-dir>/server_secret.hex`。同一个 data-dir
 重启后 uid/vid 规则不变；删掉 data-dir 会换 uid（房间本来就只在内存里）。
 
+**同一个 `--data-dir` 同时只允许一个服务进程**：启动时对 `<data-dir>/.visit_server.lock` 加独占锁，第二个
+进程会直接报 `data directory ... is already in use by another local visit server` 并以 2 退出；服务关闭
+（FastAPI shutdown/进程退出）时释放。要让多个实例共用同一台机器，请给它们不同的 `--data-dir`，或只起一个
+本地 Visit Servers。锁同时保护 `visit_seen_rooms.json` 的读改写，避免两个进程互相覆盖已登记的 `visit_id`。
+只有 `visit_seen_rooms.json` **不存在**才视为首次启动；已有文件为空、JSON 损坏、结构不是 id 列表或包含无效
+`visit_id` 时，启动会明确报错并以 2 退出，原文件保持不变，不会静默当成空集合覆盖。
+
 私有文件权限：`--data-dir`（以及 `--write-session` 的 `NEKO_USER_DATA_DIR`）会先设为 `0700`；身份票私钥、
-`server_secret.hex`、`visit_accounts.json` 与 `social_session.json` 都以 `0600` 创建（先写临时文件、确认
+`server_secret.hex`、`visit_accounts.json`、`.visit_server.lock`、`visit_seen_rooms.json` 与
+`social_session.json` 都以 `0600` 创建（先写临时文件、确认
 权限后再原子替换；收紧失败就放弃替换）。已有但权限过宽的密钥/账号文件会先收紧到 `0600`。Windows 上
 `os.chmod` 只影响只读位、不改变 ACL：默认 data-dir 位于用户 profile 下会继承每用户 ACL，若把 `--data-dir`
 指到其他本机账号可访问的自定义目录，请自行用 Windows ACL 限制访问（与 `profiles.json` 的约定一致）。
@@ -265,7 +273,8 @@ $env:NEKO_USER_DATA_DIR = "D:\neko-visit-guest-userdata"
   新建 host 房间时，服务端在数据目录的 `visit_seen_rooms.json` 里记下签发过的 `visit_id`（先原子写、0600，
   写失败则返回 503 `storage_unavailable`，不创建房间/邀请），重启后若客户端再拿同一个 `visit_id` 建房会
   返回 409 `role_taken`，因此旧会话的转录/举报回执不会在重启后被映射到同 `visit_id` 的新房间；旧回执查询
-  通常得到 404 `unknown_visit`。这个占位只阻止同 id 复用，不恢复旧房间、邀请码或回执。
+  通常得到 404 `unknown_visit`。这个占位只阻止同 id 复用，不恢复旧房间、邀请码或回执。已有占位文件损坏/为空/
+  结构错误时启动失败并保留原文件（见第 1 节），不会静默清空占位。
 - **转录只保存回执，不保存正文**：`POST /api/visit/transcripts` 成功/分块完成后只记下 `(visit_id, role)` 的完成标记，
   `details.lines` 为空。客户端把成功回执当作服务器已接管，会清掉本地待上传文件；因此之后导出、举报或重启后
   都拿不到这场串门的转录正文（重启还会让标记和房间一起消失）。`POST /api/visit/reports` 同样只保留内存里的

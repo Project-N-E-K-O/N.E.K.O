@@ -368,6 +368,22 @@ def _unlink_journal(journal_path: Path) -> None:
         ) from exc
 
 
+def _discard_port_journal(journal_path: Path) -> bool:
+    """Best-effort cleanup: a committed port handoff must not kill the owner."""
+    try:
+        journal_path.unlink()
+        return True
+    except FileNotFoundError:
+        return True
+    except OSError as exc:
+        print(
+            f"[multi-instance] warning: cannot remove port handoff journal "
+            f"{journal_path}: {exc}; kept for later cleanup",
+            file=sys.stderr,
+        )
+        return False
+
+
 def _resolve_rebuild_journal_locked(
     root: Path, manifest: dict[str, Any], journal_path: Path, *, allow_live: bool = False,
 ) -> None:
@@ -604,7 +620,7 @@ def _validated_handoff_ports(journal_path: Path, raw: Any) -> dict[str, int]:
 
 
 def _resolve_port_handoff_locked(
-    root: Path, manifest: dict[str, Any], journal_path: Path,
+    root: Path, manifest: dict[str, Any], journal_path: Path, *, allow_stopped: bool = False,
 ) -> None:
     """Finish an Electron config + manifest port handoff interrupted mid-commit."""
     try:
@@ -621,29 +637,46 @@ def _resolve_port_handoff_locked(
     instance_id = journal.get("instance_id")
     if not isinstance(instance_id, str) or not instance_id.strip():
         raise SystemExit(f"malformed port handoff journal {journal_path}: missing instance_id")
+    journal_build = journal.get("build_id")
+    if journal_build is not None and not isinstance(journal_build, str):
+        raise SystemExit(f"malformed port handoff journal {journal_path}: invalid build_id")
     ports = _validated_handoff_ports(journal_path, journal.get("ports"))
     current = manifest["profiles"].get(name)
-    if (
-        not isinstance(current, dict)
-        or str(current.get("instance_id") or "") != instance_id
-    ):
+    matches_instance = (
+        isinstance(current, dict)
+        and str(current.get("instance_id") or "") == instance_id
+    )
+    # Stop clears the generation id after stopping the verified processes.  A
+    # journal that belongs to that stopped build can still repair its Electron
+    # config; post-stop recovery also accepts older journals without build_id.
+    matches_stopped = (
+        isinstance(current, dict)
+        and not str(current.get("instance_id") or "")
+        and (
+            (journal_build is not None and journal_build == str(current.get("build_id") or ""))
+            or (allow_stopped and journal_build is None)
+        )
+    )
+    if not (matches_instance or matches_stopped):
         # The generation moved on (or the profile was removed); the journal has
         # nothing to apply and must not overwrite a newer generation's config.
-        _unlink_journal(journal_path)
+        _discard_port_journal(journal_path)
         return
     try:
         _write_electron_ports(current, ports)
         current["ports"] = ports
         save_manifest(root, manifest)
     except OSError as exc:
-        raise SystemExit(
+        raise OSError(
             f"cannot complete port handoff for {name!r}: {exc}; "
             f"port handoff journal {journal_path.name} kept for retry"
         ) from exc
-    _unlink_journal(journal_path)
+    _discard_port_journal(journal_path)
 
 
-def _recover_pending_port_handoffs(root: Path) -> None:
+def _recover_pending_port_handoffs(
+    root: Path, *, allow_live: bool = False, allow_stopped: bool = False,
+) -> None:
     root = Path(root).resolve()
     if not root.is_dir():
         return
@@ -653,7 +686,19 @@ def _recover_pending_port_handoffs(root: Path) -> None:
             return
         manifest = load_manifest(root)
         for journal_path in journals:
-            _resolve_port_handoff_locked(root, manifest, journal_path)
+            try:
+                _resolve_port_handoff_locked(
+                    root, manifest, journal_path, allow_stopped=allow_stopped,
+                )
+            except OSError as exc:
+                if not allow_live:
+                    raise SystemExit(
+                        f"{exc}; fix it before running commands"
+                    ) from exc
+                print(
+                    f"[multi-instance] warning: {exc}; continuing without repairing ports",
+                    file=sys.stderr,
+                )
 
 
 def read_json(path: Path) -> Any:
@@ -1255,10 +1300,12 @@ def _write_electron_ports(profile: dict[str, Any], ports: dict[str, int]) -> Non
     core_path = user_data / "core_config.txt"
     try:
         core = read_json(core_path)
-        if not isinstance(core, dict):
-            core = {}
-    except (OSError, ValueError):
+    except FileNotFoundError:
         core = {}
+    except (OSError, ValueError) as exc:
+        raise OSError(f"cannot read {core_path}: {exc}") from exc
+    if not isinstance(core, dict):
+        raise OSError(f"{core_path}: unexpected Electron config shape")
     core["customPorts"] = ports
     core["customUrls"] = None
     core["apiBaseUrl"] = f"http://localhost:{ports['MAIN_SERVER_PORT']}/"
@@ -1279,6 +1326,7 @@ def _commit_launch_ready(
         write_json(journal_path, {
             "name": name,
             "instance_id": instance_id,
+            "build_id": entry.get("build_id"),
             "ports": actual_ports,
         })
         _write_electron_ports(entry, actual_ports)
@@ -1286,7 +1334,7 @@ def _commit_launch_ready(
         entry["launch_pid"] = None
         entry["launch_token"] = None
         save_manifest(root, manifest)
-        _unlink_journal(journal_path)
+        _discard_port_journal(journal_path)
         return dict(entry)
 
 
@@ -2519,14 +2567,14 @@ def main(argv: list[str] | None = None) -> int:
     allow_live = args.command == "stop"
     _recover_pending_rebuilds(root, allow_live=allow_live)
     _recover_pending_removals(root, allow_live=allow_live)
-    _recover_pending_port_handoffs(root)
+    _recover_pending_port_handoffs(root, allow_live=allow_live)
     rh = int(args.func(args) or 0)
     if allow_live and rh == 0:
         # The verified processes should be gone now; retry any recovery that
         # was skipped above so `stop` leaves the profile consistent.
         _recover_pending_rebuilds(root)
         _recover_pending_removals(root)
-        _recover_pending_port_handoffs(root)
+        _recover_pending_port_handoffs(root, allow_live=True, allow_stopped=True)
     return rh
 
 

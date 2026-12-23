@@ -174,10 +174,14 @@ def test_pubkeys_are_accepted_by_production_parser_and_builder(server):
     pubkeys = PubkeySet.build(now=now, fetched=fetched, builtin={})
     assert not pubkeys.is_stale_at(now)
     # the key and the account ids survive a restart on the same data dir
+    state.close()
     other = lvs.VisitState(lvs.ServerConfig(data_dir=state.data_dir, users=USERS))
-    assert other.public_key_b64url() == state.public_key_b64url()
-    assert other.visit_uid_for(HOST_ID) == state.visit_uid_for(HOST_ID)
-    assert other.key_file.exists()
+    try:
+        assert other.public_key_b64url() == state.public_key_b64url()
+        assert other.visit_uid_for(HOST_ID) == state.visit_uid_for(HOST_ID)
+        assert other.key_file.exists()
+    finally:
+        other.close()
 
 
 # ── credentials / preview ───────────────────────────────────────────────────
@@ -952,6 +956,38 @@ def test_host_creation_fails_closed_when_visit_id_cannot_be_persisted(tmp_path, 
         assert retry.status_code == 200 and retry.json()["invite_code"]
 
 
+@pytest.mark.parametrize("content", [
+    "",
+    "{broken",
+    json.dumps([]),
+    json.dumps({"wrong": []}),
+    json.dumps(["not-a-visit-id"]),
+    json.dumps({"visit_ids": "bad"}),
+])
+def test_corrupt_visit_seen_file_stops_startup(tmp_path, content, capsys):
+    data = tmp_path / "data"
+    data.mkdir()
+    seen = data / "visit_seen_rooms.json"
+    seen.write_text(content, encoding="utf-8")
+    assert lvs.main(["--data-dir", str(data)]) == 2
+    assert seen.read_text(encoding="utf-8") == content
+    assert "visit id file" in capsys.readouterr().err
+
+
+def test_second_server_for_same_data_dir_is_rejected(tmp_path, capsys):
+    config = lvs.ServerConfig(data_dir=tmp_path / "data", users=USERS)
+    first = lvs.create_app(config)
+    with TestClient(first) as client:
+        assert client.get("/health").json() == {"ok": True}
+        with pytest.raises(OSError, match="already in use"):
+            lvs.create_app(lvs.ServerConfig(data_dir=tmp_path / "data", users=USERS))
+        assert lvs.main(["--data-dir", str(tmp_path / "data")]) == 2
+        assert "already in use" in capsys.readouterr().err
+    second = lvs.create_app(lvs.ServerConfig(data_dir=tmp_path / "data", users=USERS))
+    with TestClient(second) as client:
+        assert client.get("/health").json() == {"ok": True}
+
+
 def test_announce_does_not_print_bearer_tokens(tmp_path, capsys):
     from types import SimpleNamespace
 
@@ -960,6 +996,7 @@ def test_announce_does_not_print_bearer_tokens(tmp_path, capsys):
         data_dir=tmp_path / "data", users={custom_token: {"id": HOST_ID, "name": "Custom"}},
     ))
     lvs._announce(app.state.visit, SimpleNamespace(port=48990))
+    app.state.visit.close()
     captured = capsys.readouterr()
     assert captured.out == ""
     assert custom_token not in captured.err
