@@ -326,8 +326,9 @@ def scrub_sensitive_env(
 _ANY_SECRET_ENV_TOKENS: tuple[str, ...] = (*INTERNAL_SENSITIVE_ENV_TOKENS, "PAT", "PASS", "PWD", "PASSPHRASE", "DSN")
 # Addresses that commonly have a password in them, also where it is not where an address has it.
 _ANY_SECRET_ENV_NAMES: tuple[str, ...] = ("DATABASE_URL", "REDIS_URL", "MONGODB_URI", "MONGO_URL")
-# An address with a password in it, whatever the variable is called.
-_ADDRESS_WITH_PASSWORD = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s/?#@:]*:[^\s/?#@]+@")
+# An address with a password in it, whatever the variable is called. (Of its scheme the last
+# letter alone: a long value would be looked through again from every letter of it.)
+_ADDRESS_WITH_PASSWORD = re.compile(r"[A-Za-z0-9+.-]://[^\s/?#@:]*:[^\s/?#@]+@")
 
 
 def env_without_secrets(environ: Mapping[str, str]) -> dict[str, str]:
@@ -349,7 +350,7 @@ def env_without_secrets(environ: Mapping[str, str]) -> dict[str, str]:
     def tells(name: str, value: str) -> bool:
         if _is_protected_env_name(name.upper(), protected_names=protected_names, protected_prefixes=protected_prefixes):
             return False
-        return _ADDRESS_WITH_PASSWORD.search(value) is not None or _is_sensitive_env_name(
+        return _is_sensitive_env_name(
             name,
             exact_names=exact_names,
             # Every name begins with it.
@@ -359,7 +360,7 @@ def env_without_secrets(environ: Mapping[str, str]) -> dict[str, str]:
             protected_names=protected_names,
             protected_prefixes=protected_prefixes,
             extra_names=frozenset(),
-        )
+        ) or _ADDRESS_WITH_PASSWORD.search(value) is not None
 
     return {name: value for name, value in environ.items() if not tells(name, value)}
 

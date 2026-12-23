@@ -468,8 +468,8 @@ class AcpRuntime:
         self._starting: list[AcpSession] = []
         # Keeps the tasks alive that tell the agent to drop a session nobody got.
         self._closing_quietly: set[asyncio.Task[None]] = set()
-        # By session: the task that tells the end of one whose process went, while its note is being written.
-        self._ending: dict[str, asyncio.Task[None]] = {}
+        # By session: what is done once the end of one whose process went is told, till when its note is being written.
+        self._ending: dict[str, asyncio.Future[None]] = {}
         # Keeps active session-close tasks alive until completion.
         self._closing_tasks: set[asyncio.Task[None]] = set()
         # Processes being ended for having been idle; shutting down waits for them.
@@ -959,6 +959,7 @@ class AcpRuntime:
                 continue
             if session.closing is not None and not session.closing.done():
                 # Its close is waiting for the agent's answer and announces the end itself.
+                self._ending[session.id] = session.closing
                 continue
             if (
                 self._kind is not None and (session.in_turn or session.noting)
@@ -2424,6 +2425,7 @@ class AcpRuntime:
                 await self._keep_owed(session)
             finally:
                 self._forget(session, let_go=let_go)
+                self._ending.pop(session.id, None)
                 self._emit(session, protocol.EndedEvent(session_id=session.id, reason="closed"))
                 closed.set_result(None)
                 if session.process is not None:

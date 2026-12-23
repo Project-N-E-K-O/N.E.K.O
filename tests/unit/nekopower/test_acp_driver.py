@@ -2045,14 +2045,15 @@ async def test_a_note_that_does_not_get_written_keeps_no_session_from_ending(tmp
     assert [event["type"] for event in driver.events.events[position:]].count("ended") == 1
 
 
-@pytest.mark.parametrize("closed", [False, True])
+@pytest.mark.parametrize("closed", ["", "before", "after"])
 async def test_a_session_is_not_opened_again_before_the_end_of_the_one_whose_process_went_is_told(
-    tmp_path: Path, agent, monkeypatch, closed: bool,
+    tmp_path: Path, agent, monkeypatch, closed: str,
 ) -> None:
-    """The host would take that end for the new one's. Closed meanwhile, it is that end the host hears."""
+    """The host would take that end for the new one's. Closed ``before`` or ``after`` it went, it is that end the host hears."""
     from nekopower.acp import driver as acp_driver
 
-    driver, spec, _call_of_it = await _with_a_late_result(tmp_path, agent, monkeypatch, 60)
+    slow = {"FAKE_ACP_CLOSE_SECONDS": "30"} if closed == "before" else {}
+    driver, spec, _call_of_it = await _with_a_late_result(tmp_path, agent, monkeypatch, 60, **slow)
     await driver.run("s1", "hello")
     session = driver.runtime._sessions["s1"]
     session.stopped_upto = session.turn
@@ -2068,6 +2069,11 @@ async def test_a_session_is_not_opened_again_before_the_end_of_the_one_whose_pro
     monkeypatch.setattr(acp_driver, "_write_note", slow_once)
     position = len(driver.events.events)
     try:
+        if closed == "before":
+            await driver.runtime.close("s1")
+            # (The agent is asked, and takes its time.)
+            await asyncio.sleep(0.2)
+            assert not held.is_set()
         session.process.connection.kill()
         assert await asyncio.to_thread(held.wait, 10)
         if closed:
@@ -2080,9 +2086,13 @@ async def test_a_session_is_not_opened_again_before_the_end_of_the_one_whose_pro
         go_on.set()
     await asyncio.wait_for(again, 20)
     told = [(event["type"], event.get("reason")) for event in driver.events.events[position:]]
-    assert told == [("ended", "error"), ("started", None)]
+    assert told == [("ended", "closed" if closed == "before" else "error"), ("started", None)]
     assert driver.runtime._ending == {} and driver.runtime._sessions["s1"].resumed
     assert (await driver.run("s1", "go on"))["reason"] == "completed"
+    # (Nothing is left for the slow close to be asked for.)
+    position = len(driver.events.events)
+    driver.runtime._sessions["s1"].process.connection.kill()
+    await driver.events.wait_ended("s1", 10, start=position)
 
 
 async def test_a_session_whose_process_went_in_a_turn_is_noted_once_its_run_is_over(tmp_path: Path, agent, monkeypatch) -> None:

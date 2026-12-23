@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -315,6 +316,16 @@ def test_a_program_is_asked_its_version_with_nobodys_secrets(tmp_path: Path, mon
     assert len(given) == 2
     for environment in given:
         assert not set(secrets) & set(environment) and kept.items() <= environment.items()
+
+
+def test_a_long_value_is_looked_through_for_a_password_once() -> None:
+    """Looked through again from each of its letters, this one takes many seconds."""
+    from config.native_runtime import env_without_secrets
+
+    long = "a" * 150_000
+    begun = time.perf_counter()
+    assert env_without_secrets({"APP_CONFIG": long, "APP_QUEUE": f"{long}://shop:p@queue.example"}) == {"APP_CONFIG": long}
+    assert time.perf_counter() - begun < 2
 
 
 def test_a_program_it_drives_is_required_and_handed_to_it(tmp_path: Path) -> None:
