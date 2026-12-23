@@ -38,8 +38,8 @@ Lifecycle of one directory:
 * leaving the ``with`` block once the operation reached an outcome inside the
   process (committed, or failed and rolled back) removes the marker first and
   the backups after it;
-* a directory still holding an ``active`` marker at launch belongs to a
-  process that died mid-operation:
+* an ``active`` marker at launch means a process died mid-operation or the
+  in-process rollback could not restore everything:
   :func:`recover_pending_character_operations` rolls it back when
   characters.json was not written yet and runs the remaining steps when it
   was. It reads the marker and the backups only, never process memory.
@@ -60,12 +60,13 @@ import shutil
 import stat
 import tempfile
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
-from utils.file_utils import atomic_write_json
+from utils.file_utils import atomic_write_json, remove_directory_tree
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
@@ -138,9 +139,47 @@ def _remove_path(path: Path) -> None:
     if not os.path.lexists(path):
         return
     if path.is_dir() and not path.is_symlink():
-        shutil.rmtree(path)
+        remove_directory_tree(path)
     else:
         path.unlink()
+
+
+def restore_character_path(
+    target: Path, backup: Path | None, *, set_aside: Callable[[Path], None] | None = None,
+) -> None:
+    """Stage a complete snapshot on the destination volume before moving the live entry."""
+    if backup is None:
+        (set_aside or _remove_path)(target)
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    scratch = Path(tempfile.mkdtemp(dir=target.parent, prefix=".neko_restore_"))
+    staged, previous = scratch / "new", scratch / "old"
+    keep_previous = False
+    try:
+        if backup.is_dir() and not backup.is_symlink():
+            shutil.copytree(backup, staged, symlinks=True)
+        else:
+            shutil.copy2(backup, staged, follow_symlinks=False)
+        if set_aside is not None:
+            set_aside(target)
+        elif os.path.lexists(target):
+            # This also removes the old spelling on case-insensitive volumes.
+            # Never fall back to a recursive delete if a handle blocks the move.
+            os.rename(target, previous)
+            keep_previous = True
+        try:
+            os.rename(staged, target)
+        except BaseException:
+            if keep_previous and not os.path.lexists(target):
+                os.rename(previous, target)
+                keep_previous = False
+            raise
+        keep_previous = False
+    finally:
+        if keep_previous:
+            logger.error("Could not put back the original entry, kept in %s/old", scratch.name)
+        else:
+            shutil.rmtree(scratch, ignore_errors=True)
 
 
 def _flush_file(path: Path) -> None:
@@ -371,6 +410,7 @@ class CharacterOperationJournal:
             tempfile.mkdtemp(prefix=f"{prefix}{JOURNALED_DIR_TAG}", dir=str(backup_root))
         )
         self._payload: dict[str, Any] | None = None
+        self._rollback_pending = False
         # Backups already flushed, with what was counted in each.
         self._flushed: dict[str, dict[str, int] | None] = {}
         self._lock = threading.Lock()
@@ -379,14 +419,17 @@ class CharacterOperationJournal:
         return str(self.path)
 
     def __exit__(self, exc_type, exc, traceback) -> bool:
-        # Ordinary exceptions and cancellation only leave the block after the
-        # transaction rolled back or committed, exactly as the temporary
-        # directory it replaces was cleaned up. Anything else (interpreter
-        # shutdown, a kill delivered as an exception) means no outcome was
-        # reached: the marker stays for the next launch.
+        # An unresolved rollback can return a normal HTTP error response.
+        # It needs the same backups as a process killed in mid-transaction.
+        if self._rollback_pending:
+            return False
         if exc_type is None or issubclass(exc_type, (Exception, asyncio.CancelledError)):
             self.settle()
         return False
+
+    @property
+    def started(self) -> bool:
+        return self._payload is not None
 
     def _encode_target(self, target: Path) -> dict[str, str]:
         relative = _relative_under(self._data_root, target)
@@ -537,6 +580,35 @@ class CharacterOperationJournal:
                 return
             self._payload = payload
 
+    def defer_rollback(self, records, *, roster_restored: bool) -> None:
+        """Keep a failed rollback for launch, protecting writes made before the retry."""
+        with self._lock:
+            if self._payload is None:
+                return
+            self._rollback_pending = True
+            payload = dict(self._payload, step=STEP_ROLLING_BACK, deferred=True, roster_restored=roster_restored)
+            # A failed request returns control to a running application. A
+            # later launch must leave the entries already restored alone.
+            try:
+                done = set()
+                for record in records:
+                    if not record.get("restored"):
+                        continue
+                    target = record["target"]
+                    if record.get("backup") is None:
+                        _flush_directory(target.parent)
+                    else:
+                        _flush_tree(target)
+                    done.add(json.dumps(self._encode_target(target), sort_keys=True))
+                for item in payload["records"]:
+                    if json.dumps(item["target"], sort_keys=True) in done:
+                        item["done"] = True
+                _write_journal(self.path, payload)
+                self._payload = payload
+            except Exception as exc:
+                logger.error("Could not record partial rollback in %s (%s)", self.path.name, type(exc).__name__)
+                _leave_deferred_note(self.path)
+
     def settle(self) -> None:
         """The operation reached an outcome inside this process: drop marker and backups."""
         with self._lock:
@@ -605,6 +677,10 @@ class _Recovery:
             raise _Unrecoverable("journal names no character")
         characters = self._read_characters()
         names = characters["猫娘"]
+        if self.payload.get("roster_restored") and self.old_name not in names:
+            # A later rename or deletion committed after the request returned.
+            # Rolling it back would resurrect the character under the old name.
+            raise _Unrecoverable("character changed after the failed rollback")
         # Once the in-process rollback had started, characters.json may hold
         # either state while the files are already partly restored: finish
         # the rollback instead of building on them.
@@ -805,15 +881,7 @@ class _Recovery:
                 continue
             try:
                 if os.path.lexists(backup):
-                    if deferred:
-                        self._set_aside(target)
-                    else:
-                        _remove_path(target)
-                    if backup.is_dir() and not backup.is_symlink():
-                        shutil.copytree(backup, target, symlinks=True, dirs_exist_ok=True)
-                    else:
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(backup, target, follow_symlinks=False)
+                    restore_character_path(target, backup, set_aside=self._set_aside if deferred else None)
                     _flush_tree(target)
                 self._mark_done(item)
             except Exception as exc:  # noqa: BLE001 - collected, the first one is raised below
@@ -828,10 +896,7 @@ class _Recovery:
             if item.get("done") or backup is not None:
                 continue
             try:
-                if deferred:
-                    self._set_aside(target)
-                else:
-                    _remove_path(target)
+                restore_character_path(target, None, set_aside=self._set_aside if deferred else None)
                 self._mark_done(item)
             except Exception as exc:  # noqa: BLE001 - collected, the first one is raised below
                 failures.append(exc)
@@ -1436,4 +1501,5 @@ __all__ = [
     "flush_tree",
     "migrate_renamed_card_file",
     "recover_pending_character_operations",
+    "restore_character_path",
 ]

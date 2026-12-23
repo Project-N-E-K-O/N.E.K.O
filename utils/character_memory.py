@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import inspect
 import json
 import os
@@ -30,6 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from utils.file_utils import remove_directory_tree
 from utils.logger_config import get_module_logger
 from utils.recent_file import (
     acquire_recent_file_locks,
@@ -821,6 +823,21 @@ symlink_chain_reaches_path = _symlink_chain_reaches_path
 two_step_samefile_rename = _two_step_samefile_rename
 
 
+def _move_memory_entry(source: Path, target: Path) -> None:
+    # shutil.move falls back to copy + delete on *any* rename error. On
+    # Windows a busy SQLite file then stops the delete partway through.
+    try:
+        os.rename(source, target)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+        if source.is_dir() and not source.is_symlink():
+            shutil.copytree(source, target, symlinks=True)
+            remove_directory_tree(source)
+        else:
+            shutil.move(str(source), str(target))
+
+
 def _move_path(source_path: Path, target_path: Path) -> bool:
     if _symlink_chain_reaches_path(source_path, target_path):
         raise FileExistsError(
@@ -845,7 +862,7 @@ def _move_path(source_path: Path, target_path: Path) -> bool:
             f"{source_path} -> {target_path}"
         )
 
-    shutil.move(str(source_path), str(target_path))
+    _move_memory_entry(source_path, target_path)
     return True
 
 
@@ -865,7 +882,7 @@ def _merge_directories(source_dir: Path, target_dir: Path) -> bool:
 
     if not target_dir.exists():
         target_dir.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(source_dir), str(target_dir))
+        _move_memory_entry(source_dir, target_dir)
         return True
 
     # Pre-flight: check for conflicts before moving anything
@@ -1510,7 +1527,7 @@ def delete_character_memory_storage(
             if before_remove is not None:
                 before_remove(entry_path)
             if entry_path.is_dir() and not entry_path.is_symlink():
-                shutil.rmtree(entry_path)
+                remove_directory_tree(entry_path)
             else:
                 entry_path.unlink()
             removed_paths.append(entry_path)
