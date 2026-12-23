@@ -49,7 +49,7 @@
 5. 可选 `--visit-persona "..."` 写入 `config/visit_persona/<character_uid>.json`（`edited: true, reviewed: true`）；
 6. 把 profile 记进 `<root>/profiles.json`。
 
-`launch`：按 profile 设置环境变量后启动后端（`launcher.py` 或指定 exe），`--shell <N.E.K.O.exe>` 以该 profile 的 `NEKO_USER_DATA_DIR` 启动官方桌面壳（壳会因 `customPorts` **attach 到该后端**而不启动自带的 `projectneko_server.exe`），`--open-browser` 打开 `/?lanlan_name=...&pin_role=1&character_uid=...`；`--social-base` / `--livekit-dev-url` 透传本地串门所需环境变量。`status` / `stop` / `remove` 管理生命周期。
+`launch`：按 profile 设置环境变量后启动后端（`launcher.py` 或指定 exe），`--shell <N.E.K.O.exe>` 以该 profile 的 `NEKO_USER_DATA_DIR` 启动官方桌面壳（壳会因 `customPorts` **attach 到该后端**而不启动自带的 `projectneko_server.exe`），`--open-browser` 打开 `/?lanlan_name=...&pin_role=1&character_uid=...`；`--social-base` / `--livekit-dev-url` 透传本地串门所需环境变量。启动时由后台 owner helper 持有 `launcher.py`（launcher 依赖父进程存活，CLI 不能既是它的父进程又立即退出），等后端 HTTP 就绪才返回；owner/后端/壳的 pid 与启动标识（进程创建时间）都记在 `profiles.json`。`--shell` 在独立会话/进程组里启动（POSIX 新 session、Windows 新进程组），停止时不会波及调用方终端。`stop` / `launch --force` / `remove --force` / `init --force` 共用同一关闭流程：按启动标识确认仍是当初那个进程再发信号（避免 pid 复用误杀），把 owner（连同后端）、后端和壳一起停掉并等待退出；`init --force` 会先停掉在跑的 profile 再重建目录，`remove` 不带 `--force` 拒绝删除在跑的 profile。`profiles.json` 的每次更新都在跨进程文件锁内重新读取再写入，多个终端同时改不同 profile 不会互相覆盖。`status` / `stop` / `remove` 管理生命周期。
 
 注意：
 
