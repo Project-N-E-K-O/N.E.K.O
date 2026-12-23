@@ -442,6 +442,42 @@ describe('sticker catalog recovery', () => {
     expect(result.current.items[0].label).toBe('saved');
   });
 
+  it('cancels a CSRF delete retry if the sticker changed during token refresh', async () => {
+    const { result, fetchMock, catalog } = await setupRecovery('csrf');
+    const item = { ...SAMPLE_ITEMS[1], label: 'new' };
+    fetchMock.mockResolvedValueOnce(Response.json({ ...catalog, items: [item] }));
+    window.nekoLocalMutationSecurity = {
+      getMutationHeaders: () => ({ 'X-CSRF-Token': 'token' }),
+      refreshToken: () => result.current.refresh({ silent: true }),
+    };
+    await act(async () => {
+      await expect(result.current.removeSticker(item.id)).rejects.toMatchObject({ code: 'catalog_stale' });
+    });
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'DELETE', 'GET']);
+    expect(result.current.items[0].label).toBe('new');
+  });
+
+  it.each([true, false])('rechecks an unconfirmed deletion before allowing edits (read succeeds: %s)', async succeeds => {
+    const { result, fetchMock, catalog } = await setupRecovery('loaded');
+    const item = SAMPLE_ITEMS[1];
+    const deleted = { ...catalog, items: [SAMPLE_ITEMS[0]] };
+    fetchMock.mockRejectedValueOnce(new TypeError('lost delete response'));
+    if (!succeeds) fetchMock.mockRejectedValueOnce(new TypeError('offline'));
+    fetchMock.mockResolvedValueOnce(Response.json(deleted));
+    await act(async () => {
+      await expect(result.current.removeSticker(item.id)).rejects.toThrow('lost delete response');
+    });
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'DELETE', 'GET']);
+    if (!succeeds) {
+      await act(async () => {
+        await expect(result.current.editSticker(item.id, { label: 'cat' })).rejects.toMatchObject({ code: 'catalog_stale' });
+      });
+      expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'DELETE', 'GET', 'GET']);
+    }
+    expect(result.current.items.some(entry => entry.id === item.id)).toBe(false);
+    expect(result.current.mutating).toBe(false);
+  });
+
   it('does not refresh after a definite validation rejection', async () => {
     const { result, fetchMock } = await setupRecovery('loaded');
     fetchMock.mockResolvedValueOnce(Response.json({ error_code: 'label_empty' }, { status: 400 }));

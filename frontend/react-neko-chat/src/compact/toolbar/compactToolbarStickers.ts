@@ -343,9 +343,10 @@ export async function updateUserSticker(
   return item;
 }
 
-export async function deleteUserSticker(stickerId: string): Promise<string> {
+export async function deleteUserSticker(stickerId: string, beforeSend?: () => void): Promise<string> {
   const response = await toolbarMutationFetch(`/api/stickers/${encodeURIComponent(stickerId)}`, {
     method: 'DELETE',
+    beforeSend,
     credentials: 'same-origin',
   });
   const payload = await parseJsonResponse(response);

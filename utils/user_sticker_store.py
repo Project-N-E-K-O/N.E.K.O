@@ -77,6 +77,7 @@ USER_STICKER_LIMITS: dict[str, int] = {
 USER_STICKER_MAX_MULTIPART_BODY_BYTES = USER_STICKER_LIMITS["maxImageBytes"] + 256 * 1024
 
 _MAX_MANIFEST_BYTES = 512 * 1024
+_MAX_SAFE_JS_INTEGER = (1 << 53) - 1
 _BUILTIN_TRIM_MAX_EDGE_PX = 256
 _BUILTIN_TRIM_PAD_PX = 6
 
@@ -885,7 +886,11 @@ class UserStickerStore:
                 rec["description"] = norm_desc or rec["label"]
             # Clients compare PATCH and catalog responses that may arrive out of
             # order. Keep edits to this sticker ordered even within one millisecond.
-            rec["updatedAt"] = max(int(time.time() * 1000), rec["updatedAt"] + 1)
+            # A damaged timestamp must not overflow JSON serialization or lose
+            # precision when the browser reads the incremented value.
+            previous_ms = rec["updatedAt"]
+            now_ms = int(time.time() * 1000)
+            rec["updatedAt"] = max(now_ms, previous_ms + 1) if previous_ms < _MAX_SAFE_JS_INTEGER else now_ms
             self._write_manifest_locked(manifest)
             return self._project_custom_item(rec)
 

@@ -422,7 +422,7 @@ export function useCompactToolbarStickers({
   }, [enabled, refresh]);
 
   const runCatalogUpdate = useCallback(async <T,>(update: (beforeSend: () => void) => Promise<T>): Promise<T> => {
-    // A silent GET already in flight when Save was clicked can replace the
+    // A silent GET already in flight when an action was clicked can replace the
     // rendered catalog without replacing its controller while the token loads.
     const read = catalogAbortRef.current;
     const ensureCurrent = () => {
@@ -436,6 +436,8 @@ export function useCompactToolbarStickers({
     try {
       ensureCurrent();
       return await update(() => {
+        // A DELETE can reach this guard again after an explicit CSRF rejection.
+        dispatched = false;
         ensureCurrent();
         dispatched = true;
       });
@@ -450,7 +452,7 @@ export function useCompactToolbarStickers({
         !(error instanceof StickerApiError) || error.status < 400 || error.status === 408 || error.status >= 500
       )) {
         // A lost or unreadable confirmation can follow a committed write. Read
-        // back the catalog before accepting another edit or full list, never replay.
+        // back the catalog before accepting another change, never replay.
         invalidateCatalog();
       } else {
         throw error;
@@ -477,16 +479,13 @@ export function useCompactToolbarStickers({
     return updated;
   }), [catalogRevision, runCatalogUpdate]);
 
-  const removeSticker = useCallback(async (stickerId: string) => {
-    setMutating(true);
-    try {
-      await deleteUserSticker(stickerId);
+  const removeSticker = useCallback(async (stickerId: string) => (
+    runCatalogUpdate(async beforeSend => {
+      await deleteUserSticker(stickerId, beforeSend);
       setItems(prev => prev.filter(entry => entry.id !== stickerId));
       setOrder(prev => prev.filter(sid => sid !== stickerId));
-    } finally {
-      setMutating(false);
-    }
-  }, []);
+    })
+  ), [runCatalogUpdate]);
 
   const savePreferences = useCallback((patch: { order?: string[]; hiddenBuiltins?: string[] }) => (
     runCatalogUpdate(async beforeSend => {

@@ -263,6 +263,34 @@ def test_sticker_edits_in_one_millisecond_keep_commit_order(tmp_path, monkeypatc
     assert (saved["label"], saved["description"]) == ("困猫", "小猫在打哈欠")
 
 
+def test_sticker_edit_replaces_an_oversized_timestamp_without_losing_the_manifest(tmp_path, monkeypatch):
+    import json
+    import sys
+
+    cm = _make_config_manager(tmp_path)
+    store = UserStickerStore(cm)
+    prepared = prepare_sticker_upload(_make_png())
+    sid = store.create_sticker(prepared, label="猫", description="小猫")["id"]
+    other = store.create_sticker(prepared, label="鱼", description="小鱼")
+    path = cm.user_stickers_dir / "manifest.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    # The old value fits Python's digit limit, but incrementing it adds a digit.
+    digits = min(sys.get_int_max_str_digits() or 4300, 4300)
+    raw["items"][sid]["updatedAt"] = int("9" * digits)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    original = path.read_bytes()
+    with pytest.raises(UserStickerStoreError):
+        store.update_sticker(sid, label="")
+    assert path.read_bytes() == original
+
+    monkeypatch.setattr("utils.user_sticker_store.time", SimpleNamespace(time=lambda: 1_800_000_000.0))
+    updated = store.update_sticker(sid, label="困猫")
+    assert updated["updatedAt"] == 1_800_000_000_000
+    saved = {item["id"]: item for item in store.list_stickers()["items"]}
+    assert saved[sid] == updated
+    assert saved[other["id"]] == other
+
+
 def test_store_crud_preserves_gif_animation_and_downscales_huge_static(tmp_path):
     cm = _make_config_manager(tmp_path)
     store = UserStickerStore(cm)
