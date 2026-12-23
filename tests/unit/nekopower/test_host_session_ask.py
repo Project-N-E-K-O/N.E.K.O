@@ -193,6 +193,10 @@ async def test_a_session_is_asked_a_question_that_a_copy_of_it_answers_and_it_is
     assert (release["commission_id"], release["status"]) == (asker, "completed")
     copy = await host.ledger.get_session(child.session_id)
     assert (copy.kind, copy.forked_from, copy.workdir) == ("fork", photos.session_id, photos.workdir)
+    # In the journal of the one that asked, who answers is on the step that asked.
+    steps = (await host.journal.page(done.session_id, before=None, limit=50))["entries"]
+    [step] = [entry for entry in steps if entry["type"] == "tool" and "child" in entry]
+    assert (step["tool"], step["child"]["name"], step["child"]["session_id"]) == ("more_tools", copy.name, copy.id)
 
     # The copy begins as the other session's requests did, and is told who asks and what, framed.
     copied = scripts[QUESTION].requests[0]

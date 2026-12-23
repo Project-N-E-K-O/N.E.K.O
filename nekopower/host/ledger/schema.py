@@ -130,6 +130,30 @@ SHELVED: tuple[str, ...] = ("", "idle", "dismissed")
 # ``merged``: it took over what another did, which is no task agent any more.
 # ``level_up``: it has done enough to reach a level (``growth.py``).
 AGENT_EVENT_KINDS: tuple[str, ...] = ("duty_changed", "dismissed", "recalled", "model_set", "merged", "level_up", "renamed")
+# Rows of ``events`` that only the journal of a session reads (``nekopower.host.journal``):
+# where a turn and a reply begin, a thought, a question as it is put, a runtime's plan and
+# notices, and that a session changed. Whatever else reads the events of a commission
+# reads them without these (``Ledger.events``, ``_read_latest_tool_calls_conn``), and is
+# handed what it was handed before they were written.
+JOURNAL_ONLY_EVENT_TYPES: tuple[str, ...] = (
+    "turn_start", "reply_start", "thinking", "thinking_end", "asked", "plan", "notice", "session_changed",
+    "moved_to_session",
+)
+# What only the journal reads of a row others read as well (of a call: what it was on, how its output
+# ends, what of it is kept whole, how much came before a piece). Left out by ``Ledger.events`` likewise.
+JOURNAL_ONLY_PAYLOAD_KEYS: frozenset[str] = frozenset({"_tail", "_full", "_subject", "_detail", "_steps", "_after"})
+# What the rows of a session itself are put under, in place of a commission (``events.commission_id``):
+# that it changed (``session_changed``), and a summary of it made while no commission was under way.
+# No commission has such an id, so nothing that reads by commission comes upon them.
+SESSION_ROWS_PREFIX = "session:"
+# The columns of a session that a page shows of it, one way or another: a change of one of them
+# is put on record (``Ledger._session_changed``), so that what is shown says how new it is.
+SHOWN_SESSION_COLUMNS: frozenset[str] = frozenset(
+    {
+        "name", "status", "kind", "project", "workdir", "runtime", "wanted_runtime", "title", "duty", "summary",
+        "preset", "model_slot", "model_name", "model_ident", "model_set", "compacted_at", "seat",
+    }
+)
 # The kinds her commissions of a project are worked on in, one after the other.
 PROJECT_KINDS: tuple[str, ...] = ("project", "line")
 # The preset a session has when whoever makes it names none, by its kind
@@ -163,7 +187,8 @@ CARD_FIELDS: tuple[str, ...] = ("title", "duty", "summary")
 # commission was under way in it; what was written is what it is about.
 # "ask": a copy of a session answers a question another session asked it
 # (``ask_session``); a commission under the one that asked.
-SOURCES: tuple[str, ...] = ("dispatch", "promised", "task_agent", "session", "ask", "cron")
+# "console": filed by the user for one session, in the agency (``NekoPowerHost.commission_in_session``).
+SOURCES: tuple[str, ...] = ("dispatch", "promised", "task_agent", "session", "ask", "cron", "console")
 ROUTES: tuple[str, ...] = ("plugin", "task_agent")
 
 # "note": what a task agent wrote to another session. "done": the host
@@ -213,8 +238,10 @@ HOST_ENDED_REASON = "the host process ended before this finished"
 # ``channel_messages`` row (``nekopower.host.inbound_state``), and a budget
 # reservation names the claim it was made under; earlier rows are given theirs.
 # 21: a session may be asked to run in one runtime by name; nobody asked that of
-# one of an earlier ledger.)
-_SCHEMA_VERSION = 21
+# one of an earlier ledger. 22: a session has how far the user read its journal
+# (``read_cursor``), and a commission may be filed by the user in the agency
+# (source ``console``); nothing of an earlier ledger is rewritten for either.)
+_SCHEMA_VERSION = 22
 # The first version in which an inbound external message carries its own dispatch
 # state: the messages of a ledger of an earlier one are given theirs from
 # ``dispatch_pending`` and the approval records.
@@ -351,7 +378,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     forked_event_rowid INTEGER,
     model_set TEXT NOT NULL DEFAULT '',
     adhoc INTEGER NOT NULL DEFAULT 0,
-    wanted_runtime TEXT NOT NULL DEFAULT ''
+    wanted_runtime TEXT NOT NULL DEFAULT '',
+    read_cursor INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS sessions_by_name ON sessions (lanlan_name, name);
 CREATE INDEX IF NOT EXISTS sessions_by_project ON sessions (lanlan_name, project, kind);
@@ -898,6 +926,9 @@ class Session:
     # "" where nobody named one. Not ``runtime``, which is where it was opened
     # last: once something was said there it stays there, whatever this says.
     wanted_runtime: str = ""
+    # How far the user read the session's journal: the ``rowid`` of the latest row of
+    # ``events`` an entry they saw is as new as. 0 for nothing read.
+    read_cursor: int = 0
 
     @property
     def tokens(self) -> int:
@@ -1020,6 +1051,7 @@ _ADDED_SESSION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("model_set", "TEXT NOT NULL DEFAULT ''"),
     ("adhoc", "INTEGER NOT NULL DEFAULT 0"),
     ("wanted_runtime", "TEXT NOT NULL DEFAULT ''"),
+    ("read_cursor", "INTEGER NOT NULL DEFAULT 0"),
 )
 # The columns that say which model a session's task agent is sent to, other than whether it goes free.
 _MODEL_TEXT_COLUMNS: tuple[str, ...] = ("model_slot", "model_name", "model_ident", "model_fallback", "model_tier")
@@ -1905,6 +1937,34 @@ class SchemaLifecycleMixin:
             except Exception:  # noqa: BLE001 - a listener must not undo or block a stored change
                 logger.exception("a ledger listener failed")
 
+    def subscribe_rows(self, listener: Callable[[], None]) -> Callable[[], None]:
+        """Call ``listener()`` on the event loop once rows of ``events`` are on record. Returns what removes it.
+
+        Told after the transaction that wrote them, before whoever wrote them
+        goes on: a listener that reads the rows after the last it read finds
+        them, in the order of their ``rowid``. Not told what the rows are, nor
+        for each: one call may stand for many.
+        """
+        held = (listener, asyncio.get_running_loop())
+        self._rows_listeners.append(held)
+
+        def unsubscribe() -> None:
+            try:
+                self._rows_listeners.remove(held)
+            except ValueError:
+                pass  # Unsubscribed already: nothing to do.
+
+        return unsubscribe
+
+    def _tell_rows_written(self) -> None:
+        """Tell each listener, on the loop it subscribed on, that rows are on record. From whichever thread wrote them."""
+        for listener, loop in list(self._rows_listeners):
+            try:
+                loop.call_soon_threadsafe(listener)
+            except RuntimeError:
+                # The loop is closed: nobody is there to be told.
+                pass
+
     def subscribe_notes(self, listener: Callable[[], None]) -> None:
         """Call ``listener()`` on the event loop whenever a note of one session for another is on record, or a time a commission set.
 
@@ -2399,24 +2459,30 @@ class SchemaLifecycleMixin:
         executor = self._executor
         if executor is None:
             raise RuntimeError("the ledger is closed")
+        loop = asyncio.get_running_loop()
 
         def call() -> T:
             conn = self._conn
             if conn is None:
                 raise RuntimeError("the ledger is closed")
             conn.execute("BEGIN IMMEDIATE")
+            self._wrote_events = False
             try:
                 result = work(conn)
                 conn.execute("COMMIT")
             except BaseException:
+                self._wrote_events = False
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
                 raise
+            if self._wrote_events:
+                self._wrote_events = False
+                self._tell_rows_written()
             if written is not None:
                 written(result)
             return result
 
-        return await asyncio.get_running_loop().run_in_executor(executor, call)
+        return await loop.run_in_executor(executor, call)
 
     def run_sync(self, work: Callable[[sqlite3.Connection], T]) -> T:
         """Synchronously run ``work(connection)`` on the ledger thread inside one transaction."""
@@ -2433,13 +2499,18 @@ class SchemaLifecycleMixin:
             if conn is None:
                 raise RuntimeError("the ledger is closed")
             conn.execute("BEGIN IMMEDIATE")
+            self._wrote_events = False
             try:
                 result = work(conn)
                 conn.execute("COMMIT")
             except BaseException:
+                self._wrote_events = False
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
                 raise
+            if self._wrote_events:
+                self._wrote_events = False
+                self._tell_rows_written()
             return result
 
         return executor.submit(call).result()
