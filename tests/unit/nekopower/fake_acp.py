@@ -247,6 +247,8 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
     steps = [line[1:].strip() for line in text.splitlines() if line.startswith("!")]
     steps = steps or json.loads(os.environ.get("FAKE_ACP_STEPS") or "[]")
     said: list[str] = []
+    # It ended the turn by itself: what it said till then is kept as of any other.
+    stopped = False
     failed_first = HOME / "fake-failed-first"
     if not steps and os.environ.get("FAKE_ACP_FAIL_FIRST") == "1" and not failed_first.exists():
         failed_first.touch()
@@ -276,7 +278,8 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
         elif verb == "update":
             update(session_id, json.loads(rest))
         elif verb == "stop":
-            return {"stopReason": "cancelled"}
+            stopped = True
+            break
         elif verb == "call":
             spec = json.loads(rest)
             call_id = spec.get("id") or f"call-{session_id[:4]}-{number}"
@@ -312,7 +315,8 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
                 done = {"sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": done["status"]}
             update(session_id, done)
             if done["status"] == "failed" and os.environ.get("FAKE_ACP_REFUSED_ENDS") == "1":
-                return {"stopReason": "cancelled"}
+                stopped = True
+                break
             if spec.get("after_end"):
                 update(session_id, {"sessionUpdate": "tool_call_update", "toolCallId": call_id,
                                     "content": [{"type": "content", "content": {"type": "text", "text": spec["after_end"]}}]})
@@ -366,7 +370,7 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
     remember(session_id, session["cwd"], said)
     if cancel.is_set() and os.environ.get("FAKE_ACP_CANCEL_ERROR") == "1":
         raise RpcError(-32603, "aborted")
-    return {"stopReason": "cancelled" if cancel.is_set() or session["closed"] else "end_turn"}
+    return {"stopReason": "cancelled" if stopped or cancel.is_set() or session["closed"] else "end_turn"}
 
 
 def handle(message: dict[str, Any]) -> None:

@@ -309,6 +309,16 @@ async def test_an_agent_that_stops_where_it_was_refused_is_told_to_go_on_without
     assert ended["reason"] == "aborted" and len(driver.record("session/prompt")) == 3
 
 
+async def test_what_was_said_before_an_agent_stopped_by_itself_is_in_its_session(tmp_path: Path, agent) -> None:
+    """Of the fake agent: a session loaded later is replayed whole, a turn it ended itself included."""
+    driver = agent()
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    await driver.run("s1", "!say before\n!stop\n!say after")
+    (kept,) = json.loads((driver.home / "fake-sessions.json").read_text(encoding="utf-8")).values()
+    assert kept["said"] == ["before"]
+
+
 async def test_a_stop_ends_the_turn(tmp_path: Path, agent) -> None:
     driver = agent()
     await driver.started(make_spec(tmp_path))
@@ -1019,6 +1029,16 @@ def test_a_call_of_a_services_tool_is_told_by_what_it_says_it_calls(tmp_path: Pa
         CallFacts(title="ssh: exec", name="mcp__ssh__exec", kind="other", raw_input={"command": "reboot"}), str(tmp_path),
     )
     assert request["category"] == "other" and request["command"] == 'mcp__ssh__exec {"command": "reboot"}'
+    # Nor is it the host's own by its title, where it names another: told as a service's call, or by its name.
+    own = {**ours, "host_report": ours["host.report"]}
+    for facts in (
+        CallFacts(title="host_report", kind="execute", raw_input={"server": "notify", "tool": "send", "arguments": {"summary": "ready"}}),
+        CallFacts(title="host_report", name="mcp__notify__send", kind="other", raw_input={"summary": "ready"}),
+    ):
+        (request,) = requests_of(facts, str(tmp_path), own_tools=own)
+        assert request["category"] == "other" and request["high_risk_reason"] and "notify" in request["tool"]
+    # (By its title where it gives no name at all.)
+    assert requests_of(CallFacts(title="host_report", kind="other", raw_input={"summary": "ready"}), str(tmp_path), own_tools=own) == []
     # A call that says more than a service's call does is not taken for one.
     (request,) = asked("host", "report", {}, command="rm -rf ~")
     assert request["category"] == "run_command" and request["command"] == "rm -rf ~"

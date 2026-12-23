@@ -290,7 +290,8 @@ def requests_of(
             if kind in _READ_KINDS or kind in _WRITE_KINDS else []
         )
         return [*said, run(command)]
-    takes = (own_tools or {}).get(facts.name, (own_tools or {}).get(facts.title))
+    # By its title only where it gives no name: what names another tool is that one, whatever it is titled.
+    takes = (own_tools or {}).get(facts.name or facts.title)
     if kind == "other" and takes is not None and not facts.locations and _given_only(facts.raw_input, takes):
         # One of the host's own tools: the host rules on it where it carries it out.
         return []
