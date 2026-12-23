@@ -137,6 +137,7 @@ afterEach(() => {
   delete settings[TYPING_EFFECT_ENABLED_SETTING];
   delete settings[TYPING_EFFECT_STYLE_SETTING];
   document.querySelectorAll(`.${TYPING_EFFECT_LAYER_CLASS}`).forEach((node) => node.remove());
+  document.documentElement.removeAttribute('data-theme');
 });
 
 describe('typing effect settings', () => {
@@ -306,8 +307,22 @@ describe('starburst', () => {
     expect(count('burst')).toBe(0);
   });
 
+  it('creates no invisible rays or sparks in the light theme, however often it bursts', () => {
+    useFakeTimers();
+    const { typeChar } = setup();
+    for (let i = 0; i < 12; i += 1) {
+      typeChar('好');
+      typeChar('。');
+    }
+    expect(count('rays')).toBe(0);
+    expect(count('spark')).toBe(0);
+    // 名额没被看不见的占掉：第十二次照样迸开。
+    expect(count('burst')).toBe(12);
+  });
+
   it('bursts when typing pauses, and the held star goes away', () => {
     useFakeTimers();
+    document.documentElement.setAttribute('data-theme', 'dark');
     const { typeChar } = setup();
     typeChar('a');
     typeChar('b');
@@ -710,6 +725,47 @@ describe('combo', () => {
     // 左右不动：看着的字不乱晃。
     frames.forEach((frame) => expect(Math.abs(parseFloat(frame.translate))).toBe(0));
     expect(parseFloat(frames[1].translate.split(' ')[1])).toBeGreaterThan(0);
+  });
+
+  it('creates crit chips only in the dark theme, the one that draws them', () => {
+    useFakeTimers();
+    const { ime } = setup();
+    for (let i = 0; i < 6; i += 1) ime(3, '今天天气真好');
+    expect(count('crit')).toBe(6);
+    expect(count('chip')).toBe(0);
+    document.documentElement.setAttribute('data-theme', 'dark');
+    ime(3, '今天天气真好');
+    expect(count('chip')).toBeGreaterThan(0);
+  });
+
+  // macOS 的 WebKit：上屏前后会多报几次 input。
+  it.each([
+    ['deleteCompositionText and insertFromComposition before the commit', 'before'],
+    ['a plain insertText after the commit, in the same frame', 'same-frame'],
+    ['a plain insertText after the commit, a frame later', 'next-frame'],
+  ])('counts one IME commit once: %s', (_name, order) => {
+    useFakeTimers();
+    const { input } = setup();
+    const send = (type: string, data: string | null) => input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: type, data }));
+    fire(input, new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+    if (order === 'before') send('deleteCompositionText', null);
+    input.value = '你好世界';
+    input.selectionStart = input.selectionEnd = 4;
+    if (order === 'before') send('insertFromComposition', '你好世界');
+    input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '你好世界' }));
+    if (order === 'next-frame') flushFrames();
+    if (order !== 'before') send('insertText', '你好世界');
+    flushFrames();
+    vi.advanceTimersByTime(300);
+    expect(count('crit')).toBe(1);
+    expect(counter()?.querySelector('.neko-typing-combo__count')?.textContent).toBe('8');
+    // 接着真的打一个字，照常算。
+    input.value += 'a';
+    input.selectionStart = input.selectionEnd = 5;
+    send('insertText', 'a');
+    flushFrames();
+    vi.advanceTimersByTime(300);
+    expect(counter()?.querySelector('.neko-typing-combo__count')?.textContent).toBe('9');
   });
 
   it('bounces the count on ordinary keys again after a crit', () => {
@@ -1174,6 +1230,65 @@ describe('paw prints', () => {
     const paws = items('paw');
     expect(paws).toHaveLength(2);
     paws.forEach((paw) => expect(paw.classList.contains(TYPING_EFFECT_LEAVING_CLASS)).toBe(true));
+  });
+
+  it('lifts a paw from how it looks right now, so a faded one does not flash back', () => {
+    useFakeTimers();
+    const { input, typeChar } = setupStyle('paw');
+    typeChar(' ');
+    const [paw] = items('paw');
+    paw.style.opacity = '0.08';
+    input.value = '';
+    notifyTypingEffectSend(input.closest('section'));
+    flushFrames();
+    expect(prop(paw, '--fx-from-o')).toBe('0.08');
+    expect(stylesCss).toMatch(/@keyframes neko-typing-paw-lift\s*\{\s*(from|0%)\s*\{[^}]*--fx-from-o/);
+  });
+
+  it('lifts the paws left behind when a new row pushes their words up, and lets the next one land', () => {
+    useFakeTimers();
+    const { input, typeChar } = setupStyle('paw');
+    ['a', 'b', ' '].forEach((ch) => typeChar(ch));
+    const [old] = items('paw');
+    // 小窗多出一行：底边不动，上面的字整体上移。
+    const box = input.getBoundingClientRect();
+    input.getBoundingClientRect = () => ({ ...box, y: 0, top: 0, height: 60, toJSON: () => ({}) });
+    typeChar('c');
+    expect(old.classList.contains(TYPING_EFFECT_LEAVING_CLASS)).toBe(true);
+    vi.advanceTimersByTime(PAW_MIN_GAP_MS);
+    typeChar(' ');
+    const landed = items('paw').filter((paw) => !paw.classList.contains(TYPING_EFFECT_LEAVING_CLASS));
+    expect(landed).toHaveLength(1);
+  });
+
+  it('leaves the paws alone while their words stay put', () => {
+    useFakeTimers();
+    const { typeChar } = setupStyle('paw');
+    for (const ch of 'ab cd ef') {
+      typeChar(ch);
+      vi.advanceTimersByTime(PAW_MIN_GAP_MS);
+    }
+    items('paw').forEach((paw) => expect(paw.classList.contains(TYPING_EFFECT_LEAVING_CLASS)).toBe(false));
+  });
+
+  it('lands where the words will come to rest while the compact input is still sliding up', () => {
+    useFakeTimers();
+    const { input, typeChar } = setupStyle('paw');
+    typeChar(' ');
+    const resting = px(items('paw')[0], '--fx-y') - PAW_STEPS[0].dy;
+    items('paw').forEach((paw) => paw.remove());
+    vi.advanceTimersByTime(5000);
+    const box = input.getBoundingClientRect();
+    input.getBoundingClientRect = () => ({ ...box, y: box.y + 14, top: box.top + 14, bottom: box.bottom + 14, toJSON: () => ({}) });
+    const real = window.getComputedStyle.bind(window);
+    const spy = vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
+      const style = real(element, pseudo);
+      if (element === input) Object.defineProperty(style, 'translate', { configurable: true, value: '0px 14px' });
+      return style;
+    });
+    typeChar(' ');
+    spy.mockRestore();
+    expect(px(items('paw')[0], '--fx-y') - PAW_STEPS[0].dy).toBeCloseTo(resting);
   });
 
   it('keeps the paw until its own animation ends, not its glow ring', () => {

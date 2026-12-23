@@ -212,6 +212,14 @@ function ensureLayer(doc: Document): HTMLElement | null {
   return layer;
 }
 
+/**
+ * 现在是不是星辉（和样式里的 [data-theme="dark"] 看同一处）。散开的星芒、小星点、碎屑只有星辉画得出来：
+ * 晴窗下它们是 display: none，动画不跑、播完的事件不来，只会占着名额等兜底计时，把后面看得见的特效挤掉，所以不放。
+ */
+function isStarlit(doc: Document): boolean {
+  return Boolean(doc.body?.closest('[data-theme="dark"]'));
+}
+
 function removeItem(item: HTMLElement): void {
   const layer = item.parentElement;
   item.remove();
@@ -557,10 +565,11 @@ export function createStarburstEffect(): TypingEffectInstance {
     const level = Math.max(0.25, power);
     const vars = { '--fx-c': level.toFixed(3), '--fx-k': String(scale) };
     placeItem(doc, 'bloom', x, y, vars);
-    placeItem(doc, 'rays', x, y, vars);
+    const starlit = isStarlit(doc);
+    if (starlit) placeItem(doc, 'rays', x, y, vars);
     placeItem(doc, 'burst', x, y, vars);
-    // 散出去的小星点：攒得越满越多（晴窗的样式里不显示，见 styles/typing-effect.css）。
-    const sparks = 2 + Math.round(level * 4);
+    // 散出去的小星点：攒得越满越多（只有星辉有）。
+    const sparks = starlit ? 2 + Math.round(level * 4) : 0;
     for (let index = 0; index < sparks; index += 1) {
       const angle = ((index / sparks) * 360 + Math.random() * 30) * (Math.PI / 180);
       const reach = (10 + level * 14 + Math.random() * 4) * scale;
@@ -951,7 +960,8 @@ export function createComboEffect(): TypingEffectInstance {
       ray.style.setProperty('--ray-t', `${Math.round(230 + Math.random() * 110)}ms`);
       burst.appendChild(ray);
     }
-    for (let index = 0; index < 5; index += 1) {
+    const chips = isStarlit(doc) ? 5 : 0;
+    for (let index = 0; index < chips; index += 1) {
       const angle = (Math.random() - 0.5) * Math.PI * 0.6;
       const reach = (18 + power * 10 + Math.random() * 8) * scale;
       placeItem(doc, 'chip', x + 6, y, {
@@ -1102,6 +1112,22 @@ interface PawPrint {
   /** 爪印中心的横坐标、所在那一行的上沿（判断离得近不近）。 */
   x: number;
   lineTop: number;
+  /** 它上面那个字（空白不算）是第几个字符、落下时在哪：字挪了地方，爪印就不该留在原地。 */
+  anchor: number;
+  anchorX: number;
+}
+
+/**
+ * 字最后停在哪：小窗的输入框多出一行时，是先摆好再用 translate 从下面滑上去的（约 0.36 秒），
+ * 滑到一半量到的位置偏低，把还没滑完的那一截减掉。
+ */
+function getRestingCaretBox(textarea: HTMLTextAreaElement, position: number): CaretBox | null {
+  const caret = getCaretBox(textarea, position);
+  return caret && { ...caret, top: caret.top - slideOffset(textarea) };
+}
+
+function slideOffset(textarea: HTMLTextAreaElement): number {
+  return parseFloat((getComputedStyle(textarea).translate ?? '').split(' ')[1]) || 0;
 }
 
 export function createPawEffect(): TypingEffectInstance {
@@ -1109,6 +1135,8 @@ export function createPawEffect(): TypingEffectInstance {
   let step = 0;
   let lastLineTop: number | null = null;
   let prints: PawPrint[] = [];
+  // 上次看的时候字排成什么样（整块字的上沿、光标在哪一行）：没变就不用逐个去量。
+  let layout = '';
 
   const live = () => {
     prints = prints.filter((print) => print.element.isConnected);
@@ -1118,7 +1146,34 @@ export function createPawEffect(): TypingEffectInstance {
   let pauseTimer: ReturnType<typeof setTimeout> | null = null;
 
   const lift = (print: PawPrint) => {
-    if (!print.element.classList.contains(TYPING_EFFECT_LEAVING_CLASS)) fadeOutItem(print.element);
+    const { element } = print;
+    if (element.classList.contains(TYPING_EFFECT_LEAVING_CLASS)) return;
+    // 从它现在的样子抬起来：已经快淡没了的不会先闪回全亮，刚要落下的也不会先跳出来。
+    const { opacity, transform } = getComputedStyle(element);
+    if (opacity) element.style.setProperty('--fx-from-o', opacity);
+    if (transform && transform !== 'none') element.style.setProperty('--fx-from-t', transform);
+    fadeOutItem(element);
+  };
+
+  // 折行、滚动把字挪走了：落在旧位置上的爪印抬走，不挂到别的字底下，也不挡着新的落。
+  const liftMoved = (textarea: HTMLTextAreaElement) => {
+    const landed = live().filter((print) => (
+      print.textarea === textarea && !print.element.classList.contains(TYPING_EFFECT_LEAVING_CLASS)
+    ));
+    if (landed.length === 0) {
+      layout = '';
+      return;
+    }
+    const caret = getRestingCaretBox(textarea, textarea.selectionEnd ?? textarea.value.length);
+    const top = textarea.getBoundingClientRect().top - slideOffset(textarea) - textarea.scrollTop;
+    const next = `${Math.round(top)}|${caret ? Math.round(caret.top) : ''}`;
+    const changed = next !== layout;
+    layout = next;
+    if (!changed) return;
+    landed.forEach((print) => {
+      const now = getRestingCaretBox(textarea, print.anchor);
+      if (!now || Math.abs(now.top - print.lineTop) >= 1 || Math.abs(now.x - print.anchorX) >= 1) lift(print);
+    });
   };
 
   const cancelPause = () => {
@@ -1130,7 +1185,8 @@ export function createPawEffect(): TypingEffectInstance {
     const now = Date.now();
     if (now - lastAt < PAW_MIN_GAP_MS) return;
     const position = textarea.selectionEnd ?? textarea.value.length;
-    const caret = getVisibleCaretBox(textarea, position);
+    if (!getVisibleCaretBox(textarea, position)) return;
+    const caret = getRestingCaretBox(textarea, position);
     if (!caret) return;
     if (now - lastAt >= PAW_RESTART_MS || lastLineTop === null || Math.abs(lastLineTop - caret.top) >= 1) {
       step = 0;
@@ -1165,12 +1221,15 @@ export function createPawEffect(): TypingEffectInstance {
     ground.className = 'neko-typing-paw__ground';
     element.prepend(ground);
     step = (step + 1) % PAW_STEPS.length;
-    live().push({ element, textarea, position, x, lineTop: caret.top });
+    const anchor = Math.max(0, textarea.value.slice(0, position).trimEnd().length - 1);
+    const above = getRestingCaretBox(textarea, anchor);
+    live().push({ element, textarea, position, x, lineTop: caret.top, anchor, anchorX: above?.x ?? caret.x });
   };
 
   return {
     onInsert: (textarea, insert) => {
       cancelPause();
+      liftMoved(textarea);
       if (insert.wordEnd) {
         drop(textarea, insert.text);
         return;
@@ -1192,6 +1251,7 @@ export function createPawEffect(): TypingEffectInstance {
       live().forEach((print) => {
         if (print.textarea === textarea && print.position > position) lift(print);
       });
+      liftMoved(textarea);
       lastLineTop = null;
     },
     onSend: () => {
@@ -1377,12 +1437,22 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
       deferInsert(textarea, insert);
     };
 
+    // 刚上屏的那一次（见 handleInput）。
+    let committed: { textarea: HTMLTextAreaElement; data: string; value: string } | null = null;
+
     const handleInput = (event: Event) => {
-      if (!canPlay()) return;
       const textarea = targetInput(event.target);
       if (!textarea) return;
       const inputEvent = event as InputEvent;
       const inputType = inputEvent.inputType || '';
+      // macOS 的 WebKit 上屏时另外报「删掉组字文本」「插入上屏文本」，和 compositionend 是同一件事，只认后者。
+      if (inputType === 'deleteCompositionText' || inputType === 'insertFromComposition') return;
+      // 也有上屏之后再补一次普通插入的：输入框里的字和上屏那一刻一模一样，说明这次什么也没多打，不算。
+      const last = committed;
+      committed = null;
+      if (last && inputType === 'insertText' && last.textarea === textarea && last.value === textarea.value
+        && (!inputEvent.data || inputEvent.data === last.data)) return;
+      if (!canPlay()) return;
       if (inputEvent.isComposing || inputType === 'insertCompositionText') return;
       if (inputType.startsWith('delete')) {
         defer((fx) => fx.onDelete?.(textarea));
@@ -1393,6 +1463,7 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
     };
     const handleCompositionStart = (event: CompositionEvent) => {
       if (!targetInput(event.target)) return;
+      committed = null;
       defer((fx) => fx.onCompositionStart?.());
     };
     const handleCompositionUpdate = (event: CompositionEvent) => {
@@ -1407,6 +1478,7 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
         defer((fx) => fx.onCompositionCancel?.());
         return;
       }
+      committed = { textarea, data: event.data, value: textarea.value };
       if (!canPlay()) return;
       play(textarea, event.data, true);
     };

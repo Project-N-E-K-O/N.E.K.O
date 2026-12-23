@@ -827,12 +827,10 @@
   animation: neko-typing-paw-lift var(--nk-t-paw-lift, 200ms) cubic-bezier(0.4, 0, 1, 1) forwards;
 }
 
-.neko-typing-fx--paw.neko-typing-fx--leaving > .neko-typing-paw__ground {
-  animation: none;
-  opacity: 0;
-}
 
+/* 起点是抬起那一刻它自己的样子（typingEffect.ts 的 lift 写进来）：不写的话会从全亮、没有位移开始，快淡没的爪印会闪一下 */
 @keyframes neko-typing-paw-lift {
+  from { opacity: var(--fx-from-o, 0.9); transform: var(--fx-from-t, rotate(var(--fx-tilt, 0deg))); }
   to { opacity: 0; transform: translateY(-5px) rotate(var(--fx-tilt, 0deg)) scale(1.25); }
 }
 
