@@ -370,6 +370,19 @@ def test_task_agents_said_to_be_started_by_calls_of_ids_never_written_are_on_tho
             assert first["rev"] == second["rev"] == rows[-1].rowid
             meanwhile = _by_type(normalize(_facts(), rows[:-1]), "tool")
             assert [("child" in call, call["rev"]) for call in meanwhile] == [(False, rows[5].rowid), (False, rows[2].rowid)]
+    # Its commission ended, its run not yet (it may be taken up again before it does): a turn that is
+    # shown as ended as it is read is not over, and none is put on a call of it yet.
+    blocked = _rows(
+        ("turn_start", {}),
+        ("tool_start", {"tool_call_id": "toolu_x", "tool_name": "subagent", "args": {"description": "count"}}),
+        ("subagent_started", {"name": "Counter", "commission_id": "k1", "tool_call_id": "7"}),
+        ("status", {"from": "working", "to": "blocked", "reason": "no room"}),
+    )
+    made = normalize(_facts(status="blocked"), blocked)
+    assert _by_type(made, "turn")[0]["end"] == "blocked"
+    assert "child" not in _by_type(made, "tool")[0]
+    over = normalize(_facts(status="blocked"), [*blocked, *_rows(("ended", {"reason": "aborted"}), start=200)])
+    assert _by_type(over, "tool")[0]["child"]["name"] == "Counter"
 
 
 def test_what_the_user_redirected_it_with_begins_the_turn_after_the_one_it_ended():

@@ -295,7 +295,14 @@ class _Builder:
             _bump(entry, row.rowid)
         return turn
 
-    def _close_turn(self, row: Row, end: str, reason: str | None, code: str | None = None) -> None:
+    def _close_turn(
+        self, row: Row, end: str, reason: str | None, code: str | None = None, *, over: bool = True
+    ) -> None:
+        """End the turn under way as of ``row``.
+
+        ``over``: no more of it is to come. Not so of one ended as it is read (``finish``): rows of it
+        may still come, and what is said only of a turn that is over is not said of it.
+        """
         turn = self.turn
         if turn is None:
             return
@@ -306,7 +313,8 @@ class _Builder:
         if code:
             turn["code"] = code
         _bump(turn, row.rowid)
-        self._claim_left(turn["id"], row)
+        if over:
+            self._claim_left(turn["id"], row)
         for call in self.calls.values():
             if call["turn"] == turn["id"] and call["state"] == "running":
                 call["state"] = "interrupted"
@@ -800,7 +808,7 @@ class _Builder:
     def finish(self) -> Normalized:
         if self.turn is not None and self.ending is not None:
             # Its run never said it ended (the host went away): it ended as the commission did.
-            self._close_turn(*self.ending)
+            self._close_turn(*self.ending, over=False)
         if self.open_ask is not None and self.facts.status != "waiting_user" and self.left_waiting:
             self.open_ask["state"] = "withdrawn"
             _bump(self.open_ask, self.left_waiting)
