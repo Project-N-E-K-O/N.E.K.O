@@ -363,9 +363,9 @@ def version_of(text: str) -> tuple[int, ...] | None:
 
 
 def new_enough(version: str, least: str) -> bool:
-    """Whether a version is at least another; one that cannot be read is taken as new enough (and said to be unread)."""
+    """Whether a version is at least another; one that cannot be read is not, where another is asked for."""
     have, want = version_of(version), version_of(least)
-    return have is None or want is None or have >= want
+    return want is None or (have is not None and have >= want)
 
 
 def _expanded(place: str) -> str:
@@ -452,7 +452,7 @@ def _node_reason(command: Sequence[str], least: str, environment: Mapping[str, s
         return None
     version = ask_version(command[:1], ("--version",), environment)
     if not new_enough(version, least):
-        return f"it needs Node {least} or newer, and the Node it runs on is {version}"
+        return f"it needs Node {least} or newer, and the Node it runs on {f'is {version}' if version else 'did not say its version'}"
     return None
 
 

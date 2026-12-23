@@ -156,7 +156,8 @@ def test_a_version_is_read_from_what_a_program_says(text: str, version: tuple[in
 
 def test_a_version_is_compared_and_one_that_cannot_be_read_is_not_held_against_it() -> None:
     assert new_enough("2.1.330", "2.1.327") and not new_enough("2.1.300", "2.1.327")
-    assert new_enough("", "2.1.327") and new_enough("2.1.0", "")
+    # One that cannot be read is not known to be; none is asked for: any will do.
+    assert not new_enough("", "2.1.327") and new_enough("2.1.0", "") and new_enough("", "")
 
 
 def test_the_handshake_reads_what_is_declared_and_takes_away_what_the_catalog_withholds() -> None:
@@ -275,6 +276,17 @@ def test_a_kind_that_does_not_say_its_version_is_not_used_where_one_is_needed(tm
     _program(tmp_path / "bin", "fake-cli", "9.0.1 (Fake CLI)")
     with pytest.raises(AcpUnavailable, match="did not say its version"):
         find(replace(kind, min_version="", requires=required), search=[str(tmp_path / "bin")])
+
+
+@pytest.mark.parametrize(("says", "why"), [("v18.20.0", "the Node it runs on is v18.20.0"), ("", "did not say its version")])
+def test_a_kind_is_not_used_on_a_node_that_is_too_old_or_does_not_say(tmp_path: Path, monkeypatch, says: str, why: str) -> None:
+    _program(tmp_path / "bin", "fake-agent", "fake-agent 1.4.2")
+    monkeypatch.setattr(catalog, "command_for", lambda path, environment=None: ("node", path))
+    monkeypatch.setattr(catalog, "ask_version", lambda command, *args, **kwargs: says if len(command) == 1 else "fake-agent 1.4.2")
+    kind = Kind(id="fake", display="Fake", detect=Detect(names=("fake-agent",)), needs_node="22.0.0")
+    with pytest.raises(AcpUnavailable, match=why):
+        find(kind, search=[str(tmp_path / "bin")])
+    assert find(replace(kind, needs_node=""), search=[str(tmp_path / "bin")]).version == "fake-agent 1.4.2"
 
 
 def test_a_program_it_drives_is_required_and_handed_to_it(tmp_path: Path) -> None:
