@@ -738,10 +738,11 @@ async def test_native_callback_uses_the_registered_profile_and_releases_only_its
 
 
 def test_the_user_reads_the_name_of_dsh_and_not_its_id() -> None:
-    """Its full name where that stands alone, and ``DSH`` in a sentence, in every language of the pages and of the HUD."""
+    """Its full name where that stands alone, and ``DSH`` in a sentence, in every language of the pages, of the HUD and of what she passes on."""
     import json
     import re
 
+    from config.prompts.prompts_nekopower_brain import PERMISSION_CATEGORY_TEXTS
     from nekopower.dsh.provider import DshDriver
 
     root = Path(__file__).resolve().parents[3]
@@ -765,5 +766,9 @@ def test_the_user_reads_the_name_of_dsh_and_not_its_id() -> None:
                 waiting.extend(item.values() if isinstance(item, dict) else item)
             elif isinstance(item, str):
                 said.append(f"{locale.name}: {item}")
+    # What a question of whether a plugin may be added is put in for her, who says it to the user.
+    asked = [f"{lang}: {texts['dsh_plugin_add']}" for lang, texts in PERMISSION_CATEGORY_TEXTS.items()]
+    assert len(asked) == 8 and all("DSH" in words for words in asked)
+    said += asked
     assert sum("DSH" in words for words in said) > 100
     assert [words for words in said if by_id.search(words)] == []
