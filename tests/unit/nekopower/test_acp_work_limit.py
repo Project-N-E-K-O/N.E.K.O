@@ -513,6 +513,26 @@ async def test_one_that_reports_nothing_says_on_the_hud_that_it_stopped(hosts, t
     await let_go(host)
 
 
+async def test_one_she_tells_of_with_her_next_turn_shows_that_it_stopped_at_once(hosts, tmp_path, monkeypatch) -> None:
+    host, _home = await _refused_again_and_again(hosts, tmp_path, monkeypatch)
+    manager = host.task_agents
+    stuck = manager._stuck_over_refusals
+
+    async def told_of_later(session: Any, turns: int, inputs: Any) -> Any:
+        await host.ledger.update(session.commission_id, delivery="passive")
+        return await stuck(session, turns, inputs)
+
+    monkeypatch.setattr(manager, "_stuck_over_refusals", told_of_later)
+    commission_id = (await host.dispatch("fix the header of the shop site", lanlan_name="Lan", lang="en")).commission_id
+    await wait_status(host, commission_id, "blocked", timeout=30)
+    await wait_until(lambda: not manager.running, what="the session being released")
+    (report,) = [row.payload for row in await outbox(host, "task_result") if row.payload["task_id"] == commission_id]
+    # Without a ``visibility`` the main server shows it on the HUD as it comes, whenever she speaks of it.
+    assert report["delivery_mode"] == "passive" and "visibility" not in report and report["text"]
+    assert report["ui_notice"]["parts"][0]["key"] == "agent.hudNotice.refusedStopped"
+    await let_go(host)
+
+
 async def test_the_note_that_it_stopped_is_stored_with_the_stop_or_not_at_all(hosts, tmp_path, monkeypatch) -> None:
     """Of one that reports nothing it is all the user hears: tried again with the stop, and never lost beside it."""
     from config import nekopower_settings

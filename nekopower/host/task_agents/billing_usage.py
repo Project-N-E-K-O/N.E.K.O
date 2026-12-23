@@ -1954,9 +1954,11 @@ class BillingUsageMixin:
         """Put a commission down as stuck whose task agent ended ``turns`` turns in a row over something not allowed.
 
         It would go on asking for much the same, on the user's account. The
-        user is told that it stopped and why, always: with a commission that
-        reports nothing (``silent``) on the HUD alone. What it started is
-        stopped, and its session closed; said something to, it goes on.
+        user is told that it stopped and why, always: the HUD shows it at
+        once, and she says so when the commission's own ``delivery`` has her
+        speak of it (one that reports nothing, ``silent``, is on the HUD
+        alone). What it started is stopped, and its session closed; said
+        something to, it goes on.
 
         ``inputs``: how many of the texts sent to the session it had. Where
         one more is on its way (the user just said how to go on) it is not
