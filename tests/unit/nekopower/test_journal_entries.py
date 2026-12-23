@@ -207,6 +207,21 @@ def test_a_commission_that_ended_before_it_got_to_work_has_a_turn_with_what_it_w
     assert (turn["end"], turn.get("reason")) == ("stopped", None)
     assert [entry["text"] for entry in _by_type(stopped, "brief")] == ["sort the list", "by weight"]
     assert all(entry["turn"] == turn["id"] for entry in _by_type(stopped, "brief"))
+    # Taken up again with more said, and refused then for want of its runtime: a turn of its own, with what was said.
+    again = normalize(
+        _facts(source="console", dispatch_text="sort the list", status="blocked"),
+        [*failed, *_rows(
+            ("told", {"text": "try again please"}),
+            ("status", {"from": "failed", "to": "queued"}),
+            ("runtime_unavailable", {"reason": "dsh is not installed", "code": "runtime_not_installed"}),
+            ("status", {"from": "queued", "to": "blocked", "reason": "stuck"}),
+            start=200,
+        )],
+    )
+    first, second = _by_type(again, "turn")
+    assert (first["end"], first["reason"]) == ("failed", "the task agent could not be started: cannot start")
+    assert (second["end"], second["code"]) == ("blocked", "runtime_not_installed")
+    assert [(entry["text"], entry["turn"]) for entry in _by_type(again, "brief")] == [("sort the list", first["id"]), ("try again please", second["id"])]
     # Done without a turn of its own (handled elsewhere): as it was, nothing made up for it.
     assert not _by_type(normalize(_facts(status="done"), _rows(("created", {}), ("status", {"from": "queued", "to": "done"}))), "turn")
 

@@ -436,6 +436,8 @@ class _Builder:
                 self.answering = ask
         if became not in _ENDED:
             self.ending = None
+            # Taken up again: what is written of it from here on is of another start.
+            self.unstarted = None
             return
         reason = str(payload.get("reason") or "") if became in ("failed", "blocked") else None
         if self.turn is not None:
