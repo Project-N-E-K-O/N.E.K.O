@@ -317,6 +317,22 @@ async def test_a_turn_that_fails_ends_the_run_with_the_reason(tmp_path: Path, ds
     assert driver.events.of("taken") == []
 
 
+@pytest.mark.parametrize("goes", ["!fail the model gave up", "!crash"])
+@pytest.mark.parametrize(("begins", "worked_on"), [
+    ("", []), ("!say on it\n", []), ('!tool todo_write {"todos": []}\n', [2]),
+], ids=["no-sign", "a-reply", "a-call"])
+async def test_a_failed_run_says_which_texts_dsh_had_begun_to_act_on(
+    tmp_path: Path, dsh, begins: str, worked_on: list[int], goes: str,
+) -> None:
+    driver = dsh()
+    await driver.started(make_spec(tmp_path))
+    assert (await driver.run("s1", "one"))["worked_on"] == []
+    ended = await driver.run("s1", f"{begins}{goes}")
+    # Of the turn it failed in alone: the first one's text was said to be taken.
+    assert (ended["reason"], ended["worked_on"]) == ("error", worked_on)
+    assert [event["inputs"] for event in driver.events.of("taken")] == [1]
+
+
 async def test_close_stops_a_running_turn_and_announces_closed(tmp_path: Path, dsh) -> None:
     driver = dsh()
     await driver.started(make_spec(tmp_path))
@@ -1582,6 +1598,24 @@ async def test_the_hosts_tools_reach_dsh_as_a_service_and_keep_their_names_in_ev
     assert "found it" in results[2]
 
 
+async def test_each_task_agent_goes_on_record_with_the_call_that_started_it(tmp_path: Path, dsh) -> None:
+    """The host is asked under the number of a request; dsh told of the call under an id of its own, which the journal goes by."""
+    host, calls = _host()
+    driver = dsh(host)
+    await driver.started(make_spec(tmp_path))
+    look = {"description": "look", "prompt": "Look."}
+    await driver.run("s1", "\n".join(f"!host subagent {json.dumps(given)}" for given in (look, look, {**look, "prompt": "Look twice."})))
+    told = [event["tool_call_id"] for event in driver.events.of("tool_start")]
+    assert len(set(told)) == 3 and [payload["tool_call_id"] for _name, payload in calls] == told
+    # Nothing of a turn that is over is taken for a call of the next.
+    assert driver.runtime.call_in_flight("s1", "subagent", look) is None
+    # (Nor is anything of it kept.)
+    assert driver.runtime._sessions["s1"].carried_out == set()
+    # Of two alike at once, each is one of them.
+    driver.runtime._sessions["s1"].tool_calls.update({name: ("mcp__host__subagent", look) for name in ("a", "b")})
+    assert [driver.runtime.call_in_flight("s1", "subagent", dict(look)) for _ in range(3)] == ["a", "b", None]
+
+
 async def test_a_session_started_by_another_is_not_offered_the_subagent_tool(tmp_path: Path, dsh) -> None:
     from config.prompts.prompts_nekopower_dsh import DSH_SUBAGENT_SECTION
 
@@ -1696,6 +1730,9 @@ async def test_model_requests_go_to_each_sessions_own_model_and_report_its_usage
         assert (usage["s1"]["input"], usage["s1"]["output"], usage["s1"]["context_tokens"]) == (1200, 9, 1209)
         assert (usage["s2"]["input"], usage["s2"]["total_tokens"]) == (70, 79)
         assert usage["s1"]["context_window"] == model_a.context_window
+        # Which model answered and how long it took, for the usage page.
+        assert (usage["s1"]["model"], usage["s2"]["model"]) == ("model-a", "model-b")
+        assert 0 <= usage["s1"]["first_output_ms"] <= usage["s1"]["duration_ms"]
         # What dsh is configured with names neither a model's key nor its address.
         written = "".join(path.read_text(encoding="utf-8") for path in profile.config_dir(driver.home).iterdir())
         assert "key-a" not in written and "key-b" not in written and server.base_url not in written

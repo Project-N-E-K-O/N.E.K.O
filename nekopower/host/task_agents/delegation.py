@@ -1535,13 +1535,15 @@ class DelegationMixin:
             raise RuntimeError(f"no task agent was started: {refused}")
         return name, child
 
-    async def _runtime_wanted(self, parent: Commission, place: Session | None, name: str, preset: str | None) -> None:
+    async def _runtime_wanted(
+        self, parent: Commission, place: Session | None, name: str, preset: str | None, *, partner: bool = False
+    ) -> None:
         """Raise unless a task agent can be started in the runtime of that name (``runtime_refusal``)."""
         from nekopower.host.ledger import PRESET_OF_KIND
         from nekopower.host.runtimes import RUNTIME_REFUSALS
 
         refused = await self.runtime_refusal(
-            name, preset=preset or PRESET_OF_KIND["child"], project=parent.project, starter=place
+            name, preset=preset or PRESET_OF_KIND["child"], project=parent.project, starter=place, partner=partner
         )
         if refused is not None:
             raise RuntimeError(f"no task agent can be started in {name!r}: {RUNTIME_REFUSALS[refused]}")

@@ -152,6 +152,7 @@ SHOWN_SESSION_COLUMNS: frozenset[str] = frozenset(
     {
         "name", "status", "kind", "project", "workdir", "runtime", "wanted_runtime", "title", "duty", "summary",
         "preset", "model_slot", "model_name", "model_ident", "model_set", "compacted_at", "seat",
+        "account", "partners",
     }
 )
 # The kinds her commissions of a project are worked on in, one after the other.
@@ -240,8 +241,11 @@ HOST_ENDED_REASON = "the host process ended before this finished"
 # 21: a session may be asked to run in one runtime by name; nobody asked that of
 # one of an earlier ledger. 22: a session has how far the user read its journal
 # (``read_cursor``), and a commission may be filed by the user in the agency
-# (source ``console``); nothing of an earlier ledger is rewritten for either.)
-_SCHEMA_VERSION = 22
+# (source ``console``); nothing of an earlier ledger is rewritten for either.
+# 23: a session has the account it works with in a runtime that is given some
+# (``account``), and the other runtimes its task agent may have work done in
+# (``partners``); one of an earlier ledger has neither.)
+_SCHEMA_VERSION = 23
 # The first version in which an inbound external message carries its own dispatch
 # state: the messages of a ledger of an earlier one are given theirs from
 # ``dispatch_pending`` and the approval records.
@@ -379,7 +383,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     model_set TEXT NOT NULL DEFAULT '',
     adhoc INTEGER NOT NULL DEFAULT 0,
     wanted_runtime TEXT NOT NULL DEFAULT '',
-    read_cursor INTEGER NOT NULL DEFAULT 0
+    read_cursor INTEGER NOT NULL DEFAULT 0,
+    account TEXT NOT NULL DEFAULT '',
+    partners TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS sessions_by_name ON sessions (lanlan_name, name);
 CREATE INDEX IF NOT EXISTS sessions_by_project ON sessions (lanlan_name, project, kind);
@@ -929,6 +935,12 @@ class Session:
     # How far the user read the session's journal: the ``rowid`` of the latest row of
     # ``events`` an entry they saw is as new as. 0 for nothing read.
     read_cursor: int = 0
+    # The account it works with where its runtime is given some, by its id: the one it was
+    # opened with, or before that the one whoever made it named. "" where nobody named one
+    # and it was not opened yet, and for a runtime that is given none.
+    account: str = ""
+    # The other runtimes its task agent may have work done in, as JSON (``partners.py``).
+    partners: str = ""
 
     @property
     def tokens(self) -> int:
@@ -1052,6 +1064,8 @@ _ADDED_SESSION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("adhoc", "INTEGER NOT NULL DEFAULT 0"),
     ("wanted_runtime", "TEXT NOT NULL DEFAULT ''"),
     ("read_cursor", "INTEGER NOT NULL DEFAULT 0"),
+    ("account", "TEXT NOT NULL DEFAULT ''"),
+    ("partners", "TEXT NOT NULL DEFAULT ''"),
 )
 # The columns that say which model a session's task agent is sent to, other than whether it goes free.
 _MODEL_TEXT_COLUMNS: tuple[str, ...] = ("model_slot", "model_name", "model_ident", "model_fallback", "model_tier")
@@ -2514,6 +2528,35 @@ class SchemaLifecycleMixin:
             return result
 
         return await loop.run_in_executor(executor, call)
+
+    async def read(self, work: Callable[[sqlite3.Connection], T]) -> T:
+        """Run ``work(connection)`` on a worker thread, over a connection of its own that only reads.
+
+        For what takes long to add up: the ledger's thread, which every
+        write waits for, goes on meanwhile. ``work`` sees the ledger as it
+        was at one moment. No more than two at a time, and the others
+        wait: the threads are those the rest of the host uses as well.
+        """
+        await self.open()
+        path = self._where()
+
+        def call() -> T:
+            conn = _ledger_facade.sqlite3.connect(
+                str(path), timeout=_ledger_facade._BUSY_TIMEOUT_SECONDS, isolation_level=None
+            )
+            try:
+                conn.row_factory = _ledger_facade.sqlite3.Row
+                conn.execute("PRAGMA query_only=ON")
+                conn.execute("BEGIN")
+                return work(conn)
+            finally:
+                conn.close()
+
+        from utils.asyncio_executor import to_thread_through_cancellation
+
+        async with self._reading:
+            # (Given up on, the thread reads on: its place is taken until it is done.)
+            return await to_thread_through_cancellation(call)
 
     def run_sync(self, work: Callable[[sqlite3.Connection], T]) -> T:
         """Synchronously run ``work(connection)`` on the ledger thread inside one transaction."""

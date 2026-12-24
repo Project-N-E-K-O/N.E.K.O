@@ -7,6 +7,7 @@
       <span class="head__state"><span :class="{ 'is-stuck': isStuck(row) }">{{ t(isStuck(row) ? 'status.stuck' : `status.${status}`) }}</span><span v-if="since" class="nk-num">{{ since }}</span></span>
     </template>
     <span class="head__tools">
+      <button v-if="row?.commission && !row.archived" type="button" class="nk-winbtn" :aria-label="t(overview.place.value === 'off' ? 'board.overview.open' : 'board.overview.close')" :title="t(overview.place.value === 'off' ? 'board.overview.open' : 'board.overview.close')" :aria-pressed="overview.place.value !== 'off'" data-testid="overview-toggle" @click="overview.toggle"><NekoIcon :icon="iconPanel" class="head__panel" /></button>
       <ActionMenu v-if="row" :items="menu" :label="t('shell.more')" testid="session-more" @select="emit('menu', $event)" />
       <span v-if="row" class="head__gap" />
       <WindowButtons />
@@ -20,6 +21,7 @@ import { iconChevRight, iconPanel, iconUsers } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import ActionMenu from '@/components/console/ActionMenu.vue'
 import WindowButtons from './WindowButtons.vue'
+import { useOverview } from '../board/overview'
 import { spanWords } from '../format'
 import type { SessionRow } from '../journal/types'
 import { kindColor, kindOf } from '../kinds'
@@ -38,6 +40,7 @@ const now = useNow()
 const store = useAgencyStore()
 /** Which of the user's sign-ins it works with, where they have several of its kind. */
 const account = computed(() => (props.row?.account && !props.row.account.gone && store.several.has(props.row.runtime) ? signInName(props.row.account, words) : ''))
+const overview = useOverview()
 const kind = computed(() => kindOf(props.row?.runtime ?? 'builtin'))
 const status = computed(() => (props.row ? statusOf(props.row) : 'idle'))
 const since = computed(() => {
@@ -57,5 +60,6 @@ const menu = computed(() => [{ id: 'partners', label: t('kinds.partners.entry'),
 .head__state .is-stuck { color: var(--nk-warn); font-weight: 600; }
 .head__state .nk-num { font-size: 13px; }
 .head__tools { display: flex; flex: none; align-items: center; gap: 6px; margin-inline-start: auto; -webkit-app-region: no-drag; }
+.head__panel { width: 18px; height: 18px; scale: -1 1; }
 .head__gap { width: 1px; height: 16px; margin: 0 6px; background: var(--nk-line); }
 </style>

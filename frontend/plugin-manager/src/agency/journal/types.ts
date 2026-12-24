@@ -24,8 +24,8 @@ export interface SessionCommission {
   /** As the ledger has it: `queued`, `working`, `waiting_user`, `done`, `blocked`, `failed`, `cancelled`; or `resting`. */
   status: string
   started_at: number | null
-  /** It names a kind of familiar that cannot be started: the kind, and why. Null otherwise. */
-  stuck_on_runtime?: ({ wanted: string; code?: string | null; reason: string } & AccountStop) | null
+  /** It names a kind of familiar that cannot be started: the kind, and why. Null otherwise. Of an account (`account_…`), whether the house can take it over is said by `builtin`. */
+  stuck_on_runtime?: ({ wanted: string; code?: string | null; reason: string; builtin?: boolean } & AccountStop) | null
 }
 
 export interface SessionRow {
@@ -56,6 +56,8 @@ export interface SessionRow {
   last_failed: boolean
   /** What it changed waits to be merged. */
   unlanded: boolean
+  /** The copy of the project it worked in, where that is still there for the user to see to: held back or not merged, waiting for its pull request, or kept. */
+  tree: 'held' | 'unlanded' | 'pr_open' | 'kept' | null
   archived: boolean
   last_active_at: number
   /** What it is at in a few words, or the beginning of the last thing it said. */

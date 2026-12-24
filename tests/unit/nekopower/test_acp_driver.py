@@ -13,6 +13,7 @@ import asyncio
 import dataclasses
 import json
 import os
+import shutil
 import sys
 import threading
 from pathlib import Path
@@ -285,6 +286,101 @@ async def test_a_process_that_ends_ends_its_sessions_which_are_taken_up_later(tm
     assert again["resumed"] is True and driver.launches == 2
 
 
+_CALLS = '!update {{"sessionUpdate": "{kind}", "toolCallId": "{id}", "title": "a tool", "status": "{status}"}}\n'
+
+
+@pytest.mark.parametrize("kind", ["tool_call", "tool_call_update"])
+async def test_a_call_told_of_between_two_turns_is_no_act_of_the_next(tmp_path: Path, agent, kind: str) -> None:
+    """A helper that goes on by itself calls something while nothing is under way, and is told of again in the next turn."""
+    driver = agent()
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", "one")
+    call = {"toolCallId": "beside", "title": "a tool", "status": "in_progress"}
+    driver.runtime._on_update(driver.runtime._sessions["s1"], {"sessionUpdate": kind, **call})
+    goes_on = _CALLS.format(kind="tool_call_update", id="beside", status="in_progress")
+    ended = await driver.run("s1", f"{goes_on}!fail out of sorts")
+    assert (ended["reason"], ended["worked_on"]) == ("error", [])
+    # Begun under its id in a turn, and not over as that ends: of that turn from then on, and of none after it.
+    begins = _CALLS.format(kind="tool_call", id="beside", status="in_progress")
+    ended = await driver.run("s1", f"{begins}!fail out of sorts")
+    assert (ended["reason"], ended["worked_on"]) == ("error", [3])
+    ended = await driver.run("s1", f"{goes_on}!fail out of sorts")
+    assert (ended["reason"], ended["worked_on"]) == ("error", [])
+
+
+async def test_an_agent_that_asks_whether_it_may_has_begun_to_act(tmp_path: Path, agent) -> None:
+    """Also where it told of no call before it asked."""
+    driver = agent(HostCallbacks(decide_permission=_refuse))
+    await driver.started(make_spec(tmp_path))
+    gate = tmp_path / "gate"
+    await driver.runtime.prompt("s1", f"!until {gate}\n!fail out of sorts")
+    async with asyncio.timeout(20):
+        while not driver.record("session/prompt"):
+            await asyncio.sleep(0.01)
+    session = driver.runtime._sessions["s1"]
+    await driver.runtime._on_request(session.process, "session/request_permission", {
+        "sessionId": session.agent_id,
+        "toolCall": {"toolCallId": "c1", "title": "npm test", "kind": "execute", "rawInput": {"command": "npm test"}},
+        "options": [{"optionId": "no", "name": "no", "kind": "reject_once"}],
+    })
+    gate.touch()
+    ended = await driver.events.wait_ended("s1")
+    assert (ended["reason"], ended["worked_on"]) == ("error", [1])
+    # It was a call of that turn: told of again in the next, it is no act of that one.
+    late = _CALLS.format(kind="tool_call_update", id="c1", status="completed")
+    ended = await driver.run("s1", f"{late}!fail out of sorts")
+    assert (ended["reason"], ended["worked_on"]) == ("error", [])
+
+
+@pytest.mark.parametrize("goes", ["!fail out of sorts", "!crash"])
+@pytest.mark.parametrize(("begins", "worked_on"), [
+    ("", []),
+    # Words alone: some say what went wrong so, before the turn fails.
+    ("!say The service is busy.\n", []), ("!think let me see\n", []),
+    (_CALLS.format(kind="tool_call", id="new", status="pending"), [2]),
+    (_CALLS.format(kind="tool_call", id="new", status="completed"), [2]),
+    (_CALLS.format(kind="tool_call_update", id="new", status="in_progress"), [2]),
+    (_CALLS.format(kind="tool_call_update", id="new", status="completed"), [2]),
+    # Its ids may begin anew with each turn.
+    (_CALLS.format(kind="tool_call", id="over", status="pending"), [2]),
+    # Of a call of the turn before, which went on beside this one, or was over then.
+    (_CALLS.format(kind="tool_call_update", id="on", status="in_progress"), []),
+    (_CALLS.format(kind="tool_call_update", id="on", status="completed"), []),
+    (_CALLS.format(kind="tool_call_update", id="over", status="completed"), []),
+    # Told of more than once, too.
+    (_CALLS.format(kind="tool_call_update", id="on", status="in_progress") * 2, []),
+    (_CALLS.format(kind="tool_call_update", id="on", status="in_progress")
+     + _CALLS.format(kind="tool_call_update", id="on", status="completed"), []),
+    (_CALLS.format(kind="tool_call_update", id="over", status="completed") * 2, []),
+], ids=["no-sign", "words", "a-thought", "a-call", "a-call-that-is-over", "a-call-begun-by-an-update", "a-call-told-of-as-it-ends", "a-call-by-an-old-id", "goes-on", "ends-late", "ended-twice",
+    "goes-on-and-on", "goes-on-and-ends", "ended-three-times"])
+async def test_a_failed_run_says_which_texts_the_agent_had_begun_to_act_on(
+    tmp_path: Path, agent, begins: str, worked_on: list[int], goes: str,
+) -> None:
+    driver = agent()
+    await driver.started(make_spec(tmp_path))
+    one = "one\n" + "".join(
+        _CALLS.format(kind="tool_call", id=call, status=status) for call, status in (("on", "in_progress"), ("over", "completed"))
+    )
+    ended = await driver.run("s1", one)
+    assert (ended["worked_on"], ended["open_inputs"]) == ([], [])
+    gate = tmp_path / "gate"
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", f"{begins}!until {gate}\n{goes}")
+    async with asyncio.timeout(20):
+        while len(driver.record("session/prompt")) < 2:
+            await asyncio.sleep(0.01)
+    # Said meanwhile, for a turn that never comes: a run that failed goes on with nothing of itself.
+    await driver.runtime.steer("s1", "three")
+    gate.touch()
+    ended = await driver.events.wait_ended("s1", start=position)
+    # (Whether it is in its conversation is not known, either way.)
+    assert (ended["reason"], ended["worked_on"], ended["open_inputs"]) == ("error", worked_on, [2])
+    await asyncio.sleep(0.1)
+    assert len(driver.record("session/prompt")) == 2
+    assert [event["inputs"] for event in driver.events.of("taken")] == [1]
+
+
 async def test_what_comes_while_a_turn_is_under_way_waits_for_the_next(tmp_path: Path, agent) -> None:
     driver = agent()
     await driver.started(make_spec(tmp_path))
@@ -396,6 +492,8 @@ async def test_where_the_host_cannot_be_told_the_run_says_itself_why_it_stopped(
     async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         if payload["work"].get("standing"):
             return {"allow": True}
+        # Said while the host is being told: not sent, as the host closes the session of a run that failed.
+        await driver.runtime.steer("s1", "do it without the tests")
         raise RuntimeError("the ledger is locked")
 
     driver = agent(HostCallbacks(decide_permission=_refuse, **({"budget": budget} if fails else {})), **_REFUSED_AGAIN)
@@ -403,7 +501,8 @@ async def test_where_the_host_cannot_be_told_the_run_says_itself_why_it_stopped(
     ended = await driver.run("s1", "one", opening=True)
     # Not as stopped, of which the user would hear nothing.
     assert ended["reason"] == "error" and "3 turns in a row ended because something it asked for was not allowed" in ended["error"]
-    assert len(driver.record("session/prompt")) == 3
+    await asyncio.sleep(0.1)
+    assert len(driver.record("session/prompt")) == 3 and [event["inputs"] for event in driver.events.of("taken")] == [1]
 
 
 async def test_what_was_said_before_an_agent_stopped_by_itself_is_in_its_session(tmp_path: Path, agent) -> None:
@@ -412,7 +511,7 @@ async def test_what_was_said_before_an_agent_stopped_by_itself_is_in_its_session
     spec = make_spec(tmp_path)
     await driver.started(spec)
     await driver.run("s1", "!say before\n!stop\n!say after")
-    (kept,) = json.loads((driver.home / "fake-sessions.json").read_text(encoding="utf-8")).values()
+    (kept,) = (json.loads(file.read_text(encoding="utf-8")) for file in (driver.home / "fake-sessions").iterdir())
     assert kept["said"] == ["before"]
 
 
@@ -1617,7 +1716,11 @@ async def test_a_process_that_goes_while_a_turn_is_noted_is_told_gone_once_it_is
 
 @pytest.mark.parametrize("said", [False, True], ids=["nothing-else-queued", "the-host-said-more"])
 async def test_a_late_result_waiting_as_its_turn_fails_sets_nothing_going(tmp_path: Path, agent, monkeypatch, said: bool) -> None:
-    """It came in before the turn went wrong, and waits for the next: that is not begun by it."""
+    """It came in before the turn went wrong, and waits for the next: that is not begun by it.
+
+    Nor by what the host said meanwhile. It is not said to be taken, and
+    the host, which closes the session now, tells it again.
+    """
     monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 0.3)
 
     async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1641,19 +1744,17 @@ async def test_a_late_result_waiting_as_its_turn_fails_sets_nothing_going(tmp_pa
     gate.write_text("go", encoding="utf-8")
     ended = await driver.events.wait_ended("s1", 10)
     assert ended["reason"] == "error"
-    if said:
-        # The turn it goes in, however long that takes to begin.
-        await driver.events.wait_for(lambda e: e["type"] == "ended" and e["reason"] == "completed", timeout=20)
-    else:
-        # Nothing is under way, and nothing waits to be: no turn is to come.
-        await asyncio.sleep(0)
-        session = driver.runtime._sessions["s1"]
-        assert session.run is None and session.queue == []
-    # What the host said is sent, as ever, and what came of the call goes with it.
-    after = [row["text"] for row in driver.record("session/prompt")[1:]]
-    assert len(after) == (1 if said else 0) and all(_late_then(text, "and one more thing") for text in after)
+    # Nothing is under way, and nothing waits to be: no turn is to come.
+    await asyncio.sleep(0)
+    session = driver.runtime._sessions["s1"]
+    assert session.run is None and session.queue == []
+    assert len(driver.record("session/prompt")) == 1 and driver.events.of("taken") == []
     (notice,) = driver.events.of("notice")
     assert (notice["code"], notice["params"]) == ("late_result_held", {"tool": "note_lesson"})
+    # What came of the call goes with what the host says next.
+    await driver.run("s1", "go on")
+    (after,) = [row["text"] for row in driver.record("session/prompt")[1:]]
+    assert _late_then(after, "go on") and "and one more thing" not in after
 
 
 async def test_a_late_result_of_a_turn_that_failed_sets_nothing_going(tmp_path: Path, agent, monkeypatch) -> None:
@@ -2354,7 +2455,7 @@ async def test_a_session_begun_anew_is_told_no_late_result_of_the_one_before(tmp
     await _closed(driver)
     assert _noted(spec)["late"]
     # The agent's record of it is gone (it was installed anew, say): nothing was promised to the new one.
-    (driver.home / "fake-sessions.json").unlink()
+    shutil.rmtree(driver.home / "fake-sessions")
     assert (await driver.started(spec))["resumed"] is False
     await driver.run("s1", "go on")
     assert "earlier call" not in driver.record("session/prompt")[-1]["text"] and "late" not in _noted(spec)
@@ -2552,6 +2653,30 @@ async def test_what_a_turn_that_went_wrong_took_is_kept(tmp_path: Path, agent, m
     assert note["work"]["messages"] == 2
 
 
+async def test_what_is_said_as_the_end_of_a_failed_run_is_being_seen_to_is_not_sent(tmp_path: Path, agent, monkeypatch) -> None:
+    """The run has gone wrong, and its end is not told yet: what the host sends then begins no other."""
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 60)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    _asked, budget = _budget([])
+    driver = agent(HostCallbacks(budget=budget))
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", "one", opening=True)
+    held, go_on = _next_note_held(monkeypatch)
+    position = len(driver.events.events)
+    try:
+        await driver.runtime.prompt("s1", "!fail out of sorts")
+        assert await asyncio.to_thread(held.wait, 10)
+        await driver.runtime.steer("s1", "and one more thing")
+    finally:
+        go_on.set()
+    assert (await driver.events.wait_ended("s1", 10, start=position))["reason"] == "error"
+    await asyncio.sleep(0.1)
+    assert [row["text"].splitlines()[-1] for row in driver.record("session/prompt")] == ["one", "!fail out of sorts"]
+    # What the host sends once it was told begins one, as ever.
+    await driver.run("s1", "go on")
+    assert driver.record("session/prompt")[-1]["text"] == "go on"
+
+
 async def test_a_command_an_agent_wraps_in_a_shell_is_asked_about_where_commands_are_allowed(tmp_path: Path) -> None:
     from nekopower.acp.permissions import CallFacts, requests_of
     from nekopower.host.permissions import PermissionGate, PermissionStore
@@ -2629,3 +2754,23 @@ async def test_a_standing_the_host_fails_to_give_after_a_stop_gives_no_old_count
     # What comes next is not let in on the count of the commission before: the host is asked again.
     assert (await driver.run("s1", "three"))["reason"] == "aborted"
     assert asked == 3 and [row["text"] for row in driver.record("session/prompt")] == ["one"]
+
+
+async def test_a_call_of_the_hosts_tools_is_traced_to_the_code_it_is_made_from(tmp_path: Path, agent) -> None:
+    """OpenCode tells of a piece of code, and calls the tools from there."""
+    from nekopower.acp.permissions import CallFacts
+
+    driver = agent()
+    await driver.started(make_spec(tmp_path))
+    given = {"partner": "codex", "description": "look", "prompt": "Look."}
+    calls = driver.runtime._sessions["s1"].calls
+    calls["read"] = CallFacts(name="read", raw_input={"path": "a.py"})
+    calls["code"] = CallFacts(title="execute", raw_input={"code": "return await tools.host.hand_to_partner({partner: 'codex'})"})
+    found = driver.runtime.call_in_flight
+    # Any number may come from one piece of code; none of another tool, or of another service's.
+    assert [found("s1", "hand_to_partner", given) for _ in range(2)] == ["code", "code"] and found("s1", "stop_partner", {}) is None
+    calls["code"].raw_input = {"code": "tools.other.hand_to_partner({})"}
+    assert found("s1", "hand_to_partner", given) is None
+    # From which of two it came is not known.
+    calls["code"].raw_input = calls["read"].raw_input = {"code": "tools['host'].hand_to_partner({})"}
+    assert found("s1", "hand_to_partner", given) is None

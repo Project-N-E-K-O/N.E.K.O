@@ -9,19 +9,16 @@ import { cardLocation, settingsRedirect } from '@/components/settings/cards'
 import { diagnoseRedirect } from '@/components/plugin/detail/pluginRoutes'
 
 const familiarPages = () => import('./familiarPages')
-const agency = () => familiarPages().then((pages) => pages.agency())
+const agency = (name: keyof typeof import('@/agency/pages')) => () => familiarPages().then((pages) => pages.agency()).then((pages) => pages[name])
 
 const routes: RouteRecordRaw[] = [
   // The agency: a window of its own (`neko_agency`), with its own shell instead of the console's layout.
   // Its words come with its pages, so it writes the window's title itself.
   {
     path: '/agency',
-    component: () => agency().then((pages) => pages.AgencyShell),
+    component: agency('AgencyShell'),
     children: [
-      { path: '', name: 'Agency', component: () => agency().then((pages) => pages.AgencyHome) },
-      { path: 's/:session', name: 'AgencySession', component: () => agency().then((pages) => pages.AgencySession) },
-      { path: 'summon', name: 'AgencySummon', component: () => agency().then((pages) => pages.SummonScreen) },
-      { path: 'kinds/:kind', name: 'AgencyKind', component: () => agency().then((pages) => pages.AgencyKind) },
+      ...([['', 'Agency'], ['s/:session', 'AgencySession'], ['summon', 'AgencySummon'], ['kinds/:kind', 'AgencyKind'], ['usage', 'AgencyUsage']] as const).map(([path, name]) => ({ path, name, component: agency(name) })),
       { path: ':pathMatch(.*)*', redirect: '/agency' },
     ],
   },

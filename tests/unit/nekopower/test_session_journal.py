@@ -105,6 +105,48 @@ async def test_the_rows_of_the_sessions_have_the_fields_of_the_fixture_and_say_h
     assert (await host.ledger.get_session(done.session_id)).read_cursor == row["cursor"]
 
 
+async def test_a_row_tells_how_the_copy_its_session_left_stands_on_the_board_or_off_it(hosts, tmp_path):
+    from nekopower.host.journal import listing
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([_report("ready", "tidied")]))
+    done = await _over(host, await _dispatch(host, "tidy the notes"))
+    sid, agent = done.session_id, (await host.ledger.get_session(done.session_id)).agent_id
+    now = host.ledger._clock()
+
+    async def told(*, archived: bool = False) -> Any:
+        listed = next(item for item in (await host.sessions_listing(archived=archived))["sessions"] if item["id"] == sid)
+        by_id = (await listing.rows(host, [sid]))[sid]
+        assert by_id["tree"] == listed["tree"] and by_id["archived"] is archived
+        on_board = sid in {card["id"] for card, _project in listing._board_cards(await host.board(None, None, None))}
+        return listed["tree"], on_board
+
+    async def last_used(days: float, *, recalled: float | None = None) -> None:
+        at = None if recalled is None else now - recalled * 86400.0
+        await host.ledger.run(
+            lambda conn: (
+                conn.execute("UPDATE sessions SET last_active_at = ? WHERE id = ?", (now - days * 86400.0, sid)),
+                conn.execute("UPDATE agents SET recalled_at = ? WHERE id = ?", (at, agent)),
+            )
+            and None
+        )
+
+    assert await told() == (None, True)
+    for tree_id, state in (("t1", "kept"), ("t2", "pr_open"), ("t3", "discarding")):
+        path = str(tmp_path / tree_id)
+        await host.ledger.add_tree(id=tree_id, project_dir=str(tmp_path), path=path, workdir=path, state=state, session_id=sid)
+    # Of several the one that is to be seen to first.
+    assert await told() == ("pr_open", True)
+    await host.ledger.update_tree("t2", state="discarding")
+    assert await told() == ("kept", True)
+    # At rest and on the board no more, put away, and recalled from there.
+    await last_used(4)
+    assert await told() == ("kept", False)
+    await last_used(8)
+    assert await told(archived=True) == ("kept", False)
+    await last_used(8, recalled=4)
+    assert await told() == ("kept", False)
+
+
 async def test_a_session_that_never_took_work_is_newer_once_renamed_and_its_row_is_on_record(hosts, tmp_path):
     host = _builtin(hosts, tmp_path, ScriptedLLM([]))
     made = await host.open_session("Lan", "Shop site")

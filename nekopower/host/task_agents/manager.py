@@ -81,6 +81,7 @@ from .types import (
     _Beside,
     _Session,
     _number,
+    _reached,
     _ended_as,
     _refused_answer,
     _refusal,
@@ -93,6 +94,7 @@ from .callbacks import CallbacksMixin
 from .forks_beside import ForksBesideMixin
 from .messaging import MessagingMixin
 from .delegation import DelegationMixin
+from .partner_work import PartnerWorkMixin
 from .opening import OpeningMixin
 from .scheduling import SchedulingMixin
 from .runtime_events import RuntimeEventsMixin
@@ -112,6 +114,7 @@ class TaskAgentManager(
     ForksBesideMixin,
     MessagingMixin,
     DelegationMixin,
+    PartnerWorkMixin,
     OpeningMixin,
     SchedulingMixin,
     RuntimeEventsMixin,
@@ -973,14 +976,16 @@ class TaskAgentManager(
         return await self.stop_runtime(RUNTIME_DSH, then, clear=clear)
 
     async def runtime_refusal(
-        self, name: str, *, preset: str, project: str | None = None, starter: Session | None = None
+        self, name: str, *, preset: str, project: str | None = None, starter: Session | None = None,
+        partner: bool = False,
     ) -> str | None:
         """Return why a new session of a preset cannot be asked to run in a runtime; None where it can.
 
         One of ``runtimes.RUNTIME_REFUSALS``, told to whoever names the
         runtime at the moment it is named, and not found out by the
         commission later. ``starter`` is the session of the task agent that
-        starts it, whose model it may take. Whether the runtime comes up, and
+        starts it, whose model it may take; as a ``partner`` (``partner_work.py``)
+        it works on the model that runtime has. Whether the runtime comes up, and
         takes the model, is only known once a commission starts in it.
         """
         if name == RUNTIME_BUILTIN:
@@ -996,7 +1001,7 @@ class TaskAgentManager(
 
         template = await asyncio.to_thread(self.templates.resolve, preset, project)
         choice = await self.role_models.choose(preset, project, inherited)
-        return unfit_for(self._runtimes.capabilities(name), template, own_model=not choice.agent)
+        return unfit_for(self._runtimes.capabilities(name), template, own_model=not choice.agent and not partner)
 
     async def available(self, session: Session | None = None) -> tuple[bool, str]:
         """Return whether a task agent could be started, and if not, why.
@@ -1098,6 +1103,7 @@ class TaskAgentManager(
             wake_schedule=self._session_action("schedule_wake", self._cb_wake_schedule),
             session_ask=self._session_action("ask_session", self._cb_session_ask),
             session_cron=self._session_action("cron", self._cb_session_cron),
+            partner_start=self._cb_partner_start,
             hand_over=self._cb_hand_over,
             staff=self._cb_staff,
             plugins=self._cb_plugins,
@@ -1724,6 +1730,8 @@ class TaskAgentManager(
         summary: bool = False,
         fallback: bool = False,
         fallback_model: str = "",
+        duration_ms: int | None = None,
+        first_output_ms: int | None = None,
     ) -> bool:
         """Record dialogue turn usage on the session row and account against free quota when metered.
 
@@ -1787,6 +1795,23 @@ class TaskAgentManager(
                     still_allowed = False
             if explicit_denial:
                 self._note_quota(False, now=now)
+        self._note_request_of_session(
+            session_id,
+            {
+                "input": input_tokens,
+                "output": output_tokens,
+                "cache_read": cache_read,
+                "cache_write": cache_write,
+                "context_tokens": context_tokens or 0,
+                "summary": summary,
+                "fallback": fallback,
+                "prefix_changed": prefix_changed,
+                "request_started_at": request_started_at,
+                "duration_ms": duration_ms,
+                "first_output_ms": first_output_ms,
+                "model": resolved_model,
+            },
+        )
         # Observe prompt-cache TTL only AFTER ledger usage and free quota metering commit,
         # so turn-deadline cancellation during capability-store locking cannot drop billing.
         if count_request and not fallback and self._model_capabilities is not None and model:
@@ -1871,6 +1896,9 @@ class TaskAgentManager(
     # (``usage_limit.UsageLimitStore.get``). Set by the host; a manager
     # made without one goes by the setting.
     usage_limit_of: Callable[[], Awaitable[int | None]] | None = None
+    # Likewise the limits of time and messages the user set, by name, for a runtime that
+    # reports no tokens (``work_limit.WorkLimitStore.get``).
+    work_limits_of: Callable[[], Awaitable[dict[str, int]]] | None = None
 
     # -- shutdown ---------------------------------------------------------
 
@@ -2138,6 +2166,9 @@ class TaskAgentManager(
             elif event.get("type") == "tool_end":
                 self._finish_control_event(session, event)
             elif event.get("type") == "ended":
+                reached = _reached(event)
+                if reached is not None:
+                    self._commit_pending_input_taint(session.commission_id, reached)
                 self._owe_end(session, event)
         for session in list(self._sessions.values()):
             # What it took in a run that was not seen to end: told with how

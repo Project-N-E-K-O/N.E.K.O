@@ -61,8 +61,8 @@ requests apart. What a host can count on, and where dsh makes it differ:
   is reported (``model_capability``), for the sessions the host starts
   later; the session itself stays in its dsh process, which was started
   for the window it has.
-* ``usage`` reports what the model endpoint reported for each request
-  (``forward.py``).
+* ``usage`` reports what the model endpoint reported for each request, and
+  how long the request took as the forwarder saw it (``forward.py``).
 * ``TaskAgentSpec.goal``, ``limits``, ``image_retention`` and
   ``image_pools`` have no counterpart in dsh and are not applied.
 
@@ -89,7 +89,7 @@ from nekopower.acp.connection import AcpConnection, AcpError
 from nekopower.acp.driver import AcpRuntime, LaunchPlan, Timeouts, _numbers_of as _numbers_of
 from nekopower.dsh import profile
 from nekopower.dsh.endpoint import LocalEndpoint, PluginCommand
-from nekopower.dsh.forward import ModelForwarder, unsupported_reason
+from nekopower.dsh.forward import ModelForwarder, Took, unsupported_reason
 from nekopower.dsh.host_tools import HostTools
 from nekopower.dsh.profile import SESSION_FILE as SESSION_FILE, DshLaunch as DshLaunch, DshUnavailable, Shape
 from nekopower.runtime import protocol
@@ -310,7 +310,7 @@ class DshRuntime(AcpRuntime):
     def _build_services(self) -> None:
         from config.prompts.prompts_nekopower_dsh import HOST_TOOL_PREFIX
 
-        self._tools = HostTools(self._host)
+        self._tools = HostTools(self._host, in_flight=self.call_in_flight)
         self._forwarder = ModelForwarder(
             self._on_usage,
             report_tool=f"{HOST_TOOL_PREFIX}report",
@@ -355,7 +355,7 @@ class DshRuntime(AcpRuntime):
 
     # -- events -----------------------------------------------------------
 
-    def _on_usage(self, session_id: str, metadata: dict[str, Any]) -> None:
+    def _on_usage(self, session_id: str, metadata: dict[str, Any], took: Took) -> None:
         from nekopower.runtime.model import usage_from_metadata
 
         session = self._sessions.get(session_id)
@@ -377,6 +377,9 @@ class DshRuntime(AcpRuntime):
                 total_tokens=usage.total_tokens,
                 context_tokens=prompt_tokens + usage.output,
                 context_window=session.spec.model.context_window,
+                duration_ms=took.duration_ms,
+                first_output_ms=took.first_output_ms,
+                model=session.spec.model.model,
             ),
         )
 
@@ -614,11 +617,17 @@ class DshRuntime(AcpRuntime):
                 return name[len(prefix) :]
         return name
 
+    def _call_told(self, session: acp.AcpSession, call_id: str) -> tuple[str, Any]:
+        name, arguments = session.tool_calls[call_id]
+        return self._public_name(name), arguments
+
     def _on_update(self, session: acp.AcpSession, update: dict[str, Any]) -> None:
         from config.prompts.prompts_nekopower_dsh import DSH_AFTER_REPORT_REPLY
 
         assert isinstance(session, _Session)
         kind = update.get("sessionUpdate")
+        if kind == "tool_call":
+            self._heard(session, acts=True)
         if kind == "agent_message_chunk":
             content = update.get("content")
             text = str(content.get("text") or "") if isinstance(content, dict) and content.get("type") == "text" else ""
@@ -663,6 +672,7 @@ class DshRuntime(AcpRuntime):
             # Over: nothing is asked about it any more, and what it was
             # called with (a whole file, for a write) need not be kept.
             session.prompt_calls.discard(call_id)
+            session.carried_out.discard(call_id)
             name = session.tool_calls.pop(call_id, ("", None))[0]
             from nekopower.runtime.execution import JOB_TOOLS
 
@@ -1250,6 +1260,7 @@ class DshRuntime(AcpRuntime):
         offer = self._tools.offer(session.id) if self._sessions.get(session.id) is session else None
         for call_id in session.prompt_calls:
             session.tool_calls.pop(call_id, None)
+            session.carried_out.discard(call_id)
             session.execution_receipts.pop(call_id, None)
             session.finished_sources.pop(call_id, None)
             session.kept_calls.discard(call_id)
