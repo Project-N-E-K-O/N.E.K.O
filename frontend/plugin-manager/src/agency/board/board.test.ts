@@ -352,6 +352,21 @@ describe('what it handed over', () => {
     row.commission!.status = 'done'
     await settle()
     expect(made.value).toEqual([{ id: 'a0-1', name: 'pic.png', mime: 'image/png', bytes: 9 }])
+    // A commission that is over changes no more: what could not be read is read again all the same, once.
+    vi.useFakeTimers()
+    try {
+      vi.mocked(getCommissionArtifacts).mockRejectedValueOnce(new Error('down'))
+      Object.assign(row, { commission: { id: 'c2', status: 'done' } })
+      await vi.advanceTimersByTimeAsync(10)
+      expect(made.value).toEqual([])
+      const reads = vi.mocked(getCommissionArtifacts).mock.calls.length
+      await vi.advanceTimersByTimeAsync(31_000)
+      expect(made.value).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(getCommissionArtifacts).toHaveBeenCalledTimes(reads + 1)
+    } finally {
+      vi.useRealTimers()
+    }
     // The journal's own reports name nothing.
     const report = (cursor: number, status: string) => ({ id: `r${cursor}`, type: 'report', turn: 'u1', at: 1, cursor, status, text: '', artifacts: [] }) as unknown as JournalEntry
     const journal = { turns: { value: [{ id: 'u1', outline: { value: { commission: 'c1' } }, entries: { value: [turn('u1', 0, 9), report(3, 'progress'), report(7, 'done'), report(8, 'progress')] }, loaded: { value: true }, view: { value: { briefs: [], at: 0, endedAt: 9 } } }] } } as unknown as Journal
