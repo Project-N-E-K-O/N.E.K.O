@@ -84,17 +84,30 @@ class UsageLimitStore:
         except (OSError, ValueError) as exc:
             logger.warning("the usage limit cannot be read (%s); the default is used", type(exc).__name__)
             return None
-        value = raw.get("tokens") if isinstance(raw, dict) else None
-        return value if _settable(value) else None
+        return self._of_file(raw) if isinstance(raw, dict) else None
 
     def _write(self, value: int | None, path: Path) -> None:
         from utils.file_utils import atomic_write_json
 
-        if value is None:
+        written = self._to_file(value)
+        if written is None:
             path.unlink(missing_ok=True)
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_json(path, {"version": _FILE_VERSION, "tokens": value})
+        atomic_write_json(path, written)
+
+    # -- what a store of another limit does its own way ----------------------
+
+    def _accepts(self, value: Any) -> bool:
+        return _settable(value)
+
+    def _of_file(self, raw: dict[str, Any]) -> Any:
+        value = raw.get("tokens")
+        return value if _settable(value) else None
+
+    def _to_file(self, value: Any) -> dict[str, Any] | None:
+        """What is written down of a value; None where that is nothing (the default holds)."""
+        return None if value is None else {"version": _FILE_VERSION, "tokens": value}
 
     async def get(self) -> int | None:
         """Return the limit the user set, in tokens; None while the default holds."""
@@ -113,7 +126,7 @@ class UsageLimitStore:
         in its thread cannot be stopped, and the next one must not begin
         before it is over.
         """
-        if value is not None and not _settable(value):
+        if value is not None and not self._accepts(value):
             raise ValueError("out_of_range")
         writing = asyncio.ensure_future(self._put(value))
         writing.add_done_callback(_note_a_write_that_failed)
@@ -121,6 +134,9 @@ class UsageLimitStore:
 
     async def _put(self, value: int | None) -> None:
         async with self._lock:
-            path = self._path()
-            await asyncio.to_thread(self._write, value, path)
-            self._kept, self._known = value, True
+            await self._keep(value, self._path())
+
+    async def _keep(self, value: Any, path: Path) -> None:
+        """Write a value and hold on to it; the lock is held."""
+        await asyncio.to_thread(self._write, value, path)
+        self._kept, self._known = value, True

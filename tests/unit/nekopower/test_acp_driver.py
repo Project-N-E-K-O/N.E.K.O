@@ -13,6 +13,7 @@ import asyncio
 import dataclasses
 import json
 import os
+import shutil
 import sys
 import threading
 from pathlib import Path
@@ -412,7 +413,7 @@ async def test_what_was_said_before_an_agent_stopped_by_itself_is_in_its_session
     spec = make_spec(tmp_path)
     await driver.started(spec)
     await driver.run("s1", "!say before\n!stop\n!say after")
-    (kept,) = json.loads((driver.home / "fake-sessions.json").read_text(encoding="utf-8")).values()
+    (kept,) = (json.loads(file.read_text(encoding="utf-8")) for file in (driver.home / "fake-sessions").iterdir())
     assert kept["said"] == ["before"]
 
 
@@ -2354,7 +2355,7 @@ async def test_a_session_begun_anew_is_told_no_late_result_of_the_one_before(tmp
     await _closed(driver)
     assert _noted(spec)["late"]
     # The agent's record of it is gone (it was installed anew, say): nothing was promised to the new one.
-    (driver.home / "fake-sessions.json").unlink()
+    shutil.rmtree(driver.home / "fake-sessions")
     assert (await driver.started(spec))["resumed"] is False
     await driver.run("s1", "go on")
     assert "earlier call" not in driver.record("session/prompt")[-1]["text"] and "late" not in _noted(spec)
@@ -2629,3 +2630,23 @@ async def test_a_standing_the_host_fails_to_give_after_a_stop_gives_no_old_count
     # What comes next is not let in on the count of the commission before: the host is asked again.
     assert (await driver.run("s1", "three"))["reason"] == "aborted"
     assert asked == 3 and [row["text"] for row in driver.record("session/prompt")] == ["one"]
+
+
+async def test_a_call_of_the_hosts_tools_is_traced_to_the_code_it_is_made_from(tmp_path: Path, agent) -> None:
+    """OpenCode tells of a piece of code, and calls the tools from there."""
+    from nekopower.acp.permissions import CallFacts
+
+    driver = agent()
+    await driver.started(make_spec(tmp_path))
+    given = {"partner": "codex", "description": "look", "prompt": "Look."}
+    calls = driver.runtime._sessions["s1"].calls
+    calls["read"] = CallFacts(name="read", raw_input={"path": "a.py"})
+    calls["code"] = CallFacts(title="execute", raw_input={"code": "return await tools.host.hand_to_partner({partner: 'codex'})"})
+    found = driver.runtime.call_in_flight
+    # Any number may come from one piece of code; none of another tool, or of another service's.
+    assert [found("s1", "hand_to_partner", given) for _ in range(2)] == ["code", "code"] and found("s1", "stop_partner", {}) is None
+    calls["code"].raw_input = {"code": "tools.other.hand_to_partner({})"}
+    assert found("s1", "hand_to_partner", given) is None
+    # From which of two it came is not known.
+    calls["code"].raw_input = calls["read"].raw_input = {"code": "tools['host'].hand_to_partner({})"}
+    assert found("s1", "hand_to_partner", given) is None

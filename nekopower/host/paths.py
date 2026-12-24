@@ -350,6 +350,24 @@ class HostPaths:
         """Return where the usage limit the user set is kept (``usage_limit.py``)."""
         return self.root() / "usage_limit.json"
 
+    def work_limit_json(self) -> Path:
+        """Return where the limits of time and messages the user set are kept (``work_limit.py``)."""
+        return self.root() / "work_limit.json"
+
+    def familiar_accounts(self) -> Path:
+        """Return where the accounts registered for the runtimes that are given some are kept, sign-ins among them.
+
+        With what belongs to this computer alone: it is in no cloud save, and
+        stays where it is when the storage location is changed (a sign-in
+        copied to another place would be refreshed away from under the
+        first). A host with a root of its own keeps it there.
+        """
+        if self._root is not None:
+            return self.root() / "familiar_accounts"
+        from utils.config_manager import get_config_manager
+
+        return Path(get_config_manager(migrate=False).local_state_dir) / "familiar_accounts"
+
     def runtimes_json(self) -> Path:
         """Return where the runtime new work goes to is kept, as the user set it (``runtime_settings.py``)."""
         return self.root() / "runtimes.json"
