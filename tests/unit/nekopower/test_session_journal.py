@@ -1777,3 +1777,29 @@ async def test_work_said_in_the_agency_and_switched_off_as_it_is_started_is_refu
         await host.commission_in_session(sid, "sort the list by weight")
     [filed] = await host.ledger.select(session_id=sid)
     assert filed.status == "cancelled" and filed.started_at is None
+
+
+async def test_a_session_allowed_to_search_further_up_does_not_find_what_was_said_in_another(hosts, tmp_path):
+    word = "marmalade"
+    first = [[think(f"{word} " * 1000), say(f"The {word} is on the shelf."), finish()], _report("ready", "tidied")]
+    host = _builtin(hosts, tmp_path, ScriptedLLM(first))
+    done = await _over(host, await _dispatch(host, "tidy the kitchen"))
+    kept = await _journal_of(host, done.session_id)
+    await wait_until(lambda: asyncio.to_thread(lambda: kept.is_dir() and any(kept.iterdir())), what="the whole of the thought")
+    (Path(done.workdir) / "note.txt").write_text(f"{word} here", encoding="utf-8")
+    llm = ScriptedLLM([[call("grep", {"pattern": word, "path": str(host.paths.root())}), finish("tool_calls")], _report("ready", "looked")])
+    again = _builtin(hosts, tmp_path, llm)
+
+    async def asker(commission_id: str, ask: Any) -> str:
+        return "once"
+
+    again.permissions.set_asker(asker)
+    await _over(again, await _dispatch(again, "find it"))
+    (shown,) = [message["content"] for message in llm.requests[1] if message.get("role") == "tool"]
+    # What the other worked on is found; what was said in it, and the whole of what it thought, is not. What it says
+    # of itself (it searched for the word) is its own.
+    assert "note.txt" in shown
+    others = kept.parent.name
+    assert f"{others}{chr(92)}transcript.jsonl" not in shown and f"{others}/transcript.jsonl" not in shown
+    assert "is on the shelf" not in shown and "-text.txt" not in shown
+    assert "transcript.jsonl" in shown
