@@ -34,7 +34,7 @@ const messages: OutsideMessages = {
   place: { failed: '{kind} não respondeu desta vez: {why}', failedAs: '{kind} ({account}) não respondeu desta vez: {why}' },
   why: {
     not_signed_in: 'ninguém entrou na conta', not_installed: 'não está instalado', too_old: 'a versão é antiga demais', gone: 'a conversa não está mais lá',
-    folder_gone: 'a pasta dela não existe mais', in_use: 'está aberta em outro lugar', unsupported: 'não consegue fazer isso', timeout: 'demorou demais',
+    folder_gone: 'a pasta dela não existe mais', in_use: 'está aberta em outro lugar', unsupported: 'não consegue fazer isso', no_links: 'não dá para criar um link no disco onde estão as conversas', timeout: 'demorou demais',
     failed: 'algo deu errado', only_read: 'só dá para ler', no_character: 'ainda não há personagem escolhido', not_taken_up: 'não retomou esta conversa',
   },
   rename: { title: 'Renomear', field: 'Novo nome', there: 'Também muda em {kind}', here: '{kind} não deixa mudar o nome de fora: só muda aqui', save: 'Salvar' },
@@ -70,6 +70,9 @@ const messages: OutsideMessages = {
     kept: 'Pronto. O que havia continua em: {where}',
     differing: '{count} arquivo tem o mesmo nome, mas outro conteúdo, e não foi juntado por completo. O original está no backup | {count} arquivos têm o mesmo nome, mas outro conteúdo, e não foram juntados por completo. Os originais estão no backup',
     skipped: '{names} não pode ser usada agora. Ela entra sozinha quando puder.',
+    elsewhere: 'Ainda sem separar: {names}. As pastas de conversas estão ligadas a outro lugar e não mexemos nelas. Escolha “Juntar” mais uma vez para ligá-las às conversas que a conta deste computador usa agora; depois disso, dá para separar. As conversas do outro lugar ficam onde estão.',
+    left: 'O que ficou separado por um momento continua como backup em: {where}',
+    partly: 'Não deu para juntar tudo de novo. Pode ser que algo esteja só no backup',
     done: 'Pronto', close: 'OK',
   },
 }

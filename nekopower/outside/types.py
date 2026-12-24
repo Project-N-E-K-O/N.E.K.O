@@ -45,17 +45,22 @@ REFUSALS: tuple[str, ...] = (
     "folder_gone",     # the folder it was in is not there, and the program needs it
     "in_use",          # its own program has it open
     "unsupported",     # that kind has no way to do it
+    "no_links",        # no link can be made where its sessions are, which sharing them takes
     "timeout",         # no answer in time
     "failed",          # anything else: ``detail`` has what was said
 )
 
 
 class OutsideRefused(RuntimeError):
-    """Another program could not do what it was asked; ``code`` is one of ``REFUSALS``, ``detail`` what it said."""
+    """Another program could not do what it was asked; ``code`` is one of ``REFUSALS``, ``detail`` what it said.
 
-    def __init__(self, code: str, detail: str = "") -> None:
+    ``more`` is what else a page is to tell of it in words of its own.
+    """
+
+    def __init__(self, code: str, detail: str = "", **more: Any) -> None:
         self.code = code if code in REFUSALS else "failed"
         self.detail = detail.strip()[:600]
+        self.more = more
         super().__init__(f"{self.code}: {self.detail}" if self.detail else self.code)
 
 

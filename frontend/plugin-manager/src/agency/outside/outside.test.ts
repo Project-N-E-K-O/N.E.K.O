@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { ElButton, ElDialog } from 'element-plus'
+import { ElButton, ElDialog, ElMessage } from 'element-plus'
 import { createPinia, getActivePinia, setActivePinia } from 'pinia'
 import { createApp, defineComponent, h, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
@@ -209,7 +209,7 @@ describe('what becomes of the list', () => {
     yes()!.click()
     await vi.waitFor(() => expect(shareOutside).toHaveBeenCalledTimes(1))
     dialogs().share(other!)
-    late({ kept: ['C:/kept'], differing: [], skipped: [] })
+    late({ kept: ['C:/kept'], differing: [], skipped: [], elsewhere: [] })
     await new Promise((soon) => setTimeout(soon, 20))
     expect(document.body.textContent).not.toContain('C:/kept')
     expect(yes()).toBeTruthy()
@@ -233,7 +233,7 @@ describe('the page was left before it was done', () => {
     document.querySelector<HTMLElement>('[data-testid="outside-share-yes"]')!.click()
     await vi.waitFor(() => expect(shareOutside).toHaveBeenCalledTimes(1))
     before.done()
-    late({ kept: ['C:/kept'], differing: ['a'], skipped: [] })
+    late({ kept: ['C:/kept'], differing: ['a'], skipped: [], elsewhere: [] })
     await new Promise((soon) => setTimeout(soon, 20))
     const { done } = await dialog()
     await vi.waitFor(() => expect(document.body.textContent).toContain('C:/kept'))
@@ -243,6 +243,83 @@ describe('the page was left before it was done', () => {
     await new Promise((soon) => setTimeout(soon, 20))
     expect(document.body.textContent).not.toContain('C:/kept')
     again.done()
+  })
+})
+
+describe('what is said of sharing them, or keeping them apart', () => {
+  async function asked(answer: () => Promise<Awaited<ReturnType<typeof shareOutside>>>) {
+    const { done, dialogs } = await dialog()
+    await useOutsideStore().load()
+    vi.mocked(shareOutside).mockImplementationOnce(answer)
+    dialogs().share(LIST.abilities[0]!.runtime)
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="outside-share-yes"]')).toBeTruthy())
+    document.querySelector<HTMLElement>('[data-testid="outside-share-yes"]')!.click()
+    await vi.waitFor(() => expect(shareOutside).toHaveBeenCalledTimes(1))
+    await new Promise((soon) => setTimeout(soon, 20))
+    return { text: document.body.textContent ?? '', done }
+  }
+  const nothing = { kept: [], differing: [], skipped: [], elsewhere: [] }
+  const failed = (code: string, more: object = {}) => async () => { throw { response: { data: { detail: { code, message: 'in use', ...more } } } } }
+  it('says where the part is that was split off for a moment, and how many of it are not the same', async () => {
+    const { text, done } = await asked(failed('outside_in_use', { kept: ['C:/one.parting', 'C:/two.parting'], partly: [], differing: ['a', 'b'] }))
+    expect(text).toContain('正在别处开着：in use\n中途分开过的那一份留作备份，在：C:/one.parting\nC:/two.parting\n2 个同名但内容不同')
+    done()
+  })
+  it('says so where not all of that could be put with the others again, and what is known of it all the same', async () => {
+    const { text, done } = await asked(failed('outside_in_use', { kept: ['C:/one.parting'], partly: ['C:/one.parting'], differing: ['a'] }))
+    expect(text).toContain('在：C:/one.parting\n没能全部合回去，备份里可能有只在那里的内容\n1 个同名但内容不同')
+    done()
+  })
+  it('says no more than why where nothing was left behind', async () => {
+    const { text, done } = await asked(failed('outside_no_links', { kept: [], differing: [] }))
+    expect(text).toContain('放会话的盘上建不了链接：in use')
+    expect(text).not.toContain('备份，在')
+    expect(text).not.toContain('内容不同')
+    done()
+  })
+  it('does not say that it is done of those that lead elsewhere, but what to do', async () => {
+    const { text, done } = await asked(async () => ({ ...nothing, elsewhere: ['Work', 'Home'] }))
+    expect(text).toContain('还没分开：Work和Home。')
+    expect(text).toContain('再点一次「共用」')
+    expect(text).not.toContain('好了')
+    done()
+  })
+  it.each([
+    ['is told where the backup is once the user is back', { kept: ['C:/one.parting'], partly: ['C:/one.parting'], differing: ['a'] }],
+    ['is said in passing where nothing was left behind', { kept: [], partly: [], differing: [] }],
+  ])('that failed once nobody was there to see it, %s', async (_what, more) => {
+    let fail: (reason: unknown) => void = () => {}
+    const { done } = await asked(() => new Promise((_over, no) => { fail = no }))
+    done()
+    fail({ response: { data: { detail: { code: 'outside_in_use', message: 'in use', ...more } } } })
+    await new Promise((soon) => setTimeout(soon, 20))
+    const passing = [...document.querySelectorAll('.el-message')].map((each) => each.textContent).join()
+    const back = await dialog()
+    await new Promise((soon) => setTimeout(soon, 20))
+    const seen = back.host.textContent ?? ''
+    if (more.kept.length) {
+      expect(passing).toBe('')
+      expect(seen).toContain('正在别处开着：in use\n中途分开过的那一份留作备份，在：C:/one.parting\n没能全部合回去')
+      expect(seen).toContain('1 个同名但内容不同')
+      expect(seen).not.toContain('好了')
+      expect(back.host.querySelector('[data-testid="outside-share-yes"]')).toBeNull()
+    } else {
+      expect(passing).toContain('正在别处开着：in use')
+      expect(seen).toBe('')
+    }
+    back.done()
+    ElMessage.closeAll()
+    await vi.waitFor(() => expect(document.querySelector('.el-message')).toBeNull())
+  })
+  it('tells of those that lead elsewhere also where nobody was there to see it', async () => {
+    let late: (value: Awaited<ReturnType<typeof shareOutside>>) => void = () => {}
+    const { done } = await asked(() => new Promise((over) => { late = over }))
+    done()
+    late({ ...nothing, elsewhere: ['Work'] })
+    await new Promise((soon) => setTimeout(soon, 20))
+    const back = await dialog()
+    await vi.waitFor(() => expect(document.body.textContent).toContain('还没分开：Work。'))
+    back.done()
   })
 })
 
@@ -256,7 +333,7 @@ describe('a dialog that is closed with its X, which hides itself first', () => {
     const [one, other] = LIST.abilities.map((each) => each.runtime)
     const seen = () => [...document.querySelectorAll<HTMLElement>('.el-overlay')].find((each) => each.style.display !== 'none' && each.querySelector('.el-dialog__headerbtn'))
     const close = () => seen()!.querySelector<HTMLElement>('.el-dialog__headerbtn')!.click()
-    const over = () => late({ kept: ['C:/kept'], differing: [], skipped: [] })
+    const over = () => late({ kept: ['C:/kept'], differing: [], skipped: [], elsewhere: [] })
     dialogs().share(one!)
     await vi.waitFor(() => expect(seen()?.querySelector('[data-testid="outside-share-yes"]')).toBeTruthy())
     seen()!.querySelector<HTMLElement>('[data-testid="outside-share-yes"]')!.click()

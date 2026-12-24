@@ -9,6 +9,7 @@ import type { SessionRow } from '../journal/types'
 import { kindOf, registerKinds } from '../kinds'
 import './names'
 import { changeOutside, deleteOutside, getOutside, getOutsideSession, openOutside, refreshOutside } from './client'
+import type { Told } from './client'
 import type { OutsideKind, OutsideList, OutsideRow } from './types'
 
 const KEY = 'neko-agency-outside'
@@ -55,8 +56,8 @@ export const useOutsideStore = defineStore('agency-outside', () => {
   const opened = shallowReactive(new Map<string, OutsideRow>())
   const reading = shallowReactive(new Set<string>())
   const unread = shallowReactive(new Map<string, Refusal>())
-  /** What became of the folders of those that were given one set of sessions, or each their own, with nobody there to see it: told once there is (`OutsideDialogs`). */
-  const untold = ref<Awaited<ReturnType<typeof import('./client').shareOutside>>[]>([])
+  /** What became of the folders of those that were given one set of sessions, or each their own (also where that did not work, and something was left behind), with nobody there to see it: told once there is (`OutsideDialogs`). */
+  const untold = ref<Told[]>([])
 
   const abilities = computed(() => new Map((list.value?.abilities ?? []).map((each) => [each.runtime, each])))
   const can = (runtime: string): OutsideKind | null => abilities.value.get(runtime) ?? null

@@ -19,5 +19,7 @@ export const openOutside = (id: string) => ask<{ session: OutsideRow }>('post', 
 export const changeOutside = (id: string, what: { title: string } | { archived: boolean } | { hidden: boolean }) =>
   ask<{ session: OutsideRow; there: boolean }>('patch', of(id), what, PATIENCE)
 export const deleteOutside = (id: string) => ask<{ success: boolean }>('delete', of(id), undefined, PATIENCE)
+/** What became of it. `wrong`: it did not work, and all there is to say of that; nothing else is then. */
+export type Told = Awaited<ReturnType<typeof shareOutside>> & { wrong?: string }
 export const shareOutside = (runtime: string, on: boolean) =>
-  ask<{ kept: string[]; differing: string[]; skipped: string[] }>('post', '/console/outside/share', { runtime, on }, PATIENCE)
+  ask<{ kept: string[]; differing: string[]; skipped: string[]; elsewhere: string[] }>('post', '/console/outside/share', { runtime, on }, PATIENCE)

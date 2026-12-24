@@ -34,7 +34,7 @@ const messages: OutsideMessages = {
   place: { failed: '이번에는 {kind}에서 답을 받지 못했어요: {why}', failedAs: '이번에는 {kind}({account})에서 답을 받지 못했어요: {why}' },
   why: {
     not_signed_in: '로그인되어 있지 않아요', not_installed: '설치되어 있지 않아요', too_old: '버전이 너무 오래됐어요', gone: '그 대화가 이제 없어요',
-    folder_gone: '원래 폴더가 이제 없어요', in_use: '다른 곳에서 열려 있어요', unsupported: '지원하지 않아요', timeout: '너무 오래 걸렸어요',
+    folder_gone: '원래 폴더가 이제 없어요', in_use: '다른 곳에서 열려 있어요', unsupported: '지원하지 않아요', no_links: '대화가 있는 디스크에 링크를 만들 수 없어요', timeout: '너무 오래 걸렸어요',
     failed: '문제가 생겼어요', only_read: '읽기만 할 수 있어요', no_character: '아직 캐릭터를 고르지 않았어요', not_taken_up: '이 대화를 이어받지 않았어요',
   },
   rename: { title: '이름 바꾸기', field: '새 이름', there: '{kind}에서도 바뀌어요', here: '{kind} 쪽은 밖에서 이름을 바꿀 수 없어서 여기서만 바뀌어요', save: '바꾸기' },
@@ -70,6 +70,9 @@ const messages: OutsideMessages = {
     kept: '다 됐어요. 원래 내용은 여기에 남아 있어요: {where}',
     differing: '이름은 같지만 내용이 다른 파일 {count}개는 다 합쳐지지 않았어요. 원래 파일은 백업에 있어요',
     skipped: '{names}은(는) 지금 쓸 수 없어요. 쓸 수 있게 되면 저절로 합쳐져요.',
+    elsewhere: '아직 나뉘지 않았어요: {names}. 대화 폴더가 다른 곳에 연결되어 있어서 그대로 두었어요. ‘함께 쓰기’를 한 번 더 누르면 이 컴퓨터의 로그인이 지금 쓰는 대화로 다시 연결되고, 그다음에 나눌 수 있어요. 원래 있던 곳의 대화는 그대로 남아요.',
+    left: '중간에 잠깐 나뉘었던 내용은 백업으로 여기에 남아 있어요: {where}',
+    partly: '전부 다시 합치지는 못했어요. 백업에만 있는 내용이 있을 수 있어요',
     done: '완료', close: '확인',
   },
 }
