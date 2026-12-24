@@ -427,6 +427,22 @@ class OutsideRecords:
             "WHERE s.name = ? AND s.id != mine.id LIMIT 1", (session_id, name),
         ).fetchone() is not None)
 
+    async def called(self, name: str) -> bool:
+        """Whether a session of another program is shown by a name or a title, ignoring case: gone on with here or not."""
+        wanted = " ".join(name.split()).casefold()
+
+        def work(conn: sqlite3.Connection) -> bool:
+            # Compared here and not in SQL, which folds the case of ASCII letters only.
+            rows = conn.execute(
+                "SELECT name AS shown FROM sessions WHERE kind = 'outside' "
+                "UNION ALL SELECT title FROM sessions WHERE kind = 'outside' "
+                "UNION ALL SELECT COALESCE(NULLIF(own_title, ''), NULLIF(title, ''), first_words) "
+                "FROM outside_sessions WHERE ours = 0 AND deleting_at IS NULL"
+            )
+            return any(" ".join(str(row["shown"] or "").split()).casefold() == wanted for row in rows)
+
+        return bool(wanted) and await self._ledger.run(work)
+
     @staticmethod
     def _write(conn: sqlite3.Connection, outside_id: str, values: Mapping[str, Any]) -> None:
         names = ", ".join(f"{name} = ?" for name in values)

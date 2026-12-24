@@ -401,7 +401,9 @@ class NekoPowerHost:
             self.paths,
         )
         # The main dialogue asking one session a read-only question (``ask_task_agent``).
-        self.main_ask = MainAsk(ledger=self.ledger, task_agents=self.task_agents, governance=self.governance)
+        self.main_ask = MainAsk(
+            ledger=self.ledger, task_agents=self.task_agents, outside=self.outside.records, governance=self.governance
+        )
         self.channel_consolidator = ChannelConsolidator(
             ledger=self.ledger,
             memory_bridge=self.memory_bridge,

@@ -611,8 +611,10 @@ def _platform_and_type(channel_kind: str) -> tuple[str, str]:
 class MainAsk:
     """Find the session she means, check that it may be asked, count it, and have a copy of it answer."""
 
-    def __init__(self, *, ledger: Any, task_agents: Any, governance: Any = None) -> None:
+    def __init__(self, *, ledger: Any, task_agents: Any, outside: Any, governance: Any = None) -> None:
         self._ledger = ledger
+        # What is on record of the sessions the user has in other programs (``OutsideRecords``).
+        self._outside = outside
         self._task_agents = task_agents
         self._governance = governance
 
@@ -690,7 +692,7 @@ class MainAsk:
             return refused
         ranked = await asyncio.to_thread(rank, target, pool)
         chosen = settle(ranked)
-        if chosen is not None and len(named) == len(known) and not await self._called_elsewhere(target):
+        if chosen is not None and len(named) == len(known) and not await self._outside.called(target):
             return chosen
         # Also where she named one the user has in another program: what only resembles that is
         # not asked in its place, and what it is she named is not said.
@@ -699,13 +701,6 @@ class MainAsk:
         # Nothing matched at all: the sessions last in use, for her to choose from.
         shown = matched or pool
         return self._candidates(shown, words, lang, "ambiguous" if met else "no_match")
-
-    async def _called_elsewhere(self, target: str) -> bool:
-        """Whether a session the user has in another program is called so, by its name or its card's title, ignoring case."""
-        rows = await self._ledger.find_sessions(
-            kinds=[SESSION_KIND_OUTSIDE], limit=settings.ASK_TASK_AGENT_ROUTE_CHATS, commissions_each=0
-        )
-        return any(target.casefold() in Candidate(row.session, "task").names() for row in rows)
 
     async def _pool(
         self, bindings: dict[str, Any], shown_as: dict[tuple[str, str], str], asker: str = ""

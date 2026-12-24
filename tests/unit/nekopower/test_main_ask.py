@@ -1798,3 +1798,46 @@ async def test_what_resembles_a_session_of_another_program_is_not_asked_for_it(h
     # One of her own whose title is the very same is asked all the same.
     same = await _task(host, name="beta", title=said)
     assert (await host.ask_task_agent(said, "q", lang="zh")).session_id == same.id
+
+
+@pytest.mark.parametrize("shown_by", ["title", "first_words", "own_title"])
+async def test_one_of_another_program_only_listed_here_is_not_mistaken_either(host, monkeypatch, shown_by):
+    from nekopower.outside.types import Listed
+
+    copy = _stand_in(host, monkeypatch)
+    mine = await _task(host, name="alpha", title="翻译合同")
+    await _task(host, name="weekly", title="写周报")
+    said, records = "翻译说明书", host.outside.records
+    row = Listed(
+        foreign_id="one", title={"title": said, "own_title": "untitled"}.get(shown_by, ""), workdir="", created_at=1.0,
+        updated_at=1.0, archived=False, first_words=said if shown_by == "first_words" else "", only_read=False,
+    )
+    # The session of a task agent of the host's own is on that list too, and never shown.
+    await records.put("codex", "own", [row], whole=True, since=None, archived=True, projects={}, ours=frozenset({"one"}))
+    if shown_by != "own_title":
+        assert (await host.ask_task_agent(said, "q", lang="zh")).session_id == mine.id
+        copy.calls.clear()
+    counted = await _counted(host)
+    await host.ledger.run(lambda conn: conn.execute("UPDATE outside_sessions SET ours = 0"))
+    if shown_by == "own_title":
+        await host.ledger.run(lambda conn: conn.execute("UPDATE outside_sessions SET own_title = ?", (said,)))
+
+    answer = await host.ask_task_agent(said, "q", lang="zh")
+
+    assert answer.status == main_ask.CANDIDATES and mine.id in answer.text
+    assert copy.calls == [] and await _counted(host) == counted
+
+
+async def test_an_old_one_of_another_program_is_looked_for_among_all_of_them(host, monkeypatch):
+    copy = _stand_in(host, monkeypatch)
+    monkeypatch.setattr(settings, "ASK_TASK_AGENT_ROUTE_CHATS", 2)
+    mine = await _task(host, name="alpha", title="翻译合同")
+    old = await _task(host, name="codex-old", title="翻译说明书", kind="outside")
+    await _set(host, old.id, last_active_at=host.ledger._clock() - 90 * DAY)
+    for index in range(3):
+        await _task(host, name=f"codex-{index}", title=f"errand {index}", kind="outside")
+
+    answer = await host.ask_task_agent("翻译说明书", "q", lang="zh")
+
+    assert answer.status == main_ask.CANDIDATES and mine.id in answer.text
+    assert copy.calls == [] and await _counted(host) == []
