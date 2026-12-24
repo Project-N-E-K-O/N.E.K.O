@@ -294,8 +294,80 @@ export function init(): void {
         });
     }
 
+    function onHomePage() {
+        return !!syncHost.live2dManager && typeof syncHost.handleModelReload === 'function';
+    }
+
+    // The question itself sits in the sync dialog, which nobody opens unprompted, while uploads and new
+    // memories wait for the answer. The home page therefore says so until it is answered or closed.
+    let wipeNotice: HTMLElement | null = null, wipeNoticeKey = '';
+    let waitingWipes: Array<{ name: string; key: string }> = [];
+    const closedWipeNotices = new Set<string>();
+    let statusAsked = 0, statusShown = 0;
+
+    // The home page and the open dialog read the same status. An answer that comes back after
+    // a later one was shown is outdated and must not bring a settled notice back.
+    async function fetchStatus() {
+        const asked = ++statusAsked;
+        const state = await api<SyncStatus>('/status');
+        if (asked > statusShown) {
+            statusShown = asked;
+            renderWipeNotice(state);
+        }
+        return state;
+    }
+
+    function renderWipeNotice(state?: SyncStatus) {
+        if (!onHomePage() || !document.body) return;
+        if (state) {
+            waitingWipes = [];
+            state.characters.forEach(function (role) {
+                const wipe = role.binding && role.binding.enabled ? role.binding.longTermWipe : undefined;
+                if (!wipe || wipe.choice) return;
+                waitingWipes.push({ name: role.displayName, key: JSON.stringify(
+                    [role.characterSyncId, wipe.bindingId, wipe.generation, wipe.revision, wipe.completedAt]) });
+            });
+        }
+        const open = waitingWipes.filter(function (item) { return !closedWipeNotices.has(item.key); });
+        const next = open.find(function (item) { return item.name === liveCharacterName(); }) || open[0];
+        // An unchanged background read keeps focus and listeners. A rename changes the text and what the button opens.
+        const shown = next ? JSON.stringify([next.key, next.name]) : '';
+        if (wipeNotice && next && wipeNoticeKey === shown) return;
+        if (wipeNotice) wipeNotice.remove();
+        wipeNotice = null;
+        if (!next) return;
+        wipeNoticeKey = shown;
+        wipeNotice = document.createElement('aside');
+        wipeNotice.id = 'neko-memory-sync-notice';
+        // The desktop shell treats .neko-dialog elements as clickable.
+        wipeNotice.className = 'neko-dialog nk-glass--sky';
+        wipeNotice.setAttribute('role', 'status');
+        const mark = document.createElement('span');
+        mark.className = 'neko-notice-mark';
+        mark.setAttribute('aria-hidden', 'true');
+        mark.dataset.kind = 'warn';
+        mark.innerHTML = '<svg class="nk-icon" data-nk-icon="cloud-alert" aria-hidden="true"></svg>';
+        const message = document.createElement('span');
+        message.className = 'neko-notice-action-text';
+        message.textContent = text('wipeNotice', { name: next.name });
+        const decide = document.createElement('button');
+        decide.type = 'button';
+        decide.className = 'nk-btn nk-btn--secondary nk-btn--sm';
+        decide.textContent = text('wipeNoticeOpen');
+        decide.addEventListener('click', function () { void syncHost.nekoChatSync!.openSettings(next.name); });
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'nk-popup__close';
+        close.setAttribute('aria-label', text('close'));
+        close.innerHTML = '<svg class="nk-icon nk-icon--sm" data-nk-icon="x" aria-hidden="true"></svg>';
+        close.addEventListener('click', function () { closedWipeNotices.add(next.key); renderWipeNotice(); });
+        [mark, message, decide, close].forEach(function (node) { wipeNotice!.appendChild(node); });
+        document.body.appendChild(wipeNotice);
+        window.NekoIcons?.hydrate(wipeNotice);
+    }
+
     async function readStatus(name: string, epoch: number): Promise<boolean> {
-        var state = await api<SyncStatus>('/status');
+        var state = await fetchStatus();
         if (!currentSettings(name, epoch)) return false;
         const role = state.characters.find(function (item) { return item.displayName === name; });
         if (activeUid !== (role ? role.characterSyncId : null)) actionError = '';
@@ -467,7 +539,8 @@ export function init(): void {
     function buildDialog() {
         dialog = document.createElement('dialog');
         dialog.id = 'chat-sync-dialog';
-        dialog.className = 'nk-popup nk-glass--sky nk-surface-enter';
+        // The desktop shell treats .neko-dialog elements as clickable.
+        dialog.className = 'neko-dialog nk-popup nk-glass--sky nk-surface-enter';
         dialog.setAttribute('aria-labelledby', 'chat-sync-title');
         var header = document.createElement('div');
         header.className = 'chat-sync-dialog-header nk-popup__head';
@@ -572,7 +645,7 @@ export function init(): void {
         if (modelFlight || syncHost.appState?.isSwitchingCatgirl || !document.getElementById('live2d-container') || typeof syncHost.handleModelReload !== 'function') return;
         var switchAttempt = syncHost.appState?._switchAttemptCounter || 0;
         function isCurrentRole() {
-            return characterName() === name && !syncHost.appState?.isSwitchingCatgirl &&
+            return liveCharacterName() === name && !syncHost.appState?.isSwitchingCatgirl &&
                 (syncHost.appState?._switchAttemptCounter || 0) === switchAttempt;
         }
         modelFlight = true;
@@ -655,11 +728,12 @@ export function init(): void {
     }
 
     async function refreshReadyModel() {
-        if (!syncHost.live2dManager || typeof syncHost.handleModelReload !== 'function') return;
-        var name = characterName();
-        var state = await api<SyncStatus>('/status');
+        if (!onHomePage()) return;
+        // The settings dialog can show another character; only the one on stage can take a model.
+        var name = liveCharacterName();
+        var state = await fetchStatus();
         const role = state.characters.find(function (item) { return item.displayName === name; });
-        if (role && characterName() === name) await applyReadyModel(role.characterSyncId, name);
+        if (role && liveCharacterName() === name) await applyReadyModel(role.characterSyncId, name);
     }
 
     let pendingMemoryName: string | null = null;
@@ -725,7 +799,7 @@ export function init(): void {
     document.addEventListener('DOMContentLoaded', function () {
         flushMemoryRefresh();
         window.setInterval(flushMemoryRefresh, 30000);
-        if (!syncHost.live2dManager || typeof syncHost.handleModelReload !== 'function') return;
+        if (!onHomePage()) return;
         refreshReadyModel().catch(function () {});
         window.setInterval(function () {
             if (document.visibilityState !== 'hidden') refreshReadyModel().catch(function () {});
@@ -736,4 +810,5 @@ export function init(): void {
         startSettingsRefresh(); refreshOpenSettings(); return foregroundCatchup();
     });
     window.addEventListener('pagehide', function () { settingsEpoch++; stopSettingsRefresh(); });
+    window.addEventListener('localechange', function () { wipeNoticeKey = ''; renderWipeNotice(); });
 }

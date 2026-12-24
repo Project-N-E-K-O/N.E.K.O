@@ -316,11 +316,45 @@ def _prune_old_snapshots_sync(
             logger.debug("[MemorySnapshots] failed to prune %s: %s", stale_dir, exc)
 
 
+def _drop_unused_sync_backups(root: Path, sync_for: dict, newest: str, protect: Iterable[str]) -> None:
+    """Remove backups of synced deletions that never happened.
+
+    Such a deletion was given up (the user changed their mind, a newer version
+    replaced it, or the write failed), so the state it saved lived on. Leaving
+    it in the bucket would cost an older backup its place.
+
+    A deletion that did happen moved the confirmed base, and
+    :func:`finish_sync_delete_rollout` took the mark off its backup. One that
+    still has the mark and rests on the very base in force now was not applied.
+    Anything else counts as used, whatever its version number says: a server can
+    restart its numbering, and a crash can come between the write and the mark.
+    """
+    if sync_for["base"] is None:
+        return
+    needed = _snapshots_needed_by_journaled_restores(root.parent)
+    if needed is None:
+        return
+    keep = {newest, *protect, *needed}
+    for child, meta in _read_metas(root):
+        if (child.name not in keep and meta.get("reason") == SYNC_DELETE_REASON
+                and meta.get("pending_sync") == sync_for):
+            shutil.rmtree(child, ignore_errors=True)
+
+
+def count_sync_backups_as_used(character_name: str, *, memory_dir: Path) -> None:
+    """The base moved on: no backup taken before that may be taken for one of a deletion given up."""
+    for child, meta in _read_metas(_snapshots_root(Path(memory_dir) / character_name)):
+        if meta.pop("pending_sync", None) is not None:
+            atomic_write_json(str(child / "meta.json"), meta, indent=2, ensure_ascii=False)
+
+
 def finish_sync_delete_rollout(character_name: str, snapshot_id: str, *, memory_dir: Path) -> None:
-    """Bring the sync-deletion bucket back to its quota once the deletion is on disk."""
+    """Once the deletion is on disk, count its backup as used and bring the bucket back to its quota."""
+    root = _snapshots_root(Path(memory_dir) / character_name)
     try:
+        count_sync_backups_as_used(character_name, memory_dir=memory_dir)
         _prune_old_snapshots_sync(
-            _snapshots_root(Path(memory_dir) / character_name), MEMORY_BROWSER_SNAPSHOT_MAX_KEEP,
+            root, MEMORY_BROWSER_SNAPSHOT_MAX_KEEP,
             bucket="sync", newest=snapshot_id,
         )
     except OSError as exc:
@@ -477,6 +511,7 @@ def create_snapshot_sync(
     protect: Iterable[str] = (),
     reuse_if_holds: Iterable[tuple[str, str, str, str]] = (),
     defer_rollout: bool = False,
+    sync_for: dict | None = None,
 ) -> dict[str, Any]:
     """Synchronously create a safety snapshot of core long-term memory JSON files.
 
@@ -491,6 +526,9 @@ def create_snapshot_sync(
     deletion is about to remove, it also
     reuses one from the last ``SYNC_DELETE_REUSE_SECONDS`` that holds them all,
     so routine deletions do not roll out the backup of a larger loss.
+    ``sync_for`` names the ``grant`` and the confirmed ``base`` the deletion
+    would be applied to; backups of deletions that were given up on that same
+    base make room first.
     ``protect`` names snapshot ids pruning must leave alone (the one a restore
     is reading).
     """
@@ -519,12 +557,13 @@ def create_snapshot_sync(
 
     if clean_reason == SYNC_DELETE_REASON:
         # An identical state needs no second backup, however long a failed write keeps retrying.
-        recent = _recent_snapshot_meta(root, clean_reason, now, float("inf"))
-        if recent is not None and _snapshot_matches_live_files(char_dir, recent["snapshot_id"], managed):
-            return recent
-        holding = _snapshot_holding_entries(char_dir, root, now, reuse_if_holds)
-        if holding is not None:
-            return holding
+        reused = _recent_snapshot_meta(root, clean_reason, now, float("inf"))
+        if reused is None or not _snapshot_matches_live_files(char_dir, reused["snapshot_id"], managed):
+            reused = _snapshot_holding_entries(char_dir, root, now, reuse_if_holds)
+        if reused is not None:
+            if sync_for:
+                _drop_unused_sync_backups(root, sync_for, reused["snapshot_id"], protect)
+            return reused
 
     snap_id = f"snap_{now.strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(3)}"
     snap_dir = root / snap_id
@@ -553,12 +592,15 @@ def create_snapshot_sync(
             "format": _STORAGE_FORMAT,
             "files": copied_files,
             "stats": _count_snapshot_stats(char_dir),
+            **({"pending_sync": sync_for} if sync_for else {}),
         }
         atomic_write_json(str(snap_dir / "meta.json"), meta, indent=2, ensure_ascii=False)
     except BaseException:
         # Callers retry on their own; a failed attempt must leave nothing behind.
         shutil.rmtree(snap_dir, ignore_errors=True)
         raise
+    if sync_for:
+        _drop_unused_sync_backups(root, sync_for, snap_id, protect)
     _prune_old_snapshots_sync(root, max_keep=max_keep, auto_max_keep=auto_max_keep, protect=protect,
                               bucket=_snapshot_bucket(clean_reason), newest=snap_id, spare=int(defer_rollout))
     return meta

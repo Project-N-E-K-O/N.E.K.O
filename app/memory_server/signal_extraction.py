@@ -22,6 +22,7 @@ plus the evidence-signal dispatch helper and the negative-keyword hook.
 """
 
 import asyncio
+import time
 from contextlib import AsyncExitStack, nullcontext
 from datetime import datetime, timedelta
 
@@ -48,7 +49,7 @@ from memory.event_log import (
 from memory.facts import FactExtractionFailed
 from memory.long_term_sync import FactEvidenceUnavailable
 
-from . import gates, outbox_infra, review, runtime
+from . import extraction_backlog, gates, outbox_infra, review, runtime
 from ._shared import logger
 from .gates import _INITIAL_DELAY_SIGNAL
 from .loop_scheduler import PollingLoopSpec, default_loop_scheduler
@@ -72,7 +73,12 @@ Schema:
     'last_a_msg_ts': datetime,    # latest message timestamp actually processed by path A (path B's upstream boundary)
     'last_b_check_ts': datetime,  # ISO cursor for path B window start
     'b_tick_counter': int,        # ticks since last path B trigger
-    'b_follows_backlog': bool,    # path A's last pass was a full page, so path B runs with the next one too
+    'b_follows_backlog': bool,    # path B still owes part of a backlog, so it runs with path A's next pass too
+    'b_owed': dict,               # an older stretch path B still owes, with its own last_b_check_ts / last_a_msg_ts
+    'own_kept': tuple | None,     # path B's stretch on disk as this process last wrote it
+    'unread': bool,               # messages from last_check_ts on are known to wait; kept on disk (extraction_backlog)
+    'kept_since': datetime | None, # the start on disk as this pass found it; absent when the file could not be read
+    'catch_up_failures': tuple,   # strong memory off: (page start, consecutive failures on that page)
     # Liveness counters (in-memory only): cursor key -> consecutive failure count.
     # Successful mark_done clears the corresponding path's counter. Resetting on restart is an intentional soft fallback:
     # retry MEMORY_LIVENESS_MAX_ATTEMPTS times after restart before dead-lettering, preventing memory
@@ -146,7 +152,9 @@ def _signal_check_mark_done(
     now: datetime,
     *,
     processed_turns: int | None = None,
+    more: bool = False,
 ) -> None:
+    """Advance path A's cursor to ``now``. ``more`` says further pages of the window are still unread."""
     state = _signal_check_state.setdefault(name, {'turns_since': 0, 'last_check_ts': None})
     current_turns = int(state.get('turns_since', 0) or 0)
     state['turns_since'] = (
@@ -155,6 +163,7 @@ def _signal_check_mark_done(
         else max(0, current_turns - processed_turns)
     )
     state['last_check_ts'] = now.isoformat()
+    state['unread'] = more
     # Cursor advanced: path A's old cursor key will never be reused; clear its counter
     # to prevent unbounded dictionary growth. Also reset windows that failed before new data
     # let them advance, so the next toxic window starts with a fresh attempt count.
@@ -168,6 +177,7 @@ def _stage1_path_a_bump_failure(
     now: datetime,
     *,
     processed_turns: int | None = None,
+    more: bool = False,
 ) -> bool:
     """Liveness fallback for Path A extraction or unavailable evidence.
 
@@ -202,6 +212,7 @@ def _stage1_path_a_bump_failure(
         name,
         now,
         processed_turns=processed_turns,
+        more=more,
     )  # Also clears a_extract_failures.
     return True
 
@@ -487,6 +498,85 @@ def _path_b_cold_lookback() -> timedelta:
     return timedelta(minutes=ticks * EVIDENCE_SIGNAL_CHECK_IDLE_MINUTES)
 
 
+class _WindowReadIncomplete(RuntimeError):
+    """A window could not be read; its start must stay for the next round."""
+
+
+def _hold_window(name: str, start: datetime, turns: int) -> None:
+    """Keep the turn counter and the window where they are while the window cannot be read.
+
+    Only a cold start needs its cursors set: it would otherwise slide forward with the clock.
+    """
+    if not review.is_character_periodic_write_admitted(name):
+        return
+    state = _signal_check_state.setdefault(name, {'turns_since': turns})
+    if not state.get('last_check_ts'):
+        state['last_check_ts'] = start.isoformat()
+    if state.get('last_b_check_ts') is None:
+        # Only this device reads the character's own lines, so B
+        # must not start from A's last message after the wait either.
+        state['last_b_check_ts'] = start - _path_b_cold_lookback()
+    # B reads this window together with A. Waiting for its ordinary turn, it would hold its
+    # part in memory only, until the user has talked some more.
+    state['b_follows_backlog'] = True
+    state['unread'] = True
+
+
+async def _restore_unread_window(name: str) -> None:
+    """Resume where an earlier process, or the time with strong memory off, stopped reading."""
+    if not review.is_character_periodic_write_admitted(name):
+        return
+    state = _signal_check_state.setdefault(name, {'turns_since': 0, 'last_check_ts': None})
+    state.pop('kept_since', None)
+    start, own = await extraction_backlog.positions(name)
+    state['kept_since'] = start
+    if own is not None and own != state.get('own_kept') and 'b_owed' not in state:
+        # Left by an earlier process, or from before strong memory was off. B can have a running
+        # position by now, if the file could not be read at first. The two are kept apart: what
+        # was said with strong memory off is not a backlog.
+        state['b_owed'] = {'last_b_check_ts': own[0], 'last_a_msg_ts': own[1], 'b_follows_backlog': True}
+        _keep_awake(state)
+    last = state.get('last_check_ts')
+    if start is None or last is not None and datetime.fromisoformat(last) <= start:
+        return
+    state['last_check_ts'] = None
+    _hold_window(name, start, 1)
+    _keep_awake(state)
+
+
+def _keep_awake(state: dict) -> None:
+    """What is known to wait must not depend on the user talking again."""
+    state['turns_since'] = max(1, int(state.get('turns_since', 0) or 0))
+
+
+def _path_b_is_behind(state: dict) -> bool:
+    """Whether path B still has to read messages path A already passed."""
+    reached, target = state.get('last_b_check_ts'), state.get('last_a_msg_ts')
+    return target is not None and (reached is None or reached < target)
+
+
+async def _store_unread_window(name: str) -> None:
+    """Bring what is kept on disk in line with both paths after a pass."""
+    state = _signal_check_state.get(name) or {}
+    last = state.get('last_check_ts')
+    if not last or 'kept_since' not in state:
+        return
+    follows, older = state.get('b_follows_backlog'), state.get('b_owed')
+    behind = _path_b_is_behind(state) and state.get('last_b_check_ts') and (state.get('unread') or follows)
+    own = (state['last_b_check_ts'], state['last_a_msg_ts']) if behind else None
+    if older is not None:
+        # One stretch is kept: both together when they touch, else the older one.
+        touches = own is not None and own[0] <= older['last_a_msg_ts']
+        own = (older['last_b_check_ts'], own[1] if touches else older['last_a_msg_ts'])
+    if older is not None or behind and follows:
+        # A can be done while B is not: it was put off or failed on the last page.
+        _keep_awake(state)
+    await extraction_backlog.read_up_to(
+        name, datetime.fromisoformat(last), more=bool(state.get('unread')), seen=state['kept_since'],
+        own=own)
+    state['own_kept'] = own
+
+
 async def _read_path_a_page(name: str, start: datetime, now: datetime) -> tuple[list, datetime, bool]:
     """One page of path A's window: ``(rows, next cursor, whether more rows follow)``.
 
@@ -495,8 +585,14 @@ async def _read_path_a_page(name: str, start: datetime, now: datetime) -> tuple[
     reads that group whole and nothing twice. A group too large for a page is
     read in one go, or its overflow could never be reached.
     """
-    read = runtime.time_manager.aretrieve_original_by_timeframe
-    rows = await read(name, start, now, limit_rows=MAX_AI_AWARE_WINDOW_MSGS)
+    async def read(*window, **limit):
+        try:
+            return await runtime.time_manager.aretrieve_original_by_timeframe(name, *window, strict=True, **limit)
+        except Exception as e:
+            # Not an empty window: taking it for one would give up a start that was kept for days.
+            raise _WindowReadIncomplete(f"signal_window_unreadable: {e}") from e
+
+    rows = await read(start, now, limit_rows=MAX_AI_AWARE_WINDOW_MSGS)
     if len(rows) < MAX_AI_AWARE_WINDOW_MSGS:
         return rows, now, False
     first, last = _coerce_db_ts(rows[0][0]), _coerce_db_ts(rows[-1][0])
@@ -505,10 +601,9 @@ async def _read_path_a_page(name: str, start: datetime, now: datetime) -> tuple[
     if first != last:
         return [row for row in rows if _coerce_db_ts(row[0]) != last], last, True
     # The stored value itself, since the bounds are compared as stored.
-    group = await read(name, rows[0][0], rows[0][0])
+    group = await read(rows[0][0], rows[0][0])
     if len(group) < len(rows):
-        # Failed reads come back empty; keep the cursor for the next round.
-        raise RuntimeError("signal_window_read_incomplete")
+        raise _WindowReadIncomplete("signal_window_read_incomplete")
     return group, last + timedelta(microseconds=1), True
 
 
@@ -591,7 +686,7 @@ async def _run_path_b(name: str, state: dict) -> None:
         handoff = await begin_extraction(store, name)
         rows = await runtime.time_manager.aretrieve_original_by_timeframe(
             name, last_b, last_a_msg_ts,
-            limit_rows=MAX_AI_AWARE_WINDOW_MSGS,
+            limit_rows=MAX_AI_AWARE_WINDOW_MSGS, strict=True,
         )
         if handoff is not None:
             await handoff.check_current()
@@ -599,19 +694,15 @@ async def _run_path_b(name: str, state: dict) -> None:
         logger.warning(f"[PathB] {name}: 读取窗口失败: {e}")
         return
     if not rows:
-        # aretrieve_original_by_timeframe swallows SQL errors / engine initialization failures /
-        # maintenance conditions and returns [] (see timeindex.py), so callers cannot distinguish
-        # a genuinely empty window from a transient read failure. Conservatively keep the cursor:
-        # - Truly empty: A just processed this range successfully; B should almost never find it empty
-        #   unless SQL is faulty (A saw rows that B cannot read in the same range).
-        #   Querying zero rows again on B's next trigger costs only constant time;
-        #   SQLite scans of empty ranges are very fast.
-        # - Transient failure: retain the cursor so the next trigger retries this window instead of
-        #   permanently skipping [last_b, last_a_msg_ts] (Codex P1, round 5 on PR #1408).
+        # A just processed this range, so B should almost never find it empty. Ordinarily the
+        # cursor stays: asking again on B's next trigger costs only a short scan (Codex P1,
+        # round 5 on PR #1408). B's end of a backlog is asked for again by itself, though, and
+        # must not be asked for forever once the messages are gone.
+        if state.get('b_follows_backlog'):
+            state['last_b_check_ts'] = last_a_msg_ts
         logger.debug(
             f"[PathB] {name}: 窗口 {last_b.isoformat(timespec='seconds')} → "
-            f"{last_a_msg_ts.isoformat(timespec='seconds')} 取回 0 rows "
-            f"(可能 SQL transient 失败 swallow 成 []), 保留 cursor 下次 trigger 复查"
+            f"{last_a_msg_ts.isoformat(timespec='seconds')} 取回 0 rows"
         )
         return
 
@@ -649,11 +740,17 @@ async def _run_path_b(name: str, state: dict) -> None:
         )
         last_fetched_ts = last_fetched_ts + timedelta(microseconds=1)
 
+    read_to = last_fetched_ts
+    if len(rows) < MAX_AI_AWARE_WINDOW_MSGS and state.get('b_follows_backlog'):
+        # The window was read whole. Its last message can be gone by now, and stopping at
+        # the last row left would keep B behind, to read that row again and again.
+        read_to = last_a_msg_ts
+
     message_dicts = _extract_role_tagged_messages_from_rows(rows)
     if not message_dicts:
         # Only system messages / empty content: advance to last fetched, not last_a_msg_ts;
         # a truncated tail may still contain valid messages.
-        state['last_b_check_ts'] = last_fetched_ts
+        state['last_b_check_ts'] = read_to
         state['b_extract_failures'] = {}
         return
 
@@ -669,7 +766,7 @@ async def _run_path_b(name: str, state: dict) -> None:
             f"{last_fetched_ts.isoformat(timespec='seconds')} 无 user msg bracket "
             f"(纯 AI-only 内容，product thesis 跳过)"
         )
-        state['last_b_check_ts'] = last_fetched_ts
+        state['last_b_check_ts'] = read_to
         state['b_extract_failures'] = {}
         return
 
@@ -677,7 +774,7 @@ async def _run_path_b(name: str, state: dict) -> None:
     messages = await _unread_messages(name, 'b', convert_to_messages(message_dicts))
     if not messages:
         # Another device already read this whole window; nothing is sent to the model.
-        state['last_b_check_ts'] = last_fetched_ts
+        state['last_b_check_ts'] = read_to
         state['b_extract_failures'] = {}
         return
 
@@ -755,7 +852,7 @@ async def _run_path_b(name: str, state: dict) -> None:
         cursor_key = (
             last_b.isoformat(timespec='microseconds') if last_b else 'cold'
         )
-        if not _stage1_path_b_bump_failure(name, state, cursor_key, last_fetched_ts):
+        if not _stage1_path_b_bump_failure(name, state, cursor_key, read_to):
             logger.warning(
                 f"[PathB] {name}: Stage-1 终态失败，保留 cursor 下次 trigger 重试 "
                 f"(window={last_b.isoformat(timespec='seconds')} → "
@@ -772,11 +869,29 @@ async def _run_path_b(name: str, state: dict) -> None:
             f"known_pool={len(known_pool)})"
         )
 
-    state['last_b_check_ts'] = last_fetched_ts
+    state['last_b_check_ts'] = read_to
     # Cursor advanced: clear the path-B counter, since its old key will never be used again,
     # preventing unbounded history growth (symmetric with _signal_check_mark_done
     # clearing a_extract_failures on path A success).
     state['b_extract_failures'] = {}
+
+
+async def _read_path_b_to_the_end(name: str, state: dict, *, one_page: bool = False) -> None:
+    """Run path B until it is level with ``last_a_msg_ts`` or stops moving (a failure keeps its cursor)."""
+    try:
+        while True:
+            before = state.get('last_b_check_ts')
+            await _run_path_b(name, state)
+            if one_page or not _path_b_is_behind(state) or state.get('last_b_check_ts') in (None, before):
+                return
+    except Exception as e:
+        # B failures must never affect A, already beyond mark_done;
+        # warn only. B retries when b_tick_counter next reaches N;
+        # last_b_check_ts advances its cursor only on success,
+        # so failures retry the same window next time.
+        logger.warning(
+            f"[PathB] {name}: AI-aware Stage-1 失败 (skip 本轮，下次 B trigger 重试): {e}"
+        )
 
 
 async def _run_path_b_after_a(name: str, rows: list, *, more: bool, extracted: bool) -> None:
@@ -791,35 +906,100 @@ async def _run_path_b_after_a(name: str, rows: list, *, more: bool, extracted: b
     state = _signal_check_state.setdefault(
         name, {'turns_since': 0, 'last_check_ts': None},
     )
+    if state.get('b_owed') is not None:
+        await _read_path_b_to_the_end(name, state['b_owed'])
+        if not _path_b_is_behind(state['b_owed']):
+            state.pop('b_owed', None)
+
     follows = more or state.get('b_follows_backlog', False)
     if not (extracted or follows):
         return
-    state['b_follows_backlog'] = more
+    if not rows and not _path_b_is_behind(state):
+        state['b_follows_backlog'] = False
+        return
 
     # Record A's latest actually processed message timestamp as path B's downstream boundary.
     # Rows are already ORDER BY ts ASC, making the final row the latest within the window.
     # Use actual message timestamps rather than wall-clock now so B sees only
     # messages A already inspected, avoiding B processing messages inserted into
     # SQLite after A's SQL scan finished.
-    last_msg_ts = _coerce_db_ts(rows[-1][0])
+    last_msg_ts = _coerce_db_ts(rows[-1][0]) if rows else None
     if last_msg_ts is not None:
         state['last_a_msg_ts'] = last_msg_ts
+        if follows and state.get('last_b_check_ts') is None:
+            state['last_b_check_ts'] = (_coerce_db_ts(rows[0][0]) or last_msg_ts) - _path_b_cold_lookback()
 
     if extracted:
         state['b_tick_counter'] = state.get('b_tick_counter', 0) + 1
     if not follows and state['b_tick_counter'] < EVIDENCE_AI_AWARE_EVERY_N_A_TICKS:
         return
     state['b_tick_counter'] = 0
+    await _read_path_b_to_the_end(name, state, one_page=more or not follows)
+    state['b_follows_backlog'] = more or (follows and _path_b_is_behind(state))
+
+
+# Seconds a page waits after its result could not be saved: doubled each time, up to the longest.
+_CATCH_UP_PAUSE = 60
+_CATCH_UP_LONGEST_PAUSE = 15 * 60
+# ``now`` is when the round began; a pause starts when the save failed, after the model call.
+_monotonic = time.monotonic
+
+
+async def _catch_up_with_strong_memory_off(name: str, now: datetime) -> None:
+    """Read one page of what a waiting synced version kept from the per-turn extraction.
+
+    Like that extraction this is Stage-1 over the user's own words only. Messages
+    any device already read are left out, so turns extracted since are not repeated.
+    """
+    from config import MEMORY_LIVENESS_MAX_ATTEMPTS
+    from utils.llm_client import convert_to_messages
+
+    from .extraction_handoff import begin_extraction
+
+    start, _own = await extraction_backlog.positions(name)
+    if start is None or not await outbox_infra._cache_index_ready(name):
+        return
+    state = _signal_check_state.setdefault(name, {'turns_since': 0, 'last_check_ts': None})
+    page, pause, retry_at = state.get('catch_up_pause') or (None, 0, 0)
+    if page != start:
+        pause = 0
+    elif _monotonic() < retry_at:
+        return
+    store = runtime.fact_store
+    handoff = await begin_extraction(store, name)
+    rows, read_end, more = await _read_path_a_page(name, start, now)
+    if handoff is not None:
+        await handoff.check_current()
+    said = [row for row in _extract_role_tagged_messages_from_rows(rows) if row['type'] == 'human']
+    messages = await _unread_messages(name, 'a', convert_to_messages(said)) if said else []
     try:
-        await _run_path_b(name, state)
-    except Exception as e:
-        # B failures must never affect A, already beyond mark_done;
-        # warn only. B retries when b_tick_counter next reaches N;
-        # last_b_check_ts advances its cursor only on success,
-        # so failures retry the same window next time.
-        logger.warning(
-            f"[PathB] {name}: AI-aware Stage-1 失败 (skip 本轮，下次 B trigger 重试): {e}"
-        )
+        if messages:
+            try:
+                await store.extract_facts(
+                    messages, name, conversation_at=_coerce_db_ts(rows[-1][0]), fail_closed=True,
+                    **({'handoff': handoff} if handoff else {}),
+                )
+            except (FactExtractionFailed, FactEvidenceUnavailable) as e:
+                page, failures = state.get('catch_up_failures') or (None, 0)
+                failures = failures + 1 if page == start else 1
+                state['catch_up_failures'] = (start, failures)
+                if failures < MEMORY_LIVENESS_MAX_ATTEMPTS:
+                    logger.debug(f"[SignalLoop] {name}: 关态补读失败，保留起点下轮重试: {e}")
+                    return
+                # Same liveness rule as path A: one page the model cannot read must not block the rest.
+                logger.warning(f"[SignalLoop] {name}: 关态补读累计失败 {failures} 次，放弃这一页")
+            else:
+                if handoff is not None:
+                    await handoff.schedule()
+        await extraction_backlog.read_up_to(name, read_end, more=more, seen=start)
+    except Exception:
+        # The model answered, but the result or the new start could not be saved. A full disk can
+        # stay full for days and must not cost a model call every round. The page is not given up.
+        pause = min(2 * pause, _CATCH_UP_LONGEST_PAUSE) if pause else _CATCH_UP_PAUSE
+        state['catch_up_pause'] = (start, pause, _monotonic() + pause)
+        raise
+    state.pop('catch_up_failures', None)
+    state.pop('catch_up_pause', None)
 
 
 async def _sleep(delay: float) -> None:
@@ -845,6 +1025,10 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                 character_data = await runtime._config_manager.aload_characters()
                 catgirl_names = list(character_data.get('猫娘', {}).keys())
                 cursor_now = datetime.now()
+                # Strong memory can be turned on while the catch-up waits for the model. Turns
+                # recorded after this moment then belong to the ordinary rounds, as below.
+                turns = {name: int(_signal_check_state.get(name, {}).get('turns_since', 0) or 0)
+                         for name in catgirl_names}
                 for name in catgirl_names:
                     # A fenced name keeps its cursor. If the rename / delete rolls back
                     # and strong memory is turned on before the next round, the first
@@ -852,7 +1036,17 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                     if not review.is_character_periodic_write_admitted(name):
                         continue
                     try:
-                        _signal_check_mark_done(name, cursor_now)
+                        await _run_signal_check_with_character_locale(
+                            name, lambda n: _catch_up_with_strong_memory_off(n, cursor_now))
+                    except Exception as e:
+                        # Still waiting, or a storage failure: the start is kept for the next round.
+                        logger.debug(f"[SignalLoop] {name}: 关态补读推迟: {e}")
+                    try:
+                        _signal_check_mark_done(name, cursor_now, processed_turns=turns[name])
+                        # Neither may path B take this time for a backlog. What it owed from
+                        # before is on disk and comes back with strong memory.
+                        for key in ('last_b_check_ts', 'last_a_msg_ts', 'b_follows_backlog', 'b_owed', 'own_kept'):
+                            _signal_check_state.get(name, {}).pop(key, None)
                     except Exception as cursor_e:
                         # A single character's last_check_ts update failure is nonfatal: retry next round,
                         # for the same reasons as the rebuttal path.
@@ -870,6 +1064,12 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
             logger.debug(f"[SignalLoop] 加载角色列表失败: {e}")
             return
 
+        for name in catgirl_names:
+            try:
+                await _restore_unread_window(name)
+            except Exception as e:
+                logger.debug(f"[SignalLoop] {name}: 读取未读起点失败: {e}")
+
         now = datetime.now()
         # Snapshot counters in the same event-loop turn as the SQL window end.
         # A user turn recorded after this point falls outside ``now`` and must
@@ -884,15 +1084,22 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
         async def _signal_check_one(name: str):
             if not review.is_character_periodic_write_admitted(name):
                 return None
-            return await _run_signal_check_with_character_locale(
+            result = await _run_signal_check_with_character_locale(
                 name,
                 _signal_check_one_with_locale,
             )
+            try:
+                await _store_unread_window(name)
+            except Exception as e:
+                logger.debug(f"[SignalLoop] {name}: 保存未读起点失败，下轮重试: {e}")
+            return result
 
         async def _signal_check_one_with_locale(name: str):
             """Stage-1 + Stage-2 + signal dispatch for a single character. Characters are
             mutually independent (per-char event_log lock / files); the outer gather runs
             them in parallel. A failure doesn't block other characters."""
+            from .extraction_handoff import ExtractionDeferred, ExtractionOwnerChanged, begin_extraction
+            start_time, processed_turns = None, 0
             try:
                 if not _signal_check_should_run(name, now):
                     # No conversation here to extract from; facts another device
@@ -905,43 +1112,26 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                 # Fall back to IDLE_MINUTES*2 on cold start / missing cursor.
                 start_time = _signal_check_window_start(name, now)
 
-                def hold_window():
-                    # Do not drain the turn counter or slide a cold-start
-                    # window forward while this window cannot be read yet.
-                    if review.is_character_periodic_write_admitted(name):
-                        state = _signal_check_state.setdefault(name, {"turns_since": processed_turns})
-                        if not state.get("last_check_ts"):
-                            state["last_check_ts"] = start_time.isoformat()
-                        if state.get("last_b_check_ts") is None:
-                            # Only this device reads the character's own lines, so B
-                            # must not start from A's last message after the wait either.
-                            state["last_b_check_ts"] = start_time - _path_b_cold_lookback()
-
                 if not await outbox_infra._cache_index_ready(name):
-                    hold_window()
+                    _hold_window(name, start_time, processed_turns)
                     return
-                from .extraction_handoff import begin_extraction
                 store = runtime.fact_store
-                try:
-                    handoff = await begin_extraction(store, name)
-                    # A backlog of days in one prompt would trim every message to a few
-                    # characters and still mark them all as read. Read it page by page.
-                    rows, read_end, more = await _read_path_a_page(name, start_time, now)
-                    if handoff is not None:
-                        await handoff.check_current()
-                except Exception:
-                    # Deferred (a synced deletion can wait days for the user's
-                    # answer) or read incompletely: nothing here was processed.
-                    hold_window()
-                    raise
+                handoff = await begin_extraction(store, name)
+                # A backlog of days in one prompt would trim every message to a few
+                # characters and still mark them all as read. Read it page by page.
+                rows, read_end, more = await _read_path_a_page(name, start_time, now)
+                if handoff is not None:
+                    await handoff.check_current()
                 if more:
                     # The turns still pending are what starts the next round.
                     processed_turns = 0
                 if not rows:
                     _signal_check_mark_done(
-                        name, read_end, processed_turns=processed_turns,
+                        name, read_end, processed_turns=processed_turns, more=more,
                     )
                     await _judge_pending(name)
+                    # Nothing new, but B can still owe the end of a backlog.
+                    await _run_path_b_after_a(name, rows, more=more, extracted=False)
                     return
                 user_msgs_text = _extract_user_messages_from_rows(rows)
                 if not user_msgs_text:
@@ -955,7 +1145,7 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                     # Advance cursor and reset counters normally so the next window containing user messages
                     # enters the normal A+B flow directly.
                     _signal_check_mark_done(
-                        name, read_end, processed_turns=processed_turns,
+                        name, read_end, processed_turns=processed_turns, more=more,
                     )
                     await _judge_pending(name)
                     return
@@ -973,7 +1163,7 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                     # Another device already read every message here: advance like a
                     # window without user speech, without a model call.
                     _signal_check_mark_done(
-                        name, read_end, processed_turns=processed_turns,
+                        name, read_end, processed_turns=processed_turns, more=more,
                     )
                     await _judge_pending(name)
                     await _run_path_b_after_a(name, rows, more=more, extracted=False)
@@ -1019,6 +1209,7 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                         cursor_key,
                         read_end,
                         processed_turns=processed_turns,
+                        more=more,
                     ):
                         logger.warning(
                             f"[SignalLoop] {name}: Stage-1 失败保留 cursor 重试: {e}"
@@ -1053,11 +1244,16 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                         logger.debug(f"[SignalLoop] {name}: auto_promote_stale 失败: {e}")
 
                 _signal_check_mark_done(
-                    name, read_end, processed_turns=processed_turns,
+                    name, read_end, processed_turns=processed_turns, more=more,
                 )
 
                 await _run_path_b_after_a(name, rows, more=more, extracted=True)
             except Exception as e:
+                waits = isinstance(e, (ExtractionDeferred, _WindowReadIncomplete))
+                if waits and not isinstance(e, ExtractionOwnerChanged) and start_time is not None:
+                    # A synced version arrived, before the read or during the model call, and can
+                    # wait days for the user's answer. Nothing was kept, so read again from here.
+                    _hold_window(name, start_time, processed_turns)
                 logger.debug(f"[SignalLoop] {name}: 处理失败: {e}")
 
         if catgirl_names:
