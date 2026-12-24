@@ -2654,10 +2654,12 @@ class RuntimeEventsMixin:
         done = status == "completed"
         said = head(text, PREVIEW_UNITS) if text.strip() else ""
         try:
+            # By the name its session goes by, as on the call that started it.
+            kept = await self._ledger.get_session(child.session_id) if child.session_id else None
             await self._ledger.append_event(parent_id, "notice", {
                 "code": CHILD_RESULT, "level": "info" if done else "warn",
                 "params": {
-                    "name": child.name or child.id, "session_id": child.session_id or "",
+                    "name": (kept.name if kept is not None else child.name) or child.id, "session_id": child.session_id or "",
                     "runtime": child.runtime or "", "status": "done" if done else status,
                 },
                 **({"detail": said} if said else {}),

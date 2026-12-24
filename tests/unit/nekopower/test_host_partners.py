@@ -165,7 +165,7 @@ async def test_an_agent_of_one_kind_hands_a_part_to_one_of_another_and_goes_on_w
     turns = [item["id"] for item in entries if item["type"] == "turn"]
     (back,) = [item for item in entries if item["type"] == "notice"]
     assert (back["code"], back["level"], back["detail"], back["turn"]) == ("child_result", "info", "done", turns[1])
-    assert back["params"] == {"name": "agent-1", "session_id": child.session_id, "runtime": "other", "status": "done"}
+    assert back["params"] == {"name": step["child"]["name"], "session_id": child.session_id, "runtime": "other", "status": "done"}
     assert len(turns) == 2 and [item for item in entries if item["turn"] == turns[1]][1] == back
 
 
