@@ -420,7 +420,7 @@ async function openHandoffConfirm(request: { pluginId: string; version: string }
       return
     }
 
-    const preferredChannel = userPref.channel === 'beta' ? 'beta' : 'stable'
+    const preferredChannel = !request.version && userPref.channel === 'beta' ? 'beta' : 'stable'
     const revision = pluginStore.registryRevision
     const [pluginResult, preferredVersions, initialSnapshot] = await Promise.all([
       fetchMarketPluginDetailed(request.pluginId),

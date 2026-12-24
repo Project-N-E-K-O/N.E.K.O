@@ -56,11 +56,12 @@ export function resolveHandoffRelease(
   requestedVersion: string,
 ): ResolvedInstallPayload | null {
   if (requestedVersion && !isValidMarketVersion(requestedVersion)) return null
-  // The channel-filtered response takes precedence over the listing's stable release.
+  // A versioned desktop link was checked against the stable channel by the client.
   const selected = requestedVersion
     ? versions?.find(item => item.version === requestedVersion)
     : versions?.[0]
   if (selected) {
+    if (requestedVersion && selected.channel !== 'stable') return null
     if (selected.yanked_at || !selected.package_url || !selected.package_sha256 ||
       !isValidMarketVersion(selected.version)) return null
     return {
@@ -72,6 +73,7 @@ export function resolveHandoffRelease(
       published_at: selected.created_at || plugin.latest_published_at || null,
     }
   }
+  if (requestedVersion && plugin.latest_channel !== 'stable') return null
   if (!isValidMarketVersion(plugin.version) || (requestedVersion && plugin.version !== requestedVersion)) return null
   if (plugin.has_release && plugin.download_url && plugin.latest_package_sha256) {
     return {

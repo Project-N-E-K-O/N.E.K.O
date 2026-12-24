@@ -80,6 +80,8 @@ describe('resolveHandoffRelease', () => {
     ]
 
     const beta = { ...versions[0]!, channel: 'beta' as const, version: '0.0.3-beta' }
+    expect(resolveHandoffRelease(basePlugin, [beta], beta.version)).toBeNull()
+    expect(resolveHandoffRelease({ ...basePlugin, latest_channel: 'beta' }, [], basePlugin.version)).toBeNull()
     expect(resolveHandoffRelease(basePlugin, [beta], '')).toMatchObject({ version: '0.0.3-beta', channel: 'beta' })
     expect(resolveHandoffRelease(basePlugin, [{ ...beta, yanked_at: '2026-01-02' }], '')).toBeNull()
     const resolved = resolveHandoffRelease(basePlugin, versions, '0.0.1')

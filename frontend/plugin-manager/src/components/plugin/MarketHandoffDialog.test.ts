@@ -251,6 +251,15 @@ describe('MarketHandoffDialog', () => {
   const request = { pluginId: '58', version: '0.0.1', nonce: 1 }
   const primary = (root: HTMLElement) => root.querySelector<HTMLButtonElement>('button[data-btn-type="primary"]')!
 
+  it('keeps versioned desktop links on stable even when the user prefers beta', async () => {
+    preference.channel = 'beta'
+    const { root } = mountDialog(request)
+    await flush()
+    expect(fetchMarketPluginVersions).toHaveBeenCalledWith('58', { channel: 'stable', version: '0.0.1' })
+    expect(root.textContent).toContain('plugins.installSource.channelLabels.stable')
+    expect(preference.channel).toBe('beta')
+  })
+
   it('uses the selected beta channel for an unversioned link and posts only after consent', async () => {
     preference.channel = 'beta'
     vi.mocked(fetchMarketPluginVersions).mockResolvedValueOnce([{
