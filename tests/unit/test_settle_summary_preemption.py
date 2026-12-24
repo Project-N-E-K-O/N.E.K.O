@@ -1220,6 +1220,7 @@ def backlog(runtime, monkeypatch, tmp_path):
     monkeypatch.setattr(runtime, "reflection_engine", SimpleNamespace(aauto_promote_stale=AsyncMock()))
     monkeypatch.setattr(signals, "MAX_AI_AWARE_WINDOW_MSGS", 5)
     monkeypatch.setattr(signals, "_run_signal_check_with_character_locale", lambda n, fn: fn(n))
+    world.judge_pending = signals._judge_pending
     monkeypatch.setattr(signals, "_judge_pending", AsyncMock())
     monkeypatch.setattr(signals, "_organizes", lambda _: True)
     monkeypatch.setattr(review, "is_character_periodic_write_admitted", lambda _: True)
@@ -1674,6 +1675,113 @@ async def test_a_page_that_cannot_be_saved_is_not_sent_to_the_model_every_round(
     await rounds(*range(90, 100))
     assert w.lines(w.off_pass) == [0, 2, 4, 6, 8, 10]
     assert await w.unread_since() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unsaved", ["facts", "votes", "pending votes", "pending marks", "her own facts"])
+async def test_with_strong_memory_what_cannot_be_saved_is_not_asked_for_every_round(backlog, runtime, monkeypatch, unsaved):
+    """The same full disk with strong memory on, whichever answer of the model it hits."""
+    from datetime import timedelta
+
+    w = backlog
+    monkeypatch.setattr(w.signals, "_judge_pending", w.judge_pending)
+    pending = AsyncMock(return_value=([], []))
+    runtime.fact_store.adetect_pending_signals = pending
+    commit = AsyncMock(return_value=True)
+    monkeypatch.setattr(w.signals, "_commit_fact_judgments", commit)
+    clock = SimpleNamespace(minute=0)
+    monkeypatch.setattr(w.signals, "_monotonic", lambda: clock.minute * 60)
+    w.rows[:] = w.rows[:3]
+    state = w.signals._signal_check_state[w.name] = {
+        "turns_since": 2, "last_check_ts": (w.start - timedelta(minutes=1)).isoformat()}
+
+    broken = True
+    asked = w.user_pass
+    if unsaved == "facts":
+        async def answer(*_args, **_kwargs):
+            clock.minute += 0.9
+            if broken:
+                raise OSError("disk full")
+            return [], [], []
+        w.user_pass.side_effect = answer
+    elif unsaved == "votes":
+        w.user_pass.return_value = ([], [{"source_fact_id": "f"}], ["f"])
+        commit.return_value = False
+    elif unsaved in ("pending votes", "pending marks"):
+        # Nobody talks: only a fact another device extracted waits to be judged.
+        asked, state["turns_since"] = pending, 0
+        pending.return_value = ([{"source_fact_id": "f"}], ["f"])
+        if unsaved == "pending votes":
+            commit.return_value = False
+        else:
+            commit.side_effect = OSError("disk full")
+    else:
+        asked = w.own_pass
+        state.update(last_b_check_ts=w.start, b_follows_backlog=True)
+        w.own_pass.side_effect = OSError("disk full")
+        # Otherwise tried again only every few minutes, which has no end either.
+        monkeypatch.setattr(w.signals, "_signal_check_should_run", lambda *_: True)
+
+    async def rounds(*minutes):
+        for clock.minute in minutes:
+            await w.tick()
+        return asked.await_count
+
+    assert await rounds(*[0] * 30) == 1
+    # Two minutes after the second time, then four.
+    assert await rounds(2) == 2 and await rounds(3.9) == 2
+    assert await rounds(5) == 3 and await rounds(8.9) == 3
+
+    # Saved again: whatever waited is asked for once more and then done.
+    broken, commit.return_value, commit.side_effect = False, True, None
+    w.own_pass.side_effect = None
+    if asked is pending:
+        pending.side_effect = [pending.return_value, ([], [])]
+        assert await rounds(10) == 4
+        assert await rounds(10.5) == 5
+    else:
+        assert await rounds(10, 10.5, 11) == 4
+    assert "unsaved_answer" not in w.signals._signal_check_state[w.name]
+
+
+@pytest.mark.asyncio
+async def test_a_first_window_that_cannot_be_saved_does_not_slide_past_its_messages(backlog, monkeypatch):
+    from datetime import datetime, timedelta
+
+    from app.memory_server import gates
+
+    w = backlog
+    monkeypatch.setattr(gates, "_is_idle", lambda: True)
+    clock = SimpleNamespace(minute=0)
+    monkeypatch.setattr(w.signals, "_monotonic", lambda: clock.minute * 60)
+    said = datetime.now() - timedelta(minutes=2)
+    w.rows[:] = [(said, *row[1:]) for row in w.rows[:2]]
+    w.signals._signal_check_state[w.name] = {"turns_since": 1, "last_check_ts": None}
+    w.user_pass.side_effect = OSError("disk full")
+    await w.tick()
+    # However long the pause, the next try starts where this one did.
+    kept = datetime.fromisoformat(w.signals._signal_check_state[w.name]["last_check_ts"])
+    assert kept < said
+    w.user_pass.reset_mock(side_effect=True)
+    clock.minute = 2
+    await w.tick()
+    assert w.lines(w.user_pass) == [0]
+
+
+@pytest.mark.asyncio
+async def test_a_version_that_arrives_during_the_model_call_is_not_an_unsaved_answer(backlog):
+    """Until it is applied the rounds stop before the model anyway; afterwards nothing should wait."""
+    from datetime import timedelta
+
+    w = backlog
+    w.rows[:] = w.rows[:3]
+    w.signals._signal_check_state[w.name] = {
+        "turns_since": 2, "last_check_ts": (w.start - timedelta(minutes=1)).isoformat()}
+    w.user_pass.side_effect = w.waiting
+    await w.tick()
+    w.user_pass.reset_mock(side_effect=True)
+    await w.tick()
+    assert w.lines(w.user_pass) == [0, 2]
 
 
 @pytest.mark.asyncio
