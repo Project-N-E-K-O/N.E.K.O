@@ -65,24 +65,23 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        # Both sides of the 2026-12-24 chat-typing-effect main merge.
+        "2026-12-23-chat-typing-effect-main-merge-2",
+        "2026-12-24-partner-asked-in",
         # Both sides of the latest 2026-12-23 chat-typing-effect main merge.
         "2026-12-23-chat-typing-effect-acp-merge",
-        "2026-12-23-acp-refused-stopped",
         # Both sides of the 2026-12-23 chat-typing-effect main merge.
         "2026-12-22-chat-typing-effect-names",
-        "2026-12-23-acp-work-limit-main-merge",
         "2026-12-22-chat-typing-effect-hint",
         "2026-12-22-chat-typing-effect-wave3-merge",
         # Both sides of the 2026-12-22 chat-typing-effect main merge.
         "2026-12-11-chat-typing-paw-notes",
-        "2026-12-22-model-write-confirmation-labels-merge",
         "2026-12-11-chat-typing-effect-history-merge",
         # Both sides of the second 2026-12-11 chat-typing-effect main merge.
         "2026-12-11-chat-typing-effect-main-merge",
         # Both sides of the 2026-12-11 chat-typing-effect main merge.
         "2026-12-09-chat-typing-combo",
         "2026-12-08-chat-typing-effect",
-        "2026-12-22-single-line-labels-leftover-text",
         "2026-12-21-male-persona-character-terms-merge",
         "2026-12-20-role-actions-card-panel-merge",
         "2026-12-20-role-action-confirmations",
@@ -989,6 +988,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-22-model-write-confirmation-labels-merge",
         "2026-12-23-acp-work-limit-notice",
         "2026-12-23-acp-work-limit-main-merge",
+        "2026-12-23-acp-refused-stopped",
     }
 )
 
@@ -1001,7 +1001,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "9e46aa405ab429f9410cff9d84cb12b0638ac9d8b1971ebbb5a36f8ca0a5c51c"
+LOCALE_KEY_SIGNATURE = "58138d6162b336392f6eb8e994d87811cf9a98e035ec81f33c3523d12036154e"
 
 
 _BUMP_INSTRUCTIONS = (

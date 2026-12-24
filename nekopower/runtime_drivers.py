@@ -23,7 +23,7 @@ being installed, for a session on record that ran in it.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -145,6 +145,47 @@ UNKNOWN_CAPABILITIES = RuntimeCapabilities(
     asks_before="none",
     model_route="own",
 )
+
+
+class AccountRefused(ValueError):
+    """What was asked of an account cannot be done; ``code`` says why, for the page to word it."""
+
+    def __init__(self, code: str, **more: Any) -> None:
+        self.code = code
+        self.more = more
+        super().__init__(code)
+
+
+class RuntimeAccounts(Protocol):
+    """The accounts the user registered for the runtimes that are given some (``nekopower/acp/account_book.py``).
+
+    What raises, raises ``AccountRefused``. An account is known by its id;
+    what else there is of it is for a page (``to_json``).
+    """
+
+    def bind(
+        self, *, working: Callable[[str, str], Awaitable[list[dict[str, Any]]]],
+        let_go: Callable[[str, str], Awaitable[bool]],
+    ) -> None: ...
+    def to_json(self, account: Any, used_by: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]: ...
+    async def accounts(self, runtime: str) -> list[Any]: ...
+    async def account(self, runtime: str, account_id: str) -> Any: ...
+    async def default(self, runtime: str) -> str: ...
+    async def summary(self, runtime: str) -> dict[str, Any] | None: ...
+    async def own_sign_in(self, runtime: str) -> dict[str, Any] | None: ...
+    async def add_subscription(self, runtime: str, *, name: str = "", understood: bool = False) -> Any: ...
+    async def add_key(self, runtime: str, given: Mapping[str, Any], *, name: str = "") -> Any: ...
+    async def sign_in(self, runtime: str, account_id: str) -> Any: ...
+    async def change_key(self, runtime: str, account_id: str, given: Mapping[str, Any]) -> Any: ...
+    async def check(self, runtime: str, account_id: str) -> Any: ...
+    async def rename(self, runtime: str, account_id: str, name: str) -> Any: ...
+    async def remove(self, runtime: str, account_id: str) -> None: ...
+    async def close(self) -> None: ...
+
+
+def accounts_of(driver: Any) -> RuntimeAccounts | None:
+    """Return where the accounts of a runtime are, or None for one that is given none (it uses the host's models, say)."""
+    return getattr(driver, "accounts", None)
 
 
 class RuntimeDriverSPI(Protocol):
@@ -271,15 +312,18 @@ def dsh_driver(
 
 def shipped_drivers(
     dsh: Any = None, dsh_factory: InstalledRuntimeFactory | None = None, *, dsh_root: Any = None,
+    accounts_root: Any = None,
 ) -> tuple[ManagedRuntimeDriver, ...]:
     """Return the optional runtimes this build knows, in the order they are listed; none is started or looked for.
 
     dsh, then every kind of the catalog of agents driven over ACP
     (``nekopower/acp/catalog.py``), each of which is used where the user installed it.
+    ``accounts_root`` is where the accounts registered for those are kept (a
+    directory, or what returns it); without it they have the user's own sign-in only.
     """
     from nekopower.acp.provider import catalog_drivers
 
-    return (dsh_driver(dsh, dsh_factory, root=dsh_root), *catalog_drivers())
+    return (dsh_driver(dsh, dsh_factory, root=dsh_root), *catalog_drivers(accounts_root=accounts_root))
 
 
 def default_dsh_runtime_factory(on_event: EventSink, host: Any, installation: Any) -> Any:

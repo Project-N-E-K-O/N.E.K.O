@@ -176,7 +176,9 @@ class HostTools:
     result. ``on_late``: where it is given, a call that takes longer is not
     given up: it is answered that it goes on (``ACP_TOOL_STILL_RUNNING``), and
     once it is done its result goes there, with the session and the tool's
-    name. Without it such a call is given up, as for dsh.
+    name. Without it such a call is given up, as for dsh. ``in_flight``: which
+    of the calls the agent told of (by the id it told it under) one that comes
+    in is, by the tool and what it is given; a request says nothing of that.
     """
 
     def __init__(
@@ -187,6 +189,7 @@ class HostTools:
         call_seconds: Callable[[], float] | None = None,
         stamp: Callable[[str], Any] | None = None,
         on_late: Callable[[str, str, str, Any], None] | None = None,
+        in_flight: Callable[[str, str, dict[str, Any]], str | None] | None = None,
     ) -> None:
         self._host = host
         self._offers: dict[str, _Offer] = {}
@@ -194,6 +197,7 @@ class HostTools:
         self._call_seconds = call_seconds
         self._stamp = stamp
         self._on_late = on_late
+        self._in_flight = in_flight
 
     def open(
         self,
@@ -204,8 +208,13 @@ class HostTools:
         top_level: bool,
         disabled: tuple[str, ...],
         emit_report: Callable[[dict[str, Any]], None],
+        partners: bool = False,
     ) -> list[str]:
-        """Build a session's tools and return their names, as the built-in runtime names them."""
+        """Build a session's tools and return their names, as the built-in runtime names them.
+
+        ``partners``: with those it asks in the partners registered for it with, offered or not.
+        """
+        from config.prompts.prompts_nekopower_partners import PARTNER_TOOL_SCHEMAS
         from nekopower.runtime.protocol import RuntimeLimits
         from nekopower.runtime.tools import tool_schemas
         from nekopower.runtime.tools.host_tools import build_host_tools
@@ -241,12 +250,12 @@ class HostTools:
                for tool in build_web_tools(context, schemas)]
         hidden = NOT_OFFERED | set(disabled)
         # (What is reached through ``more_tools`` is left out by the same names, there.)
-        built = [*build_host_tools(context, schemas, disabled=hidden), *web]
+        built = [*build_host_tools(context, schemas, disabled=hidden, partners=partners), *web]
         tools = {tool.name: tool for tool in built}
 
         offer.tools = {
             name: tool for name, tool in sorted(tools.items())
-            if name not in hidden and (self._offered is None or name in self._offered)
+            if name not in hidden and (self._offered is None or name in self._offered or name in PARTNER_TOOL_SCHEMAS)
         }
         self._offers[session_id] = offer
         return list(offer.tools)
@@ -424,13 +433,14 @@ class HostTools:
         if tool is None:
             return _result(f"no tool named {name}", error=True)
         token = _Cancelled()
+        known_as = self._in_flight(session_id, name, arguments) if self._in_flight is not None else None
 
         async def carried_out() -> Any:
             # Looked at again where the tool starts, nothing awaited in between:
             # the session may have been closed and opened again since.
             if offer is not None and self._offers.get(session_id) is not offer:
                 raise ToolError("the session that made this call was closed")
-            return await tool.execute(call_id or name, arguments, token, None)
+            return await tool.execute(known_as or call_id or name, arguments, token, None)
 
         # The turn it was made in, taken now: by the time it is late, another may be under way.
         origin = self._stamp(session_id) if self._stamp is not None and self._on_late is not None else None
