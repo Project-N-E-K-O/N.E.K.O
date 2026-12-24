@@ -2459,8 +2459,6 @@ class SchedulingMixin:
         serial = session.serial
         session.numbered[serial] = number
         if kept is not None:
-            if not human and not isinstance(kept, (_Unsaid, _Found, _NonHumanNote)):
-                kept = _NonHumanNote(kept)
             session.to_tell[number] = (serial, kept)
         if riding:
             session.handed[number] = riding

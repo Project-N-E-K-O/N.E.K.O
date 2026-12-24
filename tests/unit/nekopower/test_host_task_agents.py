@@ -4279,6 +4279,37 @@ async def test_what_a_run_was_at_work_on_as_it_failed_is_not_told_again(hosts, t
     assert said.endswith("two\n\ngo on") and "one" not in said.split("\n\n")
 
 
+async def test_what_is_said_as_the_failure_is_being_written_is_told_with_the_next(hosts, tmp_path, monkeypatch):
+    host, runtimes = _recording_host(hosts, tmp_path)
+    commission, runtime = await _started(host, runtimes)
+    fail = host.task_agents._fail
+
+    async def said_meanwhile(commission_id: str, reason: str, **how: Any) -> Any:
+        assert await host.task_agents.tell(commission_id, "one")
+        return await fail(commission_id, reason, **how)
+
+    monkeypatch.setattr(host.task_agents, "_fail", said_meanwhile)
+    runtime.say(commission.id, "taken", inputs=1)
+
+    said = await _fails_and_goes_on(host, runtime, commission.id, inputs=1)
+
+    assert said.endswith("one\n\ngo on")
+
+
+async def test_what_was_said_to_a_commission_that_was_stopped_is_not_kept(hosts, tmp_path):
+    host, runtimes = _recording_host(hosts, tmp_path)
+    commission, runtime = await _started(host, runtimes)
+    assert await host.task_agents.tell(commission.id, "one")
+    session = host.task_agents._sessions[commission.id]
+
+    await host.abort(commission.id)
+    # Its run answers the stop with an error, before the session is closed.
+    assert session.closing and session.to_tell
+    await host.task_agents._act_on_end(session, {"type": "ended", "reason": "error", "error": "stopped", "inputs": 2})
+
+    assert (session.to_tell, host.task_agents._carried) == ({}, {})
+
+
 async def test_what_was_said_before_a_redirect_is_not_told_again(hosts, tmp_path, monkeypatch):
     refused: list[int] = []
 
