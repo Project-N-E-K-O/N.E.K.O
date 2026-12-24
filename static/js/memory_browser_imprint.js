@@ -4745,9 +4745,10 @@
             }),
             vaultMaxKeep ? el('p', {
                 className: 'memory-panel-note',
-                textContent: tr('memory.vaultKeepNote', '手动的留最近 {{manual}} 份，自动的留最近 {{auto}} 份', {
+                textContent: tr('memory.vaultKeepNote', '手动的留最近 {{manual}} 份，自动的留最近 {{auto}} 份，同步删除前的留最近 {{sync}} 份', {
                     manual: vaultMaxKeep.manual,
                     auto: vaultMaxKeep.auto,
+                    sync: vaultMaxKeep.sync,
                 }),
             }) : null,
         ]));

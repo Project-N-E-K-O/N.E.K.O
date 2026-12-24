@@ -4,6 +4,7 @@ type SyncBinding = {
     enabled?: boolean;
     writerRecoveryRequired?: boolean;
     localMemoryDiagnostics?: string[];
+    longTermWipe?: { bindingId: string; generation: number; revision: number; completedAt: number; choice?: 'apply' | 'keep' | null };
     channelStatus?: Record<string, SyncChannel>;
     profile?: { conflict?: boolean; dirty?: boolean; pending?: boolean; apply_pending?: boolean };
     pendingOriginals?: number;
@@ -86,6 +87,7 @@ export function init(): void {
     let statusNode: HTMLElement;
     let statusView: HTMLElement & { _shown?: string };
     let recoveryFooter: HTMLElement;
+    let wipePanel: HTMLElement & { _shown?: string };
     var operationRunning = false;
     var installationRecoveryRequired = false;
     var writerRecoveryRequired = false;
@@ -93,7 +95,7 @@ export function init(): void {
     let settingsEpoch = 0;
     let statusFlight: StatusFlight | null = null;
     let settingsTimer: number | null = null;
-    var modelActionRunning = false, recoveryNotice = '', actionError = '';
+    var modelActionRunning = false, wipeActionRunning = false, recoveryNotice = '', actionError = '';
 
     function text(key: string, values?: Record<string, unknown>) {
         // All visible labels use the same eight-locale namespace.
@@ -116,6 +118,8 @@ export function init(): void {
             long_term_memory_capacity_exceeded: 'errorLongTermCapacity',
             long_term_memory_evidence_capacity_exceeded: 'errorLongTermEvidenceCapacity',
             long_term_memory_incoming_pending: 'errorLongTermPending',
+            long_term_memory_wipe_blocked: 'errorLongTermWipeBlocked',
+            long_term_memory_wipe_changed: 'errorLongTermWipeChanged',
             long_term_archive_subject_unavailable: 'errorArchiveSubject',
             recent_write_receipt_conflict: 'errorRecentWriteUnconfirmed',
             invalid_recent_write_receipt: 'errorRecentWriteUnconfirmed',
@@ -248,6 +252,48 @@ export function init(): void {
         return flight.promise;
     }
 
+    // Another device's version would delete most of the memory here. The user decides for exactly that version.
+    function renderWipeChoice(name: string, epoch: number, wipe: SyncBinding['longTermWipe']) {
+        const uid = activeUid;
+        const shown = wipe && uid ? JSON.stringify([epoch, uid, wipe.bindingId, wipe.generation, wipe.revision, wipe.completedAt, wipe.choice || null]) : '';
+        // An unchanged background read keeps focus and listeners.
+        if ((wipePanel._shown || '') === shown) return;
+        wipePanel._shown = shown;
+        wipePanel.replaceChildren();
+        if (!wipe || !uid) return;
+        const question = document.createElement('p');
+        question.textContent = text(wipe.choice ? 'wipeChosen' : 'wipeQuestion');
+        wipePanel.appendChild(question);
+        const choices: Array<['keep' | 'apply', string]> = [['keep', 'wipeKeep'], ['apply', 'wipeApply']];
+        choices.forEach(function (entry) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'chat-sync-button nk-btn nk-btn--' + (entry[0] === 'keep' ? 'primary' : 'secondary');
+            button.textContent = text(entry[1]);
+            button.disabled = wipe.choice === entry[0];
+            button.addEventListener('click', async function () {
+                const current = function () { return currentSettings(name, epoch) && activeUid === uid; };
+                if (!current() || wipeActionRunning) return;
+                wipeActionRunning = true;
+                actionError = '';
+                button.disabled = true;
+                try {
+                    await api('/characters/' + uid + '/long-term-memory/wipe-decision', 'POST',
+                        { choice: entry[0], bindingId: wipe.bindingId, generation: wipe.generation,
+                            revision: wipe.revision, completedAt: wipe.completedAt });
+                } catch (error) {
+                    if (current()) actionError = describeError(error);
+                    button.disabled = false;
+                } finally { wipeActionRunning = false; }
+                if (!current()) return;
+                await refreshStatus(true).catch(function (error) {
+                    if (current()) showStatus([actionError, describeError(error)].filter(Boolean));
+                });
+            });
+            wipePanel.appendChild(button);
+        });
+    }
+
     async function readStatus(name: string, epoch: number): Promise<boolean> {
         var state = await api<SyncStatus>('/status');
         if (!currentSettings(name, epoch)) return false;
@@ -318,6 +364,7 @@ export function init(): void {
         }
         showStatus(lines.concat(notes), rows, notes);
         updateControls();
+        renderWipeChoice(name, epoch, binding && binding.enabled ? binding.longTermWipe : undefined);
         if (modelPanel) {
             // Preserve focus and listeners when a background read finds the same choices.
             var signature = JSON.stringify([epoch, activeUid, !!(binding && binding.enabled), !!modelStatus.conflict, !!modelStatus.failed]);
@@ -372,7 +419,7 @@ export function init(): void {
     }
 
     function refreshOpenSettings() {
-        if (!dialog || !dialog.open || document.visibilityState === 'hidden' || operationRunning || modelActionRunning) return;
+        if (!dialog || !dialog.open || document.visibilityState === 'hidden' || operationRunning || modelActionRunning || wipeActionRunning) return;
         var name = characterName(), epoch = settingsEpoch;
         return refreshStatus().catch(function (error) {
             if (currentSettings(name, epoch)) showStatus([actionError, describeError(error)].filter(Boolean));
@@ -453,6 +500,9 @@ export function init(): void {
         statusNode.className = 'chat-sync-status';
         statusNode.setAttribute('role', 'status');
         dialog.appendChild(statusNode);
+        wipePanel = document.createElement('div');
+        wipePanel.className = 'chat-sync-model';
+        dialog.appendChild(wipePanel);
         var modelPanel = document.createElement('div');
         modelPanel.className = 'chat-sync-model';
         modelPanel.dataset.syncModel = '';

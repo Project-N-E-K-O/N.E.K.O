@@ -18,7 +18,11 @@ from typing import Literal
 from fastapi import Depends, HTTPException
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
-from config import MEMORY_BROWSER_AUTO_SNAPSHOT_MAX_KEEP, MEMORY_BROWSER_SNAPSHOT_MAX_KEEP
+from config import (
+    MEMORY_BROWSER_AUTO_SNAPSHOT_MAX_KEEP,
+    MEMORY_BROWSER_SNAPSHOT_MAX_KEEP,
+    MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP,
+)
 from config.prompts._gender import prompt_character
 from utils.language_utils import get_global_language_full, normalize_language_code
 from utils.cloudsave_runtime import MaintenanceModeError
@@ -888,6 +892,7 @@ async def browser_list_snapshots(lanlan_name: str):
             "max_keep": {
                 "manual": MEMORY_BROWSER_SNAPSHOT_MAX_KEEP,
                 "auto": MEMORY_BROWSER_AUTO_SNAPSHOT_MAX_KEEP,
+                "sync": MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP,
             },
         }
     except Exception as exc:
@@ -907,11 +912,14 @@ async def browser_create_snapshot(
     """Create a per-character safety snapshot."""
     name = _routes.validate_character_name_param(lanlan_name)
     from memory.analytics import acreate_snapshot
+    from memory.analytics.snapshots import SYNC_DELETE_REASON
     try:
         snap = await acreate_snapshot(
             name,
             label=request.label,
-            reason=request.reason,
+            # The sync bucket belongs to the sync write path; a browser request
+            # must not roll out its restore points.
+            reason="manual" if request.reason.strip() == SYNC_DELETE_REASON else request.reason,
             config_manager=_routes.runtime._config_manager,
             persona_manager=_routes.runtime.persona_manager,
             fact_store=_routes.runtime.fact_store,
