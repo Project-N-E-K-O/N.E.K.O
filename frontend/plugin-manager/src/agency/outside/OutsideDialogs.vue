@@ -29,6 +29,7 @@
       <p v-if="!sharer?.shared" class="odlg__about">{{ t('outside.share.cleaning') }}</p>
       <p v-if="wrong" class="odlg__wrong nk-selectable" role="status">{{ wrong }}</p>
     </template>
+    <p v-else-if="shared.wrong" class="odlg__wrong nk-selectable" role="status">{{ shared.wrong }}</p>
     <template v-else>
       <p v-if="shared.elsewhere.length" class="odlg__about">{{ t('outside.share.elsewhere', { names: listed(shared.elsewhere) }) }}</p>
       <p v-else class="odlg__about nk-selectable">{{ shared.kept.length ? t('outside.share.kept', { where: shared.kept.join('\n') }) : t('outside.share.done') }}</p>
@@ -52,6 +53,7 @@ import { useI18n } from 'vue-i18n'
 import { kindOf } from '../kinds'
 import { useWords } from '../words'
 import { shareOutside } from './client'
+import type { Told } from './client'
 import { refusalOf, useOutsideStore } from './store'
 import type { OutsideKind, OutsideRow } from './types'
 
@@ -92,22 +94,24 @@ function begin() {
   busy.value = false
   wrong.value = ''
 }
-async function done(work: () => Promise<unknown>): Promise<{ why: string; still: boolean }> {
+async function done(work: () => Promise<unknown>): Promise<{ why: string; still: boolean; left: boolean }> {
   const mine = front
   busy.value = true
   wrong.value = ''
   let why = ''
+  let left = false
   try {
     await work()
   } catch (reason) {
     why = said(reason)
+    left = leftBy(reason).length > 0
   }
   const still = mine === front
   if (still) {
     busy.value = false
     wrong.value = why
   }
-  return { why, still }
+  return { why, still, left }
 }
 async function save() {
   const name = title.value.trim()
@@ -141,7 +145,7 @@ async function act(what: string, of: OutsideRow) {
 // -- one set of sessions for several accounts --------------------------------------------------------------
 const sharing = ref(false)
 const sharer = ref<OutsideKind | null>(null)
-const shared = ref<Awaited<ReturnType<typeof shareOutside>> | null>(null)
+const shared = ref<Told | null>(null)
 const listed = (names: string[]) => new Intl.ListFormat(locale.value, { type: 'conjunction' }).format(names)
 function share(runtime: string) {
   begin()
@@ -152,9 +156,11 @@ function share(runtime: string) {
 async function doShare() {
   const of = sharer.value
   if (!of || busy.value) return
-  const told: typeof store.untold = []
-  const { why, still } = await done(async () => { told.push(await shareOutside(of.runtime, !of.shared)) })
+  const told: Told[] = []
+  const { why, still, left } = await done(async () => { told.push(await shareOutside(of.runtime, !of.shared)) })
   if (still && sharing.value) shared.value = told[0] ?? null
+  // Where a backup is, is not for a word that is gone in a moment.
+  else if (left) store.untold.push({ kept: [], differing: [], skipped: [], elsewhere: [], wrong: why })
   else if (why) ElMessage.warning(why)
   // (That it went well needs no word of its own: the list shows it.)
   else store.untold.push(...told.filter((each) => each.kept.length || each.differing.length || each.skipped.length || each.elsewhere.length))

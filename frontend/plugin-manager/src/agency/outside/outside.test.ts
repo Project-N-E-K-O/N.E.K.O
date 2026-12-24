@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { ElButton, ElDialog } from 'element-plus'
+import { ElButton, ElDialog, ElMessage } from 'element-plus'
 import { createPinia, getActivePinia, setActivePinia } from 'pinia'
 import { createApp, defineComponent, h, nextTick, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
@@ -283,6 +283,33 @@ describe('what is said of sharing them, or keeping them apart', () => {
     expect(text).toContain('再点一次「共用」')
     expect(text).not.toContain('好了')
     done()
+  })
+  it.each([
+    ['is told where the backup is once the user is back', { kept: ['C:/one.parting'], partly: ['C:/one.parting'], differing: ['a'] }],
+    ['is said in passing where nothing was left behind', { kept: [], partly: [], differing: [] }],
+  ])('that failed once nobody was there to see it, %s', async (_what, more) => {
+    let fail: (reason: unknown) => void = () => {}
+    const { done } = await asked(() => new Promise((_over, no) => { fail = no }))
+    done()
+    fail({ response: { data: { detail: { code: 'outside_in_use', message: 'in use', ...more } } } })
+    await new Promise((soon) => setTimeout(soon, 20))
+    const passing = [...document.querySelectorAll('.el-message')].map((each) => each.textContent).join()
+    const back = await dialog()
+    await new Promise((soon) => setTimeout(soon, 20))
+    const seen = back.host.textContent ?? ''
+    if (more.kept.length) {
+      expect(passing).toBe('')
+      expect(seen).toContain('正在别处开着：in use\n中途分开过的那一份留作备份，在：C:/one.parting\n没能全部合回去')
+      expect(seen).toContain('1 个同名但内容不同')
+      expect(seen).not.toContain('好了')
+      expect(back.host.querySelector('[data-testid="outside-share-yes"]')).toBeNull()
+    } else {
+      expect(passing).toContain('正在别处开着：in use')
+      expect(seen).toBe('')
+    }
+    back.done()
+    ElMessage.closeAll()
+    await vi.waitFor(() => expect(document.querySelector('.el-message')).toBeNull())
   })
   it('tells of those that lead elsewhere also where nobody was there to see it', async () => {
     let late: (value: Awaited<ReturnType<typeof shareOutside>>) => void = () => {}

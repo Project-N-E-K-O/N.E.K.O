@@ -815,7 +815,7 @@ class OutsideSessions:
         works in it or a program has one of its folders open. Where some
         were parted already as that was found, what they had for that while
         is told with it, as the answer tells it: ``kept`` and ``differing``;
-        and in ``partly`` which of these could not be gone through to the end.
+        and in ``partly`` those of which something could not be read or copied.
         """
         way = self.way(kind)
         if way is None or way.abilities.shares != "links":

@@ -387,6 +387,36 @@ def test_where_it_cannot_be_gone_through_as_it_is_linked_again_what_was_found_is
     assert (aside / "below" / "s-2.jsonl").read_text(encoding="utf-8") == "mine\n"
 
 
+def test_one_that_cannot_be_read_keeps_none_after_it_from_being_put_with_the_others_again(tmp_path, monkeypatch):
+    from nekopower.outside import sharing
+
+    own, home = tmp_path / "own", tmp_path / "acc"
+    write(own / "projects" / "s-1.jsonl", "1\n")
+    home.mkdir()
+    share(own, home, ("projects", "todos"))
+    rename, opens = sharing.os.rename, open
+
+    def held(one, other):
+        if str(one).endswith(".parting") and Path(other).name == "todos":
+            write(home / "projects" / "below" / "s-2.jsonl", "mine\n")
+            raise PermissionError(13, "in use")
+        rename(one, other)
+
+    def locked(path, *more, **named):
+        # A program has it, and lets nobody else.
+        if Path(path) == home / "projects.parting" / "s-1.jsonl":
+            raise PermissionError(13, "locked")
+        return opens(path, *more, **named)
+
+    monkeypatch.setattr(sharing.os, "rename", held)
+    monkeypatch.setattr(sharing.filecmp, "open", locked, raising=False)
+    left = sharing.Shared()
+    with pytest.raises(PermissionError, match="in use"):
+        part(own, home, ("projects", "todos"), ("s-1",), left)
+    assert left.kept == left.partly == [str(home / "projects.parting")] and left.differing == []
+    assert (own / "projects" / "below" / "s-2.jsonl").read_text(encoding="utf-8") == "mine\n"
+
+
 @pytest.mark.parametrize("mine", ["", "2\n"])
 def test_what_is_written_to_the_shared_one_as_it_is_copied_is_not_written_over(tmp_path, monkeypatch, mine):
     from nekopower.outside import sharing

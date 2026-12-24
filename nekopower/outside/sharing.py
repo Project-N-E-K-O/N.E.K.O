@@ -69,7 +69,7 @@ class Shared:
     differing: list[str] = field(default_factory=list)
     # The folders that were put aside.
     kept: list[str] = field(default_factory=list)
-    # Those of them that were not gone through to the end (``_join_again``): there may be more in them that the others have not.
+    # Those of them of which something could not be read, or copied (``_join_again``): there may be more in them that the others have not.
     partly: list[str] = field(default_factory=list)
     # The links that were made, each with the folder that was put aside for it, or where a link that was there led.
     made: list[tuple[Path, Path | None, Path | None]] = field(default_factory=list)
@@ -238,7 +238,8 @@ def _brought_on(one: Path, other: Path) -> bool:
 
 
 def _copy_in(
-    source: Path, target: Path, *, again: bool = False, unlike: Collection[str] = (), differing: list[str] | None = None,
+    source: Path, target: Path, *, again: bool = False, unlike: Collection[str] = (),
+    differing: list[str] | None = None, passed_over: list[str] | None = None,
 ) -> list[str]:
     """Have what is below ``source`` below ``target`` too; returns what is something else there, by where it is below them.
 
@@ -247,6 +248,8 @@ def _copy_in(
     those it is not enough that they are of one size and one time.
     ``differing``: what it returns is put in there as it is found, for
     whoever is to know of it also where the rest cannot be gone through.
+    ``passed_over``: files that could not be read or copied are put in there,
+    and the others are gone on with. Without it the first ends it all.
     """
     differing = differing if differing is not None else []
     # It remembers what it found of two names, for as long as neither has another size or time. A folder may be gone since, and its name another's.
@@ -257,11 +260,17 @@ def _copy_in(
         for name in files:
             one, other = here / name, there / name
             about = str(one.relative_to(source))
-            if _made_there(one, other) or filecmp.cmp(one, other, shallow=again and about not in unlike):
-                continue
-            # (Where the other one goes on from this, it has all of it.)
-            if not _brought_on(one, other) and _goes_on(other, one) is None:
-                differing.append(about)
+            try:
+                if _made_there(one, other) or filecmp.cmp(one, other, shallow=again and about not in unlike):
+                    continue
+                # (Where the other one goes on from this, it has all of it.)
+                if not _brought_on(one, other) and _goes_on(other, one) is None:
+                    differing.append(about)
+            except OSError:
+                if passed_over is None:
+                    raise
+                logger.warning("a file of a session could not be put with those of the others: %s", one, exc_info=True)
+                passed_over.append(about)
     return differing
 
 
@@ -473,8 +482,9 @@ def _join_again(link: Path, target: Path, left: Shared) -> None:
             os.rename(aside, link)
             raise
         # (Not ``again``: nobody looks at them after this, and what is said here of what differs is all the user hears of it.)
-        _copy_in(aside, target, differing=left.differing)
-        whole = True
+        passed_over: list[str] = []
+        _copy_in(aside, target, differing=left.differing, passed_over=passed_over)
+        whole = not passed_over
     except OSError:
         logger.warning("a folder of sessions could not be linked again: %s", link, exc_info=True)
     if aside.exists():
