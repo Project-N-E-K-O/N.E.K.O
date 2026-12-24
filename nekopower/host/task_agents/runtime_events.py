@@ -1624,6 +1624,11 @@ class RuntimeEventsMixin:
             # one) first: a run that says it took none of them (it ended before it was sent
             # anything: the host could not say it may be worked on, say) took nothing this start sent.
             inputs = event.get("inputs")
+            # What it was at work on reached it, though no ``taken`` says so: said again, it might be done twice.
+            named = event.get("worked_on")
+            worked_on = [number for number in (named if isinstance(named, list) else ()) if _number(number) is not None]
+            for number in worked_on:
+                session.to_tell.pop(number, None)
             if session.sent == 0 or (isinstance(inputs, int) and inputs == 0):
                 # Ended before its prompt was sent (the runtime process
                 # went away meanwhile), or before it was taken: what it was
@@ -1641,8 +1646,16 @@ class RuntimeEventsMixin:
                 # its first model request, and the next start goes on from
                 # that transcript: what was kept is there, and is not sent
                 # again; nor is what the commission is, if this run took that.
-                session.carried = []
-                if event.get("error") != PROCESS_EXITED_ERROR:
+                # (``inputs`` counts what the run was given. An agent may refuse
+                # what it is given, and be at work on none of it: then it has
+                # neither. A runtime that says nothing of what it was given is
+                # taken to have it.)
+                exited = event.get("error") == PROCESS_EXITED_ERROR
+                has_it = session.taken > 0 or bool(worked_on) or not (isinstance(inputs, int) or exited)
+                if has_it:
+                    session.carried = []
+                self._keep_untold(session)
+                if has_it and not exited:
                     try:
                         await self._note_opened(session)
                     except asyncio.CancelledError:
@@ -1660,7 +1673,15 @@ class RuntimeEventsMixin:
                 error = str(event.get("error") or "")
                 await self._fail(commission_id, error or "the run failed", said="run", detail=error, free=session.free)
         await self._end_what_it_started(commission_id)
+        if reason == "error":
+            # What was said to it while its end was written and acted on.
+            self._keep_untold(session)
         await self._close_session(session)
+
+    def _keep_untold(self, session: _Session) -> None:
+        """``_keep_unsent`` for a session that was at work: where something said to it did not get through."""
+        if session.carried or session.to_tell or session.refused_to_tell:
+            self._keep_unsent(session)
 
     async def _end_what_it_started(self, commission_id: str) -> None:
         """End the task agents a commission that is over had started: they must not go on working for nobody.
@@ -2597,7 +2618,7 @@ class RuntimeEventsMixin:
         # Before the parent's next model request, so a parent that waits for
         # its task agents sees the result as soon as it looks; an idle parent is
         # started by it. Child results are never human user input (human=False).
-        if not await self._send_text(runtime, parent, "steer", outbound, human=False):
+        if not await self._send_text(runtime, parent, "steer", outbound, human=False, keep=True):
             await self._wake_closed_parent(parent_id, outbound)
 
     async def _wake_closed_parent(self, parent_id: str, message: str) -> bool:
@@ -2675,7 +2696,7 @@ class RuntimeEventsMixin:
                     return False
                 # It came back, and was given its work, while the ledger was read.
                 msg_human = human and not isinstance(message, (_Handed, _Unsaid, _Found, _NonHumanNote))
-                if await self._send_text(self._runtime_of(session), session, "steer", message, human=msg_human):
+                if await self._send_text(self._runtime_of(session), session, "steer", message, human=msg_human, keep=True):
                     _propagate_found_taint()
                     return True
                 # Its run or runtime changed during admission. Look up the owner again.

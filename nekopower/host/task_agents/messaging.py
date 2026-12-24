@@ -306,8 +306,9 @@ class MessagingMixin:
         number = _number(event.get("inputs"))
         if number is None:
             return
-        # Taken, so it is not refused any more.
+        # Taken, so it is not refused any more, nor told again.
         _not_refused(session, number)
+        session.to_tell.pop(number, None)
         # And its session starts again: what waits for it is filed for without a pause.
         self._starts_failed.pop(session.session_id, None)
         if session.started_as is not None and number >= session.started_as_with:

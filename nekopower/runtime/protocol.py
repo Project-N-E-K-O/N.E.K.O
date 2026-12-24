@@ -825,6 +825,12 @@ class EndedEvent(_SessionEvent):
     # runtime that may say so late lists the text here. (One that knows of
     # every text as its run ends, like the built-in one, lists none.)
     open_inputs: list[int] = Field(default_factory=list)
+    # Of the texts this run was handed and that no ``taken`` was said of,
+    # those it was at work on as it failed: they reached it, whether or not
+    # they are in the conversation it goes on from. What is told again for
+    # not having got through leaves them out. (A runtime that says ``taken``
+    # before it is at work on a text, like the built-in one, lists none.)
+    worked_on: list[int] = Field(default_factory=list)
     # Background jobs of the session not yet gone when the run finished.
     jobs: int = 0
     # Those of them that tell the session when they finish, which starts its

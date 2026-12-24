@@ -43,7 +43,8 @@ from .types import (
     _STOPPABLE_CHILD_STATUSES,
     _Session,
     _carried_on,
-    _withdraw,
+    _not_sent,
+    _said_instead,
     _Handed,
     _Unsaid,
     _Found,
@@ -390,7 +391,7 @@ class SteeringMixin:
                 # Still the commission's, and on its way out meanwhile (closed to rest, say): what
                 # is steered in now is lost with it.
                 return False
-            await self._send_text(self._runtime_of(session), session, "steer", outbound, human=human)
+            await self._send_text(self._runtime_of(session), session, "steer", outbound, human=human, keep=True)
             return True
         return False
 
@@ -954,6 +955,7 @@ class SteeringMixin:
         session.sent += 1
         number = session.sent
         session.numbered[serial] = number
+        session.to_tell[number] = (serial, text)
         session.idle = False
         try:
             await runtime.redirect(
@@ -963,12 +965,13 @@ class SteeringMixin:
                 serial=serial,
                 spare_background_jobs=spare_background_jobs,
             )
+            _said_instead(session, serial)
             return True
         except asyncio.CancelledError:
-            _withdraw(session, serial)
+            _not_sent(session, serial)
             raise
         except Exception:  # noqa: BLE001 - withdraw unsent input so earlier run ends are not stalled
-            _withdraw(session, serial)
+            _not_sent(session, serial)
             logger.warning("soft redirect for commission %s failed", commission_id, exc_info=True)
             return False
 
@@ -1667,7 +1670,7 @@ class SteeringMixin:
         for idx, note in enumerate(notes):
             note_human = not isinstance(note, (_Handed, _Unsaid, _Found, _NonHumanNote, self._TaintedNote))
             try:
-                sent = await self._send_text(runtime, session, "steer", note, human=note_human)
+                sent = await self._send_text(runtime, session, "steer", note, human=note_human, keep=True)
             except asyncio.CancelledError:
                 self._notes[commission_id] = [*notes[idx:], *self._notes.get(commission_id, [])]
                 session.keep_notes = True

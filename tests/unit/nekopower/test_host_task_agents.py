@@ -4079,7 +4079,9 @@ class RecordingRuntime:
         self.openings.append(opening)
         self.serials.append(serial)
 
-    async def steer(self, session_id: str, text: str, *, serial: int | None = None) -> None:
+    async def steer(
+        self, session_id: str, text: str, *, human: bool = True, serial: int | None = None
+    ) -> None:
         self.sent.append(("steer", session_id, text))
         self.serials.append(serial)
 
@@ -4164,16 +4166,18 @@ async def test_a_start_that_fails_after_a_runtime_opened_its_session_closes_it_b
 
 
 @pytest.mark.parametrize(
-    ("error", "told_again"),
+    ("error", "taken", "told_again"),
     [
         # Said by the runtime of a run it carried out: what it was sent is in its transcript.
-        ("the model returned no response", False),
+        ("the model returned no response", True, False),
+        # Likewise, of a run that took nothing of what it was sent (the agent refused it, say).
+        ("the service is busy", False, True),
         # Said by the host for a runtime process that went away: nothing tells how far it got.
-        ("the runtime process exited", True),
+        ("the runtime process exited", True, True),
     ],
 )
 async def test_what_a_commission_is_is_said_again_after_a_runtime_process_that_went_away(
-    hosts, tmp_path, error, told_again
+    hosts, tmp_path, error, taken, told_again
 ):
     from nekopower.runtime.protocol import PROCESS_EXITED_ERROR
 
@@ -4184,6 +4188,8 @@ async def test_what_a_commission_is_is_said_again_after_a_runtime_process_that_w
     session_dir = Path((await host.ledger.get(commission.id)).session_dir)
     (session_dir / "transcript.jsonl").write_text("{}\n", encoding="utf-8")
 
+    if taken:
+        runtime.say(commission.id, "taken", inputs=1)
     runtime.say(commission.id, "ended", reason="error", error=error, inputs=1)
     await wait_status(host, commission.id, "failed")
     await host.task_agents.settle()
@@ -4195,6 +4201,112 @@ async def test_what_a_commission_is_is_said_again_after_a_runtime_process_that_w
     assert (kind, runtime.openings[-1]) == ("prompt", told_again)
     assert said.startswith(f"Commission {commission.id}\n") is told_again
     assert said.endswith("try once more")
+
+
+async def _fails_and_goes_on(host: Any, runtime: RecordingRuntime, commission_id: str, **ended: Any) -> str:
+    """The run fails; returns what the commission is given as the user says ``go on``."""
+    runtime.say(commission_id, "ended", reason="error", error="the model cannot be reached", **ended)
+    await wait_status(host, commission_id, "failed")
+    await host.task_agents.settle()
+    await wait_until(lambda: host.task_agents.running == [], what="the session being released")
+    before = len(runtime.sent)
+    assert await host.task_agents.tell(commission_id, "go on")
+    await wait_until(lambda: len(runtime.sent) > before, what="the commission being taken up again")
+    kind, _session, said = runtime.sent[-1]
+    assert (kind, len(runtime.sent)) == ("prompt", before + 1)
+    return said
+
+
+async def test_what_a_run_refused_or_did_not_take_is_told_with_the_next_in_the_order_it_was_said(hosts, tmp_path):
+    from nekopower.host.task_agents import _NonHumanNote
+
+    host, runtimes = _recording_host(hosts, tmp_path)
+    commission, runtime = await _started(host, runtimes)
+    for text in ("one", "two", "three"):
+        assert await host.task_agents.tell(commission.id, text)
+    # What nobody said stays so, for when it is told again.
+    assert await host.task_agents.tell(commission.id, "four", human=False)
+    assert [said for _kind, _session, said in runtime.sent[1:]] == ["one", "two", "three", "four"]
+    runtime.say(commission.id, "taken", inputs=1)
+    # The first is refused: what the runtime calls its second text from here on is "two".
+    runtime.say(commission.id, "error", command="steer", message="busy", serial=runtime.serials[1])
+    runtime.say(commission.id, "taken", inputs=2)
+    await host.task_agents.settle()
+    session = host.task_agents._sessions[commission.id]
+    assert [text for _serial, text in session.refused_to_tell] == ["one"]
+    assert {number: (text, type(text)) for number, (_serial, text) in session.to_tell.items()} == {
+        3: ("three", str), 4: ("four", _NonHumanNote),
+    }
+
+    said = await _fails_and_goes_on(host, runtime, commission.id, inputs=4)
+
+    assert said.endswith("one\n\nthree\n\nfour\n\ngo on") and "two" not in said.split("\n\n")
+
+
+async def test_what_a_run_was_at_work_on_as_it_failed_is_not_told_again(hosts, tmp_path):
+    host, runtimes = _recording_host(hosts, tmp_path)
+    commission, runtime = await _started(host, runtimes)
+    for text in ("one", "two"):
+        assert await host.task_agents.tell(commission.id, text)
+    runtime.say(commission.id, "taken", inputs=1)
+
+    said = await _fails_and_goes_on(host, runtime, commission.id, inputs=2, worked_on=[2])
+
+    assert said.endswith("two\n\ngo on") and "one" not in said.split("\n\n")
+
+
+async def test_what_was_said_before_a_redirect_is_not_told_again(hosts, tmp_path, monkeypatch):
+    refused: list[int] = []
+
+    async def redirect(self: Any, session_id: str, text: str, *, serial: int | None = None, **_options: Any) -> None:
+        self.sent.append(("redirect", session_id, text))
+        self.serials.append(serial)
+        if refused:
+            raise RuntimeError("the runtime went away")
+
+    monkeypatch.setattr(RecordingRuntime, "redirect", redirect, raising=False)
+    host, runtimes = _recording_host(hosts, tmp_path)
+    commission, runtime = await _started(host, runtimes)
+    assert await host.task_agents.tell(commission.id, "one")
+    assert await host.task_agents.tell(commission.id, "from the test runner", human=False)
+    assert await host.task_agents.redirect(commission.id, "the other way")
+    assert await host.task_agents.tell(commission.id, "two")
+    # One that could not be sent was turned down there and then, and changes nothing.
+    refused.append(1)
+    assert not await host.task_agents.redirect(commission.id, "a third way")
+    runtime.say(commission.id, "taken", inputs=1)
+
+    said = await _fails_and_goes_on(host, runtime, commission.id, inputs=4)
+
+    assert said.endswith("from the test runner\n\nthe other way\n\ntwo\n\ngo on")
+    assert not {"one", "a third way"} & set(said.split("\n\n"))
+
+
+async def test_what_was_said_while_a_session_was_set_up_is_kept_where_it_cannot_be_sent(hosts, tmp_path, monkeypatch):
+    prompt, steer = RecordingRuntime.prompt, RecordingRuntime.steer
+    host, runtimes = _recording_host(hosts, tmp_path)
+
+    async def said_meanwhile(self: Any, session_id: str, text: str, **options: Any) -> None:
+        await prompt(self, session_id, text, **options)
+        if len(self.sent) == 1:
+            for note in ("one", "two", "three"):
+                assert await host.task_agents.tell(session_id, note)
+
+    async def goes_away(self: Any, session_id: str, text: str, **options: Any) -> None:
+        if text == "two":
+            raise RuntimeError("the runtime went away")
+        await steer(self, session_id, text, **options)
+
+    monkeypatch.setattr(RecordingRuntime, "prompt", said_meanwhile)
+    monkeypatch.setattr(RecordingRuntime, "steer", goes_away)
+    commission = await _filed(host, "tidy the desktop")
+    await host.task_agents.submit(commission)
+    await wait_status(host, commission.id, "failed")
+    await host.task_agents.settle()
+    await wait_until(lambda: host.task_agents.running == [], what="the session being released")
+
+    # The first went out and is not known to be taken, the second could not be sent, the third was not tried.
+    assert host.task_agents._carried == {commission.id: ["one", "two", "three"]}
 
 
 async def _once(commission_id: str, ask: Any) -> str:

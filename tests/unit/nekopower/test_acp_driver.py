@@ -285,6 +285,30 @@ async def test_a_process_that_ends_ends_its_sessions_which_are_taken_up_later(tm
     assert again["resumed"] is True and driver.launches == 2
 
 
+@pytest.mark.parametrize("goes", ["!fail out of sorts", "!crash"])
+@pytest.mark.parametrize(("begins", "worked_on"), [("", []), ("!say on it\n", [2])], ids=["no-sign", "at-work"])
+async def test_a_failed_run_says_which_texts_the_agent_was_at_work_on(
+    tmp_path: Path, agent, begins: str, worked_on: list[int], goes: str,
+) -> None:
+    driver = agent()
+    await driver.started(make_spec(tmp_path))
+    assert (await driver.run("s1", "one"))["worked_on"] == []
+    gate = tmp_path / "gate"
+    position = len(driver.events.events)
+    await driver.runtime.prompt("s1", f"{begins}!until {gate}\n{goes}")
+    async with asyncio.timeout(20):
+        while len(driver.record("session/prompt")) < 2:
+            await asyncio.sleep(0.01)
+    # Said meanwhile, for a turn that never comes: a run that failed goes on with nothing of itself.
+    await driver.runtime.steer("s1", "three")
+    gate.touch()
+    ended = await driver.events.wait_ended("s1", start=position)
+    assert (ended["reason"], ended["worked_on"]) == ("error", worked_on)
+    await asyncio.sleep(0.1)
+    assert len(driver.record("session/prompt")) == 2
+    assert [event["inputs"] for event in driver.events.of("taken")] == [1]
+
+
 async def test_what_comes_while_a_turn_is_under_way_waits_for_the_next(tmp_path: Path, agent) -> None:
     driver = agent()
     await driver.started(make_spec(tmp_path))
@@ -1617,7 +1641,11 @@ async def test_a_process_that_goes_while_a_turn_is_noted_is_told_gone_once_it_is
 
 @pytest.mark.parametrize("said", [False, True], ids=["nothing-else-queued", "the-host-said-more"])
 async def test_a_late_result_waiting_as_its_turn_fails_sets_nothing_going(tmp_path: Path, agent, monkeypatch, said: bool) -> None:
-    """It came in before the turn went wrong, and waits for the next: that is not begun by it."""
+    """It came in before the turn went wrong, and waits for the next: that is not begun by it.
+
+    Nor by what the host said meanwhile. It is not said to be taken, and
+    the host, which closes the session now, tells it again.
+    """
     monkeypatch.setattr(nekopower_settings, "ACP_TOOL_CALL_SECONDS", 0.3)
 
     async def note_lesson(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1641,19 +1669,17 @@ async def test_a_late_result_waiting_as_its_turn_fails_sets_nothing_going(tmp_pa
     gate.write_text("go", encoding="utf-8")
     ended = await driver.events.wait_ended("s1", 10)
     assert ended["reason"] == "error"
-    if said:
-        # The turn it goes in, however long that takes to begin.
-        await driver.events.wait_for(lambda e: e["type"] == "ended" and e["reason"] == "completed", timeout=20)
-    else:
-        # Nothing is under way, and nothing waits to be: no turn is to come.
-        await asyncio.sleep(0)
-        session = driver.runtime._sessions["s1"]
-        assert session.run is None and session.queue == []
-    # What the host said is sent, as ever, and what came of the call goes with it.
-    after = [row["text"] for row in driver.record("session/prompt")[1:]]
-    assert len(after) == (1 if said else 0) and all(_late_then(text, "and one more thing") for text in after)
+    # Nothing is under way, and nothing waits to be: no turn is to come.
+    await asyncio.sleep(0)
+    session = driver.runtime._sessions["s1"]
+    assert session.run is None and session.queue == []
+    assert len(driver.record("session/prompt")) == 1 and driver.events.of("taken") == []
     (notice,) = driver.events.of("notice")
     assert (notice["code"], notice["params"]) == ("late_result_held", {"tool": "note_lesson"})
+    # What came of the call goes with what the host says next.
+    await driver.run("s1", "go on")
+    (after,) = [row["text"] for row in driver.record("session/prompt")[1:]]
+    assert _late_then(after, "go on") and "and one more thing" not in after
 
 
 async def test_a_late_result_of_a_turn_that_failed_sets_nothing_going(tmp_path: Path, agent, monkeypatch) -> None:
