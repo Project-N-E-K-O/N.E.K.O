@@ -180,6 +180,34 @@ async def test_a_command_is_waited_for_as_well_and_nothing_begins_while_folders_
     await talks.close()
 
 
+async def test_an_account_is_let_go_of_only_once_one_that_was_about_to_end_by_itself_did():
+    talks, one, other = Talks(kept=0.0), _One(), _One()
+
+    async def ask(place: Place, held: _One) -> None:
+        async def begin() -> _One:
+            return held
+
+        async with talks.talk(place, "a", begin):
+            pass
+
+    await ask(PLACE, one)
+    await asyncio.wait_for(one.ending.wait(), 5)
+    assert not talks._up
+    letting = asyncio.ensure_future(talks.let_go("codex", "own"))
+    await asyncio.sleep(0.05)
+    assert not letting.done()
+    one.may_end.set()
+    await asyncio.wait_for(letting, 5)
+    assert one.over
+    # Another account's is none of its business.
+    await ask(Place("codex", "two", ("x",), {}), other)
+    await asyncio.wait_for(other.ending.wait(), 5)
+    await asyncio.wait_for(talks.let_go("codex", "own"), 5)
+    assert not other.over
+    other.may_end.set()
+    await talks.close()
+
+
 async def test_closing_waits_for_one_that_was_about_to_end_by_itself():
     talks, one = Talks(kept=0.0), _One()
 

@@ -309,8 +309,8 @@ class Talks:
         self._in_use: dict[Hashable, int] = {}
         self._locks: dict[Hashable, asyncio.Lock] = {}
         self._sweeper: asyncio.Task[None] | None = None
-        # What is being ended, whoever waits for it or not; and the commands that run, by whose they are.
-        self._ending: set[asyncio.Task[None]] = set()
+        # What is being ended, whoever waits for it or not, with whose it is; and the commands that run, by whose they are.
+        self._ending: dict[asyncio.Task[None], Hashable] = {}
         self._running: dict[Hashable, set[asyncio.Future[None]]] = {}
         # The kinds of which nothing is begun just now (``held_back``).
         self._held_back: dict[str, asyncio.Event] = {}
@@ -331,13 +331,13 @@ class Talks:
                 held = self._up.get(key)
                 if held is not None and not held.alive:
                     del self._up[key]
-                    await self._put_away(held)
+                    await self._put_away(place.key, held)
                     held = None
                 if held is None:
                     held = await begin()
                     if self._closed:
                         # The host went on its way while this was started: ``close`` did not see it.
-                        await self._put_away(held)
+                        await self._put_away(place.key, held)
                         raise OutsideRefused("failed", "the host is shutting down")
                     self._up[key] = held
                 self._in_use[key] = self._in_use.get(key, 0) + 1
@@ -396,13 +396,13 @@ class Talks:
                     self._used.pop(key, None)
                     held = self._up.pop(key, None)
                 if held is not None:
-                    await self._put_away(held)
+                    await self._put_away(key[:2], held)
 
-    async def _put_away(self, held: Any) -> None:
-        """End a talk nobody can have any more: to its end, whoever waits for it is there still or not (``close`` waits)."""
+    async def _put_away(self, whose: Hashable, held: Any) -> None:
+        """End a talk nobody can have any more: to its end, whoever waits for it is there still or not (``let_go`` and ``close`` wait)."""
         ending = asyncio.ensure_future(_ended(held))
-        self._ending.add(ending)
-        ending.add_done_callback(self._ending.discard)
+        self._ending[ending] = whose
+        ending.add_done_callback(self._ending.pop)
         await asyncio.shield(ending)
 
     @contextlib.asynccontextmanager
@@ -426,7 +426,10 @@ class Talks:
                 self._used.pop(key, None)
                 held = self._up.pop(key, None)
             if held is not None:
-                await self._put_away(held)
+                await self._put_away((kind, account), held)
+        # Those that were about to end by themselves as well: they are not up any more, and may have its files open still.
+        while ending := [each for each, whose in self._ending.items() if whose == (kind, account)]:
+            await asyncio.wait(ending)
         while running := self._running.get((kind, account)):
             await asyncio.wait(running)
 
