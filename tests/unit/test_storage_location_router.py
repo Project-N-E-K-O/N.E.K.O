@@ -4948,10 +4948,96 @@ def test_retained_cleanup_preserves_character_backup_arriving_during_removal(tmp
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("arrival", ["start", "logs", "rmdir"])
+@pytest.mark.parametrize("phase", ["before_cleanup", "before_completion"])
+def test_retained_cleanup_keeps_unreadable_checkpoint(tmp_path, monkeypatch, phase):
+    from utils.storage import migration
+
+    source, _ = _migrate_config_and_memory(tmp_path)
+    manager = _make_real_config_manager(tmp_path)
+    path = get_storage_migration_path(manager)
+    before = path.read_bytes()
+    read = migration.read_json
+    notice = storage_location_router_module._build_completed_migration_notice
+    complete = storage_location_router_module.record_retained_cleanup_completed
+
+    def locked(file, *args, **kwargs):
+        if Path(file) == path:
+            raise PermissionError("checkpoint locked")
+        return read(file, *args, **kwargs)
+
+    def after_notice(*args, **kwargs):
+        result = notice(*args, **kwargs)
+        monkeypatch.setattr(migration, "read_json", locked)
+        return result
+
+    def before_completion(*args, **kwargs):
+        nonlocal before
+        before = path.read_bytes()
+        monkeypatch.setattr(migration, "read_json", locked)
+        return complete(*args, **kwargs)
+
+    if phase == "before_cleanup":
+        monkeypatch.setattr(storage_location_router_module, "_build_completed_migration_notice", after_notice)
+    else:
+        monkeypatch.setattr(storage_location_router_module, "record_retained_cleanup_completed", before_completion)
+    response = _cleanup_request(tmp_path, source)
+    assert path.read_bytes() == before
+    assert response.status_code == 500, response.json()
+    if phase == "before_cleanup":
+        assert (source / "memory" / "recent.json").read_text(encoding="utf-8") == "[]"
+    monkeypatch.undo()
+    assert _cleanup_request(tmp_path, source).status_code == 200
+    assert load_storage_migration(manager)["retained_source_mode"] == "cleaned"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("retry", ["launch", "request"])
+def test_retained_cleanup_retries_published_checkpoint_after_sync_failure(tmp_path, monkeypatch, retry):
+    from utils import file_utils
+
+    source = tmp_path / "legacy-runtime" / "N.E.K.O"
+    _hide_directory_inode(monkeypatch, source)
+    _migrate_config_and_memory(tmp_path)
+    manager = _make_real_config_manager(tmp_path)
+    checkpoint = load_storage_migration(manager)
+    witness = source / f".neko-character-source-{checkpoint['character_backup_source_identity']['witness']}"
+    directory = get_storage_migration_path(manager).parent
+    sync = file_utils._fsync_directory
+    failed = False
+
+    def fail_sync(path):
+        nonlocal failed
+        if Path(path) == directory and witness.exists() and not (source / "logs").exists():
+            failed = True
+            raise OSError("cannot sync cleanup checkpoint")
+        sync(path)
+
+    # The removal intent is written before the regenerable logs are removed.
+    (source / "logs").mkdir(exist_ok=True)
+    with patch.object(file_utils, "_fsync_directory", side_effect=fail_sync):
+        response = _cleanup_request(tmp_path, source)
+    assert failed and response.status_code == 500, response.json()
+    assert witness.is_dir()
+    interrupted = load_storage_migration(manager)
+    assert interrupted["retained_source_mode"] != "cleaned"
+    assert interrupted["character_backup_source_identity"] == checkpoint["character_backup_source_identity"]
+    if retry == "launch":
+        run_pending_storage_migration(manager)
+    else:
+        assert _cleanup_request(tmp_path, source).status_code == 200
+    assert not source.exists()
+    assert load_storage_migration(manager)["retained_source_mode"] == "cleaned"
+    assert manager.load_root_state()["legacy_cleanup_pending"] is False
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("arrival", [
+    "start", "logs", "rmdir", "before_completion", "final_rmdir", "replacement", "withdraw_failed",
+])
 def test_retained_cleanup_retries_late_character_backup_without_directory_inode(tmp_path, monkeypatch, arrival):
     from launcher_core import runtime as launcher
     from services import character_operation_journal as journals
+    from utils.storage import migration
 
     manager = _make_real_config_manager(tmp_path)
     source, current, target = [tmp_path / name / "N.E.K.O" for name in ("previous", "current", "next")]
@@ -4977,13 +5063,26 @@ def test_retained_cleanup_retries_late_character_backup_without_directory_inode(
         (source / late).write_bytes(b"late")
 
     start = storage_location_router_module.record_retained_root_removal_started
+    complete = storage_location_router_module.record_retained_cleanup_completed
     remove = storage_location_router_module.remove_runtime_entry
     rmdir = Path.rmdir
+    save = migration.save_storage_migration
+    witness = source / f".neko-character-source-{before['character_backup_source_identity']['witness']}"
+
+    def save_checkpoint(manager, payload, **kwargs):
+        if arrival == "withdraw_failed" and (source / late).exists():
+            raise OSError("cannot withdraw removal")
+        return save(manager, payload, **kwargs)
 
     def begin(*args, **kwargs):
         start(*args, **kwargs)
-        if arrival == "start":
+        if arrival in ("start", "withdraw_failed"):
             write_backup()
+
+    def finish(*args, **kwargs):
+        if arrival == "before_completion":
+            write_backup()
+        return complete(*args, **kwargs)
 
     def remove_entry(path):
         remove(path)
@@ -4991,24 +5090,44 @@ def test_retained_cleanup_retries_late_character_backup_without_directory_inode(
             write_backup()
 
     def remove_directory(path):
-        if arrival == "rmdir" and path == source:
+        if path == source and arrival == "replacement" and not witness.exists():
+            source.rename(tmp_path / "away")
+            write_backup()
+        if path == source and (arrival == "rmdir" or (arrival == "final_rmdir" and not witness.exists())):
             write_backup()
         rmdir(path)
 
     with monkeypatch.context() as patcher:
         patcher.setattr(storage_location_router_module, "record_retained_root_removal_started", begin)
+        patcher.setattr(storage_location_router_module, "record_retained_cleanup_completed", finish)
         patcher.setattr(storage_location_router_module, "remove_runtime_entry", remove_entry)
         patcher.setattr(Path, "rmdir", remove_directory)
+        patcher.setattr(migration, "save_storage_migration", save_checkpoint)
         response = _cleanup_request(tmp_path, source)
-    assert response.status_code == 409, response.json()
-    assert response.json()["error_code"] == "retained_source_character_backup_pending"
+    if arrival == "withdraw_failed":
+        assert response.status_code == 500, response.json()
+    else:
+        assert response.status_code == 409, response.json()
+        assert response.json()["error_code"] == "retained_source_character_backup_pending"
+        assert response.json()["remaining_entries"] == [journals.BACKUP_ROOT_DIRNAME]
     assert (source / late).read_bytes() == b"late"
     interrupted = load_storage_migration(reloaded)
-    assert not interrupted.get("retained_root_removal_started_at")
+    assert bool(interrupted.get("retained_root_removal_started_at")) == (arrival == "withdraw_failed")
     assert interrupted["character_backup_source_identity"] == before["character_backup_source_identity"]
-    assert interrupted["character_backup_handover_pending"] is True
+    if arrival == "replacement":
+        assert not witness.exists()
+        launcher._carry_character_operation_journals(reloaded, run_pending_storage_migration(reloaded))
+        assert not (current / late).exists()
+        assert (source / late).read_bytes() == b"late"
+        assert load_storage_migration(reloaded)["character_backup_handover_pending"] is True
+        return
+    assert witness.is_dir()
+    if arrival != "withdraw_failed":
+        assert interrupted["character_backup_handover_pending"] is True
 
     disconnected = source.rename(tmp_path / "disconnected")
+    run_pending_storage_migration(reloaded)
+    assert load_storage_migration(reloaded) == interrupted
     with _build_client(reloaded) as client:
         response = client.post("/api/storage/location/preflight", json={
             "selected_root": str(target), "selection_source": "recommended",

@@ -94,6 +94,19 @@ def check_windows_delete_access(path: Path) -> None:
     kernel32.CloseHandle(handle)
 
 
+def windows_file_id(path: Path) -> bytes | None:
+    """Return the volume serial and 128-bit file ID when the volume supports them."""
+    kernel32 = _windows_file_info_api()
+    handle = _open_windows_path(kernel32, path, 0x0080)  # FILE_READ_ATTRIBUTES
+    try:
+        info = ctypes.create_string_buffer(8 + 16)  # FILE_ID_INFO
+        if not kernel32.GetFileInformationByHandleEx(handle, 18, info, ctypes.sizeof(info)):  # FileIdInfo
+            return None
+        return info.raw if any(info.raw[8:]) else None
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def windows_change_time_ns(path: Path) -> int:
     """Read the NTFS change timestamp used for cache invalidation.
 

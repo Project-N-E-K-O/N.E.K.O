@@ -91,6 +91,7 @@ from utils.storage_migration import (
     is_companion_runtime_entry,
     is_legacy_unproven_checkpoint,
     is_retained_root_cleanup_available,
+    load_retained_cleanup_checkpoint,
     is_storage_migration_pending,
     load_storage_migration,
     metadata_fingerprint,
@@ -102,6 +103,7 @@ from utils.storage_migration import (
     reconcile_finished_retained_cleanup,
     record_character_backup_handover,
     record_retained_cleanup_completed,
+    record_retained_root_removed,
     record_retained_root_removal_started,
     clear_retained_root_removal_started,
     source_entries_referenced_by_config,
@@ -1879,8 +1881,9 @@ def _cleanup_retained_runtime_root(
             try:
                 retained_path.rmdir()
             except FileNotFoundError:
-                # Already gone, e.g. removed by the user meanwhile: nothing is kept.
-                pass
+                # The original volume may have gone offline. Do not issue a
+                # deletion receipt unless this cleanup removed the root.
+                raise
             except OSError:
                 retained_root_kept = True
                 # Removing large regenerable directories takes a while; an
@@ -2203,20 +2206,13 @@ async def _post_storage_location_retained_source_cleanup_locked(
     retained_path = Path(expected_retained_root)
     current_root = normalize_runtime_root(config_manager.app_docs_dir)
     anchor_root = resolve_anchor_root(config_manager, current_root=current_root)
-    cleanup_checkpoint = load_storage_migration(config_manager, anchor_root=anchor_root) or {}
-
-    def _persist_cleanup_result() -> None:
-        record_retained_cleanup_completed(
-            config_manager,
-            anchor_root=anchor_root,
-            retained_root=expected_retained_root,
-        )
 
     def _cleanup_and_record() -> tuple[tuple[str, ...], bool]:
         # Deleting and recording the result are one job: _run_locked_storage_job
         # lets the worker finish when the request is cancelled but then raises,
         # so a separate second job would never run and leave the checkpoint
         # pointing at a retained root that is already gone.
+        cleanup_checkpoint = load_retained_cleanup_checkpoint(config_manager, anchor_root=anchor_root)
         if not character_backup_source_matches(cleanup_checkpoint, retained_path):
             return (CHARACTER_BACKUP_DIRNAME,), True
         if (
@@ -2244,7 +2240,12 @@ async def _post_storage_location_retained_source_cleanup_locked(
             before_root_removal=partial(record_retained_root_removal_started, config_manager, anchor_root=anchor_root),
         )
         if not remaining:
-            _persist_cleanup_result()
+            if not kept:
+                record_retained_root_removed(config_manager, anchor_root=anchor_root)
+            if not record_retained_cleanup_completed(
+                config_manager, anchor_root=anchor_root, retained_root=expected_retained_root,
+            ):
+                return (CHARACTER_BACKUP_DIRNAME,), True
             # A source witness can be retired by the final checkpoint write.
             kept = kept and _entry_may_exist(retained_path)
         else:

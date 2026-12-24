@@ -34,6 +34,7 @@ from utils.file_utils import PublishedFileSyncError, _fsync_directory, atomic_wr
 from utils.logger_config import get_module_logger
 from . import CHARACTER_BACKUP_DIRNAME
 from .file_metadata import windows_change_time_ns as _windows_change_time_ns
+from .file_metadata import windows_file_id as _windows_file_id
 from .policy import (
     POLICY_SELECTION_SOURCE_RECOVERED,
     is_runtime_root_available,
@@ -510,6 +511,10 @@ def _character_backup_handover_pending(
     if not source or not target or paths_equal(source, current_root):
         return False
     recorded = checkpoint.get("character_backup_handover_pending")
+    # A failed withdrawal can leave just the removal intent on disk. Until
+    # the original root is reachable, it may hold a late rescue copy.
+    if checkpoint.get("retained_root_removal_started_at") and not checkpoint.get("retained_root_removed_at"):
+        recorded = True
     # Selecting the recommended root while the committed target is offline
     # does not discharge an outstanding handover in the shared checkpoint.
     if recorded is not True and not paths_equal(target, current_root):
@@ -3168,38 +3173,44 @@ def create_pending_storage_migration(
         return save_storage_migration(config_manager, payload, anchor_root=anchor_root)
 
 
-def record_retained_root_removal_started(config_manager, *, anchor_root: Path) -> None:
-    """Record that a cleanup emptied the retained root and is removing it.
-
-    A retained root found gone later counts as cleaned only with this record:
-    an unmounted disk can make it vanish too, and comes back with the data.
-    Written only once nothing migrated is left in it, so an incomplete
-    cleanup never leaves it behind.
-    """
+def load_retained_cleanup_checkpoint(config_manager, *, anchor_root: Path) -> dict[str, Any]:
+    """Never replace a locked or malformed checkpoint with a cleanup-only record."""
     migration_payload = load_storage_migration(config_manager, anchor_root=anchor_root)
-    if not isinstance(migration_payload, dict):
-        return
+    if migration_payload is not None:
+        return migration_payload
+    if not _path_is_absent(get_storage_migration_path(config_manager, anchor_root=anchor_root)):
+        raise OSError("Cannot read storage migration checkpoint")
+    return {}
+
+
+def record_retained_root_removal_started(config_manager, *, anchor_root: Path) -> None:
+    """Record intent before removing regenerable entries, not proof of deletion."""
+    migration_payload = load_retained_cleanup_checkpoint(config_manager, anchor_root=anchor_root)
     updated_payload = dict(migration_payload)
     updated_payload["retained_root_removal_started_at"] = _utc_now_iso()
+    updated_payload.pop("retained_root_removed_at", None)
     source = migration_payload.get("retained_source_root") or migration_payload.get("source_root")
-    if source and _character_backup_witness(migration_payload, Path(source)) is not None:
-        # Keep the witness through the final scan. A backup can still arrive
-        # while regenerable entries are removed, or the final write can fail.
-        if not character_backup_source_matches(migration_payload, source):
-            raise OSError("Character backup source changed before removal")
-        save_storage_migration(config_manager, updated_payload, anchor_root=anchor_root, strict_dir_sync=True)
-    else:
-        save_storage_migration(config_manager, updated_payload, anchor_root=anchor_root)
+    if source and not character_backup_source_matches(migration_payload, source):
+        raise OSError("Character backup source changed before removal")
+    save_storage_migration(config_manager, updated_payload, anchor_root=anchor_root, strict_dir_sync=True)
+
+
+def record_retained_root_removed(config_manager, *, anchor_root: Path) -> None:
+    """Only a successful rmdir authorizes reconciliation of a missing source."""
+    checkpoint = load_retained_cleanup_checkpoint(config_manager, anchor_root=anchor_root)
+    if not checkpoint.get("retained_root_removal_started_at"):
+        raise OSError("Missing retained root removal intent")
+    checkpoint["retained_root_removed_at"] = _utc_now_iso()
+    save_storage_migration(config_manager, checkpoint, anchor_root=anchor_root, strict_dir_sync=True)
 
 
 def clear_retained_root_removal_started(
     config_manager, *, anchor_root: Path, character_backup_pending: bool = False,
 ) -> None:
     """Withdraw the root-removal record when the root turned out to stay."""
-    migration_payload = load_storage_migration(config_manager, anchor_root=anchor_root)
-    if not isinstance(migration_payload, dict):
-        return
+    migration_payload = load_retained_cleanup_checkpoint(config_manager, anchor_root=anchor_root)
     updated_payload = dict(migration_payload)
+    updated_payload.pop("retained_root_removed_at", None)
     if migration_payload.get("retained_root_removal_started_at"):
         updated_payload["retained_root_removal_started_at"] = ""
     if character_backup_pending and migration_payload.get("character_backup_source_identity"):
@@ -3210,35 +3221,81 @@ def clear_retained_root_removal_started(
         save_storage_migration(config_manager, updated_payload, anchor_root=anchor_root, strict_dir_sync=True)
 
 
-def record_retained_cleanup_completed(config_manager, *, anchor_root: Path, retained_root: str) -> None:
-    """Record that nothing migrated is left in the retained root."""
+def _remove_witnessed_root(checkpoint: dict[str, Any], root: Path, witness: Path) -> bool:
+    """Keep a way to restore the original witness if the last rmdir loses a race."""
+    directory_fd = None
+    file_id = None
+    try:
+        if os.name == "nt":
+            file_id = _windows_file_id(root)
+        else:
+            directory_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        if not _retire_character_backup_witness(checkpoint, root):
+            return False
+        try:
+            root.rmdir()
+            return True
+        except FileNotFoundError:
+            raise
+        except OSError:
+            if has_retained_character_backups(root):
+                # Never give a replacement directory the original token.
+                if directory_fd is not None:
+                    os.mkdir(witness.name, mode=0o700, dir_fd=directory_fd)
+                    os.fsync(directory_fd)
+                elif file_id and file_id == _windows_file_id(root):
+                    witness.mkdir(mode=0o700)
+                    _fsync_directory(root)
+            return False
+    finally:
+        if directory_fd is not None:
+            os.close(directory_fd)
+
+
+def record_retained_cleanup_completed(config_manager, *, anchor_root: Path, retained_root: str) -> bool:
+    """Record completion, or keep the handover pending if a backup arrived."""
     from utils.root_state_lock import root_state_transaction
 
-    # The checkpoint and root_state are written in one go, without an await in
-    # between: the storage page polls on a 1200ms timer and must not see the
-    # checkpoint cleaned while root_state still has cleanup pending.
-    migration_payload = load_storage_migration(config_manager, anchor_root=anchor_root) or {}
-    if isinstance(migration_payload, dict):
-        updated_payload = dict(migration_payload)
-        updated_payload["backup_root"] = ""
-        updated_payload["retained_source_root"] = ""
-        updated_payload["retained_source_mode"] = "cleaned"
-        updated_payload.pop("character_backup_handover_pending", None)
-        updated_payload.pop("character_backup_source_identity", None)
-        updated_payload["updated_at"] = _utc_now_iso()
-        updated_payload["cleanup_completed_at"] = _utc_now_iso()
-        root = Path(retained_root)
-        witnessed = _character_backup_witness(migration_payload, root) is not None
-        save_storage_migration(config_manager, updated_payload, anchor_root=anchor_root, strict_dir_sync=witnessed)
-        # The witness deliberately kept this root non-empty until the cleanup
-        # result was durable. Only retry a removal this cleanup already started.
-        if (
-            _retire_character_backup_witness(migration_payload, root)
-            and migration_payload.get("retained_root_removal_started_at")
-            and not paths_equal(root, anchor_root)
-        ):
-            with suppress(OSError):
-                root.rmdir()
+    checkpoint = load_retained_cleanup_checkpoint(config_manager, anchor_root=anchor_root)
+    root = Path(retained_root)
+    witness = _character_backup_witness(checkpoint, root)
+    removed = bool(checkpoint.get("retained_root_removed_at"))
+
+    def keep_pending() -> bool:
+        clear_retained_root_removal_started(config_manager, anchor_root=anchor_root, character_backup_pending=True)
+        return False
+
+    if not removed:
+        if not character_backup_source_matches(checkpoint, root) or _probe_character_backups(root) is not False:
+            return keep_pending()
+        if witness is not None:
+            # Keep the transfer pending across the final rmdir. If directory
+            # sync fails after replace, the witness is still valid on retry.
+            checkpoint["character_backup_handover_pending"] = True
+            save_storage_migration(config_manager, checkpoint, anchor_root=anchor_root, strict_dir_sync=True)
+            if not character_backup_source_matches(checkpoint, root) or _probe_character_backups(root) is not False:
+                return keep_pending()
+            if checkpoint.get("retained_root_removal_started_at") and not paths_equal(root, anchor_root):
+                removed = _remove_witnessed_root(checkpoint, root, witness)
+                if removed:
+                    record_retained_root_removed(config_manager, anchor_root=anchor_root)
+                elif _probe_character_backups(root) is not False:
+                    return keep_pending()
+            else:
+                _retire_character_backup_witness(checkpoint, root)
+
+    updated_payload = dict(checkpoint)
+    updated_payload["backup_root"] = ""
+    updated_payload["retained_source_root"] = ""
+    updated_payload["retained_source_mode"] = "cleaned"
+    updated_payload.pop("retained_root_removal_started_at", None)
+    updated_payload.pop("retained_root_removed_at", None)
+    updated_payload.pop("character_backup_handover_pending", None)
+    updated_payload.pop("character_backup_source_identity", None)
+    updated_payload.pop("retained_cleanup_verified_at", None)
+    updated_payload["updated_at"] = _utc_now_iso()
+    updated_payload["cleanup_completed_at"] = _utc_now_iso()
+    save_storage_migration(config_manager, updated_payload, anchor_root=anchor_root)
 
     # Best effort: the cleanup itself is done, a flag that did not land must
     # not turn it into a failure.
@@ -3253,6 +3310,7 @@ def record_retained_cleanup_completed(config_manager, *, anchor_root: Path, reta
                 config_manager.save_root_state(updated_root_state)
     except Exception as exc:
         logger.warning("Failed to clear the pending cleanup in root_state: %s", exc)
+    return True
 
 
 def _retained_root_holds_no_migrated_entries(retained_root: Path, *, checkpoint: dict[str, Any]) -> bool:
@@ -3264,9 +3322,9 @@ def _retained_root_holds_no_migrated_entries(retained_root: Path, *, checkpoint:
     try:
         retained_stat = os.lstat(retained_root)
     except FileNotFoundError:
-        # Gone counts as removed only after a cleanup started: an unmounted
-        # disk leaves its mount point behind while the root vanishes.
-        if not str(checkpoint.get("retained_root_removal_started_at") or "").strip():
+        # A failed rmdir followed by an unmount also leaves the parent
+        # accessible. An intent alone cannot prove removal.
+        if not checkpoint.get("retained_root_removed_at"):
             return False
         # Removed, not out of reach: an unplugged drive or an offline share
         # takes the parent directory with it.
@@ -3329,11 +3387,12 @@ def reconcile_finished_retained_cleanup(config_manager, *, anchor_root: Path | s
         return ""
     if not _retained_root_holds_no_migrated_entries(normalize_runtime_root(retained_root), checkpoint=payload):
         return ""
-    record_retained_cleanup_completed(
+    if not record_retained_cleanup_completed(
         config_manager,
         anchor_root=normalized_anchor_root,
         retained_root=retained_root,
-    )
+    ):
+        return ""
     return retained_root
 
 
