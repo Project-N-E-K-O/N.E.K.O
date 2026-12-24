@@ -1792,6 +1792,31 @@ describe('when the chat bar starts folding into the yarn ball', () => {
     vi.advanceTimersByTime(3000);
     expect(count('burst')).toBe(0);
   });
+
+  it('hurries the notes still floating to their end', async () => {
+    const { input, typeChar } = setupStyle('notes');
+    typeChar('a');
+    const [note] = items('note');
+    const updatePlaybackRate = vi.fn();
+    Object.defineProperty(note, 'getAnimations', { configurable: true, value: () => [{ updatePlaybackRate }] });
+    await fold(input);
+    expect(updatePlaybackRate).toHaveBeenCalledOnce();
+    expect(updatePlaybackRate.mock.calls[0][0]).toBeGreaterThan(1);
+  });
+
+  it('still settles a combo sent in the same frame', async () => {
+    useFakeTimers();
+    const { input, typeChar } = setupStyle('combo');
+    'abcd'.split('').forEach((ch) => typeChar(ch));
+    input.value = '';
+    notifyTypingEffectSend(input.closest('section'));
+    await fold(input);
+    expect(document.querySelectorAll(`.${TYPING_EFFECT_ITEM_CLASS}--sent`)).toHaveLength(1);
+    expect(document.querySelectorAll(`.${TYPING_EFFECT_ITEM_CLASS}--broken`)).toHaveLength(0);
+    // 原来那一帧到了也不再结算第二次。
+    flushFrames();
+    expect(count('sweep')).toBe(1);
+  });
 });
 
 describe('keeping clear of the text', () => {
@@ -1851,6 +1876,21 @@ describe('keeping clear of the text', () => {
     markers.length = 0;
     type('glow-line', 'ab\n', '\n');
     expect(markers[0]).not.toBe('');
+  });
+
+  it('stops at the edge of the text when spaces hang past the end of a full line, and keeps one trail', () => {
+    // 输入框 10–210px，右边 150px 留给按钮：字排到 60px 为止，后面的空格挂在行尾，光标不再往右。
+    const { input, typeChar } = setupStyle('glow-line');
+    input.style.paddingRight = '150px';
+    'abcdef'.split('').forEach((ch) => typeChar(ch));
+    const [trail] = liveTrails();
+    const headOf = () => px(trail, '--fx-x') + px(trail, '--fx-w');
+    expect(headOf()).toBeCloseTo(58);
+    typeChar(' ');
+    typeChar(' ');
+    typeChar(' ');
+    expect(headOf()).toBeCloseTo(60);
+    expect(document.querySelectorAll(`.${TYPING_EFFECT_ITEM_CLASS}--trail`)).toHaveLength(1);
   });
 
   it('puts the word star under the gap after the word, on the glow line', () => {

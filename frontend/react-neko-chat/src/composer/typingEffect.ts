@@ -188,8 +188,10 @@ export function getCaretBox(textarea: HTMLTextAreaElement, position: number): Ca
 
   const fontSize = parseFloat(computed.fontSize) || 14;
   const lineHeight = parseFloat(computed.lineHeight) || fontSize * 1.34;
+  // 一行打满后再打的空格挂在行尾外面，光标不跟过去：最多到字能排到的右边（再往右是留给按钮的内边距）。
+  const textRight = rect.right - (parseFloat(computed.borderRightWidth) || 0) - (parseFloat(computed.paddingRight) || 0);
   return {
-    x: Math.min(Math.max(rect.left + markerLeft - textarea.scrollLeft, rect.left), rect.right),
+    x: Math.max(Math.min(rect.left + markerLeft - textarea.scrollLeft, textRight), rect.left),
     top: rect.top + markerTop - textarea.scrollTop,
     lineHeight,
   };
@@ -423,7 +425,8 @@ export function createGlowLineEffect(): TypingEffectInstance {
       // 光标被点到别处再打字，就重新起一道，不把中间的字也拖上。
       const from = getCaretBox(textarea, Math.max(0, endPosition - Math.max(1, insert.length)));
       const continues = !!from && onTrailLine(textarea, from) && onTrailLine(textarea, head)
-        && Math.abs(from.x - headX) < 2 && head.x > headX;
+        // 行尾挂着的空格不会让光标再往右：停在原处也算接着拖。
+        && Math.abs(from.x - headX) < 2 && head.x >= headX;
       if (continues) {
         tail = Math.max(tail, head.x - GLOW_TRAIL_MAX_PX);
         setShape(head);
@@ -1366,6 +1369,7 @@ const NOTES_SWAY_MAX_PX = 9;
 export function createNotesEffect(): TypingEffectInstance {
   let lastAt = -Infinity;
   let lastGlyph: NoteGlyph | null = null;
+  let target: HTMLTextAreaElement | null = null;
   // 这一个往哪边晃：一左一右轮着来，第一个随机。
   let side = Math.random() < 0.5 ? -1 : 1;
 
@@ -1384,6 +1388,7 @@ export function createNotesEffect(): TypingEffectInstance {
       const caret = getVisibleCaretBox(textarea, textarea.selectionEnd ?? textarea.value.length);
       if (!caret) return;
       lastAt = now;
+      target = textarea;
       const rise = NOTES_RISE_MIN_PX + Math.random() * (NOTES_RISE_MAX_PX - NOTES_RISE_MIN_PX);
       const sway = side * (NOTES_SWAY_MIN_PX + Math.random() * (NOTES_SWAY_MAX_PX - NOTES_SWAY_MIN_PX));
       side = -side;
@@ -1399,9 +1404,14 @@ export function createNotesEffect(): TypingEffectInstance {
         '--fx-lean': `${(side * (5 + Math.random() * 9)).toFixed(1)}deg`,
       });
     },
+    // 发送后音符照常飘完；聊天条收起来了才快进收掉。
+    onFold: () => {
+      if (target) hurryItems(target.ownerDocument, ['note']);
+    },
     dispose: () => {
       lastAt = -Infinity;
       lastGlyph = null;
+      target = null;
     },
   };
 }
@@ -1440,6 +1450,7 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
       : null;
     type Pending =
       | { kind: 'insert'; textarea: HTMLTextAreaElement; insert: TypingInsert; end: number }
+      | { kind: 'send' }
       | { kind: 'call'; run: (fx: TypingEffectInstance) => void };
     let queue: Pending[] = [];
     let frame: number | null = null;
@@ -1489,6 +1500,7 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
       if (!playable) return;
       pending.forEach((item) => {
         if (item.kind === 'insert') effect.onInsert(item.textarea, item.insert);
+        else if (item.kind === 'send') effect.onSend?.();
         else item.run(effect);
       });
     };
@@ -1593,6 +1605,11 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
     // 聊天条往毛线球里收的那 1 秒左右输入框还在，外层一开始收就标上 inert。
     const handleFold = () => {
       if (!root.querySelector(INPUT_SELECTOR)?.closest('[inert]')) return;
+      // 这一帧里刚发出去的先结算完，再收。
+      if (queue.some((item) => item.kind === 'send')) {
+        if (frame !== null) window.cancelAnimationFrame(frame);
+        flush();
+      }
       queue = [];
       if (effect.onFold) effect.onFold();
       else effect.onSend?.();
@@ -1602,7 +1619,8 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
 
     const handleSend = () => {
       effect.onSendStart?.();
-      defer((fx) => fx.onSend?.());
+      queue.push({ kind: 'send' });
+      schedule();
     };
 
     root.addEventListener('input', handleInput);
