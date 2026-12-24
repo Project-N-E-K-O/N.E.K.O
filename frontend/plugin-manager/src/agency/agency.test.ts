@@ -337,10 +337,10 @@ describe('the input', () => {
   it('offers at work only what its kind can do', async () => {
     const { host, sent, set } = box({ busy: true })
     expect([...host.querySelectorAll<HTMLElement>('[data-pick]')].map((each) => each.dataset.pick)).toEqual(['tell', 'redirect', 'aside'])
-    await set({ abilities: DSH })
+    await set({ abilities: { ...DSH, steer_mid_turn: true } })
     expect(host.querySelectorAll('[data-pick]')).toHaveLength(0)
     expect(host.querySelector('.box__way')!.textContent).toBe('插句话')
-    await set({ abilities: { ...DSH, steer_mid_turn: false } })
+    await set({ abilities: DSH })
     expect(host.querySelector('.box__way')!.textContent).toBe('排在后面说')
     get(host, 'composer-send')!.click()
     expect(sent).toEqual([['排一下', 'tell']])

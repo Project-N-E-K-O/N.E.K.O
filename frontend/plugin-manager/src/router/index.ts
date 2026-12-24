@@ -8,7 +8,8 @@ import { watch } from 'vue'
 import { cardLocation, settingsRedirect } from '@/components/settings/cards'
 import { diagnoseRedirect } from '@/components/plugin/detail/pluginRoutes'
 
-const agency = () => import('@/agency/pages')
+const familiarPages = () => import('./familiarPages')
+const agency = () => familiarPages().then((pages) => pages.agency())
 
 const routes: RouteRecordRaw[] = [
   // The agency: a window of its own (`neko_agency`), with its own shell instead of the console's layout.
@@ -137,7 +138,7 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'familiars/runtime',
         name: 'FamiliarRuntime',
-        component: () => import('@/views/FamiliarRuntime.vue'),
+        component: () => familiarPages().then((pages) => pages.runtime()),
         meta: {
           section: 'developer',
           titleKey: 'power.runtime.title'
@@ -146,7 +147,7 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'familiars/runtime/:kind',
         name: 'FamiliarKind',
-        component: () => import('@/views/FamiliarKind.vue'),
+        component: () => familiarPages().then((pages) => pages.kind()),
         meta: {
           section: 'developer',
           titleKey: 'power.runtime.title'

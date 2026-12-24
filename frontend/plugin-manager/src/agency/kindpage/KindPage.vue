@@ -148,7 +148,7 @@ const can = computed(() => {
 <style scoped>
 .kpage { box-sizing: border-box; display: flex; flex-direction: column; width: 100%; }
 .kpage--agency { height: 100%; padding: 8px 40px 0; overflow: hidden auto; }
-.kpage--console { --fig: .9; max-width: var(--console-stage-w); min-height: calc(100vh - 92px); margin: 0 auto; padding-inline: var(--console-gutter); }
+.kpage--console { --fig: .9; max-width: var(--console-stage-w); min-height: calc(100vh - 92px); margin: 0 auto; padding: var(--nk-s-6) var(--console-gutter) 0; }
 .kpage__back { display: inline-flex; align-items: center; align-self: flex-start; gap: 6px; height: 34px; margin-inline-start: -8px; padding: 0 12px 0 6px; border: 0; border-radius: var(--nk-r-pill); background: none; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .1em); cursor: pointer; }
 .kpage__back:hover { background: var(--nk-primary-soft); color: var(--nk-ink); }
 .kpage__hero { flex: none; display: grid; grid-template-columns: auto minmax(0, 1fr) 320px; column-gap: 32px; align-items: start; min-height: 268px; max-width: 1060px; margin-top: 10px; }
@@ -176,7 +176,7 @@ const can = computed(() => {
 .kpage__where dl { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: 14px; margin: 0; padding: 18px 22px; }
 .kpage__where dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .kpage__where dt { flex: none; color: var(--nk-ink-2); }
-.kpage__where dd { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--nk-ink); font-variant-numeric: tabular-nums; }
+.kpage__where dd { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--nk-ink); font-variant-numeric: tabular-nums; -webkit-user-select: text; user-select: text; }
 .kpage__where [data-fact="path"] dd { font: 400 12px/1.5 var(--nk-font-mono); letter-spacing: 0; }
 .kpage__where a { display: inline-flex; align-items: center; gap: 6px; color: var(--nk-primary-ink); text-decoration: none; }
 .kpage__where a:hover { text-decoration: underline; text-underline-offset: 3px; }

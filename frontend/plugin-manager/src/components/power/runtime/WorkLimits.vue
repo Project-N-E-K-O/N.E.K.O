@@ -6,7 +6,7 @@
       <span class="limits__sum">{{ n('kinds.runtime.limits.hours', hours) }} · {{ n('kinds.runtime.limits.messages', limit.messages.value) }}</span>
       <NekoIcon :icon="open ? iconChevUp : iconChevDown" :size="16" />
     </button>
-    <FoldBox :open="open">
+    <FoldBox :open="open" class="limits__fold">
       <div class="nk-card limits__card">
         <SettingRow :name="t('kinds.runtime.limits.hoursName')" :hint="t('kinds.runtime.limits.hoursHint')">
           <span class="limits__n"><el-input-number :model-value="hours" :min="inHours(limit.seconds.min)" :max="inHours(limit.seconds.max)" :step="1" :disabled="saving" controls-position="right" data-testid="work-limit-hours" @change="(to?: number) => save({ seconds: to && Math.round(to * HOUR) })" /><small>{{ t('kinds.runtime.limits.hoursUnit') }}</small></span>
@@ -68,10 +68,12 @@ async function save(changes: { seconds?: number; messages?: number }) {
 .limits__head h2 { margin: 0; color: var(--nk-ink); font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
 .limits__sum { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .limits__head .nk-icon { flex: none; margin-inline-start: auto; }
-.limits__card { margin: 8px 2px 0; padding: 4px var(--nk-s-6); }
+/* What folds cuts off at its edge: room there for the shadow, and the card stays in line with those above. */
+.limits__fold { margin-inline: -14px; }
+.limits__card { margin: 8px 14px 0; padding: 4px var(--nk-s-6); }
 .limits__n { display: inline-flex; align-items: center; gap: 10px; }
 .limits__n small { min-width: 28px; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .limits__n :deep(.el-input-number) { width: 112px; }
-.limits__from { margin: 10px 6px 6px; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
+.limits__from { margin: 14px 20px 6px; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .limits__from.is-warn { color: var(--nk-warn); }
 </style>

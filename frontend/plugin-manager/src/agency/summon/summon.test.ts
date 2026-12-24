@@ -131,7 +131,7 @@ describe('summoning one', () => {
     expect((at('summon-name')!.matches('input') ? at('summon-name') : at('summon-name')!.querySelector('input')) as HTMLInputElement).toHaveProperty('value', '搬家')
   })
   it('does not fetch back whoever left meanwhile', async () => {
-    let done = (_: unknown) => {}
+    let done: (made: unknown) => void = () => {}
     vi.mocked(makeFamiliar).mockReturnValueOnce(new Promise((resolve) => { done = resolve }) as never)
     show(SummonScreen)
     await settle()

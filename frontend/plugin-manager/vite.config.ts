@@ -292,6 +292,9 @@ export default defineConfig({
             // Keep the router's dependency closure stable as optional dialogs
             // change shared chunks, so it stays outside the bootstrap budget.
             { name: 'vue-router', test: /[\\/]node_modules[\\/]vue-router[\\/]/ },
+            // The same for the look of the buttons: nearly every page has one, and which of the first
+            // two stylesheets it lands in would change with who else shares it.
+            { name: 'el-button', test: /[\\/]element-plus[\\/](?:theme-chalk[\\/](?:src[\\/])?el-button\.css|es[\\/]components[\\/]button[\\/]style)/ },
           ],
         },
       },

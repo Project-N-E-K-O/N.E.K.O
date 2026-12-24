@@ -118,7 +118,7 @@ describe('the kinds in the console', () => {
     await settle()
     expect(text(rowOf('dsh'))).toContain('9.4 MB')
     // Asked for before the change, answered after it.
-    let late = (_: RuntimeView) => {}
+    let late: (read: RuntimeView) => void = () => {}
     vi.mocked(getRuntime).mockReturnValueOnce(new Promise((resolve) => { late = resolve }))
     await vi.advanceTimersByTimeAsync(1000)
     vi.mocked(setDefaultRuntime).mockResolvedValue({ default: 'codex', runtimes: view({ ...coming, default: 'codex' }).runtimes })

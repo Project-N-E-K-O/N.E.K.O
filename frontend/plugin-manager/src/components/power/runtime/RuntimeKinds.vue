@@ -35,6 +35,8 @@
               </ListRow>
               <ListRow v-else clickable :title="line.title" :sub="line.about" :aria-expanded="unfolded" data-testid="runtime-away" @open="unfolded = !unfolded">
                 <template #lead><span class="nk-fam kinds__head kinds__asleep" aria-hidden="true"><span class="nk-fam__plate"><img :src="spriteOf('', 'general', 'sleeping')" alt="" draggable="false" decoding="async"></span></span></template>
+                <!-- Its place is kept, or what is at the end of the row stands off the line of the others. -->
+                <template #meta><span /></template>
                 <template #trail><NekoIcon :icon="unfolded ? iconChevUp : iconChevDown" :size="16" /></template>
               </ListRow>
             </template>
@@ -136,6 +138,7 @@ function aboutRow(row: KindRow): string {
   return [said, using].filter(Boolean).join(' · ') || t(`kinds.about.${aboutOf(row.name)}`)
 }
 
+const heedOf = (some: KindRow[]) => (some.some((row) => row.capabilities.asks_before === 'writes_and_commands') ? t('kinds.runtime.reads') : '')
 const unfolded = ref(false)
 interface Line { id: string; about: string; heed?: boolean; row?: KindRow; title?: string }
 const groups = computed(() => {
@@ -145,10 +148,10 @@ const groups = computed(() => {
   const away = outside.value.filter((row) => stateOf(row) === 'away')
   const many = away.length > 1
   return [
-    { id: 'ours', title: t('kinds.partners.ours'), about: ours.value.every((row) => row.capabilities.asks_before === 'every_tool') ? t('kind.asks.every_tool.long') : '', heed: '', lines: ours.value.map(line) },
+    { id: 'ours', title: t('kinds.partners.ours'), about: ours.value.every((row) => row.capabilities.asks_before === 'every_tool') ? t('kind.asks.every_tool.long') : '', heed: heedOf(ours.value), lines: ours.value.map(line) },
     {
       id: 'outside', title: t('kinds.partners.outsideTitle'), about: t('kinds.runtime.outside'),
-      heed: outside.value.some((row) => row.capabilities.asks_before === 'writes_and_commands') ? t('kinds.runtime.reads') : '',
+      heed: heedOf(outside.value),
       lines: [
         ...here.map(line),
         ...(many ? [{ id: '…', title: n('kinds.runtime.away', away.length), about: away.map(nameOf).join(' · ') }] : []),
@@ -192,19 +195,19 @@ async function choose(name: string) {
 <style scoped>
 .kinds { display: grid; grid-template-columns: minmax(0, 720px) minmax(0, 1fr); column-gap: 40px; align-items: start; }
 .kinds__error { grid-column: 1 / -1; margin: 0 0 16px; color: var(--nk-warn); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
-.kinds__top { --fig: .92; display: flex; align-items: center; gap: 28px; height: 178px; padding-inline-end: 28px; }
-.kinds__cat { flex: none; align-self: flex-end; margin-inline-start: -8px; }
+.kinds__top { --fig: .92; display: flex; align-items: center; gap: 24px; height: 178px; padding-inline-end: 28px; }
+.kinds__cat { flex: none; align-self: flex-end; margin-inline: -8px -16px; }
 /* As high above the name as below it: what is beside it stands level with the name. */
 .kinds__who { display: grid; grid-template-rows: 22px auto 22px; align-items: center; gap: 6px; min-width: 0; }
 .kinds__who small { color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: calc(var(--nk-ls) * .14em); }
-.kinds__who strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--nk-ink); font: var(--nk-fw-title) var(--nk-fs-2xl)/1.2 var(--nk-font-display); letter-spacing: calc(var(--nk-ls) * .08em); }
+.kinds__who strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--nk-ink); font: var(--nk-fw-title) var(--nk-fs-2xl)/1.2 var(--nk-font-display); letter-spacing: calc(var(--nk-ls) * .04em); }
 .kinds__swap { flex: none; margin-inline-start: auto; }
 .kinds__group { margin-top: 28px; }
 .kinds__group > header { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 16px; margin: 0 6px 12px; }
 .kinds__group h2 { flex: none; margin: 0; color: var(--nk-ink); font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
-.kinds__group p { display: inline-flex; align-items: center; gap: 7px; margin: 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.kinds__group p { display: inline-flex; align-items: baseline; gap: 7px; margin: 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .kinds .is-heed { color: var(--nk-warn); }
-.kinds__group p .nk-icon { flex: none; }
+.kinds__group p .nk-icon { flex: none; align-self: center; }
 .kinds__rows { padding: 6px 12px; }
 /* A straight line between two, clear of the round corners of the ground that comes under the pointer. */
 .kinds__rows :deep(.list-row + .list-row) { position: relative; box-shadow: none; }

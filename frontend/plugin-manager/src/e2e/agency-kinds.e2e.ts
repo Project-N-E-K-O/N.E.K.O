@@ -14,6 +14,7 @@ const asked = (method: string, path: RegExp) => mock.state.calls.filter((call) =
 
 test('one of another program is summoned with an account, given somebody to call in, and put to work', async ({ page }) => {
   await page.goto(`${origin}/ui/agency`)
+  await expect(page.locator('.home')).toBeVisible()
   await page.keyboard.press('Control+n')
   await page.locator('.tile[data-kind="codex"]').click()
   // The one with room left that nobody works with; the one that is used up cannot be picked.
