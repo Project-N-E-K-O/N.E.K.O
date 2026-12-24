@@ -804,6 +804,44 @@ describe('whom a familiar may call in', () => {
     expect(host.list()).toEqual(['builtin'])
     expect(ticks()).toEqual(['builtin'])
   })
+  async function note(kind: string, said: string) {
+    const field = document.querySelector<HTMLInputElement>(`.mates li[data-kind="${kind}"] .mates__note input`)!
+    field.value = said
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    field.dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+  }
+  it('is not added once more by what is said of it while it was on its way: it may be gone again by then', async () => {
+    const host = hosted()
+    let go: () => void = () => {}
+    const write = vi.mocked(changePartners).getMockImplementation()!
+    vi.mocked(changePartners).mockImplementationOnce(async (session, changes) => { const kept = await write(session, changes); await new Promise<void>((done) => { go = done }); return kept })
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    await tick('codex')
+    await note('codex', '审代码')
+    host.elsewhere('codex')
+    go()
+    await settle()
+    await settle()
+    expect(changePartners).toHaveBeenLastCalledWith('s-codex', [{ runtime: 'codex', does: 'note', note: '审代码' }])
+    expect(host.list()).not.toContain('codex')
+    expect(ticks()).toEqual(['builtin', 'claude-code'])
+  })
+  it('is said not to have been kept, also where something was said of it while it was on its way', async () => {
+    hosted()
+    let fail: () => void = () => {}
+    vi.mocked(changePartners).mockImplementationOnce(() => new Promise((_done, failing) => { fail = () => failing({ response: { status: 502 } }) }))
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    await tick('codex')
+    await note('codex', '审代码')
+    fail()
+    await settle()
+    await settle()
+    expect(ticks()).toEqual(['builtin', 'claude-code'])
+    expect(document.querySelector('.mates__trouble')!.textContent).toBe(i18n.global.t('power.errors.agent_unreachable'))
+  })
   it('changes what was ticked here and nothing else: a tick taken away in another window stays away', async () => {
     const host = hosted()
     show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })

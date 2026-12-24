@@ -75,14 +75,18 @@ function take(mates: Partners) {
 }
 /** What the user changed here and is not kept yet. */
 const changes = new Map<string, PartnerChange>()
+/** Those of them that are on their way to the host. */
+let sent = new Set<PartnerChange>()
 /** How many there were, kept or not: a reading that was asked for before the last one says nothing of it. */
 let made = 0
 function change(kind: string, does: PartnerChange['does'], note = '') {
   typed.delete(kind)
   if (does === 'remove') picked.delete(kind)
   else picked.set(kind, note)
-  // One that is still to be added is added with what is said of it by then.
-  changes.set(kind, { runtime: kind, does: does === 'note' && changes.get(kind)?.does === 'add' ? 'add' : does, note: note.trim() })
+  // One that is still to be added is added with what is said of it by then. One that is on its way is not added once more
+  // by that: it may be taken away in another window in between.
+  const waits = changes.get(kind)
+  changes.set(kind, { runtime: kind, does: does === 'note' && waits?.does === 'add' && !sent.has(waits) ? 'add' : does, note: note.trim() })
   made += 1
   keep()
 }
@@ -92,6 +96,7 @@ function keep() {
   void inTurn(props.session, async () => {
     if (!changes.size) return
     const mine = new Map(changes)
+    sent = new Set(mine.values())
     const forget = () => { for (const [kind, one] of mine) if (changes.get(kind) === one) changes.delete(kind) }
     try {
       last = await changePartners(props.session, [...mine.values()])
@@ -99,6 +104,8 @@ function keep() {
       trouble.value = ''
     } catch (error) {
       forget()
+      // What was said meanwhile of one that was not added is of nobody.
+      for (const [kind, one] of mine) if (one.does === 'add' && changes.get(kind)?.does === 'note') changes.delete(kind)
       failed(error)
       // Where not even that can be read: as it was when the host last said.
       last = await readPartners(props.session).catch(() => last)
