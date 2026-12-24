@@ -44,7 +44,7 @@ from .types import (
     _Session,
     _carried_on,
     _not_sent,
-    _said_instead,
+    _Redirect,
     _Handed,
     _Unsaid,
     _Found,
@@ -955,7 +955,7 @@ class SteeringMixin:
         session.sent += 1
         number = session.sent
         session.numbered[serial] = number
-        session.to_tell[number] = (serial, text)
+        session.to_tell[number] = (serial, _Redirect(text))
         session.idle = False
         try:
             await runtime.redirect(
@@ -965,7 +965,6 @@ class SteeringMixin:
                 serial=serial,
                 spare_background_jobs=spare_background_jobs,
             )
-            _said_instead(session, serial)
             return True
         except asyncio.CancelledError:
             _not_sent(session, serial)

@@ -766,8 +766,10 @@ def _not_sent(session: _Session, serial: int) -> None:
 def _said_instead(session: _Session, serial: int) -> None:
     """Keep nothing of what the user said before a redirect (sent under ``serial``) to be told again.
 
-    What the session did not take of it goes with the turn that is stopped:
-    the redirect is said instead. What nobody said stays.
+    What the session did not take of it went with the turn that was stopped:
+    the redirect was said instead. What nobody said stays. Called once the
+    session took the redirect: one that is refused stops nothing, and that
+    is told by an event, not by the call that sends it.
     """
 
     def stays(said: tuple[int, str]) -> bool:
@@ -815,6 +817,10 @@ class _Handed(str):
         made = super().__new__(cls, text)
         made.wakes = tuple(wakes)
         return made
+
+
+class _Redirect(str):
+    """What the user said to a session to have it leave what it is at (``redirect``), as it is kept to be told again."""
 
 
 class _Unsaid(str):

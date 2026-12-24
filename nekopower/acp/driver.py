@@ -2044,19 +2044,6 @@ class AcpRuntime:
         if session.owed or session.note_behind:
             await self._note_last(session, until=until)
 
-    def _drop_past(self, session: AcpSession) -> None:
-        """Drop what the driver would say of itself that goes on from a turn that is over for good (``stopped_upto``).
-
-        As it is not queued from then on (``_queue_own``): a late result is
-        kept for the next text of the host's. What the host sent stays.
-        """
-        waiting, session.queue = session.queue, []
-        for text in waiting:
-            if not isinstance(text, _Own) or text.origin > session.stopped_upto:
-                session.queue.append(text)
-            elif text.what:
-                self._owe(session, text)
-
     def _drop_queue(self, session: AcpSession, *, told: bool = True) -> None:
         """Drop what is queued for the session, but for a late result among it, which is kept (``_owe``)."""
         dropped, session.queue = session.queue, []
@@ -2251,7 +2238,7 @@ class AcpRuntime:
                         except _HostUnsure as exc:
                             reason, error = "error", str(exc)
                             session.stopped_upto = session.turn
-                            self._drop_past(session)
+                            self._drop_queue(session)
                             break
                         if goes_on:
                             self._queue_own(session, ACP_NOT_ALLOWED_GO_ON, origin=session.turn)
@@ -2274,10 +2261,12 @@ class AcpRuntime:
         if session.aborting and reason == "completed":
             # Stopped between two turns, or before the first one was sent.
             reason = "aborted"
-        if reason == "aborted" or session.aborting:
+        if reason != "completed" or session.aborting:
             # Stopped, whatever the agent answered the stop with (an error
-            # leaves the reason at that). What was queued when it was
-            # stopped is dropped with it.
+            # leaves the reason at that), or gone wrong. What was queued by
+            # then goes with it, and what came as its end was being seen to:
+            # the host closes the session, and tells again what it is not
+            # said to have taken.
             self._drop_queue(session)
         session.aborting = False
         self._emit(

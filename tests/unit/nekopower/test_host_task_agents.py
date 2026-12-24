@@ -4310,7 +4310,10 @@ async def test_what_was_said_to_a_commission_that_was_stopped_is_not_kept(hosts,
     assert (session.to_tell, host.task_agents._carried) == ({}, {})
 
 
-async def test_what_was_said_before_a_redirect_is_not_told_again(hosts, tmp_path, monkeypatch):
+@pytest.mark.parametrize("came_to", ["taken", "refused", "unknown"])
+async def test_what_was_said_before_a_redirect_is_not_told_again_once_that_was_taken(
+    hosts, tmp_path, monkeypatch, came_to
+):
     refused: list[int] = []
 
     async def redirect(self: Any, session_id: str, text: str, *, serial: int | None = None, **_options: Any) -> None:
@@ -4330,11 +4333,18 @@ async def test_what_was_said_before_a_redirect_is_not_told_again(hosts, tmp_path
     refused.append(1)
     assert not await host.task_agents.redirect(commission.id, "a third way")
     runtime.say(commission.id, "taken", inputs=1)
+    if came_to == "taken":
+        runtime.say(commission.id, "taken", inputs=4)
+    elif came_to == "refused":
+        # Told so by an event: the call itself went through.
+        runtime.say(commission.id, "error", command="redirect", message="busy", serial=runtime.serials[3])
 
-    said = await _fails_and_goes_on(host, runtime, commission.id, inputs=4)
+    said = await _fails_and_goes_on(host, runtime, commission.id, inputs=5)
 
-    assert said.endswith("from the test runner\n\nthe other way\n\ntwo\n\ngo on")
-    assert not {"one", "a third way"} & set(said.split("\n\n"))
+    # Not known to be taken, it stopped nothing for sure: what was said before it is told as well.
+    told = ["from the test runner", "two"] if came_to == "taken" else ["one", "from the test runner", "the other way", "two"]
+    assert said.endswith("\n\n".join(["", *told, "go on"]))
+    assert not ({"one", "the other way", "a third way"} - set(told)) & set(said.split("\n\n"))
 
 
 async def test_what_was_said_while_a_session_was_set_up_is_kept_where_it_cannot_be_sent(hosts, tmp_path, monkeypatch):

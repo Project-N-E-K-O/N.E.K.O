@@ -60,6 +60,8 @@ from .types import (
     _ends_kept,
     _ended_as,
     _not_refused,
+    _Redirect,
+    _said_instead,
     _Handed,
     _has_second_name,
     _in_builtin,
@@ -308,7 +310,9 @@ class MessagingMixin:
             return
         # Taken, so it is not refused any more, nor told again.
         _not_refused(session, number)
-        session.to_tell.pop(number, None)
+        said = session.to_tell.pop(number, None)
+        if said is not None and isinstance(said[1], _Redirect):
+            _said_instead(session, said[0])
         # And its session starts again: what waits for it is filed for without a pause.
         self._starts_failed.pop(session.session_id, None)
         if session.started_as is not None and number >= session.started_as_with:

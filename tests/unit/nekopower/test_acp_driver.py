@@ -420,6 +420,8 @@ async def test_where_the_host_cannot_be_told_the_run_says_itself_why_it_stopped(
     async def budget(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         if payload["work"].get("standing"):
             return {"allow": True}
+        # Said while the host is being told: not sent, as the host closes the session of a run that failed.
+        await driver.runtime.steer("s1", "do it without the tests")
         raise RuntimeError("the ledger is locked")
 
     driver = agent(HostCallbacks(decide_permission=_refuse, **({"budget": budget} if fails else {})), **_REFUSED_AGAIN)
@@ -427,7 +429,8 @@ async def test_where_the_host_cannot_be_told_the_run_says_itself_why_it_stopped(
     ended = await driver.run("s1", "one", opening=True)
     # Not as stopped, of which the user would hear nothing.
     assert ended["reason"] == "error" and "3 turns in a row ended because something it asked for was not allowed" in ended["error"]
-    assert len(driver.record("session/prompt")) == 3
+    await asyncio.sleep(0.1)
+    assert len(driver.record("session/prompt")) == 3 and [event["inputs"] for event in driver.events.of("taken")] == [1]
 
 
 async def test_what_was_said_before_an_agent_stopped_by_itself_is_in_its_session(tmp_path: Path, agent) -> None:
@@ -2576,6 +2579,30 @@ async def test_what_a_turn_that_went_wrong_took_is_kept(tmp_path: Path, agent, m
     # Kept before the end is told: a session taken up for the same work goes on from it.
     note = json.loads(Path(spec.session_dir, NOTE_FILE).read_text(encoding="utf-8"))
     assert note["work"]["messages"] == 2
+
+
+async def test_what_is_said_as_the_end_of_a_failed_run_is_being_seen_to_is_not_sent(tmp_path: Path, agent, monkeypatch) -> None:
+    """The run has gone wrong, and its end is not told yet: what the host sends then begins no other."""
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 60)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    _asked, budget = _budget([])
+    driver = agent(HostCallbacks(budget=budget))
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", "one", opening=True)
+    held, go_on = _next_note_held(monkeypatch)
+    position = len(driver.events.events)
+    try:
+        await driver.runtime.prompt("s1", "!fail out of sorts")
+        assert await asyncio.to_thread(held.wait, 10)
+        await driver.runtime.steer("s1", "and one more thing")
+    finally:
+        go_on.set()
+    assert (await driver.events.wait_ended("s1", 10, start=position))["reason"] == "error"
+    await asyncio.sleep(0.1)
+    assert [row["text"].splitlines()[-1] for row in driver.record("session/prompt")] == ["one", "!fail out of sorts"]
+    # What the host sends once it was told begins one, as ever.
+    await driver.run("s1", "go on")
+    assert driver.record("session/prompt")[-1]["text"] == "go on"
 
 
 async def test_a_command_an_agent_wraps_in_a_shell_is_asked_about_where_commands_are_allowed(tmp_path: Path) -> None:
