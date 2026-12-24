@@ -30,6 +30,7 @@ from main_logic.tts_client._infra import (
 )
 from main_logic.tts_client.workers import qwen as qwen_mod
 from main_logic.tts_client.workers.qwen import qwen_realtime_tts_worker
+from tests.support.loop_waits import WaitBudget
 from tests.unit.test_free_tts_connection_lifetime import (  # noqa: F401 - shared doubles
     _Requests,
     _Socket,
@@ -163,8 +164,8 @@ async def test_handler_reports_arrears_at_once_and_blames_the_rejected_round(
     mgr.send_status = send_status
 
     task = asyncio.create_task(LLMSessionManager.tts_response_handler(mgr))
-    deadline = time.time() + 2.0
-    while not response_queue.empty() and time.time() < deadline:
+    budget = WaitBudget(2.0)
+    while not response_queue.empty() and not budget.spent():
         await asyncio.sleep(0.01)
     await asyncio.sleep(0.05)
     task.cancel()
@@ -238,8 +239,8 @@ def _drive_worker(socket_factory):
     # The callable is a barrier: _Requests runs it in the blocking get() thread,
     # so the worker stops pulling until the close has actually been observed.
     def _wait_until_observed():
-        deadline = time.time() + 5
-        while time.time() < deadline:
+        budget = WaitBudget(5)
+        while not budget.spent():
             if any(socket.observed.is_set() for socket in sockets):
                 return
             time.sleep(0.01)
@@ -347,8 +348,8 @@ async def test_handler_shows_close_code_not_provider_text(monkeypatch):
     mgr.send_status = send_status
 
     task = asyncio.create_task(LLMSessionManager.tts_response_handler(mgr))
-    deadline = time.time() + 2.0
-    while not response_queue.empty() and time.time() < deadline:
+    budget = WaitBudget(2.0)
+    while not response_queue.empty() and not budget.spent():
         await asyncio.sleep(0.01)
     await asyncio.sleep(0.05)
     task.cancel()
@@ -814,8 +815,8 @@ def test_qwen_interrupt_during_final_reconnect_failure_skips_failure_and_audio_d
     resp_q = queue.Queue()
 
     def wait_for_speech2_done():
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline:
+        budget = WaitBudget(2.0)
+        while not budget.spent():
             with resp_q.mutex:
                 if ("__audio_done__", "speech-2") in resp_q.queue:
                     return
@@ -907,8 +908,8 @@ def test_qwen_idle_timeout_after_audio_started_reconnects_for_remaining_chunks(
         assert first.closed.wait(2.0)
 
     def wait_done():
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline:
+        budget = WaitBudget(2.0)
+        while not budget.spent():
             with resp_q.mutex:
                 if ("__audio_done__", _SID) in resp_q.queue:
                     return
@@ -973,8 +974,8 @@ def test_qwen_idle_timeout_after_audio_started_with_terminal_finish_emits_audio_
         assert first.closed.wait(2.0)
 
     def wait_done():
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline:
+        budget = WaitBudget(2.0)
+        while not budget.spent():
             with resp_q.mutex:
                 if ("__audio_done__", _SID) in resp_q.queue:
                     return
@@ -1025,8 +1026,8 @@ def test_qwen_idle_timeout_overlapping_inflight_send_preserves_idle_closed(
                     self._events.put(
                         json.dumps({"type": "error", "error": {"message": "request timeout"}})
                     )
-                    deadline = time.monotonic() + 2.0
-                    while not self.closed.is_set() and time.monotonic() < deadline:
+                    budget = WaitBudget(2.0)
+                    while not self.closed.is_set() and not budget.spent():
                         await real_sleep(0.005)
                     assert self.closed.is_set(), "receive loop did not close timed-out socket"
                     raise RuntimeError("socket closed during send")
@@ -1058,8 +1059,8 @@ def test_qwen_idle_timeout_overlapping_inflight_send_preserves_idle_closed(
         assert audio_received.wait(2.0)
 
     def wait_done():
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline:
+        budget = WaitBudget(2.0)
+        while not budget.spent():
             with resp_q.mutex:
                 if ("__audio_done__", _SID) in resp_q.queue:
                     return

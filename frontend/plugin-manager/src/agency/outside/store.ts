@@ -87,8 +87,12 @@ export const useOutsideStore = defineStore('agency-outside', () => {
   }
   /** The list is on the screen. */
   const showing = ref(false)
-  /** While nothing is pushed: asked for every few seconds only where it is looked at, and once the last answer is here. The host may have to start programs for it. */
-  function poll() {
+  /**
+   * While nothing is pushed, every few seconds, and each only once the last answer is here: the one that was opened, for as long as it
+   * is shown (what opening it comes to tells of it as well), and the list where it is looked at (the host may have to start programs for it).
+   */
+  function poll(shown: string | null) {
+    if (shown && shown === watched && !renewing && !reading.has(shown)) void renew(shown)
     if (showing.value && !waiting) void load()
   }
   /** Something of the list changed, likely more than one thing in a row: read once for all of them. */
@@ -127,13 +131,20 @@ export const useOutsideStore = defineStore('agency-outside', () => {
   /** The one that was opened last: what becomes of it is asked for with each change of the list, which may not have it. */
   let watched = ''
   let renewed = 0
+  /** How many times one is being asked for just now. */
+  let renewing = 0
   async function renew(id: string) {
     const which = ++renewed
+    renewing += 1
     try {
       const { session } = await getOutsideSession(id)
       if (which === renewed) opened.set(id, session)
-    } catch {
-      // It stays as it was: the list, or the next word of it, tells what became of it.
+    } catch (reason) {
+      // The host has it no more: it was deleted, from another window. Else it stays as it was: the next word of it tells what became of it.
+      const had = which === renewed && consoleErrorCode(reason) === 'no_session' ? rowOf(id) : null
+      if (had) opened.set(id, { ...had, missing: true })
+    } finally {
+      renewing -= 1
     }
   }
   /** How often each was opened: what an earlier time comes to says nothing of the latest. */
@@ -173,7 +184,11 @@ export const useOutsideStore = defineStore('agency-outside', () => {
   }
   async function remove(id: string) {
     await deleteOutside(id)
-    if (watched === id) watched = ''
+    if (watched === id) {
+      watched = ''
+      // What was asked for before that is not to bring it back.
+      renewed += 1
+    }
     opened.delete(id)
     // At once: the list may not be had just now, and it is there no more.
     if (list.value) list.value = { ...list.value, sessions: list.value.sessions.filter((each) => each.id !== id) }

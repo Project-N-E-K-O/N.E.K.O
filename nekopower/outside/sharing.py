@@ -190,21 +190,25 @@ def _brought_on(one: Path, other: Path) -> bool:
             # Something else was said there since it was compared.
             return False
         longer.seek(much)
+        half, wrote = b"", False
         # Whole lines at a time: what another program writes meanwhile comes between two of them, and not into one.
-        while lines := longer.readlines(1 << 20):
+        while not half and (lines := longer.readlines(1 << 20)):
             # (Other files are whole without an end of the last line.)
-            half = one.suffix == ".jsonl" and not lines[-1].endswith(b"\n")
-            if whole := b"".join(lines[:-1] if half else lines):
-                _add(at_the_end, other, whole)
-            if half:
-                return False
+            if one.suffix == ".jsonl" and not lines[-1].endswith(b"\n"):
+                half = lines.pop()
+            if lines:
+                _add(at_the_end, other, b"".join(lines))
+                wrote = True
         # Further on than that, there is something of another program's between: both are in it, and that is to be told.
-        alone = at_the_end.tell() == longer.tell()
-    told = one.stat()
-    if other.stat().st_size == told.st_size:
-        # As old as what it has now: a list goes by that.
+        alone = at_the_end.tell() == longer.tell() - len(half)
+    if wrote:
+        # As old as what it has now, also where half a line is left out: a list goes by that.
+        told = one.stat()
         os.utime(other, ns=(told.st_atime_ns, told.st_mtime_ns))
-    return alone
+        # Looked at after that, and not before: what is said there from here on gives it its own time.
+        if other.stat().st_size != told.st_size - len(half):
+            os.utime(other)
+    return alone and not half
 
 
 def _copy_in(source: Path, target: Path, *, again: bool = False, unlike: Collection[str] = ()) -> list[str]:

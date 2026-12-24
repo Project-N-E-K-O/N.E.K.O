@@ -22,6 +22,7 @@ import pytest
 
 from main_logic.omni_realtime_client import _gemini_support
 from main_logic.omni_realtime_client._live_dialogue import LiveResult
+from tests.support.loop_waits import wait_until
 from tests.unit.test_voice_live_sessions import (
     _live_receipt,
     caption,
@@ -414,9 +415,7 @@ async def test_live_callback_requires_output_before_dequeuing(monkeypatch, resul
     manager.pending_extra_replies = [dict(item, origin="task_result")]
     task = asyncio.create_task(LLMSessionManager.trigger_agent_callbacks(manager))
     try:
-        async with asyncio.timeout(2):
-            while len(sock.sent) == 1 and not task.done():
-                await asyncio.sleep(0.005)
+        await wait_until(lambda: len(sock.sent) != 1 or task.done(), 2)
         if task.done():
             await task
         notice = sock.sent[-1]
@@ -515,9 +514,7 @@ async def test_live_rejected_handshake_is_retried_once_then_reports_unavailable(
         for _ in range(18):
             await asyncio.sleep(0)
             await host._route_microphone_audio(b"\xd0\x07" * 1600, sample_rate_hz=16000)
-        async with asyncio.timeout(2):
-            while factory.runtimes[0].state != ActivationState.UNAVAILABLE:
-                await asyncio.sleep(0.01)
+        await wait_until(lambda: factory.runtimes[0].state == ActivationState.UNAVAILABLE, 2)
         assert client.connect.await_count == 2
         assert client.ws is None
         assert host._voice_session_activation_status[-1] == "output_not_sent"
@@ -547,9 +544,7 @@ async def test_live_dsp_loss_stops_idle_connection(monkeypatch):
         await host._route_microphone_audio(
             b"\xd0\x07" * 1600, sample_rate_hz=16000, rnnoise_available=False
         )
-        async with asyncio.timeout(2):
-            while not sock.closed:
-                await asyncio.sleep(0.01)
+        await wait_until(lambda: sock.closed, 2)
         assert host.session.waiting_for_voice_activation
         assert host._voice_session_activation_degraded
     finally:
@@ -667,9 +662,7 @@ async def test_live_microphone_can_interrupt_while_waiting_for_speech_receipt(
         call = LLMSessionManager.trigger_agent_callbacks(host)
     task = asyncio.create_task(call)
     try:
-        async with asyncio.timeout(1):
-            while len(socket.sent) == 1 and not task.done():
-                await asyncio.sleep(0)
+        await wait_until(lambda: len(socket.sent) != 1 or task.done(), 1, poll=0)
         if task.done():
             await task
         assert socket.sent[-1]["type"] == "session.commentary.append"

@@ -59,6 +59,8 @@ from main_logic.proactive_delivery import (
     SWAP_PRIME_DELIVERY_CLAIM_KEY,
 )
 
+from tests.support.loop_waits import wait_until
+
 
 class _FakeSession:
     def __init__(self, name):
@@ -311,9 +313,7 @@ async def test_interrupted_swap_bounds_a_receiver_that_never_stops(cancel_again)
         assert mgr.message_handler_task is None and not old.closed
         release.set()
         await listener
-        async with asyncio.timeout(1):
-            while not old.closed or not candidate.closed:
-                await asyncio.sleep(0)
+        await wait_until(lambda: old.closed and candidate.closed, 1, poll=0)
     finally:
         release.set()
         await asyncio.gather(listener, swap, return_exceptions=True)

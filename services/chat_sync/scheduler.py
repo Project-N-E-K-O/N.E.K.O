@@ -25,9 +25,13 @@ _PROFILE_ERROR_SQL = (
     "CASE WHEN last_error IN ('invalid_character_profile','character_profile_unsupported_value') "
     "THEN last_error ELSE COALESCE(selector_error,last_error) END"
 )
-# Reasons a learned-memory snapshot could not be made on this device.
-CAPTURE_DIAGNOSTICS = ('long_term_memory_capacity_exceeded', 'long_term_memory_evidence_capacity_exceeded',
-                       'long_term_archive_subject_unavailable')
+# Reasons a learned-memory snapshot could not be made or applied on this device.
+CAPTURE_DIAGNOSTICS = (
+    'long_term_memory_capacity_exceeded',
+    'long_term_memory_evidence_capacity_exceeded',
+    'long_term_archive_subject_unavailable',
+    'long_term_memory_wipe_blocked',
+)
 
 
 def now_ms() -> int:
@@ -274,6 +278,13 @@ class ChatSyncScheduler:
         with closing(self._connect()) as conn, conn:
             conn.execute("DELETE FROM scheduler_tasks WHERE domain=? AND channel='long_term_capture' "
                          "AND blocked_generation=? AND last_error='long_term_archive_subject_unavailable'",
+                         (domain, generation))
+
+    def clear_wipe_blocked_error(self, domain, generation):
+        """Clear only the wipe-protection notice for the applied binding."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute("DELETE FROM scheduler_tasks WHERE domain=? AND channel='long_term_capture' "
+                         "AND blocked_generation=? AND last_error='long_term_memory_wipe_blocked'",
                          (domain, generation))
 
     def failure(

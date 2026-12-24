@@ -14,6 +14,8 @@ from main_logic.voice_identity_service.tse import TseModelError, TseStream
 from main_logic.voice_identity_service.tse import worker
 from main_logic.voice_identity_service.tse.contracts import TSE_ENCODER_IDENTITY
 
+from tests.support.loop_waits import wait_until
+
 
 def install_model(monkeypatch, *, load_gate=None, run_gate=None, fail_load=False, fail_infer=False):
     state = SimpleNamespace(load_started=threading.Event(), run_started=threading.Event(),
@@ -396,9 +398,7 @@ async def test_retirement_waiter_cancellation_does_not_drop_native_owner(monkeyp
         await asyncio.wait_for(error.retirement_task, 0.1)
     assert not error.retirement_owner.confirmed_stopped
     release.set()
-    async with asyncio.timeout(2):
-        while not error.retirement_owner.confirmed_stopped:
-            await asyncio.sleep(0.01)
+    await wait_until(lambda: error.retirement_owner.confirmed_stopped, 2)
     assert closed.is_set()
     assert error.retirement_task.cancelled()
 

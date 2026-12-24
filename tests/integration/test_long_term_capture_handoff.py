@@ -344,7 +344,7 @@ async def test_local_extraction_pins_identity_before_reading_the_window(window, 
     async def invoke(name, operation):
         return await operation(name)
 
-    async def rows(*args):
+    async def rows(*args, **kwargs):
         if transition == 'sql':
             routes._replace_locale_identity(NAME)
         return [(datetime.now().isoformat(), 'synthetic')]

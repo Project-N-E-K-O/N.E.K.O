@@ -29,6 +29,7 @@ from main_logic.tts_client._preconnect import worker_supports_preconnect
 from main_logic.tts_client.workers import elevenlabs as elevenlabs_mod
 from main_logic.tts_client.workers import grok as grok_mod
 from main_logic.tts_client.workers import qwen as qwen_mod
+from tests.support.loop_waits import WaitBudget
 from tests.unit.test_free_tts_connection_lifetime import _Requests, _observe
 
 pytestmark = pytest.mark.unit
@@ -240,8 +241,8 @@ class _Connects:
 
 def _wait(predicate, timeout=3.0):
     def check():
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline and not predicate():
+        budget = WaitBudget(timeout)
+        while not budget.spent() and not predicate():
             time.sleep(0.005)
 
     return check

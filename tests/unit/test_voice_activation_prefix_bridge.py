@@ -12,6 +12,7 @@ from main_logic.voice_input.activation import (
 )
 from main_logic.voice_turn.contracts import AsrSubmitResult, AsrSubmitStatus
 from tests.support.asr_fakes import _CoreActivationFactory, _Runtime
+from tests.support.loop_waits import wait_until
 from tests.unit.test_voice_session_activation import _frame, _generation, _waiting_controller
 
 
@@ -68,16 +69,12 @@ async def test_core_marks_first_replay_frame_and_keeps_batch_on_live_tail() -> N
                 rnnoise_available=True,
             )
             await asyncio.sleep(0)
-        async with asyncio.timeout(2):
-            while manager._asr_runtime.submit.await_count < 15:
-                await asyncio.sleep(0)
+        await wait_until(lambda: manager._asr_runtime.submit.await_count >= 15, 2, poll=0)
         await manager._route_microphone_audio(
             frames[15], sample_rate_hz=16000, speech_probability=0.9,
             rnnoise_available=True,
         )
-        async with asyncio.timeout(2):
-            while manager._asr_runtime.submit.await_count < 16:
-                await asyncio.sleep(0)
+        await wait_until(lambda: manager._asr_runtime.submit.await_count >= 16, 2, poll=0)
         calls = manager._asr_runtime.submit.await_args_list
         assert [call.args[0].pcm16 for call in calls] == frames
         prefix = calls[0].kwargs["preserve_prefix"]

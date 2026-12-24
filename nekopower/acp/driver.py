@@ -107,6 +107,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _INVALID_PARAMS = -32602
+_INTERNAL_ERROR = -32603
 _RESOURCE_NOT_FOUND = -32002
 # How long an agent that opens a session though nobody is signed in may take to say whether someone is.
 _SIGNED_IN_SECONDS = 15.0
@@ -234,6 +235,38 @@ class _Given(str):
         made.number = number
         made.human = human
         return made
+
+
+def _together(before: dict[str, Any] | None, now: dict[str, Any]) -> dict[str, Any]:
+    """Return a report with what was reported before it, and not told as one.
+
+    Not that a pull request be opened: more was said since, that there be
+    none maybe. Whether it is wanted, and allowed, is as the last one says.
+    Nor that it be told quietly, where it ends stuck: that was wished for
+    work that was done.
+    """
+    if before is None:
+        return now
+
+    def joined(key: str) -> str | None:
+        return "\n\n".join(text for text in (before.get(key), now.get(key)) if text) or None
+
+    return {
+        **now,
+        "summary": joined("summary"),
+        "details": joined("details"),
+        "delivery": now.get("delivery") or (before.get("delivery") if now.get("status") == "ready" else None),
+        "artifacts": list(dict.fromkeys([*(before.get("artifacts") or ()), *(now.get("artifacts") or ())])) or None,
+    }
+
+
+def _untold(report: Any) -> dict[str, Any] | None:
+    """Return what is kept of a report that is told later (``_together``), as it is noted; None where there is none, or it cannot be read."""
+    if not isinstance(report, dict):
+        return None
+    texts = {key: report[key] for key in ("summary", "details", "delivery") if isinstance(report.get(key), str)}
+    artifacts = [item for item in _listed(report.get("artifacts")) if isinstance(item, str)]
+    return {**texts, **({"artifacts": artifacts} if artifacts else {})} or None
 
 
 # How many turns that go wrong a late result is sent whole with (``_to_send_again``).
@@ -424,6 +457,11 @@ class AcpSession:
     # How full its context is, and how much there is of it: as it said last, and as was told last (``_tell_context``).
     context: tuple[int, int] | None = None
     context_told: tuple[int, int] | None = None
+    # What it reported done of its commission while more was waiting for it: told with how that ends
+    # (``_on_report``). In the note too: the session may be let go of before that, as it waits for the user, say.
+    reported: dict[str, Any] | None = None
+    # The turn that was reported in: what was said in that one is no reply to what came after.
+    reported_in: int = 0
 
     @property
     def id(self) -> str:
@@ -459,7 +497,7 @@ def _listed(value: Any) -> list[Any]:
     return value if isinstance(value, list) else []
 
 
-def _read_note(session_dir: str) -> dict[str, Any] | None:
+def _read_note(session_dir: str, name: str = NOTE_FILE) -> dict[str, Any] | None:
     """Blocking: return what a session directory's note says, or None where there is none.
 
     One that is there and cannot be read is no missing one, and raises: the
@@ -467,7 +505,7 @@ def _read_note(session_dir: str) -> dict[str, Any] | None:
     which session of the agent this was, and of the results that one is owed.
     """
     try:
-        data = json.loads(_tried_again(lambda: Path(session_dir, NOTE_FILE).read_text(encoding="utf-8")))
+        data = json.loads(_tried_again(lambda: Path(session_dir, name).read_text(encoding="utf-8")))
     except (FileNotFoundError, NotADirectoryError, ValueError):
         return None
     except OSError as exc:
@@ -475,11 +513,13 @@ def _read_note(session_dir: str) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def _write_note(session_dir: str, note: Mapping[str, Any], wanted: Callable[[], bool] = lambda: True) -> None:
+def _write_note(
+    session_dir: str, note: Mapping[str, Any], wanted: Callable[[], bool] = lambda: True, name: str = NOTE_FILE,
+) -> None:
     """Blocking: write a session directory's note, unless it is no longer ``wanted`` once it could take the place of the one there."""
     directory = Path(session_dir)
     # Its own: one that was given up on may still be at it (``AcpRuntime._note_last``).
-    temporary = directory / f"{NOTE_FILE}.{uuid.uuid4().hex}.tmp"
+    temporary = directory / f"{name}.{uuid.uuid4().hex}.tmp"
     text = json.dumps(dict(note), ensure_ascii=False)
 
     def write() -> None:
@@ -487,7 +527,7 @@ def _write_note(session_dir: str, note: Mapping[str, Any], wanted: Callable[[], 
         try:
             temporary.write_text(text, encoding="utf-8")
             if wanted():
-                os.replace(temporary, directory / NOTE_FILE)
+                os.replace(temporary, directory / name)
         finally:
             with contextlib.suppress(OSError):
                 temporary.unlink(missing_ok=True)
@@ -655,8 +695,36 @@ class AcpRuntime:
             return "account_quota", {"account": account, **gone}
         if error.code != _AUTH_REQUIRED:
             return None, {}
+        if self._kind.asks_sign_in_offline:
+            # Nothing is said of the account then. It found out as its process came up: the
+            # next session has one of its own.
+            if session.process is not None:
+                session.process.signed_out = True
+            return "account_or_network", {"account": account}
         await self._not_signed_in(session)
         return "account_needs_login", {"account": account}
+
+    def _why(self, session: AcpSession, error: AcpError) -> str:
+        """What a turn that went wrong is reported with.
+
+        Codex answers a turn that failed with nothing but "Internal error",
+        and says what went wrong just before, as the last paragraph of a
+        message without a number. That goes with it then.
+        """
+        if error.code == _AUTH_REQUIRED and self._kind is not None and self._kind.asks_sign_in_offline:
+            return self._refusal(error)
+        said = ""
+        if (
+            error.code == _INTERNAL_ERROR and error.detail.strip(" .").casefold() == "internal error"
+            and session.reply_open and not session.last_message_id
+        ):
+            said = " ".join(session.last_text.strip().rsplit("\n\n", 1)[-1].split())
+        if not said:
+            return error.detail
+        from config.nekopower_settings import ACP_SAID_BEFORE_ERROR_MAX_TOKENS
+        from utils.tokenize import truncate_to_tokens
+
+        return f"{error.detail}: {truncate_to_tokens(said, ACP_SAID_BEFORE_ERROR_MAX_TOKENS)}"
 
     async def _quota_back_at(self, session: AcpSession, account: str) -> float | None:
         """Ask an agent that refused a turn for want of quota, and did not say until when, what is left; no model is asked."""
@@ -990,6 +1058,20 @@ class AcpRuntime:
             # From a call of a session that is gone: under its id there may be
             # another session by now, whose report this is not.
             return
+        status = payload["status"]
+        if status == "ready" and self._goes_on_with_more(session):
+            # It has not seen yet what was said since. Told as done, its commission would be
+            # over, and what it reports of the rest heard by nobody.
+            self._keep_reported(session, _together(session.reported, payload))
+            payload = {
+                "status": "progress", "summary": payload.get("summary"), "details": payload.get("details"), "done_so_far": True,
+            }
+        elif status not in ("progress", "waiting"):
+            payload = _together(session.reported, payload)
+            if session.reported is not None:
+                # Kept, where it is done, till the next commission opens: the host does not take
+                # this one for over if more was said to it just then, and what is told next is all there is.
+                self._keep_reported(session, payload if status == "ready" else None)
         self._emit(
             session,
             protocol.ReportEvent(
@@ -1000,8 +1082,50 @@ class AcpRuntime:
                 delivery=payload.get("delivery"),
                 artifacts=payload.get("artifacts"),
                 create_pr=payload.get("create_pr") is True,
+                done_so_far=payload.get("done_so_far") is True,
             ),
         )
+
+    @staticmethod
+    def _goes_on_with_more(session: AcpSession) -> bool:
+        """Whether something the host sent waits for the turn under way to be over, and gets a turn then."""
+        return (
+            any(isinstance(text, _Given) for text in session.queue)
+            and not session.aborting and not session.winding_up and not session.gone and session.closing is None
+        )
+
+    @staticmethod
+    def _keep_reported(session: AcpSession, report: dict[str, Any] | None) -> None:
+        """Keep what was reported and is not told as a report yet, or that all of it is; the note says so by the time the session is let go of."""
+        if report is None and session.reported is None:
+            return
+        session.reported, session.reported_in = _untold(report), session.turn
+        session.note_behind = True
+
+    @staticmethod
+    def _reported_note(session: AcpSession) -> dict[str, Any] | None:
+        """What the note says of what is kept so, and of which commission it is; None where nothing is."""
+        if session.reported is None:
+            return None
+        of = session.spec.commission_id
+        return {**session.reported, **({"commission": of} if of else {})}
+
+    @staticmethod
+    def _last_words(session: AcpSession) -> dict[str, Any]:
+        """Return what its end says of a run that is over (``EndedEvent``): its last reply, after what it reported done before that was not told since.
+
+        Whether its commission is over with it is the host's to say, as of any
+        run that ends without a report: task agents it started may be at work,
+        the user may be asked something, or have allowed it no more.
+        """
+        before = session.reported
+        if before is None:
+            return {"text": session.last_text}
+        done = "\n".join(text for text in (before.get("summary"), before.get("details")) if text)
+        return {
+            "text": "\n\n".join(text for text in (done, session.last_text.strip()) if text),
+            "artifacts": list(before.get("artifacts") or ()), "delivery": before.get("delivery"),
+        }
 
     def _own_tools(self, session: AcpSession) -> dict[str, frozenset[str]]:
         """The host's own tools a session is offered: each name an agent may give a call of one, and what it may be given.
@@ -2012,6 +2136,11 @@ class AcpRuntime:
         """What a start the agent refused is reported with."""
         if error.code == _AUTH_REQUIRED and self._kind is not None:
             # Signing in is done in the agent's own program, never by the host.
+            if self._kind.asks_sign_in_offline:
+                return (
+                    f"{self._name} is not signed in, or cannot reach the network: see to either, then try again"
+                    f" ({error.detail})"
+                )
             return f"{self._name} is not signed in: sign in with its own program, then try again ({error.detail})"
         return f"{self._name} refused the session: {error.detail}"
 
@@ -2084,6 +2213,10 @@ class AcpRuntime:
                 raise self.Unavailable(f"{self._name} created a session without an id")
             session.agent_id = agent_id
         process.by_agent_id[session.agent_id] = session
+        noted = known.get("reported") if known is not None else None
+        if isinstance(noted, dict) and noted.get("commission", "") == spec.commission_id:
+            # Of the commission, which goes on here though the agent's session may be another now.
+            session.reported = _untold(noted)
         if resumed and known is not None:
             # (One begun anew was promised none of it.)
             session.owed = [
@@ -2146,6 +2279,7 @@ class AcpRuntime:
             "previous": list(session.previous),
             **({"account": session.spec.account} if session.spec.account else {}),
             **({"late": late} if late else {}),
+            **({"reported": reported} if (reported := self._reported_note(session)) is not None else {}),
         }
 
     async def _note(self, session: AcpSession) -> None:
@@ -2158,11 +2292,12 @@ class AcpRuntime:
         async with session.note_lock:
             if session.note_over:
                 return
-            session.note_behind = True
+            session.note_behind, reported = True, session.reported
             await to_thread_through_cancellation(
                 _write_note, session.spec.session_dir, self._session_note(session), lambda: not session.note_over
             )
-            session.note_behind = False
+            # (It may have reported while that was written: the note is of before that then.)
+            session.note_behind = session.reported is not reported
 
     async def _note_turn(self, session: AcpSession) -> None:
         """Write the note at the end of a turn; the process going meanwhile is told of only after (``_on_process_gone``)."""
@@ -2434,6 +2569,14 @@ class AcpRuntime:
                     # would have this one's run on from the last one's.
                     session.last_message_id = ""
                     session.reply_open = False
+                    if (session.turn or not session.spec.commission_id) and any(
+                        isinstance(text, _Given) and text.opening for text in texts
+                    ):
+                        # Of the commission before. (Not so as the first thing said since the session was
+                        # started for one: that may be opened again, and what is kept here is of it.)
+                        self._keep_reported(session, None)
+                    if session.reported is not None and session.reported_in == session.turn:
+                        session.last_text = ""
                     session.ended_calls.clear()
                     session.turn += 1
                     session.in_turn = True
@@ -2466,7 +2609,7 @@ class AcpRuntime:
                     ):
                         # Nor is it known that it has those of a turn it answered so.
                         session.owed = [*_to_send_again(late), *session.owed]
-                        reason, error = "error", exc.detail
+                        reason, error = "error", self._why(session, exc)
                         # The turn went wrong and is over: what would go on from it of itself (a
                         # result that comes late) does not; whether it is tried again is the host's.
                         session.stopped_upto = session.turn
@@ -2474,8 +2617,8 @@ class AcpRuntime:
                         # not said to be taken: it tells that again when it takes the commission up.
                         self._drop_queue(session)
                         code, params = await self._over_account(session, exc)
-                        if session.owed:
-                            # What it is owed by now, for a session taken up later.
+                        if session.owed or session.note_behind:
+                            # What it is owed by now, and what it had done, for a session taken up later.
                             await self._note_turn(session)
                         break
                     # Stopped by the driver at a limit, and it answered the stop with
@@ -2499,8 +2642,8 @@ class AcpRuntime:
                     # twice does no harm, never told loses the commission.
                     session.briefed = True
                     await self._note_turn(session)
-                if late:
-                    # What it is owed, or is not any more, for a session that is taken up in another process.
+                if late or session.note_behind:
+                    # What it is owed, or is not any more, and what it had done, for a session that is taken up in another process.
                     await self._note_turn(session)
                 if session.gone:
                     # Its process went meanwhile: the end is told now (below), whatever the user is
@@ -2571,6 +2714,7 @@ class AcpRuntime:
             # the host closes the session, and tells again what it is not
             # said to have taken.
             self._drop_queue(session)
+        said = self._last_words(session) if reason == "completed" else {}
         session.aborting = False
         self._emit(
             session,
@@ -2578,7 +2722,7 @@ class AcpRuntime:
                 session_id=session.id,
                 reason=reason,
                 stop_reason=stop_reason or None,
-                text=session.last_text if reason == "completed" else "",
+                **said,
                 error=error,
                 code=code if reason == "error" else None,
                 params=params if reason == "error" else {},

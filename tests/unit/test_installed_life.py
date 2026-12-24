@@ -15,6 +15,7 @@ import pytest
 from main_logic import hobby_preview
 from main_logic.hobby_ledger import HobbyLedger
 from main_logic.role_runtime import action_confirm, expression, install_life, install_work, runtime
+from tests.support.loop_waits import wait_until
 from tests.unit.test_installed_work import _role, _say
 
 
@@ -767,9 +768,7 @@ async def test_opening_a_busy_draft_restarts_only_confirmed_work(desk, monkeypat
             now[0] += 20
             assert studio.pending_seconds() == 0
         # Do not call settle or send another command to start the retry.
-        async with asyncio.timeout(2):
-            while studio.writing:
-                await asyncio.sleep(0.01)
+        await wait_until(lambda: not studio.writing, 2)
         assert studio.work and studio.work.id == draft.id
         assert studio._timer is not None and studio._since == 20
         now[0] += 900
@@ -1188,9 +1187,7 @@ async def test_unlock_after_leaving_work_drains_commands_without_another_input(d
             assert ledger.read(original.id).seconds == 0
         # No settle(), new input, or work heartbeat to restart the queue.
         now[0] += 300
-        async with asyncio.timeout(2):
-            while life.writing:
-                await asyncio.sleep(0.01)
+        await wait_until(lambda: not life.writing, 2)
         assert ledger.read(original.id).seconds == 90
         assert life.work.kind == "journal" and life.work.seconds == 0
         assert ledger.preferences()["palette"] == "mint"
@@ -1227,9 +1224,7 @@ async def test_stalled_credit_stops_retrying_and_user_input_can_resume_it(desk, 
         if compare:
             read = _say(owner, "你最近画完的两张歌单封面配色一样吗？")
             assert json.loads(read()) == {"completed_works": {"status": "pending"}}
-        async with asyncio.timeout(2):
-            while life._worker is not None or life._retry is not None:
-                await asyncio.sleep(0.01)
+        await wait_until(lambda: life._worker is None and life._retry is None, 2)
         assert len(attempts) == 3 and len(set(attempts)) == 1
         expected = {"completed_works": {"status": "unavailable"}} if compare else {"studio": "unavailable"}
         assert json.loads(read()) == expected

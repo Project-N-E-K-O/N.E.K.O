@@ -17,6 +17,8 @@ from plugin.server.application.conversations import ConversationService
 from plugin.server.messaging.bus_subscriptions import BusSubscriptionManager
 from plugin.server.messaging.request_router import PluginRouter
 
+from tests.support.loop_waits import WaitBudget
+
 pytestmark = pytest.mark.plugin_integration
 
 
@@ -133,12 +135,13 @@ async def observation_runtime(monkeypatch, tmp_path):
 
 
 async def wait_events(host, predicate):
-    async with asyncio.timeout(5):
-        while True:
-            events = await host.trigger("snapshot", {}, timeout=2)
-            if predicate(events):
-                return events
-            await asyncio.sleep(0.02)
+    budget = WaitBudget(5)
+    while True:
+        events = await host.trigger("snapshot", {}, timeout=2)
+        if predicate(events):
+            return events
+        assert not budget.spent(), events
+        await asyncio.sleep(0.02)
 
 
 def ingest(push, token, mid, text, *, reply_id=None, input_id=None):
@@ -257,9 +260,10 @@ async def test_real_plugin_watch_and_reply_detail(observation_runtime):
     assert (await host.trigger("stop_watch", {}, timeout=2)) is True
     count = len(await host.trigger("snapshot", {}, timeout=2))
     ingest(push, token, "m3", "after stop")
-    async with asyncio.timeout(5):
-        while await asyncio.to_thread(runner.get_conversation_message, "m3") is None:
-            await asyncio.sleep(0.02)
+    budget = WaitBudget(5)
+    while await asyncio.to_thread(runner.get_conversation_message, "m3") is None:
+        assert not budget.spent(), "m3 never arrived"
+        await asyncio.sleep(0.02)
     await asyncio.sleep(0.2)
     assert len(await host.trigger("snapshot", {}, timeout=2)) == count
     await host.trigger("restart_watch", {}, timeout=2)
@@ -282,9 +286,10 @@ async def test_real_plugin_watch_and_reply_detail(observation_runtime):
     assert [m["id"] for m in latest["value"]["current"]] == ["m2", "m3"]
     original_id = (await host.trigger("watch_status", {}, timeout=2))["sub_id"]
     await manager.invalidate_conversations("plane reset")
-    async with asyncio.timeout(3):
-        while (await host.trigger("watch_status", {}, timeout=2))["active"]:
-            await asyncio.sleep(0.02)
+    budget = WaitBudget(3)
+    while (await host.trigger("watch_status", {}, timeout=2))["active"]:
+        assert not budget.spent(), "the watch never stopped"
+        await asyncio.sleep(0.02)
     await host.trigger("restart_watch", {}, timeout=2)
     new_status = await host.trigger("watch_status", {}, timeout=2)
     assert new_status["active"] and new_status["sub_id"] != original_id

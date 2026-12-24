@@ -4,13 +4,14 @@ from __future__ import annotations
 import json
 import socket
 import threading
-import time
 from types import SimpleNamespace
 
 import pytest
 import zmq
 
 from plugin.server.messaging import proactive_bridge as module
+
+from tests.support.loop_waits import WaitBudget
 
 pytestmark = pytest.mark.plugin_unit
 
@@ -91,8 +92,8 @@ def test_subscriber_recovers_when_publisher_binds_later(monkeypatch):
         assert bound, "could not bind a reserved loopback port after retries"
         # No PUB existed when readiness was signaled. Exercise reconnect, not
         # a single first packet, which PUB/SUB never guarantees to retain.
-        deadline = time.monotonic() + 5
-        while not received.is_set() and time.monotonic() < deadline:
+        budget = WaitBudget(5)
+        while not received.is_set() and not budget.spent():
             publisher.send_multipart([b"messages.test", json.dumps({"payload": {"plugin_id": "test"}}).encode()])
             received.wait(.02)
         assert received.is_set()
