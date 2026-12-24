@@ -22,7 +22,7 @@ handler at import time.
 import asyncio
 import math
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
 from functools import wraps
 from uuid import uuid4
 
@@ -448,15 +448,16 @@ async def _run_post_turn_signals(
                 await handoff.schedule()
         except ExtractionDeferred as e:
             # A synced version waits to be applied. The background loop reads this
-            # turn from the time index afterwards; the margin covers a row stored
-            # just before the turn time was taken.
+            # turn from the time index afterwards.
             logger.debug(f"[MemoryServer] OFF-mode 事实提取推迟: {e}")
-            try:
-                if not isinstance(e, ExtractionOwnerChanged):
-                    await extraction_backlog.keep_unread(
-                        character_name, (conversation_at or datetime.now()) - timedelta(minutes=1))
-            except Exception as keep_e:
-                logger.warning(f"[MemoryServer] OFF-mode 未读起点保存失败: {keep_e}")
+            if not isinstance(e, ExtractionOwnerChanged):
+                try:
+                    await extraction_backlog.put_off(character_name, conversation_at or datetime.now())
+                except Exception as keep_e:
+                    logger.warning(f"[MemoryServer] OFF-mode 未读起点保存失败: {keep_e}")
+                    if outbox_infra.get_current_outbox_op_id():
+                        # Nothing else remembers the turn, so its entry stays pending for a replay.
+                        raise outbox_infra.OutboxDeferred from keep_e
         except Exception as e:
             logger.warning(f"[MemoryServer] OFF-mode 事实提取失败: {e}")
 

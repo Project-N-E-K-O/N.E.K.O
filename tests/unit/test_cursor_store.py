@@ -165,13 +165,27 @@ async def test_concurrent_async_sets_do_not_corrupt_file(tmp_path):
         assert await fresh.aget_cursor("小天", k) == base + timedelta(minutes=i)
 
 
-def test_clearing_one_cursor_survives_a_restart_and_keeps_the_others(tmp_path):
+def test_an_update_edits_several_cursors_as_one_step(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
     store = _fresh_store(str(tmp_path))
-    ts = datetime(2026, 4, 17, 5, 23, 0)
-    store.set_cursor("小天", "rebuttal_checked_until", ts)
-    store.set_cursor("小天", "extraction_unread_since", ts)
-    store.clear_cursor("小天", "extraction_unread_since")
-    store.clear_cursor("小天", "never_set")
+    base = datetime(2026, 4, 17, 5, 23, 0)
+    store.set_cursor("小天", "rebuttal_checked_until", base)
+
+    def earliest(minutes):
+        value = base + timedelta(minutes=minutes)
+        store.update_cursors("小天", lambda cursors: cursors.update(start=min(value, cursors.get("start", value))))
+
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(earliest, [7, 3, 9, 1, 5, 8, 2, 6]))
+    assert _fresh_store(str(tmp_path)).get_cursor("小天", "start") == base + timedelta(minutes=1)
+
+    store.update_cursors("小天", lambda cursors: cursors.pop("start"))
+    with patch("memory.cursors.atomic_write_json") as write:
+        store.update_cursors("小天", lambda cursors: cursors.pop("start", None))
+    write.assert_not_called()
+    with patch("memory.cursors.atomic_write_json", side_effect=OSError("disk full")), pytest.raises(OSError):
+        store.update_cursors("小天", lambda cursors: cursors.clear())
     for current in (store, _fresh_store(str(tmp_path))):
-        assert current.get_cursor("小天", "extraction_unread_since") is None
-        assert current.get_cursor("小天", "rebuttal_checked_until") == ts
+        assert current.get_cursor("小天", "start") is None
+        assert current.get_cursor("小天", "rebuttal_checked_until") == base

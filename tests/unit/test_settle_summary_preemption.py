@@ -1300,6 +1300,90 @@ async def test_her_own_lines_reach_the_end_from_a_start_far_behind_the_users(bac
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("problem", ["put_off", "failed"])
+@pytest.mark.parametrize("restarted", [True, False])
+async def test_her_own_lines_are_not_forgotten_once_the_users_are_read(backlog, problem, restarted):
+    from datetime import datetime, timedelta
+
+    w = backlog
+    w.signals._signal_check_state[w.name] = {
+        "turns_since": 1, "last_check_ts": (w.start - timedelta(minutes=1)).isoformat()}
+    await w.tick()
+    await w.tick()
+    # On the last page a version arrives during her pass, or the model fails, after the user pass is through.
+    if problem == "put_off":
+        w.own_pass.side_effect = w.waiting
+    else:
+        w.own_pass.return_value = None
+    await w.tick()
+    assert w.lines(w.user_pass) == [0, 2, 4, 6, 8, 10]
+    assert await w.kept.unread_since(w.name) is not None
+
+    w.own_pass.reset_mock(side_effect=True)
+    w.own_pass.return_value = []
+    if restarted:
+        w.restart()
+        await w.tick()
+    # The next look comes by itself some minutes later, without another word from the user.
+    state = w.signals._signal_check_state[w.name]
+    assert state["turns_since"] == 1
+    state["last_check_ts"] = (datetime.now() - timedelta(minutes=6)).isoformat()
+    await w.tick()
+    assert {8, 9, 10} <= set(w.lines(w.own_pass))
+    assert await w.kept.unread_since(w.name) is None
+    assert await w.kept.own_lines_unread_since(w.name) is None
+    # Level means level: nothing is sent again.
+    calls = w.own_pass.await_count
+    w.signals._signal_check_state[w.name].update(
+        turns_since=1, last_check_ts=(datetime.now() - timedelta(minutes=6)).isoformat())
+    await w.tick()
+    assert w.own_pass.await_count == calls
+    assert w.lines(w.user_pass) == [0, 2, 4, 6, 8, 10]
+
+
+@pytest.mark.asyncio
+async def test_a_turn_put_off_meanwhile_keeps_or_moves_the_start(backlog):
+    from datetime import timedelta
+
+    w = backlog
+    turns = [w.start + timedelta(minutes=minute) for minute in (30, 10, 20)]
+    await asyncio.gather(*(w.kept.put_off(w.name, turn) for turn in turns))
+    assert await w.kept.unread_since(w.name) == turns[1] - timedelta(minutes=1)
+    # A pass that read up to minute 25 finishes after the turn at minute 30 was put off.
+    read_to = w.start + timedelta(minutes=25)
+    await w.kept.read_up_to(w.name, read_to, more=False)
+    assert await w.kept.unread_since(w.name) == read_to
+    await w.kept.read_up_to(w.name, w.start + timedelta(minutes=40), more=False)
+    assert await w.kept.unread_since(w.name) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("durable", [True, False])
+async def test_a_turn_whose_start_cannot_be_saved_stays_in_the_outbox(backlog, monkeypatch, durable):
+    from app.memory_server import outbox_infra, post_turn, runtime
+
+    w = backlog
+    w.powerful.return_value = False
+    w.begin.side_effect = w.waiting
+    mentions = AsyncMock()
+    monkeypatch.setattr(runtime, "persona_manager", SimpleNamespace(arecord_mentions=mentions))
+    monkeypatch.setattr(post_turn, "_record_user_profile_activity", AsyncMock())
+    monkeypatch.setattr(runtime.cursor_store, "update_cursors", MagicMock(side_effect=OSError("disk full")))
+    monkeypatch.setattr(outbox_infra, "get_current_outbox_op_id", lambda: "op-1" if durable else None)
+    turn = post_turn._run_post_turn_signals.__wrapped__(
+        [HumanMessage("line 0"), AIMessage("line 1")], w.name, conversation_at=w.start)
+    if durable:
+        with pytest.raises(outbox_infra.OutboxDeferred):
+            await turn
+        # The replay runs the whole turn, so nothing after the extraction may have run already.
+        mentions.assert_not_awaited()
+    else:
+        # No entry to replay: the rest of the turn is all that is left to do.
+        await turn
+        mentions.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("then", ["stays_off", "turned_on"])
 async def test_turns_skipped_with_strong_memory_off_are_read_after_the_wait(backlog, monkeypatch, then):
     from datetime import timedelta
@@ -1350,7 +1434,7 @@ async def test_a_page_the_model_cannot_read_does_not_block_the_catch_up_with_str
 
     w = backlog
     w.powerful.return_value = False
-    await w.kept.keep_unread(w.name, w.start)
+    await w.kept.put_off(w.name, w.start)
 
     async def model(messages, *_args, **_kwargs):
         if messages[0].content == "line 0":

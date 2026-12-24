@@ -42,6 +42,8 @@ logger = get_module_logger(__name__, "Memory")
 CURSOR_REBUTTAL_CHECKED_UNTIL = "rebuttal_checked_until"
 # Present only while messages from this moment on still wait for fact extraction.
 CURSOR_EXTRACTION_UNREAD_SINCE = "extraction_unread_since"
+# The same for the pass over the character's own lines, only while it is behind the other one.
+CURSOR_EXTRACTION_OWN_UNREAD_SINCE = "extraction_own_unread_since"
 
 
 class CursorStore:
@@ -138,14 +140,22 @@ class CursorStore:
             atomic_write_json(self._cursor_path(name), serialized)
             data[key] = value
 
-    def clear_cursor(self, name: str, key: str) -> None:
-        """Remove a cursor, with the same write order as :meth:`set_cursor`."""
+    def update_cursors(self, name: str, change) -> None:
+        """Let ``change`` edit a copy of the character's cursors, as one step.
+
+        No other reader or writer gets in between, so ``change`` may compare
+        before it writes. The write order is that of :meth:`set_cursor`;
+        nothing is written when nothing changed.
+        """
         with self._get_lock(name):
             data = self._load_unlocked(name)
-            if key not in data:
+            updated = dict(data)
+            change(updated)
+            if updated == data:
                 return
-            atomic_write_json(self._cursor_path(name), {k: v.isoformat() for k, v in data.items() if k != key})
-            del data[key]
+            atomic_write_json(self._cursor_path(name), {k: v.isoformat() for k, v in updated.items()})
+            data.clear()
+            data.update(updated)
 
     # ── public API (async) ──────────────────────────────────────
 
