@@ -675,6 +675,22 @@ async def test_a_commission_is_done_once_what_the_user_added_is(hosts, tmp_path,
     await let_go(host)
 
 
+async def test_what_went_wrong_with_an_account_of_its_own_is_not_told_as_the_key_set_here(hosts, tmp_path, monkeypatch) -> None:
+    """The agent says it in words a model's provider uses: to look at the keys of this app would help nobody."""
+    said = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Your account has insufficient_quota: 401 unauthorized."}}
+    _fake_kind(tmp_path, monkeypatch, FAKE_ACP_STEPS=json.dumps(
+        ["update " + json.dumps(said), "error " + json.dumps({"code": -32603, "message": "Internal error"})],
+    ))
+    host = _host(hosts, tmp_path, ScriptedLLM([]))
+    await host.open_session("Lan", "Shop site", runtime="fake")
+    commission_id = (await host.dispatch("fix the footer of the shop site", lanlan_name="Lan", lang="en")).commission_id
+    failed = await wait_status(host, commission_id, "failed", timeout=30)
+    assert "insufficient_quota" in failed.status_reason
+    (told,) = [row.payload for row in await outbox(host, "task_result") if row.payload["task_id"] == commission_id]
+    assert told["ui_notice"]["parts"][0]["key"] == "agent.hudNotice.taskFailed.run"
+    await let_go(host)
+
+
 async def test_one_that_was_allowed_no_more_is_stuck_though_it_had_reported_a_part(hosts, tmp_path, monkeypatch) -> None:
     host, commission_id, _report, go_on = await _reported_with_more_to_do(hosts, tmp_path, monkeypatch)
     handed_over = _handed_over(host, monkeypatch)

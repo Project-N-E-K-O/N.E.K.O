@@ -2142,7 +2142,9 @@ class RuntimeEventsMixin:
         words; the keyboard-and-mouse and browser switches no longer ask the
         model beforehand, so this is where a wrong key first shows. Not with
         the built-in free key (``free``): there is no key or account of the
-        user's to fix then, and the error is told as it came. She is told that,
+        user's to fix then, and the error is told as it came. Nor in a
+        runtime that works on an account of its own: the key and the account
+        set here are none of its. She is told that,
         in English, as the host tells a model what happened
         (``TASK_AGENT_FAILED_NOTICE``), with ``detail``, the error as it
         came, when there is one; the HUD renders the localized notice via
@@ -2185,7 +2187,8 @@ class RuntimeEventsMixin:
                 except Exception:  # noqa: BLE001 - only what is said of it: the failure is written all the same
                     # Not known whether the note waits again: nothing is said of another try.
                     logger.warning("reading whether a commission filed for a note took it failed", exc_info=True)
-        if said in ("start", "run") and detail and not free and stuck_on is None:
+        own = commission is not None and self._on_own_account(commission.runtime)
+        if said in ("start", "run") and detail and not free and stuck_on is None and not own:
             said = model_failure_kind(detail) or said
         told, shown, ui_notice = reason, None, None
         if commission is not None and commission.parent_id is None:

@@ -252,6 +252,15 @@ def _together(before: dict[str, Any] | None, now: dict[str, Any]) -> dict[str, A
     }
 
 
+def _untold(report: Any) -> dict[str, Any] | None:
+    """Return what is kept of a report that is told later (``_together``), as it is noted; None where there is none, or it cannot be read."""
+    if not isinstance(report, dict):
+        return None
+    texts = {key: report[key] for key in ("summary", "details", "delivery") if isinstance(report.get(key), str)}
+    artifacts = [item for item in _listed(report.get("artifacts")) if isinstance(item, str)]
+    return {**texts, **({"artifacts": artifacts} if artifacts else {})} or None
+
+
 # How many turns that go wrong a late result is sent whole with (``_to_send_again``).
 _LATE_TURNS = 2
 
@@ -439,7 +448,8 @@ class AcpSession:
     shown: dict[str, str] = field(default_factory=dict)
     # The mode it is in, as it last said or was set to.
     mode: str = ""
-    # What it reported done of its commission while more was waiting for it: told with how that ends (``_on_report``).
+    # What it reported done of its commission while more was waiting for it: told with how that ends
+    # (``_on_report``). In the note too: the session may be let go of before that, as it waits for the user, say.
     reported: dict[str, Any] | None = None
 
     @property
@@ -1039,10 +1049,11 @@ class AcpRuntime:
         if status == "ready" and self._goes_on_with_more(session):
             # It has not seen yet what was said since. Told as done, its commission would be
             # over, and what it reports of the rest heard by nobody.
-            session.reported = _together(session.reported, payload)
+            self._keep_reported(session, _together(session.reported, payload))
             payload = {"status": "progress", "summary": payload.get("summary"), "details": payload.get("details")}
         elif status not in ("progress", "waiting"):
-            payload, session.reported = _together(session.reported, payload), None
+            payload = _together(session.reported, payload)
+            self._keep_reported(session, None)
         self._emit(
             session,
             protocol.ReportEvent(
@@ -1063,6 +1074,14 @@ class AcpRuntime:
             any(isinstance(text, _Given) for text in session.queue)
             and not session.aborting and not session.winding_up and not session.gone and session.closing is None
         )
+
+    @staticmethod
+    def _keep_reported(session: AcpSession, report: dict[str, Any] | None) -> None:
+        """Keep what was reported and is not told as a report yet, or that all of it is; the note says so by the time the session is let go of."""
+        if report is None and session.reported is None:
+            return
+        session.reported = _untold(report)
+        session.note_behind = True
 
     @staticmethod
     def _last_words(session: AcpSession) -> tuple[str, list[str]]:
@@ -2120,6 +2139,7 @@ class AcpRuntime:
             # The commission under way goes on with what it took so far.
             session.meter = WorkMeter.from_json(known.get("work"))
         if resumed and known is not None:
+            session.reported = _untold(known.get("reported"))
             # (One begun anew was promised none of it.)
             session.owed = [
                 _Own(item["text"], 0, what=item["tool"], failed=item["failed"] if type(item.get("failed")) is int else None)
@@ -2183,6 +2203,7 @@ class AcpRuntime:
             **({"account": session.spec.account} if session.spec.account else {}),
             **({"work": took} if took is not None else {}),
             **({"late": late} if late else {}),
+            **({"reported": session.reported} if session.reported is not None else {}),
         }
 
     async def _note(self, session: AcpSession) -> None:
@@ -2473,7 +2494,7 @@ class AcpRuntime:
                     session.reply_open = False
                     if any(isinstance(text, _Given) and text.opening for text in texts):
                         # Of the commission before.
-                        session.reported = None
+                        self._keep_reported(session, None)
                     if session.reported is not None:
                         session.last_text = ""
                     session.ended_calls.clear()
