@@ -1670,14 +1670,15 @@
         function stepDays(direction) {
             return el('button', {
                 type: 'button', className: 'orbit-step',
-                'aria-label': direction < 0 ? tr('previousPage', '上一页') : tr('nextPage', '下一页'),
                 onClick: function () {
                     toc.scrollBy({ left: direction * Math.max(120, toc.clientWidth - 80),
                         behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
                 },
             }, [icon(direction < 0 ? 'left' : 'right')]);
         }
-        const byDay = el('div', { className: 'history-by-day' }, [other, stepDays(-1), toc, stepDays(1)]);
+        const prevDays = stepDays(-1);
+        const nextDays = stepDays(1);
+        const byDay = el('div', { className: 'history-by-day' }, [other, prevDays, toc, nextDays]);
         const foot = el('div', { className: 'history-foot' }, [jumpBtn, calendar]);
 
         const dayScroll = el('div', { id: 'memory-history-items', className: 'history-scroll', tabindex: '0', role: 'region' });
@@ -1710,7 +1711,7 @@
             hitStage,
         ]);
         refs = {
-            shell, searchInput, searchBtn, clearBtn, moreBtn, menu, other, toc, byDay, foot, jumpBtn,
+            shell, searchInput, searchBtn, clearBtn, moreBtn, menu, other, toc, byDay, prevDays, nextDays, foot, jumpBtn,
             calendar, calendarPrev, calendarNext, calendarTitle, calendarWeek, calendarGrid, calendarKey, calendarLatest,
             results, hitCount, who, hits, hitStatus, dayStage, dayScroll, dayNote: dayNoteEl,
             hitStage, hitScroll, context, contextDay, contextWhole, contextRows,
@@ -1751,6 +1752,8 @@
     }
 
     function applyCopy() {
+        setLabel(refs.prevDays, tr('common.prevPage', '上一页'));
+        setLabel(refs.nextDays, tr('common.nextPage', '下一页'));
         refs.searchInput.placeholder = htr('searchPlaceholder', '搜索历史对话中的文字');
         refs.searchInput.setAttribute('aria-label', htr('searchLabel', '搜索历史对话'));
         setLabel(refs.searchBtn, htr('searchBtn', '搜索'));

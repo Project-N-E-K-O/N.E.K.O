@@ -6022,12 +6022,12 @@
         sound.append(label);
         menu.insertBefore(sound, document.getElementById('memory-manage-extra'));
         function showSound() {
-            const traditional = document.documentElement.lang === 'zh-TW';
-            label.textContent = traditional ? '切換音效' : '切换音效';
-            sound.dataset.state = enabled ? (traditional ? '開' : '开') : (traditional ? '關' : '关');
+            label.textContent = translate('memory.orbitSwitchSound', '切换音效');
+            sound.dataset.state = enabled ? translate('common.on', '开') : translate('common.off', '关');
             sound.setAttribute('aria-pressed', String(enabled));
         }
         showSound();
+        window.addEventListener('localechange', showSound);
         let audio;
         function context() {
             audio ||= new AudioContext();

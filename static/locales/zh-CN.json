@@ -3776,6 +3776,7 @@
         "orbitPending": "待确认",
         "orbitDays": "天相伴",
         "orbitStats": "聊过 {{messages}} 句 · 记住 {{facts}} 件事",
+        "orbitSwitchSound": "切换音效",
         "navLetter": "寄语",
         "navDims": "维度",
         "navTrail": "足迹",

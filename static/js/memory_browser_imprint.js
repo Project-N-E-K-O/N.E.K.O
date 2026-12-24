@@ -4025,9 +4025,14 @@
         profileView = profileReturn === 'ask' ? 'ask' : 'list';
         profileArrive = true;
         paintProfile();
-        const entry = document.querySelector('#memory-panel-profile .profile-health-full')
-            || document.querySelector('#memory-panel-profile .profile-health-chip');
-        if (entry && entry.offsetParent !== null) entry.focus({ preventScroll: true });
+        const panel = document.getElementById('memory-panel-profile');
+        for (const selector of ['.orbit-health-link', '.profile-health-full', '.profile-health-chip']) {
+            const entry = panel?.querySelector(selector);
+            if (entry && entry.offsetParent !== null) {
+                entry.focus({ preventScroll: true });
+                break;
+            }
+        }
     }
 
     // 左栏那一格里放两样：一颗带分数的圆环（窗口窄时才露出来，在目录那一行的右端）和小卡本身。
@@ -5114,6 +5119,8 @@
             searchResults = null;
             searchPending = false;
             searchError = '';
+            // 加载时旧节点会离开文档，即使天数相同也不能沿用中断的计数。
+            daysCounter = null;
             activeCharacter = catName;
             overviewData = null;
             starMapData = null;
