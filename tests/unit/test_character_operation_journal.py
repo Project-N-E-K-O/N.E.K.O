@@ -341,14 +341,8 @@ async def test_case_only_pending_rollback_checks_active_spelling(stage, asset):
     assert _journal_dirs(cm)
 
 
-@pytest.mark.unit
-@pytest.mark.asyncio
-@pytest.mark.parametrize("operation", ["rename", "delete"])
-@pytest.mark.parametrize("asset", ["memory", "face", "empty"])
-async def test_pending_rollback_checks_writes_after_roster_returns(stage, operation, asset):
+async def _fail_file_rollback(stage, operation):
     cm, crud = stage.cm, stage.crud
-    _add_character(cm, "Keep")
-    _add_character(cm, "Old")
     with (
         patch.object(crud, "notify_memory_server_reload", AsyncMock(return_value=False)),
         patch.object(crud, "_restore_snapshot_paths", side_effect=OSError("memory busy")),
@@ -359,6 +353,71 @@ async def test_pending_rollback_checks_writes_after_roster_returns(stage, operat
             response = await crud.delete_catgirl("Old")
     assert "memory restore failed" in json.loads(response.body)["error"]
     assert "Old" in _roster_on_disk(cm)["猫娘"]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["rename", "delete"])
+async def test_writes_at_unfence_are_not_part_of_pending_snapshot(stage, operation):
+    from utils.character_memory import is_character_write_fenced
+
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Keep")
+    _add_character(cm, "Old")
+    later = Path(cm.memory_dir) / "Old" / "later.json"
+    unfence = crud.unfence_character_runtime_writes
+
+    def resume_writer(*names):
+        unfence(*names)
+        if "Old" in names and not is_character_write_fenced("Old"):
+            later.parent.mkdir(exist_ok=True)
+            later.write_bytes(b"new decision")
+
+    with patch.object(crud, "unfence_character_runtime_writes", resume_writer):
+        await _fail_file_rollback(stage, operation)
+    assert later.is_file()
+    assert recover_pending_character_operations(cm)[0]["outcome"] == "abandoned"
+    assert later.read_bytes() == b"new decision"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [False, True])
+async def test_retry_after_publication_before_progress_write(stage, changed):
+    cm = stage.cm
+    _add_character(cm, "Old")
+    await _fail_file_rollback(stage, "rename")
+    restore = journal_module.restore_character_path
+    card = cm.card_faces_dir / "Old.png"
+
+    def publish_and_die(target, backup, **kwargs):
+        restore(target, backup, **kwargs)
+        if target == card:
+            raise _ProcessKilled()
+
+    with patch.object(journal_module, "restore_character_path", publish_and_die), pytest.raises(_ProcessKilled):
+        recover_pending_character_operations(cm)
+    assert card.read_bytes() == b"face-of-Old"
+    assert (Path(cm.memory_dir) / "New").exists()
+    if changed:
+        card.write_bytes(b"face-edited")
+        assert recover_pending_character_operations(cm)[0]["outcome"] == "abandoned"
+        assert card.read_bytes() == b"face-edited"
+    else:
+        assert recover_pending_character_operations(cm)[0]["outcome"] == "rolled_back"
+        assert not (Path(cm.memory_dir) / "New").exists()
+        assert _facts(cm, "Old") == {"note": "history"}
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["rename", "delete"])
+@pytest.mark.parametrize("asset", ["memory", "face", "empty"])
+async def test_pending_rollback_checks_writes_after_roster_returns(stage, operation, asset):
+    cm = stage.cm
+    _add_character(cm, "Keep")
+    _add_character(cm, "Old")
+    await _fail_file_rollback(stage, operation)
     old = Path(cm.memory_dir) / "Old"
     assert not old.exists()
     if asset in ("empty", "memory"):
@@ -631,6 +690,48 @@ def test_read_only_scratch_cleanup(tmp_path):
     assert recover_pending_character_operations(cm)[0]["outcome"] == "rolled_back"
     assert not journal.path.exists()
     assert not list(live.parent.glob(".neko_restore_*"))
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("operation", "active_name"), [("rename", "Old"), ("rename", "New"), ("delete", "Old")])
+@pytest.mark.parametrize("forget", [True, False])
+async def test_pending_rollback_protects_theater_session_progress(stage, operation, active_name, forget):
+    from services.theater.numeric_v2_runtime import NumericV2Engine, NumericV2Runtime
+    from tests.unit.test_theater_numeric_v2_contract import numeric_v2_story
+
+    cm = stage.cm
+    _add_character(cm, "Keep")
+    _add_character(cm, "Old")
+    owner = cm.load_characters()["猫娘"]["Old"]["_reserved"]["character_id"]
+    runtime = NumericV2Runtime(NumericV2Engine.from_mapping(numeric_v2_story()), stage.root / "theater")
+    session_id = "pending_rollback"
+    binding = {
+        "character_id": owner, "catgirl_id": f"catgirl:{owner}", "catgirl_name": "Old",
+        "player_address": "player", "profile_revision": "characters:test", "profile_hash": "sha256:test",
+    }
+    opening = {
+        "narration": "Opening", "dialogue": [{"speaker_id": "active_catgirl", "text": "Hi"}],
+        "suggested_inputs": [],
+    }
+    original = await runtime.start_session(session_id=session_id, catgirl_binding=binding, opening_performance=opening)
+    if active_name == "New":
+        await _fail_rename_roster_rollback(stage, restore_files=False)
+    else:
+        await _fail_file_rollback(stage, operation)
+    if forget:
+        if operation == "delete":
+            assert await runtime.restore_session(session_id) is None
+            await runtime.start_session(session_id=session_id, catgirl_binding=binding, opening_performance=opening)
+        updated = await runtime.forget_history_through_current_revision(session_id)
+        assert updated.session.forgotten_through_revision > original.session.forgotten_through_revision
+        assert recover_pending_character_operations(cm)[0]["outcome"] == "abandoned"
+        assert active_name in _roster_on_disk(cm)["猫娘"]
+        assert await runtime.restore_session(session_id) == updated
+    else:
+        assert recover_pending_character_operations(cm)[0]["outcome"] == "rolled_back"
+        assert "Old" in _roster_on_disk(cm)["猫娘"]
+        assert await runtime.restore_session(session_id) == original
 
 
 @pytest.mark.unit

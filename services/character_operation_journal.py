@@ -361,10 +361,7 @@ def _only_initial_memory(directory: Path) -> bool:
     return True
 
 
-def _already_restored(record: dict[str, Any]) -> bool:
-    if record.get("restored"):
-        return True
-    target, backup = record["target"], record.get("backup")
+def _matches_original(target: Path, backup: Path | None) -> bool:
     if backup is None:
         return False
     try:
@@ -798,7 +795,8 @@ class CharacterOperationJournal:
                 # "done" is stronger: the new directory entries are durable.
                 restored = {
                     json.dumps(_encode_target(self._data_root, record["target"]), sort_keys=True): record["target"]
-                    for record in records if _already_restored(record)
+                    for record in records
+                    if record.get("restored") or _matches_original(record["target"], record.get("backup"))
                 }
                 for item in payload["records"]:
                     target = restored.get(json.dumps(item["target"], sort_keys=True))
@@ -916,7 +914,10 @@ class _Recovery:
         self, config_manager, directory: Path, payload: dict[str, Any], *,
         deferred: bool = False, in_process: bool = False,
     ):
+        from services.theater.paths import theater_root
+
         self.config_manager = config_manager
+        self.theater_index = theater_root(config_manager) / "numeric_v2" / "story_sessions.json"
         self.directory = directory
         self.payload = payload
         # An earlier launch already started on this journal, so the application
@@ -1215,16 +1216,13 @@ class _Recovery:
 
     def _record_pending_targets(self) -> None:
         """Either name may be live after a failed rollback. Record even missing entries."""
-        from utils.character_memory import iter_character_memory_roots
         from utils.storage.migration import StorageMigrationError, snapshot_runtime_entry
 
-        roots = set(iter_character_memory_roots(self.config_manager))
-        faces = getattr(self.config_manager, "card_faces_dir", None)
-        if faces:
-            roots.add(Path(faces))
+        # Only the shared index is merged by slot. The sessions it references
+        # and the other character-owned files are restored as whole entries.
         for item in self.payload["records"]:
             target = self._decode_target(item["target"])
-            if not item.get("published") and target.parent in roots:
+            if not item.get("published") and target != self.theater_index:
                 try:
                     item["pending_snapshot"] = snapshot_runtime_entry(target)
                 except (OSError, StorageMigrationError):
@@ -1236,14 +1234,14 @@ class _Recovery:
         from utils.character_memory import paths_refer_to_same_directory_entry
         from utils.storage.migration import snapshot_runtime_entry
 
-        if not _is_plain_name(name):
-            return []
-        targets = self._character_paths(name)
+        targets = self._character_paths(name) if _is_plain_name(name) else set()
         # A fallback marker confirms the roster but carries no file hashes.
         # Restore missing originals, never assume a live copy is disposable.
         roster_only = (self.directory / _ROSTER_RESTORED_NOTE).is_file()
         initialized = []
         for item, target, backup in records:
+            if target == self.theater_index:
+                continue
             exact = str(target) in targets
             if item.get("published"):
                 # Published originals stay in place. Only switching away from
@@ -1254,15 +1252,18 @@ class _Recovery:
                 continue  # Legacy journal: keep the unverified entry aside.
             if not os.path.lexists(target):
                 continue
+            # Theater files follow the character ID even when the roster
+            # changed spelling or the deleted entry has not yet returned.
+            theater_file = self.theater_index.parent in target.parents
             # A case-only rename can have one record under the old spelling.
             # A case-sensitive volume can instead have two distinct entries.
-            if not exact and not any(
+            if not theater_file and not exact and not any(
                 str(target).casefold() == path.casefold() and paths_refer_to_same_directory_entry(target, Path(path))
                 for path in targets
             ):
                 continue
             if (
-                (backup is None or not item.get("published"))
+                not theater_file and (backup is None or not item.get("published"))
                 and target.name.casefold() == name.casefold()
                 and _only_initial_memory(target)
             ):
@@ -1276,14 +1277,18 @@ class _Recovery:
                 unchanged = backup is not None and _same_snapshot_contents(target, backup)
             else:
                 unchanged = item["pending_snapshot"] == snapshot_runtime_entry(target)
+                # A previous launch can die after publishing the backup but
+                # before recording progress. Recognize only an exact copy
+                # with its original spelling, then finish the pending sync.
+                if not unchanged and _matches_original(target, backup):
+                    item["published"] = True
+                    continue
             if not unchanged:
                 raise _Unrecoverable("new data appeared under the active character")
         return initialized
 
     def _roll_back(self, characters_to_restore: dict[str, Any] | None) -> None:
         """Put every recorded target back; ``characters_to_restore`` is characters.json when it needs its entry back."""
-        from services.theater.paths import theater_root
-
         if characters_to_restore is not None and not isinstance(self.payload.get("roster_entry"), dict):
             raise _Unrecoverable("journal holds no roster entry to put back")
         raw_records = self.payload.get("records")
@@ -1297,16 +1302,14 @@ class _Recovery:
         # Deepest target first, like the in-process restore.
         records.sort(key=lambda record: len(record[1].parts), reverse=True)
 
-        index = theater_root(self.config_manager) / "numeric_v2" / "story_sessions.json"
+        index = self.theater_index
         initialized = []
         if self.deferred:
             # A different character may have created this shared index since
             # rollback. It is neither evidence of new chats nor ours to move.
             records = [row for row in records if row[1] != index or row[2] is not None]
-            if characters_to_restore is None:
-                initialized = self._check_active_targets(records, self.old_name)
-            elif self.operation == OPERATION_RENAME:
-                initialized = self._check_active_targets(records, self.new_name)
+            active_name = self.old_name if characters_to_restore is None else self.new_name
+            initialized = self._check_active_targets(records, active_name)
 
         # A backup taken before the first destructive step has to be there.
         # When one is missing nothing at all is removed: what the operation

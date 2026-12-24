@@ -1265,16 +1265,34 @@ async def _rollback_character_operation(
             # live identity, so it goes back to retired or a late flush recreates its
             # directory for a character that does not exist.
             retire_character_runtime_caches(*reretired_absent_character_names)
+
+        # A tombstone failure needs a disk retry but does not prevent outbox
+        # replay once the files, roster and recent state have been restored.
+        memory_restored = not rollback_errors
+        if tombstone_snapshot is not None:
+            try:
+                await asyncio.to_thread(
+                    config_manager.save_character_tombstones_state, tombstone_snapshot
+                )
+            except Exception as exc:
+                rollback_errors.append(f"tombstones restore failed: {exc}")
+
+        # Pin the state of incomplete restores before either sidecar writers
+        # or recent-file writers can resume and become part of the snapshot.
+        if rollback_errors and journal is not None:
+            await asyncio.to_thread(
+                journal.defer_rollback, memory_snapshot_records, roster_restored=config_restored,
+            )
     finally:
         unfence_character_runtime_writes(*fenced_names)
 
-    disk_restore_failed = bool(rollback_errors)
     if recent_rename_result is not None:
         try:
             await asyncio.to_thread(
                 rollback_character_recent_rename, recent_rename_result,
             )
         except Exception as exc:
+            memory_restored = False
             rollback_errors.append(f"recent rename rollback failed: {exc}")
     elif recent_delete_result is not None:
         try:
@@ -1282,25 +1300,9 @@ async def _rollback_character_operation(
                 rollback_character_recent_delete, recent_delete_result,
             )
         except Exception as exc:
+            memory_restored = False
             rollback_errors.append(f"recent delete rollback failed: {exc}")
     release_character_recent_transaction(recent_transaction)
-    # Replay only once the character's files and roster have been restored.
-    # Tombstone and runtime initialization errors still belong in the diagnostic.
-    memory_restored = not rollback_errors
-
-    if tombstone_snapshot is not None:
-        try:
-            await asyncio.to_thread(
-                config_manager.save_character_tombstones_state, tombstone_snapshot
-            )
-        except Exception as exc:
-            rollback_errors.append(f"tombstones restore failed: {exc}")
-            disk_restore_failed = True
-
-    if disk_restore_failed and journal is not None:
-        await asyncio.to_thread(
-            journal.defer_rollback, memory_snapshot_records, roster_restored=config_restored,
-        )
 
     try:
         initialize_character_data = get_initialize_character_data()
