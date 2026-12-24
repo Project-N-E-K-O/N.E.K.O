@@ -152,8 +152,11 @@ def _brought_on(one: Path, other: Path) -> bool:
         return False
     with one.open("rb") as longer, _to_append(other) as at_the_end:
         longer.seek(much)
-        while piece := longer.read(1 << 20):
-            at_the_end.write(piece)
+        # All of it at once: in between two pieces another program may write, and in the middle of a line that is lost
+        # with the line.
+        rest = memoryview(longer.read())
+        while rest:
+            rest = rest[at_the_end.write(rest):]
     told = one.stat()
     if other.stat().st_size == told.st_size:
         # As old as what it has now: a list goes by that.

@@ -346,6 +346,42 @@ def test_what_is_written_to_the_shared_one_as_it_is_brought_on_stays(tmp_path, m
     assert not list(own.rglob("*.copying"))
 
 
+def test_what_is_brought_on_is_not_torn_by_what_another_program_writes_meanwhile(tmp_path, monkeypatch):
+    import json
+
+    from nekopower.outside import sharing
+
+    own, home = tmp_path / "own", tmp_path / "acc"
+    first, more = json.dumps({"n": 0}) + "\n", [json.dumps({"n": number, "text": "x" * 997}) + "\n" for number in range(1, 2600)]
+    write(own / "projects" / "s.jsonl", first)
+    write(home / "projects" / "s.jsonl", "".join([first, *more]))
+    real, said = sharing._to_append, []
+
+    class Told:
+        """Has a terminal say something in it after each write."""
+
+        def __init__(self, path):
+            self.path, self.file = path, real(path)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_what):
+            self.file.close()
+
+        def write(self, piece):
+            wrote = self.file.write(piece)
+            said.append(f"theirs {len(said)}")
+            with real(self.path) as terminal:
+                terminal.write((json.dumps({"said": said[-1]}) + "\n").encode())
+            return wrote
+
+    monkeypatch.setattr(sharing, "_to_append", Told)
+    share(own, home, ("projects",))
+    rows = [json.loads(line) for line in (own / "projects" / "s.jsonl").read_text(encoding="utf-8").splitlines() if line]
+    assert [row["n"] for row in rows if "n" in row] == list(range(2600)) and [row["said"] for row in rows if "said" in row] == said
+
+
 def test_a_program_that_has_one_open_all_the_time_goes_on_writing_to_the_one_that_is_shared(tmp_path):
     own, home = tmp_path / "own", tmp_path / "acc"
     write(own / "projects" / "s.jsonl", "1\n")
