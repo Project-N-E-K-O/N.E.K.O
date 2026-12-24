@@ -148,7 +148,7 @@ def test_blocked_memory_deletion_notice_opens_its_question(page: Page, crop_x: i
 
 @pytest.mark.frontend
 @pytest.mark.parametrize("choice", ["keep", "apply"])
-@pytest.mark.parametrize(("language", "width", "height"), [("en", 300, 240), ("ru", 300, 300), ("ru", 400, 300)])
+@pytest.mark.parametrize(("language", "width", "height"), [("en", 300, 240), ("ru", 300, 300), ("ru", 400, 300), ("ru", 400, 420)])
 def test_a_short_pet_window_still_reaches_both_answers(page: Page, language: str, width: int, height: int, choice: str):
     labels = json.loads((STATIC / "locales" / f"{language}.json").read_text(encoding="utf-8"))["chatSync"]
     _show_feedback_notice(page, 440, 330, width, height)
@@ -157,7 +157,10 @@ def test_a_short_pet_window_still_reaches_both_answers(page: Page, language: str
         window.t = (key, values = {}) => (labels[key.replace('chatSync.', '')] || key).replace(/{{(.*?)}}/g, (_, name) => values[name]);
         window.lanlan_config = {lanlan_name: 'Neko'}; window.posts = [];
         window.fetch = async (path, options) => {
-            if (options && options.method === 'POST') window.posts.push(JSON.parse(options.body));
+            if (options && options.method === 'POST') {
+                window.posts.push(JSON.parse(options.body));
+                if (window.posts.length === 1) return {ok: false, json: async () => ({detail: 'chat_sync_unavailable'})};
+            }
             return {ok: true, json: async () => path.endsWith('/status') ? {characters: [{
                 displayName: 'Neko', characterSyncId: 'c'.repeat(32), binding: {enabled: true, channelStatus: {long_term: {status: 'waiting'}},
                     localMemoryDiagnostics: ['long_term_memory_wipe_blocked'],
@@ -168,5 +171,14 @@ def test_a_short_pet_window_still_reaches_both_answers(page: Page, language: str
     page.add_script_tag(content=flat_domain_source("static/app/app-chat-sync.js"))
     page.evaluate("window.nekoChatSync.openSettings('Neko')")
     # A real click: it scrolls as a user would and fails when the button stays out of the window.
-    page.get_by_role("button", name=labels["wipeKeep" if choice == "keep" else "wipeApply"]).click(timeout=5000)
-    assert [post["choice"] for post in page.evaluate("window.posts")] == [choice]
+    answer = page.get_by_role("button", name=labels["wipeKeep" if choice == "keep" else "wipeApply"])
+    answer.click(timeout=5000)
+    # The first answer could not be saved. The reason is on screen, not cut off, next to buttons that still work.
+    problem = page.locator("#chat-sync-dialog .chat-sync-notes")
+    expect(problem).to_contain_text("chat_sync_unavailable")
+    assert problem.evaluate("""node => {
+        const box = node.getBoundingClientRect();
+        return box.height >= 18 && node.contains(document.elementFromPoint(box.x + box.width / 2, box.y + 9));
+    }""")
+    answer.click(timeout=5000)
+    assert [post["choice"] for post in page.evaluate("window.posts")] == [choice, choice]

@@ -86,10 +86,13 @@
 @media (max-height: 480px) {
     #chat-sync-dialog .chat-sync-view:not([hidden]) { flex-shrink: 9999; }
     #chat-sync-dialog .chat-sync-model:not(:empty) { flex: 0 1 auto; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; }
+    /* 要答问题又有话要说时（比如选择没保存成功），那句话留着，分项让开 */
+    #chat-sync-dialog .chat-sync-view:has(.chat-sync-notes):has(~ .chat-sync-model:not(:empty)) { flex: none; max-height: 25dvh; }
+    #chat-sync-dialog .chat-sync-view:has(.chat-sync-notes):has(~ .chat-sync-model:not(:empty)) .chat-sync-channels { display: none; }
 }
 /* 再矮就只剩一条压扁的空卡片：有问题要答时不画分项，位置让给问题 */
 @media (max-height: 360px) {
-    #chat-sync-dialog .chat-sync-view:has(~ .chat-sync-model:not(:empty)) { display: none; }
+    #chat-sync-dialog .chat-sync-view:has(~ .chat-sync-model:not(:empty)) .chat-sync-channels { display: none; }
 }
 /* 底栏：左边「什么时候要核验」的说明，右边是唯一的主按钮 */
 #chat-sync-dialog .chat-sync-recovery-row { justify-content: space-between; }
