@@ -232,7 +232,11 @@ class _Given(str):
 
 
 def _together(before: dict[str, Any] | None, now: dict[str, Any]) -> dict[str, Any]:
-    """Return a report with what was reported before it, and not told as one."""
+    """Return a report with what was reported before it, and not told as one.
+
+    Not that a pull request be opened: more was said since, that there be
+    none maybe. Whether it is wanted, and allowed, is as the last one says.
+    """
     if before is None:
         return now
 
@@ -245,7 +249,6 @@ def _together(before: dict[str, Any] | None, now: dict[str, Any]) -> dict[str, A
         "details": joined("details"),
         "delivery": now.get("delivery") or before.get("delivery"),
         "artifacts": list(dict.fromkeys([*(before.get("artifacts") or ()), *(now.get("artifacts") or ())])) or None,
-        "create_pr": now["status"] == "ready" and True in (before.get("create_pr"), now.get("create_pr")),
     }
 
 
@@ -436,10 +439,8 @@ class AcpSession:
     shown: dict[str, str] = field(default_factory=dict)
     # The mode it is in, as it last said or was set to.
     mode: str = ""
-    # What it reported done of its commission while more was waiting for it: told once that is done too (``_on_report``).
+    # What it reported done of its commission while more was waiting for it: told with how that ends (``_on_report``).
     reported: dict[str, Any] | None = None
-    # It asked the user something since: whether that is settled is its own to say, so its next report tells of it.
-    asked_since: bool = False
 
     @property
     def id(self) -> str:
@@ -1035,15 +1036,12 @@ class AcpRuntime:
             # another session by now, whose report this is not.
             return
         status = payload["status"]
-        if status == "waiting":
-            session.asked_since = True
-        elif status == "ready" and self._goes_on_with_more(session):
+        if status == "ready" and self._goes_on_with_more(session):
             # It has not seen yet what was said since. Told as done, its commission would be
             # over, and what it reports of the rest heard by nobody.
             session.reported = _together(session.reported, payload)
-            session.asked_since = False
             payload = {"status": "progress", "summary": payload.get("summary"), "details": payload.get("details")}
-        elif status != "progress":
+        elif status not in ("progress", "waiting"):
             payload, session.reported = _together(session.reported, payload), None
         self._emit(
             session,
@@ -1066,10 +1064,19 @@ class AcpRuntime:
             and not session.aborting and not session.winding_up and not session.gone and session.closing is None
         )
 
-    def _report_the_rest(self, session: AcpSession) -> None:
-        """Tell of what was reported done before, as a run ends that did the rest and reported nothing: its last reply says what."""
-        if session.reported is not None and not session.asked_since and not session.queue:
-            self._on_report(session, {"status": "ready", "summary": session.last_text.strip()})
+    @staticmethod
+    def _last_words(session: AcpSession) -> tuple[str, list[str]]:
+        """Return what a run that is over said last, after what it reported done before and nothing told since; and what that handed over.
+
+        Whether its commission is over with it is the host's to say, as of any
+        run that ends without a report: task agents it started may be at work,
+        the user may be asked something, or have allowed it no more.
+        """
+        before = session.reported
+        if before is None:
+            return session.last_text, []
+        done = "\n".join(text for text in (before.get("summary"), before.get("details")) if text)
+        return "\n\n".join(text for text in (done, session.last_text.strip()) if text), list(before.get("artifacts") or ())
 
     def _own_tools(self, session: AcpSession) -> dict[str, frozenset[str]]:
         """The host's own tools a session is offered: each name an agent may give a call of one, and what it may be given.
@@ -2596,8 +2603,7 @@ class AcpRuntime:
             # the host closes the session, and tells again what it is not
             # said to have taken.
             self._drop_queue(session)
-        else:
-            self._report_the_rest(session)
+        text, artifacts = self._last_words(session) if reason == "completed" else ("", [])
         session.aborting = False
         self._emit(
             session,
@@ -2605,7 +2611,8 @@ class AcpRuntime:
                 session_id=session.id,
                 reason=reason,
                 stop_reason=stop_reason or None,
-                text=session.last_text if reason == "completed" else "",
+                text=text,
+                artifacts=artifacts,
                 error=error,
                 code=code if reason == "error" else None,
                 params=params if reason == "error" else {},

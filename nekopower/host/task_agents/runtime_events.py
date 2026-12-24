@@ -1592,6 +1592,7 @@ class RuntimeEventsMixin:
                 # and the commission is stuck, not done. Whatever task
                 # agents it started are not waited for.
                 event_text = str(event.get("text") or "")
+                artifacts = event.get("artifacts") or ()
                 if event_text:
                     text, shown, ui_notice = event_text, None, None
                 else:
@@ -1606,6 +1607,7 @@ class RuntimeEventsMixin:
                     shown=shown,
                     ui_notice=ui_notice,
                     result_summary=self._summary(text),
+                    report_artifacts=artifacts,
                 )
             elif commission.status == "working":
                 if self._run_over_in_tree(session, event):
@@ -1639,12 +1641,13 @@ class RuntimeEventsMixin:
                     return
                 # The run ended without a closing report: its last words are the result.
                 text = str(event.get("text") or "")
+                artifacts = event.get("artifacts") or ()
 
                 def went_on() -> bool:
                     return isinstance(inputs, int) and inputs < session.sent
 
                 if not went_on() and await self._lands_first(
-                    session, text=text, reason="the run completed", run_over=True
+                    session, text=text, reason="the run completed", run_over=True, artifacts=artifacts
                 ):
                     # Worked on in a git worktree: done once what it changed is landed.
                     session.idle = True
@@ -1659,6 +1662,7 @@ class RuntimeEventsMixin:
                     reason="the run completed",
                     text=text,
                     result_summary=self._summary(text),
+                    report_artifacts=artifacts,
                     unless=went_on,
                     hold=True,
                 )

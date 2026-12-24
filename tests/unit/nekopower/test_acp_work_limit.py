@@ -624,8 +624,8 @@ async def test_a_session_over_with_what_came_from_outside_is_known_to_hold_it(
     await let_go(host)
 
 
-async def test_a_commission_is_done_once_what_the_user_added_is(hosts, tmp_path, monkeypatch) -> None:
-    """Reported ready before the agent saw what the user added: the user is told of both, once both are done."""
+async def _reported_with_more_to_do(hosts, tmp_path: Path, monkeypatch) -> tuple[Any, str, Any, Path]:
+    """``(host, commission, report, go on)``: an agent reported ready before it saw what the user added, and is at that now, till ``go on`` is there."""
     let_it, go_on = tmp_path / "let-it", tmp_path / "go-on"
     home = _fake_kind(tmp_path, monkeypatch, FAKE_ACP_BEGINS_WITH=str(let_it))
     host = _host(hosts, tmp_path, ScriptedLLM([]))
@@ -633,18 +633,77 @@ async def test_a_commission_is_done_once_what_the_user_added_is(hosts, tmp_path,
     agents = host.task_agents
     commission_id = (await host.dispatch("fix the footer of the shop site", lanlan_name="Lan", lang="en")).commission_id
     await wait_until(lambda: len(_prompts(home)) == 1, what="the agent being sent its commission")
-    assert await host.tell(commission_id, f"make it blue\n!until {go_on}")
+    assert await host.tell(commission_id, f"make it blue\n!until {go_on}\n!say It is blue.")
     session = agents._sessions[commission_id]
     driver = agents._runtime_of(session)
-    driver._on_report(driver._sessions[session.session_id], {"status": "ready", "summary": "the footer is fixed"})
+
+    def report(summary: str, **more: Any) -> None:
+        driver._on_report(driver._sessions[session.session_id], {"status": "ready", "summary": summary, **more})
+
+    report("the footer is fixed", artifacts=["footer.png"])
     let_it.touch()
     await wait_until(lambda: len(_prompts(home)) == 2, what="the agent being sent what was added")
     await agents.settle()
     assert (await host.ledger.get(commission_id)).status == "working"
-    driver._on_report(driver._sessions[session.session_id], {"status": "ready", "summary": "and it is blue"})
+    return host, commission_id, report, go_on
+
+
+def _handed_over(host: Any, monkeypatch) -> list[list[str]]:
+    """What each end of a commission is told to have handed over, as it is looked for."""
+    seen: list[list[str]] = []
+    collect = host.task_agents._collect_report_media_artifacts
+
+    async def noted(*args: Any, **more: Any) -> Any:
+        seen.append(list(more["explicit_paths"]))
+        return await collect(*args, **more)
+
+    monkeypatch.setattr(host.task_agents, "_collect_report_media_artifacts", noted)
+    return seen
+
+
+@pytest.mark.parametrize("reports", [True, False])
+async def test_a_commission_is_done_once_what_the_user_added_is(hosts, tmp_path, monkeypatch, reports: bool) -> None:
+    """The user is told of both, once both are done, whether the agent reports that or only says so."""
+    host, commission_id, report, go_on = await _reported_with_more_to_do(hosts, tmp_path, monkeypatch)
+    handed_over = _handed_over(host, monkeypatch)
+    if reports:
+        report("It is blue.")
     go_on.touch()
     done = await wait_status(host, commission_id, "done", timeout=30)
-    assert "the footer is fixed" in done.result_summary and "and it is blue" in done.result_summary
+    assert "the footer is fixed" in done.result_summary and "It is blue." in done.result_summary
+    assert handed_over == [["footer.png"]]
+    await let_go(host)
+
+
+async def test_one_that_was_allowed_no_more_is_stuck_though_it_had_reported_a_part(hosts, tmp_path, monkeypatch) -> None:
+    host, commission_id, _report, go_on = await _reported_with_more_to_do(hosts, tmp_path, monkeypatch)
+    handed_over = _handed_over(host, monkeypatch)
+    host.task_agents._sessions[commission_id].wind_up_left = 0
+    go_on.touch()
+    stuck = await wait_status(host, commission_id, "blocked", timeout=30)
+    assert stuck.status_reason == _WORK_REASON
+    assert "the footer is fixed" in stuck.result_summary and "It is blue." in stuck.result_summary
+    assert handed_over == [["footer.png"]]
+    await let_go(host)
+
+
+async def test_one_whose_task_agents_are_at_work_is_not_done_though_it_had_reported_a_part(hosts, tmp_path, monkeypatch) -> None:
+    host, commission_id, _report, go_on = await _reported_with_more_to_do(hosts, tmp_path, monkeypatch)
+    agents = host.task_agents
+    child, _ = await host.ledger.create(
+        lanlan_name="Lan", title="mix the blue", dispatch_text="mix the blue", source="task_agent", parent_id=commission_id,
+    )
+    go_on.touch()
+    session = agents._sessions[commission_id]
+    await wait_until(lambda: session.idle, what="the run being over")
+    assert (await host.ledger.get(commission_id)).status == "working"
+    # What it handed on comes back, and it is done with that.
+    await host.ledger.transition(child.id, "cancelled", reason="mixed")
+    await agents._tell_parent(
+        SimpleNamespace(parent_id=commission_id, name="agent-9", id=child.id, source="task_agent"), "completed", "the blue is mixed",
+    )
+    done = await wait_status(host, commission_id, "done", timeout=30)
+    assert "the footer is fixed" in done.result_summary
     await let_go(host)
 
 

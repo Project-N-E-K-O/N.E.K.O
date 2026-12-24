@@ -971,30 +971,43 @@ async def test_a_commission_is_not_over_while_more_was_said_of_it(tmp_path: Path
     assert (await driver.events.wait_ended("s1", 20))["reason"] == "completed"
     assert _reports(driver) == [
         {"status": "progress", "summary": "drew it", "details": "on paper"},
-        {"status": "ready", "summary": "drew it\n\nand in blue", "details": "on paper", "artifacts": ["a.png", "b.png"],
-         "create_pr": True, "delivery": "passive"},
+        {"status": "ready", "summary": "drew it\n\nand in blue", "details": "on paper", "artifacts": ["a.png", "b.png"], "delivery": "passive"},
     ]
     # What is reported from here on is of what comes after.
     await driver.run("s1", '!host report {"status": "ready", "summary": "anew"}')
     assert _reports(driver)[2:] == [{"status": "ready", "summary": "anew"}]
 
 
-@pytest.mark.parametrize(("then", "told"), [
-    # It did what was added, and says so without a report.
-    ("make it blue\n!say It is blue now.", [{"status": "ready", "summary": "drew it\n\nIt is blue now."}]),
-    ("make it blue\n!think about it", [{"status": "ready", "summary": "drew it"}]),
-    ('!host report {"status": "blocked", "summary": "no blue left"}', [{"status": "blocked", "summary": "drew it\n\nno blue left"}]),
-    # The user is to answer first: it is not over, though its run is.
-    ('!host report {"status": "waiting", "summary": "which blue?"}\n!host report {"status": "progress", "summary": "half way"}',
-     [{"status": "waiting", "summary": "which blue?"}, {"status": "progress", "summary": "half way"}]),
-    ("make it blue\n!fail out of sorts", []),
-], ids=["says-so", "says-nothing", "blocked", "asks", "fails"])
-async def test_what_was_done_before_is_told_with_how_it_ends(tmp_path: Path, agent, then: str, told: list[dict[str, Any]]) -> None:
-    _seen, report = _reporting()
-    driver = agent(HostCallbacks(report=report))
-    await _reported_with_more_waiting(tmp_path, driver, {"status": "ready", "summary": "drew it"}, then)
+@pytest.mark.parametrize("again", [True, False])
+async def test_a_pull_request_is_opened_only_if_what_was_added_leaves_it_wanted(tmp_path: Path, agent, again: bool) -> None:
+    """The user may have added that there be none: asked for before that, it is not once more is said."""
+    driver = agent(HostCallbacks(report=_reporting()[1]))
+    more = {"status": "ready", "summary": "and in blue", **({"create_pr": True} if again else {})}
+    await _reported_with_more_waiting(
+        tmp_path, driver, {"status": "ready", "summary": "drew it", "create_pr": True}, "no pull request\n!host report " + json.dumps(more),
+    )
     await driver.events.wait_ended("s1", 20)
-    assert _reports(driver) == [{"status": "progress", "summary": "drew it"}, *told]
+    assert [event["create_pr"] for event in driver.events.of("report")] == [False, again]
+
+
+_DREW = "drew it\non paper"
+
+
+@pytest.mark.parametrize(("then", "told", "text"), [
+    # It did what was added, and says so without a report: the host ends it as any run that reports nothing.
+    ("make it blue\n!say It is blue now.", [], f"{_DREW}\n\nIt is blue now."),
+    ("make it blue\n!think about it", [], _DREW),
+    ('!host report {"status": "blocked", "summary": "no blue left"}', [{"status": "blocked", "summary": "drew it\n\nno blue left", "details": "on paper", "artifacts": ["a.png"]}], ""),
+    ('!host report {"status": "waiting", "summary": "which blue?"}\n!host report {"status": "progress", "summary": "half way"}',
+     [{"status": "waiting", "summary": "which blue?"}, {"status": "progress", "summary": "half way"}], _DREW),
+    ("make it blue\n!fail out of sorts", [], ""),
+], ids=["says-so", "says-nothing", "blocked", "asks", "fails"])
+async def test_what_was_done_before_is_told_with_how_it_ends(tmp_path: Path, agent, then: str, told: list[dict[str, Any]], text: str) -> None:
+    driver = agent(HostCallbacks(report=_reporting()[1]))
+    await _reported_with_more_waiting(tmp_path, driver, {"status": "ready", "summary": "drew it", "details": "on paper", "artifacts": ["a.png"]}, then)
+    ended = await driver.events.wait_ended("s1", 20)
+    assert _reports(driver) == [{"status": "progress", "summary": "drew it", "details": "on paper"}, *told]
+    assert (ended["text"], ended.get("artifacts")) == (text, ["a.png"] if text else None)
 
 
 async def test_what_was_done_before_the_agent_asked_goes_with_what_it_reports_after(tmp_path: Path, agent) -> None:
@@ -1002,8 +1015,7 @@ async def test_what_was_done_before_the_agent_asked_goes_with_what_it_reports_af
     driver = agent(HostCallbacks(report=report))
     await _reported_with_more_waiting(tmp_path, driver, {"status": "ready", "summary": "drew it"}, '!host report {"status": "waiting", "summary": "which blue?"}')
     await driver.events.wait_ended("s1", 20)
-    # What comes in is not always the answer: that its question is settled is the agent's to say.
-    await driver.run("s1", "the shop is open\n!say I see.")
+    assert (await driver.run("s1", "the shop is open\n!say I see."))["text"] == "drew it\n\nI see."
     assert [report["status"] for report in _reports(driver)] == ["progress", "waiting"]
     await driver.run("s1", 'light blue\n!host report {"status": "ready", "summary": "in light blue"}')
     assert _reports(driver)[2:] == [{"status": "ready", "summary": "drew it\n\nin light blue"}]
