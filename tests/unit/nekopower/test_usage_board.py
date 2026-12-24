@@ -411,9 +411,13 @@ async def test_no_more_than_two_read_beside_the_ledger_at_a_time(ledger):
     reading = [asyncio.create_task(ledger.read(look)) for _ in range(6)]
     while at_it < 2:
         await asyncio.sleep(0.01)
+    # Those under way are given up on: nobody takes their places before the threads are done.
+    for task in reading[:2]:
+        task.cancel()
     await asyncio.sleep(0.05)
     go_on.set()
-    await asyncio.gather(*reading)
+    told = await asyncio.gather(*reading, return_exceptions=True)
+    assert [isinstance(each, asyncio.CancelledError) for each in told] == [True, True, False, False, False, False]
     assert most == 2
 
 

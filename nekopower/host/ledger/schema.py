@@ -2538,8 +2538,11 @@ class SchemaLifecycleMixin:
             finally:
                 conn.close()
 
+        from utils.asyncio_executor import to_thread_through_cancellation
+
         async with self._reading:
-            return await asyncio.to_thread(call)
+            # (Given up on, the thread reads on: its place is taken until it is done.)
+            return await to_thread_through_cancellation(call)
 
     def run_sync(self, work: Callable[[sqlite3.Connection], T]) -> T:
         """Synchronously run ``work(connection)`` on the ledger thread inside one transaction."""

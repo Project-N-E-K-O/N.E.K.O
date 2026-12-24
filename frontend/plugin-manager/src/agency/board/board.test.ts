@@ -417,6 +417,20 @@ describe('what it left in a copy of its own', () => {
     window.dispatchEvent(new Event('focus'))
     expect(answers).toHaveLength(3)
   })
+  it('says that the copy could not be read, apart from its pull request, and reads it again when asked to', async () => {
+    vi.mocked(getFamiliarPullRequest).mockReset().mockResolvedValue({ pull_request: null } as Awaited<ReturnType<typeof getFamiliarPullRequest>>)
+    vi.mocked(listWorktrees).mockRejectedValueOnce(new Error('down')).mockRejectedValueOnce(new Error('down'))
+    const none = show(SessionTrees, { row: { id: 's1', project: 'p', tree: null } })
+    await settle()
+    expect(none.querySelector('[data-testid="trees-lost"]')).toBeNull()
+    unmount!()
+    const host = show(SessionTrees, { row: { id: 's1', project: 'p', tree: 'held' } })
+    await settle()
+    expect(host.querySelector('[data-testid="familiar-pull-request"]')).toBeNull()
+    host.querySelector<HTMLElement>('[data-testid="trees-lost"] button')!.click()
+    await settle()
+    expect(host.querySelector('[data-testid="trees-lost"]')).toBeNull()
+  })
   it('shows what became of one of two copies in another window, once the user comes back', async () => {
     const copy = (id: string, state: string) => ({ id, state, path: `/${id}`, workdir: `/${id}`, project_dir: '/p', session_id: 's1', commission_id: null, title: id, reason: '', conflicts: [], rounds: 0, checks: 0 })
     const list = (...copies: ReturnType<typeof copy>[]) => ({ worktrees: copies }) as unknown as Awaited<ReturnType<typeof listWorktrees>>
