@@ -1456,7 +1456,7 @@ def build_console_router(
         except LookupError:
             raise _refuse(404, "no_session") from None
         except OutsideRefused as refused:
-            raise _refuse(409, f"outside_{refused.code}", message=refused.detail) from None
+            raise _refuse(409, f"outside_{refused.code}", message=refused.detail, **refused.more) from None
 
     @router.get("/outside")
     async def list_outside(

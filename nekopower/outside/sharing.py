@@ -57,6 +57,13 @@ logger = logging.getLogger(__name__)
 KEPT = ".before-sharing"
 # And all that is left beside those of an account for the user to find: that, and what was in the way as a link was made again.
 _STAYS = re.compile(r".+\.(?:before-sharing|parting)(?:-\d+)?")
+# How a file is given a name that none has (``_put``): Windows refuses to rename it to one that is taken. Elsewhere that
+# would replace what is there, and the name is given as a second one (a hard link), which is refused then.
+_BY_RENAMING = os.name == "nt"
+
+
+class NoLinks(OSError):
+    """A link could not be made where one is needed: closing whatever is open there is no help."""
 
 
 @dataclass(slots=True)
@@ -65,6 +72,8 @@ class Shared:
     differing: list[str] = field(default_factory=list)
     # The folders that were put aside.
     kept: list[str] = field(default_factory=list)
+    # Those of them of which something could not be read, or copied (``_join_again``): there may be more in them that the others have not.
+    partly: list[str] = field(default_factory=list)
     # The links that were made, each with the folder that was put aside for it, or where a link that was there led.
     made: list[tuple[Path, Path | None, Path | None]] = field(default_factory=list)
 
@@ -95,6 +104,26 @@ def _unlink(link: Path) -> None:
     os.rmdir(link) if os.name == "nt" and not link.is_symlink() else os.unlink(link)
 
 
+@contextlib.contextmanager
+def _needing_links() -> Iterator[None]:
+    """Say of what is made in here that it is a link that could not be made; not where there is something of that name, nor where the disk is full."""
+    try:
+        yield
+    except OSError as exc:
+        if isinstance(exc, FileExistsError) or exc.errno == errno.ENOSPC:
+            raise
+        raise NoLinks(str(exc)) from exc
+
+
+def _put(part: Path, other: Path) -> None:
+    """Give a file another name, in the same folder. Raises ``FileExistsError`` where there is one of that name, whoever made it and when."""
+    if _BY_RENAMING:
+        os.rename(part, other)
+    else:
+        with _needing_links():
+            os.link(part, other)
+
+
 def _walk(source: Path) -> Iterator[tuple[Path, list[str], list[str]]]:
     """Go through what is below a folder, links left out. Raises ``OSError`` for one that cannot be read: nothing is passed over unsaid."""
 
@@ -118,11 +147,8 @@ def _made_there(one: Path, other: Path) -> bool:
         with copied, one.open("rb") as source:
             shutil.copyfileobj(source, copied, 1 << 20)
         shutil.copystat(one, part)
-        # Neither of the two puts it over one that is there, as ``os.replace`` would.
-        if os.name == "nt":
-            os.rename(part, other)
-        else:
-            os.link(part, other)
+        # (Not over one that is there, as ``os.replace`` would.)
+        _put(part, other)
     except FileExistsError:
         return False
     finally:
@@ -214,25 +240,40 @@ def _brought_on(one: Path, other: Path) -> bool:
     return alone and not half
 
 
-def _copy_in(source: Path, target: Path, *, again: bool = False, unlike: Collection[str] = ()) -> list[str]:
+def _copy_in(
+    source: Path, target: Path, *, again: bool = False, unlike: Collection[str] = (),
+    differing: list[str] | None = None, passed_over: list[str] | None = None,
+) -> list[str]:
     """Have what is below ``source`` below ``target`` too; returns what is something else there, by where it is below them.
 
     ``again``: this was done already, and most is as it was (a copy has the
     time of what it is a copy of). ``unlike``: what it returned then; of
     those it is not enough that they are of one size and one time.
+    ``differing``: what it returns is put in there as it is found, for
+    whoever is to know of it also where the rest cannot be gone through.
+    ``passed_over``: files that could not be read or copied are put in there,
+    and the others are gone on with. Without it the first ends it all.
     """
-    differing: list[str] = []
+    differing = differing if differing is not None else []
+    # It remembers what it found of two names, for as long as neither has another size or time. A folder may be gone since, and its name another's.
+    filecmp.clear_cache()
     for here, _folders, files in _walk(source):
         there = target / here.relative_to(source)
         there.mkdir(parents=True, exist_ok=True)
         for name in files:
             one, other = here / name, there / name
             about = str(one.relative_to(source))
-            if _made_there(one, other) or filecmp.cmp(one, other, shallow=again and about not in unlike):
-                continue
-            # (Where the other one goes on from this, it has all of it.)
-            if not _brought_on(one, other) and _goes_on(other, one) is None:
-                differing.append(about)
+            try:
+                if _made_there(one, other) or filecmp.cmp(one, other, shallow=again and about not in unlike):
+                    continue
+                # (Where the other one goes on from this, it has all of it.)
+                if not _brought_on(one, other) and _goes_on(other, one) is None:
+                    differing.append(about)
+            except OSError:
+                if passed_over is None:
+                    raise
+                logger.warning("a file of a session could not be put with those of the others: %s", one, exc_info=True)
+                passed_over.append(about)
     return differing
 
 
@@ -256,12 +297,29 @@ def _clear(link: Path) -> None:
 
 
 def _try_link(target: Path, link: Path) -> None:
-    """See that a link can be made where ``link`` is to be, before anything is moved. Raises ``OSError`` where none can (exFAT, say)."""
+    """See that a link can be made where ``link`` is to be, before anything is moved. Raises ``NoLinks`` where none can (exFAT, say).
+
+    And that files can be put there (``_put``), as they are when an account
+    has its own again (``part``): what could be linked, and then not be
+    parted, is not linked. (Whether they can be put where ``target`` is, the
+    first that is copied there tells, which is before anything is moved too.)
+    """
     trial = _free(link, ".trial")
     try:
-        _link(target, trial)
+        with _needing_links():
+            _link(target, trial)
     finally:
         _clear(trial)
+    if _BY_RENAMING:
+        return
+    part = _free(link, ".trial")
+    part.open("xb").close()
+    try:
+        other = _free(link, ".trial")
+        _put(part, other)
+        other.unlink()
+    finally:
+        part.unlink(missing_ok=True)
 
 
 def share(own: Path, home: Path, folders: Sequence[str]) -> Shared:
@@ -361,17 +419,21 @@ def _copy_those(source: Path, target: Path, sessions: Collection[str]) -> None:
                 _made_there(here / name, there / name)
 
 
-def part(own: Path, home: Path, folders: Sequence[str], sessions: Collection[str] = ()) -> list[tuple[Path, Path]]:
+def part(
+    own: Path, home: Path, folders: Sequence[str], sessions: Collection[str] = (), left: Shared | None = None,
+) -> list[tuple[Path, Path]]:
     """Take the links of an account to the folders of ``own`` away again; returns each with where it led (``join_again``).
 
-    One that leads to some other place is the user's, and stays. Raises
-    ``OSError``: all of them are as they were then.
+    One that leads to some other place is the user's, and stays
+    (``is_elsewhere``). Raises ``OSError``: all of them are as they were
+    then, and ``left`` has what that left behind (``join_again``).
 
     It has a copy of ``sessions`` from then on (their ids: those that are
     gone on with as this account) and nothing else; what was shared stays
     where it is.
     """
     parted: list[tuple[Path, Path]] = []
+    left = left if left is not None else Shared()
     try:
         for name in folders:
             link = home / name
@@ -393,28 +455,30 @@ def part(own: Path, home: Path, folders: Sequence[str], sessions: Collection[str
                     # Copies, in a folder nobody was ever told of. (Where there is no link, they are all the account
                     # has for now.)
                     shutil.rmtree(fresh, ignore_errors=True)
+                elif fresh.exists():
+                    left.kept.append(str(fresh))
                 raise
             parted.append((link, target))
-    except BaseException as exc:
-        # (Told with why: the user may want to know what these are.)
-        exc.add_note("\n".join(join_again(parted)))
+    except BaseException:
+        join_again(parted, left)
         raise
     return parted
 
 
-def join_again(parted: Sequence[tuple[Path, Path]]) -> list[str]:
-    """Link the folders again that ``part`` took the links of; returns what the folders are called that were there meanwhile."""
-    return [left for link, target in reversed(parted) if (left := _join_again(link, target))]
+def join_again(parted: Sequence[tuple[Path, Path]], left: Shared) -> None:
+    """Link the folders again that ``part`` took the links of. ``left`` is told of those that were there meanwhile, and of what differs in them."""
+    for link, target in reversed(parted):
+        _join_again(link, target, left)
 
 
-def _join_again(link: Path, target: Path) -> str:
-    """Make a folder the link it just was; returns what that folder is called now.
+def _join_again(link: Path, target: Path, left: Shared) -> None:
+    """Make a folder the link it just was; ``left`` is told what that folder is called now.
 
     What is in it was copied from there. But it was the account's own since,
     and a program may have written to it, or have it open still: what is in
     it by now goes to the others', and it stays where it is.
     """
-    aside = _free(link, ".parting")
+    aside, whole = _free(link, ".parting"), False
     try:
         os.rename(link, aside)
         try:
@@ -423,10 +487,16 @@ def _join_again(link: Path, target: Path) -> str:
             _clear(link)
             os.rename(aside, link)
             raise
-        _copy_in(aside, target, again=True)
+        # (Not ``again``: nobody looks at them after this, and what is said here of what differs is all the user hears of it.)
+        passed_over: list[str] = []
+        _copy_in(aside, target, differing=left.differing, passed_over=passed_over)
+        whole = not passed_over
     except OSError:
         logger.warning("a folder of sessions could not be linked again: %s", link, exc_info=True)
-    return str(aside) if aside.exists() else ""
+    if aside.exists():
+        left.kept.append(str(aside))
+        if not whole:
+            left.partly.append(str(aside))
 
 
 def carry_off(home: Path, place: Path) -> tuple[list[Path], list[Path]]:
@@ -471,5 +541,9 @@ def is_linked(own: Path, home: Path, folders: Sequence[str]) -> bool:
 
 
 def is_elsewhere(own: Path, home: Path, folders: Sequence[str]) -> bool:
-    """Whether the user linked a session folder of an account to some other place."""
+    """Whether a session folder of an account is a link to some other place than ``own``.
+
+    The user linked it there; or it was linked here, and ``own`` is another
+    since (the user's sign-in moved). Nothing about it tells which.
+    """
     return any(is_link(home / name) and not _leads_to(home / name, own / name) for name in folders)

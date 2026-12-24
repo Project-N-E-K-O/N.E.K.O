@@ -27,10 +27,12 @@
     <template v-if="!shared">
       <p class="odlg__about">{{ t(`outside.share.${sharer?.shared ? 'off' : 'on'}`, { kind: kindOf(sharer?.runtime ?? '').full }) }}</p>
       <p v-if="!sharer?.shared" class="odlg__about">{{ t('outside.share.cleaning') }}</p>
-      <p v-if="wrong" class="odlg__wrong" role="status">{{ wrong }}</p>
+      <p v-if="wrong" class="odlg__wrong nk-selectable" role="status">{{ wrong }}</p>
     </template>
+    <p v-else-if="shared.wrong" class="odlg__wrong nk-selectable" role="status">{{ shared.wrong }}</p>
     <template v-else>
-      <p class="odlg__about nk-selectable">{{ shared.kept.length ? t('outside.share.kept', { where: shared.kept.join('\n') }) : t('outside.share.done') }}</p>
+      <p v-if="shared.elsewhere.length" class="odlg__about">{{ t('outside.share.elsewhere', { names: listed(shared.elsewhere) }) }}</p>
+      <p v-else class="odlg__about nk-selectable">{{ shared.kept.length ? t('outside.share.kept', { where: shared.kept.join('\n') }) : t('outside.share.done') }}</p>
       <p v-if="shared.differing.length" class="odlg__about">{{ n('outside.share.differing', shared.differing.length) }}</p>
       <p v-if="shared.skipped.length" class="odlg__about">{{ t('outside.share.skipped', { names: listed(shared.skipped) }) }}</p>
     </template>
@@ -51,6 +53,7 @@ import { useI18n } from 'vue-i18n'
 import { kindOf } from '../kinds'
 import { useWords } from '../words'
 import { shareOutside } from './client'
+import type { Told } from './client'
 import { refusalOf, useOutsideStore } from './store'
 import type { OutsideKind, OutsideRow } from './types'
 
@@ -72,7 +75,17 @@ const kind = computed(() => kindOf(row.value?.runtime ?? '').full ?? '')
 /** Why it did not work, in our words where there are some; and what the other program said, so that it can be told to somebody. */
 function said(reason: unknown): string {
   const { code, detail } = refusalOf(reason)
-  return [has(`outside.why.${code}`) ? t(`outside.why.${code}`) : t('outside.why.failed'), detail].filter(Boolean).join('：')
+  const why = [has(`outside.why.${code}`) ? t(`outside.why.${code}`) : t('outside.why.failed'), detail].filter(Boolean).join('：')
+  return [why, ...leftBy(reason)].join('\n')
+}
+/** Some accounts had their own again for a while, before all were put back: where that is, and how much of it is not with the others'. */
+function leftBy(reason: unknown): string[] {
+  const { kept = [], partly = [], differing = [] } = (reason as { response?: { data?: { detail?: { kept?: string[]; partly?: string[]; differing?: string[] } } } }).response?.data?.detail ?? {}
+  return [
+    kept.length ? t('outside.share.left', { where: kept.join('\n') }) : '',
+    partly.length ? t('outside.share.partly') : '',
+    differing.length ? n('outside.share.differing', differing.length) : '',
+  ].filter(Boolean)
 }
 /** Which dialog is in front: one that was closed as something was under way says nothing in the next. */
 let front = 0
@@ -81,22 +94,24 @@ function begin() {
   busy.value = false
   wrong.value = ''
 }
-async function done(work: () => Promise<unknown>): Promise<{ why: string; still: boolean }> {
+async function done(work: () => Promise<unknown>): Promise<{ why: string; still: boolean; left: boolean }> {
   const mine = front
   busy.value = true
   wrong.value = ''
   let why = ''
+  let left = false
   try {
     await work()
   } catch (reason) {
     why = said(reason)
+    left = leftBy(reason).length > 0
   }
   const still = mine === front
   if (still) {
     busy.value = false
     wrong.value = why
   }
-  return { why, still }
+  return { why, still, left }
 }
 async function save() {
   const name = title.value.trim()
@@ -130,7 +145,7 @@ async function act(what: string, of: OutsideRow) {
 // -- one set of sessions for several accounts --------------------------------------------------------------
 const sharing = ref(false)
 const sharer = ref<OutsideKind | null>(null)
-const shared = ref<Awaited<ReturnType<typeof shareOutside>> | null>(null)
+const shared = ref<Told | null>(null)
 const listed = (names: string[]) => new Intl.ListFormat(locale.value, { type: 'conjunction' }).format(names)
 function share(runtime: string) {
   begin()
@@ -141,12 +156,14 @@ function share(runtime: string) {
 async function doShare() {
   const of = sharer.value
   if (!of || busy.value) return
-  const told: typeof store.untold = []
-  const { why, still } = await done(async () => { told.push(await shareOutside(of.runtime, !of.shared)) })
+  const told: Told[] = []
+  const { why, still, left } = await done(async () => { told.push(await shareOutside(of.runtime, !of.shared)) })
   if (still && sharing.value) shared.value = told[0] ?? null
+  // Where a backup is, is not for a word that is gone in a moment.
+  else if (left) store.untold.push({ kept: [], differing: [], skipped: [], elsewhere: [], wrong: why })
   else if (why) ElMessage.warning(why)
   // (That it went well needs no word of its own: the list shows it.)
-  else store.untold.push(...told.filter((each) => each.kept.length || each.differing.length || each.skipped.length))
+  else store.untold.push(...told.filter((each) => each.kept.length || each.differing.length || each.skipped.length || each.elsewhere.length))
   void store.load()
 }
 watch(() => store.untold.length > 0 && !renaming.value && !removing.value && !sharing.value, (now) => {
@@ -164,5 +181,5 @@ defineExpose({ act, share })
 <style scoped>
 .odlg__title { margin: 0 0 8px; overflow-wrap: anywhere; color: var(--nk-ink); font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track); }
 .odlg__about { margin: 8px 0 0; white-space: pre-line; overflow-wrap: anywhere; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); line-height: 1.7; }
-.odlg__wrong { margin: 8px 0 0; color: var(--nk-danger); font: var(--nk-type-hint); overflow-wrap: anywhere; }
+.odlg__wrong { margin: 8px 0 0; white-space: pre-line; color: var(--nk-danger); font: var(--nk-type-hint); overflow-wrap: anywhere; }
 </style>

@@ -284,7 +284,7 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
     if (path === '/console/outside/share') {
       const { runtime, on } = body
       state.outside.abilities.find((each) => each.runtime === runtime).shared = on
-      return json({ success: true, kept: on ? [`D:\\neko\\accounts\\${runtime}\\work\\projects.before-sharing`] : [], differing: [], skipped: [] })
+      return json({ success: true, kept: on ? [`D:\\neko\\accounts\\${runtime}\\work\\projects.before-sharing`] : [], differing: [], skipped: [], elsewhere: [] })
     }
     const theirs = /^\/console\/outside\/([^/]+)(\/open)?$/.exec(path)
     if (theirs) {
