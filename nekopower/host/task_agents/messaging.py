@@ -1144,7 +1144,8 @@ class MessagingMixin:
         """Return the one session a task agent means by a name or an id; raises with what to do otherwise."""
         from config.prompts.prompts_nekopower_sessions import MESSAGE_REFUSALS
 
-        found = await self._ledger.sessions_named(name)
+        # (One the user has in another program is the user's own: a task agent does not know of it.)
+        found = [item for item in await self._ledger.sessions_named(name) if item.kind != "outside"]
         if not found:
             raise RuntimeError(MESSAGE_REFUSALS["unknown"].format(name=name))
         if len(found) > 1:

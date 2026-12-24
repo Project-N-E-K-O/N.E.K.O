@@ -30,7 +30,7 @@ const FIXTURES_NOW = 1_766_300_000
 
 const read = (name) => JSON.parse(readFileSync(join(FIXTURES, `${name}.json`), 'utf8'))
 const clone = (value) => JSON.parse(JSON.stringify(value))
-const TIMES = new Set(['at', 'ended_at', 'started_at', 'last_active_at'])
+const TIMES = new Set(['at', 'ended_at', 'started_at', 'last_active_at', 'created_at', 'updated_at', 'asked_at'])
 /** The same with every moment moved, so that "now" in it is now. */
 function moved(value, by) {
   if (Array.isArray(value)) return value.map((each) => moved(each, by))
@@ -61,6 +61,9 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
       ['s-xiaodi', moved(read(file).entries, by)],
       ['s-zhencha', moved(read('journal-builtin').entries, by)],
     ])
+    const others = moved(read('outside'), by)
+    state.outside = others.list
+    state.journals.set('o-1', others.journal)
     const mine = state.sessions.find((row) => row.id === 's-xiaodi')
     if (name === 'home') state.sessions = state.sessions.filter((row) => row.id !== 's-nobody')
     if (name === 'asking' || name === 'home') {
@@ -254,12 +257,49 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
       request.on('close', () => { clearInterval(beat); state.listeners.delete(listener) })
       return undefined
     }
-    if (path === '/console/runtimes') return json(read('runtimes'))
+    if (path === '/console/runtimes') {
+      const kinds = read('runtimes')
+      const like = kinds.runtimes.find((each) => each.name === 'dsh')
+      for (const { runtime, display, tried } of state.outside.abilities) {
+        kinds.runtimes.push({ ...like, name: runtime, display, sessions: 0, capabilities: { ...like.capabilities, asks_before: 'writes_and_commands', usage: 'context', model_route: 'own', tried } })
+      }
+      return json(kinds)
+    }
     // `state.pace`: how fast the day's allowance goes beside an even pace; null: it is gone, undefined: there is none.
     const daily = state.pace === undefined ? null : dailyAllowance(nowSeconds(), { pace: state.scene === 'empty' ? 0 : state.pace })
     if (path === '/console/usage') return json(usageOf(Number(url.searchParams.get('days') ?? 7), nowSeconds(), { daily, empty: state.scene === 'empty' }))
     if (path === '/console/usage/requests') return json(state.scene === 'empty' ? { requests: [], next: null } : requestsOf(url.searchParams, nowSeconds()))
     if (path === '/console/sessions') return json({ success: true, sessions: url.searchParams.get('archived') === 'true' ? state.archived : state.sessions, next: null, cursor: state.cursor })
+    if (path === '/console/outside') {
+      const days = Number(url.searchParams.get('days') ?? 30)
+      const wants = (name) => url.searchParams.get(name) === 'true'
+      const find = (url.searchParams.get('find') ?? '').toLowerCase()
+      const account = url.searchParams.get('account') ?? ''
+      const sessions = state.outside.sessions.filter((row) => !row.continued && row.hidden === wants('hidden') && (wants('archived') || !row.archived)
+        && (!days || row.updated_at > nowSeconds() - days * 86_400) && (!account || row.accounts.includes(account)) && (!find || `${row.title} ${row.workdir}`.toLowerCase().includes(find)))
+      const kinds = {}
+      for (const row of sessions) kinds[row.runtime] = (kinds[row.runtime] ?? 0) + 1
+      const without = url.searchParams.getAll('without')
+      const told = sessions.filter((row) => !without.includes(row.runtime))
+      return json({ success: true, ...state.outside, sessions: told, total: told.length, kinds })
+    }
+    if (path === '/console/outside/refresh') return json({ success: true })
+    if (path === '/console/outside/share') {
+      const { runtime, on } = body
+      state.outside.abilities.find((each) => each.runtime === runtime).shared = on
+      return json({ success: true, kept: on ? [`D:\\neko\\accounts\\${runtime}\\work\\projects.before-sharing`] : [], differing: [], skipped: [] })
+    }
+    const theirs = /^\/console\/outside\/([^/]+)(\/open)?$/.exec(path)
+    if (theirs) {
+      const row = state.outside.sessions.find((each) => each.id === theirs[1])
+      if (!row) return refuse('no_session', 404)
+      if (request.method === 'DELETE') {
+        state.outside.sessions = state.outside.sessions.filter((each) => each !== row)
+        return json({ success: true })
+      }
+      if (request.method === 'PATCH') Object.assign(row, body)
+      return json({ success: true, session: row, there: request.method === 'PATCH' && !('hidden' in body) })
+    }
     const session = /^\/console\/sessions\/([^/]+)\/(.+)$/.exec(path)
     if (session) {
       const [, id, what] = session
@@ -297,6 +337,12 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
       }
       if (what === 'commissions') {
         if (['working', 'waiting_user'].includes(rowOf(id)?.state)) return refuse('session_busy')
+        const other = state.outside.sessions.find((each) => each.id === id)
+        if (other && !rowOf(id)) {
+          // Said something to, it is one of the house's own from here on.
+          state.sessions.push({ ...clone(state.sessions[0] ?? moved(read('sessions').sessions[5], nowSeconds() - FIXTURES_NOW)), id, name: other.title, runtime: other.runtime, preset: 'general', avatar: 'general', title: other.title, leader: false, project: other.project || null, parent_id: null, workdir: other.workdir, ask: null, asks_behind: 0, unread: false, subagents_running: 0, cursor: revOf(id), read_cursor: revOf(id) })
+          other.continued = true
+        }
         return json({ commission_id: actOut(id, body.text) })
       }
     }

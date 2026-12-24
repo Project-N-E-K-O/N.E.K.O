@@ -279,6 +279,10 @@ class TaskAgentSpec(_Strict):
     # Which of the accounts registered for its runtime the session works with
     # (``own``: the sign-in the user had there already); empty for a runtime that is given none.
     account: str = Field(default="", exclude_if=lambda value: not value)
+    # The agent's own id of a session the user began in its program, which this one goes on in
+    # (design ``08``): that session is taken up, or the start fails. No other is begun in its
+    # place, and nothing is said in it that the user did not say.
+    resume_only: str = Field(default="", exclude_if=lambda value: not value)
     # The partners the session may ask in with a tool of the host's
     # (``hand_to_partner``), by their runtimes; empty for a session that has
     # none, or that reaches them through the gateway.

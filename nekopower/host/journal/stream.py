@@ -24,6 +24,9 @@ One ``Hub`` in the process. It is told when rows of ``events`` are on record
   sessions that are no more;
 * ``delta``    - a piece of a reply, a thought or a call's output that is not
   on record yet;
+* ``outside``  - the sessions of other programs: that the list of them changed, and which of them
+  has more to read (how far its rows go, and how often they were written anew). What it has is not
+  told: a page that shows one reads it;
 * ``gap``      - this connection missed something: what it shows is read anew.
 
 Each is worked out once, in the order of the rows, and kept for a while
@@ -65,7 +68,7 @@ GATHER_SECONDS = 0.1
 # How many rows are read at a time.
 _READ = 2000
 # Told to every connection, of whichever session.
-_TO_ALL = frozenset({"sessions", "ask", "gap"})
+_TO_ALL = frozenset({"sessions", "ask", "outside", "gap"})
 
 
 @dataclass(slots=True)
@@ -140,7 +143,10 @@ class Hub:
         session_rows: Callable[[list[str]], Awaitable[dict[str, dict[str, Any]]]],
         question_of: Callable[[str], Awaitable[dict[str, Any] | None]],
     ) -> None:
+        from nekopower.host.outside_records import OutsideRecords
+
         self._ledger = ledger
+        self._outside = OutsideRecords(ledger)
         self._journal = journal
         self._session_rows = session_rows
         self._question_of = question_of
@@ -263,6 +269,11 @@ class Hub:
     def disconnect(self, listener: Listener) -> None:
         self._listeners.discard(listener)
 
+    @property
+    def followed(self) -> frozenset[str]:
+        """The sessions whose journals some connection follows just now."""
+        return frozenset(session for listener in self._listeners for session in listener.sessions)
+
     # -- working out what was written --------------------------------------
 
     async def _run(self) -> None:
@@ -331,7 +342,12 @@ class Hub:
         # of one a task agent started, the session of that one as well (what it started changed).
         sessions_of: dict[int, set[str]] = {}
         gone: dict[str, int] = {}
+        # Of the sessions of other programs: the last row of each, and the last that said the list changed.
+        outside: dict[str, int] = {}
         for row in rows:
+            if row["outside"] is not None:
+                outside[row["outside"]] = row["rowid"]
+                continue
             found = set(row["sessions"])
             if row["type"] == "session_changed" and "gone" in (_parsed(row["payload"]).get("what") or ()):
                 gone[next(iter(found))] = row["rowid"]
@@ -352,13 +368,23 @@ class Hub:
         for rowid, found in sessions_of.items():
             for session_id in found:
                 last_of[session_id] = max(last_of.get(session_id, 0), rowid)
+        for outside_id, rowid in outside.items():
+            # One that is gone on with here is among the host's own sessions: its row there is another as well.
+            if outside_id:
+                last_of[outside_id] = max(last_of.get(outside_id, 0), rowid)
         shown = await self._session_rows([sid for sid in last_of if sid not in gone]) if last_of else {}
         sessions_by_row: dict[int, list[dict[str, Any]]] = {}
         for session_id, rowid in last_of.items():
             if session_id in shown:
                 sessions_by_row.setdefault(rowid, []).append(shown[session_id])
-        for rowid in sorted(set(by_row) | set(sessions_by_row) | set(gone.values())):
+        epochs = {held.id: held.epoch for held in (await self._outside.those(outside)).values()} if outside else {}
+        for rowid in sorted(set(by_row) | set(sessions_by_row) | set(gone.values()) | set(outside.values())):
             notes = list(by_row.get(rowid, ()))
+            for outside_id, at in outside.items():
+                if at == rowid:
+                    notes.append(Note("outside", (
+                        {"session": outside_id, "cursor": rowid, "epoch": epochs.get(outside_id, 0)} if outside_id else {"listed": True}
+                    )))
             # A question answered is told before the row of its session goes back to work.
             notes.sort(key=lambda note: {"item": 0, "ask": 1}.get(note.event, 2))
             if rowid in sessions_by_row:
@@ -391,6 +417,7 @@ class Hub:
 def _rows_after(conn: sqlite3.Connection, since: int) -> list[dict[str, Any]]:
     """The rows of ``events`` after ``since``, each with the sessions it is of. On the ledger's thread."""
     from nekopower.host.ledger import SESSION_ROWS_PREFIX
+    from nekopower.host.outside_records import OUTSIDE_PREFIX
 
     rows = conn.execute(
         "SELECT e.rowid, e.commission_id, e.type, e.payload, c.session_id, c.parent_id, "
@@ -402,6 +429,7 @@ def _rows_after(conn: sqlite3.Connection, since: int) -> list[dict[str, Any]]:
     for row in rows:
         commission_id = str(row["commission_id"])
         sessions: list[str] = []
+        outside = commission_id[len(OUTSIDE_PREFIX) :] if commission_id.startswith(OUTSIDE_PREFIX) else None
         if commission_id.startswith(SESSION_ROWS_PREFIX):
             sessions.append(commission_id[len(SESSION_ROWS_PREFIX) :])
         elif row["session_id"]:
@@ -413,6 +441,9 @@ def _rows_after(conn: sqlite3.Connection, since: int) -> list[dict[str, Any]]:
             if left:
                 sessions.append(left)
         found.append(
-            {"rowid": int(row["rowid"]), "type": str(row["type"]), "payload": row["payload"], "sessions": sessions}
+            {
+                "rowid": int(row["rowid"]), "type": str(row["type"]), "payload": row["payload"], "sessions": sessions,
+                "outside": outside,
+            }
         )
     return found

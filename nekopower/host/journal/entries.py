@@ -60,6 +60,8 @@ _FROM_SOURCE: dict[str, tuple[str, bool]] = {
     "ask": ("familiar", False),
     "cron": ("schedule", False),
     "console": ("user", True),
+    # What the user said to another program, before this one went on with it or beside it.
+    "outside": ("user", True),
 }
 # How a run ended (``EndedEvent.reason``), as a turn ends.
 _END_OF_RUN: dict[str, str] = {"completed": "done", "aborted": "stopped", "error": "failed", "closed": "closed"}
@@ -218,7 +220,8 @@ class _Builder:
         self.answering: dict[str, Any] | None = None
         self.left_waiting = 0
         self.first: Row | None = None
-        self.briefed = False
+        # A session of another program was given nothing by the host: each of its turns says what the user said.
+        self.briefed = facts.source == "outside"
         # How the commission ended while its run went on (its run ends a moment later, and the turn with it).
         self.ending: tuple[Row, str, str | None] | None = None
         # The latest row by which it was moved into the session it is in: all of it is new there from it.

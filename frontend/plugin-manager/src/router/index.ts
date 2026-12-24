@@ -17,7 +17,7 @@ const routes: RouteRecordRaw[] = [
     path: '/agency',
     component: agency('AgencyShell'),
     children: [
-      ...([['', 'Agency'], ['s/:session', 'AgencySession'], ['usage', 'AgencyUsage']] as const).map(([path, name]) => ({ path, name, component: agency(name) })),
+      ...([['', 'Agency'], ['elsewhere', 'AgencyElsewhere'], ['s/:session', 'AgencySession'], ['usage', 'AgencyUsage']] as const).map(([path, name]) => ({ path, name, component: agency(name) })),
       { path: ':pathMatch(.*)*', redirect: '/agency' },
     ],
   },

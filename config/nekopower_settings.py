@@ -2870,6 +2870,19 @@ asked for was not allowed its commission is put down as stuck, and the user
 told so. After each one before that it is told to go on without it
 (``ACP_NOT_ALLOWED_GO_ON``). Counted anew from whatever the host sends it."""
 
+# The sessions the user has in other programs (docs/design/nekopower-agency/08-outside-sessions.md).
+# How long the list of them is taken as it is, in seconds, before looking at it asks the programs anew.
+OUTSIDE_LIST_SECONDS = 600.0
+# How many days back it goes, and how many it asks one account of one program for, unless the user asks for more.
+OUTSIDE_LIST_DAYS = 30
+OUTSIDE_LIST_MAX = 500
+# How often one that a page shows is looked at for something new, in seconds.
+OUTSIDE_FOLLOW_SECONDS = 5.0
+# The most rows of one session that are kept: the latest of a longer one.
+OUTSIDE_ROWS_MAX = 20_000
+# For how many days what was read of one is kept after it was last looked at.
+OUTSIDE_KEPT_DAYS = 30
+
 # ---------------------------------------------------------------------------
 # Task-agent media artifacts (inline delivery & image-gen plugin contract)
 # ---------------------------------------------------------------------------
