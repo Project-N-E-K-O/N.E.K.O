@@ -263,6 +263,14 @@ class TaskAgentManager(
             dsh_factory=dsh_runtime_factory,
         )
         self._sessions: dict[str, _Session] = {}
+        # The journal of the sessions (``nekopower.host.journal``): where the whole of a long text is
+        # kept, where each session keeps it, and whoever is told what is said as it is said (a
+        # ``journal.stream.Hub``, set by whoever shows it; None while nobody does).
+        from nekopower.host.journal.fulltext import FullTexts
+
+        self.journal_texts = FullTexts()
+        self._journal_dirs: dict[str, Any] = {}
+        self.journal_hub: Any = None
         # Event callbacks and active pre-request budget states for 1:1 silent dialogue sessions driven by ``ChannelService``.
         self._dialogue_listeners: dict[str, Callable[[dict[str, Any]], None]] = {}
         self._dialogue_active: set[str] = set()
@@ -411,6 +419,9 @@ class TaskAgentManager(
         # commission, the lock that keeps the user from being asked the same
         # thing by two of its task agents at once.
         self._refused_more: set[str] = set()
+        # The commissions in a runtime that does not report its tokens for which the user allowed
+        # no more time or messages: of each alone (``_cb_budget_work``).
+        self._refused_work: set[str] = set()
         self._usage_asks: dict[str, asyncio.Lock] = {}
         # Sessions the host has open by itself, for no commission (summing
         # up an idle one): what the runtime says of such a session goes to

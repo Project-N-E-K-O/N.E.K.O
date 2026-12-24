@@ -926,6 +926,42 @@ USAGE_LIMIT_STOPPED_FALLBACK_EN: str = (
     "how far it got is in its earlier reports and in the files it left."
 )
 
+# The same, for a commission in a runtime that does not report its tokens: it
+# was at work as long, or was sent as many messages, as one commission may
+# (``nekopower/acp/limits.py``). Nothing to fill in. LLM-side only; the HUD
+# renders ``agent.hudNotice.workLimitStopped``, with
+# ``WORK_LIMIT_STOPPED_FALLBACK_EN`` as its English fallback.
+WORK_LIMIT_STOPPED_TEXT = {
+    'zh': "这件事办到了一件事的时长或消息条数上限，用户没有同意继续，已经停下。使魔没有在留给它的那一轮里把结果交回来；它做到哪一步可以看它之前的汇报和留下的文件。",
+    'zh-TW': "這件事辦到了一件事的時長或訊息數上限，使用者沒有同意繼續，已經停下。使魔沒有在留給它的那一輪裡把結果交回來；它做到哪一步可以看它之前的匯報和留下的檔案。",
+    'en': "This task reached the limit of time or of messages set for one task and the user did not allow more, so it was stopped. The familiar did not hand a result over in the one turn it was left for that; how far it got is in its earlier reports and in the files it left.",
+    'ja': "この用件は 1 件あたりの時間またはメッセージ数の上限に達し、ユーザーが続行を許可しなかったため、止めました。使い魔は残された 1 回のうちに結果を渡せませんでした。どこまで進んだかは、それまでの報告と残されたファイルで確認できます。",
+    'ko': "이 일은 한 건의 시간 또는 메시지 수 한도에 이르렀고 사용자가 계속하는 것을 허락하지 않아 멈췄습니다. 사역마는 남겨진 한 번의 차례 안에 결과를 넘기지 못했습니다. 어디까지 했는지는 그동안의 보고와 남긴 파일에서 볼 수 있습니다.",
+    'ru': "Задача достигла предела времени или числа сообщений для одной задачи, пользователь не разрешил продолжать, и она остановлена. Фамильяр не успел передать результат за оставленный ему ход; до чего он дошёл, видно по его прежним отчётам и оставленным файлам.",
+    'es': "Esta tarea llegó al límite de tiempo o de mensajes fijado para una tarea y el usuario no permitió seguir, así que se detuvo. El familiar no entregó un resultado en el turno que se le dejó para ello; hasta dónde llegó puede verse en sus informes anteriores y en los archivos que dejó.",
+    'pt': "Esta tarefa chegou ao limite de tempo ou de mensagens definido para uma tarefa e o usuário não permitiu continuar, por isso foi parada. O familiar não entregou um resultado no turno que lhe restou para isso; até onde chegou pode ser visto nos relatórios anteriores e nos arquivos que deixou.",
+}
+
+WORK_LIMIT_STOPPED_FALLBACK_EN: str = WORK_LIMIT_STOPPED_TEXT['en']
+
+# What she is told when a commission stopped because what its task agent asked
+# to do was not allowed, turn after turn (``ACP_REFUSED_TURNS_LIMIT``).
+# Rendered with str.format (title, turns). LLM-side only; the HUD renders
+# ``agent.hudNotice.refusedStopped``, with ``REFUSED_STOPPED_FALLBACK_EN`` as
+# its English fallback.
+REFUSED_STOPPED_TEXT = {
+    'zh': "「{title}」没有办完就停下了：使魔连着 {turns} 次想做的事都没有被允许，没法再往下办。它做到哪一步，可以看它之前的汇报和留下的文件。要接着办，可以让它换个做法，或者允许它要做的事，再叫它继续。",
+    'zh-TW': "「{title}」沒有辦完就停下了：使魔連著 {turns} 次想做的事都沒有被允許，沒辦法再往下辦。它做到哪一步，可以看它之前的匯報和留下的檔案。要接著辦，可以讓它換個做法，或者允許它要做的事，再叫它繼續。",
+    'en': "“{title}” stopped before it was finished: {turns} times in a row, what the familiar tried to do was not allowed, and it could not go on. How far it got is in its earlier reports and in the files it left. To go on with it, tell it to do it another way, or allow what it needs and tell it to continue.",
+    'ja': "「{title}」は途中で止まりました。使い魔のしようとしたことが {turns} 回続けて許可されず、先へ進めなくなったためです。どこまで進んだかは、それまでの報告と残されたファイルで確認できます。続けるには、別のやり方を伝えるか、必要なことを許可してから、続けるように言ってください。",
+    'ko': "'{title}' 일이 끝나기 전에 멈췄습니다. 사역마가 하려던 일이 {turns}번 연속으로 허락되지 않아 더 나아갈 수 없었습니다. 어디까지 했는지는 그동안의 보고와 남긴 파일에서 볼 수 있습니다. 이어서 하려면 다른 방법을 알려 주거나, 필요한 일을 허락한 뒤 계속하라고 말해 주세요.",
+    'ru': "Задача «{title}» остановилась, не дойдя до конца: то, что хотел сделать фамильяр, не разрешили (отказов подряд: {turns}), и продолжать он не смог. До чего он дошёл, видно по его прежним отчётам и оставленным файлам. Чтобы продолжить, предложите ему другой способ или разрешите то, что ему нужно, и скажите продолжать.",
+    'es': "«{title}» se detuvo sin terminar: {turns} veces seguidas no se permitió lo que el familiar quería hacer, y no pudo seguir. Hasta dónde llegó puede verse en sus informes anteriores y en los archivos que dejó. Para continuar, dile que lo haga de otra forma, o permite lo que necesita y dile que siga.",
+    'pt': "“{title}” parou sem terminar: {turns} vezes seguidas, o que o familiar queria fazer não foi permitido, e ele não pôde continuar. Até onde chegou pode ser visto nos relatórios anteriores e nos arquivos que deixou. Para continuar, diga a ele que faça de outro jeito, ou permita o que ele precisa e diga para continuar.",
+}
+
+REFUSED_STOPPED_FALLBACK_EN: str = REFUSED_STOPPED_TEXT['en']
+
 # What the user is shown on the HUD, once for each model, when a model turned
 # out to take less context than its sessions were managed for and NekoPower went
 # on with the smaller number by itself. Shown as it is written, and said to no
@@ -1386,7 +1422,10 @@ PERMISSION_DETAIL_CUT_HINT = {
 # the task agent space, so that the user sees it is not just any command.
 # Nor is ``usage_limit``: asked when the work on a commission has used as much
 # as one commission may (``TASK_AGENT_USAGE_LIMIT_TOKENS``); ``{used}`` is what
-# it used and ``{more}`` what it gets when the user allows it. Nor is
+# it used and ``{more}`` what it gets when the user allows it. Nor are
+# ``work_time_limit`` and ``work_message_limit``: the same for a commission in a
+# runtime that does not report its tokens (``nekopower/acp/limits.py``), by hours
+# at work and by messages sent. Nor is
 # ``dsh_plugin_add``: the words a ``run_command`` question is put in when the
 # command may add a dsh plugin (``nekopower.dsh.plugin_command.adds_plugin``).
 # Nor are ``enable_browser``, ``enable_keyboard_mouse`` and ``enable_plugins``:
@@ -1406,11 +1445,13 @@ PERMISSION_DETAIL_CUT_HINT = {
 PERMISSION_CATEGORY_TEXTS = {
     'zh': {"run_command": "运行命令 {detail}", "outside_write": "在工作目录以外写文件 {detail}",
            "outside_read": "读取工作目录以外的文件 {detail}", "workdir_files": "读写工作目录里的文件 {detail}",
-           "keyboard_mouse": "操作键盘和鼠标", "browser": "操作浏览器", "headless_browser": "使用无头浏览器", "browser_reopen": "重新打开浏览器（之前开的那个被关掉了）", "space_command": "运行命令 {detail}（这条命令会碰到使魔的长期记忆文件）", "dsh_plugin_add": "运行命令 {detail}（会让 dsh 加载插件：插件在 dsh 里拥有全部权限，没有沙箱）", "mcp_server": "使用 MCP 服务 {detail}",
+           "keyboard_mouse": "操作键盘和鼠标", "browser": "操作浏览器", "headless_browser": "使用无头浏览器", "browser_reopen": "重新打开浏览器（之前开的那个被关掉了）", "space_command": "运行命令 {detail}（这条命令会碰到使魔的长期记忆文件）", "dsh_plugin_add": "运行命令 {detail}（会让 DSH 加载插件：插件在 DSH 里拥有全部权限，没有沙箱）", "mcp_server": "使用 MCP 服务 {detail}",
            "managed_delivery_arguments": "传递任务输入 {detail}", "managed_delivery_result": "交付任务结果 {detail}",
            "managed_delivery_value": "交付给程序的结果 {detail}", "managed_delivery_content": "交付给模型看的内容 {detail}",
            "github_pr": "为 {detail} 创建 GitHub 草稿 PR",
            "usage_limit": "再用约 {more} token 接着办，用到了会再问一次（这件事已经用了 {used} token，到了一件事的用量上限）",
+           "work_time_limit": "再办约 {more} 小时接着做，到了会再问一次（这件事已经办了 {used} 小时，到了一件事的时长上限）",
+           "work_message_limit": "再收约 {more} 条消息接着办，到了会再问一次（这件事已经收了 {used} 条消息，到了一件事的消息条数上限）",
            
            
            "staffing_leader": "给项目「{detail}」配一只猫老大，之后这个项目的事由它分派",
@@ -1428,11 +1469,13 @@ PERMISSION_CATEGORY_TEXTS = {
            "enable_browser": "开启浏览器控制", "enable_headless_browser": "开启无头浏览器", "enable_keyboard_mouse": "开启键鼠控制", "enable_plugins": "开启用户插件"},
     'zh-TW': {"run_command": "執行命令 {detail}", "outside_write": "在工作目錄以外寫檔案 {detail}",
               "outside_read": "讀取工作目錄以外的檔案 {detail}", "workdir_files": "讀寫工作目錄裡的檔案 {detail}",
-              "keyboard_mouse": "操作鍵盤和滑鼠", "browser": "操作瀏覽器", "headless_browser": "使用無頭瀏覽器", "browser_reopen": "重新開啟瀏覽器（之前開的那個被關掉了）", "space_command": "執行命令 {detail}（這條命令會碰到使魔的長期記憶檔案）", "dsh_plugin_add": "執行命令 {detail}（會讓 dsh 載入外掛：外掛在 dsh 裡擁有全部權限，沒有沙箱）", "mcp_server": "使用 MCP 服務 {detail}",
+              "keyboard_mouse": "操作鍵盤和滑鼠", "browser": "操作瀏覽器", "headless_browser": "使用無頭瀏覽器", "browser_reopen": "重新開啟瀏覽器（之前開的那個被關掉了）", "space_command": "執行命令 {detail}（這條命令會碰到使魔的長期記憶檔案）", "dsh_plugin_add": "執行命令 {detail}（會讓 DSH 載入外掛：外掛在 DSH 裡擁有全部權限，沒有沙箱）", "mcp_server": "使用 MCP 服務 {detail}",
               "managed_delivery_arguments": "傳遞工作輸入 {detail}", "managed_delivery_result": "交付工作結果 {detail}",
               "managed_delivery_value": "交付給程式的結果 {detail}", "managed_delivery_content": "交付給模型看的內容 {detail}",
               "github_pr": "為 {detail} 建立 GitHub 草稿 PR",
               "usage_limit": "再用約 {more} token 接著辦，用到了會再問一次（這件事已經用了 {used} token，到了一件事的用量上限）",
+              "work_time_limit": "再辦約 {more} 小時接著做，到了會再問一次（這件事已經辦了 {used} 小時，到了一件事的時長上限）",
+              "work_message_limit": "再收約 {more} 則訊息接著辦，到了會再問一次（這件事已經收了 {used} 則訊息，到了一件事的訊息數上限）",
               
               
               "staffing_leader": "給專案「{detail}」配一隻貓老大，之後這個專案的事由它分派",
@@ -1453,11 +1496,13 @@ PERMISSION_CATEGORY_TEXTS = {
            "workdir_files": "read or write {detail} in the working directory",
            "keyboard_mouse": "operate the keyboard and the mouse", "browser": "operate the browser", "headless_browser": "use the headless browser",
            "browser_reopen": "open the browser again (the one that was open has been closed)",
-           "space_command": "run the command {detail}, which touches the familiars' long-term memory files", "dsh_plugin_add": "run the command {detail}, which lets dsh load a plugin: it runs inside dsh with all its rights, no sandbox",
+           "space_command": "run the command {detail}, which touches the familiars' long-term memory files", "dsh_plugin_add": "run the command {detail}, which lets DSH load a plugin: it runs inside DSH with all its rights, no sandbox",
            "managed_delivery_arguments": "send task input {detail}", "managed_delivery_result": "deliver a task result {detail}",
            "managed_delivery_value": "deliver a result to the program {detail}", "managed_delivery_content": "deliver content to the model {detail}",
            "github_pr": "open a draft GitHub pull request for {detail}",
            "usage_limit": "go on with about {more} more tokens, after which it asks again (it has used {used} tokens, the limit set for one task)",
+           "work_time_limit": "go on working for about {more} more hours, after which it asks again (it has worked {used} hours, the limit set for one task)",
+           "work_message_limit": "go on for about {more} more messages, after which it asks again (it has been sent {used} messages, the limit set for one task)",
            "mcp_server": "use the MCP server {detail}", 
            
            "staffing_leader": "give the project {detail} a boss cat, which hands out its tasks from then on",
@@ -1476,11 +1521,13 @@ PERMISSION_CATEGORY_TEXTS = {
            "enable_plugins": "turn on user plugins"},
     'ja': {"run_command": "コマンド {detail} の実行", "outside_write": "作業ディレクトリ外のファイル {detail} への書き込み",
            "outside_read": "作業ディレクトリ外のファイル {detail} の読み取り", "workdir_files": "作業ディレクトリ内の {detail} の読み書き",
-           "keyboard_mouse": "キーボードとマウスの操作", "browser": "ブラウザの操作", "headless_browser": "ヘッドレスブラウザの使用", "browser_reopen": "ブラウザをもう一度開くこと（開いていたブラウザは閉じられました）", "space_command": "コマンド {detail} の実行（このコマンドは使い魔の長期記憶ファイルに触れます）", "dsh_plugin_add": "コマンド {detail} の実行（dsh にプラグインを読み込ませます：dsh 内で全権限を持ち、サンドボックスなし）", "mcp_server": "MCP サーバー {detail} の利用",
+           "keyboard_mouse": "キーボードとマウスの操作", "browser": "ブラウザの操作", "headless_browser": "ヘッドレスブラウザの使用", "browser_reopen": "ブラウザをもう一度開くこと（開いていたブラウザは閉じられました）", "space_command": "コマンド {detail} の実行（このコマンドは使い魔の長期記憶ファイルに触れます）", "dsh_plugin_add": "コマンド {detail} の実行（DSH にプラグインを読み込ませます：DSH 内で全権限を持ち、サンドボックスなし）", "mcp_server": "MCP サーバー {detail} の利用",
            "managed_delivery_arguments": "作業の入力を渡す {detail}", "managed_delivery_result": "作業の結果を渡す {detail}",
            "managed_delivery_value": "プログラムに結果を渡す {detail}", "managed_delivery_content": "モデルに内容を渡す {detail}",
            "github_pr": "{detail} に GitHub のドラフト PR を作成する",
            "usage_limit": "さらに約 {more} token を使って続けること（使い切ったらもう一度確認します。この用件はすでに {used} token を使い、1 件あたりの使用量の上限に達しました）",
+           "work_time_limit": "さらに約 {more} 時間続けること（その時間が来たらもう一度確認します。この用件はすでに {used} 時間作業し、1 件あたりの時間の上限に達しました）",
+           "work_message_limit": "さらに約 {more} 件のメッセージまで続けること（届いたらもう一度確認します。この用件はすでに {used} 件のメッセージを受け取り、1 件あたりのメッセージ数の上限に達しました）",
            
            
            "staffing_leader": "プロジェクト「{detail}」にボス猫を付けること（以後このプロジェクトの仕事はボス猫が割り振ります）",
@@ -1499,11 +1546,13 @@ PERMISSION_CATEGORY_TEXTS = {
            "enable_plugins": "ユーザープラグインをオンにすること"},
     'ko': {"run_command": "명령 {detail} 실행", "outside_write": "작업 디렉터리 밖의 파일 {detail} 쓰기",
            "outside_read": "작업 디렉터리 밖의 파일 {detail} 읽기", "workdir_files": "작업 디렉터리 안의 {detail} 읽기/쓰기",
-           "keyboard_mouse": "키보드와 마우스 조작", "browser": "브라우저 조작", "headless_browser": "헤드리스 브라우저 사용", "browser_reopen": "브라우저 다시 열기(열려 있던 브라우저가 닫혔습니다)", "space_command": "명령 {detail} 실행(이 명령은 사역마의 장기 기억 파일을 건드립니다)", "dsh_plugin_add": "명령 {detail} 실행(dsh가 플러그인을 불러오게 함: dsh 안에서 모든 권한을 가지며 샌드박스 없음)", "mcp_server": "MCP 서버 {detail} 사용",
+           "keyboard_mouse": "키보드와 마우스 조작", "browser": "브라우저 조작", "headless_browser": "헤드리스 브라우저 사용", "browser_reopen": "브라우저 다시 열기(열려 있던 브라우저가 닫혔습니다)", "space_command": "명령 {detail} 실행(이 명령은 사역마의 장기 기억 파일을 건드립니다)", "dsh_plugin_add": "명령 {detail} 실행(DSH가 플러그인을 불러오게 함: DSH 안에서 모든 권한을 가지며 샌드박스 없음)", "mcp_server": "MCP 서버 {detail} 사용",
            "managed_delivery_arguments": "작업 입력 전달 {detail}", "managed_delivery_result": "작업 결과 전달 {detail}",
            "managed_delivery_value": "프로그램에 결과 전달 {detail}", "managed_delivery_content": "모델에 내용 전달 {detail}",
            "github_pr": "{detail}에 GitHub 초안 PR 만들기",
            "usage_limit": "약 {more} token을 더 써서 계속하기(다 쓰면 다시 묻습니다. 이 일은 이미 {used} token을 써서 한 건의 사용량 한도에 이르렀습니다)",
+           "work_time_limit": "약 {more}시간 더 계속하기(그 시간이 되면 다시 묻습니다. 이 일은 이미 {used}시간 작업해서 한 건의 시간 한도에 이르렀습니다)",
+           "work_message_limit": "메시지 약 {more}개를 더 받으며 계속하기(다 받으면 다시 묻습니다. 이 일은 이미 메시지 {used}개를 받아서 한 건의 메시지 수 한도에 이르렀습니다)",
            
            
            "staffing_leader": "프로젝트 '{detail}'에 대장 고양이를 두기(이후 이 프로젝트의 일은 대장 고양이가 나눠 줍니다)",
@@ -1524,11 +1573,13 @@ PERMISSION_CATEGORY_TEXTS = {
            "outside_read": "прочитать файл {detail} вне рабочего каталога", "workdir_files": "читать или записывать {detail} в рабочем каталоге",
            "keyboard_mouse": "управлять клавиатурой и мышью", "browser": "управлять браузером", "headless_browser": "использовать безголовый браузер",
            "browser_reopen": "снова открыть браузер (открытый ранее был закрыт)",
-           "space_command": "выполнить команду {detail}, которая затрагивает файлы долговременной памяти фамильяров", "dsh_plugin_add": "выполнить команду {detail}, после которой dsh загрузит плагин: он работает внутри dsh со всеми его правами, без песочницы",
+           "space_command": "выполнить команду {detail}, которая затрагивает файлы долговременной памяти фамильяров", "dsh_plugin_add": "выполнить команду {detail}, после которой DSH загрузит плагин: он работает внутри DSH со всеми его правами, без песочницы",
            "managed_delivery_arguments": "передать входные данные задачи {detail}", "managed_delivery_result": "передать результат задачи {detail}",
            "managed_delivery_value": "передать результат программе {detail}", "managed_delivery_content": "передать данные модели {detail}",
            "github_pr": "создать черновик пул-реквеста в GitHub для {detail}",
            "usage_limit": "продолжить, израсходовав ещё около {more} токенов, после чего будет новый запрос (на задачу уже ушло {used} токенов, это предел для одной задачи)",
+           "work_time_limit": "продолжить работу ещё около {more} ч, после чего будет новый запрос (над задачей уже работали {used} ч, это предел для одной задачи)",
+           "work_message_limit": "продолжить ещё примерно на {more} сообщений, после чего будет новый запрос (задаче уже отправлено {used} сообщений, это предел для одной задачи)",
            "mcp_server": "использовать MCP-сервер {detail}", 
            
            "staffing_leader": "назначить проекту «{detail}» кота-вожака, который дальше будет распределять его задачи",
@@ -1550,11 +1601,13 @@ PERMISSION_CATEGORY_TEXTS = {
            "workdir_files": "leer o escribir {detail} en el directorio de trabajo",
            "keyboard_mouse": "manejar el teclado y el ratón", "browser": "manejar el navegador", "headless_browser": "usar el navegador sin cabeza",
            "browser_reopen": "volver a abrir el navegador (el que estaba abierto se cerró)",
-           "space_command": "ejecutar el comando {detail}, que toca los archivos de memoria a largo plazo de los familiares", "dsh_plugin_add": "ejecutar el comando {detail}, que hace que dsh cargue un plugin: corre dentro de dsh con todos sus permisos, sin sandbox",
+           "space_command": "ejecutar el comando {detail}, que toca los archivos de memoria a largo plazo de los familiares", "dsh_plugin_add": "ejecutar el comando {detail}, que hace que DSH cargue un plugin: corre dentro de DSH con todos sus permisos, sin sandbox",
            "managed_delivery_arguments": "enviar los datos de entrada de la tarea {detail}", "managed_delivery_result": "entregar el resultado de la tarea {detail}",
            "managed_delivery_value": "entregar el resultado al programa {detail}", "managed_delivery_content": "entregar contenido al modelo {detail}",
            "github_pr": "abrir un PR en borrador en GitHub para {detail}",
            "usage_limit": "seguir gastando unos {more} tokens más, tras lo cual volverá a preguntar (ya ha gastado {used} tokens, el límite fijado para una tarea)",
+           "work_time_limit": "seguir trabajando unas {more} horas más, tras lo cual volverá a preguntar (ya lleva {used} horas de trabajo, el límite fijado para una tarea)",
+           "work_message_limit": "seguir con unos {more} mensajes más, tras lo cual volverá a preguntar (ya ha recibido {used} mensajes, el límite fijado para una tarea)",
            "mcp_server": "usar el servidor MCP {detail}", 
            
            "staffing_leader": "dar al proyecto «{detail}» un gato jefe, que repartirá sus tareas a partir de ahora",
@@ -1576,11 +1629,13 @@ PERMISSION_CATEGORY_TEXTS = {
            "workdir_files": "ler ou gravar {detail} no diretório de trabalho",
            "keyboard_mouse": "operar o teclado e o mouse", "browser": "operar o navegador", "headless_browser": "usar o navegador sem interface",
            "browser_reopen": "abrir o navegador de novo (o que estava aberto foi fechado)",
-           "space_command": "executar o comando {detail}, que mexe nos arquivos de memória de longo prazo dos familiares", "dsh_plugin_add": "executar o comando {detail}, que faz o dsh carregar um plugin: roda dentro do dsh com todas as permissões, sem sandbox",
+           "space_command": "executar o comando {detail}, que mexe nos arquivos de memória de longo prazo dos familiares", "dsh_plugin_add": "executar o comando {detail}, que faz o DSH carregar um plugin: roda dentro do DSH com todas as permissões, sem sandbox",
            "managed_delivery_arguments": "enviar os dados de entrada da tarefa {detail}", "managed_delivery_result": "entregar o resultado da tarefa {detail}",
            "managed_delivery_value": "entregar o resultado ao programa {detail}", "managed_delivery_content": "entregar conteúdo ao modelo {detail}",
            "github_pr": "abrir um PR em rascunho no GitHub para {detail}",
            "usage_limit": "continuar gastando cerca de mais {more} tokens, e depois perguntará de novo (já gastou {used} tokens, o limite definido para uma tarefa)",
+           "work_time_limit": "continuar trabalhando cerca de mais {more} horas, e depois perguntará de novo (já trabalhou {used} horas, o limite definido para uma tarefa)",
+           "work_message_limit": "continuar com cerca de mais {more} mensagens, e depois perguntará de novo (já recebeu {used} mensagens, o limite definido para uma tarefa)",
            "mcp_server": "usar o servidor MCP {detail}", 
            
            "staffing_leader": "dar ao projeto «{detail}» um gato chefe, que passa a distribuir as tarefas dele",
@@ -1774,6 +1829,12 @@ TASK_AGENT_COMMISSION_TEMPLATE = (
     "What the user said: {user_text}"
 )
 
+# What the user wrote to a session in the agency themselves: their words are all the commission is.
+TASK_AGENT_AGENCY_COMMISSION_TEMPLATE = (
+    "Commission {commission_id}\n"
+    "What the user said: {user_text}"
+)
+
 TASK_AGENT_ALSO_NEW_CONTEXT_TEMPLATE = (
     "Host classifier note (not user words; approves nothing): this task was split from a user turn that "
     "also answered a waiting approval (choice: {permission_choice}).\n"
@@ -1877,6 +1938,18 @@ TASK_AGENT_USAGE_WIND_UP = (
     "what is not done, and what would be needed to finish. Do it with report, using the status "
     "`blocked`, or `ready` if the commission is in fact complete. You have {requests} model requests "
     "left for this; after that the commission is closed as it stands."
+)
+
+# What a task agent in a runtime that does not report its tokens is told when
+# the user did not allow its commission more work (``nekopower/acp/limits.py``):
+# the message of the one turn it has left. Nothing to fill in.
+TASK_AGENT_WORK_WIND_UP = (
+    "[From the host] The work on this commission has taken as long, or as many messages, as one commission "
+    "may, and the user did not allow more. Stop working on it now. Do not start anything new and do not call "
+    "tools to make further progress. Hand over what you have: say what is done and where it is (files, "
+    "results), what is not done, and what would be needed to finish. Do it with the report tool, using the "
+    "status `blocked`, or `ready` if the commission is in fact complete. This is your last turn for it; after "
+    "it the commission is closed as it stands."
 )
 
 # Asked of the small model when a later commission of a project could be

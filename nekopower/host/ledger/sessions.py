@@ -82,6 +82,7 @@ from .schema import (
 )
 
 
+
 class SessionsMixin:
     """Sessions, project staffing, git worktrees, presets/cards/board, and durable task agents."""
 
@@ -115,6 +116,7 @@ class SessionsMixin:
         row["model_set"] = ""
         row["adhoc"] = 0
         row["wanted_runtime"] = ""
+        row["read_cursor"] = 0
         row.update(values)
         if row.get("forked_from"):
             if row.get("forked_event_rowid") is None:
@@ -156,6 +158,7 @@ class SessionsMixin:
         columns = ", ".join(_SESSION_COLUMNS)
         marks = ", ".join("?" for _ in _SESSION_COLUMNS)
         conn.execute(f"INSERT INTO sessions ({columns}) VALUES ({marks})", [row[name] for name in _SESSION_COLUMNS])
+        self._session_changed(conn, row["id"], "created")
         session = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (row["id"],)).fetchone())
         assert session is not None
         return session
@@ -609,6 +612,7 @@ class SessionsMixin:
                     (project, session_id, DEFAULT_PROJECT),
                 )
                 if done.rowcount:
+                    self._session_changed(conn, session_id, "project")
                     theirs = [
                         str(row["id"])
                         for row in conn.execute(
@@ -742,6 +746,7 @@ class SessionsMixin:
             ]
             for row in moved:
                 conn.execute("UPDATE sessions SET workdir = ? WHERE id = ?", (workdir, row["id"]))
+                self._session_changed(conn, row["id"], "workdir")
             return {row["id"]: row["workdir"] for row in moved}
 
         return await self.run(work)
@@ -772,6 +777,7 @@ class SessionsMixin:
                     left.append(session_id)
                     continue
                 conn.execute("UPDATE sessions SET workdir = ? WHERE id = ?", (was, session_id))
+                self._session_changed(conn, session_id, "workdir")
             return tuple(left)
 
         return await self.run(work)
@@ -798,7 +804,32 @@ class SessionsMixin:
             if changes:
                 assignments = ", ".join(f"{name} = ?" for name in changes)
                 conn.execute(f"UPDATE sessions SET {assignments} WHERE id = ?", [*changes.values(), session_id])
+                shown = sorted(set(changes) & _ledger_facade.SHOWN_SESSION_COLUMNS)
+                if shown:
+                    self._session_changed(conn, session_id, *shown)
             return _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone())
+
+        return await self.run(work)
+
+    async def set_read_cursor(self, session_id: str, cursor: int) -> bool:
+        """Put on record that the user read a session's journal as far as ``cursor``; False for a session not on record.
+
+        Only further than before, and no further than ``events`` goes: a
+        page that read less (another window, an answer that came late) does
+        not take it back. A change is a change of the session's row
+        (``_session_changed``).
+        """
+
+        def work(conn: sqlite3.Connection) -> bool:
+            row = conn.execute("SELECT read_cursor FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            if row is None:
+                return False
+            top = int(conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0])
+            wanted = max(0, min(int(cursor), top))
+            if wanted > int(row["read_cursor"] or 0):
+                conn.execute("UPDATE sessions SET read_cursor = ? WHERE id = ?", (wanted, session_id))
+                self._session_changed(conn, session_id, "read")
+            return True
 
         return await self.run(work)
 
@@ -814,12 +845,15 @@ class SessionsMixin:
 
         if not project:
             return
-        await self.run(
-            lambda conn: conn.execute(
+        def work(conn: sqlite3.Connection) -> None:
+            done = conn.execute(
                 "UPDATE sessions SET project = ? WHERE id = ? AND (project IS NULL OR project = '' OR project = ?)",
                 (project, session_id, DEFAULT_PROJECT),
             )
-        )
+            if done.rowcount:
+                self._session_changed(conn, session_id, "project")
+
+        await self.run(work)
 
     # -- git worktrees ----------------------------------------------------
 
@@ -1120,6 +1154,7 @@ class SessionsMixin:
                 changes["model_was"] = current.model_ident
             assignments = ", ".join(f"{name} = ?" for name in changes)
             conn.execute(f"UPDATE sessions SET {assignments} WHERE id = ?", [*changes.values(), session_id])
+            self._session_changed(conn, session_id, "preset")
             # The one its task agent is at (at work, or waiting for the user) before one that
             # waits for its turn, and either before one that is over; the last filed of those.
             # (One that rests is not what its task agent is at: it holds no session meanwhile.)
@@ -1168,6 +1203,8 @@ class SessionsMixin:
                 f"UPDATE sessions SET {assignments} WHERE id = ? AND preset = ? AND model_set = ?",
                 [*columns.values(), session_id, preset, model_set],
             )
+            if done.rowcount > 0:
+                self._session_changed(conn, session_id, "model")
             return done.rowcount > 0
 
         return await self.run(work)
@@ -1240,6 +1277,7 @@ class SessionsMixin:
                         again["model_was"] = current.model_ident
                     assignments = ", ".join(f"{name} = ?" for name in again)
                     conn.execute(f"UPDATE sessions SET {assignments} WHERE id = ?", [*again.values(), session_id])
+                    self._session_changed(conn, session_id, "model")
                     current = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone())
                 return current, slot
             if preset is not None and current.preset != preset:
@@ -1256,6 +1294,7 @@ class SessionsMixin:
                 changes["model_was"] = current.model_ident
             assignments = ", ".join(f"{name} = ?" for name in changes)
             conn.execute(f"UPDATE sessions SET {assignments} WHERE id = ?", [*changes.values(), session_id])
+            self._session_changed(conn, session_id, "model")
             self._agent_event(
                 conn, agent.id, session_id, "model_set", {"from": current.model_set, "to": slot, "by": by}
             )
@@ -1341,6 +1380,7 @@ class SessionsMixin:
             if changes:
                 assignments = ", ".join(f"{name} = ?" for name in changes)
                 conn.execute(f"UPDATE sessions SET {assignments} WHERE id = ?", [*changes.values(), session_id])
+                self._session_changed(conn, session_id, "card")
             kept = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone())
             return kept, tuple(written)
 
@@ -1563,16 +1603,23 @@ class SessionsMixin:
             row = conn.execute("SELECT * FROM commissions WHERE id = ?", (commission_id,)).fetchone()
             commission = _commission(row)
             if commission is not None and commission.session_id != session_id:
-                conn.execute("UPDATE sessions SET status = 'closed' WHERE id = ? AND status != 'cleared'", (session_id,))
+                if conn.execute(
+                    "UPDATE sessions SET status = 'closed' WHERE id = ? AND status NOT IN ('cleared', 'closed')", (session_id,)
+                ).rowcount:
+                    self._session_changed(conn, session_id, "status")
                 return commission
             status = commission.status if commission is not None else None
             resting = status == "working" and commission.resting_since is not None
             if status in ("queued", "working") and not resting:
                 return commission
             if status == "waiting_user":
-                conn.execute("UPDATE sessions SET status = 'waiting' WHERE id = ?", (session_id,))
+                moved = conn.execute("UPDATE sessions SET status = 'waiting' WHERE id = ? AND status != 'waiting'", (session_id,))
             else:
-                conn.execute("UPDATE sessions SET status = 'closed' WHERE id = ? AND status != 'cleared'", (session_id,))
+                moved = conn.execute(
+                    "UPDATE sessions SET status = 'closed' WHERE id = ? AND status NOT IN ('cleared', 'closed')", (session_id,)
+                )
+            if moved.rowcount:
+                self._session_changed(conn, session_id, "status")
             return commission
 
         return await self.run(work)
@@ -1589,6 +1636,7 @@ class SessionsMixin:
             srow = conn.execute("SELECT space_tainted FROM sessions WHERE id = ?", (session_id,)).fetchone()
             was_tainted = bool(srow is not None and srow["space_tainted"])
             conn.execute("UPDATE sessions SET status = 'cleared', space_tainted = 0 WHERE id = ?", (session_id,))
+            self._session_changed(conn, session_id, "status")
             rows = conn.execute(
                 "SELECT id FROM commissions WHERE session_id = ? ORDER BY created_at, rowid", (session_id,)
             ).fetchall()
@@ -1860,6 +1908,9 @@ class SessionsMixin:
             else:
                 conn.execute("DELETE FROM agent_events WHERE session_id = ?", (session.id,))
             cursor = conn.execute("DELETE FROM sessions WHERE id = ?", (session.id,))
+            if cursor.rowcount > 0:
+                # Its row of ``events`` stays: what a page was told of it, it is told is gone.
+                self._session_changed(conn, session.id, "gone")
             return cursor.rowcount > 0
 
         return await self.run(work)
@@ -2066,6 +2117,7 @@ class SessionsMixin:
             conn.execute("UPDATE agents SET dismissed_at = ? WHERE id = ?", (self._clock(), agent.id))
             self._agent_event(conn, agent.id, session.id, "dismissed", {"by": by, "project": session.project})
             self._event_of_session(conn, session.id, "dismissed", {"session": session.id, "by": by})
+            self._session_changed(conn, session.id, "archived")
             kept = _agent(conn.execute("SELECT * FROM agents WHERE id = ?", (agent.id,)).fetchone())
             return session, kept, True
 
@@ -2110,6 +2162,7 @@ class SessionsMixin:
             conn.execute("UPDATE agents SET name = ? WHERE id = ?", (clean, agent.id))
             self._agent_event(conn, agent.id, session.id, "renamed", {"by": by, "was": old_name, "name": clean})
             self._event_of_session(conn, session.id, "renamed", {"session": session.id, "by": by, "was": old_name, "name": clean})
+            self._session_changed(conn, session.id, "name")
             updated_session = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (session.id,)).fetchone())
             updated_agent = _agent(conn.execute("SELECT * FROM agents WHERE id = ?", (agent.id,)).fetchone())
             return updated_session, updated_agent, True
@@ -2211,6 +2264,8 @@ class SessionsMixin:
             for commission_id in passed:
                 self._set_session(conn, commission_id, stays.id)
                 self._event(conn, commission_id, "merged", {"from": gone.id, "to": stays.id, "name": gone.name, "by": by})
+                # For the journals: what is on record of it is news to a page of the one it is in now.
+                self._moved_to_session(conn, commission_id, gone.id, stays.id)
             had = _ledger_facade.growth.level_of(_ledger_facade.growth.read_done(conn, mine.id))
             # (The levels it reached were its own: the one that stays is counted anew, below.)
             conn.execute("DELETE FROM agent_events WHERE agent_id = ? AND type = 'level_up'", (theirs.id,))
@@ -2245,6 +2300,9 @@ class SessionsMixin:
                 self._event_of_session(
                     conn, stays.id, "merged", {"from": gone.id, "to": stays.id, "name": gone.name, "by": by}
                 )
+            self._session_changed(conn, stays.id, "merged")
+            # The one merged is in no list any more: a page drops it (as one dismissed).
+            self._session_changed(conn, gone.id, "merged", "gone")
             now = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (stays.id,)).fetchone())
             was = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (gone.id,)).fetchone())
             return now, was, passed
@@ -2393,6 +2451,7 @@ class SessionsMixin:
                 self._event_of_session(
                     conn, session.id, "recalled", {"session": session.id, "to": session.id, "project": session.project, "by": by}
                 )
+                self._session_changed(conn, session.id, "archived")
                 if seat is not None:
                     conn.execute("UPDATE sessions SET seat = ?, adhoc = 0 WHERE id = ?", (seat, session.id))
                     session = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (session.id,)).fetchone())
@@ -2414,6 +2473,8 @@ class SessionsMixin:
                 "UPDATE sessions SET name = ?, adhoc = 0 WHERE id = ?",
                 (self._free_name(conn, session.lanlan_name, f"{session.name} (past)"), session.id),
             )
+            # No list holds it from here on (``Agent.session_id`` is the new one): gone, for a page that shows it.
+            self._session_changed(conn, session.id, "name", "gone")
             made = self._insert_session(
                 conn,
                 {

@@ -158,6 +158,8 @@ export interface ToolEntry extends EntryBase {
   /** Its output: the beginning, or of a command and of one still running the end. */
   result: string
   result_full: FullRef | null
+  /** While it runs, how far its output has come in all, whole or not; null once it is over. */
+  result_size: number | null
   exit_code?: number | null
   /** Lines read, or places found. */
   count?: number | null

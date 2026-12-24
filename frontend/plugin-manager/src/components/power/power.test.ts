@@ -36,7 +36,7 @@ function choices(chosen: string, installed: Record<string, boolean> = {}): Runti
   return {
     default: chosen,
     runtimes: ['builtin', 'dsh', 'third'].map(name => ({
-      name, installed: installed[name] ?? name === 'builtin', default: name === chosen, capabilities: can, last_error: null, sessions: 0,
+      name, ...(name === 'dsh' ? { display: 'DeepSeek Harness' } : {}), installed: installed[name] ?? name === 'builtin', default: name === chosen, capabilities: can, last_error: null, sessions: 0,
       installing: false, install_error: null,
     })),
   }
@@ -170,7 +170,7 @@ describe('the runtime tab', () => {
     const offered = [...document.querySelectorAll('[data-testid="runtime-default"] .choice')].map(item => item.textContent)
     expect(offered).toEqual([
       words.runtime.choose.builtin + words.runtime.choose.builtinHint,
-      'dsh' + words.runtime.choose.optionalHint,
+      'DeepSeek Harness' + words.runtime.choose.optionalHint,
       'third' + words.runtime.choose.missingHint,
     ])
     expect(choice('builtin').checked).toBe(true)
@@ -181,6 +181,21 @@ describe('the runtime tab', () => {
     expect(choice('third').checked).toBe(true)
     // What the change does not speak of is as it was.
     expect(byTest('dsh-state')?.textContent).toContain(words.runtime.dsh.installed)
+  })
+
+  it('says of a runtime what it does without asking first, by what it can do and not by its name', async () => {
+    const listed = choices('builtin', { dsh: true, third: true })
+    const [, dsh, third] = listed.runtimes
+    third!.capabilities = { ...can, asks_before: 'writes_and_commands' }
+    api.getRuntime.mockResolvedValue({ ...runtime({ installed: true }), ...listed })
+    await mount(RuntimeTab)
+    const heeds = () => [...document.querySelectorAll('[data-testid="runtime-default"] .choice')].map(item => item.querySelector('.heed')?.textContent ?? '')
+    expect(heeds()).toEqual(['', '', words.runtime.choose.readsUnasked])
+
+    cleanup?.()
+    dsh!.capabilities = { ...can, asks_before: 'none' }
+    await mount(RuntimeTab)
+    expect(heeds()).toEqual(['', words.runtime.choose.asksNothing, words.runtime.choose.readsUnasked])
   })
 
   it('goes on asking about a download after a change of the runtime was not taken, and shows a change that was', async () => {

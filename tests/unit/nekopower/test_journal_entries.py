@@ -1,0 +1,940 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""What rows of the ledger come to as entries of a journal (``nekopower.host.journal.entries``), without a host.
+
+docs/design/nekopower-agency/03-session-journal-and-stream.md section 13, rows made
+into entries, and calls paired and bounded; and the lengths a page counts
+(``journal.text``) and the kinds of calls (``journal.kinds``).
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from nekopower.host.journal import kinds
+from nekopower.host.journal.entries import Child, Facts, Row, normalize
+from nekopower.host.journal.text import head, tail, units
+
+CID = "c0ffee0000000001"
+
+
+def _facts(**more: Any) -> Facts:
+    values: dict[str, Any] = {"id": CID, "source": "dispatch", "dispatch_text": "tidy the notes", "status": "working"}
+    values.update(more)
+    return Facts(**values)
+
+
+def _rows(*items: tuple[str, dict[str, Any]], start: int = 100) -> list[Row]:
+    return [Row(start + at, at + 1, 1000.0 + at, kind, payload) for at, (kind, payload) in enumerate(items)]
+
+
+def _by_type(made: Any, kind: str) -> list[dict[str, Any]]:
+    return [entry for entry in made.entries if entry["type"] == kind]
+
+
+def test_lengths_are_counted_as_a_page_counts_them():
+    assert units("ab") == 2
+    assert units("猫") == 1
+    # Outside the basic plane: two, as JavaScript's length says.
+    assert units("🐱") == 2 and len("🐱") == 1
+    assert head("a🐱b", 2) == "a"  # never half of a pair
+    assert head("a🐱b", 3) == "a🐱"
+    assert tail("a🐱b", 2) == "b"
+    assert tail("a🐱b", 3) == "🐱b"
+
+
+def test_tools_go_by_kind_and_not_by_name():
+    assert kinds.tool_kind("bash") == "shell"
+    assert kinds.tool_kind("glob") == "search"
+    assert kinds.tool_kind("something_new") == "other"
+    assert kinds.tool_kind("anything", "edit") == "edit"
+    assert kinds.tool_kind("anything", "not a kind") == "other"
+    assert kinds.tool_kind("browser_click") == "plugin"
+    assert kinds.subject_of("shell", {"command": "python wind.py"}) == "python wind.py"
+    assert kinds.subject_of("read", {"file_path": "notes/a.md"}) == "notes/a.md"
+    assert kinds.subject_of("edit", {"path": "x"}, title="Edit the header") == "Edit the header"
+
+
+def test_a_request_for_approval_is_said_by_its_command_alone():
+    view = kinds.ask_view(
+        {"id": "q1", "kind": "permission", "category": "run_command", "detail": {"command": "rm -r old/", "cwd": "D:/x"}}
+    )
+    assert view == {"kind": "permission", "tool_kind": "shell", "summary": "rm -r old/", "question_id": "q1"}
+    asked = kinds.ask_view({"id": "q2", "kind": "questions", "questions": [{"question": "Which one?"}]})
+    assert asked["summary"] == "Which one?" and asked["tool_kind"] is None
+
+
+def test_a_run_comes_to_a_turn_with_what_was_said_thought_and_done_in_it():
+    rows = _rows(
+        ("created", {"source": "dispatch"}),
+        ("status", {"from": "queued", "to": "working"}),
+        ("turn_start", {}),
+        ("opened", {"session_id": "s"}),
+        ("thinking", {}),
+        ("thinking_end", {"of": 5, "text": "first look", "size": 10, "full": False}),
+        ("reply_start", {}),
+        ("text", {"text": "Hello "}),
+        ("text", {"text": "there."}),
+        ("usage", {"input": 100, "output": 10, "total_tokens": 110}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {"command": "ls"}}),
+        ("tool_update", {"tool_call_id": "a", "tool_name": "bash", "text": "one\n", "offset": 0}),
+        ("tool_end", {"tool_call_id": "a", "tool_name": "bash", "is_error": False, "text": "one\ntwo\n", "exit_code": 0}),
+        ("tool_start", {"tool_call_id": "r", "tool_name": "report", "args": {"status": "ready"}}),
+        ("report", {"status": "ready", "summary": "done it"}),
+        ("status", {"from": "working", "to": "done"}),
+        ("tool_end", {"tool_call_id": "r", "tool_name": "report", "is_error": False, "text": "ok"}),
+        ("ended", {"reason": "completed"}),
+    )
+    made = normalize(_facts(status="done"), rows)
+    assert [entry["type"] for entry in made.entries] == ["turn", "brief", "thinking", "reply", "tool", "report"]
+    turn = made.entries[0]
+    assert turn["id"] == f"{CID}/3" and turn["end"] == "done" and turn["rev"] == rows[-1].rowid
+    assert turn["usage"] == {"requests": 1, "tokens": 110}
+    # The turn begins no later than what it was told.
+    brief = made.entries[1]
+    assert brief["cursor"] >= turn["cursor"] and brief["turn"] == turn["id"]
+    assert (brief["from"], brief["human"], brief["text"]) == ("character", False, "tidy the notes")
+    thought = made.entries[2]
+    assert (thought["text"], thought["full"], thought["rev"]) == ("first look", None, rows[5].rowid)
+    reply = made.entries[3]
+    assert reply["id"] == f"{CID}:7" and reply["text"] == "Hello there." and reply["rev"] == rows[8].rowid
+    tool = made.entries[4]
+    assert (tool["tool_kind"], tool["state"], tool["subject"], tool["exit_code"]) == ("shell", "ok", "ls", 0)
+    assert tool["result"] == "one\ntwo\n" and tool["rev"] == rows[12].rowid
+    # The report is told by its entry, not by the call that made it.
+    assert made.entries[5]["status"] == "done"
+    outline = made.outlines[0]
+    assert outline["kinds"] == {"thinking": 1, "shell": 1} and outline["has_reply"] and outline["rev"] == turn["rev"]
+    assert made.rev == turn["rev"]
+
+
+def test_a_call_without_an_end_is_interrupted_with_its_turn_and_one_without_a_start_is_passed_over():
+    rows = _rows(
+        ("turn_start", {}),
+        ("tool_end", {"tool_call_id": "late", "tool_name": "read", "is_error": False, "text": "x"}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "read", "args": {"path": "a.md"}}),
+        ("ended", {"reason": "aborted"}),
+    )
+    made = normalize(_facts(), rows)
+    tool = _by_type(made, "tool")
+    assert len(tool) == 1 and tool[0]["state"] == "interrupted" and tool[0]["rev"] == rows[-1].rowid
+    assert _by_type(made, "turn")[0]["end"] == "stopped"
+
+
+def test_a_turn_without_its_end_goes_on_and_one_the_host_left_ends_as_the_commission_did():
+    open_turn = normalize(_facts(), _rows(("turn_start", {}), ("reply_start", {}), ("text", {"text": "hi"})))
+    assert _by_type(open_turn, "turn")[0]["end"] is None
+    left = normalize(
+        _facts(status="failed"),
+        _rows(("turn_start", {}), ("status", {"from": "working", "to": "failed", "reason": "the host process ended"})),
+    )
+    turn = _by_type(left, "turn")[0]
+    assert turn["end"] == "failed" and turn["reason"] == "the host process ended"
+
+
+def test_a_turn_read_as_ended_with_its_commission_that_goes_on_after_all_is_newer_than_that_read():
+    rows = _rows(
+        ("turn_start", {}),
+        ("thinking", {}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {"command": "ls"}}),
+        ("status", {"from": "working", "to": "blocked", "reason": "no room"}),
+        # Taken up again before its run said it ended.
+        ("status", {"from": "blocked", "to": "queued"}),
+    )
+    read = normalize(_facts(status="blocked"), rows[:4])
+    (turn_read,), (thought_read,), (call_read,) = (_by_type(read, kind) for kind in ("turn", "thinking", "tool"))
+    assert (turn_read["end"], call_read["state"]) == ("blocked", "interrupted") and thought_read["ended_at"] is not None
+    after = normalize(_facts(status="queued"), rows)
+    (turn,), (thought,), (call,) = (_by_type(after, kind) for kind in ("turn", "thinking", "tool"))
+    # Told to a page that read it ended: it goes on.
+    assert (turn["end"], thought["ended_at"], call["state"]) == (None, None, "running")
+    assert turn["rev"] == thought["rev"] == call["rev"] == rows[-1].rowid
+    assert rows[-1].rowid > max(turn_read["rev"], thought_read["rev"], call_read["rev"])
+
+
+def test_a_question_is_answered_or_withdrawn_in_its_entry():
+    asked = ("asked", {"question_id": "q1", "kind": "permission", "tool_kind": "shell", "summary": "rm -r old/"})
+    answered = normalize(
+        _facts(), _rows(("turn_start", {}), asked, ("tool_answered", {"question_kind": "permission", "choice": "once"}))
+    )
+    ask = _by_type(answered, "ask")[0]
+    assert (ask["state"], ask["choice"], ask["tool_kind"], ask["summary"]) == ("answered", "once", "shell", "rm -r old/")
+    withdrawn = normalize(_facts(), _rows(("turn_start", {}), asked, ("question_withdrawn", {"question": "x"})))
+    ask = _by_type(withdrawn, "ask")[0]
+    assert ask["state"] == "withdrawn" and ask["rev"] > ask["cursor"]
+
+
+def test_a_commission_that_never_got_to_work_has_a_turn_stuck_with_its_code():
+    rows = _rows(
+        ("created", {"source": "console"}),
+        ("runtime_unavailable", {"wanted": "dsh", "reason": "dsh is not installed", "code": "runtime_not_installed"}),
+        ("status", {"from": "queued", "to": "blocked", "reason": "stuck"}),
+    )
+    made = normalize(_facts(source="console", dispatch_text="sort it by weight", status="blocked"), rows)
+    assert [entry["type"] for entry in made.entries] == ["turn", "brief"]
+    turn, brief = made.entries
+    assert (turn["end"], turn["code"], turn["reason"]) == ("blocked", "runtime_not_installed", "dsh is not installed")
+    assert turn["cursor"] == brief["cursor"]  # the same row: the turn first
+    assert (brief["from"], brief["human"], brief["text"]) == ("user", True, "sort it by weight")
+    # Taken up again: a turn of its own after it.
+    again = normalize(
+        _facts(source="console", dispatch_text="sort it by weight"),
+        [*rows, *_rows(("runtime_changed", {"runtime": "builtin"}), ("turn_start", {}), ("reply_start", {}), start=200)],
+    )
+    assert [entry["type"] for entry in again.entries if entry["type"] == "turn"] == ["turn", "turn"]
+    assert again.outlines[-1]["end"] is None
+
+
+def test_a_commission_that_ended_before_it_got_to_work_has_a_turn_with_what_it_was_given_and_why():
+    failed = _rows(
+        ("created", {"source": "console"}),
+        ("status", {"from": "queued", "to": "failed", "reason": "the task agent could not be started: cannot start"}),
+    )
+    made = normalize(_facts(source="console", dispatch_text="sort the list", status="failed"), failed)
+    assert [entry["type"] for entry in made.entries] == ["turn", "brief"]
+    turn, brief = made.entries
+    assert (turn["end"], turn["reason"]) == ("failed", "the task agent could not be started: cannot start")
+    assert (brief["text"], brief["turn"]) == ("sort the list", turn["id"])
+    # What is written of it after (its run's end, why it could not start) is of that turn: no other.
+    for after in (("ended", {"reason": "error", "error": "cannot start"}), ("runtime_unavailable", {"reason": "dsh is not installed", "code": "runtime_not_installed"})):
+        later = normalize(_facts(source="console", dispatch_text="sort the list", status="failed"), [*failed, *_rows(after, start=200)])
+        assert len(_by_type(later, "turn")) == 1 and len(_by_type(later, "brief")) == 1
+    blocked = _by_type(normalize(_facts(source="console", dispatch_text="sort the list"), [*failed, *_rows(("runtime_unavailable", {"reason": "dsh is not installed", "code": "runtime_not_installed"}), start=200)]), "turn")[0]
+    assert (blocked["end"], blocked["code"], blocked["reason"]) == ("blocked", "runtime_not_installed", "dsh is not installed")
+    # Stopped while it waited for a place, with something said to it meanwhile: all of it, and that it was stopped.
+    stopped = normalize(
+        _facts(source="console", dispatch_text="sort the list", status="cancelled"),
+        _rows(
+            ("created", {"source": "console"}),
+            ("notice", {"code": "queued"}),
+            ("told", {"text": "by weight"}),
+            ("status", {"from": "queued", "to": "cancelled", "reason": "stopped by the user"}),
+        ),
+    )
+    turn = _by_type(stopped, "turn")[0]
+    assert (turn["end"], turn.get("reason")) == ("stopped", None)
+    assert [entry["text"] for entry in _by_type(stopped, "brief")] == ["sort the list", "by weight"]
+    assert all(entry["turn"] == turn["id"] for entry in _by_type(stopped, "brief"))
+    # Taken up again with more said, and refused then for want of its runtime: a turn of its own, with what was said.
+    again = normalize(
+        _facts(source="console", dispatch_text="sort the list", status="blocked"),
+        [*failed, *_rows(
+            ("told", {"text": "try again please"}),
+            ("status", {"from": "failed", "to": "queued"}),
+            ("runtime_unavailable", {"reason": "dsh is not installed", "code": "runtime_not_installed"}),
+            ("status", {"from": "queued", "to": "blocked", "reason": "stuck"}),
+            start=200,
+        )],
+    )
+    first, second = _by_type(again, "turn")
+    assert (first["end"], first["reason"]) == ("failed", "the task agent could not be started: cannot start")
+    assert (second["end"], second["code"]) == ("blocked", "runtime_not_installed")
+    assert [(entry["text"], entry["turn"]) for entry in _by_type(again, "brief")] == [("sort the list", first["id"]), ("try again please", second["id"])]
+    # Taken up again with more said, and ending again before it got to work (the host shut down): a turn of its own.
+    ended_again = normalize(
+        _facts(source="console", dispatch_text="sort the list", status="cancelled"),
+        [*failed, *_rows(
+            ("told", {"text": "once more"}),
+            ("status", {"from": "failed", "to": "queued"}),
+            ("status", {"from": "queued", "to": "cancelled", "reason": "the host was shut down"}),
+            start=200,
+        )],
+    )
+    first, second = _by_type(ended_again, "turn")
+    assert (first["end"], second["end"]) == ("failed", "stopped")
+    assert [(entry["text"], entry["turn"]) for entry in _by_type(ended_again, "brief")] == [("sort the list", first["id"]), ("once more", second["id"])]
+    # Done, said more to and stopped while it waited for its next run: as it was, the turn it had is not touched.
+    waited = normalize(
+        _facts(status="cancelled"),
+        _rows(
+            ("turn_start", {}),
+            ("ended", {"reason": "completed"}),
+            ("status", {"from": "working", "to": "waiting_user"}),
+            ("status", {"from": "waiting_user", "to": "cancelled"}),
+        ),
+    )
+    assert [turn["end"] for turn in _by_type(waited, "turn")] == ["done"]
+    # Done without a turn of its own (handled elsewhere): as it was, nothing made up for it.
+    assert not _by_type(normalize(_facts(status="done"), _rows(("created", {}), ("status", {"from": "queued", "to": "done"}))), "turn")
+
+
+def test_what_the_user_said_to_a_question_is_shown_where_the_row_keeps_it_apart_from_what_its_runtime_was_given():
+    asked = ("asked", {"question_id": "q1", "kind": "questions", "summary": "Which colour?"})
+    given = '{"answers":[{"id":"a","selected":["Blue"]}]}'
+    rows = _rows(("turn_start", {}), asked, ("status", {"from": "working", "to": "waiting_user"}), ("ended", {"reason": "completed"}))
+    answered = [*rows, *_rows(("status", {"from": "waiting_user", "to": "working"}), ("answered", {"text": given, "resumed": True, "said": "Blue"}), start=200)]
+    assert _by_type(normalize(_facts(), answered), "ask")[0]["answer"] == "Blue"
+    # A row that keeps nothing apart: as written.
+    plain = [*rows, *_rows(("status", {"from": "waiting_user", "to": "working"}), ("answered", {"text": "the blue one"}), start=200)]
+    assert _by_type(normalize(_facts(), plain), "ask")[0]["answer"] == "the blue one"
+
+
+def test_a_started_task_agent_is_on_the_call_that_says_it_started_it():
+    rows = _rows(
+        ("turn_start", {}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "subagent", "args": {"description": "count the boxes"}}),
+        ("tool_start", {"tool_call_id": "b", "tool_name": "subagent", "args": {"description": "weigh the boxes"}}),
+        ("subagent_started", {"name": "Counter", "commission_id": "k1", "tool_call_id": "a"}),
+        ("subagent_started", {"name": "Weigher", "commission_id": "k2", "tool_call_id": "b"}),
+    )
+    first, second = _by_type(normalize(_facts(), rows), "tool")
+    assert (first["child"]["name"], second["child"]["name"]) == ("Counter", "Weigher")
+
+
+def test_what_was_said_between_runs_is_what_the_next_turn_was_started_with():
+    rows = _rows(
+        ("turn_start", {}),
+        ("ended", {"reason": "completed"}),
+        ("told", {"text": "and the kitchen", "resumed": True}),
+        ("woken", {"wake_ids": [1]}),
+        ("turn_start", {}),
+        ("reply_start", {}),
+    )
+    made = normalize(_facts(), rows)
+    turns = _by_type(made, "turn")
+    given, told = _by_type(made, "brief")
+    assert (given["text"], given["turn"]) == ("tidy the notes", turns[0]["id"])
+    assert told["turn"] == turns[1]["id"] and turns[1]["cursor"] == told["cursor"]
+    assert (told["from"], told["human"]) == ("user", True)
+    woken = _by_type(made, "notice")[0]
+    assert woken["code"] == "woken" and woken["turn"] is None
+
+
+def test_a_started_task_agent_is_on_the_call_that_started_it_and_makes_it_newer():
+    child = Child("k1", "s-child", "Worker", "worker", "worker", "builtin", "done", rev=900)
+    rows = _rows(
+        ("turn_start", {}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "subagent", "args": {"description": "count the boxes"}}),
+        ("subagent_started", {"name": "Worker", "commission_id": "k1", "tool_call_id": "a"}),
+    )
+    made = normalize(_facts(), rows, {"k1": child})
+    tool = _by_type(made, "tool")[0]
+    assert tool["child"] == {
+        "session_id": "s-child", "name": "Worker", "preset": "worker", "avatar": "worker", "runtime": "builtin", "state": "done",
+    }
+    assert tool["rev"] == 900 and made.outlines[0]["rev"] == 900
+
+
+def test_those_a_team_call_starts_are_all_on_it_and_none_on_a_call_that_starts_none():
+    sent = ("tool_start", {"tool_call_id": "m", "tool_name": "send_message", "args": {"to": "site", "message": "hi"}})
+    sent_end = ("tool_end", {"tool_call_id": "m", "tool_name": "send_message", "is_error": False, "text": "Queued."})
+    team = ("tool_start", {"tool_call_id": "t", "tool_name": "start_team", "args": {"parts": []}})
+    rows = _rows(
+        ("turn_start", {}), sent, sent_end, team,
+        ("subagent_started", {"name": "A", "commission_id": "k1", "tool_call_id": "t"}),
+        ("subagent_started", {"name": "B", "commission_id": "k2", "tool_call_id": "t"}),
+    )
+    message, started = _by_type(normalize(_facts(), rows), "tool")
+    assert "child" not in message
+    assert started["child"]["name"] == "A" and [each["name"] for each in started["children"]] == ["A", "B"]
+
+
+def test_a_task_agent_said_to_be_started_by_a_call_not_written_yet_is_on_that_call_once_it_is():
+    rows = _rows(
+        ("turn_start", {}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "subagent", "args": {"description": "count the boxes"}}),
+        # Its row is written as the call is made; the call, as its runtime puts it out, a moment later.
+        ("subagent_started", {"name": "Weigher", "commission_id": "k2", "tool_call_id": "b"}),
+        ("tool_start", {"tool_call_id": "b", "tool_name": "subagent", "args": {"description": "weigh the boxes"}}),
+        ("subagent_started", {"name": "Counter", "commission_id": "k1", "tool_call_id": "a"}),
+    )
+    first, second = _by_type(normalize(_facts(), rows), "tool")
+    assert (first["child"]["name"], second["child"]["name"]) == ("Counter", "Weigher")
+    assert "children" not in first
+    # Read in between, before the call of that id is: on no other call meanwhile (nothing to take back after).
+    (meanwhile,) = _by_type(normalize(_facts(), rows[:3]), "tool")
+    assert "child" not in meanwhile and meanwhile["rev"] == rows[1].rowid
+
+
+def test_task_agents_are_on_the_calls_said_to_start_them_or_on_none():
+    calls = (
+        ("turn_start", {}),
+        ("tool_start", {"tool_call_id": "toolu_x", "tool_name": "subagent", "args": {"description": "count"}}),
+        ("tool_start", {"tool_call_id": "toolu_y", "tool_name": "subagent", "args": {"description": "weigh"}}),
+    )
+    ends = (("tool_end", {"tool_call_id": "toolu_x", "tool_name": "subagent", "is_error": False, "text": "done"}), ("ended", {"reason": "completed"}))
+    # Rows from before it was said which call it was; and as dsh names its calls to the host, by the
+    # number of the request (no call is of that id): none is guessed.
+    for counter, weigher in (({}, {}), ({"tool_call_id": "7"}, {"tool_call_id": "8"})):
+        rows = _rows(
+            *calls,
+            ("subagent_started", {"name": "Counter", "commission_id": "k1", **counter}),
+            ("subagent_started", {"name": "Weigher", "commission_id": "k2", **weigher}),
+            *ends,
+        )
+        for upto in range(3, len(rows) + 1):
+            assert not any("child" in call for call in _by_type(normalize(_facts(), rows[:upto]), "tool")), upto
+
+
+def test_who_answers_a_question_is_on_the_call_that_asked_and_on_no_other():
+    ask = {"tool_name": "more_tools", "args": {"tool": "ask_session", "arguments": {}}}
+    calls = (
+        ("turn_start", {}),
+        ("tool_start", {"tool_call_id": "s", "tool_name": "subagent", "args": {"description": "count"}}),
+        ("tool_start", {"tool_call_id": "a", **ask}),
+        ("tool_start", {"tool_call_id": "b", **ask}),
+    )
+    # Side by side, on record the other way round than they were asked.
+    rows = _rows(
+        *calls,
+        ("subagent_started", {"name": "ask-2", "commission_id": "k2", "asks": "s2", "tool_call_id": "b"}),
+        ("subagent_started", {"name": "ask-1", "commission_id": "k1", "asks": "s1", "tool_call_id": "a"}),
+    )
+    assert [call.get("child", {}).get("name") for call in _by_type(normalize(_facts(), rows), "tool")] == [None, "ask-1", "ask-2"]
+    # A row from before it was said which call it was: on none, and not on one that started another.
+    rows = _rows(*calls, ("subagent_started", {"name": "ask-1", "commission_id": "k1", "asks": "s1"}))
+    assert not any("child" in call for call in _by_type(normalize(_facts(), rows), "tool"))
+
+
+def test_a_task_agent_is_not_on_an_earlier_call_whose_id_was_given_again():
+    call = {"tool_call_id": "call_0", "tool_name": "subagent"}
+    rows = _rows(
+        ("turn_start", {}),
+        ("tool_start", {**call, "args": {"description": "count"}}),
+        ("tool_end", {**call, "is_error": True, "text": "no room"}),
+        # Written before the call it is of, which has the id of the one that is over.
+        ("subagent_started", {"name": "Weigher", "commission_id": "k2", "tool_call_id": "call_0"}),
+        ("tool_start", {**call, "args": {"description": "weigh"}}),
+    )
+    over, at_work = _by_type(normalize(_facts(), rows), "tool")
+    assert "child" not in over and at_work["child"]["name"] == "Weigher"
+    # Nor on a call of a later turn: what was left of a turn that is over is of none.
+    later = _rows(
+        *((row.type, row.payload) for row in rows[:4]),
+        ("ended", {"reason": "aborted"}),
+        ("turn_start", {}),
+        ("tool_start", {**call, "args": {"description": "sort"}}),
+    )
+    assert not any("child" in each for each in _by_type(normalize(_facts(), later), "tool"))
+
+
+def test_a_call_written_late_as_its_commission_is_stopped_has_the_task_agent_it_started():
+    stopped = _rows(
+        ("turn_start", {}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "subagent", "args": {"description": "count"}}),
+        ("subagent_started", {"name": "Weigher", "commission_id": "k2", "tool_call_id": "b"}),
+        ("status", {"from": "working", "to": "cancelled"}),
+        ("tool_start", {"tool_call_id": "b", "tool_name": "subagent", "args": {"description": "weigh"}}),
+        ("ended", {"reason": "aborted"}),
+    )
+    (read,) = _by_type(normalize(_facts(status="cancelled"), stopped[:4]), "tool")
+    assert "child" not in read
+    first, second = _by_type(normalize(_facts(status="cancelled"), stopped), "tool")
+    # What a page read of it is never newer than what it reads after: nothing to take back.
+    assert "child" not in first and second["child"]["name"] == "Weigher" and first["rev"] > read["rev"]
+
+
+def test_what_the_user_redirected_it_with_begins_the_turn_after_the_one_it_ended():
+    redirected = (
+        ("turn_start", {}),
+        ("opened", {}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {"command": "ls"}}),
+        ("redirected", {"text": "do it otherwise", "spare_background_jobs": True}),
+        ("ended", {"reason": "aborted", "redirected": True}),
+    )
+    made = normalize(_facts(), _rows(*redirected, ("turn_start", {}), ("reply_start", {}), ("text", {"text": "On it."})))
+    first, second = _by_type(made, "turn")
+    assert first["end"] == "stopped"
+    said = [entry for entry in _by_type(made, "brief") if entry["text"] == "do it otherwise"]
+    assert len(said) == 1 and (said[0]["from"], said[0]["human"]) == ("user", True)
+    assert said[0]["turn"] == second["id"] and said[0]["cursor"] == second["cursor"]
+    assert [entry["type"] for entry in made.entries if entry["turn"] == second["id"]] == ["turn", "brief", "reply"]
+    # Redirected to, a run that ended before it got to work is a turn with those words all the same.
+    stopped = normalize(_facts(), _rows(*redirected, ("ended", {"reason": "aborted"})))
+    turns = _by_type(stopped, "turn")
+    assert len(turns) == 2 and turns[1]["end"] == "stopped"
+    assert [entry["text"] for entry in _by_type(stopped, "brief") if entry["turn"] == turns[1]["id"]] == ["do it otherwise"]
+    # The commission ended before the run it was redirected to began: stopped after the run was
+    # redirected, while it was (its run is told so as it ends), and done meanwhile.
+    for ending in (
+        (("status", {"from": "working", "to": "cancelled"}),),
+        (("status", {"from": "working", "to": "cancelled"}), ("ended", {"reason": "aborted"})),
+        (("status", {"from": "working", "to": "done"}),),
+    ):
+        items = [*redirected[:4], *ending] if ending[-1][0] == "ended" else [*redirected, *ending]
+        made = normalize(_facts(status=ending[0][1]["to"]), _rows(*items))
+        turns = _by_type(made, "turn")
+        assert len(turns) == 2 and turns[1]["end"] == ("done" if ending[0][1]["to"] == "done" else "stopped"), ending
+        assert [entry["text"] for entry in _by_type(made, "brief") if entry["turn"] == turns[1]["id"]] == ["do it otherwise"]
+    # Said while no run was at work: what the next one is started with.
+    idle = normalize(
+        _facts(),
+        _rows(("turn_start", {}), ("ended", {"reason": "completed"}), ("redirected", {"text": "and the kitchen"}), ("turn_start", {})),
+    )
+    turns = _by_type(idle, "turn")
+    assert [(entry["text"], entry["turn"]) for entry in _by_type(idle, "brief")] == [
+        ("tidy the notes", turns[0]["id"]), ("and the kitchen", turns[1]["id"]),
+    ]
+
+
+def test_what_it_was_redirected_with_and_its_runtime_refused_is_not_shown_as_said_to_it():
+    refused = ("error", {"command": "redirect", "message": "the conversation is being summed up; nothing can be redirected now"})
+    begun = (("turn_start", {}), ("opened", {}), ("redirected", {"text": "do it otherwise"}))
+    over = (("status", {"from": "working", "to": "done"}), ("ended", {"reason": "completed"}))
+    # Refused while a run was at work, which goes to its end: the one turn, and that it was refused.
+    made = normalize(_facts(status="done"), _rows(*begun, refused, *over))
+    assert [turn["end"] for turn in _by_type(made, "turn")] == ["done"]
+    assert [entry["text"] for entry in _by_type(made, "brief")] == ["tidy the notes"]
+    assert [entry["code"] for entry in _by_type(made, "notice")] == ["runtime_error"]
+    # Nor does it begin a turn that comes later; one said again after that, and taken, does.
+    again = (("redirected", {"text": "the short way"}), ("ended", {"reason": "aborted", "redirected": True}), ("turn_start", {}))
+    made = normalize(_facts(), _rows(*begun, refused, *again))
+    first, second = _by_type(made, "turn")
+    assert [(entry["text"], entry["turn"]) for entry in _by_type(made, "brief")] == [
+        ("tidy the notes", first["id"]), ("the short way", second["id"]),
+    ]
+    # Two at about the same time, the first of them refused as the second is on its way: the one it names.
+    two = (
+        ("redirected", {"text": "do it otherwise", "serial": 2}), ("redirected", {"text": "the short way", "serial": 3}),
+        ("error", {**refused[1], "serial": 2}), ("ended", {"reason": "aborted", "redirected": True}), ("turn_start", {}),
+    )
+    made = normalize(_facts(), _rows(*begun[:2], *two))
+    assert [entry["text"] for entry in _by_type(made, "brief")] == ["tidy the notes", "the short way"]
+    # A runtime that names none means the last.
+    made = normalize(_facts(), _rows(*begun[:2], *two[:2], refused, *two[3:]))
+    assert [entry["text"] for entry in _by_type(made, "brief")] == ["tidy the notes", "do it otherwise"]
+    # Refused while none was at work: at no time shown, so that nothing is to be taken back.
+    idle = _rows(
+        ("turn_start", {}), ("ended", {"reason": "completed"}), ("redirected", {"text": "and the kitchen"}), refused, ("turn_start", {}),
+    )
+    for upto in (3, 4, 5):
+        made = normalize(_facts(), idle[:upto])
+        assert [entry["text"] for entry in _by_type(made, "brief")] == ["tidy the notes"], upto
+
+
+def test_what_it_was_redirected_with_is_not_lost_where_its_host_went_away_and_says_so_where_it_was_shut_down():
+    from nekopower.host.ledger import HOST_ENDED_REASON
+
+    begun = (("turn_start", {}), ("opened", {}), ("redirected", {"text": "do it otherwise"}))
+    # Gone before the run at work ended for it: put on record as failed as the host starts again.
+    gone = normalize(_facts(status="failed"), _rows(*begun, ("status", {"from": "working", "to": "failed", "reason": HOST_ENDED_REASON})))
+    # Shut down as it was redirected: its run ends for the redirect, and the next one is closed at once.
+    shut = normalize(
+        _facts(status="failed"),
+        _rows(
+            *begun,
+            ("status", {"from": "working", "to": "failed", "reason": "the host was shut down"}),
+            ("ended", {"reason": "aborted", "redirected": True}),
+            ("ended", {"reason": "closed"}),
+        ),
+    )
+    for made, reason in ((gone, HOST_ENDED_REASON), (shut, "the host was shut down")):
+        first, second = _by_type(made, "turn")
+        assert (first["end"], first["reason"]) == (second["end"], second["reason"]) == ("failed", reason)
+        assert [(entry["text"], entry["turn"]) for entry in _by_type(made, "brief")] == [
+            ("tidy the notes", first["id"]), ("do it otherwise", second["id"]),
+        ]
+
+
+def test_a_turn_begins_with_what_the_commission_was_given_and_then_what_was_said_in_the_order_it_was():
+    waited = _rows(
+        ("created", {"source": "dispatch"}),
+        ("told", {"text": "extra 1"}),
+        ("told", {"text": "extra 2"}),
+        ("turn_start", {}),
+        ("opened", {}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {"command": "ls"}}),
+    )
+    made = normalize(_facts(), waited)
+    assert [entry.get("text", entry["type"]) for entry in made.entries] == ["turn", "tidy the notes", "extra 1", "extra 2", "tool"]
+    assert made.outlines[0]["brief"] == "tidy the notes"
+    # Told of at one row, all of it: a page that puts what comes later after what is at the same place has it so too.
+    assert {entry["rev"] for entry in normalize(_facts(), waited[:4]).entries} == {waited[3].rowid}
+    assert [entry.get("text", entry["type"]) for entry in normalize(_facts(), waited[:4]).entries] == ["turn", "tidy the notes", "extra 1", "extra 2"]
+    # Redirected before more was said to it: in that order as well.
+    made = normalize(
+        _facts(),
+        _rows(
+            ("turn_start", {}),
+            ("redirected", {"text": "do it otherwise"}),
+            ("ended", {"reason": "aborted", "redirected": True}),
+            ("told", {"text": "extra 1"}),
+            ("told", {"text": "extra 2"}),
+            ("turn_start", {}),
+        ),
+    )
+    second = _by_type(made, "turn")[1]
+    assert [entry["text"] for entry in made.entries if entry["turn"] == second["id"] and entry["type"] == "brief"] == [
+        "do it otherwise", "extra 1", "extra 2",
+    ]
+    assert made.outlines[1]["brief"] == "do it otherwise"
+
+
+def test_taken_up_again_after_the_user_answered_and_failing_to_start_is_a_turn_of_its_own():
+    rows = _rows(
+        ("turn_start", {}),
+        ("opened", {}),
+        ("report", {"status": "waiting", "summary": "Which list?"}),
+        ("status", {"from": "working", "to": "waiting_user"}),
+        ("asked", {"question_id": "q1", "kind": "report", "summary": "Which list?"}),
+        ("ended", {"reason": "completed"}),
+        ("status", {"from": "waiting_user", "to": "working"}),
+        ("answered", {"text": "the blue one"}),
+        ("status", {"from": "working", "to": "failed", "reason": "could not be started"}),
+    )
+    made = normalize(_facts(status="failed"), rows)
+    first, second = _by_type(made, "turn")
+    # The run that was over stays as it ended; the start after the answer is what failed.
+    assert first["end"] == "done" and "reason" not in first
+    assert (second["end"], second["reason"]) == ("failed", "could not be started")
+    assert _by_type(made, "ask")[0]["answer"] == "the blue one"
+
+
+def test_what_it_was_given_comes_before_a_question_asked_at_its_first_step():
+    rows = _rows(
+        ("turn_start", {}),
+        ("status", {"from": "queued", "to": "working"}),
+        # Written as it is asked, before what the run was given is noted.
+        ("asked", {"question_id": "q1", "kind": "questions", "summary": "Which list?"}),
+        ("opened", {}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "ask_user_question", "args": {}}),
+    )
+    made = normalize(_facts(), rows)
+    assert [entry["type"] for entry in made.entries] == ["turn", "brief", "ask", "tool"]
+    assert made.outlines[0]["first"] == made.entries[0]["cursor"]
+
+
+def test_what_a_copy_was_answered_is_on_its_question_and_not_said_again():
+    rows = _rows(
+        ("turn_start", {}),
+        ("asked", {"question_id": "q1", "kind": "questions", "summary": "Which colour?"}),
+        ("status", {"from": "working", "to": "waiting_user"}),
+        ("tool_answered", {"question_kind": "questions", "choice": "", "text": "Blue"}),
+        ("status", {"from": "waiting_user", "to": "working"}),
+        # Put on record to go back with the commission it is a copy for.
+        ("answered", {"text": "b1", "asked_by_tool": True, "said": "Blue"}),
+    )
+    made = normalize(_facts(), rows)
+    assert [(ask["state"], ask["answer"]) for ask in _by_type(made, "ask")] == [("answered", "Blue")]
+    assert [entry["text"] for entry in _by_type(made, "brief")] == ["tidy the notes"]
+
+
+def test_a_runtime_of_another_kind_is_heard_out_by_what_it_says():
+    rows = _rows(
+        ("turn_start", {}),
+        ("plan", {"steps": [{"text": "look", "status": "completed"}, {"text": "write", "status": "pending"}]}),
+        ("notice", {"code": "mode_changed", "level": "warn", "params": {"mode": "auto"}, "detail": "mode auto"}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "fs/write", "tool_kind": "edit", "title": "Edit main.py", "args": {}}),
+        (
+            "tool_end",
+            {
+                "tool_call_id": "a", "tool_name": "fs/write", "is_error": False, "text": "", "denied": False,
+                "files": [{"path": "main.py", "status": "modified", "added": 3, "deleted": 1, "patch": "@@"}],
+            },
+        ),
+        ("tool_start", {"tool_call_id": "b", "tool_name": "fs/rm", "tool_kind": "edit", "args": {"path": "x"}}),
+        ("tool_end", {"tool_call_id": "b", "tool_name": "fs/rm", "is_error": True, "text": "no", "denied": True}),
+    )
+    made = normalize(_facts(), rows)
+    plan = _by_type(made, "plan")[0]
+    assert plan["steps"] == [{"text": "look", "status": "completed"}, {"text": "write", "status": "pending"}]
+    notice = _by_type(made, "notice")[0]
+    assert (notice["code"], notice["level"], notice["params"]) == ("mode_changed", "warn", {"mode": "auto"})
+    first, second = _by_type(made, "tool")
+    assert (first["tool_kind"], first["subject"], first["files"][0]["added"]) == ("edit", "Edit main.py", 3)
+    assert second["state"] == "denied"
+    # Two calls on two things: two of a kind (one thing done twice is counted once).
+    assert made.outlines[0]["files_changed"] == 1 and made.outlines[0]["kinds"]["edit"] == 2
+
+
+def test_a_long_text_is_a_preview_with_where_its_whole_is():
+    rows = _rows(
+        ("turn_start", {}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": "{...", "_full": {"args": 9000}}),
+        ("tool_end", {"tool_call_id": "a", "tool_name": "bash", "is_error": False, "text": "head…", "_tail": "…tail", "_full": {"result": 50000}}),
+        ("thinking", {}),
+        ("thinking_end", {"of": 4, "text": "begins", "size": 7000, "full": True}),
+    )
+    made = normalize(_facts(), rows)
+    tool = _by_type(made, "tool")[0]
+    assert tool["args_full"] == {"commission": CID, "seq": 2, "field": "args", "size": 9000}
+    assert tool["result_full"] == {"commission": CID, "seq": 2, "field": "result", "size": 50000}
+    # Of a command, how its output ends.
+    assert tool["result"] == "…tail"
+    assert _by_type(made, "thinking")[0]["full"] == {"commission": CID, "seq": 4, "field": "text", "size": 7000}
+
+
+def test_the_output_of_a_call_still_running_says_where_it_stands_in_all_of_it():
+    rows = _rows(
+        ("turn_start", {}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {"command": "make"}}),
+        ("tool_update", {"tool_call_id": "a", "tool_name": "bash", "text": "x" * 4000, "offset": 6000}),
+    )
+    tool = _by_type(normalize(_facts(), rows), "tool")[0]
+    assert tool["state"] == "running" and len(tool["result"]) == 4000
+    assert tool["result_full"] == {"commission": CID, "seq": 2, "field": "output", "size": 10000}
+
+
+def test_a_question_is_over_as_of_the_row_its_commission_stops_waiting_and_its_answer_comes_after():
+    rows = _rows(
+        ("turn_start", {}),
+        ("asked", {"question_id": "q1", "kind": "report", "summary": "Which file?"}),
+        ("status", {"from": "working", "to": "waiting_user"}),
+        ("status", {"from": "waiting_user", "to": "working"}),
+        ("answered", {"text": "the second"}),
+    )
+    leaving = normalize(_facts(), rows[:4])
+    ask = _by_type(leaving, "ask")[0]
+    # Over at the row that took the question off its commission: never after the row of its session.
+    assert (ask["state"], ask["rev"]) == ("answered", rows[3].rowid)
+    ask = _by_type(normalize(_facts(), rows), "ask")[0]
+    assert (ask["state"], ask["answer"], ask["rev"]) == ("answered", "the second", rows[4].rowid)
+    # No brief of its own: the answer is the question's.
+    assert [entry["text"] for entry in _by_type(normalize(_facts(), rows), "brief")] == ["tidy the notes"]
+    stopped = normalize(_facts(status="cancelled"), [*rows[:3], *_rows(("status", {"from": "waiting_user", "to": "cancelled"}), start=200)])
+    assert _by_type(stopped, "ask")[0]["state"] == "withdrawn"
+
+
+def test_the_output_of_a_call_still_running_is_not_said_to_be_whole_where_it_may_have_been_cut():
+    from nekopower.host.journal.entries import _OUTPUT_KEPT_MAX
+
+    big = _OUTPUT_KEPT_MAX // 3 + 1
+    rows = _rows(
+        ("turn_start", {}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {"command": "make"}}),
+        ("tool_update", {"tool_call_id": "a", "tool_name": "bash", "text": "x" * 4000, "offset": big}),
+    )
+    tool = _by_type(normalize(_facts(), rows), "tool")[0]
+    assert tool["result_full"] is None and len(tool["result"]) == 4000
+
+
+def test_what_is_kept_of_output_as_it_runs_is_as_long_as_one_whole_may_be():
+    from config.nekopower_settings import JOURNAL_FULL_TEXT_MAX_BYTES
+    from nekopower.host.journal.entries import _OUTPUT_KEPT_MAX
+
+    assert _OUTPUT_KEPT_MAX == JOURNAL_FULL_TEXT_MAX_BYTES
+
+
+def test_output_a_piece_of_which_was_left_out_of_the_whole_is_not_said_to_be_whole():
+    rows = _rows(
+        ("turn_start", {}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {"command": "make"}}),
+        ("tool_update", {"tool_call_id": "a", "tool_name": "bash", "text": "x" * 4000, "offset": 0, "kept": False}),
+        ("tool_update", {"tool_call_id": "a", "tool_name": "bash", "text": "y" * 4000, "offset": 4000, "kept": True}),
+    )
+    tool = _by_type(normalize(_facts(), rows), "tool")[0]
+    assert tool["result_full"] is None and tool["result"] == "x" * 0 + tool["result"][-4000:] and tool["result"].endswith("y")
+    # Where the output stands is said all the same: a page has it as far as that, and takes no piece of it twice.
+    assert tool["result_size"] == 8000
+
+
+def test_how_far_the_output_of_a_call_has_come_is_said_while_it_runs_and_not_once_it_is_over():
+    from nekopower.host.journal.entries import _OUTPUT_KEPT_MAX
+
+    start = ("tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {"command": "make"}})
+    rows = _rows(("turn_start", {}), start)
+    assert _by_type(normalize(_facts(), rows), "tool")[0]["result_size"] == 0
+    # Kept whole, too long to be kept whole, or with nothing of it beyond the preview.
+    for text, offset, size in (("x" * 4000, 6000, 10000), ("x" * 4000, _OUTPUT_KEPT_MAX // 3 + 1, _OUTPUT_KEPT_MAX // 3 + 4001), ("ok", 0, 2)):
+        rows = _rows(("turn_start", {}), start, ("tool_update", {"tool_call_id": "a", "tool_name": "bash", "text": text, "offset": offset}))
+        assert _by_type(normalize(_facts(), rows), "tool")[0]["result_size"] == size
+    running = _rows(("turn_start", {}), start, ("tool_update", {"tool_call_id": "a", "tool_name": "bash", "text": "x" * 4000, "offset": 6000}))
+    over = [*running, *_rows(("tool_end", {"tool_call_id": "a", "tool_name": "bash", "text": "done"}), start=200)]
+    left = [*running, *_rows(("turn_start", {}), start=200)]
+    for ended in (over, left):
+        tool = _by_type(normalize(_facts(), ended), "tool")[0]
+        assert tool["ended_at"] is not None and tool["result_size"] is None
+
+
+def test_a_call_whose_id_is_given_again_is_whole_or_not_by_its_own_pieces():
+    rows = _rows(
+        ("turn_start", {}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {"command": "make"}}),
+        ("tool_update", {"tool_call_id": "a", "tool_name": "bash", "text": "x" * 4000, "offset": 0, "kept": False}),
+        ("tool_end", {"tool_call_id": "a", "tool_name": "bash", "text": "done"}),
+        ("tool_start", {"tool_call_id": "a", "tool_name": "bash", "args": {"command": "make again"}}),
+        ("tool_update", {"tool_call_id": "a", "tool_name": "bash", "text": "z" * 4000, "offset": 0, "kept": True}),
+        ("tool_update", {"tool_call_id": "a", "tool_name": "bash", "text": "w" * 4000, "offset": 4000, "kept": True}),
+    )
+    first, second = _by_type(normalize(_facts(), rows), "tool")
+    assert first["result_full"] is None
+    assert second["result_full"] is not None and "x" not in second["result"]
+
+
+def test_a_whole_is_read_back_as_it_was_written_and_a_full_directory_is_counted_before_anything_is_taken(tmp_path, monkeypatch):
+    import asyncio
+
+    from config import nekopower_settings
+    from nekopower.host.journal.fulltext import JOURNAL_DIR_NAME, FullTexts
+
+    async def go() -> None:
+        texts = FullTexts()
+        try:
+            session = tmp_path / "s1"
+            assert await texts.keeps(session, "one\r\ntwo\r\n")
+            texts.put(session, CID, 3, "result", "one\r\ntwo\r\n")
+            read = await texts.read(session, CID, 3, "result", 0)
+            assert read == {"text": "one\r\ntwo\r\n", "next": None, "size": 10}
+            # A directory that holds all it may when first written to in this process: nothing more is taken.
+            full = tmp_path / "s2"
+            (full / JOURNAL_DIR_NAME).mkdir(parents=True)
+            (full / JOURNAL_DIR_NAME / "old.txt").write_bytes(b"x" * 100)
+            monkeypatch.setattr(nekopower_settings, "JOURNAL_SESSION_MAX_BYTES", 120)
+            assert not await texts.keeps(full, "y" * 50)
+            # Cleaned meanwhile: counted anew, and taken.
+            (full / JOURNAL_DIR_NAME / "old.txt").unlink()
+            assert await texts.keeps(full, "y" * 50)
+            texts.put(full, CID, 4, "result", "y" * 50)
+            # Full by the count and cleaned with nothing refused in between: taken the first time asked.
+            assert await texts.keeps(full, "z" * 70)  # 50 + 70 = 120: full
+            texts.put(full, CID, 5, "result", "z" * 70)
+            assert (await texts.read(full, CID, 5, "result", 0))["size"] == 70
+            for kept in (full / JOURNAL_DIR_NAME).iterdir():
+                kept.unlink()
+            assert await texts.keeps(full, "w" * 30)
+            texts.put(full, CID, 6, "result", "w" * 30)
+
+            # Taken but not yet handed over (calls of one flush): counted with what is on disk.
+            other = tmp_path / "s3"
+            assert await texts.keeps(other, "a" * 70)
+            assert not await texts.keeps(other, "b" * 70)  # 70 + 70 > 120, though nothing is on disk yet
+            texts.put(other, CID, 7, "output", "a" * 70, append=True)
+            assert await texts.keeps(other, "c" * 50)  # 70 + 50 = 120
+
+            # Taken, and its row not written after all: given back, counted or not.
+            given = tmp_path / "s4"
+            assert await texts.keeps(given, "d" * 70)
+            texts.forgo(given, "d" * 70)
+            assert await texts.keeps(given, "e" * 70)
+            texts.forgo(given, "e" * 70)
+            assert await texts.keeps(given, "f" * 100)
+        finally:
+            texts.close()
+
+    asyncio.run(go())
+
+
+async def test_a_whole_that_could_not_be_written_is_none_and_nothing_is_added_to_it(tmp_path, monkeypatch):
+    from nekopower.host.journal import fulltext
+    from nekopower.host.journal.fulltext import FullTexts
+
+    texts = FullTexts()
+    try:
+        session = tmp_path / "s1"
+        failing = {"left": 1}
+        real_open = open
+
+        def flaky(*args: Any, **kwargs: Any) -> Any:
+            if failing["left"]:
+                failing["left"] -= 1
+                raise OSError("the disk said no")
+            return real_open(*args, **kwargs)
+
+        monkeypatch.setattr(fulltext, "open", flaky, raising=False)
+        texts.put(session, CID, 3, "output", "first ", append=True, opens=True)
+        texts.put(session, CID, 3, "output", "second", append=True, opens=False)
+        assert await texts.read(session, CID, 3, "output", 0) is None
+        # Pieces of a whole written as they come are read back whole.
+        texts.put(session, CID, 4, "output", "first ", append=True, opens=True)
+        texts.put(session, CID, 4, "output", "second", append=True, opens=False)
+        assert (await texts.read(session, CID, 4, "output", 0))["text"] == "first second"
+    finally:
+        texts.close()
+
+
+async def test_output_that_grew_longer_than_one_whole_may_be_is_not_read_as_if_it_ended_there(tmp_path, monkeypatch):
+    from config import nekopower_settings
+    from nekopower.host.journal.fulltext import FullTexts
+
+    monkeypatch.setattr(nekopower_settings, "JOURNAL_FULL_TEXT_MAX_BYTES", 10)
+    texts = FullTexts()
+    try:
+        session = tmp_path / "s1"
+        texts.put(session, CID, 3, "output", "first ", append=True, opens=True)
+        assert (await texts.read(session, CID, 3, "output", 0))["text"] == "first "
+        texts.put(session, CID, 3, "output", "second", append=True, opens=False)
+        assert await texts.read(session, CID, 3, "output", 0) is None
+        # Nor what comes after it, though that would fit.
+        texts.put(session, CID, 3, "output", "end", append=True, opens=False)
+        assert await texts.read(session, CID, 3, "output", 0) is None
+    finally:
+        texts.close()
+
+
+async def test_a_whole_left_in_part_that_could_not_be_removed_is_none_either(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from nekopower.host.journal import fulltext
+    from nekopower.host.journal.fulltext import FullTexts
+
+    texts = FullTexts()
+    try:
+        session = tmp_path / "s1"
+        texts.put(session, CID, 5, "output", "first ", append=True, opens=True)
+        assert (await texts.read(session, CID, 5, "output", 0))["text"] == "first "
+        real_open, real_unlink = open, Path.unlink
+
+        def refused_open(*args: Any, **kwargs: Any) -> Any:
+            raise OSError("the disk said no")
+
+        def refused_unlink(self: Path, *args: Any, **kwargs: Any) -> None:
+            raise OSError("held open elsewhere")
+
+        # A piece that cannot be added, and what is there cannot be removed.
+        monkeypatch.setattr(fulltext, "open", refused_open, raising=False)
+        monkeypatch.setattr(Path, "unlink", refused_unlink)
+        texts.put(session, CID, 5, "output", "second", append=True, opens=False)
+        await texts.written_out()
+        monkeypatch.setattr(fulltext, "open", real_open, raising=False)
+        monkeypatch.setattr(Path, "unlink", real_unlink)
+        # The first piece alone is no whole: not read as one, and nothing more is added to it.
+        assert await texts.read(session, CID, 5, "output", 0) is None
+        texts.put(session, CID, 5, "output", "third", append=True, opens=False)
+        assert await texts.read(session, CID, 5, "output", 0) is None
+    finally:
+        texts.close()
+
+
+async def test_a_whole_written_at_once_is_never_there_in_part_under_its_name(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from nekopower.host.journal import fulltext
+    from nekopower.host.journal.fulltext import FullTexts
+
+    texts = FullTexts()
+    try:
+        session = tmp_path / "s1"
+        real_open = open
+
+        def half(path: Any, mode: str = "r", **kwargs: Any) -> Any:
+            class Half:
+                def __enter__(self) -> Any:
+                    return self
+
+                def __exit__(self, *_exc: Any) -> bool:
+                    return False
+
+                def write(self, text: str) -> None:
+                    # The disk fills up half way.
+                    with real_open(path, mode, **kwargs) as out:
+                        out.write(text[: len(text) // 2])
+                    raise OSError("no room left")
+
+            return Half()
+
+        def refused(self: Path, *args: Any, **kwargs: Any) -> None:
+            raise OSError("read only now")
+
+        # Written in part, and then nothing can be removed or marked any more (the disk went read only).
+        monkeypatch.setattr(fulltext, "open", half, raising=False)
+        monkeypatch.setattr(Path, "unlink", refused)
+        monkeypatch.setattr(Path, "touch", refused)
+        texts.put(session, CID, 6, "result", "a long result that is cut in two")
+        await texts.written_out()
+        monkeypatch.undo()
+        assert await texts.read(session, CID, 6, "result", 0) is None
+        assert not (session / fulltext.JOURNAL_DIR_NAME / fulltext.name_of(CID, 6, "result")).exists()
+    finally:
+        texts.close()

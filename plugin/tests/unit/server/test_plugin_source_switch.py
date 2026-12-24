@@ -4,6 +4,8 @@ import asyncio
 import copy
 import json
 import sys
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -117,6 +119,20 @@ def _write_market_manifest(gen_dir: Path, *, plugin_id: str = "study_companion")
 
 async def _async_value(value: Any) -> Any:
     return value
+
+
+def _write_off_loop(write: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Run a write of ``plugin_host_state.json`` in a worker thread and wait.
+
+    On Windows a replace fails while anything else holds the file open, such
+    as a scanner looking at the write just before. The shared write waits
+    that out only off an event loop (``utils/file_utils.py``); from the loop
+    it fails at once. The product makes these calls in worker threads too.
+    The loop is held here as it was by the write itself, so nothing else
+    runs between a write and the next line of a test.
+    """
+    with ThreadPoolExecutor(max_workers=1) as writer:
+        return writer.submit(write, *args, **kwargs).result()
 
 
 @pytest.mark.asyncio
@@ -709,16 +725,26 @@ async def test_switch_keeps_builtin_grants_with_the_builtin_source(
     )
     builtin = PluginSource("builtin")
     if scenario == "rollback_flip_fails_after_denial":
-        perm_store.apply_legacy_decision("study_companion", "denied", source=builtin)
-        perm_store.decide(
-            "study_companion", "plugin_sdk.main_agent.memory:read", "granted", source=builtin
+        _write_off_loop(
+            perm_store.apply_legacy_decision, "study_companion", "denied", source=builtin
+        )
+        _write_off_loop(
+            perm_store.decide,
+            "study_companion",
+            "plugin_sdk.main_agent.memory:read",
+            "granted",
+            source=builtin,
         )
         record = perm_store.read("study_companion")
         assert record.get("legacy_denied") is True
         assert record["permissions"]["plugin_sdk.main_agent.memory:read"]["state"] == "granted"
     else:
-        perm_store.decide(
-            "study_companion", "plugin_sdk.main_agent.memory:read", "granted", source=builtin
+        _write_off_loop(
+            perm_store.decide,
+            "study_companion",
+            "plugin_sdk.main_agent.memory:read",
+            "granted",
+            source=builtin,
         )
 
     if scenario in ("rollback_flip_fails", "rollback_flip_fails_after_denial"):
@@ -748,7 +774,7 @@ async def test_switch_keeps_builtin_grants_with_the_builtin_source(
 
     async def start(plugin_id: str) -> None:
         nonlocal running
-        permission_service.reconcile_permission_source(plugin_id)
+        _write_off_loop(permission_service.reconcile_permission_source, plugin_id)
         active = catalog.resolve_active_dir(plugin_id, include_projects=False)
         if active is not None and active != builtin_dir:
             raise RuntimeError("market failed to start")
@@ -827,7 +853,7 @@ async def test_switch_keeps_builtin_grants_with_the_builtin_source(
                 prepare_payload=prepare_payload,
                 transaction=tx,
             )
-            permission_service.reconcile_permission_source("study_companion")
+            _write_off_loop(permission_service.reconcile_permission_source, "study_companion")
             record = perm_store.read("study_companion")
             assert record["source"] == {"channel": "market", "fingerprint": "mk-study"}
             assert record["permissions"] == {}
