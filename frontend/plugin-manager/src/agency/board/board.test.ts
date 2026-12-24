@@ -337,6 +337,24 @@ describe('the plan the user agreed to', () => {
     const reads = vi.mocked(getCommissionPlan).mock.calls.length
     await says({ acts: 3 }, agreed('second'))
     expect(getCommissionPlan).toHaveBeenCalledTimes(reads)
+    // It may think for long before it does the next thing: looked at again after a while all the same, until it is settled.
+    vi.useFakeTimers()
+    try {
+      Object.assign(at, { status: 'waiting_user' })
+      vi.mocked(getCommissionPlan).mockResolvedValue(proposed('third'))
+      await vi.advanceTimersByTimeAsync(10)
+      const asked = vi.mocked(getCommissionPlan).mock.calls.length
+      await vi.advanceTimersByTimeAsync(90_000)
+      expect(getCommissionPlan).toHaveBeenCalledTimes(asked)
+      Object.assign(at, { status: 'working' })
+      await vi.advanceTimersByTimeAsync(10)
+      expect(host.textContent).not.toContain('third')
+      vi.mocked(getCommissionPlan).mockResolvedValue(agreed('third'))
+      await vi.advanceTimersByTimeAsync(31_000)
+      expect(host.textContent).toContain('third')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
@@ -375,17 +393,33 @@ describe('what it handed over', () => {
 })
 
 describe('what it left in a copy of its own', () => {
+  it('is read anew when that stands otherwise, and an answer that comes late is let go of', async () => {
+    const answers: ((number: number) => void)[] = []
+    vi.mocked(getFamiliarPullRequest).mockReset().mockImplementation(() => new Promise((resolve) => { answers.push((number) => resolve({ pull_request: { number, url: 'https://x.test', state: 'open' } } as unknown as Awaited<ReturnType<typeof getFamiliarPullRequest>>)) }))
+    const row = reactive({ id: 's1', project: 'p', tree: 'held' })
+    const host = show(defineComponent({ setup: () => () => h(SessionTrees, { row: { ...row } as unknown as SessionRow }) }), {})
+    row.tree = 'kept'
+    await settle()
+    expect(answers).toHaveLength(2)
+    answers[1]!(22)
+    await settle()
+    answers[0]!(11)
+    await settle()
+    const said = host.querySelector('[data-testid="familiar-pull-request"]')!.textContent!
+    expect(said).toContain('22')
+    expect(said).not.toContain('11')
+  })
   it('leads to the changes, though no file of it is known, and stays there while its pull request is open', async () => {
     const words = AGENCY_WORDS['zh-CN'].board.overview
     const task = { told: 'x', steps: [], before: [], past: [], acts: 1, from: 0, to: 60, files: [], patches: new Map(), made: [], madeAt: 0 } as TaskView
-    const cards = (has_tree: boolean) => show(OverviewCards, { row: { id: 's1', has_tree, commission: { id: 'c1', title: 'x' } }, task, meter: null, planned: false, fresh: false })
-    expect(cards(true).querySelector('[data-testid="board-changes"] .quiet__said')!.textContent).toBe(words.unmerged)
+    const cards = (tree: SessionRow['tree']) => show(OverviewCards, { row: { id: 's1', tree, commission: { id: 'c1', title: 'x' } }, task, meter: null, planned: false, fresh: false })
+    expect(cards('kept').querySelector('[data-testid="board-changes"] .quiet__said')!.textContent).toBe(words.unmerged)
     unmount!()
-    expect(cards(false).querySelector('[data-testid="board-changes"]')).toBeNull()
+    expect(cards(null).querySelector('[data-testid="board-changes"]')).toBeNull()
     unmount!()
     vi.mocked(getCommissionDiff).mockResolvedValue({ available: false, files: [] })
     vi.mocked(getFamiliarPullRequest).mockResolvedValue({ pull_request: { number: 7, url: 'https://x.test/7', state: 'open' } } as unknown as Awaited<ReturnType<typeof getFamiliarPullRequest>>)
-    const host = show(ChangesPanel, { row: { id: 's1', project: 'p', unlanded: false, has_tree: true }, commission: 'c1', task })
+    const host = show(ChangesPanel, { row: { id: 's1', project: 'p', unlanded: false, tree: 'pr_open' }, commission: 'c1', task })
     await settle()
     expect(host.querySelector('[data-testid="familiar-pull-request"]')!.textContent).toContain('7')
   })

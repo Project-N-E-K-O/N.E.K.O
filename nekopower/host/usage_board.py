@@ -441,7 +441,11 @@ def _latest_turn(conn: sqlite3.Connection, session_id: str, now: float) -> dict[
             if waits_since is not None:
                 asked.append((waits_since, at))
             waits_since = at if row["said"] == "waiting_user" else None
-            left = None if row["said"] in ("working", "waiting_user") else at
+            if row["said"] in ("working", "waiting_user"):
+                left = None
+            elif left is None:
+                # (Taken up again, it may wait for a place for long: that is not the time it was put down.)
+                left = at
         elif row["type"] == "tool_start":
             under_way[str(row["said"] or "")] = at
         elif (since := under_way.pop(str(row["said"] or ""), None)) is not None:

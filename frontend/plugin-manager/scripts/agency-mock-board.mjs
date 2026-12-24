@@ -123,7 +123,7 @@ export function usageOf(days, now, { daily = dailyAllowance(now), empty = false 
 export function crowded(sessions, entries) {
   const mine = sessions.find((row) => row.id === 's-xiaodi')
   const helper = sessions.find((row) => row.id === 's-dagong')
-  mine.unlanded = mine.has_tree = true
+  Object.assign(mine, { unlanded: true, tree: 'unlanded' })
   sessions.push(
     { ...helper, id: 's-liangchi', name: '量尺猫', runtime: 'dsh', commission: { ...helper.commission, id: 'c-8', title: '量一遍厨房的柜子' }, doing: '在量厨房的柜子' },
     { ...helper, id: 's-bijia', name: '比价猫', preset: 'scout', avatar: 'scout', runtime: 'codex', state: 'idle', commission: { ...helper.commission, id: 'c-9', title: '比三家搬家公司的价', status: 'done' }, doing: '比完了' },

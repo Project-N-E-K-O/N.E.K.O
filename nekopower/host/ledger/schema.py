@@ -2520,7 +2520,8 @@ class SchemaLifecycleMixin:
 
         For what takes long to add up: the ledger's thread, which every
         write waits for, goes on meanwhile. ``work`` sees the ledger as it
-        was at one moment.
+        was at one moment. No more than two at a time, and the others
+        wait: the threads are those the rest of the host uses as well.
         """
         await self.open()
         path = self._where()
@@ -2537,7 +2538,8 @@ class SchemaLifecycleMixin:
             finally:
                 conn.close()
 
-        return await asyncio.to_thread(call)
+        async with self._reading:
+            return await asyncio.to_thread(call)
 
     def run_sync(self, work: Callable[[sqlite3.Connection], T]) -> T:
         """Synchronously run ``work(connection)`` on the ledger thread inside one transaction."""

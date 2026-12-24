@@ -54,7 +54,7 @@ function back() {
 }
 /** The plan the user agreed to, where there was one. */
 const plan = ref('')
-/** One was put to the user, and is not agreed to as far as is known: that is written down a moment after they answered, so it is looked at again with whatever it does next. */
+/** One was put to the user, and is not agreed to as far as is known: that is written down a moment after they answered, so it is looked at again with whatever it does next, and after a while. */
 const proposed = ref(false)
 watch(commission, (now, before) => {
   // Another thing in hand: what was opened of the last one is over.
@@ -69,6 +69,8 @@ useReread(
     const agreed = found.available && found.approved_at != null
     plan.value = agreed ? found.content : ''
     proposed.value = found.available && !agreed
+    // At work again, they may have agreed to it this moment.
+    return proposed.value && props.row.commission?.status === 'working'
   },
 )
 </script>

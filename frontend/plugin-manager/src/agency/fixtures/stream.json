@@ -167,7 +167,7 @@
           "unread": true,
           "last_failed": false,
           "unlanded": false,
-          "has_tree": false,
+          "tree": null,
           "archived": false,
           "last_active_at": 1766300000,
           "doing": "厨房的 8 箱已经加进总表",

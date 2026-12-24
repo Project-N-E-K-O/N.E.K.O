@@ -312,6 +312,10 @@ async def test_a_turn_the_host_went_down_in_does_not_go_on_for_ever(tmp_path):
         assert (await again.get("a1")).status == "failed"
         # Three days on it is told the same: until it was found that nobody works on it.
         assert (await _board(again).meter(session.id))["speed"]["doing_seconds"] == 60.0
+        # Also once it was taken up again, and waits for a place.
+        clock.now = began + 7200
+        assert (await again.transition("a1", "queued", reason="taken up again; waiting for a place")).applied
+        assert (await _board(again).meter(session.id))["speed"]["doing_seconds"] == 60.0
     finally:
         await again.close()
 
@@ -380,6 +384,28 @@ async def test_it_is_read_beside_the_ledger_and_can_write_nothing(ledger):
     with pytest.raises(sqlite3.OperationalError):
         await ledger.read(write)
     assert on and not on[0].startswith("nekopower-ledger") and on[0] != threading.main_thread().name
+
+
+async def test_no_more_than_two_read_beside_the_ledger_at_a_time(ledger):
+    lock, at_it, most = threading.Lock(), 0, 0
+    go_on = threading.Event()
+
+    def look(_conn: sqlite3.Connection) -> None:
+        nonlocal at_it, most
+        with lock:
+            at_it += 1
+            most = max(most, at_it)
+        go_on.wait(5)
+        with lock:
+            at_it -= 1
+
+    reading = [asyncio.create_task(ledger.read(look)) for _ in range(6)]
+    while at_it < 2:
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.05)
+    go_on.set()
+    await asyncio.gather(*reading)
+    assert most == 2
 
 
 async def test_a_request_is_on_record_with_how_long_it_took_and_which_model_answered(hosts, tmp_path):

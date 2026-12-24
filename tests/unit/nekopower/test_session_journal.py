@@ -105,6 +105,29 @@ async def test_the_rows_of_the_sessions_have_the_fields_of_the_fixture_and_say_h
     assert (await host.ledger.get_session(done.session_id)).read_cursor == row["cursor"]
 
 
+async def test_a_row_tells_how_the_copy_its_session_left_stands_also_of_one_that_is_off_the_board(hosts, tmp_path):
+    from config.nekopower_settings import BOARD_RECENT_SECONDS
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([_report("ready", "tidied")]))
+    done = await _over(host, await _dispatch(host, "tidy the notes"))
+
+    async def told() -> Any:
+        return next(item for item in (await host.sessions_listing())["sessions"] if item["id"] == done.session_id)["tree"]
+
+    assert await told() is None
+    for tree_id, state in (("t1", "kept"), ("t2", "pr_open"), ("t3", "discarding")):
+        await host.ledger.add_tree(id=tree_id, project_dir=str(tmp_path), path=str(tmp_path / tree_id), workdir=str(tmp_path / tree_id), state=state, session_id=done.session_id)
+    # Of several the one that is to be seen to first.
+    assert await told() == "pr_open"
+    await host.ledger.update_tree("t2", state="discarding")
+    assert await told() == "kept"
+    # Long enough ago to be on the board no more, and not yet put away.
+    ago = BOARD_RECENT_SECONDS + 86400.0
+    await host.ledger.run(lambda conn: conn.execute("UPDATE sessions SET last_active_at = last_active_at - ? WHERE id = ?", (ago, done.session_id)))
+    await host.ledger.run(lambda conn: conn.execute("UPDATE commissions SET updated_at = updated_at - ?, ended_at = ended_at - ?", (ago, ago)))
+    assert await told() == "kept"
+
+
 async def test_a_session_that_never_took_work_is_newer_once_renamed_and_its_row_is_on_record(hosts, tmp_path):
     host = _builtin(hosts, tmp_path, ScriptedLLM([]))
     made = await host.open_session("Lan", "Shop site")
