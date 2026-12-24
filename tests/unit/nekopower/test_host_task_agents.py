@@ -4433,6 +4433,57 @@ async def test_what_was_said_before_a_redirect_is_not_told_again_once_that_was_t
     assert not ({"one", "the other way", "a third way"} - set(told)) & set(said.split("\n\n"))
 
 
+async def test_what_is_said_one_after_the_other_as_a_failed_session_closes_keeps_its_order(hosts, tmp_path, monkeypatch):
+    host, runtimes = _recording_host(hosts, tmp_path)
+    commission, runtime = await _started(host, runtimes)
+    closing, may_close = asyncio.Event(), asyncio.Event()
+    close = RecordingRuntime.close
+
+    async def slow(self: Any, session_id: str) -> None:
+        closing.set()
+        await may_close.wait()
+        await close(self, session_id)
+
+    monkeypatch.setattr(RecordingRuntime, "close", slow)
+    runtime.say(commission.id, "taken", inputs=1)
+    assert await host.task_agents.tell(commission.id, "keep the logo")
+    before = len(runtime.sent)
+    runtime.say(commission.id, "ended", reason="error", error="the model cannot be reached", inputs=2)
+    await wait_status(host, commission.id, "failed")
+    await asyncio.wait_for(closing.wait(), 10)
+    for text in ("go on", "use blue", "no, use red"):
+        assert await host.task_agents.tell(commission.id, text)
+    may_close.set()
+    await wait_until(lambda: len(runtime.sent) > before, what="the commission being taken up again")
+    await host.task_agents.settle()
+
+    assert "\n\n".join(said for _kind, _session, said in runtime.sent[before:]).endswith(
+        "keep the logo\n\ngo on\n\nuse blue\n\nno, use red"
+    )
+
+
+@pytest.mark.parametrize("worked_on", [[], [2]])
+async def test_a_session_whose_agent_was_handed_what_came_from_outside_is_known_to_hold_it(hosts, tmp_path, worked_on):
+    host, runtimes = _recording_host(hosts, tmp_path)
+    commission, runtime = await _started(host, runtimes)
+    agents = host.task_agents
+    runtime.say(commission.id, "taken", inputs=1)
+    # What a task agent it started read on the web comes to it, and its turn fails: no word of whether it took it.
+    await agents._tell_parent(
+        SimpleNamespace(parent_id=commission.id, name="agent-9", id="child", source="task_agent"),
+        "completed", "as the page says", child_tainted=True,
+    )
+    session_id = agents._sessions[commission.id].session_id
+    assert session_id not in agents._tainted_sessions
+    runtime.say(
+        commission.id, "ended", reason="error", error="the service is busy", inputs=2, open_inputs=[2], worked_on=worked_on,
+    )
+    await wait_status(host, commission.id, "failed")
+    await agents.settle()
+
+    assert session_id in agents._tainted_sessions
+
+
 async def test_what_was_said_while_a_session_was_set_up_is_kept_where_it_cannot_be_sent(hosts, tmp_path, monkeypatch):
     prompt, steer = RecordingRuntime.prompt, RecordingRuntime.steer
     host, runtimes = _recording_host(hosts, tmp_path)

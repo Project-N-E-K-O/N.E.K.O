@@ -22,6 +22,7 @@ Method-only mixin: every instance attribute is initialized in
 from __future__ import annotations
 
 import asyncio
+import collections
 import json
 import os
 import uuid
@@ -497,6 +498,7 @@ class SteeringMixin:
         # What was said to it before it was moved: not what was said to a
         # taking up that was called off after (it is said again, if at all).
         said_there = await self._told_in_copy(commission.id, before=moved_at)
+        self._leave_out_what_is_told(commission.id, said_there)
         nonce = secrets.token_hex(8)
         found = _Found(
             frame(
@@ -510,6 +512,31 @@ class SteeringMixin:
             )
         )
         return [found, *said_there]
+
+    def _leave_out_what_is_told(self, commission_id: str, told: list[str]) -> None:
+        """Take out of what is kept for a commission's next start the texts ``told`` says anyway, one for one.
+
+        What was said to it in a copy is read from the ledger: kept as not
+        taken there as well, it would be said twice. What the ledger has
+        no word of (what a task agent it started came to) stays. Its old
+        session may be on its way out yet, and keep what it did not take
+        only then.
+        """
+        left = collections.Counter(str(text) for text in told)
+
+        def stays(text: str) -> bool:
+            if left[str(text)] <= 0:
+                return True
+            left[str(text)] -= 1
+            return False
+
+        kept = [text for text in self._carried.pop(commission_id, []) if stays(text)]
+        if kept:
+            self._carried[commission_id] = kept
+        session = self._sessions.get(commission_id)
+        if session is not None:
+            session.refused_to_tell = [said for said in session.refused_to_tell if stays(said[1])]
+            session.to_tell = {number: said for number, said in session.to_tell.items() if stays(said[1])}
 
     async def _last_back_from_copy(self, commission_id: str, main: str) -> tuple[str, int] | None:
         """Return the copy a commission was last moved out of to the session itself (``back_from_copy``), and that event's number; None for none."""
@@ -1701,6 +1728,11 @@ class SteeringMixin:
     async def _handoff_preserved_notes(self, commission_id: str) -> None:
         """Hand off notes preserved across a session close/failure without silent drop."""
         if self._closed:
+            return
+        session = self._sessions.get(commission_id)
+        starting = commission_id in self._taking_up and (session is None or not session.ready and not session.closing)
+        if commission_id in self._queue or commission_id in self._requeueing or starting:
+            # On its way back: they go along with its work, in the order they were said.
             return
         notes = self._notes.get(commission_id)
         if not notes:

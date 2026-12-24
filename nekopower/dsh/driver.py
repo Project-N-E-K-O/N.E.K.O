@@ -619,8 +619,8 @@ class DshRuntime(AcpRuntime):
 
         assert isinstance(session, _Session)
         kind = update.get("sessionUpdate")
-        if kind in ("agent_thought_chunk", "tool_call"):
-            self._heard(session)
+        if kind == "tool_call":
+            self._heard(session, acts=True)
         if kind == "agent_message_chunk":
             content = update.get("content")
             text = str(content.get("text") or "") if isinstance(content, dict) and content.get("type") == "text" else ""
@@ -632,7 +632,6 @@ class DshRuntime(AcpRuntime):
                     # Put into dsh's record so that its turn ends; the built-in
                     # runtime ends a run at a closing report without a word.
                     return
-            self._heard(session)
             message_id = str(update.get("messageId") or "")
             same_reply = bool(message_id) and message_id == session.last_message_id
             session.last_text = session.last_text + text if same_reply else text

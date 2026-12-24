@@ -81,6 +81,7 @@ from .types import (
     _Beside,
     _Session,
     _number,
+    _reached,
     _ended_as,
     _refused_answer,
     _refusal,
@@ -2138,6 +2139,9 @@ class TaskAgentManager(
             elif event.get("type") == "tool_end":
                 self._finish_control_event(session, event)
             elif event.get("type") == "ended":
+                reached = _reached(event)
+                if reached is not None:
+                    self._commit_pending_input_taint(session.commission_id, reached)
                 self._owe_end(session, event)
         for session in list(self._sessions.values()):
             # What it took in a run that was not seen to end: told with how

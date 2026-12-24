@@ -58,6 +58,8 @@ from .types import (
     _STATUS_TO_REPORT,
     _Session,
     _number,
+    _numbers,
+    _reached,
     _ends_kept,
     _not_refused,
     _refused_answer,
@@ -451,6 +453,12 @@ class RuntimeEventsMixin:
             # of the writes below may be the one that does not answer):
             # see ``_Session.ending``.
             session.ending = event
+            reached = _reached(event)
+            if reached is not None:
+                # What the agent was handed and no ``taken`` was said of may be in its
+                # conversation all the same: a session that holds what came from outside is
+                # known as one. As with ``taken``, before anything is awaited.
+                self._commit_pending_input_taint(session.commission_id, reached)
         elif kind == "error":
             # Out of the count from here on, likewise: stopped at a write
             # below as the host shuts down, what the runtime says next to
@@ -550,6 +558,7 @@ class RuntimeEventsMixin:
             if taken_num is not None:
                 if taken_num > session.taken:
                     session.taken = taken_num
+                session.carried = []
                 # Commit confirmed input taint synchronously before any await inside
                 # ``_on_taken`` so cancellation during shutdown cannot drop it.
                 self._commit_pending_input_taint(session.commission_id, taken_num)
@@ -586,7 +595,8 @@ class RuntimeEventsMixin:
             if begun is not None:
                 session.turn_id = f"{session.commission_id}/{begun}"
         if at_work:
-            session.carried = []
+            if kind in ("tool_start", "tool_update", "tool_end", "report", "ended"):
+                session.carried = []
             if session.session_id in self._copy_news and session.carries_on_for is None:
                 # News from copies held for it while it waited, or rested.
                 self._news_of_copies(session.session_id)
@@ -1624,9 +1634,8 @@ class RuntimeEventsMixin:
             # one) first: a run that says it took none of them (it ended before it was sent
             # anything: the host could not say it may be worked on, say) took nothing this start sent.
             inputs = event.get("inputs")
-            # What it was at work on reached it, though no ``taken`` says so: said again, it might be done twice.
-            named = event.get("worked_on")
-            worked_on = [number for number in (named if isinstance(named, list) else ()) if _number(number) is not None]
+            # What it had begun to act on reached it, though no ``taken`` says so: said again, it might be done twice.
+            worked_on = _numbers(event, "worked_on")
             for number in worked_on:
                 session.to_tell.pop(number, None)
             if session.sent == 0 or (isinstance(inputs, int) and inputs == 0):
@@ -1647,9 +1656,9 @@ class RuntimeEventsMixin:
                 # that transcript: what was kept is there, and is not sent
                 # again; nor is what the commission is, if this run took that.
                 # (``inputs`` counts what the run was given. An agent may refuse
-                # what it is given, and be at work on none of it: then it has
-                # neither. A runtime that says nothing of what it was given is
-                # taken to have it.)
+                # what it is given, and act on none of it: then it is told again.
+                # A runtime that says nothing of what it was given is taken to
+                # have it.)
                 exited = event.get("error") == PROCESS_EXITED_ERROR
                 has_it = session.taken > 0 or bool(worked_on) or not (isinstance(inputs, int) or exited)
                 if has_it:

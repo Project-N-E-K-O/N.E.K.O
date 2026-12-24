@@ -444,9 +444,10 @@ class _Session:
     stops_seen: int = 0
     # What the first message of this start says that came from the user:
     # what an earlier failed start kept, the sentence it was given, what was
-    # passed on before it went out. Sending is not taking: it stays until an
-    # event shows the session at work on it, and is kept for the next start
-    # when this one fails before its prompt reached the session's transcript.
+    # passed on before it went out. Sending is not taking: it stays until the
+    # session took it, or acts on it, and is kept for the next start when
+    # this one fails before that. (Words alone show neither: see
+    # ``EndedEvent.worked_on``.)
     # (What is said after that message: ``to_tell``.)
     carried: list[str] = field(default_factory=list)
     # Texts sent to the session (prompt and steer). A finished run that had
@@ -755,6 +756,17 @@ def _withdraw(session: _Session, serial: Any) -> list[int]:
             session.wind_up_notice_num -= 1
     session.sent -= 1
     return wakes
+
+
+def _numbers(event: dict[str, Any], name: str) -> list[int]:
+    """Return the numbers of texts an event lists under ``name``."""
+    named = event.get(name)
+    return [number for number in (named if isinstance(named, list) else ()) if _number(number) is not None]
+
+
+def _reached(event: dict[str, Any]) -> int | None:
+    """Return the last of the texts the end of a run says went to the agent and may be in its conversation; None for none."""
+    return max([*_numbers(event, "open_inputs"), *_numbers(event, "worked_on")], default=None)
 
 
 def _not_sent(session: _Session, serial: int) -> None:

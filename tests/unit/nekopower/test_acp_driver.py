@@ -285,14 +285,42 @@ async def test_a_process_that_ends_ends_its_sessions_which_are_taken_up_later(tm
     assert again["resumed"] is True and driver.launches == 2
 
 
+_CALLS = '!update {{"sessionUpdate": "{kind}", "toolCallId": "{id}", "title": "a tool", "status": "{status}"}}\n'
+
+
+async def test_an_agent_that_asks_whether_it_may_has_begun_to_act(tmp_path: Path, agent) -> None:
+    driver = agent(HostCallbacks(decide_permission=_refuse))
+    await driver.started(make_spec(tmp_path))
+    ended = await driver.run("s1", f"{_REFUSED}\n!fail out of sorts")
+    assert (ended["reason"], ended["worked_on"]) == ("error", [1])
+
+
 @pytest.mark.parametrize("goes", ["!fail out of sorts", "!crash"])
-@pytest.mark.parametrize(("begins", "worked_on"), [("", []), ("!say on it\n", [2])], ids=["no-sign", "at-work"])
-async def test_a_failed_run_says_which_texts_the_agent_was_at_work_on(
+@pytest.mark.parametrize(("begins", "worked_on"), [
+    ("", []),
+    # Words alone: some say what went wrong so, before the turn fails.
+    ("!say The service is busy.\n", []), ("!think let me see\n", []),
+    (_CALLS.format(kind="tool_call", id="new", status="pending"), [2]),
+    (_CALLS.format(kind="tool_call", id="new", status="completed"), [2]),
+    (_CALLS.format(kind="tool_call_update", id="new", status="in_progress"), [2]),
+    (_CALLS.format(kind="tool_call_update", id="new", status="completed"), [2]),
+    # Its ids may begin anew with each turn.
+    (_CALLS.format(kind="tool_call", id="over", status="pending"), [2]),
+    # Of a call of the turn before, which went on beside this one, or was over then.
+    (_CALLS.format(kind="tool_call_update", id="on", status="in_progress"), []),
+    (_CALLS.format(kind="tool_call_update", id="on", status="completed"), []),
+    (_CALLS.format(kind="tool_call_update", id="over", status="completed"), []),
+], ids=["no-sign", "words", "a-thought", "a-call", "a-call-that-is-over", "a-call-begun-by-an-update", "a-call-told-of-as-it-ends", "a-call-by-an-old-id", "goes-on", "ends-late", "ended-twice"])
+async def test_a_failed_run_says_which_texts_the_agent_had_begun_to_act_on(
     tmp_path: Path, agent, begins: str, worked_on: list[int], goes: str,
 ) -> None:
     driver = agent()
     await driver.started(make_spec(tmp_path))
-    assert (await driver.run("s1", "one"))["worked_on"] == []
+    one = "one\n" + "".join(
+        _CALLS.format(kind="tool_call", id=call, status=status) for call, status in (("on", "in_progress"), ("over", "completed"))
+    )
+    ended = await driver.run("s1", one)
+    assert (ended["worked_on"], ended["open_inputs"]) == ([], [])
     gate = tmp_path / "gate"
     position = len(driver.events.events)
     await driver.runtime.prompt("s1", f"{begins}!until {gate}\n{goes}")
@@ -303,7 +331,8 @@ async def test_a_failed_run_says_which_texts_the_agent_was_at_work_on(
     await driver.runtime.steer("s1", "three")
     gate.touch()
     ended = await driver.events.wait_ended("s1", start=position)
-    assert (ended["reason"], ended["worked_on"]) == ("error", worked_on)
+    # (Whether it is in its conversation is not known, either way.)
+    assert (ended["reason"], ended["worked_on"], ended["open_inputs"]) == ("error", worked_on, [2])
     await asyncio.sleep(0.1)
     assert len(driver.record("session/prompt")) == 2
     assert [event["inputs"] for event in driver.events.of("taken")] == [1]

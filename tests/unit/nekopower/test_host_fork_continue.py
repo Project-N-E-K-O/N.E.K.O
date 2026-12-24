@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1463,6 +1464,73 @@ async def test_a_commission_stuck_in_its_copy_is_told_of_and_taken_up_in_the_ses
     head = brain_texts.TASK_AGENT_TAKEN_UP_FROM_COPY.split("{nonce}")[0].format(status=report, session=copy_id[:8])
     assert head in said and "\n    tables.py is not there\n" in said
     assert "look under data/" in said
+
+
+@pytest.mark.parametrize("late", [False, True])
+async def test_what_a_copy_that_failed_did_not_take_is_told_as_often_as_it_was_said(hosts, tmp_path, monkeypatch, late):
+    """The ledger tells what was said to it there, and what it did not take is kept as well: told once for each time."""
+    release, wait = _gate()
+    copy_release, copy_wait = _gate()
+    gone = RuntimeError("the model went away")
+    scripts = {
+        EXPORT: ScriptedLLM([[wait, *_report("export added")]]),
+        RENAME: ScriptedLLM([[copy_wait, gone], *([[gone]] * 8)]),
+    }
+    host = _host(hosts, tmp_path, scripts)
+    agents = host.task_agents
+    await _export_at_work(host, scripts)
+    second = await _dispatch(host, RENAME)
+    await wait_until(lambda: scripts[RENAME].requests, what="the copy at work")
+    assert (await host.ledger.get_session((await host.ledger.get(second.id)).session_id)).kind == "fork"
+    said = ["send Ann the invoice", "send Ann the invoice", "drafts listed"]
+    fail, end_others, back = agents._fail, agents._end_what_it_started, asyncio.Event()
+
+    async def say(commission_id: str) -> None:
+        for text in said[:2]:
+            assert await agents.tell(commission_id, text)
+        # What a task agent it started came to: the ledger has no word of it among what was said.
+        await agents._tell_parent(
+            SimpleNamespace(parent_id=commission_id, name="agent-9", id="child", source="task_agent"), "completed", said[2],
+        )
+
+    async def on_its_way(*_args: Any, **_more: Any) -> None:
+        """What is said as the failure is being written does not get to the session any more."""
+
+    async def said_meanwhile(commission_id: str, reason: str, **how: Any) -> Any:
+        if commission_id == second.id and late:
+            runtime = agents.runtime_instance(agents._sessions[commission_id].runtime_name)
+            with monkeypatch.context() as patched:
+                patched.setattr(runtime, "steer", on_its_way)
+                await say(commission_id)
+        return await fail(commission_id, reason, **how)
+
+    async def once_it_is_back(commission_id: str) -> None:
+        # Its old session keeps what it did not take only after the commission went back.
+        if commission_id == second.id and late:
+            await asyncio.wait_for(back.wait(), 20)
+        await end_others(commission_id)
+
+    monkeypatch.setattr(agents, "_fail", said_meanwhile)
+    monkeypatch.setattr(agents, "_end_what_it_started", once_it_is_back)
+    if not late:
+        await say(second.id)
+    copy_release.set()
+    await wait_status(host, second.id, "failed")
+    scripts[RENAME].turns[:] = [_report("renamed")]
+    asked = len(scripts[RENAME].requests)
+    going_on = asyncio.ensure_future(agents.tell(second.id, "go on"))
+    await wait_until(lambda: _went_back(host, second.id), what="it going back")
+    back.set()
+    release.set()
+    assert await going_on
+    await wait_status(host, second.id, "done")
+
+    whole = "\n".join(_said(scripts[RENAME].requests[asked]))
+    assert [whole.count(text) for text in ("send Ann the invoice", "drafts listed", "go on")] == [2, 1, 1], whole
+
+
+async def _went_back(host: Any, commission_id: str) -> bool:
+    return any(event.type == "back_from_copy" for event in await host.ledger.events(commission_id))
 
 
 async def test_a_commission_handed_back_to_a_session_with_nothing_to_do_is_not_told_of_itself(hosts, tmp_path):

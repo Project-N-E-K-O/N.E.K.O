@@ -513,13 +513,17 @@ async def _failed_and_let_go(host: Any, commission_id: str) -> None:
     await wait_until(lambda: not host.task_agents.running, what="the session being released")
 
 
-async def test_what_the_user_adds_and_the_agent_refuses_is_told_with_the_next(hosts, tmp_path, monkeypatch) -> None:
+_SAYS_IT_FIRST = pytest.mark.parametrize("saying", [{}, {"FAKE_ACP_REFUSES_SAYING": "The service is busy."}], ids=["at-once", "says-so-first"])
+
+
+@_SAYS_IT_FIRST
+async def test_what_the_user_adds_and_the_agent_refuses_is_told_with_the_next(hosts, tmp_path, monkeypatch, saying: dict[str, str]) -> None:
     """The agent takes the commission, and answers what the user adds with an error: told once it is taken up again.
 
     With what was said after it, which the agent is not sent by itself: the host is closing the session.
     """
     let_it, refuse_it = tmp_path / "let-it", tmp_path / "refuse-it"
-    home = _fake_kind(tmp_path, monkeypatch, FAKE_ACP_BEGINS_WITH=str(let_it), FAKE_ACP_REFUSES="make it blue", FAKE_ACP_REFUSES_ONCE_IN=str(refuse_it))
+    home = _fake_kind(tmp_path, monkeypatch, FAKE_ACP_BEGINS_WITH=str(let_it), FAKE_ACP_REFUSES="make it blue", FAKE_ACP_REFUSES_ONCE_IN=str(refuse_it), **saying)
     host = _host(hosts, tmp_path, ScriptedLLM([]))
     await host.open_session("Lan", "Shop site", runtime="fake")
     commission_id = (await host.dispatch("fix the footer of the shop site", lanlan_name="Lan", lang="en")).commission_id
@@ -538,28 +542,34 @@ async def test_what_the_user_adds_and_the_agent_refuses_is_told_with_the_next(ho
     await let_go(host)
 
 
-async def test_a_commission_the_agent_refuses_is_given_in_full_when_taken_up_again(hosts, tmp_path, monkeypatch) -> None:
-    """Refused with no sign of the agent, twice: neither what the commission is nor what the user said since is lost."""
-    home = _fake_kind(tmp_path, monkeypatch, FAKE_ACP_REFUSES="the shop site")
+@_SAYS_IT_FIRST
+async def test_a_commission_the_agent_refuses_is_given_in_full_when_taken_up_again(hosts, tmp_path, monkeypatch, saying: dict[str, str]) -> None:
+    """Refused with nothing done, twice: what the user said since is not lost.
+
+    Nor is what the commission is, with no sign of the agent. (Where it
+    said something it counts as opened: it is in the agent's own session.)
+    """
+    home = _fake_kind(tmp_path, monkeypatch, FAKE_ACP_REFUSES="the shop site", **saying)
     host = _host(hosts, tmp_path, ScriptedLLM([]))
     await host.open_session("Lan", "Shop site", runtime="fake")
     commission_id = (await host.dispatch("fix the footer of the shop site", lanlan_name="Lan", lang="en")).commission_id
     await _failed_and_let_go(host, commission_id)
     (home / "fake-refused").unlink()
-    assert await host.tell(commission_id, "try again, in blue")
+    # (Its words are what the fake refuses, the commission told again or not.)
+    assert await host.tell(commission_id, "try the shop site again, in blue")
     await _failed_and_let_go(host, commission_id)
     assert len(_prompts(home)) == 2
 
     assert await host.tell(commission_id, "go on")
     await wait_status(host, commission_id, "done", timeout=30)
     (given,) = _prompts(home)[2:]
-    assert f"Commission {commission_id}\nfix the footer of the shop site" in given
-    assert [given.count(text) for text in ("try again, in blue", "go on")] == [1, 1], given
+    assert (f"Commission {commission_id}\nfix the footer of the shop site" in given) is not bool(saying)
+    assert [given.count(text) for text in ("try the shop site again, in blue", "go on")] == [1, 1], given
     await let_go(host)
 
 
 @pytest.mark.parametrize("goes", ["!fail out of sorts", "!crash"])
-async def test_what_the_agent_was_at_work_on_as_it_failed_is_not_told_again(hosts, tmp_path, monkeypatch, goes: str) -> None:
+async def test_what_the_agent_had_begun_to_act_on_as_it_failed_is_not_told_again(hosts, tmp_path, monkeypatch, goes: str) -> None:
     """It had what the user said, and may have done it: said again, it might be done twice."""
     let_it = tmp_path / "let-it"
     home = _fake_kind(tmp_path, monkeypatch, FAKE_ACP_BEGINS_WITH=str(let_it))
@@ -567,7 +577,8 @@ async def test_what_the_agent_was_at_work_on_as_it_failed_is_not_told_again(host
     await host.open_session("Lan", "Shop site", runtime="fake")
     commission_id = (await host.dispatch("fix the footer of the shop site", lanlan_name="Lan", lang="en")).commission_id
     await wait_until(lambda: len(_prompts(home)) == 1, what="the agent being sent its commission")
-    assert await host.tell(commission_id, f"mail it to Ann\n!say mailing\n{goes}")
+    call = json.dumps({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "mail", "status": "in_progress"})
+    assert await host.tell(commission_id, f"mail it to Ann\n!update {call}\n{goes}")
     let_it.touch()
     await _failed_and_let_go(host, commission_id)
     assert len(_prompts(home)) == 2 and host.task_agents._carried == {}

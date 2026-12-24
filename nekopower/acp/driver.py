@@ -193,7 +193,7 @@ _LATE_TURNS = 2
 
 # The updates that show an agent at work on the turn it was sent. The others (its mode, how full its
 # context is, its commands) are told of a session whether or not a turn of it began.
-_AT_WORK = frozenset({"agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan", "plan_update"})
+_AT_WORK = frozenset({"agent_message_chunk", "agent_thought_chunk", "plan", "plan_update"})
 
 
 def _late_result(tool: str, result: str, origin: int) -> _Own:
@@ -331,6 +331,8 @@ class AcpSession:
     stopped_upto: int = 0
     # The calls whose end was told in the turn under way: what they say after that is not heard.
     ended_calls: set[str] = field(default_factory=set)
+    # The calls told of in the turns before: one may go on beside the turn under way, and is no sign of work on that.
+    past_calls: set[str] = field(default_factory=set)
     # Set while the session waits between turns for results it was told come later (``_await_late``):
     # stopping or closing it ends the wait.
     waking: asyncio.Future[None] | None = None
@@ -347,6 +349,8 @@ class AcpSession:
     refused_in: int = 0
     # The turn the agent last said or did something in (``_heard``): it has what that one was sent.
     heard_in: int = 0
+    # The turn it last called a tool in, or asked whether it may.
+    acted_in: int = 0
     # The texts of the host's that went with the turn under way, or with one that got no answer (their numbers).
     unanswered: list[int] = field(default_factory=list)
     # How many turns in a row the agent ended because something was not allowed,
@@ -734,6 +738,7 @@ class AcpRuntime:
 
     def _turn_settled(self, session: AcpSession) -> None:
         """A turn's request is over: what was announced in it and is not over is let go of."""
+        session.past_calls |= session.prompt_calls | session.ended_calls
         for call_id in session.prompt_calls:
             session.tool_calls.pop(call_id, None)
             session.calls.pop(call_id, None)
@@ -844,22 +849,33 @@ class AcpRuntime:
         }
 
     @staticmethod
-    def _heard(session: AcpSession) -> None:
-        """The agent said, called or asked for something: it is at work on the turn under way, if there is one."""
+    def _heard(session: AcpSession, *, acts: bool = False) -> None:
+        """The agent said something, or acts (called a tool, asked whether it may): it is at work on the turn under way, if any."""
         if session.in_turn:
             session.heard_in = session.turn
+            if acts:
+                session.acted_in = session.turn
+
+    @staticmethod
+    def _of_an_earlier_turn(session: AcpSession, call_id: str) -> bool:
+        """Whether a call was told of in a turn that is over, and not in the one under way."""
+        return call_id in session.past_calls and call_id not in session.calls and call_id not in session.ended_calls
 
     @staticmethod
     def _worked_on(session: AcpSession) -> list[int]:
-        """Return the texts of the host's the agent was at work on in a turn it did not end (``EndedEvent.worked_on``)."""
-        return list(session.unanswered) if session.heard_in == session.turn else []
+        """Return the texts of the host's the agent had begun to act on in a turn it did not end (``EndedEvent.worked_on``).
+
+        Not where it only said something: Codex and Claude Code say what
+        went wrong with their service as a reply, and fail the turn then.
+        """
+        return list(session.unanswered) if session.acted_in == session.turn else []
 
     def _called_in(self, session_id: str) -> int:
         """Return the turn a call of one of the host's tools is made in, as it is made."""
         session = self._sessions.get(session_id)
         if session is None:
             return 0
-        self._heard(session)
+        self._heard(session, acts=True)
         return session.turn
 
     def _on_late_result(self, session_id: str, tool: str, text: str, origin: int | None) -> None:
@@ -1016,7 +1032,7 @@ class AcpRuntime:
             session,
             protocol.EndedEvent(
                 session_id=session.id, reason="error", error=protocol.PROCESS_EXITED_ERROR,
-                worked_on=self._worked_on(session),
+                open_inputs=list(session.unanswered), worked_on=self._worked_on(session),
             ),
         )
 
@@ -1090,6 +1106,10 @@ class AcpRuntime:
         kind = update.get("sessionUpdate")
         if kind in _AT_WORK:
             self._heard(session)
+        elif kind == "tool_call" or kind == "tool_call_update" and not self._of_an_earlier_turn(
+            session, str(update.get("toolCallId") or "")
+        ):
+            self._heard(session, acts=True)
         if kind == "agent_message_chunk":
             text = updates.chunk_text(update)
             if not text:
@@ -1236,8 +1256,8 @@ class AcpRuntime:
         options = params.get("options")
         call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
         call_id = str(call.get("toolCallId") or "")
-        if session is not None:
-            self._heard(session)
+        if session is not None and not self._of_an_earlier_turn(session, call_id):
+            self._heard(session, acts=True)
         if session is None or self._stopping(session):
             return dict(CANCELLED)
         task = asyncio.current_task()
@@ -2280,6 +2300,7 @@ class AcpRuntime:
                 inputs=session.taken,
                 # (Counted on as the run ended, above.)
                 run=session.runs - 1,
+                open_inputs=list(session.unanswered),
                 worked_on=self._worked_on(session),
             ),
         )

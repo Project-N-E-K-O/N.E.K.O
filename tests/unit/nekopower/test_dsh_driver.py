@@ -319,9 +319,9 @@ async def test_a_turn_that_fails_ends_the_run_with_the_reason(tmp_path: Path, ds
 
 @pytest.mark.parametrize("goes", ["!fail the model gave up", "!crash"])
 @pytest.mark.parametrize(("begins", "worked_on"), [
-    ("", []), ("!say on it\n", [2]), ("!thought let me see\n", [2]), ('!tool todo_write {"todos": []}\n', [2]),
-], ids=["no-sign", "a-reply", "a-thought", "a-call"])
-async def test_a_failed_run_says_which_texts_dsh_was_at_work_on(
+    ("", []), ("!say on it\n", []), ('!tool todo_write {"todos": []}\n', [2]),
+], ids=["no-sign", "a-reply", "a-call"])
+async def test_a_failed_run_says_which_texts_dsh_had_begun_to_act_on(
     tmp_path: Path, dsh, begins: str, worked_on: list[int], goes: str,
 ) -> None:
     driver = dsh()
