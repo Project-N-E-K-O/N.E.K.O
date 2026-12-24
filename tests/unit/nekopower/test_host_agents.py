@@ -258,6 +258,17 @@ async def test_one_with_a_commission_under_way_in_a_copy_of_its_session_is_not_g
     assert (await ledger.recall_agent(other.id))[2] is True
 
 
+async def test_one_that_gets_a_new_session_keeps_the_account_it_was_made_for_with_its_runtime(ledger):
+    """One that was settled as it began, with a runtime nobody named, is settled anew: the runtime may be another by now."""
+    into = {"kind": "line", "project": "Blog", "workdir": None, "seat": ""}
+    for name, asked in (("Shop/asked", "codex"), ("Shop/unsaid", "")):
+        member = await _member(ledger, name)
+        await ledger.update_session(member.id, runtime="codex", wanted_runtime=asked, account="b3")
+        await ledger.dismiss_agent(member.id)
+        made, _, _ = await ledger.recall_agent(member.id, into=into)
+        assert made.id != member.id and (made.wanted_runtime, made.account) == (asked, "b3" if asked else "")
+
+
 async def test_the_card_of_a_session_its_task_agent_left_is_written_by_nobody(ledger):
     member = await _member(ledger, title="Cart keeper")
     await _job(ledger, member)

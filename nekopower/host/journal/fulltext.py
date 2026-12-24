@@ -28,15 +28,21 @@ is not kept whole, nor is anything once a session's directory holds
 anything is written.
 
 The files are a session's record like its transcript, and go when that does
-(``SpaceKeeper._clean_session_with_bytes``).
+(``SpaceKeeper._clean_session_with_bytes``). A commission that becomes another
+session's takes its own along (``FullTexts.move``), on the same thread: they
+are in one place, that of the session it is in, which is where they are read
+and with what they are cleaned.
 """
 
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
 import os
 import re
+import shutil
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -91,6 +97,41 @@ def _drop(target: Path) -> None:
             _broken_mark(target).touch()
         except OSError:
             logger.warning("a journal whole left in part could not be marked so", exc_info=True)
+
+
+def _wholes_of(commission_id: str, journal: Path) -> list[str]:
+    """The names of the wholes of one commission (``name_of``) a ``journal/`` holds. Blocking.
+
+    By the whole of the name, not by how it begins: the id of one commission may
+    begin with that of another. One marked as not whole is left out: it is none.
+    """
+    fields = "|".join(sorted(FIELDS))
+    its = re.compile(rf"{re.escape(_SAFE.sub('_', str(commission_id)))}-\d+-(?:{fields})\.txt")
+    with os.scandir(journal) as found:
+        names = [item.name for item in found if its.fullmatch(item.name) and item.is_file(follow_symlinks=False)]
+    return [name for name in names if not _broken_mark(journal / name).exists()]
+
+
+def _carry(kept: Path, target: Path) -> None:
+    """Move a whole; under the name it is to have it is never there in part. Blocking."""
+    try:
+        os.replace(kept, target)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    # The two sessions are kept on different volumes (the data root was moved between them).
+    part = target.with_name(target.name + ".part")
+    try:
+        shutil.copyfile(kept, part)
+        os.replace(part, target)
+    except OSError:
+        try:
+            part.unlink(missing_ok=True)
+        except OSError:
+            pass  # Left beside it: never read under the name of the whole.
+        raise
+    _drop(kept)
 
 
 class FullTexts:
@@ -218,6 +259,53 @@ class FullTexts:
         except RuntimeError:
             # Shut down: kept as a preview only.
             pass
+
+    def move(self, commission_id: str, dirs: Callable[[], tuple[Any, Any]]) -> None:
+        """Have the wholes of a commission go to the session it is in from here on, on the writing thread; never waited for.
+
+        ``dirs`` returns where the session it was in is kept and where the one it
+        is in now is; it is asked on that thread, as it may block. In turn with
+        what is written: what was handed over (``put``) for the session it was in
+        is written first and goes along, and what is read or written after this
+        finds them moved. All of them go, also where the session then holds more
+        than ``JOURNAL_SESSION_MAX_BYTES``: nothing more is kept in it then. One
+        that cannot be moved stays where it is: it reads as not kept, and goes
+        with the session it was left in.
+        """
+
+        def carry() -> tuple[str, str] | None:
+            was, now = dirs()
+            if not was or not now or Path(was) == Path(now):
+                return None
+            source, target = Path(was) / JOURNAL_DIR_NAME, Path(now) / JOURNAL_DIR_NAME
+            try:
+                names = _wholes_of(commission_id, source)
+            except FileNotFoundError:
+                return None
+            for name in names:
+                try:
+                    target.mkdir(parents=True, exist_ok=True)
+                    _carry(source / name, target / name)
+                    # What was marked there before (one left behind by an earlier move) is this one no more.
+                    _broken_mark(target / name).unlink(missing_ok=True)
+                except OSError:
+                    logger.warning("the whole of a journal row could not go with its commission; its preview stays", exc_info=True)
+            return str(was), str(now)
+
+        def counted(done: "asyncio.Future[tuple[str, str] | None]") -> None:
+            if done.cancelled():
+                return
+            if done.exception() is not None:
+                logger.warning("the wholes of commission %s could not go with it", commission_id, exc_info=done.exception())
+                return
+            # What each of the two holds is counted anew with the next one it is to keep.
+            for key in done.result() or ():
+                self._used.pop(key, None)
+
+        # Until then as well: which two it is about is known on that thread only, so what any session
+        # holds is counted anew, and a count waits its turn after this.
+        self._used.clear()
+        asyncio.get_running_loop().run_in_executor(self._pool(), carry).add_done_callback(counted)
 
     async def read(self, session_dir: Path | str, commission_id: str, seq: int, field: str, offset: int) -> dict[str, Any] | None:
         """Return ``{"text", "next", "size"}`` of a whole from ``offset`` (characters) on; None where none is kept.

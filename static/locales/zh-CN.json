@@ -5858,6 +5858,7 @@
                     "plugin_run": "运行使魔写的插件 {{detail}} 的代码（检查、启动或重载）",
                     "plugin_dependencies": "为使魔写的插件安装这些 Python 依赖：{{detail}}",
                     "open_session_team": "「{{by}}」想组一支 {{count}} 只使魔的队伍来办这件事（{{detail}}）",
+                    "open_partner": "「{{by}}」想请 {{partner}} 来帮忙办这件事：{{detail}}",
                     "staffing_merge": "「{{by}}」提议把「{{member}}」并进「{{into}}」，由后者接手它的全部：{{detail}}",
                     "staffing_retire": "「{{by}}」提议让「{{member}}」退下，进使魔库：{{detail}}",
                     "staffing_duty": "「{{by}}」提议把「{{member}}」的职能改成{{role}}：{{detail}}",
