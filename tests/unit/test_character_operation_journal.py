@@ -3569,20 +3569,26 @@ def test_published_journal_retries_missing_handover_receipt(tmp_path, interrupti
         assert not leftovers
 
 
-@pytest.mark.unit
-@pytest.mark.parametrize("replaced", [False, True])
-def test_carried_source_without_directory_inode_requires_a_matching_witness(tmp_path, monkeypatch, replaced):
+@pytest.fixture
+def handover_without_directory_inode(tmp_path, monkeypatch):
     _, journal, old_root = _interrupted_rename(tmp_path)
     new_root, _ = _moved_root(tmp_path, old_root)
     lstat = Path.lstat
 
     def no_inode(path):
         info = lstat(path)
-        if path == journal.path:
+        if path.parent == journal.path.parent:
             return os.stat_result((info.st_mode, 0, *info[2:]))
         return info
 
     monkeypatch.setattr(Path, "lstat", no_inode)
+    return journal, old_root, new_root
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("replaced", [False, True])
+def test_carried_source_without_directory_inode_requires_a_matching_witness(tmp_path, handover_without_directory_inode, replaced):
+    journal, old_root, new_root = handover_without_directory_inode
     with patch.object(journal_module, "_discard_carried_source"):
         assert carry_pending_character_operations(old_root, new_root) == 1
     if replaced:
@@ -3592,6 +3598,71 @@ def test_carried_source_without_directory_inode_requires_a_matching_witness(tmp_
     assert carry_pending_character_operations(old_root, new_root) == 0
     if replaced:
         assert (journal.path / "unique").read_bytes() == b"only copy"
+    else:
+        assert not list((old_root / BACKUP_ROOT_DIRNAME).iterdir())
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("interruption", ["busy", "crash", "new_file", "new_directory"])
+def test_carried_cleanup_retries_only_rmdir_after_removing_witness(handover_without_directory_inode, interruption):
+    journal, old_root, new_root = handover_without_directory_inode
+    rmdir = Path.rmdir
+    blocked = []
+
+    def stop_at_empty_directory(path):
+        if path.parent != journal.path.parent:
+            return rmdir(path)
+        assert not list(path.iterdir())
+        blocked.append(path)
+        if interruption == "crash":
+            raise _ProcessKilled()
+        raise PermissionError("directory busy")
+
+    with patch.object(Path, "rmdir", stop_at_empty_directory):
+        if interruption == "crash":
+            with pytest.raises(_ProcessKilled):
+                carry_pending_character_operations(old_root, new_root)
+        else:
+            assert carry_pending_character_operations(old_root, new_root) == 1
+    empty, = blocked
+    receipt = journal_module._handover_receipt(journal.path)
+    assert receipt.is_file()
+    if interruption == "new_file":
+        (empty / "unique").write_bytes(b"only copy")
+    if interruption == "new_directory":
+        journal.path.mkdir()
+    assert carry_pending_character_operations(old_root, new_root) == 0
+    if interruption == "new_file":
+        assert (empty / "unique").read_bytes() == b"only copy"
+        assert receipt.is_file()
+    elif interruption == "new_directory":
+        assert journal.path.is_dir()
+    else:
+        assert not list((old_root / BACKUP_ROOT_DIRNAME).iterdir())
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("replaced", [False, True])
+def test_carried_cleanup_rechecks_a_locked_witness(handover_without_directory_inode, replaced):
+    journal, old_root, new_root = handover_without_directory_inode
+    unlink = Path.unlink
+    blocked = []
+
+    def stop_before_unlink(path, *args, **kwargs):
+        if path.name == journal_module._HANDOVER_WITNESS:
+            blocked.append(path)
+            raise PermissionError("witness busy")
+        return unlink(path, *args, **kwargs)
+
+    with patch.object(Path, "unlink", stop_before_unlink):
+        assert carry_pending_character_operations(old_root, new_root) == 1
+    witness, = blocked
+    if replaced:
+        witness.write_text(json.dumps({"id": "a" * 32}), encoding="utf-8")
+    assert carry_pending_character_operations(old_root, new_root) == 0
+    if replaced:
+        assert witness.is_file()
+        assert journal_module._handover_receipt(journal.path).is_file()
     else:
         assert not list((old_root / BACKUP_ROOT_DIRNAME).iterdir())
 

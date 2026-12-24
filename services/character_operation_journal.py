@@ -56,6 +56,7 @@ import errno
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import tempfile
@@ -102,6 +103,7 @@ _DEFERRED_NOTE_SUFFIX = ".deferred"
 _HANDOVER_RECEIPT_SUFFIX = ".handed-over"
 _HANDOVER_ORIGIN = "handover-source.json"
 _HANDOVER_WITNESS = "handover-id.json"
+_HANDOVER_TOKEN = re.compile("[0-9a-f]{32}")
 
 OPERATION_RENAME = "rename"
 OPERATION_DELETE = "delete"
@@ -2100,9 +2102,19 @@ def _handover_receipt(directory: Path) -> Path:
     return directory.with_name(directory.name + _HANDOVER_RECEIPT_SUFFIX)
 
 
-def _handover_identity(directory: Path, *, prepare: bool = False) -> dict:
+def _read_handover_witness(witness: Path) -> str:
     from utils.storage.migration import classify_entry_no_follow
 
+    if classify_entry_no_follow(witness) != "file":
+        raise ValueError("missing character handover identity")
+    payload = json.loads(witness.read_text(encoding="utf-8"))
+    token = payload.get("id") if isinstance(payload, dict) else None
+    if not isinstance(token, str) or not _HANDOVER_TOKEN.fullmatch(token):
+        raise ValueError("invalid character handover identity")
+    return token
+
+
+def _handover_identity(directory: Path, *, prepare: bool = False) -> dict:
     original = directory.lstat()
     identity = {"journal": directory.name, "device": original.st_dev, "inode": original.st_ino}
     if not original.st_ino:
@@ -2111,12 +2123,7 @@ def _handover_identity(directory: Path, *, prepare: bool = False) -> dict:
         witness = directory / _HANDOVER_WITNESS
         if prepare:
             atomic_write_json(witness, {"id": os.urandom(16).hex()}, strict_dir_sync=True)
-        if classify_entry_no_follow(witness) != "file":
-            raise ValueError("missing character handover identity")
-        token = json.loads(witness.read_text(encoding="utf-8"))
-        if not isinstance(token, dict) or not isinstance(token.get("id"), str) or len(token["id"]) != 32:
-            raise ValueError("invalid character handover identity")
-        identity["witness"] = token["id"]
+        identity["witness"] = _read_handover_witness(witness)
     return identity
 
 
@@ -2175,6 +2182,28 @@ def _remove_empty_note(note: Path) -> None:
         note.unlink()
 
 
+def _finish_witness_cleanup(retiring: Path, token: str) -> None:
+    """Only the matching witness and an empty directory can be removed here."""
+    from utils.storage.migration import classify_entry_no_follow
+
+    try:
+        retiring.lstat()
+    except FileNotFoundError:
+        return
+    if classify_entry_no_follow(retiring) != "dir":
+        raise ValueError("invalid character handover cleanup directory")
+    witness = retiring / _HANDOVER_WITNESS
+    try:
+        witness.lstat()
+    except FileNotFoundError:
+        pass  # A previous attempt already removed the witness.
+    else:
+        if _read_handover_witness(witness) != token:
+            raise ValueError("character handover identity changed")
+        witness.unlink()
+    retiring.rmdir()
+
+
 def _discard_carried_source(directory: Path) -> None:
     """Retry only the exact source whose publication was confirmed."""
     from utils.storage.migration import classify_entry_no_follow, remove_runtime_entry
@@ -2185,8 +2214,14 @@ def _discard_carried_source(directory: Path) -> None:
     proof = json.loads(receipt.read_text(encoding="utf-8"))
     if not isinstance(proof, dict) or proof.get("journal") != directory.name:
         return
+    token = proof.get("witness")
+    retiring = None
+    if proof.get("inode") == 0:
+        if not isinstance(token, str) or not _HANDOVER_TOKEN.fullmatch(token):
+            return
+        retiring = directory.with_name(".retiring-" + token)
     try:
-        identity = _handover_identity(directory)
+        directory.lstat()
     except FileNotFoundError:
         pass
     else:
@@ -2194,19 +2229,29 @@ def _discard_carried_source(directory: Path) -> None:
         # Never apply a stale receipt to a replacement or a pending journal.
         if (
             classify_entry_no_follow(directory) != "dir"
-            or proof != identity
+            or proof != _handover_identity(directory)
             or _handover_state(directory) != _CLOSED
         ):
             return
-        if identity["inode"]:
+        if retiring is None:
             remove_runtime_entry(directory)
         else:
+            try:
+                retiring.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                return
             # A locked child must not strand the rest without its witness.
             for child in directory.iterdir():
                 if child.name != _HANDOVER_WITNESS:
                     remove_runtime_entry(child)
-            (directory / _HANDOVER_WITNESS).unlink()
-            directory.rmdir()
+            # Transfer the identity to the directory name before unlinking
+            # the witness. A failed rmdir must never target a new journal.
+            directory.rename(retiring)
+            _flush_directory(directory.parent)
+    if retiring is not None:
+        _finish_witness_cleanup(retiring, token)
     for note in (_deferred_note(directory), _external_stop_note(directory)):
         _remove_empty_note(note)
     _flush_directory(directory.parent)
