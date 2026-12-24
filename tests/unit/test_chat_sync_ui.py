@@ -34,7 +34,8 @@ def run_script(assertions: str) -> None:
         const documentEvents = {DOMContentLoaded(){}}, windowEvents = {}, intervals = [], dispatchedEvents = [], clearedIntervals=[];
         function element() {
             return {children:[],events:{},dataset:{},open:false, setAttribute(){},
-                appendChild(child){this.children.push(child);}, addEventListener(name,callback){this.events[name]=callback;},
+                appendChild(child){this.children.push(child);child.remove=()=>{this.children=this.children.filter(item=>item!==child);};},
+                addEventListener(name,callback){this.events[name]=callback;},
                 replaceChildren(){this.children=[];},
                 querySelectorAll(selector){const all=this.children.flatMap(child=>[child,...child.querySelectorAll('*')]);
                     if(selector==='*')return all;
@@ -523,6 +524,58 @@ def test_staged_long_term_memory_waits_without_masking_actual_failures(extra_err
         }
     })().catch(error=>{console.error(error);process.exitCode=1;});
     """.replace('LABELS', json.dumps(labels)).replace('EXTRA', json.dumps(extra_error)).replace('ENABLED', json.dumps(enabled)))
+
+
+def test_home_page_says_a_blocked_deletion_waits_until_it_is_answered_or_closed():
+    run_script(r"""(async()=>{
+        const role=(name,uid,wipe,enabled=true)=>({displayName:name,characterSyncId:uid.repeat(32),
+            binding:{enabled,localMemoryDiagnostics:[],channelStatus:{},...(wipe?{longTermWipe:wipe}:{})}});
+        const wipe=(revision,choice=null)=>({bindingId:'d'.repeat(32),generation:3,revision,completedAt:revision*10,choice});
+        let characters=[role('Other','e',wipe(4)),role('Off','f',wipe(5),false),role('Neko','c',wipe(7))];
+        global.fetch=async path=>({ok:true,json:async()=>path.endsWith('/status')?{characters}:{}});
+        const poll=()=>window.nekoChatSync.notifyMediaChanged();
+        const notices=()=>body.children.filter(node=>node.id==='neko-memory-sync-notice');
+        const find=(node,label)=>node.children.find(child=>child.textContent===label);
+
+        // The chat window and the character manager run the same script without the stage: no notice there.
+        await window.nekoChatSync.openSettings('Neko');
+        assert.equal(notices().length,0);
+        body.children[0].close();
+
+        window.live2dManager={};window.handleModelReload=async()=>{};
+        await poll();
+        let [notice]=notices();
+        // The character on stage comes first, one notice at a time.
+        assert.equal(notices().length,1);
+        assert(find(notice,'chatSync.wipeNotice:Neko'));
+        await poll();
+        assert.equal(notices()[0],notice);
+        await find(notice,'chatSync.wipeNoticeOpen').events.click();
+        assert.equal(body.children[0].open,true);
+
+        // Closing it moves on to the next character and stays closed for that version only.
+        const close=notice.children[notice.children.length-1];
+        assert.equal(close.className,'nk-popup__close');
+        close.events.click();
+        await poll();
+        assert.equal(notices().length,1);
+        assert(find(notices()[0],'chatSync.wipeNotice:Other'));
+        characters=[role('Other','e',wipe(4,'keep')),role('Neko','c',wipe(7))];
+        await poll();
+        assert.equal(notices().length,0);
+        characters=[role('Neko','c',wipe(8))];
+        await poll();
+        assert(find(notices()[0],'chatSync.wipeNotice:Neko'));
+
+        // Labels follow the language, and an applied inbox takes the notice away.
+        window.t=key=>'new '+key;
+        windowEvents.localechange();
+        assert(find(notices()[0],'new chatSync.wipeNotice'));
+        characters=[role('Neko','c',null)];
+        await poll();
+        assert.equal(notices().length,0);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """)
 
 
 @pytest.mark.parametrize('choice', ['keep', 'apply'])

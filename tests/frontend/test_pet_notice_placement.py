@@ -5,6 +5,8 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.helpers.flat_domain_source import flat_domain_source
+
 
 STATIC = Path(__file__).resolve().parents[2] / "static"
 DISPLAY_WIDTH, DISPLAY_HEIGHT = 1280, 800
@@ -109,3 +111,35 @@ def test_short_feedback_notice_scrolls_to_the_update_link(page: Page):
     expect(page.locator("body")).to_have_attribute(
         "data-followed-link", "https://github.com/Project-N-E-K-O/N.E.K.O/releases"
     )
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize(("crop_x", "crop_y", "width", "height"), [(0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT), (440, 330, 300, 240)])
+def test_blocked_memory_deletion_notice_opens_its_question(page: Page, crop_x: int, crop_y: int, width: int, height: int):
+    """It takes the place of the update notice, and its buttons can be reached in a cropped Pet window."""
+    _show_feedback_notice(page, crop_x, crop_y, width, height)
+    page.evaluate("""() => {
+        window.t = (key, values) => values && values.name ? key + ':' + values.name : key;
+        window.lanlan_config = {lanlan_name: 'Neko'};
+        window.live2dManager = {}; window.handleModelReload = async () => {};
+        window.fetch = async path => ({ok: true, json: async () => path.endsWith('/status') ? {characters: [{
+            displayName: 'Neko', characterSyncId: 'c'.repeat(32), binding: {enabled: true, channelStatus: {},
+                longTermWipe: {bindingId: 'd'.repeat(32), generation: 1, revision: 2, completedAt: 3, choice: null}}
+        }]} : {}});
+    }""")
+    page.add_script_tag(content=flat_domain_source("static/app/app-chat-sync.js"))
+    page.evaluate("window.nekoChatSync.notifyMediaChanged()")
+    notice = page.locator("#neko-memory-sync-notice")
+    expect(notice).to_be_visible()
+    expect(page.locator("#neko-feedback-upgrade-notice")).to_be_hidden()
+    box = notice.bounding_box()
+    assert box is not None and 0 <= box["x"] and box["x"] + box["width"] <= width
+    assert 0 <= box["y"] and box["y"] + box["height"] <= height
+
+    notice.get_by_role("button", name="chatSync.wipeNoticeOpen").click()
+    dialog = page.locator("#chat-sync-dialog")
+    expect(dialog).to_be_visible()
+    dialog.get_by_role("button", name="chatSync.close").click()
+    notice.get_by_role("button", name="chatSync.close").click()
+    expect(notice).to_have_count(0)
+    expect(page.locator("#neko-feedback-upgrade-notice")).to_be_visible()
