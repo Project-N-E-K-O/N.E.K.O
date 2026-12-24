@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -289,6 +290,45 @@ def test_a_kind_is_not_used_on_a_node_that_is_too_old_or_does_not_say(tmp_path: 
     assert find(replace(kind, needs_node=""), search=[str(tmp_path / "bin")]).version == "fake-agent 1.4.2"
 
 
+def test_a_program_is_asked_its_version_with_nobodys_secrets(tmp_path: Path, monkeypatch) -> None:
+    """It is asked as the list of runtimes is looked at: the user chose it for nothing yet."""
+    _program(tmp_path / "bin", "fake-adapter", "adapter 0.1.0")
+    _program(tmp_path / "bin", "fake-cli", "9.0.1 (Fake CLI)")
+    given: list[dict[str, str]] = []
+    ask = catalog.ask_version
+
+    def asked(command: Any, args: Any, environment: Any = None) -> str:
+        given.append(dict(environment))
+        return ask(command, args, environment)
+
+    monkeypatch.setattr(catalog, "ask_version", asked)
+    kind = Kind(id="fake", display="Fake", detect=Detect(names=("fake-adapter",)),
+                requires=Requires(detect=Detect(names=("fake-cli",)), min_version="9.0.0"))
+    secrets = {"OPENAI_API_KEY": "a", "Anthropic_Auth_Token": "b", "GITHUB_TOKEN": "c", "AWS_SECRET_ACCESS_KEY": "d",
+               "NEKO_INSTANCE_ACCESS_KEY": "e", "SHOP_PASSWORD": "f", "GITHUB_PAT": "g", "DB_PASS": "h", "MYSQL_PWD": "i",
+               "SSH_PASSPHRASE": "j", "DATABASE_URL": "k", "SENTRY_DSN": "l",
+               # Not by its name: an address with a password in it, whatever it is called.
+               "MONGO_URI": "mongodb+srv://shop:m@db.example/shop", "APP_QUEUE": "amqp://:n@queue.example",
+               "APP_LEDGER": "postgresql://me@corp.example:o@db.example/x"}
+    # What a version manager of Node finds its programs by stays: without it none would be started.
+    kept = {"VOLTA_HOME": "v", "FNM_MULTISHELL_PATH": "f", "NVM_HOME": "n", "KEYBOARD_LAYOUT": "de", "PWD": "w", "OLDPWD": "o",
+            "NVM_NODEJS_ORG_MIRROR": "https://mirror.example:8443/node/@latest", "HTTPS_PROXY": "http://me:p@proxy.example:8080"}
+    find(kind, search=[str(tmp_path / "bin")], environment={**os.environ, **secrets, **kept})
+    assert len(given) == 2
+    for environment in given:
+        assert not set(secrets) & set(environment) and kept.items() <= environment.items()
+
+
+def test_a_long_value_is_looked_through_for_a_password_once() -> None:
+    """Looked through again from each of its letters, this one takes many seconds."""
+    from config.native_runtime import env_without_secrets
+
+    long = "a" * 150_000
+    begun = time.perf_counter()
+    assert env_without_secrets({"APP_CONFIG": long, "APP_QUEUE": f"{long}://shop:p@queue.example"}) == {"APP_CONFIG": long}
+    assert time.perf_counter() - begun < 2
+
+
 def test_a_program_it_drives_is_required_and_handed_to_it(tmp_path: Path) -> None:
     _program(tmp_path / "bin", "fake-adapter", "adapter 0.1.0")
     _program(tmp_path / "bin", "fake-cli", "9.0.1 (Fake CLI)")
@@ -414,7 +454,7 @@ async def test_with_the_switch_the_kinds_are_listed_by_the_names_a_page_shows(tm
     try:
         listed = (await host.runtimes())["runtimes"]
         assert [(item["name"], item.get("display")) for item in listed] == [
-            ("builtin", None), (RUNTIME_DSH, None), ("codex", "Codex"), ("claude-code", "Claude Code"), ("opencode", "OpenCode"),
+            ("builtin", None), (RUNTIME_DSH, "DeepSeek Harness"), ("codex", "Codex"), ("claude-code", "Claude Code"), ("opencode", "OpenCode"),
         ]
         assert listed[2]["capabilities"]["usage"] == "none" and listed[2]["capabilities"]["gateway"] is False
         assert (await host.set_default_runtime("codex"))["default"] == "codex"
