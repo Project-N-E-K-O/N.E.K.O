@@ -399,41 +399,29 @@ async def test_the_last_requests_are_the_last_that_were_made_whichever_commissio
     assert [item["rate"] for item in speed["recent"]] == [10.0] * 12 + [70.0] * 2
 
 
-async def test_a_kind_that_says_only_how_full_its_context_is_has_that_number_and_no_other(ledger):
+async def test_a_kind_that_says_only_how_full_its_context_is_has_that_number_and_no_other(ledger, monkeypatch):
+    from nekopower.host import usage_board
+
     await _put(
-        ledger, sessions=[{"id": "s-c", "runtime": "codex"}],
-        commissions=[
-            {"id": "c1", "session_id": "s-c", "runtime": "codex", "status": "done", "updated_at": NOW},
-            {"id": "c2", "session_id": "s-c", "runtime": "codex", "status": "working", "updated_at": NOW - 60},
-            # Any number of others may wait for their turn since, or have ended before the agent was at them: nothing was said for those.
-            *({"id": f"q{at}", "session_id": "s-c", "status": "queued", "started_at": None, "updated_at": NOW + at} for at in range(25)),
-            *({"id": f"f{at}", "session_id": "s-c", "runtime": "codex", "status": "failed", "updated_at": NOW + at} for at in range(25)),
-        ],
+        ledger, sessions=[{"id": "s-c", "runtime": "codex"}, {"id": "s-e", "runtime": "codex"}],
+        commissions=[{"id": "c1", "session_id": "s-c", "runtime": "codex", "status": "working"}],
         rows=[
-            ("c1", NOW - 90, "context", {"used": 200_000, "window": 258_400}),
-            ("c2", NOW - 40, "context", {"used": 12_797, "window": 258_400}),
-            # Of another commission that changed later, and said before.
-            ("c1", NOW, "status", {"from": "working", "to": "done"}),
+            # Of the session, whichever commission it was at.
+            (f"{SESSION_ROWS_PREFIX}s-c", NOW - 90, "context", {"used": 200_000, "window": 258_400}),
+            (f"{SESSION_ROWS_PREFIX}s-c", NOW - 40, "context", {"used": 12_797, "window": 258_400}),
+            (f"{SESSION_ROWS_PREFIX}s-e", NOW - 30, "context", {"used": 99, "window": 258_400}),
+            (f"{SESSION_ROWS_PREFIX}s-c", NOW - 20, "session_changed", {"what": ["read"]}),
         ],
     )
+    # Nor is it searched for requests it never tells of, each time the numbers are read.
+    monkeypatch.setattr(usage_board, "_recent", lambda *_: pytest.fail("looked for requests"))
     found = await _board(ledger).meter("s-c")
     assert found["context"] == {"used": 12_797, "window": 258_400, "compact_at": None, "cached": None, "fresh": None}
     assert (found["reports"], found["speed"], found["allowance"]) == ("context", None, None)
     # What it is made of is not known, and it made no request that is known of.
     assert await _board(ledger).context_parts("s-c") == {"parts": None, "estimated": False}
     week = await _board(ledger).overview()
-    codex = next(kind for kind in week["kinds"] if kind["kind"] == "codex")
-    assert (codex["kind"], codex["reports"], codex["requests"], codex["tokens"], codex["cost"]) == ("codex", "context", None, None, None)
-    assert week["total"]["requests"] == 0 and (await _board(ledger).requests())["requests"] == []
-
-
-async def test_a_kind_whose_requests_are_counted_is_not_searched_for_what_it_never_says(ledger, monkeypatch):
-    """It would be looked for in every row of its latest commissions, each time the numbers are read."""
-    from nekopower.host import usage_board
-
-    await _a_week(ledger)
-    monkeypatch.setattr(usage_board, "_context_told", lambda *_: pytest.fail("looked for"))
-    assert (await _board(ledger).meter("s-a"))["speed"] is not None
+    assert week["kinds"] == [] and week["total"]["requests"] == 0 and (await _board(ledger).requests())["requests"] == []
 
 
 async def test_a_kind_that_has_said_nothing_yet_has_no_numbers_at_all(ledger):

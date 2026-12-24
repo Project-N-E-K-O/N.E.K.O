@@ -12,9 +12,9 @@ const APART_MS = 1000
 const EVERY_MS = 60_000
 
 /**
- * What changes it: a turn, which is newer (`rev`) with each request, with how full its context is where its kind says only
- * that, and as it ends; another thing in hand; and a helper that begins or ends. What could not be read is left as it was,
- * and read with the next change.
+ * What changes it: a turn, which is newer (`rev`) with each request and as it ends; another thing in hand; and a helper that
+ * begins or ends. How full its context is, where its kind says only that, is of the session: its row in the list is newer by
+ * it. What could not be read is left as it was, and read with the next change.
  */
 export function useMeter(session: string, journal: () => Journal | null, row: () => SessionRow | null): ShallowRef<SessionMeter | null> {
   const meter = shallowRef<SessionMeter | null>(null)
@@ -40,9 +40,9 @@ export function useMeter(session: string, journal: () => Journal | null, row: ()
     const heads = journal()?.turns.value.slice(-3).map((turn) => turn.entries.value.find((entry): entry is TurnEntry => entry.type === 'turn')) ?? []
     const now = row()
     const last = heads.at(-1)
-    // Between two turns what is said of it is of none: its row in the list is newer by that. (In one that would be by every word.)
-    const between = last && !last.ended_at ? '' : now?.rev
-    return [...heads.map((head) => `${head?.id ?? ''}:${head?.rev ?? ''}`), between, now?.commission?.id, now?.commission?.status, now?.subagents_running, now?.runtime].join('|')
+    // (Its row is newer by all it does: not gone by in a turn whose requests make that newer.)
+    const itself = meter.value?.reports === 'full' && last && !last.ended_at ? '' : now?.rev
+    return [...heads.map((head) => `${head?.id ?? ''}:${head?.rev ?? ''}`), itself, now?.commission?.id, now?.commission?.status, now?.subagents_running, now?.runtime].join('|')
   }
   watch(moved, soon, { immediate: true })
   const again = () => { if (!document.hidden) soon() }

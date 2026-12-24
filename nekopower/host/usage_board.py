@@ -31,8 +31,8 @@ read on a connection of its own, off the event loop and off the ledger's
 thread (``Ledger.read``). No model is asked and nothing is written.
 
 Of a kind that says nothing of its requests, how full the context of its
-sessions is may be told all the same: the latest ``context`` row of one, as
-its runtime said it.
+sessions is may be told all the same: the latest ``context`` row among those
+of the session, as its runtime said it.
 
 A number a kind of task agent does not report is None, never 0: what a kind
 reports is known from its capabilities (``RuntimeCapabilities.usage``), and a
@@ -397,23 +397,13 @@ def _context_told(conn: sqlite3.Connection, session_id: str) -> dict[str, Any] |
 
     It says no more than that: not when it sums up, nor what a request found in its cache.
     """
-    latest = None
-    # How many are looked at once one has said it: the latest that changed is not always the last it was said for.
-    # (Before that, all of them: any number may have ended before the agent was at them.)
-    left = _COMMISSIONS_LOOKED_AT
-    for row in conn.execute(
-        "SELECT id FROM commissions WHERE session_id = ? AND started_at IS NOT NULL ORDER BY updated_at DESC", (session_id,)
-    ).fetchall():
-        if latest is not None:
-            left -= 1
-            if left < 0:
-                break
-        said = conn.execute(
-            "SELECT rowid, payload FROM events WHERE commission_id = ? AND type = 'context' ORDER BY seq DESC LIMIT 1", (row["id"],)
-        ).fetchone()
-        if said is not None and (latest is None or said["rowid"] > latest["rowid"]):
-            latest = said
-    told = _payload(latest["payload"]) if latest is not None else {}
+    from nekopower.host.ledger import SESSION_ROWS_PREFIX
+
+    row = conn.execute(
+        "SELECT payload FROM events WHERE commission_id = ? AND type = 'context' ORDER BY seq DESC LIMIT 1",
+        (f"{SESSION_ROWS_PREFIX}{session_id}",),
+    ).fetchone()
+    told = _payload(row["payload"]) if row is not None else {}
     used, window = _whole(told.get("used")), _whole(told.get("window"))
     if not used or not window:
         return None

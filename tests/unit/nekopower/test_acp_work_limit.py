@@ -19,6 +19,8 @@ import pytest
 
 from config.prompts import prompts_nekopower_brain as brain_texts
 from nekopower.host.conversation import RecentConversation
+from nekopower.host.journal import listing
+from nekopower.host.ledger import SESSION_ROWS_PREFIX
 from nekopower.host.task_agents.types import _WORK_REASON
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
 from tests.unit.nekopower.host_fakes import (
@@ -177,9 +179,14 @@ async def test_how_full_the_context_is_cuts_nothing_the_agent_says_and_begins_no
     session = manager._sessions[commission_id]
     session.text[:] = ["half a sen"]
     begun = session.turn_id
+    before = (await listing.rows(host, [session_id]))[session_id]["rev"]
     manager._on_runtime_event({"type": "context", "session_id": session_id, "seq": 7, "used": 12_797, "window": 258_400})
     await manager.settle()
-    assert await host.ledger.last_event_of(commission_id, "context") == {"used": 12_797, "window": 258_400}
+    # Of the session, and not of what it is at.
+    assert await host.ledger.last_event_of(f"{SESSION_ROWS_PREFIX}{session_id}", "context") == {"used": 12_797, "window": 258_400}
+    assert await host.ledger.last_event_of(commission_id, "context") is None
+    # Its row in the list is newer by it: that is what a page asks for the number anew by.
+    assert (await listing.rows(host, [session_id]))[session_id]["rev"] > before
     assert session.text == ["half a sen"] and session.turn_id == begun
     # No request of a model, and none of the length of a conversation the host itself sums up.
     kept = await host.ledger.get_session(session_id)
@@ -683,8 +690,8 @@ async def test_a_commission_done_over_goes_on_from_what_it_took_in_whichever_ses
     second = (await host.dispatch("fix the header of the shop site", lanlan_name="Lan", lang="en")).commission_id
     await wait_status(host, second, "done", timeout=30)
     assert (await host.ledger.last_event_of(second, "work"))["messages"] == 1
-    # Rows for the board and the limits: nobody who reads what a commission did comes upon them.
-    assert not {event.type for event in await host.ledger.events(first)} & {"work", "context"}
+    # A row for the limits: nobody who reads what a commission did comes upon it.
+    assert "work" not in {event.type for event in await host.ledger.events(first)}
     await let_go(host)
 
 

@@ -985,17 +985,6 @@ async def test_how_full_the_context_is_is_told_a_hundredth_at_a_time_and_as_it_i
     assert [event["type"] for event in driver.events.events][-2:] == ["taken", "ended"] and not driver.events.of("usage")
 
 
-async def test_how_full_the_context_is_is_told_for_each_commission_though_it_is_as_it_was(tmp_path: Path, agent) -> None:
-    _asked, budget = _budget([])
-    driver = agent(HostCallbacks(budget=budget))
-    await driver.started(make_spec(tmp_path))
-    await driver.run("s1", "!usage 9500 200000", opening=True)
-    await driver.run("s1", "!usage 9500 200000")
-    assert len(driver.events.of("context")) == 1
-    await driver.run("s1", "!usage 9500 200000", opening=True)
-    assert len(driver.events.of("context")) == 2
-
-
 async def test_a_kind_that_reports_its_tokens_is_not_limited_by_time_or_messages(tmp_path: Path, agent, monkeypatch) -> None:
     monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 1)
     asked, budget = _budget([])

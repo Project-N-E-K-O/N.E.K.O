@@ -590,11 +590,6 @@ class _Builder:
         usage["tokens"] += max(0, int(total))
         _bump(self.turn, row.rowid)
 
-    def _on_context(self, row: Row, payload: Mapping[str, Any]) -> None:
-        # No entry says it (the board reads it, ``usage_board``): the turn is newer by it, so that a page that looks on asks anew.
-        if self.turn is not None:
-            _bump(self.turn, row.rowid)
-
     def _on_reply_start(self, row: Row, payload: Mapping[str, Any]) -> None:
         self.reply = self._entry("reply", row, text="")
 

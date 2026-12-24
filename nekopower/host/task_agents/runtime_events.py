@@ -37,6 +37,7 @@ from typing import Any
 from nekopower.host.ledger import (
     ACTIVE_STATUSES,
     ENDED_STATUSES,
+    SESSION_ROWS_PREFIX,
     Commission,
     Transition,
     extract_capability_target,
@@ -448,18 +449,19 @@ class RuntimeEventsMixin:
             # looks at it: it is nothing the run says, and no sign that it is at work or took what it was sent.
             # Each says how it stands in all: one that cannot be written is made up for by the next.
             told = {key: value for key, value in self._compact(event).items() if key != "seq" and value is not None}
-            if kind == "context":
-                await self._journal_row(session, "context", told)
-                return
             try:
-                # Tried again a few times: the session may be over with it, and no next one come.
-                await self._looked(
-                    lambda: self._ledger.append_event(session.commission_id, "work", told), what="to put down how much work was done",
-                )
+                if kind == "context":
+                    # Of the session, whichever commission it is at: among the rows of its own.
+                    await self._ledger.append_event(f"{SESSION_ROWS_PREFIX}{session.session_id}", "context", told)
+                else:
+                    # Tried again a few times: the session may be over with it, and no next one come.
+                    await self._looked(
+                        lambda: self._ledger.append_event(session.commission_id, "work", told), what="to put down how much work was done",
+                    )
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001 - what it took before stands; what comes next is acted on all the same
-                logger.warning("how much work commission %s took could not be put down", session.commission_id, exc_info=True)
+            except Exception:  # noqa: BLE001 - what was told before stands; what comes next is acted on all the same
+                logger.warning("what a runtime told of commission %s (%s) could not be put down", session.commission_id, kind, exc_info=True)
             return
         if kind in ("text", "thinking", "tool_start", "usage", "ended", "error") and not (
             kind == "error" and event.get("command") == "start" and session.refused_runtime

@@ -1133,7 +1133,8 @@ async def test_how_a_session_stands_is_no_sign_that_it_took_the_answer(hosts, tm
     assert done.result_summary == "sorted D:/Camera"
     assert json.dumps(llm.requests[1], ensure_ascii=False).count("the photos are in D:/Camera") == 1
     # Kept as it was told, without what the host notes on an event for itself.
-    assert await host.ledger.last_event_of(receipt.commission_id, said["type"]) == {key: value for key, value in said.items() if key != "type"}
+    of = receipt.commission_id if said["type"] == "work" else f"session:{done.session_id}"
+    assert await host.ledger.last_event_of(of, said["type"]) == {key: value for key, value in said.items() if key != "type"}
 
 
 async def test_an_answer_whose_session_closes_while_its_status_is_written_takes_it_up_again(hosts, tmp_path):

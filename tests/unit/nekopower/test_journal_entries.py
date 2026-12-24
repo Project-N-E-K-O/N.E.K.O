@@ -81,26 +81,6 @@ def test_a_request_for_approval_is_said_by_its_command_alone():
     assert asked["summary"] == "Which one?" and asked["tool_kind"] is None
 
 
-def test_how_full_the_context_is_makes_the_turn_newer_and_is_no_request_nor_an_entry_of_its_own():
-    rows = _rows(
-        ("created", {"source": "dispatch"}),
-        # Before any turn (an agent may say it as it takes its session up): of none.
-        ("context", {"used": 5000, "window": 200_000}),
-        ("turn_start", {}),
-        ("reply_start", {}),
-        ("text", {"text": "Hello "}),
-        ("context", {"used": 12_797, "window": 200_000}),
-        ("work", {"seconds": 4.2, "messages": 1}),
-        ("text", {"text": "there."}),
-    )
-    made = normalize(_facts(status="working"), rows)
-    assert [entry["type"] for entry in made.entries] == ["turn", "brief", "reply"]
-    turn, reply = made.entries[0], made.entries[2]
-    # As new as that row, so that a page that looks on is told of it.
-    assert turn["usage"] == {"requests": 0, "tokens": 0} and turn["rev"] == rows[5].rowid
-    assert reply["text"] == "Hello there."
-
-
 def test_a_run_comes_to_a_turn_with_what_was_said_thought_and_done_in_it():
     rows = _rows(
         ("created", {"source": "dispatch"}),

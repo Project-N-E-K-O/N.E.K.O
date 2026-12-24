@@ -572,30 +572,34 @@ describe('how it stands', () => {
       vi.useRealTimers()
     }
   })
-  it('is read again with whatever makes its turn newer, also where no request is known of', async () => {
+  it('is read again with each request of its turn, and with whatever its session says of itself where no request is known of', async () => {
     vi.useFakeTimers()
     try {
-      vi.mocked(getMeter).mockReset().mockResolvedValue({} as SessionMeter)
-      const turn = ref({ type: 'turn', id: 't1', rev: 5, ended_at: null, usage: { requests: 0, tokens: 0 } })
+      const says = { reports: 'full' } as SessionMeter
+      vi.mocked(getMeter).mockReset().mockImplementation(async () => ({ ...says }))
+      const turn = shallowRef({ type: 'turn', id: 't1', rev: 5, ended_at: null as number | null })
       const journal = { turns: shallowRef([{ id: 't1', entries: computed(() => [turn.value]) }]) } as unknown as Journal
-      const row = ref({ id: 's1', rev: 5 } as SessionRow)
+      const row = shallowRef({ id: 's1', rev: 5 } as SessionRow)
       show(defineComponent({ setup: () => { useMeter('s1', () => journal, () => row.value); return () => null } }), {})
-      await vi.advanceTimersByTimeAsync(10)
-      expect(getMeter).toHaveBeenCalledTimes(1)
+      let read = 0
+      /** How often it was read since the last time this was asked. */
+      const anew = async () => { await vi.advanceTimersByTimeAsync(5000); const all = vi.mocked(getMeter).mock.calls.length; const more = all - read; read = all; return more }
+      await anew()
       turn.value = { ...turn.value, rev: 9 }
-      await vi.advanceTimersByTimeAsync(1100)
-      expect(getMeter).toHaveBeenCalledTimes(2)
+      expect(await anew()).toBe(1)
       // Every word it says makes its session newer: that is not read for.
       row.value = { ...row.value, rev: 12 }
-      await vi.advanceTimersByTimeAsync(1100)
-      expect(getMeter).toHaveBeenCalledTimes(2)
-      turn.value = { ...turn.value, rev: 13, ended_at: 1 as never }
-      await vi.advanceTimersByTimeAsync(1100)
-      expect(getMeter).toHaveBeenCalledTimes(3)
-      // Once its turn is over, what is said of it is of its session alone.
+      expect(await anew()).toBe(0)
+      turn.value = { ...turn.value, rev: 13, ended_at: 1 }
+      expect(await anew()).toBeGreaterThan(0)
       row.value = { ...row.value, rev: 14 }
-      await vi.advanceTimersByTimeAsync(1100)
-      expect(getMeter).toHaveBeenCalledTimes(4)
+      expect(await anew()).toBe(1)
+      // Of another kind: how full its context is comes with the row of its session, also while it is at it.
+      says.reports = 'context'
+      turn.value = { ...turn.value, rev: 15, ended_at: null }
+      await anew()
+      row.value = { ...row.value, rev: 16 }
+      expect(await anew()).toBe(1)
     } finally {
       vi.useRealTimers()
     }
