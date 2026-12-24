@@ -120,10 +120,12 @@ defineExpose({ openFind: () => { if (!finding.value) toggleFind(); else field.va
 
 <style scoped>
 .rail {
-  position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; isolation: isolate;
-  background: var(--nk-nav-veil), var(--nk-refract, none) left / 520% 100% no-repeat, var(--nk-glass-sky); background-blend-mode: normal, multiply, normal;
+  position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  /* Its sky is the shell's, which lets it run out beyond the edge. The light in it falls on that, so it is no layer of its own. */
+  background: none; isolation: auto;
   --nk-ink: var(--nk-ink-sky); --nk-ink-2: var(--nk-ink-sky-2); --nk-ink-3: var(--nk-ink-sky-2); --nk-primary-ink: var(--nk-icon); --nk-tonal-ink: var(--nk-ink-sky);
 }
+.rail::before { mask: linear-gradient(270deg, transparent, #000 66px); }
 .rail__brand { display: flex; flex: none; align-items: center; gap: 10px; height: 56px; padding: 0 14px 0 24px; -webkit-app-region: drag; user-select: none; }
 .rail__home {
   display: inline-flex; align-items: center; gap: 10px; min-width: 0; height: 34px; margin-left: -8px; padding: 0 8px; border: 0; border-radius: var(--nk-r-row);

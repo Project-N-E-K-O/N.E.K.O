@@ -310,7 +310,7 @@ async function recall() {
 .session[data-overview="over"] .session__overview { position: absolute; inset: 0 0 var(--dock-h) auto; z-index: 4; width: min(var(--overview-w), 100% - 48px); padding: 12px 0 0 16px; border-radius: var(--nk-r-card) 0 0 var(--nk-r-card); background: var(--nk-surface-solid); box-shadow: var(--nk-shadow-2), 0 0 0 .75px var(--nk-card-edge); }
 .session__edge { position: absolute; left: -8px; top: 0; bottom: 0; z-index: 5; width: 8px; cursor: col-resize; touch-action: none; outline: none; }
 .session__edge::after { content: ""; position: absolute; inset: 0 3px; border-radius: 2px; background: var(--nk-line-strong); opacity: 0; transition: opacity var(--nk-t-base) var(--nk-ease); }
-.session__edge:is(:hover, :focus-visible)::after, .is-dragging .session__edge::after { opacity: .5; }
+.session__edge:is(:hover, :focus-visible)::after, .session.is-dragging .session__edge::after { opacity: .5; }
 .overview-enter-active { transition: opacity var(--nk-t-base) var(--nk-ease), translate var(--nk-t-base) var(--nk-ease); }
 .overview-leave-active { transition: opacity calc(var(--nk-t-base) * .4) var(--nk-ease); }
 .overview-enter-from { opacity: 0; translate: var(--nk-side-shift) 0; }

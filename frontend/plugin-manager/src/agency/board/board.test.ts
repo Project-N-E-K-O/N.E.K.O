@@ -4,7 +4,7 @@ import { createApp, defineComponent, h, nextTick } from 'vue'
 import type { Component } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { i18n } from '@/i18n'
-import type { JournalEntry, PlanEntry } from '../journal/types'
+import type { JournalEntry, PlanEntry, SessionRow } from '../journal/types'
 import { AGENCY_WORDS, provideWords } from '../words'
 import type { Words } from '../words'
 import { getContextParts } from './client'
@@ -13,10 +13,11 @@ import { againstBefore, brief, dayWords, depthsOf, heading, partOf } from './day
 import HourGrid from './HourGrid.vue'
 import { amountWords, countWords, shareWords, standingOf, toneOf } from './numbers'
 import { paceWords } from './pace'
+import OverviewCards from './OverviewCards.vue'
 import { planOf } from './task'
 import type { TaskView } from './task'
 import TaskPanel from './TaskPanel.vue'
-import type { DailyAllowance, UsageCount, UsageDay, UsageOverview } from './types'
+import type { DailyAllowance, MeterHelper, SessionMeter, UsageCount, UsageDay, UsageOverview } from './types'
 
 vi.mock('./client', async (load) => ({ ...(await load<typeof import('./client')>()), getContextParts: vi.fn(), getRequests: vi.fn(async () => ({ requests: [], next: null })), getUsage: vi.fn() }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }), useRoute: () => ({ query: {} }) }))
@@ -145,6 +146,50 @@ describe('the plan, and what was done in each step of it', () => {
     expect(seen).toHaveBeenLastCalledWith({ turn: 'u1', entry: task.before[0]!.id })
     // One it did nothing for yet leads nowhere.
     expect(host.querySelector('[data-step="pending"]')!.tagName).toBe('DIV')
+  })
+})
+
+describe('what came of the work, a line each', () => {
+  const NOON = DAY / 2
+  const helper = (status: string, at = 1): MeterHelper => ({ commission_id: `h${at}`, session_id: null, name: `n${at}`, kind: 'builtin', preset: 'x', status, tokens: null, requests: null })
+  const task = { told: 'x', steps: [], before: [], past: [], acts: 1, from: 0, to: 60, files: [], patches: new Map(), made: [], madeAt: 0 } as TaskView
+  const mount = (meter: Partial<SessionMeter>, more: Partial<TaskView> = {}, fresh = false) => show(OverviewCards, {
+    row: { id: 's1', commission: { id: 'c1', title: 'x' } } as SessionRow, task: { ...task, ...more }, planned: false, fresh,
+    meter: { kind: 'builtin', reports: 'full', context: null, speed: null, allowance: null, helpers: [], ...meter },
+  })
+  const line = (host: HTMLElement, part: string) => { const said = host.querySelector<HTMLElement>(`[data-testid="board-${part}"] .quiet__said`); return said && [said.textContent!.trim(), said.dataset.tone ?? ''] }
+  const used = (share: number) => ({ id: 'c1', title: 'x', status: 'working', used: share * 100, limit: 100, requests: 1, started_at: 0, ended_at: null })
+  beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(NOON * 1000) })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('leaves out what there is nothing of', () => {
+    const host = mount({})
+    expect(['changes', 'helpers', 'made', 'usage'].map((part) => line(host, part))).toEqual([null, null, null, null])
+  })
+  it('says how many are at it, and in color only what wants the user', () => {
+    const tag = AGENCY_WORDS['zh-CN']
+    const busy = mount({ helpers: [helper('working'), helper('done', 2)] })
+    expect(line(busy, 'helpers')).toEqual([tag.home.tag.busy.replace('{count}', '1'), ''])
+    unmount!()
+    expect(line(mount({ helpers: [helper('done'), helper('done', 2)] }), 'helpers')).toEqual([tag.board.overview.count.replace('{count}', '2'), ''])
+    unmount!()
+    expect(line(mount({ helpers: [helper('working'), helper('blocked', 2)] }), 'helpers')).toEqual([tag.board.overview.stuck.replace('{count}', '1'), 'warn'])
+    unmount!()
+    // One that waits for an answer goes before one that is stuck.
+    expect(line(mount({ helpers: [helper('blocked'), helper('waiting_user', 2)] }), 'helpers')).toEqual([tag.board.overview.asking.replace('{count}', '1'), 'warn'])
+  })
+  it('gives the number that stands under the input, and the day’s where that is what runs out', () => {
+    expect(line(mount({ allowance: { commission: used(0.32), daily: daily(0.5, 0.4) } }), 'usage')).toEqual(['32%', ''])
+    unmount!()
+    expect(line(mount({ allowance: { commission: used(0.32), daily: daily(0.5, 1, { exceeded: true }) } }), 'usage')).toEqual(['今天 100%', 'warn'])
+    unmount!()
+    expect(line(mount({ allowance: { commission: used(0.9), daily: daily(0.5, 1, { exceeded: true }) } }), 'usage')).toEqual(['90%', 'warn'])
+  })
+  it('marks what was handed over and not looked at', () => {
+    const made = [{ name: 'a.png' }] as unknown as TaskView['made']
+    expect(line(mount({}, { made, madeAt: 7 }), 'made')).toEqual(['1 件', ''])
+    unmount!()
+    expect(line(mount({}, { made, madeAt: 7 }, true), 'made')).toEqual(['1 件', 'new'])
   })
 })
 

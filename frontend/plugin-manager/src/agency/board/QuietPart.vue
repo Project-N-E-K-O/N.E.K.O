@@ -4,7 +4,7 @@
     <button type="button" class="quiet__head" :aria-expanded="open" @click="open = !open">
       <span class="quiet__mark"><NekoIcon :icon="icon" class="quiet__icon" /><NekoIcon :icon="iconChevRight" class="quiet__chev" /></span>
       <span class="quiet__name">{{ title }}</span>
-      <span class="quiet__said" :data-tone="tone === 'plain' ? undefined : tone"><i v-if="tone !== 'plain'" class="quiet__dot" />{{ said }}</span>
+      <span class="quiet__said" :data-tone="tone === 'plain' ? undefined : tone"><i v-if="tone === 'new'" class="quiet__dot" />{{ said }}</span>
     </button>
     <FoldBox :open="open"><div class="quiet__body"><slot /></div></FoldBox>
   </section>
@@ -36,7 +36,6 @@ const open = defineModel<boolean>('open', { default: false })
 .quiet__said { display: inline-flex; flex: none; align-items: center; gap: 7px; font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); font-variant-numeric: tabular-nums; }
 .quiet__said[data-tone="warn"] { color: var(--nk-warn); }
 .quiet__dot { width: 7px; height: 7px; border-radius: 50%; background: var(--nk-primary); }
-[data-tone="warn"] > .quiet__dot { background: var(--nk-boost); }
 /* What opens is as quiet as its line: the second ink, and the two colors of added and removed toned down. */
 .quiet__body { --nk-ink: var(--nk-ink-2); --nk-ok: var(--quiet-ok); --nk-danger: var(--quiet-danger); padding: 4px 18px 14px 44px; }
 @media (prefers-reduced-motion: reduce) { .quiet__head, .quiet__mark > .nk-icon { transition: none; } }

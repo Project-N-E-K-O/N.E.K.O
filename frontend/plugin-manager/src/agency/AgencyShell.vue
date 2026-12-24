@@ -1,12 +1,13 @@
 <template>
   <div class="agency" :class="{ 'agency--strip': strip, 'is-dragging': dragging }" :style="{ '--rail-w': `${strip ? STRIP : width}px` }">
     <SessionRail ref="rail" :current="current" :strip="strip" :at-usage="route.name === 'AgencyUsage'" @usage="router.push({ name: 'AgencyUsage' })" @home="router.push({ name: 'Agency' })" @open="open" @summon="summon" @console="toConsole()" />
-    <!-- The edge between the two can be moved; nothing is drawn there. -->
+    <!-- The edge between the two can be moved. -->
     <div
       v-if="!strip" class="agency__edge" role="separator" aria-orientation="vertical" tabindex="0" :aria-label="t('shell.resize')"
       :aria-valuenow="width" :aria-valuemin="NARROWEST" :aria-valuemax="WIDEST"
       @pointerdown="grab" @keydown.left.prevent="setWidth(width - 12)" @keydown.right.prevent="setWidth(width + 12)" @dblclick="setWidth(USUAL)"
     />
+    <i class="agency__star nk-star" aria-hidden="true" />
     <main class="agency__main">
       <SessionHead :row="current ? row : null" @menu="toConsole(row)" />
       <p v-if="lost" class="agency__lost" role="status" data-testid="agency-lost">{{ t('shell.lost') }}</p>
@@ -160,9 +161,21 @@ onBeforeUnmount(() => {
   position: relative; display: grid; grid-template-columns: var(--rail-w) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100vh; overflow: hidden;
   background: var(--nk-glass-ice); color: var(--nk-ink); isolation: isolate;
 }
+/* The sky of the list runs out into the glass beside it: half gone at the edge, all of it 66px further on. */
+.agency::before {
+  content: ""; position: absolute; inset: 0 auto 0 0; width: calc(var(--rail-w) + 66px); z-index: -1; pointer-events: none;
+  background: var(--nk-nav-veil), var(--nk-refract, none) left / 520% 100% no-repeat, var(--nk-glass-sky); background-blend-mode: normal, multiply, normal;
+  mask: linear-gradient(90deg, #000 calc(100% - 132px), rgb(0 0 0 / .86) calc(100% - 108px), rgb(0 0 0 / .5) calc(100% - 66px), rgb(0 0 0 / .16) calc(100% - 26px), transparent);
+}
+/* Where the edge is, half way down: a divider on end, two short lines that fade out and a star. */
+.agency::after {
+  content: ""; position: absolute; left: var(--rail-w); top: 50%; width: 1px; height: 220px; translate: 0 -50%; pointer-events: none; background: var(--nk-line-strong);
+  mask: linear-gradient(180deg, transparent, #000 calc(50% - 14px), transparent calc(50% - 14px) calc(50% + 14px), #000 calc(50% + 14px), transparent);
+}
+.agency__star { position: absolute; left: calc(var(--rail-w) + .5px); top: 50%; width: 13px; height: 13px; translate: -50% -50%; pointer-events: none; color: var(--nk-primary); }
 .agency__main { position: relative; display: grid; grid-template-rows: 56px minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); min-width: 0; min-height: 0; isolation: isolate; }
-/* The light that comes through the glass, as on the console's own pages. */
-.agency__main::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: var(--nk-refract, none) center / cover no-repeat; mix-blend-mode: multiply; opacity: var(--nk-refract-opacity, 0); }
+/* The light that comes through the glass, as on the console's own pages. It fades in where the sky runs out. */
+.agency__main::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: var(--nk-refract, none) center / cover no-repeat; mix-blend-mode: multiply; opacity: var(--nk-refract-opacity, 0); mask: linear-gradient(90deg, transparent, rgb(0 0 0 / .5) 44px, #000 110px); }
 .agency__screen { grid-row: 2; min-width: 0; min-height: 0; }
 .agency__edge { position: absolute; left: calc(var(--rail-w) - 4px); top: 56px; bottom: 0; z-index: 5; width: 8px; cursor: col-resize; touch-action: none; outline: none; }
 .agency__edge::after { content: ""; position: absolute; inset: 0 3px; border-radius: 2px; background: var(--nk-line-strong); opacity: 0; transition: opacity var(--nk-t-base) var(--nk-ease); }

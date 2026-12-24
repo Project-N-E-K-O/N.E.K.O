@@ -39,6 +39,56 @@ test('a step of the plan leads to where in the conversation it was done', async 
   await expect(line).toContainText('总表')
 })
 
+test('what came of the work is a line each, which opens where it is and leads on to all of it', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page, session)
+  const line = page.getByTestId('board-changes').locator('.quiet__head')
+  await expect(line).toHaveAttribute('aria-expanded', 'false')
+  // Nothing in it wants the user: no color.
+  await expect(page.getByTestId('overview').locator('[data-tone]')).toHaveCount(0)
+  await line.click()
+  await expect(page.getByTestId('board-changes').getByText('tools/export.py')).toBeVisible()
+  await page.getByTestId('board-changes-all').click()
+  await page.getByTestId('overview-back').click()
+  await expect(line).toHaveAttribute('aria-expanded', 'true')
+})
+
+test('what was handed over since the user last read there is marked until it is opened', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const row = mock.state.sessions.find(({ id }) => id === 's-xiaodi')!
+  Object.assign(row, { unread: true, read_cursor: 0 })
+  await open(page, session)
+  const said = page.getByTestId('board-made').locator('.quiet__said')
+  await expect(said).toHaveAttribute('data-tone', 'new')
+  // To have read the conversation to its end is not to have looked at that.
+  await expect.poll(() => row.read_cursor).toBe(row.cursor)
+  await expect(said).toHaveAttribute('data-tone', 'new')
+  await page.getByTestId('board-made').locator('.quiet__head').click()
+  await expect(said).not.toHaveAttribute('data-tone')
+  await page.reload()
+  await expect(said).toBeVisible()
+  await expect(said).not.toHaveAttribute('data-tone')
+})
+
+test('the star stands on the edge of the list, wide or narrow, and does not keep the edge from being moved', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page, session)
+  const off = () => page.evaluate(() => {
+    const star = document.querySelector('.agency__star')!.getBoundingClientRect()
+    return Math.abs(star.x + star.width / 2 - document.querySelector('.rail')!.getBoundingClientRect().right)
+  })
+  expect(await off()).toBeLessThanOrEqual(1)
+  await page.mouse.move(300, 450)
+  await page.mouse.down()
+  await page.mouse.move(340, 450, { steps: 4 })
+  await page.mouse.up()
+  await expect.poll(() => page.locator('.rail').evaluate((el) => el.clientWidth)).toBe(340)
+  expect(await off()).toBeLessThanOrEqual(1)
+  await page.setViewportSize({ width: 1000, height: 900 })
+  await expect(page.locator('.rail--strip')).toBeVisible()
+  expect(await off()).toBeLessThanOrEqual(1)
+})
+
 test('narrow, the overview lies over the conversation, but not over the input nor the numbers under it', async ({ page }) => {
   await page.setViewportSize({ width: 1240, height: 900 })
   await open(page, session)
