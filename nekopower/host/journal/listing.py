@@ -50,7 +50,7 @@ def _marks(conn: sqlite3.Connection, session_ids: list[str]) -> dict[str, dict[s
         some = session_ids[start : start + 200]
         holes = ", ".join("?" for _ in some)
         for row in conn.execute(
-            "SELECT s.id, s.parent_id, s.forked_from, s.read_cursor, s.account, "
+            "SELECT s.id, s.kind, s.project, s.parent_id, s.forked_from, s.read_cursor, s.account, "
             "COALESCE(NULLIF(s.runtime, ''), NULLIF(s.wanted_runtime, '')) AS runtime, "
             "(SELECT COALESCE(MAX(e.rowid), 0) FROM commissions c JOIN events e ON e.commission_id = c.id "
             " WHERE c.session_id = s.id) AS own, "
@@ -65,6 +65,8 @@ def _marks(conn: sqlite3.Connection, session_ids: list[str]) -> dict[str, dict[s
             [SESSION_ROWS_PREFIX, OUTSIDE_PREFIX, *some],
         ):
             found[str(row["id"])] = {
+                "outside": row["kind"] == "outside",
+                "project": row["project"],
                 "runtime": row["runtime"],
                 "account": row["account"],
                 "parent_id": row["parent_id"],
@@ -113,7 +115,10 @@ def _row(card: dict[str, Any], project: str | None, marks: dict[str, Any], stand
         "label": card.get("label") or "",
         "title": card.get("title") or "",
         "leader": bool(card.get("leader")),
-        "project": project,
+        # (One of another program is a member of none, and is shown with the project whose folder it is in.)
+        "project": marks.get("project") if marks.get("outside") else project,
+        # It goes on in a session the user has in another program: that program has it as well.
+        "outside": bool(marks.get("outside")),
         "parent_id": marks.get("parent_id"),
         "forked_from": marks.get("forked_from"),
         "lanlan_name": card.get("lanlan_name"),

@@ -29,6 +29,7 @@ from typing import Any
 
 import pytest
 
+from app.agent_server.api_console import build_console_router
 from config import nekopower_settings
 from nekopower.acp.errors import AcpUnavailable
 from nekopower.host.outside import _Ours
@@ -413,3 +414,124 @@ async def test_sharing_passes_over_an_account_that_cannot_be_used_and_takes_in_o
     assert [path.name for path in homes[0].rglob("*.jsonl")] == ["theirs-1.jsonl"]
     assert list(homes[1].rglob("*.jsonl")) == []
     assert len(list((tmp_path / "own-home").rglob("*.jsonl"))) == 2
+
+
+async def test_where_one_account_cannot_be_linked_none_is(there, tmp_path, monkeypatch):  # noqa: F811
+    host, client, driver, theirs = there
+    theirs.abilities = Abilities(timed=True, deletes="for_good", shares="links")
+    theirs.home_variable, theirs.home_folder, theirs.shared_folders = "FAKE_ACP_ACCOUNT", str(tmp_path / "own-home"), ("projects",)
+    homes = []
+    for name in ("one", "two"):
+        made = await client.post("/console/runtimes/fake/accounts", headers=HEADERS, json={"login": "key", "key": name, "name": name})
+        homes.append(Path((await driver.accounts.environment("fake", made.json()["account"]["id"]))["FAKE_ACP_ACCOUNT"]))
+    real = sharing.share
+
+    def second_fails(own: Path, home: Path, folders: Any) -> Any:
+        if home == homes[1]:
+            raise OSError(5, "in use")
+        return real(own, home, folders)
+
+    monkeypatch.setattr(sharing, "share", second_fails)
+    answer = await client.post("/console/outside/share", headers=HEADERS, json={"runtime": "fake", "on": True})
+    assert (answer.status_code, answer.json()["detail"]["code"]) == (409, "outside_in_use")
+    assert not any(sharing.is_link(home / "projects") for home in homes)
+    assert [each["shared"] for each in (await listed(host))["abilities"]] == [False]
+
+
+# -- as a page has it --------------------------------------------------------------------------
+
+
+async def test_one_gone_on_with_is_read_on_for_as_long_as_a_page_follows_it(there, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(nekopower_settings, "OUTSIDE_FOLLOW_SECONDS", 0.05)
+    host, client, _driver, theirs, session = await gone_on(there, tmp_path)
+    (row,) = (await client.get("/console/sessions", headers=HEADERS)).json()["sessions"]
+    assert (row["id"], row["outside"]) == (session, True)
+    # As after the host was started anew: nothing reads on, until a page connects.
+    assert host.outside._watching is None or host.outside._watching.done()
+
+    async def the_host() -> Any:
+        return host
+
+    router = build_console_router(the_host, lambda: "t")
+    (route,) = [each for each in router.routes if getattr(each, "path", "").endswith("/stream")]
+
+    class Page:
+        headers: dict[str, str] = {}
+
+        async def is_disconnected(self) -> bool:
+            return False
+
+    stream = (await route.endpoint(Page(), session=[session], after=None)).body_iterator
+    await stream.__anext__()
+    try:
+        theirs.say("theirs-1", "from the terminal", at=time.time() + 60)
+
+        async def told() -> bool:
+            return "from the terminal" in said(await host.journal.entries(session))
+
+        until = time.monotonic() + 10
+        while not await told():
+            assert time.monotonic() < until, "it was not read on"
+            await asyncio.sleep(0.05)
+    finally:
+        await stream.aclose()
+
+
+async def test_kinds_are_left_out_before_the_list_is_cut_and_counted_all_the_same(there):  # noqa: F811
+    host, client, _driver, theirs = there
+    theirs.put("one", "a")
+    records, row = host.outside.records, theirs.rows["one"]
+    await records.put("codex", "own", [row], whole=True, since=None, archived=True, projects={})
+    await records.put("opencode", "own", [row], whole=True, since=None, archived=True, projects={})
+    found = await records.listing(without=("codex",), limit=1)
+    assert ([held.runtime for held in found["sessions"]], found["total"]) == (["opencode"], 1)
+    assert found["kinds"] == {"codex": 1, "opencode": 1}
+    answer = await client.get("/console/outside", headers=HEADERS, params=[("without", "codex"), ("without", "opencode")])
+    assert "codex" in answer.json()["kinds"] and not {"codex", "opencode"} & {each["runtime"] for each in answer.json()["sessions"]}
+
+
+async def test_one_that_goes_on_and_on_keeps_its_latest_rows_from_the_beginning_of_a_turn(there, monkeypatch):  # noqa: F811
+    host, _client, _driver, theirs = there
+    theirs.put("one", "turn 0")
+    session = (await listed(host))["sessions"][0]["id"]
+    await host.outside.follow(session)
+    monkeypatch.setattr(nekopower_settings, "OUTSIDE_ROWS_MAX", 20)
+    for number in range(1, 12):
+        theirs.say("one", f"turn {number}")
+        await host.outside.follow(session)
+
+    def rows(conn: Any) -> list[Any]:
+        return [(row["type"], row["payload"]) for row in conn.execute(
+            "SELECT type, payload FROM events WHERE commission_id = ? ORDER BY rowid", (f"outside:{session}",)
+        )]
+
+    kept = await host.ledger.run(rows)
+    assert len(kept) <= 23 and kept[0][0] == "notice" and "outside_cut" in kept[0][1] and kept[1][0] == "turn_start"
+    told = said(await host.journal.entries(session))
+    assert told[-1] == "re: turn 11" and "turn 0" not in told
+    # Read again there is nothing new, and it is not taken for written anew.
+    assert await host.outside.follow(session) is False
+    assert (await host.outside.records.get(session)).epoch == 0
+
+
+async def test_a_page_is_told_of_one_in_which_nothing_is_left(there):  # noqa: F811
+    host, _client, _driver, theirs = there
+    theirs.put("one", "a")
+    session = (await listed(host))["sessions"][0]["id"]
+    await host.outside.open(session)
+    hub = await host.journal_hub()
+    listener = await hub.connect([session], None)
+    try:
+        # Its program took all of it back.
+        theirs.turns["one"] = []
+        await host.outside.follow(session)
+        until = time.monotonic() + 10
+        while True:
+            note = await listener.next(1.0)
+            assert time.monotonic() < until, "nothing was told of it"
+            if note is not None and note.event == "outside" and note.data.get("session") == session:
+                break
+        assert note.data["epoch"] == (await host.outside.records.get(session)).epoch == 1
+    finally:
+        hub.disconnect(listener)
+    assert said(await host.journal.entries(session)) == []

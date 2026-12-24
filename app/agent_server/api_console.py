@@ -1370,12 +1370,14 @@ def build_console_router(
 
     @router.get("/outside")
     async def list_outside(
-        runtime: list[str] = Query(default=[]), account: str = "", project: str | None = None, days: int = 30,
+        runtime: list[str] = Query(default=[]), without: list[str] = Query(default=[]), account: str = "",
+        project: str | None = None, days: int = 30,
         archived: bool = False, hidden: bool = False, find: str = "", limit: int = 500,
     ) -> dict[str, Any]:
         """Return the sessions of other programs as they are on record; asks the programs anew beside it where it is time to.
 
-        ``days``: changed since then; 0 for all there are.
+        ``days``: changed since then; 0 for all there are. ``runtime``: of
+        these kinds only; ``without``: of any but these.
         """
         if not 0 <= days <= 36500:
             raise _refuse(400, "bad_number", field="days")
@@ -1383,7 +1385,7 @@ def build_console_router(
             raise _refuse(400, "bad_number", field="limit")
         host = await get_host()
         return {"success": True, **(await host.outside.listing(
-            days=days or None, runtimes=tuple(runtime), account=account, project=project, archived=archived,
+            days=days or None, runtimes=tuple(runtime), without=tuple(without), account=account, project=project, archived=archived,
             hidden=hidden, find=find[:200], limit=limit,
         ))}
 
@@ -1474,6 +1476,7 @@ def build_console_router(
                 raise _refuse(503, "agent_unreachable") from None
             raise
         listener = await hub.connect(session, resume)
+        await host.outside.looked_at(session)
 
         async def told() -> Any:
             try:

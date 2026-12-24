@@ -607,6 +607,9 @@ async def stream_console(request: Request) -> Response:
 @router.get("/{path:path}", dependencies=[Depends(require_plugin_token_bootstrap_access)])
 async def read_console(request: Request, path: str) -> Response:
     """Read something of the task agents for a console page."""
+    if _remote() and (path == "outside" or path.startswith("outside/")):
+        # What the account the server runs as has in other programs: that is not the user's who looks on from elsewhere.
+        raise HTTPException(501, {"code": "remote_backend"})
     return await _forward(request, path)
 
 

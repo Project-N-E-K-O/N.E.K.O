@@ -1,12 +1,17 @@
 // @vitest-environment happy-dom
-import { createPinia, setActivePinia } from 'pinia'
+import { createPinia, getActivePinia, setActivePinia } from 'pinia'
 import { createApp, defineComponent, h } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import request from '@/utils/request'
+import AgencySession from '../AgencySession.vue'
 import fixture from '../fixtures/outside.json'
+import { getSessions } from '../journal/client'
+import type { SessionRow } from '../journal/types'
+import { useAgencyStore } from '../store'
 import { AGENCY_WORDS, provideWords } from '../words'
 import type { Words } from '../words'
-import { changeOutside, deleteOutside, getOutside, openOutside } from './client'
+import { changeOutside, deleteOutside, getOutside, getOutsideSession, openOutside } from './client'
 import { groupOutside, SHOWN } from './groups'
 import { refusalOf, sessionOf, useOutsideStore } from './store'
 import type { OutsideList, OutsideRow } from './types'
@@ -14,6 +19,9 @@ import type { OutsideList, OutsideRow } from './types'
 vi.mock('./client', () => ({
   getOutside: vi.fn(), openOutside: vi.fn(), changeOutside: vi.fn(), deleteOutside: vi.fn(), refreshOutside: vi.fn(), getOutsideSession: vi.fn(), shareOutside: vi.fn(),
 }))
+vi.mock('@/utils/request', () => ({ default: { get: vi.fn(() => new Promise(() => {})), request: vi.fn(() => new Promise(() => {})) } }))
+vi.mock('../journal/client', async (load) => ({ ...(await load<typeof import('../journal/client')>()), getSessions: vi.fn() }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }))
 const LIST = { total: 20, kinds: {}, ...fixture.list } as unknown as OutsideList
 const row = (more: Partial<OutsideRow>): OutsideRow => ({ ...LIST.sessions[0]!, ...more })
 const refused = (code: string, message = '') => ({ response: { data: { detail: { code, message } } } })
@@ -81,6 +89,67 @@ describe('the store', () => {
     vi.mocked(changeOutside).mockResolvedValueOnce({ session: row({ title: 'new' }), there: false })
     expect(await store.change('o-1', { title: 'new' })).toBe(false)
     expect(store.rowOf('o-1')?.title).toBe('new')
+  })
+})
+
+describe('one that is shown', () => {
+  const SESSION = { id: 'o-1', rev: 1, name: 'Fix it', runtime: 'codex', state: 'idle', outside: true, last_active_at: 1, commission: null } as unknown as SessionRow
+  it('is asked about again as the list changes, also where the list does not have it', async () => {
+    const store = useOutsideStore()
+    vi.mocked(openOutside).mockResolvedValueOnce({ session: row({ id: 'o-1', missing: false }) })
+    await store.open('o-1')
+    vi.mocked(getOutsideSession).mockResolvedValueOnce({ session: row({ id: 'o-1', missing: true }) })
+    store.changed()
+    await vi.waitFor(() => expect(store.rowOf('o-1')?.missing).toBe(true))
+    expect(getOutside).not.toHaveBeenCalled()
+  })
+  it('is known to be gone where that is why it could not be read', async () => {
+    const store = useOutsideStore()
+    vi.mocked(openOutside).mockRejectedValueOnce(refused('outside_gone'))
+    vi.mocked(getOutsideSession).mockResolvedValueOnce({ session: row({ id: 'o-1', missing: true }) })
+    expect(await store.open('o-1')).toBe(false)
+    expect(store.rowOf('o-1')?.missing).toBe(true)
+  })
+  it('is shown from its beginning where it was written anew, and goes on where it was not', () => {
+    const store = useAgencyStore()
+    store.show('o-1')
+    store.asOf('o-1', 3)
+    const before = store.journal
+    void store.upTo('o-1', 3)
+    expect(store.journal).toBe(before)
+    void store.upTo('o-1', 4)
+    expect(store.journal).not.toBe(before)
+    store.show(null)
+  })
+  it('is read on like any other once the user said something to it here', async () => {
+    vi.mocked(getSessions).mockResolvedValue({ sessions: [SESSION], next: null, cursor: 1 } as never)
+    vi.mocked(openOutside).mockResolvedValue({ session: row({ id: 'o-1', runtime: 'codex' }) })
+    const store = useAgencyStore()
+    await store.loadSessions()
+    store.show('o-1')
+    const host = document.createElement('div')
+    const app = createApp(defineComponent({ setup: () => { provideWords(); return () => h(AgencySession) } }))
+    app.config.warnHandler = () => {}
+    app.use(createI18n({ legacy: false, locale: 'zh-CN', messages: {}, missingWarn: false, fallbackWarn: false })).use(getActivePinia()!).mount(host)
+    await vi.waitFor(() => expect(openOutside).toHaveBeenCalledWith('o-1'))
+    await vi.waitFor(() => expect(host.querySelector('textarea')?.placeholder).toBe('接着说，Codex 那边也会看到'))
+    app.unmount()
+    store.show(null)
+  })
+})
+
+describe('what is asked', () => {
+  it('leaves kinds out where the list is cut, and not after', async () => {
+    const store = useOutsideStore()
+    store.choice.off = ['codex']
+    await store.load()
+    expect(vi.mocked(getOutside).mock.calls[0]![0]).toMatchObject({ without: ['codex'] })
+  })
+  it('waits for what the user says as long as the host may take to read what came before it', async () => {
+    const real = await vi.importActual<typeof import('../journal/client')>('../journal/client')
+    vi.mocked(request.request).mockResolvedValueOnce({ commission_id: 'c' })
+    await real.startCommission('o-1', 'go on')
+    expect(vi.mocked(request.request).mock.calls[0]![0].timeout).toBeGreaterThanOrEqual(150_000)
   })
 })
 

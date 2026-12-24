@@ -44,6 +44,8 @@ class Shared:
     differing: list[str] = field(default_factory=list)
     # The folders that were put aside.
     kept: list[str] = field(default_factory=list)
+    # The links that were made, each with the folder that was put aside for it, or where a link that was there led.
+    made: list[tuple[Path, Path | None, Path | None]] = field(default_factory=list)
 
 
 def is_link(path: Path) -> bool:
@@ -145,11 +147,39 @@ def _try_link(target: Path, link: Path) -> None:
 def share(own: Path, home: Path, folders: Sequence[str]) -> Shared:
     """Have the account whose directory is ``home`` use the session folders of ``own``. Raises ``OSError``.
 
-    One that is linked already is left as it is. Where one fails, it is as it
-    was, those before it are linked and the rest are untouched: done again,
-    it goes on from there.
+    One that is linked already is left as it is. Where one fails, all of them
+    are as they were.
     """
     result = Shared()
+    try:
+        _share(own, home, folders, result)
+    except OSError:
+        undo(result)
+        raise
+    return result
+
+
+def undo(done: Shared) -> None:
+    """Take back the links that were made, and put back what was there. What was copied to the others' stays there: it is theirs as well."""
+    for link, aside, elsewhere in reversed(done.made):
+        try:
+            _unlink(link)
+            _put_back(link, aside, elsewhere)
+        except OSError:
+            logger.warning("a folder of sessions could not be put back; what was in it is in %s", aside, exc_info=True)
+    done.made.clear()
+
+
+def _put_back(link: Path, aside: Path | None, elsewhere: Path | None) -> None:
+    if aside is not None:
+        os.rename(aside, link)
+    elif elsewhere is not None:
+        _link(elsewhere, link)
+    else:
+        link.mkdir(exist_ok=True)
+
+
+def _share(own: Path, home: Path, folders: Sequence[str], result: Shared) -> None:
     for name in folders:
         target, link = own / name, home / name
         if link.exists() and os.path.realpath(link) == os.path.realpath(target):
@@ -158,8 +188,8 @@ def share(own: Path, home: Path, folders: Sequence[str]) -> Shared:
         target.mkdir(parents=True, exist_ok=True)
         link.parent.mkdir(parents=True, exist_ok=True)
         _try_link(target, link)
-        if is_link(link):
-            # To somewhere else.
+        elsewhere = Path(os.path.realpath(link)) if is_link(link) else None
+        if elsewhere is not None:
             _unlink(link)
         aside: Path | None = None
         copied: set[str] = set()
@@ -175,15 +205,15 @@ def share(own: Path, home: Path, folders: Sequence[str]) -> Shared:
             _link(target, link)
         except OSError:
             _clear(link)
-            if aside is not None:
-                os.rename(aside, link)
+            _put_back(link, aside, elsewhere)
             raise
         if aside is not None:
             if any(os.scandir(aside)):
                 result.kept.append(str(aside))
             else:
                 os.rmdir(aside)
-    return result
+                aside = None
+        result.made.append((link, aside, elsewhere))
 
 
 def _copy_those(source: Path, target: Path, sessions: Collection[str]) -> None:

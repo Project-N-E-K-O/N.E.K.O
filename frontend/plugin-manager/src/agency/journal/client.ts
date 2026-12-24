@@ -15,7 +15,10 @@ import type {
 const quiet: ErrorDisplayRequestConfig = { suppressErrorMessage: true }
 const get = <T>(url: string, params?: Record<string, string | number | boolean>) =>
   request.get<T, T>(url, { ...quiet, params }) as Promise<T>
-const post = <T>(url: string, data: unknown) => request.request<T, T>({ ...quiet, method: 'post', url, data }) as Promise<T>
+const post = <T>(url: string, data: unknown, timeout?: number) =>
+  request.request<T, T>({ ...quiet, method: 'post', url, data, ...(timeout ? { timeout } : {}) }) as Promise<T>
+/** In a session of another program, what was said there meanwhile is read first; given up on sooner, it would be done all the same, and said again be done twice. */
+const PATIENCE = 160_000
 const of = (session: string) => `/console/sessions/${encodeURIComponent(session)}`
 
 export const getSessions = (params: { archived?: boolean; before?: number } = {}) => get<SessionList>('/console/sessions', params)
@@ -28,7 +31,7 @@ export const getWhole = (session: string, ref: FullRef, offset = 0) =>
 export const markRead = (session: string, cursor: number) => post<{ success: boolean }>(`${of(session)}/read`, { cursor })
 /** Give a familiar that has nothing in hand something to do. */
 export const startCommission = (session: string, text: string) =>
-  post<{ commission_id: string }>(`${of(session)}/commissions`, { text })
+  post<{ commission_id: string }>(`${of(session)}/commissions`, { text }, PATIENCE)
 /** Have what is stuck on a kind that cannot be started done by a familiar of the house. */
 export const useBuiltin = (commission: string) =>
   post<{ success: boolean }>(`/console/commissions/${encodeURIComponent(commission)}/use-builtin`, {})

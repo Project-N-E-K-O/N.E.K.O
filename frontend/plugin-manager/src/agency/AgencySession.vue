@@ -82,26 +82,29 @@ const session = first?.session ?? ''
 const journal = computed(() => (store.journal?.session === session ? store.journal : first))
 provide(SESSION, session)
 
-// -- one of another program, until the user says something to it here --------------------------------
+// -- one of another program, also once the user said something to it here -----------------------------
 const others = useOutsideStore()
-const theirs = computed(() => (store.rowOf(session) ? null : others.rowOf(session)))
+const mine = computed(() => store.rowOf(session))
+const theirs = computed(() => (!mine.value || mine.value.outside ? others.rowOf(session) : null))
 const kindName = computed(() => kindOf(theirs.value?.runtime ?? '').full ?? '')
-/** Something of it can be shown: what was read before, at least. */
-const shown = ref(false)
+/** Something of it can be shown: what was read before, at least; of one that is among the familiars there is something. */
+const wasRead = ref(false)
+const shown = computed(() => wasRead.value || Boolean(mine.value))
 const unread = computed(() => others.unread.get(session) ?? null)
 const whyOf = ({ code, detail }: Refusal) => [t(has(`outside.why.${code}`) ? `outside.why.${code}` : 'outside.why.failed'), detail].filter(Boolean).join('：')
 async function read() {
+  // What is here by now is as of what is known of it.
+  const known = others.rowOf(session)
+  if (known) store.asOf(session, known.epoch)
   const went = await others.open(session)
-  const held = others.rowOf(session)
-  if (held) store.asOf(session, held.epoch)
   // What was read of it before is there also where its program does not answer now.
-  await journal.value?.load()
-  shown.value = went || Boolean(journal.value?.turns.value.length)
+  await store.upTo(session, others.rowOf(session)?.epoch ?? known?.epoch ?? 0)
+  wasRead.value = went || Boolean(journal.value?.turns.value.length)
 }
 const shut = computed(() => (!theirs.value ? '' : theirs.value.only_read ? t('outside.talk.onlyRead') : theirs.value.missing ? t('outside.talk.gone', { kind: kindName.value }) : ''))
-watch(() => theirs.value?.id, (id) => { if (id) void read() }, { immediate: true })
+watch(() => Boolean(theirs.value || mine.value?.outside), (is) => { if (is) void read() }, { immediate: true })
 
-const row = computed(() => store.rowOf(session) ?? (theirs.value ? sessionOf(theirs.value, t('outside.untitled')) : null))
+const row = computed(() => mine.value ?? (theirs.value ? sessionOf(theirs.value, t('outside.untitled')) : null))
 const notTakenUp = useOutsideWords()
 const describe = (failure: unknown) => notTakenUp(consoleErrorCode(failure)) || describeConsoleError(failure, tt, te)
 // Not among those at work: it may have been put away. Only when it is not there either is it gone.

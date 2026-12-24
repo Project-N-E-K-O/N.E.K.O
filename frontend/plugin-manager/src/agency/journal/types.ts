@@ -40,6 +40,8 @@ export interface SessionRow {
   label: string
   title: string
   leader: boolean
+  /** It goes on in a session the user has in another program, which has what is said here as well. */
+  outside?: boolean
   project: string | null
   parent_id: string | null
   forked_from: string | null

@@ -67,7 +67,7 @@ export const useOutsideStore = defineStore('agency-outside', () => {
     const mine = ++asked
     try {
       const answer = await getOutside({
-        days: choice.days, account: choice.account, archived: choice.view === 'archived', hidden: choice.view === 'hidden', find: find.value.trim(), limit: MOST,
+        days: choice.days, without: [...choice.off], account: choice.account, archived: choice.view === 'archived', hidden: choice.view === 'hidden', find: find.value.trim(), limit: MOST,
       })
       if (mine !== asked) return
       registerKinds(answer.abilities.filter((each) => kindOf(each.runtime).full === each.runtime)
@@ -81,6 +81,7 @@ export const useOutsideStore = defineStore('agency-outside', () => {
   /** Something of the list changed, likely more than one thing in a row: read once for all of them. */
   let soon: ReturnType<typeof setTimeout> | null = null
   function changed() {
+    if (watched) void renew(watched)
     if (!list.value) return
     soon ??= setTimeout(() => {
       soon = null
@@ -103,8 +104,22 @@ export const useOutsideStore = defineStore('agency-outside', () => {
       return false
     }
   }
+  /** The one that was opened last: what becomes of it is asked for with each change of the list, which may not have it. */
+  let watched = ''
+  let renewed = 0
+  async function renew(id: string) {
+    const which = ++renewed
+    try {
+      const { session } = await getOutsideSession(id)
+      if (which === renewed) opened.set(id, session)
+    } catch {
+      // It stays as it was: the list, or the next word of it, tells what became of it.
+    }
+  }
   /** Have what is new of one read; the host goes on with that while it is shown. */
   async function open(id: string): Promise<boolean> {
+    watched = id
+    renewed += 1
     reading.add(id)
     unread.delete(id)
     try {
@@ -112,6 +127,8 @@ export const useOutsideStore = defineStore('agency-outside', () => {
       return true
     } catch (reason) {
       unread.set(id, refusalOf(reason))
+      // Why may be that it is there no more: then that is on record by now.
+      await renew(id)
       return false
     } finally {
       reading.delete(id)
@@ -129,6 +146,7 @@ export const useOutsideStore = defineStore('agency-outside', () => {
   }
   async function remove(id: string) {
     await deleteOutside(id)
+    if (watched === id) watched = ''
     opened.delete(id)
     void load()
   }

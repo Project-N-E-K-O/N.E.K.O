@@ -271,7 +271,9 @@ export function createMock({ scene = 'working', pace = 260 } = {}) {
         && (!days || row.updated_at > nowSeconds() - days * 86_400) && (!account || row.accounts.includes(account)) && (!find || `${row.title} ${row.workdir}`.toLowerCase().includes(find)))
       const kinds = {}
       for (const row of sessions) kinds[row.runtime] = (kinds[row.runtime] ?? 0) + 1
-      return json({ success: true, ...state.outside, sessions, total: sessions.length, kinds })
+      const without = url.searchParams.getAll('without')
+      const told = sessions.filter((row) => !without.includes(row.runtime))
+      return json({ success: true, ...state.outside, sessions: told, total: told.length, kinds })
     }
     if (path === '/console/outside/refresh') return json({ success: true })
     if (path === '/console/outside/share') {

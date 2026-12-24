@@ -131,3 +131,26 @@ def test_folders_that_are_linked_the_other_way_round_are_left_as_they_are(tmp_pa
     sharing._link(home / "projects", own / "projects")
     assert share(own, home, ("projects",)).kept == []
     assert (own / "projects" / "a.jsonl").read_text(encoding="utf-8") == "1" and not is_link(home / "projects")
+
+
+def test_where_a_later_folder_fails_those_before_it_are_put_back(tmp_path, monkeypatch):
+    from nekopower.outside import sharing
+
+    own, home, other = tmp_path / "own", tmp_path / "acc", tmp_path / "other"
+    write(home / "projects" / "a.jsonl", "mine")
+    write(other / "b.json", "theirs")
+    sharing._link(other, home / "todos")
+    real = sharing._try_link
+
+    def refused(target, link):
+        if link.name == "plans":
+            raise OSError(5, "in use")
+        real(target, link)
+
+    monkeypatch.setattr(sharing, "_try_link", refused)
+    with pytest.raises(OSError, match="in use"):
+        share(own, home, ("projects", "todos", "plans"))
+    assert not is_link(home / "projects") and (home / "projects" / "a.jsonl").read_text(encoding="utf-8") == "mine"
+    # One that led elsewhere leads there again.
+    assert is_link(home / "todos") and (home / "todos" / "b.json").exists()
+    assert sorted(path.name for path in home.iterdir()) == ["projects", "todos"]

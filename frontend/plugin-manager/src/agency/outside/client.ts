@@ -10,9 +10,9 @@ const of = (id: string) => `/console/outside/${encodeURIComponent(id)}`
 /** Another program is asked, which may have to be started first. */
 const PATIENCE = 180_000
 
-export interface OutsideChoice { days: number; account: string; archived: boolean; hidden: boolean; find: string; limit: number }
+export interface OutsideChoice { days: number; without: string[]; account: string; archived: boolean; hidden: boolean; find: string; limit: number }
 export const getOutside = (choice: OutsideChoice) =>
-  request.get<OutsideList, OutsideList>('/console/outside', { ...quiet, params: choice }) as Promise<OutsideList>
+  request.get<OutsideList, OutsideList>('/console/outside', { ...quiet, params: choice, paramsSerializer: { indexes: null } }) as Promise<OutsideList>
 export const refreshOutside = (days: number) => ask<{ success: boolean }>('post', '/console/outside/refresh', { days })
 export const getOutsideSession = (id: string) => ask<{ session: OutsideRow }>('get', of(id))
 export const openOutside = (id: string) => ask<{ session: OutsideRow }>('post', `${of(id)}/open`, {}, PATIENCE)

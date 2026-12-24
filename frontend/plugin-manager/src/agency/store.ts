@@ -257,6 +257,8 @@ export const useAgencyStore = defineStore('agency', () => {
   }
   /** Whoever opens one of another program knows how often it was written anew by then. */
   const asOf = (session: string, now: number) => { if (journal.value?.session === session) epoch = now }
+  /** It was read by the host just now: whoever shows it has that as well, from its beginning where it was written anew. */
+  const upTo = async (session: string, now: number) => { if (journal.value?.session === session) await more(now) }
   /** Show one session (null: none), and listen to what happens in it. */
   function show(session: string | null) {
     if ((journal.value?.session ?? null) === session) return
@@ -358,6 +360,6 @@ export const useAgencyStore = defineStore('agency', () => {
 
   return {
     rows, sessions, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, settled, abilitiesOf,
-    again, asOf, start, stop, show, loadSessions, say, takeBack, forget, seen,
+    again, asOf, upTo, start, stop, show, loadSessions, say, takeBack, forget, seen,
   }
 })

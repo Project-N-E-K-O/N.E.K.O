@@ -425,6 +425,11 @@ class OutsideSessions:
             await self.records.follow(outside_id, found.rows, found.mark, stamp=stamp or "", anew=anew)
             return bool(found.rows)
 
+    async def looked_at(self, session_ids: Sequence[str]) -> None:
+        """Read on what is new of the sessions of other programs among these, now that a page follows them (one connects, or does again)."""
+        if session_ids and await self.records.those(session_ids):
+            self._watch()
+
     def _watch(self) -> None:
         if not self._closed and (self._watching is None or self._watching.done()):
             self._watching = asyncio.ensure_future(self._keep_up())
@@ -640,6 +645,7 @@ class OutsideSessions:
         if way is None or way.abilities.shares != "links":
             raise OutsideRefused("unsupported")
         told: dict[str, Any] = {"kept": [], "differing": [], "skipped": []}
+        shared: list[sharing.Shared] = []
         try:
             for account, own_home, home in await self._homes(kind, way, told["skipped"]):
                 if self._working is not None and await self._working(kind):
@@ -647,14 +653,20 @@ class OutsideSessions:
                 await self.let_go(kind, account)
                 if on:
                     done = await asyncio.to_thread(sharing.share, own_home, home, way.shared_folders)
+                    shared.append(done)
                     told["kept"].extend(done.kept)
                     told["differing"].extend(done.differing)
                 else:
                     await asyncio.to_thread(sharing.part, home, way.shared_folders, await self._sessions_of(kind, account))
-        except OSError as exc:
-            raise OutsideRefused("in_use", str(exc)) from exc
-        except AccountRefused as exc:
-            raise OutsideRefused("failed", exc.code) from exc
+        except (OSError, AccountRefused, OutsideRefused) as exc:
+            # All of them, or none: a page says of the kind whether they are. (Parted half way it is on
+            # still, and those that were parted are linked again with the next list: ``_join_late``.)
+            for done in reversed(shared):
+                await asyncio.to_thread(sharing.undo, done)
+            if isinstance(exc, OutsideRefused):
+                raise
+            code, detail = ("in_use", str(exc)) if isinstance(exc, OSError) else ("failed", exc.code)
+            raise OutsideRefused(code, detail) from exc
 
         def write() -> None:
             from utils.file_utils import atomic_write_json

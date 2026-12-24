@@ -81,7 +81,7 @@ const store = useOutsideStore()
 const now = useNow()
 
 void store.load()
-watch(() => [store.choice.days, store.choice.view, store.choice.account], () => void store.load())
+watch(() => [store.choice.days, store.choice.view, store.choice.account, store.choice.off], () => void store.load())
 let typing: ReturnType<typeof setTimeout> | null = null
 watch(() => store.find, () => {
   if (typing) clearTimeout(typing)

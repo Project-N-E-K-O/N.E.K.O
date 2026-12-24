@@ -45,7 +45,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from nekopower.outside.follow import THE_ROW_BEFORE
+from nekopower.outside.follow import THE_ROW_BEFORE, UNTIMED
 from nekopower.outside.types import Listed
 
 # In place of a commission, for the rows of a session of another program (``events.commission_id``).
@@ -344,11 +344,13 @@ class OutsideRecords:
         return await self._ledger.run(work) if wanted else {}
 
     async def listing(
-        self, *, runtimes: Sequence[str] = (), account: str = "", project: str | None = None, since: float | None = None,
+        self, *, runtimes: Sequence[str] = (), without: Sequence[str] = (), account: str = "", project: str | None = None, since: float | None = None,
         archived: bool = False, hidden: bool = False, find: str = "", limit: int = PAGE_MAX,
     ) -> dict[str, Any]:
         """Return ``{"sessions", "total", "kinds"}``: the rows asked for, the latest first, how many there are of them, and of each kind.
 
+        ``runtimes``: of these kinds only; ``without``: of any but these.
+        How many there are is told of every kind all the same.
         ``since``: changed after that. One of which no time is known is
         always among them. ``hidden``: those the user put out of sight, and
         no others. Not those the user goes on with here, which are among the
@@ -390,13 +392,16 @@ class OutsideRecords:
         if runtimes:
             chosen += f" AND runtime IN ({', '.join('?' for _ in runtimes)})"
             chosen_params.extend(runtimes)
+        if without:
+            chosen += f" AND runtime NOT IN ({', '.join('?' for _ in without)})"
+            chosen_params.extend(without)
 
         def work(conn: sqlite3.Connection) -> dict[str, Any]:
             kinds = {
                 str(row["runtime"]): int(row["many"])
                 for row in conn.execute(f"SELECT runtime, COUNT(*) AS many FROM outside_sessions WHERE {where} GROUP BY runtime", params)
             }
-            total = sum(many for name, many in kinds.items() if not runtimes or name in runtimes)
+            total = sum(many for name, many in kinds.items() if (not runtimes or name in runtimes) and name not in without)
             rows = conn.execute(
                 f"SELECT * FROM outside_sessions WHERE {chosen} ORDER BY COALESCE(updated_at, seen_at) DESC, id LIMIT ?",
                 (*chosen_params, max(1, min(int(limit), PAGE_MAX))),
@@ -432,7 +437,9 @@ class OutsideRecords:
                     payload = {**payload, "of": seq}
                 seq = ledger._event(conn, key, kind, payload)
             if anew:
-                conn.execute("DELETE FROM events WHERE commission_id = ? AND rowid <= ?", (key, had))
+                self._emptied(conn, key, had)
+            elif rows:
+                self._trim(conn, key)
             self._write(conn, outside_id, {"mark": json.dumps(dict(mark), ensure_ascii=False), "stamp": stamp})
             if anew:
                 conn.execute("UPDATE outside_sessions SET epoch = epoch + 1 WHERE id = ?", (outside_id,))
@@ -440,12 +447,42 @@ class OutsideRecords:
 
         return await ledger.run(work)
 
+    def _emptied(self, conn: sqlite3.Connection, key: str, upto: int) -> None:
+        """Remove what was written of a session up to a row. Where nothing came after it, a row that says so does: a page that shows it is told by one."""
+        if conn.execute("SELECT 1 FROM events WHERE commission_id = ? AND rowid > ? LIMIT 1", (key, upto)).fetchone() is None:
+            self._ledger._event(conn, key, "outside_anew", {})
+        conn.execute("DELETE FROM events WHERE commission_id = ? AND rowid <= ?", (key, upto))
+
+    @staticmethod
+    def _trim(conn: sqlite3.Connection, key: str) -> None:
+        """Keep the latest ``OUTSIDE_ROWS_MAX`` rows of a session that went on and on, from the beginning of a turn; now and then, not with each row."""
+        from config.nekopower_settings import OUTSIDE_ROWS_MAX
+
+        many = int(conn.execute("SELECT COUNT(*) FROM events WHERE commission_id = ?", (key,)).fetchone()[0])
+        if many <= OUTSIDE_ROWS_MAX * 1.1:
+            return
+        first = conn.execute(
+            "SELECT MIN(rowid) FROM events WHERE commission_id = ? AND type = 'turn_start' AND rowid >= "
+            "(SELECT rowid FROM events WHERE commission_id = ? ORDER BY rowid DESC LIMIT 1 OFFSET ?)",
+            (key, key, OUTSIDE_ROWS_MAX - 1),
+        ).fetchone()[0]
+        if first is None:
+            # All of it is one turn: that is kept whole.
+            return
+        last = conn.execute("SELECT MAX(rowid) FROM events WHERE commission_id = ? AND rowid < ?", (key, first)).fetchone()[0]
+        conn.execute("DELETE FROM events WHERE commission_id = ? AND rowid < ?", (key, last))
+        # The one before what is kept says in its place that there was more.
+        conn.execute(
+            "UPDATE events SET type = 'notice', payload = ? WHERE rowid = ?",
+            (json.dumps({"code": "outside_cut", "level": "info", UNTIMED: True}), last),
+        )
+
     async def clear(self, outside_id: str) -> None:
         """Remove what was read of a session; it is read anew when somebody looks at it."""
 
         def work(conn: sqlite3.Connection) -> None:
-            self._list_changed(conn)
-            conn.execute("DELETE FROM events WHERE commission_id = ?", (key_of(outside_id),))
+            key = key_of(outside_id)
+            self._emptied(conn, key, int(conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events WHERE commission_id = ?", (key,)).fetchone()[0]))
             self._write(conn, outside_id, {"mark": "{}", "stamp": "", "opened_at": None})
             conn.execute("UPDATE outside_sessions SET epoch = epoch + 1 WHERE id = ?", (outside_id,))
 
@@ -569,13 +606,15 @@ class OutsideRecords:
 
     def _drop(self, conn: sqlite3.Connection, held: Outside) -> None:
         self._list_changed(conn)
-        conn.execute("DELETE FROM events WHERE commission_id = ?", (key_of(held.id),))
+        key = key_of(held.id)
         if held.continued_at is None:
+            conn.execute("DELETE FROM events WHERE commission_id = ?", (key,))
             conn.execute("DELETE FROM outside_sessions WHERE id = ?", (held.id,))
         else:
             # What the user did in it here is a session of the host's, which is kept as long as any and is not
             # gone on with: of this one it stays on record that it was deleted.
             now = self._ledger._clock()
+            self._emptied(conn, key, int(conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events WHERE commission_id = ?", (key,)).fetchone()[0]))
             self._write(conn, held.id, {
                 "mark": "{}", "stamp": "", "missing_since": held.missing_since or now, "deleting_at": held.deleting_at or now,
             })
