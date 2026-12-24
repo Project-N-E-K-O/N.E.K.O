@@ -67,7 +67,12 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
-from utils.file_utils import atomic_write_json, remove_directory_tree, rename_with_busy_retry, replace_with_busy_retry
+from utils.file_utils import (
+    atomic_write_json,
+    remove_directory_tree,
+    rename_with_busy_retry,
+    retry_with_directory_write_access,
+)
 from utils.logger_config import get_module_logger
 from utils.storage import CHARACTER_BACKUP_DIRNAME as BACKUP_ROOT_DIRNAME
 
@@ -160,6 +165,27 @@ def _remove_path(path: Path, *, scratch_root: Path | None = None) -> None:
         path.unlink()
 
 
+def _discard_scratch(directory: Path) -> None:
+    """Best-effort cleanup of disposable copies, including read-only POSIX directories."""
+    if os.name != "posix":
+        shutil.rmtree(directory, ignore_errors=True)
+        return
+
+    def retry(remove, name, exc_info):
+        error = exc_info[1]
+        path = Path(name)
+        if remove in (os.unlink, os.rmdir) and isinstance(error, PermissionError) and path != directory:
+            try:
+                retry_with_directory_write_access(path.parent, lambda: remove(path), error)
+            except OSError:
+                pass
+
+    try:
+        shutil.rmtree(directory, onerror=retry)
+    except OSError:
+        pass
+
+
 def _put_back(previous: Path, target: Path, *, recovery: _Recovery | None = None) -> None:
     """Return an intact entry after failed publication, including an off-volume rescue copy."""
     try:
@@ -189,7 +215,7 @@ def restore_character_path(
         recovery._new_restore_scratch(target) if recovery is not None
         else Path(tempfile.mkdtemp(dir=target.parent, prefix=".neko_restore_"))
     )
-    staged, previous = scratch / "new", scratch / "old"
+    staged = scratch / "new"
     keep_previous = False
     try:
         if backup.is_dir() and not backup.is_symlink():
@@ -199,16 +225,23 @@ def restore_character_path(
         # A published entry may be handed back to writers even if the
         # following directory sync or journal update fails.
         _flush_tree(staged)
-        if set_aside is not None:
-            previous = set_aside(target)
-        elif os.path.lexists(target):
-            # This also removes the old spelling on case-insensitive volumes.
-            # Never fall back to a recursive delete if a handle blocks the move.
-            rename_with_busy_retry(target, previous)
-            keep_previous = True
-        else:
-            previous = None
+        previous = set_aside(target) if set_aside is not None else None
         try:
+            if set_aside is None and os.path.lexists(target):
+                # This also removes the old spelling on case-insensitive volumes.
+                # Never fall back to a recursive delete if a handle blocks the move.
+                previous = scratch / "old"
+                keep_previous = True
+                try:
+                    rename_with_busy_retry(target, previous)
+                except BaseException:
+                    # Restoring a read-only mode can fail after the rename.
+                    try:
+                        previous.lstat()
+                    except FileNotFoundError:
+                        previous = None
+                        keep_previous = False
+                    raise
             rename_with_busy_retry(staged, target)
         except BaseException as publish_error:
             if previous is not None and not os.path.lexists(target):
@@ -234,7 +267,7 @@ def restore_character_path(
                         entry["rescue"] = True
             logger.error("Could not put back the original entry, kept in %s/old", scratch.name)
         else:
-            shutil.rmtree(scratch, ignore_errors=True)
+            _discard_scratch(scratch)
 
 
 def _flush_file(path: Path) -> None:
@@ -496,7 +529,7 @@ def _settle_directory(directory: Path) -> None:
                 directory,
                 exc_info=True,
             )
-    shutil.rmtree(directory, ignore_errors=True)
+    _discard_scratch(directory)
     try:
         _deferred_note(directory).unlink(missing_ok=True)
     except OSError:
@@ -1109,7 +1142,7 @@ class _Recovery:
         try:
             rename_with_busy_retry(target, scratch / "old")
         finally:
-            shutil.rmtree(scratch, ignore_errors=True)
+            _discard_scratch(scratch)
 
     def _clean_scratch(self) -> None:
         from utils.storage.migration import classify_entry_no_follow, remove_runtime_entry
@@ -1267,7 +1300,7 @@ class _Recovery:
             return
         candidate = self._set_aside_destination(original or target)
         try:
-            replace_with_busy_retry(target, candidate)
+            rename_with_busy_retry(target, candidate, replace=True)
         except OSError as exc:
             if exc.errno != errno.EXDEV:
                 raise
@@ -1782,7 +1815,7 @@ def _recover_directory(config_manager, directory: Path) -> dict[str, Any]:
     if not os.path.lexists(journal_path):
         # begin() never ran: the process died while backups were being taken,
         # before anything was changed.
-        shutil.rmtree(directory, ignore_errors=True)
+        _discard_scratch(directory)
         report["outcome"] = "discarded"
         return report
     try:
@@ -2414,7 +2447,7 @@ def _remove_rescue_entry(root: Path, path: Path, copy: Path, kind: str) -> None:
 
     try:
         remove()
-    except PermissionError:
+    except PermissionError as exc:
         if path == root:
             raise  # Never change the permissions of the shared backup root.
         if os.name == "nt":
@@ -2432,20 +2465,7 @@ def _remove_rescue_entry(root: Path, path: Path, copy: Path, kind: str) -> None:
                     path.chmod(mode)
             return
 
-        # On POSIX only the parent needs write access. Restore the same
-        # directory even if its name changes during the retry.
-        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            mode = stat.S_IMODE(os.fstat(fd).st_mode)
-            if mode & stat.S_IWUSR:
-                raise
-            os.fchmod(fd, mode | stat.S_IWUSR)
-            try:
-                remove()
-            finally:
-                os.fchmod(fd, mode)
-        finally:
-            os.close(fd)
+        retry_with_directory_write_access(path.parent, remove, exc)
 
 
 def _remove_copied_rescue(source: Path, destination: Path) -> bool:

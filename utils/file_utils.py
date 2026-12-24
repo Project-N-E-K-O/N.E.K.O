@@ -22,6 +22,7 @@ import math
 import os
 import re
 import secrets
+import stat
 import tempfile
 import threading
 import time
@@ -742,9 +743,36 @@ def unlink_tolerating_replace(path: str | os.PathLike[str], *, missing_ok: bool 
     _with_busy_retry(lambda: Path(path).unlink(missing_ok=missing_ok))
 
 
-def rename_with_busy_retry(source: Path, target: Path) -> None:
+def retry_with_directory_write_access(
+    directory: Path, operation: Callable[[], None], error: PermissionError,
+) -> None:
+    """Retry a denied POSIX operation once, restoring the same directory even after a rename."""
+    if os.name != "posix" or not stat.S_ISDIR(directory.lstat().st_mode):
+        raise error
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        mode = stat.S_IMODE(os.fstat(fd).st_mode)
+        if mode & stat.S_IWUSR:
+            raise error
+        os.fchmod(fd, mode | stat.S_IWUSR)
+        try:
+            operation()
+        finally:
+            os.fchmod(fd, mode)
+    finally:
+        os.close(fd)
+
+
+def rename_with_busy_retry(source: Path, target: Path, *, replace: bool = False) -> None:
     """Rename without a copy/delete fallback, retrying brief Windows handle conflicts."""
-    _with_busy_retry(lambda: os.rename(source, target))
+    move = os.replace if replace else os.rename
+    try:
+        _with_busy_retry(lambda: move(source, target))
+    except PermissionError as exc:
+        # Moving a directory to another parent may require updating its '..'.
+        if os.name != "posix" or source.parent == target.parent:
+            raise
+        retry_with_directory_write_access(source, lambda: move(source, target), exc)
 
 
 def remove_directory_tree(path: Path, *, scratch_root: Path | None = None) -> None:

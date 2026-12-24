@@ -1565,6 +1565,75 @@ async def test_locked_original_distinguishes_partial_move_from_later_writes(stag
 
 
 @pytest.mark.unit
+@pytest.mark.skipif(os.name != "posix", reason="POSIX cross-parent directory permissions")
+@pytest.mark.parametrize("deferred", [False, True])
+def test_read_only_character_memory_recovers_at_launch(tmp_path, deferred):
+    cm, journal, root = _interrupted_rename(tmp_path)
+    old, new = root / "memory" / "Old", root / "memory" / "New"
+    backup = journal.path / "00" / "Old"
+    backup.chmod(0o555)
+    new.chmod(0o555)
+    if deferred:
+        journal_module._leave_deferred_note(journal.path)
+    try:
+        assert recover_pending_character_operations(cm)[0]["outcome"] == "rolled_back"
+        assert (old / "facts.json").read_bytes() == b"old"
+        assert stat.S_IMODE(old.stat().st_mode) == 0o555
+        assert not new.exists() and not journal.path.exists()
+        if deferred:
+            (kept,) = journal.path.parent.glob("set-aside-*/memory/New")
+            assert (kept / "facts.json").read_bytes() == b"old"
+            assert stat.S_IMODE(kept.stat().st_mode) == 0o555
+    finally:
+        for path in (old, new, backup, *journal.path.parent.glob("set-aside-*/memory/New")):
+            if path.is_dir():
+                path.chmod(0o755)
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(os.name != "posix", reason="POSIX cross-parent directory permissions")
+@pytest.mark.parametrize("failure", [None, "publish", "mode"])
+def test_read_only_snapshot_preserves_modes_and_returns_displaced_memory(tmp_path, monkeypatch, failure):
+    live, backup = tmp_path / "live", tmp_path / "backup"
+    for path in (live, backup):
+        path.mkdir()
+        (path / "facts.json").write_text(path.name, encoding="utf-8")
+        path.chmod(0o555)
+    rename, chmod = os.rename, os.fchmod
+    original = live.stat()
+
+    def move(src, dst):
+        # Exercise the retry even for test runners with elevated permissions.
+        if not Path(src).stat().st_mode & stat.S_IWUSR:
+            raise PermissionError("read only")
+        if failure == "publish" and Path(src).name == "new":
+            raise OSError("publish failed")
+        return rename(src, dst)
+
+    def restore_mode(fd, mode):
+        chmod(fd, mode)
+        if failure == "mode" and mode == 0o555 and os.path.samestat(os.fstat(fd), original) and not live.exists():
+            raise OSError("mode failed")
+
+    monkeypatch.setattr(os, "rename", move)
+    monkeypatch.setattr(os, "fchmod", restore_mode)
+    try:
+        if failure:
+            with pytest.raises(OSError, match=f"{failure} failed"):
+                journal_module.restore_character_path(live, backup)
+        else:
+            journal_module.restore_character_path(live, backup)
+        assert (live / "facts.json").read_bytes() == (b"live" if failure else b"backup")
+        assert (backup / "facts.json").read_bytes() == b"backup"
+        assert stat.S_IMODE(live.stat().st_mode) == stat.S_IMODE(backup.stat().st_mode) == 0o555
+        assert not list(tmp_path.glob(".neko_restore_*"))
+    finally:
+        for path in (live, backup):
+            if path.is_dir():
+                path.chmod(0o755)
+
+
+@pytest.mark.unit
 def test_publish_retries_a_windows_sharing_violation(tmp_path, monkeypatch):
     live, backup = tmp_path / "live", tmp_path / "backup"
     backup.mkdir()
