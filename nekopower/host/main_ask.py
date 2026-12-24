@@ -24,7 +24,8 @@ is dispatched. What comes back is framed between two marker lines with a
 random nonce and said to be material, not instructions.
 
 Which session is meant
-    An id, or a name a session is called by, settles it. Otherwise the
+    An id, or a name only one session that may be asked is called by,
+    settles it; of several called so, she gets the candidates. Otherwise the
     description is matched with what is known of every session that may be
     asked (its name, card, project, character, the chat platform and the
     name of the chat, the titles of its latest commissions), as the
