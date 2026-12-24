@@ -416,6 +416,8 @@ def _latest_turn(conn: sqlite3.Connection, session_id: str, now: float) -> dict[
     # While it waits for the user, whatever it waits in: that is not its own time.
     waits_since: float | None = None
     asked: list[tuple[float, float]] = []
+    # Since when it is in hand no more. Of a turn the host went down in there is no end on record, only that.
+    left: float | None = None
     over: float | None = None
     for row in conn.execute(
         "SELECT ts, type, CASE WHEN type = 'usage' THEN payload WHEN NOT json_valid(payload) THEN NULL "
@@ -439,14 +441,16 @@ def _latest_turn(conn: sqlite3.Connection, session_id: str, now: float) -> dict[
             if waits_since is not None:
                 asked.append((waits_since, at))
             waits_since = at if row["said"] == "waiting_user" else None
+            left = None if row["said"] in ("working", "waiting_user") else at
         elif row["type"] == "tool_start":
             under_way[str(row["said"] or "")] = at
         elif (since := under_way.pop(str(row["said"] or ""), None)) is not None:
             spans.append((since, at))
     # Still at them, or left at them when the turn ended.
-    spans.extend((since, over if over is not None else now) for since in under_way.values())
+    until = next((at for at in (over, left) if at is not None), now)
+    spans.extend((since, until) for since in under_way.values())
     if waits_since is not None:
-        asked.append((waits_since, over if over is not None else now))
+        asked.append((waits_since, until))
     if seconds > 0:
         rate = _rate(written, seconds)
         told["rate"] = {"rate": rate, "written": int(written), "seconds": round(seconds, 1)} if rate is not None else None

@@ -292,6 +292,30 @@ async def test_the_time_the_user_takes_to_answer_is_not_told_as_time_at_work(led
     assert [(await board.meter(each))["speed"]["doing_seconds"] for each in ("s-a", "s-b")] == [100.0, 5.0]
 
 
+async def test_a_turn_the_host_went_down_in_does_not_go_on_for_ever(tmp_path):
+    began = _at(21, 9, 0)
+    clock = SimpleNamespace(now=began)
+    first = Ledger(tmp_path / "ledger.db", clock=lambda: clock.now)
+    await first.open()
+    session = await first.create_session(lanlan_name="Lan", kind="single", project=None, runtime="builtin", status="running")
+    await _put(
+        first,
+        commissions=[{"id": "a1", "session_id": session.id, "runtime": "builtin", "status": "working"}],
+        rows=[("a1", began, "turn_start", {}), ("a1", began, "usage", _used(100, 0, 10)), ("a1", began, "tool_start", {"tool_call_id": "x"})],
+    )
+    await first.run(lambda conn: conn.execute("UPDATE sessions SET requests = 1, context_tokens = 1000"))
+    await first.close()
+    clock.now = began + 60
+    again = Ledger(tmp_path / "ledger.db", clock=lambda: clock.now)
+    await again.open()
+    try:
+        assert (await again.get("a1")).status == "failed"
+        # Three days on it is told the same: until it was found that nobody works on it.
+        assert (await _board(again).meter(session.id))["speed"]["doing_seconds"] == 60.0
+    finally:
+        await again.close()
+
+
 async def test_a_turn_is_found_however_many_commissions_were_queued_since(ledger):
     began = _at(24, 15, 0)
     await _put(
