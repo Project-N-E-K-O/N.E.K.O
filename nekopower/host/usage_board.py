@@ -667,11 +667,13 @@ def _requests(
 
 
 def _reused_before(conn: sqlite3.Connection, session_id: str | None, row: int) -> bool:
-    """Whether a request of a session before this row read anything from the cache."""
+    """Whether a request of a session before this row, for a commission or for none, read anything from the cache."""
+    from nekopower.host.ledger import SESSION_ROWS_PREFIX
+
     return session_id is not None and conn.execute(
-        "SELECT 1 FROM commissions c JOIN events e ON e.commission_id = c.id WHERE c.session_id = ? AND e.rowid < ? "
-        "AND e.type = 'usage' AND json_valid(e.payload) AND json_extract(e.payload, '$.cache_read') > 0 LIMIT 1",
-        (session_id, row),
+        "SELECT 1 FROM events WHERE commission_id IN (SELECT id FROM commissions WHERE session_id = ? UNION ALL SELECT ?) AND rowid < ? "
+        "AND type = 'usage' AND json_valid(payload) AND json_extract(payload, '$.cache_read') > 0 LIMIT 1",
+        (session_id, f"{SESSION_ROWS_PREFIX}{session_id}", row),
     ).fetchone() is not None
 
 

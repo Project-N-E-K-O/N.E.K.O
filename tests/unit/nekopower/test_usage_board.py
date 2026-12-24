@@ -191,7 +191,7 @@ async def test_a_request_that_read_everything_anew_is_marked_only_where_the_one_
     read_anew = _used(50_000, 0, 10)
     await _put(
         ledger,
-        sessions=[{"id": "s-a", "runtime": "builtin"}, {"id": "s-b", "runtime": "builtin"}],
+        sessions=[{"id": each, "runtime": "builtin"} for each in ("s-a", "s-b", "s-c")],
         commissions=[{"id": "a1", "session_id": "s-a", "status": "working"}, {"id": "b1", "session_id": "s-b", "status": "working"}],
         rows=[
             ("a1", _at(24, 9, 0), "usage", read_anew),  # The first: nothing there was to be read again.
@@ -202,8 +202,12 @@ async def test_a_request_that_read_everything_anew_is_marked_only_where_the_one_
             # A provider that never says anything of its cache.
             ("b1", _at(24, 9, 0), "usage", read_anew),
             ("b1", _at(24, 9, 1), "usage", read_anew),
+            # What a session used for no commission, as her talk does.
+            (f"{SESSION_ROWS_PREFIX}s-c", _at(24, 9, 0), "usage", _used(100, 50_000, 10)),
+            (f"{SESSION_ROWS_PREFIX}s-c", _at(24, 9, 1), "usage", read_anew),
         ],
     )
+    assert [item["missed"] for item in (await _board(ledger).requests(1, session_id="s-c"))["requests"]] == [True, False]
     found = (await _board(ledger).requests(1, session_id="s-a"))["requests"][::-1]
     assert [item["missed"] for item in found] == [False, False, False, True, False]
     assert [item["compacted"] for item in found] == [False, False, False, True, False]

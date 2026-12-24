@@ -136,8 +136,11 @@ describe('the plan, and what was done in each step of it', () => {
     expect(steps.map(({ did: done, seconds }) => [done.length, seconds])).toEqual([[1, 2]])
   })
   it('stops with a turn that is over, also where the first entry of that was not read', () => {
-    const { steps } = planOf([plan('u1', 10, ['read', 'in_progress'])], 40)
-    expect(steps.map(({ seconds, since }) => [seconds, since])).toEqual([[30, null]])
+    const hold = (id: string, at: number, ended_at: number, ...entries: JournalEntry[]) => ({ id, outline: { value: { commission: 'c1', at, ended_at, steps: 0, kinds: {} } }, entries: { value: entries }, loaded: { value: false }, view: { value: { briefs: [], at, endedAt: ended_at } } })
+    const secondsOf = (...turns: ReturnType<typeof hold>[]) => taskOf({ turns: { value: turns } } as unknown as Journal, 'c1')!.steps.map(({ seconds, since }) => [seconds, since])
+    expect(secondsOf(hold('u1', 0, 40, plan('u1', 10, ['read', 'in_progress'])))).toEqual([[30, null]])
+    // Of the next turn nothing of the plan is known yet: what lies between the two is nobody's time all the same.
+    expect(secondsOf(hold('u1', 0, 30, plan('u1', 10, ['read', 'in_progress'])), hold('u2', 1000, 1030, did('u2', 1020)))).toEqual([[50, null]])
   })
   it('counts what it did, and not its lists and questions, read or not', () => {
     const entries = [turn('u1', 0, 30), plan('u1', 1, ['read', 'in_progress']), did('u1', 2), did('u1', 3, 'todo'), did('u1', 4)]
@@ -258,6 +261,13 @@ describe('what it remembers', () => {
     answers[0]!(parts(60))
     await settle()
     expect(host.querySelector('[data-part="messages"]')!.textContent).toContain('110')
+    // Read anew, and come to the same number: its parts may be others all the same.
+    at.value = { ...at.value }
+    await settle()
+    expect(answers).toHaveLength(3)
+    answers[2]!(parts(120))
+    await settle()
+    expect(host.querySelector('[data-part="messages"]')!.textContent).toContain('120')
     // Those of before do not stand under a number that is newer.
     vi.mocked(getContextParts).mockRejectedValueOnce(new Error('gone'))
     at.value = { ...context, used: 160 }

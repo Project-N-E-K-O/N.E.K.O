@@ -35,11 +35,11 @@ const found = shallowRef<SessionContext | null>(null)
 /** Worked out for the kinds the host itself gathers up. For those their places are kept until it comes, so that the card does not grow. */
 const expected = computed(() => props.context?.compact_at !== null)
 const failed = shallowRef(false)
-/** Anew with every request of its: what stands in the card is of one moment. An answer that comes late is of no use. */
+/** Anew whenever how it stands was read anew, also where that came to the same number. What was there stays until the answer comes; one that comes late is of no use. */
 let asked = 0
-watch(() => props.context && [props.context.used, props.context.window, props.context.cached].join('/'), async (at) => {
+watch(() => props.context, async (context) => {
   const mine = ++asked
-  if (!at) return
+  if (!context) return
   try {
     const parts = await getContextParts(props.session)
     if (mine !== asked) return

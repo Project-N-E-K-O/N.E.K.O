@@ -1,9 +1,10 @@
 /** How far a familiar is with what it has in hand, put together out of the entries of its turns. */
 import type { Journal, TurnHold } from '../journal/journal'
 import { filesOf } from '../journal/turns'
-import type { Artifact, FileChange, JournalEntry, PlanEntry, ToolEntry } from '../journal/types'
+import type { Artifact, FileChange, JournalEntry, PlanEntry, ToolEntry, TurnEntry } from '../journal/types'
 
 type StepStatus = PlanEntry['steps'][number]['status']
+type Bounds = Pick<TurnEntry, 'type' | 'at' | 'ended_at'>
 /** Where in the conversation something was done. */
 export interface Place { turn: string; entry: string }
 export interface TaskStep {
@@ -70,9 +71,8 @@ const atOf = (steps: PlanEntry['steps']) => steps[indexOf(steps)]?.text ?? null
 /**
  * Its list, and what was done in each step of it. A familiar writes its list anew whenever something in it changes, so
  * what lies between two of them belongs to the step it was at then. A step is known by its words: it has nothing else.
- * `ended`: when the last turn was over, where that is known without its first entry.
  */
-export function planOf(entries: readonly JournalEntry[], ended: number | null = null): TaskPlan {
+export function planOf(entries: readonly (JournalEntry | Bounds)[]): TaskPlan {
   const steps = new Map<string, TaskStep>()
   const before: ToolEntry[] = []
   const past: PastPlan[] = []
@@ -118,9 +118,14 @@ export function planOf(entries: readonly JournalEntry[], ended: number | null = 
       over = entry.ended_at
     }
   }
-  const end = ended ?? over
-  if (end !== null) pause(end)
+  if (over !== null) pause(over)
   return { steps: list.map(({ text, status }) => ({ ...steps.get(text)!, status })), before, past }
+}
+/** The entries of a turn, with when it began and ended before them, also where only the end of it was read yet. */
+function boundOf(turn: TurnHold): readonly (JournalEntry | Bounds)[] {
+  const outline = turn.outline.value
+  const entries = turn.entries.value
+  return outline && !entries.some((entry) => entry.type === 'turn') ? [{ type: 'turn', at: outline.at, ended_at: outline.ended_at }, ...entries] : entries
 }
 export function taskOf(journal: Journal, commission: string): TaskView | null {
   const turns = turnsOf(journal, commission)
@@ -136,7 +141,7 @@ export function taskOf(journal: Journal, commission: string): TaskView | null {
   const last = views[views.length - 1]!
   return {
     told: briefs[0]?.text.trim() ?? '',
-    ...planOf(entries, last.endedAt),
+    ...planOf(turns.flatMap(boundOf)),
     acts: turns.reduce((sum, turn) => sum + actsOf(turn), 0),
     from: views[0]!.at || null,
     to: last.endedAt,
