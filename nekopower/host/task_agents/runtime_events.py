@@ -354,6 +354,7 @@ class RuntimeEventsMixin:
                         "needs_disk": False,
                         "cancelled": False,
                         "error": str(event.get("message") or "ask_ephemeral rejected by runtime"),
+                        "model_attempted": False,
                     }
                 )
             return

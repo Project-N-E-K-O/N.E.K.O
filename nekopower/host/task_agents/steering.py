@@ -1131,6 +1131,9 @@ class SteeringMixin:
                 "needs_disk": bool(event.get("needs_disk")),
                 "cancelled": bool(event.get("cancelled")),
                 "error": event.get("error"),
+                "truncated": bool(event.get("truncated")),
+                # None where the runtime does not say, and absent on a timeout below.
+                "model_attempted": event.get("model_attempted"),
             }
         except asyncio.TimeoutError:
             self._ephemeral_waiters.pop(ask_id, None)
@@ -1166,6 +1169,8 @@ class SteeringMixin:
         timeout: float = 45.0,
         max_turns: int = 4,
         model_override: Any = None,
+        max_output_tokens: int | None = None,
+        end_at_output_limit: bool = False,
     ) -> dict[str, Any]:
         """Answer a read-only side question against any session without mutating parent state.
 
@@ -1176,6 +1181,14 @@ class SteeringMixin:
         temporary directory, opens an isolated strictly read-only session framed
         with ``SIDE_CONVERSATION_BOUNDARY``, runs up to ``max_turns``, and removes
         all temporary files on exit.
+
+        ``max_output_tokens`` lowers the copy's output cap below the default
+        2,048 (the main dialogue's ``ask_task_agent`` asks for less); None keeps
+        the default. The live fast path takes no cap: its caller cuts the answer.
+
+        ``end_at_output_limit`` takes an answer the copy could not finish within
+        that cap as it stands: no ``error``, and ``truncated`` true. Without it
+        such an answer comes with an error once the copy has no turn left.
         """
         import shutil
         from pathlib import Path
@@ -1237,7 +1250,11 @@ class SteeringMixin:
         else:
             cfg = {
                 **choice.config,
-                "max_output_tokens": min(int(choice.config.get("max_output_tokens") or 2_048), 2_048),
+                "max_output_tokens": min(
+                    int(choice.config.get("max_output_tokens") or 2_048),
+                    2_048,
+                    *((max(1, int(max_output_tokens)),) if max_output_tokens is not None else ()),
+                ),
                 "request_timeout_seconds": max(5.0, float(timeout)),
                 "max_retries": 0,
             }
@@ -1414,7 +1431,7 @@ class SteeringMixin:
                 model=model_cfg,
                 head_of=head_tag,
                 top_level=False,
-                limits=RuntimeLimits(max_turns=turn_limit),
+                limits=RuntimeLimits(max_turns=turn_limit, end_at_output_limit=end_at_output_limit),
                 disabled_tools=disabled,
                 space_root=space_root,
             )
@@ -1496,6 +1513,7 @@ class SteeringMixin:
                                 "reason": _ev_get(event, "reason", "completed"),
                                 "text": _ev_get(event, "text", ""),
                                 "error": _ev_get(event, "error"),
+                                "stop_reason": _ev_get(event, "stop_reason"),
                             }
                         )
 
@@ -1544,6 +1562,7 @@ class SteeringMixin:
                 "allow_tools": bool(allow_tools),
                 "cancelled": reason == "aborted",
                 "error": error_msg,
+                "truncated": outcome.get("stop_reason") == "length",
             }
         finally:
             try:

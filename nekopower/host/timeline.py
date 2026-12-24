@@ -256,7 +256,9 @@ _SHOWN_EVENTS = (
     "json_extract(e.payload, '$.asked_by_tool') END = 1, 0)"
 )
 # Which rows of ``messages`` are entries.
-_SHOWN_MESSAGES = "AND NOT (m.kind = 'ask' AND m.status = 'void')"
+# The main dialogue asking a session (``main_ask``) is counted in ``messages``
+# for its hourly limit; no task agent took part, so the timeline leaves it out.
+_SHOWN_MESSAGES = "AND NOT (m.kind = 'ask' AND m.status = 'void') AND m.kind != 'main_ask'"
 
 
 def _event_rows(

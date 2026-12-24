@@ -360,6 +360,26 @@ class CommissionsMixin:
             )
         )
 
+    async def channel_display_names(self) -> dict[tuple[str, str], str]:
+        """Return the names external chats are shown by, by ``(platform, external_chat_id)``.
+
+        Kept by the external channel adapter (``channel_policies``) in this
+        same database; empty where it never made that table. Read-only.
+        """
+
+        def work(conn: sqlite3.Connection) -> dict[tuple[str, str], str]:
+            made = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'channel_policies'"
+            ).fetchone()
+            if made is None:
+                return {}
+            rows = conn.execute(
+                "SELECT platform, external_chat_id, display_name FROM channel_policies WHERE display_name != ''"
+            ).fetchall()
+            return {(str(row["platform"]), str(row["external_chat_id"])): str(row["display_name"]) for row in rows}
+
+        return await self.run(work)
+
     def list_channel_bindings_sync(
         self, *, lanlan_name: str | None = None, channel_kind: str | None = None
     ) -> list[ChannelBinding]:

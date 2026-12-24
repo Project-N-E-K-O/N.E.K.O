@@ -67,6 +67,12 @@ async def dispatch(host, session, call):
     host._live_plugin_proposal_serial = getattr(host, "_user_turn_serial", None)
     if not settings.full_enabled():
         return declined()
+    if call.name == DISPATCH_TOOL_NAME and tool.metadata.get("source") == "builtin":
+        # Held after an external chat answered: say so now instead of asking
+        # the user to confirm what the handler would then refuse.
+        held = host._dispatch_held_reply()
+        if held is not None:
+            return ToolResult(call.call_id, call.name, held)
     owner = runtime.get_runtime(host)
     if owner is None:
         return declined()

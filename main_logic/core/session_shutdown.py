@@ -1119,6 +1119,9 @@ class SessionShutdownCoordinator(SessionCollaborator):
                     end_manager_session_start(host, reset_count=True)
             host._reset_tts_retry_state()
             host.last_time = None
+            end_hold = getattr(host, "_end_session_dispatch_hold", None)
+            if callable(end_hold):
+                end_hold()
             record.stream_state_cleared = True
         return owns_state
 

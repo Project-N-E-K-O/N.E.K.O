@@ -79,6 +79,7 @@ from nekopower.host.disk_space import DiskGate, DiskShortage
 from nekopower.host.familiar_accounts import FamiliarAccounts
 from nekopower.host.outside import OutsideSessions
 from nekopower.host.governance import GovernanceEngine, approval_id_from_task_id, is_approval_task_id
+from nekopower.host.main_ask import MainAsk, MainAskAnswer
 from nekopower.host.memory_bridge import MemoryBridge, NullMemoryBridge
 from nekopower.host.shared_artifacts import SharedArtifactStore
 from nekopower.host.task_agents import (
@@ -398,6 +399,10 @@ class NekoPowerHost:
         self.shared_artifacts = SharedArtifactStore(
             self.ledger,
             self.paths,
+        )
+        # The main dialogue asking one session a read-only question (``ask_task_agent``).
+        self.main_ask = MainAsk(
+            ledger=self.ledger, task_agents=self.task_agents, outside=self.outside.records, governance=self.governance
         )
         self.channel_consolidator = ChannelConsolidator(
             ledger=self.ledger,
@@ -900,6 +905,15 @@ class NekoPowerHost:
             timeout=timeout,
             max_turns=max_turns,
         )
+
+    async def ask_task_agent(
+        self, target: str, question: str, *, lang: str = "en", lanlan_name: str = ""
+    ) -> MainAskAnswer:
+        """Have the session she means answer her question, read-only; see ``MainAsk.ask``."""
+        if self._shut_down:
+            raise HostShuttingDown("the host is shutting down")
+        self._first_use()
+        return await self.main_ask.ask(target, question, lang=lang, lanlan_name=lanlan_name)
 
     async def session_context(self, session_id: str) -> dict[str, Any] | None:
         """Return a 6-part token diagnostic breakdown for ``session_id``."""

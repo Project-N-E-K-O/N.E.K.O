@@ -42,6 +42,7 @@ description: NekoPower（喵能力，`nekopower/`）的不变式、跨进程契�
 7. **委托的终态和给她的汇报在同一个事务里写**：`Reporter.transition(..., report=reporter.task_result_report(...))`。新加的结束路径不要先改状态、再单独写 outbox。
 8. **消耗**：动到模型调用（次数、token、延迟）的改动，PR 描述里给改动前后对比，有增加要维护者点头（6.8 节）。固定开销的上限有测试守着，超了先想办法省，不要直接抬上限：
    - 主对话每轮：`tests/unit/test_task_tools_budget.py` 的 `ON_LIMIT`（设计稿正文里的 221 是旧数）。
+   - 主对话第三个任务工具「问使魔」（`ask_task_agent`，`nekopower/host/main_ask.py`）会调模型：它是会话只读副本的一次回答，有单独的每小时额度（`ask_task_agent_max_per_hour`）。查询（`query_tasks`）仍然不调模型，别把两者合并。
    - task agent 每次请求：`tests/unit/nekopower/test_builtin_tool_budget.py`。
    - 决策模型每条路径调几次模型：`tests/unit/nekopower/test_host_decision.py` 里的断言。查询任何情况下都不调模型。
    - 给 task agent 加工具，默认按「用到才加载」做，固定开销先量。

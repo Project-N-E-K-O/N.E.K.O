@@ -1205,6 +1205,26 @@ class TurnMixin:
             reply_turn.turn_ended = True
         return turn_end_msg
 
+    def _speaks_on_her_own(self, turn_id: str | None) -> bool:
+        """Whether output under ``turn_id`` is of a turn she started herself, not a reply to the user.
+
+        Goes by the toolkit's owner of a turn (``_toolkit_turn_owner``); a
+        manager without one (bare test managers) says no.
+        """
+        owner = getattr(type(self), "_toolkit_turn_owner", None)
+        if not turn_id or owner is None:
+            return False
+        try:
+            return owner(self, str(turn_id)) == "her"
+        except Exception:
+            # Counted as hers to the user when it cannot be told: holding instead
+            # would never lift again if this kept failing.
+            return False
+
+    def _note_she_said(self) -> None:
+        """Note when she last said something (published text): see ToolCallingMixin._asked_external_this_input."""
+        self._last_said_at = time.monotonic()
+
     def _close_turn_tool_state(self) -> bool:
         """Reset what a turn noted about its tool calls; returns whether it acted through one.
 
@@ -1215,6 +1235,14 @@ class TurnMixin:
         acted = bool(getattr(self, "_turn_acted_through_tools", False)) or bool(
             getattr(self, "_turn_provisional_acts", None)
         )
+        # A turn in which (or since the user last spoke) she was handed an answer from an
+        # external chat is not checked afterwards either: the check could file what
+        # outsiders said there as work she agreed to, which dispatch itself refuses then.
+        # Returned as acted, but not an action: the live plugin offer, which the user
+        # confirms, still goes by what the turn actually did.
+        held = bool(getattr(self, "_asked_external_this_input", lambda: False)())
+        # A turn ended: what the user says from now on follows what she said up to here.
+        self._turn_end_said_at = float(getattr(self, "_last_said_at", 0.0))
         self._turn_acted_through_tools = False
         # Provisional marks of calls still waiting (ToolCallingMixin._on_tool_call).
         self._turn_provisional_acts = set()
@@ -1230,8 +1258,9 @@ class TurnMixin:
         if getattr(self, "_live_plugin_proposal_serial", None) == serial:
             # A card may still come, so this close leaves the turn unchecked.
             # Unless something else acted, live_plugin asks for the check
-            # itself when the choice ends without one.
-            self._live_plugin_unchecked_serial = None if acted else serial
+            # itself when the choice ends without one. Not while held either:
+            # that check is the one the hold skips.
+            self._live_plugin_unchecked_serial = None if acted or held else serial
             acted = True
             self._live_plugin_proposal_serial = None
         if acted and getattr(getattr(self, "session", None), "supports_live_plugin_proposals", False) is True:
@@ -1281,7 +1310,7 @@ class TurnMixin:
         # task of its own.
         self._latest_user_utterance = ''
         self._drop_tool_wait_bubble()
-        return acted
+        return acted or held
 
     def _note_turn_toolkit_state(self, message: dict, *, speech_id: str | None = None) -> None:
         """Tell the post-turn check which user turn this is and whether she called the toolkit in it.
@@ -2058,6 +2087,11 @@ class TurnMixin:
         # downstream Markdown/code-block grounding sees the exact lines while
         # the plugin bus event still publishes ``cleaned``.
         self._latest_user_utterance = text
+        # A user utterance, by text or by voice (a transcript may come late, after the reply of
+        # its own input began): it follows what she had said by the last turn end, which lifts
+        # the hold on dispatch after an external chat answered once that came after the answer
+        # (``ToolCallingMixin._asked_external_this_input``).
+        self._utterance_after_said_at = float(getattr(self, "_turn_end_said_at", 0.0))
         published_at = time.time() if ts is None else ts
         event_id = uuid4().hex
         # Plugin conversations bus: original user wording, paired with _publish_ai_message_to_plugin_bus;
@@ -3027,6 +3061,13 @@ class TurnMixin:
             # longer leaves the user facing silence. Not before the check
             # above: text it turns away was never said.
             self._turn_has_spoken = True
+            # Only an ordinary reply relays what she was handed: mirrored and
+            # recovered lines (track_ai_turn=False), proactive ones (an
+            # expected speech id) and a turn she started herself (a realtime
+            # callback or proactive inject, whose output carries no expected
+            # id: see _toolkit_turn_owner) are not it.
+            if track_ai_turn and expected_speech_id is None and not self._speaks_on_her_own(effective_turn_id):
+                self._note_she_said()
 
         # Append to current AI text buffer, later flushed for activity-tracker
         # unfinished_thread detection. Rejected guarded publishing must not pollute buffers,

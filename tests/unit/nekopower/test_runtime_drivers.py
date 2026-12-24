@@ -403,6 +403,8 @@ def test_the_host_goes_by_what_a_runtime_can_do_and_not_by_its_name():
     service = [function for function, _line, compared in _names_of_runtimes((host / "service.py").read_bytes()) if compared]
     assert service == ["__init__"]
     assert "DSH_SESSION_NAME" not in (host / "service.py").read_text(encoding="utf-8")
+    # Neither does the main dialogue's way of asking a session.
+    assert list(_names_of_runtimes((host / "main_ask.py").read_bytes())) == []
 
 
 @pytest.mark.parametrize("branch", [

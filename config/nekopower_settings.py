@@ -49,6 +49,73 @@ answers a dispatch within ``DISPATCH_FIRST_ROUND_SECONDS`` and a query at
 once; the rest is room for the local request. When it runs out she is told
 that the task system did not respond, never that the task was taken."""
 
+ASK_TASK_AGENT_TOOL_TIMEOUT_SECONDS = 30.0
+"""How long the main dialogue's ``ask_task_agent`` waits for the agent process,
+for the whole request. Unlike the other two task tools it waits for a model:
+a read-only copy of the asked session answers (``Host.side_ask``). The host
+gives the answer ``ASK_TASK_AGENT_ANSWER_TIMEOUT_SECONDS`` of this, so that a
+slow answer comes back as "no answer in time" rather than as no response."""
+
+ASK_TASK_AGENT_ANSWER_TIMEOUT_SECONDS = 25.0
+"""How long the host waits for the asked session's read-only copy to answer."""
+
+ASK_TASK_AGENT_QUESTION_MAX_TOKENS = 400
+"""Cap on the question the main dialogue asks a session, as sent to its copy."""
+
+ASK_TASK_AGENT_TARGET_MAX_TOKENS = 120
+"""Cap on the description of the session to ask, as the router reads it."""
+
+ASK_TASK_AGENT_ANSWER_MAX_TOKENS = 600
+"""Cap on the answer handed back to her; a longer one is cut there and said to be cut."""
+
+ASK_TASK_AGENT_COPY_MAX_OUTPUT_TOKENS = 1_200
+"""Output cap of the copy that answers: the answer, and as much again for what the
+model of the asked session thinks first, where that counts as output. An answer
+that stops at this cap is handed on as far as it goes."""
+
+ASK_TASK_AGENT_ROUTE_POOL = 60
+"""How many sessions of task agents, the ones last in use first, the router
+looks through. Only those that may be asked count: neither expired ones nor
+external chats take up any of it."""
+
+ASK_TASK_AGENT_ROUTE_CHATS = 500
+"""The same for the external chats (groups and private chats), counted apart:
+a chat that has been quiet for long is found however many tasks were worked
+on since. One that is left out can neither be found nor keep another of its
+platform from looking like the only one, so this is only there to bound the
+work, far above how many chats there are."""
+
+ASK_TASK_AGENT_ROUTE_MIN_SCORE = 0.6
+"""The router asks the best-matching session only when it holds at least this
+share of the description's words that any session has (each word weighed by
+how few sessions have it, as BM25 weighs them), and at least one of the words
+that say more than a kind of session or a platform, if there are any ..."""
+
+ASK_TASK_AGENT_ROUTE_MARGIN = 0.25
+"""... and is ahead of the next one by this much. Otherwise nobody is asked:
+she gets the best candidates back, to ask again by id or ask the user."""
+
+ASK_TASK_AGENT_ROUTE_CANDIDATES = 5
+"""How many candidates she is shown when the description does not settle it."""
+
+ASK_TASK_AGENT_ROUTE_CANDIDATES_EACH = 2
+"""How many of those places are kept for sessions of the kind and platform the
+description names, and as many for others that share its other words: neither
+sort crowds the other out. The rest go by score."""
+
+ASK_TASK_AGENT_CANDIDATE_MAX_TOKENS = 40
+"""Cap on what the line of a candidate session says after its id (the id is whole)."""
+
+ASK_TASK_AGENT_CHAT_NAME_MAX_TOKENS = 16
+"""Cap on a chat's name in that line and in the one that says which session answered,
+so that a long name leaves room for whose session it is."""
+
+MAIN_ASK_TASK_AGENT_PER_HOUR = 40
+"""Default hourly cap on the main dialogue asking a session (``ask_task_agent``),
+counted globally, in a pool of its own (not that of
+``MESSENGER_MAIN_SIDE_ANSWER_PER_HOUR``). Adjustable from 1 to 100
+(``ask_task_agent_max_per_hour``)."""
+
 DISPATCH_TEXT_MAX_TOKENS = 600
 """Cap on the sentence she dispatches, as stored and as shown to the decision model."""
 

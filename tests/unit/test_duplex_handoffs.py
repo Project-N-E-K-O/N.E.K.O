@@ -380,6 +380,69 @@ def _confirmation_host(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("role_runtime", [None, "1", "0"], ids=["default", "explicit", "off"])
+@pytest.mark.parametrize("held", [True, False])
+async def test_dispatch_is_held_after_an_external_answer_whatever_the_role_runtime(monkeypatch, role_runtime, held):
+    from config.prompts.prompts_task_tools import ASK_TOOL_DISPATCH_HELD
+
+    host = _confirmation_host(monkeypatch)
+    if role_runtime is None:
+        monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+    else:
+        monkeypatch.setenv("NEKO_ROLE_RUNTIME", role_runtime)
+    host.input_mode = "text"
+    host._post_to_task_system = AsyncMock(return_value=({"kind": "accepted", "text": "taken"}, True))
+    host.tool_registry.register(ToolDefinition(
+        "dispatch_task", "send task", handler=host._handle_dispatch_task_call, metadata={"source": "builtin"},
+    ))
+    runtime.get_runtime(host)
+    if held:
+        host._external_answer_at, host._utterance_after_said_at = 2.0, 1.0
+    try:
+        result = await host._on_tool_call(ToolCall("dispatch_task", {"task": "save"}, "one"))
+        assert result.output == (ASK_TOOL_DISPATCH_HELD["en"] if held else "taken")
+        assert host._post_to_task_system.await_count == int(not held)
+    finally:
+        runtime.retire(host)
+
+
+@pytest.mark.asyncio
+async def test_duplex_dispatch_held_after_an_external_answer_shows_no_card(monkeypatch):
+    # The user is not asked to confirm what would then be refused, and she is told why.
+    from config.prompts.prompts_task_tools import ASK_TOOL_DISPATCH_HELD
+
+    host = _confirmation_host(monkeypatch)
+    host.input_mode = "audio"
+    host.user_language = "en"
+    host._post_to_task_system = AsyncMock()
+    item = ToolDefinition("dispatch_task", "send task", handler=host._handle_dispatch_task_call,
+                          metadata={"source": "builtin"})
+    host.tool_registry.register(item)
+    runtime.get_runtime(host)
+    socket = Socket()
+    host.session, _ = setup(monkeypatch, socket)
+    client = host.session
+    client.set_tools([item])
+    client.on_tool_call = host._make_tool_call_handler(client)
+    await client.connect("test")
+    try:
+        conn = client.ws
+        conn.dialogue.transcript({"delta": "save", "start_ms": 0, "end_ms": 1}, user=True)
+        await conn.dialogue.commit_input()
+        host._external_answer_at, host._utterance_after_said_at = 2.0, 1.0
+        conn._function_call(SimpleNamespace(name=item.name, call_id="one", arguments={"task": "save"}))
+        await until(lambda: host.websocket.send_json.await_count or socket.sent)
+        host.websocket.send_json.assert_not_awaited()
+        host._post_to_task_system.assert_not_awaited()
+        (receipt,) = [e for e in socket.sent if e["event_type"] == "function_result"]
+        assert receipt["is_error"] is False
+        assert receipt["result"] == {"value": ASK_TOOL_DISPATCH_HELD["en"]}
+    finally:
+        await client.close()
+        runtime.retire(host)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("kind", "change"), [
     ("query", "current"), ("query", "direct_input"),
     ("plugin", "current"), ("plugin", "direct_input"),
@@ -646,6 +709,7 @@ def test_only_builtin_queries_can_skip_confirmation():
         ("self_settings", {"action": " SET "}, False), ("self_settings", {"action": " UNDO "}, False),
         ("self_settings", {"action": "set"}, False), ("self_settings", {"action": "undo"}, False),
         ("dispatch_task", {"task": "write"}, False),
+        ("ask_task_agent", {"target": "group", "question": "what"}, True),
     ]:
         tool = candidate(name, source="builtin", handler=AsyncMock())
         host.tool_registry.register(tool, replace=True)

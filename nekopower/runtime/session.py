@@ -4819,6 +4819,7 @@ class TaskAgentSession(SessionInbox):
             and not message.tool_calls
             and not cancelled
             and self.spec.prompt_profile != "dialogue"
+            and not self.spec.limits.end_at_output_limit
         ):
             if (
                 self._output_nudges < MAX_OUTPUT_CUT_OFF_NUDGES
@@ -5555,6 +5556,7 @@ class TaskAgentSession(SessionInbox):
     ) -> None:
         text = ""
         needs_disk = False
+        truncated = False
         cancelled = False
         error: str | None = None
         model_attempted = False
@@ -5643,6 +5645,7 @@ class TaskAgentSession(SessionInbox):
                             model=self._answering_model_name(ephem_fallback),
                         )
                     )
+                truncated = reply.stop_reason == "length"
                 text = reply.text.strip()
                 if text.startswith("[NEEDS_DISK]"):
                     needs_disk = True
@@ -5664,6 +5667,7 @@ class TaskAgentSession(SessionInbox):
                 ask_id=ask_id,
                 answer=text,
                 needs_disk=needs_disk,
+                truncated=truncated,
                 cancelled=cancelled,
                 error=error,
                 model_attempted=model_attempted,

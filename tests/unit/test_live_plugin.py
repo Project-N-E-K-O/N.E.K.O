@@ -93,6 +93,9 @@ async def test_local_confirmation_owns_exact_one_plugin_call(monkeypatch, case):
     host.websocket = AsyncMock(_neko_action_scope="scope")
     host._turn_provisional_acts = set()
     host._turn_acted_through_tools = False
+    # What the turn end also reads for the hold on dispatch after an external chat answered.
+    host._asked_external_this_input = lambda: False
+    host._last_said_at = 0.0
     host.tool_registry = registry = ToolRegistry()
     plugin = AsyncMock(return_value="saved")
     item = candidate(handler=plugin)
@@ -183,6 +186,7 @@ async def test_local_confirmation_owns_exact_one_plugin_call(monkeypatch, case):
     ("continued", 1), ("continued_acted", 0), ("continued_renewed", 1),
     ("card_lost", 1), ("card_lost_first", 1), ("swapped", 1), ("noise", 1), ("blank", 1), ("blank_speaking", 0),
     ("card_wordless", 0), ("wordless", 1), ("wordless_acted", 0),
+    ("held", 0), ("continued_held", 0),
 ])
 async def test_reply_ending_while_choosing_is_checked_only_without_a_card(monkeypatch, case, checks, agent_enabled):
     """The turn check skipped for a possible card runs once when no card comes."""
@@ -206,6 +210,9 @@ async def test_reply_ending_while_choosing_is_checked_only_without_a_card(monkey
     host.websocket = AsyncMock(_neko_action_scope="scope")
     host._turn_provisional_acts, host._turn_toolkit_outcomes = set(), []
     host._turn_acted_through_tools = False
+    # What the turn end also reads for the hold on dispatch after an external chat answered.
+    host._asked_external_this_input = lambda: case == "held"
+    host._last_said_at = 0.0
     host._pending_turn_meta, host._chat_original_turns = None, {}
     host._last_closed_turn_toolkit = host._live_plugin_unchecked_serial = None
     host.current_speech_id = "speech"
@@ -273,6 +280,9 @@ async def test_reply_ending_while_choosing_is_checked_only_without_a_card(monkey
                 "type": "assistant_response", "text": "马上就好", "isNewMessage": True,
             }})
             host._turn_acted_through_tools = case == "continued_acted"
+            if case == "continued_held":
+                # An external chat answered between the two turn ends.
+                host._asked_external_this_input = lambda: True
             host._queue_turn_end(None)
             await drained()
             assert check.await_count == 0
