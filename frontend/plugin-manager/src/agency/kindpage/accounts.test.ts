@@ -395,6 +395,23 @@ describe('looking after one', () => {
       unmount?.()
     }
   })
+  it('says of the one that was removed last where its backup is, whatever is heard of an earlier one', async () => {
+    let first: (left: { accounts: KindAccount[]; default: string; kept: string[]; kept_later: boolean }) => void = () => {}
+    vi.mocked(removeAccount)
+      .mockReturnValueOnce(new Promise((resolve) => { first = resolve }))
+      .mockResolvedValueOnce({ accounts: ACCOUNTS.codex!.slice(0, 2), default: 'own', kept: ['C:/kept/acc_spare'], kept_later: true })
+    await show('codex')
+    await choose('acc_work', '删除')
+    await go()
+    ;[...dialog()!.querySelectorAll<HTMLElement>('button')].find((each) => each.textContent!.trim() === '取消')!.click()
+    await settle()
+    await choose('acc_spare', '删除')
+    await go()
+    first({ accounts: ACCOUNTS.codex!.slice(0, 1), default: 'own', kept: ['C:/kept/acc_work'], kept_later: false })
+    await settle()
+    expect(dialog()!.textContent).toContain('下次启动时才会全挪到这里')
+    expect(document.querySelector('.desk__command')!.textContent).toBe('C:/kept/acc_spare')
+  })
   it('says what is waited for where it takes long, in the dialog and on the line', async () => {
     vi.useFakeTimers()
     vi.mocked(removeAccount).mockReturnValue(new Promise(() => {}))
