@@ -21,6 +21,7 @@ import { iconChart, iconChat, iconChevDown, iconFolder, iconShield } from 'virtu
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import type { KindAbilities, SessionRow } from '../journal/types'
 import { kindColor, kindOf } from '../kinds'
+import { asksOf } from '../summon/kindRow'
 import { useWords } from '../words'
 
 /** Under the input, in small words: which kind of familiar it is, what it asks before doing, where it works. At its end, how it stands (`board/SmallNumbers.vue`). */
@@ -37,13 +38,14 @@ useEventListener(window, 'keydown', (event) => {
 const kind = computed(() => kindOf(props.row.runtime))
 const kindName = computed(() => kind.value.short ?? t('kind.house'))
 /** Nothing is said of a kind of which it is not known. */
-const permission = computed(() => (props.abilities ? { words: t(`kind.asks.${props.abilities.asks_before}.short`), about: t(`kind.asks.${props.abilities.asks_before}.long`) } : null))
+const asks = computed(() => (props.abilities ? asksOf(props.abilities) : 'untried'))
+const permission = computed(() => (props.abilities ? { words: t(`kind.asks.${asks.value}.short`), about: t(`kind.asks.${asks.value}.long`) } : null))
 /** What it can do, in plain words; what the user should know before trusting it stands out. */
 const can = computed(() => {
   const able = props.abilities
   if (!able) return []
   return [
-    { icon: iconShield, words: t(`kind.asks.${able.asks_before}.long`), heed: able.asks_before !== 'every_tool' },
+    { icon: iconShield, words: t(`kind.asks.${asks.value}.long`), heed: asks.value !== 'every_tool' },
     { icon: iconChat, words: t(able.steer_mid_turn ? 'kind.hears.now' : 'kind.hears.later'), heed: false },
     { icon: iconChart, words: t(`kind.usage.${able.usage}`), heed: able.usage === 'none' },
   ]

@@ -66,7 +66,7 @@ import { kindOf } from '@/agency/kinds'
 import { spriteOf } from '@/agency/sprites'
 import { aboutOf } from '@/agency/summon/catalog'
 import { wordsOfDsh } from '@/agency/summon/fetching'
-import { canCome, isOurs, stateOf } from '@/agency/summon/kindRow'
+import { asksOf, canCome, isHere, isOurs, stateOf } from '@/agency/summon/kindRow'
 import type { KindRow } from '@/agency/summon/kindRow'
 import { provideWords } from '@/agency/words'
 import { getRuntime, setDefaultRuntime } from '@/api/console'
@@ -138,17 +138,21 @@ function aboutRow(row: KindRow): string {
   return [said, using].filter(Boolean).join(' · ') || t(`kinds.about.${aboutOf(row.name)}`)
 }
 
-const heedOf = (some: KindRow[]) => (some.some((row) => row.capabilities.asks_before === 'writes_and_commands') ? t('kinds.runtime.reads') : '')
+const heedOf = (some: KindRow[]) => (some.some((row) => asksOf(row.capabilities) === 'writes_and_commands') ? t('kinds.runtime.reads') : '')
 const unfolded = ref(false)
 interface Line { id: string; about: string; heed?: boolean; row?: KindRow; title?: string }
 const groups = computed(() => {
-  // One that asks about nothing says so itself: what stands over them all is not true of it.
-  const line = (row: KindRow): Line => (row.capabilities.asks_before === 'none' ? { id: row.name, about: t('kind.asks.none.long'), heed: true, row } : { id: row.name, about: aboutRow(row), row })
+  // One that asks about nothing, or was not tried yet, says so itself: what stands over them all is not true of it.
+  const line = (row: KindRow): Line => {
+    const asks = asksOf(row.capabilities)
+    const own = asks === 'none' || (asks === 'untried' && isHere(stateOf(row)))
+    return own ? { id: row.name, about: t(`kind.asks.${asks}.long`), heed: true, row } : { id: row.name, about: aboutRow(row), row }
+  }
   const here = outside.value.filter((row) => stateOf(row) !== 'away')
   const away = outside.value.filter((row) => stateOf(row) === 'away')
   const many = away.length > 1
   return [
-    { id: 'ours', title: t('kinds.partners.ours'), about: ours.value.every((row) => row.capabilities.asks_before === 'every_tool') ? t('kind.asks.every_tool.long') : '', heed: heedOf(ours.value), lines: ours.value.map(line) },
+    { id: 'ours', title: t('kinds.partners.ours'), about: ours.value.every((row) => asksOf(row.capabilities) === 'every_tool') ? t('kind.asks.every_tool.long') : '', heed: heedOf(ours.value), lines: ours.value.map(line) },
     {
       id: 'outside', title: t('kinds.partners.outsideTitle'), about: t('kinds.runtime.outside'),
       heed: heedOf(outside.value),

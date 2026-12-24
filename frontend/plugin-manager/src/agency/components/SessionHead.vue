@@ -4,12 +4,12 @@
       <template v-if="row.project"><span class="head__crumb">{{ row.project }}</span><NekoIcon :icon="iconChevRight" class="head__sep" /></template>
       <h1 class="head__title">{{ row.name }}</h1>
       <span class="head__kind" :style="{ color: kind.tag ? kindColor(row.runtime) : undefined }">{{ kind.short ?? t('kind.house') }}<template v-if="account"> · {{ account }}</template></span>
-      <span class="head__state"><span :class="{ 'is-stuck': isStuck(row) }">{{ t(isStuck(row) ? 'status.stuck' : `status.${status}`) }}</span><span v-if="since" class="nk-num">{{ since }}</span></span>
+      <span v-if="row.preset" class="head__state"><span :class="{ 'is-stuck': isStuck(row) }">{{ t(isStuck(row) ? 'status.stuck' : `status.${status}`) }}</span><span v-if="since" class="nk-num">{{ since }}</span></span>
     </template>
     <span class="head__tools">
       <button v-if="row?.commission && !row.archived" type="button" class="nk-winbtn" :aria-label="t(overview.place.value === 'off' ? 'board.overview.open' : 'board.overview.close')" :title="t(overview.place.value === 'off' ? 'board.overview.open' : 'board.overview.close')" :aria-pressed="overview.place.value !== 'off'" data-testid="overview-toggle" @click="overview.toggle"><NekoIcon :icon="iconPanel" class="head__panel" /></button>
-      <ActionMenu v-if="row" :items="menu" :label="t('shell.more')" testid="session-more" @select="emit('menu', $event)" />
-      <span v-if="row" class="head__gap" />
+      <ActionMenu v-if="row?.preset" :items="menu" :label="t('shell.more')" testid="session-more" @select="emit('menu', $event)" />
+      <span v-if="row?.preset" class="head__gap" />
       <WindowButtons />
     </span>
   </header>
@@ -47,7 +47,8 @@ const since = computed(() => {
   const at = props.row?.commission?.started_at
   return status.value === 'working' && at ? spanWords(now.value - at, words) : ''
 })
-const menu = computed(() => [{ id: 'partners', label: t('kinds.partners.entry'), icon: iconUsers }, { id: 'console', label: t('shell.inConsole'), icon: iconPanel }])
+/** One that goes on in another program has none of the host's tools, and so nobody to ask in. */
+const menu = computed(() => [...(props.row?.outside ? [] : [{ id: 'partners', label: t('kinds.partners.entry'), icon: iconUsers }]), { id: 'console', label: t('shell.inConsole'), icon: iconPanel }])
 </script>
 
 <style scoped>

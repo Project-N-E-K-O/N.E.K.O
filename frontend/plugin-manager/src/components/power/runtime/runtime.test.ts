@@ -81,6 +81,19 @@ describe('the kinds in the console', () => {
     await settle()
     expect(text(rowOf('codex')!.querySelector('.is-heed'))).toBe('做什么都不会先问你')
   })
+  it('say of one that was not tried yet that it was not, once it is here', async () => {
+    const codex = ROWS.find((row) => row.name === 'codex')!
+    const untried = { capabilities: { ...codex.capabilities, tried: false } }
+    vi.mocked(getRuntime).mockResolvedValue(view({ rows: changed('codex', untried) }))
+    show(RuntimeKinds)
+    await settle()
+    expect(text(rowOf('codex')!.querySelector('.is-heed'))).toBe('我们还没试过这一种，它动手前可能不会先问你')
+    unmount!()
+    vi.mocked(getRuntime).mockResolvedValue(view({ rows: changed('opencode', untried) }))
+    show(RuntimeKinds)
+    await settle()
+    expect(rowOf('opencode')!.querySelector('.is-heed')).toBeNull()
+  })
   it('keep those that are not here behind one line, where there are several', async () => {
     vi.mocked(getRuntime).mockResolvedValue(view({ rows: changed('codebuddy', { installed: false, accounts: null }) }))
     show(RuntimeKinds)

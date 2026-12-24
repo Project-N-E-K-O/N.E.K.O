@@ -14,6 +14,16 @@ export function kindsOf(read, by) {
   }
 }
 
+/** The other programs whose sessions there are: not here to be summoned, those that are not among them yet. `tried`: it was seen at work on a real computer. */
+export function addKinds(kinds, others) {
+  const like = kinds.rows.find((row) => row.name === 'opencode')
+  for (const { runtime: name, display, tried } of others) {
+    let row = kinds.rows.find((each) => each.name === name)
+    if (!row) kinds.rows.push(row = { ...structuredClone(like), name, display, installed: false, version: null, sessions: 0, problem: { code: 'runtime_not_installed', program: name, have: null, need: null } })
+    row.capabilities.tried = tried
+  }
+}
+
 /**
  * What is done about the sign-ins of a kind. `kinds.window` false: no window can be opened, as on a computer without one.
  * One that is being signed in to stays so until `kinds.signedIn(id)` is called, as the user does it in another window.

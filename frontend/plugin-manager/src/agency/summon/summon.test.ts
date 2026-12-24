@@ -95,6 +95,21 @@ describe('how a kind stands', () => {
   })
 })
 
+describe('one that was not seen at work yet', () => {
+  it('is said to be so, and not what its papers say it asks before', async () => {
+    const codex = rowOf('codex')
+    const row = rowOf('codex', { accounts: { ...codex.accounts!, count: 1 }, capabilities: { ...codex.capabilities, tried: false } })
+    vi.mocked(listKinds).mockResolvedValue({ default: 'codex', runtimes: [row] })
+    vi.mocked(listAccounts).mockResolvedValue({ accounts: [{ ...ACCOUNTS.codex![0]!, used_by: [] }], default: 'own' })
+    show(SummonScreen)
+    await settle()
+    const heeds = [...document.querySelectorAll('.stage__can .is-heed')].map((each) => each.textContent)
+    expect(heeds).toContain('我们还没试过这一种，它动手前可能不会先问你')
+    expect(heeds).not.toContain('读文件不会先问你')
+    expect(document.querySelector('.nk-guide__say')!.textContent).toBe('我们还没试过这一种，它动手前可能不会先问你')
+  })
+})
+
 describe('which account to begin with', () => {
   const [own, work, spare] = ACCOUNTS.codex as [KindAccount, KindAccount, KindAccount]
   it('is one that is free before one with more left, and never one that is used up', () => {

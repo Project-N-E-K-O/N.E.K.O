@@ -1,7 +1,8 @@
 <template>
   <div class="stream">
     <div ref="scroller" class="stream__scroll" :class="{ 'is-behind': behind }" tabindex="-1" data-testid="talk" @scroll.passive="onScroll" @wheel.passive="leave" @keydown="leave">
-      <div ref="inner" class="stream__inner" :class="{ 'is-drawn': drawn }">
+      <!-- What the user said themselves, and that nothing can be read, wait for nothing. -->
+      <div ref="inner" class="stream__inner" :class="{ 'is-drawn': drawn || unreadable || waiting.length }">
         <div class="stream__col" :style="{ height: `${total}px` }">
           <div class="stream__turns" :style="{ transform: `translateY(${offset}px)` }">
             <div v-for="item in items" :key="String(item.key)" :ref="measure" :data-index="item.index">
@@ -12,6 +13,10 @@
             </div>
           </div>
         </div>
+        <p v-if="unreadable" class="stream__empty stream__empty--bad" role="status">
+          {{ describe(journal.failed.value) }}
+          <button type="button" class="textlink" @click="journal.load()">{{ t('turn.readAgain') }}</button>
+        </p>
         <!-- What was said and is not among the entries yet. -->
         <div v-if="waiting.length" class="stream__sent">
           <BriefBubble v-for="item in waiting" :key="item.id" :from="t('turn.you')" time="" :text="item.text" :state="item.state === 'failed' ? 'failed' : null" fresh>
@@ -22,13 +27,9 @@
             </span>
           </BriefBubble>
         </div>
-        <p v-if="ready && !turns.length && !waiting.length" class="stream__empty">{{ t('turn.nothingYet', { name: row.name }) }}</p>
+        <p v-if="ready && !turns.length && !waiting.length" class="stream__empty">{{ row.preset ? t('turn.nothingYet', { name: row.name }) : t('outside.talk.empty') }}</p>
       </div>
     </div>
-    <p v-if="journal.failed.value && !ready" class="stream__empty stream__empty--bad" role="status">
-      {{ describe(journal.failed.value) }}
-      <button type="button" class="textlink" @click="journal.load()">{{ t('turn.readAgain') }}</button>
-    </p>
     <Transition name="latest">
       <button v-if="behind" type="button" class="nk-btn nk-btn--secondary nk-btn--sm stream__latest" data-testid="to-latest" @click="toLatest">
         <NekoIcon :icon="iconArrowDown" class="stream__down" /><span>{{ t('turn.toLatest') }}</span>
@@ -73,6 +74,7 @@ const scroller = ref<HTMLElement | null>(null)
 const inner = ref<HTMLElement | null>(null)
 const turns = computed(() => props.journal.turns.value)
 const ready = computed(() => props.journal.ready.value)
+const unreadable = computed(() => Boolean(props.journal.failed.value) && !ready.value)
 /** The last turn: a line may stand after it that belongs to none. */
 const latest = computed(() => turns.value.filter((turn) => !isBetween(turn.id)).pop())
 const waiting = computed(() => store.sent.filter((item) => item.session === props.journal.session))
@@ -289,7 +291,7 @@ defineExpose({ toLatest, show })
 .stream__sent { display: grid; row-gap: 12px; padding-bottom: 20px; }
 .stream__lost { display: flex; gap: 12px; color: var(--nk-danger); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }
 .stream__empty { padding: 24vh 0 0; text-align: center; color: var(--nk-ink-3); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
-.stream__empty--bad { position: absolute; inset: 0 0 auto; }
+.stream__empty--bad { padding-bottom: 24px; }
 .stream__latest { position: absolute; right: max(24px, calc((100% - 720px) / 2)); bottom: 10px; z-index: 2; background: var(--nk-surface-solid); box-shadow: var(--nk-shadow-1); }
 .stream__down { width: 14px; height: 14px; stroke-width: 2; }
 .stream__aloud { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

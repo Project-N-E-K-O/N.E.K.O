@@ -80,11 +80,13 @@ export function whyWords(row: KindRow, { t }: Pick<Words, 't'>): string {
   return t(`kinds.why.${need && (state === 'old' || state === 'node') ? `${state}Need` : state}`, { need: need ?? '' })
 }
 
+/** What it asks before doing. Of one that was not seen at work yet, what its papers say is no promise. */
+export const asksOf = (able: KindAbilities) => (able.tried === false ? 'untried' : able.asks_before)
 export interface Ability { icon: NekoIconDef; words: string; heed: boolean }
 /** The three things to know before trusting it with work, in plain words. */
 export function abilitiesOf(able: KindAbilities, { t }: Pick<Words, 't'>): Ability[] {
   return [
-    { icon: iconShield, words: t(`kind.asks.${able.asks_before}.long`), heed: able.asks_before !== 'every_tool' },
+    { icon: iconShield, words: t(`kind.asks.${asksOf(able)}.long`), heed: asksOf(able) !== 'every_tool' },
     { icon: iconChat, words: t(able.steer_mid_turn ? 'kind.hears.now' : 'kind.hears.later'), heed: false },
     { icon: iconChart, words: t(`kind.usage.${able.usage}`), heed: able.usage === 'none' },
   ]

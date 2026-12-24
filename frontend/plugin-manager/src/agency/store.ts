@@ -11,6 +11,7 @@ import type { Line } from './journal/client'
 import { openJournal } from './journal/journal'
 import type { Journal } from './journal/journal'
 import type { AskEvent, KindAbilities, SessionRow } from './journal/types'
+import { useOutsideStore } from './outside/store'
 import { HOLD_MS } from './sessions/groups'
 import { askEphemeralCommission, consoleErrorCode, redirectCommission, tellCommission } from '@/api/console'
 
@@ -44,6 +45,7 @@ export const useAgencyStore = defineStore('agency', () => {
   const rows = shallowReactive(new Map<string, SessionRow>())
   const loaded = ref(false)
   const failure = shallowRef<unknown>(null)
+  const outside = useOutsideStore()
   const live = ref(false)
   const abilities = shallowReactive(new Map<string, KindAbilities>())
   /** Kinds in which the user has more than one sign-in: only there is it said with which one a familiar works. */
@@ -176,7 +178,10 @@ export const useAgencyStore = defineStore('agency', () => {
    * Everything anew: after something was missed, while nothing is pushed, and until it could be read.
    * It may run beside what is pushed, and beside itself: each row and each entry says how new it is.
    */
-  async function catchUp() {
+  async function catchUp(polled = false) {
+    // Those of other programs as well, where a page has them.
+    if (polled) outside.poll()
+    else outside.changed()
     const [list, entries, kinds] = await Promise.all([loadSessions(), journal.value?.load() ?? true, abilities.size ? true : loadKinds()])
     if (lost || !list || !entries || !kinds) poll()
   }
@@ -185,7 +190,7 @@ export const useAgencyStore = defineStore('agency', () => {
     if (started) polling ??= setTimeout(() => {
       polling = null
       if (document.hidden) poll()
-      else void catchUp()
+      else void catchUp(true)
     }, POLL_MS)
   }
   function connect() {
@@ -222,6 +227,10 @@ export const useAgencyStore = defineStore('agency', () => {
         if (journal.value?.session === session) journal.value.put(entry)
       },
       delta: (event) => { if (journal.value?.session === event.session) journal.value.add(event) },
+      outside: (event) => {
+        if ('listed' in event) outside.changed()
+        else void readOn(event.session)
+      },
       ask: (event) => {
         if (event.state === 'open') settled.delete(event.session)
         else settled.set(event.session, event)
@@ -255,12 +264,27 @@ export const useAgencyStore = defineStore('agency', () => {
     journal.value = null
     for (const id of [...held]) release(id)
   }
+  /** How often what is shown was begun again, its own program having written it anew. */
+  const again = ref(0)
+  function begun(session: string): Journal {
+    return openJournal(session, reconcile, () => {
+      if (journal.value?.session !== session) return
+      journal.value = begun(session)
+      again.value += 1
+      void readOn(session)
+    })
+  }
+  /** There is more to read of a session, if it is the one that is shown. */
+  async function readOn(session: string) {
+    const at = journal.value
+    if (at?.session === session && !(await at.load()) && journal.value === at) poll()
+  }
   /** Show one session (null: none), and listen to what happens in it. */
   function show(session: string | null) {
     if ((journal.value?.session ?? null) === session) return
     journal.value?.close()
     aside.value = null
-    journal.value = session ? openJournal(session, reconcile) : null
+    journal.value = session ? begun(session) : null
     // Before there is a connection, `start` does it.
     if (!line) return
     connect()
@@ -356,6 +380,6 @@ export const useAgencyStore = defineStore('agency', () => {
 
   return {
     rows, sessions, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, settled, abilitiesOf, several, handing,
-    start, stop, show, loadSessions, loadKinds, say, takeBack, forget, seen,
+    again, readOn, start, stop, show, loadSessions, loadKinds, say, takeBack, forget, seen,
   }
 })

@@ -26,6 +26,7 @@ from typing import Any
 
 import pytest
 
+from nekopower.acp.catalog import KINDS
 from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH
 from nekopower.runtime_drivers import RuntimeCapabilities
 from tests.unit.nekopower.fakes import ScriptedLLM
@@ -106,8 +107,6 @@ class Third:
 async def with_a_third(tmp_path, monkeypatch) -> Any:
     from nekopower import runtime_drivers
 
-    # Beside every agent of the catalog, whatever system this runs on.
-    monkeypatch.setenv("NEKO_ACP_UNVERIFIED_KINDS", "1")
     shipped = runtime_drivers.shipped_drivers
     hosts: list[Any] = []
 
@@ -136,7 +135,7 @@ async def test_a_third_runtime_takes_work_by_every_way_there_is(with_a_third):
     llm = ScriptedLLM([_report("failed", "one"), _report("ready", "two"), _report("ready", "three")])
     host, _third = with_a_third(llm)
     listed = (await host.runtimes())["runtimes"]
-    assert [item["name"] for item in listed] == [RUNTIME_BUILTIN, RUNTIME_DSH, "codex", "claude-code", "opencode", "third"]
+    assert [item["name"] for item in listed] == [RUNTIME_BUILTIN, RUNTIME_DSH, *KINDS, "third"]
     third = _listed(listed, "third")
     assert third["installed"] is True and third["capabilities"]["steer_mid_turn"] is False
 

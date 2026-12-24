@@ -83,7 +83,7 @@ const verb = computed(() => {
   if (entry.type === 'plan') return t('step.planned')
   if (entry.type === 'report') return t('step.reported')
   if (entry.type === 'ask') return t(entry.state === 'open' ? 'step.waitsForYou' : 'step.asked')
-  if (entry.type === 'notice') return has(`notice.${entry.code}`) ? t(`notice.${entry.code}`, entry.params) : t('notice.other')
+  if (entry.type === 'notice') return entry.code.startsWith('outside_') ? t(`outside.notice.${entry.code.slice('outside_'.length)}`) : has(`notice.${entry.code}`) ? t(`notice.${entry.code}`, entry.params) : t('notice.other')
   if (entry.state === 'denied') return t('step.denied')
   return t(`step.${entry.state === 'running' ? 'doing' : 'did'}.${entry.tool_kind}`)
 })

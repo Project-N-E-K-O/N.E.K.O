@@ -44,7 +44,7 @@ import { askOwn, listKinds, readKind } from './client'
 import FamiliarForm from './FamiliarForm.vue'
 import KindRoster from './KindRoster.vue'
 import KindStage from './KindStage.vue'
-import { canCome, hasSignIns, isBroken, saidOfBroken, stateOf } from './kindRow'
+import { asksOf, canCome, hasSignIns, isBroken, saidOfBroken, stateOf } from './kindRow'
 import type { KindRow } from './kindRow'
 import { refusedWords } from './refused'
 import SummonHead from './SummonHead.vue'
@@ -197,7 +197,7 @@ const say = computed(() => {
     return said(busy).length + who.length > 7 || said(free).length > 5 ? t('kinds.her.accountPlain') : t('kinds.her.account', { busy: strong(said(busy)), who: strong(who), free: strong(said(free)) })
   }
   if (isBroken(state.value)) return t(saidOfBroken(state.value))
-  if (state.value === 'ready' || state.value === 'tripped') return t(row.value!.capabilities.asks_before === 'every_tool' ? 'kinds.her.ready' : 'kinds.her.reads')
+  if (state.value === 'ready' || state.value === 'tripped') return t({ every_tool: 'kinds.her.ready', untried: 'kind.asks.untried.long' }[asksOf(row.value!.capabilities) as string] ?? 'kinds.her.reads')
   return t(`kinds.her.${state.value === 'coming' ? 'away' : state.value}`)
 })
 </script>

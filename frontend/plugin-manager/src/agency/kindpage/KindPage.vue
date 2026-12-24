@@ -64,7 +64,7 @@ import type { KindAccount } from '../summon/accounts'
 import BringIn from '../summon/BringIn.vue'
 import { aboutOf } from '../summon/catalog'
 import { askOwn, checkAccount, listKinds, readKind, removeAccount } from '../summon/client'
-import { canCome, hasSignIns, isBroken, saidOfBroken, stateOf, stateWords, toneOf, whyWords } from '../summon/kindRow'
+import { asksOf, canCome, hasSignIns, isBroken, saidOfBroken, stateOf, stateWords, toneOf, whyWords } from '../summon/kindRow'
 import type { KindRow } from '../summon/kindRow'
 import { refusedWords } from '../summon/refused'
 import { useWords } from '../words'
@@ -197,7 +197,7 @@ const can = computed(() => {
   const lines = [
     { icon: iconImage, words: t(able.images ? 'kinds.page.can.images' : 'kinds.page.can.noImages'), heed: false },
     ...(able.resume ? [{ icon: iconRepeat, words: t('kinds.page.can.resume'), heed: false }] : []),
-    { icon: iconShield, words: t(`kind.asks.${able.asks_before}.long`), heed: able.asks_before !== 'every_tool' },
+    { icon: iconShield, words: t(`kind.asks.${asksOf(able)}.long`), heed: asksOf(able) !== 'every_tool' },
     { icon: iconChat, words: t(able.steer_mid_turn ? 'kind.hears.now' : 'kind.hears.later'), heed: false },
     { icon: iconChart, words: t(`kind.usage.${able.usage}`), heed: able.usage === 'none' },
   ]

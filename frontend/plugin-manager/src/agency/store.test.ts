@@ -8,12 +8,15 @@ import { askEphemeralCommission, tellCommission } from '@/api/console'
 import { getChanges, getJournal, getKinds, getOutline, getSessions, openStream, startCommission } from './journal/client'
 import type { StreamHandlers } from './journal/client'
 import type { BriefEntry, SessionList, SessionRow } from './journal/types'
+import { getOutside } from './outside/client'
+import { useOutsideStore } from './outside/store'
 import { useAgencyStore } from './store'
 
 vi.mock('./journal/client', () => ({
   getSessions: vi.fn(), getKinds: vi.fn(async () => ({ default: 'builtin', runtimes: [{ name: 'builtin', capabilities: {} }] })), getOutline: vi.fn(), getJournal: vi.fn(), getChanges: vi.fn(),
   markRead: vi.fn(async () => ({ success: true })), startCommission: vi.fn(async () => ({ commission_id: 'c-new' })), openStream: vi.fn(),
 }))
+vi.mock('./outside/client', () => ({ getOutside: vi.fn() }))
 vi.mock('@/api/console', () => ({
   consoleErrorCode: (reason: { response?: { data?: { detail?: { code?: string } } } }) => reason.response?.data?.detail?.code ?? null,
   tellCommission: vi.fn(async () => ({})), redirectCommission: vi.fn(async () => ({})), askEphemeralCommission: vi.fn(async () => ({})) }))
@@ -430,4 +433,37 @@ it('keeps what was typed and not sent when the window is loaded anew', async () 
   await nextTick()
   setActivePinia(createPinia())
   expect({ ...useAgencyStore().drafts }).toEqual({ a: '写了一半' })
+})
+
+it('asks for those of other programs as well after something was missed, where a page has them', async () => {
+  const others = useOutsideStore()
+  vi.mocked(getOutside).mockResolvedValue({ sessions: [], abilities: [] } as never)
+  await store.start()
+  pushed.gap({})
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(getOutside).not.toHaveBeenCalled()
+  await others.load()
+  pushed.gap({})
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(getOutside).toHaveBeenCalledTimes(2)
+})
+
+it('asks for them again and again only while they are looked at, and not before the last answer', async () => {
+  const others = useOutsideStore()
+  const told = { sessions: [], abilities: [] } as never
+  vi.mocked(getOutside).mockResolvedValue(told)
+  await store.start()
+  await others.load()
+  // Nothing is pushed any more: once for what may have been missed.
+  pushed.lost()
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(getOutside).toHaveBeenCalledTimes(2)
+  const slow = later<never>()
+  vi.mocked(getOutside).mockReturnValueOnce(slow.answer)
+  others.showing = true
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(getOutside).toHaveBeenCalledTimes(3)
+  slow.give(told)
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(vi.mocked(getOutside).mock.calls.length).toBeGreaterThan(4)
 })

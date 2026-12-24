@@ -130,6 +130,25 @@ async def _a_week(ledger: Any) -> None:
     )
 
 
+async def test_what_was_used_in_sessions_of_other_programs_is_left_off_where_it_is_not_to_be_told(ledger):
+    """All that is told is as it would be without them."""
+    await _a_week(ledger)
+    board = UsageBoard(_board(ledger)._host, clock=lambda: NOW, outside=False)
+    plain = await board.overview(7), await board.requests(7, limit=3)
+    assert plain == (await _board(ledger).overview(7), await _board(ledger).requests(7, limit=3))
+    await _put(
+        ledger,
+        sessions=[{"id": "s-o", "runtime": "codex", "kind": "outside"}],
+        commissions=[{"id": "o1", "session_id": "s-o", "runtime": "codex", "status": "done", "ended_at": _at(24, 9)}],
+        rows=[
+            ("o1", _at(24, 15, 10), "usage", _used(90000, 0, 100)), (f"{SESSION_ROWS_PREFIX}s-o", _at(24, 15, 11), "usage", _used(40, 0, 10)),
+        ],
+    )
+    assert (await _board(ledger).overview(7))["peak"]["commission"]["id"] == "o1"
+    assert (await board.overview(7), await board.requests(7, limit=3)) == plain
+    assert (await board.requests(7, session_id="s-o"))["requests"] == []
+
+
 async def test_a_week_adds_up_as_it_does_by_hand(ledger):
     await _a_week(ledger)
     found = await _board(ledger).overview(7)

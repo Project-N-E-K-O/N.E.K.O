@@ -677,7 +677,7 @@ async def test_ledger_v20_upgrade_adds_usage_refusal_columns_in_place(tmp_path):
         assert row is not None
         assert row.usage_refused == 0 and row.wind_up_left is None
         version = await reopened.run(lambda c: c.execute("PRAGMA user_version").fetchone()[0])
-        assert version == 23
+        assert version == 24
         await reopened.transition(commission.id, "working", reason="started")
         standing = await reopened.note_usage_refusal(commission.id, wind_up_left=2)
         assert standing is not None and standing.refused is True and standing.wind_up_left == 2

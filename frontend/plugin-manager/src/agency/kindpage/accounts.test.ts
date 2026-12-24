@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { i18n } from '@/i18n'
 import kinds from '../fixtures/kinds.json'
 import runtimes from '../fixtures/runtimes.json'
+import SessionHead from '../components/SessionHead.vue'
+import type { SessionRow } from '../journal/types'
 import type { KindAccount } from '../summon/accounts'
 import { addKey, addSignIn, askOwn, changeKey, checkAccount, listAccounts, listKinds, readKind, removeAccount, renameAccount, signInAgain } from '../summon/client'
 import type { KindRow } from '../summon/kindRow'
@@ -319,5 +321,21 @@ describe('looking after one', () => {
     await press('account-check')
     expect(checkAccount).toHaveBeenCalledWith('codex', 'acc_new')
     expect(line('acc_new')!.dataset.state).toBe('ok')
+  })
+})
+
+describe('the menu above a conversation', () => {
+  const menuOf = (row: Partial<SessionRow>) => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const app = createApp(defineComponent({ setup: () => { provideWords(); return () => h(SessionHead, { row: { id: 's', name: '审稿猫', runtime: 'codex', preset: 'general', state: 'idle', commission: null, ...row } as SessionRow }) } }))
+    app.use(i18n).use(createPinia()).use(ElementPlus).mount(host)
+    unmount = () => { app.unmount(); host.remove(); document.body.replaceChildren() }
+    return host.textContent!
+  }
+  it('offers to say whom it may call in, but for one that goes on in another program: that has nothing to call with', () => {
+    expect(menuOf({})).toContain('可以请谁帮忙')
+    unmount!()
+    expect(menuOf({ outside: true })).not.toContain('可以请谁帮忙')
   })
 })

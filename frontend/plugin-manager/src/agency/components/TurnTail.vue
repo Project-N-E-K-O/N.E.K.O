@@ -52,6 +52,7 @@ import { strong } from '../strong'
 import { backWords, signInName, spentUntil } from '../summon/accounts'
 import { checkAccount } from '../summon/client'
 import { useWords } from '../words'
+import { useOutsideWords } from '../outside/words'
 
 /** What came of a turn: the files it changed, what it handed over; and a word on one that did not get done. */
 const props = defineProps<{ view: TurnView; row: SessionRow; latest: boolean }>()
@@ -60,6 +61,7 @@ const { t, n, has } = words
 const { t: tt, te } = useI18n()
 const store = useAgencyStore()
 const router = useRouter()
+const notTakenUp = useOutsideWords()
 const SHOWN = 6
 const all = ref(false)
 /** Pictures that cannot be fetched any more: a line like any other file. */
@@ -75,7 +77,7 @@ const stuck = computed(() => {
   return props.latest && commission && commission.id === props.view.commission ? commission.stuck_on_runtime ?? null : null
 })
 /** Why, in the page's own words where it has some; what the host wrote is for people who know its names. */
-const whyOf = (code: string | null | undefined, reason: string) => (code && has(`trouble.why.${code}`) ? t(`trouble.why.${code}`) : reason)
+const whyOf = (code: string | null | undefined, reason: string) => (code && has(`trouble.why.${code}`) ? t(`trouble.why.${code}`) : notTakenUp(code) || reason)
 const asked = computed(() => props.view.briefs[props.view.briefs.length - 1]?.text.trim() ?? '')
 interface Trouble { kind: string; what: string; why: string; how: string; acts: { id: 'act' | 'signin' | 'another' | 'house'; word: string; main?: boolean }[] }
 /**

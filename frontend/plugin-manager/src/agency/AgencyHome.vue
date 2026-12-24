@@ -31,11 +31,12 @@ import { statusOf } from './sessions/status'
 import { useAgencyStore } from './store'
 import { useNow } from './useNow'
 import { useWords } from './words'
+import type { Said } from './words'
 
 /** No familiar is chosen: the colony, and her saying in one sentence which of them to look at now. */
 const emit = defineEmits<{ open: [session: string]; summon: [] }>()
 const words = useWords()
-const { t, n } = words
+const { t, n, said } = words
 const { t: tt, te } = useI18n()
 const store = useAgencyStore()
 const now = useNow()
@@ -84,17 +85,17 @@ function openLand(key: string) {
 
 // -- what she says: put together from how things stand, no model is asked --------------------------
 const first = (rows: SessionRow[]) => [...rows].sort((a, b) => a.last_active_at - b.last_active_at)[0]!
-const word = computed<{ say: string; action: string; to: string | null }>(() => {
+const word = computed<{ say: string | Said[]; action: string; to: string | null }>(() => {
   const waiting = live.value.filter((row) => statusOf(row) === 'waiting')
   const look = t('home.look')
-  if (waiting.length === 1) return { say: t('home.her.oneWaits', { name: waiting[0]!.name }), action: look, to: waiting[0]!.id }
-  if (waiting.length) return { say: n('home.her.manyWait', waiting.length), action: look, to: first(waiting).id }
+  if (waiting.length === 1) return { say: said('home.her.oneWaits', { name: waiting[0]!.name }), action: look, to: waiting[0]!.id }
+  if (waiting.length) return { say: said('home.her.manyWait', {}, waiting.length), action: look, to: first(waiting).id }
   const failed = live.value.filter((row) => statusOf(row) === 'failed')
-  if (failed.length) return { say: t('home.her.failed', { name: first(failed).name }), action: look, to: first(failed).id }
+  if (failed.length) return { say: said('home.her.failed', { name: first(failed).name }), action: look, to: first(failed).id }
   if (!live.value.length) return { say: t('home.her.nobody'), action: t('shell.summon'), to: null }
   const busy = live.value.filter((row) => ['working', 'helpers'].includes(statusOf(row))).length
   if (busy === live.value.length) return { say: t('home.her.busy'), action: '', to: null }
-  if (busy) return { say: n('home.her.someBusy', busy), action: t('shell.summon'), to: null }
+  if (busy) return { say: said('home.her.someBusy', {}, busy), action: t('shell.summon'), to: null }
   return { say: t('home.her.idle'), action: t('shell.summon'), to: null }
 })
 function act() {

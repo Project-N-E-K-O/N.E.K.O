@@ -725,7 +725,7 @@ describe('the connection', () => {
     vi.useFakeTimers()
     Source.all = []
     vi.stubGlobal('EventSource', Source)
-    const handlers = { open: vi.fn(), lost: vi.fn(), sessions: vi.fn(), item: vi.fn(), delta: vi.fn(), ask: vi.fn(), gap: vi.fn() }
+    const handlers = { open: vi.fn(), lost: vi.fn(), sessions: vi.fn(), item: vi.fn(), delta: vi.fn(), ask: vi.fn(), outside: vi.fn(), gap: vi.fn() }
     const line = openStream('s-xiaodi', handlers)
     const first = Source.all[0]!
     expect(after(first)).toBeNull()
