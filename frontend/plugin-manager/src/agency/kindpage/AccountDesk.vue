@@ -1,6 +1,6 @@
 <template>
-  <el-dialog v-model="open" :title="title" width="480px" append-to-body :close-on-click-modal="false">
-    <form class="desk" @submit.prevent="onEnter">
+  <el-dialog v-model="open" :title="title" width="480px" append-to-body :close-on-click-modal="false" @opened="settle">
+    <form ref="desk" class="desk" @submit.prevent="onEnter">
       <template v-if="task === 'command'">
         <p class="desk__say">{{ command!.then ? t('kinds.bring.signinThen', { then: command!.then }) : t('kinds.bring.signinHow') }}</p>
         <div class="desk__run">
@@ -34,7 +34,7 @@
       <p v-if="trouble" class="desk__trouble" role="alert" data-testid="account-trouble">{{ trouble }}</p>
     </form>
     <template #footer>
-      <el-button text @click="open = false">{{ t(task === 'command' ? 'kinds.desk.later' : 'kinds.desk.cancel') }}</el-button>
+      <el-button ref="leave" text @click="open = false">{{ t(task === 'command' ? 'kinds.desk.later' : 'kinds.desk.cancel') }}</el-button>
       <el-button :type="task === 'remove' ? 'danger' : 'primary'" round :loading="busy" :disabled="!ready" data-testid="account-go" @click="go">{{ goWord }}</el-button>
     </template>
   </el-dialog>
@@ -150,6 +150,17 @@ async function go() {
   } finally {
     busy.value = false
   }
+}
+const desk = ref<HTMLFormElement | null>(null)
+const leave = ref<{ ref?: HTMLButtonElement } | null>(null)
+/**
+ * The menu this was opened from takes the keys back as it closes. Once the dialog stands they go to what is to be
+ * filled in, or picked, or copied; where there is nothing of the kind, to the button that leaves things as they are.
+ */
+function settle() {
+  if (desk.value?.contains(document.activeElement)) return
+  const first = ['[role="radio"][aria-checked="true"]', 'input', '[data-testid="account-copy"]'].map((each) => desk.value?.querySelector<HTMLElement>(each)).find(Boolean)
+  ;(first ?? leave.value?.ref)?.focus({ preventScroll: true })
 }
 /** What a sign-in does and does not do is agreed to with the button, and one is removed with it: an Enter does neither. */
 const onEnter = () => { if (task.value === 'rename' || task.value === 'key') void go() }

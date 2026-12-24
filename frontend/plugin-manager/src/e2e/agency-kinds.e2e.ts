@@ -57,13 +57,18 @@ test('a second account is signed in to in its own window, and is there to pick o
 
   await mine.locator('.action-menu__trigger').click()
   await page.locator('[data-action="rename"]').click()
-  await page.locator('.desk__field[data-field="name"] input').fill('自己的')
+  // The menu it was opened from does not keep the keys.
+  await expect(page.locator('.desk__field[data-field="name"] input')).toBeFocused()
+  await page.keyboard.press('Control+a')
+  await page.keyboard.type('自己的')
   await page.keyboard.press('Enter')
   await expect(page.locator('.alist__row').filter({ hasText: '自己的' })).toHaveCount(1)
 
   await page.locator('.alist__row').filter({ hasText: '自己的' }).locator('.action-menu__trigger').click()
   await page.locator('[data-action="remove"]').click()
   await expect(page.locator('.el-dialog')).toContainText('不会替你在那一家退出登录')
+  // An Enter leaves it as it is.
+  await expect(page.locator('.el-dialog__footer button').first()).toBeFocused()
   await page.getByTestId('account-go').click()
   await expect(page.locator('.alist__row')).toHaveCount(3)
 })
