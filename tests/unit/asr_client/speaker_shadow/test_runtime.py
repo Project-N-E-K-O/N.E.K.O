@@ -30,6 +30,8 @@ from main_logic.asr_client.speaker_shadow.runtime import (
     _backend_host_main,
 )
 
+from tests.support.loop_waits import WaitBudget
+
 
 @dataclass(slots=True)
 class _BackendFactory:
@@ -138,9 +140,9 @@ def _speaker_host_pids() -> set[int]:
 
 
 async def _wait_until(predicate: Any, timeout: float = 2.0) -> None:
-    deadline = asyncio.get_running_loop().time() + timeout
+    budget = WaitBudget(timeout)
     while not predicate():
-        if asyncio.get_running_loop().time() >= deadline:
+        if budget.spent():
             raise AssertionError("condition did not become true")
         await asyncio.sleep(0.005)
 

@@ -13,6 +13,8 @@ from utils.logger_config import setup_logging
 from plugin.logging_layout import plugin_log_service_name, sanitize_log_identifier
 from utils.logging_layout import resolve_log_directory
 
+from tests.support.loop_waits import WaitBudget
+
 
 @pytest.fixture
 def isolated_log_dir(tmp_path, monkeypatch):
@@ -1796,9 +1798,9 @@ def test_plugin_logging_handler_wrap_lock_resets_across_fork(isolated_log_dir):
         release.set()
         holder.join(timeout=5.0)
 
-    deadline = time.monotonic() + 5.0
+    budget = WaitBudget(5.0)
     status = None
-    while time.monotonic() < deadline:
+    while not budget.spent():
         waited_pid, wait_status = os.waitpid(pid, os.WNOHANG)
         if waited_pid == pid:
             status = wait_status

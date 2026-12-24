@@ -8,7 +8,7 @@ import { askEphemeralCommission, tellCommission } from '@/api/console'
 import { getChanges, getJournal, getKinds, getOutline, getSessions, openStream, startCommission } from './journal/client'
 import type { StreamHandlers } from './journal/client'
 import type { BriefEntry, SessionList, SessionRow } from './journal/types'
-import { getOutside } from './outside/client'
+import { deleteOutside, getOutside, getOutsideSession, openOutside } from './outside/client'
 import { useOutsideStore } from './outside/store'
 import { useAgencyStore } from './store'
 
@@ -16,7 +16,7 @@ vi.mock('./journal/client', () => ({
   getSessions: vi.fn(), getKinds: vi.fn(async () => ({ default: 'builtin', runtimes: [{ name: 'builtin', capabilities: {} }] })), getOutline: vi.fn(), getJournal: vi.fn(), getChanges: vi.fn(),
   markRead: vi.fn(async () => ({ success: true })), startCommission: vi.fn(async () => ({ commission_id: 'c-new' })), openStream: vi.fn(),
 }))
-vi.mock('./outside/client', () => ({ getOutside: vi.fn() }))
+vi.mock('./outside/client', () => ({ getOutside: vi.fn(), getOutsideSession: vi.fn(), openOutside: vi.fn(), deleteOutside: vi.fn() }))
 vi.mock('@/api/console', () => ({
   consoleErrorCode: (reason: { response?: { data?: { detail?: { code?: string } } } }) => reason.response?.data?.detail?.code ?? null,
   tellCommission: vi.fn(async () => ({})), redirectCommission: vi.fn(async () => ({})), askEphemeralCommission: vi.fn(async () => ({})) }))
@@ -466,4 +466,95 @@ it('asks for them again and again only while they are looked at, and not before 
   slow.give(told)
   await vi.advanceTimersByTimeAsync(60_000)
   expect(vi.mocked(getOutside).mock.calls.length).toBeGreaterThan(4)
+})
+
+it('asks for the one of them that is shown as well, and for none where none is', async () => {
+  const others = useOutsideStore()
+  const told = (title: string, missing: boolean) => ({ session: { id: 'o-1', runtime: 'codex', title, missing } }) as never
+  vi.mocked(openOutside).mockResolvedValue(told('Fix it', false))
+  vi.mocked(getOutsideSession).mockResolvedValue(told('Fixed', true))
+  await store.start()
+  pushed.lost()
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(getOutsideSession).not.toHaveBeenCalled()
+  store.show('o-1')
+  await others.open('o-1')
+  expect(others.rowOf('o-1')).toMatchObject({ title: 'Fix it', missing: false })
+  // Renamed and removed over there meanwhile, with nothing pushed that says so.
+  await vi.advanceTimersByTimeAsync(4000)
+  expect(others.rowOf('o-1')).toMatchObject({ title: 'Fixed', missing: true })
+  // Another one is shown: nobody looks at it any more.
+  store.show('a')
+  const asked = vi.mocked(getOutsideSession).mock.calls.length
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(vi.mocked(getOutsideSession).mock.calls.length).toBe(asked)
+  // The list is on no screen.
+  expect(getOutside).not.toHaveBeenCalled()
+})
+
+describe('the one of another program that is shown, while nothing is pushed', () => {
+  type Told = Awaited<ReturnType<typeof getOutsideSession>>
+  const told = (title: string) => ({ session: { id: 'o-1', runtime: 'codex', title, missing: false } }) as Told
+  const asked = () => vi.mocked(getOutsideSession).mock.calls.length
+  async function shown() {
+    vi.mocked(getOutsideSession).mockReset().mockResolvedValue(told('Fix it'))
+    vi.mocked(openOutside).mockReset().mockResolvedValue(told('Fix it'))
+    await store.start()
+    pushed.lost()
+    await vi.advanceTimersByTimeAsync(3000)
+    store.show('o-1')
+    return useOutsideStore()
+  }
+  it('is told of also where each answer takes longer than it is until the next time', async () => {
+    const others = await shown()
+    await others.open('o-1')
+    const slow = later<Told>()
+    vi.mocked(getOutsideSession).mockReturnValue(slow.answer)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(asked()).toBe(1)
+    slow.give(told('Fixed'))
+    await settle()
+    expect(others.rowOf('o-1')?.title).toBe('Fixed')
+    // And asked for again from then on, also after one that failed.
+    vi.mocked(getOutsideSession).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(told('Fixed again'))
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(others.rowOf('o-1')).toMatchObject({ title: 'Fixed again', missing: false })
+  })
+  it('is not asked for as it is being opened: that tells the newest of it', async () => {
+    const others = await shown()
+    const slow = later<Told>()
+    vi.mocked(openOutside).mockReturnValue(slow.answer)
+    const opening = others.open('o-1')
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(asked()).toBe(0)
+    slow.give(told('Fixed'))
+    await opening
+    expect(others.rowOf('o-1')?.title).toBe('Fixed')
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(asked()).toBeGreaterThan(0)
+  })
+  it('is there no more once the host does not know it, and only then', async () => {
+    const others = await shown()
+    await others.open('o-1')
+    vi.mocked(getOutsideSession).mockRejectedValue({ response: { data: { detail: { code: 'agent_unreachable' } } } })
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(others.rowOf('o-1')).toMatchObject({ title: 'Fix it', missing: false })
+    vi.mocked(getOutsideSession).mockRejectedValue({ response: { data: { detail: { code: 'no_session' } } } })
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(others.rowOf('o-1')).toMatchObject({ title: 'Fix it', missing: true })
+  })
+  it('does not come back with an answer from before it was deleted here', async () => {
+    const others = await shown()
+    await others.open('o-1')
+    const slow = later<Told>()
+    vi.mocked(getOutsideSession).mockReturnValue(slow.answer)
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(asked()).toBe(1)
+    vi.mocked(deleteOutside).mockResolvedValue({ success: true })
+    vi.mocked(getOutside).mockResolvedValue({ sessions: [], abilities: [] } as never)
+    await others.remove('o-1')
+    slow.give(told('Fix it'))
+    await settle()
+    expect(others.rowOf('o-1')).toBeNull()
+  })
 })

@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from tests.support.loop_waits import wait_until
 from tests.unit.test_voice_live_sessions import caption, delegation, open_client
 
 
@@ -667,9 +668,7 @@ async def test_explicit_id_can_join_an_inflight_read_or_retry_an_unsent_fact(mon
         await live.dialogue.commit_input()
         await asyncio.wait_for(entered.wait(), 1)
         await live.handle(delegation("joined"))
-        async with asyncio.timeout(1):
-            while live.judgment.request is None:
-                await asyncio.sleep(0)
+        await wait_until(lambda: live.judgment.request is not None, 1, poll=0)
         release.set()
         await asyncio.gather(*live.pending)
         frames = [e for e in sock.sent if e["type"] == "session.thinking.append"]

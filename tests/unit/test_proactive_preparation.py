@@ -8,6 +8,7 @@ import pytest
 from main_logic.proactive_chat import contracts
 from main_logic.proactive_chat.attention import DispatchSkipped, ProactiveDispatch
 from main_logic.role_runtime import resources
+from tests.support.loop_waits import wait_until
 from tests.unit.test_proactive_attention import pool as pool
 
 
@@ -90,10 +91,8 @@ async def test_cancelled_caller_leaves_preparation_until_build_finishes(pool, fa
                     assert not spare, "released a slot while its build was still running"
             finally:
                 finished.set_result(None)
-            async with asyncio.timeout(1):
-                while pool.diagnostics()["deliberation_setup"]["active"] != 1:
-                    await asyncio.sleep(0)
-                await asyncio.sleep(0)
+            await wait_until(lambda: pool.diagnostics()["deliberation_setup"]["active"] == 1, 1, poll=0)
+            await asyncio.sleep(0)
             if fail:
                 client.aclose.assert_not_awaited()
             else:
@@ -107,10 +106,8 @@ async def test_cancelled_caller_leaves_preparation_until_build_finishes(pool, fa
 
 
 async def _wait_for_preparations(pool):
-    async with asyncio.timeout(1):
-        while pool.diagnostics()["deliberation_setup"]["active"]:
-            await asyncio.sleep(0)
-        await asyncio.sleep(0)
+    await wait_until(lambda: not pool.diagnostics()["deliberation_setup"]["active"], 1, poll=0)
+    await asyncio.sleep(0)
 
 
 @pytest.mark.asyncio

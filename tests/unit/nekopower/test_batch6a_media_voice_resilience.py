@@ -53,6 +53,8 @@ from utils.download_safety import (
     write_zone_identifier,
 )
 
+from tests.support.loop_waits import wait_until
+
 
 # ---------------------------------------------------------------------------
 # CODEX-04: Desktop screenshot high-res region crop
@@ -490,9 +492,7 @@ async def test_http_client_pool_reset_detaches_and_drains_old_client():
     assert not ext1.is_closed
     ext2 = get_external_http_client()
     assert ext2 is not ext1
-    async with asyncio.timeout(2.0):
-        while not ext1.is_closed:
-            await asyncio.sleep(0.01)
+    await wait_until(lambda: ext1.is_closed, 2.0)
     assert ext1.is_closed
     assert not ext2.is_closed
     await aclose_external_http_client()

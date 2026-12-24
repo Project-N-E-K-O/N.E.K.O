@@ -180,7 +180,7 @@ export const useAgencyStore = defineStore('agency', () => {
    */
   async function catchUp(polled = false) {
     // Those of other programs as well, where a page has them.
-    if (polled) outside.poll()
+    if (polled) outside.poll(journal.value?.session ?? null)
     else outside.changed()
     const [list, entries, kinds] = await Promise.all([loadSessions(), journal.value?.load() ?? true, abilities.size ? true : loadKinds()])
     if (lost || !list || !entries || !kinds) poll()

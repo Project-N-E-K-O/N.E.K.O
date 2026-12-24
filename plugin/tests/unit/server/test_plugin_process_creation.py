@@ -16,6 +16,8 @@ from plugin.core.host import PluginHost
 from plugin.server.application.plugins.metadata_scanner import PluginMetadataScanError, scan_plugin_metadata_isolated
 from utils import process_creation
 
+from tests.support.loop_waits import WaitBudget
+
 
 def _hold_inherited_descriptors(release) -> None:
     release.wait(15)
@@ -205,8 +207,8 @@ def test_plugin_import_does_not_hold_the_creation_window(tmp_path):
     scanner = threading.Thread(target=scan, daemon=True)
     scanner.start()
     try:
-        deadline = time.monotonic() + 5
-        while not ready.exists() and time.monotonic() < deadline:
+        budget = WaitBudget(5)
+        while not ready.exists() and not budget.spent():
             threading.Event().wait(0.01)
         assert ready.exists(), "metadata worker did not begin importing the plugin"
         created = []

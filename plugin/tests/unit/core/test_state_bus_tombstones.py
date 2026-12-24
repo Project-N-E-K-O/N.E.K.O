@@ -17,6 +17,8 @@ from plugin.message_plane.ingest_server import MessagePlaneIngestServer
 from plugin.message_plane.stores import build_default_store_registry
 from plugin.server.application.messages.query_service import MessageQueryService
 
+from tests.support.loop_waits import WaitBudget
+
 
 def _new_state() -> GlobalState:
     gs = GlobalState()
@@ -346,8 +348,8 @@ def test_bridge_retries_failed_delete_snapshot_in_order_until_zmq_send_succeeds(
             payload={"event_id": "e2", "type": "after"},
         ) is True
         allow_delete_send.set()
-        deadline = __import__("time").monotonic() + 3.0
-        while len(sent_msgs) < 2 and __import__("time").monotonic() < deadline:
+        budget = WaitBudget(3.0)
+        while len(sent_msgs) < 2 and not budget.spent():
             __import__("time").sleep(0.01)
     finally:
         allow_delete_send.set()
@@ -554,8 +556,8 @@ def test_bridge_retries_failed_replace_snapshot_in_order_until_zmq_send_succeeds
             payload={"event_id": "e2", "type": "after"},
         ) is True
         allow_replace_send.set()
-        deadline = time.monotonic() + 3.0
-        while len(sent_msgs) < 2 and time.monotonic() < deadline:
+        budget = WaitBudget(3.0)
+        while len(sent_msgs) < 2 and not budget.spent():
             time.sleep(0.01)
     finally:
         allow_replace_send.set()
@@ -851,8 +853,8 @@ def test_bridge_retains_and_retries_failed_snapshot_across_stop_and_start(
         ) is True
         allow_delete_send.set()
         bridge.start()
-        deadline = time.monotonic() + 3.0
-        while len(sent_msgs) < 2 and time.monotonic() < deadline:
+        budget = WaitBudget(3.0)
+        while len(sent_msgs) < 2 and not budget.spent():
             time.sleep(0.01)
     finally:
         allow_delete_send.set()
@@ -1163,7 +1165,7 @@ def test_delete_backfill_reserves_last_bridge_queue_slot_for_new_record(
 
         # Start real bridge sender -> transmits [d0, d1], ev-live-1, and flush hook drains d2.
         bridge.start()
-        deadline = time.monotonic() + 3.0
+        budget = WaitBudget(3.0)
         while (
             gs._pending_event_deletes
             or len(sent_msgs) < 3
@@ -1173,7 +1175,7 @@ def test_delete_backfill_reserves_last_bridge_queue_slot_for_new_record(
                 and [it.get("event_id") for it in m.get("items", [])] == ["d2"]
                 for m in sent_msgs
             )
-        ) and time.monotonic() < deadline:
+        ) and not budget.spent():
             time.sleep(0.01)
 
         assert gs._pending_event_deletes == {}
@@ -1212,8 +1214,8 @@ def test_delete_backfill_reserves_last_bridge_queue_slot_for_new_record(
         assert bridge._q.qsize() == 2
 
         bridge.start()
-        deadline = time.monotonic() + 3.0
-        while (gs._pending_event_deletes or len(sent_msgs) < 3) and time.monotonic() < deadline:
+        budget = WaitBudget(3.0)
+        while (gs._pending_event_deletes or len(sent_msgs) < 3) and not budget.spent():
             time.sleep(0.01)
 
         assert gs._pending_event_deletes == {}
