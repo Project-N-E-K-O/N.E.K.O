@@ -595,25 +595,27 @@ def test_nodecode_focus_turn_keeps_low_effort_when_tools_are_sent():
 
 
 @pytest.mark.unit
-def test_aigrow_default_model_sends_top_level_low_effort():
-    """AIGROW ignores Google's thinking_config, so its default model sends reasoning_effort=low, with tools too."""
+def test_aigrow_default_models_wire_forms():
+    """Small-cap slots run without thinking: GPT sends none (low on Focus, none again with tools), Claude its own switch.
+    AIGROW ignores Google's thinking_config, so the agent's Gemini sends reasoning_effort=low, with tools too."""
     from config.api_profiles import DEFAULT_ASSIST_API_PROFILES
 
     profile = DEFAULT_ASSIST_API_PROFILES['aigrow']
     assert profile['OPENROUTER_URL'] == AIGROW
-    models = {v for k, v in profile.items() if k.endswith('_MODEL')}
-    assert models == {'gemini-3.8-flash'}
-    model = models.pop()
+    chat, short, agent = (profile[f'{slot}_MODEL'] for slot in ('CONVERSATION', 'RECOGNITION', 'AGENT'))
+    assert profile['VISION_MODEL'] == chat
+    assert profile['MEMORY_MODEL'] == profile['DECISION_MODEL'] == short
     tools = [{'type': 'function', 'function': {
         'name': 'look', 'parameters': {'type': 'object', 'properties': {}},
     }}]
-    focus = focus_extra_body(model, _dialect(AIGROW))
-    bodies, _ = _wire_bodies(model, AIGROW, (
-        {}, {'extra_body': focus}, {'extra_body': focus, 'tools': tools},
-    ))
-    for body in bodies:
-        assert body['reasoning_effort'] == 'low'
-        assert 'extra_body' not in body and 'reasoning' not in body and 'google' not in body
+    for model, efforts in ((chat, ['none', 'low', 'none']), (short, [None, None, None]), (agent, ['low', 'low', 'low'])):
+        focus = focus_extra_body(model, _dialect(AIGROW))
+        extra = {'extra_body': focus} if focus else {}
+        bodies, _ = _wire_bodies(model, AIGROW, ({}, extra, {**extra, 'tools': tools}))
+        assert [body.get('reasoning_effort') for body in bodies] == efforts, model
+        for body in bodies:
+            assert body.get('thinking') == ({'type': 'disabled'} if model == short else None), model
+            assert not {'extra_body', 'reasoning', 'google'} & set(body), model
 
 
 @pytest.mark.unit

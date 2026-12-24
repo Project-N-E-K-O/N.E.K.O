@@ -527,7 +527,7 @@ def test_placeholder_promotes_same_provider_key_when_core_key_is_empty(
     ('martllm', 'assistApiKeyMartllm', 'https://api.martllm.com/v1', 'google/gemini-3.1-flash-lite'),
     ('worldrouter', 'assistApiKeyWorldrouter', 'https://inference-api.worldrouter.ai/v1', 'claude-sonnet-5-5:value-lite'),
     ('nodecode', 'assistApiKeyNodecode', 'https://api.nodecode.ai/v1', 'nodecode-cyber-v1'),
-    ('aigrow', 'assistApiKeyAigrow', 'https://aigrow.gg/v1', 'gemini-3.8-flash'),
+    ('aigrow', 'assistApiKeyAigrow', 'https://aigrow.gg/v1', 'gpt-6.1-terra'),
 ])
 def test_assist_only_gateway_key_survives_save_and_placeholder_resave(
     config_manager,

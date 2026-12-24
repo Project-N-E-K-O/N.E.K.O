@@ -451,12 +451,12 @@
       "name": "AIGROW",
       "description": "独立的多模型 AI 转售商，OpenAI 兼容接口，一个 Key 调用 Claude、GPT、Gemini、Grok 等模型，预付费，国内版不支持",
       "openrouter_url": "https://aigrow.gg/v1",
-      "conversation_model": "gemini-3.8-flash",
-      "memory_model": "gemini-3.8-flash",
-      "recognition_model": "gemini-3.8-flash",
-      "decision_model": "gemini-3.8-flash",
+      "conversation_model": "gpt-6.1-terra",
+      "memory_model": "claude-haiku-5.5",
+      "recognition_model": "claude-haiku-5.5",
+      "decision_model": "claude-haiku-5.5",
       "decision_protocol": "chat_fallback",
-      "vision_model": "gemini-3.8-flash",
+      "vision_model": "gpt-6.1-terra",
       "agent_model": "gemini-3.8-flash"
     },
     "vllm_omni": {

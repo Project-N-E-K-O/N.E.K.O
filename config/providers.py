@@ -659,8 +659,25 @@ _WORLDROUTER_REASONING = RouterReasoningConfig(
 #     accepted and ignored: 81-224 (6). Top-level reasoning_effort low works: 52-73 (6).
 #   - none and minimal answer 200 but do not turn thinking off: 52-77, one of five calls each
 #     reported no reasoning tokens. So it sits on the upstream low floor, regular and Focus.
-#   - tools and image_url work with low; max_completion_tokens and max_tokens each cap the output.
-_AIGROW_REASONING = RouterReasoningConfig(efforts={"gemini-3.8-flash": ("low", "low")})
+#   - tools and image_url work with low; max_completion_tokens and max_tokens each cap the output,
+#     reasoning included: with a cap of 60, that prompt left 0-3 tokens for the answer (6). So it is
+#     the agent default only; the slots with small caps use the two models below.
+# claude-haiku-5.5 (memory / recognition / decision) thinks now and then, and usage does not show it:
+# under a cap of 60, long-form prompts came back empty in 16 of 24 calls with nothing sent, 17 of 24
+# with reasoning_effort none and 0 of 24 with the native thinking:{type:disabled}, hence the alias.
+# With it a short JSON judgement is whole 12 of 12, about 1 s. Both caps hold. response_format
+# json_object returns 400 on Claude there, so it is not used for conversation / vision.
+# gpt-6.1-terra (conversation / vision), reasoning_effort none from the registry: no reasoning tokens
+# reported and the count matches the visible text, the same judgement whole 12 of 12, about 2.3 s;
+# tools (4), image_url with json_object (4) and Focus low (2) work. Both caps are ignored (410-1126 tokens
+# with a cap of 60), so a reply is limited only by the client's own length guard.
+# gemini-4-hydrogen needs no row: the registered thinking_config low thought in 1 of 4 calls (76),
+# top-level reasoning_effort low in 4 of 4 (113-192).
+_AIGROW_REASONING = RouterReasoningConfig(
+    strip_prefixes=("",),
+    model_aliases={"claude-haiku-5.5": "claude-haiku-5-5"},
+    efforts={"gemini-3.8-flash": ("low", "low")},
+)
 # Subscription plan gateways that list upstream models under their own ids. They pass
 # the vendor's thinking knob through (assumed; not yet tested with real plan keys), so
 # only the ids are mapped onto registry entries; the body is sent unchanged.

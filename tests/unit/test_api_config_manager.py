@@ -676,11 +676,14 @@ class TestAigrowResolution:
         assert cfg['OPENROUTER_API_KEY'] == aigrow_key
         assert cfg['AUDIO_API_KEY'] == (core_key if core_provider != 'free' else '')
         assert cfg['AGENT_MODEL_API_KEY'] == aigrow_key
-        for task in ('conversation', 'memory', 'recognition', 'decision', 'vision', 'agent'):
+        for task, model in {
+            'conversation': 'gpt-6.1-terra', 'vision': 'gpt-6.1-terra', 'agent': 'gemini-3.8-flash',
+            'memory': 'claude-haiku-5.5', 'recognition': 'claude-haiku-5.5', 'decision': 'claude-haiku-5.5',
+        }.items():
             resolved = config_manager.get_model_api_config(task)
             assert resolved['api_key'] == aigrow_key, task
             assert resolved['base_url'] == 'https://aigrow.gg/v1', task
-            assert resolved['model'] == 'gemini-3.8-flash', task
+            assert resolved['model'] == model, task
             assert resolved['provider_type'] == 'openai_compatible', task
 
 
