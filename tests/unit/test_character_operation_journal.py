@@ -748,6 +748,108 @@ async def test_story_deleted_after_failed_character_rollback_stays_deleted(stage
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("delete_story", [False, True])
+@pytest.mark.parametrize("kind", ["public_archive", "end_receipt", "staged_archive"])
+async def test_pending_cold_archive_after_session_and_index_restored(stage, delete_story, kind):
+    from services.theater.numeric_v2_archive import NumericV2ArchiveStore
+    from services.theater.numeric_v2_maintenance import delete_numeric_v2_story_transactionally
+
+    registry, runtime, original, _, _ = await _start_character_story(stage)
+    theater = stage.root / "theater"
+    store = NumericV2ArchiveStore(theater)
+    if kind == "public_archive":
+        store.write_public_archive(title="Opening", session=original.session, ending=None)
+        archive = store._public_archive_path(original.session.session_id)
+    else:
+        receipt = store.create_or_get(original.session)
+        archive = store._receipt_path(receipt["receipt_id"])
+        if kind == "staged_archive":
+            store.stage_public_archive(receipt=receipt, title="Opening", session=original.session, ending=None)
+            archive = store._staged_archive_path(receipt["receipt_id"])
+    before = archive.read_bytes()
+    await _fail_file_rollback(stage, "delete")
+    restore = journal_module.restore_character_path
+
+    def archive_busy(target, backup, **kwargs):
+        if target == archive:
+            raise PermissionError("archive busy")
+        restore(target, backup, **kwargs)
+
+    with patch.object(journal_module, "restore_character_path", archive_busy):
+        assert recover_pending_character_operations(stage.cm)[0]["outcome"] == "failed"
+    assert not archive.exists()
+    assert await runtime.restore_session(original.session.session_id) == original
+    pending = [item for item in _journal(stage.cm)["records"] if item["backup"] and not item.get("done")]
+    assert [Path(item["target"]["path"]).name for item in pending] == [archive.name]
+    if delete_story:
+        await delete_numeric_v2_story_transactionally(theater, registry, original.session.story_package_id)
+        assert recover_pending_character_operations(stage.cm)[0]["outcome"] == "abandoned"
+        assert not archive.exists()
+        assert _journal_dirs(stage.cm)
+    else:
+        assert recover_pending_character_operations(stage.cm)[0]["outcome"] == "rolled_back"
+        assert archive.read_bytes() == before
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["none", "source", "before_handover", "after_handover", "edited_copy"])
+async def test_carried_story_package_keeps_deletion_guard(stage, tmp_path, change):
+    from services.theater.numeric_v2_maintenance import delete_numeric_v2_story_transactionally
+    from services.theater.numeric_v2_registry import NumericV2PackageRegistry
+    from tests.unit.test_theater_numeric_v2_contract import numeric_v2_story
+    from utils.storage.migration import _copy_and_verify_entry, metadata_fingerprint
+
+    registry, _, original, _, _ = await _start_character_story(stage)
+    await _fail_file_rollback(stage, "delete")
+    story_id = original.session.story_package_id
+
+    async def replace_package(root):
+        packages = NumericV2PackageRegistry(root / "theater" / "numeric_v2" / "packages")
+        await delete_numeric_v2_story_transactionally(root / "theater", packages, story_id)
+        packages.import_package(numeric_v2_story())
+
+    source = registry.package_path(story_id)
+    if change == "source":
+        old_stat = source.stat()
+        await replace_package(stage.root)
+        os.utime(source, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns))
+    moved = tmp_path / "moved" / stage.root.name
+    for entry in stage.root.iterdir():
+        if entry.name != BACKUP_ROOT_DIRNAME:
+            _copy_and_verify_entry(entry, moved / entry.name)
+    copied = moved / source.relative_to(stage.root)
+    assert copied.read_bytes() == source.read_bytes()
+    assert copied.stat().st_mtime_ns == source.stat().st_mtime_ns
+    assert metadata_fingerprint(copied) != metadata_fingerprint(source)
+    if change == "before_handover":
+        await replace_package(moved)
+    elif change == "edited_copy":
+        old_stat = copied.stat()
+        copied.write_bytes(copied.read_bytes() + b" ")
+        os.utime(copied, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns))
+    assert carry_pending_character_operations(stage.root, moved) == 1
+    if change == "after_handover":
+        old_stat = copied.stat()
+        await replace_package(moved)
+        os.utime(copied, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns))
+    cm = _make_config_manager(moved.parent)
+    assert Path(cm.app_docs_dir) == moved
+    session = copied.parent.parent / "sessions" / f"{original.session.session_id}.json"
+    outcome = recover_pending_character_operations(cm)[0]["outcome"]
+    if change == "none":
+        assert outcome == "rolled_back"
+        assert session.is_file()
+        assert _facts(cm, "Old") == {"note": "history"}
+        assert (cm.card_faces_dir / "Old.png").read_bytes() == b"face-of-Old"
+    else:
+        assert outcome == "abandoned"
+        assert not session.exists()
+        assert _journal_dirs(cm)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_pending_index_does_not_recreate_deleted_slot_for_already_restored_session(stage):
     from services.theater.numeric_v2_maintenance import delete_numeric_v2_story_transactionally
     from services.theater.numeric_v2_store import _read_story_session_slots

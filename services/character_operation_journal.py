@@ -909,6 +909,23 @@ def _is_plain_name(name: Any) -> bool:
     )
 
 
+def _backup_story_id(folder: str, backup: Path) -> str:
+    """Find the installed story that owns a missing theater file."""
+    if folder == "sessions":
+        from services.theater.numeric_v2_store import _read_numeric_v2_session_summary
+
+        summary = _read_numeric_v2_session_summary(backup, raise_on_io_error=True)
+        return summary["story_id"] if summary else ""
+    if folder in ("public_archives", "end_receipts"):
+        from services.theater.numeric_v2_archive import NumericV2ArchiveStore
+
+        # Public archives, staged archives and ending receipts identify the
+        # story directly. A session pointer only names a receipt.
+        payload = NumericV2ArchiveStore._read(backup)
+        return str((payload or {}).get("story_id") or "").strip()
+    return ""
+
+
 class _Recovery:
     def __init__(
         self, config_manager, directory: Path, payload: dict[str, Any], *,
@@ -1218,20 +1235,15 @@ class _Recovery:
         from utils.storage.migration import metadata_fingerprint, snapshot_runtime_entry
 
         snapshot = snapshot_runtime_entry(target)
-        if (
-            snapshot["kind"] == "missing" and backup is not None
-            and target.parent == self.theater_index.parent / "sessions"
-        ):
-            # A failed character delete may already have removed the session
-            # and its slot. A subsequent story deletion then changes only the
-            # package. Reinstalling identical bytes must not revive history.
+        if snapshot["kind"] == "missing" and backup is not None and target.parent.parent == self.theater_index.parent:
+            # The session and its slot can be restored ahead of a cold
+            # archive. Each missing file needs its own deletion guard.
             from services.theater.numeric_v2_registry import NumericV2PackageRegistry
-            from services.theater.numeric_v2_store import _read_numeric_v2_session_summary
 
-            summary = _read_numeric_v2_session_summary(backup, raise_on_io_error=True)
+            story_id = _backup_story_id(target.parent.name, backup)
             registry = NumericV2PackageRegistry(self.theater_index.parent / "packages")
-            if summary and registry.package_file_exists(summary["story_id"]):
-                snapshot["story_package"] = metadata_fingerprint(registry.package_path(summary["story_id"]))
+            if story_id and registry.package_file_exists(story_id):
+                snapshot["story_package"] = metadata_fingerprint(registry.package_path(story_id))
         return snapshot
 
     def _record_pending_targets(self) -> None:
@@ -1896,6 +1908,49 @@ def _skip_marker_of(directory: Path):
     return ignore
 
 
+def _rebase_story_packages(payload: dict, directory: Path, staging: Path) -> bool:
+    """Transfer only verified package identities to the copied data root."""
+    if payload.get("schema") != _ROLLBACK_SCHEMA or payload.get("state") != STATE_ACTIVE:
+        return False
+    from services.theater.numeric_v2_registry import NumericV2PackageRegistry
+    from utils.storage.migration import StorageMigrationError, metadata_fingerprint
+
+    packages = Path("theater") / "numeric_v2" / "packages"
+    source = NumericV2PackageRegistry(directory.parent.parent / packages)
+    copied = NumericV2PackageRegistry(staging.parent.parent / packages)
+    changed = False
+    for item in payload.get("records") or ():
+        snapshot = item.get("pending_snapshot") if isinstance(item, dict) else None
+        if not isinstance(snapshot, dict) or not snapshot.get("story_package") or item.get("done"):
+            continue
+        backup = str(item.get("backup") or "")
+        if not _is_contained_relative(backup) or not isinstance(item.get("target"), dict):
+            continue
+        folder = PurePosixPath(str(item["target"].get("path") or "")).parent.name
+        try:
+            story_id = _backup_story_id(folder, staging / PurePosixPath(backup))
+            if not story_id or not source.package_file_exists(story_id) or not copied.package_file_exists(story_id):
+                continue
+            original, replica = source.package_path(story_id), copied.package_path(story_id)
+            # A migration copies bytes and mtime, but not change/creation
+            # time. Check both ends before handing the guard to the new
+            # file. A reinstall can have byte-identical package contents.
+            fingerprint = metadata_fingerprint(replica)
+            if (
+                metadata_fingerprint(original) == snapshot["story_package"]
+                and original.stat().st_mtime_ns == replica.stat().st_mtime_ns
+                and _same_snapshot_contents(original, replica)
+                and metadata_fingerprint(replica) == fingerprint
+                and metadata_fingerprint(original) == snapshot["story_package"]
+            ):
+                snapshot["story_package"] = fingerprint
+                changed = True
+        except (OSError, ValueError, StorageMigrationError):
+            # If the copy cannot be proven, keep the old guard and backups.
+            continue
+    return changed
+
+
 def _stage_marker(directory: Path, staging: Path) -> None:
     """Give a staged copy its marker, whole and flushed or not at all.
 
@@ -1905,6 +1960,9 @@ def _stage_marker(directory: Path, staging: Path) -> None:
     """
     partial = staging / (JOURNAL_FILENAME + ".partial")
     shutil.copyfile(directory / JOURNAL_FILENAME, partial)
+    payload = json.loads(partial.read_text(encoding="utf-8"))
+    if _rebase_story_packages(payload, directory, staging):
+        partial.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     _flush_file(partial)
     os.replace(partial, staging / JOURNAL_FILENAME)
     _flush_tree(staging / JOURNAL_FILENAME)
