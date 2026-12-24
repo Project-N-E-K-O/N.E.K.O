@@ -48,6 +48,11 @@ test('what came of the work is a line each, which opens where it is and leads on
   await expect(page.getByTestId('overview').locator('[data-tone]')).toHaveCount(0)
   await line.click()
   await expect(page.getByTestId('board-changes').getByText('tools/export.py')).toBeVisible()
+  // Opened, it is a card, and says in its head what was added and taken away in all.
+  await expect(line).toContainText('+10')
+  await line.click()
+  await expect(page.getByTestId('board-changes').getByText('tools/export.py')).toHaveCount(0)
+  await line.click()
   await page.getByTestId('board-changes-all').click()
   await page.getByTestId('overview-back').click()
   await expect(line).toHaveAttribute('aria-expanded', 'true')

@@ -140,6 +140,11 @@ export function taskOf(journal: Journal, commission: string): TaskView | null {
     madeAt: Math.max(0, ...entries.flatMap((entry) => (entry.type === 'report' && entry.artifacts.length ? [entry.cursor] : []))),
   }
 }
+/** Lines added and taken away in all of them; null where that is not known of any. */
+export function linesOf(files: readonly FileChange[]): { added: number; deleted: number } | null {
+  if (!files.some((file) => file.added !== null || file.deleted !== null)) return null
+  return { added: files.reduce((sum, file) => sum + (file.added ?? 0), 0), deleted: files.reduce((sum, file) => sum + (file.deleted ?? 0), 0) }
+}
 /** Which steps there is room for: those around the one it is at. The rest is counted. */
 export function stepsShown<Step extends { status: StepStatus }>(steps: readonly Step[], room: number): { shown: readonly Step[]; more: number } {
   if (steps.length <= room) return { shown: steps, more: 0 }

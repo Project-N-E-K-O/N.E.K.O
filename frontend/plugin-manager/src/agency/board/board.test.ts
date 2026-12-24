@@ -185,6 +185,27 @@ describe('what came of the work, a line each', () => {
     unmount!()
     expect(line(mount({ allowance: { commission: used(0.9), daily: daily(0.5, 1, { exceeded: true }) } }), 'usage')).toEqual(['90%', 'warn'])
   })
+  it('is a card again once it is opened: her helpers by their faces, and what was added and taken away in all', async () => {
+    const files = [{ path: 'a.py', status: 'modified', added: 3, deleted: 1 }, { path: 'b.py', status: 'modified', added: 7, deleted: 2 }] as unknown as TaskView['files']
+    const host = mount({ helpers: [helper('working')] }, { files })
+    const head = (part: string) => host.querySelector<HTMLElement>(`[data-testid="board-${part}"] .quiet__head`)!
+    const { opened } = await import('./overview')
+    try {
+      expect(host.querySelector('.quiet.is-open')).toBeNull()
+      expect(head('changes').textContent).not.toContain('+10')
+      head('changes').click()
+      head('helpers').click()
+      await vi.advanceTimersByTimeAsync(400)
+      expect(host.querySelectorAll('.quiet.is-open')).toHaveLength(2)
+      expect(head('changes').textContent).toContain('+10−3')
+      expect(host.querySelectorAll('[data-testid="board-helpers"] .nk-fam')).toHaveLength(1)
+      head('helpers').click()
+      await vi.advanceTimersByTimeAsync(800)
+      expect(host.querySelectorAll('[data-testid="board-helpers"] .nk-fam')).toHaveLength(0)
+    } finally {
+      Object.assign(opened, { changes: false, helpers: false })
+    }
+  })
   it('marks what was handed over and not looked at', () => {
     const made = [{ name: 'a.png' }] as unknown as TaskView['made']
     expect(line(mount({}, { made, madeAt: 7 }), 'made')).toEqual(['1 件', ''])
