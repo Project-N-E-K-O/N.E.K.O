@@ -152,6 +152,7 @@ const messages = {
       runtime_version_unknown: 'It does not say which version it is',
       runtime_node_too_old: 'Node.js on this computer is too old for it',
       account_needs_login: 'Its account has to be signed in to again',
+      account_or_network: 'It needs you to sign in, or it cannot reach the network',
       account_gone: 'Its account was removed',
       account_quota: 'Its account has no quota left',
     },

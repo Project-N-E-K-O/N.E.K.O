@@ -57,6 +57,7 @@ from tests.unit.nekopower.host_fakes import (
     allow_leaders,
     fake_model,
     make_host,
+    outbox,
     scripted_runtime,
     scripts_by_commission,
     wait_until,
@@ -1750,6 +1751,26 @@ async def test_a_landing_that_waits_for_a_run_goes_by_how_the_commission_said_it
     assert landed == [second]
 
 
+@pytest.mark.parametrize(("ended", "told"), [
+    # Its last words, and what a report handed over that was told as a step only.
+    ({"text": "both", "artifacts": ["b.png"], "delivery": "passive"}, ("both", ("b.png",), "passive")),
+    # Words alone: they are of work the first report's pictures do not show.
+    ({"text": "both"}, ("both", (), "silent")),
+    ({"text": ""}, ("first", ("a.png",), "silent")),
+], ids=["handed-over", "words-alone", "says-nothing"])
+async def test_a_later_run_of_what_is_being_landed_is_told_with_what_it_handed_over(hosts, tmp_path, ended: dict[str, Any], told: tuple[Any, ...]):
+    from types import SimpleNamespace
+
+    from nekopower.host.tree_work import _Done
+
+    host, _trees = _host(hosts, tmp_path, ScriptedLLM([]))
+    manager = host.task_agents
+    manager._dones["c1"] = _Done(text="first", reason="", delivery="silent", sent=1, artifacts=("a.png",))
+    assert manager._run_over_in_tree(SimpleNamespace(commission_id="c1", sent=2, idle=False), ended)
+    done = manager._dones.pop("c1")
+    assert (done.text, done.artifacts, done.delivery) == told and done.run_over.is_set()
+
+
 async def test_pr_report_keeps_its_target_but_cannot_publish_work_from_a_later_run(hosts, tmp_path, monkeypatch):
     from nekopower.host.tree_work import REASON_FAILED, _Done
 
@@ -2711,8 +2732,10 @@ async def test_what_is_said_to_a_task_agent_while_its_changes_are_merged_is_done
 
 
 async def test_what_clashes_and_cannot_be_said_to_the_task_agent_is_left_for_the_user(hosts, tmp_path):
+    # The work itself is not worth a word, says its task agent.
+    quietly = [call("report", {"status": "ready", "summary": "links repaired", "delivery": "silent"}), finish("tool_calls")]
     host, trees, workdir, one, two, _members = await _two_members(
-        hosts, tmp_path, second=[_write("links.txt", "mine"), _report("links repaired")]
+        hosts, tmp_path, second=[_write("links.txt", "mine"), quietly]
     )
     trees.results = [MergeResult("conflict", conflicts=("links.txt",))]
 
@@ -2723,9 +2746,11 @@ async def test_what_clashes_and_cannot_be_said_to_the_task_agent_is_left_for_the
     host.release.set()
     await wait_status(host, two.commission_id, "blocked")
 
-    # Not left at work for nobody: the user decides on it.
+    # Not left at work for nobody: the user decides on it, and is told so there and then.
     (tree,) = await host.ledger.trees()
     assert (tree.state, tree.reason, tree.rounds, tree.conflicts) == ("unlanded", "conflict", 1, ("links.txt",))
+    (told,) = [row.payload for row in await outbox(host, "task_result") if row.payload["task_id"] == two.commission_id]
+    assert (told["status"], told["delivery_mode"]) == ("blocked", "proactive")
 
 
 @pytest.mark.parametrize(

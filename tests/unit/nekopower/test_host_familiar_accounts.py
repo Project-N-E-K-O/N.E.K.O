@@ -228,6 +228,34 @@ async def test_a_commission_that_runs_out_of_quota_is_stuck_till_the_user_sees_t
     assert len(turns) == 1 and turns[0]["end"] == "blocked" and turns[0]["code"] == "account_quota"
 
 
+async def test_one_that_asks_for_a_sign_in_offline_is_stuck_and_its_account_is_not_blamed(at) -> None:
+    host, client, driver = at
+    driver.kind = replace(KIND, asks_sign_in_offline=True)
+    one = await _with_key(client, "key-one", name="work")
+    session_id = await _familiar(client, "Shop site", account=one)
+    steps = driver.environment["FAKE_ACP_STEPS"]
+    driver.environment["FAKE_ACP_STEPS"] = json.dumps(["error " + json.dumps({"code": -32000, "message": "Authentication required"})])
+    commission = await _worked(host, session_id, "blocked")
+    stuck = await host.task_agents.stuck_on_runtime(commission)
+    assert (stuck["code"], stuck["account"]) == ("account_or_network", {"id": one, "name": "work"})
+    accounts = (await _json(client.get("/console/runtimes/fake/accounts")))["accounts"]
+    assert "needs_login" not in [account["state"] for account in accounts if account["id"] == one]
+    # The network is back: told to go on, it does.
+    driver.environment["FAKE_ACP_STEPS"] = steps
+    assert await host.tell(commission.id, "go on")
+    assert (await wait_status(host, commission.id, "done", timeout=30)).runtime == "fake"
+
+
+def test_the_pages_have_words_for_whatever_is_the_matter_with_an_account() -> None:
+    from nekopower.host.runtimes import ACCOUNT_REFUSALS
+
+    languages = sorted((Path(__file__).parents[3] / "frontend/plugin-manager/src/i18n/agency").glob("*.ts"))
+    assert languages
+    for language in languages:
+        said = language.read_text(encoding="utf-8")
+        assert [code for code in sorted(ACCOUNT_REFUSALS) if f"{code}: '" not in said] == [], language.name
+
+
 async def test_work_no_one_named_a_runtime_for_goes_to_the_built_in_one_where_nobody_is_signed_in(at) -> None:
     host, _client, driver = at
     driver.environment["FAKE_ACP_AUTH"] = "required"

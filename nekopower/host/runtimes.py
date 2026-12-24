@@ -98,7 +98,8 @@ class RuntimeUnavailable(RuntimeError):
 
 # Why a session cannot be worked on for the account it works with in its runtime. Another
 # runtime does not take such a session over by itself: it is for the user to see to the account.
-ACCOUNT_REFUSALS: frozenset[str] = frozenset({"account_needs_login", "account_gone", "account_quota"})
+# (``account_or_network``: it asks for a sign-in, and does so when it is offline as well.)
+ACCOUNT_REFUSALS: frozenset[str] = frozenset({"account_needs_login", "account_or_network", "account_gone", "account_quota"})
 # Why a session the user began in another program cannot be gone on with (design ``08``, section 7):
 # its program has it no more, or takes none up, or has it open just now, or lets nobody else go on with
 # it; the folder it was in is not there.
