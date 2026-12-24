@@ -79,6 +79,7 @@ describe('kinds', () => {
     expect(tagClass('six')).toEqual(['nk-ktag--1', 'nk-ktag--hollow'])
   })
   it('marks one it does not know by its first letters', () => {
-    expect(kindOf('zcode')).toMatchObject({ full: 'zcode', tag: 'ZC' })
+    expect(kindOf('zcode')).toMatchObject({ full: 'Zcode', short: 'Zcode', tag: 'ZC' })
+    expect(kindOf('gemini-cli')).toMatchObject({ full: 'Gemini CLI', tag: 'GE' })
   })
 })

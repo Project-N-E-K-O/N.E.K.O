@@ -1,9 +1,9 @@
 ---
 name: catgirl-visit
-description: 串门（catgirl visit，含猫形态串门）的文档与代码地图、设计稿里没写全的不变式、评审反复提但已定不改的取舍。改 `main_logic/visit/`、`main_routers/visit_router/`、`static/visit/`、`visit-chat.js`、串门记忆，或处理串门相关评审意见之前读。
+description: 串门（neko visit，含猫形态串门）的文档与代码地图、设计稿里没写全的不变式、评审反复提但已定不改的取舍。改 `main_logic/visit/`、`main_routers/visit_router/`、`static/visit/`、`visit-chat.js`、串门记忆，或处理串门相关评审意见之前读。
 ---
 
-# 串门（catgirl visit）
+# 串门（neko visit）
 
 ## 文档和代码在哪
 

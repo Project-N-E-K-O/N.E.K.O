@@ -674,7 +674,7 @@ def _iter_registered_catgirl_names(
                 )
         characters = load_characters(**kwargs)
         if not isinstance(characters, dict) or not isinstance(characters.get("猫娘"), dict):
-            raise ValueError("character_config_not_authoritative: invalid catgirl registry")
+            raise ValueError("character_config_not_authoritative: invalid neko registry")
         catgirls = characters["猫娘"]
         return [name for name in catgirls.keys() if isinstance(name, str) and name]
     try:

@@ -65,6 +65,13 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-24-neko-wording-partner-merge",
+        "2026-12-24-sticker-save-partner-merge",
+        "2026-12-24-neko-wording-main-merge",
+        "2026-12-24-partner-asked-in",
+        "2026-12-23-neko-wording",
+        "2026-12-23-acp-refused-stopped",
+        "2026-12-23-acp-work-limit-main-merge",
         "2026-12-22-single-line-labels-leftover-text",
         "2026-12-21-male-persona-character-terms-merge",
         "2026-12-20-role-actions-card-panel-merge",
@@ -972,8 +979,16 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-22-model-write-confirmation-labels-merge",
         "2026-12-23-acp-work-limit-notice",
         "2026-12-23-acp-work-limit-main-merge",
+        "2026-12-23-sticker-upload-notices",
+        "2026-12-23-sticker-upload-acp-merge",
+        "2026-12-23-sticker-edit-conflict",
+        "2026-12-23-sticker-vision-notice",
+        "2026-12-23-sticker-save-confirmation",
         "2026-12-23-acp-refused-stopped",
+        "2026-12-24-sticker-save-acp-merge",
         "2026-12-24-partner-asked-in",
+        "2026-12-24-character-backup-pending",
+        "2026-12-24-neko-wording-after-partner",
     }
 )
 
@@ -986,7 +1001,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "4bbacb3d8a4a74058fabc332dea98ea610be5a08973cc56006b63e38411125aa"
+LOCALE_KEY_SIGNATURE = "0f617013bf7135896a8b13408ae1c943d7dd0358e156f61541291cac5e086eb9"
 
 
 _BUMP_INSTRUCTIONS = (

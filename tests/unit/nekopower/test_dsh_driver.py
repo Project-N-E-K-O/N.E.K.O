@@ -317,6 +317,22 @@ async def test_a_turn_that_fails_ends_the_run_with_the_reason(tmp_path: Path, ds
     assert driver.events.of("taken") == []
 
 
+@pytest.mark.parametrize("goes", ["!fail the model gave up", "!crash"])
+@pytest.mark.parametrize(("begins", "worked_on"), [
+    ("", []), ("!say on it\n", []), ('!tool todo_write {"todos": []}\n', [2]),
+], ids=["no-sign", "a-reply", "a-call"])
+async def test_a_failed_run_says_which_texts_dsh_had_begun_to_act_on(
+    tmp_path: Path, dsh, begins: str, worked_on: list[int], goes: str,
+) -> None:
+    driver = dsh()
+    await driver.started(make_spec(tmp_path))
+    assert (await driver.run("s1", "one"))["worked_on"] == []
+    ended = await driver.run("s1", f"{begins}{goes}")
+    # Of the turn it failed in alone: the first one's text was said to be taken.
+    assert (ended["reason"], ended["worked_on"]) == ("error", worked_on)
+    assert [event["inputs"] for event in driver.events.of("taken")] == [1]
+
+
 async def test_close_stops_a_running_turn_and_announces_closed(tmp_path: Path, dsh) -> None:
     driver = dsh()
     await driver.started(make_spec(tmp_path))
@@ -1714,6 +1730,9 @@ async def test_model_requests_go_to_each_sessions_own_model_and_report_its_usage
         assert (usage["s1"]["input"], usage["s1"]["output"], usage["s1"]["context_tokens"]) == (1200, 9, 1209)
         assert (usage["s2"]["input"], usage["s2"]["total_tokens"]) == (70, 79)
         assert usage["s1"]["context_window"] == model_a.context_window
+        # Which model answered and how long it took, for the usage page.
+        assert (usage["s1"]["model"], usage["s2"]["model"]) == ("model-a", "model-b")
+        assert 0 <= usage["s1"]["first_output_ms"] <= usage["s1"]["duration_ms"]
         # What dsh is configured with names neither a model's key nor its address.
         written = "".join(path.read_text(encoding="utf-8") for path in profile.config_dir(driver.home).iterdir())
         assert "key-a" not in written and "key-b" not in written and server.base_url not in written
