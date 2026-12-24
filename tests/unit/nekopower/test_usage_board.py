@@ -183,7 +183,7 @@ async def test_each_kind_is_told_with_what_it_reports_and_nothing_made_up(ledger
     assert kinds["dsh"]["outcomes"] == {"done": 0, "failed": 0, "quiet": 0}
     # It never says what it used: not known, which is not nothing. Over before anybody was at it.
     codex = kinds["codex"]
-    assert codex["reports"] == "none" and codex["cost"] is None
+    assert codex["reports"] == "context" and codex["cost"] is None
     assert [codex[name] for name in ("requests", "tokens", "read", "cached", "written")] == [None] * 5
     assert codex["outcomes"] == {"done": 0, "failed": 0, "quiet": 1}
 
@@ -399,13 +399,46 @@ async def test_the_last_requests_are_the_last_that_were_made_whichever_commissio
     assert [item["rate"] for item in speed["recent"]] == [10.0] * 12 + [70.0] * 2
 
 
-async def test_a_kind_that_reports_nothing_has_no_numbers_at_all(ledger):
+async def test_a_kind_that_says_only_how_full_its_context_is_has_that_number_and_no_other(ledger, monkeypatch):
+    from nekopower.host import usage_board
+
+    await _put(
+        ledger, sessions=[{"id": "s-c", "runtime": "codex"}, {"id": "s-e", "runtime": "codex"}],
+        commissions=[
+            {"id": "c1", "session_id": "s-c", "runtime": "codex", "status": "working"},
+            # Any number of others that wait for their turn, or are at work and nothing was said for them, change nothing of it.
+            *({"id": f"q{at}", "session_id": "s-c", "status": "queued", "started_at": None, "updated_at": NOW + at} for at in range(25)),
+            *({"id": f"w{at}", "session_id": "s-c", "runtime": "codex", "status": "working", "updated_at": NOW + at} for at in range(25)),
+        ],
+        rows=[
+            # Of the session, whichever commission it was at.
+            (f"{SESSION_ROWS_PREFIX}s-c", NOW - 90, "context", {"used": 200_000, "window": 258_400}),
+            (f"{SESSION_ROWS_PREFIX}s-c", NOW - 40, "context", {"used": 12_797, "window": 258_400}),
+            (f"{SESSION_ROWS_PREFIX}s-e", NOW - 30, "context", {"used": 99, "window": 258_400}),
+            # Begun anew: what was so before is not so any more, and nothing is known yet.
+            (f"{SESSION_ROWS_PREFIX}s-e", NOW - 10, "context", {"used": 0, "window": 0}),
+            (f"{SESSION_ROWS_PREFIX}s-c", NOW - 20, "session_changed", {"what": ["read"]}),
+        ],
+    )
+    # Nor is it searched for requests it never tells of, each time the numbers are read.
+    monkeypatch.setattr(usage_board, "_recent", lambda *_: pytest.fail("looked for requests"))
+    found = await _board(ledger).meter("s-c")
+    assert found["context"] == {"used": 12_797, "window": 258_400, "compact_at": None, "cached": None, "fresh": None}
+    assert (found["reports"], found["speed"], found["allowance"]) == ("context", None, None)
+    assert (await _board(ledger).meter("s-e"))["context"] is None
+    # What it is made of is not known, and it made no request that is known of.
+    assert await _board(ledger).context_parts("s-c") == {"parts": None, "estimated": False}
+    week = await _board(ledger).overview()
+    assert week["kinds"] == [] and week["total"]["requests"] == 0 and (await _board(ledger).requests())["requests"] == []
+
+
+async def test_a_kind_that_has_said_nothing_yet_has_no_numbers_at_all(ledger):
     await _put(
         ledger, sessions=[{"id": "s-c", "runtime": "codex"}],
         commissions=[{"id": "c1", "session_id": "s-c", "runtime": "codex", "status": "working"}],
     )
     found = await _board(ledger).meter("s-c")
-    assert found == {"kind": "codex", "reports": "none", "context": None, "speed": None, "allowance": None, "helpers": []}
+    assert found == {"kind": "codex", "reports": "context", "context": None, "speed": None, "allowance": None, "helpers": []}
     assert await _board(ledger).context_parts("s-c") == {"parts": None, "estimated": False}
     assert await _board(ledger).meter("nobody") is None
     assert await _board(ledger).context_parts("nobody") is None

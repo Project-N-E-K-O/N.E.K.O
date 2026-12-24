@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { createPinia } from 'pinia'
-import { createApp, defineComponent, h, nextTick, reactive, ref, watchEffect } from 'vue'
+import { computed, createApp, defineComponent, h, nextTick, reactive, ref, shallowRef, watchEffect } from 'vue'
 import type { Component } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { i18n } from '@/i18n'
@@ -568,6 +568,38 @@ describe('how it stands', () => {
       unmount = null
       await vi.advanceTimersByTimeAsync(120_000)
       expect(getMeter).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it('is read again with each request of its turn, and with whatever its session says of itself where no request is known of', async () => {
+    vi.useFakeTimers()
+    try {
+      const says = { reports: 'full' } as SessionMeter
+      vi.mocked(getMeter).mockReset().mockImplementation(async () => ({ ...says }))
+      const turn = shallowRef({ type: 'turn', id: 't1', rev: 5, ended_at: null as number | null })
+      const journal = { turns: shallowRef([{ id: 't1', entries: computed(() => [turn.value]) }]) } as unknown as Journal
+      const row = shallowRef({ id: 's1', rev: 5 } as SessionRow)
+      show(defineComponent({ setup: () => { useMeter('s1', () => journal, () => row.value); return () => null } }), {})
+      let read = 0
+      /** How often it was read since the last time this was asked. */
+      const anew = async () => { await vi.advanceTimersByTimeAsync(5000); const all = vi.mocked(getMeter).mock.calls.length; const more = all - read; read = all; return more }
+      await anew()
+      turn.value = { ...turn.value, rev: 9 }
+      expect(await anew()).toBe(1)
+      // Every word it says makes its session newer: that is not read for.
+      row.value = { ...row.value, rev: 12 }
+      expect(await anew()).toBe(0)
+      turn.value = { ...turn.value, rev: 13, ended_at: 1 }
+      expect(await anew()).toBeGreaterThan(0)
+      row.value = { ...row.value, rev: 14 }
+      expect(await anew()).toBe(1)
+      // Of another kind: how full its context is comes with the row of its session, also while it is at it.
+      says.reports = 'context'
+      turn.value = { ...turn.value, rev: 15, ended_at: null }
+      await anew()
+      row.value = { ...row.value, rev: 16 }
+      expect(await anew()).toBe(1)
     } finally {
       vi.useRealTimers()
     }
