@@ -138,6 +138,7 @@ describe('adding a sign-in', () => {
     await choose('acc_work', '改备注名')
     await type('name', '换个叫法')
     expect(at('account-go')!.classList.contains('is-loading')).toBe(false)
+    vi.mocked(listAccounts).mockResolvedValue({ accounts: [...structuredClone(ACCOUNTS.codex!), made({ state: 'ok' })], default: 'own' })
     answer({ account: made({ state: 'ok' }) })
     await settle()
     // One that closes is gone only a moment later.
@@ -154,6 +155,25 @@ describe('adding a sign-in', () => {
     begun({ account: { ...ACCOUNTS.codex![2]!, state: 'signing_in' }, window: false, command: 'x', then: null })
     await settle()
     expect(document.querySelector('.desk__command')).toBeNull()
+  })
+  it('that is changed twice has what was done last, whichever answer comes last', async () => {
+    await show('codex')
+    const named = (name: string) => ({ ...ACCOUNTS.codex![1]!, name })
+    let first: (read: { account: KindAccount }) => void = () => {}
+    vi.mocked(renameAccount).mockReturnValueOnce(new Promise((resolve) => { first = resolve })).mockResolvedValueOnce({ account: named('第二个') })
+    await choose('acc_work', '改备注名')
+    await type('name', '第一个')
+    await go()
+    ;[...dialog()!.querySelectorAll<HTMLElement>('button')].find((each) => each.textContent!.trim() === '取消')!.click()
+    await settle()
+    await choose('acc_work', '改备注名')
+    await type('name', '第二个')
+    await go()
+    expect(line('acc_work')!.textContent).toContain('第二个')
+    vi.mocked(listAccounts).mockResolvedValue({ accounts: [ACCOUNTS.codex![0]!, named('第二个')], default: 'own' })
+    first({ account: named('第一个') })
+    await settle()
+    expect(line('acc_work')!.textContent).toContain('第二个')
   })
   it('by key asks for what the kind takes, and sends only what was filled in', async () => {
     vi.mocked(addKey).mockResolvedValue({ account: made({ login: 'key', state: 'unknown', can: { rename: true, sign_in: true, delete: true, check: false } }) })

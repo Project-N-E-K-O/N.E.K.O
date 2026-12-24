@@ -65,7 +65,8 @@ import { useWords } from '../words'
  */
 type Task = 'add' | 'command' | 'key' | 'rename' | 'remove'
 const props = defineProps<{ kind: string; ways: NonNullable<KindRow['accounts']>; accounts: readonly KindAccount[] }>()
-const emit = defineEmits<{ changed: [now: KindAccount[] | KindAccount] }>()
+/** `stale`: something was changed, and what is there now is to be read. */
+const emit = defineEmits<{ changed: [now: KindAccount[] | KindAccount]; stale: [] }>()
 const words = useWords()
 const { t, n, has } = words
 const { t: tt, te } = useI18n()
@@ -101,7 +102,7 @@ const ready = computed(() => {
 })
 const usersOf = (each: KindAccount) => each.used_by.map((user) => strong(user.name)).join(t('kinds.desk.between'))
 
-/** Whichever was begun last has the dialog: what comes of an earlier one is told to the page, and changes nothing here. */
+/** Whichever was begun last has the dialog: what comes of an earlier one changes nothing here. */
 let turn = 0
 function anew(): () => boolean {
   busy.value = false
@@ -120,9 +121,11 @@ function start(what: Task, account: KindAccount | null = null) {
   wanted.value = false
   open.value = true
 }
+/** What came of it, for the page. Of one that was put away the answer may be older than what was done since: that is read, then. */
+const tell = (now: KindAccount[] | KindAccount, isOver: () => boolean) => { if (isOver()) emit('stale'); else emit('changed', now) }
 /** Where a window was opened there is no more to do here; where none could be, the user runs the command themselves. */
 function begun(sign: SignIn, isOver: () => boolean) {
-  emit('changed', sign.account)
+  tell(sign.account, isOver)
   if (sign.window || isOver()) return true
   one.value = sign.account
   command.value = sign
@@ -135,13 +138,13 @@ async function done(isOver: () => boolean): Promise<boolean> {
   const what = task.value
   if (task.value === 'add' && way.value === 'subscription') return begun(await addSignIn(props.kind, name.value.trim(), warned.value), isOver)
   if (task.value === 'remove') {
-    emit('changed', (await removeAccount(props.kind, id)).accounts)
+    tell((await removeAccount(props.kind, id)).accounts, isOver)
     return true
   }
   const { account } = await (task.value === 'add' ? addKey(props.kind, name.value.trim(), given.value)
     : task.value === 'key' ? changeKey(props.kind, id, given.value)
       : task.value === 'rename' ? renameAccount(props.kind, id, name.value.trim()) : checkAccount(props.kind, id))
-  emit('changed', account)
+  tell(account, isOver)
   if (what !== 'command' || isOver()) return true
   // Many a program does not say who is signed in: it can be worked with all the same.
   if (account.state === 'unknown') ElMessage.info(t('kinds.desk.unanswered'))

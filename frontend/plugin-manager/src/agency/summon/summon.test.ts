@@ -271,6 +271,17 @@ describe('what was read of an account a while ago', () => {
     const read = (hours: number, window: string | null) => ({ ...spent(0), quota: { read_at: now - hours * 3600, pools: [{ id: 'p', label: '', state: 'exhausted', meters: [{ id: 'm', label: '', used_percent: 100, window, resets_at: null, status: 'exceeded' }] }] } }) as KindAccount
     expect([read(4, 'PT5H'), read(6, 'PT5H'), read(100, 'P7D'), read(200, 'P7D'), read(20, null), read(30, null)].map(usable)).toEqual([false, true, false, true, false, true])
   })
+  it('is let go of then too, though the page was open all the while', async () => {
+    vi.useFakeTimers()
+    const meters = [{ id: 'm', label: '', used_percent: 100, window: 'PT5H', resets_at: null, status: 'exceeded' as const }]
+    vi.mocked(listAccounts).mockResolvedValue({ accounts: [{ ...spent(0), quota: { read_at: Date.now() / 1000 - 5 * 3600 + 90, pools: [{ id: 'p', label: '', state: 'exhausted', meters }] } }], default: 'own' })
+    router.query = { kind: 'codex' }
+    show(SummonScreen)
+    await settle()
+    expect((at('summon-take') as HTMLButtonElement).disabled).toBe(true)
+    await vi.advanceTimersByTimeAsync(92_000)
+    expect((at('summon-take') as HTMLButtonElement).disabled).toBe(false)
+  })
   it('is let go of as that moment comes, though the page was open all the while', async () => {
     vi.useFakeTimers()
     vi.mocked(listAccounts).mockResolvedValue({ accounts: [spent(Date.now() / 1000 + 90)], default: 'own' })

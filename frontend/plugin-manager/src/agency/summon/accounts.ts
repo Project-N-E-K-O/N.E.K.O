@@ -33,15 +33,20 @@ function hoursOf(window: string | null): number {
   return amount ? Number(amount) * { H: 1, D: 24, W: 168, M: 720 }[unit as 'H'] : 0
 }
 export const mainMeter = (each: KindAccount): Meter | null => [...metersOf(each)].sort((a, b) => hoursOf(b.window) - hoursOf(a.window))[0] ?? null
-/** Used up, until then; null where it is not. What is running low is for its maker to say, never for us to reckon. */
-export function spentUntil(each: KindAccount): { at: number | null } | null {
+/** Used up: when it is full again, where that was said, and from when on it is not held against it in any case; null where it is not. */
+function spentOf(each: KindAccount): { at: number | null; latest: number } | null {
   const pools = each.quota?.pools ?? []
   if (!pools.length || !pools.every((pool) => pool.state === 'exhausted')) return null
   const full = pools.flatMap((pool) => pool.meters).filter((meter) => meter.status === 'exceeded' || (meter.used_percent ?? 0) >= 100).map((meter) => meter.resets_at)
   const at = full.length && full.every((each) => each !== null) ? Math.max(...(full as number[])) : null
   // Where that was not said: a whole window later it is full again, whenever that began; without one, it is not held against it for longer than a day.
   const latest = at ?? each.quota!.read_at + (Math.max(0, ...pools.flatMap((pool) => pool.meters).map((meter) => hoursOf(meter.window))) || 24) * 3600
-  return isOver(latest) ? null : { at }
+  return { at, latest }
+}
+/** Used up, until then; null where it is not. What is running low is for its maker to say, never for us to reckon. */
+export function spentUntil(each: KindAccount): { at: number | null } | null {
+  const spent = spentOf(each)
+  return spent && !isOver(spent.latest) ? { at: spent.at } : null
 }
 /** What stopped somebody a moment ago is used up, whatever was read of it before that; not every kind says so itself. */
 export function usedUp(each: KindAccount, { at, since }: { at: number | null; since: number }): KindAccount {
@@ -83,7 +88,7 @@ export function useAccounts(kind: Ref<string | null>) {
   const standing = ref<'reading' | 'there' | 'failed'>('reading')
   // Something may be full again while the page is just looked at: then all that goes by it is reckoned anew.
   watch(useNow(), (now, before) => {
-    const due = (each: KindAccount) => each.quota?.pools.some((pool) => pool.meters.some(({ resets_at: at }) => at !== null && at > before && at <= now))
+    const due = (each: KindAccount) => [spentOf(each)?.latest, ...(each.quota?.pools ?? []).flatMap((pool) => pool.meters.map((meter) => meter.resets_at))].some((at) => at != null && at > before && at <= now)
     if (accounts.value.some(due)) accounts.value = [...accounts.value]
   })
   let later: ReturnType<typeof setTimeout> | undefined

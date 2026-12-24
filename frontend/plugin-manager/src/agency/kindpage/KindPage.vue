@@ -40,7 +40,7 @@
         </div>
         <AgencyGuide class="kpage__her" :say="say" small="(max-width: 1240px), (max-height: 700px)" />
       </div>
-      <AccountDesk v-if="row.accounts" ref="desk" :key="row.name" :kind="row.name" :ways="row.accounts" :accounts="accounts" @changed="changed" />
+      <AccountDesk v-if="row.accounts" ref="desk" :key="row.name" :kind="row.name" :ways="row.accounts" :accounts="accounts" @changed="changed" @stale="stale" />
     </template>
     <p v-else-if="failure" class="kpage__failed" role="status">{{ describeConsoleError(failure, tt, te) }}<button type="button" :disabled="looking" data-testid="kind-again" @click="look">{{ t('turn.readAgain') }}</button></p>
   </div>
@@ -128,6 +128,10 @@ const asking = reactive(new Set<string>())
 const refused = (error: unknown) => ElMessage.error(refusedWords(error, words, tt, te).said)
 function changed(now: KindAccount[] | KindAccount) {
   take(now)
+  emit('accounts')
+}
+function stale() {
+  again()
   emit('accounts')
 }
 /** Whether it can come goes by its accounts: once one holds where none did, or none where one did, it is read anew. What is on the page stays until then. */
