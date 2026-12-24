@@ -1056,9 +1056,60 @@ async def test_signal_window_and_turn_counter_survive_a_gap(runtime, monkeypatch
     await tick()
     read.assert_not_awaited()
     assert datetime.fromisoformat(state["last_check_ts"]) == anchor
+    # The character's own lines are read only here, so that pass keeps its start too.
+    assert state["last_b_check_ts"] == anchor - signals._path_b_cold_lookback()
     await tick()
     assert read.await_args.args[1] == anchor
     assert state["turns_since"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backlog", ["spread", "one_timestamp"])
+async def test_a_backlog_is_extracted_page_by_page_without_skipping(runtime, monkeypatch, backlog):
+    from datetime import datetime, timedelta
+
+    from app.memory_server import extraction_handoff, gates, outbox_infra, review, signal_extraction as signals
+
+    name, page = "Neko", 4
+    start = datetime.now() - timedelta(days=2)
+    # A page of one single timestamp cannot be split; only its overflow is given up.
+    minutes = range(10) if backlog == "spread" else [0] * 6 + [1, 2]
+    expected = set(range(10)) if backlog == "spread" else {0, 1, 2, 3, 6, 7}
+    rows = [(start + timedelta(minutes=minute), "s", json.dumps(
+        {"type": "human", "data": {"content": f"message {index}"}})) for index, minute in enumerate(minutes)]
+
+    async def read(_name, begin, end, limit_rows=None):
+        return [row for row in rows if begin <= row[0] <= end][:limit_rows]
+
+    extract = AsyncMock(return_value=([], [], []))
+    state = {"turns_since": 2, "last_check_ts": (start - timedelta(minutes=1)).isoformat()}
+    monkeypatch.setattr(signals, "MAX_AI_AWARE_WINDOW_MSGS", page)
+    monkeypatch.setattr(signals, "_signal_check_state", {name: state})
+    monkeypatch.setattr(signals, "_run_signal_check_with_character_locale", lambda n, fn: fn(n))
+    monkeypatch.setattr(signals, "_judge_pending", AsyncMock())
+    monkeypatch.setattr(signals, "_run_path_b", AsyncMock())
+    monkeypatch.setattr(signals, "_organizes", lambda _: True)
+    monkeypatch.setattr(review, "is_character_periodic_write_admitted", lambda _: True)
+    monkeypatch.setattr(gates, "_ais_powerful_memory_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(outbox_infra, "_cache_index_ready", AsyncMock(return_value=True))
+    monkeypatch.setattr(extraction_handoff, "begin_extraction", AsyncMock(return_value=None))
+    monkeypatch.setattr(runtime, "_config_manager",
+                        SimpleNamespace(aload_characters=AsyncMock(return_value={"猫娘": {name: {}}})))
+    monkeypatch.setattr(runtime, "time_manager", SimpleNamespace(aretrieve_original_by_timeframe=read))
+    monkeypatch.setattr(runtime, "fact_store", SimpleNamespace(
+        aextract_facts_and_detect_signals=extract, aextraction_progress=AsyncMock(return_value={"a": [], "b": []})))
+    monkeypatch.setattr(runtime, "reflection_engine", SimpleNamespace(aauto_promote_stale=AsyncMock()))
+
+    for _ in range(8):
+        await signals._periodic_signal_extraction_loop(single_tick=True)
+        if state["turns_since"] == 0:
+            break
+        assert datetime.fromisoformat(state["last_check_ts"]) <= rows[-1][0]
+    assert state["turns_since"] == 0
+    pages = [[int(message.content.split()[-1]) for message in call.args[1]] for call in extract.await_args_list]
+    assert len(pages) > 1 and all(len(numbers) <= page for numbers in pages)
+    assert {number for numbers in pages for number in numbers} == expected
+    assert state["last_a_msg_ts"] == rows[-1][0]
 
 
 @pytest.mark.asyncio
