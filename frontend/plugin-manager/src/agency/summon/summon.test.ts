@@ -845,6 +845,17 @@ describe('whom a familiar may call in', () => {
     expect(document.querySelector<HTMLInputElement>('.mates li[data-kind="codex"] .mates__note input')!.value).toBe('审代码')
     expect(document.querySelector('.mates__trouble')).toBeNull()
   })
+  it('is nothing to speak of where only the answer was lost to a note for one that is gone', async () => {
+    const host = hosted()
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    host.elsewhere('claude-code')
+    vi.mocked(changePartners).mockRejectedValueOnce(new Error('timeout'))
+    await note('claude-code', '审代码')
+    await settle()
+    expect(ticks()).toEqual(['builtin'])
+    expect(document.querySelector('.mates__trouble')).toBeNull()
+  })
   it('is said not to have been kept until the user does something more, though another one was kept since', async () => {
     const host = hosted()
     let fail: () => void = () => {}

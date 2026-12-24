@@ -970,7 +970,6 @@ class AccountBook:
 
         async def see_through() -> Stayed:
             # The account is gone: what cannot be taken away now is as the host starts again (``_read_table``).
-            stayed = Stayed()
             try:
                 await self._put_key(account_id, None)
             except (OSError, AccountRefused) as exc:

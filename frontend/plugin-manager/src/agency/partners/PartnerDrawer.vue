@@ -107,8 +107,9 @@ function keep() {
       forget()
       const now = await readPartners(props.session).catch(() => null)
       const noteOf = (kind: string) => now?.partners.find((each) => each.runtime === kind)?.note
-      // It may be done, and only the answer was lost: then nothing went wrong.
-      if (!now || [...mine.values()].some((one) => noteOf(one.runtime) !== (one.does === 'remove' ? undefined : one.note))) failed(error)
+      // It may be done, and only the answer was lost: then nothing went wrong. Nor where one is gone that only a note was written for.
+      const isDone = ({ runtime, does, note }: PartnerChange) => noteOf(runtime) === (does === 'remove' ? undefined : note) || (does === 'note' && noteOf(runtime) === undefined)
+      if (!now || ![...mine.values()].every(isDone)) failed(error)
       // What was said meanwhile of one that was not added is of nobody.
       if (now) for (const [kind, one] of mine) if (one.does === 'add' && changes.get(kind)?.does === 'note' && noteOf(kind) === undefined) changes.delete(kind)
       // Where not even that can be read: as it was when the host last said.
