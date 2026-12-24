@@ -1768,3 +1768,33 @@ async def test_a_session_of_another_program_is_not_known_here(host, monkeypatch,
     assert answer.status == main_ask.CANDIDATES and other.id in answer.text
     assert theirs.id not in answer.text
     assert copy.calls == [] and await _counted(host) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "title", "alike", "said"),
+    [
+        ("翻译说明书", "", "翻译合同", "翻译说明书"),
+        ("my-codex", "", "codex plugin", "my-codex"),
+        ("my-codex", "", "codex plugin", "My-Codex"),
+        # Its card shows the title.
+        ("codex-1", "翻译说明书", "翻译合同", "翻译说明书"),
+    ],
+)
+async def test_what_resembles_a_session_of_another_program_is_not_asked_for_it(host, monkeypatch, name, title, alike, said):
+    copy = _stand_in(host, monkeypatch)
+    mine = await _task(host, name="alpha", title=alike)
+    await _task(host, name="weekly", title="写周报")
+    # Without the one elsewhere, what she says does settle on the one that resembles it.
+    assert (await host.ask_task_agent(said, "q", lang="zh")).session_id == mine.id
+    copy.calls.clear()
+    counted = await _counted(host)
+    theirs = await _task(host, name=name, title=title, kind="outside")
+
+    answer = await host.ask_task_agent(said, "q", lang="zh")
+
+    assert answer.status == main_ask.CANDIDATES and mine.id in answer.text
+    assert theirs.id not in answer.text
+    assert copy.calls == [] and await _counted(host) == counted
+    # One of her own whose title is the very same is asked all the same.
+    same = await _task(host, name="beta", title=said)
+    assert (await host.ask_task_agent(said, "q", lang="zh")).session_id == same.id

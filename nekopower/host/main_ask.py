@@ -642,7 +642,8 @@ class MainAsk:
         bindings = {item.session_id: item for item in await self._ledger.list_channel_bindings()}
         shown_as = await self._ledger.channel_display_names()
         # One the user has in another program is the user's own: it is not known here, as it is not to a task agent.
-        named = [item for item in await self._ledger.sessions_named(target) if item.kind != SESSION_KIND_OUTSIDE]
+        known = await self._ledger.sessions_named(target)
+        named = [item for item in known if item.kind != SESSION_KIND_OUTSIDE]
         refused: MainAskAnswer | None = None
         if named:
             # An id or a name: settled, unless the name is that of several.
@@ -689,13 +690,22 @@ class MainAsk:
             return refused
         ranked = await asyncio.to_thread(rank, target, pool)
         chosen = settle(ranked)
-        if chosen is not None:
+        if chosen is not None and len(named) == len(known) and not await self._called_elsewhere(target):
             return chosen
+        # Also where she named one the user has in another program: what only resembles that is
+        # not asked in its place, and what it is she named is not said.
         matched = shortlist(ranked, settings.ASK_TASK_AGENT_ROUTE_CANDIDATES)
         met = any(item.meets and item.hits > 0 for item in ranked)
         # Nothing matched at all: the sessions last in use, for her to choose from.
         shown = matched or pool
         return self._candidates(shown, words, lang, "ambiguous" if met else "no_match")
+
+    async def _called_elsewhere(self, target: str) -> bool:
+        """Whether a session the user has in another program is called so, by its name or its card's title, ignoring case."""
+        rows = await self._ledger.find_sessions(
+            kinds=[SESSION_KIND_OUTSIDE], limit=settings.ASK_TASK_AGENT_ROUTE_CHATS, commissions_each=0
+        )
+        return any(target.casefold() in Candidate(row.session, "task").names() for row in rows)
 
     async def _pool(
         self, bindings: dict[str, Any], shown_as: dict[tuple[str, str], str], asker: str = ""
