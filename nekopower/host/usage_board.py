@@ -395,6 +395,8 @@ def _recent(conn: sqlite3.Connection, session_id: str) -> list[tuple[float, dict
 
 def _latest_turn(conn: sqlite3.Connection, session_id: str, now: float) -> dict[str, Any]:
     """How the turn a session began last went: how fast, and how long it was thinking and at what it does."""
+    from nekopower.host.ledger import HOST_ENDED_REASON
+
     told: dict[str, Any] = {"rate": None, "first_output_avg_ms": None, "thinking_seconds": None, "doing_seconds": None}
     began = None
     for row in conn.execute(
@@ -420,7 +422,8 @@ def _latest_turn(conn: sqlite3.Connection, session_id: str, now: float) -> dict[
     left: float | None = None
     over: float | None = None
     for row in conn.execute(
-        "SELECT ts, type, CASE WHEN type = 'usage' THEN payload WHEN NOT json_valid(payload) THEN NULL "
+        "SELECT seq, ts, type, CASE WHEN type = 'status' AND json_valid(payload) THEN json_extract(payload, '$.reason') END AS why, "
+        "CASE WHEN type = 'usage' THEN payload WHEN NOT json_valid(payload) THEN NULL "
         "WHEN type = 'status' THEN json_extract(payload, '$.to') ELSE json_extract(payload, '$.tool_call_id') END AS said FROM events "
         "WHERE commission_id = ? AND seq > ? AND type IN ('usage', 'tool_start', 'tool_end', 'status', 'ended') ORDER BY seq",
         (began["commission_id"], began["seq"]),
@@ -445,7 +448,7 @@ def _latest_turn(conn: sqlite3.Connection, session_id: str, now: float) -> dict[
                 left = None
             elif left is None:
                 # (Taken up again, it may wait for a place for long: that is not the time it was put down.)
-                left = at
+                left = at if row["why"] != HOST_ENDED_REASON else _last_before(conn, began["commission_id"], row["seq"])
         elif row["type"] == "tool_start":
             under_way[str(row["said"] or "")] = at
         elif (since := under_way.pop(str(row["said"] or ""), None)) is not None:
@@ -462,6 +465,18 @@ def _latest_turn(conn: sqlite3.Connection, session_id: str, now: float) -> dict[
     told["first_output_avg_ms"] = int(sum(waits) / len(waits)) if waits else None
     told["doing_seconds"] = round(_covered([*spans, *asked]) - _covered(asked), 1)
     return told
+
+
+def _last_before(conn: sqlite3.Connection, commission_id: str, seq: int) -> float:
+    """When the last row before this one of a commission was written.
+
+    That a host went down is written by the next one as it starts, however much later that is: it was at work until about here.
+    """
+    return float(
+        conn.execute(
+            "SELECT ts FROM events WHERE commission_id = ? AND seq < ? ORDER BY seq DESC LIMIT 1", (commission_id, seq)
+        ).fetchone()["ts"]
+    )
 
 
 def _covered(spans: list[tuple[float, float]]) -> float:

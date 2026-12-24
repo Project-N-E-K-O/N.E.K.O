@@ -301,21 +301,30 @@ async def test_a_turn_the_host_went_down_in_does_not_go_on_for_ever(tmp_path):
     await _put(
         first,
         commissions=[{"id": "a1", "session_id": session.id, "runtime": "builtin", "status": "working"}],
-        rows=[("a1", began, "turn_start", {}), ("a1", began, "usage", _used(100, 0, 10)), ("a1", began, "tool_start", {"tool_call_id": "x"})],
+        rows=[
+            ("a1", began, "turn_start", {}),
+            ("a1", began, "usage", _used(100, 0, 10)),
+            ("a1", began, "tool_start", {"tool_call_id": "x"}),
+            ("a1", began + 10, "tool_end", {"tool_call_id": "x"}),
+            ("a1", began + 10, "tool_start", {"tool_call_id": "y"}),
+            # The last that is known of it.
+            ("a1", began + 25, "text", {"text": "x"}),
+        ],
     )
     await first.run(lambda conn: conn.execute("UPDATE sessions SET requests = 1, context_tokens = 1000"))
     await first.close()
-    clock.now = began + 60
+    # Closed for the night.
+    clock.now = began + 36_000
     again = Ledger(tmp_path / "ledger.db", clock=lambda: clock.now)
     await again.open()
     try:
         assert (await again.get("a1")).status == "failed"
-        # Three days on it is told the same: until it was found that nobody works on it.
-        assert (await _board(again).meter(session.id))["speed"]["doing_seconds"] == 60.0
+        # Three days on it is told the same, and nothing of the night.
+        assert (await _board(again).meter(session.id))["speed"]["doing_seconds"] == 25.0
         # Also once it was taken up again, and waits for a place.
-        clock.now = began + 7200
+        clock.now = began + 43_200
         assert (await again.transition("a1", "queued", reason="taken up again; waiting for a place")).applied
-        assert (await _board(again).meter(session.id))["speed"]["doing_seconds"] == 60.0
+        assert (await _board(again).meter(session.id))["speed"]["doing_seconds"] == 25.0
     finally:
         await again.close()
 
