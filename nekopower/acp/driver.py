@@ -52,10 +52,12 @@ with. What a host can count on, and where an agent makes it differ:
 * **What the host tells a session** is the head of its first message
   (``config/prompts/prompts_nekopower_acp.py``), as with dsh.
 * **Usage**: the agent's model requests are made on its own account. Where
-  it says how full its context is, that is told (``usage`` with
-  ``context_tokens`` only). The tokens of a commission cannot be limited;
-  how long it is at work and how many messages it is sent are
-  (``limits.py``), and the user is asked when either reaches the limit.
+  it says how full its context is, that is told (``context``). The tokens
+  of a commission cannot be limited; how long it is at work and how many
+  messages it is sent are (``limits.py``), and the user is asked when
+  either reaches the limit. What it took is told after each turn
+  (``work``), and kept by the host, not here: it is of the commission, in
+  whatever session.
 * ``redirect``, ``ask_ephemeral``, ``fork`` and ``compact`` are refused, as
   in dsh.
 """
@@ -118,6 +120,8 @@ _ACCOUNT_REFUSED = {
     "account_gone": "it was removed",
     "account_needs_login": "nobody is signed in to it, or somebody else is",
 }
+# How finely it is told how full a context is while a turn is under way: in hundredths of it (``_tell_context``).
+_CONTEXT_STEPS = 100
 # Where a session directory notes which session of the agent is its own.
 NOTE_FILE = "acp-session.json"
 # The host's tools an agent of another maker is handed (design ``02``, section 6.2).
@@ -407,8 +411,6 @@ class AcpSession:
     # host sends, and set nothing going themselves. In the note as well from the next time it is written:
     # till then a host that ends abruptly loses them (``_owe``).
     owed: list["_Own"] = field(default_factory=list)
-    # What its commission had taken as its count was let go of (``_let_count_go``), for the note.
-    took: dict[str, Any] | None = None
     # Its note is written once at a time, in order (``_note``).
     note_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # Writing it is not through, or failed last: it says what was so before, and is written again as the session ends.
@@ -419,6 +421,9 @@ class AcpSession:
     shown: dict[str, str] = field(default_factory=dict)
     # The mode it is in, as it last said or was set to.
     mode: str = ""
+    # How full its context is, and how much there is of it: as it said last, and as was told last (``_tell_context``).
+    context: tuple[int, int] | None = None
+    context_told: tuple[int, int] | None = None
 
     @property
     def id(self) -> str:
@@ -873,16 +878,14 @@ class AcpRuntime:
         """
         del session, given, human, opening
 
-    def _fresh_count(self, session: AcpSession, *, at_limit: bool = False, chosen: object = None) -> None:
-        """Begin a commission's count anew (``limits.py``), within what the user set (``chosen``); ``at_limit``: with nothing left of it."""
+    def _count_from(self, session: AcpSession, standing: Mapping[str, Any]) -> None:
+        """Count what a commission takes from where it stands, as the host says it: what it took, and what the user set (``limits.py``)."""
         from nekopower.acp.limits import WorkMeter
 
         if session.clock is not None:
             session.clock.cancel()
             session.clock = None
-        meter = session.meter = WorkMeter.from_settings(chosen)
-        if at_limit:
-            meter.seconds, meter.messages = meter.seconds_allowed, meter.messages_allowed
+        session.meter = WorkMeter.from_settings(standing.get("limits"), standing.get("took"))
         session.winding_up = False
 
     def _run_starting(self, session: AcpSession) -> None:
@@ -1380,6 +1383,26 @@ class AcpRuntime:
             said = update.get("message") or update.get("text") or update.get("content")
             detail = updates.chunk_text({"content": said}) if isinstance(said, Mapping) else str(said or "")
             self._emit_raw(session, {"type": "notice", "code": "agent_notice", "level": "info", "detail": detail[:2000]})
+        elif kind == "usage_update":
+            session.context = updates.context_of(update) or session.context
+            self._tell_context(session)
+
+    def _tell_context(self, session: AcpSession) -> None:
+        """Tell how full the context of a session is, where that is not as it was told last.
+
+        While a turn is under way, only once it moved by a hundredth of
+        what there is: an agent says it with every request, and each time
+        it is told is a row of the ledger.
+        """
+        if session.context is None or session.context == session.context_told:
+            return
+        used, window = session.context
+        if session.in_turn and session.context_told is not None:
+            before, of = session.context_told
+            if of == window and abs(used - before) * _CONTEXT_STEPS < window:
+                return
+        session.context_told = session.context
+        self._emit(session, protocol.ContextEvent(session_id=session.id, used=used, window=window))
 
     def _on_tool_update(self, session: AcpSession, update: dict[str, Any]) -> None:
         from nekopower.acp import updates
@@ -1554,6 +1577,20 @@ class AcpRuntime:
             session.meter.work(asyncio.get_running_loop().time())
             self._wind_clock(session)
 
+    def _tell_work(self, session: AcpSession) -> None:
+        """Tell what the commission took so far, for the host to keep with it: after each turn, and as the user allows more."""
+        if session.meter is not None:
+            told = session.meter.told(asyncio.get_running_loop().time())
+            self._emit(session, protocol.WorkEvent(session_id=session.id, **told))
+
+    def _tell_after_turn(self, session: AcpSession) -> None:
+        """Tell what a turn that is over came to, however it ended, before its end is told."""
+        if self._sessions.get(session.id, session) is not session:
+            # Another session has that id by now, and may be at another commission.
+            return
+        self._tell_work(session)
+        self._tell_context(session)
+
     def _wind_clock(self, session: AcpSession) -> None:
         """Wake when the time a commission may work is up, while a turn is under way."""
         if session.clock is not None and not session.clock.done():
@@ -1632,8 +1669,6 @@ class AcpRuntime:
                     # It does not stop when told to: its process is ended, and its sessions with it
                     # (taken up later, where it can be). Nobody is asked about work it would go on with.
                     logger.warning("%s did not stop its turn when told to; its process is ended", self._name)
-                    # What it took is kept first: a session taken up later goes on from that, not from before.
-                    await self._note_briefed(session)
                     await asyncio.to_thread(process.connection.kill)
                     return False
             if self._past(session):
@@ -1667,6 +1702,7 @@ class AcpRuntime:
                 await self.abort(session.id)
                 return False
             meter.allow_more(measure, loop.time())
+            self._tell_work(session)
             # Allowed more (a new round, say, after a refusal before): it is at work again, not handing over.
             session.winding_up = False
             if cut and not session.spec.resume_only:
@@ -1719,16 +1755,16 @@ class AcpRuntime:
         stopped (``_queue_own``). Before the first turn of a session (one
         taken up included) and before a commission's opening, the host is
         asked whether the commission may be worked on (``_standing``): whether
-        the user refused it more is the host's to say (it keeps that), and a
-        commission that was is not given a fresh allowance by being opened
-        again, nor goes on with what a session kept of its count. The rest is
-        counted against the limits (``limits.py``).
+        the user refused it more, and what it took before, is the host's to
+        say (it keeps both), so that no commission is given a fresh allowance
+        by being opened again. The rest is counted against the limits
+        (``limits.py``).
         """
         if self._limits_work():
             opening = any(isinstance(text, _Given) and text.opening for text in session.queue)
             # (No count: none was begun, or the host could not say whether one may be.)
             unknown = session.turn == 0 or session.meter is None
-            if (opening or unknown) and not await self._standing(session, opening=opening):
+            if (opening or unknown) and not await self._standing(session):
                 return False
         meter = session.meter
         if meter is None:
@@ -1750,13 +1786,14 @@ class AcpRuntime:
         meter.messages += 1
         return True
 
-    async def _standing(self, session: AcpSession, *, opening: bool) -> bool:
+    async def _standing(self, session: AcpSession) -> bool:
         """Ask the host whether the commission may be worked on; only its plain yes lets it.
 
-        Allowed, an opening begins its count anew, as does a session with
-        none of it. One the user allowed no more is stopped (``stop``), or,
+        Its count goes on from what the host says it took, in this session
+        or in others before it (``took``): one that took nothing begins at
+        nothing. One the user allowed no more is stopped (``stop``), or,
         with a turn left to hand over in, told so in the turn that goes now
-        (``notice``), with nothing more of its count. Where the host could not
+        (``notice``), with nothing more than that. Where the host could not
         say (it failed, or said nothing), nothing is sent: what the user said
         may be on record where it could not be read. Its count is then let
         go of, so that it is asked again before anything else is sent. Where
@@ -1784,15 +1821,14 @@ class AcpRuntime:
             return False
         if isinstance(reply, Mapping) and reply.get("stop") is not True:
             if reply.get("allow") is True:
-                if opening or session.meter is None:
-                    self._fresh_count(session, chosen=reply.get("limits"))
+                self._count_from(session, reply)
                 return True
             notice = reply.get("notice")
             if isinstance(notice, str) and notice:
-                if opening or session.meter is None:
-                    self._fresh_count(session, at_limit=True, chosen=reply.get("limits"))
+                self._count_from(session, reply)
                 self._wind_up(session, notice)
-                return True
+                # (A session of the user's own has no such turn: it is stopped.)
+                return not session.spec.resume_only
         self._let_count_go(session)
         await self.abort(session.id)
         return False
@@ -1811,9 +1847,7 @@ class AcpRuntime:
         if session.clock is not None:
             session.clock.cancel()
             session.clock = None
-        if session.meter is not None:
-            # On record it stays: a session taken up later is not given all of it anew.
-            session.took = session.meter.to_json(asyncio.get_running_loop().time())
+        # (What it took was told after each turn: the host has it.)
         session.meter = None
 
     # -- sessions ---------------------------------------------------------
@@ -2050,11 +2084,6 @@ class AcpRuntime:
                 raise self.Unavailable(f"{self._name} created a session without an id")
             session.agent_id = agent_id
         process.by_agent_id[session.agent_id] = session
-        if resumed and known is not None and self._limits_work():
-            from nekopower.acp.limits import WorkMeter
-
-            # The commission under way goes on with what it took so far.
-            session.meter = WorkMeter.from_json(known.get("work"))
         if resumed and known is not None:
             # (One begun anew was promised none of it.)
             session.owed = [
@@ -2104,7 +2133,6 @@ class AcpRuntime:
         launch_version = ""
         if process is not None and process.agent is not None:
             launch_version = process.agent.agent_version
-        took = session.meter.to_json(asyncio.get_running_loop().time()) if session.meter is not None else session.took
         late = [
             {"tool": text.what, "text": str(text), **({"failed": text.failed} if text.failed is not None else {})}
             for text in session.owed
@@ -2117,7 +2145,6 @@ class AcpRuntime:
             "briefed": session.briefed,
             "previous": list(session.previous),
             **({"account": session.spec.account} if session.spec.account else {}),
-            **({"work": took} if took is not None else {}),
             **({"late": late} if late else {}),
         }
 
@@ -2420,6 +2447,7 @@ class AcpRuntime:
                     finally:
                         session.in_turn = False
                         self._rest(session)
+                        self._tell_after_turn(session)
                         self._turn_settled(session)
                         session.prompt_calls.clear()
                         session.turns += 1
@@ -2446,8 +2474,8 @@ class AcpRuntime:
                         # not said to be taken: it tells that again when it takes the commission up.
                         self._drop_queue(session)
                         code, params = await self._over_account(session, exc)
-                        if session.meter is not None:
-                            # What it took, this turn included, for a session taken up later.
+                        if session.owed:
+                            # What it is owed by now, for a session taken up later.
                             await self._note_turn(session)
                         break
                     # Stopped by the driver at a limit, and it answered the stop with
@@ -2471,8 +2499,8 @@ class AcpRuntime:
                     # twice does no harm, never told loses the commission.
                     session.briefed = True
                     await self._note_turn(session)
-                if session.meter is not None or late:
-                    # What it took so far, and what it is owed, for a session that is taken up in another process.
+                if late:
+                    # What it is owed, or is not any more, for a session that is taken up in another process.
                     await self._note_turn(session)
                 if session.gone:
                     # Its process went meanwhile: the end is told now (below), whatever the user is

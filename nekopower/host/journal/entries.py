@@ -590,6 +590,13 @@ class _Builder:
         usage["tokens"] += max(0, int(total))
         _bump(self.turn, row.rowid)
 
+    def _on_context(self, row: Row, payload: Mapping[str, Any]) -> None:
+        used = payload.get("used")
+        if self.turn is None or not isinstance(used, int):
+            return
+        self.turn["usage"]["context"] = used
+        _bump(self.turn, row.rowid)
+
     def _on_reply_start(self, row: Row, payload: Mapping[str, Any]) -> None:
         self.reply = self._entry("reply", row, text="")
 

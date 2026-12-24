@@ -30,6 +30,10 @@ those of its session (``SESSION_ROWS_PREFIX``). What takes long to add up is
 read on a connection of its own, off the event loop and off the ledger's
 thread (``Ledger.read``). No model is asked and nothing is written.
 
+Of a kind that says nothing of its requests, how full the context of its
+sessions is may be told all the same: the latest ``context`` row of one, as
+its runtime said it.
+
 A number a kind of task agent does not report is None, never 0: what a kind
 reports is known from its capabilities (``RuntimeCapabilities.usage``), and a
 request that leaves something out (a runtime that does not say when it asked)
@@ -223,9 +227,10 @@ class UsageBoard:
             "kind": kind, "reports": can.usage, "context": None, "speed": None, "allowance": None,
             "helpers": rows["helpers"],
         }
-        if can.usage != "none":
+        if can.usage != "full":
+            told["context"] = rows["context"]
+        else:
             told["context"] = await self._context(session, latest, can, rows["last"])
-        if can.usage == "full":
             told["speed"] = rows["speed"]
             told["allowance"] = await self._allowance(session, held or latest, standing)
         return told
@@ -376,9 +381,31 @@ def _of_session(conn: sqlite3.Connection, session_id: str, commission_id: str | 
         }
     return {
         "last": recent[-1][1] if recent else None,
+        "context": _context_told(conn, session_id),
         "speed": speed,
         "helpers": _helpers(conn, commission_id) if commission_id else [],
     }
+
+
+def _context_told(conn: sqlite3.Connection, session_id: str) -> dict[str, Any] | None:
+    """How full the context of a session is, as its runtime said it last; None where it never did.
+
+    It says no more than that: not when it sums up, nor what a request found in its cache.
+    """
+    latest = None
+    for row in conn.execute(
+        "SELECT id FROM commissions WHERE session_id = ? ORDER BY updated_at DESC LIMIT ?", (session_id, _COMMISSIONS_LOOKED_AT)
+    ).fetchall():
+        said = conn.execute(
+            "SELECT rowid, payload FROM events WHERE commission_id = ? AND type = 'context' ORDER BY seq DESC LIMIT 1", (row["id"],)
+        ).fetchone()
+        if said is not None and (latest is None or said["rowid"] > latest["rowid"]):
+            latest = said
+    told = _payload(latest["payload"]) if latest is not None else {}
+    used, window = _whole(told.get("used")), _whole(told.get("window"))
+    if not used or not window:
+        return None
+    return {"used": used, "window": window, "compact_at": None, "cached": None, "fresh": None}
 
 
 def _recent(conn: sqlite3.Connection, session_id: str) -> list[tuple[float, dict[str, Any]]]:

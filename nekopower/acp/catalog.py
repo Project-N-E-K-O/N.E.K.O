@@ -263,6 +263,9 @@ def _opencode_asks(workdir: str) -> dict[str, Any]:
 # host on a real computer on 2026-12-23 (``verified``): a small task, a stop,
 # work after it, and the session taken up once the host had started again.
 #
+# ``usage`` is what was seen: all three said how full their context is with their
+# requests (``usage_update``), and nothing of what each request used.
+#
 # ``asks_before`` is what was seen: all three asked before they wrote a file or
 # ran a command that changes anything. A command that only reads they may run
 # unasked (Claude Code and Codex know some that do), as they read files.
@@ -280,9 +283,8 @@ CATALOG: tuple[Kind, ...] = (
         cautious=Cautious(modes=("read-only",), settings=("CODEX_CONFIG", _codex_folder)),
         # Which folder is not to be trusted is said to a process as it starts.
         sessions_per_process=1,
-        # Its documents say it reports how full its context is, and its account's quota; the host
-        # receives none of it yet (no event carries it until the usage work adds one).
-        usage="none",
+        # It says how full its context is. (What is left of its account's quota is asked apart: ``standing.py``.)
+        usage="context",
         asks_before="writes_and_commands",
         verified=(Verified("windows", "codex-acp 2.17.0 (Codex 0.179.0)", "2026-12-23"),),
         resume=True,
@@ -311,7 +313,8 @@ CATALOG: tuple[Kind, ...] = (
         cautious=Cautious(
             modes=("default",), session_meta={"claudeCode": {"options": {"settingSources": ["user"]}}},
         ),
-        usage="none",
+        # What it says of costs besides is no money on a subscription, and is not told (``updates.py``).
+        usage="context",
         asks_before="writes_and_commands",
         verified=(Verified("windows", "claude-agent-acp 0.119.2 (Claude Code 2.1.355)", "2026-12-23"),),
         resume=True,
@@ -332,8 +335,8 @@ CATALOG: tuple[Kind, ...] = (
         cautious=Cautious(
             env={"OPENCODE_CONFIG_PROJECT_DISABLE": "1"}, settings=("OPENCODE_CONFIG_CONTENT", _opencode_asks),
         ),
-        # Its documents say it reports tokens and cost; the host receives none of it yet.
-        usage="none",
+        # Its documents say it reports tokens and cost as well: not in what ACP has a place for.
+        usage="context",
         asks_before="writes_and_commands",
         verified=(Verified("windows", "OpenCode 2.6.7", "2026-12-23"),),
         resume=True,
@@ -370,7 +373,8 @@ CATALOG: tuple[Kind, ...] = (
         cautious=Cautious(args=("--approval-mode", "default"), modes=("default",)),
         # acpAgent.ts keeps a map of sessions, each with the settings of its own folder.
         sessions_per_process=0,
-        usage="none",
+        # acp-integration/session/emitters/MessageEmitter.ts: ``usage_update`` after each request of the session's own.
+        usage="context",
         # acpAgent.ts, ``initialize``: resume, load, list, delete, close, fork; image.
         resume=True,
         images=True,
@@ -410,7 +414,8 @@ CATALOG: tuple[Kind, ...] = (
         ),
         # packages/acp-server/src/server.ts: one process, sessions of any folder.
         sessions_per_process=0,
-        usage="none",
+        # packages/acp-server/src/session.ts: ``usage_update``, with how full its context is.
+        usage="context",
         # docs/en/reference/kimi-acp.md: load, resume, list, close, delete, fork; image.
         resume=True,
         images=True,

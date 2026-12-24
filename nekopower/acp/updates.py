@@ -30,10 +30,11 @@ agent adds under ``_meta`` is not.
   of steps each time.
 * ``current_mode_update``, ``config_option_update`` of a mode,
   ``subagent_update`` and ``notice``: ``notice``.
+* ``usage_update``: ``context``, how full the context is. Not ``usage``,
+  which is one model request. What it says of costs is not told: on a
+  subscription that is no money anybody pays.
 
-Not told: ``usage_update`` (how full the context is: as a ``usage`` event it
-would count as a model request), what the user said, commands, titles,
-compactions, and the rest.
+Not told: what the user said, commands, titles, compactions, and the rest.
 """
 
 from __future__ import annotations
@@ -200,6 +201,18 @@ def plan_update(update: Mapping[str, Any]) -> tuple[str, list[dict[str, str]] | 
             # A plan written as a text: one step, which is the text.
             return plan["planId"], [{"text": plan["content"], "status": "in_progress"}]
     return None
+
+
+def context_of(update: Mapping[str, Any]) -> tuple[int, int] | None:
+    """Return how much of its context a session uses, and how much there is, from a ``usage_update``; None where that is not said.
+
+    Nothing used is taken for not said: a session that is at work has used
+    some, and a page shows no 0 for what is not known.
+    """
+    used, size = update.get("used"), update.get("size")
+    if type(used) is not int or type(size) is not int or used <= 0 or size <= 0:
+        return None
+    return used, size
 
 
 def mode_of(update: Mapping[str, Any]) -> str | None:

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { createPinia } from 'pinia'
-import { createApp, defineComponent, h, nextTick, reactive, ref, watchEffect } from 'vue'
+import { computed, createApp, defineComponent, h, nextTick, reactive, ref, shallowRef, watchEffect } from 'vue'
 import type { Component } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { i18n } from '@/i18n'
@@ -567,6 +567,22 @@ describe('how it stands', () => {
       unmount!()
       unmount = null
       await vi.advanceTimersByTimeAsync(120_000)
+      expect(getMeter).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it('is read again as it remembers more, where that is all its kind says of what it uses', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(getMeter).mockReset().mockResolvedValue({} as SessionMeter)
+      const turn = ref({ type: 'turn', id: 't1', ended_at: null, usage: { requests: 0, tokens: 0, context: 5000 } })
+      const journal = { turns: shallowRef([{ id: 't1', entries: computed(() => [turn.value]) }]) } as unknown as Journal
+      show(defineComponent({ setup: () => { useMeter('s1', () => journal, () => null); return () => null } }), {})
+      await vi.advanceTimersByTimeAsync(10)
+      expect(getMeter).toHaveBeenCalledTimes(1)
+      turn.value = { ...turn.value, usage: { requests: 0, tokens: 0, context: 9000 } }
+      await vi.advanceTimersByTimeAsync(1100)
       expect(getMeter).toHaveBeenCalledTimes(2)
     } finally {
       vi.useRealTimers()

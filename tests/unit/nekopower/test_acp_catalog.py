@@ -470,7 +470,7 @@ async def test_the_kinds_are_listed_by_the_names_a_page_shows(tmp_path: Path) ->
         assert [(item["name"], item.get("display")) for item in listed] == [
             ("builtin", None), (RUNTIME_DSH, "DeepSeek Harness"), *((kind.id, kind.display) for kind in CATALOG),
         ]
-        assert listed[2]["capabilities"]["usage"] == "none" and listed[2]["capabilities"]["gateway"] is False
+        assert listed[2]["capabilities"]["usage"] == "context" and listed[2]["capabilities"]["gateway"] is False
         assert (await host.set_default_runtime("codex"))["default"] == "codex"
     finally:
         await host.shutdown()

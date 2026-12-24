@@ -34,14 +34,19 @@ export function dailyAllowance(now, { pace = 0.8 } = {}) {
   }
 }
 
+/** What each kind says of what it uses; one that is not here says nothing. */
+const REPORTS = { builtin: 'full', dsh: 'full', codex: 'context' }
 /** `reports`: what this kind says of itself. */
 export function meterOf(row, sessions, now, { daily = dailyAllowance(now) } = {}) {
-  const reports = { builtin: 'full', dsh: 'full' }[row.runtime] ?? 'none'
+  const reports = REPORTS[row.runtime] ?? 'none'
   const helpers = sessions.filter((each) => each.parent_id === row.id && each.commission).map((each) => ({
     commission_id: each.commission.id, session_id: each.id, name: each.name, kind: each.runtime, preset: each.preset, status: each.commission.status,
     tokens: ['builtin', 'dsh'].includes(each.runtime) ? 236_400 : null, requests: ['builtin', 'dsh'].includes(each.runtime) ? 9 : null,
   }))
-  if (reports === 'none') return { kind: row.runtime, reports, context: null, speed: null, allowance: null, helpers }
+  if (reports !== 'full') {
+    const context = reports === 'context' ? { used: 87_300, window: 258_400, compact_at: null, cached: null, fresh: null } : null
+    return { kind: row.runtime, reports, context, speed: null, allowance: null, helpers }
+  }
   const house = row.runtime === 'builtin'
   const roll = dice(7)
   const reused = [0, 0.71, 0.86, 0.9, 0.92, 0.94, 0.05, 0.88, 0.93, 0.95, 0.96, 0.96, 0.97, 0.97]
@@ -107,7 +112,7 @@ export function usageOf(days, now, { daily = dailyAllowance(now), empty = false 
     const tokens = sum((day) => day.kinds[kind]?.tokens ?? 0)
     const outcomes = { done: 0, failed: 0, quiet: 0 }
     for (const each of recent) outcomes[each.outcome] += 1
-    const known = reports !== 'none'
+    const known = reports === 'full'
     return { kind, reports, requests: known ? requests : null, tokens: known ? tokens : null, read: known ? Math.round(tokens * 0.985) : null, cached: known ? Math.round(tokens * 0.86) : null, written: known ? Math.round(tokens * 0.015) : null, outcomes, recent, own: null, cost: null }
   }
   return {
@@ -116,7 +121,7 @@ export function usageOf(days, now, { daily = dailyAllowance(now), empty = false 
     before: empty ? { requests: 0, tokens: 0 } : { requests: Math.round(total.requests * 1.31), tokens: Math.round(total.tokens * 1.42) },
     peak: total.requests ? { ...peak, commission: { id: 'c-2', title: THINGS[0].title, session_id: 's-xiaodi' } } : null,
     daily,
-    kinds: empty ? [] : [kindOf('builtin', 'full', things(46, 5, 0.09, 0.07)), kindOf('dsh', 'full', things(19, 11, 0.16, 0.1)), kindOf('codex', 'none', things(7, 23, 0.1, 0.1))],
+    kinds: empty ? [] : [kindOf('builtin', 'full', things(46, 5, 0.09, 0.07)), kindOf('dsh', 'full', things(19, 11, 0.16, 0.1)), kindOf('codex', 'context', things(7, 23, 0.1, 0.1))],
   }
 }
 /** The same thing with more to it than there is room for: many files, several helpers, and what it changed waits for the user. */

@@ -1446,6 +1446,17 @@ class EventsMixin:
 
         return await self.run(work)
 
+    async def last_event_of(self, commission_id: str, kind: str) -> dict[str, Any] | None:
+        """Return what the latest event of a kind of a commission says; None where it has none."""
+
+        def work(conn: sqlite3.Connection) -> dict[str, Any] | None:
+            row = conn.execute(
+                "SELECT payload FROM events WHERE commission_id = ? AND type = ? ORDER BY seq DESC LIMIT 1", (commission_id, kind)
+            ).fetchone()
+            return _load(row["payload"]) if row is not None else None
+
+        return await self.run(work)
+
     @staticmethod
     def _stuck_on_runtime(conn: sqlite3.Connection, commission_id: str) -> dict[str, Any] | None:
         """``stuck_on_runtime``, within a transaction."""

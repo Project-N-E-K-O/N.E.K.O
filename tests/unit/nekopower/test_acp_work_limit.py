@@ -103,6 +103,66 @@ async def test_refused_it_hands_over_in_one_turn_and_is_stuck_after_that(hosts, 
     await let_go(host)
 
 
+def test_a_commission_goes_on_from_what_it_took_and_up_to_where_the_user_let_it(monkeypatch) -> None:
+    from config import nekopower_settings
+    from nekopower.acp.limits import WorkMeter
+
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 100)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 10)
+    meter = WorkMeter.from_settings()
+    assert meter.told(0.0) == {"seconds": 0.0, "messages": 0}
+    meter.seconds, meter.messages = 100.0, 4
+    assert meter.over(0.0, sending=True) == "time"
+    # Allowed as much again, from what was used by then; what it is given to hand over in is no word of the user's.
+    meter.allow_more("time", 0.0)
+    meter.allow_more("messages", 0.0, 1)
+    told = meter.told(0.0)
+    assert told == {"seconds": 100.0, "messages": 4, "seconds_allowed": 200.0} and meter.messages_allowed == 5
+    again = WorkMeter.from_settings(None, told)
+    assert (again.seconds, again.messages, again.seconds_allowed, again.messages_allowed) == (100.0, 4, 200.0, 10)
+    assert again.told(0.0) == told and again.over(0.0, sending=True) is None
+    # What the user set since holds, where it is more; a limit they took away is none, whatever was allowed before.
+    assert WorkMeter.from_settings({"seconds": 500}, told).seconds_allowed == 500.0
+    assert WorkMeter.from_settings({"seconds": 50}, told).seconds_allowed == 200.0
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    assert not WorkMeter.from_settings(None, told).limits_time
+    # Nothing readable is nothing taken.
+    for unread in (None, {}, {"text": "?"}, {"seconds": "4", "messages": True}, {"seconds": float("nan"), "messages": -3}):
+        assert WorkMeter.from_settings(None, unread).told(0.0) == {"seconds": 0.0, "messages": 0}
+
+
+async def test_what_a_commission_took_is_handed_back_with_it_and_to_no_other(hosts, tmp_path) -> None:
+    host, commission_id, session_id, release = await _at_work(hosts, tmp_path)
+    manager = host.task_agents
+    for told in ({"seconds": 60.0, "messages": 3, "seconds_allowed": None}, {"seconds": 90.5, "messages": 4, "messages_allowed": 64}):
+        manager._events.put_nowait({"type": "work", "session_id": session_id, "seq": 7, **told})
+    took = {"seconds": 90.5, "messages": 4, "messages_allowed": 64}
+    # Its latest word, handled before the answer, and as it was told.
+    assert await manager._cb_budget(session_id, {"work": {"standing": True}}) == {"allow": True, "took": took}
+    assert await host.ledger.last_event_of("another", "work") is None
+    release.set()
+    await wait_status(host, commission_id, "done")
+    await let_go(host)
+
+
+async def test_how_full_the_context_is_cuts_nothing_the_agent_says_and_begins_no_turn(hosts, tmp_path) -> None:
+    host, commission_id, session_id, release = await _at_work(hosts, tmp_path)
+    manager = host.task_agents
+    session = manager._sessions[commission_id]
+    session.text[:] = ["half a sen"]
+    begun = session.turn_id
+    manager._events.put_nowait({"type": "context", "session_id": session_id, "seq": 7, "used": 12_797, "window": 258_400})
+    await manager.settle()
+    assert await host.ledger.last_event_of(commission_id, "context") == {"used": 12_797, "window": 258_400}
+    assert session.text == ["half a sen"] and session.turn_id == begun
+    # No request of a model, and none of the length of a conversation the host itself sums up.
+    kept = await host.ledger.get_session(session_id)
+    assert (kept.requests, kept.context_tokens, (await host.ledger.get(commission_id)).requests) == (0, 0, 0)
+    release.set()
+    await wait_status(host, commission_id, "done")
+    await let_go(host)
+
+
 def test_the_question_and_the_notice_are_written_in_every_language() -> None:
     for texts in brain_texts.PERMISSION_CATEGORY_TEXTS.values():
         for category in ("work_time_limit", "work_message_limit"):
@@ -566,6 +626,39 @@ async def test_a_commission_the_agent_refuses_is_given_in_full_when_taken_up_aga
     (given,) = _prompts(home)[2:]
     assert (f"Commission {commission_id}\nfix the footer of the shop site" in given) is not bool(saying)
     assert [given.count(text) for text in ("try the shop site again, in blue", "go on")] == [1, 1], given
+    await let_go(host)
+
+
+@pytest.mark.parametrize("sessions", ["resume,close", "close"], ids=["taken-up", "begun-anew"])
+async def test_a_commission_done_over_goes_on_from_what_it_took_in_whichever_session(hosts, tmp_path, monkeypatch, sessions: str) -> None:
+    """It failed once, and that was a message: done over, it is at its limit, though the agent begins a session anew for it."""
+    from config import nekopower_settings
+
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
+    monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 1)
+    home = _fake_kind(tmp_path, monkeypatch, FAKE_ACP_REFUSES="the shop site", FAKE_ACP_SESSIONS=sessions)
+    host = _host(hosts, tmp_path, ScriptedLLM([]))
+    await host.open_session("Lan", "Shop site", runtime="fake")
+    first = (await host.dispatch("fix the footer of the shop site", lanlan_name="Lan", lang="en")).commission_id
+    await _failed_and_let_go(host, first)
+    assert await host.tell(first, "try again")
+    question = (await wait_status(host, first, "waiting_user", timeout=30)).question()
+    assert (question["category"], question["detail"]) == ("work_message_limit", {"used": "1", "more": "1"})
+    # Asked before it is sent anything more.
+    assert len(_prompts(home)) == 1
+    assert await host.answer(first, "yes", choice="once")
+    await wait_status(host, first, "done", timeout=30)
+    took = await host.ledger.last_event_of(first, "work")
+    assert (took["messages"], took["messages_allowed"]) == (2, 2)
+    begun = [entry for entry in map(json.loads, (home / "fake-record.jsonl").read_text(encoding="utf-8").splitlines()) if entry["kind"] == "session/new"]
+    assert len(begun) == (2 if sessions == "close" else 1)
+    # Another commission has all of its own.
+    await wait_until(lambda: not host.task_agents.running, what="the session being released")
+    second = (await host.dispatch("fix the header of the shop site", lanlan_name="Lan", lang="en")).commission_id
+    await wait_status(host, second, "done", timeout=30)
+    assert (await host.ledger.last_event_of(second, "work"))["messages"] == 1
+    # Rows for the board and the limits: nobody who reads what a commission did comes upon them.
+    assert not {event.type for event in await host.ledger.events(first)} & {"work", "context"}
     await let_go(host)
 
 
