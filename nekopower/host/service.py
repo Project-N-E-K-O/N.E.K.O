@@ -397,6 +397,7 @@ class NekoPowerHost:
             release_session=self.task_agents.release_session,
             hold_files=self.task_agents.hold_files,
             release_files=self.task_agents.release_files,
+            written_out=self.task_agents.journal_texts.written_out,
             forget_runtime_session=self._forget_in_runtimes,
             reap_work_dirs=self.storage.reap_work_dirs,
             reap_worktrees=self.storage.reap_worktrees,
@@ -417,6 +418,11 @@ class NekoPowerHost:
             paths=self.paths.space,
             model=self._task_agent_model_name,
         )
+        # The journals of the sessions, and what is pushed of them to a page while one is open
+        # (``nekopower.host.journal``): made when first asked for.
+        self._journal: Any = None
+        self._journal_hub: Any = None
+        self._journal_hub_lock = asyncio.Lock()
         # A plugin's request for confirmation is put to the user by the
         # gateway, through the same waiting the task agents' own questions use.
         self.gateway.set_ask_user(self.task_agents.ask_user)
@@ -794,13 +800,18 @@ class NekoPowerHost:
 
     # -- what the commission board uses -----------------------------------
 
-    async def abort(self, commission_id: str, *, reason: str = "stopped") -> Commission | None:
+    async def abort(self, commission_id: str, *, reason: str = "stopped", all_told: bool = False) -> Commission | None:
         self._first_use()
-        return await self.brain.abort(commission_id, reason=reason)
+        return await self.brain.abort(commission_id, reason=reason, all_told=all_told)
 
-    async def tell(self, commission_id: str, text: str) -> bool:
+    async def tell(self, commission_id: str, text: str, **seen: Any) -> bool:
+        """Pass a sentence of the user's on; ``seen_question`` as ``SteeringMixin.tell`` takes it."""
         self._first_use()
-        return await self.brain.tell(commission_id, text)
+        return await self.brain.tell(commission_id, text, **seen)
+
+    async def run_of(self, commission_id: str) -> int | None:
+        """Return which run of a commission is the one under way, or the last (``Ledger.run_of``); None for none on record."""
+        return await self.ledger.run_of(commission_id)
 
     async def give_to_builtin(self, commission_id: str) -> bool:
         """Have the built-in runtime take a commission that is stuck on the one it was asked to run in."""
@@ -1013,6 +1024,114 @@ class NekoPowerHost:
         asked, and nothing is started.
         """
         return await self._board.view(project, lanlan_name, known_revision)
+
+    # -- the journals of the sessions (``nekopower.host.journal``) ----------
+
+    @property
+    def journal(self) -> Any:
+        """The journals of the sessions as a page reads them (``journal.reader.Journal``)."""
+        if self._journal is None:
+            from nekopower.host.journal.reader import Journal
+
+            self._journal = Journal(self.ledger, self.task_agents.journal_texts, self.task_agents.session_dir_of)
+        return self._journal
+
+    async def journal_hub(self) -> Any:
+        """What pushes the changes of the journals to the pages that are open (``journal.stream.Hub``), started.
+
+        Raises ``HostShuttingDown`` once the host is being shut down: none is
+        started that nothing would close.
+        """
+        async with self._journal_hub_lock:
+            if self._shut_down:
+                raise HostShuttingDown("the host is shutting down: no journal is pushed")
+            if self._journal_hub is None:
+                from nekopower.host.journal import listing
+                from nekopower.host.journal.stream import Hub
+
+                self._first_use()
+                hub = Hub(self.ledger, self.journal, lambda ids: listing.rows(self, ids), self._question_of)
+                await hub.start()
+                self._journal_hub = hub
+                self.task_agents.journal_hub = hub
+            return self._journal_hub
+
+    async def _question_of(self, commission_id: str) -> dict[str, Any] | None:
+        commission = await self.ledger.get(commission_id)
+        if commission is None or commission.status != "waiting_user":
+            return None
+        return commission.question()
+
+    async def _close_journal_hub(self) -> None:
+        # Under the lock it is started under: one being started as the host shuts down is closed once it is.
+        async with self._journal_hub_lock:
+            hub, self._journal_hub = self._journal_hub, None
+            self.task_agents.journal_hub = None
+            if hub is not None:
+                await hub.close()
+
+    def _agency_takes_work(self) -> bool:
+        """Whether work said in the agency is taken: not shut down, and NekoPower and its task agents switched on."""
+        if self._shut_down:
+            return False
+        if self._enabled_switch is not None and not self._enabled_switch():
+            return False
+        return self._task_agents_enabled is None or bool(self._task_agents_enabled())
+
+    async def _close_journal_texts(self) -> None:
+        # After the task agents: what their last events keep whole is handed over before this.
+        self.task_agents.journal_texts.close()
+
+    async def sessions_listing(self, *, archived: bool = False, before: int | None = None) -> dict[str, Any]:
+        """Return a page of the rows of the sessions (``journal.listing.listing``). Reads only."""
+        from nekopower.host.journal import listing
+
+        self._first_use()
+        return await listing.listing(self, archived=archived, before=before)
+
+    async def mark_read(self, session_id: str, cursor: int) -> bool:
+        """Put on record that the user read a session's journal as far as ``cursor``; False for a session not on record."""
+        return await self.ledger.set_read_cursor(session_id, cursor)
+
+    async def commission_in_session(self, session_id: str, text: str) -> str:
+        """File what the user said in the agency as a commission of one session, and start it. Returns its id.
+
+        Raises ``LookupError`` for a session that is not on record, and
+        ``ValueError`` with a code: ``session_busy`` while a commission is
+        under way in it (the user says more to that one instead),
+        ``not_taking_work`` for one that takes none (put away, or no more),
+        ``switched_off`` while NekoPower or its task agents are switched off
+        (nothing is filed; switched off before a task agent was given the
+        work, what was filed is down as stopped, the ledger's rows being
+        kept), ``too_long`` for more than a task agent is given
+        whole (``AGENCY_COMMISSION_TEXT_MAX_TOKENS``; nothing is filed), and
+        ``no_room`` where a disk it is to work on is too full (it is on
+        record as failed, and she is not told: the user is, by this). No
+        model is asked: its title is the beginning of what was said.
+        """
+        self._first_use()
+        if not self._agency_takes_work():
+            raise ValueError("switched_off")
+        short_of_room = False
+
+        async def room_to_work(commission: Any) -> bool:
+            nonlocal short_of_room
+            room = await self.brain.room_to_work(commission)
+            short_of_room = not room
+            return room
+
+        try:
+            commission_id = await self.task_agents.commission_in_session(
+                session_id, text, still_wanted=self._agency_takes_work, room_to_work=room_to_work
+            )
+        except ValueError as refused:
+            if str(refused) == "not_taking_work" and not self._agency_takes_work():
+                # Not taken because it was switched off meanwhile: said so, not as a session that takes none.
+                raise ValueError("switched_off") from refused
+            raise
+        if short_of_room:
+            raise ValueError("no_room")
+        return commission_id
 
     async def team_tasks(self, session_id: str, known_revision: str | None = None) -> dict[str, Any] | None:
         """Return the task list the leader ``session_id`` shares with its team; see ``board.read_team_tasks``.
@@ -2140,7 +2259,7 @@ class NekoPowerHost:
         display = getattr(driver, "display", None)
         return {
             "name": name,
-            # What a page calls a kind of agent of another maker; the others go by their name.
+            # What a page calls a runtime of another maker; one that has none goes by its name.
             **({"display": display} if isinstance(display, str) and display else {}),
             "installed": driver is None or await asyncio.to_thread(driver.installed),
             "default": name == default,
@@ -3652,9 +3771,11 @@ class NekoPowerHost:
             ("governance hooks", self.governance.aclose),
             ("dialogue channels", self.channels.close),
             ("task brain", self.brain.close),
+            ("journal push", self._close_journal_hub),
             # What is being added to dsh is stopped and undone before dsh itself goes.
             ("plugins of dsh", self._dsh_driver.close_plugins),
             ("task_agents", self.task_agents.shutdown),
+            ("journal full texts", self._close_journal_texts),
             ("built-in tools", self._release_builtins),
             ("gateway", self.gateway.stop),
             ("plugin runs", self.runner.aclose),

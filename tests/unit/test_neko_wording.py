@@ -1,4 +1,4 @@
-"""The companion is a "neko" in every text people or models read, and default user names avoid bad readings."""
+"""The companion is a "neko" in every text people or models read, and only new users get the new default names."""
 
 from __future__ import annotations
 
@@ -51,10 +51,16 @@ def test_shipped_text_never_uses_the_banned_word(folder, locale):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("locale, names", DEFAULT_USER_NAMES.items())
-def test_default_user_names(locale, names):
-    seed = json.loads((ROOT / "config" / "characters" / f"{locale}.json").read_text(encoding="utf-8"))
-    for user in (seed["主人"], get_localized_default_characters(locale)["主人"]):
-        assert (user["档案名"], get_character_nickname(user)) == names
+def test_new_users_get_the_default_names(locale, names):
+    user = json.loads((ROOT / "config" / "characters" / f"{locale}.json").read_text(encoding="utf-8"))["主人"]
+    assert (user["档案名"], get_character_nickname(user)) == names
+
+
+@pytest.mark.unit
+def test_existing_users_keep_the_old_fallback_name():
+    # The fallback fills in for an existing profile that lacks a user name.
+    user = get_localized_default_characters("zh-CN")["主人"]
+    assert (user["档案名"], user["昵称"]) == ("哥哥", "哥哥")
 
 
 @pytest.mark.unit

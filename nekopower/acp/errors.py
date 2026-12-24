@@ -12,10 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""What an agent driven over ACP fails with when it cannot be used. Imports nothing."""
+"""What an agent driven over ACP fails with when it, or a session of it, cannot be used. Imports nothing."""
 
 from __future__ import annotations
 
 
 class AcpUnavailable(RuntimeError):
     """An agent cannot be used on this computer, or for this session; the text says why."""
+
+
+class AcpSessionUnread(RuntimeError):
+    """What the host noted of a session could not be read just now. The agent is not at fault, and still has the session."""

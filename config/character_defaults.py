@@ -33,10 +33,12 @@ CONFIG_FILES = [
     'workshop_config.json',
 ]
 
+# Fallback for an existing profile with a missing or damaged user entry. New installs are seeded
+# from config/characters/<locale>.json, so changing the names here would rename existing users.
 DEFAULT_MASTER_TEMPLATE = {
-    "档案名": "宿主",
+    "档案名": "哥哥",
     "性别": "男",
-    "昵称": "人类",
+    "昵称": "哥哥",
 }
 
 # Default Live2D model name (directory/file stem without extension).
@@ -188,54 +190,45 @@ DEFAULT_CHARACTERS_CONFIG = {
 
 
 # Content-value translation maps (translate values only; retain Chinese keys because internal code depends on them)
-# 宿主 is not translated literally everywhere: the literal word is misleading in en / ja / ko,
-# so check slang and second meanings before changing any of these.
 _VALUE_TRANSLATIONS = {
     'en': {
-        '宿主': 'Human',
-        '人类': 'Human',
+        '哥哥': 'Brother',
         '男': 'Male',
         '女': 'Female',
         'T酱, 小T': 'T-chan, Little T',
     },
     'ja': {
-        '宿主': 'マスター',
-        '人类': '人間',
+        '哥哥': 'お兄ちゃん',
         '男': '男性',
         '女': '女性',
         'T酱, 小T': 'Tちゃん, 小T',
     },
     'zh-TW': {
-        '宿主': '宿主',
-        '人类': '人類',
+        '哥哥': '哥哥',
         '男': '男',
         '女': '女',
         'T酱, 小T': 'T醬, 小T',
     },
     'ru': {
-        '宿主': 'Носитель',
-        '人类': 'Человек',
+        '哥哥': 'Братик',
         '男': 'Мужской',
         '女': 'Женский',
         'T酱, 小T': 'Тян-тян, малышка Т',
     },
     'es': {
-        '宿主': 'Anfitrión',
-        '人类': 'Humano',
+        '哥哥': 'Hermano',
         '男': 'Masculino',
         '女': 'Femenino',
         'T酱, 小T': 'T-chan, Pequeña T',
     },
     'pt': {
-        '宿主': 'Anfitrião',
-        '人类': 'Humano',
+        '哥哥': 'Irmão',
         '男': 'Masculino',
         '女': 'Feminino',
         'T酱, 小T': 'T-chan, Pequena T',
     },
     'ko': {
-        '宿主': '인간',
-        '人类': '인간',
+        '哥哥': '오빠',
         '男': '남성',
         '女': '여성',
         'T酱, 小T': 'T짱, 꼬마 T',

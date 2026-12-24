@@ -369,6 +369,34 @@ describe('an open journal', () => {
     expect(written()[0]).toBe('abcdef')
   })
 
+  it('has the output of a call with no whole to read as far as its entry says it came: nothing twice, nothing lost', async () => {
+    // Its entry has the last lines of the output only, and no whole: how far the output came is said beside them.
+    const ran = (result: string, rev: number, size: number) => ({
+      type: 'tool', id: 'x', cursor: 3, rev, at: 1, turn: 't1', commission: 'c1', call_id: 'x', tool: 'bash', tool_kind: 'shell', state: 'running', ended_at: null, subject: 'x',
+      args: '', args_full: null, result, result_full: null, result_size: size,
+    }) as unknown as JournalEntry
+    const say = (offset: number, text: string): DeltaEvent => ({ session: 's', entry: 'x', type: 'tool', turn: 't1', commission: 'c1', offset, text })
+    const answer = (...entries: JournalEntry[]) => vi.mocked(getJournal).mockResolvedValue({ entries, before: null })
+    vi.mocked(getOutline).mockResolvedValue({ turns: [{ ...outline(1, 1, 3), ended_at: null, end: null }], between: [] })
+    answer(ran('1\n2\n', 3, 4))
+    const journal = openJournal('s')
+    await journal.load()
+    const written = () => holdOf(journal, 't1').view.value.pieces.flatMap((piece) => (piece.kind === 'process' ? [(piece.steps[0] as ToolEntry).result] : []))
+    journal.add(say(4, '3\n4\n'))
+    await vi.advanceTimersByTimeAsync(60)
+    expect(written()).toEqual(['1\n2\n3\n4\n'])
+    // Made after that piece, with no more than the end of the output.
+    answer(ran('3\n4\n', 5, 8))
+    await journal.load()
+    await vi.advanceTimersByTimeAsync(60)
+    expect(written()).toEqual(['3\n4\n'])
+    // Said again, it is there already; what comes after it goes on from where the output came to.
+    journal.add(say(6, '4\n'))
+    journal.add(say(8, '5\n'))
+    await vi.advanceTimersByTimeAsync(60)
+    expect(written()).toEqual(['3\n4\n5\n'])
+  })
+
   it('has a step that is over as its entry says, however much was written on the way', async () => {
     host([[1, 1, 2, null]])
     const journal = openJournal('s')
