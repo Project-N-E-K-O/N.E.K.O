@@ -460,7 +460,7 @@
   --nk-on-gold: #1c1a3d;
 
   --nk-ok: #7ee2b4;      --nk-ok-soft: rgb(126 226 180 / .16);
-  --nk-warn: #ffd07e;    --nk-warn-soft: rgb(255 208 126 / .16);
+  --nk-warn: #ff9f6e;    --nk-warn-soft: rgb(255 159 110 / .16);
   --nk-danger: #ff97a9;  --nk-danger-soft: rgb(255 143 163 / .16);
   --nk-danger-hover-bg: rgb(255 143 163 / .18);
   --nk-danger-active-bg: rgb(255 143 163 / .20);
