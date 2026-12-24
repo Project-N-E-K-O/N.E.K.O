@@ -743,7 +743,7 @@ def test_half_of_a_line_is_not_brought_on(tmp_path, monkeypatch, finished):
         assert (told, done.differing) == ('{"n": 1}\n{"n": 2}\n', ["s.jsonl"])
 
 
-@pytest.mark.parametrize("what", ["brought on", "written to meanwhile", "nothing whole to bring"])
+@pytest.mark.parametrize("what", ["brought on", "written to meanwhile", "written to as it is dated", "nothing whole to bring"])
 def test_one_that_ends_in_half_a_line_is_as_old_as_what_was_brought_on_to_it(tmp_path, monkeypatch, what):
     """A list goes by that, and whether the last turn of it is taken to be going on still."""
     from nekopower.outside import sharing
@@ -755,20 +755,31 @@ def test_one_that_ends_in_half_a_line_is_as_old_as_what_was_brought_on_to_it(tmp
     earlier, later = 1_700_000_000, 1_700_086_400
     os.utime(shared, (earlier, earlier))
     os.utime(mine, (later, later))
-    real = sharing._add
+    real, dated, said_there = sharing._add, os.utime, []
+
+    def says():
+        if not said_there:
+            said_there.append(True)
+            with shared.open("ab") as terminal:
+                terminal.write(b"theirs\n")
 
     def add(file, path, lines):
         real(file, path, lines)
         if what == "written to meanwhile":
-            with path.open("ab") as terminal:
-                terminal.write(b"theirs\n")
+            says()
+
+    def utime(path, *times, **named):
+        if what == "written to as it is dated" and path == shared:
+            says()
+        dated(path, *times, **named)
 
     monkeypatch.setattr(sharing, "_add", add)
+    monkeypatch.setattr(os, "utime", utime)
     done = share(own, home, ("projects",))
     # That it is not all is told each time.
     assert done.differing == ["s.jsonl"]
     said, at = shared.read_bytes().split(), shared.stat().st_mtime
-    if what == "written to meanwhile":
+    if what.startswith("written to"):
         # What was said there just now is as new as it is.
         assert said == [b"1", b"2", b"theirs"] and at > later
     else:

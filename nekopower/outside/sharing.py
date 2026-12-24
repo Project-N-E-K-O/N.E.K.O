@@ -201,10 +201,13 @@ def _brought_on(one: Path, other: Path) -> bool:
                 wrote = True
         # Further on than that, there is something of another program's between: both are in it, and that is to be told.
         alone = at_the_end.tell() == longer.tell() - len(half)
-    told = one.stat()
-    if wrote and alone and other.stat().st_size == told.st_size - len(half):
+    if wrote:
         # As old as what it has now, also where half a line is left out: a list goes by that.
+        told = one.stat()
         os.utime(other, ns=(told.st_atime_ns, told.st_mtime_ns))
+        # Looked at after that, and not before: what is said there from here on gives it its own time.
+        if other.stat().st_size != told.st_size - len(half):
+            os.utime(other)
     return alone and not half
 
 
