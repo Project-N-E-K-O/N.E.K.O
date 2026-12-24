@@ -1050,6 +1050,9 @@ class RuntimeEventsMixin:
         details = str(event.get("details") or "")
         if status == "progress":
             self._push_milestone(session, summary)
+            if event.get("done_so_far") is True and session.handing_over is None:
+                # As where it reports its commission over, which it does without a report from here on, maybe.
+                await self._takes_its_question_back(session, "ready")
             return
         if session.handing_over is not None:
             # Handed over already: whoever has it now reports on it.
@@ -1592,6 +1595,7 @@ class RuntimeEventsMixin:
                 # and the commission is stuck, not done. Whatever task
                 # agents it started are not waited for.
                 event_text = str(event.get("text") or "")
+                artifacts = event.get("artifacts") or ()
                 if event_text:
                     text, shown, ui_notice = event_text, None, None
                 else:
@@ -1606,6 +1610,7 @@ class RuntimeEventsMixin:
                     shown=shown,
                     ui_notice=ui_notice,
                     result_summary=self._summary(text),
+                    report_artifacts=artifacts,
                 )
             elif commission.status == "working":
                 if self._run_over_in_tree(session, event):
@@ -1639,12 +1644,14 @@ class RuntimeEventsMixin:
                     return
                 # The run ended without a closing report: its last words are the result.
                 text = str(event.get("text") or "")
+                artifacts = event.get("artifacts") or ()
 
                 def went_on() -> bool:
                     return isinstance(inputs, int) and inputs < session.sent
 
                 if not went_on() and await self._lands_first(
-                    session, text=text, reason="the run completed", run_over=True
+                    session, text=text, reason="the run completed", run_over=True, artifacts=artifacts,
+                    delivery=event.get("delivery"),
                 ):
                     # Worked on in a git worktree: done once what it changed is landed.
                     session.idle = True
@@ -1659,6 +1666,8 @@ class RuntimeEventsMixin:
                     reason="the run completed",
                     text=text,
                     result_summary=self._summary(text),
+                    report_artifacts=artifacts,
+                    suggested_delivery=event.get("delivery"),
                     unless=went_on,
                     hold=True,
                 )
@@ -2138,7 +2147,9 @@ class RuntimeEventsMixin:
         words; the keyboard-and-mouse and browser switches no longer ask the
         model beforehand, so this is where a wrong key first shows. Not with
         the built-in free key (``free``): there is no key or account of the
-        user's to fix then, and the error is told as it came. She is told that,
+        user's to fix then, and the error is told as it came. Nor in a
+        runtime that works on an account of its own: the key and the account
+        set here are none of its. She is told that,
         in English, as the host tells a model what happened
         (``TASK_AGENT_FAILED_NOTICE``), with ``detail``, the error as it
         came, when there is one; the HUD renders the localized notice via
@@ -2181,7 +2192,8 @@ class RuntimeEventsMixin:
                 except Exception:  # noqa: BLE001 - only what is said of it: the failure is written all the same
                     # Not known whether the note waits again: nothing is said of another try.
                     logger.warning("reading whether a commission filed for a note took it failed", exc_info=True)
-        if said in ("start", "run") and detail and not free and stuck_on is None:
+        own = commission is not None and self._on_own_account(commission.runtime)
+        if said in ("start", "run") and detail and not free and stuck_on is None and not own:
             said = model_failure_kind(detail) or said
         told, shown, ui_notice = reason, None, None
         if commission is not None and commission.parent_id is None:

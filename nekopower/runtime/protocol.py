@@ -287,6 +287,10 @@ class TaskAgentSpec(_Strict):
     # (``hand_to_partner``), by their runtimes; empty for a session that has
     # none, or that reaches them through the gateway.
     partners: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    # The commission the session is started for. A runtime that keeps something of a commission
+    # with the session tells by it whose that is: one that is taken up again may be opened once
+    # more (``opening``), where nothing of what was said is there. No model is told of it.
+    commission_id: str = Field(default="", exclude_if=lambda value: not value)
 
 
 # ---------------------------------------------------------------------------
@@ -641,6 +645,9 @@ class ReportEvent(_SessionEvent):
     delivery: ReportDelivery | None = None
     artifacts: list[str] | None = None
     create_pr: bool = False
+    # Of a ``progress``: the session said it is done, and more waits for it. What it
+    # asked the user before that needs no answer any more.
+    done_so_far: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class UsageEvent(_SessionEvent):
@@ -822,8 +829,13 @@ class EndedEvent(_SessionEvent):
     reason: EndReason
     # Stop reason of the last model response of the run, when there was one.
     stop_reason: str | None = None
-    # Text of the last model response of the run.
+    # Text of the last model response of the run. With what the session said it
+    # had done before, where that was told as a step only as more was waiting
+    # for it, and nothing was reported since; ``artifacts`` are those of that,
+    # and ``delivery`` how it wished that to be told.
     text: str = ""
+    artifacts: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    delivery: str | None = Field(default=None, exclude_if=lambda value: value is None)
     error: str | None = None
     error_kind: ErrorKind | None = None
     # Up to which of the texts the session was given this run is accounted

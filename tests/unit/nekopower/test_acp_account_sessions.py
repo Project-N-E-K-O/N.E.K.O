@@ -184,6 +184,30 @@ async def test_a_turn_that_ends_over_its_account_says_which_and_why(desk, tmp_pa
     assert (await at.state_of(account) == "needs_login") is (code == "account_needs_login")
 
 
+async def test_an_agent_that_asks_for_a_sign_in_offline_too_is_not_taken_at_its_word(desk, tmp_path: Path) -> None:
+    """OpenCode does: nobody can tell from it whether the account is at fault, or the network."""
+    at = desk(dataclasses.replace(KIND, asks_sign_in_offline=True))
+    account = await at.with_key("key-one")
+    await at.started(make_spec(tmp_path, account=account))
+    ended = await at.run("s1", "!error " + json.dumps({"code": -32000, "message": "Authentication required"}))
+    assert (ended["reason"], ended["code"], ended["params"]) == ("error", "account_or_network", {"account": account})
+    assert "network" in ended["error"] and "Authentication required" in ended["error"]
+    assert await at.state_of(account) != "needs_login"
+    # It found out as it came up: what comes next is put to one that comes up anew.
+    position = len(at.events.events)
+    await at.runtime.close("s1")
+    await at.events.wait_ended("s1", 20.0, start=position)
+    await at.started(make_spec(tmp_path, "s2", account=account))
+    assert len(at.record("initialize")) == 2
+
+
+async def test_a_start_refused_so_says_both_as_well(desk, tmp_path: Path) -> None:
+    at = desk(dataclasses.replace(KIND, asks_sign_in_offline=True), FAKE_ACP_AUTH="required")
+    refused = await at.started(make_spec(tmp_path))
+    assert (refused["type"], refused["code"], refused["params"]) == ("error", "account_or_network", {"account": "own"})
+    assert "network" in refused["message"] and await at.state_of("own") != "needs_login"
+
+
 async def test_what_an_agent_tells_of_its_quota_is_kept_with_the_account_its_process_works_with(desk, tmp_path: Path) -> None:
     at = desk()
     one, other = await at.with_key("key-one"), await at.with_key("key-other")
