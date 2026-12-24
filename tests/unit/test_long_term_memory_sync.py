@@ -3601,17 +3601,30 @@ async def test_repeated_conflicts_back_off_instead_of_spinning(owner):
     from services.chat_sync.long_term import MAX_CONSECUTIVE_CONFLICTS
     atomic_write_json(owner.directory / 'facts.json', [native_fact('mine', 'only on this device')])
     assert owner.native._capture('Neko', True)
+    server, theirs = PublishingServer(), []
+
+    def other_device_publishes_first():
+        theirs.append(native_fact(f't{len(theirs)}', f'other device {len(theirs)}'))
+        server.publish(export_document({'persona': {}, 'archive': [], 'reflections': [], 'facts': theirs},
+                                       1000 + len(theirs)))
+
+    for attempt in range(1, MAX_CONSECUTIVE_CONFLICTS + 1):
+        pending = local_state(owner)['pending']
+        other_device_publishes_first()
+        # Until the memory owner applies the newer revision, it is downloaded once
+        # and the upload that rests on the older one is refused once, not resent.
+        for _ in range(2):
+            result = await server.exchange(owner)
+            assert result['changed'] and local_state(owner)['pending'] == pending
+        assert (server.calls.count('PUT'), server.calls.count('GET')) == (attempt, attempt)
+        assert await owner.native.consume(UID)
+        assert owner.native._capture('Neko', False, UID, True)
     pending = local_state(owner)['pending']
-    server = PublishingServer()
-    server.publish(export_document({'persona': {}, 'archive': [], 'reflections': [], 'facts': []}, 1000))
-    for attempt in range(MAX_CONSECUTIVE_CONFLICTS):
-        result = await server.exchange(owner)
-        assert result['changed'] and local_state(owner)['pending'] == pending
-    # The published revision is downloaded once and then left for the memory owner.
-    assert server.calls.count('GET') == 1
+    other_device_publishes_first()
     with pytest.raises(OSError, match='^long_term_memory_conflict_unresolved$'):
         await server.exchange(owner)
-    assert local_state(owner)['pending'] == pending and local_state(owner)['base'] is None
+    assert local_state(owner)['pending'] == pending
+    assert 'mine' in {row['id'] for row in pending['document']['entries']}
 
 
 @pytest.mark.asyncio
