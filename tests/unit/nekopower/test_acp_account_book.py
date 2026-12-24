@@ -542,7 +542,8 @@ async def test_the_first_read_is_over_before_anything_else_is_written_though_who
 async def test_an_account_a_program_still_has_files_open_of_is_not_half_removed(desk: Desk) -> None:
     account = await desk.added(person("a"))
     with open(desk.directory(account.id) / "settings", encoding="utf-8"):
-        assert (await refusal(desk.book.remove(KIND, account.id))).code == "account_in_use"
+        refused = await refusal(desk.book.remove(KIND, account.id))
+        assert refused.code == "account_in_use"
         assert (desk.directory(account.id) / "settings").exists()
         assert (await desk.book.account(KIND, account.id)).state == "ok"
     await desk.book.remove(KIND, account.id)

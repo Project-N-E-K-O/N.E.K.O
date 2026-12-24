@@ -326,7 +326,8 @@ async def test_accounts_are_listed_changed_and_removed_through_the_console(at) -
     ):
         refused = await _json(request, status)
         assert refused["code"] == code and {key: refused.get(key) for key in more} == more
-    assert len((await _json(client.delete(f"{base}/{account_id}")))["accounts"]) == 2
+    left = await _json(client.delete(f"{base}/{account_id}"))
+    assert len(left["accounts"]) == 2
 
 
 async def test_a_page_that_is_open_hears_of_an_account_renamed_or_removed(at, monkeypatch) -> None:
