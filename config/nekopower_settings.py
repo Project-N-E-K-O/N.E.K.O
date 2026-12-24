@@ -74,7 +74,16 @@ model of the asked session thinks first, where that counts as output. An answer
 that stops at this cap is handed on as far as it goes."""
 
 ASK_TASK_AGENT_ROUTE_POOL = 60
-"""How many sessions, the ones last in use first, the router looks through."""
+"""How many sessions of task agents, the ones last in use first, the router
+looks through. Only those that may be asked count: neither expired ones nor
+external chats take up any of it."""
+
+ASK_TASK_AGENT_ROUTE_CHATS = 500
+"""The same for the external chats (groups and private chats), counted apart:
+a chat that has been quiet for long is found however many tasks were worked
+on since. One that is left out can neither be found nor keep another of its
+platform from looking like the only one, so this is only there to bound the
+work, far above how many chats there are."""
 
 ASK_TASK_AGENT_ROUTE_MIN_SCORE = 0.6
 """The router asks the best-matching session only when it holds at least this

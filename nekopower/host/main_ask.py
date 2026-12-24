@@ -39,6 +39,11 @@ Which session is meant
     it is clearly ahead (``ASK_TASK_AGENT_ROUTE_MIN_SCORE``,
     ``ASK_TASK_AGENT_ROUTE_MARGIN``); otherwise nobody is asked, nothing is
     counted, and she gets the best candidates back to ask again by id.
+    Looked through are the sessions of task agents last in use
+    (``ASK_TASK_AGENT_ROUTE_POOL``) and, counted apart, the external chats
+    (``ASK_TASK_AGENT_ROUTE_CHATS``), of either only what may be asked. A
+    name only sessions that may not be asked have is refused, unless a card
+    title or a chat's name is exactly the same.
 
 What may be asked
     Sessions of task agents (of a project, a member, or one commission) and
@@ -613,6 +618,7 @@ class MainAsk:
         bindings = {item.session_id: item for item in await self._ledger.list_channel_bindings()}
         shown_as = await self._ledger.channel_display_names()
         named = await self._ledger.sessions_named(target)
+        refused: MainAskAnswer | None = None
         if named:
             # An id or a name: settled, unless the name is that of several.
             looked: list[tuple[Session, Candidate | str]] = [
@@ -628,10 +634,15 @@ class MainAsk:
                 # Another character's main conversation: what it is called and its id are not
                 # told back; she hears what she asked for, refused.
                 shown = " ".join(target.split())
-                return MainAskAnswer(REFUSED, words["other_main"].format(name=shown), "other_main")
-            return self._refusal(session, str(reason), words)
+                refused = MainAskAnswer(REFUSED, words["other_main"].format(name=shown), "other_main")
+            else:
+                refused = self._refusal(session, str(reason), words)
+            if any(item.name != target for item in named):
+                # By its id, or how that begins: this one is meant and no other.
+                return refused
+            # By its name only: a title or a chat's name may be the very same, and is looked for below.
         pool = await self._pool(bindings, shown_as, asker)
-        if not pool:
+        if not pool and refused is None:
             return MainAskAnswer(REFUSED, words["nothing"], "nothing")
         wanted = target.casefold()
         same = [candidate for candidate in pool if wanted in candidate.names()]
@@ -644,6 +655,9 @@ class MainAsk:
             return same[0]
         if same:
             return self._candidates(same, words, lang, "ambiguous_name")
+        if refused is not None:
+            # Nothing else is called exactly so. What only resembles it is not what she named.
+            return refused
         ranked = await asyncio.to_thread(rank, target, pool)
         chosen = settle(ranked)
         if chosen is not None:
@@ -651,22 +665,40 @@ class MainAsk:
         matched = [item.candidate for item in ranked if item.hits > 0]
         met = any(item.meets and item.hits > 0 for item in ranked)
         # Nothing matched at all: the sessions last in use, for her to choose from.
-        shown = matched or sorted(pool, key=lambda item: item.session.last_active_at, reverse=True)
+        shown = matched or pool
         return self._candidates(shown, words, lang, "ambiguous" if met else "no_match")
 
     async def _pool(
         self, bindings: dict[str, Any], shown_as: dict[tuple[str, str], str], asker: str = ""
     ) -> list[Candidate]:
-        rows = await self._ledger.find_sessions(
-            kinds=_ASKABLE_KINDS, limit=settings.ASK_TASK_AGENT_ROUTE_POOL, commissions_each=3
-        )
+        """Return the sessions a description is matched with.
+
+        Task sessions and external chats apart, and of either only those that may be asked: none
+        that may not, and none of the other sort, crowds out one that has been quiet for a while.
+        The chats go by their bindings, so what was replaced for its chat is not among them.
+        """
+
+        def keep(session: Session) -> bool:
+            return session.status != "cleared" and not self._task_agents.runtime_capabilities(session.runtime).owns_transcript
+
+        chats = [item.session_id for item in bindings.values() if _platform_and_type(str(item.channel_kind or ""))[0]]
+        rows = [
+            *await self._ledger.find_sessions(
+                kinds=[kind for kind in _ASKABLE_KINDS if kind != SESSION_KIND_DIALOGUE],
+                keep=keep, alive=True, limit=settings.ASK_TASK_AGENT_ROUTE_POOL, commissions_each=3,
+            ),
+            *await self._ledger.find_sessions(
+                kinds=[SESSION_KIND_DIALOGUE], ids=chats,
+                keep=keep, limit=settings.ASK_TASK_AGENT_ROUTE_CHATS, commissions_each=3,
+            ),
+        ]
         pool: list[Candidate] = []
         for row in rows:
-            if row.session.status == "cleared":
-                continue
             found = await self._candidate(row.session, bindings, shown_as, commissions=row.commissions, asker=asker)
             if isinstance(found, Candidate):
                 pool.append(found)
+        # Of both sorts together, the ones last in use first: several of one name are shown in this order.
+        pool.sort(key=lambda item: item.session.last_active_at, reverse=True)
         return pool
 
     async def _candidate(

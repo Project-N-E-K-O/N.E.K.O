@@ -21,6 +21,7 @@ preset/model/card/board queries, and durable task agent lifecycle operations.
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import sqlite3
@@ -1669,6 +1670,9 @@ class SessionsMixin:
         kind: str | None = None,
         kinds: Iterable[str] | None = None,
         status: str | None = None,
+        ids: Iterable[str] | None = None,
+        keep: Callable[[Session], bool] | None = None,
+        alive: bool = False,
         limit: int = 200,
         commissions_each: int = 3,
     ) -> list[SessionRow]:
@@ -1680,8 +1684,13 @@ class SessionsMixin:
         the ones last in use among those that are asked for: what a
         caller looks through for words (``TaskAgentManager``) is that many
         rows and no more, however many sessions there are, and the kinds
-        it does not want take up none of them.
+        it does not want take up none of them. Nor do those that are not
+        among ``ids``, those ``keep`` says no to (asked on the ledger's
+        thread: it must neither block nor ask the ledger) and, with
+        ``alive``, those that take no more work (``session_alive``).
         """
+        from config.nekopower_settings import SESSION_SINGLE_LIFETIME_DAYS
+
         clauses: list[str] = []
         params: list[Any] = []
         for column, value in (("lanlan_name", lanlan_name), ("project", project), ("kind", kind), ("status", status)):
@@ -1692,14 +1701,30 @@ class SessionsMixin:
             wanted = [str(item) for item in kinds]
             clauses.append(f"kind IN ({', '.join('?' for _ in wanted)})" if wanted else "0")
             params.extend(wanted)
+        if ids is not None:
+            clauses.append("id IN (SELECT value FROM json_each(?))")
+            params.append(json.dumps([str(item) for item in ids]))
         sql = "SELECT * FROM sessions"
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
-        sql += " ORDER BY last_active_at DESC, rowid DESC LIMIT ?"
-        params.append(int(limit))
+        sql += " ORDER BY last_active_at DESC, rowid DESC"
+        picky = alive or keep is not None
+        if not picky:
+            sql += " LIMIT ?"
+            params.append(int(limit))
+        lifetime = SESSION_SINGLE_LIFETIME_DAYS * 86400.0
+
+        def wanted_one(conn: sqlite3.Connection, session: Session, now: float) -> bool:
+            if keep is not None and not keep(session):
+                return False
+            return not alive or self._under_way_in(conn, session.id) or not self._shelved(conn, session, now, lifetime)
 
         def work(conn: sqlite3.Connection) -> list[SessionRow]:
-            found = [item for item in (_session(row) for row in conn.execute(sql, params).fetchall()) if item]
+            read = (item for item in (_session(row) for row in conn.execute(sql, params)) if item)
+            if picky:
+                now = self._clock()
+                read = itertools.islice((item for item in read if wanted_one(conn, item, now)), int(limit))
+            found = list(read)
             rows: list[SessionRow] = []
             for session in found:
                 last = conn.execute(

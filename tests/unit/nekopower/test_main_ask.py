@@ -1541,3 +1541,127 @@ async def test_a_live_session_stopped_before_its_model_is_called_costs_nothing(m
     finally:
         gate.set()
         await host.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# Who is looked through: nobody that may not be asked crowds out one that may
+# ---------------------------------------------------------------------------
+
+
+async def _crowd(host: Any, count: int, *, days_ago: float, now: float, **more: Any) -> None:
+    """File that many task sessions, all last in use that long ago."""
+    made = [await _task(host, name=f"crowd-{index}", title=f"job {index}", **more) for index in range(count)]
+
+    def work(conn: Any) -> None:
+        conn.executemany("UPDATE sessions SET last_active_at = ? WHERE id = ?", [(now - days_ago * DAY, item.id) for item in made])
+
+    await host.ledger.run(work)
+
+
+@pytest.mark.parametrize("days_ago", [10, 1], ids=["expired", "still-askable"])
+async def test_a_quiet_chat_is_found_however_many_tasks_were_in_use_since(host, monkeypatch, days_ago):
+    copy = _stand_in(host, monkeypatch)
+    now = host.ledger._clock()
+    quiet = await _chat(host, platform="qq", chat_type="group", chat_id="g-1", shown_as="读书会")
+    await _chat(host, platform="qq", chat_type="group", chat_id="g-2", shown_as="跑团")
+    await _set(host, quiet.id, last_active_at=now - 21 * DAY)
+    await _crowd(host, settings.ASK_TASK_AGENT_ROUTE_POOL + 5, days_ago=days_ago, now=now)
+
+    # Two groups there: neither is taken for the only one.
+    unsure = await host.ask_task_agent("QQ群里那个", "q", lang="zh")
+    assert unsure.status == main_ask.CANDIDATES
+    assert quiet.id in unsure.text
+    assert await _counted(host) == []
+
+    for said in ("读书会", "QQ群读书会", "读书会那个群"):
+        assert (await host.ask_task_agent(said, "q", lang="zh")).session_id == quiet.id
+    assert [call["session_id"] for call in copy.calls] == [quiet.id] * 3
+
+
+async def test_a_quiet_chat_is_found_however_often_other_chats_were_replaced(host, monkeypatch):
+    _stand_in(host, monkeypatch)
+    monkeypatch.setattr(settings, "ASK_TASK_AGENT_ROUTE_CHATS", 3)
+    now = host.ledger._clock()
+    quiet = await _chat(host, platform="qq", chat_type="group", chat_id="g-1", shown_as="读书会")
+    await _set(host, quiet.id, last_active_at=now - 21 * DAY)
+    await _chat(host, platform="qq", chat_type="group", chat_id="g-2", shown_as="跑团")
+    for _ in range(4):
+        await host.ledger.bind_channel_session("Lan", "ext_qq_group", "g-2", rotate=True)
+    # A main conversation is no external chat, and takes up none of their number either.
+    for index in range(4):
+        await host.ledger.bind_channel_session(f"Role{index}", "main", "main")
+
+    assert (await host.ask_task_agent("读书会", "q", lang="zh")).session_id == quiet.id
+
+
+@pytest.mark.parametrize("why", ["expired", "cleared", "runtime"])
+async def test_a_quiet_leader_is_found_however_many_that_may_not_be_asked_were_in_use_since(host, monkeypatch, why):
+    _stand_in(host, monkeypatch)
+    now = host.ledger._clock()
+    leader = await _task(host, name="site-lead", kind="project", title="维护个人网站", project="site")
+    await _set(host, leader.id, last_active_at=now - 21 * DAY)
+    more: dict[str, Any] = {"runtime": "dsh"} if why == "runtime" else {}
+    await _crowd(
+        host, settings.ASK_TASK_AGENT_ROUTE_POOL + 5, days_ago=10 if why == "expired" else 1, now=now, **more
+    )
+    if why == "cleared":
+        await host.ledger.run(lambda conn: conn.execute("UPDATE sessions SET status = 'cleared' WHERE name LIKE 'crowd-%'"))
+
+    assert (await host.ask_task_agent("维护网站的那个", "q", lang="zh")).session_id == leader.id
+
+
+async def test_a_chat_called_as_an_expired_session_is_asked_by_that_name(host, monkeypatch):
+    copy = _stand_in(host, monkeypatch)
+    gone = await _task(host, name="小红")
+    await _set(host, gone.id, last_active_at=host.ledger._clock() - 10 * DAY)
+
+    # Nothing else is called exactly so: told that it is over, and nobody that only resembles it is asked.
+    await _task(host, name="other", title="小红的报告")
+    refused = await host.ask_task_agent("小红", "q", lang="zh")
+    assert (refused.status, refused.reason, refused.session_id) == (main_ask.REFUSED, "expired", gone.id)
+
+    chat = await _chat(host, platform="qq", chat_type="dm", chat_id="u-1", shown_as="小红")
+    assert (await host.ask_task_agent("小红", "q", lang="zh")).session_id == chat.id
+    # By its id (or how that begins) the expired one is meant, and no other.
+    for said in (gone.id, gone.id[:8]):
+        assert (await host.ask_task_agent(said, "q", lang="zh")).reason == "expired"
+    assert [call["session_id"] for call in copy.calls] == [chat.id]
+
+
+async def test_an_expired_name_two_chats_have_gets_both_to_choose_from(host, monkeypatch):
+    copy = _stand_in(host, monkeypatch)
+    gone = await _task(host, name="小红")
+    await _set(host, gone.id, last_active_at=host.ledger._clock() - 10 * DAY)
+    chats = [await _chat(host, platform=item, chat_type="dm", chat_id="u-1", shown_as="小红") for item in ("qq", "telegram")]
+
+    answer = await host.ask_task_agent("小红", "q", lang="zh")
+
+    assert answer.status == main_ask.CANDIDATES
+    assert all(chat.id in answer.text for chat in chats) and gone.id not in answer.text
+    assert copy.calls == []
+
+
+async def test_of_many_called_alike_a_chat_in_use_is_among_those_shown(host, monkeypatch):
+    _stand_in(host, monkeypatch)
+    now = host.ledger._clock()
+    for index in range(settings.ASK_TASK_AGENT_ROUTE_CANDIDATES + 1):
+        made = await _task(host, name=f"weekly-{index}", title="周报")
+        await _set(host, made.id, last_active_at=now - DAY)
+    chat = await _chat(host, platform="qq", chat_type="group", chat_id="g-1", shown_as="周报")
+
+    answer = await host.ask_task_agent("周报", "q", lang="zh")
+
+    assert (answer.status, answer.reason) == (main_ask.CANDIDATES, "ambiguous_name")
+    assert chat.id in answer.text
+
+
+async def test_an_old_session_with_a_commission_under_way_is_still_found(host, monkeypatch):
+    _stand_in(host, monkeypatch)
+    old = await _task(host, name="manual", title="翻译说明书")
+    commission, _made = await host.ledger.create(
+        lanlan_name="Lan", title="job", dispatch_text="job", source="dispatch", route="task_agent", session_id=old.id
+    )
+    assert commission.status == "queued"
+    await _set(host, old.id, last_active_at=host.ledger._clock() - 10 * DAY)
+
+    assert (await host.ask_task_agent("翻译说明书的那个", "q", lang="zh")).session_id == old.id
