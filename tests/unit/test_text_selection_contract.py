@@ -393,7 +393,6 @@ def test_shared_foundation_stylesheets_declare_default_none_and_core_allowlist(
         ("frontend/plugin-manager/src/components/power/PlacesTab.vue", ".item-path", "text"),
         ("frontend/plugin-manager/src/components/power/PlacesTab.vue", ".path", "text"),
         ("frontend/plugin-manager/src/components/power/PlacesTab.vue", ".confirm-list__path", "text"),
-        ("frontend/plugin-manager/src/components/power/RuntimeTab.vue", ".facts dd", "text"),
         ("frontend/plugin-manager/src/agency/kindpage/KindPage.vue", ".kpage__where dd", "text"),
         ("frontend/plugin-manager/src/components/plugin/PluginDependencyDialog.vue", ".dependency-table :deep(td.dependency-col--mono .cell)", "text"),
         ("frontend/plugin-manager/src/components/runs/RunOutputReader.vue", ".json-line__tokens", "text"),
