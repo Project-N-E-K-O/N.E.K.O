@@ -248,6 +248,8 @@ unset _scoped_state
 echo "backup: 数据目录 $home_dir"
 echo "backup: 将打包:$found"
 echo "backup: 恢复时另存的作品副本（companion/hobbies.neko-kept-*）不在备份内，请核对位置并单独保存。"
+[ -d "$state/state/familiar_accounts" ] \
+    && echo "backup: 给使魔登记的账号（state/familiar_accounts：登录、密钥和那几家自己存的对话）不在备份内，恢复办法见 README_Docker.md。"
 [ -n "$missing" ] && echo "backup: 不存在（跳过，全新安装属正常）:$missing"
 
 # ssl/ 与 instance_access.key 决定"终端要不要重新配对"，单独点名提示
@@ -257,7 +259,10 @@ echo "backup: 恢复时另存的作品副本（companion/hobbies.neko-kept-*）�
 # 默认**不排除**插件的 vendor/：那是插件的 Python 依赖，容器启动时不会重建，
 # 少了它恢复出来的插件会直接报「依赖缺失」并被跳过 —— 恢复了数据却少了能力。
 # 想让备份瘦身，用 --slim 明确接受"恢复后要重新安装插件依赖"。
+# 给使魔登记的账号一律不打包：里面是用户在 Codex、Claude Code 这些程序里的登录
+# 和密钥。同一份登录有了两份，两边会各自刷新、互相作废。
 EXCLUDES="
+--exclude=*/N.E.K.O/state/familiar_accounts
 --exclude=*/__pycache__
 --exclude=*.pyc
 --exclude=.DS_Store
