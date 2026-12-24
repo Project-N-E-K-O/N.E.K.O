@@ -26,6 +26,7 @@ from utils.legacy_vision import (
     mark_chat_image_refused,
 )
 from utils.sticker_vision import (
+    STICKER_VISION_SYSTEM_MAX_TOKENS,
     describe_sticker_image,
     is_sticker_vision_available,
     prepare_sticker_vision_data_url,
@@ -94,6 +95,10 @@ def test_sticker_prompts_cover_all_8_locales_and_respect_limits():
     ]
     for table in tables:
         assert expected_locales.issubset(table.keys())
+
+    assert len(prompts_sticker.STICKER_VISION_SYSTEM_PROMPT.encode("utf-8")) <= STICKER_VISION_SYSTEM_MAX_TOKENS
+    for prompt in prompts_sticker.STICKER_VISION_USER_PROMPTS.values():
+        assert len(prompt.encode("utf-8")) <= prompts_sticker.STICKER_VISION_USER_PROMPT_MAX_TOKENS
 
     # Every default & fallback label must be strictly < 7 characters.
     for loc, label in prompts_sticker.STICKER_FALLBACK_LABEL.items():
@@ -225,6 +230,7 @@ def test_store_lists_only_5_builtin_cats_and_serves_trimmed_png(tmp_path):
     cm = _make_config_manager(tmp_path)
     store = UserStickerStore(cm)
     catalog = store.list_stickers(language="zh-CN")
+    assert catalog["degraded"] is False  # A new library has no manifest yet.
     ids = [item["id"] for item in catalog["items"]]
     assert ids == [
         "builtin-cat-happy",
@@ -241,6 +247,68 @@ def test_store_lists_only_5_builtin_cats_and_serves_trimmed_png(tmp_path):
     assert len(etag) == 16
     with Image.open(io.BytesIO(data)) as img:
         assert max(img.size) <= 256
+
+
+def test_sticker_edits_in_one_millisecond_keep_commit_order(tmp_path, monkeypatch):
+    cm = _make_config_manager(tmp_path)
+    store = UserStickerStore(cm)
+    monkeypatch.setattr("utils.user_sticker_store.time", SimpleNamespace(time=lambda: 1_800_000_000.0))
+    created = store.create_sticker(prepare_sticker_upload(_make_png()), label="猫", description="小猫")
+    sid = created["id"]
+    first = store.update_sticker(sid, label="困猫")
+    second = UserStickerStore(cm).update_sticker(sid, description="小猫在打哈欠")
+    assert created["updatedAt"] < first["updatedAt"] < second["updatedAt"]
+    saved = next(item for item in store.list_stickers()["items"] if item["id"] == sid)
+    assert saved == second
+    assert (saved["label"], saved["description"]) == ("困猫", "小猫在打哈欠")
+
+
+def test_stored_sticker_label_survives_preferences_and_description_edits(tmp_path):
+    import json
+
+    cm = _make_config_manager(tmp_path)
+    store = UserStickerStore(cm)
+    created = store.create_sticker(prepare_sticker_upload(_make_png()), label="【 (猫) 】", description="小猫")
+    sid = created["id"]
+    assert created["label"] == "(猫)"
+    for catalog in (
+        store.list_stickers(),
+        store.update_preferences(order=[sid]),
+        store.update_preferences(hidden_builtins=["builtin-cat-calm"]),
+    ):
+        assert next(item["label"] for item in catalog["items"] if item["id"] == sid) == "(猫)"
+    assert store.update_sticker(sid, description="小猫在打哈欠")["label"] == "(猫)"
+    manifest = json.loads((cm.user_stickers_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["items"][sid]["label"] == "(猫)"
+    assert store.update_sticker(sid, label="「鱼」")["label"] == "鱼"
+
+
+def test_sticker_edit_replaces_an_oversized_timestamp_without_losing_the_manifest(tmp_path, monkeypatch):
+    import json
+    import sys
+
+    cm = _make_config_manager(tmp_path)
+    store = UserStickerStore(cm)
+    prepared = prepare_sticker_upload(_make_png())
+    sid = store.create_sticker(prepared, label="猫", description="小猫")["id"]
+    other = store.create_sticker(prepared, label="鱼", description="小鱼")
+    path = cm.user_stickers_dir / "manifest.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    # The old value fits Python's digit limit, but incrementing it adds a digit.
+    digits = min(sys.get_int_max_str_digits() or 4300, 4300)
+    raw["items"][sid]["updatedAt"] = int("9" * digits)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    original = path.read_bytes()
+    with pytest.raises(UserStickerStoreError):
+        store.update_sticker(sid, label="")
+    assert path.read_bytes() == original
+
+    monkeypatch.setattr("utils.user_sticker_store.time", SimpleNamespace(time=lambda: 1_800_000_000.0))
+    updated = store.update_sticker(sid, label="困猫")
+    assert updated["updatedAt"] == 1_800_000_000_000
+    saved = {item["id"]: item for item in store.list_stickers()["items"]}
+    assert saved[sid] == updated
+    assert saved[other["id"]] == other
 
 
 def test_store_crud_preserves_gif_animation_and_downscales_huge_static(tmp_path):
@@ -407,6 +475,129 @@ def test_prepare_sticker_upload_rejects_oversized_gif_frame_excess_frames_and_tr
     assert load_count["n"] == 7
 
 
+@pytest.mark.parametrize("field", ["items", "order", "hiddenBuiltins"])
+@pytest.mark.parametrize("damage", ["missing", "null", "wrong_type"])
+def test_incomplete_sticker_manifest_is_display_only(tmp_path, field, damage):
+    import json
+
+    cm = _make_config_manager(tmp_path)
+    store = UserStickerStore(cm)
+    created = store.create_sticker(prepare_sticker_upload(_make_png()), label="cat", description="test")
+    store.update_preferences(hidden_builtins=["builtin-cat-calm"])
+    path = cm.user_stickers_dir / "manifest.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if damage == "missing":
+        del raw[field]
+    elif damage == "null":
+        raw[field] = None
+    else:
+        raw[field] = [] if field == "items" else {}
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    before = path.read_bytes()
+
+    catalog = store.list_stickers()
+    assert catalog["degraded"] is True
+    assert catalog["orderAvailable"] is (field != "order")
+    assert catalog["hiddenBuiltinsAvailable"] is (field != "hiddenBuiltins")
+    assert "builtin-cat-calm" in catalog["order"]
+    if field != "items":
+        assert created["id"] in catalog["order"]
+    if field != "hiddenBuiltins":
+        assert catalog["hiddenBuiltins"] == ["builtin-cat-calm"]
+    with pytest.raises(UserStickerStoreError) as exc:
+        store.update_preferences(hidden_builtins=["builtin-cat-happy"])
+    assert (exc.value.code, exc.value.status_code) == ("manifest_corrupted", 503)
+    assert path.read_bytes() == before
+
+
+def test_sticker_catalog_distinguishes_temporary_fallback_from_empty_preferences(tmp_path, monkeypatch):
+    cm = _make_config_manager(tmp_path)
+    store = UserStickerStore(cm)
+    store.update_preferences(hidden_builtins=["builtin-cat-calm"])
+    manifest_path = cm.user_stickers_dir / "manifest.json"
+    read_text = Path.read_text
+
+    def fail_manifest_read(path, *args, **kwargs):
+        if path == manifest_path:
+            raise PermissionError
+        return read_text(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", fail_manifest_read)
+        catalog = store.list_stickers()
+        assert catalog["degraded"] is True
+        assert catalog["hiddenBuiltins"] == []
+        assert catalog["hiddenBuiltinsAvailable"] is False
+        assert catalog["orderAvailable"] is False
+    restored = store.list_stickers()
+    assert restored["degraded"] is False
+    assert restored["hiddenBuiltinsAvailable"] is True
+    assert restored["orderAvailable"] is True
+    assert restored["hiddenBuiltins"] == ["builtin-cat-calm"]
+
+
+@pytest.mark.parametrize("field", ["order", "hiddenBuiltins"])
+@pytest.mark.parametrize(
+    "unknown", ["builtin-cat-future", "sticker-00000000-0000-4000-8000-000000000001", {"invalid": True}]
+)
+def test_unknown_sticker_preference_keeps_known_preferences_usable(tmp_path, field, unknown):
+    import json
+
+    cm = _make_config_manager(tmp_path)
+    store = UserStickerStore(cm)
+    original = store.update_preferences(order=["builtin-cat-sad"], hidden_builtins=["builtin-cat-calm"])
+    path = cm.user_stickers_dir / "manifest.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw[field].insert(0, unknown)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+
+    catalog = store.list_stickers()
+    assert catalog["degraded"] is False
+    assert catalog["orderAvailable"] is True
+    assert catalog["hiddenBuiltinsAvailable"] is True
+    assert catalog["order"] == original["order"]
+    assert catalog["hiddenBuiltins"] == ["builtin-cat-calm"]
+    assert catalog["items"] == original["items"]
+    assert json.loads(path.read_text(encoding="utf-8")) == raw
+
+    # The next write drops unknown IDs without changing the other preference.
+    if field == "order":
+        store.update_preferences(hidden_builtins=[])
+    else:
+        store.update_preferences(order=["builtin-cat-happy"])
+    persisted = json.loads(path.read_text(encoding="utf-8"))
+    assert persisted[field] == original[field]
+    assert not {"degraded", "orderAvailable", "hiddenBuiltinsAvailable"}.intersection(persisted)
+
+
+def test_sticker_preferences_stay_readable_when_a_picture_fails_after_commit(tmp_path, monkeypatch):
+    import json
+
+    cm = _make_config_manager(tmp_path)
+    store = UserStickerStore(cm)
+    created = store.create_sticker(prepare_sticker_upload(_make_png()), label="猫", description="小猫")
+    image = cm.user_stickers_dir / "files" / f"{created['id']}.png"
+    write = store._write_manifest_locked
+
+    def lose_image_after_save(manifest):
+        write(manifest)
+        image.unlink()
+
+    monkeypatch.setattr(store, "_write_manifest_locked", lose_image_after_save)
+    order = ["builtin-cat-sad", created["id"], "builtin-cat-calm"]
+    saved = store.update_preferences(order=order, hidden_builtins=["builtin-cat-calm"])
+    for catalog in (saved, store.list_stickers()):
+        assert catalog["degraded"] is True
+        assert catalog["orderAvailable"] is True
+        assert catalog["hiddenBuiltinsAvailable"] is True
+        assert catalog["order"][:3] == order
+        assert [item["id"] for item in catalog["items"]] == [sid for sid in catalog["order"] if sid != created["id"]]
+        assert catalog["hiddenBuiltins"] == ["builtin-cat-calm"]
+    manifest = json.loads((cm.user_stickers_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert "hiddenBuiltinsAvailable" not in manifest and "orderAvailable" not in manifest
+    assert created["id"] in manifest["items"]
+
+
 def test_store_manifest_isolates_corrupted_numeric_fields_and_sweeps_orphans(tmp_path, monkeypatch):
     import json
 
@@ -488,6 +679,7 @@ def test_store_manifest_isolates_corrupted_numeric_fields_and_sweeps_orphans(tmp
         return orig_stat(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "stat", _flaky_stat)
+    assert store.list_stickers()["degraded"] is True
     with pytest.raises(UserStickerStoreError) as exc_info:
         store.update_preferences(hidden_builtins=["builtin-cat-calm"])
     assert exc_info.value.code == "manifest_corrupted"
@@ -497,6 +689,7 @@ def test_store_manifest_isolates_corrupted_numeric_fields_and_sweeps_orphans(tmp
     manifest_path.write_text("{corrupted json", encoding="utf-8")
     # Read-only listing still degrades cleanly to built-ins.
     degraded = store.list_stickers(language="zh-CN")
+    assert degraded["degraded"] is True
     assert len(degraded["items"]) == 5
     # Mutating create_sticker refuses and leaves surviving_file untouched!
     with pytest.raises(UserStickerStoreError) as exc_info:
@@ -598,9 +791,17 @@ async def test_describe_sticker_image_parses_json_and_enforces_short_label(tmp_p
         vision_skipped=False,
     )
     captured_kwargs = {}
+    sent = []
 
     class _FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            pass
+
         async def ainvoke(self, messages, **kwargs):
+            sent.append(messages)
             return SimpleNamespace(
                 content='```json\n{"label": "超绝震惊大瞪眼", "description": "一只瞪圆双眼举起爪子表示不敢相信的橘猫，配文真的假的"}\n```'
             )
@@ -618,12 +819,36 @@ async def test_describe_sticker_image_parses_json_and_enforces_short_label(tmp_p
 
     result = await describe_sticker_image(cm, _make_animated_gif(frames=2), language="zh-CN", filename="shock.gif")
     assert result.status == "ok"
+    assert len(sent) == 1
+    system, user = sent[0]
+    assert system["role"] == "system"
+    assert system["content"].startswith("======以下为")
+    assert system["content"].splitlines()[-1].startswith("======以上为")
+    assert user["content"][0]["text"] == prompts_sticker.STICKER_VISION_USER_PROMPTS["zh"]
+    assert user["content"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
     assert result.label == "超绝震惊大瞪"
     assert len(result.label) < 7
     assert "不敢相信的橘猫" in result.description
     assert "temperature" not in captured_kwargs
     assert captured_kwargs["max_completion_tokens"] > 0
     assert captured_kwargs["timeout"] > 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", [
+    '{"label":"好耶","description":"  "}',
+    '{"label":null,"description":"小猫在欢呼"}',
+    '{"error":"invalid request"}',
+])
+async def test_incomplete_sticker_caption_is_not_reported_as_success(tmp_path, monkeypatch, content):
+    choice = ImageModelChoice(conversation={"model": "vision", "api_key": "k"}, legacy=None)
+    monkeypatch.setattr("utils.sticker_vision.resolve_image_model", lambda _cm: choice)
+    monkeypatch.setattr(
+        "utils.sticker_vision.run_image_call", AsyncMock(return_value=SimpleNamespace(content=content))
+    )
+    result = await describe_sticker_image(_make_config_manager(tmp_path), _make_png(), filename="123456.png")
+    assert result.status == "failed"
+    assert result.label and result.description
 
 
 @pytest.mark.asyncio
@@ -698,14 +923,63 @@ async def test_sticker_vision_respects_refusal_cache_legacy_route_and_total_time
 # ── FastAPI router tests ────────────────────────────────────────────────────
 
 
-def test_sticker_router_end_to_end(tmp_path, monkeypatch):
+@pytest.fixture
+def sticker_client(tmp_path, monkeypatch):
     from main_routers import sticker_router
+    from main_routers.system_router import _shared as system_shared
 
     cm = _make_config_manager(tmp_path)
     monkeypatch.setattr(sticker_router, "get_config_manager", lambda: cm)
-    monkeypatch.setattr(sticker_router, "_validate_local_mutation_request", lambda _req: None)
+    monkeypatch.setattr(system_shared, "AUTOSTART_CSRF_TOKEN", "sticker-test-token")
     monkeypatch.setattr(sticker_router, "is_sticker_vision_available", lambda _cm: True)
 
+    app = FastAPI()
+    app.include_router(sticker_router.router)
+    origin = "http://127.0.0.1:48911"
+    with TestClient(app, base_url=origin, client=("127.0.0.1", 50000), headers={"Origin": origin}) as client:
+        yield client
+
+
+@pytest.mark.parametrize(("form", "content", "status", "label", "description"), [
+    ({"label": "好耶", "description": "小猫在欢呼"}, '{}', "manual", "好耶", "小猫在欢呼"),
+    ({}, '{}', "failed", "cat", "cat"),
+    ({"label": "好耶"}, '{"description":"小猫在欢呼"}', "ok", "好耶", "小猫在欢呼"),
+    ({"description": "小猫在欢呼"}, '{"label":"好耶","description":""}', "ok", "好耶", "小猫在欢呼"),
+    ({"label": "好耶"}, '{"label":"其他"}', "failed", "好耶", "其他"),
+    ({"description": "小猫在欢呼"}, '{"description":"其他"}', "failed", "cat", "小猫在欢呼"),
+])
+def test_sticker_upload_only_requires_missing_fields_from_vision(
+    sticker_client, monkeypatch, form, content, status, label, description,
+):
+    choice = ImageModelChoice(conversation={"model": "vision", "api_key": "k"}, legacy=None)
+    monkeypatch.setattr("utils.sticker_vision.resolve_image_model", lambda _cm: choice)
+    image_call = AsyncMock(return_value=SimpleNamespace(content=content))
+    monkeypatch.setattr("utils.sticker_vision.run_image_call", image_call)
+    response = sticker_client.post(
+        "/api/stickers",
+        headers={"X-CSRF-Token": "sticker-test-token"},
+        files={"file": ("cat.png", _make_png(), "image/png")},
+        data=form,
+    )
+    assert response.status_code == 201
+    if status == "manual":
+        image_call.assert_not_called()
+    else:
+        image_call.assert_awaited_once()
+    body = response.json()
+    assert body["visionStatus"] == body["item"]["visionStatus"] == status
+    assert body["item"]["label"] == label
+    assert body["item"]["description"] == description
+    catalog = sticker_client.get("/api/stickers").json()
+    assert catalog["degraded"] is False
+    saved = next(item for item in catalog["items"] if item["id"] == body["item"]["id"])
+    assert (saved["visionStatus"], saved["label"], saved["description"]) == (status, label, description)
+
+
+def test_sticker_router_end_to_end(sticker_client, monkeypatch):
+    from main_routers import sticker_router
+
+    client = sticker_client
     fake_vision = AsyncMock(
         return_value=SimpleNamespace(
             label="递鱼干",
@@ -715,11 +989,6 @@ def test_sticker_router_end_to_end(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(sticker_router, "describe_sticker_image", fake_vision)
 
-    app = FastAPI()
-    app.dependency_overrides[sticker_router.verify_local_access] = lambda: None
-    app.include_router(sticker_router.router)
-    client = TestClient(app)
-
     # GET /api/stickers
     r_list = client.get("/api/stickers?language=zh-CN")
     assert r_list.status_code == 200
@@ -728,10 +997,18 @@ def test_sticker_router_end_to_end(tmp_path, monkeypatch):
     assert body["visionAvailable"] is True
     assert len(body["items"]) == 5
 
+    # Same-origin uploads still need the token, before vision or storage runs.
+    upload = {"file": ("fish.png", _make_png(), "image/png")}
+    rejected = client.post("/api/stickers", files=upload)
+    assert rejected.status_code == 403
+    assert rejected.json()["error_code"] == "csrf_validation_failed"
+    fake_vision.assert_not_awaited()
+
     # POST /api/stickers triggers auto vision & saves <7 char label + full description
+    client.headers["X-CSRF-Token"] = "sticker-test-token"
     r_create = client.post(
         "/api/stickers",
-        files={"file": ("fish.png", _make_png(), "image/png")},
+        files=upload,
         data={"language": "zh-CN"},
     )
     assert r_create.status_code == 201

@@ -1630,6 +1630,19 @@ def _console_token() -> str:
     return AUTOSTART_CSRF_TOKEN
 
 
+# One at a time: it is only shown, and takes the locks that what is used is counted under.
+_console_quota_reading = asyncio.Semaphore(1)
+
+
+async def _console_free_quota(metered: bool | None) -> Dict[str, Any]:
+    """Where today's free quota stands, for the console: looked at only, and nobody is told that it is used up."""
+    from utils.asyncio_executor import to_thread_through_cancellation
+    from utils.config_manager import get_config_manager
+
+    async with _console_quota_reading:
+        return await to_thread_through_cancellation(get_config_manager().get_agent_quota_status, metered=metered)
+
+
 async def _console_switches() -> Dict[str, Any]:
     """Where the switches stand, for the console. Unlike ``/agent/state``, the notification is left for the main page."""
     from app import agent_server as _agent_server_facade
@@ -1921,5 +1934,5 @@ def hud_status(status: str) -> str:
 app.include_router(build_console_router(
     ready_host, _console_token, character=_console_character,
     switches=_console_switches, read_browser=_console_read_browser, write_browser=_console_write_browser,
-    close_browser=_console_close_browser,
+    close_browser=_console_close_browser, free_quota=_console_free_quota,
 ))

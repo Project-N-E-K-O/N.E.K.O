@@ -237,6 +237,7 @@ def build_console_router(
     read_browser: Callable[[], Awaitable[dict[str, Any]]] | None = None,
     write_browser: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
     close_browser: Callable[[], Awaitable[dict[str, Any]]] | None = None,
+    free_quota: Callable[[bool | None], Awaitable[dict[str, Any]]] | None = None,
 ) -> APIRouter:
     """Return the ``/console`` routes over the host ``get_host`` gives.
 
@@ -249,7 +250,9 @@ def build_console_router(
     when the page does not say. ``switches`` returns where the switches of the agent
     process stand; ``read_browser`` and ``write_browser`` are its routes for
     the browser settings. Without them those routes answer 404: a host on
-    its own has no switches.
+    its own has no switches. ``free_quota`` tells where today's free quota
+    stands (``get_agent_quota_status``, only looked at), given whether the
+    model asked about is the free one; without it none is shown.
     """
 
     def authorized(request: Request) -> None:
@@ -1346,6 +1349,55 @@ def build_console_router(
             code = str(exc)
             raise _refuse(409, code if code in ("session_busy", "not_taking_work", "switched_off", "no_room", "too_long") else "not_taken") from None
         return {"success": True, "commission_id": commission_id}
+
+    # What was used, and what may still be (``nekopower/host/usage_board.py``). Worked out when a
+    # page asks, and only then; None stands for what a kind of task agent does not report.
+
+    async def usage_board() -> Any:
+        from nekopower.host.usage_board import UsageBoard
+
+        return UsageBoard(await get_host(), free_quota)
+
+    @router.get("/sessions/{session_id}/meter")
+    async def session_meter(session_id: str) -> dict[str, Any]:
+        """Return how full a session's conversation is, how fast it is now, and what it may still use."""
+        found = await (await usage_board()).meter(session_id)
+        if found is None:
+            raise _refuse(404, "no_session")
+        return {"success": True, **found}
+
+    @router.get("/sessions/{session_id}/meter/context")
+    async def session_meter_context(session_id: str) -> dict[str, Any]:
+        """Return what a session's conversation is made of; ``parts`` None where the host does not hold it."""
+        found = await (await usage_board()).context_parts(session_id)
+        if found is None:
+            raise _refuse(404, "no_session")
+        return {"success": True, **found}
+
+    @router.get("/usage")
+    async def usage_overview(days: int = 7) -> dict[str, Any]:
+        """Return what was used in the last ``days`` days, by the hour and by kind of task agent."""
+        from nekopower.host.usage_board import DAYS_MAX
+
+        if not 1 <= days <= DAYS_MAX:
+            raise _refuse(400, "bad_days")
+        return {"success": True, **(await (await usage_board()).overview(days))}
+
+    @router.get("/usage/requests")
+    async def usage_requests(
+        days: int = 7, before: int | None = None, limit: int = 50, kind: str | None = None, session: str | None = None
+    ) -> dict[str, Any]:
+        """Return a page of the requests of the last ``days`` days, the newest first: those before the row ``before``."""
+        from nekopower.host.usage_board import DAYS_MAX, REQUESTS_PAGE_MAX
+
+        if not 1 <= days <= DAYS_MAX:
+            raise _refuse(400, "bad_days")
+        if before is not None and not 0 < before <= _ROW_MAX:
+            raise _refuse(400, "bad_number", field="before")
+        if not 1 <= limit <= REQUESTS_PAGE_MAX:
+            raise _refuse(400, "bad_limit")
+        board = await usage_board()
+        return {"success": True, **(await board.requests(days, before=before, limit=limit, kind=kind, session_id=session))}
 
     @router.get("/stream")
     async def stream(request: Request, session: list[str] = Query(default=[]), after: int | None = None) -> StreamingResponse:

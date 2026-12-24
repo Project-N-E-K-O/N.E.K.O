@@ -18,7 +18,10 @@ import {
   clampStickerLabel,
   clampStickerLabelDraft,
   formatStickerErrorMessage,
+  matchesStickerField,
+  normalizeStickerField,
   resolveStickerDisplayLabel,
+  trimStickerText,
   type UserStickerItem,
   type UserStickerLimits,
 } from './compactToolbarStickers';
@@ -27,6 +30,30 @@ import { NekoIcon } from '../../ui/NekoIcon';
 import type { CompactStickerNotice } from './useCompactToolbarStickers';
 
 export type CompactStickerPopoverView = 'grid' | 'add' | 'manage';
+
+// Compare each keystroke with the visible value, but keep any unresolved warning for this field.
+type StickerFieldDraft = { original: string; value: string; conflict: boolean };
+
+function changeStickerField(current: string, value: string, conflict = false) {
+  return value === current ? undefined : { original: current, value, conflict };
+}
+
+function resolveStickerDraft(
+  field: 'label' | 'description', current: string, draft: StickerFieldDraft | undefined, maxChars: number,
+) {
+  if (!draft) return undefined;
+  const value = field === 'label'
+    ? clampStickerLabel(draft.value, maxChars)
+    : clampStickerDescription(trimStickerText(draft.value), maxChars);
+  const unchanged = matchesStickerField(field, value, draft.original) || matchesStickerField(field, value, current);
+  // Preserve raw input while typing, but drop no-op edits as soon as the catalog changes.
+  if (unchanged && draft.original !== current) return undefined;
+  return {
+    value: draft.value,
+    patchValue: unchanged ? undefined : value,
+    conflict: !unchanged && (draft.conflict || draft.original !== current),
+  };
+}
 
 export type CompactStickerPopoverContentProps = {
   view: CompactStickerPopoverView;
@@ -162,11 +189,28 @@ export function CompactStickerPopoverContent({
 
   // Manage view inline edit & 2-click delete confirm state
   const [editingId, setEditingId] = useState<string | null>(initialEditId);
-  const [editLabel, setEditLabel] = useState('');
-  const [editDescription, setEditDescription] = useState('');
+  const [editLabelDraft, setEditLabelDraft] = useState<StickerFieldDraft>();
+  const [editDescriptionDraft, setEditDescriptionDraft] = useState<StickerFieldDraft>();
   const [editError, setEditError] = useState<string | null>(null);
   const [manageError, setManageError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const maxLabelChars = limits.maxLabelChars || STICKER_LABEL_MAX_CHARS;
+  const maxDescChars = limits.maxDescriptionChars || STICKER_DESCRIPTION_MAX_CHARS;
+  const editingItem = editingId ? items.find(item => item.id === editingId) : undefined;
+  const editLabel = editingItem && resolveStickerDraft('label', editingItem.label, editLabelDraft, maxLabelChars);
+  const editDescription = editingItem && resolveStickerDraft(
+    'description', editingItem.description, editDescriptionDraft, maxDescChars,
+  );
+  const editConflict = editLabel?.conflict || editDescription?.conflict;
+
+  // Only clear the draft reconciled by this render, never input queued after it.
+  const syncedLabel = editingItem && !editLabel ? editLabelDraft : undefined;
+  const syncedDescription = editingItem && !editDescription ? editDescriptionDraft : undefined;
+  useEffect(() => {
+    if (syncedLabel) setEditLabelDraft(prev => prev === syncedLabel ? undefined : prev);
+    if (syncedDescription) setEditDescriptionDraft(prev => prev === syncedDescription ? undefined : prev);
+  }, [syncedLabel, syncedDescription]);
 
   useEffect(() => {
     if (!selectedFile) {
@@ -189,8 +233,8 @@ export function CompactStickerPopoverContent({
     if (target) {
       appliedInitialEditIdRef.current = initialEditId;
       setEditingId(target.id);
-      setEditLabel(target.label);
-      setEditDescription(target.description);
+      setEditLabelDraft(undefined);
+      setEditDescriptionDraft(undefined);
       setEditError(null);
       setManageError(null);
       setConfirmDeleteId(null);
@@ -262,7 +306,10 @@ export function CompactStickerPopoverContent({
     if (!selectedFile || mutating) return;
     setAddError(null);
     const trimmedLabel = clampStickerLabel(draftLabel, limits.maxLabelChars || STICKER_LABEL_MAX_CHARS);
-    const trimmedDesc = clampStickerDescription(draftDescription.trim(), limits.maxDescriptionChars || STICKER_DESCRIPTION_MAX_CHARS);
+    const trimmedDesc = clampStickerDescription(
+      trimStickerText(draftDescription),
+      limits.maxDescriptionChars || STICKER_DESCRIPTION_MAX_CHARS,
+    );
     try {
       const result = await onUploadSticker(selectedFile, {
         filename: selectedFile.name,
@@ -274,10 +321,15 @@ export function CompactStickerPopoverContent({
       setDraftLabel('');
       setDraftDescription('');
       const createdLabel = result.item.label || i18n('chat.stickerFallbackLabel', 'Sticker');
-      const noticeText = result.visionStatus === 'ok'
-        ? i18n('chat.stickerAddedAutoVision', 'Added "{{label}}" (auto-captioned)', { label: createdLabel })
-        : i18n('chat.stickerAddedManual', 'Added "{{label}}"', { label: createdLabel });
-      onShowNotice('ok', noticeText, result.item.id);
+      if (trimmedDesc || result.visionStatus === 'manual') {
+        onShowNotice('ok', i18n('chat.stickerAddedManual', 'Added "{{label}}"', { label: createdLabel }), result.item.id);
+      } else if (result.visionStatus === 'ok') {
+        onShowNotice('ok', i18n('chat.stickerAddedAutoVision',
+          'Added "{{label}}" (auto-captioned)', { label: createdLabel }), result.item.id);
+      } else {
+        onShowNotice('warn', i18n('chat.stickerAddedWithoutVision',
+          'Sticker saved, but auto-captioning was incomplete. You can edit the meaning in Manage stickers.'), result.item.id);
+      }
       if (viewRef.current === 'add') {
         onChangeView('grid');
       }
@@ -309,27 +361,24 @@ export function CompactStickerPopoverContent({
     setEditError(null);
     setManageError(null);
     setEditingId(item.id);
-    setEditLabel(item.label);
-    setEditDescription(item.description);
+    setEditLabelDraft(undefined);
+    setEditDescriptionDraft(undefined);
   };
 
-  const saveEdit = async (stickerId: string) => {
-    const cleanLabel = clampStickerLabel(editLabel, limits.maxLabelChars || STICKER_LABEL_MAX_CHARS);
-    if (!cleanLabel) {
-      setEditError(formatStickerErrorMessage('label_empty'));
-      return;
-    }
+  const saveEdit = async (item: UserStickerItem) => {
     setEditError(null);
     setManageError(null);
-    const cleanDesc = clampStickerDescription(
-      editDescription.trim(),
-      limits.maxDescriptionChars || STICKER_DESCRIPTION_MAX_CHARS,
-    );
+    const patch: { label?: string; description?: string } = {};
+    if (editLabel?.patchValue !== undefined) {
+      if (!normalizeStickerField('label', editLabel.patchValue)) {
+        setEditError(formatStickerErrorMessage('label_empty'));
+        return;
+      }
+      patch.label = editLabel.patchValue;
+    }
+    if (editDescription?.patchValue !== undefined) patch.description = editDescription.patchValue;
     try {
-      await onEditSticker(stickerId, {
-        label: cleanLabel,
-        description: cleanDesc || cleanLabel,
-      });
+      if (Object.keys(patch).length) await onEditSticker(item.id, patch);
       setEditingId(null);
     } catch (err) {
       setEditError(err instanceof Error ? err.message : formatStickerErrorMessage());
@@ -384,8 +433,6 @@ export function CompactStickerPopoverContent({
   // ── 视图 2：原地添加 ──
   if (view === 'add') {
     const atLimit = customCount >= limits.maxStickers;
-    const maxLabelChars = limits.maxLabelChars || STICKER_LABEL_MAX_CHARS;
-    const maxDescChars = limits.maxDescriptionChars || STICKER_DESCRIPTION_MAX_CHARS;
     return (
       <div
         className="compact-sticker-view compact-sticker-view--add"
@@ -502,9 +549,9 @@ export function CompactStickerPopoverContent({
         </label>
 
         <p className="compact-sticker-vision-note">
-          {visionAvailable
-            ? i18n('chat.stickerVisionAutoHint', 'Uploading automatically captions the sticker and attaches a short tag (editable anytime).')
-            : i18n('chat.stickerVisionUnavailableHint', 'Vision model is not configured; you can add a short tag now or edit it later.')}
+          {!visionAvailable && <>{i18n('chat.stickerVisionUnavailableHint', 'No vision model was available at last check.')} </>}
+          {i18n('chat.stickerVisionAutoHint',
+            'If the tag or meaning is missing, the image may be sent to an external vision service to fill it in. Fill in both fields to skip analysis.')}
         </p>
 
         {addError ? (
@@ -549,8 +596,6 @@ export function CompactStickerPopoverContent({
 
   // ── 视图 3：原地管理 ──
   if (view === 'manage') {
-    const maxLabelChars = limits.maxLabelChars || STICKER_LABEL_MAX_CHARS;
-    const maxDescChars = limits.maxDescriptionChars || STICKER_DESCRIPTION_MAX_CHARS;
     return (
       <div className="compact-sticker-view compact-sticker-view--manage" data-sticker-popover-view="manage">
         {manageError ? (
@@ -696,17 +741,19 @@ export function CompactStickerPopoverContent({
                       data-compact-no-drag="true"
                       data-compact-hit-region="true"
                       data-sticker-edit-input="label"
-                      value={editLabel}
+                      value={editLabel?.value ?? item.label}
                       disabled={mutating}
                       aria-label={i18n('chat.stickerLabelInput', 'Short tag (optional)')}
                       onKeyDown={(event) => {
                         if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
                           event.preventDefault();
                           event.stopPropagation();
-                          void saveEdit(item.id);
+                          void saveEdit(item);
                         }
                       }}
-                      onChange={event => setEditLabel(clampStickerLabelDraft(event.target.value, maxLabelChars))}
+                      onChange={event => setEditLabelDraft(changeStickerField(
+                        item.label, clampStickerLabelDraft(event.target.value, maxLabelChars), editLabel?.conflict,
+                      ))}
                     />
                     <textarea
                       className="compact-sticker-textarea"
@@ -714,11 +761,19 @@ export function CompactStickerPopoverContent({
                       data-compact-no-drag="true"
                       data-compact-hit-region="true"
                       data-sticker-edit-input="description"
-                      value={editDescription}
+                      value={editDescription?.value ?? item.description}
                       disabled={mutating}
                       aria-label={i18n('chat.stickerDescInput', 'Meaning for her (optional)')}
-                      onChange={event => setEditDescription(clampStickerDescription(event.target.value, maxDescChars))}
+                      onChange={event => setEditDescriptionDraft(changeStickerField(
+                        item.description, clampStickerDescription(event.target.value, maxDescChars), editDescription?.conflict,
+                      ))}
                     />
+                    {editConflict ? (
+                      <div className="compact-sticker-inline-err" role="alert">
+                        {i18n('chat.stickerEditConflict', 'This sticker changed in another window. Check the latest version below. Saving will overwrite the fields you edited.')}
+                        <div>{item.label} · {item.description}</div>
+                      </div>
+                    ) : null}
                     {editError ? <div className="compact-sticker-inline-err">{editError}</div> : null}
                     <div className="compact-sticker-inline-actions">
                       <button
@@ -736,7 +791,7 @@ export function CompactStickerPopoverContent({
                         data-compact-hit-region="true"
                         data-sticker-manage-action="save-edit"
                         disabled={mutating}
-                        onClick={() => void saveEdit(item.id)}
+                        onClick={() => void saveEdit(item)}
                       >
                         {i18n('chat.stickerSave', 'Save')}
                       </button>
@@ -794,7 +849,9 @@ export function CompactStickerPopoverContent({
                 onChangeView('manage', targetId);
               }}
             >
-              {i18n('chat.stickerEditTagShortcut', 'Edit tag')}
+              {notice.tone === 'warn'
+                ? i18n('chat.stickerEdit', 'Edit tag & meaning')
+                : i18n('chat.stickerEditTagShortcut', 'Edit tag')}
             </button>
           ) : null}
         </div>

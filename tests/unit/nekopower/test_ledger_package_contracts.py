@@ -61,7 +61,7 @@ EXPECTED_MIXIN_BASES = (
     ("sessions", "SessionsMixin"),
     ("events", "EventsMixin"),
 )
-# 227 before these four:
+# 227 before these five:
 # +4 for ask_task_agent (#4479): channel_display_names, main_ask_record_and_check,
 # void_main_ask and the shared _hourly_pool_record_and_check.
 # +6 for the journal of a session: set_read_cursor, run_of, subscribe_rows, _tell_rows_written, _session_changed,
@@ -69,7 +69,8 @@ EXPECTED_MIXIN_BASES = (
 # +3 for a commission that moves to another session: subscribe_moves, _tell_moved, _run_of.
 # +3 for the partners of a session (partners_told, partner_ruling), and the accounts sessions work with
 # (note_shown_changed).
-EXPECTED_TOTAL_LEDGER_METHODS = 243
+# +1 for reading beside what is written: read.
+EXPECTED_TOTAL_LEDGER_METHODS = 244
 
 # Minimum baseline of configurable/hookable facade symbols routed through
 # ``_ledger_facade.<attr>`` across all four domain submodules. Any additional
