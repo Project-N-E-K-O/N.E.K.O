@@ -263,13 +263,16 @@ async def test_the_routes_that_wait_for_the_user_or_a_model_are_given_the_time(a
         await client.post("/console/space/pick-directory", json={})
         await client.post("/console/familiars/draft", json={"text": "x"})
         await client.post("/console/familiars/one/rename", json={"name": "x"})
+        await client.delete("/console/runtimes/codex/accounts/acc_1")
         await client.post("/console/permissions", json={})
-    picked, drafted, renamed, other = agent.requests
+    picked, drafted, renamed, removed, other = agent.requests
     # The dialog stays open for two minutes, a draft is given 45 seconds.
     assert picked.extensions["timeout"]["read"] > 120
     assert drafted.extensions["timeout"]["read"] > 45
     # Another program may have to be started for it.
     assert renamed.extensions["timeout"]["read"] > 120
+    # And whatever is read of an account is waited for before it is changed.
+    assert removed.extensions["timeout"]["read"] > 180
     assert other.extensions["timeout"]["read"] < 45
 
 

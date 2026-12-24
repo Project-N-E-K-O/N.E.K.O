@@ -26,7 +26,8 @@ is not a matter of looking once more: no step here could do it.
 
 * A file of a session is made where there is none of that name (which is
   refused where one came to be meanwhile), or written to at its end. None
-  that is there is replaced, or removed.
+  that is there is replaced, or removed. (Taken back is only what this
+  module wrote a moment ago and could not write whole, ``_taken_back``.)
 * A folder of sessions is given another name. One goes only where it is
   empty, or where nobody but this module ever knew of it (``part``).
 * Of two that do not go on from each other both stay, the account's own in
@@ -38,6 +39,7 @@ Whoever changes something here keeps it so.
 from __future__ import annotations
 
 import contextlib
+import errno
 import filecmp
 import logging
 import os
@@ -106,8 +108,8 @@ def _made_there(one: Path, other: Path) -> bool:
     if other.exists():
         return False
     part = other.with_name(f"{other.name}.copying")
-    shutil.copy2(one, part)
     try:
+        shutil.copy2(one, part)
         # Neither of the two puts it over one that is there, as ``os.replace`` would.
         if os.name == "nt":
             os.rename(part, other)
@@ -145,18 +147,41 @@ def _goes_on(one: Path, other: Path) -> int | None:
         return much if longer.read(1) else None
 
 
+def _taken_back(path: Path, much: int, more: bytes) -> None:
+    """Cut a file to what it was before ``more`` was written to its end, and not whole.
+
+    Half a line is lost with whatever is written after it. Not where there is
+    anything else than that at its end: another program wrote it.
+    """
+    try:
+        with path.open("r+b") as file:
+            file.seek(much)
+            if more.startswith(file.read(len(more) + 1)):
+                file.truncate(much)
+    except OSError:
+        logger.warning("what was written to a session in part could not be taken back: %s", path, exc_info=True)
+
+
 def _brought_on(one: Path, other: Path) -> bool:
     """Write to the end of ``other`` what ``one`` has more; False where that does not go on from it."""
     much = _goes_on(one, other)
     if much is None or other.stat().st_size != much:
         return False
-    with one.open("rb") as longer, _to_append(other) as at_the_end:
+    with one.open("rb") as longer:
         longer.seek(much)
         # All of it at once: in between two pieces another program may write, and in the middle of a line that is lost
         # with the line.
-        rest = memoryview(longer.read())
-        while rest:
-            rest = rest[at_the_end.write(rest):]
+        more = longer.read()
+    if shutil.disk_usage(other.parent).free <= len(more):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(other))
+    with _to_append(other) as at_the_end:
+        rest = memoryview(more)
+        try:
+            while rest:
+                rest = rest[at_the_end.write(rest):]
+        except BaseException:
+            _taken_back(other, much, more)
+            raise
     told = one.stat()
     if other.stat().st_size == told.st_size:
         # As old as what it has now: a list goes by that.
@@ -213,7 +238,7 @@ def _try_link(target: Path, link: Path) -> None:
 
 
 def share(own: Path, home: Path, folders: Sequence[str]) -> Shared:
-    """Have the account whose directory is ``home`` use the session folders of ``own``. Raises ``OSError``.
+    """Have the account whose directory is ``home`` use the session folders of ``own``. Raises ``OSError``, mostly.
 
     One that is linked already is left as it is. Where one fails, all of them
     are as they were.
@@ -221,7 +246,7 @@ def share(own: Path, home: Path, folders: Sequence[str]) -> Shared:
     result = Shared()
     try:
         _share(own, home, folders, result)
-    except OSError:
+    except BaseException:
         undo(result)
         raise
     return result
@@ -333,14 +358,14 @@ def part(home: Path, folders: Sequence[str], sessions: Collection[str] = ()) -> 
                 except OSError:
                     _link(target, link)
                     raise
-            except OSError:
+            except BaseException:
                 if is_link(link):
                     # Copies, in a folder nobody was ever told of. (Where there is no link, they are all the account
                     # has for now.)
                     shutil.rmtree(fresh, ignore_errors=True)
                 raise
             parted.append((link, target))
-    except OSError as exc:
+    except BaseException as exc:
         # (Told with why: the user may want to know what these are.)
         exc.add_note("\n".join(join_again(parted)))
         raise
@@ -374,6 +399,8 @@ def _join_again(link: Path, target: Path) -> str:
     return str(aside) if aside.exists() else ""
 
 
-def shares(home: Path, folders: Sequence[str]) -> bool:
-    """Whether every session folder of an account is linked."""
-    return bool(folders) and all(is_link(home / name) for name in folders)
+def shares(own: Path, home: Path, folders: Sequence[str]) -> bool:
+    """Whether every session folder of an account is a link to that of ``own``. (The user may have linked one elsewhere.)"""
+    return bool(folders) and all(
+        is_link(home / name) and os.path.realpath(home / name) == os.path.realpath(own / name) for name in folders
+    )

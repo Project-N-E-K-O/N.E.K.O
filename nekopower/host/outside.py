@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import json
 import logging
 import os
@@ -245,7 +246,7 @@ class OutsideSessions:
             accounts = await book.accounts(kind)
             homes = await self._homes(kind, way) if way.abilities.shares == "links" else []
             linked = frozenset([
-                account for account, _own, home in homes if await asyncio.to_thread(sharing.shares, home, way.shared_folders)
+                account for account, own, home in homes if await asyncio.to_thread(sharing.shares, own, home, way.shared_folders)
             ])
         except (AccountRefused, OSError) as exc:
             logger.warning("where the accounts of %s have their sessions could not be told: %s", kind, type(exc).__name__)
@@ -857,7 +858,9 @@ class OutsideSessions:
                     await self._changed_hands(kind, way, parted=parted)
         except OSError as exc:
             told_too = [note for note in getattr(exc, "__notes__", ()) if note]
-            raise OutsideRefused("in_use", "\n".join([str(exc), *told_too, *left])) from exc
+            # (Mostly a program has something open. Where the disk is full, that is what to say.)
+            code = "failed" if exc.errno == errno.ENOSPC else "in_use"
+            raise OutsideRefused(code, "\n".join([str(exc), *told_too, *left])) from exc
         except AccountRefused as exc:
             raise OutsideRefused("in_use" if exc.code in ("account_in_use", "account_busy") else "failed", exc.code) from exc
         return told
@@ -913,8 +916,8 @@ class OutsideSessions:
             return
         try:
             apart = [
-                account for account, _own, home in await self._homes(kind, way, skipped=[])
-                if not await asyncio.to_thread(sharing.shares, home, way.shared_folders)
+                account for account, own, home in await self._homes(kind, way, skipped=[])
+                if not await asyncio.to_thread(sharing.shares, own, home, way.shared_folders)
             ]
             if not apart:
                 return

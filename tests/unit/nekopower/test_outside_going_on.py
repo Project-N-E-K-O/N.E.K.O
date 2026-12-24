@@ -406,7 +406,7 @@ async def test_sharing_passes_over_an_account_that_cannot_be_used_and_takes_in_o
     three = (await account(login="key", key="k3", name="three")).json()["account"]["id"]
     await listed(host)
     homes = [Path((await driver.accounts.environment("fake", name))["FAKE_ACP_ACCOUNT"]) for name in (one, three)]
-    assert all(sharing.shares(home, ("projects",)) for home in homes)
+    assert all(sharing.shares(tmp_path / "own-home", home, ("projects",)) for home in homes)
     # Parted again, an account keeps those that are gone on with as it, and nothing else.
     (tmp_path / "own-home" / "projects" / "shop").mkdir(parents=True)
     for name in ("theirs-1", "theirs-2"):

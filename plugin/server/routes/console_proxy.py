@@ -222,7 +222,8 @@ async def _forward(request: Request, path: str) -> Response:
     options: dict[str, Any] = {"params": list(request.query_params.multi_items()), "headers": {TOKEN_HEADER: csrf_token()}}
     if path in _SLOW:
         options["timeout"] = _SLOW[path]
-    elif path.startswith("outside/") and request.method != "GET":
+    elif request.method != "GET" and (path.startswith("outside/") or (path.startswith("runtimes/") and "/accounts" in path)):
+        # (Changing an account waits for what is being read of its sessions.)
         options["timeout"] = _OUTSIDE
     else:
         for suffix, timeout in _SLOW_SUFFIXES:
