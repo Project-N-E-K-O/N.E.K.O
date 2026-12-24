@@ -409,6 +409,24 @@ describe('with which sign-in, before that is settled', () => {
     await press('summon-make')
     expect(makeFamiliar).toHaveBeenCalledWith(expect.objectContaining({ name: '搬家', account: 'own' }))
   })
+  it('that the user went on with is missed also where none is left at all: it is not begun with whichever the host takes', async () => {
+    vi.useFakeTimers()
+    vi.mocked(listAccounts).mockResolvedValue({ accounts: [structuredClone(ACCOUNTS.codex![1]!), { ...structuredClone(ACCOUNTS.codex![2]!), state: 'signing_in' }], default: 'own' })
+    router.query = { kind: 'codex' }
+    show(SummonScreen)
+    await settle()
+    await press('summon-take')
+    await type('summon-name', '搬家')
+    vi.mocked(listAccounts).mockResolvedValue({ accounts: [], default: null })
+    await vi.advanceTimersByTimeAsync(2100)
+    await settle()
+    await press('summon-make')
+    expect(makeFamiliar).not.toHaveBeenCalled()
+    // Back to who comes, where there is none to be picked: gone on with from there, it is begun.
+    await press('summon-take')
+    await press('summon-make')
+    expect(makeFamiliar).toHaveBeenCalledTimes(1)
+  })
   it('nor where it was to go on to what it comes for at once', async () => {
     vi.mocked(listKinds).mockResolvedValue({ default: 'codex', runtimes: [rowOf('codex', { accounts: null })] })
     vi.mocked(listAccounts).mockRejectedValue(refusal('accounts_unreadable'))

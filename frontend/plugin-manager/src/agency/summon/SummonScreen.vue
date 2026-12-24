@@ -73,15 +73,15 @@ const spent = computed(() => (hand?.spent && row.value?.name === hand.kind && !(
 const accounts = computed(() => (spent.value ? listed.value.map((each) => (each.id === spent.value!.id ? usedUp(each, spent.value!) : each)) : listed.value))
 // Read again while one is signed in to: what was picked stays picked as long as it can be.
 // The one it begins with is ours to reckon only until the user picked one, or went on with that: from then on no other is put in its place.
-let picked: string | null = null
+const picked = ref<string | null>(null)
 const canUse = (id: string | null) => accounts.value.some((each) => each.id === id && usable(each))
 watch(accounts, (now) => {
-  if (picked) account.value = canUse(picked) ? picked : null
+  if (picked.value) account.value = canUse(picked.value) ? picked.value : null
   else if (!canUse(account.value)) account.value = bestOf(now, last.value)?.id ?? null
   // Read only once the user was past that: it stands on the page from now on.
-  if (step.value === 'what') picked = picked ?? account.value
+  if (step.value === 'what') picked.value ??= account.value
 })
-function pickAccount(id: string) { account.value = picked = id }
+function pickAccount(id: string) { account.value = picked.value = id }
 const using = computed(() => { const one = accounts.value.find((each) => each.id === account.value); return one && accounts.value.length > 1 ? accountName(one, words) : '' })
 const title = computed(() => (step.value === 'who' ? t('kinds.who.title') : step.value === 'what' ? t('kinds.what.title') : t(state.value === 'signin' ? 'kinds.bring.signinTitle' : 'kinds.bring.title')))
 const failure = ref<unknown>(null)
@@ -92,14 +92,16 @@ const read = () => listKinds().then((view) => {
   if (step.value !== 'who') take()
 }, (error) => { failure.value = error })
 void read()
-const choose = (name: string) => { if (name !== chosen.value) picked = null; chosen.value = name }
+const choose = (name: string) => { if (name !== chosen.value) picked.value = null; chosen.value = name }
 /** It had to be asked to come first: that was the second step then. */
 const brought = ref(false)
 /** With which sign-in is not settled: they are not read yet, or the one it was to be cannot be worked with now. The host would take the one used last, which nobody chose. */
-const unsettled = computed(() => canCome(state.value) && Boolean(row.value && hasSignIns(row.value)) && (standing.value !== 'there' || (accounts.value.length > 0 && !canUse(account.value))))
+const unsettled = computed(() => canCome(state.value) && Boolean(row.value && hasSignIns(row.value)) && (standing.value !== 'there' || ((accounts.value.length > 0 || picked.value !== null) && !canUse(account.value))))
 function take() {
+  // There is none to pick any more: seen here, and gone on with all the same.
+  if (!accounts.value.length) picked.value = null
   if (unsettled.value && standing.value !== 'reading') return void (step.value = 'who')
-  picked = account.value
+  picked.value = account.value
   step.value = canCome(state.value) ? 'what' : 'bring'
   brought.value = step.value === 'bring'
   trouble.value = ''
@@ -159,8 +161,8 @@ function whyNot(error: unknown): string {
   return reason && te(`power.home.drafts.${reason}`) ? tt(`power.home.drafts.${reason}`) : said
 }
 async function pick() {
-  const picked = await during('pick', () => pickDirectory(form.workdir.trim() || undefined))
-  if (picked?.path) form.workdir = picked.path
+  const folder = await during('pick', () => pickDirectory(form.workdir.trim() || undefined))
+  if (folder?.path) form.workdir = folder.path
 }
 async function fill() {
   const about = form.about.trim()
