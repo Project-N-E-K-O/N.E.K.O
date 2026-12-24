@@ -862,6 +862,15 @@
         ]);
     }
 
+    // 仅传日期和记录标识，不复制消息正文。
+    function syncOrbitDay() {
+        const day = activeTab === 'history' ? currentDay : '';
+        const rows = day && feed && feed.days.get(day);
+        window.dispatchEvent(new CustomEvent('neko:memory-orbit-day', {
+            detail: { day, ids: rows ? rows.map(entry => entry.id) : [] },
+        }));
+    }
+
     function markCurrentDay(day) {
         currentDay = missedDay ? '' : day;
         let current = null;
@@ -872,6 +881,7 @@
             if (on) current = node;
         });
         if (current) revealIn(refs.toc, current);
+        if (activeTab === 'history') syncOrbitDay();
     }
 
     // 只滚这个框自己，不带着外面一起滚
@@ -1532,7 +1542,9 @@
     }
 
     function handleTabChanged(tab) {
+        const wasHistory = activeTab === 'history';
         activeTab = tab;
+        if (wasHistory || tab === 'history') syncOrbitDay();
         if (tab === 'history') {
             loadHistoryCharacters();
             resume();
@@ -1655,7 +1667,17 @@
         ]);
 
         const other = el('p', { id: 'memory-history-other', className: 'history-other', hidden: true });
-        const byDay = el('div', { className: 'history-by-day' }, [other, toc]);
+        function stepDays(direction) {
+            return el('button', {
+                type: 'button', className: 'orbit-step',
+                'aria-label': direction < 0 ? tr('previousPage', '上一页') : tr('nextPage', '下一页'),
+                onClick: function () {
+                    toc.scrollBy({ left: direction * Math.max(120, toc.clientWidth - 80),
+                        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+                },
+            }, [icon(direction < 0 ? 'left' : 'right')]);
+        }
+        const byDay = el('div', { className: 'history-by-day' }, [other, stepDays(-1), toc, stepDays(1)]);
         const foot = el('div', { className: 'history-foot' }, [jumpBtn, calendar]);
 
         const dayScroll = el('div', { id: 'memory-history-items', className: 'history-scroll', tabindex: '0', role: 'region' });

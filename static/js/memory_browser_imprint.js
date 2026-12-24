@@ -384,6 +384,10 @@
         }
         const tabChanged = activeTab !== tabName;
         activeTab = tabName;
+        if (tabChanged) {
+            statStart = null;
+            updateTabCount();
+        }
         document.querySelectorAll('#memory-view-tabs .memory-view-tab').forEach(function (btn) {
             const selected = btn.getAttribute('data-memory-tab') === tabName;
             btn.setAttribute('aria-selected', selected ? 'true' : 'false');
@@ -2356,10 +2360,99 @@
         }
     }
 
+    // 天数只在首次移动鼠标时播放，另外两项从切换到对应页签时开始。
+    let daysStarted = false;
+    let daysCounter = null;
+    let statStart = null;
+    let statFrame = 0;
+    function startDaysCount() {
+        if (daysStarted || !daysCounter) return;
+        daysStarted = true;
+        animateCount(daysCounter, Number(daysCounter.dataset.days), performance.now());
+    }
+
+    function animateCount(counter, target, start, isTab = false) {
+        function tick(now) {
+            if (!counter.isConnected) return;
+            const t = Math.min(1, Math.max(0, now - start) / 1600);
+            const value = t === 1 ? target : Math.floor(target * t * (2 - t));
+            if (counter.textContent !== String(value)) counter.textContent = String(value);
+            if (t < 1) {
+                const frame = requestAnimationFrame(tick);
+                if (isTab) statFrame = frame;
+            }
+        }
+        tick(performance.now());
+    }
+
+    function updateTabCount() {
+        cancelAnimationFrame(statFrame);
+        document.querySelectorAll('.imprint-orbit-stats [data-count-tab]').forEach(function (slot) {
+            const counter = slot.firstElementChild;
+            const label = slot.getAttribute('aria-label');
+            const target = Number(label);
+            if (slot.dataset.countTab !== activeTab || !Number.isSafeInteger(target) || target <= 0 ||
+                window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+                counter.textContent = label;
+                return;
+            }
+            // 后台刷新会重建统计行，沿用本次切换的起点。
+            statStart ??= performance.now();
+            animateCount(counter, target, statStart, true);
+        });
+    }
+
+    function renderOrbitCounts(stats) {
+        const text = tr('memory.orbitStats', '聊过 {{messages}} 句 · 记住 {{facts}} 件事', {
+            messages: '{messages}', facts: '{facts}',
+        });
+        return el('div', { className: 'orbit-counts' }, text.split(/(\{messages\}|\{facts\})/).map(function (part) {
+            if (part !== '{messages}' && part !== '{facts}') return part;
+            const messages = part === '{messages}';
+            const label = String((messages ? stats.total_messages : stats.facts_total) ?? 0);
+            return el('span', { 'data-count-tab': messages ? 'recent' : 'profile', 'aria-label': label }, [
+                el('span', { textContent: label, 'aria-hidden': 'true' }),
+            ]);
+        }));
+    }
+
+    // 角色和相伴统计位于页签之外，切换视图时保持不动。
+    function paintOrbitCompanion(panel) {
+        let companion = panel.parentElement.querySelector('.memory-orbit-companion');
+        if (!companion) {
+            companion = el('aside', { className: 'memory-orbit-companion' });
+            panel.before(companion);
+        }
+        companion.replaceChildren();
+        const imprint = overviewData && overviewData.imprint;
+        if (!activeCharacter || overviewError || !imprint) return;
+        const stage = (imprint.warm_summary && imprint.warm_summary.stage_key) || 'fresh';
+        const stats = imprint.stats || {};
+        const days = Number(stats.companion_days);
+        const label = String(stats.companion_days ?? '—');
+        if (!daysCounter || daysCounter.dataset.days !== label) {
+            const count = !daysStarted && Number.isSafeInteger(days) && days > 0 &&
+                window.matchMedia('(hover: hover) and (prefers-reduced-motion: no-preference)').matches;
+            daysCounter = el('span', { 'data-days': label, textContent: count ? '0' : label });
+            if (count) document.addEventListener('pointermove', startDaysCount, { once: true, passive: true });
+        }
+        const orbitStats = el('div', { className: 'imprint-orbit-stats' }, [
+            el('strong', { 'aria-label': label }, [daysCounter]),
+            el('span', { textContent: tr('memory.orbitDays', '天相伴') }),
+            renderOrbitCounts(stats),
+        ]);
+        companion.append(renderHerCard(activeCharacter), el('p', { className: 'imprint-her-stage' }, [
+            el('i', { className: 'nk-star', 'aria-hidden': 'true' }),
+            el('span', { textContent: tr('memory.stage_' + stage, stage) }),
+        ]), orbitStats);
+        updateTabCount();
+    }
+
     function renderImprintPanel() {
         const panel = document.getElementById('memory-panel-imprint');
         if (!panel) return;
         paintImprintPanel(panel);
+        paintOrbitCompanion(panel);
         syncManageExtra();
     }
 
@@ -4020,6 +4113,9 @@
             slot.textContent = '';
             slot.appendChild(chip);
             slot.appendChild(card);
+            slot.appendChild(profileLink('profile-more orbit-health-link', tr('memory.healthCardFull', '完整诊断'), openHealthPage, {
+                'data-profile-focus': 'orbit-health',
+            }));
         });
         card.scrollTop = scrollTop;
     }
@@ -4324,6 +4420,10 @@
         });
         return el('div', { className: 'profile-shell' }, [
             el('aside', { className: 'profile-side' }, [
+                el('div', { className: 'orbit-profile-switch' }, [
+                    el('button', { type: 'button', onClick: function () { openProfileView('ask'); } }),
+                    el('button', { type: 'button', onClick: function () { openProfileView('about_you'); } }),
+                ]),
                 el('nav', { className: 'profile-toc' }),
                 el('button', {
                     type: 'button',
@@ -4367,15 +4467,22 @@
                     onClick: function () { openProfileView(spec.key); },
                 }, [
                     el('span', { className: 'profile-toc-name' }),
+                    spec.key === 'ask' ? el('span', { className: 'orbit-ask-label' }) : null,
                     el('span', { className: 'profile-toc-count' }),
                 ]));
             });
         }
+        const [confirm, categories] = shell.querySelector('.orbit-profile-switch').children;
+        confirm.textContent = specs[0].label;
+        categories.textContent = tr('memory.orbitCategories', '记忆分类');
+        confirm.setAttribute('aria-pressed', String(current === 'ask'));
+        categories.setAttribute('aria-pressed', String(current !== 'ask'));
         let currentItem = null;
         specs.forEach(function (spec, index) {
             const item = toc.children[index];
             const count = item.querySelector('.profile-toc-count');
             item.querySelector('.profile-toc-name').textContent = spec.label;
+            if (spec.key === 'ask') item.querySelector('.orbit-ask-label').textContent = tr('memory.orbitPending', '待确认');
             // 没有等确认的事：数字的位置换成一枚猫爪
             const paw = spec.key === 'ask' && !spec.count;
             count.classList.toggle('is-paw', paw);
