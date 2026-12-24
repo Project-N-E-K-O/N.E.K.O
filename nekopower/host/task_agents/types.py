@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from nekopower.host import call_audit
 from nekopower.host.ledger import ACTIVE_STATUSES, Commission, Ledger
-from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAMES
+from nekopower.host.paths import ACP_SESSION_NAME, DSH_SESSION_NAME, TRANSCRIPT_NAMES
 from nekopower.host.permissions import DENIED_BY_SETTINGS
 from nekopower.runtime_drivers import BUILTIN_CAPABILITIES, legacy_transcript_reason, recorded_capabilities
 
@@ -917,11 +917,13 @@ def _may_be_a_record(path: str) -> bool:
     import os
     from pathlib import Path
 
+    from nekopower.runtime.precompact import PRECOMPACT_FILE
     from nekopower.runtime.snapshot import SYSTEM_FILE
+    from nekopower.runtime.transcript_io import TRANSCRIPT_PARTIAL_FILE
 
     from nekopower.host.journal.fulltext import JOURNAL_DIR_NAME
 
-    kept = (*TRANSCRIPT_NAMES, SYSTEM_FILE, DSH_SESSION_NAME)
+    kept = (*TRANSCRIPT_NAMES, TRANSCRIPT_PARTIAL_FILE, PRECOMPACT_FILE, SYSTEM_FILE, DSH_SESSION_NAME, ACP_SESSION_NAME)
     # And whatever lies in a session's journal directory (the whole of its long texts).
     if Path(path).name in kept or Path(path).parent.name == JOURNAL_DIR_NAME or _has_second_name(path):
         return True

@@ -715,6 +715,9 @@ async def test_a_commission_moved_to_another_session_is_new_there_whole_and_its_
     ref = tool["args_full"]
     whole = await host.journal.content(other, ref["commission"], ref["seq"], "args", 0)
     assert whole is not None and whole["size"] == ref["size"]
+    # It went with the commission: with the session it left nothing of it is, whose cleaning is none of its.
+    was, now = await _journal_of(host, done.session_id), await _journal_of(host, other)
+    assert not list(was.glob("*.txt")) and [item.name for item in now.iterdir()] == [f"{done.id}-{ref['seq']}-args.txt"]
     # The session it left is newer for it.
     left = await host.ledger.run(
         lambda conn: conn.execute(
@@ -722,6 +725,53 @@ async def test_a_commission_moved_to_another_session_is_new_there_whole_and_its_
         ).fetchone()[0]
     )
     assert left > left_rev
+    assert await host.space_keeper.clear_session(done.session_id)
+    assert (await host.journal.content(other, ref["commission"], ref["seq"], "args", 0))["size"] == ref["size"]
+    # Nor is it anywhere to be read once the session it is in was cleaned.
+    assert await host.space_keeper.clear_session(other)
+    assert await host.journal.content(other, ref["commission"], ref["seq"], "args", 0) is None
+    assert not was.exists() and not now.exists()
+    # Where it is not is not looked into: what lies with the session it left is not its any more.
+    texts = host.task_agents.journal_texts
+    texts.put(was.parent, done.id, ref["seq"], "args", "left behind")
+    await texts.written_out()
+    assert await host.journal.content(other, ref["commission"], ref["seq"], "args", 0) is None
+
+
+async def _journal_of(host: Any, session_id: str) -> Path:
+    return Path(host.task_agents.session_dir_of(await host.ledger.get_session(session_id))) / "journal"
+
+
+async def test_a_long_text_on_its_way_to_another_session_is_not_removed_with_the_one_it_leaves(hosts, tmp_path, monkeypatch):
+    import threading
+
+    host = _builtin(hosts, tmp_path, ScriptedLLM([]))
+    sid = (await host.open_session("Lan", "Moving"))["session_id"]
+    other = (await host.open_session("Lan", "Other"))["session_id"]
+    commission, _ = await host.ledger.create(lanlan_name="Lan", title="t", dispatch_text="t", source="console", session_id=sid)
+    await host.ledger.transition(commission.id, "working")
+    await host.ledger.transition(commission.id, "failed", reason="test")
+    seq = await host.ledger.append_event(commission.id, "tool_start", {"tool_name": "write"})
+    texts = host.task_agents.journal_texts
+    texts.put((await _journal_of(host, sid)).parent, commission.id, seq, "args", "a long text")
+    await texts.written_out()
+    held = threading.Event()
+    look = host.ledger.get_session
+
+    async def moved_meanwhile(session_id: str) -> Any:
+        # As its cleaning begins to look: the writing thread is behind, and the commission goes on elsewhere.
+        monkeypatch.setattr(host.ledger, "get_session", look)
+        texts._pool().submit(held.wait)
+        await host.ledger.update(commission.id, session_id=other)
+        asyncio.get_running_loop().call_later(0.3, held.set)
+        return await look(session_id)
+
+    monkeypatch.setattr(host.ledger, "get_session", moved_meanwhile)
+    try:
+        assert await host.space_keeper.clear_session(sid)
+    finally:
+        held.set()
+    assert (await host.journal.content(other, commission.id, seq, "args", 0))["text"] == "a long text"
 
 
 async def test_what_passes_to_a_member_on_a_merge_is_new_there_read_and_pushed(hosts, tmp_path):
@@ -736,7 +786,10 @@ async def test_what_passes_to_a_member_on_a_merge_is_new_there_read_and_pushed(h
     )
     # Something said to it while it waits: it is in the journal of the member it waits in.
     await host.ledger.append_event(waiting.id, "told", {"text": "the blue one, please"})
-    assert [entry["commission"] for entry in (await host.journal.page(gone.id, before=None, limit=50))["entries"]] == [waiting.id]
+    seq = await host.ledger.append_event(waiting.id, "tool_start", {"tool_name": "write"})
+    texts = host.task_agents.journal_texts
+    texts.put((await _journal_of(host, gone.id)).parent, waiting.id, seq, "args", "a long text")
+    assert {entry["commission"] for entry in (await host.journal.page(gone.id, before=None, limit=50))["entries"]} == {waiting.id}
     # A page of the one that stays has read all there was.
     seen = await host.ledger.run(lambda conn: conn.execute("SELECT MAX(rowid) FROM events").fetchone()[0])
     hub = await host.journal_hub()
@@ -745,6 +798,9 @@ async def test_what_passes_to_a_member_on_a_merge_is_new_there_read_and_pushed(h
     _now, _was, passed = await host.ledger.merge_agents(gone.id, stays.id)
 
     assert passed == (waiting.id,)
+    # What is kept whole of it is with the one that stays, and there alone.
+    assert (await host.journal.content(stays.id, waiting.id, seq, "args", 0))["text"] == "a long text"
+    assert not list((await _journal_of(host, gone.id)).iterdir())
     changed = await host.journal.changes(stays.id, since=seen, limit=100)
     assert {entry["commission"] for entry in changed["entries"]} == {waiting.id}
     await asyncio.sleep(stream.GATHER_SECONDS * 3)
@@ -1721,3 +1777,29 @@ async def test_work_said_in_the_agency_and_switched_off_as_it_is_started_is_refu
         await host.commission_in_session(sid, "sort the list by weight")
     [filed] = await host.ledger.select(session_id=sid)
     assert filed.status == "cancelled" and filed.started_at is None
+
+
+async def test_a_session_allowed_to_search_further_up_does_not_find_what_was_said_in_another(hosts, tmp_path):
+    word = "marmalade"
+    first = [[think(f"{word} " * 1000), say(f"The {word} is on the shelf."), finish()], _report("ready", "tidied")]
+    host = _builtin(hosts, tmp_path, ScriptedLLM(first))
+    done = await _over(host, await _dispatch(host, "tidy the kitchen"))
+    kept = await _journal_of(host, done.session_id)
+    await wait_until(lambda: asyncio.to_thread(lambda: kept.is_dir() and any(kept.iterdir())), what="the whole of the thought")
+    (Path(done.workdir) / "note.txt").write_text(f"{word} here", encoding="utf-8")
+    llm = ScriptedLLM([[call("grep", {"pattern": word, "path": str(host.paths.root())}), finish("tool_calls")], _report("ready", "looked")])
+    again = _builtin(hosts, tmp_path, llm)
+
+    async def asker(commission_id: str, ask: Any) -> str:
+        return "once"
+
+    again.permissions.set_asker(asker)
+    await _over(again, await _dispatch(again, "find it"))
+    (shown,) = [message["content"] for message in llm.requests[1] if message.get("role") == "tool"]
+    # What the other worked on is found; what was said in it, and the whole of what it thought, is not. What it says
+    # of itself (it searched for the word) is its own.
+    assert "note.txt" in shown
+    others = kept.parent.name
+    assert f"{others}{chr(92)}transcript.jsonl" not in shown and f"{others}/transcript.jsonl" not in shown
+    assert "is on the shelf" not in shown and "-text.txt" not in shown
+    assert "transcript.jsonl" in shown
