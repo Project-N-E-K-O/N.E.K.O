@@ -909,7 +909,7 @@ SELF_SETTINGS_EXTRACTOR_SYSTEM_PROMPT = (
     "api_keys (API keys/base URL/cookies/credentials, denied), "
     "proactiveVisionEnabled (privacy mode / screen vision main switch, denied; NOT focusModeEnabled or proactiveVisionChatEnabled), "
     "captureSelfUiMaskEnabled (mask chat UI in screenshots, denied), "
-    "visitEnabled (catgirl visit toggle, denied), "
+    "visitEnabled (neko visit toggle, denied), "
     "visitMemoryEnabled (visit memory toggle, denied), "
     "visitVoiceEnabled (visit voice toggle, denied), "
     "remote_access (remote access toggle, denied), "
@@ -1171,7 +1171,7 @@ SELF_SETTINGS_TURN_CHECK_CUES = {
         r"\bprivacy\s+mode\b",
         r"\bscreen\s+vision\s+(?:main\s+)?(?:switch|toggle|permission)\b",
         r"\b(?:mask|hide)\s+(?:chat\s+)?(?:ui\s+)?in\s+screenshots?\b",
-        r"\b(?:catgirl\s+visit|visit\s+(?:mode|memory|voice))\b",
+        r"\b(?:(?:neko|catgirl)\s+visit|visit\s+(?:mode|memory|voice))\b",
         r"\bwidget\s+mode\b",
         r"\bedge\s+peek\b",
         r"\bmemory\s+directive\b",
@@ -1600,7 +1600,7 @@ SELF_SETTINGS_TURN_CHECK_STRICT_CUES = {
         r"\brole\s+models?\s+settings?\b",
         r"\bscreen\s+vision\s+(?:main\s+)?(?:switch|toggle|permission)\b",
         r"\b(?:mask|hide)\s+(?:chat\s+)?(?:ui\s+)?in\s+screenshots?\b",
-        r"\b(?:catgirl\s+visit|visit\s+(?:mode|memory|voice))\b",
+        r"\b(?:(?:neko|catgirl)\s+visit|visit\s+(?:mode|memory|voice))\b",
         r"\bwidget\s+mode\b",
         r"\bedge\s+peek\b",
         r"\bmemory\s+directive\b",

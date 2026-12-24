@@ -34,9 +34,9 @@ CONFIG_FILES = [
 ]
 
 DEFAULT_MASTER_TEMPLATE = {
-    "档案名": "哥哥",
+    "档案名": "宿主",
     "性别": "男",
-    "昵称": "哥哥",
+    "昵称": "人类",
 }
 
 # Default Live2D model name (directory/file stem without extension).
@@ -188,45 +188,54 @@ DEFAULT_CHARACTERS_CONFIG = {
 
 
 # Content-value translation maps (translate values only; retain Chinese keys because internal code depends on them)
+# 宿主 is not translated literally everywhere: the literal word is misleading in en / ja / ko,
+# so check slang and second meanings before changing any of these.
 _VALUE_TRANSLATIONS = {
     'en': {
-        '哥哥': 'Brother',
+        '宿主': 'Human',
+        '人类': 'Human',
         '男': 'Male',
         '女': 'Female',
         'T酱, 小T': 'T-chan, Little T',
     },
     'ja': {
-        '哥哥': 'お兄ちゃん',
+        '宿主': 'マスター',
+        '人类': '人間',
         '男': '男性',
         '女': '女性',
         'T酱, 小T': 'Tちゃん, 小T',
     },
     'zh-TW': {
-        '哥哥': '哥哥',
+        '宿主': '宿主',
+        '人类': '人類',
         '男': '男',
         '女': '女',
         'T酱, 小T': 'T醬, 小T',
     },
     'ru': {
-        '哥哥': 'Братик',
+        '宿主': 'Носитель',
+        '人类': 'Человек',
         '男': 'Мужской',
         '女': 'Женский',
         'T酱, 小T': 'Тян-тян, малышка Т',
     },
     'es': {
-        '哥哥': 'Hermano',
+        '宿主': 'Anfitrión',
+        '人类': 'Humano',
         '男': 'Masculino',
         '女': 'Femenino',
         'T酱, 小T': 'T-chan, Pequeña T',
     },
     'pt': {
-        '哥哥': 'Irmão',
+        '宿主': 'Anfitrião',
+        '人类': 'Humano',
         '男': 'Masculino',
         '女': 'Feminino',
         'T酱, 小T': 'T-chan, Pequena T',
     },
     'ko': {
-        '哥哥': '오빠',
+        '宿主': '인간',
+        '人类': '인간',
         '男': '남성',
         '女': '여성',
         'T酱, 小T': 'T짱, 꼬마 T',
@@ -281,12 +290,12 @@ def get_character_field_value(payload: object, keys: tuple[str, ...]) -> str:
 
 
 def get_character_nickname(payload: object) -> str:
-    """Read localized nickname from a master or catgirl profile dict."""
+    """Read localized nickname from a master or neko profile dict."""
     return get_character_field_value(payload, CHARACTER_NICKNAME_FIELD_KEYS)
 
 
 def get_character_gender(payload: object) -> str:
-    """Read localized gender from a master or catgirl profile dict."""
+    """Read localized gender from a master or neko profile dict."""
     return get_character_field_value(payload, CHARACTER_GENDER_FIELD_KEYS)
 
 

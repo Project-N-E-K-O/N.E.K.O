@@ -34,7 +34,7 @@ def test_get_localized_default_characters_translates_korean():
     cfg = get_localized_default_characters("ko")
     master = cfg["主人"]
     default_catgirl = cfg["猫娘"]["test"]
-    assert master["昵称"] == "오빠"
+    assert master["昵称"] == "인간"
     assert master["性别"] == "남성"
     assert default_catgirl["性别"] == "여성"
     assert default_catgirl["昵称"] == "T짱, 꼬마 T"

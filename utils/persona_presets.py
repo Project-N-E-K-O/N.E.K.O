@@ -22,6 +22,7 @@ from config.prompts.prompts_persona_v2 import (
     PROMPT_VERSION_V1,
     PROMPT_VERSION_V2,
     build_persona_prompt_v2,
+    current_neko_wording,
     infer_synced_persona_prompt_version,
     normalize_prompt_version,
     preset_supports_v1_fallback,
@@ -758,7 +759,7 @@ def persona_override_for_gender(override: dict, gender: str) -> dict:
         female, male = (
             get_persona_prompt_guidance(preset_id, lang, version, wording) for wording in ("female", "male")
         ) if lang else ("", "")
-        if guidance in (female, male):
+        if current_neko_wording(guidance) in (female, male):
             result["prompt_guidance"] = male if gender == "male" else female
     return result
 

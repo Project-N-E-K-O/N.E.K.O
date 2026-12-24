@@ -71,7 +71,7 @@ budget and documentation link checks passed on the PR worktree.
 
 Real provider requests ran through the production offline client and registry in
 independent sessions. Models were deepseek-flash, qwen3.8-flash and gpt-6.1-sol;
-personas were brief, talkative and catgirl. Capture and memory handlers were
+personas were brief, talkative and neko. Capture and memory handlers were
 synthetic: rendered 2560x1440 document images and a fixed memory fact. Production
 image decode, original-pixel crop, snapshot validation, image delivery, release
 and streaming paths were used. No test conversation was written to app memory.
@@ -139,7 +139,7 @@ This verifies the installed macOS path; it does not establish Windows/Linux/Taur
 support or eliminate the model-level failure observed in the Qwen experiment.
 
 
-The failed Qwen catgirl session was followed by three additional six-turn sessions;
+The failed Qwen neko session was followed by three additional six-turn sessions;
 all 18 follow-up turns passed. Across the compact visual runs this is 125/126
 turns, with the original failure retained. Sanitized questions, answers, calls,
 timings and manual adjudication are in

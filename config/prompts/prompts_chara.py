@@ -30,6 +30,7 @@ from config.prompts.prompts_persona_v2 import (
     OUTPUT_LANGUAGE_LOCK,
     PROMPT_VERSION_V1,
     build_default_base_prompt_v2,
+    current_neko_wording,
     normalize_prompt_version,
 )
 
@@ -260,7 +261,7 @@ def _normalize_default_prompt_text(prompt_text: str) -> str:
     normalized = "\n".join(normalized_lines).strip()
     for old_text, new_text in legacy_text_replacements:
         normalized = normalized.replace(old_text, new_text)
-    return normalized
+    return current_neko_wording(normalized)
 
 
 # ============================================================================
