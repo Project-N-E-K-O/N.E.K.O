@@ -196,7 +196,7 @@ json 里的字段名是小写（如 `openrouter_url`、`agent_model`），对应
 | martllm | google/gemini-4-hydrogen | https://api.martllm.com/v1 |
 | worldrouter | claude-sonnet-5-5:value-lite | https://inference-api.worldrouter.ai/v1 |
 | nodecode | nodecode-cyber-v1 | https://api.nodecode.ai/v1 |
-| aigrow | gpt-6.1-terra | https://aigrow.gg/v1 |
+| aigrow | gemini-3.8-flash | https://aigrow.gg/v1 |
 
 #### 自定义 Agent 模型
 
