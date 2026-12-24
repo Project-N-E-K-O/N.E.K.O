@@ -408,6 +408,14 @@ describe('what it left in a copy of its own', () => {
     const said = host.querySelector('[data-testid="familiar-pull-request"]')!.textContent!
     expect(said).toContain('22')
     expect(said).not.toContain('11')
+    // Of two copies the other one may have changed, in another window: its row says nothing of that.
+    window.dispatchEvent(new Event('focus'))
+    await settle()
+    expect(answers).toHaveLength(3)
+    unmount!()
+    unmount = null
+    window.dispatchEvent(new Event('focus'))
+    expect(answers).toHaveLength(3)
   })
   it('leads to the changes, though no file of it is known, and stays there while its pull request is open', async () => {
     const words = AGENCY_WORDS['zh-CN'].board.overview

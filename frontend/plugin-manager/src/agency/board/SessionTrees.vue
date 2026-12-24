@@ -7,6 +7,7 @@
 
 <script setup lang="ts">
 import { ref, shallowRef, watch } from 'vue'
+import { useEventListener } from '@vueuse/core'
 import { getFamiliarPullRequest, listWorktrees } from '@/api/console'
 import type { Worktree, WorktreePullRequest } from '@/api/console'
 import FamiliarPullRequest from '@/components/power/space/FamiliarPullRequest.vue'
@@ -32,6 +33,8 @@ async function read() {
   loading.value = false
 }
 watch(() => props.row.tree, read, { immediate: true })
+// Its row tells of one copy. What became of another in the console's window is seen when the user comes back to this one.
+useEventListener(window, 'focus', () => void read())
 </script>
 
 <style scoped>
