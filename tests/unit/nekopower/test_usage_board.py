@@ -262,14 +262,23 @@ async def test_a_turn_is_found_however_many_commissions_were_queued_since(ledger
     began = _at(24, 15, 0)
     await _put(
         ledger,
-        sessions=[{"id": "s-a", "runtime": "builtin", "context_tokens": 1000, "requests": 1}],
+        sessions=[{"id": each, "runtime": "builtin", "context_tokens": 1000, "requests": 1} for each in ("s-a", "s-b")],
         commissions=[
             {"id": "a1", "session_id": "s-a", "runtime": "builtin", "status": "working", "updated_at": began},
-            *({"id": f"q{at}", "session_id": "s-a", "runtime": "builtin", "status": "queued", "updated_at": began + at} for at in range(1, 5)),
+            *({"id": f"q{at}", "session_id": "s-a", "runtime": "builtin", "status": "queued", "updated_at": began + at, "started_at": None} for at in range(1, 5)),
+            # Another session, whose latest was taken up again and waits for a place, after three that are over.
+            *({"id": f"d{at}", "session_id": "s-b", "runtime": "builtin", "status": "done", "updated_at": began - at} for at in range(1, 4)),
+            {"id": "b1", "session_id": "s-b", "runtime": "builtin", "status": "queued", "updated_at": began + 20},
         ],
-        rows=[("a1", began, "turn_start", {}), ("a1", began + 10, "usage", _used(2000, 8000, 400, duration_ms=10_000))],
+        rows=[
+            *((f"d{at}", began - 100 * at, "turn_start", {}) for at in (3, 2, 1)),
+            ("a1", began, "turn_start", {}), ("a1", began + 10, "usage", _used(2000, 8000, 400, duration_ms=10_000)),
+            ("b1", began, "turn_start", {}), ("b1", began + 10, "usage", _used(2000, 8000, 300, duration_ms=10_000)),
+        ],
     )
-    assert (await _board(ledger).meter("s-a"))["speed"]["turn"] == {"rate": 40.0, "written": 400, "seconds": 10.0}
+    board = _board(ledger)
+    assert (await board.meter("s-a"))["speed"]["turn"] == {"rate": 40.0, "written": 400, "seconds": 10.0}
+    assert (await board.meter("s-b"))["speed"]["turn"] == {"rate": 30.0, "written": 300, "seconds": 10.0}
 
 
 async def test_a_kind_that_reports_nothing_has_no_numbers_at_all(ledger):
