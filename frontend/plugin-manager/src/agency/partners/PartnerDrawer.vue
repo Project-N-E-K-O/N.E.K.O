@@ -103,8 +103,9 @@ let readings = 0
 /** Each time it is opened: another kind may have come since, or the last try came to nothing. After what is still being kept, and never over a tick made meanwhile. */
 async function read() {
   const mine = ++readings
-  await inTurn(props.session, async () => {})
+  // Counted before it waits: a tick made meanwhile is newer than what is read then as well.
   const before = made
+  await inTurn(props.session, async () => {})
   const stale = () => mine !== readings || before !== made
   try {
     const [kinds, mates] = await Promise.all([listKinds(), readPartners(props.session)])

@@ -6,7 +6,8 @@
     <p class="stage__about">{{ t(`kinds.about.${aboutOf(row.name)}`) }}<button type="button" class="stage__more" data-testid="summon-more-about" @click="emit('more')"><span>{{ t('kinds.who.more') }}</span><NekoIcon :icon="iconChevRight" :size="13" /></button></p>
     <ul class="stage__can"><li v-for="one in abilitiesOf(row.capabilities, words)" :key="one.words" :class="{ 'is-heed': one.heed }"><NekoIcon :icon="one.icon" :size="15" /><span>{{ one.words }}</span></li></ul>
     <AccountPick v-if="(accounts.length > 1 || none) && canCome(state)" class="stage__accounts" :accounts="accounts" :model-value="account" @update:model-value="emit('update:account', $event)" />
-    <p v-else-if="standing === 'failed' && canCome(state)" class="stage__unread" role="status" data-testid="accounts-unread">{{ t('kinds.account.unread') }}<button type="button" class="stage__more" @click="emit('again')">{{ t('turn.readAgain') }}</button></p>
+    <!-- Also beside those that were read before: they may not be how it is now. -->
+    <p v-if="standing === 'failed' && canCome(state)" class="stage__unread" role="status" data-testid="accounts-unread">{{ t('kinds.account.unread') }}<button type="button" class="stage__more" @click="emit('again')">{{ t('turn.readAgain') }}</button></p>
     <div class="stage__foot">
       <span class="stage__state" :class="`stage__state--${toneOf(state)}`"><i class="nk-status-dot" /><span>{{ stateWords(state, words) }}<small v-if="why">{{ why }}</small></span></span>
       <button type="button" class="nk-btn nk-btn--primary" :disabled="none || (standing !== 'there' && canCome(state))" data-testid="summon-take" @click="emit('take')"><span>{{ t(`kinds.who.go.${go}`) }}</span></button>

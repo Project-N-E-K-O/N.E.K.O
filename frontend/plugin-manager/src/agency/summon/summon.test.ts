@@ -27,9 +27,10 @@ import SummonScreen from './SummonScreen.vue'
 
 const router = vi.hoisted(() => ({ push: vi.fn(), query: {} as Record<string, string> }))
 const loadSessions = vi.hoisted(() => vi.fn(async () => true))
+const rowOf_ = vi.hoisted(() => vi.fn((_id: string): { commission: object | null } | null => null))
 const held = vi.hoisted(() => ({ handing: null as null | Handing, drafts: {} as Record<string, string> }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: router.push }), useRoute: () => ({ query: router.query }) }))
-vi.mock('../store', () => ({ useAgencyStore: () => Object.assign(held, { loadSessions }) }))
+vi.mock('../store', () => ({ useAgencyStore: () => Object.assign(held, { loadSessions, rowOf: rowOf_ }) }))
 vi.mock('../journal/client', () => ({ startCommission: vi.fn(async () => ({ commission_id: 'c' })) }))
 vi.mock('@/utils/openExternal', () => ({ openExternalUrl: vi.fn() }))
 vi.mock('./client', () => ({ askOwn: vi.fn(async () => null), listKinds: vi.fn(), readKind: vi.fn(), listAccounts: vi.fn(), readPartners: vi.fn(), writePartners: vi.fn() }))
@@ -228,6 +229,16 @@ describe('what was read of an account a while ago', () => {
     // Nor is it said that nothing is left.
     expect(metersOf(spent(now - 60))).toEqual([])
   })
+  it('is let go of as that moment comes, though the page was open all the while', async () => {
+    vi.useFakeTimers()
+    vi.mocked(listAccounts).mockResolvedValue({ accounts: [spent(Date.now() / 1000 + 90)], default: 'own' })
+    router.query = { kind: 'codex' }
+    show(SummonScreen)
+    await settle()
+    expect((at('summon-take') as HTMLButtonElement).disabled).toBe(true)
+    await vi.advanceTimersByTimeAsync(92_000)
+    expect((at('summon-take') as HTMLButtonElement).disabled).toBe(false)
+  })
   it('is not put in the place of what was read later, when one kind is looked at, another, and the first again', async () => {
     const slow: ((read: { accounts: KindAccount[]; default: string }) => void)[] = []
     vi.mocked(listAccounts).mockImplementation((name) => (name === 'codex' ? new Promise((resolve) => { slow.push(resolve) }) : Promise.resolve({ accounts: ACCOUNTS[name]!, default: 'own' })))
@@ -293,6 +304,20 @@ describe('with which sign-in, before that is settled', () => {
     expect(at('accounts-unread')).toBeNull()
     expect((at('summon-take') as HTMLButtonElement).disabled).toBe(false)
   })
+  it('it is said as well beside those that were read before, where reading them again came to nothing', async () => {
+    router.query = { kind: 'codebuddy' }
+    vi.mocked(askOwn).mockResolvedValue(null)
+    show(SummonScreen)
+    await settle()
+    await press('summon-take')
+    vi.mocked(listAccounts).mockRejectedValue({ response: { status: 502 } })
+    vi.mocked(readKind).mockResolvedValue(rowOf('codebuddy', { accounts: { ...rowOf('codebuddy').accounts!, signed_in: 'yes' } }))
+    await press('bring-check')
+    document.querySelector<HTMLElement>('.summon__head button, [data-testid="summon-back"]')?.click()
+    await settle()
+    expect(document.querySelectorAll('.accounts__row').length).toBeGreaterThan(0)
+    expect(at('accounts-unread')).not.toBeNull()
+  })
   it('a kind that has none is held up by nothing', async () => {
     vi.mocked(listAccounts).mockRejectedValue({ response: { status: 502 } })
     show(SummonScreen)
@@ -327,6 +352,44 @@ describe('summoning another to take something over', () => {
     expect(startCommission).toHaveBeenCalledWith('s-new', '把总表按重量排一下')
     expect(held.handing).toBeNull()
     expect(router.push).toHaveBeenLastCalledWith({ name: 'AgencySession', params: { session: 's-new' } })
+  })
+  it('is not left in the input as well where only the answer was lost: it would be done twice', async () => {
+    handing()
+    vi.mocked(startCommission).mockRejectedValueOnce({ message: 'timeout' })
+    rowOf_.mockReturnValueOnce({ commission: { id: 'c' } })
+    show(SummonScreen)
+    await settle()
+    await filled()
+    await press('summon-make')
+    expect(held.drafts).toEqual({})
+    expect(router.push).toHaveBeenLastCalledWith({ name: 'AgencySession', params: { session: 's-new' } })
+  })
+  it('leaves alone what another could not go on with since', async () => {
+    handing()
+    let go: () => void = () => {}
+    vi.mocked(startCommission).mockImplementationOnce(() => new Promise((done) => { go = () => done({ commission_id: 'c' }) }))
+    show(SummonScreen)
+    await settle()
+    await filled()
+    await press('summon-make')
+    const later = { session: 's-other', kind: 'codex', text: '别的事', workdir: '', spent: null }
+    held.handing = later
+    go()
+    await settle()
+    expect(held.handing).toBe(later)
+  })
+  it('may take the one that was used up once it is full again, though the page was open all the while', async () => {
+    vi.useFakeTimers()
+    handing()
+    const until = Date.now() / 1000 + 90
+    const find = at
+    held.handing!.spent = { id: 'own', at: until, since: Date.now() / 1000 }
+    vi.mocked(listAccounts).mockResolvedValue({ accounts: [{ ...ACCOUNTS.codex![0]!, quota: null }], default: 'own' })
+    show(SummonScreen)
+    await settle()
+    expect((find('summon-take') as HTMLButtonElement).disabled).toBe(true)
+    await vi.advanceTimersByTimeAsync(92_000)
+    expect((find('summon-take') as HTMLButtonElement).disabled).toBe(false)
   })
   it('is under way until it is handed over: pressed again it asks for nobody else', async () => {
     handing()
@@ -506,6 +569,28 @@ describe('whom a familiar may call in', () => {
     kindsCome()
     await settle()
     expect(ticks()).toEqual(['builtin', 'codex', 'claude-code'])
+  })
+  it('nor by what is read once an earlier one is kept, where it was made while that was waited for', async () => {
+    hosted()
+    let go: () => void = () => {}
+    const write = vi.mocked(writePartners).getMockImplementation()!
+    vi.mocked(writePartners).mockImplementationOnce(async (session, partners) => { await new Promise<void>((done) => { go = done }); return write(session, partners) })
+    const { live } = show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    await tick('builtin')
+    live.modelValue = false
+    await settle()
+    let kindsCome: () => void = () => {}
+    vi.mocked(listKinds).mockReturnValueOnce(new Promise((done) => { kindsCome = () => done({ default: 'builtin', runtimes: ROWS }) }))
+    live.modelValue = true
+    await settle()
+    await tick('codex')
+    go()
+    await settle()
+    await settle()
+    kindsCome()
+    await settle()
+    expect(ticks()).toEqual(['codex', 'claude-code'])
   })
   it('is through with what one drawer had still to keep before the next one for the same familiar reads', async () => {
     const host = hosted()

@@ -173,6 +173,23 @@ describe('where none of the sign-ins holds', () => {
     expect(at('bring-signin')).toBeNull()
     expect(at('kind-summon')).not.toBeNull()
   })
+  it('what was read of the kind before the accounts changed once more is passed over', async () => {
+    await show('codex')
+    let slow: (read: KindRow) => void = () => {}
+    vi.mocked(readKind).mockReturnValueOnce(new Promise((resolve) => { slow = resolve }))
+    vi.mocked(addKey).mockResolvedValue({ account: made({ id: 'acc_key', login: 'key', state: 'unknown', can: { rename: true, sign_in: true, delete: true, check: false } }) })
+    await press('account-add')
+    document.querySelector<HTMLElement>('[data-way="key"]')!.click()
+    await settle()
+    await type('key', 'k')
+    await go()
+    vi.mocked(removeAccount).mockResolvedValue({ accounts: structuredClone(LAPSED), default: 'own' })
+    await choose('acc_key', '删除')
+    await go()
+    slow(codex('yes'))
+    await settle()
+    expect(at('bring-signin')).not.toBeNull()
+  })
   it('looking again asks the program whether the sign-in in the terminal holds, and does not only read what was known', async () => {
     await show('codex')
     vi.mocked(askOwn).mockResolvedValue({ ...ACCOUNTS.codex![0]!, state: 'ok' })

@@ -129,13 +129,16 @@ function changed(now: KindAccount[] | KindAccount) {
   emit('accounts')
 }
 /** Whether it can come goes by its accounts: once one holds where none did, or none where one did, it is read anew. What is on the page stays until then. */
+let restated = 0
 watch(accounts, async (now) => {
+  // What was asked for before the accounts changed once more says nothing of them.
+  const mine = ++restated
   const name = props.kind
   if (!row.value || !now.length) return
   const lost = now.every((each) => each.state === 'needs_login' || each.state === 'refused')
   if (state.value === 'signin' ? !now.some((each) => each.state === 'ok' || (each.login === 'key' && each.state !== 'needs_login')) : !lost) return
   const one = await readKind(name).catch(() => null)
-  if (one && name === props.kind && row.value) row.value = { ...row.value, ...one }
+  if (one && mine === restated && name === props.kind && row.value) row.value = { ...row.value, ...one }
 })
 /** Its program is asked who is signed in: seconds, and nothing is used up. `quiet`: nobody pressed anything, so nothing is said when it does not know. */
 async function check(id: string, quiet = false) {

@@ -34,6 +34,7 @@ import { startCommission } from '../journal/client'
 import { kindOf } from '../kinds'
 import { useAgencyStore } from '../store'
 import { strong } from '../strong'
+import { useNow } from '../useNow'
 import { useWords } from '../words'
 import { accountName, bestOf, usable, usedUp, useAccounts } from './accounts'
 import type { KindAccount } from './accounts'
@@ -66,7 +67,10 @@ const row = computed(() => rows.value.find((each) => each.name === chosen.value)
 const kind = computed(() => kindOf(row.value?.name ?? 'builtin'))
 const state = computed(() => (row.value ? stateOf(row.value) : 'house'))
 const { accounts: listed, last, standing, again } = useAccounts(computed(() => (row.value?.accounts ? row.value.name : null)))
-const accounts = computed(() => (hand?.spent && row.value?.name === hand.kind ? listed.value.map((each) => (each.id === hand.spent!.id ? usedUp(each, hand.spent!) : each)) : listed.value))
+const now = useNow()
+/** Which one that was, until it is full again. */
+const spent = computed(() => (hand?.spent && row.value?.name === hand.kind && !(hand.spent.at !== null && hand.spent.at <= now.value) ? hand.spent : null))
+const accounts = computed(() => (spent.value ? listed.value.map((each) => (each.id === spent.value!.id ? usedUp(each, spent.value!) : each)) : listed.value))
 // Read again while one is signed in to: what was picked stays picked as long as it can be.
 watch(accounts, (now) => { if (!now.some((each) => each.id === account.value && usable(each))) account.value = bestOf(now, last.value)?.id ?? null })
 const using = computed(() => { const one = accounts.value.find((each) => each.id === account.value); return one && accounts.value.length > 1 ? accountName(one, words) : '' })
@@ -156,13 +160,15 @@ async function make() {
   const asked = { ...rest, name: form.name.trim(), workdir: form.workdir.trim(), duty: form.duty.trim() || (hand ? '' : about.trim().slice(0, DUTY_MOST)), runtime: row.value!.name, account: account.value ?? undefined }
   const made = await during('make', async () => {
     const one = await makeFamiliar(asked)
-    // It is here either way. What it did not get to hear waits in its input.
-    if (hand && about.trim()) await startCommission(one.session_id, about.trim()).catch(() => { store.drafts[one.session_id] = about.trim() })
+    // It is here either way. What it did not get to hear waits in its input; where only the answer was lost, it has it in hand already.
+    const told = !hand || !about.trim() || await startCommission(one.session_id, about.trim()).then(() => true, () => false)
     await store.loadSessions()
+    if (!told && !store.rowOf(one.session_id)?.commission) store.drafts[one.session_id] = about.trim()
     return one
   })
   if (!made) return
-  store.handing = null
+  // Not what was put there since, by another that could not go on.
+  if (store.handing === hand) store.handing = null
   // Whoever left meanwhile is not fetched back; it is in the list on the left.
   if (!gone) void router.push({ name: 'AgencySession', params: { session: made.session_id } })
 }

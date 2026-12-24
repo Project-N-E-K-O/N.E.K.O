@@ -144,9 +144,14 @@ export const useAgencyStore = defineStore('agency', () => {
       shelfFailure.value = reason
     }
   }
+  let kindsAsked = 0
   async function loadKinds(): Promise<boolean> {
+    const mine = ++kindsAsked
     try {
-      for (const kind of (await getKinds()).runtimes) {
+      const { runtimes } = await getKinds()
+      // Asked for again since: that answer is the newer one, whichever comes first.
+      if (mine !== kindsAsked) return true
+      for (const kind of runtimes) {
         abilities.set(kind.name, kind.capabilities)
         if ((kind.accounts?.count ?? 0) > 1) several.add(kind.name)
         else several.delete(kind.name)

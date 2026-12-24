@@ -1,6 +1,7 @@
 /** The user's sign-ins in one kind (`GET /console/runtimes/{name}/accounts`), and what is said of them. */
 import { onBeforeUnmount, ref, watch } from 'vue'
 import type { Ref } from 'vue'
+import { useNow } from '../useNow'
 import type { Words } from '../words'
 import { listAccounts } from './client'
 
@@ -77,6 +78,11 @@ export function useAccounts(kind: Ref<string | null>) {
   const last = ref<string | null>(null)
   /** An empty list says nothing by itself: it may be on its way, or could not be read. Once there it stays, whatever becomes of a later reading. */
   const standing = ref<'reading' | 'there' | 'failed'>('reading')
+  // Something may be full again while the page is just looked at: then all that goes by it is reckoned anew.
+  watch(useNow(), (now, before) => {
+    const due = (each: KindAccount) => each.quota?.pools.some((pool) => pool.meters.some(({ resets_at: at }) => at !== null && at > before && at <= now))
+    if (accounts.value.some(due)) accounts.value = [...accounts.value]
+  })
   let later: ReturnType<typeof setTimeout> | undefined
   let gone = false
   // What was asked for before a change says nothing of it; nor does an answer that comes after a later one, as when one kind is looked at, another, and the first again.
@@ -104,6 +110,7 @@ export function useAccounts(kind: Ref<string | null>) {
   /** As the host answered a change: the whole list, or the one that was changed. */
   function take(now: KindAccount[] | KindAccount) {
     changes += 1
+    standing.value = 'there'
     if (Array.isArray(now)) accounts.value = now
     else accounts.value = accounts.value.some((each) => each.id === now.id) ? accounts.value.map((each) => (each.id === now.id ? now : each)) : [...accounts.value, now]
     wait()
