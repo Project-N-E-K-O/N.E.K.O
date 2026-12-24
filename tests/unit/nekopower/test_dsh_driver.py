@@ -811,6 +811,44 @@ async def test_a_note_being_written_when_shutdown_gives_its_start_up_is_written_
     assert [event["command"] for event in driver.events.of("error", "s1")] == ["start"]
 
 
+@pytest.mark.parametrize("given_up", [False, True])
+async def test_a_note_that_is_being_written_is_not_the_last_word(tmp_path: Path, dsh, monkeypatch: pytest.MonkeyPatch, given_up: bool) -> None:
+    """What is reported meanwhile is noted before the session is let go of; one that was given up on takes the place of none."""
+    from nekopower.dsh import driver as driver_module
+
+    driver, spec = dsh(), make_spec(tmp_path)
+    await driver.started(spec)
+    session = driver.runtime._sessions["s1"]
+
+    def noted() -> Any:
+        return json.loads(Path(spec.session_dir, SESSION_FILE).read_text(encoding="utf-8")).get("reported")
+
+    driver.runtime._keep_reported(session, {"summary": "drew it"})
+    writing, go_on = threading.Event(), threading.Event()
+    write = driver_module._write_session_file
+
+    def slow_write(*args: Any, **kwargs: Any) -> None:
+        writing.set()
+        go_on.wait(10)
+        write(*args, **kwargs)
+
+    monkeypatch.setattr(driver_module, "_write_session_file", slow_write)
+    noting = asyncio.ensure_future(driver.runtime._note(session))
+    try:
+        assert await asyncio.to_thread(writing.wait, 10)
+        driver.runtime._keep_reported(session, {"summary": "drew it, and in blue"})
+        session.note_over = given_up
+    finally:
+        go_on.set()
+    await asyncio.wait_for(noting, 20)
+    assert noted() == (None if given_up else {"summary": "drew it"})
+    assert [path.name for path in Path(spec.session_dir).glob(f"{SESSION_FILE}*")] == [SESSION_FILE]
+    position = len(driver.events.events)
+    await driver.runtime.close("s1")
+    await driver.events.wait_ended("s1", 20, start=position)
+    assert noted() == (None if given_up else {"summary": "drew it, and in blue"})
+
+
 async def test_two_starts_that_waited_for_the_same_close_start_the_session_once(tmp_path: Path, dsh) -> None:
     driver = dsh(FAKE_DSH_CLOSE="slow")
     spec = make_spec(tmp_path)

@@ -57,6 +57,7 @@ from tests.unit.nekopower.host_fakes import (
     allow_leaders,
     fake_model,
     make_host,
+    outbox,
     scripted_runtime,
     scripts_by_commission,
     wait_until,
@@ -2731,8 +2732,10 @@ async def test_what_is_said_to_a_task_agent_while_its_changes_are_merged_is_done
 
 
 async def test_what_clashes_and_cannot_be_said_to_the_task_agent_is_left_for_the_user(hosts, tmp_path):
+    # The work itself is not worth a word, says its task agent.
+    quietly = [call("report", {"status": "ready", "summary": "links repaired", "delivery": "silent"}), finish("tool_calls")]
     host, trees, workdir, one, two, _members = await _two_members(
-        hosts, tmp_path, second=[_write("links.txt", "mine"), _report("links repaired")]
+        hosts, tmp_path, second=[_write("links.txt", "mine"), quietly]
     )
     trees.results = [MergeResult("conflict", conflicts=("links.txt",))]
 
@@ -2743,9 +2746,11 @@ async def test_what_clashes_and_cannot_be_said_to_the_task_agent_is_left_for_the
     host.release.set()
     await wait_status(host, two.commission_id, "blocked")
 
-    # Not left at work for nobody: the user decides on it.
+    # Not left at work for nobody: the user decides on it, and is told so there and then.
     (tree,) = await host.ledger.trees()
     assert (tree.state, tree.reason, tree.rounds, tree.conflicts) == ("unlanded", "conflict", 1, ("links.txt",))
+    (told,) = [row.payload for row in await outbox(host, "task_result") if row.payload["task_id"] == two.commission_id]
+    assert (told["status"], told["delivery_mode"]) == ("blocked", "proactive")
 
 
 @pytest.mark.parametrize(

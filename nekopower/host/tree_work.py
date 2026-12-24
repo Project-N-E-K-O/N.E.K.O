@@ -2771,7 +2771,7 @@ class TreeWork:
                 text=said,
                 shown="\n\n".join(part for part in (done.text, shown) if part),
                 ui_notice=ui_notice,
-                suggested_delivery=done.delivery,
+                # (Not as its task agent wished the work to be told, quietly maybe: it is stuck, and waits for the user.)
                 result_summary=self._summary(said),
                 report_artifacts=done.artifacts,
                 report_allowed_roots=(row.workdir,) if row.workdir else (),

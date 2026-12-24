@@ -75,10 +75,12 @@ built-in runtime, and the host decides what to do about it.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
 import os
+import uuid
 from collections.abc import Callable, Hashable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -223,6 +225,7 @@ def _write_session_file(
     briefed: bool = False,
     previous: tuple[str, ...] = (),
     reported: dict[str, Any] | None = None,
+    wanted: Callable[[], bool] = lambda: True,
 ) -> None:
     """Blocking: note which dsh session belongs to a session directory.
 
@@ -236,13 +239,15 @@ def _write_session_file(
     what dsh may still hold of them is removed with the rest
     (``DshInstallation.forget_session``). ``reported`` is what its
     commission reported done and is told once the rest is
-    (``AcpSession.reported``).
+    (``AcpSession.reported``). Not put in the place of the one there once it
+    is no longer ``wanted``: the session may have been taken up since.
     """
     from config.nekopower_settings import DSH_VERSION
 
     directory = Path(session_dir)
     directory.mkdir(parents=True, exist_ok=True)
-    temporary = directory / f"{SESSION_FILE}.tmp"
+    # Its own: one that was given up on may still be at it (``AcpRuntime._note_last``).
+    temporary = directory / f"{SESSION_FILE}.{uuid.uuid4().hex}.tmp"
     note = {
         "session": dsh_id,
         "workdir": workdir,
@@ -252,8 +257,13 @@ def _write_session_file(
         "previous": list(previous),
         **({"reported": reported} if reported is not None else {}),
     }
-    temporary.write_text(json.dumps(note, ensure_ascii=False), encoding="utf-8")
-    os.replace(temporary, directory / SESSION_FILE)
+    try:
+        temporary.write_text(json.dumps(note, ensure_ascii=False), encoding="utf-8")
+        if wanted():
+            os.replace(temporary, directory / SESSION_FILE)
+    finally:
+        with contextlib.suppress(OSError):
+            temporary.unlink(missing_ok=True)
 
 
 def _gone(error: AcpError) -> bool:
@@ -1162,22 +1172,26 @@ class DshRuntime(AcpRuntime):
         return DSH_FIRST_MESSAGE.replace("<<INSTRUCTIONS>>", "\n\n".join(parts)).replace("<<WORK>>", work)
 
     async def _note(self, session: Any) -> None:
-        """Write the note that ties a session directory to its dsh session."""
+        """Write the note that ties a session directory to its dsh session; one at a time, as in ``AcpRuntime._note``."""
         spec = session.spec
         # Waited for also when this is cancelled (``shutdown`` giving up a
         # start): a note written late would replace what came after it.
-        session.note_behind = True
-        await to_thread_through_cancellation(
-            _write_session_file,
-            spec.session_dir,
-            session.dsh_id,
-            spec.workdir,
-            slot=session.slot,
-            briefed=session.briefed,
-            previous=session.previous,
-            reported=self._reported_note(session),
-        )
-        session.note_behind = False
+        async with session.note_lock:
+            if session.note_over:
+                return
+            session.note_behind, reported = True, session.reported
+            await to_thread_through_cancellation(
+                _write_session_file,
+                spec.session_dir,
+                session.dsh_id,
+                spec.workdir,
+                slot=session.slot,
+                briefed=session.briefed,
+                previous=session.previous,
+                reported=self._reported_note(session),
+                wanted=lambda: not session.note_over,
+            )
+            session.note_behind = session.reported is not reported
 
     async def _note_briefed(self, session: Any) -> None:
         try:

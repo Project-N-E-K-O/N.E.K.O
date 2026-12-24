@@ -2258,11 +2258,12 @@ class AcpRuntime:
         async with session.note_lock:
             if session.note_over:
                 return
-            session.note_behind = True
+            session.note_behind, reported = True, session.reported
             await to_thread_through_cancellation(
                 _write_note, session.spec.session_dir, self._session_note(session), lambda: not session.note_over
             )
-            session.note_behind = False
+            # (It may have reported while that was written: the note is of before that then.)
+            session.note_behind = session.reported is not reported
 
     async def _note_turn(self, session: AcpSession) -> None:
         """Write the note at the end of a turn; the process going meanwhile is told of only after (``_on_process_gone``)."""

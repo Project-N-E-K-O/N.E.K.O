@@ -2425,6 +2425,23 @@ def _next_note_held(monkeypatch) -> tuple[threading.Event, threading.Event]:
     return held, go_on
 
 
+async def test_what_is_reported_while_the_note_is_written_is_noted_before_the_session_is_let_go_of(tmp_path: Path, agent, monkeypatch) -> None:
+    driver, spec = agent(), make_spec(tmp_path)
+    await driver.started(spec)
+    session = driver.runtime._sessions["s1"]
+    held, go_on = _next_note_held(monkeypatch)
+    writing = asyncio.ensure_future(driver.runtime._note(session))
+    try:
+        assert await asyncio.to_thread(held.wait, 10)
+        driver.runtime._keep_reported(session, {"summary": "drew it"})
+    finally:
+        go_on.set()
+    await asyncio.wait_for(writing, 20)
+    assert "reported" not in _noted(spec)
+    await _closed(driver)
+    assert _noted(spec)["reported"] == {"summary": "drew it"}
+
+
 async def test_shutting_down_waits_for_the_close_of_a_session_whose_process_went_meanwhile(tmp_path: Path, agent, monkeypatch) -> None:
     """It is in no process any more, and what it is owed is still being noted."""
     driver, spec, _call_of_it = await _with_a_late_result(tmp_path, agent, monkeypatch, 60, FAKE_ACP_CLOSE_SECONDS="30")
