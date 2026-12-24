@@ -1765,10 +1765,11 @@ def build_console_router(
         if then_stop:
 
             async def answered_then_stopped() -> dict[str, Any] | None:
+                run = await host.run_of(commission_id)
                 if not await host.answer(commission_id, text, choice=choice, question_id=question_id, selected=selected):
                     return None
-                # The run that asked is the one stopped: the answer to its question was just taken.
-                return await stop_and_say(host, commission_id, all_told=True)
+                # The run that asked is the one stopped, and none that began since its question was answered.
+                return await stop_and_say(host, commission_id, all_told=True, run=run)
 
             # Both, or the answer alone where it is not taken: as a task of its own, kept referenced, so
             # that a page that goes away between the two (the request cancelled) leaves no answer in
@@ -1782,6 +1783,11 @@ def build_console_router(
             # What goes wrong after the answer is no failure of the request: the answer is in, and the
             # page is told that the work was not stopped, to be stopped once more.
             reply: dict[str, Any] = {"success": True, "stopped": stopped["stopped"]}
+            if not stopped["stopped"]:
+                # How it stands: it may have come to its end by itself, with the answer. And, with a code, which of
+                # two it is: what worked on it is still to be closed (``stop_unclosed``), or the run that asked is
+                # over and another began (``not_taken``), which is not the one to stop.
+                reply.update(stopped)
             if note:
                 # Nobody is there to be told it any more.
                 reply["note_taken"] = False
@@ -1854,7 +1860,7 @@ def build_console_router(
             body["governance_unavailable"] = True
         return body
 
-    async def stop_and_say(host: Any, commission_id: str, *, all_told: bool) -> dict[str, Any]:
+    async def stop_and_say(host: Any, commission_id: str, *, all_told: bool, run: int | None = None) -> dict[str, Any]:
         """Stop a commission's work; say how it stands, and whether it was stopped and what worked on it told to close.
 
         ``stopped`` true: it is down as stopped and closing what worked on it
@@ -1867,22 +1873,30 @@ def build_console_router(
         Raises ``LookupError`` for one not on record. Where closing what
         worked on it fails, it is down as stopped all the same (written
         first): ``stopped`` false, ``code`` ``stop_unclosed``, and stopping
-        it once more closes what is left.
+        it once more closes what is left. Where ``run`` is given and is not
+        its run any more as the stop is written, nothing is stopped:
+        ``stopped`` false, ``code`` ``not_taken``.
         """
+        from nekopower.host.task_brain import NotThisRun
+
         try:
             # With ``all_told``, also where the plugin server did not take the cancel of a run of it: not stopped, then.
-            stopped = await host.abort(commission_id, reason="stopped", all_told=all_told)
+            stopped = await host.abort(commission_id, reason="stopped", all_told=all_told, run=run)
         except asyncio.CancelledError:
             raise
+        except NotThisRun:
+            code = "not_taken"
         except Exception:  # noqa: BLE001 - told as not stopped; stopped once more, what is left is closed
             logger.warning("stopping a commission did not close all that worked on it", exc_info=True)
-            stands = await host.ledger.get(commission_id)
-            if stands is None:
-                raise LookupError(commission_id) from None
-            return {"status": stands.status, "stopped": False, "code": "stop_unclosed"}
-        if stopped is None:
+            code = "stop_unclosed"
+        else:
+            if stopped is None:
+                raise LookupError(commission_id)
+            return {"status": stopped.status, "stopped": stopped.status == "cancelled"}
+        stands = await host.ledger.get(commission_id)
+        if stands is None:
             raise LookupError(commission_id)
-        return {"status": stopped.status, "stopped": stopped.status == "cancelled"}
+        return {"status": stands.status, "stopped": False, "code": code}
 
     @router.post("/commissions/{commission_id}/stop")
     async def stop_commission(commission_id: str, payload: dict[str, Any] | None = Body(default=None)) -> dict[str, Any]:
@@ -1890,7 +1904,8 @@ def build_console_router(
 
         ``run``, where the page sends it, is the run of the commission it
         meant to stop (``commission.run`` of a session's row): one that ended
-        and was taken up again since is not stopped (409 ``not_taken``).
+        and was taken up again since is not stopped (409 ``not_taken``), up
+        to where the stop is written (``Ledger.transition``'s ``only_run``).
         Without it, as it always was. Where what worked on it could not be
         closed it is down as stopped all the same, and this fails as it did
         (500), with the code ``stop_unclosed`` and how it stands: stopped
@@ -1902,12 +1917,12 @@ def build_console_router(
         if run is not None and (isinstance(run, bool) or not isinstance(run, int)):
             raise _refuse(400, "bad_number", field="run")
         host = await get_host()
-        if run is not None and await host.run_of(commission_id) != run:
-            raise _refuse(409, "not_taken")
         try:
-            said = await stop_and_say(host, commission_id, all_told=run is not None)
+            said = await stop_and_say(host, commission_id, all_told=run is not None, run=run)
         except LookupError:
             raise _refuse(404, "no_commission") from None
+        if said.get("code") == "not_taken":
+            raise _refuse(409, "not_taken")
         if not said["stopped"] and said.get("code"):
             raise HTTPException(500, {"code": said["code"], "status": said["status"]})
         return {"success": True, **said}
