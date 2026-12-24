@@ -2852,6 +2852,57 @@ def test_character_backup_handover_waits_for_original_source(tmp_path, monkeypat
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("state", ["ordinary", "zero_inode", "cleaned", "confirmed_without_identity"])
+def test_completed_character_backup_handover_ignores_replacement_root(tmp_path, monkeypatch, state):
+    from launcher_core import runtime as launcher
+    from services import character_operation_journal as journals
+
+    manager = _make_real_config_manager(tmp_path)
+    source = tmp_path / "previous" / "N.E.K.O"
+    target = tmp_path / "current" / "N.E.K.O"
+    (source / "config").mkdir(parents=True)
+    (source / "config" / "characters.json").write_text("{}", encoding="utf-8")
+    relative = Path(journals.BACKUP_ROOT_DIRNAME) / "neko-rename-character-legacy" / "YUI.png"
+    (source / relative).parent.mkdir(parents=True)
+    (source / relative).write_bytes(b"only copy")
+    if state == "zero_inode":
+        _hide_directory_inode(monkeypatch, source)
+    create_pending_storage_migration(manager, source_root=source, target_root=target, selection_source="recommended")
+    result = run_pending_storage_migration(manager)
+    assert result["completed"]
+    reloaded = _make_real_config_manager(tmp_path)
+    launcher._carry_character_operation_journals(reloaded, result)
+    assert load_storage_migration(reloaded)["character_backup_handover_pending"] is False
+    if state == "confirmed_without_identity":
+        previous = load_storage_migration(reloaded)
+        previous.pop("character_backup_source_identity", None)
+        save_storage_migration(reloaded, previous)
+    if state == "cleaned":
+        assert _cleanup_request(tmp_path, source).status_code == 200
+    else:
+        source.rename(tmp_path / "disconnected")
+    other = Path(journals.BACKUP_ROOT_DIRNAME) / "neko-rename-character-other" / "other.png"
+    (source / other).parent.mkdir(parents=True)
+    (source / other).write_bytes(b"foreign")
+    launcher._carry_character_operation_journals(reloaded, {})
+    assert not (target / other).exists()
+    assert (source / other).read_bytes() == b"foreign"
+    assert (target / relative).read_bytes() == b"only copy"
+    if state == "confirmed_without_identity":
+        # Without a source identity we cannot classify the new files automatically.
+        with _build_client(reloaded) as client:
+            response = client.post("/api/storage/location/preflight", json={
+                "selected_root": str(tmp_path / "next" / "N.E.K.O"), "selection_source": "custom",
+            })
+        assert response.status_code == 409, response.json()
+        assert response.json()["error_code"] == "migration_character_backup_pending"
+        return
+    create_pending_storage_migration(
+        reloaded, source_root=target, target_root=tmp_path / "next" / "N.E.K.O", selection_source="recommended",
+    )
+
+
+@pytest.mark.unit
 def test_character_backup_handover_does_not_replace_or_recursively_remove_a_witness(tmp_path, monkeypatch):
     from launcher_core import runtime as launcher
     from services import character_operation_journal as journals
@@ -2884,6 +2935,7 @@ def test_character_backup_handover_does_not_replace_or_recursively_remove_a_witn
     launcher._carry_character_operation_journals(reloaded, {})
     assert (target / relative).read_bytes() == b"only copy"
     assert load_storage_migration(reloaded)["character_backup_handover_pending"] is False
+    assert _cleanup_request(tmp_path, source).json()["retained_root_kept"] is True
     assert (witness / "later").read_bytes() == b"keep"
 
 
@@ -3257,6 +3309,54 @@ def test_storage_location_select_recovery_switch_to_recommended_root_resolves_cu
     policy_payload = load_storage_policy(reloaded_manager, anchor_root=reloaded_manager.anchor_root)
     assert policy_payload["selected_root"] == str(reloaded_manager.anchor_root)
     assert reloaded_manager.load_root_state()["mode"] == "normal"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("legacy", [False, True])
+def test_second_migration_from_recommended_root_keeps_unfinished_handover(tmp_path, monkeypatch, legacy):
+    from services import character_operation_journal as journals
+    from utils.storage import migration
+
+    manager = _make_real_config_manager(tmp_path)
+    source, target, third = [tmp_path / name / "N.E.K.O" for name in ("initial", "offline", "next")]
+    (source / "config").mkdir(parents=True)
+    (source / "config" / "characters.json").write_text("{}", encoding="utf-8")
+    backup = source / journals.BACKUP_ROOT_DIRNAME / "neko-rename-character-legacy" / "YUI.png"
+    backup.parent.mkdir(parents=True)
+    backup.write_bytes(b"only copy")
+    create_pending_storage_migration(manager, source_root=source, target_root=target, selection_source="recommended")
+    assert run_pending_storage_migration(manager)["completed"]
+    if legacy:
+        payload = load_storage_migration(manager)
+        payload.pop("character_backup_handover_pending")
+        payload.pop("character_backup_source_identity", None)
+        save_storage_migration(manager, payload)
+    checkpoint = get_storage_migration_path(manager)
+    before = checkpoint.read_bytes()
+    target.rename(tmp_path / "disconnected")
+    monkeypatch.setattr(storage_location_bootstrap_module, "DEVELOPMENT_ALWAYS_REQUIRE_SELECTION", False)
+    fallback = _make_real_config_manager(tmp_path)
+    with _build_client(fallback) as client:
+        response = client.post("/api/storage/location/select", json={
+            "selected_root": str(fallback.anchor_root), "selection_source": "recommended",
+        })
+        assert response.json()["result"] == "continue_current_session"
+    reloaded = _make_real_config_manager(tmp_path)
+    shutdown = Mock(return_value=None)
+    with _build_client(reloaded, request_app_shutdown=shutdown) as client:
+        for action in ("select", "preflight", "restart"):
+            response = client.post(f"/api/storage/location/{action}", json={
+                "selected_root": str(third), "selection_source": "custom",
+            })
+            assert response.status_code == 409, response.json()
+            assert response.json()["error_code"] == "migration_character_backup_pending"
+    shutdown.assert_not_called()
+    with pytest.raises(migration.StorageMigrationError, match="角色备份"):
+        create_pending_storage_migration(
+            reloaded, source_root=reloaded.app_docs_dir, target_root=third, selection_source="custom",
+        )
+    assert checkpoint.read_bytes() == before
+    assert backup.read_bytes() == b"only copy"
 
 
 @pytest.mark.unit
@@ -4120,6 +4220,9 @@ def test_storage_location_restart_rebind_keeps_character_backup_handover(tmp_pat
         disconnected = source.parent.rename(tmp_path / "disconnected")
     if state != "legacy_offline":
         payload["character_backup_handover_pending"] = state == "offline"
+    if state == "online":
+        info = source.lstat()
+        payload["character_backup_source_identity"] = {"dev": info.st_dev, "ino": info.st_ino}
     save_storage_migration(reloaded, payload)
     checkpoint = get_storage_migration_path(reloaded)
     before = checkpoint.read_bytes()

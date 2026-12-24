@@ -444,6 +444,14 @@ def _carry_character_operation_journals(config_manager, migration_result: dict, 
         # data. Its rollback journals belong with the original data only.
         if checkpoint.get("accepted_existing_target") is True or not source_root or not target_root:
             return
+        if checkpoint.get("retained_source_mode") == "cleaned":
+            return
+        if checkpoint.get("character_backup_handover_pending") is False and not checkpoint.get(
+            "character_backup_source_identity"
+        ):
+            # After a confirmed handover, late backups are only safe to
+            # move if this is still the original source directory.
+            return
         if not character_backup_source_matches(checkpoint, source_root):
             return
         copied = checkpoint.get("copied_entries")

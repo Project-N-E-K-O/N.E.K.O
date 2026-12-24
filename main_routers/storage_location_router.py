@@ -994,7 +994,7 @@ async def _migration_preflight(config_manager, anchor_root: Path, current_root: 
     """Read-only and off the event loop; actual scheduling must check again."""
     def check_ready():
         checkpoint = load_storage_migration(config_manager, anchor_root=anchor_root)
-        check_character_backup_handover(checkpoint, current_root)
+        check_character_backup_handover(checkpoint, current_root, config_manager=config_manager)
         model_workshop.check_migration_ready(current_root, target_root)
 
     try:
