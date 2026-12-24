@@ -100,6 +100,7 @@ from utils.storage_migration import (
     private_cleanup_entry_name,
     private_cleanup_name,
     reconcile_finished_retained_cleanup,
+    record_character_backup_handover,
     record_retained_cleanup_completed,
     record_retained_root_removal_started,
     clear_retained_root_removal_started,
@@ -2218,6 +2219,13 @@ async def _post_storage_location_retained_source_cleanup_locked(
         # pointing at a retained root that is already gone.
         if not character_backup_source_matches(cleanup_checkpoint, retained_path):
             return (CHARACTER_BACKUP_DIRNAME,), True
+        if (
+            cleanup_checkpoint.get("character_backup_handover_pending")
+            and not has_retained_character_backups(retained_path)
+        ):
+            # The launcher's final checkpoint write may have failed. Persist
+            # the verified handover before removing its source or witness.
+            record_character_backup_handover(config_manager, cleanup_checkpoint, anchor_root=anchor_root)
         remaining, kept = _cleanup_retained_runtime_root(
             retained_path,
             current_root=current_root,

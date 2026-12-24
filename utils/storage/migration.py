@@ -417,14 +417,46 @@ def has_retained_character_backups(root: Path) -> bool:
         return True
 
 
-def _character_backup_source_identity(root: Path) -> dict[str, int]:
+def _character_backup_source_identity(root: Path, *, prepare: bool = False) -> dict[str, Any]:
     try:
         info = root.lstat()
     except OSError:
         return {}
-    if not stat.S_ISDIR(info.st_mode) or _stat_is_reparse(info) or not info.st_ino:
+    if not stat.S_ISDIR(info.st_mode) or _stat_is_reparse(info):
         return {}
-    return {"dev": info.st_dev, "ino": info.st_ino}
+    if info.st_ino:
+        return {"dev": info.st_dev, "ino": info.st_ino}
+    if not prepare:
+        return {}
+
+    # On filesystems without directory numbers, leave an exclusive, random
+    # directory outside .rollback_tmp so the witness itself never counts as a backup.
+    token = uuid.uuid4().hex
+    witness = root / f".neko-character-source-{token}"
+    witness.mkdir(mode=0o700)
+    try:
+        _fsync_directory(root)
+    except OSError:
+        with suppress(OSError):
+            witness.rmdir()
+        raise
+    return {"witness": token}
+
+
+def _character_backup_witness(checkpoint: dict[str, Any], root: Path) -> Path | None:
+    identity = checkpoint.get("character_backup_source_identity")
+    token = identity.get("witness") if isinstance(identity, dict) else None
+    if not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{32}", token):
+        return None
+    return root / f".neko-character-source-{token}"
+
+
+def _retire_character_backup_witness(checkpoint: dict[str, Any], root: Path) -> None:
+    witness = _character_backup_witness(checkpoint, root)
+    if witness is not None:
+        with suppress(OSError):
+            if character_backup_source_matches(checkpoint, root):
+                witness.rmdir()  # Never remove contents added by another writer.
 
 
 def character_backup_source_matches(checkpoint: dict[str, Any], source_root: Path | str) -> bool:
@@ -432,6 +464,17 @@ def character_backup_source_matches(checkpoint: dict[str, Any], source_root: Pat
     if "character_backup_source_identity" not in checkpoint:
         return True  # Legacy records and already verified transfers.
     expected = checkpoint["character_backup_source_identity"]
+    if isinstance(expected, dict) and "witness" in expected:
+        root = Path(source_root)
+        witness = _character_backup_witness(checkpoint, root)
+        try:
+            return (
+                witness is not None
+                and classify_entry_no_follow(root) == "dir"
+                and classify_entry_no_follow(witness) == "dir"
+            )
+        except OSError:
+            return False
     return bool(expected) and expected == _character_backup_source_identity(Path(source_root))
 
 
@@ -486,9 +529,11 @@ def _with_character_backup_status(checkpoint: dict[str, Any], source: Path, pend
     if not pending:
         updated.pop("character_backup_source_identity", None)
     elif "character_backup_source_identity" not in updated:
-        # Upgrade a legacy record on the first failed handover. An empty
-        # identity means no reliable comparison is possible, so keep it pending.
-        updated["character_backup_source_identity"] = _character_backup_source_identity(source)
+        # Upgrade legacy records on the first failed handover. A temporarily
+        # unavailable source must not leave a permanently unmatchable identity.
+        identity = _character_backup_source_identity(source, prepare=True)
+        if identity:
+            updated["character_backup_source_identity"] = identity
     return updated
 
 
@@ -511,6 +556,8 @@ def record_character_backup_handover(
         updated = _with_character_backup_status(current, Path(source), pending)
         if updated != current:
             save_storage_migration(config_manager, updated, anchor_root=anchor_root, strict_dir_sync=True)
+            if not pending:
+                _retire_character_backup_witness(current, Path(source))
 
 
 def _has_private_cleanup_leftover(root: Path) -> bool:
@@ -3150,6 +3197,7 @@ def record_retained_cleanup_completed(config_manager, *, anchor_root: Path, reta
         updated_payload["updated_at"] = _utc_now_iso()
         updated_payload["cleanup_completed_at"] = _utc_now_iso()
         save_storage_migration(config_manager, updated_payload, anchor_root=anchor_root)
+        _retire_character_backup_witness(migration_payload, Path(retained_root))
 
     # Best effort: the cleanup itself is done, a flag that did not land must
     # not turn it into a failure.
@@ -3166,7 +3214,7 @@ def record_retained_cleanup_completed(config_manager, *, anchor_root: Path, reta
         logger.warning("Failed to clear the pending cleanup in root_state: %s", exc)
 
 
-def _retained_root_holds_no_migrated_entries(retained_root: Path, *, cleanup_started: bool) -> bool:
+def _retained_root_holds_no_migrated_entries(retained_root: Path, *, checkpoint: dict[str, Any]) -> bool:
     """Whether the retained root is known to hold nothing left to clean up.
 
     Not knowing counts as holding something: a retained root that cannot be
@@ -3177,7 +3225,7 @@ def _retained_root_holds_no_migrated_entries(retained_root: Path, *, cleanup_sta
     except FileNotFoundError:
         # Gone counts as removed only after a cleanup started: an unmounted
         # disk leaves its mount point behind while the root vanishes.
-        if not cleanup_started:
+        if not str(checkpoint.get("retained_root_removal_started_at") or "").strip():
             return False
         # Removed, not out of reach: an unplugged drive or an offline share
         # takes the parent directory with it.
@@ -3188,6 +3236,9 @@ def _retained_root_holds_no_migrated_entries(retained_root: Path, *, cleanup_sta
     except OSError:
         return False
     if not stat.S_ISDIR(retained_stat.st_mode) or _stat_is_reparse(retained_stat):
+        return False
+    # A root that still exists must be the original, even if removal began.
+    if not character_backup_source_matches(checkpoint, retained_root):
         return False
     if has_retained_character_backups(retained_root):
         return False
@@ -3235,12 +3286,7 @@ def reconcile_finished_retained_cleanup(config_manager, *, anchor_root: Path | s
     current_root = str(getattr(config_manager, "app_docs_dir", "") or "").strip()
     if current_root and paths_equal(normalize_runtime_root(retained_root), normalize_runtime_root(current_root)):
         return ""
-    if not character_backup_source_matches(payload, retained_root):
-        return ""
-    if not _retained_root_holds_no_migrated_entries(
-        normalize_runtime_root(retained_root),
-        cleanup_started=bool(str(payload.get("retained_root_removal_started_at") or "").strip()),
-    ):
+    if not _retained_root_holds_no_migrated_entries(normalize_runtime_root(retained_root), checkpoint=payload):
         return ""
     record_retained_cleanup_completed(
         config_manager,
@@ -3733,9 +3779,13 @@ def run_pending_storage_migration(
         else:
             fallback_root = str(getattr(config_manager, "app_docs_dir", "") or "").strip()
             recovery_source_root = raw_payload_source_root or fallback_root or str(normalized_anchor_root)
+        failed = dict(payload)
+        failed.pop("character_backup_source_identity", None)
+        failed.pop("character_backup_handover_pending", None)
+        previous = payload
         payload = _persist_migration_payload(
             config_manager,
-            payload,
+            failed,
             anchor_root=normalized_anchor_root,
             status=STORAGE_MIGRATION_STATUS_FAILED,
             backup_root=recovery_source_root,
@@ -3745,6 +3795,7 @@ def run_pending_storage_migration(
         )
 
         if source_root is not None:
+            _retire_character_backup_witness(previous, source_root)
             try:
                 policy_payload = save_storage_policy(
                     config_manager,
@@ -3907,6 +3958,7 @@ def run_pending_storage_migration(
                 _probe_character_backups(source_root) is not False
                 or not character_backup_source_matches(payload, source_root)
             )
+            previous = payload
             payload = _persist_migration_payload(
                 config_manager,
                 _with_character_backup_status(payload, source_root, pending),
@@ -3933,6 +3985,8 @@ def run_pending_storage_migration(
                 staged_source_manifests={},
                 staged_target_manifests={},
             )
+            if not pending:
+                _retire_character_backup_witness(previous, source_root)
         except Exception as exc:
             logger.warning(
                 "Storage policy committed but completion checkpoint is pending: %s",
@@ -4305,6 +4359,10 @@ def run_pending_storage_migration(
         # handle still open on them could write there meanwhile.
         moved_backup_fingerprints: dict[str, str] = {}
 
+        # Create a fallback witness only once copying is actually about to
+        # start. Preflight and cancelled restart requests must not touch A.
+        if "character_backup_source_identity" not in payload and has_retained_character_backups(source_root):
+            payload = _with_character_backup_status(payload, source_root, True)
         payload = _persist_migration_payload(
             config_manager,
             payload,

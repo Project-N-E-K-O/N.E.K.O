@@ -2787,9 +2787,20 @@ def test_second_migration_waits_for_character_backup_handover(tmp_path, state):
     assert load_storage_migration(current_manager)["character_backup_handover_pending"] is False
 
 
+def _hide_directory_inode(monkeypatch, source):
+    lstat = Path.lstat
+
+    def no_inode(path):
+        info = lstat(path)
+        return os.stat_result((info.st_mode, 0, *info[2:])) if path == source else info
+
+    monkeypatch.setattr(Path, "lstat", no_inode)
+
+
 @pytest.mark.unit
+@pytest.mark.parametrize("zero_inode", [False, True])
 @pytest.mark.parametrize("replacement_backup", [False, True])
-def test_character_backup_handover_waits_for_original_source(tmp_path, replacement_backup):
+def test_character_backup_handover_waits_for_original_source(tmp_path, monkeypatch, replacement_backup, zero_inode):
     from launcher_core import runtime as launcher
     from services import character_operation_journal as journals
 
@@ -2800,6 +2811,8 @@ def test_character_backup_handover_waits_for_original_source(tmp_path, replaceme
     relative = Path(journals.BACKUP_ROOT_DIRNAME) / "neko-rename-character-legacy" / "YUI.png"
     (source / relative).parent.mkdir(parents=True)
     (source / relative).write_bytes(b"only copy")
+    if zero_inode:
+        _hide_directory_inode(monkeypatch, source)
     create_pending_storage_migration(manager, source_root=source, target_root=current, selection_source="recommended")
     assert run_pending_storage_migration(manager)["completed"]
     reloaded = _make_real_config_manager(tmp_path)
@@ -2828,9 +2841,50 @@ def test_character_backup_handover_waits_for_original_source(tmp_path, replaceme
         assert (source / relative).read_bytes() == b"another disk"
     source.rename(tmp_path / "replacement")
     original.rename(source)
+    with patch.object(journals, "_publish_rescue", side_effect=PermissionError("busy")):
+        launcher._carry_character_operation_journals(reloaded, {})
+    assert (source / relative).read_bytes() == b"only copy"
+    assert checkpoint.read_bytes() == before
     launcher._carry_character_operation_journals(reloaded, {})
     assert (current / relative).read_bytes() == b"only copy"
     assert load_storage_migration(reloaded)["character_backup_handover_pending"] is False
+    assert _cleanup_request(tmp_path, source).json()["retained_root_kept"] is False
+
+
+@pytest.mark.unit
+def test_character_backup_handover_does_not_replace_or_recursively_remove_a_witness(tmp_path, monkeypatch):
+    from launcher_core import runtime as launcher
+    from services import character_operation_journal as journals
+
+    manager = _make_real_config_manager(tmp_path)
+    source = tmp_path / "old" / "N.E.K.O"
+    target = tmp_path / "new" / "N.E.K.O"
+    (source / "config").mkdir(parents=True)
+    (source / "config" / "characters.json").write_text("{}", encoding="utf-8")
+    relative = Path(journals.BACKUP_ROOT_DIRNAME) / "neko-rename-character-legacy" / "YUI.png"
+    (source / relative).parent.mkdir(parents=True)
+    (source / relative).write_bytes(b"only copy")
+    _hide_directory_inode(monkeypatch, source)
+    create_pending_storage_migration(manager, source_root=source, target_root=target, selection_source="recommended")
+    assert not list(source.glob(".neko-character-source-*"))
+    assert run_pending_storage_migration(manager)["completed"]
+    reloaded = _make_real_config_manager(tmp_path)
+    checkpoint = load_storage_migration(reloaded)
+    token = checkpoint["character_backup_source_identity"]["witness"]
+    witness = source / f".neko-character-source-{token}"
+    original = witness.rename(tmp_path / "away")
+    witness.write_bytes(b"unrelated")
+    launcher._carry_character_operation_journals(reloaded, {})
+    assert load_storage_migration(reloaded) == checkpoint
+    assert (source / relative).read_bytes() == b"only copy"
+    assert witness.read_bytes() == b"unrelated"
+    witness.rename(tmp_path / "unrelated")
+    original.rename(witness)
+    (witness / "later").write_bytes(b"keep")
+    launcher._carry_character_operation_journals(reloaded, {})
+    assert (target / relative).read_bytes() == b"only copy"
+    assert load_storage_migration(reloaded)["character_backup_handover_pending"] is False
+    assert (witness / "later").read_bytes() == b"keep"
 
 
 @pytest.mark.unit
@@ -5715,6 +5769,58 @@ def test_storage_cleanup_whose_result_was_not_recorded_is_recorded_at_the_next_l
     run_pending_storage_migration(reloaded_manager)
 
     assert load_storage_migration(reloaded_manager)["retained_source_mode"] == "cleaned"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("retry", ["launch", "request"])
+@pytest.mark.parametrize("old_cleanup", [False, True])
+def test_cleanup_reconciles_missing_source_after_handover_and_cleanup_writes_fail(
+    tmp_path, monkeypatch, retry, old_cleanup,
+):
+    from launcher_core import runtime as launcher
+    from services import character_operation_journal as journals
+    from utils.storage import migration
+
+    manager = _make_real_config_manager(tmp_path)
+    source = tmp_path / "previous" / "N.E.K.O"
+    current = tmp_path / "current" / "N.E.K.O"
+    (source / "config").mkdir(parents=True)
+    (source / "config" / "characters.json").write_text("{}", encoding="utf-8")
+    relative = Path(journals.BACKUP_ROOT_DIRNAME) / "neko-rename-character-legacy" / "YUI.png"
+    (source / relative).parent.mkdir(parents=True)
+    (source / relative).write_bytes(b"only copy")
+    if not old_cleanup:
+        _hide_directory_inode(monkeypatch, source)
+    else:
+        # Previously, removal could start with the stale source identity still recorded.
+        monkeypatch.setattr(storage_location_router_module, "record_character_backup_handover", Mock())
+    create_pending_storage_migration(manager, source_root=source, target_root=current, selection_source="recommended")
+    result = run_pending_storage_migration(manager)
+    assert result["completed"]
+    reloaded = _make_real_config_manager(tmp_path)
+    with patch.object(migration, "save_storage_migration", side_effect=OSError("disk full")):
+        launcher._carry_character_operation_journals(reloaded, result)
+    assert (current / relative).read_bytes() == b"only copy"
+    assert load_storage_migration(reloaded)["character_backup_source_identity"]
+    with patch.object(storage_location_router_module, "record_retained_cleanup_completed", side_effect=OSError("busy")):
+        assert _cleanup_request(tmp_path, source).status_code == 500
+    assert not source.exists()
+    interrupted = load_storage_migration(reloaded)
+    assert interrupted["retained_root_removal_started_at"]
+    assert ("character_backup_source_identity" in interrupted) is old_cleanup
+    disconnected = source.parent.rename(tmp_path / "disconnected")
+    run_pending_storage_migration(reloaded)
+    assert load_storage_migration(reloaded)["retained_source_mode"] != "cleaned"
+    disconnected.rename(source.parent)
+    if retry == "launch":
+        run_pending_storage_migration(reloaded)
+    else:
+        assert _cleanup_request(tmp_path, source).status_code == 200
+    assert load_storage_migration(reloaded)["retained_source_mode"] == "cleaned"
+    create_pending_storage_migration(
+        reloaded, source_root=current, target_root=tmp_path / "next" / "N.E.K.O", selection_source="recommended",
+    )
+    assert (current / relative).read_bytes() == b"only copy"
 
 
 @pytest.mark.unit
