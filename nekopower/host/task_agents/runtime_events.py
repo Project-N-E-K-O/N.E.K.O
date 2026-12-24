@@ -923,7 +923,10 @@ class RuntimeEventsMixin:
             return
         session.opening_sent = False
         try:
-            await self._ledger.append_event(session.commission_id, "opened", {"session_id": session.session_id})
+            await self._ledger.append_event(session.commission_id, "opened", {
+                "session_id": session.session_id,
+                **({"partners": list(session.partners_told)} if session.partners_told else {}),
+            })
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -2617,6 +2620,8 @@ class RuntimeEventsMixin:
             await self._landing_end_written(parent_id)
             await self._tell_parent(commission, status, text, child_tainted=child_tainted)
             return
+        if commission.source != "ask":
+            await self._note_child_result(parent_id, commission, status, raw_text)
         propagate_direct = child_tainted and commission.source != "ask"
         if isinstance(message, _Unsaid):
             outbound: str = message
@@ -2640,6 +2645,27 @@ class RuntimeEventsMixin:
         # started by it. Child results are never human user input (human=False).
         if not await self._send_text(runtime, parent, "steer", outbound, human=False):
             await self._wake_closed_parent(parent_id, outbound)
+
+    async def _note_child_result(self, parent_id: str, child: Commission, status: str, text: str) -> None:
+        """Put what a task agent handed back on record with the one that started it, for the journal of that one's session."""
+        from nekopower.host.journal.entries import CHILD_RESULT, PREVIEW_UNITS
+        from nekopower.host.journal.text import head
+
+        done = status == "completed"
+        said = head(text, PREVIEW_UNITS) if text.strip() else ""
+        try:
+            await self._ledger.append_event(parent_id, "notice", {
+                "code": CHILD_RESULT, "level": "info" if done else "warn",
+                "params": {
+                    "name": child.name or child.id, "session_id": child.session_id or "",
+                    "runtime": child.runtime or "", "status": "done" if done else status,
+                },
+                **({"detail": said} if said else {}),
+            })
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - it is for the pages; the result is handed on all the same
+            logger.warning("noting what a task agent handed back failed", exc_info=True)
 
     async def _wake_closed_parent(self, parent_id: str, message: str) -> bool:
         """Take up again a working parent whose idle session was closed, a child's result its next work.

@@ -42,6 +42,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger("nekopower.host.task_agents")
 
 LEAD_NAME = "lead"
+# The presets a partner is started with (``partner_work.py``): one that changes files, and one that reads.
+_PARTNER_WORKS = "worker"
+_PARTNER_READS = "scout"
+# The kinds of session that may have partners: not one another started, nor a copy, nor a dialogue.
+_MAY_HAVE_PARTNERS: frozenset[str] = frozenset({"project", "line", "single"})
 _VOICE_ASR_TOLERANCE_NOTE = (
     "[Voice-transcribed request: minor homophones or missing punctuation may come from "
     "speech recognition; infer intended local paths or commands carefully.]"
@@ -349,6 +354,9 @@ class _Session:
     # The message that opens the commission was sent to the session, and no
     # event has yet shown that the session took it.
     opening_sent: bool = False
+    # Whom that message tells it may ask in, by their runtimes (``partner_work.py``): on
+    # record with the opening once the session took it.
+    partners_told: tuple[str, ...] = ()
     # The preset this start opened the session as, where the first message
     # tells the task agent that its preset was changed and no event has yet
     # shown that the session took it: on record as what it was started

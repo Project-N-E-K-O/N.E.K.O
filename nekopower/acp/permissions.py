@@ -170,6 +170,12 @@ def _service_call(raw_input: Any) -> tuple[str, str, Any] | None:
     return server, tool, raw_input["arguments"]
 
 
+def given_to(facts: CallFacts) -> Any:
+    """Return what a call gives the tool it calls."""
+    called = _service_call(facts.raw_input)
+    return called[2] if called is not None else facts.raw_input
+
+
 def unsaid(facts: CallFacts) -> bool:
     """Whether a call was announced before what it is given is known: with nothing, or as a command without the command.
 

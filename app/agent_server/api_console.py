@@ -132,8 +132,8 @@ def _refuse(status: int, code: str, **more: Any) -> HTTPException:
     return HTTPException(status, {"code": code, **more})
 
 
-# Why something of an account is refused, by the status the page gets with the code; 400 for any other.
-_ACCOUNT_STATUS = {
+# Why something of an account or of partners is refused, by the status the page gets with the code; 400 for any other.
+_CODED_STATUS = {
     "no_account": 404,
     "account_own": 409,
     "account_in_use": 409,
@@ -141,15 +141,21 @@ _ACCOUNT_STATUS = {
     "account_busy": 409,
     "runtime_not_installed": 409,
     "accounts_unreadable": 500,
+    "partners_child": 409,
+    "partners_archived": 409,
 }
 
 
-def _account_refusal(exc: ValueError) -> HTTPException:
-    """Return the refusal of what was asked of an account; raises what is no such refusal again."""
-    code, more = getattr(exc, "code", None), getattr(exc, "more", None)
-    if not isinstance(code, str) or not isinstance(more, dict):
+def _is_coded(exc: ValueError) -> bool:
+    """Whether what was refused says why by a code of its own: of an account (``AccountRefused``), of partners (``PartnersRefused``)."""
+    return isinstance(getattr(exc, "code", None), str) and isinstance(getattr(exc, "more", None), dict)
+
+
+def _coded_refusal(exc: Any) -> HTTPException:
+    """Return the refusal of such; raises anything else again."""
+    if not _is_coded(exc):
         raise exc
-    return _refuse(_ACCOUNT_STATUS.get(code, 400), code, **more)
+    return _refuse(_CODED_STATUS.get(exc.code, 400), exc.code, **exc.more)
 
 
 def _error_code(text: Any) -> str | None:
@@ -400,7 +406,7 @@ def build_console_router(
         except LookupError:
             raise _refuse(404, "no_runtime") from None
         except ValueError as exc:
-            raise _account_refusal(exc) from None
+            raise _coded_refusal(exc) from None
 
     def begun(sign_in: Any) -> dict[str, Any]:
         return {"window": sign_in.window, "command": sign_in.command, "then": sign_in.then}
@@ -1448,13 +1454,13 @@ def build_console_router(
                 character_name or "", fields["name"], preset=fields["preset"] or "general", title=fields["title"],
                 duty=fields["duty"], description=fields["description"], workdir=workdir or None, rules=fields["rules"],
                 runtime=fields["runtime"].strip(), account=fields["account"].strip(),
+                partners=(payload or {}).get("partners"),
             )
         except ValueError as exc:
             from nekopower.host.runtimes import RUNTIME_REFUSALS
-            from nekopower.runtime_drivers import AccountRefused
 
-            if isinstance(exc, AccountRefused):
-                raise _account_refusal(exc) from None
+            if _is_coded(exc):
+                raise _coded_refusal(exc) from None
             code = str(exc)
             known = (
                 "no_character", "bad_name", "name_taken", "bad_preset", "not_absolute", "not_a_directory", "host_directory",
@@ -2075,16 +2081,38 @@ def build_console_router(
             raise _refuse(404, "no_project") from None
         except ValueError as exc:
             from nekopower.host.runtimes import RUNTIME_REFUSALS
-            from nekopower.runtime_drivers import AccountRefused
 
-            if isinstance(exc, AccountRefused):
-                raise _account_refusal(exc) from None
+            if _is_coded(exc):
+                raise _coded_refusal(exc) from None
             code = str(exc)
             if code == "too_many_members":
                 # The project has as many members that take work as it may (``PROJECT_MEMBERS_MAX``).
                 raise _refuse(409, code) from None
             raise _refuse(400, code if code in ("no_character", "bad_preset", *RUNTIME_REFUSALS) else "bad_name") from None
         return {"success": True, **made}
+
+    @router.get("/familiars/{session_id}/partners")
+    async def get_partners(session_id: str) -> dict[str, Any]:
+        """Return which other kinds of agents a familiar may ask in for a part of its work."""
+        host = await get_host()
+        try:
+            return {"success": True, **await host.partners_of(session_id)}
+        except LookupError:
+            raise _refuse(404, "no_session") from None
+
+    @router.put("/familiars/{session_id}/partners")
+    async def put_partners(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Register them, all at once: ``partners``, each a ``runtime`` and a ``note`` on what it is good for."""
+        if "partners" not in (payload or {}):
+            # As with the limits: a payload that names none asks for nothing, and takes none away.
+            raise _refuse(400, "bad_text", field="partners")
+        host = await get_host()
+        try:
+            return {"success": True, **await host.set_partners(session_id, payload["partners"])}
+        except LookupError:
+            raise _refuse(404, "no_session") from None
+        except ValueError as exc:
+            raise _coded_refusal(exc) from None
 
     @router.post("/space/projects/leader")
     async def give_leader(payload: dict[str, Any]) -> dict[str, Any]:

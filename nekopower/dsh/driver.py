@@ -310,7 +310,7 @@ class DshRuntime(AcpRuntime):
     def _build_services(self) -> None:
         from config.prompts.prompts_nekopower_dsh import HOST_TOOL_PREFIX
 
-        self._tools = HostTools(self._host)
+        self._tools = HostTools(self._host, in_flight=self.call_in_flight)
         self._forwarder = ModelForwarder(
             self._on_usage,
             report_tool=f"{HOST_TOOL_PREFIX}report",
@@ -613,6 +613,10 @@ class DshRuntime(AcpRuntime):
             if name.startswith(prefix):
                 return name[len(prefix) :]
         return name
+
+    def _call_told(self, session: acp.AcpSession, call_id: str) -> tuple[str, Any]:
+        name, arguments = session.tool_calls[call_id]
+        return self._public_name(name), arguments
 
     def _on_update(self, session: acp.AcpSession, update: dict[str, Any]) -> None:
         from config.prompts.prompts_nekopower_dsh import DSH_AFTER_REPORT_REPLY

@@ -279,6 +279,10 @@ class TaskAgentSpec(_Strict):
     # Which of the accounts registered for its runtime the session works with
     # (``own``: the sign-in the user had there already); empty for a runtime that is given none.
     account: str = Field(default="", exclude_if=lambda value: not value)
+    # The partners the session may ask in with a tool of the host's
+    # (``hand_to_partner``), by their runtimes; empty for a session that has
+    # none, or that reaches them through the gateway.
+    partners: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 # ---------------------------------------------------------------------------

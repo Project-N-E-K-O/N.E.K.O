@@ -1,0 +1,456 @@
+"""A task agent asks another kind of agent in for a part of its work (design document ``06``).
+
+Who may be asked in is what the user registered for the session, and
+nothing else; a session without any reads nothing of it. The one that is
+asked in runs in a runtime of its own, the fake agent here, and what it
+hands back wakes the one that asked, whichever runtime either is in.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import subprocess
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from app.agent_server.api_console import TOKEN_HEADER, build_console_router
+from config import nekopower_settings
+from nekopower import runtime_drivers
+from nekopower.acp.catalog import Detect, Kind
+from tests.unit.nekopower.fake_kinds import REPORT, FakeKind
+from tests.unit.nekopower.fakes import ScriptedLLM, call, finish
+from tests.unit.nekopower.host_fakes import (
+    FakeDecisionLLM,
+    fake_model,
+    let_go,
+    make_host,
+    scripted_runtime,
+    wait_status,
+    wait_until,
+)
+from tests.unit.nekopower.test_host_task_agents import Parent
+
+pytestmark = pytest.mark.integration_serial
+
+HEADERS = {TOKEN_HEADER: "a-token"}
+STARTER = Kind(id="fake", display="Fake", detect=Detect(names=("fake-acp",)), usage="none", asks_before="writes_and_commands", resume=True)
+PARTNER = Kind(id="other", display="Other", detect=Detect(names=("other-acp",)), usage="none", asks_before="writes_and_commands", resume=True)
+HAND = {"partner": "other", "description": "look at the header", "prompt": "Look at the header."}
+
+
+class Desk:
+    """A host with two fake kinds beside its own runtimes, its console, and what the user was asked."""
+
+    def __init__(self, host: Any, client: Any, starter: FakeKind, partner: FakeKind, script: list[ScriptedLLM]) -> None:
+        self.host, self.client, self.starter, self.partner, self.script = host, client, starter, partner, script
+        self.asked: list[Any] = []
+        self.answer = "once"
+
+    async def json(self, method: str, path: str, status: int = 200, **more: Any) -> dict[str, Any]:
+        got = await self.client.request(method, f"/console{path}", **more)
+        assert got.status_code == status, got.text
+        return got.json() if status == 200 else got.json()["detail"]
+
+    async def familiar(self, name: str, runtime: str, partners: Any = None, **more: Any) -> str:
+        body = {"name": name, "runtime": runtime, **({"partners": partners} if partners else {}), **more}
+        return (await self.json("POST", "/familiars", json=body))["session_id"]
+
+    async def given(self, session_id: str, text: str) -> str:
+        await wait_until(lambda: not self.host.task_agents.running, what="the session being released")
+        # (A step of the fake agent is a line of its own, which the first of what it is given is not.)
+        return await self.host.commission_in_session(session_id, "please\n" + text)
+
+    async def children(self, commission_id: str) -> list[Any]:
+        return await self.host.ledger.select(parent_id=commission_id)
+
+    async def over(self, commission_id: str, status: str = "done") -> Any:
+        return await wait_status(self.host, commission_id, status, timeout=30)
+
+    async def turns(self, session_id: str) -> list[dict[str, Any]]:
+        return (await self.json("GET", f"/sessions/{session_id}/journal"))["entries"]
+
+
+@pytest.fixture
+async def at(tmp_path: Path, monkeypatch) -> Any:
+    starter, partner = FakeKind(STARTER, tmp_path), FakeKind(PARTNER, tmp_path)
+    shipped = runtime_drivers.shipped_drivers
+    monkeypatch.setattr(runtime_drivers, "shipped_drivers", lambda *args, **more: (*shipped(*args, **more), starter, partner))
+    script: list[ScriptedLLM] = []
+    host = make_host(
+        tmp_path, None, runtime_factory=scripted_runtime(lambda spec: script.pop(0)),
+        task_agent_model=fake_model, decision_llm=FakeDecisionLLM(),
+    )
+
+    async def get_host() -> Any:
+        return host
+
+    async def character() -> str | None:
+        return "Lan"
+
+    app = FastAPI()
+    app.include_router(build_console_router(get_host, lambda: "a-token", character=character))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://agent.test", headers=HEADERS) as client:
+        desk = Desk(host, client, starter, partner, script)
+
+        async def ask(_commission: Any, question: Any) -> str:
+            desk.asked.append(question)
+            return desk.answer
+
+        host.permissions.set_asker(ask)
+        yield desk
+    await let_go(host)
+    await host.shutdown()
+
+
+def _hands(**more: Any) -> str:
+    """The step of a fake agent that hands a part over."""
+    return "!host hand_to_partner " + json.dumps({**HAND, **more})
+
+
+def _calls(**more: Any) -> list[Any]:
+    """The turn of a scripted model that does the same, through the gateway."""
+    return [call("capability_call", {"name": "hand_to_partner", "arguments": {**HAND, **more}}, "call-hand"), finish("tool_calls")]
+
+
+def _done(summary: str = "all of it") -> list[Any]:
+    return [call("report", {"status": "ready", "summary": summary}, "call-report"), finish("tool_calls")]
+
+
+# ---------------------------------------------------------------------------
+# Told and started
+# ---------------------------------------------------------------------------
+
+
+async def test_an_agent_of_one_kind_hands_a_part_to_one_of_another_and_goes_on_with_what_it_brings_back(at: Desk, tmp_path: Path) -> None:
+    session_id = await at.familiar("Shop site", "fake", [{"runtime": "other", "note": "knows the front end"}])
+    begin = tmp_path / "begin"
+    part = f"Look at the header.\n!until {begin}\n!{REPORT}"
+    commission_id = await at.given(session_id, "fix the shop\n" + _hands(prompt=part) + "\n!say handed over")
+    # It ends its turn and waits, with one at work for it: not done.
+    await wait_until(lambda: (live := at.host.task_agents._sessions.get(commission_id)) is not None and live.idle, what="its turn ending")
+    row = next(item for item in (await at.json("GET", "/sessions"))["sessions"] if item["id"] == session_id)
+    assert row["subagents_running"] == 1 and row["commission"]["status"] == "working"
+    begin.touch()
+    done = await at.over(commission_id)
+    (child,) = await at.children(commission_id)
+    assert (done.runtime, child.runtime, child.status) == ("fake", "other", "done")
+
+    first, second = (row["text"] for row in at.starter.record("session/prompt"))
+    # Who there is and how it is asked in, before the commission; and the tools to do it with.
+    assert "- other: Other, on the user's own account there. The user says: knows the front end" in first
+    assert first.index("- other: Other") < first.index("fix the shop")
+    (opened,) = at.starter.record("session/new")
+    assert {"hand_to_partner", "message_partner", "stop_partner"} <= set(opened["services"]["host"])
+    # It ended its turn; what the other handed back began the next.
+    assert second.startswith("[child task agent agent-1 finished: completed]") and "not the user's words" in second
+    # The one that was asked in is told its part and nothing of partners, and has no way to ask anyone in.
+    (part,) = (row["text"] for row in at.partner.record("session/prompt"))
+    assert "Look at the header." in part and "hand_to_partner" not in part
+    (theirs,) = at.partner.record("session/new")
+    assert not {"hand_to_partner", "subagent"} & set(theirs["services"]["host"])
+
+    # In the journal: the call that started it, with the one it started on it; and what that one
+    # handed back, as the first thing of the turn it began.
+    entries = await at.turns(session_id)
+    (step,) = [item for item in entries if item["type"] == "tool"]
+    assert (step["tool"], step["tool_kind"], step["subject"]) == ("hand_to_partner", "agent", "look at the header")
+    assert (step["child"]["session_id"], step["child"]["runtime"], step["child"]["state"]) == (child.session_id, "other", "done")
+    turns = [item["id"] for item in entries if item["type"] == "turn"]
+    (back,) = [item for item in entries if item["type"] == "notice"]
+    assert (back["code"], back["level"], back["detail"], back["turn"]) == ("child_result", "info", "done", turns[1])
+    assert back["params"] == {"name": "agent-1", "session_id": child.session_id, "runtime": "other", "status": "done"}
+    assert len(turns) == 2 and [item for item in entries if item["turn"] == turns[1]][1] == back
+
+
+async def test_the_built_in_runtime_asks_a_partner_in_with_the_call_tool_it_has_anyway(at: Desk) -> None:
+    session_id = await at.familiar("Shop site", "builtin", [{"runtime": "other"}])
+    llm = Parent([_calls(), _done()])
+    at.script.append(llm)
+    commission_id = await at.given(session_id, "fix the shop")
+    assert (await at.over(commission_id)).runtime == "builtin"
+    (child,) = await at.children(commission_id)
+    assert (child.runtime, child.status, child.name) == ("other", "done", "agent-1")
+    told = json.dumps(llm.requests[0])
+    assert "- other: Other, on the user's own account there." in told and "capability_call with name" in told
+    # The definitions of its tools are what they were: nothing of partners among them.
+    answered = json.dumps(llm.requests[1])
+    assert "started agent-1 (Other)" in answered
+
+    # The journal shows it as any task agent that is started, on the call that started it.
+    (step,) = [item for item in await at.turns(session_id) if item["type"] == "tool" and item["call_id"] == "call-hand"]
+    assert (step["tool_kind"], step["subject"]) == ("agent", "look at the header")
+    assert (step["child"]["session_id"], step["child"]["runtime"]) == (child.session_id, "other")
+
+
+@pytest.mark.parametrize("runtime", ["builtin", "fake"])
+async def test_a_session_without_partners_reads_nothing_of_them(at: Desk, runtime: str) -> None:
+    llm = ScriptedLLM([_done()])
+    at.script.append(llm)
+    await at.over(await at.given(await at.familiar("Shop site", runtime), "fix the shop"))
+    if runtime == "builtin":
+        assert "hand_to_partner" not in json.dumps(llm.requests) and "ask in" not in json.dumps(llm.requests)
+        return
+    (prompt,), (opened,) = at.starter.record("session/prompt"), at.starter.record("session/new")
+    assert "hand_to_partner" not in prompt["text"] and "ask in" not in prompt["text"] and set(opened["services"]["host"]) == {"note_lesson", "report", "web_search"}
+
+
+async def test_partners_registered_meanwhile_hold_from_the_next_commission_on(at: Desk) -> None:
+    session_id = await at.familiar("Shop site", "fake")
+    first = await at.given(session_id, "!host report " + json.dumps({"status": "waiting", "summary": "which shop?"}))
+    await at.over(first, "waiting_user")
+    said = await at.json("PUT", f"/familiars/{session_id}/partners", json={"partners": [{"runtime": "other"}]})
+    assert said["applies"] == "next_commission"
+    # Taken up again in a session opened anew, the one it was at goes on as it was told.
+    await at.host.task_agents.runtime_instance("fake").let_go_of("own")
+    await wait_until(lambda: not at.host.task_agents.running, what="the session being released")
+    assert await at.host.answer(first, "the one in web/") is not None
+    await at.over(first)
+    assert "hand_to_partner" not in at.starter.record("session/resume")[-1]["services"]["host"]
+
+    await at.over(await at.given(session_id, "now the footer"))
+    assert "- other: Other" in at.starter.record("session/prompt")[-1]["text"]
+    assert "hand_to_partner" in at.starter.record("session/resume")[-1]["services"]["host"]
+
+
+# ---------------------------------------------------------------------------
+# What is asked and what is refused
+# ---------------------------------------------------------------------------
+
+
+async def test_the_user_is_asked_the_first_time_a_kind_is_asked_in_in_a_project_and_not_again_there(at: Desk) -> None:
+    session_id = await at.familiar("Shop site", "fake", [{"runtime": "other"}])
+    for _ in range(2):
+        await at.over(await at.given(session_id, _hands()))
+    (asked,) = at.asked
+    assert (asked.category, asked.detail["runtime"], asked.detail["partner"]) == ("open_session", "other", "Other")
+    assert asked.detail["title"] == "look at the header" and asked.detail["by"]
+    # In another project, it is asked again.
+    await at.over(await at.given(await at.familiar("Garden", "fake", [{"runtime": "other"}]), _hands()))
+    assert len(at.asked) == 2
+
+
+async def test_a_kind_the_user_does_not_allow_is_not_started_and_the_one_that_asked_is_told(at: Desk) -> None:
+    at.answer = "deny"
+    commission_id = await at.given(await at.familiar("Shop site", "fake", [{"runtime": "other"}]), _hands())
+    await at.over(commission_id)
+    assert await at.children(commission_id) == [] and at.partner.record("initialize") == []
+    (answer,) = at.starter.record("host-call")[:1]
+    assert answer["failed"] and "did not allow Other to be asked in" in answer["text"]
+
+
+@pytest.mark.parametrize(("more", "why"), [
+    ({"partner": "nobody"}, "is not one of the partners the user registered for you (other)"),
+    ({"prompt": " "}, "say what the part is"),
+    # No room for one more to work in a copy of its own: it would be at the same files.
+    ({"changes_files": True}, "copies of its directory that task agents work in already"),
+])
+async def test_a_part_that_cannot_be_handed_over_is_refused_with_the_reason(
+    at: Desk, monkeypatch, more: dict[str, Any], why: str
+) -> None:
+    monkeypatch.setattr(nekopower_settings, "WORKTREES_PER_PROJECT", 0)
+    commission_id = await at.given(await at.familiar("Shop site", "fake", [{"runtime": "other"}]), _hands(**more))
+    await at.over(commission_id)
+    answer = at.starter.record("host-call")[0]
+    assert answer["failed"] and why in answer["text"]
+    assert at.asked == [] and await at.children(commission_id) == []
+
+
+async def test_a_partner_asked_in_to_read_is_kept_from_writing_without_the_user_being_asked(at: Desk, tmp_path: Path) -> None:
+    shop = tmp_path / "shop"
+    shop.mkdir()
+    session_id = await at.familiar("Shop site", "fake", [{"runtime": "other"}], workdir=str(shop))
+    commission_id = await at.given(session_id, _hands(prompt="Look.\n!write notes.txt found it\n!say found it"))
+    await at.over(commission_id)
+    (written,) = at.partner.record("write")
+    assert written["outcome"].startswith("reject") and not Path(written["path"]).exists()
+    assert [item.category for item in at.asked] == ["open_session"]
+
+
+def _repository(directory: Path) -> Path:
+    directory.mkdir()
+
+    def git(*args: str) -> None:
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=directory, check=True, capture_output=True,
+        )
+
+    git("init", "-q", "-b", "main")
+    (directory / "header.txt").write_text("old\n", encoding="utf-8")
+    git("add", "."), git("commit", "-q", "-m", "first")
+    return directory
+
+
+@pytest.mark.parametrize("runtime", ["builtin", "fake"])
+async def test_a_partner_that_changes_files_does_so_in_a_copy_and_it_is_there_before_its_result(at: Desk, tmp_path: Path, runtime: str) -> None:
+    shop = _repository(tmp_path / "shop")
+    session_id = await at.familiar("Shop site", runtime, [{"runtime": "other"}], workdir=str(shop))
+    more = {"prompt": "Change it.\n!write header.txt new\n!host report " + json.dumps({"status": "ready", "summary": "changed"}),
+            "changes_files": True}
+    at.script.append(Parent([_calls(**more), _done()]))
+    commission_id = await at.given(session_id, _hands(**more) if runtime == "fake" else "fix the shop")
+    await at.over(commission_id)
+    (written,) = at.partner.record("write")
+    # Not where the one that asked works, and merged there once it was done.
+    assert Path(written["path"]).parent.resolve() != shop.resolve() and written["outcome"] == "allow_once"
+    assert (shop / "header.txt").read_text(encoding="utf-8").strip() == "new"
+    (child,) = await at.children(commission_id)
+    assert child.status == "done"
+
+
+async def test_what_a_partner_changed_goes_to_the_copy_of_the_one_that_asked_and_with_that_to_the_project(at: Desk, tmp_path: Path) -> None:
+    """A member that works in a worktree of its own is brought what its partner changed there, and not the project's directory."""
+    shop = _repository(tmp_path / "shop")
+    first = await at.familiar("Shop site", "builtin", workdir=str(shop))
+    made = await at.json("POST", "/familiars/member", json={"project": "Shop site", "preset": "general", "runtime": "builtin"})
+    assert made["seat"] == "tree" and made["session_id"] != first
+    await at.json("PUT", f"/familiars/{made['session_id']}/partners", json={"partners": [{"runtime": "other"}]})
+    seen: list[tuple[str, str]] = []
+
+    async def look() -> None:
+        # Before its next request the partner is done and its change is here; the project has none of it yet.
+        (tree,) = [row for row in await at.host.ledger.trees() if row.session_id == made["session_id"]]
+        seen.append(((Path(tree.workdir) / "header.txt").read_text(encoding="utf-8"), (shop / "header.txt").read_text(encoding="utf-8")))
+
+    at.script.append(Parent([_calls(prompt="Change it.\n!write header.txt new\n!" + REPORT, changes_files=True), [look, *_done()]]))
+    await at.over(await at.given(made["session_id"], "fix the shop"))
+    assert [(mine.strip(), theirs.strip()) for mine, theirs in seen] == [("new", "old")]
+    assert (shop / "header.txt").read_text(encoding="utf-8").strip() == "new"
+
+
+async def test_whoever_asked_a_partner_in_stands_between_two_steps_while_what_it_changed_is_merged(at: Desk, monkeypatch) -> None:
+    manager = at.host.task_agents
+    steps: list[str] = []
+    monkeypatch.setattr(manager, "_run_under_way", lambda session_id: object() if session_id == "asked" else None)
+
+    async def merges() -> None:
+        async with manager._quiet_in(None, "asked"):
+            steps.append("merging")
+            await asyncio.sleep(0.05)
+            steps.append("merged")
+
+    async def goes_on() -> None:
+        await asyncio.sleep(0.05)
+        assert steps == []
+        # As before its next request.
+        await manager._pause_for_landing("asked")
+        steps.append("next request")
+
+    await asyncio.wait_for(asyncio.gather(merges(), goes_on()), 10)
+    assert steps == ["merging", "merged", "next request"] and manager._quiet_beside == {}
+
+
+async def test_whose_files_a_partners_changes_go_in_among_is_told_by_where_the_one_that_asked_works(at: Desk) -> None:
+    manager, ledger = at.host.task_agents, at.host.ledger
+
+    async def landed(kind: str, *, in_tree: bool) -> tuple[str | None, bool]:
+        starter = await ledger.create_session(name="one", lanlan_name="Lan", kind=kind, project="Shop site")
+        child = await ledger.create_session(name="two", lanlan_name="Lan", kind="child", project="Shop site", parent_id=starter.id)
+        if in_tree:
+            manager._tree_sessions[starter.id] = "tree"
+        project, beside = await manager._landed_beside(SimpleNamespace(session_id=child.id, project="Shop site"))
+        manager._tree_sessions.pop(starter.id, None)
+        return project, beside == starter.id
+
+    assert await landed("line", in_tree=False) == ("Shop site", True)
+    # In a worktree of its own: whoever works in the project's directory is not held up.
+    assert await landed("line", in_tree=True) == (None, True)
+    # A leader changes nothing itself, and is not waited for.
+    assert await landed("project", in_tree=False) == ("Shop site", False)
+
+
+async def test_one_that_changes_no_files_itself_asks_nobody_in_to_change_any(at: Desk, monkeypatch) -> None:
+    manager = at.host.task_agents
+    template_of = manager._template_of
+
+    async def reads(kept: Any) -> Any:
+        template = await template_of(kept)
+        return replace(template, withhold=(*template.withhold, "write", "edit", "bash", "pwsh", "monitor"))
+
+    monkeypatch.setattr(manager, "_template_of", reads)
+    commission_id = await at.given(
+        await at.familiar("Shop site", "fake", [{"runtime": "other"}]), _hands(changes_files=True) + "\n" + _hands(),
+    )
+    await at.over(commission_id)
+    first, second = at.starter.record("host-call")[:2]
+    assert first["failed"] and "neither does a partner" in first["text"] and not second["failed"]
+    assert len(await at.children(commission_id)) == 1
+
+
+async def test_a_partner_works_on_the_model_it_has_whatever_model_its_role_is_given(at: Desk, monkeypatch) -> None:
+    from nekopower.host.role_models import _choice
+
+    roles = at.host.task_agents.role_models
+    choose = roles.choose
+
+    async def chosen(preset: str, *rest: Any, **more: Any) -> Any:
+        if preset == "scout":
+            return _choice("quick", False, {"model": "quick", "base_url": "http://127.0.0.1:9/v1", "api_key": "k"}, "")
+        return await choose(preset, *rest, **more)
+
+    monkeypatch.setattr(roles, "choose", chosen)
+    commission_id = await at.given(await at.familiar("Shop site", "fake", [{"runtime": "other"}]), _hands())
+    await at.over(commission_id)
+    (child,) = await at.children(commission_id)
+    assert (child.runtime, child.status) == ("other", "done")
+
+
+async def test_a_partner_nobody_is_signed_in_to_is_refused_at_once_and_said_of_nowhere_else(at: Desk) -> None:
+    at.partner.environment["FAKE_ACP_AUTH"] = "required"
+    commission_id = await at.given(await at.familiar("Shop site", "fake", [{"runtime": "other"}]), _hands())
+    await at.over(commission_id)
+    answer = at.starter.record("host-call")[0]
+    assert answer["failed"] and "not signed in" in answer["text"]
+    # Told with the call, and not a second time as what it handed back.
+    assert not [row for row in at.starter.record("session/prompt") if "[child task agent" in row["text"]]
+
+
+# ---------------------------------------------------------------------------
+# The pages
+# ---------------------------------------------------------------------------
+
+
+async def test_partners_are_read_and_registered_through_the_console(at: Desk) -> None:
+    mine = await at.familiar("Shop site", "builtin")
+    theirs = await at.familiar("Garden", "fake")
+    empty = await at.json("GET", f"/familiars/{mine}/partners")
+    assert empty == {
+        "success": True, "partners": [], "always": ["builtin"], "may_have": True, "why_not": None, "applies": "next_commission",
+    }
+    assert (await at.json("GET", f"/familiars/{theirs}/partners"))["always"] == []
+    # One of the runtime it is in is asked in without being registered: left out, where that is the built-in one.
+    wanted = {"partners": [{"runtime": "other", "note": "  front   end "}, {"runtime": "builtin"}]}
+    assert [item["runtime"] for item in (await at.json("PUT", f"/familiars/{mine}/partners", json=wanted))["partners"]] == ["other"]
+    at.partner.is_installed = False
+    shown = (await at.json("PUT", f"/familiars/{theirs}/partners", json=wanted))["partners"]
+    assert shown == [
+        {"runtime": "other", "display": "Other", "note": "front end", "available": False, "code": "runtime_not_installed"},
+        {"runtime": "builtin", "display": "builtin", "note": "", "available": True, "code": None},
+    ]
+    assert (await at.json("PUT", f"/familiars/{theirs}/partners", json={"partners": []}))["partners"] == []
+
+    for body, code, more in (
+        ({"partners": [{"runtime": "nowhere"}]}, "partner_unknown", {"runtime": "nowhere"}),
+        ({"partners": [{"runtime": "other", "note": "x" * 121}]}, "bad_text", {"field": "note"}),
+        ({"partners": "other"}, "bad_text", {"field": "partners"}), ({}, "bad_text", {"field": "partners"}),
+    ):
+        refused = await at.json("PUT", f"/familiars/{theirs}/partners", 400, json=body)
+        assert refused["code"] == code and {name: refused.get(name) for name in more} == more
+    assert (await at.json("GET", "/familiars/nobody/partners", 404))["code"] == "no_session"
+    assert (await at.json("POST", "/familiars", 400, json={"name": "Attic", "partners": [{"runtime": "nowhere"}]}))["code"] == "partner_unknown"
+
+
+async def test_one_that_was_asked_in_has_no_partners_of_its_own(at: Desk) -> None:
+    commission_id = await at.given(await at.familiar("Shop site", "fake", [{"runtime": "other"}]), _hands())
+    await at.over(commission_id)
+    (child,) = await at.children(commission_id)
+    shown = await at.json("GET", f"/familiars/{child.session_id}/partners")
+    assert (shown["may_have"], shown["why_not"]) == (False, "partners_child")
+    refused = await at.json("PUT", f"/familiars/{child.session_id}/partners", 409, json={"partners": [{"runtime": "fake"}]})
+    assert refused["code"] == "partners_child"

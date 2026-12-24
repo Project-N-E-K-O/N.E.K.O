@@ -731,7 +731,7 @@ class SchedulingMixin:
                 raise
             except Exception:  # noqa: BLE001 - not told: held to the rule
                 changes = True
-        if changes and await self._works_in_tree(member):
+        if changes and ((kept is not member and kept.seat == "tree") or await self._works_in_tree(member)):
             # It changes files in a git worktree of its own, and so does a task agent it
             # started: neither waits for whoever works in the project's directory, nor is
             # waited for there. (Known of where it works, not guessed: taken off at work too.)
@@ -1233,7 +1233,9 @@ class SchedulingMixin:
             # many, and takes the model of one that has its own.
             where = await self._destination_of(commission, kept, template, begun_in)
             capabilities = self._runtimes.capabilities(where.name)
-            if where.by == "owner":
+            # A partner is asked in for what it is: the model its preset or its starter has is none of its (``partner_work.py``).
+            asked_in = commission.parent_id is not None and (await self._chosen(commission.id)).get("partner") is True
+            if where.by == "owner" or asked_in:
                 if not choice.agent and not capabilities.per_session_model:
                     # It goes on where it was begun, with the model that runtime has.
                     choice = await self.role_models.agent()
@@ -1242,7 +1244,7 @@ class SchedulingMixin:
                         raise RuntimeError("no model is configured for task agents")
                     # On record as what it is sent to, for whoever reads it.
                     await self._keep_model(kept, choice, True)
-            else:
+            if where.by != "owner":
                 unfit = unfit_for(capabilities, template, own_model=not choice.agent)
                 if unfit is not None and where.by != "asked":
                     # Nobody meant that runtime for it, and it belongs in the built-in one.
@@ -1442,6 +1444,8 @@ class SchedulingMixin:
             # Only whose it is on record must not be written over: ``note_project`` below.)
             # A blocked or failed commission must be working again before its
             # opening brief can reserve a call against the new run.
+            partners = await self._partners_for(commission, kept, template, opened=opened)
+
             async def spec_for(name: str) -> Any:
                 # A runtime its sessions cannot be handed the gateway in is not handed it,
                 # nor told of it: the built-in one that takes over from such a runtime is.
@@ -1449,6 +1453,7 @@ class SchedulingMixin:
                     commission, kept, model, workdir=workdir, session_dir=session_path,
                     gateway=gateway_spec if self._runtimes.capabilities(name).gateway else None,
                     template=template, head_of=now_as, account=account if name == runtime_name else "",
+                    partners=tuple(partner.runtime for partner in self._partners_in(partners, name)) if self._by_tool(name) else (),
                 )
 
             spec = await spec_for(runtime_name)
@@ -1671,6 +1676,8 @@ class SchedulingMixin:
                 # built-in runtime finds nothing "above", and is told what
                 # came of the other instead.
                 said = anew if not here else back_at_it if opened else onward
+                asks_in = self._partners_said(partners, runtime_name)
+                session.partners_told = tuple(item.runtime for item in self._partners_in(partners, runtime_name)) if opens else ()
                 parts = [
                     *preset_notes(
                         told_as, now_as, template,
@@ -1680,6 +1687,7 @@ class SchedulingMixin:
                         above=here and not session.cleared_before, opens=opens,
                     ),
                     *(took_over if opens else []),
+                    *([asks_in] if opens and asks_in else []),
                     *([said] if opens else []), *carried,
                     *([prompt] if prompt is not None else []),
                 ]
@@ -2024,6 +2032,7 @@ class SchedulingMixin:
     async def _spec(
         self, commission: Commission, kept: Session, model: Any, *, workdir: str, session_dir: str, gateway: Any,
         idle_compaction: bool = False, template: Any = None, head_of: str = "", account: str = "",
+        partners: tuple[str, ...] = (),
     ) -> Any:
         """Return what a runtime is given to open a session with, for the commission that is worked on in it.
 
@@ -2126,6 +2135,7 @@ class SchedulingMixin:
             workdir=workdir,
             session_dir=session_dir,
             account=account,
+            partners=list(partners),
             model=model,
             instructions=instructions,
             instructions_encoded=bool(instructions),

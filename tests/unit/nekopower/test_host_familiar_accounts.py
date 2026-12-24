@@ -9,8 +9,6 @@ what the pages are told and may ask.
 from __future__ import annotations
 
 import json
-import os
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -21,11 +19,9 @@ from fastapi import FastAPI
 from app.agent_server.api_console import TOKEN_HEADER, build_console_router
 from config import nekopower_settings
 from nekopower import runtime_drivers
-from nekopower.acp.account_book import AccountBook
 from nekopower.acp.accounts import AccountWays, KeyField
-from nekopower.acp.catalog import Detect, Found, Kind
-from nekopower.acp.errors import AcpUnavailable
-from nekopower.acp.provider import AcpKindDriver
+from nekopower.acp.catalog import Detect, Kind
+from tests.unit.nekopower.fake_kinds import FakeKind
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish
 from tests.unit.nekopower.host_fakes import (
     FakeDecisionLLM,
@@ -39,7 +35,6 @@ from tests.unit.nekopower.host_fakes import (
 
 pytestmark = pytest.mark.integration_serial
 
-FAKE = Path(__file__).with_name("fake_acp.py")
 TOKEN = "a-token"
 HEADERS = {TOKEN_HEADER: TOKEN}
 KIND = Kind(id="fake", display="Fake", detect=Detect(names=("fake-acp",)), usage="none", min_version="2.0.0")
@@ -48,51 +43,12 @@ WAYS = AccountWays(
     key_fields=(KeyField("key", "FAKE_ACP_SEEN_KEY"), KeyField("base_url", "FAKE_URL", required=False)),
     overrides=("FAKE_ACP_SEEN_KEY",), quota="after_session",
 )
-REPORT = "!host report " + json.dumps({"status": "ready", "summary": "done"})
-
-
-class Fake(AcpKindDriver):
-    """A kind of the catalog whose program is the fake agent, with accounts."""
-
-    is_installed = True
-
-    def __init__(self, tmp_path: Path) -> None:
-        self.home = tmp_path / "agent-home"
-        self.steps = tmp_path / "steps.json"
-        everything = {
-            **os.environ, "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost",
-            "FAKE_ACP_HOME": str(self.home), "FAKE_ACP_STEPS": json.dumps([REPORT[1:]]),
-        }
-        super().__init__(KIND, environment=everything, accounts=AccountBook(
-            tmp_path / "accounts", find=self.found, kinds={KIND.id: KIND}, ways={KIND.id: WAYS}.get,
-            environment=lambda: everything, window=lambda *_args: None,
-        ))
-
-    def found(self, _name: str) -> Found:
-        if not self.is_installed:
-            raise AcpUnavailable("it is not installed", code="runtime_not_installed", program="fake-acp")
-        return Found(command=(sys.executable, str(FAKE)), path=str(FAKE), version="2.1.0")
-
-    def installed(self) -> bool:
-        return self.is_installed
-
-    def launch(self) -> Any:
-        from nekopower.acp.driver import AcpLaunch
-
-        return AcpLaunch(argv=self.found(KIND.id).command, env={})
-
-    def sessions(self) -> list[dict[str, Any]]:
-        try:
-            lines = (self.home / "fake-record.jsonl").read_text(encoding="utf-8").splitlines()
-        except OSError:
-            return []
-        return [row for row in map(json.loads, lines) if row["kind"] == "initialize"]
 
 
 @pytest.fixture
 async def at(tmp_path: Path, monkeypatch) -> Any:
     """``(host, client, driver)``: a host with the fake kind beside its own runtimes, and its console."""
-    driver = Fake(tmp_path)
+    driver = FakeKind(KIND, tmp_path, ways=WAYS)
     shipped = runtime_drivers.shipped_drivers
     monkeypatch.setattr(runtime_drivers, "shipped_drivers", lambda *args, **more: (*shipped(*args, **more), driver))
     done = [call("report", {"status": "ready", "summary": "built in"}, "call-r"), finish("tool_calls")]
@@ -242,7 +198,7 @@ async def test_a_commission_that_runs_out_of_quota_is_stuck_till_the_user_sees_t
     host, client, driver = at
     one = await _with_key(client, "key-one", name="work")
     session_id = await _familiar(client, "Shop site", account=one)
-    driver._environment["FAKE_ACP_STEPS"] = json.dumps([
+    driver.environment["FAKE_ACP_STEPS"] = json.dumps([
         "say looking", "error " + json.dumps({"code": -32003, "message": "over", "data": {"resetsAt": "2027-01-15T08:00:00Z"}}),
     ])
     commission = await _worked(host, session_id, "blocked")
@@ -258,7 +214,7 @@ async def test_a_commission_that_runs_out_of_quota_is_stuck_till_the_user_sees_t
 
 async def test_work_no_one_named_a_runtime_for_goes_to_the_built_in_one_where_nobody_is_signed_in(at) -> None:
     host, _client, driver = at
-    driver._environment["FAKE_ACP_AUTH"] = "required"
+    driver.environment["FAKE_ACP_AUTH"] = "required"
     await host.set_default_runtime("fake")
     commission_id = (await host.dispatch("sort the photos", lanlan_name="Lan", lang="en")).commission_id
     done = await wait_status(host, commission_id, "done", timeout=30)
@@ -277,15 +233,15 @@ async def test_what_was_begun_with_an_account_waits_for_the_user_to_sign_in_and_
     # Signed out since, with its process gone (one that is up is not asked again).
     await wait_until(lambda: not host.task_agents.running, what="the session being released")
     await host.task_agents.runtime_instance("fake").let_go_of("own")
-    driver._environment["FAKE_ACP_SESSIONS"] = "close"
-    driver._environment["FAKE_ACP_AUTH"] = "required"
+    driver.environment["FAKE_ACP_SESSIONS"] = "close"
+    driver.environment["FAKE_ACP_AUTH"] = "required"
     commission = await _worked(host, session_id, "blocked")
     # Nobody named the runtime, but what was said is there: another does not take it over by itself.
     stuck = await host.task_agents.stuck_on_runtime(commission)
     assert (stuck["wanted"], stuck["code"], stuck["account"]["id"]) == ("fake", "account_needs_login", "own")
     assert (await _json(client.get("/console/runtimes/fake/accounts")))["accounts"][0]["state"] == "needs_login"
 
-    del driver._environment["FAKE_ACP_AUTH"]
+    del driver.environment["FAKE_ACP_AUTH"]
     assert await host.tell(commission.id, "I am signed in again")
     assert (await wait_status(host, commission.id, "done", timeout=30)).runtime == "fake"
 
@@ -358,7 +314,7 @@ async def test_an_account_at_work_is_not_removed_and_says_who_works_with_it(at) 
     base = "/console/runtimes/fake/accounts"
     one = await _with_key(client, "key-one")
     session_id = await _familiar(client, "Shop site", account=one)
-    driver._environment["FAKE_ACP_STEPS"] = json.dumps(["sleep 30"])
+    driver.environment["FAKE_ACP_STEPS"] = json.dumps(["sleep 30"])
     commission_id = await _begun(host, session_id)
     await wait_status(host, commission_id, "working", timeout=30)
     (used,) = [item for item in (await _json(client.get(base)))["accounts"] if item["id"] == one]

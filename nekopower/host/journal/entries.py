@@ -78,6 +78,8 @@ _NOTICES: dict[str, tuple[str, str]] = {
     "lesson": ("lesson", "info"),
     "runtime_changed": ("runtime_changed", "info"),
 }
+# The notice that a task agent it started has handed back what it found or did.
+CHILD_RESULT = "child_result"
 # A child's state, by the status of the commission it was started for.
 _CHILD_STATE: dict[str, str] = {
     "queued": "working", "working": "working", "waiting_user": "waiting_user",
@@ -615,8 +617,9 @@ class _Builder:
         self.reply = None
         name = str(payload.get("tool_name") or "")
         call_id = str(payload.get("tool_call_id") or "")
-        kind = kinds.tool_kind(name, payload.get("tool_kind"))
         args = kinds.arguments(payload.get("args"))
+        reaches, given = kinds.reached(name, args)
+        kind = kinds.tool_kind(reaches, payload.get("tool_kind"))
         if name in _TOLD_OTHERWISE:
             # What ends it is of no entry either (a call's id may be given again).
             self.calls.pop(call_id, None)
@@ -650,14 +653,14 @@ class _Builder:
             tool_kind=kind,
             state="running",
             ended_at=None,
-            subject=str(payload.get("_subject") or "") or kinds.subject_of(kind, args, title=payload.get("title"), capability=capability),
+            subject=str(payload.get("_subject") or "") or kinds.subject_of(kind, given, title=None if reaches in kinds.PARTNER_TOOL_SCHEMAS else payload.get("title"), capability=capability),
             args=_preview(payload.get("args")),
             args_full=_full(self.facts.id, row.seq, "args", full.get("args")),
             result="",
             result_full=None,
             result_size=0,
         )
-        detail = str(payload.get("_detail") or "") or kinds.detail_of(kind, args, capability=capability)
+        detail = str(payload.get("_detail") or "") or kinds.detail_of(kind, given, capability=capability)
         if detail:
             entry["detail"] = detail
         if call_id:
@@ -802,7 +805,13 @@ class _Builder:
             values["params"] = dict(payload["params"])
         if payload.get("detail"):
             values["detail"] = str(payload["detail"])
-        self._entry("notice", row, **values)
+        if values["code"] == CHILD_RESULT:
+            # (One that ended before it was started in any runtime is on record with none.)
+            values["params"]["runtime"] = values["params"].get("runtime") or "builtin"
+        entry = self._entry("notice", row, **values)
+        if values["code"] == CHILD_RESULT and self.turn is None:
+            # What it hands back begins the next turn.
+            self.waiting.append(entry)
 
     def _on_error(self, row: Row, payload: Mapping[str, Any]) -> None:
         if payload.get("command") == "redirect":

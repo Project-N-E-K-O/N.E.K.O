@@ -61,6 +61,7 @@ with ``!`` is a step, carried out in order::
     !until <file>            wait until that file is there (a minute at most); a cancel ends it
     !stop                    it ends the turn as ``cancelled``, though nobody told it to
     !fail <message>          the prompt fails with that message
+    !write <name> <text>     it writes a file in the directory its session works in, asking first (a call of kind ``edit``)
     !error <json>            it fails with that error: ``{"code", "message", "data"}``
     !quota <json>            it tells what is left of its account's quota, unasked
     !crash                   the process exits at once
@@ -337,7 +338,8 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
             tool, _, raw = rest.partition(" ")
             arguments = json.loads(raw or "{}")
             call_id = f"call-{session_id[:4]}-{number}"
-            update(session_id, {"sessionUpdate": "tool_call", "toolCallId": call_id, "title": f"host: {tool}", "kind": "other", "status": "in_progress"})
+            update(session_id, {"sessionUpdate": "tool_call", "toolCallId": call_id, "title": f"host: {tool}", "name": f"mcp__host__{tool}",
+                                "kind": "other", "rawInput": arguments, "status": "in_progress"})
             service = session["services"].get("host")
             try:
                 if service is None:
@@ -363,6 +365,18 @@ def run_prompt(session_id: str, session: dict[str, Any], text: str) -> dict[str,
                 record("host-call", session=session_id, tool=tool, failed=bool(result.get("isError")), text=body)
 
             threading.Thread(target=call_in_background, daemon=True).start()
+        elif verb == "write":
+            name, _, text_of_file = rest.partition(" ")
+            path = Path(session["cwd"]) / name
+            call = {"toolCallId": f"call-{session_id[:4]}-{number}", "title": f"Write {name}", "kind": "edit", "status": "pending",
+                    "locations": [{"path": str(path)}], "rawInput": {"file_path": str(path), "content": text_of_file}}
+            update(session_id, {"sessionUpdate": "tool_call", **call})
+            outcome = asked(session_id, call)
+            record("write", session=session_id, path=str(path), outcome=outcome)
+            if outcome == "allow_once":
+                path.write_text(text_of_file, encoding="utf-8")
+            update(session_id, {"sessionUpdate": "tool_call_update", "toolCallId": call["toolCallId"],
+                                "status": "completed" if outcome == "allow_once" else "failed", "content": []})
         elif verb == "error":
             raise RpcError(**json.loads(rest))
         elif verb == "quota":

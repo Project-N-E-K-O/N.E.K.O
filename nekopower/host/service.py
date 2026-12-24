@@ -435,6 +435,7 @@ class NekoPowerHost:
         # A plugin's request for confirmation is put to the user by the
         # gateway, through the same waiting the task agents' own questions use.
         self.gateway.set_ask_user(self.task_agents.ask_user)
+        self.gateway.hand_to_partner = self.task_agents.hand_to_partner
         if decision is None:
             decision = LexicalDecisionModel(self._decision_llm)
         self.decision = decision
@@ -2529,6 +2530,7 @@ class NekoPowerHost:
         rules: str = "",
         runtime: str = "",
         account: str = "",
+        partners: Any = None,
     ) -> dict[str, Any]:
         """Make a task agent for something lasting, as the user asks: a new project and its first session.
 
@@ -2548,6 +2550,7 @@ class NekoPowerHost:
         else, over what its preset names; named none, it goes where new
         work goes. ``account`` is the one of that runtime's it works with
         from then on; named none, the one used last there when it begins.
+        ``partners`` are those it may ask in (``set_partners``).
         Nothing is started: it has no commission until one is
         filed under the project.
 
@@ -2581,6 +2584,7 @@ class NekoPowerHost:
             raise ValueError(refused)
         if account:
             await self.accounts.check_named(runtime, account)
+        registered = await self._partners_given(partners, runtime)
         wanted = await self._working_directory(workdir) if workdir else None
         # One at a time: of two asked for at once under one name, the second finds the name taken.
         # The same lock as changing where a project works: the record of the project and its
@@ -2601,7 +2605,7 @@ class NekoPowerHost:
                 # emptied by the user: it is nobody's, and the first review fills it in.
                 "title": title, "title_by": "user" if title.strip() else None,
                 "duty": duty, "duty_by": "user" if duty.strip() else None,
-                "wanted_runtime": runtime, "account": account,
+                "wanted_runtime": runtime, "account": account, "partners": registered,
             }
             # (The preset of a project's leader: a task agent the user makes with it is one.)
             if preset == PRESET_OF_KIND["project"]:
@@ -2615,6 +2619,74 @@ class NekoPowerHost:
         # The model it is sent to, by its preset, as it is made.
         await self.task_agents.settle_model(session)
         return {"project": project.to_json(), "session_id": session.id}
+
+    async def _partners_given(self, partners: Any, runtime: str) -> str:
+        """Return the partners a page gives for a session in a runtime ("" for where new work goes), as its row keeps them."""
+        from nekopower.host.partners import given, write
+
+        if not partners:
+            return ""
+        always = self._always_asked_in(runtime or await self.default_runtime())
+        return write(given(partners, known=self.task_agents.runtime_names(), always=always))
+
+    def _always_asked_in(self, runtime: str) -> list[str]:
+        """Return the kinds a session of a runtime starts without any being registered: its own, where it has the host's tools for it."""
+        return [runtime] if self.task_agents.runtime_capabilities(runtime).gateway else []
+
+    async def partners_of(self, session_id: str) -> dict[str, Any]:
+        """Return the partners of a session as a page shows them; raises ``LookupError`` for no such session.
+
+        ``{"partners": [{"runtime", "display", "note", "available",
+        "code"}], "always", "may_have", "why_not", "applies"}``: ``code`` is
+        why one cannot be had now (``runtimes.RUNTIME_REFUSALS``),
+        ``always`` whom it may ask in without any being registered,
+        ``applies`` from when on a change holds.
+        """
+        from nekopower.host.partners import read
+        from nekopower.host.runtimes import RUNTIME_REFUSALS
+
+        kept = await self.ledger.get_session(session_id)
+        if kept is None or kept.status == "cleared":
+            raise LookupError(session_id)
+        own = kept.runtime or kept.wanted_runtime or await self.default_runtime()
+        shown = []
+        for partner in read(kept.partners):
+            driver = self._runtime_drivers.get(partner.runtime)
+            code = await self.task_agents.runtime_refusal(
+                partner.runtime, preset=WORKING_PRESET, project=kept.project, partner=True
+            )
+            assert code is None or code in RUNTIME_REFUSALS
+            shown.append({
+                "runtime": partner.runtime, "display": getattr(driver, "display", None) or partner.runtime,
+                "note": partner.note, "available": code is None, "code": code,
+            })
+        why_not = None
+        if not self.task_agents.may_have_partners(kept):
+            why_not = "partners_child"
+        elif await self.ledger.shelved(kept):
+            why_not = "partners_archived"
+        return {
+            "partners": shown,
+            "always": self._always_asked_in(own),
+            "may_have": why_not is None, "why_not": why_not,
+            # Every commission opens its session anew, with the tools and the message that go with the partners it has then.
+            "applies": "next_commission",
+        }
+
+    async def set_partners(self, session_id: str, partners: Any) -> dict[str, Any]:
+        """Register whom a session may ask in, all of them at once; holds from its next commission on. Returns ``partners_of``.
+
+        Raises ``LookupError`` for no such session and ``PartnersRefused``
+        for what cannot be registered.
+        """
+        from nekopower.host.partners import PartnersRefused, given, write
+
+        now = await self.partners_of(session_id)
+        if now["why_not"] is not None:
+            raise PartnersRefused(now["why_not"])
+        wanted = given(partners if partners is not None else [], known=self.task_agents.runtime_names(), always=now["always"])
+        await self.ledger.update_session(session_id, partners=write(wanted))
+        return await self.partners_of(session_id)
 
     async def open_member(
         self, lanlan_name: str, project: str, *, preset: str = WORKING_PRESET, title: str = "", duty: str = "",

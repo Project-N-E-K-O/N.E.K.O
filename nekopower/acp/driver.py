@@ -74,11 +74,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from config.prompts.prompts_nekopower_partners import PARTNER_TOOL_SCHEMAS
 from nekopower.acp.accounts import OWN as _OWN_ACCOUNT
 from nekopower.acp.accounts import AccountRefused
 from nekopower.acp.connection import METHOD_NOT_FOUND, AcpClosed, AcpConnection, AcpError
 from nekopower.acp.errors import AcpSessionUnread, AcpUnavailable
-from nekopower.acp.permissions import CallFacts, host_name_of, unsaid
+from nekopower.acp.permissions import CallFacts, given_to, host_name_of, unsaid
 from nekopower.acp.standing import AUTH_REQUIRED as _AUTH_REQUIRED
 from nekopower.acp.standing import AUTH_STATUS, QUOTA_UPDATE, STATE_NEEDS_LOGIN, quota_gone, read_auth
 from nekopower.runtime import protocol
@@ -110,6 +111,8 @@ _ACCOUNT_REFUSED = {
 NOTE_FILE = "acp-session.json"
 # The host's tools an agent of another maker is handed (design ``02``, section 6.2).
 OFFERED_TOOLS = frozenset({"report", "note_lesson", "web_search"})
+# Those, and the ones a session with partners asks them in with.
+OWN_TOOLS = OFFERED_TOOLS | PARTNER_TOOL_SCHEMAS.keys()
 
 
 @dataclass(frozen=True, slots=True)
@@ -329,6 +332,8 @@ class AcpSession:
     closing: asyncio.Future[None] | None = None
     # Tool calls the agent announced: id -> (name it is shown under, arguments).
     tool_calls: dict[str, tuple[str, Any]] = field(default_factory=dict)
+    # Those of the turn under way that a request to the host was found to be (``call_in_flight``).
+    carried_out: set[str] = field(default_factory=set)
     # Calls announced in the turn under way.
     prompt_calls: set[str] = field(default_factory=set)
     # Permission requests being decided right now.
@@ -523,7 +528,7 @@ class AcpRuntime:
 
         self._tools = HostTools(
             self._host, offered=OFFERED_TOOLS, call_seconds=self._tool_call_seconds,
-            stamp=self._called_in, on_late=self._on_late_result,
+            stamp=self._called_in, on_late=self._on_late_result, in_flight=self.call_in_flight,
         )
         self._endpoint = LocalEndpoint(forwarder=None, tools=self._tools)
 
@@ -704,6 +709,7 @@ class AcpRuntime:
             top_level=spec.top_level,
             disabled=tuple(spec.disabled_tools),
             emit_report=lambda payload: self._on_report(session, payload),
+            partners=bool(spec.partners),
         )
 
     def _mcp_servers(self, session: AcpSession, tools: list[str]) -> list[dict[str, Any]]:
@@ -852,6 +858,7 @@ class AcpRuntime:
             session.calls.pop(call_id, None)
             session.shown.pop(call_id, None)
             session.denied.discard(call_id)
+        session.carried_out.clear()
 
     def _turn_answered(self, session: AcpSession, answer: Any, sent: list[int]) -> None:
         del session, answer, sent
@@ -953,7 +960,7 @@ class AcpRuntime:
         return {
             name: keys
             for tool, keys in self._tools.parameters(session.id).items()
-            if tool in OFFERED_TOOLS
+            if tool in OWN_TOOLS
             for name in (f"mcp__{HOST_SERVICE}__{tool}", f"{HOST_SERVICE}.{tool}", f"{HOST_SERVICE}_{tool}",
                          f"{HOST_SERVICE}/{tool}", f"{HOST_SERVICE}__{tool}")
         }
@@ -971,6 +978,27 @@ class AcpRuntime:
             return 0
         self._heard(session)
         return session.turn
+
+    def _call_told(self, session: AcpSession, call_id: str) -> tuple[str, Any]:
+        """Return the tool a call in flight is of, by the name the host knows it by, and what it is given."""
+        from config.prompts.prompts_nekopower_dsh import HOST_SERVICE
+
+        facts = session.calls.get(call_id)
+        return (host_name_of(facts, HOST_SERVICE, OWN_TOOLS), given_to(facts)) if facts is not None else ("", None)
+
+    def call_in_flight(self, session_id: str, tool: str, arguments: Mapping[str, Any]) -> str | None:
+        """Return the id the agent told a call under that is carried out now, by the tool and what it is given; None where it told of none.
+
+        Each is returned once: of several that are alike, the next is the next one's.
+        """
+        session = self._sessions.get(session_id)
+        if session is None:
+            return None
+        for call_id in session.tool_calls:
+            if call_id not in session.carried_out and self._call_told(session, call_id) == (tool, arguments):
+                session.carried_out.add(call_id)
+                return call_id
+        return None
 
     def _on_late_result(self, session_id: str, tool: str, text: str, origin: int | None) -> None:
         """A call of one of the host's tools ended after its caller was told it goes on: its result is sent.
@@ -1329,7 +1357,7 @@ class AcpRuntime:
 
         if facts.told:
             return
-        facts.told = host_name_of(facts, HOST_SERVICE, OFFERED_TOOLS)
+        facts.told = host_name_of(facts, HOST_SERVICE, OWN_TOOLS)
         started = protocol.dump(
             protocol.ToolStartEvent(
                 session_id=session.id, tool_call_id=call_id, tool_name=facts.told,

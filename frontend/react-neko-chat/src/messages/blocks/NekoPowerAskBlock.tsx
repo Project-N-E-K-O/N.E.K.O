@@ -388,6 +388,7 @@ function localizedPermissionLine(question: Record<string, unknown>): string {
     by: collapseInlineWs(detail.by),
     member: collapseInlineWs(detail.member),
     into: collapseInlineWs(detail.into),
+    partner: collapseInlineWs(detail.partner),
     role,
     detail: shownDetail,
   };

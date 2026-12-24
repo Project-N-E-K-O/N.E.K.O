@@ -37,7 +37,7 @@ def test_opencode_is_started_with_settings_that_make_it_ask() -> None:
     from fnmatch import fnmatchcase
 
     from config.prompts.prompts_nekopower_dsh import HOST_SERVICE
-    from nekopower.acp.driver import OFFERED_TOOLS
+    from nekopower.acp.driver import OWN_TOOLS
 
     cautious = KINDS["opencode"].cautious
     # Over what the user has there: their own keys stay, and ours are not theirs to loosen.
@@ -65,7 +65,7 @@ def test_opencode_is_started_with_settings_that_make_it_ask() -> None:
         assert rule(rules, "read", "src/a.py") == "allow" and rule(rules, "read", "app/.env") == "ask"
         # The host's own tools, and no other of a service named like it.
         assert {action for action in (item["action"] for item in rules) if action.startswith(HOST_SERVICE)} == {
-            f"{HOST_SERVICE}_{tool}" for tool in OFFERED_TOOLS
+            f"{HOST_SERVICE}_{tool}" for tool in OWN_TOOLS
         }
     assert settings["default_agent"] == "build"
     # Those that write titles and summaries are not given tools by it.

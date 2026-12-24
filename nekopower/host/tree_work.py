@@ -412,6 +412,8 @@ class TreeWork:
         self._landing_lock_refs: dict[str, int] = {}
         # By project: the landing under way in its directory (``_Quiet``).
         self._quiet: dict[str, _Quiet] = {}
+        # By session: the same, where what lands goes in among the files that session is at.
+        self._quiet_beside: dict[str, _Quiet] = {}
         # By commission: how it said it is done, while what it changed is landed, and the task that lands it.
         self._dones: dict[str, _Done] = {}
         self._landings: dict[str, asyncio.Task[Any]] = {}
@@ -2057,7 +2059,7 @@ class TreeWork:
                 live.idle = False
             await self._landing_end_written(commission_id)
         where = self._writes_in.get(session_id)
-        quiet = self._quiet.get(where[0]) if where is not None else None
+        quiet = self._quiet_beside.get(session_id) or (self._quiet.get(where[0]) if where is not None else None)
         if quiet is None or quiet.go.is_set():
             return
         quiet.reached.add(session_id)
@@ -2065,8 +2067,12 @@ class TreeWork:
         await quiet.go.wait()
 
     @contextlib.asynccontextmanager
-    async def _quiet_in(self, project: str | None) -> Any:
+    async def _quiet_in(self, project: str | None, starter: str | None = None) -> Any:
         """Wait until nothing changes files in a project's directory, and keep it so inside.
+
+        ``starter`` is a session whose working directory is landed in, the
+        one that asked a partner in: it is waited for like those, whether
+        the directory is its project's or a worktree of its own.
 
         Every session that writes there and has a run under way is let
         get to where it asks before its next request, and held there
@@ -2077,11 +2083,13 @@ class TreeWork:
         quiet = _Quiet()
         if project:
             self._quiet[project] = quiet
+        if starter:
+            self._quiet_beside[starter] = quiet
         try:
-            while project and not self._closed:
+            while (project or starter) and not self._closed:
                 waited_for = [
                     session_id
-                    for session_id in self._writers_in(project)
+                    for session_id in {*(self._writers_in(project) if project else ()), *([starter] if starter else ())}
                     if session_id not in quiet.reached and self._run_under_way(session_id) is not None
                 ]
                 if not waited_for:
@@ -2097,6 +2105,23 @@ class TreeWork:
             quiet.go.set()
             if project and self._quiet.get(project) is quiet:
                 del self._quiet[project]
+            if starter and self._quiet_beside.get(starter) is quiet:
+                del self._quiet_beside[starter]
+
+    async def _landed_beside(self, row: Tree) -> tuple[str | None, str | None]:
+        """Return whose files a landing goes in among: the project's, and the session's that asked a partner in (None for neither).
+
+        A partner works on a copy of the directory its starter works in. Where that
+        is a worktree of the starter's own, nobody of the project is at it.
+        """
+        kept = await self._ledger.get_session(row.session_id) if row.session_id else None
+        if kept is None or kept.kind != "child" or not kept.parent_id:
+            return row.project, None
+        starter = await self._ledger.get_session(kept.parent_id)
+        if starter is None or starter.kind == "project":
+            # A leader changes no file itself.
+            return row.project, None
+        return None if starter.id in self._tree_sessions else row.project, starter.id
 
     async def _merge_back(self, row: Tree, handle: Any, *, unless: Any = None, landing: Any = None) -> Any:
         """Merge what a worktree holds into its project's directory (or deliver via ``landing``); returns None when ``unless`` said not to.
@@ -2117,7 +2142,9 @@ class TreeWork:
         self._landing_lock_refs[key] = self._landing_lock_refs.get(key, 0) + 1
         try:
             async with lock:
-                quiet_cm = self._quiet_in(row.project) if touches_working_files else contextlib.nullcontext()
+                quiet_cm = (
+                    self._quiet_in(*(await self._landed_beside(row))) if touches_working_files else contextlib.nullcontext()
+                )
                 async with quiet_cm:
                     if unless is not None and unless():
                         return None

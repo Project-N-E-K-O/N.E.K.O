@@ -1279,6 +1279,33 @@ class EventsMixin:
 
         return await self.run(work)
 
+    async def partners_told(self, commission_id: str, session_id: str) -> frozenset[str]:
+        """Return whom the opening message of a commission told a session it may ask in, by their runtimes."""
+
+        def work(conn: sqlite3.Connection) -> frozenset[str]:
+            row = conn.execute(
+                "SELECT events.payload FROM events JOIN commissions ON commissions.id = events.commission_id "
+                f"WHERE events.commission_id = ? AND events.type = 'opened' AND {_OPENED_IN} = ? "
+                "ORDER BY events.seq DESC LIMIT 1",
+                (commission_id, session_id),
+            ).fetchone()
+            told = _load(row["payload"]).get("partners") if row is not None else None
+            return frozenset(item for item in told if isinstance(item, str)) if isinstance(told, list) else frozenset()
+
+        return await self.run(work)
+
+    async def partner_allowed(self, project: str | None, runtime: str) -> bool:
+        """Whether the user allowed a kind of agent to be asked in for a part of a project's work before."""
+
+        def work(conn: sqlite3.Connection) -> bool:
+            return conn.execute(
+                "SELECT 1 FROM events e JOIN commissions c ON c.id = e.commission_id WHERE e.type = 'partner_allowed' "
+                "AND COALESCE(c.project, '') = ? AND json_extract(e.payload, '$.runtime') = ? LIMIT 1",
+                (project or "", runtime),
+            ).fetchone() is not None
+
+        return await self.run(work)
+
     async def filed_order(self, commission_ids: list[str]) -> dict[str, int]:
         """Return, for each of these commissions on record, a number that says in which order they were filed.
 

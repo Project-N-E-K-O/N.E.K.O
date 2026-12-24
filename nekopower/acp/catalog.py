@@ -55,6 +55,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from config.prompts.prompts_nekopower_partners import PARTNER_TOOL_SCHEMAS
 from nekopower.acp.errors import AcpUnavailable
 
 logger = logging.getLogger(__name__)
@@ -210,7 +211,9 @@ class Kind:
 
 
 # The host's own tools by the names OpenCode's rules know them by: the service's, then the tool's.
-_OPENCODE_OWN = ("host_report", "host_note_lesson", "host_web_search")
+_OPENCODE_OWN = (
+    "host_report", "host_note_lesson", "host_web_search", *(f"host_{name}" for name in PARTNER_TOOL_SCHEMAS),
+)
 
 
 def _codex_folder(workdir: str) -> dict[str, Any]:
