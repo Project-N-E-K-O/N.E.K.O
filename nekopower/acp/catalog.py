@@ -198,6 +198,9 @@ class Kind:
     # It opens a session though nobody is signed in, and says so only at the first turn: it is
     # asked who is signed in before a session is opened.
     opens_unsigned: bool = False
+    # It asks for a sign-in when it cannot reach the network as well, whoever is signed in: which
+    # of the two it is, nobody can tell from it.
+    asks_sign_in_offline: bool = False
     # What is known to go wrong, for a page to say when it is installed or summoned.
     known_issues: tuple[str, ...] = ()
     verified: tuple[Verified, ...] = ()
@@ -340,6 +343,7 @@ CATALOG: tuple[Kind, ...] = (
         images=True,
         # Its sign-in is there; its settings are under another variable (XDG_CONFIG_HOME).
         config_home="XDG_DATA_HOME",
+        asks_sign_in_offline=True,
         known_issues=(
             "It takes one message at a time; the host holds what comes meanwhile until its turn is over.",
         ),
