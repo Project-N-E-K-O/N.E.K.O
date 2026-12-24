@@ -72,6 +72,7 @@ A prompt without steps is answered with ``echo: <the prompt>``.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -81,6 +82,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -98,8 +100,32 @@ _sessions: dict[str, dict[str, Any]] = {}
 _DEFAULT_OPTIONS = "allow_once=fake-yes,allow_always=fake-forever,reject_once=fake-no,reject_always=fake-never"
 
 
+@contextlib.contextmanager
+def _alone() -> Iterator[None]:
+    """Hold the record against the other processes that note in it: on Windows two that append at once write over each other.
+
+    The system lets go of it for one that is killed meanwhile.
+    """
+    with RECORD.with_suffix(".lock").open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+
+            while True:
+                handle.seek(0)
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.002)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
 def record(kind: str, **fields: Any) -> None:
-    with _record_lock:
+    with _record_lock, _alone():
         with RECORD.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps({"kind": kind, "pid": os.getpid(), **fields}, ensure_ascii=False) + "\n")
 
