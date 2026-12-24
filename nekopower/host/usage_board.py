@@ -380,9 +380,10 @@ def _of_session(conn: sqlite3.Connection, session_id: str, commission_id: str | 
 def _recent(conn: sqlite3.Connection, session_id: str) -> list[tuple[float, dict[str, Any]]]:
     """The last requests of a session made for its work, the first first."""
     # Side by side, for the newest may be of any of them: one that was taken up again and waits is the
-    # latest that changed, and may have been asked for nothing since. (Each is read from its end.)
+    # latest that changed, and may have been asked for nothing since. (Each is read from its end; those that made
+    # no request at all come last, so that any number of them takes no other's place.)
     commissions = conn.execute(
-        "SELECT id FROM commissions WHERE session_id = ? ORDER BY started_at IS NULL, updated_at DESC LIMIT ?",
+        "SELECT id FROM commissions WHERE session_id = ? ORDER BY requests = 0, updated_at DESC LIMIT ?",
         (session_id, _COMMISSIONS_LOOKED_AT),
     ).fetchall()
     newest_first = heapq.merge(

@@ -359,8 +359,10 @@ async def test_the_last_requests_are_the_last_that_were_made_whichever_commissio
         sessions=[{"id": "s-a", "runtime": "builtin", "context_tokens": 1000, "requests": 22}],
         commissions=[
             # Taken up again a moment ago, and asked for nothing since.
-            {"id": "old", "session_id": "s-a", "runtime": "builtin", "status": "queued", "updated_at": NOW},
-            {"id": "new", "session_id": "s-a", "runtime": "builtin", "status": "done", "updated_at": began + 9000},
+            {"id": "old", "session_id": "s-a", "runtime": "builtin", "status": "queued", "updated_at": NOW, "requests": 20},
+            {"id": "new", "session_id": "s-a", "runtime": "builtin", "status": "done", "updated_at": began + 9000, "requests": 2},
+            # Any number that failed before they asked for anything.
+            *({"id": f"f{at}", "session_id": "s-a", "runtime": "builtin", "status": "failed", "updated_at": began + 9100 + at} for at in range(30)),
         ],
         rows=[
             *(("old", began + at, "usage", _used(100, 0, 10, duration_ms=1000)) for at in range(20)),

@@ -3364,3 +3364,22 @@ async def test_reading_who_works_on_a_task_fails_and_what_was_left_is_taken_in_a
     assert wiring.mount_module._familiar_unread == set()
     assert wiring.updates(rows[0].id)[-1]["familiar"]["preset"] == "scout"
     assert wiring.mount_module.hud.get(rows[0].id)["familiar"]["preset"] == "scout"
+
+
+async def test_the_quota_of_today_is_read_for_the_console_one_at_a_time(monkeypatch):
+    from app.agent_server import api_runtime
+    from utils import config_manager
+
+    at_it = most = 0
+
+    async def status(*, metered: bool | None) -> dict[str, Any]:
+        nonlocal at_it, most
+        at_it += 1
+        most = max(most, at_it)
+        await asyncio.sleep(0)
+        at_it -= 1
+        return {"limited": False, "metered": metered}
+
+    monkeypatch.setattr(config_manager, "get_config_manager", lambda: SimpleNamespace(aget_agent_quota_status=status))
+    told = await asyncio.gather(*(api_runtime._console_free_quota(True) for _ in range(5)))
+    assert most == 1 and len(told) == 5 and told[0] == {"limited": False, "metered": True}

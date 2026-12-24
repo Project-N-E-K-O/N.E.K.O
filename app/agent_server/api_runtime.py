@@ -1588,11 +1588,16 @@ def _console_token() -> str:
     return AUTOSTART_CSRF_TOKEN
 
 
+# One at a time: it is only shown, and takes the locks that what is used is counted under.
+_console_quota_reading = asyncio.Semaphore(1)
+
+
 async def _console_free_quota(metered: bool | None) -> Dict[str, Any]:
     """Where today's free quota stands, for the console: looked at only, and nobody is told that it is used up."""
     from utils.config_manager import get_config_manager
 
-    return await get_config_manager().aget_agent_quota_status(metered=metered)
+    async with _console_quota_reading:
+        return await get_config_manager().aget_agent_quota_status(metered=metered)
 
 
 async def _console_switches() -> Dict[str, Any]:
