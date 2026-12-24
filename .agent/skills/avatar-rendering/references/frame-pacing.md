@@ -42,7 +42,7 @@
 
 ## 全局 ticker 的扣住与放开（Live2D）
 
-`PIXI.Ticker.shared` / `system` 是全局单例。相关不变式都有测试钉着（`tests/frontend/pet_frame_pacing_gate.test.cjs`）：
+`PIXI.Ticker.shared` / `system` 是全局单例。相关不变式都有测试钉着（`tests/unit/pet_frame_pacing_gate.test.js`）：
 
 - `initPIXI` 把 `ticker.stop` / `ticker.start` 包了一层：外部代码直接停、起 ticker 时先退出定时器模式。包装里有身份检查，PIXI 重建后旧 ticker 上残留的包装不能去动当前实例和全局 ticker。
 - 外部 `stop()`（切到 VRM / MMD、`pauseRendering`）退出定时器模式时**不**把全局 ticker 拉起来：Live2D 都不渲染了，拉起来只会让 PIXI 的 rAF 链空跑。之后的 `start()` 再放开。
@@ -81,4 +81,4 @@ if (pacing && typeof pacing.requestPacedFrame === 'function') {
 - 「帧率调低了 CPU 没降」：Pet 窗口 DevTools 里看 `live2dManager._idleTickMode` 和 `live2dManager._idleTickFps`（VRM 是 `vrmManager`，MMD 是 `mmdManager.core`）。一直是 `false` 说明有东西在持续续命升帧，先查有没有新的「见到指针事件就升帧」的入口，再查有没有新加的裸 rAF 循环。`window.nekoFramePacing.getDisplayRefreshHz()` 返回 null 说明刷新率没量出来，会保守留在 rAF。
 - 「切角色后模型不动」：查全局 ticker 是不是被扣着没放（`PIXI.Ticker.shared.started`）。
 - 想看有多少活跃定时器：`localStorage.NEKO_DEBUG_HEALTH = 1` 后刷新，见 `static/debug-health.js`。
-- 测试：`tests/frontend/pet_frame_pacing_gate.test.cjs`（整文件加载三个后端和 `frame-pacing.js`，只需要 `window` 桩，不需要真的 PIXI / THREE；假定时器加手动推 rAF），pytest 入口是 `tests/unit/test_pet_frame_pacing_gate.py`。
+- 测试：`tests/unit/pet_frame_pacing_gate.test.js`（整文件加载三个后端和 `frame-pacing.js`，只需要 `window` 桩，不需要真的 PIXI / THREE；假定时器加手动推 rAF；CI 由 `unit-test-shards.yml` 直接通过 `node --test tests/unit/*.test.js` 运行）。

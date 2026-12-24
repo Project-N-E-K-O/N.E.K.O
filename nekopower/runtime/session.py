@@ -108,6 +108,8 @@ from nekopower.runtime.loop.provider_events import (
     AssistantMessageEvent,
     AssistantStartEvent,
     TextDeltaEvent,
+    ThinkingDeltaEvent,
+    ThinkingStartEvent,
 )
 from nekopower.runtime.loop.session import (
     CompactionEntry,
@@ -1902,6 +1904,12 @@ class TaskAgentSession(SessionInbox):
             inner = event.assistant_message_event
             if isinstance(inner, TextDeltaEvent) and inner.delta:
                 self._emit(protocol.TextEvent(session_id=sid, delta=inner.delta))
+            elif isinstance(inner, ThinkingDeltaEvent) and inner.delta:
+                # For whoever shows what the session does; the model is given nothing of this.
+                self._emit(protocol.ThinkingEvent(session_id=sid, delta=inner.delta))
+            elif isinstance(inner, ThinkingStartEvent):
+                # A thought of its own: one cut short by a request tried again is not run on into it.
+                self._emit(protocol.ThinkingEvent(session_id=sid, delta="", begins=True))
         elif isinstance(event, ToolExecutionStartEvent):
             self._emit(
                 protocol.ToolStartEvent(

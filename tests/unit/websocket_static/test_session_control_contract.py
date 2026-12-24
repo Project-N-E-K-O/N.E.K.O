@@ -5,10 +5,11 @@ import pytest
 from tests.static_app_parts import resolve_migrated_part_path
 from tests.static_app_parts import read_path_or_parts
 
-from tests.unit.websocket_static._scenarios import (
+from tests.support.websocket_source_harness import (
     _block_after,
+    read_websocket_source,
+    websocket_handlers,
 )
-from tests.support.websocket_source_harness import read_websocket_source, websocket_handlers
 
 
 APP_CHAT_ADAPTER_PATH = resolve_migrated_part_path(Path(__file__).resolve().parents[3] / "static" / "app" / "app-chat-adapter.js")
@@ -424,3 +425,46 @@ def test_session_started_ack_never_uses_anonymous_id_when_a_start_is_pending():
     assert "if (_ackAnswersThisWindow) S.voiceStartPending = false;" in source
     assert "if (_ackAnswersThisWindow && S.sessionStartedResolver" in source
     assert "var _ackedResolver = _ackAnswersThisWindow ?" in source
+
+
+# ---------------------------------------------------------------------------
+# Merged from test_voice_preparing_retirement.py
+# ---------------------------------------------------------------------------
+
+# Local ASR lifecycle notices and terminal voice notices have separate scope.
+
+import json
+import shutil
+
+
+from tests.node_harness import run_node_script
+from tests.support.websocket_source_harness import read_websocket_js
+
+
+@pytest.mark.unit
+def test_local_clear_preserves_voice_start_but_terminal_clear_hides_it():
+    source = read_websocket_js()
+    begin = source.index("    function clearLocalAsrPreparingNotice(options)")
+    end = source.index("    function tearDownBlockedVoiceRoute()", begin)
+    function = source[begin:end]
+    # Exercise the actual helper and the three cleanup callsites' arguments.
+    suffix = source[source.index("// -------- session_failed --------"):]
+    calls = suffix.split("clearLocalAsrPreparingNotice(")[1:]
+    args = [call.split(");", 1)[0] for call in calls]
+    node = shutil.which("node")
+    assert node, "Node is required for frontend contracts"
+    script = """
+const assert = require('node:assert/strict');
+let hidden = 0;
+const window = { hideVoicePreparingToast() { hidden++; } };
+const S = { localAsrPreparingMessage: null, voiceStartPending: true };
+""" + function + """
+clearLocalAsrPreparingNotice();
+assert.equal(hidden, 0);
+S.localAsrPreparingMessage = 'local preparation';
+clearLocalAsrPreparingNotice({preserveVoiceToast:true});
+assert.equal(hidden, 0);
+assert.equal(S.localAsrPreparingMessage, null);
+""" + "\n".join("clearLocalAsrPreparingNotice(" + arg + ");" for arg in args) + "\nassert.equal(hidden, " + json.dumps(len(args)) + ");"
+    result = run_node_script(node, script, capture_output=True, text=True, encoding="utf-8", timeout=30)
+    assert result.returncode == 0, result.stderr

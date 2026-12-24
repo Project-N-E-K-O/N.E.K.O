@@ -305,3 +305,65 @@ async def test_plugins_refresh_returns_409_when_operation_lock_busy(
     finally:
         release_hold.set()
         await holder_task
+
+
+# ---------------------------------------------------------------------------
+# Merged from test_plugin_routes.py
+# ---------------------------------------------------------------------------
+
+
+from plugin.server.routes import plugins as module
+
+
+
+
+@pytest.mark.asyncio
+async def test_start_plugin_endpoint_ensures_messaging_before_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+
+    async def _ensure_messaging() -> None:
+        calls.append("ensure")
+
+    async def _start_plugin(plugin_id: str, *, persist_user_intent: bool = False) -> dict[str, object]:
+        calls.append(f"start:{plugin_id}:{persist_user_intent}")
+        return {"success": True, "plugin_id": plugin_id}
+
+    monkeypatch.setattr(module, "ensure_plugin_messaging_started", _ensure_messaging, raising=False)
+    monkeypatch.setattr(module.lifecycle_service, "start_plugin", _start_plugin)
+
+    result = await module.start_plugin_endpoint("sample_plugin", _="test")
+
+    assert result == {"success": True, "plugin_id": "sample_plugin"}
+    assert calls == ["ensure", "start:sample_plugin:True"]
+
+
+# ---------------------------------------------------------------------------
+# Merged from test_error_mapping.py
+# ---------------------------------------------------------------------------
+
+from fastapi import HTTPException
+
+from plugin.server.infrastructure.error_mapping import raise_http_from_domain
+
+
+class _Logger:
+    def warning(self, *_args: object, **_kwargs: object) -> None:
+        pass
+
+
+def test_raise_http_from_domain_keeps_localized_detail_and_error_code_header() -> None:
+    error = ServerDomainError(
+        code="PLUGIN_NOT_RUNNING",
+        message="插件未运行",
+        status_code=409,
+        details={"plugin_id": "demo"},
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        raise_http_from_domain(error, logger=_Logger())
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail == "插件未运行"
+    assert exc_info.value.headers == {"X-Error-Code": "PLUGIN_NOT_RUNNING"}

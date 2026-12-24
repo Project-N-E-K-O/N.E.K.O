@@ -43,6 +43,14 @@ per-session ``seq`` that increases by one:
 
 * ``started``     - the session exists; ``tools`` lists what the model is offered.
 * ``text``        - an increment of assistant text.
+* ``thinking``    - an increment of what the model thought before it answered,
+  where the model says it. For whoever shows what the session does: it goes
+  into nothing a model is given.
+* ``plan``        - the whole of the session's plan, as it stands now (a
+  runtime that keeps one of its own says it so).
+* ``notice``      - something a runtime says of itself that is worth showing
+  (its mode changed, it started helpers of its own): a ``code`` a page has
+  words for, and what it said.
 * ``tool_start`` / ``tool_update`` / ``tool_end`` - one tool call; updates
   arrive while the tool is still running.
 * ``report``      - a structured report made through the ``report`` tool.
@@ -553,11 +561,38 @@ class TextEvent(_SessionEvent):
     delta: str
 
 
+class ThinkingEvent(_SessionEvent):
+    type: Literal["thinking"] = "thinking"
+    delta: str
+    # A new thought begins here (a part of its own, or the same request tried again): what came
+    # before is not continued. Sent with no ``delta`` as the thinking begins; optional.
+    begins: bool = False
+
+
+# The kinds of tool call a page tells apart (``nekopower.host.journal.kinds.TOOL_KINDS``).
+ToolKind = Literal["read", "search", "edit", "write", "shell", "web", "plugin", "agent", "ask", "todo", "other"]
+
+
+def _absent(value: Any) -> bool:
+    return value is None
+
+
+class ToolLocation(_Strict):
+    path: str
+    line: int | None = None
+
+
 class ToolStartEvent(_SessionEvent):
     type: Literal["tool_start"] = "tool_start"
     tool_call_id: str
     tool_name: str
     args: dict[str, Any] = Field(default_factory=dict)
+    # What kind of call it is, where the runtime says (the host goes by the name of the tool
+    # otherwise), a line for a person to read, and where in which files it works. Left out of
+    # what is dumped where not given: the built-in runtime gives none of them.
+    tool_kind: ToolKind | None = Field(default=None, exclude_if=_absent)
+    title: str | None = Field(default=None, exclude_if=_absent)
+    locations: list[ToolLocation] | None = Field(default=None, exclude_if=_absent)
 
 
 class ToolUpdateEvent(_SessionEvent):
@@ -567,6 +602,15 @@ class ToolUpdateEvent(_SessionEvent):
     text: str
 
 
+class FileChange(_Strict):
+    path: str
+    status: Literal["added", "modified", "deleted", "renamed"] = "modified"
+    added: int | None = None
+    deleted: int | None = None
+    # A unified diff; None where none is known.
+    patch: str | None = None
+
+
 class ToolEndEvent(_SessionEvent):
     type: Literal["tool_end"] = "tool_end"
     tool_call_id: str
@@ -574,6 +618,12 @@ class ToolEndEvent(_SessionEvent):
     is_error: bool
     # The text the model receives for this call.
     text: str
+    # Where the runtime says: the files the call changed, the exit code of a command, and
+    # whether it was not let to run (its approval was refused). Left out of what is dumped
+    # where not given.
+    files: list[FileChange] | None = Field(default=None, exclude_if=_absent)
+    exit_code: int | None = Field(default=None, exclude_if=_absent)
+    denied: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class ReportEvent(_SessionEvent):
@@ -708,6 +758,31 @@ class CompactedEvent(_SessionEvent):
     # True when idle pre-compaction staged a precompact.json sidecar without
     # rewriting transcript.jsonl yet.
     staged: bool = False
+    # The summary, where the runtime tells it (for whoever shows what the session did).
+    summary: str = Field(default="", exclude_if=lambda value: not value)
+
+
+class PlanStep(_Strict):
+    text: str
+    status: Literal["pending", "in_progress", "completed"] = "pending"
+
+
+class PlanEvent(_SessionEvent):
+    """The whole of the session's plan as it stands now; an empty one where it has none any more."""
+
+    type: Literal["plan"] = "plan"
+    steps: list[PlanStep] = Field(default_factory=list)
+
+
+class NoticeEvent(_SessionEvent):
+    """Something a runtime says of itself that is worth showing, by a ``code`` a page has words for."""
+
+    type: Literal["notice"] = "notice"
+    code: str
+    level: Literal["info", "warn", "error"] = "info"
+    params: dict[str, Any] = Field(default_factory=dict)
+    # What it said, as it said it: shown where the code has no words.
+    detail: str = ""
 
 
 # ``EndedEvent.error`` of a session whose runtime process went away. Nothing
@@ -825,6 +900,9 @@ class RuntimeExitEvent(_Strict):
 SessionEvent = Union[
     StartedEvent,
     TextEvent,
+    ThinkingEvent,
+    PlanEvent,
+    NoticeEvent,
     ToolStartEvent,
     ToolUpdateEvent,
     ToolEndEvent,
@@ -845,6 +923,9 @@ RuntimeEvent = Annotated[
     Union[
         StartedEvent,
         TextEvent,
+        ThinkingEvent,
+        PlanEvent,
+        NoticeEvent,
         ToolStartEvent,
         ToolUpdateEvent,
         ToolEndEvent,

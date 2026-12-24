@@ -3652,3 +3652,51 @@ async def test_ending_the_old_voice_session_ends_the_one_hot_swapped_in() -> Non
 
     assert result == "ok"
     assert ended == [swapped_in]
+
+
+async def test_reset_stops_a_pump_whose_send_finishes_as_it_is_cancelled():
+    """wait_for keeps a finished send and drops the cancel. The pump then waited for good."""
+    sockets = _LiveSocket("A", "A"), _LiveSocket("B", "B")
+    manager = SimpleNamespace(websocket=sockets[0])
+    _, reader = [
+        terminal_control.admit("Reset", ws, uuid.uuid4(), session_id_map={}, session_manager={"Reset": manager})
+        for ws in sockets
+    ]
+    await _settle()
+
+    async def send_text(_text):
+        # Runs after this send is done and before wait_for hears of it.
+        asyncio.get_running_loop().call_soon(terminal_control.reset_for_tests)
+
+    reader.websocket.send_text = send_text
+    terminal_control._send_control(reader, "check")
+    pump = reader.pump
+    try:
+        done, _ = await asyncio.wait({pump}, timeout=1)
+        assert "Reset" not in terminal_control._rosters, "only the send triggers the reset"
+        assert done == {pump}
+    finally:
+        pump.cancel()
+
+
+def test_reset_works_from_a_sync_fixture_with_a_pump_left_over():
+    loop = asyncio.new_event_loop()
+    try:
+        socket = _LiveSocket("A", "A")
+
+        async def leave_a_pump():
+            terminal = terminal_control.admit(
+                "Reset", socket, uuid.uuid4(), session_id_map={},
+                session_manager={"Reset": SimpleNamespace(websocket=socket)},
+            )
+            terminal_control._send_control(terminal, "check")
+            return terminal.pump
+
+        pump = loop.run_until_complete(leave_a_pump())
+        assert not pump.done()
+        terminal_control.reset_for_tests()
+        assert "Reset" not in terminal_control._rosters
+        loop.run_until_complete(asyncio.wait({pump}, timeout=1))
+        assert pump.done()
+    finally:
+        loop.close()

@@ -1017,3 +1017,196 @@ def test_tap_prompt_and_memory_escalate_in_every_locale(locale):
         ranks.append(meta["memory_dedupe_rank"])
     assert len(set(instructions)) == 3
     assert ranks == [1, 2, 3]
+
+
+def _run_host_avatar_buttons_json(js_body: str) -> object:
+    import json
+    import shutil
+    from tests.node_harness import run_node_script
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is unavailable")
+    root = __import__("pathlib").Path(__file__).resolve().parents[2]
+    helper_path = json.dumps(str((root / "tests" / "helpers" / "flat-domain-source.cjs").resolve()))
+    script = (
+        "const vm = require('node:vm');\n"
+        f"const {{ flatDomainScript }} = require({helper_path});\n"
+        "const context = { console: { debug() {}, error() {}, log() {}, warn() {} }, "
+        "window: { appConst: {}, appState: {}, appUtils: {} } };\n"
+        "vm.createContext(context);\n"
+        "vm.runInContext(flatDomainScript('static/app/app-buttons.js'), context);\n"
+        "const buttons = context.window.appButtons;\n"
+        + js_body
+    )
+    result = run_node_script(node, script, cwd=root, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return json.loads(result.stdout)
+
+
+@pytest.mark.unit
+def test_avatar_interaction_host_and_backend_contracts_stay_in_parity():
+    from config.prompts.avatar_interaction_contract import (
+        AVATAR_INTERACTION_ALLOWED_TOUCH_ZONES,
+        AVATAR_INTERACTION_TOOL_CONTRACT,
+    )
+
+    host_contract = _run_host_avatar_buttons_json(
+        """
+        const c = buttons.avatarInteractionContract;
+        console.log(JSON.stringify({
+          touchZones: Array.from(c.touchZones).sort(),
+          tools: Object.fromEntries(Object.entries(c.tools).map(([toolId, tool]) => [
+            toolId,
+            {
+              actions: Object.fromEntries(Object.entries(tool.actions).map(([actionId, values]) => [
+                actionId,
+                Array.from(values).sort(),
+              ])),
+              acceptsTouchZone: tool.acceptsTouchZone,
+              booleanField: tool.booleanField && tool.booleanField.output,
+              roundChoice: tool.roundChoice,
+            },
+          ])),
+        }));
+        """
+    )
+    backend_contract = {
+        "touchZones": sorted(AVATAR_INTERACTION_ALLOWED_TOUCH_ZONES),
+        "tools": {
+            tool_id: {
+                "actions": {
+                    action_id: sorted(intensities)
+                    for action_id, intensities in tool_contract["actions"].items()
+                },
+                "acceptsTouchZone": tool_contract["touch_zone"],
+                "booleanField": tool_contract["boolean_field"],
+                "roundChoice": tool_contract["round_choice"],
+            }
+            for tool_id, tool_contract in AVATAR_INTERACTION_TOOL_CONTRACT.items()
+        },
+    }
+    assert host_contract == backend_contract
+
+
+@pytest.mark.unit
+def test_avatar_interaction_host_and_backend_normalizers_preserve_alias_facts():
+    import json
+
+    cases = [
+        {
+            "interactionId": "camel-fist",
+            "toolId": " FIST ",
+            "actionId": " POKE ",
+            "target": "avatar",
+            "pointer": {"clientX": 12.5, "clientY": 34},
+            "timestamp": 11,
+            "intensity": " RAPID ",
+            "touchZone": " FACE ",
+            "rewardDrop": True,
+            "textContext": "camel text",
+        },
+        {
+            "interaction_id": "snake-fist",
+            "tool_id": "fist",
+            "action_id": "poke",
+            "target": "avatar",
+            "pointer": {"client_x": "8.5", "client_y": 9.25},
+            "timestamp": 12.9,
+            "intensity": "rapid",
+            "touch_zone": "ear",
+            "reward_drop": "TRUE",
+            "text_context": "snake text",
+        },
+        {
+            "interaction_id": "snake-hammer",
+            "interactionId": "camel-hammer",
+            "tool_id": "hammer",
+            "toolId": "fist",
+            "action_id": "bonk",
+            "actionId": "poke",
+            "target": "avatar",
+            "pointer": {"client_x": None, "clientX": 4, "client_y": None, "clientY": 5},
+            "timestamp": 13,
+            "intensity": "easter_egg",
+            "touch_zone": "body",
+            "touchZone": "head",
+            "easter_egg": "1",
+            "easterEgg": False,
+            "text_context": "",
+            "textContext": "camel text must not win",
+        },
+        {
+            "interactionId": "lollipop-isolation",
+            "toolId": "lollipop",
+            "actionId": "offer",
+            "target": "avatar",
+            "pointer": {"clientX": 1, "clientY": 2},
+            "timestamp": 14,
+            "intensity": "burst",
+            "touch_zone": "head",
+            "reward_drop": True,
+            "easter_egg": True,
+        },
+    ]
+    host_results = _run_host_avatar_buttons_json(
+        f"""
+        const cases = {json.dumps(cases)};
+        const out = cases.map((payload) => {{
+          const result = buttons.normalizeAvatarInteractionPayload(payload);
+          return result && {{
+            interaction_id: result.interaction_id,
+            tool_id: result.tool_id,
+            action_id: result.action_id,
+            target: result.target,
+            timestamp: result.timestamp,
+            intensity: result.intensity,
+            reward_drop: result.reward_drop === true,
+            easter_egg: result.easter_egg === true,
+            touch_zone: result.touch_zone || '',
+            text_context: result.text_context || '',
+            pointer: result.pointer
+              ? {{ client_x: result.pointer.clientX, client_y: result.pointer.clientY }}
+              : null,
+          }};
+        }});
+        console.log(JSON.stringify(out));
+        """
+    )
+
+    def _sanitize(value):
+        return str(value or "").strip()[:80].rstrip()
+
+    backend_results = [
+        normalize_avatar_interaction_payload(payload, sanitize_text_context=_sanitize)
+        for payload in cases
+    ]
+    assert host_results == backend_results
+
+
+@pytest.mark.unit
+def test_host_rps_payload_is_accepted_unchanged_as_one_backend_round():
+    host_payload = _run_host_avatar_buttons_json(
+        """
+        const payload = buttons.normalizeAvatarInteractionPayload({
+          interactionId: 'rps-host-backend',
+          toolId: 'rps',
+          target: 'avatar',
+          pointer: { clientX: 10, clientY: 20 },
+          timestamp: 100,
+          userGesture: 'scissors',
+          avatarGesture: 'paper',
+          roundResult: 'user_win',
+        });
+        console.log(JSON.stringify(payload));
+        """
+    )
+    backend = normalize_avatar_interaction_payload(host_payload)
+    assert backend is not None
+    assert backend["interaction_id"] == host_payload["interaction_id"]
+    assert backend["tool_id"] == "rps"
+    assert backend["user_gesture"] == host_payload["user_gesture"]
+    assert backend["avatar_gesture"] == host_payload["avatar_gesture"]
+    assert backend["round_result"] == host_payload["round_result"]
+    assert "action_id" not in backend
+    assert "intensity" not in backend

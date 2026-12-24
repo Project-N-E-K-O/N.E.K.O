@@ -165,6 +165,7 @@ class CommissionsMixin:
                     "UPDATE sessions SET name = ? WHERE id = ?",
                     (self._free_name(conn, lanlan_name, f"{bound_session.name} (past)"), bound_session.id),
                 )
+                self._session_changed(conn, bound_session.id, "name")
             keep_title = bound_session is not None and rotate and (
                 bool(bound_session.title) or bound_session.title_by == "user"
             )
@@ -639,6 +640,11 @@ class CommissionsMixin:
 
         return await self.run(read)
 
+    def _moved_to_session(self, conn: sqlite3.Connection, commission_id: str, was: str, now: str) -> None:
+        """Put on record that a commission is another session's from here on (for the journals of both)."""
+        self._event(conn, commission_id, "moved_to_session", {"from": was, "to": now})
+        self._session_changed(conn, was, "moved_out")
+
     def _transition(
         self,
         conn: sqlite3.Connection,
@@ -727,6 +733,8 @@ class CommissionsMixin:
             f"UPDATE commissions SET {assignments} WHERE id = ?",
             [*changes.values(), commission_id],
         )
+        if changes.get("session_id") and current.session_id and changes["session_id"] != current.session_id:
+            self._moved_to_session(conn, commission_id, current.session_id, str(changes["session_id"]))
         moved: dict[str, Any] = {"from": current.status, "to": status, "reason": reason}
         # The question it waits on: the one given with the move, or else the
         # one it has (written before, with ``update``).
@@ -737,6 +745,12 @@ class CommissionsMixin:
             # Never what it would do or with what (``question_text``).
             moved["question"], moved["question_kind"] = _ledger_facade.question_text(asked)
         self._event(conn, commission_id, "status", moved)
+        if status == "waiting_user" and asked:
+            # The question as the journal shows it, as it is put: what it is about, and its id. The
+            # only way a commission comes to ask (``ask_view`` never keeps what it would be given).
+            from nekopower.host.journal.kinds import ask_view
+
+            self._event(conn, commission_id, "asked", ask_view(asked))
         if status in ENDED_STATUSES:
             # What it asked to be woken for goes with it, in the same
             # transaction: nothing wakes a commission that is over, and
@@ -971,12 +985,19 @@ class CommissionsMixin:
                         )
                         if had_copy and self._session_is_tainted_conn(conn, old_sid):
                             propagate_taint_to = new_sid
+            moved_from = None
+            if "session_id" in values and values["session_id"]:
+                was = conn.execute("SELECT session_id FROM commissions WHERE id = ?", (commission_id,)).fetchone()
+                if was is not None and was["session_id"] and str(was["session_id"]) != str(values["session_id"]):
+                    moved_from = str(was["session_id"])
             changes = {**values, "updated_at": self._clock()}
             assignments = ", ".join(f"{name} = ?" for name in changes)
             conn.execute(
                 f"UPDATE commissions SET {assignments} WHERE id = ?",
                 [*changes.values(), commission_id],
             )
+            if moved_from is not None:
+                self._moved_to_session(conn, commission_id, moved_from, str(values["session_id"]))
             if propagate_taint_to is not None:
                 conn.execute(
                     "UPDATE sessions SET space_tainted = 1 WHERE id = ?",

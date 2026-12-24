@@ -5,10 +5,7 @@ import pytest
 
 from tests.static_app_parts import resolve_migrated_part_path
 from tests.unit.test_voice_start_failure_static import _mic_button_start_flow
-from tests.unit.websocket_static._scenarios import (
-    _block_after,
-)
-from tests.support.websocket_source_harness import read_websocket_source
+from tests.support.websocket_source_harness import _block_after, read_websocket_source
 
 
 APP_STATE_PATH = Path(__file__).resolve().parents[3] / "frontend/app-shell/src/foundation/app-state.ts"

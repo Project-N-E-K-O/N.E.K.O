@@ -427,10 +427,12 @@ def test_every_capability_is_filled_in_for_both_shipped_runtimes_and_none_for_an
     assert dsh.to_json() == {
         "owns_transcript": True, "counts_requests": False, "per_session_model": False, "compaction_is_activity": True,
         "transcript_reason": "dsh", "preset_in_message": True, "native_tools": True, "redirect": False,
-        "ephemeral_ask": False, "steer_mid_turn": False, "host_compacts": False, "images": False, "resume": True,
+        "ephemeral_ask": False, "steer_mid_turn": False, "host_compacts": False, "images": False, "gateway": True,
+        "resume": True,
         "usage": "full", "asks_before": "every_tool", "model_route": "forwarded",
     }
-    unknown = recorded_capabilities("codex")
+    # (``codex`` is a kind of the catalog: known by its name, registered or not.)
+    unknown = recorded_capabilities("no-such-runtime")
     assert unknown is UNKNOWN_CAPABILITIES and unknown.owns_transcript and unknown.native_actions is None
     can = ("counts_requests", "per_session_model", "redirect", "ephemeral_ask", "steer_mid_turn", "host_compacts", "images", "resume")
     assert not any(getattr(unknown, name) for name in can)
@@ -624,7 +626,7 @@ def test_recorded_provider_policy_is_lightweight_and_does_not_inspect_an_install
         assert recorded_capabilities(RUNTIME_DSH).owns_transcript
         assert not recorded_capabilities(RUNTIME_BUILTIN).owns_transcript
         installation = SimpleNamespace(installed=Mock())
-        (driver,) = shipped_drivers(installation)
+        driver, *_ = shipped_drivers(installation)
         assert _registry(driver).driver_for(RUNTIME_DSH) is driver
         installation.installed.assert_not_called()
 
@@ -735,3 +737,40 @@ async def test_native_callback_uses_the_registered_profile_and_releases_only_its
         manager, "s", {"phase": "release", "receipt": "ours"}, native=True,
     )
     assert reply == {"allow": False} and session.job_sources == {"other": 2}
+
+
+def test_the_user_reads_the_name_of_dsh_and_not_its_id() -> None:
+    """Its full name where that stands alone, and ``DSH`` in a sentence, in every language of the pages, of the HUD and of what she passes on."""
+    import json
+    import re
+
+    from config.prompts.prompts_nekopower_brain import PERMISSION_CATEGORY_TEXTS
+    from nekopower.dsh.provider import DshDriver
+
+    root = Path(__file__).resolve().parents[3]
+    sources = root / "frontend" / "plugin-manager" / "src"
+    kinds = (sources / "agency" / "kinds.ts").read_text(encoding="utf-8")
+    # The agency and the page about the runtimes call it the same.
+    assert f"{{ name: 'dsh', full: '{DshDriver.display}', short: 'DSH'," in kinds
+    # (Not by word boundaries: a Korean or a Chinese letter right after it is one of a word too.)
+    by_id = re.compile(r"(?<![A-Za-z0-9_./@-])dsh(?![A-Za-z0-9_-]|\.[a-z])")
+    said: list[str] = []
+    pages = sorted((sources / "i18n" / "power").glob("*.ts"))
+    assert len(pages) == 8
+    for page in pages:
+        # The quoted words of each line; the keys are not quoted.
+        said += [f"{page.name}: {words}" for words in re.findall(r"'(?:\\.|[^'\\\n])*'", page.read_text(encoding="utf-8"))]
+    for locale in sorted((root / "static" / "locales").glob("*.json")):
+        waiting = [json.loads(locale.read_text(encoding="utf-8"))]
+        while waiting:
+            item = waiting.pop()
+            if isinstance(item, (dict, list)):
+                waiting.extend(item.values() if isinstance(item, dict) else item)
+            elif isinstance(item, str):
+                said.append(f"{locale.name}: {item}")
+    # What a question of whether a plugin may be added is put in for her, who says it to the user.
+    asked = [f"{lang}: {texts['dsh_plugin_add']}" for lang, texts in PERMISSION_CATEGORY_TEXTS.items()]
+    assert len(asked) == 8 and all("DSH" in words for words in asked)
+    said += asked
+    assert sum("DSH" in words for words in said) > 100
+    assert [words for words in said if by_id.search(words)] == []

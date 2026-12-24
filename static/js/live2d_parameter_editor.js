@@ -2270,6 +2270,8 @@ async function persistParameterDraft(modelInfo, model, parameters, dependencies 
     const manager = dependencies.manager || window.live2dManager;
     const position = { x: model.x, y: model.y };
     const scale = { x: model.scale.x, y: model.scale.y };
+    // 目录镜像可能晚于主页的新拖动完成，布局顺序以本次采集为准。
+    const layoutWrite = manager?._beginLive2DLayoutWrite?.(modelInfo.path);
 
     let fileSuccess = false;
     let fileError = null;
@@ -2298,7 +2300,8 @@ async function persistParameterDraft(modelInfo, model, parameters, dependencies 
             parameters,
             undefined,
             undefined,
-            'replace'
+            'replace',
+            { layoutWrite }
         );
     } catch (error) {
         prefError = error.message;
