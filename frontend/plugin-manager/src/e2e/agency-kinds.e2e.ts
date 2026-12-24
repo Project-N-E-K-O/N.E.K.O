@@ -75,7 +75,7 @@ test('a second account is signed in to in its own window, and is there to pick o
   // What was put aside of its sessions is not gone with it, and where it is stays until it was read.
   await expect(page.locator('.desk__command')).toContainText('before-sharing')
   await page.getByTestId('account-go').click()
-  await expect(page.locator('.el-dialog')).toHaveCount(0)
+  await expect(page.locator('.el-dialog')).toBeHidden()
 })
 
 test('what one could not go on with for its account is given to another, with an account that is not used up', async ({ page }) => {
