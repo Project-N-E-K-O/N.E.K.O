@@ -756,7 +756,12 @@ describe('sticker catalog recovery', () => {
     expect(result.current.mutating).toBe(false);
   });
 
-  it.each(['order', 'visibility'])('preserves a changed %s read before a delayed PUT when its refresh fails', async field => {
+  it.each([
+    ['order', 'changed'],
+    ['order', 'restored'],
+    ['visibility', 'changed'],
+    ['visibility', 'restored'],
+  ])('preserves the latest %s when it was %s before a delayed PUT and its refresh fails', async (field, phase) => {
     vi.stubGlobal('BroadcastChannel', undefined);
     const { result, fetchMock } = await setupRecovery('loaded');
     const [first, custom] = SAMPLE_ITEMS;
@@ -769,8 +774,9 @@ describe('sticker catalog recovery', () => {
     let finish!: (response: Response) => void;
     fetchMock.mockResolvedValueOnce(Response.json(catalog))
       .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
-      .mockResolvedValueOnce(Response.json({ ...catalog, ...latest }))
-      .mockRejectedValueOnce(new TypeError('offline'));
+      .mockResolvedValueOnce(Response.json({ ...catalog, ...latest }));
+    if (phase === 'restored') fetchMock.mockResolvedValueOnce(Response.json(catalog));
+    fetchMock.mockRejectedValueOnce(new TypeError('offline'));
     await act(async () => { await result.current.refresh(); });
     let write!: Promise<void>;
     await act(async () => {
@@ -778,13 +784,43 @@ describe('sticker catalog recovery', () => {
         : result.current.toggleBuiltinHidden(first.id);
     });
     await act(async () => { window.dispatchEvent(new Event('neko:stickers-updated')); });
+    const changedIds = field === 'order' ? latest.order : [custom.id];
+    expect(result.current.visibleItems.map(item => item.id)).toEqual(changedIds);
+    if (phase === 'restored') await act(async () => { window.dispatchEvent(new Event('neko:stickers-updated')); });
     await act(async () => {
       finish(Response.json({ ...catalog, ...saved }));
       await write;
     });
     expect(result.current.loadError).toBeTruthy();
-    expect(result.current.visibleItems.map(item => item.id)).toEqual(field === 'order' ? latest.order : [custom.id]);
-    if (field === 'visibility') expect(result.current.hiddenBuiltins).toEqual(latest.hiddenBuiltins);
+    const expected = phase === 'restored' ? catalog.items.map(item => item.id) : changedIds;
+    expect(result.current.visibleItems.map(item => item.id)).toEqual(expected);
+    expect(result.current.hiddenBuiltins).toEqual(phase === 'restored' ? [] : latest.hiddenBuiltins ?? []);
+  });
+
+  it.each(['order', 'visibility'])('applies confirmed %s when only the other preference changed', async field => {
+    vi.stubGlobal('BroadcastChannel', undefined);
+    const { result, fetchMock, catalog } = await setupRecovery('loaded');
+    const [builtin, custom] = SAMPLE_ITEMS;
+    const moved = { ...catalog, order: [custom.id, builtin.id] };
+    const hidden = { ...catalog, hiddenBuiltins: [builtin.id] };
+    let finish!: (response: Response) => void;
+    fetchMock.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(Response.json(field === 'order' ? hidden : moved))
+      .mockRejectedValueOnce(new TypeError('offline'));
+    let write!: Promise<void>;
+    await act(async () => {
+      write = field === 'order' ? result.current.moveSticker(builtin.id, 1)
+        : result.current.toggleBuiltinHidden(builtin.id);
+    });
+    await act(async () => { window.dispatchEvent(new Event('neko:stickers-updated')); });
+    await act(async () => {
+      finish(Response.json(field === 'order' ? moved : hidden));
+      await write;
+    });
+    expect(result.current.loadError).toBeTruthy();
+    expect(result.current.items.map(item => item.id)).toEqual(moved.order);
+    expect(result.current.hiddenBuiltins).toEqual(hidden.hiddenBuiltins);
+    expect(result.current.visibleItems).toEqual([custom]);
   });
 
   it.each(['failed', 'partial', 'restored'])('uses a readable hide confirmation with a %s follow-up read', async phase => {

@@ -536,6 +536,35 @@ def test_sticker_catalog_distinguishes_temporary_fallback_from_empty_preferences
     assert restored["hiddenBuiltins"] == ["builtin-cat-calm"]
 
 
+@pytest.mark.parametrize("field", ["order", "hiddenBuiltins"])
+@pytest.mark.parametrize(
+    "unknown", ["builtin-cat-future", "sticker-00000000-0000-4000-8000-000000000001", {"invalid": True}]
+)
+def test_unknown_sticker_preference_marks_only_that_field_unavailable(tmp_path, field, unknown):
+    import json
+
+    cm = _make_config_manager(tmp_path)
+    store = UserStickerStore(cm)
+    store.update_preferences(order=["builtin-cat-sad"], hidden_builtins=["builtin-cat-calm"])
+    path = cm.user_stickers_dir / "manifest.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw[field].insert(0, unknown)
+    path.write_text(json.dumps(raw), encoding="utf-8")
+
+    catalog = store.list_stickers()
+    assert catalog["degraded"] is True
+    assert catalog["orderAvailable"] is (field != "order")
+    assert catalog["hiddenBuiltinsAvailable"] is (field != "hiddenBuiltins")
+    assert catalog["order"][0] == "builtin-cat-sad"
+    assert catalog["hiddenBuiltins"] == ["builtin-cat-calm"]
+    assert json.loads(path.read_text(encoding="utf-8")) == raw
+
+    # A strict write still normalizes the lists without persisting read-only flags.
+    store.update_preferences()
+    persisted = json.loads(path.read_text(encoding="utf-8"))
+    assert not {"degraded", "orderAvailable", "hiddenBuiltinsAvailable"}.intersection(persisted)
+
+
 def test_sticker_preferences_stay_readable_when_a_picture_fails_after_commit(tmp_path, monkeypatch):
     import json
 
@@ -550,12 +579,14 @@ def test_sticker_preferences_stay_readable_when_a_picture_fails_after_commit(tmp
         image.unlink()
 
     monkeypatch.setattr(store, "_write_manifest_locked", lose_image_after_save)
-    saved = store.update_preferences(order=["builtin-cat-sad"], hidden_builtins=["builtin-cat-calm"])
+    order = ["builtin-cat-sad", created["id"], "builtin-cat-calm"]
+    saved = store.update_preferences(order=order, hidden_builtins=["builtin-cat-calm"])
     for catalog in (saved, store.list_stickers()):
         assert catalog["degraded"] is True
         assert catalog["orderAvailable"] is True
         assert catalog["hiddenBuiltinsAvailable"] is True
-        assert catalog["order"][0] == "builtin-cat-sad"
+        assert catalog["order"][:3] == order
+        assert [item["id"] for item in catalog["items"]] == [sid for sid in catalog["order"] if sid != created["id"]]
         assert catalog["hiddenBuiltins"] == ["builtin-cat-calm"]
     manifest = json.loads((cm.user_stickers_dir / "manifest.json").read_text(encoding="utf-8"))
     assert "hiddenBuiltinsAvailable" not in manifest and "orderAvailable" not in manifest

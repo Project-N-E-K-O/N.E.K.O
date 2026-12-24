@@ -106,8 +106,15 @@ export function useCompactToolbarStickers({
   const [preferences, setPreferences] = useState<StickerPreferences>({ order: [], hiddenBuiltins: [] });
   const { order, hiddenBuiltins } = preferences;
   const latestPreferencesRef = useRef(preferences);
+  const preferenceChangesRef = useRef({ order: 0, hiddenBuiltins: 0 });
   const applyPreferences = useCallback((patch: Partial<StickerPreferences>) => {
-    const current = { ...latestPreferencesRef.current, ...patch };
+    const previous = latestPreferencesRef.current;
+    const current = { ...previous, ...patch };
+    // Count value changes independently, including a change back to the original value.
+    if (patch.order && !sameIds(previous.order, patch.order)) preferenceChangesRef.current.order++;
+    if (patch.hiddenBuiltins && !sameIds(previous.hiddenBuiltins, patch.hiddenBuiltins)) {
+      preferenceChangesRef.current.hiddenBuiltins++;
+    }
     latestPreferencesRef.current = current;
     setPreferences(current);
   }, []);
@@ -541,27 +548,28 @@ export function useCompactToolbarStickers({
   ), [applyPreferences, runCatalogUpdate]);
 
   const savePreferences = useCallback(async (patch: Partial<StickerPreferences>) => {
+    const before = { ...preferenceChangesRef.current };
     const { saved, atConfirmation } = await runCatalogUpdate(async beforeSend => {
       const saved = await updateUserStickerPreferences(patch, beforeSend);
       return { saved, atConfirmation: latestPreferencesRef.current };
     });
     if (!staleCatalogRef.current) return;
-    // Each read creates a fresh array for each available field, even when the
-    // value is unchanged. Never overwrite a post-confirmation read, or a
-    // different value observed while the PUT was in flight.
+    // An unchanged read during PUT is harmless. After confirmation any readable
+    // field wins, even if its fresh array contains the original IDs.
     const latest = latestPreferencesRef.current;
-    if (patch.order && saved.orderAvailable && latest.order === atConfirmation.order && sameIds(latest.order, order)) {
+    const changes = preferenceChangesRef.current;
+    if (patch.order && saved.orderAvailable && latest.order === atConfirmation.order && changes.order === before.order) {
       applyPreferences({ order: saved.order });
       setItems(prev => orderStickerItems(prev, saved.order));
     }
     if (patch.hiddenBuiltins && saved.hiddenBuiltinsAvailable &&
-        latest.hiddenBuiltins === atConfirmation.hiddenBuiltins && sameIds(latest.hiddenBuiltins, hiddenBuiltins)) {
+        latest.hiddenBuiltins === atConfirmation.hiddenBuiltins && changes.hiddenBuiltins === before.hiddenBuiltins) {
       applyPreferences({ hiddenBuiltins: saved.hiddenBuiltins });
       setItems(prev => prev.map(item => item.kind === 'builtin'
         ? { ...item, hidden: saved.hiddenBuiltins.includes(item.id) }
         : item));
     }
-  }, [applyPreferences, hiddenBuiltins, order, runCatalogUpdate]);
+  }, [applyPreferences, runCatalogUpdate]);
 
   const moveSticker = useCallback(async (stickerId: string, delta: -1 | 1) => {
     const currentOrder = order.length > 0 ? [...order] : items.map(entry => entry.id);

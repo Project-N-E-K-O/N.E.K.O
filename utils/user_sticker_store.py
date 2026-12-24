@@ -575,9 +575,16 @@ class UserStickerStore:
 
         order: list[str] = []
         seen: set[str] = set()
+        order_available = isinstance(raw_order, list)
         if isinstance(raw_order, list):
             for sid in raw_order:
-                if isinstance(sid, str) and sid not in seen and (sid in items or sid in BUILTIN_STICKER_BY_ID):
+                # Preserve a recorded sticker's position even when its image
+                # cannot be projected into the current list of readable items.
+                recorded_custom = is_custom_sticker_id(sid) and (not isinstance(raw_items, dict) or sid in raw_items)
+                if not (is_builtin_sticker_id(sid) or recorded_custom):
+                    order_available = False
+                    continue
+                if sid not in seen:
                     order.append(sid)
                     seen.add(sid)
         for sid in items:
@@ -590,9 +597,12 @@ class UserStickerStore:
                 seen.add(spec.sticker_id)
 
         hidden: list[str] = []
+        hidden_available = isinstance(raw_hidden, list)
         if isinstance(raw_hidden, list):
             for sid in raw_hidden:
-                if is_builtin_sticker_id(sid) and sid not in hidden:
+                if not is_builtin_sticker_id(sid):
+                    hidden_available = False
+                elif sid not in hidden:
                     hidden.append(sid)
 
         raw_pending = raw.get("pendingCleanup")
@@ -615,17 +625,13 @@ class UserStickerStore:
             "hiddenBuiltins": hidden,
             "pendingCleanup": pending_cleanup,
         }
-        if degraded or len(items) != len(raw_items):
+        if allow_fallback and (degraded or len(items) != len(raw_items) or not order_available or not hidden_available):
             # Only a read can fall back. An unreadable image need not invalidate
             # the other fields, but defaults from an unreadable file must not
             # masquerade as a user's decision to unhide every built-in.
             manifest["degraded"] = True
-            manifest["orderAvailable"] = isinstance(raw_order, list) and all(
-                is_builtin_sticker_id(sid) or is_custom_sticker_id(sid) for sid in raw_order
-            )
-            manifest["hiddenBuiltinsAvailable"] = isinstance(raw_hidden, list) and all(
-                is_builtin_sticker_id(sid) for sid in raw_hidden
-            )
+            manifest["orderAvailable"] = order_available
+            manifest["hiddenBuiltinsAvailable"] = hidden_available
         return manifest
 
     def _write_manifest_locked(self, manifest: dict[str, Any]) -> None:
