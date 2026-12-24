@@ -104,11 +104,12 @@ function keep() {
       trouble.value = ''
     } catch (error) {
       forget()
-      // What was said meanwhile of one that was not added is of nobody.
-      for (const [kind, one] of mine) if (one.does === 'add' && changes.get(kind)?.does === 'note') changes.delete(kind)
       failed(error)
+      const now = await readPartners(props.session).catch(() => null)
+      // It may have been added, and only the answer was lost. Where it was not, what was said of it meanwhile is of nobody.
+      for (const [kind, one] of mine) if (one.does === 'add' && changes.get(kind)?.does === 'note' && !now?.partners.some((each) => each.runtime === kind)) changes.delete(kind)
       // Where not even that can be read: as it was when the host last said.
-      last = await readPartners(props.session).catch(() => last)
+      last = now ?? last
     }
     if (last && !changes.size) take(last)
   })

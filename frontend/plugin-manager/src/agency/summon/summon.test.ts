@@ -828,6 +828,23 @@ describe('whom a familiar may call in', () => {
     expect(host.list()).not.toContain('codex')
     expect(ticks()).toEqual(['builtin', 'claude-code'])
   })
+  it('has what was said of it meanwhile where it was added after all, and only the answer was lost', async () => {
+    const host = hosted()
+    let lose: () => void = () => {}
+    const write = vi.mocked(changePartners).getMockImplementation()!
+    vi.mocked(changePartners).mockImplementationOnce(async (session, changes) => { await write(session, changes); await new Promise<void>((_done, failing) => { lose = () => failing(new Error('timeout')) }); throw new Error('never') })
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    await tick('codex')
+    await note('codex', '审代码')
+    lose()
+    await settle()
+    await settle()
+    expect(changePartners).toHaveBeenLastCalledWith('s-codex', [{ runtime: 'codex', does: 'note', note: '审代码' }])
+    expect(host.list()).toContain('codex')
+    expect(document.querySelector<HTMLInputElement>('.mates li[data-kind="codex"] .mates__note input')!.value).toBe('审代码')
+    expect(document.querySelector('.mates__trouble')).toBeNull()
+  })
   it('is said not to have been kept, also where something was said of it while it was on its way', async () => {
     hosted()
     let fail: () => void = () => {}
