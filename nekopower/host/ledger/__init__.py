@@ -138,6 +138,10 @@ from .schema import (  # noqa: F401
     SHELVED_KINDS,
     SHELVED,
     AGENT_EVENT_KINDS,
+    JOURNAL_ONLY_EVENT_TYPES,
+    JOURNAL_ONLY_PAYLOAD_KEYS,
+    SESSION_ROWS_PREFIX,
+    SHOWN_SESSION_COLUMNS,
     PROJECT_KINDS,
     PRESET_OF_KIND,
     CARD_AUTHORS,
@@ -228,6 +232,7 @@ from .schema import (  # noqa: F401
     TREE_STATES_LEFT,
     TREE_STATES_WAITING,
     WAITS_IN_TREE_REFUSAL,
+    ANOTHER_RUN_REFUSAL,
     Tree,
     _TREE_COLUMNS,
     _TREE_UPDATABLE,
@@ -302,6 +307,14 @@ class Ledger(SchemaLifecycleMixin, CommissionsMixin, SessionsMixin, EventsMixin)
         self._stop_note_lock = threading.Lock()
         # Told that a note was written (``subscribe_notes``).
         self._note_listeners: list[Callable[[], None]] = []
+        # Told that rows of ``events`` were written (``subscribe_rows``), and whether the
+        # transaction under way on the ledger's thread wrote one.
+        self._rows_listeners: list[tuple[Callable[[], None], asyncio.AbstractEventLoop]] = []
+        self._wrote_events = False
+        # Told that a commission is another session's from here on (``subscribe_moves``), and those
+        # the transaction under way on the ledger's thread moved.
+        self._moves_listeners: list[Callable[[str, Session, Session], None]] = []
+        self._moved: list[tuple[str, Session, Session]] = []
         # Counts the times wake requests were put on record as handed over
         # (``fired_order``): what was handed over earlier and what later is
         # told by it, and not by the clock of the computer, which is set

@@ -30,6 +30,7 @@ from nekopower.host import ledger as _ledger_facade
 from .schema import (
     ACTIVE_STATUSES,
     ALLOWED_TRANSITIONS,
+    ANOTHER_RUN_REFUSAL,
     COMMISSION_OVER_REASON,
     ENDED_STATUSES,
     PRESET_OF_KIND,
@@ -165,6 +166,7 @@ class CommissionsMixin:
                     "UPDATE sessions SET name = ? WHERE id = ?",
                     (self._free_name(conn, lanlan_name, f"{bound_session.name} (past)"), bound_session.id),
                 )
+                self._session_changed(conn, bound_session.id, "name")
             keep_title = bound_session is not None and rotate and (
                 bool(bound_session.title) or bound_session.title_by == "user"
             )
@@ -619,6 +621,14 @@ class CommissionsMixin:
 
         return await self.run(read)
 
+    def _moved_to_session(self, conn: sqlite3.Connection, commission_id: str, was: str, now: str) -> None:
+        """Put on record that a commission is another session's from here on (for the journals of both)."""
+        self._event(conn, commission_id, "moved_to_session", {"from": was, "to": now})
+        places = [_session(conn.execute("SELECT * FROM sessions WHERE id = ?", (each,)).fetchone()) for each in (was, now)]
+        if places[0] is not None and places[1] is not None:
+            self._moved.append((commission_id, places[0], places[1]))
+        self._session_changed(conn, was, "moved_out")
+
     def _transition(
         self,
         conn: sqlite3.Connection,
@@ -631,6 +641,7 @@ class CommissionsMixin:
         unless_waiting_in_tree: bool = False,
         reviewed_pr_tree: str | None = None,
         waiting_for_project_pr: bool = False,
+        only_run: int | None = None,
     ) -> Transition:
         if status not in STATUSES:
             raise ValueError(f"unknown status {status!r}")
@@ -640,6 +651,9 @@ class CommissionsMixin:
         current = _commission(conn.execute("SELECT * FROM commissions WHERE id = ?", (commission_id,)).fetchone())
         if current is None:
             return Transition(False, None, None, "unknown commission")
+        if only_run is not None and self._run_of(conn, commission_id) != only_run:
+            # Before all else: what is said of its status below would be said of another run.
+            return Transition(False, current, current.status, ANOTHER_RUN_REFUSAL)
         if status == current.status:
             return Transition(False, current, current.status, f"already {status}")
         if only_from is not None and current.status not in only_from:
@@ -707,6 +721,8 @@ class CommissionsMixin:
             f"UPDATE commissions SET {assignments} WHERE id = ?",
             [*changes.values(), commission_id],
         )
+        if changes.get("session_id") and current.session_id and changes["session_id"] != current.session_id:
+            self._moved_to_session(conn, commission_id, current.session_id, str(changes["session_id"]))
         moved: dict[str, Any] = {"from": current.status, "to": status, "reason": reason}
         # The question it waits on: the one given with the move, or else the
         # one it has (written before, with ``update``).
@@ -717,6 +733,12 @@ class CommissionsMixin:
             # Never what it would do or with what (``question_text``).
             moved["question"], moved["question_kind"] = _ledger_facade.question_text(asked)
         self._event(conn, commission_id, "status", moved)
+        if status == "waiting_user" and asked:
+            # The question as the journal shows it, as it is put: what it is about, and its id. The
+            # only way a commission comes to ask (``ask_view`` never keeps what it would be given).
+            from nekopower.host.journal.kinds import ask_view
+
+            self._event(conn, commission_id, "asked", ask_view(asked))
         if status in ENDED_STATUSES:
             # What it asked to be woken for goes with it, in the same
             # transaction: nothing wakes a commission that is over, and
@@ -824,6 +846,7 @@ class CommissionsMixin:
         unless_waiting_in_tree: bool = False,
         reviewed_pr_tree: str | None = None,
         keep_reviewed_pr: bool = False,
+        only_run: int | None = None,
         leveled: LevelTold | None = None,
         archive_full_result: str | None = None,
         archive_artifacts: list[dict[str, Any]] | None = None,
@@ -840,8 +863,11 @@ class CommissionsMixin:
         transaction: a worktree that comes to wait a moment before cannot be
         missed. Only while it is stuck: one taken up again (queued, or at
         work) keeps its worktree on record as it was left until it is at
-        work in it, and does not wait for the user. Neither refusal is
-        noted as an event.
+        work in it, and does not wait for the user. With ``only_run``, it is
+        also refused (``ANOTHER_RUN_REFUSAL``) unless that is the run of the
+        commission (``run_of``), checked in the same transaction: one that
+        ended and was taken up again a moment before is left alone. None of
+        these refusals is noted as an event.
 
         With ``reviewed_pr_tree``, the move settles only a blocked or failed commission
         whose own worktree still awaits the pull request's outcome.
@@ -876,7 +902,7 @@ class CommissionsMixin:
         def work(conn: sqlite3.Connection) -> Transition:
             moved = self._transition(
                 conn, commission_id, status, reason, values, sources,
-                unless_waiting_in_tree=unless_waiting_in_tree, reviewed_pr_tree=reviewed_pr_tree,
+                unless_waiting_in_tree=unless_waiting_in_tree, reviewed_pr_tree=reviewed_pr_tree, only_run=only_run,
             )
             if not moved.applied:
                 return moved
@@ -951,12 +977,19 @@ class CommissionsMixin:
                         )
                         if had_copy and self._session_is_tainted_conn(conn, old_sid):
                             propagate_taint_to = new_sid
+            moved_from = None
+            if "session_id" in values and values["session_id"]:
+                was = conn.execute("SELECT session_id FROM commissions WHERE id = ?", (commission_id,)).fetchone()
+                if was is not None and was["session_id"] and str(was["session_id"]) != str(values["session_id"]):
+                    moved_from = str(was["session_id"])
             changes = {**values, "updated_at": self._clock()}
             assignments = ", ".join(f"{name} = ?" for name in changes)
             conn.execute(
                 f"UPDATE commissions SET {assignments} WHERE id = ?",
                 [*changes.values(), commission_id],
             )
+            if moved_from is not None:
+                self._moved_to_session(conn, commission_id, moved_from, str(values["session_id"]))
             if propagate_taint_to is not None:
                 conn.execute(
                     "UPDATE sessions SET space_tainted = 1 WHERE id = ?",

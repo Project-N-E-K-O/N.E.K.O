@@ -14,9 +14,11 @@
 
 """``DshRuntime``: task agent sessions that run in dsh, driven over ACP.
 
-It satisfies ``nekopower.runtime.core.AgentRuntime`` and sends the events of
-``nekopower.runtime.protocol``, so a host uses it where it uses the built-in
-runtime. What a host can count on, and where dsh makes it differ:
+It is the driver of any ACP agent (``nekopower.acp.driver.AcpRuntime``),
+with the steps dsh takes in its own way: what a process is started with
+(its profile and permission guard), the guard's checks, the model endpoint
+it is given (``forward.py``) and the slots that tell its sessions' model
+requests apart. What a host can count on, and where dsh makes it differ:
 
 * **One dsh process holds many sessions**, as the built-in runtime's child
   does. It is started by the first ``start``, never earlier, and ended when
@@ -77,31 +79,31 @@ import hashlib
 import json
 import logging
 import os
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from nekopower.acp import driver as acp
+from nekopower.acp.connection import AcpConnection, AcpError
+from nekopower.acp.driver import AcpRuntime, LaunchPlan, Timeouts, _numbers_of as _numbers_of
 from nekopower.dsh import profile
-from nekopower.dsh.acp import AcpClosed, AcpConnection, AcpError
 from nekopower.dsh.endpoint import LocalEndpoint, PluginCommand
 from nekopower.dsh.forward import ModelForwarder, unsupported_reason
 from nekopower.dsh.host_tools import HostTools
-from nekopower.dsh.profile import SESSION_FILE, DshLaunch, DshUnavailable, Shape
+from nekopower.dsh.profile import SESSION_FILE as SESSION_FILE, DshLaunch as DshLaunch, DshUnavailable, Shape
 from nekopower.runtime import protocol
 from nekopower import TASK_CONTROL_TOOLS
-from nekopower.runtime.host import HostBridge, NoHost
+from nekopower.runtime.host import HostBridge
 from nekopower.runtime.permissions import GATEWAY_CALL_CATEGORY, HOST_TOOL_CALL_CATEGORY
 from nekopower.runtime.protocol import EventSink
 from utils.asyncio_executor import to_thread_through_cancellation
 
 logger = logging.getLogger(__name__)
 
-ACP_PROTOCOL_VERSION = 1
 # The smallest window a session is managed for; ``protocol.ModelConfig`` takes no less.
 _MIN_CONTEXT_WINDOW = protocol.MIN_CONTEXT_WINDOW
 _INVALID_PARAMS = -32602
-_IDLE_POLL_SECONDS = 1.0
 # How long ``shutdown`` lets sessions on their way in finish starting before it gives them up.
 _SHUTDOWN_OPENING_WAIT_SECONDS = 5.0
 _ALLOW = {"outcome": {"outcome": "selected", "optionId": "allow-once"}}
@@ -113,12 +115,10 @@ _CANCELLED = {"outcome": {"outcome": "cancelled"}}
 LaunchProvider = Callable[[], DshLaunch]
 
 
-@dataclass(slots=True)
-class _Process:
-    """One dsh process and the sessions it holds."""
+@dataclass(slots=True, kw_only=True)
+class _Process(acp.AcpProcess):
+    """One dsh process and the sessions it holds. Its key is the shape it was started for."""
 
-    shape: Shape
-    connection: AcpConnection
     home: Path
     # What this process sends as the key of its model requests.
     token: str
@@ -132,85 +132,34 @@ class _Process:
     # work on the files of a session's directory (``profile.has_only_confirmed_plugins``).
     vouched_for: bool = False
     guard_ready: asyncio.Event = field(default_factory=asyncio.Event)
-    sessions: dict[str, "_Session"] = field(default_factory=dict)
-    # dsh session id -> session.
-    by_dsh_id: dict[str, "_Session"] = field(default_factory=dict)
-    # No new session is given to it: it is being ended, or has gone.
-    retiring: bool = False
-    idle_since: float | None = None
-    watcher: asyncio.Task[None] | None = None
+
+    @property
+    def shape(self) -> Shape:
+        return self.key  # type: ignore[return-value]
+
+    @property
+    def by_dsh_id(self) -> dict[str, "_Session"]:
+        """dsh session id -> session."""
+        return self.by_agent_id  # type: ignore[return-value]
 
 
-class _Given(str):
+class _Given(acp._Given):
     """A text a session was given, and which one it is, counted from 1 in the order they were given."""
 
-    number: int
-    human: bool
     device_instruction: Literal["opening", "user"] | None = None
-
-    def __new__(cls, text: str, number: int, human: bool = True) -> "_Given":
-        made = super().__new__(cls, text)
-        made.number = number
-        made.human = human
-        return made
-
-
-def _numbers_of(texts: list[str]) -> list[int]:
-    return [text.number for text in texts if isinstance(text, _Given)]
 
 
 @dataclass(slots=True)
-class _Session:
-    spec: protocol.TaskAgentSpec
-    # Done once the attempt to create the session is over.
-    opening: asyncio.Future[None]
-    # The task that creates it, while it does.
-    opener: asyncio.Task[tuple[bool, list[str]]] | None = None
-    process: _Process | None = None
-    dsh_id: str = ""
+class _Session(acp.AcpSession):
     slot: int = -1
-    seq: int = 0
-    # Texts waiting to be sent: a prompt, and what was added since. Each
-    # is a ``_Given``: it knows its number.
-    queue: list[str] = field(default_factory=list)
-    # How many texts the session was given (those it queued); the last one's number.
-    given: int = 0
-    # The number of the last text the session has taken, for ``ended.inputs``:
-    # how many it took, where none was dropped on the way.
-    taken: int = 0
-    # Counts the runs that are over.
-    runs: int = 0
-    # Counts the turns (``session/prompt`` requests) that are over.
-    turns: int = 0
-    # Whether a turn is with dsh right now.
-    in_turn: bool = False
-    human_in_turn: bool = False
-    # False until dsh took the first message, which carries the host's instructions.
-    briefed: bool = False
     # Whether it is offered the subagent tool, which its first message then tells of.
     subagents: bool = False
-    # dsh sessions its directory had before, which dsh could not resume.
-    previous: tuple[str, ...] = ()
-    # Whether dsh took up the session it had of this one: what was said in it is there.
-    resumed: bool = False
-    run: asyncio.Task[None] | None = None
-    aborting: bool = False
-    closing: asyncio.Future[None] | None = None
-    # Tool calls dsh announced: id -> (name as dsh has it, arguments).
-    tool_calls: dict[str, tuple[str, Any]] = field(default_factory=dict)
     execution_receipts: dict[str, str | None] = field(default_factory=dict)
     finished_sources: dict[str, str] = field(default_factory=dict)
     kept_calls: set[str] = field(default_factory=set)
     job_origins: dict[str, str] = field(default_factory=dict)
     listed_jobs: dict[str, list[str]] = field(default_factory=dict)
     audit_writes: set[asyncio.Task] = field(default_factory=set)
-    prompt_calls: set[str] = field(default_factory=set)
-    # Permission requests being decided right now.
-    asks: set[asyncio.Task[Any]] = field(default_factory=set)
-    # Text of the last reply of the run, and whether the run has said anything.
-    last_text: str = ""
-    last_message_id: str = ""
-    spoke: bool = False
     # The windows its model endpoint stated that the host was told of.
     windows_told: set[int] = field(default_factory=set)
     # The next reply is the endpoint's own word after a closing report
@@ -231,12 +180,13 @@ class _Session:
     device_refresh_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     @property
-    def id(self) -> str:
-        return self.spec.session_id
+    def dsh_id(self) -> str:
+        """The id dsh knows the session by."""
+        return self.agent_id
 
-    @property
-    def busy(self) -> bool:
-        return self.run is not None or bool(self.asks) or not self.opening.done() or self.closing is not None
+    @dsh_id.setter
+    def dsh_id(self, value: str) -> None:
+        self.agent_id = value
 
 
 def shape_of(model: protocol.ModelConfig) -> Shape:
@@ -276,7 +226,7 @@ def _write_session_file(
     """Blocking: note which dsh session belongs to a session directory.
 
     ``slot`` is the slot its model requests were last made under; see
-    ``DshRuntime._open`` for why a resumed session is given it again.
+    ``DshRuntime._seat`` for why a resumed session is given it again.
 
     ``briefed`` says that dsh took the session's first message, the one
     that carries what the host tells the commission: a session resumed
@@ -333,12 +283,12 @@ def _well_formed(name: str, arguments: Any) -> bool:
     return isinstance(path, str) and bool(path.strip())
 
 
-def _same_directory(left: str, right: str) -> bool:
-    return os.path.normcase(os.path.abspath(left)) == os.path.normcase(os.path.abspath(right))
-
-
-class DshRuntime:
+class DshRuntime(AcpRuntime):
     """``AgentRuntime`` whose sessions live in dsh processes."""
+
+    Unavailable = DshUnavailable
+    _session_type = _Session
+    _given_type = _Given
 
     def __init__(
         self,
@@ -351,59 +301,29 @@ class DshRuntime:
         model_transport: Any = None,
         plugin_command: PluginCommand | None = None,
     ) -> None:
+        self._model_transport = model_transport
+        self._plugin_command = plugin_command
+        super().__init__(
+            on_event, host, name="dsh", launch=launch, idle_exit_seconds=idle_exit_seconds, environment=environment,
+        )
+
+    def _build_services(self) -> None:
         from config.prompts.prompts_nekopower_dsh import HOST_TOOL_PREFIX
 
-        self._on_event = on_event
-        self._host: HostBridge = host if host is not None else NoHost()
-        self._launch = launch
-        self._idle_exit_seconds = idle_exit_seconds
-        self._environment = environment
         self._tools = HostTools(self._host)
         self._forwarder = ModelForwarder(
             self._on_usage,
             report_tool=f"{HOST_TOOL_PREFIX}report",
-            transport=model_transport,
+            transport=self._model_transport,
             on_local_reply=self._on_local_reply,
             on_window=self._on_window,
         )
         self._endpoint = LocalEndpoint(
             forwarder=self._forwarder, tools=self._tools, device_view=self._device_view,
-            retained_output=self._retained_output, plugin_command=plugin_command,
+            retained_output=self._retained_output, plugin_command=self._plugin_command,
         )
-        self._sessions: dict[str, _Session] = {}
-        self._processes: dict[Shape, _Process] = {}
-        self._process_lock = asyncio.Lock()
-        # Calls of ``shutdown`` at work right now; see ``RuntimeCore``.
-        self._shutdowns = 0
-        # Sessions being started, also those dropped meanwhile; shutting down waits for them.
-        self._starting: list[_Session] = []
-        # Keeps the tasks alive that tell dsh to drop a session nobody got.
-        self._closing_quietly: set[asyncio.Task[None]] = set()
-        # Keeps active session-close tasks alive until completion.
-        self._closing_tasks: set[asyncio.Task[None]] = set()
-        # Processes being ended for having been idle; shutting down waits for them.
-        self._retiring: set[asyncio.Task[None]] = set()
 
     # -- state ------------------------------------------------------------
-
-    @property
-    def session_ids(self) -> list[str]:
-        return list(self._sessions)
-
-    def resumed(self, session_id: str) -> bool:
-        """Whether an open session goes on in the dsh session it had: what was said in it is there.
-
-        False for one that dsh began anew, having nothing to take up or no
-        longer being able to (its log is gone, the working directory is
-        another): whatever the session was told before is not in it.
-        """
-        session = self._sessions.get(session_id)
-        return session is not None and session.resumed
-
-    @property
-    def process_ids(self) -> list[int]:
-        """Process ids of the dsh processes running right now."""
-        return [pid for pid in (process.connection.pid for process in self._processes.values()) if pid is not None]
 
     @property
     def running_plugins(self) -> list[tuple[profile.PluginState, ...]]:
@@ -414,29 +334,26 @@ class DshRuntime:
     def endpoint(self) -> LocalEndpoint:
         return self._endpoint
 
-    # -- events -----------------------------------------------------------
+    # -- what is read of the settings -------------------------------------
 
-    def _deliver(self, message: dict[str, Any]) -> None:
-        try:
-            self._on_event(message)
-        except Exception:  # noqa: BLE001 - a broken sink must not stop the driver
-            logger.exception("the event sink failed")
-
-    def _emit(self, session: _Session, event: Any) -> None:
-        event.seq = session.seq
-        session.seq += 1
-        self._deliver(protocol.dump(event))
-
-    def _reject(
-        self, session_id: str, command: str, message: str, serial: int | None = None, *, ask_id: str | None = None
-    ) -> None:
-        self._deliver(
-            protocol.dump(
-                protocol.ErrorEvent(
-                    session_id=session_id, command=command, message=message, serial=serial, ask_id=ask_id
-                )
-            )
+    def _timeouts(self) -> Timeouts:
+        from config.nekopower_settings import (
+            DSH_CLOSE_SECONDS,
+            DSH_IDLE_EXIT_SECONDS,
+            DSH_READY_SECONDS,
+            DSH_REQUEST_SECONDS,
+            DSH_STDERR_LINES_KEPT,
         )
+
+        return Timeouts(
+            ready=DSH_READY_SECONDS, request=DSH_REQUEST_SECONDS, close=DSH_CLOSE_SECONDS,
+            idle_exit=DSH_IDLE_EXIT_SECONDS, stderr_lines_kept=DSH_STDERR_LINES_KEPT,
+        )
+
+    def _shutdown_opening_wait(self) -> float:
+        return _SHUTDOWN_OPENING_WAIT_SECONDS
+
+    # -- events -----------------------------------------------------------
 
     def _on_usage(self, session_id: str, metadata: dict[str, Any]) -> None:
         from nekopower.runtime.model import usage_from_metadata
@@ -499,24 +416,6 @@ class DshRuntime:
         self._emit(
             session,
             protocol.ModelCapabilityEvent(session_id=session.id, context_window=stated, reason=said[:300]),
-        )
-
-    def _on_report(self, session: _Session, payload: dict[str, Any]) -> None:
-        if self._sessions.get(session.id) is not session:
-            # From a call of a session that is gone: under its id there may be
-            # another session by now, whose report this is not.
-            return
-        self._emit(
-            session,
-            protocol.ReportEvent(
-                session_id=session.id,
-                status=payload["status"],
-                summary=str(payload.get("summary") or ""),
-                details=payload.get("details"),
-                delivery=payload.get("delivery"),
-                artifacts=payload.get("artifacts"),
-                create_pr=payload.get("create_pr") is True,
-            ),
         )
 
     # -- processes --------------------------------------------------------
@@ -597,36 +496,22 @@ class DshRuntime:
                 self._emit(session, protocol.CompactedEvent(session_id=session.id, count=None, tokens_before=None))
             return session.visible_devices
 
-    async def _ensure_process(self, shape: Shape) -> _Process:
-        async with self._process_lock:
-            process = self._processes.get(shape)
-            if process is not None and process.connection.alive and not process.retiring:
-                changed = not process.sessions and await self._has_other_plugins(process)
-                # Looked at again: meanwhile it may have been ended for being idle.
-                if process.connection.alive and not process.retiring:
-                    if process.sessions or not changed:
-                        return process
-                    # Nobody is in it and the plugins were changed since it was
-                    # started: the next session gets one that has them as they are now.
-                    await self._retire(process)
-            process = await self._start_process(shape)
-            self._processes[shape] = process
-            return process
+    def _process_key(self, spec: protocol.TaskAgentSpec) -> Hashable:
+        return shape_of(spec.model)
+
+    async def _stale(self, process: acp.AcpProcess) -> bool:
+        # Nobody is in it: the plugins may have been changed since it was started.
+        return await self._has_other_plugins(process)  # type: ignore[arg-type]
 
     @staticmethod
     async def _has_other_plugins(process: _Process) -> bool:
         """Whether a dsh started now would be given other plugins than this process was."""
         return process.plugins != await asyncio.to_thread(profile.plugin_state, process.home, process.registry)
 
-    async def _start_process(self, shape: Shape) -> _Process:
-        from config.nekopower_settings import (
-            DSH_CLOSE_SECONDS,
-            DSH_GUARD_READY_SECONDS,
-            DSH_READY_SECONDS,
-            DSH_SESSION_SLOTS,
-            DSH_STDERR_LINES_KEPT,
-        )
+    async def _plan_launch(self, key: Hashable) -> LaunchPlan:
+        from config.nekopower_settings import DSH_SESSION_SLOTS
 
+        shape: Shape = key  # type: ignore[assignment]
         launch = await asyncio.to_thread(self._launch)
         await self._endpoint.start()
         model_url = self._endpoint.model_url
@@ -646,167 +531,76 @@ class DshRuntime:
             )
 
         patch_path, start_directory, plugins, vouched_for = await asyncio.to_thread(prepare)
-        holder: list[_Process] = []
-        connection = AcpConnection(
-            on_notification=lambda method, params: self._on_notification(holder[0], method, params),
-            on_request=lambda method, params: self._on_request(holder[0], method, params),
-            on_stderr=lambda line: self._on_stderr(holder[0], line),
-            on_closed=lambda: self._on_process_gone(holder[0]),
-            stderr_lines_kept=DSH_STDERR_LINES_KEPT,
-        )
-        process = _Process(
-            shape=shape,
-            connection=connection,
-            home=launch.home,
-            token=self._endpoint.issue_process_token(),
-            free_slots=list(range(DSH_SESSION_SLOTS)),
-            plugins=plugins,
-            registry=launch.registry,
-        )
-        holder.append(process)
+        token = self._endpoint.issue_process_token()
         base = self._environment if self._environment is not None else os.environ
         environment = profile.child_environment(
-            base, home=launch.home, token=process.token, path=launch.path, extra=self._endpoint.plugin_variables(process.token)
+            base, home=launch.home, token=token, path=launch.path, extra=self._endpoint.plugin_variables(token)
         )
+        return LaunchPlan(
+            argv=profile.launch_arguments(launch.executable, patch_path, launch.leading),
+            cwd=str(start_directory),
+            env=environment,
+            extra={"launch": launch, "token": token, "plugins": plugins, "vouched_for": vouched_for,
+                   "slots": DSH_SESSION_SLOTS},
+        )
+
+    def _make_process(self, key: Hashable, connection: AcpConnection, plan: LaunchPlan) -> _Process:
+        launch = plan.extra["launch"]
+        return _Process(
+            key=key,
+            connection=connection,
+            home=launch.home,
+            token=plan.extra["token"],
+            free_slots=list(range(plan.extra["slots"])),
+            plugins=plan.extra["plugins"],
+            registry=launch.registry,
+        )
+
+    def _release_process(self, process: acp.AcpProcess) -> None:
+        self._endpoint.revoke_process_token(process.token)  # type: ignore[attr-defined]
+
+    async def _accept_agent(self, process: acp.AcpProcess, answer: Any, plan: LaunchPlan) -> None:
+        from config.nekopower_settings import DSH_GUARD_READY_SECONDS
+
+        assert isinstance(process, _Process)
+        launch = plan.extra["launch"]
+        capabilities = answer.get("agentCapabilities") if isinstance(answer, dict) else None
+        capabilities = capabilities if isinstance(capabilities, dict) else {}
+        sessions = capabilities.get("sessionCapabilities")
+        if not isinstance(sessions, dict) or "resume" not in sessions or "close" not in sessions:
+            raise DshUnavailable("this DSH cannot resume or close sessions over ACP")
+        if not (capabilities.get("mcpCapabilities") or {}).get("http"):
+            raise DshUnavailable("this DSH cannot reach the host's tools over HTTP")
         try:
-            await connection.open(
-                profile.launch_arguments(launch.executable, patch_path, launch.leading),
-                cwd=str(start_directory),
-                env=environment,
+            await asyncio.wait_for(process.guard_ready.wait(), DSH_GUARD_READY_SECONDS)
+        except asyncio.TimeoutError as exc:
+            # Without it dsh's tools would act without asking: not used at all.
+            raise DshUnavailable("DSH did not load the permission guard") from exc
+        from config.nekopower_settings import FIRST_TURN_DEVICE_TOOLS
+
+        if FIRST_TURN_DEVICE_TOOLS or {"native_execution_action", "decide_permission"}.intersection(self._host.capabilities):
+            # What was there before it started and what is there now: a
+            # change in between tells nothing of what it has loaded.
+            process.vouched_for = plan.extra["vouched_for"] and await asyncio.to_thread(
+                profile.has_only_confirmed_plugins, launch.home, launch.registry
             )
-        except BaseException as exc:
-            self._endpoint.revoke_process_token(process.token)
-            if isinstance(exc, OSError):
-                raise DshUnavailable(f"dsh could not be started: {exc}") from exc
-            raise
-        try:
-            answer = await connection.request(
-                "initialize",
-                {
-                    "protocolVersion": ACP_PROTOCOL_VERSION,
-                    "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False},
-                    "clientInfo": {"name": "nekopower", "version": "1"},
-                },
-                timeout=DSH_READY_SECONDS,
+            # Stricter: a plugin the user confirmed may present tools its own way all the same.
+            process.native_device_schemas = (
+                process.native_device_schemas
+                and FIRST_TURN_DEVICE_TOOLS
+                and await asyncio.to_thread(profile.uses_stock_tool_presentation, launch.home)
             )
-            capabilities = answer.get("agentCapabilities") if isinstance(answer, dict) else None
-            capabilities = capabilities if isinstance(capabilities, dict) else {}
-            sessions = capabilities.get("sessionCapabilities")
-            if not isinstance(sessions, dict) or "resume" not in sessions or "close" not in sessions:
-                raise DshUnavailable("this dsh cannot resume or close sessions over ACP")
-            if not (capabilities.get("mcpCapabilities") or {}).get("http"):
-                raise DshUnavailable("this dsh cannot reach the host's tools over HTTP")
-            try:
-                await asyncio.wait_for(process.guard_ready.wait(), DSH_GUARD_READY_SECONDS)
-            except asyncio.TimeoutError as exc:
-                # Without it dsh's tools would act without asking: not used at all.
-                raise DshUnavailable("dsh did not load the permission guard") from exc
-            from config.nekopower_settings import FIRST_TURN_DEVICE_TOOLS
+        else:
+            process.native_device_schemas = False
 
-            if FIRST_TURN_DEVICE_TOOLS or {"native_execution_action", "decide_permission"}.intersection(self._host.capabilities):
-                # What was there before it started and what is there now: a
-                # change in between tells nothing of what it has loaded.
-                process.vouched_for = vouched_for and await asyncio.to_thread(
-                    profile.has_only_confirmed_plugins, launch.home, launch.registry
-                )
-                # Stricter: a plugin the user confirmed may present tools its own way all the same.
-                process.native_device_schemas = (
-                    process.native_device_schemas
-                    and FIRST_TURN_DEVICE_TOOLS
-                    and await asyncio.to_thread(profile.uses_stock_tool_presentation, launch.home)
-                )
-            else:
-                process.native_device_schemas = False
-        except BaseException as exc:
-            process.retiring = True
-            await asyncio.shield(connection.close(DSH_CLOSE_SECONDS))
-            if isinstance(exc, DshUnavailable):
-                raise
-            if isinstance(exc, asyncio.TimeoutError):
-                raise DshUnavailable(f"dsh did not answer in time{self._stderr_note(connection)}") from exc
-            if isinstance(exc, AcpError):
-                raise DshUnavailable(f"dsh could not be started: {exc.detail}{self._stderr_note(connection)}") from exc
-            raise
-        process.watcher = asyncio.ensure_future(self._watch_idle(process))
-        return process
-
-    @staticmethod
-    def _stderr_note(connection: AcpConnection) -> str:
-        tail = " | ".join(list(connection.stderr_tail)[-3:])
-        return f" ({tail[:400]})" if tail else ""
-
-    def _on_stderr(self, process: _Process, line: str) -> None:
+    def _on_stderr(self, process: acp.AcpProcess, line: str) -> None:
+        assert isinstance(process, _Process)
         if profile.GUARD_READY in line:
             if not process.guard_ready.is_set():
                 process.native_device_schemas = profile.DEVICE_VIEW_READY in line
                 process.guard_ready.set()
         else:
             logger.debug("dsh: %s", line[:500])
-
-    def _on_process_gone(self, process: _Process) -> None:
-        """The dsh process ended: its sessions end with it."""
-        process.retiring = True
-        self._endpoint.revoke_process_token(process.token)
-        if self._processes.get(process.shape) is process:
-            del self._processes[process.shape]
-        if process.watcher is not None:
-            process.watcher.cancel()
-        orphans, process.sessions = list(process.sessions.values()), {}
-        process.by_dsh_id.clear()
-        for session in orphans:
-            self._forget(session)
-            if not session.opening.done():
-                # Its start is waiting for dsh's answer and reports the failure itself.
-                continue
-            if session.closing is not None and not session.closing.done():
-                # Its close is waiting for dsh's answer and announces the end itself.
-                continue
-            self._emit(
-                session,
-                protocol.EndedEvent(session_id=session.id, reason="error", error=protocol.PROCESS_EXITED_ERROR),
-            )
-
-    async def _watch_idle(self, process: _Process) -> None:
-        """End a process whose sessions have all been idle for a while."""
-        from config.nekopower_settings import DSH_IDLE_EXIT_SECONDS
-
-        limit = self._idle_exit_seconds if self._idle_exit_seconds is not None else DSH_IDLE_EXIT_SECONDS
-        loop = asyncio.get_running_loop()
-        while not process.retiring:
-            await asyncio.sleep(min(_IDLE_POLL_SECONDS, max(0.05, limit / 4)))
-            if any(session.busy for session in process.sessions.values()):
-                process.idle_since = None
-                continue
-            if process.idle_since is None:
-                process.idle_since = loop.time()
-                continue
-            if loop.time() - process.idle_since < limit:
-                continue
-            # From here on it takes no new session; one asked for meanwhile
-            # goes to a new process.
-            process.retiring = True
-            if self._processes.get(process.shape) is process:
-                del self._processes[process.shape]
-            task = asyncio.ensure_future(self._retire(process))
-            self._retiring.add(task)
-            task.add_done_callback(self._retiring.discard)
-            return
-
-    async def _retire(self, process: _Process) -> None:
-        """Close a process's sessions and end it."""
-        from config.nekopower_settings import DSH_CLOSE_SECONDS
-
-        process.retiring = True
-        if process.watcher is not None and process.watcher is not asyncio.current_task():
-            process.watcher.cancel()
-        closes = [self._close_session(session) for session in list(process.sessions.values())]
-        try:
-            if closes:
-                # Shielded: whoever waits here being cancelled must not cancel the closes.
-                await asyncio.shield(asyncio.gather(*closes, return_exceptions=True))
-        finally:
-            # Also when this was cancelled: nobody else ends the process.
-            await asyncio.shield(process.connection.close(DSH_CLOSE_SECONDS))
 
     # -- dsh speaks -------------------------------------------------------
 
@@ -820,15 +614,10 @@ class DshRuntime:
                 return name[len(prefix) :]
         return name
 
-    def _on_notification(self, process: _Process, method: str, params: dict[str, Any]) -> None:
+    def _on_update(self, session: acp.AcpSession, update: dict[str, Any]) -> None:
         from config.prompts.prompts_nekopower_dsh import DSH_AFTER_REPORT_REPLY
 
-        if method != "session/update":
-            return
-        session = process.by_dsh_id.get(str(params.get("sessionId") or ""))
-        update = params.get("update")
-        if session is None or not isinstance(update, dict):
-            return
+        assert isinstance(session, _Session)
         kind = update.get("sessionUpdate")
         if kind == "agent_message_chunk":
             content = update.get("content")
@@ -1014,7 +803,7 @@ class DshRuntime:
                 session.kept_calls.add(call_id)
             OUTPUT_SCOPE.reset(binding)
 
-    async def _on_request(self, process: _Process, method: str, params: dict[str, Any]) -> dict[str, Any] | None:
+    async def _on_request(self, process: Any, method: str, params: dict[str, Any]) -> dict[str, Any] | None:
         if method != "session/request_permission":
             raise AcpError(-32601, f"{method} is not supported")
         session = process.by_dsh_id.get(str(params.get("sessionId") or ""))
@@ -1205,146 +994,73 @@ class DshRuntime:
 
     # -- sessions ---------------------------------------------------------
 
-    def _forget(self, session: _Session, *, slot_free: bool = True) -> None:
+    def _forget(self, session: acp.AcpSession, *, let_go: bool = True) -> None:
         """Give back what a session held. Its dsh process is not told.
 
-        With ``slot_free`` False its slot is not given to another session:
+        With ``let_go`` False its slot is not given to another session:
         dsh did not confirm that it let the session go, and what that
         session may still ask of the model under the slot's name must not be
         taken for the next session's. (The requests find no route and fail.)
         """
-        if self._sessions.get(session.id) is session:
-            del self._sessions[session.id]
-            # By id: only while it is the session of that id. Given back once
-            # already, another of the same id may hold them by now.
-            self._tools.close(session.id)
-            self._endpoint.revoke(session.id)
+        assert isinstance(session, _Session)
         process = session.process
-        if process is not None and session.slot >= 0:
+        seated = isinstance(process, _Process) and session.slot >= 0
+        if seated:
             self._forwarder.release(process.token, profile.slot_model(session.slot))
-            if process.sessions.get(session.id) is session:
-                del process.sessions[session.id]
-            process.by_dsh_id.pop(session.dsh_id, None)
-            if slot_free and session.slot not in process.free_slots:
+        super()._forget(session, let_go=let_go)
+        if seated:
+            if let_go and session.slot not in process.free_slots:
                 process.free_slots.append(session.slot)
             session.slot = -1
-        for task in list(session.asks):
-            task.cancel()
 
-    def _abandon(self, session: _Session) -> None:
-        """Give up a session whose creation failed part way: dsh is told if it knows of it."""
-        process = session.process
-        if process is not None and session.dsh_id and process.connection.alive:
-            # Its slot is given to another session only once dsh let it go; see ``_forget``.
-            slot = session.slot
-            self._forget(session, slot_free=False)
-            task = asyncio.ensure_future(self._close_quietly(process, session.dsh_id, slot))
-            self._closing_quietly.add(task)
-            task.add_done_callback(self._closing_quietly.discard)
-            return
-        self._forget(session)
+    def _hold_process(self, process: acp.AcpProcess) -> None:
+        # dsh goes on in the process: the slot of a session it did not let go of is held back (``_forget``).
+        del process
 
-    @staticmethod
-    async def _close_quietly(process: _Process, dsh_id: str, slot: int) -> None:
-        from config.nekopower_settings import DSH_CLOSE_SECONDS
+    def _let_go_of(self, process: acp.AcpProcess) -> None:
+        del process
 
-        try:
-            await process.connection.request("session/close", {"sessionId": dsh_id}, timeout=DSH_CLOSE_SECONDS)
-        except (AcpError, asyncio.TimeoutError):
-            # dsh may still hold the session: the slot stays out of use.
-            return
+    def _hold_back(self, session: acp.AcpSession) -> Any:
+        # Its slot is given to another session only once dsh let it go; see ``_forget``.
+        return session.slot  # type: ignore[attr-defined]
+
+    def _give_back(self, process: acp.AcpProcess, held: Any) -> None:
+        slot = held
+        assert isinstance(process, _Process)
         if slot >= 0 and slot not in process.free_slots:
             process.free_slots.append(slot)
 
-    async def _session(self, session_id: str, command: str, serial: int | None = None) -> _Session | None:
-        session = self._sessions.get(session_id)
-        if session is not None and not session.opening.done():
-            # A command sent right after ``start`` waits for the session.
-            await asyncio.shield(session.opening)
-            session = self._sessions.get(session_id)
-        if session is None or session.closing is not None:
-            self._reject(session_id, command, f'unknown session "{session_id}"', serial)
-            return None
-        return session
+    def _can_close(self, process: acp.AcpProcess) -> bool:
+        # Its handshake makes sure it can.
+        return True
 
-    async def start(self, spec: protocol.TaskAgentSpec) -> None:
-        session_id = spec.session_id
-        while True:
-            if self._shutdowns:
-                self._reject(session_id, "start", "the runtime is shutting down")
-                return
-            current = self._sessions.get(session_id)
-            if current is None:
-                break
-            if current.closing is None:
-                self._reject(session_id, "start", f'session "{session_id}" already exists')
-                return
-            # Its predecessor is closing: dsh must have let go of the session
-            # before it is resumed, and ``closed`` precedes the new ``started``.
-            # Looked at again afterwards: another start may have waited for
-            # the same close, and taken the id first.
-            await asyncio.shield(current.closing)
-        # Nothing is awaited between the look above and taking the id.
-        session = _Session(spec=spec, opening=asyncio.get_running_loop().create_future())
-        self._sessions[session_id] = session
-        self._starting.append(session)
-        session.opener = asyncio.ensure_future(self._open(session))
-        try:
-            resumed, tools = await session.opener
-            session.resumed = resumed
-            process = session.process
-            if self._sessions.get(session_id) is not session or process is None or not process.connection.alive:
-                # The process ended while the session's note was being
-                # written, say: the session went with it, unannounced.
-                raise DshUnavailable("the dsh process ended while the session was being started")
-        except asyncio.CancelledError:
-            self._abandon(session)
-            current_task = asyncio.current_task()
-            if current_task is not None and current_task.cancelling():
-                raise
-            # Given up by ``shutdown``, not by whoever started it.
-            self._reject(session_id, "start", "the runtime is shutting down")
-        except DshUnavailable as exc:
-            self._abandon(session)
-            self._reject(session_id, "start", str(exc))
-        except AcpError as exc:
-            self._abandon(session)
-            self._reject(session_id, "start", f"dsh refused the session: {exc.detail}")
-        except Exception as exc:  # noqa: BLE001 - reported to the host, never raised
-            logger.exception("could not start dsh session %s", session_id)
-            self._abandon(session)
-            self._reject(session_id, "start", f"{type(exc).__name__}: {exc}")
-        else:
-            if session.process is not None:
-                # It is not busy until its work arrives, which takes the
-                # host a moment: the process is not to be ended for having
-                # been idle before this session came.
-                session.process.idle_since = None
-            self._emit(session, protocol.StartedEvent(session_id=session_id, resumed=resumed, tools=tools))
-        finally:
-            self._starting = [other for other in self._starting if other is not session]
-            session.opener = None
-            session.opening.set_result(None)
+    def _can_take_up(self, process: acp.AcpProcess) -> bool:
+        return True
 
-    async def _open(self, session: _Session) -> tuple[bool, list[str]]:
-        """Create or resume a session's dsh session; returns whether it was resumed, and its host tools."""
+    async def _take_up(
+        self, process: acp.AcpProcess, session: acp.AcpSession, agent_id: str, servers: list[dict[str, Any]]
+    ) -> Any:
         from config.nekopower_settings import DSH_REQUEST_SECONDS
-        from config.prompts.prompts_nekopower_dsh import HOST_SERVICE
 
-        spec = session.spec
-        reason = unsupported_reason(spec.model)
-        if reason is not None:
-            raise DshUnavailable(reason)
-        known = await asyncio.to_thread(_read_session_file, spec.session_dir)
-        resumable = bool(
-            known and isinstance(known.get("session"), str) and _same_directory(str(known.get("workdir") or ""), spec.workdir)
+        return await process.connection.request(
+            "session/resume",
+            {"sessionId": agent_id, "cwd": session.spec.workdir, "mcpServers": servers},
+            timeout=DSH_REQUEST_SECONDS,
         )
-        # Nothing is awaited between getting the process and putting the
-        # session into it: a process without a session may be ended for
-        # being idle at any moment.
-        process = await self._ensure_process(shape_of(spec.model))
+
+    def _gone(self, error: AcpError) -> bool:
+        return _gone(error)
+
+    def _unsupported(self, spec: protocol.TaskAgentSpec) -> str | None:
+        return unsupported_reason(spec.model)
+
+    def _read_session_note(self, session_dir: str) -> dict[str, Any] | None:
+        return _read_session_file(session_dir)
+
+    def _seat(self, session: acp.AcpSession, process: acp.AcpProcess, known: dict[str, Any] | None) -> None:
+        assert isinstance(session, _Session) and isinstance(process, _Process)
         if not process.free_slots:
-            raise DshUnavailable("the dsh process holds as many sessions as it can")
+            raise DshUnavailable("the DSH process holds as many sessions as it can")
         # A session that is resumed gets the slot it had, if no other session
         # has it now. dsh's record of a session names the model of its last
         # request, and should it sum the session up before the next one, it
@@ -1352,22 +1068,22 @@ class DshRuntime:
         # go to the other's model address, with its key, and be counted for it. (When the slot is
         # taken that can still happen, once; it takes a session resumed with
         # its context nearly full.)
-        had = known.get("slot") if resumable and known is not None else None
+        had = known.get("slot") if known is not None else None
         session.slot = had if isinstance(had, int) and had in process.free_slots else process.free_slots[0]
         process.free_slots.remove(session.slot)
-        session.process = process
-        process.sessions[session.id] = session
         # A slot is this process's: another process has slots of the same names.
-        self._forwarder.bind(process.token, profile.slot_model(session.slot), session.id, spec.model)
-        tools = self._tools.open(
-            session.id,
-            workdir=spec.workdir,
-            session_dir=spec.session_dir,
-            top_level=spec.top_level,
-            disabled=tuple(spec.disabled_tools),
-            emit_report=lambda payload: self._on_report(session, payload),
-        )
+        self._forwarder.bind(process.token, profile.slot_model(session.slot), session.id, session.spec.model)
+
+    def _open_tools(self, session: acp.AcpSession) -> list[str]:
+        assert isinstance(session, _Session)
+        tools = super()._open_tools(session)
         session.subagents = "subagent" in tools
+        return tools
+
+    def _mcp_servers(self, session: acp.AcpSession, tools: list[str]) -> list[dict[str, Any]]:
+        from config.prompts.prompts_nekopower_dsh import HOST_SERVICE
+
+        spec = session.spec
         servers: list[dict[str, Any]] = []
         if tools:
             servers.append(
@@ -1387,61 +1103,23 @@ class DshRuntime:
                     "headers": [{"name": "Authorization", "value": f"Bearer {spec.gateway.token}"}],
                 }
             )
-        connection = process.connection
-        resumed = False
-        if known is not None:
-            session.previous = tuple(item for item in known.get("previous") or () if isinstance(item, str))
-        if resumable and known is not None:
-            try:
-                await connection.request(
-                    "session/resume",
-                    {"sessionId": known["session"], "cwd": spec.workdir, "mcpServers": servers},
-                    timeout=DSH_REQUEST_SECONDS,
-                )
-            except AcpClosed:
-                raise
-            except AcpError as exc:
-                if not _gone(exc):
-                    # dsh may well have the session: starting another would
-                    # leave that one behind for good, with what was said in it.
-                    raise
-                # Its log is gone (dsh was installed anew, say): it starts
-                # over. The id is kept, for whatever dsh still holds of it.
-                logger.info("dsh session of %s cannot be resumed (%s); starting a new one", session.id, exc.message)
-                session.previous = (*session.previous, known["session"])
-            else:
-                session.dsh_id = known["session"]
-                resumed = True
-        elif known is not None and isinstance(known.get("session"), str):
-            # Its working directory is another now: that session is left behind.
-            session.previous = (*session.previous, known["session"])
-        if not resumed:
-            answer = await connection.request(
-                "session/new", {"cwd": spec.workdir, "mcpServers": servers}, timeout=DSH_REQUEST_SECONDS
-            )
-            dsh_id = answer.get("sessionId") if isinstance(answer, dict) else None
-            if not isinstance(dsh_id, str) or not dsh_id:
-                raise DshUnavailable("dsh created a session without an id")
-            session.dsh_id = dsh_id
-        process.by_dsh_id[session.dsh_id] = session
+        return servers
+
+    async def _session_opened(self, session: acp.AcpSession, answer: Any) -> None:
+        from config.nekopower_settings import DSH_REQUEST_SECONDS
+
+        del answer
+        assert isinstance(session, _Session) and session.process is not None
         # Which session a model request belongs to is told by the model name it carries.
-        await connection.request(
+        await session.process.connection.request(
             "session/set_config_option",
             {"sessionId": session.dsh_id, "configId": "model", "value": profile.model_option(session.slot)},
             timeout=DSH_REQUEST_SECONDS,
         )
-        # Told what the host tells this commission when it began, if dsh took
-        # its first message then. It may not have: the session can have been
-        # closed before any work was given to it.
-        session.briefed = resumed and known is not None and known.get("briefed") is True
-        # Noted only now that the session is ready: one whose start fails
-        # part way is closed and leaves no note behind.
-        await self._note(session)
-        return resumed, tools
 
     # -- texts ------------------------------------------------------------
 
-    def _first_message(self, session: _Session, work: str) -> str:
+    def _first_message(self, session: Any, work: str) -> str:
         from config.prompts.prompts_nekopower import USER_LANGUAGE_GUIDANCE
         from config.prompts.prompts_nekopower_dsh import DSH_FIRST_MESSAGE, DSH_SUBAGENT_SECTION
         from nekopower.runtime.prompt import strip_system_prompt_boundary
@@ -1469,7 +1147,7 @@ class DshRuntime:
         parts.append(USER_LANGUAGE_GUIDANCE)
         return DSH_FIRST_MESSAGE.replace("<<INSTRUCTIONS>>", "\n\n".join(parts)).replace("<<WORK>>", work)
 
-    async def _note(self, session: _Session) -> None:
+    async def _note(self, session: Any) -> None:
         """Write the note that ties a session directory to its dsh session."""
         spec = session.spec
         # Waited for also when this is cancelled (``shutdown`` giving up a
@@ -1484,24 +1162,16 @@ class DshRuntime:
             previous=session.previous,
         )
 
-    async def _note_briefed(self, session: _Session) -> None:
+    async def _note_briefed(self, session: Any) -> None:
         try:
             await self._note(session)
         except OSError:
             # Resumed, it is told once more.
             logger.warning("the note of dsh session %s could not be written", session.id, exc_info=True)
 
-    def _queue(self, session: _Session, text: str, *, human: bool = False, opening: bool = False) -> None:
-        # Numbered as it is given, like the host numbers what it sends: a
-        # text that is dropped before dsh has it leaves its number unused.
-        session.given += 1
-        given = _Given(text, session.given, human)
-        if (human or opening) and session.process and session.process.native_device_schemas and session.spec.gateway:
-            given.device_instruction = "opening" if opening else "user"
-        session.queue.append(given)
-        if session.run is None:
-            session.aborting = False
-            session.run = asyncio.ensure_future(self._run(session))
+    def _mark_given(self, session: acp.AcpSession, given: acp._Given, *, human: bool, opening: bool) -> None:
+        if (human or opening) and session.process and session.process.native_device_schemas and session.spec.gateway:  # type: ignore[attr-defined]
+            given.device_instruction = "opening" if opening else "user"  # type: ignore[attr-defined]
 
     @staticmethod
     def _accept_device_inputs(
@@ -1561,304 +1231,48 @@ class DshRuntime:
                 if registered is None or group in registered:
                     session.device_intents[group] = max(text.number, session.device_intents.get(group, 0))
 
-    def _say_taken(self, session: _Session, numbers: list[int]) -> None:
-        """Say of the texts with these numbers that dsh has them in its conversation; one ``taken`` each."""
-        for number in numbers:
-            self._emit(
-                session,
-                protocol.TakenEvent(session_id=session.id, inputs=number),
-            )
+    def _run_starting(self, session: acp.AcpSession) -> None:
+        session.local_reply_due = False  # type: ignore[attr-defined]
 
-    async def _run(self, session: _Session) -> None:
-        """Send what is queued, turn after turn, until nothing is left; then announce the end."""
-        process = session.process
-        assert process is not None
-        reason: protocol.EndReason = "completed"
-        error: str | None = None
-        stop_reason: str | None = None
-        session.spoke = False
-        session.last_text = ""
-        session.last_message_id = ""
-        session.local_reply_due = False
-        try:
-            while session.queue and not session.aborting and session.closing is None:
-                texts, session.queue = session.queue, []
-                sent = _numbers_of(texts)
-                session.taken = max([session.taken, *sent])
-                self._accept_device_inputs(session, texts, session.device_browser_context, session.device_browser_track)
-                work = "\n\n".join(texts)
-                first = not session.briefed
-                if first:
-                    work = self._first_message(session, work)
-                try:
-                    session.human_in_turn = any(isinstance(text, _Given) and text.human for text in texts)
-                    session.in_turn = True
-                    try:
-                        answer = await process.connection.request(
-                            "session/prompt",
-                            {"sessionId": session.dsh_id, "prompt": [{"type": "text", "text": work}]},
-                        )
-                    finally:
-                        session.in_turn = False
-                        # An automatic goal round can start while this prompt settles.
-                        # Only discard the receipts of calls announced by this prompt.
-                        offer = self._tools.offer(session.id) if self._sessions.get(session.id) is session else None
-                        for call_id in session.prompt_calls:
-                            session.tool_calls.pop(call_id, None)
-                            session.execution_receipts.pop(call_id, None)
-                            session.finished_sources.pop(call_id, None)
-                            session.kept_calls.discard(call_id)
-                            session.listed_jobs.pop(call_id, None)
-                            if offer:
-                                offer.preparing_fetches.pop(call_id, None)
-                                offer.prepared_fetches.pop(call_id, None)
-                        session.prompt_calls.clear()
-                        session.turns += 1
-                except AcpClosed:
-                    # The process is gone; that is announced where it was noticed.
-                    return
-                except AcpError as exc:
-                    reason, error = "error", exc.detail
-                    break
-                # dsh took them: said only now, and not when they were sent.
-                # A process that went before it had them, or a request it
-                # refused, leaves them untold, so that whoever sent them
-                # knows they may have to be sent again.
-                self._say_taken(session, sent)
-                stopped = isinstance(answer, dict) and str(answer.get("stopReason") or "") == "cancelled"
-                if (
-                    not (session.aborting or stopped)
-                    and isinstance(answer, dict)
-                    and answer.get("stopReason") in ("end_turn", "max_tokens")
-                    and session.device_local_reply_turn != session.turns - 1
-                ):
-                    session.device_completed_input = max([session.device_completed_input, *sent])
-                if first:
-                    # dsh took it, so it is in the session's record. Until
-                    # then the next message carries it (again, at worst):
-                    # told twice does no harm, never told loses the commission.
-                    session.briefed = True
-                    await self._note_briefed(session)
-                stop_reason = str(answer.get("stopReason") or "") if isinstance(answer, dict) else ""
-                if session.aborting or stop_reason == "cancelled":
-                    reason = "aborted"
-                    break
-        finally:
-            try:
-                if session.audit_writes:
-                    await asyncio.gather(*session.audit_writes)
-            finally:
-                session.runs += 1
-                session.run = None
-        if session.closing is not None or self._sessions.get(session.id) is not session:
-            return
-        if session.aborting and reason == "completed":
-            # Stopped between two turns, or before the first one was sent.
-            reason = "aborted"
-        if reason == "aborted" or session.aborting:
-            # Stopped, whatever dsh answered the stop with (an error
-            # leaves the reason at that). What was queued when it was
-            # stopped is dropped with it.
-            session.queue.clear()
-        session.aborting = False
-        self._emit(
-            session,
-            protocol.EndedEvent(
-                session_id=session.id,
-                reason=reason,
-                stop_reason=stop_reason or None,
-                text=session.last_text if reason == "completed" else "",
-                error=error,
-                inputs=session.taken,
-                # (Counted on as the run ended, above.)
-                run=session.runs - 1,
-            ),
-        )
-        if session.queue:
-            # Arrived while the end was being announced: an idle session is started by it.
-            session.run = asyncio.ensure_future(self._run(session))
+    def _before_turn(self, session: acp.AcpSession, texts: list[str]) -> None:
+        assert isinstance(session, _Session)
+        self._accept_device_inputs(session, texts, session.device_browser_context, session.device_browser_track)
 
-    async def prompt(
-        self,
-        session_id: str,
-        text: str,
-        *,
-        opening: bool = False,
-        human: bool = True,
-        serial: int | None = None,
-        images: Sequence[Any] | None = (),
-    ) -> None:
+    def _prompt_blocks(self, session: acp.AcpSession, work: str, texts: list[str]) -> list[dict[str, Any]]:
         # Its capabilities say it takes no pictures, so none is handed to it.
-        del images
+        del session, texts
+        return [{"type": "text", "text": work}]
 
-        session = await self._session(session_id, "prompt", serial)
-        if session is None:
-            return
-        if self._shutdowns:
-            self._reject(session_id, "prompt", "the runtime is shutting down", serial)
-        elif session.run is not None:
-            self._reject(session_id, "prompt", "a run is in progress", serial)
-        else:
-            self._queue(session, text, human=human, opening=opening)
+    def _turn_settled(self, session: acp.AcpSession) -> None:
+        assert isinstance(session, _Session)
+        # An automatic goal round can start while this prompt settles.
+        # Only discard the receipts of calls announced by this prompt.
+        offer = self._tools.offer(session.id) if self._sessions.get(session.id) is session else None
+        for call_id in session.prompt_calls:
+            session.tool_calls.pop(call_id, None)
+            session.execution_receipts.pop(call_id, None)
+            session.finished_sources.pop(call_id, None)
+            session.kept_calls.discard(call_id)
+            session.listed_jobs.pop(call_id, None)
+            if offer:
+                offer.preparing_fetches.pop(call_id, None)
+                offer.prepared_fetches.pop(call_id, None)
 
-    async def steer(self, session_id: str, text: str, *, human: bool = True, serial: int | None = None) -> None:
-        await self._add(session_id, "steer", text, serial, human)
+    def _turn_answered(self, session: acp.AcpSession, answer: Any, sent: list[int]) -> None:
+        assert isinstance(session, _Session)
+        stopped = isinstance(answer, dict) and str(answer.get("stopReason") or "") == "cancelled"
+        if (
+            not (session.aborting or stopped)
+            and isinstance(answer, dict)
+            and answer.get("stopReason") in ("end_turn", "max_tokens")
+            and session.device_local_reply_turn != session.turns - 1
+        ):
+            session.device_completed_input = max([session.device_completed_input, *sent])
 
-    async def follow_up(self, session_id: str, text: str, *, human: bool = True, serial: int | None = None) -> None:
-        await self._add(session_id, "follow_up", text, serial, human)
+    async def _run_finishing(self, session: acp.AcpSession) -> None:
+        assert isinstance(session, _Session)
+        if session.audit_writes:
+            await asyncio.gather(*session.audit_writes)
 
-    async def _add(self, session_id: str, command: str, text: str, serial: int | None, human: bool) -> None:
-        session = await self._session(session_id, command, serial)
-        if session is None:
-            return
-        if self._shutdowns:
-            self._reject(session_id, command, "the runtime is shutting down", serial)
-            return
-        self._queue(session, text, human=human)
-
-    async def abort(
-        self, session_id: str, *, keep_queue: bool = False, spare_background_jobs: bool = False
-    ) -> None:
-        # ``session/cancel`` stops the turn whole: there is no part of it to spare.
-        del keep_queue, spare_background_jobs
-        session = await self._session(session_id, "abort")
-        if session is None:
-            return
-        session.queue.clear()
-        if session.run is None or session.process is None:
-            return
-        session.aborting = True
-        for task in list(session.asks):
-            task.cancel()
-        session.process.connection.notify("session/cancel", {"sessionId": session.dsh_id})
-
-    async def redirect(
-        self,
-        session_id: str,
-        text: str,
-        *,
-        human: bool = True,
-        serial: int | None = None,
-        spare_background_jobs: bool = True,
-    ) -> None:
-        """Refuse: dsh takes one prompt at a time and cannot turn a run in another direction."""
-        del text, human, spare_background_jobs
-        self._reject(session_id, "redirect", "a run in dsh cannot be redirected: dsh has no command for it", serial)
-
-    async def ask_ephemeral(self, session_id: str, ask_id: str, question: str) -> None:
-        """Refuse: whatever dsh is asked becomes part of its session."""
-        del question
-        self._reject(session_id, "ask_ephemeral", "dsh answers no question beside its session", ask_id=ask_id)
-
-    async def cancel_ephemeral(self, session_id: str, ask_id: str) -> None:
-        """Refuse: no side question was ever under way in dsh."""
-        self._reject(session_id, "cancel_ephemeral", "dsh answers no question beside its session", ask_id=ask_id)
-
-    async def close(self, session_id: str) -> None:
-        session = self._sessions.get(session_id)
-        if session is not None and not session.opening.done():
-            await asyncio.shield(session.opening)
-            session = self._sessions.get(session_id)
-        if session is None:
-            self._reject(session_id, "close", f'unknown session "{session_id}"')
-            return
-        # Not waited for, as in the built-in runtime: the host calls this
-        # from the one task that takes in every session's events, and dsh
-        # may take its time. The end is announced when it is closed.
-        self._close_session(session)
-
-    async def fork(
-        self,
-        session_id: str,
-        *,
-        session_dir: str,
-        source_session_id: str,
-        source_dir: str,
-        upto: str | None = None,
-        pending_tool_call_id: str | None = None,
-    ) -> None:
-        """Refuse: dsh keeps what was said in its sessions itself and has no command that copies one."""
-        del session_dir, source_session_id, source_dir, upto, pending_tool_call_id
-        self._reject(session_id, "fork", "a session that runs in dsh cannot be copied: dsh has no command for it")
-
-    async def compact(
-        self, session_id: str, *, sidecar: bool = False, expires_at: float | None = None
-    ) -> None:
-        """Refuse: dsh sums a conversation up by itself, when it sees fit, and takes no command for it."""
-        del sidecar, expires_at
-        self._reject(session_id, "compact", "dsh sums a conversation up by itself and takes no command for it")
-
-    def _close_session(self, session: _Session) -> asyncio.Future[None]:
-        """Start closing a session, or join the close already under way."""
-        if session.closing is None:
-            session.closing = asyncio.get_running_loop().create_future()
-            close_task = asyncio.ensure_future(self._do_close(session, session.closing))
-            self._closing_tasks.add(close_task)
-            close_task.add_done_callback(self._closing_tasks.discard)
-        return session.closing
-
-    async def _do_close(self, session: _Session, closed: asyncio.Future[None]) -> None:
-        from config.nekopower_settings import DSH_CLOSE_SECONDS
-
-        let_go = True
-        try:
-            session.queue.clear()
-            session.aborting = True
-            for task in list(session.asks):
-                task.cancel()
-            process = session.process
-            if process is not None and process.connection.alive and session.dsh_id:
-                try:
-                    # Closing stops the turn, its commands and its jobs, and
-                    # writes the session's log.
-                    await process.connection.request(
-                        "session/close", {"sessionId": session.dsh_id}, timeout=DSH_CLOSE_SECONDS
-                    )
-                except (AcpError, asyncio.TimeoutError) as exc:
-                    # dsh may still hold the session; see ``_forget``.
-                    let_go = False
-                    logger.warning("closing dsh session %s failed: %s", session.id, exc)
-            run = session.run
-            if run is not None:
-                await asyncio.wait({run}, timeout=DSH_CLOSE_SECONDS)
-                if not run.done():
-                    run.cancel()
-        except Exception:  # noqa: BLE001 - a failing close still removes the session
-            logger.exception("closing dsh session %s failed", session.id)
-        finally:
-            self._forget(session, slot_free=let_go)
-            self._emit(session, protocol.EndedEvent(session_id=session.id, reason="closed"))
-            closed.set_result(None)
-
-    async def shutdown(self) -> None:
-        """Close every session and end every dsh process. Afterwards the runtime can be used again."""
-        self._shutdowns += 1
-        try:
-            # Sessions on their way in are closed as soon as they exist. Those
-            # that take too long are given up: none is to start, nor to start
-            # a dsh process, after this returned.
-            starting = list(self._starting)
-            if starting:
-                await asyncio.wait([session.opening for session in starting], timeout=_SHUTDOWN_OPENING_WAIT_SECONDS)
-                late = [session for session in starting if not session.opening.done()]
-                for session in late:
-                    if session.opener is not None:
-                        session.opener.cancel()
-                if late:
-                    await asyncio.wait([session.opening for session in late])
-            async with self._process_lock:
-                processes, self._processes = list(self._processes.values()), {}
-            if processes:
-                await asyncio.gather(*(self._retire(process) for process in processes), return_exceptions=True)
-            # And those no longer listed: being ended for having been idle,
-            # or told to let go of a session whose start failed.
-            leaving = [*self._retiring, *self._closing_quietly]
-            if leaving:
-                await asyncio.gather(*leaving, return_exceptions=True)
-            for session in list(self._sessions.values()):
-                # One whose process never came up, or was gone before it was closed.
-                await asyncio.shield(self._close_session(session))
-            await self._endpoint.stop()
-            await self._forwarder.aclose()
-        finally:
-            self._shutdowns -= 1
+    async def _shutdown_done(self) -> None:
+        await self._forwarder.aclose()

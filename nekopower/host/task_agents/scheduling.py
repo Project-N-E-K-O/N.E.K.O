@@ -304,7 +304,8 @@ class SchedulingMixin:
         # would then belong to nobody.
         if on_handoff is not None:
             on_handoff()
-        if commission.source in ("ask", "cron") and still_wanted is not None:
+        # (And what the user said in the agency: NekoPower may be switched off as it is started.)
+        if commission.source in ("ask", "cron", "console") and still_wanted is not None:
             return await asyncio.shield(
                 self._spawn(
                     self._launch(
@@ -1248,7 +1249,7 @@ class SchedulingMixin:
                     # It was looked at when the runtime was named (``runtime_refusal``): its
                     # preset or its model was changed since, or the preset names the runtime
                     # itself. (Of one that is not there, that is the reason: ``choose``.)
-                    raise RuntimeUnavailable(where.name, RUNTIME_REFUSALS[unfit])
+                    raise RuntimeUnavailable(where.name, RUNTIME_REFUSALS[unfit], unfit)
             from nekopower.host.role_models import is_free_key
 
             model = await self._model_of(config)
@@ -1257,6 +1258,9 @@ class SchedulingMixin:
             session.fallback_free = (
                 is_free_key(model.fallback_model.api_key) if model.fallback_model is not None else False
             )
+            # As the model has them: a runtime on the user's own account sets them aside, and
+            # the built-in one that takes over from it has them again.
+            model_keys = (session.free, session.fallback_free)
             session.fallback_model = (
                 model.fallback_model.model if model.fallback_model is not None else None
             )
@@ -1265,6 +1269,11 @@ class SchedulingMixin:
             # Uninstall/replace must see this commission before pre-compaction or gateway setup yields.
             session.runtime, session.runtime_name = runtime, runtime_name
             driver = self._runtimes.driver_for(runtime_name)
+            if self._on_own_account(runtime_name):
+                # It works on the user's own account there, and not with the model above:
+                # nothing it does goes against the free daily quota.
+                session.free = False
+                session.fallback_free = False
             # COMPACT-16: before resuming a long transcript of the host's on a new
             # model with a smaller context window, pre-compact once using the
             # previous larger-window model (best-effort, fail-open).
@@ -1355,7 +1364,9 @@ class SchedulingMixin:
                 # as it was. What it was to be told goes with the stop.
                 if outcome is not None:
                     outcome[:] = ["unwanted"]
-                if commission.source == "cron" and commission.status not in ENDED_STATUSES:
+                # (What the user said in the agency has nobody to take it up again once its
+                # request is answered: left queued and out of the queue, its session would be busy for good.)
+                if commission.source in ("cron", "console") and commission.status not in ENDED_STATUSES:
                     await abandon_unwanted_start()
                 elif commission.status == "queued":
                     # A PR repair has a worktree reservation to give back. Other
@@ -1428,10 +1439,16 @@ class SchedulingMixin:
             # Only whose it is on record must not be written over: ``note_project`` below.)
             # A blocked or failed commission must be working again before its
             # opening brief can reserve a call against the new run.
-            spec = await self._spec(
-                commission, kept, model, workdir=workdir, session_dir=session_path, gateway=gateway_spec,
-                template=template, head_of=now_as,
-            )
+            async def spec_for(name: str) -> Any:
+                # A runtime its sessions cannot be handed the gateway in is not handed it,
+                # nor told of it: the built-in one that takes over from such a runtime is.
+                return await self._spec(
+                    commission, kept, model, workdir=workdir, session_dir=session_path,
+                    gateway=gateway_spec if self._runtimes.capabilities(name).gateway else None,
+                    template=template, head_of=now_as,
+                )
+
+            spec = await spec_for(runtime_name)
             session.changes_files = not _CHANGING_TOOLS <= set(spec.disabled_tools)
             if session.changes_files and kept.kind == "child" and kept.parent_id and tree is None:
                 # One a leader started was looked at when it asked for it
@@ -1502,7 +1519,9 @@ class SchedulingMixin:
                 # says why in an event, which came or is on its way.
                 if refusal is not None:
                     # It was asked for by name: nothing else takes its place.
-                    raise RuntimeUnavailable(where.name, await self._said_of_refused_start(where.name, refusal))
+                    raise RuntimeUnavailable(
+                        where.name, await self._said_of_refused_start(where.name, refusal), "runtime_not_started"
+                    )
                 # The reason is recorded there (``_on_error``). The runtime
                 # does not hold the commission, so the built-in one takes it
                 # here and now, as when it could not be made ready (starting
@@ -1511,8 +1530,11 @@ class SchedulingMixin:
                 driver = None
                 runtime_name, runtime = self._runtimes.fallback()
                 session.runtime, session.runtime_name = runtime, runtime_name
+                session.free, session.fallback_free = model_keys
                 await self._ledger.update(commission.id, runtime=runtime_name)
                 await self._ledger.update_session(session.session_id, runtime=runtime_name)
+                if gateway_spec is not None and spec.gateway is None:
+                    spec = await spec_for(runtime_name)
                 if not await open_if_authorized(runtime, spec):
                     return False
             if driver is not None and begun_in == runtime_name and not (

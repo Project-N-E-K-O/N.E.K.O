@@ -58,12 +58,13 @@ import re
 import shutil
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
 from nekopower.host import call_audit
 from nekopower.host.decision import TIER_ARCHIVE, TIER_CONSOLIDATE, TIER_REVIEW
+from nekopower.host.journal.fulltext import JOURNAL_DIR_NAME
 from nekopower.host.ledger import ACTIVE_STATUSES, CARD_FIELDS, ENDED_STATUSES, Commission, Ledger, LedgerEvent, Session
 from nekopower.host.paths import (
     DEFAULT_PROJECT,
@@ -88,6 +89,7 @@ from nekopower.host.space import (
     _shown,
     redact,
 )
+
 
 logger = logging.getLogger(__name__)
 
@@ -684,6 +686,7 @@ class SpaceKeeper:
         release_session: Callable[[str], None] | None = None,
         hold_files: Callable[[str], bool] | None = None,
         release_files: Callable[[str], None] | None = None,
+        written_out: Callable[[], Awaitable[None]] | None = None,
         forget_runtime_session: Callable[[Path], bool] | None = None,
         reap_work_dirs: Callable[[float, dict[str, Any]], Any] | None = None,
         reap_worktrees: Callable[[float, dict[str, Any]], Any] | None = None,
@@ -703,6 +706,9 @@ class SpaceKeeper:
         self._release_session = release_session
         self._hold_files = hold_files
         self._release_files = release_files
+        # Waits for what was handed to be written into sessions' directories (the whole of
+        # long texts of their journals) to be written: nothing comes after the cleaning.
+        self._written_out = written_out
         self._forget_runtime_session = forget_runtime_session
         self._reap_work_dirs = reap_work_dirs
         self._reap_worktrees = reap_worktrees
@@ -2591,7 +2597,18 @@ class SpaceKeeper:
         except OSError:
             failed = True
             logger.warning("the system snapshot of an old session could not be removed", exc_info=True)
-        outputs = directory / _OUTPUTS_NAME
+        for kept_dir in (_OUTPUTS_NAME, JOURNAL_DIR_NAME):
+            outputs = directory / kept_dir
+            removed, failed, freed = SpaceKeeper._remove_kept_dir(outputs, measure_fn, removed, failed, freed)
+        if failed:
+            return _NOT_REMOVED, freed
+        return (_REMOVED if removed else _NOTHING), freed
+
+    @staticmethod
+    def _remove_kept_dir(
+        outputs: Path, measure_fn: Any, removed: bool, failed: bool, freed: int
+    ) -> tuple[bool, bool, int]:
+        """Remove a directory a session's record keeps beside its transcript (tool output, the whole of its journal's texts)."""
         try:
             if outputs.is_dir() and not outputs.is_symlink():
                 out_before = 0
@@ -2616,9 +2633,7 @@ class SpaceKeeper:
         except OSError:
             failed = True
             logger.warning("old tool output could not be removed", exc_info=True)
-        if failed:
-            return _NOT_REMOVED, freed
-        return (_REMOVED if removed else _NOTHING), freed
+        return removed, failed, freed
 
     @staticmethod
     def _clean_session(directory: Path, session_id: str) -> str:
@@ -2714,6 +2729,12 @@ class SpaceKeeper:
             if not copies_ok:
                 return _NOT_REMOVED, copies_freed
             directory = Path(await asyncio.to_thread(self._session_dir_of, current))
+            if self._written_out is not None:
+                # Held: nothing more is handed over for it. What was handed over before is
+                # written first, and does not bring back what is removed below. After the look at
+                # its commissions: one that became another session's before it takes its long texts
+                # along on that same thread, and they are not removed here on their way.
+                await self._written_out()
             use_direct_bytes = (
                 measure_fn is not None
                 and self._clean_session is SpaceKeeper._clean_session

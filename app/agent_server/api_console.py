@@ -44,7 +44,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import StreamingResponse
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +84,14 @@ _SELECTED_LIMIT = 64
 _NOTE_WAIT_SECONDS = 4.0
 # The sentences still being passed on after their route has answered, kept referenced until done.
 _notes_on_their_way: "set[asyncio.Future[Any]]" = set()
+# How many entries of a journal a page is given at a time when it does not say, and at most.
+_JOURNAL_PAGE = 80
+_JOURNAL_PAGE_MAX = 500
+# How often a connection that is told nothing is sent a line all the same, in seconds: no part
+# of the way between it and the page takes it for one that was left.
+_STREAM_BEAT_SECONDS = 15.0
+# How many sessions one connection may follow.
+_STREAM_SESSIONS_MAX = 64
 
 
 def _note_passed_on(task: "asyncio.Future[Any]") -> None:
@@ -91,8 +100,32 @@ def _note_passed_on(task: "asyncio.Future[Any]") -> None:
         logger.warning(
             "a sentence added to an answer could not be passed on (exc_type=%s)", type(task.exception()).__name__
         )
+
+
+def _stop_after_answer_done(task: "asyncio.Future[Any]") -> None:
+    _notes_on_their_way.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        logger.warning(
+            "an answer and the stop that was to follow it did not both go through (exc_type=%s)",
+            type(task.exception()).__name__,
+        )
 # The longest words a page may look for in what was said.
 _QUERY_LIMIT = 500
+
+
+class _LettingGo(StreamingResponse):
+    """A stream that calls ``on_end`` however it ends: also where the page went before its first piece was asked
+    for (a generator never begun runs no ``finally`` of its own, and the server does not close it)."""
+
+    def __init__(self, content: Any, *, on_end: Callable[[], None], **more: Any) -> None:
+        super().__init__(content, **more)
+        self._on_end = on_end
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._on_end()
 
 
 def _refuse(status: int, code: str, **more: Any) -> HTTPException:
@@ -1120,6 +1153,141 @@ def build_console_router(
         project, _ = scope(project)
         return {"success": True, **(await host.board(project, None, known_revision or None))}
 
+    # -- the agency: the sessions, their journals, and what is pushed of them -----
+    #
+    # docs/design/nekopower-agency/03-session-journal-and-stream.md. Read only, but for the
+    # place the user read to and what the user hands a session. No model is asked.
+
+    async def session_or_404(host: Any, session_id: str) -> Any:
+        session = await host.ledger.get_session(session_id)
+        if session is None:
+            raise _refuse(404, "no_session")
+        return session
+
+    @router.get("/sessions")
+    async def list_sessions(archived: bool = False, before: int | None = None) -> dict[str, Any]:
+        """Return the rows of the sessions at work and in use, or (``archived``) a page of those put away."""
+        if before is not None and not 0 < before <= _ROW_MAX:
+            raise _refuse(400, "bad_number", field="before")
+        host = await get_host()
+        return {"success": True, **(await host.sessions_listing(archived=archived, before=before))}
+
+    @router.get("/sessions/{session_id}/journal/outline")
+    async def journal_outline(session_id: str) -> dict[str, Any]:
+        """Return an outline of every turn of a session's journal, and whatever belongs to no turn, whole."""
+        host = await get_host()
+        await session_or_404(host, session_id)
+        return {"success": True, **(await host.journal.outline(session_id))}
+
+    @router.get("/sessions/{session_id}/journal")
+    async def journal_page(
+        session_id: str, before: int | None = None, since: int | None = None, limit: int = _JOURNAL_PAGE
+    ) -> dict[str, Any]:
+        """Return a page of a session's journal: the latest before ``before``; or, with ``since``, what changed after it."""
+        for name, value in (("before", before), ("since", since)):
+            if value is not None and not 0 <= value <= _ROW_MAX:
+                raise _refuse(400, "bad_number", field=name)
+        if not 1 <= limit <= _JOURNAL_PAGE_MAX:
+            raise _refuse(400, "bad_number", field="limit")
+        host = await get_host()
+        await session_or_404(host, session_id)
+        if since is not None:
+            return {"success": True, **(await host.journal.changes(session_id, since=since, limit=limit))}
+        return {"success": True, **(await host.journal.page(session_id, before=before, limit=limit))}
+
+    @router.get("/sessions/{session_id}/journal/content")
+    async def journal_content(session_id: str, commission: str, seq: int, field: str, offset: int = 0) -> dict[str, Any]:
+        """Return a piece of the whole of a long text of a session's journal, by the row it is of; never by a path."""
+        if not 0 <= seq <= _ROW_MAX or not 0 <= offset <= _ROW_MAX:
+            raise _refuse(400, "bad_number", field="seq" if not 0 <= seq <= _ROW_MAX else "offset")
+        host = await get_host()
+        await session_or_404(host, session_id)
+        found = await host.journal.content(session_id, commission, seq, field, offset)
+        if found is None:
+            raise _refuse(404, "no_full_text")
+        return {"success": True, **found}
+
+    @router.post("/sessions/{session_id}/read")
+    async def read_session(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Put on record how far the user read a session's journal: further than before, or nothing changes."""
+        cursor = (payload or {}).get("cursor")
+        if isinstance(cursor, bool) or not isinstance(cursor, int) or not 0 <= cursor <= _ROW_MAX:
+            raise _refuse(400, "bad_number", field="cursor")
+        host = await get_host()
+        if not await host.mark_read(session_id, cursor):
+            raise _refuse(404, "no_session")
+        return {"success": True}
+
+    @router.post("/sessions/{session_id}/commissions")
+    async def hand_session_work(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Hand a session that has nothing in hand what the user wrote, as a commission of its own. No model is asked.
+
+        One that is at something is told more instead (``/commissions/{id}/tell``):
+        409 ``session_busy``. ``not_taking_work`` for one put away; ``switched_off``
+        while NekoPower or its task agents are off; ``no_room`` where a disk it
+        would work on is too full (on record as failed); ``too_long`` for more than
+        it is given whole (``AGENCY_COMMISSION_TEXT_MAX_TOKENS``; nothing is filed).
+        """
+        text = text_of(payload or {}, "text", required=True)
+        if not text.strip():
+            raise _refuse(400, "bad_text", field="text")
+        host = await get_host()
+        try:
+            commission_id = await host.commission_in_session(session_id, text)
+        except LookupError:
+            raise _refuse(404, "no_session") from None
+        except ValueError as exc:
+            code = str(exc)
+            raise _refuse(409, code if code in ("session_busy", "not_taking_work", "switched_off", "no_room", "too_long") else "not_taken") from None
+        return {"success": True, "commission_id": commission_id}
+
+    @router.get("/stream")
+    async def stream(request: Request, session: list[str] = Query(default=[]), after: int | None = None) -> StreamingResponse:
+        """Push what changes in the journals and the sessions, as server-sent events, for as long as the page is there.
+
+        ``session`` names the sessions whose entries it is told (any number
+        up to ``_STREAM_SESSIONS_MAX``); every connection is told of the rows
+        of the sessions and of the questions. Told first what came after
+        the number it had last: ``Last-Event-ID`` as the browser sends it on
+        its own, or else ``after``.
+        """
+        if len(session) > _STREAM_SESSIONS_MAX:
+            raise _refuse(400, "too_many_sessions")
+        said = (request.headers.get("last-event-id") or "").strip()
+        resume: int | None = after
+        if said:
+            if not said.isascii() or not said.isdigit() or len(said) > 19:
+                raise _refuse(400, "bad_number", field="Last-Event-ID")
+            resume = int(said)
+        if resume is not None and not 0 <= resume <= _ROW_MAX:
+            raise _refuse(400, "bad_number", field="after")
+        host = await get_host()
+        try:
+            hub = await host.journal_hub()
+        except RuntimeError as exc:
+            if type(exc).__name__ == "HostShuttingDown":
+                raise _refuse(503, "agent_unreachable") from None
+            raise
+        listener = await hub.connect(session, resume)
+
+        async def told() -> Any:
+            try:
+                yield "retry: 3000\n\n"
+                while True:
+                    note = await listener.next(_STREAM_BEAT_SECONDS)
+                    if await request.is_disconnected():
+                        return
+                    yield ": still here\n\n" if note is None else note.text()
+            finally:
+                hub.disconnect(listener)
+
+        return _LettingGo(
+            told(),
+            on_end=lambda: hub.disconnect(listener),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
     @router.get("/templates")
     async def get_templates(project: str | None = None) -> dict[str, Any]:
         """Return what kinds of task agent there are to choose from."""
@@ -1383,12 +1551,24 @@ def build_console_router(
 
     @router.post("/commissions/{commission_id}/tell")
     async def tell_commission(commission_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        """Pass a sentence of the user's on to a task agent that is at work."""
-        text = text_of(payload or {}, "text", required=True)
+        """Pass a sentence of the user's on to a task agent that is at work.
+
+        ``question_id``, where the page sends it, is the question the user saw
+        as they said it (null for none): a sentence said while the task agent
+        waits on another one is not taken (409 ``not_taken``), rather than
+        taken for the answer to that. Without it, as it always was.
+        """
+        payload = payload or {}
+        text = text_of(payload, "text", required=True)
         if not text.strip():
             raise _refuse(400, "bad_text", field="text")
+        seen: dict[str, Any] = {}
+        if "question_id" in payload:
+            if payload["question_id"] is not None and not isinstance(payload["question_id"], str):
+                raise _refuse(400, "bad_text", field="question_id")
+            seen["seen_question"] = payload["question_id"]
         host = await get_host()
-        if not await host.tell(commission_id, text):
+        if not await host.tell(commission_id, text, **seen):
             # It is over, or not one a task agent works on: nothing took the sentence.
             raise _refuse(409, "not_taken")
         return {"success": True}
@@ -1507,6 +1687,9 @@ def build_console_router(
         payload = payload or {}
         text = text_of(payload, "text") or ""
         note = (text_of(payload, "note") or "").strip()
+        then_stop = payload.get("then_stop")
+        if then_stop is not None and not isinstance(then_stop, bool):
+            raise _refuse(400, "bad_option", field="then_stop")
         choice, question_id = payload.get("choice"), payload.get("question_id")
         for value in (choice, question_id):
             if value is not None and not isinstance(value, str):
@@ -1579,6 +1762,36 @@ def build_console_router(
                 picked = build_answers(asked.get("questions") or [], "", selected)["answers"]
                 if not any(answer["selected"] for answer in picked):
                     raise _refuse(400, "bad_text", field="selected")
+        if then_stop:
+
+            async def answered_then_stopped() -> dict[str, Any] | None:
+                run = await host.run_of(commission_id)
+                if not await host.answer(commission_id, text, choice=choice, question_id=question_id, selected=selected):
+                    return None
+                # The run that asked is the one stopped, and none that began since its question was answered.
+                return await stop_and_say(host, commission_id, all_told=True, run=run)
+
+            # Both, or the answer alone where it is not taken: as a task of its own, kept referenced, so
+            # that a page that goes away between the two (the request cancelled) leaves no answer in
+            # without the stop that was to follow it.
+            doing = asyncio.ensure_future(answered_then_stopped())
+            _notes_on_their_way.add(doing)
+            doing.add_done_callback(_stop_after_answer_done)
+            stopped = await asyncio.shield(doing)
+            if stopped is None:
+                raise _refuse(409, "not_taken")
+            # What goes wrong after the answer is no failure of the request: the answer is in, and the
+            # page is told that the work was not stopped, to be stopped once more.
+            reply: dict[str, Any] = {"success": True, "stopped": stopped["stopped"]}
+            if not stopped["stopped"]:
+                # How it stands: it may have come to its end by itself, with the answer. And, with a code, which of
+                # two it is: what worked on it is still to be closed (``stop_unclosed``), or the run that asked is
+                # over and another began (``not_taken``), which is not the one to stop.
+                reply.update(stopped)
+            if note:
+                # Nobody is there to be told it any more.
+                reply["note_taken"] = False
+            return reply
         if not await host.answer(commission_id, text, choice=choice, question_id=question_id, selected=selected):
             # It asked nothing, or what it asked was answered or withdrawn meanwhile.
             raise _refuse(409, "not_taken")
@@ -1647,14 +1860,72 @@ def build_console_router(
             body["governance_unavailable"] = True
         return body
 
+    async def stop_and_say(host: Any, commission_id: str, *, all_told: bool, run: int | None = None) -> dict[str, Any]:
+        """Stop a commission's work; say how it stands, and whether it was stopped and what worked on it told to close.
+
+        ``stopped`` true: it is down as stopped and closing what worked on it
+        raised nothing; with ``all_told`` (asked by a caller that says which
+        run it means, as the agency does), the plugin server took the cancel of
+        every run of it as well. Without, one it did not take is passed over,
+        as it always was. A runtime in a process of its own is told to close,
+        not waited for: that it is gone is not what this says.
+
+        Raises ``LookupError`` for one not on record. Where closing what
+        worked on it fails, it is down as stopped all the same (written
+        first): ``stopped`` false, ``code`` ``stop_unclosed``, and stopping
+        it once more closes what is left. Where ``run`` is given and is not
+        its run any more as the stop is written, nothing is stopped:
+        ``stopped`` false, ``code`` ``not_taken``.
+        """
+        from nekopower.host.task_brain import NotThisRun
+
+        try:
+            # With ``all_told``, also where the plugin server did not take the cancel of a run of it: not stopped, then.
+            stopped = await host.abort(commission_id, reason="stopped", all_told=all_told, run=run)
+        except asyncio.CancelledError:
+            raise
+        except NotThisRun:
+            code = "not_taken"
+        except Exception:  # noqa: BLE001 - told as not stopped; stopped once more, what is left is closed
+            logger.warning("stopping a commission did not close all that worked on it", exc_info=True)
+            code = "stop_unclosed"
+        else:
+            if stopped is None:
+                raise LookupError(commission_id)
+            return {"status": stopped.status, "stopped": stopped.status == "cancelled"}
+        stands = await host.ledger.get(commission_id)
+        if stands is None:
+            raise LookupError(commission_id)
+        return {"status": stands.status, "stopped": False, "code": code}
+
     @router.post("/commissions/{commission_id}/stop")
-    async def stop_commission(commission_id: str) -> dict[str, Any]:
-        """Stop what a task agent is doing, as the user asks."""
+    async def stop_commission(commission_id: str, payload: dict[str, Any] | None = Body(default=None)) -> dict[str, Any]:
+        """Stop what a task agent is doing, as the user asks.
+
+        ``run``, where the page sends it, is the run of the commission it
+        meant to stop (``commission.run`` of a session's row): one that ended
+        and was taken up again since is not stopped (409 ``not_taken``), up
+        to where the stop is written (``Ledger.transition``'s ``only_run``).
+        Without it, as it always was. Where what worked on it could not be
+        closed it is down as stopped all the same, and this fails as it did
+        (500), with the code ``stop_unclosed`` and how it stands: stopped
+        once more, what is left is closed. With ``run``, a cancel of a run of
+        it the plugin server did not take fails so too; without, it is passed
+        over as before.
+        """
+        run = (payload or {}).get("run")
+        if run is not None and (isinstance(run, bool) or not isinstance(run, int)):
+            raise _refuse(400, "bad_number", field="run")
         host = await get_host()
-        stopped = await host.abort(commission_id, reason="stopped")
-        if stopped is None:
-            raise _refuse(404, "no_commission")
-        return {"success": True, "status": stopped.status}
+        try:
+            said = await stop_and_say(host, commission_id, all_told=run is not None, run=run)
+        except LookupError:
+            raise _refuse(404, "no_commission") from None
+        if said.get("code") == "not_taken":
+            raise _refuse(409, "not_taken")
+        if not said["stopped"] and said.get("code"):
+            raise HTTPException(500, {"code": said["code"], "status": said["status"]})
+        return {"success": True, **said}
 
     @router.post("/space/projects/archive")
     async def archive_project(payload: dict[str, Any]) -> dict[str, Any]:

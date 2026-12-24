@@ -386,11 +386,15 @@ def _build_callback_instruction(
     spoken: bool = False,
     include_plugin_guidance: bool = True,
     tool_scope: str | None = None,
+    truncate: bool = True,
 ) -> str:
     """Render a list of agent_task_callbacks into the LLM injection string.
 
     Specialized prompts that already define how the character handles plugin
     messages can omit the generic guidance to retain their data budget.
+
+    ``truncate=False`` returns the text without the total token cap, for
+    ``split_callbacks_by_instruction_budget`` to see what the cap would cut.
 
     Each callback carries an ``origin`` tag stamped by the host at the
     EventBus → callback boundary:
@@ -525,15 +529,60 @@ def _build_callback_instruction(
     # would pull her back to repeating the push as it is.
     if include_plugin_guidance:
         rendered = _plugin_callback_guidance(callbacks, lang, speech_only=speech_only) + rendered
+    # Last line of the request, so a long message cannot truncate it away.
+    tail = "\n" + _loc(SYSTEM_NOTIFICATION_PLUGIN_SPEECH_ONLY_TAIL, lang) if speech_only else ""
+    if not truncate:
+        return rendered + tail
     # Total input budget: many callbacks accumulating must not blow up the turn.
+    # A caller that acknowledges what it rendered selects within it beforehand.
     from utils.tokenize import count_tokens, truncate_to_tokens
     from config import AGENT_CALLBACK_TOTAL_MAX_TOKENS
-    if speech_only:
-        # Last line of the request, so a long message cannot truncate it away.
-        tail = "\n" + _loc(SYSTEM_NOTIFICATION_PLUGIN_SPEECH_ONLY_TAIL, lang)
-        budget = max(0, AGENT_CALLBACK_TOTAL_MAX_TOKENS - count_tokens(tail))
-        return truncate_to_tokens(rendered, budget) + tail
-    return truncate_to_tokens(rendered, AGENT_CALLBACK_TOTAL_MAX_TOKENS)
+    budget = max(0, AGENT_CALLBACK_TOTAL_MAX_TOKENS - count_tokens(tail))
+    return truncate_to_tokens(rendered, budget) + tail
+
+
+def split_callbacks_by_instruction_budget(callbacks: list, render) -> tuple[list, list]:
+    """Split a FIFO batch into (what one instruction holds whole, the rest).
+
+    ``render(batch, truncate=...)`` is the caller's own rendering, so headers,
+    guidance and the closing line count as they really come out, and a body that
+    is both summary and detail counts once. Adding up estimates per callback
+    would send fewer at a time, and each extra turn is another model call.
+
+    The first callback is always taken: alone over the budget it goes out cut,
+    as waiting would never make it fit.
+    """
+    def fits(size: int) -> bool:
+        batch = callbacks[:size]
+        return render(batch, truncate=True) == render(batch, truncate=False)
+
+    if len(callbacks) < 2 or fits(len(callbacks)):
+        return callbacks, []
+    low, high = 1, len(callbacks)
+    while high - low > 1:
+        middle = (low + high) // 2
+        if fits(middle):
+            low = middle
+        else:
+            high = middle
+    return callbacks[:low], callbacks[low:]
+
+
+_SPLIT_TAIL_KEY = "_split_batch_tail"
+
+
+def mark_split_tail(callbacks: list) -> None:
+    """Note on each cue that the turn its batch went out in had no room for it.
+
+    Kept on the cue because it outlives any one attempt: however often it fails,
+    it stays ahead of what arrived later, and no session is opened just for it.
+    """
+    for cb in callbacks:
+        cb[_SPLIT_TAIL_KEY] = True
+
+
+def has_split_tail(callbacks: list) -> bool:
+    return any(cb.get(_SPLIT_TAIL_KEY) for cb in callbacks)
 
 
 def _format_voice_swap_item(

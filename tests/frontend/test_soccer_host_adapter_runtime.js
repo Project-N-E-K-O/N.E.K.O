@@ -585,10 +585,12 @@ async function main() {
 
   const timeoutRequest = adapter.requestDialogue(
     { runtime_test_mode: 'pending' },
-    { timeoutMs: 5 },
+    { timeoutMs: 5000 },
   ).then(() => null, (error) => error);
   await new Promise((resolve) => setImmediate(resolve));
-  const requestTimeout = Array.from(timeouts.values()).at(-1);
+  const requestTimeout = Array.from(timeouts.entries())
+    .filter(([id]) => timeoutDelays.get(id) > 1000 && timeoutDelays.get(id) <= 5000)
+    .at(-1)?.[1];
   assert(typeof requestTimeout === 'function', 'request timeout was not registered');
   requestTimeout();
   const timeoutError = await timeoutRequest;
@@ -702,12 +704,12 @@ async function main() {
   const heartbeatFailurePromise = heartbeatAdapter.heartbeat(
     { runtime_test_mode: 'pending' },
     {
-      timeoutMs: 7,
+      timeoutMs: 8000,
     },
   ).then(() => null, (error) => error);
   await new Promise((resolve) => setImmediate(resolve));
   const heartbeatTimeout = Array.from(timeouts.entries())
-    .filter(([id]) => timeoutDelays.get(id) === 7)
+    .filter(([id]) => timeoutDelays.get(id) > 4500 && timeoutDelays.get(id) <= 8000)
     .at(-1)?.[1];
   assert(typeof heartbeatTimeout === 'function', 'heartbeat request timeout was not registered');
   heartbeatTimeout();

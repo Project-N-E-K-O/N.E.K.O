@@ -150,6 +150,7 @@ def _make_mgr(session=None) -> core_module.LLMSessionManager:
     mgr.goodbye_silent_updated_at = 0.0
     mgr.proactive_manager = MagicMock()
     mgr.proactive_manager.min_gap_s = 0.0
+    mgr.proactive_manager.gap_remaining_s = 0.0
     mgr._get_text_guard_max_length = MagicMock(return_value=200)
     # Patch OmniRealtimeClient /OmniOfflineClient isinstance checks:
     # tests focus on OmniOfflineClient; construct other branches explicitly.

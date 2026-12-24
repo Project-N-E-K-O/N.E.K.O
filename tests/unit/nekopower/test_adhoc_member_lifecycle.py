@@ -520,7 +520,7 @@ async def test_ledger_v20_upgrade_adds_sessions_adhoc_column_in_place(tmp_path):
         kept = await reopened.get_session(existing.id)
         assert kept is not None and kept.adhoc == 0
         version = await reopened.run(lambda c: c.execute("PRAGMA user_version").fetchone()[0])
-        assert version == 21
+        assert version == 22
         created = await reopened.create_session(
             name="Fresh adhoc", lanlan_name="Lan", kind="line", project="Shop", workdir=str(tmp_path), adhoc=1
         )

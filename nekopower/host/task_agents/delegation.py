@@ -1427,6 +1427,11 @@ class DelegationMixin:
                 workdir=workdir,
                 session_id_override=fork_session_id,
                 runtime=str(runtime).strip() if runtime is not None else None,
+                tool_call_id=(
+                    str(payload["tool_call_id"]).strip()
+                    if isinstance(payload.get("tool_call_id"), str) and payload["tool_call_id"].strip()
+                    else None
+                ),
             )
         except BaseException:
             if fork_copy is not None:
@@ -1449,6 +1454,7 @@ class DelegationMixin:
         chosen: dict[str, Any] | None = None,
         session_id_override: str | None = None,
         runtime: str | None = None,
+        tool_call_id: str | None = None,
     ) -> tuple[str, Commission]:
         """File and start a task agent for a commission (``subagent``, ``start_team``); returns its name and its commission.
 
@@ -1459,7 +1465,9 @@ class DelegationMixin:
         (``_runtime_wanted``); without one it runs where the one that
         starts it does. Raises when the parent was stopped meanwhile, no
         place is free for it, or the runtime it was asked to run in, by
-        name here or by its preset, does not take it.
+        name here or by its preset, does not take it. ``tool_call_id`` is
+        the call it was started by, where one call starts one (it goes on
+        record with it: the journal puts it on that call).
         """
         session_id = parent.id
         async with self._naming_members:
@@ -1510,6 +1518,8 @@ class DelegationMixin:
             started["preset"] = preset
         if runtime is not None:
             started["runtime"] = runtime
+        if tool_call_id:
+            started["tool_call_id"] = tool_call_id
         await self._ledger.append_event(parent.id, "subagent_started", started)
         # It starts now or not at all (see ``_NO_PLACE_REASON``); the parent
         # is told so and can do that part itself. Its result comes back to the

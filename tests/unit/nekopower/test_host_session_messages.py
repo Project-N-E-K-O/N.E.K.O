@@ -1719,6 +1719,10 @@ def test_a_path_with_a_line_break_in_it_is_not_said_in_the_hosts_own_words():
 
 
 async def test_another_sessions_files_are_read_without_asking_and_never_written(hosts, tmp_path):
+    import os
+
+    from nekopower.runtime.session_space import RECORD_FILES
+
     host = _host(hosts, tmp_path, ScriptedLLM([_report("ready", "one"), _report("ready", "two")]))
     first = await wait_status(host, (await _dispatch(host, "build the site")).commission_id, "done")
     second = await wait_status(host, (await _dispatch(host, "paint the fence")).commission_id, "done")
@@ -1743,6 +1747,27 @@ async def test_another_sessions_files_are_read_without_asking_and_never_written(
     record = await ruling("read", "outside_read", Path(place.session_dir) / "transcript.jsonl")
     assert record == {"allow": False, "reason": words.SESSION_RECORD_READ_REFUSED}
     assert (await ruling("read", "outside_read", Path(place.session_dir) / "system.json"))["allow"] is False
+    # Nor any other of the files it keeps of itself: the same as a search further up leaves out. Among those the
+    # caller works on, too, and under a second name.
+    kept = []
+    for name in sorted(RECORD_FILES):
+        (Path(place.session_dir) / name).touch()
+        kept += [await ruling("read", category, Path(place.session_dir) / name) for category in ("outside_read", "workdir_files")]
+        os.link(Path(place.session_dir) / name, Path(place.workdir) / f"{name}.txt")
+        kept.append(await ruling("read", "outside_read", Path(place.workdir) / f"{name}.txt"))
+    assert kept == [record] * (3 * len(RECORD_FILES))
+    # Its plan and its list of tasks are read as what it worked on is.
+    assert [(await ruling("read", "outside_read", Path(place.session_dir) / name))["allow"] for name in ("plan.md", "tasks.json")] == [True] * 2
+    # Nor the whole of its journal's long texts, nor is that searched.
+    journal = Path(place.session_dir) / "journal"
+    journal.mkdir(parents=True, exist_ok=True)
+    (journal / "c-8-text.txt").write_text("a long thought", encoding="utf-8")
+    thought = await ruling("read", "outside_read", journal / "c-8-text.txt")
+    assert thought == {"allow": False, "reason": words.SESSION_RECORD_READ_REFUSED}
+    searched = await ruling("grep", "outside_read", journal)
+    assert searched == {"allow": False, "reason": words.SESSION_RECORD_SEARCH_REFUSED}
+    # Its names are listed as those of any directory: that reads no file of it.
+    assert (await ruling("glob", "outside_read", journal))["allow"] is True
     # Nothing is written there, whatever the settings say.
     await host.permission_store.set_mode("outside_write", "allow")
     written = await ruling("write", "outside_write", Path(place.workdir) / "index.html")
@@ -2160,6 +2185,36 @@ async def test_what_is_due_and_kept_back_does_not_delay_what_is_still_to_come(le
     assert await ledger.wakes_next_due() == 1001.0 and await ledger.wakes_next_due(after=ledger.clock.now) == 1060.0
 
 
+async def test_journals_are_looked_through_for_a_second_name_up_to_a_number_of_entries_and_no_further(hosts, tmp_path, monkeypatch):
+    import os
+
+    from config import nekopower_settings
+
+    host = _host(hosts, tmp_path, ScriptedLLM([_report("ready", "one"), _report("ready", "two")]))
+    first = await wait_status(host, (await _dispatch(host, "build the site")).commission_id, "done")
+    second = await wait_status(host, (await _dispatch(host, "paint the fence")).commission_id, "done")
+    await _let_go(host)
+    place = await host.ledger.get_session(first.session_id)
+    rule = host.task_agents._cb_permission
+    journal = Path(place.session_dir) / "journal"
+    journal.mkdir(parents=True, exist_ok=True)
+    (journal / "c-8-text.txt").write_text("a long thought", encoding="utf-8")
+    (journal / "c-9-text.txt").write_text("another thought", encoding="utf-8")
+    alias = Path(place.workdir) / "thought.txt"
+    os.link(journal / "c-9-text.txt", alias)
+
+    async def ruling() -> dict[str, Any]:
+        return await rule(second.session_id, {"tool": "read", "category": "outside_read", "path": str(alias), "workdir": second.workdir})
+
+    # Within what is looked through (both entries of its journal): its second name is found.
+    monkeypatch.setattr(nekopower_settings, "SESSION_RECORD_JOURNAL_SCAN_ENTRIES", 2)
+    assert await ruling() == {"allow": False, "reason": words.SESSION_RECORD_READ_REFUSED}
+    # Past it nothing more is looked through: read as a file of the place it is in (a second name is made
+    # by a shell command, which reads the whole all the same).
+    monkeypatch.setattr(nekopower_settings, "SESSION_RECORD_JOURNAL_SCAN_ENTRIES", 0)
+    assert (await ruling())["allow"] is True
+
+
 async def test_a_record_is_not_read_as_a_file_under_another_name_either(hosts, tmp_path):
     import os
 
@@ -2181,6 +2236,13 @@ async def test_a_record_is_not_read_as_a_file_under_another_name_either(hosts, t
     alias = Path(place.workdir) / "notes.txt"
     os.link(record, alias)
     assert await ruling(alias) == {"allow": False, "reason": words.SESSION_RECORD_READ_REFUSED}
+    # The same of a whole kept in its journal.
+    journal = Path(place.session_dir) / "journal"
+    journal.mkdir(parents=True, exist_ok=True)
+    (journal / "c-8-text.txt").write_text("a long thought", encoding="utf-8")
+    (journal / "c-9-text.txt").write_text("another thought", encoding="utf-8")
+    os.link(journal / "c-9-text.txt", Path(place.workdir) / "thought.txt")
+    assert await ruling(Path(place.workdir) / "thought.txt") == {"allow": False, "reason": words.SESSION_RECORD_READ_REFUSED}
     # Nor is it written under a second name that lies in a folder of the user's the
     # other session works in, whatever the settings allow for that folder.
     project = tmp_path / "a project of the user"
