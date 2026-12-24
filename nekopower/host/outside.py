@@ -405,12 +405,8 @@ class OutsideSessions:
                 # Told of folders that were another's by then: one that is not among these may be there all the same.
                 asked.state = "waiting"
                 return False
-            # (Whether one that waits yet can be asked is as it was the last time.)
-            asks = frozenset(
-                name for (kind, name), each in self._asked.items() if kind == asked.kind and each.code != "not_signed_in"
-            )
             await self.records.put(
-                asked.kind, asked.account, told.rows, asks=asks, whole=told.whole, since=since, archived=told.archived_whole,
+                asked.kind, asked.account, told.rows, whole=told.whole, since=since, archived=told.archived_whole,
                 projects=_by_folder(projects, [row.workdir for row in told.rows]), ours=ours, asked_at=begun,
             )
             asked.state, asked.count, asked.at = "done", len(told.rows), self._ledger._clock()
@@ -536,10 +532,15 @@ class OutsideSessions:
         """
         from config.nekopower_settings import OUTSIDE_ROWS_MAX
 
-        if await way.stamp(place, listed) == before:
-            return before
-        again = follow(mark, latest(await way.read(place, listed), OUTSIDE_ROWS_MAX))
-        return "" if again.rows or again.broken else await way.stamp(place, listed)
+        try:
+            if await way.stamp(place, listed) == before:
+                return before
+            again = follow(mark, latest(await way.read(place, listed), OUTSIDE_ROWS_MAX))
+            return "" if again.rows or again.broken else await way.stamp(place, listed)
+        except OutsideRefused as refused:
+            # What was read is read all the same; the rest is for the next time.
+            logger.info("whether something was said in a session as it was read could not be told: %s", refused.code)
+            return ""
 
     async def looked_at(self, session_ids: Sequence[str]) -> None:
         """Read on what is new of the sessions of other programs among these, now that a page follows them (one connects, or does again)."""

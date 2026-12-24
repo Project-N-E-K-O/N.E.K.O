@@ -224,7 +224,6 @@ class OutsideRecords:
     async def put(
         self, runtime: str, account: str, rows: Sequence[Listed], *, whole: bool, since: float | None, archived: bool,
         projects: Mapping[str, str], ours: frozenset[str] = frozenset(), asked_at: float | None = None,
-        asks: frozenset[str] | None = None,
     ) -> bool:
         """Take in what one place told; returns whether anything a page shows changed.
 
@@ -233,8 +232,7 @@ class OutsideRecords:
         this account alone and is not is gone there. ``projects``: which
         project of the host each folder is. ``ours``: the sessions of the
         host's own task agents. ``asked_at``: when the place was asked, for
-        what was done here meanwhile. ``asks``: the accounts that are asked,
-        this one among them; None for any there is.
+        what was done here meanwhile.
         """
         ledger = self._ledger
 
@@ -279,11 +277,9 @@ class OutsideRecords:
                 if self._touched.get(about, -1.0) >= before:
                     # Given another name, or put away, from here since it was asked.
                     del values["title"], values["archived"]
-                elif known.shown_title and account != next(
-                    (name for name in (known.account, *accounts) if name in accounts and (asks is None or name in asks)), account
-                ):
+                elif known.shown_title and account != (known.account if known.account in accounts else accounts[0]):
                     # In several accounts, each with a copy that may be called otherwise: it is what it is in the one it
-                    # is looked at in (``found_as``), whichever is asked last. Where that is not asked, in the next.
+                    # is looked at in (``found_as``), whichever is asked last, and also where that one is not to be asked.
                     del values["title"], values["first_words"], values["archived"]
                 if known.deleting_at is not None and known.deleting_at < self._begun_at:
                     # The host went away as it was being deleted, and it is there still: it was not.

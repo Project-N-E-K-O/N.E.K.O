@@ -2146,6 +2146,7 @@ class SchemaLifecycleMixin:
                              ("cron_jobs", (("revision", "INTEGER NOT NULL DEFAULT 0"),
                                             ("schedule_revision", "INTEGER NOT NULL DEFAULT 0"),
                                             ("claim_token", "TEXT"))),
+                             ("outside_sessions", (("card_title", "TEXT NOT NULL DEFAULT ''"),)),
                              ("channel_policies", (("expand_cross_group", "INTEGER NOT NULL DEFAULT 0"),)),
                              ("channel_messages", (("chat_type", "TEXT NOT NULL DEFAULT 'group'"),
                                                    ("lanlan_name", "TEXT NOT NULL DEFAULT ''"),

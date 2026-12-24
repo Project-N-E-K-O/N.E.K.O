@@ -1228,27 +1228,23 @@ async def test_one_that_is_called_otherwise_in_another_account_keeps_its_name(th
         assert await told("acct-x", "As it is there", True) == "As it is here"
 
 
-async def test_one_without_a_title_keeps_its_name_and_one_whose_account_is_not_asked_has_that_of_the_next(there, tmp_path):  # noqa: F811
+async def test_one_without_a_title_keeps_its_name_too(there, tmp_path):  # noqa: F811
     host, _client, _driver, theirs, session = await gone_on(there, tmp_path)
     row, records = theirs.rows["theirs-1"], host.outside.records
     await records.update(session, title="", first_words="Fix it")
     # (What was changed from here just now is not taken from a list: that is not what this is about.)
     records._touched.clear()
 
-    async def told(account: str, title: str, archived: bool, asks: frozenset[str] | None = None) -> tuple[str, bool]:
+    async def told(account: str, title: str, archived: bool) -> tuple[str, bool]:
         await records.put(
             "fake", account, [replace(row, title=title, first_words="Fix it", archived=archived)], whole=False, since=None,
-            archived=True, projects={}, asks=asks,
+            archived=True, projects={},
         )
         held = await records.get(session)
         assert held.shown_title == (await host.ledger.get_session(session)).name
         return held.shown_title, held.archived
 
     assert await told("acct-x", "Other", True) == ("Fix it", False)
-    # Nobody is signed in as the one it is looked at in: what is done in the others is seen, in the first of them.
-    asks = frozenset({"acct-x", "acct-y"})
-    assert await told("acct-x", "Other", True, asks) == ("Other", True)
-    assert await told("acct-y", "Yet another", False, asks) == ("Other", True)
     assert await told("own", "Mine", False) == ("Mine", False)
 
 
@@ -1307,25 +1303,40 @@ async def test_what_is_said_there_as_it_was_read_is_not_passed_over(there, monke
     assert not await host.outside.follow(row["id"]) and len(reads) == many
 
 
-async def test_what_is_changed_in_an_account_is_seen_where_nobody_is_signed_in_as_the_other(there, tmp_path, monkeypatch):  # noqa: F811
-    host, driver, first = await _only_one_has(there, tmp_path)
-    await host.outside.records.update((await _old_one(host)).id, title="As it was")
-    host.outside.records._touched.clear()
-    row = replace(there[3].rows["old"], title="As it is there", updated_at=time.time())
-    real = driver.accounts.environment
+async def test_what_was_read_is_kept_though_it_cannot_be_read_once_more(there, monkeypatch):  # noqa: F811
+    host, _client, _driver, theirs = there
+    theirs.abilities = replace(theirs.abilities, reads_quietly=False)
+    theirs.put("one", "a")
+    (row,) = (await listed(host))["sessions"]
+    assert await host.outside.follow(row["id"])
+    reads, read = [], theirs.read
 
-    async def environment(runtime: str, account: str) -> Any:
-        if account == first:
-            raise AccountRefused("account_needs_login")
-        return await real(runtime, account)
+    async def once(place: Any, about: Any) -> Any:
+        reads.append(about)
+        if len(reads) == 2:
+            raise OutsideRefused("timeout")
+        return await read(place, about)
 
-    async def told(account: str) -> list[Any]:
-        return [row] if account == "own" else []
+    async def stamp(_place: Any, _about: Any) -> str:
+        return str(len(reads))
 
-    _each_its_own(there[3], monkeypatch, asked=told)
-    monkeypatch.setattr(driver.accounts, "environment", environment)
-    # That nobody is signed in is found out as it is asked, which may be after the others were.
-    for _list in range(2):
-        await listed(host)
-    held = await _old_one(host)
-    assert (held.title, held.account) == ("As it is there", first)
+    monkeypatch.setattr(theirs, "read", once)
+    monkeypatch.setattr(theirs, "stamp", stamp)
+    assert not await host.outside.follow(row["id"])
+    # It is looked at again the next time.
+    assert (await host.outside.records.get(row["id"])).stamp == "" and len(reads) == 2
+    assert not await host.outside.follow(row["id"]) and len(reads) > 2
+
+
+async def test_a_ledger_of_an_earlier_build_of_this_gets_the_column_added_since(tmp_path):
+    from nekopower.host.ledger import Ledger
+
+    first = Ledger(tmp_path / "ledger.db")
+    await first.run(lambda conn: conn.execute("ALTER TABLE outside_sessions DROP COLUMN card_title"))
+    await first.close()
+    again = Ledger(tmp_path / "ledger.db")
+    try:
+        names = await again.run(lambda conn: [row[1] for row in conn.execute("PRAGMA table_info(outside_sessions)")])
+    finally:
+        await again.close()
+    assert "card_title" in names
