@@ -288,6 +288,19 @@ async def test_a_process_that_ends_ends_its_sessions_which_are_taken_up_later(tm
 _CALLS = '!update {{"sessionUpdate": "{kind}", "toolCallId": "{id}", "title": "a tool", "status": "{status}"}}\n'
 
 
+@pytest.mark.parametrize("kind", ["tool_call", "tool_call_update"])
+async def test_a_call_told_of_between_two_turns_is_no_act_of_the_next(tmp_path: Path, agent, kind: str) -> None:
+    """A helper that goes on by itself calls something while nothing is under way, and is told of again in the next turn."""
+    driver = agent()
+    await driver.started(make_spec(tmp_path))
+    await driver.run("s1", "one")
+    call = {"toolCallId": "beside", "title": "a tool", "status": "in_progress"}
+    driver.runtime._on_update(driver.runtime._sessions["s1"], {"sessionUpdate": kind, **call})
+    goes_on = _CALLS.format(kind="tool_call_update", id="beside", status="in_progress")
+    ended = await driver.run("s1", f"{goes_on}!fail out of sorts")
+    assert (ended["reason"], ended["worked_on"]) == ("error", [])
+
+
 async def test_an_agent_that_asks_whether_it_may_has_begun_to_act(tmp_path: Path, agent) -> None:
     """Also where it told of no call before it asked."""
     driver = agent(HostCallbacks(decide_permission=_refuse))

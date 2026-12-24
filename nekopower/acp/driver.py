@@ -331,8 +331,8 @@ class AcpSession:
     stopped_upto: int = 0
     # The calls whose end was told in the turn under way: what they say after that is not heard.
     ended_calls: set[str] = field(default_factory=set)
-    # The calls told of in the turns before, and not begun anew since: one may go on beside the turn
-    # under way, and is no sign of work on that, however often it is told of.
+    # The calls told of in the turns before, or between two, and not begun anew since: one may go on
+    # beside the turn under way, and is no sign of work on that, however often it is told of.
     past_calls: set[str] = field(default_factory=set)
     # Set while the session waits between turns for results it was told come later (``_await_late``):
     # stopping or closing it ends the wait.
@@ -1109,7 +1109,9 @@ class AcpRuntime:
             self._heard(session)
         elif kind in ("tool_call", "tool_call_update"):
             call_id = str(update.get("toolCallId") or "")
-            if kind == "tool_call":
+            if not session.in_turn:
+                session.past_calls.add(call_id)
+            elif kind == "tool_call":
                 # A call that begins now, though its id may have been another's in a turn before.
                 session.past_calls.discard(call_id)
             if not self._of_an_earlier_turn(session, call_id):

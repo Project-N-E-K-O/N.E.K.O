@@ -2700,10 +2700,10 @@ class SchedulingMixin:
                 # The checks it did not take up are for nobody now. (One blocked or failed may be
                 # taken up again when the user says more: its checks are kept for that.)
                 desk.forget(commission.id)
-            if commission.status == "cancelled":
-                # Stopped with what came from outside sent to its session, and no word yet of whether it
-                # took that: it may be in its conversation, which other work goes on in.
-                self._commit_pending_input_taint(commission.id, None)
+            # Over with what came from outside sent to its session, and no word yet of whether it took
+            # that (some say so only as the turn ends, and report that they are done in the midst of it):
+            # it may be in its conversation, which other work goes on in.
+            self._commit_pending_input_taint(commission.id, None)
             cleanup_commission_state(self, commission.id, CleanupScope.COMMISSION_TERMINAL)
             self._prune_terminal_session_of(commission.id, commission.session_id)
         if (

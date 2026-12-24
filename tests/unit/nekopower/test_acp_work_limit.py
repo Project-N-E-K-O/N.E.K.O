@@ -591,9 +591,13 @@ async def test_what_the_agent_had_begun_to_act_on_as_it_failed_is_not_told_again
     await let_go(host)
 
 
-@pytest.mark.parametrize("answers", [{}, {"FAKE_ACP_CANCEL_ERROR": "1"}], ids=["cancelled", "an-error"])
-async def test_a_session_stopped_at_what_came_from_outside_is_known_to_hold_it(hosts, tmp_path, monkeypatch, answers: dict[str, str]) -> None:
-    """The user stops the commission as its agent is at what a task agent it started read on the web."""
+@pytest.mark.parametrize(("over", "answers"), [
+    ("cancelled", {}), ("cancelled", {"FAKE_ACP_CANCEL_ERROR": "1"}), ("done", {}), ("blocked", {}),
+], ids=["stopped", "stopped-with-an-error", "reported-ready", "reported-blocked"])
+async def test_a_session_over_with_what_came_from_outside_is_known_to_hold_it(
+    hosts, tmp_path, monkeypatch, over: str, answers: dict[str, str],
+) -> None:
+    """Its agent is at what a task agent it started read on the web, as the user stops it, or it reports how it ends in that turn."""
     # Each turn takes a while; a stop ends it.
     home = _fake_kind(tmp_path, monkeypatch, FAKE_ACP_ECHO_SECONDS="2", **answers)
     host = _host(hosts, tmp_path, ScriptedLLM([]))
@@ -608,9 +612,14 @@ async def test_a_session_stopped_at_what_came_from_outside_is_known_to_hold_it(h
     )
     await wait_until(lambda: len(_prompts(home)) == 2, what="the agent being at it")
     assert session_id not in agents._tainted_sessions
-    await host.abort(commission_id)
-    await wait_status(host, commission_id, "cancelled", timeout=30)
-    await wait_until(lambda: not agents.running, what="the session being released")
+    if over == "cancelled":
+        await host.abort(commission_id)
+    else:
+        driver = agents._runtime_of(agents._sessions[commission_id])
+        status = "ready" if over == "done" else over
+        driver._on_report(driver._sessions[session_id], {"status": status, "summary": "as the page says"})
+    await wait_status(host, commission_id, over, timeout=30)
+    await wait_until(lambda: not agents.running, what="the session being released", timeout=30)
     assert session_id in agents._tainted_sessions
     await let_go(host)
 
