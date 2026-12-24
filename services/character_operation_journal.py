@@ -235,7 +235,7 @@ def restore_character_path(
                 try:
                     rename_with_busy_retry(target, previous)
                 except BaseException:
-                    # Restoring a read-only mode can fail after the rename.
+                    # An interruption can happen after the rename took effect.
                     try:
                         previous.lstat()
                     except FileNotFoundError:

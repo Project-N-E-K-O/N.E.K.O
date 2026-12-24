@@ -758,9 +758,20 @@ def retry_with_directory_write_access(
         try:
             operation()
         finally:
-            os.fchmod(fd, mode)
+            # The entry may already be under its new name. A cleanup error
+            # must neither undo that result nor mask a failed move.
+            for attempt in range(2):
+                try:
+                    os.fchmod(fd, mode)
+                    break
+                except OSError as exc:
+                    if attempt:
+                        logger.warning("Could not restore directory permissions after retry (errno=%s)", exc.errno)
     finally:
-        os.close(fd)
+        try:
+            os.close(fd)
+        except OSError as exc:
+            logger.warning("Could not close directory after permission retry (errno=%s)", exc.errno)
 
 
 def rename_with_busy_retry(source: Path, target: Path, *, replace: bool = False) -> None:

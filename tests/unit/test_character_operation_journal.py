@@ -1592,7 +1592,7 @@ def test_read_only_character_memory_recovers_at_launch(tmp_path, deferred):
 
 @pytest.mark.unit
 @pytest.mark.skipif(os.name != "posix", reason="POSIX cross-parent directory permissions")
-@pytest.mark.parametrize("failure", [None, "publish", "mode"])
+@pytest.mark.parametrize("failure", [None, "publish", "mode", "both", "transient"])
 def test_read_only_snapshot_preserves_modes_and_returns_displaced_memory(tmp_path, monkeypatch, failure):
     live, backup = tmp_path / "live", tmp_path / "backup"
     for path in (live, backup):
@@ -1601,29 +1601,38 @@ def test_read_only_snapshot_preserves_modes_and_returns_displaced_memory(tmp_pat
         path.chmod(0o555)
     rename, chmod = os.rename, os.fchmod
     original = live.stat()
+    transient = failure == "transient"
 
     def move(src, dst):
         # Exercise the retry even for test runners with elevated permissions.
         if not Path(src).stat().st_mode & stat.S_IWUSR:
             raise PermissionError("read only")
-        if failure == "publish" and Path(src).name == "new":
+        if failure in ("publish", "both") and Path(src).name == "new":
             raise OSError("publish failed")
         return rename(src, dst)
 
     def restore_mode(fd, mode):
+        nonlocal transient
+        if transient and mode == 0o555 and live.exists():
+            transient = False
+            raise OSError("temporary mode failure")
         chmod(fd, mode)
-        if failure == "mode" and mode == 0o555 and os.path.samestat(os.fstat(fd), original) and not live.exists():
-            raise OSError("mode failed")
+        if mode == 0o555 and not live.exists():
+            displaced = os.path.samestat(os.fstat(fd), original)
+            if (failure == "mode" and displaced) or (failure == "both" and not displaced):
+                raise OSError("mode failed")
 
     monkeypatch.setattr(os, "rename", move)
     monkeypatch.setattr(os, "fchmod", restore_mode)
     try:
-        if failure:
-            with pytest.raises(OSError, match=f"{failure} failed"):
+        blocked = failure in ("publish", "both")
+        if blocked:
+            with pytest.raises(OSError, match="publish failed"):
                 journal_module.restore_character_path(live, backup)
         else:
             journal_module.restore_character_path(live, backup)
-        assert (live / "facts.json").read_bytes() == (b"live" if failure else b"backup")
+        assert not transient
+        assert (live / "facts.json").read_bytes() == (b"live" if blocked else b"backup")
         assert (backup / "facts.json").read_bytes() == b"backup"
         assert stat.S_IMODE(live.stat().st_mode) == stat.S_IMODE(backup.stat().st_mode) == 0o555
         assert not list(tmp_path.glob(".neko_restore_*"))
@@ -1631,6 +1640,51 @@ def test_read_only_snapshot_preserves_modes_and_returns_displaced_memory(tmp_pat
         for path in (live, backup):
             if path.is_dir():
                 path.chmod(0o755)
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(os.name != "posix", reason="POSIX cross-parent directory permissions")
+@pytest.mark.parametrize("deferred", [False, True])
+def test_mode_error_after_detach_does_not_interrupt_recovery(tmp_path, deferred):
+    from utils import file_utils
+
+    cm, journal, root = _interrupted_rename(tmp_path)
+    old, new = root / "memory" / "Old", root / "memory" / "New"
+    source = old if deferred else new
+    if deferred:
+        journal_module._leave_deferred_note(journal.path)
+        old.mkdir()
+        (old / "facts.json").write_bytes(b"later")
+    source.chmod(0o555)
+    original = source.stat()
+    move, chmod = (os.replace if deferred else os.rename), os.fchmod
+
+    def require_write(src, dst):
+        if Path(src) == source and not source.stat().st_mode & stat.S_IWUSR:
+            raise PermissionError("read only")
+        return move(src, dst)
+
+    def fail_restore(fd, mode):
+        if mode == 0o555 and os.path.samestat(os.fstat(fd), original):
+            assert not source.exists()
+            raise OSError(errno.EIO, "mode failed")
+        chmod(fd, mode)
+
+    with (
+        patch.object(os, "replace" if deferred else "rename", require_write),
+        patch.object(os, "fchmod", fail_restore),
+        patch.object(file_utils.logger, "warning") as warning,
+    ):
+        if not deferred:
+            journal.remove_memory_directory(new)
+            assert not new.exists()
+            assert (journal.path / "00" / "Old" / "facts.json").read_bytes() == b"old"
+        assert recover_pending_character_operations(cm)[0]["outcome"] == "rolled_back"
+        assert warning.called
+    assert (old / "facts.json").read_bytes() == b"old"
+    if deferred:
+        (saved,) = journal.path.parent.glob("set-aside-*/memory/Old/facts.json")
+        assert saved.read_bytes() == b"later"
 
 
 @pytest.mark.unit
