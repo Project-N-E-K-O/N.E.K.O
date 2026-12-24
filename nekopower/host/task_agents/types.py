@@ -357,6 +357,10 @@ class _Session:
     # Whom that message tells it may ask in, by their runtimes (``partner_work.py``): on
     # record with the opening once the session took it.
     partners_told: tuple[str, ...] = ()
+    # Held while the user is asked whether a kind of agent may be asked in, and which they
+    # declined, with the reason: not asked again while this start is at work.
+    partner_ask: asyncio.Lock = field(default_factory=asyncio.Lock)
+    partners_declined: dict[str, str] = field(default_factory=dict)
     # The preset this start opened the session as, where the first message
     # tells the task agent that its preset was changed and no event has yet
     # shown that the session took it: on record as what it was started

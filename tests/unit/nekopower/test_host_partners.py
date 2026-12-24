@@ -238,11 +238,46 @@ async def test_the_user_is_asked_the_first_time_a_kind_is_asked_in_in_a_project_
 
 async def test_a_kind_the_user_does_not_allow_is_not_started_and_the_one_that_asked_is_told(at: Desk) -> None:
     at.answer = "deny"
-    commission_id = await at.given(await at.familiar("Shop site", "fake", [{"runtime": "other"}]), _hands())
+    session_id = await at.familiar("Shop site", "fake", [{"runtime": "other"}])
+    commission_id = await at.given(session_id, _hands() + "\n" + _hands(prompt="Look again."))
     await at.over(commission_id)
     assert await at.children(commission_id) == [] and at.partner.record("initialize") == []
-    (answer,) = at.starter.record("host-call")[:1]
-    assert answer["failed"] and "did not allow Other to be asked in" in answer["text"]
+    first, second = at.starter.record("host-call")[:2]
+    assert first["failed"] and "did not allow Other to be asked in" in first["text"]
+    # Not put to the user a second time for the same commission.
+    assert second["text"] == first["text"] and len(at.asked) == 1
+
+
+async def test_parts_handed_out_at_once_wait_for_one_answer_of_the_user(at: Desk) -> None:
+    session_id = await at.familiar("Shop site", "builtin", [{"runtime": "other"}])
+    both = [
+        call("capability_call", {"name": "hand_to_partner", "arguments": {**HAND, "description": f"part {n}"}}, f"call-{n}", index=n)
+        for n in range(2)
+    ]
+    at.script.append(Parent([[*both, finish("tool_calls")], _done()], back=2))
+    commission_id = await at.given(session_id, "fix the shop")
+    await at.over(commission_id)
+    assert sorted(child.title for child in await at.children(commission_id)) == ["part 0", "part 1"] and len(at.asked) == 1
+
+    # At the very same moment, as an agent of another maker may do it.
+    manager = at.host.task_agents
+    held = asyncio.Event()
+
+    async def ask(_commission: Any, question: Any) -> str:
+        at.asked.append(question)
+        await held.wait()
+        return "once"
+
+    at.host.permissions.set_asker(ask)
+    at.script.append(ScriptedLLM([[asyncio.Event().wait, *_done()]]))
+    other = await at.given(await at.familiar("Garden", "builtin", [{"runtime": "other"}]), "fix the garden")
+    await wait_until(lambda: (live := manager._sessions.get(other)) is not None and live.ready, what="it being at work")
+    parts = [asyncio.create_task(manager.hand_to_partner(other, {**HAND, "description": f"part {n}"})) for n in range(2)]
+    await wait_until(lambda: len(at.asked) == 2, what="the user being asked")
+    await asyncio.sleep(0.05)
+    held.set()
+    assert [answer["name"] for answer in await asyncio.gather(*parts)] == ["agent-1", "agent-2"] and len(at.asked) == 2
+    await at.json("POST", f"/commissions/{other}/stop")
 
 
 @pytest.mark.parametrize(("more", "why"), [

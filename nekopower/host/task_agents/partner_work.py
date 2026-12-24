@@ -161,22 +161,8 @@ class PartnerWorkMixin:
         if changes:
             await self._room_for_a_tree(parent, home)
         # (One that works with the host's own tools is no other program let into the project.)
-        foreign = self._runtimes.capabilities(partner.runtime).native_tools
-        if foreign and not await self._ledger.partner_allowed(parent.project, partner.runtime):
-            decision = await self._may_open(
-                commission_id, ahead=ahead,
-                detail={
-                    "tool": texts.PARTNER_TOOL, "title": description, "by": place.name, "runtime": partner.runtime,
-                    "partner": display, "preset": preset,
-                },
-            )
-            if not decision.allow:
-                raise RuntimeError(texts.PARTNER_NOT_ALLOWED.format(display=display, reason=decision.reason or "declined"))
-            await self._ledger.append_event(
-                commission_id, "partner_allowed", {"runtime": partner.runtime}
-            )
-            # The user may have taken a while: looked at once more.
-            self._may_hand_over_now(commission_id, await self._ledger.get(commission_id))
+        if self._runtimes.capabilities(partner.runtime).native_tools:
+            await self._partner_let_in(parent, place, partner, ahead=ahead, title=description, preset=preset)
         if ahead:
             return {}
         called = payload.get("tool_call_id") or self._call_behind(commission_id, payload)
@@ -191,6 +177,37 @@ class PartnerWorkMixin:
                 raise RuntimeError(texts.PARTNER_NO_TREE.format(reason=without[child.id]))
         return {"name": name, "message": texts.PARTNER_STARTED.format(name=name, display=display)}
 
+    async def _partner_let_in(
+        self, parent: Commission, place: Session, partner: Partner, *, ahead: bool, title: str, preset: str
+    ) -> None:
+        """Ask the user before a kind of agent is asked in for the first time in a project; raises where they do not allow it.
+
+        Of parts handed out at once, one asks and the others go by the
+        answer. Declined, it is not asked again for this commission.
+        """
+        from config.prompts import prompts_nekopower_partners as texts
+
+        display = self._partner_called(partner.runtime)
+        live = self._sessions[parent.id]
+        async with live.partner_ask:
+            reason = live.partners_declined.get(partner.runtime)
+            if reason is None and not await self._ledger.partner_allowed(parent.project, partner.runtime):
+                decision = await self._may_open(
+                    parent.id, ahead=ahead,
+                    detail={
+                        "tool": texts.PARTNER_TOOL, "title": title, "by": place.name, "runtime": partner.runtime,
+                        "partner": display, "preset": preset,
+                    },
+                )
+                if decision.allow:
+                    await self._ledger.append_event(parent.id, "partner_allowed", {"runtime": partner.runtime})
+                else:
+                    reason = live.partners_declined[partner.runtime] = decision.reason or "declined"
+        if reason is not None:
+            raise RuntimeError(texts.PARTNER_NOT_ALLOWED.format(display=display, reason=reason))
+        # The user may have taken a while: looked at once more.
+        self._may_hand_over_now(parent.id, await self._ledger.get(parent.id))
+
     def _call_behind(self, commission_id: str, payload: dict[str, Any]) -> str | None:
         """Return the call of a session that came through the gateway without saying which it is, where its runtime can tell."""
         from config.prompts.prompts_nekopower_partners import PARTNER_TOOL
@@ -204,12 +221,14 @@ class PartnerWorkMixin:
         return find(live.session_id, "capability_call", {"name": PARTNER_TOOL, "arguments": given})
 
     def _may_hand_over_now(self, commission_id: str, parent: Commission | None) -> None:
-        """Raise unless the commission is at work and still its session's."""
+        """Raise unless the commission is at work, or waits for the user in the middle of it, and still its session's."""
         from config.prompts.prompts_nekopower_brain import HANDED_OVER_ALREADY
         from config.prompts.prompts_nekopower_partners import PARTNER_NOT_AT_WORK
 
         live = self._sessions.get(commission_id)
-        if live is None or live.closing or parent is None or parent.status != "working" or not parent.session_id:
+        if live is None or live.closing or parent is None or not parent.session_id:
+            raise RuntimeError(PARTNER_NOT_AT_WORK)
+        if parent.status not in ("working", "waiting_user"):
             raise RuntimeError(PARTNER_NOT_AT_WORK)
         if live.handing_over is not None:
             raise RuntimeError(HANDED_OVER_ALREADY)
