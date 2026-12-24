@@ -24,6 +24,7 @@ from config.prompts.prompts_task_tools import (
     ASK_TOOL_RESULTS,
     ASK_TOOL_SESSION_KINDS,
 )
+from nekopower.acp.catalog import KINDS
 from nekopower.host import main_ask
 from nekopower.host.governance_schema import LIMIT_REGISTRY
 from tests.unit.nekopower.host_fakes import make_host
@@ -506,9 +507,10 @@ async def test_a_session_of_the_other_runtime_is_refused(host, monkeypatch):
     assert copy.calls == []
 
 
-@pytest.mark.parametrize("runtime", ["standin", "third-party"])
+@pytest.mark.parametrize("runtime", ["standin", "third-party", *KINDS])
 async def test_a_session_of_a_runtime_that_owns_its_record_is_refused_and_never_a_candidate(host, monkeypatch, runtime):
-    # Not dsh by name: a driver no longer installed, or one nobody knows, keeps its own record all the same.
+    # Not dsh by name: a driver no longer installed, one nobody knows, or an agent driven over ACP
+    # (every kind of the catalog) keeps its own record all the same.
     copy = _stand_in(host, monkeypatch)
     kept = await _task(host, name="budget-elsewhere", title="budget planning", runtime=runtime)
     assert host.task_agents.runtime_capabilities(runtime).owns_transcript
