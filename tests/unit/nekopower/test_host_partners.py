@@ -24,6 +24,7 @@ from app.agent_server.api_console import TOKEN_HEADER, build_console_router
 from config import nekopower_settings
 from nekopower import runtime_drivers
 from nekopower.acp.catalog import Detect, Kind
+from nekopower.host.templates import builtin_templates
 from tests.unit.nekopower.fake_kinds import REPORT, FakeKind
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish
 from tests.unit.nekopower.host_fakes import (
@@ -436,7 +437,10 @@ async def test_a_built_in_partner_asked_in_to_read_has_no_tool_to_write_with_wha
     at.script.append(llm)
     await at.over(await at.given(session_id, _hands(partner="builtin")))
     tools = {tool["function"]["name"] for tool in llm.overrides[0]["tools"]}
-    assert {"report", "read"} <= tools and not {"write", "edit", "bash", "pwsh", "monitor"} & tools
+    # Nor what calls a capability or makes a plugin, which can write as well: as the preset that comes with us has it.
+    assert {"report", "read"} <= tools and not {"write", "edit", "bash", "pwsh", "monitor", "capability_call", "plugins"} & tools
+    held = at.host.task_agents.templates.resolve("scout", None).that_reads()
+    assert held.withheld() == builtin_templates()["scout"].withheld() and held.calls_nothing
 
 
 @pytest.mark.parametrize("own", [False, True])

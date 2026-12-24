@@ -53,7 +53,7 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -96,6 +96,8 @@ _KEYS_FILE = "keys.json"
 _REGISTERED_ID = re.compile(r"acc_[0-9a-f]{8}")
 # What a directory is called from when its account is removed until it is gone.
 _GONE = ".gone"
+# And while its account is being removed: put back or given over to be removed, by what becomes of the record.
+_LEAVING = ".leaving"
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,6 +261,19 @@ def _set_aside(directory: Path) -> Path | None:
     return gone
 
 
+def _settle_leaving(root: Path, registered: Collection[str]) -> None:
+    """See to the directories of accounts whose removal was cut short: put back where they are registered still. Blocking."""
+    for leaving in root.glob(f"*{_LEAVING}"):
+        directory = leaving.with_name(leaving.name.removesuffix(_LEAVING))
+        try:
+            if directory.name in registered:
+                os.rename(leaving, directory)
+            else:
+                _set_aside(leaving)
+        except OSError as exc:
+            logger.warning("an account's directory was left half removed (%s)", type(exc).__name__)
+
+
 def _remove_set_aside(root: Path) -> None:
     """Remove every directory that was set aside; one that cannot be is tried again next time. Blocking.
 
@@ -388,18 +403,24 @@ class AccountBook:
 
     def _read_table(self) -> _Table:
         root = self._root()
-        # What an earlier run could not remove.
-        _remove_set_aside(root)
         raw = _read_json(root / _ACCOUNTS_FILE)
         listed = raw.get("accounts")
         accounts: dict[str, tuple[Account, ...]] = {}
+        # Those that are no account to this version among them: what belongs to one of these is not its to take away.
+        registered: set[str] = set()
         for runtime, items in listed.items() if isinstance(listed, dict) else ():
             read = {}
             for item in items if isinstance(items, list) else ():
+                if isinstance(item, dict) and isinstance(item.get("id"), str):
+                    registered.add(item["id"])
                 account = Account._of_record(runtime, item)
                 if account is not None:
                     read.setdefault(account.id, account)
             accounts[runtime] = tuple(read.values())
+        # What an earlier run did not get to the end of, or could not remove.
+        _settle_leaving(root, registered)
+        _remove_set_aside(root)
+        self._drop_keys_but(registered)
         used = raw.get("last_used")
         return _Table(accounts=accounts, last_used={
             runtime: name for runtime, name in (used.items() if isinstance(used, dict) else ()) if isinstance(name, str)
@@ -445,6 +466,14 @@ class AccountBook:
             name: {field: text for field, text in given.items() if isinstance(text, str)}
             for name, given in (keys.items() if isinstance(keys, dict) else ()) if isinstance(given, dict)
         }
+
+    def _drop_keys_but(self, registered: Collection[str]) -> None:
+        """Take away the keys of accounts there are none of any more. Blocking."""
+        with contextlib.suppress(AccountRefused, OSError):
+            keys = self._read_keys()
+            kept = {name: given for name, given in keys.items() if name in registered}
+            if kept != keys:
+                self._write(_KEYS_FILE, {"version": _FILE_VERSION, "keys": kept})
 
     async def _put_key(self, account_id: str, given: Mapping[str, str] | None) -> None:
         """Write down an account's key, or take it away (``None``)."""
@@ -673,7 +702,7 @@ class AccountBook:
             await self._end_processes(runtime, account_id)
             begun = await self._update(runtime, account_id, lambda now: replace(
                 now, state=STATE_SIGNING_IN, sign_in_at=self._clock(),
-                code=now.code or (CODE_UNCONFIRMED if now.identity is not None else None),
+                code=now.code or (CODE_UNCONFIRMED if now.identity is not None and now.identity.tells_who else None),
             ))
             return await self._begin_sign_in(begun, ways, program)
 
@@ -859,32 +888,45 @@ class AccountBook:
             await self._free(runtime, account_id)
             await self._end_processes(runtime, account_id)
             await self._take_away(runtime, account_id)
-        await asyncio.to_thread(_remove_set_aside, self._root())
 
     async def _take_away(self, runtime: str, account_id: str) -> None:
-        """Take an account's directory, key and record away, or none of them: what was taken is put back where the rest fails."""
-        directory, aside = self._root() / account_id, []
-        async with self._lock:
-            key = (await asyncio.to_thread(self._read_keys)).get(account_id)
+        """Take an account's directory, record and key away, or none of them: where the record stays, nothing need be written to undo it."""
+        directory = self._root() / account_id
+        # (Not among those that are to be removed yet: another account's removal clears these away.)
+        leaving = directory.with_name(f"{account_id}{_LEAVING}")
 
-        def set_aside() -> None:
-            aside.append(_set_aside(directory))
+        def move(source: Path, target: Path) -> None:
+            with contextlib.suppress(FileNotFoundError):
+                os.rename(source, target)
+
+        def clear() -> None:
+            with contextlib.suppress(OSError):
+                _set_aside(leaving)
+            _remove_set_aside(leaving.parent)
+
+        async def see_through() -> None:
+            # The account is gone: what cannot be taken away now is as the host starts again (``_read_table``).
+            try:
+                await self._put_key(account_id, None)
+            except OSError as exc:
+                logger.warning("the key of a removed account could not be taken away yet (%s)", type(exc).__name__)
+            finally:
+                await asyncio.to_thread(clear)
 
         try:
             try:
-                await to_thread_through_cancellation(set_aside)
+                await to_thread_through_cancellation(move, directory, leaving)
             except OSError as exc:
                 # Windows does not let go of a directory a program has files open in.
                 raise AccountRefused("account_in_use", used_by=[]) from exc
-            await self._put_key(account_id, None)
             await self._change(lambda table: table.without(runtime, (account_id,)))
         except BaseException:
             if any(kept.id == account_id for kept in (await self._read()).of(runtime)):
-                if key is not None:
-                    await self._put_key(account_id, key)
-                if aside and aside[0] is not None:
-                    await asyncio.to_thread(os.rename, aside[0], directory)
+                await asyncio.to_thread(move, leaving, directory)
+            else:
+                await see_through()
             raise
+        await see_through()
 
     # -- working with one ----------------------------------------------------
 

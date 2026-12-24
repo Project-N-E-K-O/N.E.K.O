@@ -517,8 +517,8 @@ describe('why one is stuck', () => {
       unmount?.()
       return textContent!.trim()
     }
-    expect(offered('runtime_not_installed')).toBe('改用家里的办')
-    expect(['account_needs_login', 'account_gone', 'account_quota'].map(offered)).toEqual(['再试一次', '再试一次', '再试一次'])
+    expect(['runtime_not_installed', 'account_gone'].map(offered)).toEqual(['改用家里的办', '改用家里的办'])
+    expect(['account_needs_login', 'account_quota'].map(offered)).toEqual(['再试一次', '再试一次'])
   })
 })
 
