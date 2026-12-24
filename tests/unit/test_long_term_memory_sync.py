@@ -4975,6 +4975,32 @@ async def test_keep_holds_when_local_changes_leave_too_few_deletions_to_block(ow
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('choice', ['keep', 'apply'])
+async def test_an_old_peer_never_deletes_the_unconfirmed_reflections_it_cannot_carry(owner, choice):
+    """Schema 1 has no unconfirmed reflections, so their absence is no deletion, whatever the answer."""
+    atomic_write_json(owner.directory / FILES['reflections'], [
+        {'id': 'r1', 'entity': 'master', 'text': 'Maybe prefers quiet mornings', 'status': 'pending',
+         'created_at': '2026-11-01T00:00:00', 'source_fact_ids': []}])
+    old = {'schemaVersion': 1, 'completedAt': 2000, 'entries': [
+        {'kind': 'fact', 'subject': 'master', 'id': f'f{i}', 'text': f'Fact {i}',
+         'metadata': {'createdAt': 1000, 'importance': 5}} for i in range(10)]}
+    server = PublishingServer()
+    server.publish(old)
+    assert (await server.exchange(owner))['changed']
+    assert await owner.native.consume(UID) is True
+    assert local_state(owner)['base']['document']['schemaVersion'] == 1
+
+    server.publish({**old, 'completedAt': 3000, 'entries': old['entries'][:2]})
+    assert (await server.exchange(owner))['changed']
+    assert await owner.native.consume(UID) is False
+    assert owner.adapter.decide_wipe(owner.binding, server.revision, 3000, choice)
+    assert await owner.native.consume(UID) is True
+    views = read_views(owner.directory)
+    assert {row['id'] for row in views['facts']} == {f'f{i}' for i in range(10 if choice == 'keep' else 2)}
+    assert [row['id'] for row in views['reflections']] == ['r1']
+
+
+@pytest.mark.asyncio
 async def test_an_answer_changed_before_the_files_are_written_wins(owner, monkeypatch):
     server, incoming = await _blocked_drop(owner)
     def answer(choice):

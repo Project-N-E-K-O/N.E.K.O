@@ -1014,10 +1014,11 @@ async def test_rebuttal_tick_repairs_index_even_when_powerful_memory_is_off(
 
 
 @pytest.mark.asyncio
-async def test_signal_window_and_turn_counter_survive_a_cache_index_gap(runtime, monkeypatch):
+@pytest.mark.parametrize("gap", ["cache_index", "sync_inbox"])
+async def test_signal_window_and_turn_counter_survive_a_gap(runtime, monkeypatch, gap):
     from datetime import datetime
 
-    from app.memory_server import gates, outbox_infra, review, signal_extraction as signals
+    from app.memory_server import extraction_handoff, gates, outbox_infra, review, signal_extraction as signals
 
     name = "Neko"
     state = {"turns_since": 2, "last_check_ts": None}
@@ -1027,7 +1028,14 @@ async def test_signal_window_and_turn_counter_survive_a_cache_index_gap(runtime,
     monkeypatch.setattr(signals, "_judge_pending", AsyncMock())
     monkeypatch.setattr(review, "is_character_periodic_write_admitted", lambda _: True)
     monkeypatch.setattr(gates, "_ais_powerful_memory_enabled", AsyncMock(return_value=True))
-    monkeypatch.setattr(outbox_infra, "_cache_index_ready", AsyncMock(side_effect=[False, True]))
+    ready, begin = AsyncMock(return_value=True), AsyncMock(return_value=None)
+    if gap == "cache_index":
+        ready.side_effect = [False, False, True]
+    else:
+        waiting = extraction_handoff.ExtractionDeferred("extraction_view_changed")
+        begin.side_effect = [waiting, waiting, None]
+    monkeypatch.setattr(outbox_infra, "_cache_index_ready", ready)
+    monkeypatch.setattr(extraction_handoff, "begin_extraction", begin)
     config = SimpleNamespace(aload_characters=AsyncMock(return_value={"猫娘": {name: {}}}))
     monkeypatch.setattr(runtime, "_config_manager", config)
     read = AsyncMock(return_value=[])
@@ -1044,6 +1052,10 @@ async def test_signal_window_and_turn_counter_survive_a_cache_index_gap(runtime,
     read.assert_not_awaited()
     assert state["turns_since"] == 2
     anchor = datetime.fromisoformat(state["last_check_ts"])
+    # Another round of waiting must not slide the cold-start window forward.
+    await tick()
+    read.assert_not_awaited()
+    assert datetime.fromisoformat(state["last_check_ts"]) == anchor
     await tick()
     assert read.await_args.args[1] == anchor
     assert state["turns_since"] == 0

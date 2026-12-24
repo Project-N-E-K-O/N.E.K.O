@@ -715,17 +715,19 @@ def rejecting_deletions(base_document, remote, *, aliases=()):
     base, a reinstated row counts as untouched by the remote, so this device's
     copy (or its own deletion) stands while every other remote change still
     applies. Rows the remote explains stay gone: listed cold, a retired fact,
-    or a fallback reflection (``aliases``) that lives on under another id.
+    or a fallback reflection (``aliases``) that lives on under another id. The
+    result keeps the remote's own schema version, on which the merge decides
+    whether a missing unconfirmed reflection is a deletion.
     """
-    remote = coldened(upgraded(remote))
+    original, remote = remote, coldened(upgraded(remote))
     if base_document is None or base_document.get('lineage', 0) != remote.get('lineage', 0):
-        return remote
+        return original
     published = coldened(upgraded(base_document))
     gone = {_key(row) for row in remote['entries']} | {_key(item) for item in remote.get('cold') or []}
     gone |= {('fact', row['subject'], row['id']) for row in remote['evidence']['retirements']}
     gone |= {('reflection', *alias) for alias in aliases}
     kept = [deepcopy(row) for row in published['entries'] if _key(row) not in gone]
-    return {**remote, 'entries': [*remote['entries'], *kept]} if kept else remote
+    return {**original, 'entries': [*original['entries'], *kept]} if kept else original
 
 
 def _merge_cold_item(ours, yours):

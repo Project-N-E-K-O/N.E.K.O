@@ -835,17 +835,26 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                 # permanent skips of messages older than 10 minutes in long chats (section 3.4.3 cursor advancement).
                 # Fall back to IDLE_MINUTES*2 on cold start / missing cursor.
                 start_time = _signal_check_window_start(name, now)
-                if not await outbox_infra._cache_index_ready(name):
+
+                def hold_window():
                     # Do not drain the turn counter or slide a cold-start
-                    # window forward while an older batch is missing.
+                    # window forward while this window cannot be read yet.
                     if review.is_character_periodic_write_admitted(name):
                         state = _signal_check_state.setdefault(name, {"turns_since": processed_turns})
                         if not state.get("last_check_ts"):
                             state["last_check_ts"] = start_time.isoformat()
+
+                if not await outbox_infra._cache_index_ready(name):
+                    hold_window()
                     return
-                from .extraction_handoff import begin_extraction
+                from .extraction_handoff import ExtractionDeferred, begin_extraction
                 store = runtime.fact_store
-                handoff = await begin_extraction(store, name)
+                try:
+                    handoff = await begin_extraction(store, name)
+                except ExtractionDeferred:
+                    # A synced deletion can wait days for the user's answer.
+                    hold_window()
+                    raise
                 rows = await runtime.time_manager.aretrieve_original_by_timeframe(
                     name, start_time, now,
                 )
