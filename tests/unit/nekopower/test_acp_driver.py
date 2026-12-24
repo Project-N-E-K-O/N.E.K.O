@@ -326,6 +326,10 @@ async def test_an_agent_that_asks_whether_it_may_has_begun_to_act(tmp_path: Path
     gate.touch()
     ended = await driver.events.wait_ended("s1")
     assert (ended["reason"], ended["worked_on"]) == ("error", [1])
+    # It was a call of that turn: told of again in the next, it is no act of that one.
+    late = _CALLS.format(kind="tool_call_update", id="c1", status="completed")
+    ended = await driver.run("s1", f"{late}!fail out of sorts")
+    assert (ended["reason"], ended["worked_on"]) == ("error", [])
 
 
 @pytest.mark.parametrize("goes", ["!fail out of sorts", "!crash"])

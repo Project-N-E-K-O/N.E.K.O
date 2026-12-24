@@ -1336,6 +1336,8 @@ class RuntimeEventsMixin:
                 if event.get("reason") == "completed":
                     await self._note_space_delivered(session, number=upto)
 
+            waited = self._waited_behind(session, event)
+
             async def told() -> None:
                 self._end_kept(session, event)
                 # Not in hand any more from here on, for shutting down to
@@ -1363,10 +1365,67 @@ class RuntimeEventsMixin:
                 # can be written. Left to a later run, they would be told
                 # with that run's words, or of nothing.
                 await told()
+                await self._go_on_with(session, *waited)
                 raise
             await told()
         finally:
             session.settling -= 1
+
+    @staticmethod
+    def _waited_behind(session: _Session, event: dict[str, Any]) -> tuple[list[tuple[int, str]], list[int]]:
+        """Return what waited in a session behind a turn that failed: the texts (``_Session.to_tell``), and the wake requests others brought.
+
+        None where that turn was handed nothing (the runtime could not
+        ask whether it may go on, say): the next would come to the same.
+        """
+        upto = _number(event.get("inputs"))
+        if event.get("reason") != "error" or upto is None or not _numbers(event, "open_inputs"):
+            return [], []
+        said = [session.to_tell[number] for number in sorted(session.to_tell) if number > upto]
+        return said, [wake for number, wakes in session.handed.items() if number > upto for wake in wakes]
+
+    async def _go_on_with(self, session: _Session, waited: list[tuple[int, str]], wakes: list[int]) -> None:
+        """Send on what waited behind a turn that failed, where what its end means could not be acted on.
+
+        The runtime leaves that to the host, which closes the session and
+        tells it with the next start. Here it did neither: the commission is
+        at work on record, in a session with nothing under way. What the
+        failed turn was handed is not sent again: refused once, it would be
+        again, and each time what follows is fewer.
+        """
+        commission_id = session.commission_id
+        runtime = self._runtime_of(session)
+        if (
+            self._closed or runtime is None or session.closing or self._sessions.get(commission_id) is not session
+            or session.handing_back is not None or session.handing_over is not None
+            or (session.stands is not None and session.stands.status in ENDED_STATUSES)
+        ):
+            return
+        if wakes:
+            session.handed = {
+                number: left for number, brought in session.handed.items()
+                if (left := [wake for wake in brought if wake not in wakes])
+            }
+            await self._put_back(wakes)
+        session.to_tell = {number: said for number, said in session.to_tell.items() if said not in waited}
+        for _serial, text in waited:
+            # (Kept for the next start by now, where the failure could not be written.)
+            kept = self._carried.get(commission_id, [])
+            at = next((index for index, said in enumerate(kept) if said is text), None)
+            if at is not None:
+                self._carried[commission_id] = [*kept[:at], *kept[at + 1:]]
+        for index, (_serial, text) in enumerate(waited):
+            human = not isinstance(text, (_Unsaid, _Found, _NonHumanNote))
+            try:
+                sent = await self._send_text(runtime, session, "steer", text, human=human, keep=True)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - what the end could not be acted on for is what is raised
+                logger.warning("sending on what waited in session %s failed", session.session_id, exc_info=True)
+                sent = False
+            if not sent:
+                session.refused_to_tell.extend(waited[index:])
+                return
 
     def _end_kept(self, session: _Session, event: dict[str, Any]) -> None:
         """Keep what the senders of a run's notes are told of it, for a text that is said to be taken after it.

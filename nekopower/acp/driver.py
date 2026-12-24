@@ -1470,6 +1470,8 @@ class AcpRuntime:
         call_id = str(call.get("toolCallId") or "")
         if session is not None and not self._of_an_earlier_turn(session, call_id):
             self._heard(session, acts=True)
+            # A call of this turn from here on, also where it is told of in no other way (before the next).
+            (session.prompt_calls if session.in_turn else session.past_calls).add(call_id)
         if session is None or self._stopping(session):
             return dict(CANCELLED)
         task = asyncio.current_task()

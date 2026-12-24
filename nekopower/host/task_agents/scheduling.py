@@ -1857,13 +1857,17 @@ class SchedulingMixin:
             for index, note in enumerate(notes):
                 note_human = not isinstance(note, (_Handed, _Unsaid, _Found, _NonHumanNote, self._TaintedNote))
                 try:
-                    if not await self._send_text(runtime, session, "steer", note, human=note_human, keep=True):
-                        await self._wake_working(
-                            commission.id,
-                            note,
-                            reason="its idle session was closed; a queued note takes it up again",
-                            human=note_human,
-                        )
+                    if not await self._send_text(
+                        runtime, session, "steer", note, human=note_human, keep=True
+                    ) and not await self._wake_working(
+                        commission.id,
+                        note,
+                        reason="its idle session was closed; a queued note takes it up again",
+                        human=note_human,
+                    ):
+                        # Its session is over, or waits for the user: so does what follows.
+                        self._keep_rest(session, notes[index:])
+                        break
                 except Exception:
                     # Kept with those that went out before it (``_keep_unsent``), after them.
                     self._notes[commission.id] = [*notes[index:], *self._notes.get(commission.id, [])]
@@ -2560,6 +2564,15 @@ class SchedulingMixin:
             raise
         return True
 
+    def _keep_rest(self, session: _Session, rest: list[str]) -> None:
+        """Keep what a start could not pass on to its session, the first of it having been turned away."""
+        commission_id = session.commission_id
+        if self._sessions.get(commission_id) is session and not session.closing:
+            # Open yet, at a question of its own: it waits there, as what comes to such a one does (``tell``).
+            self._notes[commission_id] = [*rest, *self._notes.get(commission_id, [])]
+        elif session.stands is None or session.stands.status not in ("done", "cancelled"):
+            self._keep_for_next(commission_id, rest)
+
     def _keep_unsent(self, session: _Session) -> None:
         """Keep what was said and did not get into the session before it failed, for the next start.
 
@@ -2587,6 +2600,10 @@ class SchedulingMixin:
         waits = [] if commission_id in self._queue or commission_id in self._requeueing else self._notes.pop(commission_id, [])
         unsent = [*session.carried, *told, *waits]
         session.carried = []
+        self._keep_for_next(commission_id, unsent)
+
+    def _keep_for_next(self, commission_id: str, unsent: list[str]) -> None:
+        """Keep texts for the next start of a commission, after those kept before (``_keep_unsent``)."""
         kept = [text for text in unsent if not isinstance(text, _Handed)]
         if len(kept) != len(unsent) and not self._closed:
             # Looked up in the ledger, and not put back from what the text
