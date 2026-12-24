@@ -956,8 +956,9 @@ async def test_theater_conflict_preserves_independent_memory_guards(stage, chang
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change", [
     "none", "source", "before_handover", "after_handover", "edited_copy", "missing_proof", "retry", "retry_reinstall",
+    "other_busy", "this_busy",
 ])
-async def test_carried_story_package_keeps_deletion_guard(stage, tmp_path, change):
+async def test_carried_story_package_keeps_deletion_guard(stage, tmp_path, change, capsys):
     from launcher_core import runtime as launcher
     from services.theater.numeric_v2_maintenance import delete_numeric_v2_story_transactionally
     from services.theater.numeric_v2_registry import NumericV2PackageRegistry
@@ -984,7 +985,23 @@ async def test_carried_story_package_keeps_deletion_guard(stage, tmp_path, chang
         os.utime(source, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns))
     moved = tmp_path / "moved" / stage.root.name
     create_pending_storage_migration(stage.cm, source_root=stage.root, target_root=moved, selection_source="recommended")
-    result = run_pending_storage_migration(stage.cm)
+    if change in ("other_busy", "this_busy"):
+        other = source.with_name("other.json")
+        other.write_bytes(b"{}")
+        busy = other if change == "other_busy" else source
+
+        def locked(path):
+            if path == moved / busy.relative_to(stage.root):
+                raise PermissionError("package busy")
+            return metadata_fingerprint(path)
+
+        with patch("utils.storage.migration.metadata_fingerprint", locked):
+            result = run_pending_storage_migration(stage.cm)
+        evidence = result["payload"]["copied_entries"]["theater"]
+        assert evidence["story_package_fingerprints_incomplete"]
+        assert set(evidence["story_package_fingerprints"]) == {source.name, other.name} - {busy.name}
+    else:
+        result = run_pending_storage_migration(stage.cm)
     assert result["completed"], result.get("error_code")
     copied = moved / source.relative_to(stage.root)
     assert copied.read_bytes() == source.read_bytes()
@@ -1012,6 +1029,8 @@ async def test_carried_story_package_keeps_deletion_guard(stage, tmp_path, chang
     else:
         launcher._carry_character_operation_journals(stage.cm, result)
     assert not _journal_dirs(stage.cm)
+    if change in ("other_busy", "this_busy"):
+        assert "story package fingerprints" in capsys.readouterr().out
     if change == "after_handover":
         old_stat = copied.stat()
         await replace_package(moved)
@@ -1020,7 +1039,7 @@ async def test_carried_story_package_keeps_deletion_guard(stage, tmp_path, chang
     assert Path(cm.app_docs_dir) == moved
     session = copied.parent.parent / "sessions" / f"{original.session.session_id}.json"
     outcome = recover_pending_character_operations(cm)[0]["outcome"]
-    if change in ("none", "retry"):
+    if change in ("none", "retry", "other_busy"):
         assert outcome == "rolled_back"
         assert session.is_file()
         assert _facts(cm, "Old") == {"note": "history"}
@@ -1081,12 +1100,28 @@ async def test_pending_rollback_protects_theater_session_progress(stage, operati
         updated = await runtime.forget_history_through_current_revision(session_id)
         assert updated.session.forgotten_through_revision > original.session.forgotten_through_revision
         assert recover_pending_character_operations(cm)[0]["outcome"] == "abandoned"
-        assert active_name in _roster_on_disk(cm)["猫娘"]
+        assert "Old" in _roster_on_disk(cm)["猫娘"]
+        assert _facts(cm, "Old") == {"note": "history"}
+        assert (cm.card_faces_dir / "Old.png").read_bytes() == b"face-of-Old"
         assert await runtime.restore_session(session_id) == updated
     else:
         assert recover_pending_character_operations(cm)[0]["outcome"] == "rolled_back"
         assert "Old" in _roster_on_disk(cm)["猫娘"]
         assert await runtime.restore_session(session_id) == original
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_changed_new_name_memory_still_takes_priority_over_theater_conflict(stage):
+    _, runtime, original, _, _ = await _start_character_story(stage)
+    await _fail_rename_roster_rollback(stage, restore_files=False)
+    updated = await runtime.forget_history_through_current_revision(original.session.session_id)
+    facts = Path(stage.cm.memory_dir) / "New" / "facts.json"
+    facts.write_text('{"note":"later"}', encoding="utf-8")
+    assert recover_pending_character_operations(stage.cm)[0]["outcome"] == "abandoned"
+    assert "New" in _roster_on_disk(stage.cm)["猫娘"]
+    assert _facts(stage.cm, "New") == {"note": "later"}
+    assert await runtime.restore_session(original.session.session_id) == updated
 
 
 @pytest.mark.unit
@@ -3469,6 +3504,96 @@ def test_old_marker_is_closed_on_disk_before_the_copy_is_visible_and_cleaned_up_
     assert events == ["old marker flushed as settled", ("copy gets its name", True)]
     assert not journal.path.exists()
     assert (destination / "00" / "Old" / "facts.json").read_text(encoding="utf-8") == "old"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("interruption", ["before_receipt", "receipt_busy", "staged_retry", "proof_busy"])
+@pytest.mark.parametrize("recover_first", [True, False])
+def test_published_journal_retries_missing_handover_receipt(tmp_path, interruption, recover_first):
+    _, journal, old_root = _interrupted_rename(tmp_path)
+    new_root, moved = _moved_root(tmp_path, old_root)
+    destination = new_root / BACKUP_ROOT_DIRNAME / journal.path.name
+    receipt = journal_module._handover_receipt(journal.path)
+    replace = os.replace
+    write = journal_module.atomic_write_json
+
+    def interrupt(src, dst, *args, **kwargs):
+        if Path(dst) == destination:
+            raise PermissionError("not published yet")
+        return replace(src, dst, *args, **kwargs)
+
+    def blocked(path, *args, **kwargs):
+        if Path(path) == receipt:
+            raise PermissionError("source receipt busy")
+        return write(path, *args, **kwargs)
+
+    if interruption == "staged_retry":
+        with patch.object(os, "replace", interrupt):
+            assert carry_pending_character_operations(old_root, new_root) == 0
+        assert not destination.exists() and not receipt.exists()
+        assert journal.path.exists()
+    if interruption == "receipt_busy":
+        with patch.object(journal_module, "atomic_write_json", blocked):
+            assert carry_pending_character_operations(old_root, new_root) == 1
+    elif interruption == "proof_busy":
+        unlink = Path.unlink
+
+        def busy(path, *args, **kwargs):
+            if path == destination.with_name(destination.name + ".received"):
+                raise PermissionError("target proof busy")
+            return unlink(path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", busy):
+            assert carry_pending_character_operations(old_root, new_root) == 1
+    else:
+        with patch.object(journal_module, "_confirm_handover", side_effect=_ProcessKilled()), pytest.raises(_ProcessKilled):
+            carry_pending_character_operations(old_root, new_root)
+    assert receipt.exists() == (interruption == "proof_busy")
+    assert journal.path.exists()
+    assert (destination / JOURNAL_FILENAME).is_file()
+    if recover_first:
+        assert recover_pending_character_operations(moved)[0]["outcome"] == "rolled_back"
+        assert not destination.exists()
+    assert carry_pending_character_operations(old_root, new_root) == 0
+    assert not list((old_root / BACKUP_ROOT_DIRNAME).iterdir())
+    if not recover_first:
+        assert recover_pending_character_operations(moved)[0]["outcome"] == "rolled_back"
+    assert (new_root / "memory" / "Old" / "facts.json").read_bytes() == b"old"
+    leftovers = list((new_root / BACKUP_ROOT_DIRNAME).iterdir())
+    if interruption == "staged_retry":
+        # This launch was deferred, so the live destination was kept for inspection.
+        kept, = leftovers
+        assert kept.name.startswith(SET_ASIDE_DIR_PREFIX)
+        assert (kept / "memory" / "New" / "facts.json").read_bytes() == b"old"
+    else:
+        assert not leftovers
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("replaced", [False, True])
+def test_carried_source_without_directory_inode_requires_a_matching_witness(tmp_path, monkeypatch, replaced):
+    _, journal, old_root = _interrupted_rename(tmp_path)
+    new_root, _ = _moved_root(tmp_path, old_root)
+    lstat = Path.lstat
+
+    def no_inode(path):
+        info = lstat(path)
+        if path == journal.path:
+            return os.stat_result((info.st_mode, 0, *info[2:]))
+        return info
+
+    monkeypatch.setattr(Path, "lstat", no_inode)
+    with patch.object(journal_module, "_discard_carried_source"):
+        assert carry_pending_character_operations(old_root, new_root) == 1
+    if replaced:
+        journal.path.rename(tmp_path / "original")
+        journal.path.mkdir()
+        (journal.path / "unique").write_bytes(b"only copy")
+    assert carry_pending_character_operations(old_root, new_root) == 0
+    if replaced:
+        assert (journal.path / "unique").read_bytes() == b"only copy"
+    else:
+        assert not list((old_root / BACKUP_ROOT_DIRNAME).iterdir())
 
 
 @pytest.mark.unit

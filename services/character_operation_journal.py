@@ -100,6 +100,8 @@ _DEFERRED_NOTE_SUFFIX = ".deferred"
 # Written outside the old directory, so a partial deletion cannot erase
 # the evidence that the new root has already taken over.
 _HANDOVER_RECEIPT_SUFFIX = ".handed-over"
+_HANDOVER_ORIGIN = "handover-source.json"
+_HANDOVER_WITNESS = "handover-id.json"
 
 OPERATION_RENAME = "rename"
 OPERATION_DELETE = "delete"
@@ -1421,7 +1423,7 @@ class _Recovery:
                     item["published"] = True
                     continue
             if not unchanged:
-                if theater_file and name == self.old_name:
+                if theater_file:
                     raise _TheaterConflict("theater progress changed after the failed character operation")
                 raise _Unrecoverable("new data appeared under the active character")
         return initialized
@@ -1786,6 +1788,7 @@ def _recover_directory(config_manager, directory: Path) -> dict[str, Any]:
     if state == STATE_SETTLED:
         if _cleanup_pending(payload):
             _Recovery(config_manager, directory, payload)._clean_scratch()
+        _preserve_handover_origin(directory)
         _settle_directory(directory)
         report["outcome"] = "discarded"
         return report
@@ -1870,12 +1873,15 @@ def _recover_directory(config_manager, directory: Path) -> dict[str, Any]:
         })
         return report
 
-    if _cleanup_pending(payload):
+    # Recovery runs before the launcher retries handover. Keep any proof
+    # of publication outside the journal before consuming its backups.
+    if _cleanup_pending(payload) or os.path.lexists(directory / _HANDOVER_ORIGIN):
         # Rename and delete share this final step. If a lock still blocks
         # cleanup the next launch must retry only scratch removal.
         payload["state"] = STATE_SETTLED
         _write_journal(directory, payload)
         recovery._clean_scratch()
+    _preserve_handover_origin(directory)
     _settle_directory(directory)
     logger.warning(
         "interrupted character %s of %r was %s at launch",
@@ -2076,6 +2082,9 @@ def _stage_marker(directory: Path, staging: Path, fingerprints: dict[str, str] |
     that has a marker is therefore whole, also when its source has since
     been cleaned away and can no longer vouch for it.
     """
+    # Publish the source identity together with the copy. Only its final
+    # name, never the staging path, can vouch for a completed handover.
+    atomic_write_json(staging / _HANDOVER_ORIGIN, _handover_identity(directory, prepare=True), strict_dir_sync=True)
     partial = staging / (JOURNAL_FILENAME + ".partial")
     shutil.copyfile(directory / JOURNAL_FILENAME, partial)
     if isinstance(fingerprints, dict) and fingerprints:
@@ -2091,17 +2100,68 @@ def _handover_receipt(directory: Path) -> Path:
     return directory.with_name(directory.name + _HANDOVER_RECEIPT_SUFFIX)
 
 
-def _confirm_handover(directory: Path) -> None:
-    """Record publication before attempting any cleanup in the old root."""
+def _handover_identity(directory: Path, *, prepare: bool = False) -> dict:
+    from utils.storage.migration import classify_entry_no_follow
+
+    original = directory.lstat()
+    identity = {"journal": directory.name, "device": original.st_dev, "inode": original.st_ino}
+    if not original.st_ino:
+        # On volumes without a usable directory ID, bind the staged proof
+        # to a unique file inside the original. Never create it on retry.
+        witness = directory / _HANDOVER_WITNESS
+        if prepare:
+            atomic_write_json(witness, {"id": os.urandom(16).hex()}, strict_dir_sync=True)
+        if classify_entry_no_follow(witness) != "file":
+            raise ValueError("missing character handover identity")
+        token = json.loads(witness.read_text(encoding="utf-8"))
+        if not isinstance(token, dict) or not isinstance(token.get("id"), str) or len(token["id"]) != 32:
+            raise ValueError("invalid character handover identity")
+        identity["witness"] = token["id"]
+    return identity
+
+
+def _preserve_handover_origin(destination: Path) -> Path:
+    """Keep the proof of publication until the old root has its receipt."""
+    origin = destination / _HANDOVER_ORIGIN
+    saved = destination.with_name(destination.name + ".received")
     try:
-        original = directory.lstat()
+        origin.lstat()
     except FileNotFoundError:
+        return saved
+    _flush_directory(destination.parent)
+    os.replace(origin, saved)
+    _flush_directory(destination.parent)
+    return saved
+
+
+def _confirm_handover(directory: Path, destination: Path) -> None:
+    """Record publication before attempting any cleanup in the old root."""
+    from utils.storage.migration import classify_entry_no_follow
+
+    if classify_entry_no_follow(destination.parent) != "dir":
+        return
+    if os.path.lexists(destination) and classify_entry_no_follow(destination) != "dir":
+        return
+    saved = _preserve_handover_origin(destination)
+    try:
+        saved.lstat()
+    except FileNotFoundError:
+        # The old root may already have its receipt, but a busy backup
+        # prevented retirement after the publication proof was removed.
+        _discard_carried_source(directory)
+        return
+    if classify_entry_no_follow(saved) != "file":
+        return
+    proof = json.loads(saved.read_text(encoding="utf-8"))
+    try:
+        identity = _handover_identity(directory)
+    except FileNotFoundError:
+        saved.unlink()
         return  # An interrupted handover can finish after the source is gone.
-    atomic_write_json(
-        _handover_receipt(directory),
-        {"journal": directory.name, "device": original.st_dev, "inode": original.st_ino},
-        strict_dir_sync=True,
-    )
+    if proof != identity or _handover_state(directory) != _CLOSED:
+        return
+    atomic_write_json(_handover_receipt(directory), proof, strict_dir_sync=True)
+    saved.unlink()
     try:
         _discard_carried_source(directory)
     except (OSError, ValueError, RuntimeError):
@@ -2126,7 +2186,7 @@ def _discard_carried_source(directory: Path) -> None:
     if not isinstance(proof, dict) or proof.get("journal") != directory.name:
         return
     try:
-        original = directory.lstat()
+        identity = _handover_identity(directory)
     except FileNotFoundError:
         pass
     else:
@@ -2134,12 +2194,19 @@ def _discard_carried_source(directory: Path) -> None:
         # Never apply a stale receipt to a replacement or a pending journal.
         if (
             classify_entry_no_follow(directory) != "dir"
-            or not original.st_ino
-            or proof != {"journal": directory.name, "device": original.st_dev, "inode": original.st_ino}
+            or proof != identity
             or _handover_state(directory) != _CLOSED
         ):
             return
-        remove_runtime_entry(directory)
+        if identity["inode"]:
+            remove_runtime_entry(directory)
+        else:
+            # A locked child must not strand the rest without its witness.
+            for child in directory.iterdir():
+                if child.name != _HANDOVER_WITNESS:
+                    remove_runtime_entry(child)
+            (directory / _HANDOVER_WITNESS).unlink()
+            directory.rmdir()
     for note in (_deferred_note(directory), _external_stop_note(directory)):
         _remove_empty_note(note)
     _flush_directory(directory.parent)
@@ -2157,7 +2224,12 @@ def _retry_carried_cleanup(source: Path) -> None:
             continue
         try:
             if entry.name.endswith(_HANDOVER_RECEIPT_SUFFIX):
-                _discard_carried_source(source / entry.name.removesuffix(_HANDOVER_RECEIPT_SUFFIX))
+                # A remaining journal is handled with its target proof below.
+                directory = source / entry.name.removesuffix(_HANDOVER_RECEIPT_SUFFIX)
+                try:
+                    directory.lstat()
+                except FileNotFoundError:
+                    _discard_carried_source(directory)
                 continue
             # Older builds could leave empty external notes without a journal.
             for suffix in (_DEFERRED_NOTE_SUFFIX, "." + _INCOMPLETE_NOTE):
@@ -2224,7 +2296,7 @@ def _publish_staged_journals(source: Path, target: Path) -> int:
             os.replace(staging, destination)
             _flush_directory(target)
             published += 1
-            _confirm_handover(source / name)
+            _confirm_handover(source / name, destination)
             logger.warning("character operation journal %s: interrupted hand-over to the new storage root finished", destination)
         except Exception:  # noqa: BLE001 - one journal must not stop the others
             logger.error("staged character operation journal %s could not be published", staging, exc_info=True)
@@ -2267,10 +2339,13 @@ def carry_pending_character_operations(
         except OSError:
             return carried
         for directory in directories:
-            if _handover_state(directory) != _PENDING:
-                continue
             destination = target / directory.name
             try:
+                state = _handover_state(directory)
+                if state == _CLOSED:
+                    _confirm_handover(directory, destination)
+                if state != _PENDING:
+                    continue
                 if os.path.lexists(destination):
                     raise FileExistsError(os.fspath(destination))
                 staging = target / directory.name.replace(JOURNALED_DIR_TAG, _CARRYING_DIR_PREFIX, 1)
@@ -2299,7 +2374,7 @@ def carry_pending_character_operations(
                 _flush_directory(target)
                 carried += 1
                 # Only now: until the copy had its name these were the backups.
-                _confirm_handover(directory)
+                _confirm_handover(directory, destination)
                 logger.warning("character operation journal %s moved with the storage migration to %s", directory, destination)
             except Exception:  # noqa: BLE001 - one journal must not stop the others
                 logger.error("character operation journal %s could not follow the storage migration", directory, exc_info=True)

@@ -1289,21 +1289,32 @@ def metadata_fingerprint(path: Path) -> str:
     return _metadata_fingerprint(path)
 
 
-def _story_package_fingerprints(theater: Path) -> dict[str, str]:
+def _story_package_fingerprints(theater: Path) -> tuple[dict[str, str], bool]:
     """Pin the published files before the application can reinstall a story."""
     packages = theater / "numeric_v2" / "packages"
-    if _has_linked_parent(theater, "numeric_v2/packages") or classify_entry_no_follow(packages) != "dir":
-        return {}
+    fingerprints = {}
+    incomplete = False
     try:
-        return {
-            package.name: metadata_fingerprint(package)
-            for package in packages.glob("*.json")
-            if classify_entry_no_follow(package) == "file"
-        }
+        if _has_linked_parent(theater, "numeric_v2/packages"):
+            return {}, True
+        if _path_is_absent(packages):
+            return {}, False
+        if classify_entry_no_follow(packages) != "dir":
+            return {}, True
+        for package in packages.iterdir():
+            if not package.match("*.json"):
+                continue
+            try:
+                if classify_entry_no_follow(package) == "file":
+                    fingerprints[package.name] = metadata_fingerprint(package)
+                else:
+                    incomplete = True
+            except (OSError, StorageMigrationError):
+                # Leave this package unverified without losing other stories.
+                incomplete = True
     except (OSError, StorageMigrationError):
-        # Optional evidence for deferred character recovery. An unproven
-        # package cannot inherit the source's identity on a later launch.
-        return {}
+        incomplete = True
+    return fingerprints, incomplete
 
 
 def rewrite_migrated_config_paths(*, source_root: Path, target_root: Path, config_root: Path) -> None:
@@ -4715,7 +4726,10 @@ def run_pending_storage_migration(
                         "transaction": str(payload.get("txid") or ""),
                     }
                     if entry_name == "theater":
-                        copied_entries[entry_name]["story_package_fingerprints"] = _story_package_fingerprints(target_entry)
+                        fingerprints, incomplete = _story_package_fingerprints(target_entry)
+                        copied_entries[entry_name]["story_package_fingerprints"] = fingerprints
+                        if incomplete:
+                            copied_entries[entry_name]["story_package_fingerprints_incomplete"] = True
                 payload = _persist_migration_payload(
                     config_manager,
                     payload,

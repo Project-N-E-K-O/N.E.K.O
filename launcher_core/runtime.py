@@ -450,6 +450,12 @@ def _carry_character_operation_journals(config_manager, migration_result: dict, 
         return
     if carried:
         print(f"[Launcher] Carried {carried} pending character operation journal(s) to the new storage root", flush=True)
+        if isinstance(theater, dict) and theater.get("story_package_fingerprints_incomplete"):
+            print(
+                "[Launcher] Warning: some story package fingerprints could not be recorded during migration. "
+                "Unverified theater backups may need manual recovery.",
+                flush=True,
+            )
 
 
 def _resolve_storage_layout_for_launch() -> dict:
