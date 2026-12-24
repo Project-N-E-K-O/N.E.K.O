@@ -1783,6 +1783,10 @@ def build_console_router(
             # What goes wrong after the answer is no failure of the request: the answer is in, and the
             # page is told that the work was not stopped, to be stopped once more.
             reply: dict[str, Any] = {"success": True, "stopped": stopped["stopped"]}
+            if stopped.get("code"):
+                # Which of the two it is: what worked on it is still to be closed (``stop_unclosed``), or the
+                # run that asked is over and another began (``not_taken``), which is not the one to stop.
+                reply["code"] = stopped["code"]
             if note:
                 # Nobody is there to be told it any more.
                 reply["note_taken"] = False

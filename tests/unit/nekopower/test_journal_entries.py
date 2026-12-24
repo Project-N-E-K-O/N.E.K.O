@@ -981,7 +981,7 @@ async def test_what_was_handed_over_before_a_commission_moved_goes_with_it_and_n
         texts.close()
 
 
-async def test_a_whole_goes_to_another_volume_whole_and_one_that_cannot_go_is_none(tmp_path, monkeypatch):
+async def test_a_whole_goes_to_another_volume_whole_and_one_that_cannot_go_stays_where_it_is(tmp_path, monkeypatch):
     from nekopower.host.journal import fulltext
     from nekopower.host.journal.fulltext import FullTexts
 
@@ -1009,7 +1009,7 @@ async def test_a_whole_goes_to_another_volume_whole_and_one_that_cannot_go_is_no
         monkeypatch.setattr(fulltext.os, "replace", refused)
         await _moved(texts, CID, now, was)
         assert await texts.read(was, CID, 3, "args", 0) is None
-        assert not list((now / fulltext.JOURNAL_DIR_NAME).iterdir())
+        assert (await texts.read(now, CID, 3, "args", 0))["text"] == "its arguments"
     finally:
         monkeypatch.undo()
         texts.close()

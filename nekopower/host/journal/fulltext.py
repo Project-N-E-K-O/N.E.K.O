@@ -269,7 +269,8 @@ class FullTexts:
         is written first and goes along, and what is read or written after this
         finds them moved. All of them go, also where the session then holds more
         than ``JOURNAL_SESSION_MAX_BYTES``: nothing more is kept in it then. One
-        that cannot be moved is not kept, and reads as such.
+        that cannot be moved stays where it is: it reads as not kept, and goes
+        with the session it was left in.
         """
 
         def carry() -> tuple[str, str] | None:
@@ -287,7 +288,6 @@ class FullTexts:
                     _carry(source / name, target / name)
                 except OSError:
                     logger.warning("the whole of a journal row could not go with its commission; its preview stays", exc_info=True)
-                    _drop(source / name)
             return str(was), str(now)
 
         def counted(done: "asyncio.Future[tuple[str, str] | None]") -> None:

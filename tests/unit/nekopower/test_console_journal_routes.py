@@ -292,7 +292,7 @@ async def test_an_answer_with_then_stop_leaves_the_run_that_began_since_it_was_t
             headers=HEADERS,
         )
         # The answer is in, and the page is told that nothing was stopped.
-        assert answered.status_code == 200 and answered.json() == {"success": True, "stopped": False}
+        assert answered.status_code == 200 and answered.json() == {"success": True, "stopped": False, "code": "not_taken"}
         assert ((await host.ledger.get(cid)).status, closed) == ("working", [])
     finally:
         gate.set()
