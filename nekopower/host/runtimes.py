@@ -81,12 +81,36 @@ def unfit_for(capabilities: RuntimeCapabilities, template: Any, *, own_model: bo
 
 
 class RuntimeUnavailable(RuntimeError):
-    """The runtime a session was asked to be opened in cannot take it; ``runtime`` is its name, ``reason`` why."""
+    """The runtime a session was asked to be opened in cannot take it; ``runtime`` is its name, ``reason`` why.
 
-    def __init__(self, runtime: str, reason: str) -> None:
+    ``code`` says why as a page has words for it (``REFUSAL_CODES``); None
+    where no code says it, and the reason is shown as it is.
+    """
+
+    def __init__(self, runtime: str, reason: str, code: str | None = None) -> None:
         super().__init__(f"it was to run in {runtime}, which cannot take it: {reason}")
         self.runtime = runtime
         self.reason = reason
+        self.code = code if code in REFUSAL_CODES else getattr(reason, "code", None)
+
+
+# Why a runtime that was asked for by name could not take a session, as a page says it
+# (``journal-contract.md`` 3.6): those of ``RUNTIME_REFUSALS``, and that its program could
+# not be started, is too old, or is busy being installed.
+REFUSAL_CODES: frozenset[str] = frozenset(
+    {*RUNTIME_REFUSALS, "runtime_not_started", "runtime_too_old", "runtime_busy"}
+)
+
+
+class _Said(str):
+    """Why a runtime cannot be used, with the code of it (``REFUSAL_CODES``): equal to the words alone."""
+
+    code: str | None = None
+
+    def __new__(cls, text: str, code: str | None) -> "_Said":
+        made = super().__new__(cls, text)
+        made.code = code
+        return made
 
 
 @dataclass(frozen=True, slots=True)
@@ -286,7 +310,9 @@ class Runtimes:
         if runtime is not None:
             return where.name, runtime, None
         if where.by == "asked":
-            raise RuntimeUnavailable(where.name, reason or "it cannot be used")
+            raise RuntimeUnavailable(
+                where.name, reason or "it cannot be used", "runtime_unknown" if driver is None else getattr(reason, "code", None)
+            )
         # A failure creating the built-in runtime belongs to the host.
         return (*self.fallback(), reason)
 
@@ -296,8 +322,8 @@ class Runtimes:
 
     def _missing(self, where: Destination) -> str | None:
         if where.by == "owner":
-            return f"{where.name} is no longer installed"
-        return f"{where.name} is not installed" if where.by == "asked" else None
+            return _Said(f"{where.name} is no longer installed", "runtime_not_installed")
+        return _Said(f"{where.name} is not installed", "runtime_not_installed") if where.by == "asked" else None
 
     def _backoff(self, driver: InstalledRuntimeDriver, where: Destination) -> str | None:
         state = self._states[driver.name]
@@ -318,7 +344,7 @@ class Runtimes:
             reason = str(exc) if expected else f"{driver.name} failed: {type(exc).__name__}: {exc}"
             self.refused(driver.name, reason)
             logger.warning("%s cannot be used: %s", driver.name, reason, exc_info=not expected)
-            return None, reason
+            return None, _Said(reason, "runtime_not_started")
 
     async def _prepare(
         self, driver: InstalledRuntimeDriver, model: Any, where: Destination

@@ -36,6 +36,7 @@ from nekopower.host.runtimes import RUNTIME_BUILTIN
 from .lifecycle import ActiveSetFence
 from .types import (
     logger,
+    _NOT_SAID,
     _SHUT_DOWN_REASON,
     _STOPPED_MEANWHILE_REASON,
     _WOKEN_REASON,
@@ -47,6 +48,7 @@ from .types import (
     _Unsaid,
     _Found,
     _NonHumanNote,
+    answered_words,
     build_answers,
 )
 
@@ -55,6 +57,7 @@ from .types import (
 # from-import those names here: a from-import snapshots the value at
 # import time and the facade patch would silently miss this module.
 from nekopower.host import task_agents as _task_agents_facade
+
 
 
 class SteeringMixin:
@@ -180,8 +183,14 @@ class SteeringMixin:
         recorded: bool = False,
         human: bool = True,
         allow_queue: bool = True,
+        seen_question: Any = _NOT_SAID,
     ) -> bool:
         """Pass a sentence on to a commission's task agent. Returns whether it was delivered.
+
+        ``seen_question``, where given, is the question the user saw as they
+        said it (its id; None for none): the sentence is not taken where the
+        commission waits on another one, for it would be taken for the answer
+        to that. Not given, a sentence said while it waits is its answer.
 
         ``recorded``: it is on record as said already (it was being
         passed on as the commission came to be stuck, and takes it up
@@ -202,6 +211,10 @@ class SteeringMixin:
             return False
         if not allow_queue and commission.status not in ("blocked", "failed"):
             return False
+        if seen_question is not _NOT_SAID:
+            asked = commission.question() if commission.status == "waiting_user" else None
+            if (asked.get("id") if asked else None) != seen_question:
+                return False
         outbound = (
             text
             if human or isinstance(text, (_Handed, _Unsaid, _Found, _NonHumanNote))
@@ -224,9 +237,15 @@ class SteeringMixin:
             self._said_while_handed[commission_id].append(outbound)
             await self._ledger.append_event(commission_id, "told", _told_payload(queued=True))
             return True
+        # Taken as an answer, it is the answer to the question the user saw where that is said:
+        # to no other that waits by the time it is given (``answer``).
+        answers = seen_question if isinstance(seen_question, str) else None
         if session is not None and self._runtime_of(session) is not None and session.awaiting_prompt:
+            if human and seen_question is not _NOT_SAID and session.question_id != seen_question:
+                # Asked meanwhile: not what the user answered.
+                return False
             if human:
-                return await self.answer(commission_id, text, replied_in_chat=True)
+                return await self.answer(commission_id, text, question_id=answers, replied_in_chat=True)
             # Non-human inter-agent messages must never answer a user prompt;
             # queue them so they are steered once the user answers and work resumes.
             self._notes.setdefault(commission_id, []).append(outbound)
@@ -244,7 +263,7 @@ class SteeringMixin:
         if session is None and commission.status == "waiting_user":
             # Its session was closed while it waited (an idle runtime exits).
             if human:
-                return await self.answer(commission_id, text, replied_in_chat=True)
+                return await self.answer(commission_id, text, question_id=answers, replied_in_chat=True)
             self._notes.setdefault(commission_id, []).append(outbound)
             await self._ledger.append_event(commission_id, "told", _told_payload(queued=True))
             return True
@@ -273,7 +292,7 @@ class SteeringMixin:
                 await asyncio.wait([called_off])
                 return await self.tell(
                     commission_id, outbound, still_wanted=still_wanted, recorded=recorded, human=human,
-                    allow_queue=allow_queue,
+                    allow_queue=allow_queue, seen_question=seen_question,
                 )
             # One that ended in a copy carried it on in is taken up in the
             # session itself, told what came of it in the copy.
@@ -322,7 +341,7 @@ class SteeringMixin:
                 # ends the commission once it looks: this sentence, said
                 # after that, is not added to what goes down with it.
                 await asyncio.wait([called_off])
-                return await self.tell(commission_id, outbound, still_wanted=still_wanted, human=human)
+                return await self.tell(commission_id, outbound, still_wanted=still_wanted, human=human, seen_question=seen_question)
             # Not started yet, or its session not yet given its work: it goes
             # along with the work when that is given.
             self._notes.setdefault(commission_id, []).append(outbound)
@@ -338,7 +357,7 @@ class SteeringMixin:
                 # in now this would start a run of a commission that is done. Said to it as it
                 # stands once that is written (done, this is work of its own).
                 await self._landing_end_written(commission_id)
-                return await self.tell(commission_id, outbound, still_wanted=still_wanted, human=human)
+                return await self.tell(commission_id, outbound, still_wanted=still_wanted, human=human, seen_question=seen_question)
             await self._ledger.append_event(commission_id, "told", _told_payload())
             if commission_id in self._said_while_handed:
                 # Its leader handed it over while that was written.
@@ -354,7 +373,8 @@ class SteeringMixin:
                 # Stuck meanwhile (what it changed was left for the user, say): taken up again
                 # with this, as what is said to any that is stuck. It is on record already.
                 return await self.tell(
-                    commission_id, outbound, still_wanted=still_wanted, recorded=True, human=human
+                    commission_id, outbound, still_wanted=still_wanted, recorded=True, human=human,
+                    seen_question=seen_question,
                 )
             if stands is not None and stands.status in ENDED_STATUSES:
                 # Over: steered in, it would start a run in a session that is about to be closed.
@@ -876,6 +896,7 @@ class SteeringMixin:
                 # Read against another question than the one it waits with now.
                 return False
             resumed_text = text
+            noted: dict[str, Any] = {}
             if qkind == "questions":
                 from nekopower.runtime.tools.host_tools import render_answers
 
@@ -884,7 +905,9 @@ class SteeringMixin:
                 if replied_in_chat:
                     built["replied_in_chat"] = True
                 resumed_text = render_answers(built)
-            await self._ledger.append_event(commission_id, "answered", {"text": resumed_text, "resumed": True})
+                # What the user said, for the journal (the text is what its runtime is given).
+                noted["said"] = answered_words(built, text, selected)
+            await self._ledger.append_event(commission_id, "answered", {"text": resumed_text, "resumed": True, **noted})
             return await self._take_up_again(commission_id, resumed_text, same_round=True)
         finally:
             if release_claim is not None:
@@ -913,11 +936,15 @@ class SteeringMixin:
             return False
         if self._closed or self._sessions.get(commission_id) is not session or session.closing:
             return False
+        # Before it is put on record: a refusal names the text by this (``error``), and another may be
+        # on its way by then. (One that is not sent after all leaves its number unused.)
+        session.serial += 1
+        serial = session.serial
         try:
             await self._ledger.append_event(
                 commission_id,
                 "redirected",
-                {"text": text, "spare_background_jobs": spare_background_jobs},
+                {"text": text, "spare_background_jobs": spare_background_jobs, "serial": serial},
             )
         except Exception:  # noqa: BLE001 - best-effort redirect audit failure aborts redirect
             logger.warning("recording soft redirect for commission %s failed", commission_id, exc_info=True)
@@ -926,8 +953,6 @@ class SteeringMixin:
             return False
         session.sent += 1
         number = session.sent
-        session.serial += 1
-        serial = session.serial
         session.numbered[serial] = number
         session.idle = False
         try:
