@@ -299,6 +299,12 @@ async def test_a_call_told_of_between_two_turns_is_no_act_of_the_next(tmp_path: 
     goes_on = _CALLS.format(kind="tool_call_update", id="beside", status="in_progress")
     ended = await driver.run("s1", f"{goes_on}!fail out of sorts")
     assert (ended["reason"], ended["worked_on"]) == ("error", [])
+    # Begun under its id in a turn, and not over as that ends: of that turn from then on, and of none after it.
+    begins = _CALLS.format(kind="tool_call", id="beside", status="in_progress")
+    ended = await driver.run("s1", f"{begins}!fail out of sorts")
+    assert (ended["reason"], ended["worked_on"]) == ("error", [3])
+    ended = await driver.run("s1", f"{goes_on}!fail out of sorts")
+    assert (ended["reason"], ended["worked_on"]) == ("error", [])
 
 
 async def test_an_agent_that_asks_whether_it_may_has_begun_to_act(tmp_path: Path, agent) -> None:

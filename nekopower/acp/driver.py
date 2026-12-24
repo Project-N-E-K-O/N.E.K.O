@@ -1112,8 +1112,10 @@ class AcpRuntime:
             if not session.in_turn:
                 session.past_calls.add(call_id)
             elif kind == "tool_call":
-                # A call that begins now, though its id may have been another's in a turn before.
+                # A call that begins now, though its id may have been another's in a turn before
+                # (or was told of between two, and is known since).
                 session.past_calls.discard(call_id)
+                session.prompt_calls.add(call_id)
             if not self._of_an_earlier_turn(session, call_id):
                 self._heard(session, acts=True)
         if kind == "agent_message_chunk":
