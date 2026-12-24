@@ -24,6 +24,9 @@ _SKIPPED_PARTS = {"tests", ".venv", "node_modules", ".git", ".claude", "dist", "
 # Directories that are deliberately neither migrated nor regenerable, with
 # the reason. Keep this list short and explained.
 DELIBERATELY_UNMIGRATED = {
+    # The launcher hands character journals over separately, after committing
+    # the migration. Old-root cleanup must never regenerate or delete them.
+    ".rollback_tmp",
     # Only explicitly listed children move. The companion scan below checks
     # those children, including the root passed into the hobby modules.
     "companion",

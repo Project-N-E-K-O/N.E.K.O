@@ -68,6 +68,7 @@ from typing import Any
 
 from utils.file_utils import atomic_write_json, remove_directory_tree, rename_with_busy_retry, replace_with_busy_retry
 from utils.logger_config import get_module_logger
+from utils.storage import CHARACTER_BACKUP_DIRNAME as BACKUP_ROOT_DIRNAME
 
 logger = get_module_logger(__name__, "Main")
 
@@ -79,7 +80,6 @@ _ROLLBACK_NOTE = "rollback.started"
 _INCOMPLETE_NOTE = "rollback.incomplete"
 _ROSTER_RESTORED_NOTE = "rollback.roster-restored"
 JOURNAL_FILENAME = "journal.json"
-BACKUP_ROOT_DIRNAME = ".rollback_tmp"
 # Directories created by this module carry the tag in their name. Directories
 # without it were left by builds that predate the journal: their owner is
 # unknown and they may hold the only copy of a memory, so recovery never
@@ -953,8 +953,8 @@ def _backup_story_id(folder: str, backup: Path, directory: Path, journal: dict) 
     if attributed is False or not (owner or name):
         raise ValueError("quarantined theater backup does not match character")
     story = NumericV2ArchiveStore._payload_text(identity, "story_id")
-    if story and attributed:
-        return story
+    # Even a named character's copy may have the wrong story ID. If a
+    # session backup exists, a later forget protects the session's story.
     session_id = NumericV2ArchiveStore._payload_text(identity, "session_id")
     for record in journal["records"]:
         raw = record.get("target") if isinstance(record, dict) else None
@@ -967,14 +967,19 @@ def _backup_story_id(folder: str, backup: Path, directory: Path, journal: dict) 
         if not isinstance(source, str) or not _is_contained_relative(source):
             continue
         key = target.stem if folder == SESSION_QUARANTINE_DIRNAME else NumericV2ArchiveStore._session_key(target.stem)
-        if session_id == target.stem or (not session_id and match and match.group(1) == key):
-            summary = _read_numeric_v2_session_summary(directory / PurePosixPath(source), raise_on_io_error=True)
-            if (
-                summary and summary["session_id"] == target.stem and summary["story_id"]
-                and (not story or story == summary["story_id"])
-                and NumericV2ArchiveStore._character_attribution(summary, owner, name)
-            ):
-                return summary["story_id"]
+        if session_id != target.stem and not (match and match.group(1) == key):
+            continue
+        summary = _read_numeric_v2_session_summary(directory / PurePosixPath(source), raise_on_io_error=True)
+        if (
+            not summary or summary["session_id"] != target.stem or not summary["story_id"]
+            or (session_id and session_id != target.stem)
+            or (story and story != summary["story_id"])
+            or not NumericV2ArchiveStore._character_attribution(summary, owner, name)
+        ):
+            raise ValueError("quarantined theater backup conflicts with its session")
+        story, attributed = summary["story_id"], True
+    if story and attributed:
+        return story
     raise ValueError("cannot attribute quarantined theater backup")
 
 
@@ -2055,6 +2060,16 @@ def _stage_marker(directory: Path, staging: Path, fingerprints: dict[str, str] |
     _flush_tree(staging / JOURNAL_FILENAME)
 
 
+def _discard_carried_source(directory: Path) -> None:
+    """After durable publication, remove the old journal and its external notes."""
+    shutil.rmtree(directory, ignore_errors=True)
+    for note in (_deferred_note(directory), _external_stop_note(directory)):
+        try:
+            note.unlink(missing_ok=True)
+        except OSError:
+            logger.debug("Could not remove a carried character journal note")
+
+
 def _publish_staged_journals(source: Path, target: Path) -> int:
     """Give staged copies whose hand-over was cut short their journal name.
 
@@ -2108,7 +2123,7 @@ def _publish_staged_journals(source: Path, target: Path) -> int:
             os.replace(staging, destination)
             _flush_directory(target)
             published += 1
-            shutil.rmtree(source / name, ignore_errors=True)
+            _discard_carried_source(source / name)
             logger.warning("character operation journal %s: interrupted hand-over to the new storage root finished", destination)
         except Exception:  # noqa: BLE001 - one journal must not stop the others
             logger.error("staged character operation journal %s could not be published", staging, exc_info=True)
@@ -2182,7 +2197,7 @@ def carry_pending_character_operations(
                 _flush_directory(target)
                 carried += 1
                 # Only now: until the copy had its name these were the backups.
-                shutil.rmtree(directory, ignore_errors=True)
+                _discard_carried_source(directory)
                 logger.warning("character operation journal %s moved with the storage migration to %s", directory, destination)
             except Exception:  # noqa: BLE001 - one journal must not stop the others
                 logger.error("character operation journal %s could not follow the storage migration", directory, exc_info=True)

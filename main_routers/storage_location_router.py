@@ -62,6 +62,7 @@ from utils.cloudsave_runtime import (
     set_root_mode,
 )
 from utils.config_manager import LocalStateDirectoryError
+from utils.storage import CHARACTER_BACKUP_DIRNAME
 from utils.storage_location_bootstrap import (
     STORAGE_STARTUP_BLOCKING_REASONS,
     STORAGE_STATUS_POLL_INTERVAL_MS,
@@ -84,6 +85,7 @@ from utils.storage_migration import (
     entry_parents_are_real_directories,
     delete_storage_migration,
     get_storage_migration_path,
+    has_retained_character_backups,
     is_companion_runtime_entry,
     is_legacy_unproven_checkpoint,
     is_retained_root_cleanup_available,
@@ -1577,6 +1579,10 @@ def _cleanup_retained_runtime_root(
     # junction that would reach into whatever directory it points at.
     if classify_entry_no_follow(retained_path) != "dir":
         raise ValueError("保留目录不是普通目录（可能是链接或 junction），拒绝清理。")
+    # The launcher may still need both the backups and the original story
+    # packages to verify a retried handover. Keep the checkpoint pending.
+    if has_retained_character_backups(retained_path):
+        return (CHARACTER_BACKUP_DIRNAME,), True
     # A cleanup stopped midway may have left entries under their private
     # names; they go back first and are then handled like any other entry.
     _restore_private_cleanup_leftovers(retained_path)
@@ -1815,6 +1821,7 @@ def _cleanup_retained_runtime_root(
                     if _entry_may_exist(retained_path / entry_name)
                 ]
                 + [entry_name for entry_name, _private in leftovers or []]
+                + ([CHARACTER_BACKUP_DIRNAME] if has_retained_character_backups(retained_path) else [])
                 # Not listable: an entry may still hide under a private name,
                 # so the cleanup must stay pending rather than be recorded as
                 # done.
@@ -1840,6 +1847,9 @@ def _cleanup_retained_runtime_root(
                 for parent in reversed(_nested_entry_parents(retained_path, entry_name)):
                     with suppress(OSError):
                         parent.rmdir()
+            # Never recursively delete a journal that arrived during cleanup.
+            with suppress(OSError):
+                (retained_path / CHARACTER_BACKUP_DIRNAME).rmdir()
             for entry_name in REGENERABLE_RUNTIME_ENTRY_NAMES:
                 try:
                     remove_runtime_entry(retained_path / entry_name)

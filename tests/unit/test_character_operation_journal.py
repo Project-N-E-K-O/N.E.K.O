@@ -844,19 +844,27 @@ async def test_pending_cold_archive_after_session_and_index_restored(stage, late
 @pytest.mark.unit
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["session", "archive"])
-@pytest.mark.parametrize("association", ["unknown", "linked", "legacy", "wrong_character", "wrong_story"])
+@pytest.mark.parametrize("association", [
+    "unknown", "linked", "legacy", "wrong_character", "wrong_story", "owner_wrong_story", "filename_wrong_story",
+])
 async def test_quarantine_story_alone_cannot_prove_ownership(stage, kind, association):
     from services.theater.numeric_v2_archive import NumericV2ArchiveStore, quarantined_file_name
 
-    _, _, original, _, _ = await _start_character_story(stage)
+    _, _, original, owner, _ = await _start_character_story(stage)
     store = NumericV2ArchiveStore(stage.root / "theater")
     other = _roster_on_disk(stage.cm)["猫娘"]["Keep"]["_reserved"]["character_id"]
     story = original.session.story_package_id
-    story_id = "unrelated" if association == "wrong_story" else story
+    story_id = "unrelated" if association.endswith("wrong_story") else story
     session_id = "unknown" if association in ("unknown", "legacy") else original.session.session_id
     binding = {"character_id": other} if association == "wrong_character" else {}
+    filename = "unknown.json"
     if association == "legacy":
         binding = {"catgirl_name": "Old"}
+    elif association in ("owner_wrong_story", "filename_wrong_story"):
+        binding = {"character_id": owner["character_id"]}
+        if association == "filename_wrong_story":
+            filename = f"{session_id}.json" if kind == "session" else store._public_archive_path(session_id).name
+            session_id = ""
     if kind == "session":
         root = store.session_quarantine_root
         payload = {"session": {
@@ -866,7 +874,7 @@ async def test_quarantine_story_alone_cannot_prove_ownership(stage, kind, associ
         root = store.public_archive_quarantine_root
         payload = {"session_id": session_id, "story_id": story_id, **binding}
     root.mkdir(parents=True, exist_ok=True)
-    archive = root / quarantined_file_name("invalid", "unknown.json")
+    archive = root / quarantined_file_name("invalid", filename)
     data = json.dumps(payload).encode()
     archive.write_bytes(data)
     await _fail_file_rollback(stage, "delete")

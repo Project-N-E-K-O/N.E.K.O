@@ -4327,6 +4327,77 @@ def test_storage_location_cleanup_removes_read_only_entries(tmp_path):
 
 
 @pytest.mark.unit
+def test_retained_cleanup_waits_for_character_journal_handover(tmp_path):
+    from types import SimpleNamespace
+
+    from services import character_operation_journal as journals
+
+    manager = _make_real_config_manager(tmp_path)
+    source = tmp_path / "legacy-runtime" / "N.E.K.O"
+    target = tmp_path / "target-selected" / "N.E.K.O"
+    roster = source / "config" / "characters.json"
+    roster.parent.mkdir(parents=True)
+    roster.write_text('{"猫娘":{"Old":{}}}', encoding="utf-8")
+    journal = journals.CharacterOperationJournal(SimpleNamespace(app_docs_dir=source), "neko-rename-character-")
+    backup = journal.path / "00" / "Old" / "facts.json"
+    backup.parent.mkdir(parents=True)
+    backup.write_bytes(b"only copy")
+    records = [{"target": source / "memory" / "Old", "backup": backup.parent}]
+    journal.begin(journals.OPERATION_RENAME, records, old_name="Old", new_name="New", roster={"Old": {}})
+    journal.advance("rolling_back")
+    journal.defer_rollback(records, roster_restored=True)
+    journals._leave_deferred_note(journal.path)
+
+    create_pending_storage_migration(
+        manager, source_root=source, target_root=target, selection_source="recommended",
+    )
+    assert run_pending_storage_migration(manager)["completed"] is True
+    with patch.object(shutil, "copytree", side_effect=PermissionError("journal busy")):
+        assert journals.carry_pending_character_operations(source, target) == 0
+    moved = target / backup.relative_to(source)
+    assert not moved.exists()
+    reloaded = _make_real_config_manager(tmp_path)
+    endpoint = "/api/storage/location/retained-source/cleanup"
+    with _build_client(reloaded) as client:
+        response = client.post(endpoint, json={"retained_root": str(source)})
+        assert response.status_code == 409, response.json()
+        assert journals.BACKUP_ROOT_DIRNAME in response.json()["remaining_entries"]
+        assert backup.read_bytes() == b"only copy"
+        assert roster.exists()
+        assert load_storage_migration(reloaded)["retained_source_root"] == str(source)
+        assert journals.carry_pending_character_operations(source, target) == 1
+        response = client.post(endpoint, json={"retained_root": str(source)})
+        assert response.status_code == 200, response.json()
+        assert not source.exists()
+        assert moved.read_bytes() == b"only copy"
+        assert (target / journal.path.relative_to(source) / journals.JOURNAL_FILENAME).is_file()
+
+
+@pytest.mark.unit
+def test_retained_cleanup_preserves_character_backup_arriving_during_removal(tmp_path, monkeypatch):
+    from utils.storage import CHARACTER_BACKUP_DIRNAME
+    from utils.storage.migration import reconcile_finished_retained_cleanup
+
+    source, _ = _migrate_config_and_memory(tmp_path)
+    rescue = source / CHARACTER_BACKUP_DIRNAME / "set-aside-001" / "face.png"
+    begin_removal = storage_location_router_module.record_retained_root_removal_started
+
+    def late_backup(*args, **kwargs):
+        begin_removal(*args, **kwargs)
+        rescue.parent.mkdir(parents=True)
+        rescue.write_bytes(b"only copy")
+
+    monkeypatch.setattr(storage_location_router_module, "record_retained_root_removal_started", late_backup)
+    response = _cleanup_request(tmp_path, source)
+    assert response.status_code == 409, response.json()
+    assert response.json()["remaining_entries"] == [CHARACTER_BACKUP_DIRNAME]
+    assert rescue.read_bytes() == b"only copy"
+    reloaded = _make_real_config_manager(tmp_path)
+    assert reconcile_finished_retained_cleanup(reloaded, anchor_root=reloaded.anchor_root) == ""
+    assert load_storage_migration(reloaded)["retained_source_root"] == str(source)
+
+
+@pytest.mark.unit
 def test_storage_location_cleanup_removes_regenerable_dirs_from_a_non_anchor_root(tmp_path):
     """Old logs and plugin install records must not keep the old root alive."""
     config_manager = _make_real_config_manager(tmp_path)

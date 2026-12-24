@@ -32,6 +32,7 @@ from typing import Any, Callable, Collection
 
 from utils.file_utils import PublishedFileSyncError, _fsync_directory, atomic_write_json, read_json
 from utils.logger_config import get_module_logger
+from . import CHARACTER_BACKUP_DIRNAME
 from .file_metadata import windows_change_time_ns as _windows_change_time_ns
 from .policy import (
     POLICY_SELECTION_SOURCE_RECOVERED,
@@ -286,9 +287,7 @@ REGENERABLE_RUNTIME_ENTRY_NAMES = (
     # One-time archive of legacy plugin control-plane JSON files moved aside
     # after importing into plugin_host_state.json.
     ".migrated-v1-archive",
-    # Scratch space of character edits and of config_manager's own data
-    # migration; its ledger names paths under this root's memory only.
-    ".rollback_tmp",
+    # Scratch space of config_manager's own data migration.
     ".mig-staging",
     # SQLite WAL shared-memory index for self_settings_ledger.db; recreated on open.
     "self_settings_ledger.db-shm",
@@ -402,6 +401,21 @@ def ensure_entry_parents(root: Path, entry_name: str) -> None:
             )
 
 
+def has_retained_character_backups(root: Path) -> bool:
+    """A committed migration can still be waiting for the launcher's journal handover."""
+    backup = root / CHARACTER_BACKUP_DIRNAME
+    if _path_is_absent(backup):
+        return False
+    if classify_entry_no_follow(backup) != "dir":
+        return True
+    try:
+        with os.scandir(backup) as entries:
+            return next(entries, None) is not None
+    except OSError:
+        # An unreadable journal or a manual rescue copy may be the only copy.
+        return True
+
+
 def _has_private_cleanup_leftover(root: Path) -> bool:
     try:
         return any(private_cleanup_entry_name(child.name) for child in root.iterdir())
@@ -482,8 +496,10 @@ def is_retained_root_cleanup_available(
             names = migrated_runtime_entry_names(normalized_retained_root)
         except OSError:
             return True
-        return any((normalized_retained_root / name).exists() for name in names) or _has_private_cleanup_leftover(
-            normalized_retained_root
+        return (
+            any((normalized_retained_root / name).exists() for name in names)
+            or _has_private_cleanup_leftover(normalized_retained_root)
+            or has_retained_character_backups(normalized_retained_root)
         )
     if _path_contains(normalized_retained_root, normalized_anchor_root):
         return False
@@ -3047,6 +3063,8 @@ def _retained_root_holds_no_migrated_entries(retained_root: Path, *, cleanup_sta
     except OSError:
         return False
     if not stat.S_ISDIR(retained_stat.st_mode) or _stat_is_reparse(retained_stat):
+        return False
+    if has_retained_character_backups(retained_root):
         return False
     try:
         with os.scandir(retained_root) as iterator:
