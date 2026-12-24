@@ -2459,8 +2459,9 @@ class SchedulingMixin:
         serial = session.serial
         session.numbered[serial] = number
         if kept is not None:
-            # One that was refused and is sent anew (an answer) is told again for this time alone.
-            session.refused_to_tell = [said for said in session.refused_to_tell if said[1] is not kept]
+            if isinstance(kept, _Unsaid):
+                # An answer that was refused is sent anew by itself: it is told again for this time alone.
+                session.refused_to_tell = [said for said in session.refused_to_tell if said[1] is not kept]
             session.to_tell[number] = (serial, kept)
         if riding:
             session.handed[number] = riding
@@ -2526,8 +2527,11 @@ class SchedulingMixin:
             # names: one that was put back already (the session refused it)
             # may be on its way to another commission by now.
             self._spawn(self._return_untaken(commission_id, self._ledger.fired_mark()))
+        # An answer that was refused may have been kept already, and was sent anew since.
+        before = self._carried.get(commission_id, [])
+        kept = [text for text in kept if not (isinstance(text, _Unsaid) and any(text is said for said in before))]
         if kept:
-            self._carried[commission_id] = [*self._carried.get(commission_id, []), *kept]
+            self._carried[commission_id] = [*before, *kept]
 
     def _cancel_control_calls(self, commission_id: str) -> None:
         session = self._sessions.get(commission_id)

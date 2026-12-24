@@ -4304,6 +4304,52 @@ async def test_an_answer_that_was_refused_and_sent_anew_is_not_told_twice(hosts,
     assert said.count("It is under dist/.") == (0 if taken else 1), said
 
 
+async def test_an_answer_sent_anew_as_the_failure_is_being_written_is_not_told_twice(hosts, tmp_path, monkeypatch):
+    from nekopower.host.task_agents import _Unsaid
+
+    host, runtimes = _recording_host(hosts, tmp_path)
+    agents = host.task_agents
+    commission, runtime = await _started(host, runtimes)
+    runtime.say(commission.id, "taken", inputs=1)
+    answer = _Unsaid('[answer from "build"] It is under dist/.', commission.id)
+    assert await agents._wake_working(commission.id, answer, reason="an answer")
+    kept, sends_anew, fail = asyncio.Event(), agents._wake_closed_parent, agents._fail
+
+    async def once_it_is_kept(parent_id: str, message: str) -> None:
+        await kept.wait()
+        await sends_anew(parent_id, message)
+
+    async def slow(commission_id: str, reason: str, **how: Any) -> Any:
+        # What the session did not take is kept by now; its commission is still at work on record.
+        assert agents._carried == {commission_id: [answer]}
+        kept.set()
+        await wait_until(lambda: len(runtime.sent) == 3, what="the answer being sent anew")
+        return await fail(commission_id, reason, **how)
+
+    monkeypatch.setattr(agents, "_wake_closed_parent", once_it_is_kept)
+    monkeypatch.setattr(agents, "_fail", slow)
+    runtime.say(commission.id, "error", command="steer", message="busy", serial=runtime.serials[-1])
+
+    said = await _fails_and_goes_on(host, runtime, commission.id, inputs=1)
+
+    assert said.count("It is under dist/.") == 1, said
+
+
+async def test_the_same_word_said_twice_is_told_twice(hosts, tmp_path):
+    host, runtimes = _recording_host(hosts, tmp_path)
+    commission, runtime = await _started(host, runtimes)
+    runtime.say(commission.id, "taken", inputs=1)
+    # One character is one object to Python, however often it is said.
+    assert await host.task_agents.tell(commission.id, "1")
+    runtime.say(commission.id, "error", command="steer", message="busy", serial=runtime.serials[-1])
+    await host.task_agents.settle()
+    assert await host.task_agents.tell(commission.id, "1")
+
+    said = await _fails_and_goes_on(host, runtime, commission.id, inputs=2)
+
+    assert said.endswith("\n\n1\n\n1\n\ngo on")
+
+
 async def test_what_a_run_was_at_work_on_as_it_failed_is_not_told_again(hosts, tmp_path):
     host, runtimes = _recording_host(hosts, tmp_path)
     commission, runtime = await _started(host, runtimes)
@@ -4333,15 +4379,18 @@ async def test_what_is_said_as_the_failure_is_being_written_is_told_with_the_nex
     assert said.endswith("one\n\ngo on")
 
 
-async def test_what_was_said_to_a_commission_that_was_stopped_is_not_kept(hosts, tmp_path):
+@pytest.mark.parametrize("keep_notes", [False, True])
+async def test_what_was_said_to_a_commission_that_was_stopped_is_not_kept(hosts, tmp_path, keep_notes):
     host, runtimes = _recording_host(hosts, tmp_path)
     commission, runtime = await _started(host, runtimes)
     assert await host.task_agents.tell(commission.id, "one")
     session = host.task_agents._sessions[commission.id]
+    # (True where a note could not be sent to it before.)
+    session.keep_notes = keep_notes
 
     await host.abort(commission.id)
     # Its run answers the stop with an error, before the session is closed.
-    assert session.closing and session.to_tell
+    assert session.closing
     await host.task_agents._act_on_end(session, {"type": "ended", "reason": "error", "error": "stopped", "inputs": 2})
 
     assert (session.to_tell, host.task_agents._carried) == ({}, {})

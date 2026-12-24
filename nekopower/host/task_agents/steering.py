@@ -172,6 +172,8 @@ class SteeringMixin:
             return
         if session.question is not None and not session.question.done():
             session.question.cancel()
+        # What it did not take goes with it, whatever its run says as it stops.
+        session.to_tell, session.refused_to_tell = {}, []
         # Closing stops the run, kills its background jobs and frees the place.
         await self._close_session(session)
 
