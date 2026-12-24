@@ -199,6 +199,8 @@ async def test_where_no_window_can_be_opened_the_user_is_given_the_command(desk:
     assert not begun.window and str(desk.directory(begun.account.id)) in begun.command and "login" in begun.command
     desk.signs_in(begun.account.id, person("a"))
     assert (await desk.book.check(KIND, begun.account.id)).state == "ok"
+    # What the user has set there themselves is not to take the place of the account.
+    assert "FAKE_KEY" in begun.command and "the user's own" not in begun.command
 
 
 async def test_a_sign_in_the_host_ended_in_is_waited_for_no_longer_than_any(desk: Desk) -> None:
