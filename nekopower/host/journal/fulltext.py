@@ -286,6 +286,8 @@ class FullTexts:
                 try:
                     target.mkdir(parents=True, exist_ok=True)
                     _carry(source / name, target / name)
+                    # What was marked there before (one left behind by an earlier move) is this one no more.
+                    _broken_mark(target / name).unlink(missing_ok=True)
                 except OSError:
                     logger.warning("the whole of a journal row could not go with its commission; its preview stays", exc_info=True)
             return str(was), str(now)

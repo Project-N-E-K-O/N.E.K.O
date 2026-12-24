@@ -1015,6 +1015,42 @@ async def test_a_whole_goes_to_another_volume_whole_and_one_that_cannot_go_stays
         texts.close()
 
 
+async def test_a_whole_that_comes_back_to_where_one_of_it_was_left_behind_is_read_again(tmp_path, monkeypatch):
+    from nekopower.host.journal import fulltext
+    from nekopower.host.journal.fulltext import FullTexts
+
+    texts = FullTexts()
+    replace, unlink = os.replace, Path.unlink
+    try:
+        was, now = tmp_path / "s1", tmp_path / "s2"
+        texts.put(was, CID, 3, "args", "its arguments")
+        await texts.written_out()
+        left = was / fulltext.JOURNAL_DIR_NAME / fulltext.name_of(CID, 3, "args")
+
+        def across(source: Any, target: Any) -> None:
+            if Path(source).parent != Path(target).parent:
+                raise OSError(errno.EXDEV, "another volume")
+            replace(source, target)
+
+        def held_open(self: Path, *args: Any, **kwargs: Any) -> None:
+            if self == left:
+                raise PermissionError("held open elsewhere")
+            unlink(self, *args, **kwargs)
+
+        monkeypatch.setattr(fulltext.os, "replace", across)
+        monkeypatch.setattr(Path, "unlink", held_open)
+        await _moved(texts, CID, was, now)
+        # Copied to the other volume, and the one it was copied from could not be removed: known to be none.
+        assert (await texts.read(now, CID, 3, "args", 0))["text"] == "its arguments"
+        assert left.exists() and await texts.read(was, CID, 3, "args", 0) is None
+        monkeypatch.undo()
+        await _moved(texts, CID, now, was)
+        assert (await texts.read(was, CID, 3, "args", 0))["text"] == "its arguments"
+    finally:
+        monkeypatch.undo()
+        texts.close()
+
+
 async def test_what_came_with_a_commission_counts_in_what_its_session_holds(tmp_path, monkeypatch):
     from config import nekopower_settings
     from nekopower.host.journal.fulltext import FullTexts
