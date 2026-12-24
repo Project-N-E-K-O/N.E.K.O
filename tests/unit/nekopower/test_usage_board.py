@@ -404,7 +404,12 @@ async def test_a_kind_that_says_only_how_full_its_context_is_has_that_number_and
 
     await _put(
         ledger, sessions=[{"id": "s-c", "runtime": "codex"}, {"id": "s-e", "runtime": "codex"}],
-        commissions=[{"id": "c1", "session_id": "s-c", "runtime": "codex", "status": "working"}],
+        commissions=[
+            {"id": "c1", "session_id": "s-c", "runtime": "codex", "status": "working"},
+            # Any number of others that wait for their turn, or are at work and nothing was said for them, change nothing of it.
+            *({"id": f"q{at}", "session_id": "s-c", "status": "queued", "started_at": None, "updated_at": NOW + at} for at in range(25)),
+            *({"id": f"w{at}", "session_id": "s-c", "runtime": "codex", "status": "working", "updated_at": NOW + at} for at in range(25)),
+        ],
         rows=[
             # Of the session, whichever commission it was at.
             (f"{SESSION_ROWS_PREFIX}s-c", NOW - 90, "context", {"used": 200_000, "window": 258_400}),
