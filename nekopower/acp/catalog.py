@@ -478,10 +478,12 @@ def find(
     ``search``: the directories to look in instead of the search path and
     the usual places (for an installation of one's own).
     """
+    from config.native_runtime import env_without_secrets
     from nekopower.runtime.tools.procs import env_for_task_agent_subprocess
 
-    # What it is asked its version with: without the host's internal secrets, as when it is started.
-    environment = env_for_task_agent_subprocess(environment if environment is not None else os.environ)
+    # What it is asked its version with: nobody's secrets, the user's own neither. It is asked as the
+    # list of runtimes is looked at, before the user chose it for anything. (At work it has the user's.)
+    environment = env_without_secrets(env_for_task_agent_subprocess(environment if environment is not None else os.environ))
     path = _which(kind.detect, search, environment)
     if path is None:
         raise AcpUnavailable(f"{kind.display} is not installed (looked for {', '.join(kind.detect.names)})")

@@ -1745,7 +1745,7 @@ async def test_what_an_answer_to_a_request_for_approval_chose_is_read_apart(choo
         # The words the command decides on, without the command.
         (
             {"category": "run_command", "detail": {"command": "neko-dsh-plugin add ./p"}},
-            "run the command, which lets dsh load a plugin: it runs inside dsh with all its rights, no sandbox",
+            "run the command, which lets DSH load a plugin: it runs inside DSH with all its rights, no sandbox",
         ),
         # The host's own count stays.
         (

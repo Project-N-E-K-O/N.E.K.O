@@ -568,14 +568,14 @@ class DshRuntime(AcpRuntime):
         capabilities = capabilities if isinstance(capabilities, dict) else {}
         sessions = capabilities.get("sessionCapabilities")
         if not isinstance(sessions, dict) or "resume" not in sessions or "close" not in sessions:
-            raise DshUnavailable("this dsh cannot resume or close sessions over ACP")
+            raise DshUnavailable("this DSH cannot resume or close sessions over ACP")
         if not (capabilities.get("mcpCapabilities") or {}).get("http"):
-            raise DshUnavailable("this dsh cannot reach the host's tools over HTTP")
+            raise DshUnavailable("this DSH cannot reach the host's tools over HTTP")
         try:
             await asyncio.wait_for(process.guard_ready.wait(), DSH_GUARD_READY_SECONDS)
         except asyncio.TimeoutError as exc:
             # Without it dsh's tools would act without asking: not used at all.
-            raise DshUnavailable("dsh did not load the permission guard") from exc
+            raise DshUnavailable("DSH did not load the permission guard") from exc
         from config.nekopower_settings import FIRST_TURN_DEVICE_TOOLS
 
         if FIRST_TURN_DEVICE_TOOLS or {"native_execution_action", "decide_permission"}.intersection(self._host.capabilities):
@@ -1060,7 +1060,7 @@ class DshRuntime(AcpRuntime):
     def _seat(self, session: acp.AcpSession, process: acp.AcpProcess, known: dict[str, Any] | None) -> None:
         assert isinstance(session, _Session) and isinstance(process, _Process)
         if not process.free_slots:
-            raise DshUnavailable("the dsh process holds as many sessions as it can")
+            raise DshUnavailable("the DSH process holds as many sessions as it can")
         # A session that is resumed gets the slot it had, if no other session
         # has it now. dsh's record of a session names the model of its last
         # request, and should it sum the session up before the next one, it

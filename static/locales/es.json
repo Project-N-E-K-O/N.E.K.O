@@ -5839,7 +5839,7 @@
                     "headless_browser": "usar el navegador sin cabeza",
                     "browser_reopen": "volver a abrir el navegador (el que estaba abierto se cerró)",
                     "space_command": "ejecutar el comando {{detail}}, que toca los archivos de memoria a largo plazo de los familiares",
-                    "dsh_plugin_add": "ejecutar el comando {{detail}}, que hace que dsh cargue un plugin: corre dentro de dsh con todos sus permisos, sin sandbox",
+                    "dsh_plugin_add": "ejecutar el comando {{detail}}, que hace que DSH cargue un plugin: corre dentro de DSH con todos sus permisos, sin sandbox",
                     "managed_delivery_arguments": "enviar los datos de entrada de la tarea {{detail}}",
                     "managed_delivery_result": "entregar el resultado de la tarea {{detail}}",
                     "managed_delivery_value": "entregar el resultado al programa {{detail}}",
@@ -5950,6 +5950,7 @@
             "lowDiskProject": "En el disco {{disk}} solo quedan {{free}}: los proyectos de ese disco no aceptan tareas nuevas ni ejecutan las programadas por ahora. Seguirán cuando ese disco tenga {{needed}} libres.",
             "modelWindowReminder": "El modelo «{{model}}» admite menos contexto que los {{was}} tokens con los que se contaba, así que NekoPower ha pasado por sí mismo a contar con {{window}} tokens para él. Más adelante tendrás que fijar por tu cuenta la longitud de contexto de este modelo; todavía no hay pantalla para cambiar ese número.",
             "usageLimitStopped": "Esta tarea llegó al límite de gasto fijado para una tarea ({{used}} tokens gastados) y el usuario no permitió seguir, así que se detuvo. El familiar no entregó un resultado en los pocos pasos que se le dejaron para ello; hasta dónde llegó puede verse en sus informes anteriores y en los archivos que dejó.",
+            "refusedStopped": "«{{title}}» se detuvo sin terminar: {{turns}} veces seguidas no se permitió lo que el familiar quería hacer, y no pudo seguir. Hasta dónde llegó puede verse en sus informes anteriores y en los archivos que dejó. Para continuar, dile que lo haga de otra forma, o permite lo que necesita y dile que siga.",
             "workLimitStopped": "Esta tarea llegó al límite de tiempo o de mensajes fijado para una tarea y el usuario no permitió seguir, así que se detuvo. El familiar no entregó un resultado en el turno que se le dejó para ello; hasta dónde llegó puede verse en sus informes anteriores y en los archivos que dejó.",
             "taskFailed": {
                 "start": "El familiar no pudo empezar.",
