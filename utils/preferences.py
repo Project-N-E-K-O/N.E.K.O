@@ -28,6 +28,7 @@ from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writa
 from utils.conversation_settings_constants import (
     ALLOWED_CONVERSATION_SETTINGS as _ALLOWED_CONVERSATION_SETTINGS,
     ASR_WRITE_ID_MAX_FUTURE_SKEW_MS,
+    CHAT_TYPING_EFFECT_STYLES as _CHAT_TYPING_EFFECT_STYLES,
     CONVERSATION_SETTINGS_RESET_KEY,
     FIRST_WORK_MARKER,
     INDEPENDENT_ASR_PROVIDER_PREFERENCES as _INDEPENDENT_ASR_PROVIDER_PREFERENCES,
@@ -713,6 +714,7 @@ def _validate_conversation_settings(settings: Dict[str, Any]) -> Dict[str, Any]:
     int_limit_fields = {'textGuardMaxLength'}
     choice_fields = {
         'independentAsrProviderPreference': _INDEPENDENT_ASR_PROVIDER_PREFERENCES,
+        'chatTypingEffectStyle': _CHAT_TYPING_EFFECT_STYLES,
     }
     bool_fields = _ALLOWED_CONVERSATION_SETTINGS - (
         int_interval_fields | string_fields | int_limit_fields | set(choice_fields)

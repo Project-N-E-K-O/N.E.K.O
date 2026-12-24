@@ -42,6 +42,7 @@ import {
   type CompactGrowDirection,
 } from './compact/layout/compactSurfaceLayout';
 import { useFocusGlow } from './ui/useFocusGlow';
+import { notifyTypingEffectSend, useTypingEffect } from './composer/typingEffect';
 import { useGuideChatButtonLock } from './composer/useGuideChatButtonLock';
 import { claimOrdinaryDraftRestore } from './composer/theaterDraftRestore';
 import { i18n } from './i18n';
@@ -1133,6 +1134,7 @@ function CompactChatApp(props: CompactChatAppProps) {
 
   // Focus 凝神 edge glow: charge-driven, scaled on the app-shell via CSS vars.
   useFocusGlow(appShellRef);
+  useTypingEffect(appShellRef);
 
   useEffect(() => {
     if (!isCompactSurface) return;
@@ -1395,6 +1397,8 @@ function CompactChatApp(props: CompactChatAppProps) {
         }
         hostResult = onComposerSubmit?.({ text, submitMethod });
       }
+      // 宿主当场说没发出去（串门还在等对方答应等），文字会放回输入框：不算发送。
+      if (hostResult !== false) notifyTypingEffectSend(appShellRef.current);
       if (theaterActive) {
         setTheaterDraft('');
       } else if (catLocalTextOnly) {

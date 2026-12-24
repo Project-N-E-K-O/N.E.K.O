@@ -59,11 +59,24 @@ ALLOWED_CONVERSATION_SETTINGS = frozenset({
     "visitEnabled",
     "visitMemoryEnabled",
     "visitVoiceEnabled",
+    # Chat composer typing effect (frontend/react-neko-chat/src/composer/typingEffect.ts). Frontend only;
+    # off by default. Kept here (not in per-window localStorage) because the desktop full chat
+    # window lives in its own storage partition and only sees settings through this channel.
+    "chatTypingEffectEnabled",
+    "chatTypingEffectStyle",
 })
 
-# A complete archive from before work companions has neither optional key.
-REQUIRED_CONVERSATION_RESTORE_KEYS = ALLOWED_CONVERSATION_SETTINGS.difference(WORK_COMPANION_KEYS.values())
+# Keys added after archives were already in the wild. A complete archive from before them has
+# none, and must still count as complete. Such an archive carries no reset marker, so clients only
+# apply the keys it has: the restore writes these defaults in, or they would keep their old values.
+# Must match the frontend defaults (_defaultConversationSettingsForReset in app-settings.ts).
+CONVERSATION_RESTORE_DEFAULTS = {"chatTypingEffectEnabled": False, "chatTypingEffectStyle": "glow-line"}
+_OPTIONAL_RESTORE_KEYS = frozenset({*WORK_COMPANION_KEYS.values(), *CONVERSATION_RESTORE_DEFAULTS})
+REQUIRED_CONVERSATION_RESTORE_KEYS = ALLOWED_CONVERSATION_SETTINGS - _OPTIONAL_RESTORE_KEYS
 
+# Accepted values for ``chatTypingEffectStyle``; the first frontend default is "glow-line".
+# Must match TYPING_EFFECT_STYLES in frontend/react-neko-chat/src/composer/typingEffect.ts.
+CHAT_TYPING_EFFECT_STYLES = frozenset({"glow-line", "starburst", "combo", "paw", "notes"})
 # Accepted values for ``independentAsrProviderPreference``. "auto" follows the
 # Core route; every other value must be a user-selectable provider key in
 # main_logic/asr_client/_registry_meta.py (kept in sync by a unit test, since

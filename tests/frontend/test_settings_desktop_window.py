@@ -428,6 +428,23 @@ def test_reset_to_the_default_model_is_one_action_and_the_shell_asks_the_questio
 
 
 @pytest.mark.frontend
+def test_typing_effect_is_written_back_to_her_page(page: Page) -> None:
+    # The two keys live in her page, like the other settings the shell reads through its settings store.
+    errors = _install(page, snapshot={"petPrefs": {"chatTypingEffectEnabled": False, "chatTypingEffectStyle": "glow-line"}})
+    _open(page, "appearance")
+    _forget(page)
+    _row(page, "打字特效").click()
+    _settle(page)
+    _pick(_row(page, "特效样式"), "猫爪")
+    _settle(page)
+    assert _patches(page) == [
+        ["petPreference", {"key": "chatTypingEffectEnabled", "value": True}],
+        ["petPreference", {"key": "chatTypingEffectStyle", "value": "paw"}],
+    ]
+    assert errors == []
+
+
+@pytest.mark.frontend
 def test_appearance_has_a_third_theme_setting_the_chat_font_and_the_interface_language(page: Page) -> None:
     errors = _install(page)
     _open(page, "appearance")

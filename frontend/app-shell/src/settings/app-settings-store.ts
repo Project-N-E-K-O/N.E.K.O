@@ -404,6 +404,8 @@ export function init(): void {
         'captureSelfUiMaskEnabled',
         'visitEnabled',
         'visitVoiceEnabled',
+        'chatTypingEffectEnabled',
+        'chatTypingEffectStyle',
         'renderQuality',
         'targetFrameRate',
         'textGuardMaxLength',
@@ -439,6 +441,8 @@ export function init(): void {
         'captureSelfUiMaskEnabled',
         'visitEnabled',
         'visitVoiceEnabled',
+        'chatTypingEffectEnabled',
+        'chatTypingEffectStyle',
         'renderQuality',
         'targetFrameRate',
         'textGuardMaxLength'
@@ -1188,6 +1192,12 @@ export function init(): void {
         };
     }
 
+    // 聊天栏打字特效的样式名单，第一项是默认（与 app-settings.ts 的 _CHAT_TYPING_EFFECT_STYLES 一致）
+    const CHAT_TYPING_EFFECT_STYLES = ['glow-line', 'starburst', 'combo', 'paw', 'notes'];
+    const chatTypingEffectStyle = (value: unknown): string => (
+        typeof value === 'string' && CHAT_TYPING_EFFECT_STYLES.indexOf(value) !== -1 ? value : CHAT_TYPING_EFFECT_STYLES[0]
+    );
+
     // 由别的模块自己保管的开关（独立的本地存储，不走对话设置的保存）
     function moduleFlag(
         owner: () => ToggleModule | undefined, getter: ToggleReader, setter: ToggleWriter, fallback: boolean
@@ -1480,6 +1490,15 @@ export function init(): void {
             readOnly: true,
             available: () => !!avatarKind(),
             get: () => avatarKind() || undefined
+        },
+        // 聊天栏打字特效：默认关。样式名单与 app-settings.ts 的 _CHAT_TYPING_EFFECT_STYLES 一致，第一项是默认
+        chatTypingEffectEnabled: flag('chatTypingEffectEnabled', false),
+        chatTypingEffectStyle: {
+            get: () => chatTypingEffectStyle(readCanonical('chatTypingEffectStyle')),
+            set: (value) => {
+                writeCanonical('chatTypingEffectStyle', chatTypingEffectStyle(value), true);
+                return save();
+            }
         },
         avatarReactionBubbleEnabled: flag('avatarReactionBubbleEnabled', true, (next) => {
             emit('neko-avatar-reaction-bubble-setting-changed', { enabled: next, timestamp: Date.now() });

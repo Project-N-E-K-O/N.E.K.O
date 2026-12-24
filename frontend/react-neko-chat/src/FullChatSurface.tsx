@@ -22,6 +22,7 @@ import {
 import { i18n } from './i18n';
 import { NekoIcon } from './ui/NekoIcon';
 import { useFocusGlow } from './ui/useFocusGlow';
+import { notifyTypingEffectSend, useTypingEffect } from './composer/typingEffect';
 import AvatarToolItemManager, {
   type AvatarToolEditorResultMessage,
   type AvatarToolManagerAnchorRect,
@@ -74,7 +75,7 @@ export type FullChatSurfaceProps = Omit<ChatWindowSchemaProps, FullChatSurfaceOm
   onComposerImportImage?: () => void;
   onComposerScreenshot?: () => void;
   onComposerRemoveAttachment?: (attachmentId: ComposerAttachment['id']) => void;
-  onComposerSubmit?: (payload: ComposerSubmitPayload) => void;
+  onComposerSubmit?: (payload: ComposerSubmitPayload) => unknown;
   onAvatarInteraction?: (payload: AvatarInteractionPayload) => void;
   onAvatarToolStateChange?: (payload: AvatarToolStatePayload) => void;
   onJukeboxClick?: () => void;
@@ -359,6 +360,7 @@ export default function FullChatSurface({
 
   // Focus 凝神 edge glow: charge-driven, scaled on the app-shell via CSS vars.
   useFocusGlow(appShellRef);
+  useTypingEffect(appShellRef);
 
   const handleComposerBottomBarRef = useCallback((node: HTMLDivElement | null) => {
     setComposerBottomBarNode(prev => (prev === node ? prev : node));
@@ -510,7 +512,9 @@ export default function FullChatSurface({
     }
     submittingRef.current = true;
     try {
-      onComposerSubmit?.({ text, submitMethod });
+      const hostResult = onComposerSubmit?.({ text, submitMethod });
+      // 宿主当场说没发出去（串门还在等对方答应等），文字会放回输入框：不算发送。
+      if (hostResult !== false) notifyTypingEffectSend(appShellRef.current);
       if (catLocalTextOnly) {
         setCatDraft('');
       } else {

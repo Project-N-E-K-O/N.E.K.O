@@ -26,6 +26,8 @@ export interface ConversationSettings {
     captureSelfUiMaskEnabled: boolean;
     visitEnabled: boolean;
     visitVoiceEnabled: boolean;
+    chatTypingEffectEnabled: boolean;
+    chatTypingEffectStyle: string;
     proactiveChatInterval: number;
     proactiveVisionInterval: number;
     subtitleEnabled: boolean;

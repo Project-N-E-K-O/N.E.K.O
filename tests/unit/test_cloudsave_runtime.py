@@ -6337,10 +6337,14 @@ from utils.conversation_settings_constants import (
     {"companionHobbies": False},
     {"companionFocus": True},
     {"companionHobbies": False, "companionFocus": True},
+    {"chatTypingEffectEnabled": True, "chatTypingEffectStyle": "paw"},
+    {"chatTypingEffectEnabled": True},
 ])
-def test_restore_distinguishes_missing_legacy_keys_from_optional_companion_keys(monkeypatch, partial, extra):
+def test_restore_distinguishes_missing_legacy_keys_from_optional_keys(monkeypatch, partial, extra):
     monkeypatch.setattr(bindings, "_load_user_preferences_entries", lambda manager, *, strict: [])
-    legacy = ALLOWED_CONVERSATION_SETTINGS - {"companionHobbies", "companionFocus"}
+    legacy = ALLOWED_CONVERSATION_SETTINGS - {
+        "companionHobbies", "companionFocus", "chatTypingEffectEnabled", "chatTypingEffectStyle",
+    }
     settings = {key: False for key in legacy}
     if partial:
         del settings["focusModeEnabled"]
@@ -6353,4 +6357,9 @@ def test_restore_distinguishes_missing_legacy_keys_from_optional_companion_keys(
         assert restored[CONVERSATION_SETTINGS_RESET_KEY] is True
     else:
         assert CONVERSATION_SETTINGS_RESET_KEY not in restored
-    assert {key: restored[key] for key in ALLOWED_CONVERSATION_SETTINGS if key in restored} == settings
+    # A complete archive without the typing effect restores its defaults: with no reset marker the
+    # clients only apply the keys they get, and would keep (and write back) their old values.
+    expected = settings if partial else {
+        "chatTypingEffectEnabled": False, "chatTypingEffectStyle": "glow-line", **settings,
+    }
+    assert {key: restored[key] for key in ALLOWED_CONVERSATION_SETTINGS if key in restored} == expected

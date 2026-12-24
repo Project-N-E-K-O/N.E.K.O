@@ -1,0 +1,970 @@
+/* 聊天栏打字特效（composer/typingEffect.ts）：挂在 body 下的全屏透明层，不接收鼠标，也不占输入框的布局。
+   日夜按设计语言分开：晴窗是「漫」（铺过去、慢慢淡，不闪、没有小星点），星辉是「点」（一下点亮、星芒、余辉慢慢收）。
+   不能像贴纸：图形不用一整块平色（中间亮、边上化开），身边总带一点光或晕；整层和底下的画面混色（晴窗正片叠底，像颜料
+   洇进纸里；星辉滤色，像真的照亮了字和底），盖在字上时字还是清楚的。
+   颜色只用样式库的变量（--nk-lit 等，neko-ui.css），换配色时跟着换；括号里是样式库没加载时的兜底。 */
+.neko-typing-effect-layer {
+  --fx-star-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 0C12.9 7.6 16.4 11.1 24 12 16.4 12.9 12.9 16.4 12 24 11.1 16.4 7.6 12.9 0 12 7.6 11.1 11.1 7.6 12 0Z'/%3E%3C/svg%3E");
+  --fx-lit: var(--nk-lit, linear-gradient(90deg, #40c5f1, #d9b6d8));
+  --fx-lit-a: var(--nk-lit-a, #40c5f1);
+  --fx-lit-b: var(--nk-lit-b, #d9b6d8);
+  position: fixed;
+  inset: 0;
+  z-index: 2147483646;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
+}
+
+/* 混色只能写在整层上（层自己就是一个层叠上下文，写在里面的元素上混不到页面）。
+   连击的计数是要读的字，带着描边，不混色。 */
+.neko-typing-effect-layer:not(:has(.neko-typing-fx--combo)) {
+  mix-blend-mode: multiply;
+}
+
+[data-theme="dark"] .neko-typing-effect-layer:not(:has(.neko-typing-fx--combo)) {
+  mix-blend-mode: screen;
+}
+
+.neko-typing-fx {
+  position: absolute;
+  top: 0;
+  left: 0;
+  translate: var(--fx-x, 0px) var(--fx-y, 0px);
+  will-change: transform, opacity;
+}
+
+/* 四芒星（攒着的星、迸开的星共用）：::after 是身边化开的一团光，::before 是星本身，
+   中间最亮、往四个尖上变色，不是一块剪出来的平色。 */
+.neko-typing-fx--charge,
+.neko-typing-fx--burst {
+  width: var(--fx-s);
+  height: var(--fx-s);
+  margin: calc(var(--fx-s) / -2) 0 0 calc(var(--fx-s) / -2);
+}
+
+.neko-typing-fx--charge::before,
+.neko-typing-fx--burst::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle closest-side,
+    color-mix(in srgb, var(--fx-lit-a) 35%, #fff) 6%,
+    var(--fx-lit-a) 38%,
+    color-mix(in srgb, var(--fx-lit-b) 80%, var(--fx-lit-a)) 80%);
+  -webkit-mask: var(--fx-star-mask) center / contain no-repeat;
+  mask: var(--fx-star-mask) center / contain no-repeat;
+}
+
+.neko-typing-fx--charge::after,
+.neko-typing-fx--burst::after {
+  content: '';
+  position: absolute;
+  inset: -70%;
+  background: radial-gradient(circle closest-side,
+    color-mix(in srgb, var(--fx-lit-a) 38%, transparent),
+    color-mix(in srgb, var(--fx-lit-b) 18%, transparent) 45%,
+    transparent);
+}
+
+[data-theme="dark"] .neko-typing-fx--charge::before,
+[data-theme="dark"] .neko-typing-fx--burst::before {
+  background: radial-gradient(circle closest-side,
+    #fffdf4 22%, #fff3cf 40%, var(--fx-lit-a) 75%, color-mix(in srgb, var(--fx-lit-b) 60%, transparent));
+}
+
+[data-theme="dark"] .neko-typing-fx--charge::after,
+[data-theme="dark"] .neko-typing-fx--burst::after {
+  inset: -80%;
+  background: radial-gradient(circle closest-side,
+    color-mix(in srgb, var(--fx-lit-a) 48%, transparent),
+    color-mix(in srgb, var(--fx-lit-a) 17%, transparent) 35%,
+    color-mix(in srgb, var(--fx-lit-a) 4%, transparent) 70%,
+    transparent);
+}
+
+/* ── 字光：跟着光标拖的一道光（整条一个元素）──
+   不是贴在字下面的一条线，是从字底下透出来的光：芯（::before）上下都化开，没有硬边；外面（::after）一片很淡的光晕
+   照在输入框的底上，中间亮、四周收没。尾巴往左渐隐（最多 72px，短的时候不至于整条都是虚的），光头那一端也收圆，不齐刷刷切断。
+   光头跟着光标走，位置和长度有过渡，不跳。
+   不每打一个字闪一下：亮度一直是稳的，也不随打字快慢变，光头不加光团（试过，盯着打字时晃眼）。 */
+.neko-typing-fx--trail {
+  --glow-core: var(--fx-lit);
+  --glow-spill: 20%;
+  width: calc(var(--fx-w, 8px) + 3px);
+  height: 26px;
+  margin-top: -13px;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 min(72px, 70%), #000 calc(100% - 6px), transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 min(72px, 70%), #000 calc(100% - 6px), transparent);
+  transform-origin: right center;
+  transition: translate 140ms ease-out, width 140ms ease-out, opacity 140ms ease-out, scale 140ms ease-out;
+  animation: neko-typing-trail-in 160ms ease-out;
+}
+
+.neko-typing-fx--trail::before,
+.neko-typing-fx--trail::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+
+.neko-typing-fx--trail::before {
+  background: var(--glow-core);
+  opacity: var(--glow-core-o, 0.72);
+  -webkit-mask-image: radial-gradient(100% 2.5px at 74% 50%, #000 25%, rgb(0 0 0 / 0.45) 60%, transparent);
+  mask-image: radial-gradient(100% 2.5px at 74% 50%, #000 25%, rgb(0 0 0 / 0.45) 60%, transparent);
+}
+
+.neko-typing-fx--trail::after {
+  background: radial-gradient(75% 50% at 66% 50%,
+    color-mix(in srgb, var(--fx-lit-a) var(--glow-spill), transparent),
+    color-mix(in srgb, var(--fx-lit-a) calc(var(--glow-spill) * 0.4), transparent) 45%,
+    transparent);
+}
+
+/* 星辉：金光，光头那一端偏白、像是光从那里出来；照亮底色也更明显一些 */
+[data-theme="dark"] .neko-typing-fx--trail {
+  --glow-core: linear-gradient(90deg, var(--fx-lit-b), var(--fx-lit-a) 70%, #fff3cf);
+  --glow-spill: 30%;
+  --glow-core-o: 1;
+}
+
+/* 停下来：尾巴往光头收、淡掉。用过渡不用动画：没淡完又接着打，就从现在的样子亮回来（见 typingEffect.ts 的 wake） */
+.neko-typing-fx--trail.neko-typing-fx--leaving {
+  opacity: 0;
+  scale: 0.4 1;
+  transition: translate 140ms ease-out, width 140ms ease-out, opacity 450ms cubic-bezier(0.4, 0, 0.6, 1), scale 450ms cubic-bezier(0.4, 0, 0.6, 1);
+}
+
+/* 打完一个词，词后空隙下面落一颗小四芒星：出来要快，停一下让人看清，再原地缩小淡掉（不往上飘，上面是字）。晴窗轻轻转四分之一圈 */
+.neko-typing-fx--tip {
+  --fx-s: 10px;
+  width: var(--fx-s);
+  height: var(--fx-s);
+  margin: calc(var(--fx-s) / -2) 0 0 calc(var(--fx-s) / -2);
+  background: var(--fx-lit);
+  -webkit-mask: var(--fx-star-mask) center / contain no-repeat;
+  mask: var(--fx-star-mask) center / contain no-repeat;
+  animation: neko-typing-tip-twinkle 900ms cubic-bezier(0.45, 0.05, 0.25, 1) forwards;
+}
+
+/* 星辉：词尾星迸一下星芒再落回 */
+[data-theme="dark"] .neko-typing-fx--tip {
+  background: linear-gradient(135deg, #fff3cf, var(--fx-lit-a) 55%, var(--fx-lit-b));
+  animation: neko-typing-tip-burst 900ms cubic-bezier(0.1, 0.8, 0.2, 1) forwards;
+}
+
+@keyframes neko-typing-trail-in {
+  from { opacity: 0; }
+}
+
+/* 前两成转出来，中间停住（看得清），最后四成原地缩小淡掉 */
+@keyframes neko-typing-tip-twinkle {
+  0% { opacity: 0; transform: rotate(-90deg) scale(0.4); }
+  20% { opacity: 1; transform: rotate(0deg) scale(1); }
+  60% { opacity: 1; transform: rotate(0deg) scale(1); }
+  100% { opacity: 0; transform: rotate(0deg) scale(0.6); }
+}
+
+/* 一下点亮（过曝很快落回），亮着停一会儿，余辉原地收掉 */
+@keyframes neko-typing-tip-burst {
+  0% { opacity: 1; transform: scale(1.3); filter: brightness(1.7) drop-shadow(0 0 6px var(--fx-lit-a)); }
+  15% { opacity: 1; transform: scale(1.05); filter: brightness(1.3) drop-shadow(0 0 4px var(--fx-lit-a)); animation-timing-function: linear; }
+  55% { opacity: 1; transform: scale(1); filter: brightness(1.15) drop-shadow(0 0 3px var(--fx-lit-a)); animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1); }
+  100% { opacity: 0; transform: scale(0.6); filter: brightness(1) drop-shadow(0 0 0 transparent); }
+}
+
+/* ── 星芒 ──
+   攒着的星：挂在光标右上方，--fx-c（0..1，攒了多少）越大，星越大、越亮、转得越多。跟着光标走有过渡，不跳。 */
+.neko-typing-fx--charge {
+  --fx-s: calc(5px + var(--fx-c, 0) * 7px);
+  opacity: calc(0.5 + var(--fx-c, 0) * 0.5);
+  rotate: calc(var(--fx-c, 0) * 90deg);
+  transition:
+    translate 90ms ease-out,
+    width 160ms ease, height 160ms ease, margin 160ms ease,
+    opacity 160ms ease, rotate 240ms ease, filter 160ms ease;
+  animation: neko-typing-charge-in 260ms ease-out;
+}
+
+[data-theme="dark"] .neko-typing-fx--charge {
+  filter: brightness(calc(1 + var(--fx-c, 0) * 0.4));
+}
+
+/* 不迸开就收起的星（消息发出去了、删光了、删完停下）：缩小淡出 */
+.neko-typing-fx--charge.neko-typing-fx--leaving {
+  animation: neko-typing-charge-out 220ms ease-in forwards;
+}
+
+/* 迸开的那颗星（--fx-k 是整体缩到几成：上面还有一行字时小一圈）。晴窗：转四分之一圈、放大一点再淡掉 */
+.neko-typing-fx--burst {
+  --fx-s: calc((9px + var(--fx-c, 0) * 9px) * var(--fx-k, 1));
+  animation: neko-typing-burst-twinkle 950ms cubic-bezier(0.45, 0.05, 0.25, 1) forwards;
+}
+
+/* 星辉：过曝、一下放大再落回，金光收着走 */
+[data-theme="dark"] .neko-typing-fx--burst {
+  animation: neko-typing-burst-flare 950ms cubic-bezier(0.1, 0.8, 0.2, 1) forwards;
+}
+
+/* 星身后的光。晴窗：一团蓝粉的柔光漫开 */
+.neko-typing-fx--bloom {
+  --fx-b: calc((26px + var(--fx-c, 0) * 26px) * var(--fx-k, 1));
+  width: var(--fx-b);
+  height: var(--fx-b);
+  margin: calc(var(--fx-b) / -2) 0 0 calc(var(--fx-b) / -2);
+  border-radius: 50%;
+  background: radial-gradient(circle,
+    color-mix(in srgb, var(--fx-lit-a) 42%, transparent),
+    color-mix(in srgb, var(--fx-lit-b) 24%, transparent) 45%,
+    transparent 70%);
+  animation: neko-typing-bloom 950ms cubic-bezier(0.45, 0.05, 0.25, 1) forwards;
+}
+
+/* 星辉：一圈金光散开再收 */
+[data-theme="dark"] .neko-typing-fx--bloom {
+  --fx-b: calc((14px + var(--fx-c, 0) * 14px) * var(--fx-k, 1));
+  background: radial-gradient(circle closest-side,
+    transparent 50%,
+    color-mix(in srgb, var(--fx-lit-a) 8%, transparent) 68%,
+    color-mix(in srgb, var(--fx-lit-a) 38%, transparent) 86%,
+    transparent);
+  animation: neko-typing-ring 750ms cubic-bezier(0.1, 0.8, 0.2, 1) forwards;
+}
+
+/* 星芒（只在星辉）：十字的四道光伸长再收，攒得越满伸得越长 */
+.neko-typing-fx--rays,
+.neko-typing-fx--spark {
+  display: none;
+}
+
+[data-theme="dark"] .neko-typing-fx--rays {
+  --fx-r: calc((22px + var(--fx-c, 0) * 28px) * var(--fx-k, 1));
+  display: block;
+  width: var(--fx-r);
+  height: var(--fx-r);
+  margin: calc(var(--fx-r) / -2) 0 0 calc(var(--fx-r) / -2);
+  background:
+    radial-gradient(ellipse closest-side, rgb(255 243 207 / 0.95), color-mix(in srgb, var(--fx-lit-a) 35%, transparent) 60%, transparent) center / 100% 4px no-repeat,
+    radial-gradient(ellipse closest-side, rgb(255 243 207 / 0.95), color-mix(in srgb, var(--fx-lit-a) 35%, transparent) 60%, transparent) center / 4px 100% no-repeat;
+  animation: neko-typing-rays 700ms cubic-bezier(0.1, 0.8, 0.2, 1) forwards;
+}
+
+/* 散出去的小星点（只在星辉） */
+[data-theme="dark"] .neko-typing-fx--spark {
+  display: block;
+  width: 3px;
+  height: 3px;
+  margin: -1.5px 0 0 -1.5px;
+  border-radius: 50%;
+  background: #fff3cf;
+  box-shadow: 0 0 4px var(--fx-lit-a);
+  animation: neko-typing-spark 750ms cubic-bezier(0.1, 0.8, 0.2, 1) forwards;
+}
+
+/* 打完一句：一道流光从句首扫到句尾。晴窗是一片宽而淡的蓝粉光，慢慢横穿；星辉是一道细而亮的金光，很快划过 */
+.neko-typing-fx--streak {
+  width: var(--fx-w, 40px);
+  height: var(--fx-h, 20px);
+  /* 上下化开：不然看得出是一个长方块在走 */
+  -webkit-mask-image: linear-gradient(0deg, transparent, #000 35%, #000 65%, transparent);
+  mask-image: linear-gradient(0deg, transparent, #000 35%, #000 65%, transparent);
+  background-image: linear-gradient(105deg,
+    transparent 15%,
+    color-mix(in srgb, var(--fx-lit-a) 30%, transparent) 42%,
+    color-mix(in srgb, var(--fx-lit-b) 36%, transparent) 58%,
+    transparent 85%);
+  background-repeat: no-repeat;
+  background-size: 55% 100%;
+  animation: neko-typing-streak 1000ms cubic-bezier(0.45, 0.05, 0.25, 1) forwards;
+}
+
+[data-theme="dark"] .neko-typing-fx--streak {
+  background-image: linear-gradient(105deg,
+    transparent 30%,
+    color-mix(in srgb, var(--fx-lit-a) 50%, transparent) 45%,
+    rgb(255 248 225 / 0.85) 50%,
+    color-mix(in srgb, var(--fx-lit-a) 50%, transparent) 55%,
+    transparent 70%);
+  background-size: 30% 100%;
+  animation: neko-typing-streak 520ms cubic-bezier(0.3, 0.5, 0.5, 1) forwards;
+}
+
+@keyframes neko-typing-charge-in {
+  from { opacity: 0; scale: 0.3; }
+}
+
+@keyframes neko-typing-charge-out {
+  to { opacity: 0; scale: 0.3; }
+}
+
+@keyframes neko-typing-burst-twinkle {
+  0% { opacity: 1; transform: rotate(-90deg) scale(0.7); }
+  40% { opacity: 1; transform: rotate(0deg) scale(1.3); }
+  100% { opacity: 0; transform: translateY(-8px) rotate(0deg) scale(1); }
+}
+
+@keyframes neko-typing-burst-flare {
+  0% { opacity: 1; transform: scale(2.2); filter: brightness(2.4) drop-shadow(0 0 10px var(--fx-lit-a)); }
+  22% { opacity: 1; transform: scale(1.25); filter: brightness(1.5) drop-shadow(0 0 6px var(--fx-lit-a)); animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1); }
+  100% { opacity: 0; transform: translateY(-6px) scale(0.8); filter: brightness(1) drop-shadow(0 0 0 transparent); }
+}
+
+@keyframes neko-typing-bloom {
+  0% { opacity: 0; transform: scale(0.2); }
+  40% { opacity: 1; }
+  100% { opacity: 0; transform: scale(1.15); }
+}
+
+@keyframes neko-typing-ring {
+  0% { opacity: 0.9; transform: scale(0.3); }
+  100% { opacity: 0; transform: scale(1.8); }
+}
+
+@keyframes neko-typing-rays {
+  0% { opacity: 1; transform: scale(0.3); }
+  30% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.15); }
+}
+
+@keyframes neko-typing-spark {
+  0% { opacity: 1; transform: translate(0, 0) scale(1); }
+  100% { opacity: 0; transform: translate(var(--fx-dx, 0px), var(--fx-dy, 0px)) scale(0.3); }
+}
+
+@keyframes neko-typing-streak {
+  0% { opacity: 1; background-position: -60% 0; }
+  80% { opacity: 1; }
+  100% { opacity: 0; background-position: 160% 0; }
+}
+
+/* ── 连击 ──
+   每按一下不画东西（只有输入框震动、计数弹一下）。暴击时光标处才有冲击线（见 --crit）。
+   碎屑只在星辉迸出来，晴窗干净利落，不显示。 */
+.neko-typing-fx--chip {
+  display: none;
+}
+
+[data-theme="dark"] .neko-typing-fx--chip {
+  display: block;
+  width: 3px;
+  height: 3px;
+  margin: -1.5px 0 0 -1.5px;
+  background: #fff3cf;
+  box-shadow: 0 0 4px var(--fx-lit-a);
+  rotate: 45deg;
+  animation: neko-typing-spark 320ms cubic-bezier(0.1, 0.8, 0.2, 1) forwards;
+}
+
+/* 连击计数：挂在输入框外面的右上角（右下角对齐这个点）。评级字 + 连击数 + 「连击」，下面一条剩余时间。
+   评级越高颜色越热：晴窗 C/B 蓝、A/S 粉、SS 起玫红（日间不出现金色；都压深一档，浅底上才看得清）；星辉 C/B 金、A/S 粉、SS 起烧到发白。字带一圈描边，压在什么背景上都看得清。 */
+.neko-typing-fx--combo,
+.neko-typing-fx--aura {
+  --combo-c: color-mix(in srgb, var(--fx-lit-a) 45%, #0a5f96);
+}
+
+.neko-typing-fx--combo {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  padding-bottom: 5px;
+  transform: translate(-100%, -100%);
+  font-family: inherit;
+  font-style: italic;
+  font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--combo-c);
+  text-shadow: 0 0 2px #fff, 0 0 2px #fff, 0 1px 3px rgb(255 255 255 / 0.9);
+  animation: neko-typing-combo-in 180ms cubic-bezier(0.1, 0.8, 0.3, 1);
+}
+
+.neko-typing-fx:is(.neko-typing-fx--combo, .neko-typing-fx--aura):is([data-tier="2"], [data-tier="3"]) {
+  --combo-c: color-mix(in srgb, var(--fx-lit-b) 20%, #c43c7a);
+}
+
+.neko-typing-fx:is(.neko-typing-fx--combo, .neko-typing-fx--aura):is([data-tier="4"], [data-tier="5"]) {
+  --combo-c: color-mix(in srgb, var(--fx-lit-b) 12%, #d42a5c);
+}
+
+[data-theme="dark"] .neko-typing-fx--combo,
+[data-theme="dark"] .neko-typing-fx--aura {
+  --combo-c: var(--fx-lit-a);
+}
+
+[data-theme="dark"] .neko-typing-fx--combo {
+  text-shadow: 0 0 2px rgb(0 0 0 / 0.7), 0 0 8px color-mix(in srgb, var(--combo-c) 70%, transparent);
+}
+
+[data-theme="dark"] .neko-typing-fx:is(.neko-typing-fx--combo, .neko-typing-fx--aura):is([data-tier="2"], [data-tier="3"]) {
+  --combo-c: var(--fx-lit-b);
+}
+
+/* 星辉的高段：烧到发白，光晕更大 */
+[data-theme="dark"] .neko-typing-fx:is(.neko-typing-fx--combo, .neko-typing-fx--aura):is([data-tier="4"], [data-tier="5"]) {
+  --combo-c: color-mix(in srgb, var(--fx-lit-a) 12%, #fff);
+}
+
+[data-theme="dark"] .neko-typing-fx--combo:is([data-tier="4"], [data-tier="5"]) {
+  text-shadow: 0 0 2px rgb(0 0 0 / 0.5), 0 0 10px var(--fx-lit-a), 0 0 18px color-mix(in srgb, var(--fx-lit-a) 60%, transparent);
+}
+
+.neko-typing-combo__grade {
+  font-size: 24px;
+  letter-spacing: -1px;
+}
+
+.neko-typing-combo__grade:empty {
+  display: none;
+}
+
+.neko-typing-combo__count {
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.neko-typing-combo__label {
+  font-size: 11px;
+  font-weight: 700;
+  opacity: 0.85;
+}
+
+/* 输入框边上的一圈光：随评级热起来（--fx-c 0..1），颜色和计数同一套。稳稳地亮着，不随按键闪；断了、发走了就淡掉 */
+.neko-typing-fx--aura {
+  width: var(--fx-w, 0);
+  height: var(--fx-h, 0);
+  border-radius: var(--fx-r, 0px);
+  opacity: calc(0.3 + var(--fx-c, 0) * 0.6);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--combo-c) 65%, transparent),
+    inset 0 0 14px color-mix(in srgb, var(--combo-c) 26%, transparent),
+    0 0 calc(6px + var(--fx-c, 0) * 12px) color-mix(in srgb, var(--combo-c) 45%, transparent);
+  transition: opacity 320ms ease-out, box-shadow 320ms ease-out;
+  animation: neko-typing-trail-in 320ms ease-out;
+}
+
+.neko-typing-fx--aura.neko-typing-fx--leaving {
+  animation: neko-typing-fade-out 600ms ease-out forwards;
+}
+
+/* 剩余时间：从满到空，每打一下重新满上。前一半淡淡的，只在快断的时候才显眼 */
+.neko-typing-combo__bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--combo-c);
+  opacity: 0.75;
+  transform-origin: left center;
+}
+
+.neko-typing-combo__bar.is-running {
+  animation: neko-typing-combo-bar var(--fx-t, 2000ms) linear forwards;
+}
+
+/* 每打一下，数字弹一下 */
+.neko-typing-combo__count.is-hit {
+  display: inline-block;
+  animation: neko-typing-combo-pop 170ms cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+
+/* 升一级：评级字从大砸下来，落地亮一下 */
+.neko-typing-combo__grade.is-up {
+  display: inline-block;
+  animation: neko-typing-combo-slam 340ms cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+
+/* 升级时计数身后漫开的一圈光（两头都化开，不是一个描出来的圆） */
+.neko-typing-fx--combo-shock {
+  width: 44px;
+  height: 44px;
+  margin: -22px 0 0 -22px;
+  background: radial-gradient(circle closest-side,
+    transparent 30%,
+    color-mix(in srgb, var(--fx-lit-a) 16%, transparent) 60%,
+    color-mix(in srgb, var(--fx-lit-a) 42%, transparent) 85%,
+    transparent);
+  animation: neko-typing-ring 480ms cubic-bezier(0.1, 0.8, 0.2, 1) forwards;
+}
+
+[data-theme="dark"] .neko-typing-fx--combo-shock {
+  background: radial-gradient(circle closest-side,
+    transparent 30%,
+    color-mix(in srgb, var(--fx-lit-a) 24%, transparent) 60%,
+    rgb(255 243 207 / 0.6) 85%,
+    transparent);
+}
+
+/* 暴击：光标处一把细长的光往右射（一道一个 .neko-typing-crit__ray，长短、快慢、方向都是随机的，见 typingEffect.ts），
+   射出去时尾巴追着头收掉。颜色更烫（晴窗粉红，星辉暖金）。--fx-k 是整体缩到几成。 */
+.neko-typing-fx--crit {
+  --crit-c: color-mix(in srgb, var(--fx-lit-b) 30%, #d93a7c);
+  width: 0;
+  height: 0;
+  animation: neko-typing-crit 380ms linear forwards;
+}
+
+[data-theme="dark"] .neko-typing-fx--crit {
+  --crit-c: color-mix(in srgb, var(--fx-lit-a) 60%, #fff);
+}
+
+/* 射出来的那一点先亮一下 */
+.neko-typing-fx--crit::before {
+  content: '';
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  margin: -14px 0 0 -8px;
+  background: radial-gradient(circle closest-side, color-mix(in srgb, var(--crit-c) 55%, transparent), transparent);
+  scale: var(--fx-k, 1);
+  animation: neko-typing-crit-flash 240ms ease-out forwards;
+}
+
+.neko-typing-crit__ray {
+  position: absolute;
+  left: 0;
+  top: calc(var(--ray-w, 3px) / -2);
+  width: var(--ray-l, 16px);
+  height: var(--ray-w, 3px);
+  /* 一根针的样子：中段最亮，两头收尖化掉，没有齐整的边 */
+  background: radial-gradient(ellipse closest-side, var(--crit-c), color-mix(in srgb, var(--crit-c) 70%, transparent) 45%, transparent);
+  transform-origin: left center;
+  rotate: var(--ray-a, 0deg);
+  animation: neko-typing-crit-ray var(--ray-t, 280ms) cubic-bezier(0.12, 0.8, 0.3, 1) both;
+}
+
+/* 暴击时数字重重弹一下 */
+.neko-typing-combo__count.is-crit {
+  display: inline-block;
+  animation: neko-typing-combo-crit-pop 360ms cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+
+/* 「暴击 +N」：从计数上方跳出来，往上飘一点再淡掉 */
+.neko-typing-combo__crit {
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  font-size: 13px;
+  color: color-mix(in srgb, var(--fx-lit-b) 10%, #d23c6c);
+  opacity: 0;
+  pointer-events: none;
+}
+
+[data-theme="dark"] .neko-typing-combo__crit {
+  color: color-mix(in srgb, var(--fx-lit-a) 33%, #fff);
+  text-shadow: 0 0 2px rgb(0 0 0 / 0.6), 0 0 8px var(--fx-lit-b), 0 0 14px color-mix(in srgb, var(--fx-lit-b) 70%, transparent);
+}
+
+.neko-typing-combo__crit.is-on {
+  animation: neko-typing-combo-crit 900ms cubic-bezier(0.2, 0.8, 0.3, 1) forwards;
+}
+
+/* 发出去的那一下：一道光从左扫到右，输入框的边亮一下（字已经发走了，扫过的是空输入框） */
+.neko-typing-fx--sweep {
+  width: var(--fx-w);
+  height: var(--fx-h);
+  border-radius: var(--fx-r, 0px);
+  overflow: hidden;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--fx-lit-a) 70%, transparent);
+  animation: neko-typing-sweep-edge 380ms ease-out forwards;
+}
+
+.neko-typing-fx--sweep::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent 45%, color-mix(in srgb, var(--fx-lit-a) 18%, transparent) 78%, color-mix(in srgb, var(--fx-lit-a) 55%, transparent) 93%, transparent);
+  transform: translateX(-110%) skewX(-18deg);
+  animation: neko-typing-sweep 380ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+[data-theme="dark"] .neko-typing-fx--sweep {
+  box-shadow: inset 0 0 0 1.5px var(--fx-lit-a), 0 0 12px color-mix(in srgb, var(--fx-lit-a) 50%, transparent);
+}
+
+[data-theme="dark"] .neko-typing-fx--sweep::before {
+  background: linear-gradient(90deg, transparent 45%, rgb(255 243 207 / 0.12) 78%, rgb(255 243 207 / 0.55) 93%, transparent);
+}
+
+/* 断了：往下掉着淡出。发出去了：定格、亮一下，再往上飘着淡出 */
+.neko-typing-fx--combo.neko-typing-fx--leaving {
+  animation: neko-typing-combo-drop 600ms ease-in-out forwards;
+}
+
+.neko-typing-fx--combo.neko-typing-fx--sent.neko-typing-fx--leaving {
+  animation: neko-typing-combo-sent 900ms cubic-bezier(0.2, 0.7, 0.3, 1) forwards;
+}
+
+.neko-typing-fx--combo.neko-typing-fx--sent .neko-typing-combo__bar {
+  animation: none;
+  transform: scaleX(1);
+}
+
+/* 破了这一页的最高连击：「新纪录」垫一块底色 */
+.neko-typing-fx--combo.neko-typing-fx--record .neko-typing-combo__label {
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--combo-c);
+  color: #fff;
+  opacity: 1;
+  text-shadow: none;
+}
+
+[data-theme="dark"] .neko-typing-fx--combo.neko-typing-fx--record .neko-typing-combo__label {
+  color: #1d1730;
+  box-shadow: 0 0 10px color-mix(in srgb, var(--combo-c) 70%, transparent);
+}
+
+@keyframes neko-typing-combo-in {
+  from { opacity: 0; transform: translate(-100%, -100%) scale(0.6); }
+}
+
+@keyframes neko-typing-combo-bar {
+  0% { transform: scaleX(1); opacity: 0.25; }
+  50% { transform: scaleX(0.5); opacity: 0.3; }
+  70% { opacity: 0.85; }
+  100% { transform: scaleX(0); opacity: 0.85; }
+}
+
+/* 一下弹起、软软落回，落回时轻轻过头一点。弹多高看加了几下（--fx-pop） */
+@keyframes neko-typing-combo-pop {
+  0% { transform: translateY(0) scale(1); }
+  25% { transform: translateY(-1.5px) scale(var(--fx-pop, 1.12)); }
+  70% { transform: translateY(0.5px) scale(0.985); }
+  100% { transform: translateY(0) scale(1); }
+}
+
+@keyframes neko-typing-combo-slam {
+  0% { opacity: 0; transform: scale(1.9); }
+  35% { opacity: 1; transform: scale(0.92); filter: brightness(1.6); }
+  65% { transform: scale(1.05); }
+  100% { opacity: 1; transform: scale(1); filter: brightness(1); }
+}
+
+/* 晴窗没有回弹：落到位就停，不缩过头再弹回来 */
+@keyframes neko-typing-combo-pop-soft {
+  0% { transform: scale(1); }
+  30% { transform: translateY(-1.5px) scale(var(--fx-pop, 1.12)); }
+  100% { transform: scale(1); }
+}
+
+@keyframes neko-typing-combo-slam-soft {
+  0% { opacity: 0; transform: scale(1.9); }
+  45% { opacity: 1; filter: brightness(1.3); }
+  100% { opacity: 1; transform: scale(1); filter: brightness(1); }
+}
+
+@keyframes neko-typing-combo-crit-pop-soft {
+  0% { transform: scale(1); }
+  25% { transform: translateY(-2px) scale(1.45); filter: brightness(1.3); }
+  100% { transform: scale(1); filter: brightness(1); }
+}
+
+:root:not([data-theme="dark"]) .neko-typing-combo__count.is-hit { animation-name: neko-typing-combo-pop-soft; }
+:root:not([data-theme="dark"]) .neko-typing-combo__grade.is-up { animation-name: neko-typing-combo-slam-soft; }
+:root:not([data-theme="dark"]) .neko-typing-combo__count.is-crit { animation-name: neko-typing-combo-crit-pop-soft; }
+
+@keyframes neko-typing-combo-drop {
+  to { opacity: 0; transform: translate(-100%, calc(-100% + 6px)); }
+}
+
+@keyframes neko-typing-combo-sent {
+  0% { transform: translate(-100%, -100%) scale(1); }
+  15% { opacity: 1; transform: translate(-100%, calc(-100% - 4px)) scale(1.2); filter: brightness(1.6); }
+  55% { opacity: 1; transform: translate(-100%, calc(-100% - 6px)) scale(1.1); filter: brightness(1.1); }
+  100% { opacity: 0; transform: translate(-100%, calc(-100% - 22px)) scale(1.05); filter: brightness(1); }
+}
+
+@keyframes neko-typing-crit {
+  to { opacity: 1; }
+}
+
+@keyframes neko-typing-crit-flash {
+  0% { opacity: 1; transform: scale(0.5); }
+  100% { opacity: 0; transform: scale(1.2); }
+}
+
+/* 从近处窜出去，尾巴追上头 */
+@keyframes neko-typing-crit-ray {
+  0% { opacity: 1; transform: translateX(5px) scaleX(0.2); }
+  45% { opacity: 1; transform: translateX(9px) scaleX(1); }
+  100% { opacity: 0; transform: translateX(calc(12px + var(--ray-l, 16px) * 0.7)) scaleX(0.25); }
+}
+
+@keyframes neko-typing-fade-out {
+  to { opacity: 0; }
+}
+
+@keyframes neko-typing-combo-crit-pop {
+  0% { transform: scale(1); }
+  25% { transform: translateY(-2px) scale(1.45); filter: brightness(1.5); }
+  65% { transform: translateY(0) scale(0.97); }
+  100% { transform: scale(1); filter: brightness(1); }
+}
+
+@keyframes neko-typing-combo-crit {
+  0% { opacity: 0; transform: translateY(4px) scale(0.6); }
+  15% { opacity: 1; transform: translateY(0) scale(1.25); }
+  30% { opacity: 1; transform: translateY(-2px) scale(1); }
+  70% { opacity: 1; transform: translateY(-6px) scale(1); }
+  100% { opacity: 0; transform: translateY(-12px) scale(1); }
+}
+
+@keyframes neko-typing-sweep {
+  to { transform: translateX(260%) skewX(-18deg); }
+}
+
+@keyframes neko-typing-sweep-edge {
+  0% { opacity: 0; }
+  20% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+/* 猫爪、音符用的形状（mask）。爪印和样式库的 --nk-paw-mask 是同一只肉垫，转了 90° 让爪尖朝右（往右走的脚印），掌和脚趾分成两张：踩下去有先后。
+   音符：四分、八分、十六分、附点八分、二分、全音符，连着的两个八分、两个十六分，升号、降号、高音谱号。
+   名字和 typingEffect.ts 的 NOTE_GLYPHS 一一对应。 */
+.neko-typing-effect-layer {
+  --fx-paw-heel-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg transform='rotate(90 12 12)'%3E%3Cellipse cx='12' cy='15.8' rx='5.2' ry='4.1'/%3E%3C/g%3E%3C/svg%3E");
+  --fx-paw-toes-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg transform='rotate(90 12 12)'%3E%3Ccircle cx='5.4' cy='10.2' r='2.1'/%3E%3Ccircle cx='9.5' cy='6.2' r='2.2'/%3E%3Ccircle cx='14.5' cy='6.2' r='2.2'/%3E%3Ccircle cx='18.6' cy='10.2' r='2.1'/%3E%3C/g%3E%3C/svg%3E");
+  --fx-note-quarter: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cellipse cx='9.5' cy='18' rx='4.6' ry='3.4' transform='rotate(-22 9.5 18)'/%3E%3Crect x='12.6' y='2.5' width='1.8' height='15.5'/%3E%3C/svg%3E");
+  --fx-note-eighth: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cellipse cx='9.5' cy='18' rx='4.6' ry='3.4' transform='rotate(-22 9.5 18)'/%3E%3Crect x='12.6' y='2.5' width='1.8' height='15.5'/%3E%3Cpath d='M14.4 2.5c.4 3.3 5.6 4.4 4.4 10-.6-2.6-2.3-4.2-4.4-4.8z'/%3E%3C/svg%3E");
+  --fx-note-sixteenth: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cellipse cx='9.5' cy='18' rx='4.6' ry='3.4' transform='rotate(-22 9.5 18)'/%3E%3Crect x='12.6' y='2.5' width='1.8' height='15.5'/%3E%3Cpath d='M14.4 2.5c.4 3.3 5.6 4.4 4.4 10-.6-2.6-2.3-4.2-4.4-4.8z'/%3E%3Cpath d='M14.4 6.8c.4 3.1 5.4 4 4.3 9.2-.6-2.4-2.2-3.9-4.3-4.4z'/%3E%3C/svg%3E");
+  --fx-note-dotted: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cellipse cx='9.5' cy='18' rx='4.6' ry='3.4' transform='rotate(-22 9.5 18)'/%3E%3Crect x='12.6' y='2.5' width='1.8' height='15.5'/%3E%3Cpath d='M14.4 2.5c.4 3.3 5.6 4.4 4.4 10-.6-2.6-2.3-4.2-4.4-4.8z'/%3E%3Ccircle cx='17.6' cy='17.6' r='1.6'/%3E%3C/svg%3E");
+  --fx-note-half: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill-rule='evenodd' d='M5 19.6c-.7-1.8 1-4.2 3.8-5.3s5.6-.6 6.3 1.2-1 4.2-3.8 5.3S5.7 21.4 5 19.6zm1.7-.6c.4.9 2.2.9 4-.1s2.9-2.4 2.5-3.3-2.2-.9-4 .1-2.9 2.4-2.5 3.3z'/%3E%3Crect x='13.3' y='2.5' width='1.8' height='14.6'/%3E%3C/svg%3E");
+  --fx-note-whole: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill-rule='evenodd' d='M3.5 12a8.5 5.2 0 1 0 17 0 8.5 5.2 0 1 0-17 0zm5.97 2.12A3.3 2.1-40 1 0 14.53 9.88 3.3 2.1-40 1 0 9.47 14.12z'/%3E%3C/svg%3E");
+  --fx-note-beamed: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cellipse cx='5.8' cy='19.2' rx='3.9' ry='2.9' transform='rotate(-22 5.8 19.2)'/%3E%3Cellipse cx='17' cy='17.2' rx='3.9' ry='2.9' transform='rotate(-22 17 17.2)'/%3E%3Crect x='8.4' y='5' width='1.6' height='14'/%3E%3Crect x='19.6' y='3' width='1.6' height='14'/%3E%3Cpath d='M8.4 5 21.2 3v3.4L8.4 8.4z'/%3E%3C/svg%3E");
+  --fx-note-beamed16: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cellipse cx='5.8' cy='19.2' rx='3.9' ry='2.9' transform='rotate(-22 5.8 19.2)'/%3E%3Cellipse cx='17' cy='17.2' rx='3.9' ry='2.9' transform='rotate(-22 17 17.2)'/%3E%3Crect x='8.4' y='5' width='1.6' height='14'/%3E%3Crect x='19.6' y='3' width='1.6' height='14'/%3E%3Cpath d='M8.4 5 21.2 3v2.8L8.4 7.8z'/%3E%3Cpath d='M8.4 9.6 21.2 7.6v2.8L8.4 12.4z'/%3E%3C/svg%3E");
+  --fx-note-sharp: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M8.2 3h1.7v18H8.2zM14.1 3h1.7v18h-1.7z'/%3E%3Cpath d='M5 10.2 19 7v2.8L5 13zM5 16.4 19 13.2V16L5 19.2z'/%3E%3C/svg%3E");
+  --fx-note-flat: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill-rule='evenodd' d='M7.5 2h1.8v10.6c1.4-1.4 3.3-2 4.9-1.5 2.4.8 2.4 4-.4 6.4L7.5 22zm1.8 12.8v4.3l3.3-2.8c1.6-1.4 1.8-3.1.7-3.5-1.1-.4-2.8.4-4 2z'/%3E%3C/svg%3E");
+  --fx-note-clef: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12.3 21.6c-1.5 1.4-3.8.4-3.5-1.4.3-1.6 2.5-1.8 2.9-.2' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round'/%3E%3Cpath d='M11.6 20.6 10.4 4.4c-.2-1.9 1.9-2.6 2.6-1 .8 1.9-.7 4-2.6 5.8-2.3 2.1-4 4-3.4 6.6.6 2.4 3.7 3.3 5.8 2.2 2-1.1 2.1-4 .1-4.9-1.7-.8-3.5.3-3.5 2' fill='none' stroke='%23000' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+/* ── 猫爪 ──
+   一脚踩下去：先落掌（::before），紧跟着脚趾按下去（::after，晚 25ms 左右），脚底下那一小片（.neko-typing-paw__ground）随之有反应。
+   --fx-tilt 是这一步歪多少（见 typingEffect.ts 的 PAW_STEPS），--fx-z 是这一脚的大小差。
+   晴窗：像蘸了颜料的肉垫，中间浅、边上深一圈，粉往纸里洇开一小团，然后慢慢干、边缘化掉。
+   落下来的量用样式库 3.3「猫爪记号」的变量；样式库没加载时用括号里的晴窗值。落得比 3.3 快得多：那里是勾选，这里要跟得上手，一出现就看得见（不从全透明开始），等不得。 */
+.neko-typing-fx--paw {
+  --fx-s: calc(13px * var(--fx-z, 1));
+  --paw-in: color-mix(in srgb, var(--nk-pink, #f7a1b9) 78%, #fff);
+  --paw-edge: color-mix(in srgb, var(--nk-pink, #f7a1b9) 82%, #d9567f);
+  width: var(--fx-s);
+  height: var(--fx-s);
+  margin: calc(var(--fx-s) / -2) 0 0 calc(var(--fx-s) / -2);
+  animation: neko-typing-paw-soft 1800ms linear forwards;
+}
+
+.neko-typing-fx--paw::before,
+.neko-typing-fx--paw::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  -webkit-mask: var(--fx-paw-heel-mask) center / contain no-repeat;
+  mask: var(--fx-paw-heel-mask) center / contain no-repeat;
+}
+
+.neko-typing-fx--paw::before {
+  background: radial-gradient(circle at 34% 50%, var(--paw-in) 8%, var(--paw-edge) 27%);
+}
+
+.neko-typing-fx--paw::after {
+  -webkit-mask-image: var(--fx-paw-toes-mask);
+  mask-image: var(--fx-paw-toes-mask);
+  background: linear-gradient(90deg, var(--paw-in) 45%, var(--paw-edge) 95%);
+  animation: neko-typing-paw-toes 70ms cubic-bezier(0.2, 0.8, 0.3, 1) 45ms both;
+}
+
+.neko-typing-paw__ground {
+  position: absolute;
+  inset: -45%;
+  background: radial-gradient(circle closest-side,
+    color-mix(in srgb, var(--nk-pink, #f7a1b9) 42%, transparent),
+    color-mix(in srgb, var(--nk-pink, #f7a1b9) 14%, transparent) 60%,
+    transparent);
+  animation: neko-typing-paw-seep 1500ms cubic-bezier(0.1, 0.7, 0.3, 1) 60ms both;
+}
+
+/* 星辉：啪地按上去（越落越快），按上的那一刻微微一沉再回来、过曝，脚底下照亮一片金光，余辉慢慢收 */
+[data-theme="dark"] .neko-typing-fx--paw {
+  --paw-in: #fff3ea;
+  --paw-edge: color-mix(in srgb, var(--nk-pink, #f7a1b9) 85%, var(--fx-lit-a));
+  animation: neko-typing-paw-press 1500ms linear forwards;
+}
+
+[data-theme="dark"] .neko-typing-fx--paw::after {
+  animation-delay: 30ms;
+}
+
+[data-theme="dark"] .neko-typing-paw__ground {
+  inset: -95%;
+  background: radial-gradient(circle closest-side,
+    color-mix(in srgb, var(--fx-lit-a) 55%, transparent),
+    color-mix(in srgb, var(--fx-lit-a) 16%, transparent) 50%,
+    transparent);
+  animation: neko-typing-paw-pool 1100ms cubic-bezier(0.1, 0.8, 0.2, 1) 55ms both;
+}
+
+/* 晴窗：约 100ms 从左后上方一点踩下来（带一点往前走的冲劲），停住让人看清，最后颜色变淡、边缘化开 */
+@keyframes neko-typing-paw-soft {
+  0% {
+    opacity: 0.55;
+    transform: translate(-3px, calc(var(--nk-paw-drop, 7px) * -0.7)) rotate(calc(var(--fx-tilt, 0deg) + var(--nk-paw-tilt, -16deg))) scale(1.25);
+    animation-timing-function: cubic-bezier(0.2, 0.7, 0.3, 1);
+  }
+  2.5% { opacity: 0.95; }
+  5.5% { opacity: 0.95; transform: rotate(var(--fx-tilt, 0deg)); }
+  55% { opacity: 0.85; transform: rotate(var(--fx-tilt, 0deg)); filter: blur(0); animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1); }
+  100% { opacity: 0; transform: rotate(var(--fx-tilt, 0deg)); filter: blur(1.2px); }
+}
+
+/* 星辉：前 60ms 从左后上方一点越落越快地拍上去，拍上的那一刻过曝，然后余辉收、淡掉 */
+@keyframes neko-typing-paw-press {
+  0% {
+    opacity: 0.6;
+    transform: translate(-2px, calc(var(--nk-paw-drop, 4px) * -1)) rotate(calc(var(--fx-tilt, 0deg) + var(--nk-paw-tilt, -10deg))) scale(1.45);
+    filter: brightness(1);
+    animation-timing-function: cubic-bezier(0.6, 0, 0.9, 0.4);
+  }
+  4% {
+    opacity: 1;
+    transform: rotate(var(--fx-tilt, 0deg)) scale(var(--nk-paw-sink, 0.84));
+    filter: brightness(1.6);
+    animation-timing-function: cubic-bezier(0.1, 0.8, 0.2, 1);
+  }
+  16% { opacity: 1; transform: rotate(var(--fx-tilt, 0deg)); filter: brightness(1.2); }
+  45% { opacity: 0.95; transform: rotate(var(--fx-tilt, 0deg)); filter: brightness(1.05); animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1); }
+  100% { opacity: 0; transform: rotate(var(--fx-tilt, 0deg)) scale(0.96); filter: brightness(0.8) blur(0.8px); }
+}
+
+/* 脚趾比掌晚一点按下去 */
+@keyframes neko-typing-paw-toes {
+  0% { opacity: 0; transform: translateX(-1.5px) scale(0.85); }
+  100% { opacity: 1; transform: none; }
+}
+
+/* 粉慢慢洇开 */
+@keyframes neko-typing-paw-seep {
+  0% { opacity: 0; transform: scale(0.35); }
+  25% { opacity: 1; }
+  100% { opacity: 0.5; transform: scale(1.1); }
+}
+
+/* 金光一下照亮，再收 */
+@keyframes neko-typing-paw-pool {
+  0% { opacity: 0; transform: scale(0.4); }
+  12% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.15); }
+}
+
+/* 字删掉了、消息发出去了：爪印抬起来（略放大、往上、淡出），比踩下去快（3.3 的 --nk-t-paw-lift） */
+.neko-typing-fx--paw.neko-typing-fx--leaving,
+[data-theme="dark"] .neko-typing-fx--paw.neko-typing-fx--leaving {
+  animation: neko-typing-paw-lift var(--nk-t-paw-lift, 200ms) cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+
+/* 起点是抬起那一刻它自己的样子（typingEffect.ts 的 lift 写进来）：不写的话会从全亮、没有位移开始，快淡没的爪印会闪一下 */
+@keyframes neko-typing-paw-lift {
+  from { opacity: var(--fx-from-o, 0.9); transform: var(--fx-from-t, rotate(var(--fx-tilt, 0deg))); }
+  to { opacity: 0; transform: translateY(-5px) rotate(var(--fx-tilt, 0deg)) scale(1.25); }
+}
+
+/* ── 音符 ──
+   --fx-glyph 是哪种音符（上面 --fx-note-* 里的一种），--fx-rise 飘多高，--fx-dx 往哪边晃多远，--fx-lean 歪多少，
+   --fx-z 远近（0 远、小、淡；1 近、大、实），--fx-t 飘多久：都是随机的，见 typingEffect.ts。
+   往上飘、左右晃、歪、明暗各走各的节奏（同样长，不同曲线），像真的浮在空气里，不是一张图沿直线挪。
+   符头深、符杆浅，身边带一点光；从光标那一点里冒出来，约 0.1 秒就看得见。
+   晴窗：蓝到粉，慢慢漫上去，最后化开。 */
+.neko-typing-fx--note {
+  --fx-s: calc(12px + var(--fx-z, 0.5) * 5px);
+  --fx-o: calc(0.62 + var(--fx-z, 0.5) * 0.38);
+  width: var(--fx-s);
+  height: var(--fx-s);
+  margin: calc(var(--fx-s) * -1) 0 0 calc(var(--fx-s) / -2);
+  transform-origin: 50% 100%;
+  animation:
+    neko-typing-note-rise var(--fx-t, 1300ms) cubic-bezier(0.12, 0.62, 0.35, 1) both,
+    neko-typing-note-sway var(--fx-t, 1300ms) ease-in-out both,
+    neko-typing-note-fade var(--fx-t, 1300ms) linear both;
+}
+
+.neko-typing-fx--note::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(20deg,
+    color-mix(in srgb, var(--fx-lit-a) 80%, #1f6fc4),
+    var(--fx-lit-a) 40%,
+    color-mix(in srgb, var(--fx-lit-b) 85%, #b06fb0));
+  -webkit-mask: var(--fx-glyph, var(--fx-note-eighth)) center / contain no-repeat;
+  mask: var(--fx-glyph, var(--fx-note-eighth)) center / contain no-repeat;
+}
+
+.neko-typing-fx--note::after {
+  content: '';
+  position: absolute;
+  inset: -45%;
+  background: radial-gradient(circle closest-side,
+    color-mix(in srgb, var(--fx-lit-a) 30%, transparent),
+    color-mix(in srgb, var(--fx-lit-b) 14%, transparent) 50%,
+    transparent);
+}
+
+/* 星辉：金色的音符一下点亮（过曝）再飘起，身边一圈金光，余辉收掉 */
+[data-theme="dark"] .neko-typing-fx--note {
+  animation:
+    neko-typing-note-rise var(--fx-t, 1300ms) cubic-bezier(0.1, 0.8, 0.2, 1) both,
+    neko-typing-note-sway var(--fx-t, 1300ms) ease-in-out both,
+    neko-typing-note-glow var(--fx-t, 1300ms) linear both;
+}
+
+[data-theme="dark"] .neko-typing-fx--note::before {
+  background: linear-gradient(20deg, #fffbec, #fff3cf 30%, var(--fx-lit-a) 75%, var(--fx-lit-b));
+}
+
+[data-theme="dark"] .neko-typing-fx--note::after {
+  background: radial-gradient(circle closest-side,
+    color-mix(in srgb, var(--fx-lit-a) 45%, transparent),
+    color-mix(in srgb, var(--fx-lit-b) 14%, transparent) 50%,
+    transparent);
+}
+
+@keyframes neko-typing-note-rise {
+  0% { transform: translateY(5px) scale(0.35); }
+  10% { transform: translateY(-2px) scale(1.12); }
+  20% { transform: translateY(calc(var(--fx-rise, 18px) * -0.3)) scale(1); }
+  100% { transform: translateY(calc(var(--fx-rise, 18px) * -1)) scale(0.94); }
+}
+
+@keyframes neko-typing-note-sway {
+  0% { translate: var(--fx-x, 0) var(--fx-y, 0); rotate: 0deg; }
+  35% { translate: calc(var(--fx-x, 0px) + var(--fx-dx, 0px)) var(--fx-y, 0); rotate: var(--fx-lean, 6deg); }
+  72% { translate: calc(var(--fx-x, 0px) + var(--fx-dx, 0px) * 0.25) var(--fx-y, 0); rotate: calc(var(--fx-lean, 6deg) * -0.6); }
+  100% { translate: calc(var(--fx-x, 0px) + var(--fx-dx, 0px) * 0.8) var(--fx-y, 0); rotate: calc(var(--fx-lean, 6deg) * 0.3); }
+}
+
+@keyframes neko-typing-note-fade {
+  0% { opacity: 0; }
+  7% { opacity: var(--fx-o, 1); }
+  55% { opacity: var(--fx-o, 1); filter: blur(0); }
+  100% { opacity: 0; filter: blur(1.5px); }
+}
+
+@keyframes neko-typing-note-glow {
+  0% { opacity: 0; filter: brightness(1); }
+  6% { opacity: 1; filter: brightness(1.6); }
+  25% { opacity: var(--fx-o, 1); filter: brightness(1.15); }
+  55% { opacity: var(--fx-o, 1); filter: brightness(1); }
+  100% { opacity: 0; filter: brightness(0.8) blur(1px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .neko-typing-effect-layer {
+    display: none;
+  }
+}

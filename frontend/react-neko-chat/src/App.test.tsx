@@ -419,6 +419,25 @@ describe('App', () => {
     }
   });
 
+  it.each([
+    // 串门还在等对方答应：宿主当场不收，文字会放回输入框。
+    ['compact', false, 0],
+    ['full', false, 0],
+    ['compact', Promise.resolve(true), 1],
+    ['full', undefined, 1],
+  ] as const)('tells the typing effect about a send only when the host takes it (%s, %s)', (chatSurfaceMode, result, sends) => {
+    const onComposerSubmit = vi.fn(() => result);
+    const { container } = render(<App chatSurfaceMode={chatSurfaceMode} compactChatState="input" onComposerSubmit={onComposerSubmit} />);
+    const onSend = vi.fn();
+    container.querySelector('.app-shell')?.addEventListener('neko-chat-typing-effect-send', onSend);
+
+    fireEvent.change(container.querySelector('textarea.composer-input') as HTMLTextAreaElement, { target: { value: 'hello' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+
+    expect(onComposerSubmit).toHaveBeenCalledTimes(1);
+    expect(onSend).toHaveBeenCalledTimes(sends);
+  });
+
   it('routes theater drafts through the dedicated callback before cat-local chat', () => {
     const onComposerSubmit = vi.fn();
     const onTheaterSubmit = vi.fn();
