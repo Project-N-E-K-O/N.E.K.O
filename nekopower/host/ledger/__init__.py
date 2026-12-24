@@ -310,6 +310,10 @@ class Ledger(SchemaLifecycleMixin, CommissionsMixin, SessionsMixin, EventsMixin)
         # transaction under way on the ledger's thread wrote one.
         self._rows_listeners: list[tuple[Callable[[], None], asyncio.AbstractEventLoop]] = []
         self._wrote_events = False
+        # Told that a commission is another session's from here on (``subscribe_moves``), and those
+        # the transaction under way on the ledger's thread moved.
+        self._moves_listeners: list[Callable[[str, Session, Session], None]] = []
+        self._moved: list[tuple[str, Session, Session]] = []
         # Counts the times wake requests were put on record as handed over
         # (``fired_order``): what was handed over earlier and what later is
         # told by it, and not by the clock of the computer, which is set

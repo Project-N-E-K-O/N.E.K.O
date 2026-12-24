@@ -623,6 +623,9 @@ class CommissionsMixin:
     def _moved_to_session(self, conn: sqlite3.Connection, commission_id: str, was: str, now: str) -> None:
         """Put on record that a commission is another session's from here on (for the journals of both)."""
         self._event(conn, commission_id, "moved_to_session", {"from": was, "to": now})
+        places = [_session(conn.execute("SELECT * FROM sessions WHERE id = ?", (each,)).fetchone()) for each in (was, now)]
+        if places[0] is not None and places[1] is not None:
+            self._moved.append((commission_id, places[0], places[1]))
         self._session_changed(conn, was, "moved_out")
 
     def _transition(

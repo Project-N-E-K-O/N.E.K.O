@@ -1965,6 +1965,26 @@ class SchemaLifecycleMixin:
                 # The loop is closed: nobody is there to be told.
                 pass
 
+    def subscribe_moves(self, listener: Callable[[str, Session, Session], None]) -> None:
+        """Call ``listener(commission_id, was, now)`` on the event loop once a commission is on record as another session's.
+
+        ``was`` and ``now`` are the two sessions as they stood then. However it
+        came about (a copy that handed it back, a member merged into another),
+        once for each move, in their order; told as ``subscribe_rows`` tells:
+        after the transaction, before whoever wrote it goes on, and also where
+        they were cancelled meanwhile. What it raises is logged and dropped.
+        (Of ``run`` only: nothing written with ``run_sync`` moves one.)
+        """
+        self._moves_listeners.append(listener)
+
+    def _tell_moved(self, moved: list[tuple[str, Session, Session]]) -> None:
+        for listener in list(self._moves_listeners):
+            for commission_id, was, now in moved:
+                try:
+                    listener(commission_id, was, now)
+                except Exception:  # noqa: BLE001 - a listener must not undo or block a stored move
+                    logger.exception("a listener for moved commissions failed")
+
     def subscribe_notes(self, listener: Callable[[], None]) -> None:
         """Call ``listener()`` on the event loop whenever a note of one session for another is on record, or a time a commission set.
 
@@ -2467,14 +2487,23 @@ class SchemaLifecycleMixin:
                 raise RuntimeError("the ledger is closed")
             conn.execute("BEGIN IMMEDIATE")
             self._wrote_events = False
+            self._moved = []
             try:
                 result = work(conn)
                 conn.execute("COMMIT")
             except BaseException:
                 self._wrote_events = False
+                self._moved = []
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
                 raise
+            if self._moved:
+                moved, self._moved = self._moved, []
+                try:
+                    loop.call_soon_threadsafe(self._tell_moved, moved)
+                except RuntimeError:
+                    # The loop is closed: nobody is there to be told.
+                    pass
             if self._wrote_events:
                 self._wrote_events = False
                 self._tell_rows_written()
