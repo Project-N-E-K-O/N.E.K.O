@@ -142,6 +142,11 @@ const messages: AgencyMessages = {
       runtime_busy: 'Сейчас идёт установка или меняются настройки',
       runtime_one_model: 'Он работает только с общей моделью фамильяров, а у этого своя',
       runtime_uncounted: 'Он не считает запросы, а для этой роли их число ограничено',
+      runtime_version_unknown: 'Он не сообщает свою версию',
+      runtime_node_too_old: 'Node.js на этом компьютере слишком старый для него',
+      account_needs_login: 'В его аккаунт нужно войти снова',
+      account_gone: 'Его аккаунт удалён',
+      account_quota: 'Его аккаунт закончился',
     },
   },
   notice: {

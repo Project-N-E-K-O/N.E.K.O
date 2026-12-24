@@ -36,7 +36,7 @@ from nekopower.host.ledger import Commission, Session
 from nekopower.host.partners import Partner
 from nekopower.host.permissions import CHOICES, CHOICES_ALWAYS_ASK, DENIED_BY_SETTINGS, OPEN_SESSION, PermissionDecision
 from nekopower.host.templates import TemplateError
-from .types import _MAY_HAVE_PARTNERS, _PARTNER_READS, _PARTNER_WORKS, _STILL_WORKING
+from .types import logger, _MAY_HAVE_PARTNERS, _PARTNER_READS, _PARTNER_WORKS, _STILL_WORKING
 
 
 class PartnerWorkMixin:
@@ -76,8 +76,22 @@ class PartnerWorkMixin:
             wanted = tuple(now.get(runtime) or Partner(runtime) for runtime in told)
         return tuple([
             partner for partner in wanted
-            if await self.runtime_refusal(partner.runtime, preset=_PARTNER_WORKS, project=kept.project, partner=True) is None
+            if await self.partner_refusal(partner.runtime, kept.project) is None
         ])
+
+    async def partner_refusal(self, runtime: str, project: str | None) -> str | None:
+        """Return why nobody can be asked in there now (``runtime_refusal``), None where they can.
+
+        A preset of the user's that cannot be read says nothing of the
+        runtime: it is told as a part is handed over by it, and keeps
+        neither a commission nor a part of the other kind from being worked on.
+        """
+        for preset in (_PARTNER_WORKS, _PARTNER_READS):
+            try:
+                return await self.runtime_refusal(runtime, preset=preset, project=project, partner=True)
+            except TemplateError as exc:
+                logger.info("a partner is looked at without the preset %s, which cannot be used: %s", preset, exc)
+        return None
 
     def _partners_in(self, partners: Collection[Partner], runtime_name: str) -> tuple[Partner, ...]:
         """Of the partners of a commission, those it can ask in as it runs in this runtime."""
@@ -161,11 +175,11 @@ class PartnerWorkMixin:
         display = self._partner_called(partner.runtime)
         changes = payload.get("changes_files") is True
         preset = _PARTNER_WORKS if changes else _PARTNER_READS
+        try:
+            template = await asyncio.to_thread(self.templates.resolve, preset, place.project)
+        except TemplateError as exc:
+            raise RuntimeError(f"the preset {preset!r} cannot be used: {exc}") from exc
         if changes:
-            try:
-                template = await asyncio.to_thread(self.templates.resolve, preset, place.project)
-            except TemplateError as exc:
-                raise RuntimeError(f"the preset {preset!r} cannot be used: {exc}") from exc
             if not template.under(over).changes_files:
                 raise RuntimeError(texts.PARTNER_ONLY_READS)
         elif not self._keeps_to_reading(partner.runtime):

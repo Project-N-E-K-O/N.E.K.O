@@ -505,6 +505,20 @@ describe('why one is stuck', () => {
     expect(why('runtime_not_installed', false)).toBe('它的程序没装，或者被移走了')
     expect(why('something_new', true)).toBe('as the host wrote it')
     expect(why(null, true)).toBe('as the host wrote it')
+    expect(why('account_quota', true)).toBe('它的账号额度用完了')
+  })
+  it('is for the house to take over where the kind does not start, and to try again where its account is the matter', () => {
+    const offered = (code: string) => {
+      const mine = entries.filter((entry) => entry.turn === head.id)
+      const view = { ...turnView(head.id, mine, [], null, true), briefs: [{ text: '排一下' }] } as unknown as ReturnType<typeof turnView>
+      const commission = { ...row.commission!, id: head.commission!, status: 'blocked', stuck_on_runtime: { wanted: 'dsh', code, reason: 'x' } }
+      const { host } = show(TurnTail, { view, row: { ...row, commission }, latest: true })
+      const { textContent } = get(host, 'trouble-act')!
+      unmount?.()
+      return textContent!.trim()
+    }
+    expect(offered('runtime_not_installed')).toBe('改用家里的办')
+    expect(['account_needs_login', 'account_gone', 'account_quota'].map(offered)).toEqual(['再试一次', '再试一次', '再试一次'])
   })
 })
 

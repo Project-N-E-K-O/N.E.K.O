@@ -274,6 +274,30 @@ async def test_signing_in_as_someone_else_is_not_taken_for_the_same_account(desk
     assert "FAKE_ACP_ACCOUNT" in await desk.book.environment(KIND, account.id)
 
 
+async def test_signing_in_again_nothing_works_with_the_account_till_it_is_seen_who_did(desk: Desk) -> None:
+    """The agent did not answer in time, say: it may be anyone, and what was talked about there is the one's before."""
+    account = await desk.added(person("a"))
+    for untold in (Standing(), NOBODY):
+        await desk.book.sign_in(KIND, account.id)
+        desk.signs_in(account.id, untold)
+        await desk.closes_window()
+        now = await desk.book.account(KIND, account.id)
+        assert (now.state, now.code, now.identity.email) == ("needs_login", "account_unconfirmed", "a@example.com")
+        assert (await refusal(desk.book.environment(KIND, account.id))).code == "account_needs_login"
+    # As the host would find it, had it ended meanwhile.
+    assert (await desk.again().account(KIND, account.id)).code == "account_unconfirmed"
+    desk.signs_in(account.id, person("b"))
+    assert (await desk.book.check(KIND, account.id)).code == "account_other_person"
+    desk.signs_in(account.id, person("a"))
+    now = await desk.book.check(KIND, account.id)
+    assert (now.state, now.code) == ("ok", None) and await desk.book.environment(KIND, account.id)
+    # Of one that nobody was seen signed in to there is nothing to hold it to.
+    new = await desk.added(Standing())
+    await desk.book.sign_in(KIND, new.id)
+    await desk.closes_window()
+    assert (await desk.book.account(KIND, new.id)).code is None and await desk.book.environment(KIND, new.id)
+
+
 def test_who_is_back_is_told_by_what_was_known_of_them() -> None:
     a, there = Identity(email="a@example.com", organization="X"), Identity(organization="X")
     assert Identity(email="A@example.com").is_again(a) and a.is_again(there) and there.is_again(there)
@@ -376,6 +400,42 @@ async def test_a_removed_account_leaves_nothing_and_what_it_links_to_stays(desk:
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="only Windows holds on to a directory with an open file")
+@pytest.mark.parametrize("file", ["accounts.json", "keys.json"])
+@pytest.mark.parametrize("how", ["fails", "goes away"])
+async def test_an_account_is_removed_whole_or_not_at_all(desk: Desk, monkeypatch, file: str, how: str) -> None:
+    account = await desk.book.add_key(KIND, {"key": "one"})
+    await desk.book.environment(KIND, account.id)
+    (desk.directory(account.id) / "talk").write_text("what was said", encoding="utf-8")
+    write, reached, go = desk.book._write, threading.Event(), threading.Event()
+
+    def broken(name: str, value: Any) -> None:
+        if name != file or reached.is_set():
+            return write(name, value)
+        reached.set()
+        if how == "fails":
+            raise OSError("the disk is full")
+        go.wait(20)
+        return write(name, value)
+
+    monkeypatch.setattr(desk.book, "_write", broken)
+    removing = asyncio.create_task(desk.book.remove(KIND, account.id))
+    await asyncio.to_thread(reached.wait, 20)
+    if how == "goes away":
+        removing.cancel()
+        await asyncio.sleep(0.02)
+        go.set()
+    with pytest.raises((OSError, asyncio.CancelledError)):
+        await removing
+    # Whoever wanted it went away with its record gone already: then it is removed.
+    over = how == "goes away" and file == "accounts.json"
+    for book in (desk.book, desk.again()):
+        assert [item.id for item in await book.accounts(KIND)] == ([OWN] if over else [OWN, account.id])
+        assert (book._read_keys() == {}) is over
+        assert (desk.directory(account.id) / "talk").exists() is not over
+    if not over:
+        assert (await desk.book.environment(KIND, account.id))["FAKE_KEY"] == "one"
+
+
 async def test_an_account_a_program_still_has_files_open_of_is_not_half_removed(desk: Desk) -> None:
     account = await desk.added(person("a"))
     with open(desk.directory(account.id) / "settings", encoding="utf-8"):

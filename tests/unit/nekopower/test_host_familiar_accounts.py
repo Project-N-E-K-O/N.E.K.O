@@ -21,6 +21,7 @@ from app.agent_server.api_console import TOKEN_HEADER, build_console_router
 from config import nekopower_settings
 from nekopower import runtime_drivers
 from nekopower.acp.accounts import AccountWays, KeyField
+from nekopower.host import familiar_accounts
 from nekopower.acp.catalog import Detect, Kind
 from tests.unit.nekopower.fake_kinds import FakeKind
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish
@@ -314,9 +315,11 @@ async def test_accounts_are_listed_changed_and_removed_through_the_console(at) -
     assert len((await _json(client.delete(f"{base}/{account_id}")))["accounts"]) == 2
 
 
-async def test_a_page_that_is_open_hears_of_an_account_renamed_or_removed(at) -> None:
+async def test_a_page_that_is_open_hears_of_an_account_renamed_or_removed(at, monkeypatch) -> None:
     """What a session's row shows of it changed: the row is newer, and the stream sends it."""
     host, client, _driver = at
+    # (However many of them the page of the account tells of.)
+    monkeypatch.setattr(familiar_accounts, "_LOOKED_AT", 0)
     one = await _with_key(client, "key-one", name="work")
     mine, another = await _familiar(client, "Shop site", account=one), await _familiar(client, "Garden", account="own")
     before, untouched = await _row(client, mine), await _row(client, another)
