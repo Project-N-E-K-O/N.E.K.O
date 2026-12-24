@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { createPinia } from 'pinia'
-import { createApp, defineComponent, h, nextTick, reactive, ref } from 'vue'
+import { createApp, defineComponent, h, nextTick, reactive, ref, watchEffect } from 'vue'
 import type { Component } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { i18n } from '@/i18n'
@@ -21,7 +21,7 @@ import { paceWords } from './pace'
 import OverviewBar from './OverviewBar.vue'
 import OverviewCards from './OverviewCards.vue'
 import SessionTrees from './SessionTrees.vue'
-import { planOf, stepsShown, taskOf } from './task'
+import { planOf, readTask, stepsShown, taskOf } from './task'
 import type { TaskView } from './task'
 import TaskPanel from './TaskPanel.vue'
 import TrendLine from './TrendLine.vue'
@@ -311,6 +311,27 @@ describe('what it changed, file by file', () => {
   })
 })
 
+describe('the record of a long commission', () => {
+  it('is read one turn at a time, the latest first', async () => {
+    const turns = ['u1', 'u2', 'u3', 'u4'].map((id) => ({ id, outline: ref({ commission: 'c1' }), view: ref({}), loaded: ref(id === 'u3'), failed: ref(false) }))
+    const asked: string[] = []
+    const journal = { turns: { value: turns }, ensure: async (id: string) => { asked.push(id) } } as unknown as Journal
+    const stop = watchEffect(() => readTask(journal, 'c1'))
+    try {
+      expect(asked).toEqual(['u4'])
+      turns[3]!.loaded.value = true
+      await settle()
+      expect(asked).toEqual(['u4', 'u2'])
+      // One that cannot be read keeps none before it from being read.
+      turns[1]!.failed.value = true
+      await settle()
+      expect(asked).toEqual(['u4', 'u2', 'u1'])
+    } finally {
+      stop()
+    }
+  })
+})
+
 describe('the plan the user agreed to', () => {
   const agreed = (content: string) => ({ available: true, content, truncated: false, approved_at: 5 })
   const proposed = (content: string) => ({ ...agreed(content), approved_at: null })
@@ -389,6 +410,37 @@ describe('what it handed over', () => {
     const report = (cursor: number, status: string) => ({ id: `r${cursor}`, type: 'report', turn: 'u1', at: 1, cursor, status, text: '', artifacts: [] }) as unknown as JournalEntry
     const journal = { turns: { value: [{ id: 'u1', outline: { value: { commission: 'c1' } }, entries: { value: [turn('u1', 0, 9), report(3, 'progress'), report(7, 'done'), report(8, 'progress')] }, loaded: { value: true }, view: { value: { briefs: [], at: 0, endedAt: 9 } } }] } } as unknown as Journal
     expect([taskOf(journal, 'c1', made.value)!, taskOf(journal, 'c1')!].map((task) => [task.made.length, task.madeAt])).toEqual([[1, 7], [0, 0]])
+  })
+})
+
+describe('what it changed, while the panel is open', () => {
+  it('is read again once the commission is over, and once its copy was merged', async () => {
+    const task = { told: 'x', steps: [], before: [], past: [], acts: 1, from: 0, to: 60, files: [], patches: new Map(), made: [], madeAt: 0 } as TaskView
+    vi.stubGlobal('IntersectionObserver', undefined)
+    const row = reactive({ id: 's1', project: 'p', tree: null as SessionRow['tree'], commission: { id: 'c1', status: 'working' } })
+    const kept = (additions: number) => ({ available: true, files: [{ path: 'a.py', status: 'M', additions, deletions: 0 }] })
+    vi.mocked(getCommissionDiff).mockReset().mockResolvedValue({ available: false, files: [] })
+    vi.mocked(getCommissionFileDiff).mockReset().mockImplementation(async (_, path) => ({ path, patch: '@@ -0,0 +1 @@\n+first\n' }))
+    try {
+      const host = show(defineComponent({ setup: () => () => h(ChangesPanel, { row: { ...row, commission: { ...row.commission } } as unknown as SessionRow, commission: 'c1', task }) }), {})
+      await settle()
+      expect(host.querySelector('[data-file]')).toBeNull()
+      row.commission.status = 'waiting_user'
+      await settle()
+      expect(getCommissionDiff).toHaveBeenCalledTimes(1)
+      vi.mocked(getCommissionDiff).mockResolvedValue(kept(1))
+      row.commission.status = 'done'
+      row.tree = 'held'
+      await settle()
+      expect(host.querySelector('[data-file="a.py"]')!.textContent).toContain('first')
+      vi.mocked(getCommissionDiff).mockResolvedValue(kept(1))
+      vi.mocked(getCommissionFileDiff).mockImplementation(async (_, path) => ({ path, patch: '@@ -0,0 +1 @@\n+merged\n' }))
+      row.tree = null
+      await settle()
+      expect(host.querySelector('[data-file="a.py"]')!.textContent).toContain('merged')
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
 

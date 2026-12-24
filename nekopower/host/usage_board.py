@@ -54,6 +54,7 @@ How it is counted:
 from __future__ import annotations
 
 import datetime
+import heapq
 import json
 import logging
 import sqlite3
@@ -68,6 +69,8 @@ DAYS_MAX = 30
 DAYS = 7
 # How many of the latest requests of a session are told one by one.
 RECENT = 14
+# How many commissions of a session, the latest that changed first, its newest request and turn are looked for in.
+_COMMISSIONS_LOOKED_AT = 20
 # How many commissions of a kind are told one by one.
 OUTCOMES = 60
 REQUESTS_PAGE = 50
@@ -376,21 +379,29 @@ def _of_session(conn: sqlite3.Connection, session_id: str, commission_id: str | 
 
 def _recent(conn: sqlite3.Connection, session_id: str) -> list[tuple[float, dict[str, Any]]]:
     """The last requests of a session made for its work, the first first."""
-    found: list[tuple[float, int, dict[str, Any]]] = []
-    # The commission worked on last first: one that has enough of them is all that is read.
-    for row in conn.execute("SELECT id FROM commissions WHERE session_id = ? ORDER BY updated_at DESC", (session_id,)).fetchall():
-        for each in conn.execute(
-            "SELECT rowid, ts, payload FROM events WHERE commission_id = ? AND type = 'usage' ORDER BY seq DESC", (row["id"],)
-        ):
-            used = _payload(each["payload"])
-            if _part(used) == "work" and used.get("fallback") is not True:
-                found.append((float(each["ts"]), int(each["rowid"]), used))
-                if len(found) >= RECENT:
-                    break
-        if len(found) >= RECENT:
-            break
-    found.sort(key=lambda item: item[1])
-    return [(at, used) for at, _row, used in found]
+    # Side by side, for the newest may be of any of them: one that was taken up again and waits is the
+    # latest that changed, and may have been asked for nothing since. (Each is read from its end.)
+    commissions = conn.execute(
+        "SELECT id FROM commissions WHERE session_id = ? ORDER BY started_at IS NULL, updated_at DESC LIMIT ?",
+        (session_id, _COMMISSIONS_LOOKED_AT),
+    ).fetchall()
+    newest_first = heapq.merge(
+        *(
+            conn.execute(
+                "SELECT rowid, ts, payload FROM events WHERE commission_id = ? AND type = 'usage' ORDER BY seq DESC", (row["id"],)
+            )
+            for row in commissions
+        ),
+        key=lambda each: -each["rowid"],
+    )
+    found: list[tuple[float, dict[str, Any]]] = []
+    for each in newest_first:
+        used = _payload(each["payload"])
+        if _part(used) == "work" and used.get("fallback") is not True:
+            found.append((float(each["ts"]), used))
+            if len(found) >= RECENT:
+                break
+    return found[::-1]
 
 
 def _latest_turn(conn: sqlite3.Connection, session_id: str, now: float) -> dict[str, Any]:
@@ -401,7 +412,8 @@ def _latest_turn(conn: sqlite3.Connection, session_id: str, now: float) -> dict[
     began = None
     for row in conn.execute(
         # Those never begun come last: any number of them may have been queued since. (One taken up again waits too, and had its turns.)
-        "SELECT id FROM commissions WHERE session_id = ? ORDER BY started_at IS NULL, updated_at DESC LIMIT 3", (session_id,)
+        "SELECT id FROM commissions WHERE session_id = ? ORDER BY started_at IS NULL, updated_at DESC LIMIT ?",
+        (session_id, _COMMISSIONS_LOOKED_AT),
     ).fetchall():
         start = conn.execute(
             "SELECT rowid, commission_id, seq FROM events WHERE commission_id = ? AND type = 'turn_start' ORDER BY seq DESC LIMIT 1",

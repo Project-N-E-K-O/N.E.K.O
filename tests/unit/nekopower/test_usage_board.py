@@ -352,6 +352,26 @@ async def test_a_turn_is_found_however_many_commissions_were_queued_since(ledger
     assert (await board.meter("s-b"))["speed"]["turn"] == {"rate": 30.0, "written": 300, "seconds": 10.0}
 
 
+async def test_the_last_requests_are_the_last_that_were_made_whichever_commission_changed_last(ledger):
+    began = _at(24, 9, 0)
+    await _put(
+        ledger,
+        sessions=[{"id": "s-a", "runtime": "builtin", "context_tokens": 1000, "requests": 22}],
+        commissions=[
+            # Taken up again a moment ago, and asked for nothing since.
+            {"id": "old", "session_id": "s-a", "runtime": "builtin", "status": "queued", "updated_at": NOW},
+            {"id": "new", "session_id": "s-a", "runtime": "builtin", "status": "done", "updated_at": began + 9000},
+        ],
+        rows=[
+            *(("old", began + at, "usage", _used(100, 0, 10, duration_ms=1000)) for at in range(20)),
+            *(("new", began + 5000 + at, "usage", _used(100, 0, 70, duration_ms=1000)) for at in range(2)),
+        ],
+    )
+    speed = (await _board(ledger).meter("s-a"))["speed"]
+    assert speed["last"]["written"] == 70
+    assert [item["rate"] for item in speed["recent"]] == [10.0] * 12 + [70.0] * 2
+
+
 async def test_a_kind_that_reports_nothing_has_no_numbers_at_all(ledger):
     await _put(
         ledger, sessions=[{"id": "s-c", "runtime": "codex"}],

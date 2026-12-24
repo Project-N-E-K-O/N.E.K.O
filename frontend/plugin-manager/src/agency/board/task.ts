@@ -51,9 +51,13 @@ export interface TaskView {
 
 const turnsOf = (journal: Journal, commission: string) => journal.turns.value.filter((turn) => (turn.outline.value?.commission ?? turn.view.value.commission) === commission)
 
-/** Have all of it read: the stream reads only the turns that come near the screen. */
+/**
+ * Have all of it read, which the files it changed and the time each step took are put together of: the stream reads only the
+ * turns that come near the screen. One at a time, the latest first; run in an effect, it goes on to the next with each that is here.
+ */
 export function readTask(journal: Journal, commission: string): void {
-  for (const turn of turnsOf(journal, commission)) if (!turn.loaded.value && !turn.failed.value) void journal.ensure(turn.id)
+  const next = turnsOf(journal, commission).reverse().find((turn) => !turn.loaded.value && !turn.failed.value)
+  if (next) void journal.ensure(next.id)
 }
 
 const actsOf = (turn: TurnHold) => {

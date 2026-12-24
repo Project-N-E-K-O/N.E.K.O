@@ -6,7 +6,7 @@
     </ul>
     <section v-for="file in files" :key="file.path" class="cpanel__file" :data-file="file.path">
       <h3><span class="cpanel__path">{{ file.path }}</span><FileLines :file="file" /></h3>
-      <FilePatch v-if="whole" :get="() => inTurn(file.path)" />
+      <FilePatch v-if="whole" :key="round" :get="() => inTurn(file.path)" />
       <div v-else-if="task.patches.get(file.path)?.length" class="cpanel__diffs"><DiffBlock v-for="(patch, index) in task.patches.get(file.path)" :key="index" :patch="patch" :room="60" /></div>
       <p v-else class="cpanel__none">{{ t('board.overview.noPatch') }}</p>
     </section>
@@ -15,13 +15,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
 import { iconFile } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import { getCommissionDiff, getCommissionFileDiff } from '@/api/console'
 import type { CommissionDiffFileSummary, CommissionFileDiff } from '@/api/console'
 import FileLines from './FileLines.vue'
 import FilePatch from './FilePatch.vue'
+import { useReread } from './reread'
 import SessionTrees from './SessionTrees.vue'
 import type { TaskView } from './task'
 import DiffBlock from '../components/DiffBlock.vue'
@@ -56,16 +57,20 @@ async function go() {
   busy = false
 }
 onBeforeUnmount(() => { waiting.length = 0 })
-onMounted(async () => {
-  try {
-    const found = await getCommissionDiff(props.commission)
+/** Which reading of it this is: what is shown of each file belongs to one. */
+const round = ref(0)
+const AT_WORK = new Set(['queued', 'working', 'waiting_user', 'resting'])
+/** The host has it on record once the commission is over, and it may be another once the copy was merged. Until then what its steps changed is here. */
+useReread(
+  () => [props.commission, AT_WORK.has(props.row.commission?.status ?? ''), props.row.tree].join('|'),
+  () => getCommissionDiff(props.commission),
+  (found) => {
     if (!found.available || !found.files.length) return
     whole.value = found.files
     partly.value = found.truncated === true
-  } catch {
-    // What its steps changed is here all the same.
-  }
-})
+    round.value += 1
+  },
+)
 /** At once: what lies between is read as it is passed, and would move the place that is gone to. */
 function jump(path: string) {
   document.querySelector<HTMLElement>(`.cpanel__file[data-file="${CSS.escape(path)}"]`)?.scrollIntoView({ block: 'start' })
