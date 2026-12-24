@@ -490,6 +490,52 @@ async def test_a_removal_the_host_ended_in_is_undone_or_seen_through_as_the_reco
     assert [item.id for item in await desk.again().accounts(KIND)] == [OWN, kept.id]
     assert [item.name for item in desk.root.iterdir() if item.is_dir()] == [kept.id]
     assert (desk.directory(kept.id) / "talk").exists() and set(desk.book._read_keys()) == {kept.id, "acc_later"}
+    # Nor is it lost as something else is written.
+    await desk.again().rename(KIND, kept.id, "mine")
+    await desk.again().accounts(KIND)
+    assert set(desk.book._read_keys()) == {kept.id, "acc_later"}
+    written = json.loads((desk.root / "accounts.json").read_text(encoding="utf-8"))["accounts"][KIND]
+    assert written[-1] == {"id": "acc_later", "login": "in some new way"} and written[0]["name"] == "mine"
+
+
+async def test_where_there_is_no_record_of_accounts_what_is_there_is_left_alone(desk: Desk) -> None:
+    """It may be put back: that it is not there does not say its accounts were removed."""
+    kept = await desk.book.add_key(KIND, {"key": "one"})
+    await desk.book.environment(KIND, kept.id)
+    desk.directory(kept.id).rename(desk.root / f"{kept.id}.leaving")
+    record = (desk.root / "accounts.json").read_bytes()
+    (desk.root / "accounts.json").unlink()
+    assert [item.id for item in await desk.again().accounts(KIND)] == [OWN]
+    (desk.root / "accounts.json").write_bytes(record)
+    assert (await desk.again().environment(KIND, kept.id))["FAKE_KEY"] == "one" and desk.directory(kept.id).is_dir()
+
+
+async def test_an_account_is_gone_though_the_file_of_keys_cannot_be_read(desk: Desk) -> None:
+    account = await desk.book.add_key(KIND, {"key": "one"})
+    (desk.root / "keys.json").write_text("{", encoding="utf-8")
+    await desk.book.remove(KIND, account.id)
+    assert [item.id for item in await desk.book.accounts(KIND)] == [OWN] and not desk.directory(account.id).exists()
+
+
+async def test_the_first_read_is_over_before_anything_else_is_written_though_whoever_asked_went_away(desk: Desk, monkeypatch) -> None:
+    read, reached, go = desk.book._read_table, threading.Event(), threading.Event()
+
+    def slow() -> Any:
+        if not reached.is_set():
+            reached.set()
+            go.wait(20)
+        return read()
+
+    monkeypatch.setattr(desk.book, "_read_table", slow)
+    asking = asyncio.create_task(desk.book.accounts(KIND))
+    await asyncio.to_thread(reached.wait, 20)
+    asking.cancel()
+    adding = asyncio.create_task(desk.book.add_key(KIND, {"key": "one"}))
+    await asyncio.sleep(0.05)
+    assert not adding.done() and desk.book._lock.locked()
+    go.set()
+    account = await adding
+    assert (await desk.book.environment(KIND, account.id))["FAKE_KEY"] == "one"
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="only Windows holds on to a directory with an open file")

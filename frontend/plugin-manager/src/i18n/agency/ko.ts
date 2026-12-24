@@ -144,7 +144,7 @@ const messages: AgencyMessages = {
       runtime_node_too_old: '이 컴퓨터의 Node.js가 너무 오래돼서 실행되지 않아요',
       account_needs_login: '계정에 다시 로그인해야 해요',
       account_gone: '쓰던 계정이 삭제됐어요',
-      account_quota: '계정을 다 썼어요',
+      account_quota: '계정 한도를 다 썼어요',
     },
   },
   notice: {

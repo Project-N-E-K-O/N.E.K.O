@@ -54,7 +54,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -183,6 +183,8 @@ class _Table:
     accounts: Mapping[str, tuple[Account, ...]]
     # The one that was used last, by runtime.
     last_used: Mapping[str, str]
+    # What is on record there and no account to this version (a later one's, say): written again as it was read.
+    unread: Mapping[str, tuple[Any, ...]] = field(default_factory=dict)
 
     def of(self, runtime: str) -> tuple[Account, ...]:
         """Return the accounts of a kind, the user's own sign-in first."""
@@ -208,12 +210,16 @@ class _Table:
     def without(self, runtime: str, ids: Sequence[str]) -> "_Table":
         left = tuple(account for account in self.accounts.get(runtime, ()) if account.id not in ids)
         used = {name: used for name, used in self.last_used.items() if name != runtime or used not in ids}
-        return _Table(accounts={**self.accounts, runtime: left}, last_used=used)
+        return replace(self, accounts={**self.accounts, runtime: left}, last_used=used)
 
     def to_json(self) -> dict[str, Any]:
+        listed = {
+            name: [*(account._record() for account in self.accounts.get(name, ())), *self.unread.get(name, ())]
+            for name in dict.fromkeys((*self.accounts, *self.unread))
+        }
         return {
             "version": _FILE_VERSION,
-            "accounts": {name: [account._record() for account in items] for name, items in self.accounts.items() if items},
+            "accounts": {name: items for name, items in listed.items() if items},
             "last_used": dict(self.last_used),
         }
 
@@ -406,23 +412,26 @@ class AccountBook:
         raw = _read_json(root / _ACCOUNTS_FILE)
         listed = raw.get("accounts")
         accounts: dict[str, tuple[Account, ...]] = {}
-        # Those that are no account to this version among them: what belongs to one of these is not its to take away.
-        registered: set[str] = set()
+        unread: dict[str, tuple[Any, ...]] = {}
         for runtime, items in listed.items() if isinstance(listed, dict) else ():
             read = {}
             for item in items if isinstance(items, list) else ():
-                if isinstance(item, dict) and isinstance(item.get("id"), str):
-                    registered.add(item["id"])
                 account = Account._of_record(runtime, item)
                 if account is not None:
                     read.setdefault(account.id, account)
+                else:
+                    unread[runtime] = (*unread.get(runtime, ()), item)
             accounts[runtime] = tuple(read.values())
         # What an earlier run did not get to the end of, or could not remove.
-        _settle_leaving(root, registered)
+        if isinstance(listed, dict):
+            # (Where there is no record at all, nothing says of what is there that its account is gone.)
+            registered = {account.id for items in accounts.values() for account in items}
+            registered.update(str(item.get("id")) for items in unread.values() for item in items if isinstance(item, dict))
+            _settle_leaving(root, registered)
+            self._drop_keys_but(registered)
         _remove_set_aside(root)
-        self._drop_keys_but(registered)
         used = raw.get("last_used")
-        return _Table(accounts=accounts, last_used={
+        return _Table(accounts=accounts, unread=unread, last_used={
             runtime: name for runtime, name in (used.items() if isinstance(used, dict) else ()) if isinstance(name, str)
         })
 
@@ -436,7 +445,8 @@ class AccountBook:
     async def _loaded(self) -> _Table:
         """Return the table; the lock is held."""
         if self._table is None:
-            self._table = await asyncio.to_thread(self._read_table)
+            # Seen through: it clears up, which is over before the next one gets the lock.
+            self._table = await to_thread_through_cancellation(self._read_table)
         return self._table
 
     async def _read(self) -> _Table:
@@ -908,7 +918,7 @@ class AccountBook:
             # The account is gone: what cannot be taken away now is as the host starts again (``_read_table``).
             try:
                 await self._put_key(account_id, None)
-            except OSError as exc:
+            except (OSError, AccountRefused) as exc:
                 logger.warning("the key of a removed account could not be taken away yet (%s)", type(exc).__name__)
             finally:
                 await asyncio.to_thread(clear)

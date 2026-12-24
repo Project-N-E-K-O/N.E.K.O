@@ -146,7 +146,7 @@ const messages: AgencyMessages = {
       runtime_node_too_old: 'Node.js на этом компьютере слишком старый для него',
       account_needs_login: 'В его аккаунт нужно войти снова',
       account_gone: 'Его аккаунт удалён',
-      account_quota: 'Его аккаунт закончился',
+      account_quota: 'Лимит его аккаунта исчерпан',
     },
   },
   notice: {
