@@ -424,6 +424,30 @@ describe('sticker catalog recovery', () => {
     expect(onFlushBatch.mock.calls[2][0].items[0].description).toBe(custom.description);
   });
 
+  it('uses readable preferences for sending across partial reads without replacing management records', async () => {
+    const { result, fetchMock, catalog } = await setupRecovery('loaded');
+    const [builtin, custom] = SAMPLE_ITEMS;
+    const partial = { ...catalog, degraded: true, hiddenBuiltinsAvailable: true, hiddenBuiltins: [builtin.id] };
+    fetchMock.mockResolvedValueOnce(Response.json(partial))
+      .mockResolvedValueOnce(Response.json({ ...partial, hiddenBuiltinsAvailable: false, hiddenBuiltins: [] }))
+      .mockResolvedValueOnce(Response.json({ ...partial, hiddenBuiltins: [], orderAvailable: true, order: [custom.id, builtin.id] }))
+      .mockResolvedValueOnce(Response.json(catalog));
+    for (let i = 0; i < 2; i++) {
+      await act(async () => { await result.current.refresh(); });
+      expect(result.current.visibleItems).toEqual([custom]);
+      expect(result.current.queueStickerSend(builtin)).toBe(false);
+      expect(result.current.items).toEqual(SAMPLE_ITEMS);
+    }
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.visibleItems).toEqual([custom, builtin]);
+    expect(result.current.items).toEqual(SAMPLE_ITEMS);
+    await act(async () => {
+      await expect(result.current.toggleBuiltinHidden(builtin.id)).rejects.toMatchObject({ code: 'manifest_corrupted' });
+    });
+    expect(fetchMock.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true);
+    expect(result.current.visibleItems).toEqual(SAMPLE_ITEMS);
+  });
+
   it('offers newly readable custom stickers without replacing the complete management list', async () => {
     const { result, fetchMock, onFlushBatch } = await setupRecovery('loaded');
     const [builtin, old] = result.current.items;
@@ -730,6 +754,52 @@ describe('sticker catalog recovery', () => {
     expect(result.current.hiddenBuiltins).toEqual(field === 'order' ? [] : [builtin.id]);
     if (field === 'visibility') expect(result.current.queueStickerSend(builtin)).toBe(false);
     expect(result.current.mutating).toBe(false);
+  });
+
+  it.each(['order', 'visibility'])('preserves a changed %s read before a delayed PUT when its refresh fails', async field => {
+    vi.stubGlobal('BroadcastChannel', undefined);
+    const { result, fetchMock } = await setupRecovery('loaded');
+    const [first, custom] = SAMPLE_ITEMS;
+    const second = { ...first, id: 'builtin-cat-calm' };
+    const catalog = { ok: true, items: [first, second, custom] };
+    const latest = field === 'order'
+      ? { order: [custom.id, second.id, first.id] } : { hiddenBuiltins: [first.id, second.id] };
+    const saved = field === 'order'
+      ? { order: [second.id, first.id, custom.id] } : { hiddenBuiltins: [first.id] };
+    let finish!: (response: Response) => void;
+    fetchMock.mockResolvedValueOnce(Response.json(catalog))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(Response.json({ ...catalog, ...latest }))
+      .mockRejectedValueOnce(new TypeError('offline'));
+    await act(async () => { await result.current.refresh(); });
+    let write!: Promise<void>;
+    await act(async () => {
+      write = field === 'order' ? result.current.moveSticker(first.id, 1)
+        : result.current.toggleBuiltinHidden(first.id);
+    });
+    await act(async () => { window.dispatchEvent(new Event('neko:stickers-updated')); });
+    await act(async () => {
+      finish(Response.json({ ...catalog, ...saved }));
+      await write;
+    });
+    expect(result.current.loadError).toBeTruthy();
+    expect(result.current.visibleItems.map(item => item.id)).toEqual(field === 'order' ? latest.order : [custom.id]);
+    if (field === 'visibility') expect(result.current.hiddenBuiltins).toEqual(latest.hiddenBuiltins);
+  });
+
+  it.each(['failed', 'partial', 'restored'])('uses a readable hide confirmation with a %s follow-up read', async phase => {
+    vi.stubGlobal('BroadcastChannel', undefined);
+    const { result, fetchMock, catalog } = await setupRecovery('loaded');
+    const [builtin, custom] = SAMPLE_ITEMS;
+    const saved = { ...catalog, degraded: true, hiddenBuiltinsAvailable: true, hiddenBuiltins: [builtin.id] };
+    fetchMock.mockResolvedValueOnce(Response.json(saved));
+    if (phase === 'failed') fetchMock.mockRejectedValueOnce(new TypeError('offline'));
+    else fetchMock.mockResolvedValueOnce(Response.json({ ...saved, hiddenBuiltins: phase === 'restored' ? [] : [builtin.id] }));
+    await act(async () => { await result.current.toggleBuiltinHidden(builtin.id); });
+    expect(result.current.visibleItems).toEqual(phase === 'restored' ? SAMPLE_ITEMS : [custom]);
+    fetchMock.mockResolvedValueOnce(Response.json(catalog));
+    await act(async () => { await expect(result.current.moveSticker(builtin.id, 1)).rejects.toThrow(); });
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'PUT', 'GET', 'GET']);
   });
 
   it('keeps the latest GET when an older preference response arrives during editing', async () => {

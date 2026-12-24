@@ -497,6 +497,8 @@ def test_incomplete_sticker_manifest_is_display_only(tmp_path, field, damage):
 
     catalog = store.list_stickers()
     assert catalog["degraded"] is True
+    assert catalog["orderAvailable"] is (field != "order")
+    assert catalog["hiddenBuiltinsAvailable"] is (field != "hiddenBuiltins")
     assert "builtin-cat-calm" in catalog["order"]
     if field != "items":
         assert created["id"] in catalog["order"]
@@ -525,9 +527,39 @@ def test_sticker_catalog_distinguishes_temporary_fallback_from_empty_preferences
         catalog = store.list_stickers()
         assert catalog["degraded"] is True
         assert catalog["hiddenBuiltins"] == []
+        assert catalog["hiddenBuiltinsAvailable"] is False
+        assert catalog["orderAvailable"] is False
     restored = store.list_stickers()
     assert restored["degraded"] is False
+    assert restored["hiddenBuiltinsAvailable"] is True
+    assert restored["orderAvailable"] is True
     assert restored["hiddenBuiltins"] == ["builtin-cat-calm"]
+
+
+def test_sticker_preferences_stay_readable_when_a_picture_fails_after_commit(tmp_path, monkeypatch):
+    import json
+
+    cm = _make_config_manager(tmp_path)
+    store = UserStickerStore(cm)
+    created = store.create_sticker(prepare_sticker_upload(_make_png()), label="猫", description="小猫")
+    image = cm.user_stickers_dir / "files" / f"{created['id']}.png"
+    write = store._write_manifest_locked
+
+    def lose_image_after_save(manifest):
+        write(manifest)
+        image.unlink()
+
+    monkeypatch.setattr(store, "_write_manifest_locked", lose_image_after_save)
+    saved = store.update_preferences(order=["builtin-cat-sad"], hidden_builtins=["builtin-cat-calm"])
+    for catalog in (saved, store.list_stickers()):
+        assert catalog["degraded"] is True
+        assert catalog["orderAvailable"] is True
+        assert catalog["hiddenBuiltinsAvailable"] is True
+        assert catalog["order"][0] == "builtin-cat-sad"
+        assert catalog["hiddenBuiltins"] == ["builtin-cat-calm"]
+    manifest = json.loads((cm.user_stickers_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert "hiddenBuiltinsAvailable" not in manifest and "orderAvailable" not in manifest
+    assert created["id"] in manifest["items"]
 
 
 def test_store_manifest_isolates_corrupted_numeric_fields_and_sweeps_orphans(tmp_path, monkeypatch):

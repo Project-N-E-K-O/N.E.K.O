@@ -45,6 +45,8 @@ export type UserStickerLimits = {
 
 export type UserStickerCatalog = {
   degraded: boolean;
+  orderAvailable: boolean;
+  hiddenBuiltinsAvailable: boolean;
   items: UserStickerItem[];
   order: string[];
   hiddenBuiltins: string[];
@@ -244,10 +246,18 @@ function normalizeCatalogPayload(data: Record<string, unknown>): UserStickerCata
     : parsedItems.map(item => item.id);
   const hiddenBuiltins = Array.isArray(data.hiddenBuiltins)
     ? data.hiddenBuiltins.filter((sid): sid is string => typeof sid === 'string' && sid.length > 0)
-    : [];
+    : parsedItems.filter(item => item.kind === 'builtin' && item.hidden).map(item => item.id);
+  const degraded = data.degraded === true;
+  const items = orderStickerItems(parsedItems, order);
+  for (const item of items) {
+    if (item.kind === 'builtin') item.hidden = hiddenBuiltins.includes(item.id);
+  }
   return {
-    degraded: data.degraded === true,
-    items: orderStickerItems(parsedItems, order),
+    degraded,
+    // Older servers do not distinguish partial reads from default preferences.
+    orderAvailable: !degraded || (data.orderAvailable === true && Array.isArray(data.order)),
+    hiddenBuiltinsAvailable: !degraded || (data.hiddenBuiltinsAvailable === true && Array.isArray(data.hiddenBuiltins)),
+    items,
     order,
     hiddenBuiltins,
     visionAvailable: Boolean(data.visionAvailable),

@@ -608,15 +608,25 @@ class UserStickerStore:
                 ):
                     pending_cleanup.append(name)
 
-        return {
+        manifest = {
             "version": 1,
             "items": items,
             "order": order,
             "hiddenBuiltins": hidden,
             "pendingCleanup": pending_cleanup,
-            # A partial read is useful for display, never for replacing preferences.
-            **({"degraded": True} if degraded or len(items) != len(raw_items or {}) else {}),
         }
+        if degraded or len(items) != len(raw_items):
+            # Only a read can fall back. An unreadable image need not invalidate
+            # the other fields, but defaults from an unreadable file must not
+            # masquerade as a user's decision to unhide every built-in.
+            manifest["degraded"] = True
+            manifest["orderAvailable"] = isinstance(raw_order, list) and all(
+                is_builtin_sticker_id(sid) or is_custom_sticker_id(sid) for sid in raw_order
+            )
+            manifest["hiddenBuiltinsAvailable"] = isinstance(raw_hidden, list) and all(
+                is_builtin_sticker_id(sid) for sid in raw_hidden
+            )
+        return manifest
 
     def _write_manifest_locked(self, manifest: dict[str, Any]) -> None:
         self._ensure_dirs()
@@ -728,11 +738,14 @@ class UserStickerStore:
                             language=language,
                         )
                     )
+            degraded = manifest.get("degraded", False)
             return {
                 "items": projected,
                 "order": list(manifest["order"]),
                 "hiddenBuiltins": list(manifest["hiddenBuiltins"]),
-                "degraded": manifest.get("degraded", False),
+                "degraded": degraded,
+                "orderAvailable": not degraded or manifest.get("orderAvailable", False),
+                "hiddenBuiltinsAvailable": not degraded or manifest.get("hiddenBuiltinsAvailable", False),
                 "limits": self.limits,
             }
 

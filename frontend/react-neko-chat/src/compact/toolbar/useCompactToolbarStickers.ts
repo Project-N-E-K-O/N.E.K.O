@@ -27,6 +27,12 @@ import {
 
 const CATALOG_RECOVERY_TIMEOUT_MS = 10_000;
 
+type StickerPreferences = Pick<UserStickerCatalog, 'order' | 'hiddenBuiltins'>;
+
+function sameIds(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((id, index) => id === b[index]);
+}
+
 function catalogEditIsCurrent(catalogTime: number, patchTime: number): boolean {
   // These responses overlap a single edit. A gap of more than half the safe
   // range (~142,000 years) indicates a corrupt counter reset to wall time.
@@ -97,8 +103,14 @@ export function useCompactToolbarStickers({
 }: UseCompactToolbarStickersOptions) {
   const [items, setItems] = useState<UserStickerItem[]>([]);
   const [partialCustomItems, setPartialCustomItems] = useState<UserStickerItem[] | null>(null);
-  const [order, setOrder] = useState<string[]>([]);
-  const [hiddenBuiltins, setHiddenBuiltins] = useState<string[]>([]);
+  const [preferences, setPreferences] = useState<StickerPreferences>({ order: [], hiddenBuiltins: [] });
+  const { order, hiddenBuiltins } = preferences;
+  const latestPreferencesRef = useRef(preferences);
+  const applyPreferences = useCallback((patch: Partial<StickerPreferences>) => {
+    const current = { ...latestPreferencesRef.current, ...patch };
+    latestPreferencesRef.current = current;
+    setPreferences(current);
+  }, []);
   const [visionAvailable, setVisionAvailable] = useState(false);
   const [limits, setLimits] = useState<UserStickerLimits>(DEFAULT_STICKER_LIMITS);
   const [loading, setLoading] = useState(false);
@@ -136,11 +148,11 @@ export function useCompactToolbarStickers({
   // Keep the last complete list for management. For sending, a partial read
   // determines custom sticker membership, including newly available stickers.
   const visibleItems = useMemo(() => {
-    const candidates = partialCustomItems === null ? items : orderStickerItems(
-      [...items.filter(item => item.kind === 'builtin'), ...partialCustomItems], order,
-    );
-    return candidates.filter(item => !item.hidden);
-  }, [items, order, partialCustomItems]);
+    if (partialCustomItems === null) return items.filter(item => !item.hidden);
+    const builtins = items.filter(item => item.kind === 'builtin')
+      .map(item => ({ ...item, hidden: hiddenBuiltins.includes(item.id) }));
+    return orderStickerItems([...builtins, ...partialCustomItems], order).filter(item => !item.hidden);
+  }, [items, order, hiddenBuiltins, partialCustomItems]);
   const visibleItemsRef = useRef<UserStickerItem[] | null>(null);
   useLayoutEffect(() => {
     if (loaded) visibleItemsRef.current = visibleItems;
@@ -154,6 +166,12 @@ export function useCompactToolbarStickers({
   const clearNotice = useCallback(() => setNotice(null), []);
 
   const applyCatalog = useCallback((catalog: UserStickerCatalog) => {
+    // Each readable field replaces only its own snapshot. Keep the previous
+    // value for a missing field, including across consecutive partial reads.
+    applyPreferences({
+      ...(catalog.orderAvailable && { order: catalog.order }),
+      ...(catalog.hiddenBuiltinsAvailable && { hiddenBuiltins: catalog.hiddenBuiltins }),
+    });
     setPartialCustomItems(catalog.degraded ? catalog.items.filter(item => item.kind === 'custom') : null);
     if (catalog.degraded) {
       staleCatalogRef.current ??= new StickerApiError(
@@ -165,14 +183,12 @@ export function useCompactToolbarStickers({
       hasCompleteCatalogRef.current = true;
     }
     setItems(catalog.items);
-    setOrder(catalog.order);
-    setHiddenBuiltins(catalog.hiddenBuiltins);
     setVisionAvailable(catalog.visionAvailable);
     setLimits(catalog.limits);
     latestCatalogRevisionRef.current += 1;
     setCatalogRevision(latestCatalogRevisionRef.current);
     setLoadError(null);
-  }, []);
+  }, [applyPreferences]);
 
   const invalidateCatalog = useCallback(() => {
     staleCatalogRef.current ??= new StickerApiError('catalog_stale', formatStickerErrorMessage(), 0);
@@ -520,27 +536,32 @@ export function useCompactToolbarStickers({
       await deleteUserSticker(stickerId, beforeSend);
       setItems(prev => prev.filter(entry => entry.id !== stickerId));
       setPartialCustomItems(prev => prev?.filter(entry => entry.id !== stickerId) ?? null);
-      setOrder(prev => prev.filter(sid => sid !== stickerId));
+      applyPreferences({ order: latestPreferencesRef.current.order.filter(sid => sid !== stickerId) });
     })
-  ), [runCatalogUpdate]);
+  ), [applyPreferences, runCatalogUpdate]);
 
-  const savePreferences = useCallback(async (patch: { order?: string[]; hiddenBuiltins?: string[] }) => {
-    const saved = await runCatalogUpdate(beforeSend => updateUserStickerPreferences(patch, beforeSend));
-    // Only the read triggered after confirmation is guaranteed to see the PUT.
-    // If it failed, show the acknowledged preference without unlocking writes
-    // or replacing text with an older snapshot from the response.
-    if (saved.degraded || !staleCatalogRef.current) return;
-    if (patch.order) {
-      setOrder(saved.order);
+  const savePreferences = useCallback(async (patch: Partial<StickerPreferences>) => {
+    const { saved, atConfirmation } = await runCatalogUpdate(async beforeSend => {
+      const saved = await updateUserStickerPreferences(patch, beforeSend);
+      return { saved, atConfirmation: latestPreferencesRef.current };
+    });
+    if (!staleCatalogRef.current) return;
+    // Each read creates a fresh array for each available field, even when the
+    // value is unchanged. Never overwrite a post-confirmation read, or a
+    // different value observed while the PUT was in flight.
+    const latest = latestPreferencesRef.current;
+    if (patch.order && saved.orderAvailable && latest.order === atConfirmation.order && sameIds(latest.order, order)) {
+      applyPreferences({ order: saved.order });
       setItems(prev => orderStickerItems(prev, saved.order));
     }
-    if (patch.hiddenBuiltins) {
-      setHiddenBuiltins(saved.hiddenBuiltins);
+    if (patch.hiddenBuiltins && saved.hiddenBuiltinsAvailable &&
+        latest.hiddenBuiltins === atConfirmation.hiddenBuiltins && sameIds(latest.hiddenBuiltins, hiddenBuiltins)) {
+      applyPreferences({ hiddenBuiltins: saved.hiddenBuiltins });
       setItems(prev => prev.map(item => item.kind === 'builtin'
         ? { ...item, hidden: saved.hiddenBuiltins.includes(item.id) }
         : item));
     }
-  }, [runCatalogUpdate]);
+  }, [applyPreferences, hiddenBuiltins, order, runCatalogUpdate]);
 
   const moveSticker = useCallback(async (stickerId: string, delta: -1 | 1) => {
     const currentOrder = order.length > 0 ? [...order] : items.map(entry => entry.id);
