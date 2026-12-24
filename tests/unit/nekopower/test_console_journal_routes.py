@@ -292,10 +292,33 @@ async def test_an_answer_with_then_stop_leaves_the_run_that_began_since_it_was_t
             headers=HEADERS,
         )
         # The answer is in, and the page is told that nothing was stopped.
-        assert answered.status_code == 200 and answered.json() == {"success": True, "stopped": False, "code": "not_taken"}
+        assert answered.status_code == 200 and answered.json() == {"success": True, "stopped": False, "status": "working", "code": "not_taken"}
         assert ((await host.ledger.get(cid)).status, closed) == ("working", [])
     finally:
         gate.set()
+
+
+async def test_an_answer_with_then_stop_says_how_it_stands_where_it_came_to_its_end_by_itself(agency, monkeypatch):
+    client, host, llm = agency
+    asks = call("ask_user_question", {"questions": [{"id": "q1", "question": "Go on?", "options": [{"label": "yes"}, {"label": "no"}]}]})
+    llm.turns.extend([[asks, finish("tool_calls")], [say("all done"), finish()]])
+    sid = await _session(client)
+    cid = (await client.post(f"/console/sessions/{sid}/commissions", json={"text": "tidy"}, headers=HEADERS)).json()["commission_id"]
+    asking = await wait_status(host, cid, "waiting_user")
+    answer = host.answer
+
+    async def then_over(*args: Any, **kwargs: Any) -> bool:
+        taken = await answer(*args, **kwargs)
+        await wait_status(host, cid, "done")
+        return taken
+
+    monkeypatch.setattr(host, "answer", then_over)
+    answered = await client.post(
+        f"/console/commissions/{cid}/answer",
+        json={"text": "yes", "question_id": asking.question()["id"], "then_stop": True},
+        headers=HEADERS,
+    )
+    assert answered.status_code == 200 and answered.json() == {"success": True, "stopped": False, "status": "done"}
 
 
 # ---------------------------------------------------------------------------

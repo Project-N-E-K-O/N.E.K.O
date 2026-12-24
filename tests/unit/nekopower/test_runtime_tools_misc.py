@@ -163,18 +163,17 @@ def test_grep_respects_gitignore_inside_a_git_work_tree(tmp_path: Path) -> None:
 def _sessions_tree(root: Path) -> tuple[Path, set[str], set[str]]:
     """Sessions as the host keeps them (one as it did before there were channels), each file saying VALUE; the one that searches, its files, and the others' records."""
     from nekopower.host.journal.fulltext import JOURNAL_DIR_NAME
-    from nekopower.host.paths import DSH_SESSION_NAME, SYSTEM_SNAPSHOT_NAME, TRANSCRIPT_NAMES, HostPaths
-    from nekopower.runtime.precompact import PRECOMPACT_FILE
+    from nekopower.host.paths import HostPaths
+    from nekopower.runtime.session_space import RECORD_FILES
 
     paths = HostPaths(root / "nekopower")
     own = paths.session_dir("0a", "Shop")
     others = [paths.session_dir("0b", "Shop"), paths.session_dir("0c"), paths.dialogue_session_dir("0d")]
     others += [paths.root() / "task_agents" / "dialogue" / "0f", paths.side_ask_temp_dir() / "neko-sideask-1f"]
-    records = [*TRANSCRIPT_NAMES, SYSTEM_SNAPSHOT_NAME, DSH_SESSION_NAME, f"{JOURNAL_DIR_NAME}/c-8-text.txt"]
-    # What was summed up of it, and a copy of a record that was never finished: what was said, both of them.
-    records += [PRECOMPACT_FILE, f"{records[0]}.partial"]
+    # All a session keeps of itself, one of them while it is being written, and its journal.
+    records = ["transcript.jsonl", *sorted(RECORD_FILES - {"transcript.jsonl"}), "acp-session.json.0a1b.tmp", f"{JOURNAL_DIR_NAME}/c-8-text.txt"]
     # Of the names of a record, where no session keeps one: among the files it works on, in its output, elsewhere.
-    plain = [f"work/{records[0]}", f"work/{JOURNAL_DIR_NAME}/monday.txt", f"outputs/{records[0]}", "outputs/1.txt", "plan.md"]
+    plain = [f"work/{records[0]}", f"work/{JOURNAL_DIR_NAME}/monday.txt", f"outputs/{records[0]}", "outputs/1.txt", "plan.md", "tasks.json"]
     elsewhere = [root / "sessions" / "0e" / records[0], root / "task_agents" / JOURNAL_DIR_NAME / "tuesday.txt"]
     elsewhere.append(paths.root() / "task_agents" / "projects" / "Shop" / JOURNAL_DIR_NAME / "wednesday.txt")
     seen = [own / name for name in (*records, *plain)] + [other / name for other in others for name in plain] + elsewhere
@@ -221,12 +220,16 @@ def test_grep_further_up_leaves_out_the_records_of_other_sessions_and_nothing_el
 
 def test_the_records_of_a_session_are_named_as_the_host_names_them() -> None:
     from nekopower.host.journal.fulltext import JOURNAL_DIR_NAME
-    from nekopower.host.paths import DSH_SESSION_NAME, SYSTEM_SNAPSHOT_NAME, TRANSCRIPT_NAMES
+    from nekopower.acp.provider import NOTE_FILE
+    from nekopower.host.paths import ACP_SESSION_NAME, DSH_SESSION_NAME, SYSTEM_SNAPSHOT_NAME, TRANSCRIPT_NAMES
     from nekopower.runtime import session_space
     from nekopower.runtime.precompact import PRECOMPACT_FILE
 
+    assert ACP_SESSION_NAME == NOTE_FILE
     copied = f"{TRANSCRIPT_NAMES[0]}.partial"
-    assert session_space.RECORD_FILES == {*TRANSCRIPT_NAMES, SYSTEM_SNAPSHOT_NAME, DSH_SESSION_NAME, PRECOMPACT_FILE, copied}
+    assert session_space.RECORD_FILES == {
+        *TRANSCRIPT_NAMES, copied, PRECOMPACT_FILE, SYSTEM_SNAPSHOT_NAME, DSH_SESSION_NAME, ACP_SESSION_NAME,
+    }
     assert session_space.JOURNAL_DIRECTORY == JOURNAL_DIR_NAME
 
 

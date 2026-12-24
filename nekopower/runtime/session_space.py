@@ -23,8 +23,8 @@ The host keeps each session in a directory of its own
     task_agents/dialogue/<session id>/                      (as before there were channels)
     task_agents/sideask/<copy>/                             (a copy made to answer one question)
 
-What lies directly in it under one of ``RECORD_FILES``, and all of its
-``journal/``, is the record of the session. A file of such a name anywhere else
+What lies directly in it under one of ``RECORD_FILES`` (or one of them still
+being written), and all of its ``journal/``, is the record of the session. A file of such a name anywhere else
 (among the files a session works on, too) is a file like any other. The shape of
 the path is what counts, not one root: the data root may have been moved, and the
 sessions made before that stay where they were.
@@ -37,14 +37,18 @@ from pathlib import Path
 
 from nekopower.runtime.precompact import PRECOMPACT_FILE
 from nekopower.runtime.snapshot import SYSTEM_FILE
-from nekopower.runtime.transcript_io import TRANSCRIPT_ARCHIVE_FILE, TRANSCRIPT_FILE
+from nekopower.runtime.transcript_io import TRANSCRIPT_ARCHIVE_FILE, TRANSCRIPT_FILE, TRANSCRIPT_PARTIAL_FILE
 
-# The files a session keeps of itself, as the host names them when one of them is asked for by its path
-# (``dsh-session.json`` is ``host.paths.DSH_SESSION_NAME``), what was summed up of it ahead of time, and a copy of
-# a record that is still being made (``runtime.fork``); and the directory of the whole of its long texts.
+# The files a session keeps of itself: the same as the host refuses when one of them is asked for by its path
+# (``TaskAgentManager._rule_on_other_session``; the last two are ``host.paths.DSH_SESSION_NAME`` and
+# ``ACP_SESSION_NAME``). And the directory of the whole of its long texts. Left out on purpose: what its tools kept
+# (``outputs/``), what it works on (``work/``), its plan and its list of tasks, which are read by others as ever.
 RECORD_FILES: frozenset[str] = frozenset({
-    TRANSCRIPT_FILE, TRANSCRIPT_ARCHIVE_FILE, f"{TRANSCRIPT_FILE}.partial", SYSTEM_FILE, "dsh-session.json", PRECOMPACT_FILE,
+    TRANSCRIPT_FILE, TRANSCRIPT_ARCHIVE_FILE, TRANSCRIPT_PARTIAL_FILE, PRECOMPACT_FILE, SYSTEM_FILE,
+    "dsh-session.json", "acp-session.json",
 })
+# One that is still being written lies beside it for a moment, under its name and more.
+_RECORDS_BEGIN = tuple(sorted(RECORD_FILES))
 JOURNAL_DIRECTORY = "journal"
 _KINDS = frozenset({"projects", "dialogue"})
 # Those that hold directories of sessions themselves, right below ``task_agents``.
@@ -76,7 +80,7 @@ class OthersRecords:
             return True
         relative = relative.lower()
         # Hardly any path has one of these names in it: the rest are not looked at further.
-        if relative.rpartition("/")[2] not in RECORD_FILES and JOURNAL_DIRECTORY not in relative:
+        if not relative.rpartition("/")[2].startswith(_RECORDS_BEGIN) and JOURNAL_DIRECTORY not in relative:
             return False
         return self._is_record(self._root + _parts(relative))
 
@@ -89,7 +93,7 @@ class OthersRecords:
             elif parts[at] not in _HOLD_SESSIONS or parts[at - 1] != "task_agents":
                 continue
             kept = parts[at + 2 :]
-            if kept[0] != JOURNAL_DIRECTORY and (len(kept) > 1 or kept[0] not in RECORD_FILES):
+            if kept[0] != JOURNAL_DIRECTORY and (len(kept) > 1 or not kept[0].startswith(_RECORDS_BEGIN)):
                 continue
             if parts[: at + 2] != self._own:
                 return True
