@@ -1423,7 +1423,9 @@ class TimeIndexedMemory:
     async def aretrieve_summary_by_timeframe(self, character_name, start_time, end_time):
         return []
 
-    def retrieve_original_by_timeframe(self, character_name, start_time, end_time, limit_rows: int | None = None):
+    def retrieve_original_by_timeframe(
+        self, character_name, start_time, end_time, limit_rows: int | None = None, strict: bool = False,
+    ):
         """Read raw conversation rows within the [start_time, end_time] window.
 
         Returns ``[(timestamp, session_id, message), ...]`` sorted by timestamp
@@ -1438,6 +1440,10 @@ class TimeIndexedMemory:
         engine registration, otherwise the rebuttal loop silently skips until
         store_conversation triggers table creation. The read path is readonly;
         reads are allowed even in maintenance mode.
+
+        With ``strict`` a read that could not be done raises instead of
+        answering ``[]``, for a caller that would take the answer as "nothing
+        left to read". A character without a database still has no rows.
         """
         table_name = self._validate_table_name(TIME_ORIGINAL_TABLE_NAME)
         sql = (
@@ -1453,9 +1459,16 @@ class TimeIndexedMemory:
         # so concurrent disposal/rebuild cannot tear down the engine mid-read.
         with self._get_engine_lock(character_name):
             try:
-                if not self._ensure_engine_exists(character_name, readonly=True):
+                if not self._ensure_engine_exists(
+                    character_name, readonly=True, **({"strict": True} if strict else {}),
+                ):
+                    path = self._resolve_expected_db_path(character_name, readonly=True) if strict else None
+                    if path and os.path.isfile(path):
+                        raise TimeIndexUnavailableError(f"time index of {character_name!r} unavailable")
                     return []
             except MaintenanceModeError as exc:
+                if strict:
+                    raise
                 logger.debug(f"[TimeIndexedMemory] 维护态跳过读取 {character_name} 的历史对话: {exc}")
                 return []
             try:
@@ -1464,11 +1477,15 @@ class TimeIndexedMemory:
                     return result.fetchall()
             except Exception as e:
                 logger.warning(f"[TimeIndexedMemory] 按时间范围读取原始对话失败: {e}")
+                if strict:
+                    raise
                 return []
 
-    async def aretrieve_original_by_timeframe(self, character_name, start_time, end_time, limit_rows: int | None = None):
+    async def aretrieve_original_by_timeframe(
+        self, character_name, start_time, end_time, limit_rows: int | None = None, strict: bool = False,
+    ):
         return await asyncio.to_thread(
-            self.retrieve_original_by_timeframe, character_name, start_time, end_time, limit_rows
+            self.retrieve_original_by_timeframe, character_name, start_time, end_time, limit_rows, strict
         )
 
     def retrieve_latest_original_since(self, character_name, start_time, limit_rows: int) -> list:

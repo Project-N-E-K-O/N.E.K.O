@@ -1031,17 +1031,17 @@ async def test_signal_window_and_turn_counter_survive_a_gap(runtime, monkeypatch
     ready, begin, read = AsyncMock(return_value=True), AsyncMock(return_value=None), AsyncMock(return_value=[])
     waiting = extraction_handoff.ExtractionDeferred("extraction_view_changed")
     if gap == "cache_index":
-        ready.side_effect = [False, False, True, True, True]
+        ready.side_effect = [False, False, True]
     elif gap == "sync_inbox":
-        begin.side_effect = [waiting, waiting, None, None, None]
+        begin.side_effect = [waiting, waiting, None]
     elif gap == "inbox_while_reading":
-        begin.return_value = SimpleNamespace(check_current=AsyncMock(side_effect=[waiting, waiting, None, None, None]))
+        begin.return_value = SimpleNamespace(check_current=AsyncMock(side_effect=[waiting, waiting, None]))
     else:
         # A page full of one timestamp is read again whole; that second read comes back empty.
         stored = datetime.now()
         full = [(stored, "s", "{}"), (stored, "s", "{}")]
         monkeypatch.setattr(signals, "MAX_AI_AWARE_WINDOW_MSGS", len(full))
-        read.side_effect = [full, [], full, [], [], [], []]
+        read.side_effect = [full, [], full, [], []]
     reads_early = gap in ("inbox_while_reading", "partial_read")
     monkeypatch.setattr(outbox_infra, "_cache_index_ready", ready)
     monkeypatch.setattr(extraction_handoff, "begin_extraction", begin)
@@ -1067,11 +1067,8 @@ async def test_signal_window_and_turn_counter_survive_a_gap(runtime, monkeypatch
     assert datetime.fromisoformat(state["last_check_ts"]) == anchor
     # The character's own lines are read only here, so that pass keeps its start too.
     assert state["last_b_check_ts"] == anchor - signals._path_b_cold_lookback()
-    # A window known to have messages is not taken as empty at the first empty read.
-    for _ in range(3):
-        assert state["turns_since"] == 2
-        await tick()
-        assert read.await_args.args[1] == anchor
+    await tick()
+    assert read.await_args.args[1] == anchor
     assert state["turns_since"] == 0 and not state["unread"]
 
 
@@ -1089,7 +1086,8 @@ async def test_a_backlog_is_extracted_page_by_page_without_skipping(runtime, mon
     rows = [(start + timedelta(minutes=minute), "s", json.dumps(
         {"type": "human", "data": {"content": f"message {index}"}})) for index, minute in enumerate(minutes)]
 
-    async def read(_name, begin, end, limit_rows=None):
+    async def read(_name, begin, end, limit_rows=None, *, strict):
+        assert strict
         return [row for row in rows if begin <= row[0] <= end][:limit_rows]
 
     extract, own_lines = AsyncMock(return_value=([], [], [])), AsyncMock(return_value=[])
@@ -1147,7 +1145,8 @@ async def test_her_own_lines_are_read_even_if_another_device_read_the_users(runt
     rows = [(start + timedelta(minutes=minute), "s", json.dumps({"type": kind, "data": {"content": f"line {index}"}}))
             for index, (minute, kind) in enumerate(zip(minutes, kinds))]
 
-    async def read(_name, begin, end, limit_rows=None):
+    async def read(_name, begin, end, limit_rows=None, *, strict):
+        assert strict
         return [row for row in rows if begin <= row[0] <= end][:limit_rows]
 
     async def unread(_name, passage, messages):
@@ -1200,7 +1199,8 @@ def backlog(runtime, monkeypatch, tmp_path):
     rows = [(start + timedelta(minutes=index // 2), "s", json.dumps(
         {"type": "ai" if index % 2 else "human", "data": {"content": f"line {index}"}})) for index in range(11)]
 
-    async def read(_name, begin, end, limit_rows=None):
+    async def read(_name, begin, end, limit_rows=None, *, strict):
+        assert strict
         return [row for row in rows if begin <= row[0] <= end][:limit_rows]
 
     world = SimpleNamespace(
@@ -1240,7 +1240,14 @@ def backlog(runtime, monkeypatch, tmp_path):
         return [int(m.content.split()[-1]) for call in mock.await_args_list
                 for m in (call.args[0] if mock is world.off_pass else call.args[1])]
 
+    async def unread_since():
+        return (await extraction_backlog.positions(name))[0]
+
+    async def own_lines_owed():
+        return (await extraction_backlog.positions(name))[1]
+
     world.restart, world.tick, world.lines = restart, tick, lines
+    world.unread_since, world.own_lines_owed = unread_since, own_lines_owed
     restart()
     return world
 
@@ -1254,12 +1261,12 @@ async def test_a_restart_during_the_wait_or_the_catch_up_loses_no_messages(backl
         "turns_since": 2, "last_check_ts": (w.start - timedelta(minutes=1)).isoformat()}
     w.begin.side_effect = w.waiting
     await w.tick()
-    held = await w.kept.unread_since(w.name)
+    held = await w.unread_since()
     assert held == w.start - timedelta(minutes=1)
     # Still waiting after a restart, and nobody has talked since.
     w.restart()
     await w.tick()
-    assert await w.kept.unread_since(w.name) == held
+    assert await w.unread_since() == held
     w.user_pass.assert_not_awaited()
 
     w.begin.side_effect = None
@@ -1271,7 +1278,7 @@ async def test_a_restart_during_the_wait_or_the_catch_up_loses_no_messages(backl
         await w.tick()
     assert w.lines(w.user_pass) == [0, 2, 4, 6, 8, 10]
     assert set(w.lines(w.own_pass)) == set(range(11))
-    assert await w.kept.unread_since(w.name) is None
+    assert await w.unread_since() is None
     # Read once: the next start is an ordinary one.
     w.restart()
     calls = w.user_pass.await_count
@@ -1320,7 +1327,9 @@ async def test_her_own_lines_are_not_forgotten_once_the_users_are_read(backlog, 
         w.own_pass.return_value = None
     await w.tick()
     assert w.lines(w.user_pass) == [0, 2, 4, 6, 8, 10]
-    assert await w.kept.unread_since(w.name) is not None
+    # The two are kept apart: the user pass owes nothing any more.
+    assert await w.unread_since() is None
+    assert await w.own_lines_owed() == (w.rows[7][0], w.rows[-1][0])
 
     w.own_pass.reset_mock(side_effect=True)
     w.own_pass.return_value = []
@@ -1333,10 +1342,7 @@ async def test_her_own_lines_are_not_forgotten_once_the_users_are_read(backlog, 
     state["last_check_ts"] = (datetime.now() - timedelta(minutes=6)).isoformat()
     await w.tick()
     assert {8, 9, 10} <= set(w.lines(w.own_pass))
-    await w.tick()
-    await w.tick()
-    assert await w.kept.unread_since(w.name) is None
-    assert await w.kept.own_lines_unread_since(w.name) is None
+    assert await w.unread_since() is None and await w.own_lines_owed() is None
     # Level means level: nothing is sent again.
     calls = w.own_pass.await_count
     w.signals._signal_check_state[w.name].update(
@@ -1353,22 +1359,22 @@ async def test_a_turn_put_off_meanwhile_keeps_or_moves_the_start(backlog):
     w = backlog
     turns = [w.start + timedelta(minutes=minute) for minute in (30, 10, 20)]
     await asyncio.gather(*(w.kept.put_off(w.name, turn) for turn in turns))
-    assert await w.kept.unread_since(w.name) == turns[1] - timedelta(minutes=1)
+    assert await w.unread_since() == turns[1] - timedelta(minutes=1)
     # A pass that read up to minute 25 finishes after the turn at minute 30 was put off.
     read_to = w.start + timedelta(minutes=25)
     first = turns[1] - timedelta(minutes=1)
     await w.kept.read_up_to(w.name, read_to, more=False, seen=first)
-    assert await w.kept.unread_since(w.name) == read_to
+    assert await w.unread_since() == read_to
     await w.kept.read_up_to(w.name, w.start + timedelta(minutes=40), more=False, seen=read_to)
-    assert await w.kept.unread_since(w.name) is None
+    assert await w.unread_since() is None
 
     # Strong memory was switched on while an older turn still waited for the model: the
     # pass that is running knows nothing of the start that turn leaves behind.
     await w.kept.put_off(w.name, turns[1])
-    await w.kept.keep_positions(w.name, w.start + timedelta(minutes=40), None, seen=None)
-    assert await w.kept.unread_since(w.name) == first
+    await w.kept.read_up_to(w.name, w.start + timedelta(minutes=40), more=True, seen=None)
+    assert await w.unread_since() == first
     await w.kept.read_up_to(w.name, w.start + timedelta(minutes=40), more=False, seen=None)
-    assert await w.kept.unread_since(w.name) == first
+    assert await w.unread_since() == first
 
 
 @pytest.mark.asyncio
@@ -1382,26 +1388,99 @@ async def test_a_failed_read_does_not_give_up_a_kept_start(backlog, monkeypatch,
     w.powerful.return_value = powerful
     passed = w.user_pass if powerful else w.off_pass
     await w.kept.put_off(w.name, w.start)
-    kept = await w.kept.unread_since(w.name)
+    kept = await w.unread_since()
     with monkeypatch.context() as broken:
-        # A failed read answers with no rows, twice in a row.
-        broken.setattr(runtime, "time_manager", SimpleNamespace(aretrieve_original_by_timeframe=AsyncMock(return_value=[])))
-        await w.tick()
-        await w.tick()
-        assert await w.kept.unread_since(w.name) == kept
-    for _ in range(6):
+        unreadable = AsyncMock(side_effect=OSError("database is locked"))
+        broken.setattr(runtime, "time_manager", SimpleNamespace(aretrieve_original_by_timeframe=unreadable))
+        for _ in range(4):
+            await w.tick()
+        assert unreadable.await_count == 4
+        assert await w.unread_since() == kept
+    for _ in range(4):
         await w.tick()
     assert w.lines(passed) == [0, 2, 4, 6, 8, 10]
-    assert await w.kept.unread_since(w.name) is None
+    assert await w.unread_since() is None
 
-    # The chat really is gone: a few rounds later the start goes too.
+    # A chat that really is gone has nothing to read.
     await w.kept.put_off(w.name, w.start - timedelta(days=1))
     w.rows.clear()
     w.restart()
+    await w.tick()
+    assert await w.unread_since() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restarted", [True, False])
+async def test_catching_up_without_strong_memory_leaves_her_own_lines_owed(backlog, restarted):
+    from datetime import datetime, timedelta
+
+    w = backlog
+    w.signals._signal_check_state[w.name] = {
+        "turns_since": 1, "last_check_ts": (w.start - timedelta(minutes=1)).isoformat()}
+    w.own_pass.return_value = None
     for _ in range(3):
-        assert await w.kept.unread_since(w.name) is not None
         await w.tick()
-    assert await w.kept.unread_since(w.name) is None
+    owed = await w.own_lines_owed()
+    assert owed is not None
+
+    # Off for a while: that catch-up reads the user's words only and settles nothing else.
+    w.powerful.return_value = False
+    await w.kept.put_off(w.name, w.rows[-1][0])
+    await w.tick()
+    assert await w.unread_since() is None and await w.own_lines_owed() == owed
+    for index in range(11, 51):
+        w.rows.append((w.start + timedelta(minutes=index), "s", json.dumps(
+            {"type": "ai" if index % 2 else "human", "data": {"content": f"line {index}"}})))
+    await w.tick()
+
+    if restarted:
+        w.restart()
+    w.powerful.return_value = True
+    w.own_pass.reset_mock()
+    w.own_pass.return_value = []
+    now = datetime.now()
+    w.rows.append((now - timedelta(minutes=1), "s", json.dumps({"type": "human", "data": {"content": "line 99"}})))
+    w.signals._signal_check_state[w.name] = {
+        **w.signals._signal_check_state.get(w.name, {}),
+        "turns_since": 1, "last_check_ts": (now - timedelta(minutes=6)).isoformat()}
+    await w.tick()
+    # What it owed from before, and nothing that was said while strong memory was off.
+    assert set(w.lines(w.own_pass)) == set(range(11))
+    assert await w.own_lines_owed() is None
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_cursor_file_is_neither_trusted_nor_overwritten(backlog, monkeypatch):
+    from datetime import timedelta
+
+    from memory import cursors
+
+    w = backlog
+    await w.kept.put_off(w.name, w.start)
+    w.restart()
+    with monkeypatch.context() as broken:
+        broken.setattr(cursors, "open", MagicMock(side_effect=PermissionError("in use")), raising=False)
+        w.signals._signal_check_state[w.name] = {"turns_since": 1, "last_check_ts": w.rows[-1][0].isoformat()}
+        await w.tick()
+        with pytest.raises(OSError):
+            await w.kept.put_off(w.name, w.rows[-1][0])
+    # Extraction itself went on meanwhile, and the start is where it was.
+    assert w.lines(w.user_pass) == [10]
+    assert await w.unread_since() == w.start - timedelta(minutes=1)
+
+
+@pytest.mark.asyncio
+async def test_a_character_taking_over_the_name_inherits_no_position(backlog, monkeypatch):
+    from app.memory_server import routes
+
+    w = backlog
+    monkeypatch.setattr(routes, "_published_locale_identities", {})
+    w.begin.side_effect = w.waiting
+    w.signals._signal_check_state[w.name] = {"turns_since": 3, "last_check_ts": w.start.isoformat()}
+    await w.tick()
+    await w.kept.put_off(w.name, w.rows[-1][0])
+    routes._replace_locale_identity(w.name)
+    assert w.name not in w.signals._signal_check_state and w.name not in w.kept._latest_put_off
 
 
 @pytest.mark.asyncio
@@ -1448,7 +1527,7 @@ async def test_turns_skipped_with_strong_memory_off_are_read_after_the_wait(back
         # Whatever else runs per turn has no bearing here and may fail against these stubs.
         await turn([HumanMessage(f"line {index}")], w.name, conversation_at=w.rows[index][0])
     # The first skipped turn counts, not the latest.
-    assert w.start - timedelta(minutes=2) < await w.kept.unread_since(w.name) <= w.start
+    assert w.start - timedelta(minutes=2) < await w.unread_since() <= w.start
     w.off_pass.assert_not_awaited()
     w.restart()
     await w.tick()
@@ -1471,7 +1550,7 @@ async def test_turns_skipped_with_strong_memory_off_are_read_after_the_wait(back
             await w.tick()
         assert w.lines(w.off_pass) == [0, 2, 4, 6, 8, 10]
         w.user_pass.assert_not_awaited()
-    assert await w.kept.unread_since(w.name) is None
+    assert await w.unread_since() is None
 
 
 @pytest.mark.asyncio
@@ -1489,12 +1568,15 @@ async def test_a_page_the_model_cannot_read_does_not_block_the_catch_up_with_str
         return []
 
     w.off_pass.side_effect = model
+    # Failures counted on another page, since read with strong memory on, are not this page's.
+    w.signals._signal_check_state[w.name] = {
+        "turns_since": 0, "catch_up_failures": (w.rows[-1][0], MEMORY_LIVENESS_MAX_ATTEMPTS - 1)}
     for _ in range(MEMORY_LIVENESS_MAX_ATTEMPTS + 5):
         await w.tick()
     read = w.lines(w.off_pass)
     assert read.count(0) == MEMORY_LIVENESS_MAX_ATTEMPTS
     assert [line for line in read if line > 2] == [4, 6, 8, 10]
-    assert await w.kept.unread_since(w.name) is None
+    assert await w.unread_since() is None
 
 
 @pytest.mark.asyncio

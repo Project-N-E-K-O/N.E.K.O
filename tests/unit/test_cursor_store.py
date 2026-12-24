@@ -189,3 +189,29 @@ def test_an_update_edits_several_cursors_as_one_step(tmp_path):
     for current in (store, _fresh_store(str(tmp_path))):
         assert current.get_cursor("小天", "start") is None
         assert current.get_cursor("小天", "rebuttal_checked_until") == base
+
+
+def test_a_file_that_cannot_be_read_is_not_taken_for_an_empty_one(tmp_path):
+    ts = datetime(2026, 4, 17, 5, 23, 0)
+    _fresh_store(str(tmp_path)).set_cursor("小天", "extraction_unread_since", ts)
+    store = _fresh_store(str(tmp_path))
+    with patch("memory.cursors.open", side_effect=PermissionError("in use"), create=True):
+        assert store.get_cursor("小天", "extraction_unread_since") is None
+        with pytest.raises(OSError):
+            store.read_cursors("小天")
+        # Writing now would leave only the new cursor in the file.
+        with pytest.raises(OSError):
+            store.set_cursor("小天", "rebuttal_checked_until", ts)
+    store.set_cursor("小天", "rebuttal_checked_until", ts)
+    assert store.read_cursors("小天") == {"extraction_unread_since": ts, "rebuttal_checked_until": ts}
+
+
+def test_two_stores_do_not_write_back_what_the_other_changed(tmp_path):
+    """A reload builds a second store while calls into the first are still running."""
+    ts = datetime(2026, 4, 17, 5, 23, 0)
+    old, new = _fresh_store(str(tmp_path)), _fresh_store(str(tmp_path))
+    assert new.get_cursor("小天", "extraction_unread_since") is None
+    old.set_cursor("小天", "extraction_unread_since", ts)
+    new.set_cursor("小天", "rebuttal_checked_until", ts)
+    assert new.read_cursors("小天") == {"extraction_unread_since": ts, "rebuttal_checked_until": ts}
+    assert old._get_lock("小天") is new._get_lock("小天")

@@ -317,34 +317,40 @@ def _prune_old_snapshots_sync(
 
 
 def _drop_unused_sync_backups(root: Path, sync_for: dict, newest: str, protect: Iterable[str]) -> None:
-    """Remove backups taken for a synced version this device never applied.
+    """Remove backups of synced deletions that never happened.
 
     Such a deletion was given up (the user changed their mind, a newer version
     replaced it, or the write failed), so the state it saved lived on. Leaving
-    it in the bucket would cost an older backup its place. What was applied is
-    read from the confirmed base rather than from a mark set afterwards, which a
-    crash could leave unset on a backup that is needed. Another grant numbers its
-    versions on its own, so its backups count as used.
+    it in the bucket would cost an older backup its place.
+
+    A deletion that did happen moved the confirmed base, and
+    :func:`finish_sync_delete_rollout` took the mark off its backup. One that
+    still has the mark and rests on the very base in force now was not applied.
+    Anything else counts as used, whatever its version number says: a server can
+    restart its numbering, and a crash can come between the write and the mark.
     """
-    confirmed = sync_for.get("confirmed")
-    if confirmed is None:
+    if sync_for["base"] is None:
         return
     needed = _snapshots_needed_by_journaled_restores(root.parent)
     if needed is None:
         return
     keep = {newest, *protect, *needed}
     for child, meta in _read_metas(root):
-        taken_for = meta.get("sync") if meta.get("reason") == SYNC_DELETE_REASON else None
-        if (child.name not in keep and isinstance(taken_for, dict) and taken_for.get("grant") == sync_for["grant"]
-                and type(taken_for.get("revision")) is int and taken_for["revision"] > confirmed):
+        if (child.name not in keep and meta.get("reason") == SYNC_DELETE_REASON
+                and meta.get("pending_sync") == sync_for):
             shutil.rmtree(child, ignore_errors=True)
 
 
 def finish_sync_delete_rollout(character_name: str, snapshot_id: str, *, memory_dir: Path) -> None:
-    """Bring the sync-deletion bucket back to its quota once the deletion is on disk."""
+    """Once the deletion is on disk, count its backup as used and bring the bucket back to its quota."""
+    root = _snapshots_root(Path(memory_dir) / character_name)
     try:
+        meta_path = root / snapshot_id / "meta.json"
+        meta = _read_json_safe(meta_path, None)
+        if isinstance(meta, dict) and meta.pop("pending_sync", None) is not None:
+            atomic_write_json(str(meta_path), meta, indent=2, ensure_ascii=False)
         _prune_old_snapshots_sync(
-            _snapshots_root(Path(memory_dir) / character_name), MEMORY_BROWSER_SNAPSHOT_MAX_KEEP,
+            root, MEMORY_BROWSER_SNAPSHOT_MAX_KEEP,
             bucket="sync", newest=snapshot_id,
         )
     except OSError as exc:
@@ -516,9 +522,9 @@ def create_snapshot_sync(
     deletion is about to remove, it also
     reuses one from the last ``SYNC_DELETE_REUSE_SECONDS`` that holds them all,
     so routine deletions do not roll out the backup of a larger loss.
-    ``sync_for`` names the version the deletion comes from (``grant``,
-    ``revision``) and the last one this device ``confirmed``; backups of
-    versions given up in between make room first.
+    ``sync_for`` names the ``grant`` and the confirmed ``base`` the deletion
+    would be applied to; backups of deletions that were given up on that same
+    base make room first.
     ``protect`` names snapshot ids pruning must leave alone (the one a restore
     is reading).
     """
@@ -581,7 +587,7 @@ def create_snapshot_sync(
             "format": _STORAGE_FORMAT,
             "files": copied_files,
             "stats": _count_snapshot_stats(char_dir),
-            **({"sync": {key: sync_for[key] for key in ("grant", "revision")}} if sync_for else {}),
+            **({"pending_sync": sync_for} if sync_for else {}),
         }
         atomic_write_json(str(snap_dir / "meta.json"), meta, indent=2, ensure_ascii=False)
     except BaseException:

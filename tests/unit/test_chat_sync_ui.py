@@ -592,6 +592,30 @@ def test_home_page_says_a_blocked_deletion_waits_until_it_is_answered_or_closed(
     """)
 
 
+def test_an_outdated_status_does_not_bring_a_settled_notice_back():
+    run_script(r"""(async()=>{
+        const wipe={bindingId:'d'.repeat(32),generation:3,revision:7,completedAt:70,choice:null};
+        const answers=[];
+        const status=withWipe=>({characters:[{displayName:'Neko',characterSyncId:'c'.repeat(32),
+            binding:{enabled:true,channelStatus:{},...(withWipe?{longTermWipe:wipe}:{})}}]});
+        global.fetch=async path=>({ok:true,json:()=>path.endsWith('/status')
+            ?new Promise(resolve=>answers.push(resolve)):Promise.resolve({})});
+        window.live2dManager={};window.handleModelReload=async()=>{};
+        const settle=async(index,value)=>{while(!answers[index])await new Promise(setImmediate);answers[index](value);};
+        const notices=()=>body.children.filter(node=>node.id==='neko-memory-sync-notice').length;
+        const early=window.nekoChatSync.notifyMediaChanged(),late=window.nekoChatSync.notifyMediaChanged();
+        await settle(1,status(false));await late;
+        assert.equal(notices(),0);
+        // Asked before the answer was saved, answered after it.
+        await settle(0,status(true));await early;
+        assert.equal(notices(),0);
+        const next=window.nekoChatSync.notifyMediaChanged();
+        await settle(2,status(true));await next;
+        assert.equal(notices(),1);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    """)
+
+
 def test_a_dialog_for_another_character_does_not_try_its_model_on_stage():
     run_script(r"""(async()=>{
         const role=(name,uid)=>({displayName:name,characterSyncId:uid.repeat(32),binding:{enabled:true,channelStatus:{}}});

@@ -778,30 +778,37 @@ def test_backups_of_deletions_that_never_happened_cost_no_older_one(tmp_path):
     char_dir = _seed_memory(tmp_path, "likes jazz", "drinks oolong")
     grant = ["d" * 32, 3]
 
-    def back_up(text, revision, confirmed, grant=grant):
+    def back_up(text, base):
         _write_json(char_dir / "facts.json", [{"id": "f", "entity": "master", "text": text}])
         return create_snapshot_sync(
             NAME, reason="pre_sync_delete", memory_dir=tmp_path, defer_rollout=True,
-            sync_for={"grant": grant, "revision": revision, "confirmed": confirmed})["snapshot_id"]
+            sync_for={"grant": grant, "base": base})["snapshot_id"]
 
     def kept():
         return {snap["snapshot_id"] for snap in list_snapshots(NAME, memory_dir=tmp_path)}
 
     limit = config.MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP
-    # Applied one after the other. The last one was applied too, but the process stopped before its rollout.
-    used = [back_up(f"state {revision}", revision, revision - 1) for revision in range(1, limit + 1)]
-    assert kept() == set(used)
-    # Given up twice in a row, for two versions and with edits in between, then the same version once more.
-    for text, revision in (("edited", limit + 1), ("edited again", limit + 2), ("and again", limit + 2)):
-        pending = back_up(text, revision, limit)
+    # Applied one after the other, each on the base the one before left.
+    used = []
+    for revision in range(1, limit + 1):
+        used.append(back_up(f"state {revision}", [revision, revision * 10]))
+        if revision < limit:
+            finish_sync_delete_rollout(NAME, used[-1], memory_dir=tmp_path)
+    # The last one was applied too, but the process stopped before its backup was settled.
+    base = [limit + 1, (limit + 1) * 10]
+    # Given up three times in a row, with edits in between: the base never moved.
+    for text in ("edited", "edited again", "and again"):
+        pending = back_up(text, base)
         assert kept() == {*used, pending}
     # The deletion went through: only now does the oldest one make room.
     finish_sync_delete_rollout(NAME, pending, memory_dir=tmp_path)
     assert kept() == {*used[1:], pending}
 
-    # A new grant numbers its versions from the start. That says nothing about the older backups.
-    first = back_up("after pairing again", 2, 1, ["e" * 32, 1])
-    assert kept() == {*used[1:], pending, first}
+    # The server lost its history and numbers from the start, or even comes back to the same base.
+    for base_after in ([1, 990], base):
+        latest = back_up(f"after {base_after}", base_after)
+        assert {*used[2:], pending, latest} <= kept()
+        finish_sync_delete_rollout(NAME, latest, memory_dir=tmp_path)
 
 
 def test_a_sync_backup_never_rolls_out_a_restore_point_of_another_bucket(tmp_path):

@@ -50,10 +50,10 @@ def current_grant(name, *, blocking=True):
     from services.chat_sync.writer import WriterQuarantined
 
     writer = long_term_sync._authority()
-    if writer is None:
-        yield None
-        return
     try:
+        if writer is None:
+            yield None
+            return
         with writer.locked(blocking=blocking):
             try:
                 uid = long_term_sync._uid(name)
@@ -64,8 +64,11 @@ def current_grant(name, *, blocking=True):
                 yield _Grant(DesktopLongTermAdapter(runtime._config_manager), binding, writer.epoch())
             except (OSError, sqlite3.Error, MaintenanceModeError) as exc:
                 raise ExtractionStorageDeferred('extraction_storage_unavailable') from exc
-            except LongTermMemoryRecoveryRequired as exc:
-                raise ExtractionDeferred('extraction_view_recovery_pending') from exc
+    except LongTermMemoryRecoveryRequired as exc:
+        raise ExtractionDeferred('extraction_view_recovery_pending') from exc
+    except (OSError, sqlite3.Error, MaintenanceModeError) as exc:
+        # Also without a writer, where no fault gate has to be kept out of it.
+        raise ExtractionStorageDeferred('extraction_storage_unavailable') from exc
     except WriterQuarantined as exc:
         # Lasts until the user confirms the recovery, like a blocked deletion.
         raise ExtractionDeferred('extraction_writer_quarantined') from exc

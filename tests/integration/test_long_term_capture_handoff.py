@@ -383,6 +383,19 @@ async def test_a_reload_puts_the_extraction_off_unless_the_character_changed_too
 
 
 @pytest.mark.asyncio
+async def test_an_unfinished_write_puts_the_extraction_off_without_a_writer_too(window, monkeypatch):
+    from unittest.mock import Mock
+
+    from app.memory_server import extraction_handoff
+
+    monkeypatch.setattr(window.native, '_authority', lambda: None)
+    monkeypatch.setattr(extraction_handoff, 'require_consistent_views',
+                        Mock(side_effect=extraction_handoff.LongTermMemoryRecoveryRequired()))
+    with pytest.raises(extraction_handoff.ExtractionDeferred):
+        await extraction_handoff.begin_extraction(window.store, NAME)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('fault', ['locked', 'epoch'])
 async def test_a_quarantined_writer_puts_the_extraction_off(window, monkeypatch, fault):
     from unittest.mock import Mock
@@ -814,12 +827,12 @@ async def test_judgment_rechecks_original_window_under_settlement(judgment, monk
     success = when_waiting == 'unchanged'
     assert _judgment_state(w) == ((True, 1.5, 1.5, 2) if success else (False, 1, 1, 0))
     if path == 'a':
-        state = w.signal._signal_check_state[NAME]
+        state = w.signal._signal_check_state.get(NAME, {})
         if success or when_waiting == 'busy':
             assert state['last_check_ts'] and not state['unread']
         elif when_waiting == 'replacement':
             # The messages went with the replaced character.
-            assert state.get('last_check_ts') is None and not state.get('unread')
+            assert not state
         else:
             # Not read, and a cold start stays where it began instead of following the clock.
             assert datetime.fromisoformat(state['last_check_ts']) < datetime.now() - timedelta(minutes=9)
@@ -951,10 +964,14 @@ async def test_busy_judgment_cannot_skip_a_window_without_a_safe_handoff(judgmen
         expected = [extra] if failure.startswith('cache_other_entity') else [('shared', 'master'), extra]
         assert sorted((r['id'], r['entity']) for r in batch) == sorted(expected)
         assert [(r['id'], r['entity']) for r in json.loads(w.facts.read_bytes())] == [('shared', 'master')]
-    state = w.signal._signal_check_state[NAME]
-    # Only a deferral pins the start of a cold window; either way nothing counts as read.
-    assert bool(state.get('unread')) == bool(state['last_check_ts']) == (failure == 'registration')
-    assert state['turns_since'] == 1
+    state = w.signal._signal_check_state.get(NAME, {})
+    if failure == 'local_replaced':
+        # Where the old character's extraction stood went with it.
+        assert not state
+    else:
+        # Only a deferral pins the start of a cold window; either way nothing counts as read.
+        assert bool(state.get('unread')) == bool(state['last_check_ts']) == (failure == 'registration')
+        assert state['turns_since'] == 1
     assert not state.get('b_tick_counter') and not state.get('last_a_msg_ts')
     w.signal.runtime.reflection_engine.aauto_promote_stale.assert_not_awaited()
     assert _judgment_state(w) == ((False, 1.5, 1.5, 2) if failure == 'after_votes' else (False, 1, 1, 0))

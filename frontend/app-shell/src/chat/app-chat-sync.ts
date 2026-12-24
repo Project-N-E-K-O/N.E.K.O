@@ -303,6 +303,19 @@ export function init(): void {
     let wipeNotice: HTMLElement | null = null, wipeNoticeKey = '';
     let waitingWipes: Array<{ name: string; key: string }> = [];
     const closedWipeNotices = new Set<string>();
+    let statusAsked = 0, statusShown = 0;
+
+    // The home page and the open dialog read the same status. An answer that comes back after
+    // a later one was shown is outdated and must not bring a settled notice back.
+    async function fetchStatus() {
+        const asked = ++statusAsked;
+        const state = await api<SyncStatus>('/status');
+        if (asked > statusShown) {
+            statusShown = asked;
+            renderWipeNotice(state);
+        }
+        return state;
+    }
 
     function renderWipeNotice(state?: SyncStatus) {
         if (!onHomePage() || !document.body) return;
@@ -354,8 +367,7 @@ export function init(): void {
     }
 
     async function readStatus(name: string, epoch: number): Promise<boolean> {
-        var state = await api<SyncStatus>('/status');
-        renderWipeNotice(state);
+        var state = await fetchStatus();
         if (!currentSettings(name, epoch)) return false;
         const role = state.characters.find(function (item) { return item.displayName === name; });
         if (activeUid !== (role ? role.characterSyncId : null)) actionError = '';
@@ -719,8 +731,7 @@ export function init(): void {
         if (!onHomePage()) return;
         // The settings dialog can show another character; only the one on stage can take a model.
         var name = liveCharacterName();
-        var state = await api<SyncStatus>('/status');
-        renderWipeNotice(state);
+        var state = await fetchStatus();
         const role = state.characters.find(function (item) { return item.displayName === name; });
         if (role && liveCharacterName() === name) await applyReadyModel(role.characterSyncId, name);
     }

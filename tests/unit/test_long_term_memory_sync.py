@@ -4916,12 +4916,20 @@ async def test_following_the_deletion_applies_only_the_answered_version_after_a_
     assert adapter.stage_remote(owner.binding, payload['head'], epoch, base, payload['sessionFingerprint'])
     assert adapter.wipe_prompt(owner.binding)['choice'] == 'apply'
 
+    # Until the deletion is on disk its backup says which base it would have been applied to.
+    assert owner.native._write_snapshot('Neko', json.loads(inbox.read_text(encoding='utf-8')), check_only=True)
+    waiting, = list_snapshots('Neko', memory_dir=owner.config.memory_dir)
+    meta = json.loads((owner.directory / 'browser_snapshots' / waiting['snapshot_id'] / 'meta.json').read_text(encoding='utf-8'))
+    held = local_state(owner)['base']
+    assert meta['pending_sync'] == {'grant': [owner.binding['binding_id'], owner.binding['generation']],
+                                    'base': [held['revision'], held['document']['completedAt']]}
+
     assert await owner.native.consume(UID) is True
     assert {row['id'] for row in read_views(owner.directory)['facts']} == {'f0', 'from-phone'}
     snap, = list_snapshots('Neko', memory_dir=owner.config.memory_dir)
     assert snap['reason'] == 'pre_sync_delete' and snap['stats']['facts_count'] == 10
     meta = json.loads((owner.directory / 'browser_snapshots' / snap['snapshot_id'] / 'meta.json').read_text(encoding='utf-8'))
-    assert meta['sync'] == {'grant': [owner.binding['binding_id'], owner.binding['generation']], 'revision': server.revision}
+    assert 'pending_sync' not in meta
     assert not inbox.exists()
     assert (await owner.runtime.status())['bindings'][0]['localMemoryDiagnostics'] == []
 

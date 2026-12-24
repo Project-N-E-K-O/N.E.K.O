@@ -1182,8 +1182,7 @@ def _create_pre_sync_delete_snapshot(name, directory, remote, removal_summary, *
             defer_rollout=True,
             sync_for={
                 'grant': [binding['binding_id'], binding['generation']],
-                'revision': remote['revision'],
-                'confirmed': base['revision'] if base else None,
+                'base': [base['revision'], (base['document'] or {}).get('completedAt')] if base else None,
             },
         )
     except OSError as error:
