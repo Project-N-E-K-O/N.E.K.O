@@ -320,6 +320,10 @@ const messages = {
       agreed: 'The plan you agreed to',
       asked: 'What was asked',
       noPatch: 'There is nothing of the change to show',
+      unread: 'The change of this file could not be read',
+      cut: 'A long change: only the beginning of it was kept',
+      tooLarge: 'Too large a change: none of it was kept',
+      partly: 'There was too much to keep all of it',
     },
     usage: {
       title: 'Usage',

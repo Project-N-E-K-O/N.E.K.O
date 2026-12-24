@@ -312,6 +312,10 @@ const messages: AgencyMessages = {
       agreed: '你點過頭的計畫',
       asked: '交代的事',
       noPatch: '沒有可以看的改動內容',
+      unread: '沒讀到這個檔案的改動',
+      cut: '改動太長，只留了前面一段',
+      tooLarge: '改動太大，內容沒留下來',
+      partly: '改動太多，沒有全部留下來',
     },
     usage: {
       title: '用量',

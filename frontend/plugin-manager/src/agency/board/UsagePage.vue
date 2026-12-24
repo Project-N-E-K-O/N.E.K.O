@@ -22,13 +22,15 @@
         <NavPage class="usage__pages" :items="[{ id: 'usage-kinds', label: t('board.usage.kinds') }, { id: 'usage-requests', label: t('board.usage.each') }]" :label="t('board.usage.more')">
           <section id="usage-kinds" class="usage__part">
             <header><h2>{{ t('board.usage.kinds') }}</h2><span class="usage__key"><i v-for="outcome in (['done', 'failed', 'quiet'] as const)" :key="outcome" :data-outcome="outcome">{{ t(`board.usage.outcomes.${outcome}`) }}</i></span></header>
-            <template v-if="usage"><KindCard v-for="kind in usage.kinds" :key="kind.kind" :kind="kind" :days="usage.days" :daily="kind.kind === 'builtin' ? usage.daily : null" @go="emit('open', $event)" /></template>
+            <p v-if="failure" class="usage__bad" role="status"><span>{{ describeConsoleError(failure, tt, te) }}</span><button type="button" class="nk-btn nk-btn--secondary nk-btn--sm" @click="read"><span>{{ t('board.usage.again') }}</span></button></p>
+            <template v-else-if="usage"><KindCard v-for="kind in usage.kinds" :key="kind.kind" :kind="kind" :days="usage.days" :daily="kind.kind === 'builtin' ? usage.daily : null" @go="emit('open', $event)" /></template>
           </section>
           <section id="usage-requests" class="usage__part">
             <header><h2>{{ t('board.usage.each') }}</h2></header>
             <RequestBars v-if="requests.length > 1" :requests="requests.slice(0, BARS)" />
-            <RequestTable :requests="requests" />
-            <button v-if="next !== null" type="button" class="nk-btn nk-btn--secondary usage__older" :disabled="reading" data-testid="usage-older" @click="older"><span>{{ t('board.usage.older') }}</span></button>
+            <RequestTable v-if="requests.length || !missed" :requests="requests" />
+            <p v-if="missed" class="usage__bad" role="status" data-testid="usage-missed"><span>{{ describeConsoleError(missed, tt, te) }}</span><button type="button" class="nk-btn nk-btn--secondary nk-btn--sm" :disabled="reading" @click="older"><span>{{ t('board.usage.again') }}</span></button></p>
+            <button v-else-if="next !== null" type="button" class="nk-btn nk-btn--secondary usage__older" :disabled="reading" data-testid="usage-older" @click="older"><span>{{ t('board.usage.older') }}</span></button>
           </section>
         </NavPage>
       </template>
@@ -73,6 +75,8 @@ const go = (on: boolean) => void router.push({ name: 'AgencyUsage', query: on ? 
 const usage = shallowRef<UsageOverview | null>(lately)
 const failure = shallowRef<unknown>(null)
 const requests = shallowRef<UsageRequest[]>([])
+/** Why there are no more of them, where that is no end of them. */
+const missed = shallowRef<unknown>(null)
 const next = ref<number | null>(null)
 const reading = ref(false)
 async function read() {
@@ -90,8 +94,9 @@ async function older() {
     const page = await getRequests({ days: DAYS, limit: BARS, ...(next.value !== null && { before: next.value }) })
     requests.value = [...requests.value, ...page.requests]
     next.value = page.next
+    missed.value = null
   } catch (reason) {
-    if (!requests.value.length) failure.value = reason
+    missed.value = reason
   } finally {
     reading.value = false
   }

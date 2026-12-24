@@ -312,6 +312,10 @@ const messages: AgencyMessages = {
       agreed: 'あなたが承認した計画',
       asked: '頼んだこと',
       noPatch: '表示できる変更内容がありません',
+      unread: 'このファイルの変更を読めませんでした',
+      cut: '変更が長いため、はじめの部分だけ残っています',
+      tooLarge: '変更が大きすぎて、内容は残っていません',
+      partly: '変更が多く、すべては残っていません',
     },
     usage: {
       title: '使用量',

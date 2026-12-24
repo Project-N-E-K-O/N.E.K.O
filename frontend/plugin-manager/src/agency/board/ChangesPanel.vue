@@ -6,19 +6,22 @@
     </ul>
     <section v-for="file in files" :key="file.path" class="cpanel__file" :data-file="file.path">
       <h3><span class="cpanel__path">{{ file.path }}</span><FileLines :file="file" /></h3>
-      <div v-if="patchesOf(file.path).length" class="cpanel__diffs"><DiffBlock v-for="(patch, index) in patchesOf(file.path)" :key="index" :patch="patch" :room="60" /></div>
+      <FilePatch v-if="whole" :get="() => inTurn(file.path)" />
+      <div v-else-if="task.patches.get(file.path)?.length" class="cpanel__diffs"><DiffBlock v-for="(patch, index) in task.patches.get(file.path)" :key="index" :patch="patch" :room="60" /></div>
       <p v-else class="cpanel__none">{{ t('board.overview.noPatch') }}</p>
     </section>
+    <p v-if="partly" class="cpanel__none">{{ t('board.overview.partly') }}</p>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { iconFile } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import { getCommissionDiff, getCommissionFileDiff } from '@/api/console'
-import type { CommissionDiffFileSummary } from '@/api/console'
+import type { CommissionDiffFileSummary, CommissionFileDiff } from '@/api/console'
 import FileLines from './FileLines.vue'
+import FilePatch from './FilePatch.vue'
 import SessionTrees from './SessionTrees.vue'
 import type { TaskView } from './task'
 import DiffBlock from '../components/DiffBlock.vue'
@@ -32,31 +35,40 @@ import { useWords } from '../words'
 const props = defineProps<{ row: SessionRow; commission: string; task: TaskView }>()
 const { t } = useWords()
 const whole = shallowRef<CommissionDiffFileSummary[] | null>(null)
-const read = reactive(new Map<string, string>())
+const partly = ref(false)
 const STATUS: Record<string, FileChange['status']> = { A: 'added', D: 'deleted', R: 'renamed', added: 'added', deleted: 'deleted', renamed: 'renamed' }
 const files = computed<FileChange[]>(() => (whole.value
   ? whole.value.map((file) => ({ path: file.path, status: STATUS[file.status] ?? 'modified', added: file.binary ? null : file.additions ?? null, deleted: file.binary ? null : file.deletions ?? null }))
   : props.task.files))
-const patchesOf = (path: string) => (whole.value ? [read.get(path)].filter((patch): patch is string => Boolean(patch)) : props.task.patches.get(path) ?? [])
-/** Read one after the other: a familiar may have touched many. */
-const MOST = 40
+/** Read one after the other, the one scrolled to last before the rest: a familiar may have touched many. */
+const waiting: (() => Promise<void>)[] = []
+let busy = false
+function inTurn(path: string) {
+  return new Promise<CommissionFileDiff>((resolve, reject) => {
+    waiting.push(() => getCommissionFileDiff(props.commission, path).then(resolve, reject))
+    void go()
+  })
+}
+async function go() {
+  if (busy) return
+  busy = true
+  for (let next = waiting.pop(); next; next = waiting.pop()) await next()
+  busy = false
+}
+onBeforeUnmount(() => { waiting.length = 0 })
 onMounted(async () => {
   try {
     const found = await getCommissionDiff(props.commission)
     if (!found.available || !found.files.length) return
     whole.value = found.files
-    for (const file of found.files.slice(0, MOST)) {
-      if (file.binary) continue
-      const { patch } = await getCommissionFileDiff(props.commission, file.path)
-      if (patch) read.set(file.path, patch)
-    }
+    partly.value = found.truncated === true
   } catch {
     // What its steps changed is here all the same.
   }
 })
+/** At once: what lies between is read as it is passed, and would move the place that is gone to. */
 function jump(path: string) {
-  const target = document.querySelector<HTMLElement>(`.cpanel__file[data-file="${CSS.escape(path)}"]`)
-  target?.scrollIntoView({ block: 'start', behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+  document.querySelector<HTMLElement>(`.cpanel__file[data-file="${CSS.escape(path)}"]`)?.scrollIntoView({ block: 'start' })
 }
 </script>
 

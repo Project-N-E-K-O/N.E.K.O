@@ -14,7 +14,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import MeterCard from './MeterCard.vue'
 import PartRows from './PartRows.vue'
@@ -35,14 +35,22 @@ const found = shallowRef<SessionContext | null>(null)
 /** Worked out for the kinds the host itself gathers up. For those their places are kept until it comes, so that the card does not grow. */
 const expected = computed(() => props.context?.compact_at !== null)
 const failed = shallowRef(false)
-onMounted(async () => {
-  if (!props.context) return
+/** Anew with every request of its: what stands in the card is of one moment. An answer that comes late is of no use. */
+let asked = 0
+watch(() => props.context && [props.context.used, props.context.window, props.context.cached].join('/'), async (at) => {
+  const mine = ++asked
+  if (!at) return
   try {
-    found.value = await getContextParts(props.session)
+    const parts = await getContextParts(props.session)
+    if (mine !== asked) return
+    found.value = parts
+    failed.value = false
   } catch {
-    failed.value = true
+    // Better none than those of before: they would not add up to the number over them.
+    if (mine === asked) failed.value = true
   }
-})
+}, { immediate: true })
+onBeforeUnmount(() => { asked += 1 })
 const rows = computed<Part[]>(() => {
   const parts = found.value?.parts
   if (failed.value || (found.value && !parts) || (!parts && !expected.value)) return []

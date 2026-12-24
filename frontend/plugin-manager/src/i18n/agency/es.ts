@@ -314,6 +314,10 @@ const messages: AgencyMessages = {
       agreed: 'El plan que aprobaste',
       asked: 'Lo que se pidió',
       noPatch: 'No hay contenido del cambio que mostrar',
+      unread: 'No se pudo leer el cambio de este archivo',
+      cut: 'El cambio es largo: solo se guardó el principio',
+      tooLarge: 'El cambio es demasiado grande: no se guardó su contenido',
+      partly: 'Hubo demasiados cambios para guardarlos todos',
     },
     usage: {
       title: 'Uso',

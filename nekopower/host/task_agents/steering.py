@@ -1412,6 +1412,10 @@ class SteeringMixin:
                         "context_tokens": 0,
                         "summary": is_summary,
                         "fallback": is_fallback,
+                        # Only shown (``host/usage_board.py``).
+                        "duration_ms": _ev_get(event, "duration_ms", None),
+                        "first_output_ms": _ev_get(event, "first_output_ms", None),
+                        "model": _ev_get(event, "model", None),
                     }
                     tracker_model = (
                         side_ask_fallback_model if is_fallback and side_ask_fallback_model else side_ask_primary_model

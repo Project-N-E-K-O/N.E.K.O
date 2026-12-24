@@ -1,16 +1,19 @@
 // @vitest-environment happy-dom
 import { createPinia } from 'pinia'
-import { createApp, defineComponent, h, nextTick } from 'vue'
+import { createApp, defineComponent, h, nextTick, ref } from 'vue'
 import type { Component } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { i18n } from '@/i18n'
 import type { JournalEntry, PlanEntry, SessionRow } from '../journal/types'
 import { AGENCY_WORDS, provideWords } from '../words'
 import type { Words } from '../words'
-import { getContextParts } from './client'
+import { getCommissionDiff, getCommissionFileDiff } from '@/api/console'
+import ChangesPanel from './ChangesPanel.vue'
+import { getContextParts, getMeter } from './client'
 import ContextCard from './ContextCard.vue'
 import { againstBefore, brief, dayWords, depthsOf, heading, partOf } from './days'
 import HourGrid from './HourGrid.vue'
+import { useMeter } from './meter'
 import { amountWords, countWords, shareWords, standingOf, toneOf } from './numbers'
 import { paceWords } from './pace'
 import OverviewCards from './OverviewCards.vue'
@@ -19,8 +22,10 @@ import type { TaskView } from './task'
 import TaskPanel from './TaskPanel.vue'
 import type { DailyAllowance, MeterHelper, SessionMeter, UsageCount, UsageDay, UsageOverview } from './types'
 
-vi.mock('./client', async (load) => ({ ...(await load<typeof import('./client')>()), getContextParts: vi.fn(), getRequests: vi.fn(async () => ({ requests: [], next: null })), getUsage: vi.fn() }))
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }), useRoute: () => ({ query: {} }) }))
+vi.mock('./client', async (load) => ({ ...(await load<typeof import('./client')>()), getContextParts: vi.fn(), getMeter: vi.fn(), getRequests: vi.fn(async () => ({ requests: [], next: null })), getUsage: vi.fn() }))
+vi.mock('@/api/console', async (load) => ({ ...(await load<typeof import('@/api/console')>()), getCommissionDiff: vi.fn(), getCommissionFileDiff: vi.fn() }))
+const query = vi.hoisted(() => ({}) as { view?: string })
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }), useRoute: () => ({ query }) }))
 
 /** The words of a language, without a page. */
 function wordsOf(locale: keyof typeof AGENCY_WORDS): Pick<Words, 't'> {
@@ -223,6 +228,78 @@ describe('what it remembers', () => {
     expect(host.querySelector('[data-part="rules"]')).toBeNull()
     expect(host.querySelector('[data-part="brief"]')!.textContent).toContain(AGENCY_WORDS['zh-CN'].board.context.briefAndRules)
   })
+  it('reads its parts anew with every request, and lets go of an answer that comes late', async () => {
+    const parts = (messages: number) => ({ parts: { messages, tools: 20, rules: 1, brief: 20, free: 80, reserve: 20 }, estimated: false })
+    const answers: ((of: ReturnType<typeof parts>) => void)[] = []
+    vi.mocked(getContextParts).mockReset().mockImplementation(() => new Promise((resolve) => { answers.push(resolve) }))
+    const at = ref(context)
+    const host = show(defineComponent({ setup: () => () => h(ContextCard, { session: 's1', context: at.value }) }), {})
+    at.value = { ...context, used: 150 }
+    await settle()
+    expect(answers).toHaveLength(2)
+    answers[1]!(parts(110))
+    answers[0]!(parts(60))
+    await settle()
+    expect(host.querySelector('[data-part="messages"]')!.textContent).toContain('110')
+    // Those of before do not stand under a number that is newer.
+    vi.mocked(getContextParts).mockRejectedValueOnce(new Error('gone'))
+    at.value = { ...context, used: 160 }
+    await settle()
+    expect(host.querySelector('[data-part="messages"]')).toBeNull()
+  })
+})
+
+describe('what it changed, file by file', () => {
+  const words = AGENCY_WORDS['zh-CN'].board
+  const row = { id: 's1', unlanded: null } as unknown as SessionRow
+  const task = { files: [], patches: new Map() } as unknown as TaskView
+  const patch = '@@ -1 +1 @@\n-old\n+new\n'
+  beforeEach(() => { vi.stubGlobal('IntersectionObserver', undefined) })
+  afterEach(() => { vi.unstubAllGlobals() })
+  it('reads every one of them, however many, and one that fails keeps no other from it', async () => {
+    const files = Array.from({ length: 45 }, (_, index) => ({ path: `f${index}.py`, status: 'M', additions: 1, deletions: 1 }))
+    vi.mocked(getCommissionDiff).mockResolvedValue({ available: true, files, truncated: true })
+    let down = true
+    vi.mocked(getCommissionFileDiff).mockImplementation(async (_, path) => {
+      if (path === 'f3.py' && down) throw new Error('down')
+      if (path === 'f4.py') return { path, patch, truncated: true }
+      if (path === 'f5.py') return { path, patch: '', truncated: true, omitted_by_budget: true }
+      return { path, patch }
+    })
+    const host = show(ChangesPanel, { row, commission: 'c1', task })
+    const of = (path: string) => host.querySelector<HTMLElement>(`[data-file="${path}"]`)!
+    await vi.waitFor(() => expect(host.querySelectorAll('[data-state="read"], [data-state="unread"]')).toHaveLength(45))
+    expect(host.querySelectorAll('[data-testid="step-diff"]')).toHaveLength(43)
+    expect(of('f44.py').querySelector('[data-testid="step-diff"]')).not.toBeNull()
+    expect(of('f4.py').textContent).toContain(words.overview.cut)
+    expect(of('f5.py').textContent).toContain(words.overview.tooLarge)
+    expect(host.textContent).toContain(words.overview.partly)
+    expect(host.textContent).not.toContain(words.overview.noPatch)
+    expect(of('f3.py').textContent).toContain(words.overview.unread)
+    down = false
+    of('f3.py').querySelector('button')!.click()
+    await vi.waitFor(() => expect(of('f3.py').querySelector('[data-testid="step-diff"]')).not.toBeNull())
+  })
+})
+
+describe('how it stands', () => {
+  it('is read again now and then, for others use up the same day', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(getMeter).mockReset().mockResolvedValue({} as SessionMeter)
+      show(defineComponent({ setup: () => { useMeter('s1', () => null, () => null); return () => null } }), {})
+      await vi.advanceTimersByTimeAsync(10)
+      expect(getMeter).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(61_000)
+      expect(getMeter).toHaveBeenCalledTimes(2)
+      unmount!()
+      unmount = null
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(getMeter).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('the page of all of them', () => {
@@ -258,6 +335,27 @@ describe('the page of all of them', () => {
     const host = await page(usage({ daily: daily(0.5, 1) }))
     expect(host.textContent).toContain('那时再叫它们接着办')
     expect(host.textContent).not.toContain('用得最多')
+  })
+  it('says that the requests could not be read, and reads them when asked again', async () => {
+    query.view = 'more'
+    try {
+      vi.resetModules()
+      const client = await import('./client')
+      const { default: UsagePage } = await import('./UsagePage.vue')
+      vi.mocked(client.getUsage).mockResolvedValue(usage())
+      vi.mocked(client.getRequests).mockRejectedValueOnce(new Error('down'))
+      const host = show(UsagePage, {})
+      await settle()
+      const said = host.querySelector('[data-testid="usage-missed"]')
+      expect(said).not.toBeNull()
+      expect(host.querySelector('[data-testid="request-table"]')).toBeNull()
+      said!.querySelector('button')!.click()
+      await settle()
+      expect(host.querySelector('[data-testid="usage-missed"]')).toBeNull()
+      expect(host.querySelector('[data-testid="request-table"]')).not.toBeNull()
+    } finally {
+      delete query.view
+    }
   })
   it('changes what the squares count by two plain tabs', async () => {
     const host = show(HourGrid, { days, total: usage().total })

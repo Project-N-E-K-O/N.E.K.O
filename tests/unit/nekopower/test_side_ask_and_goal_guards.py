@@ -276,6 +276,8 @@ async def test_side_ask_fork_enforces_budget_free_quota_and_records_usage(monkey
         [request] = (await UsageBoard(host).requests(1))["requests"]
         assert (request["part"], request["read"], request["written"]) == ("aside", 150, 50)
         assert request["session"]["id"] == sess.id
+        # With how long it took and which model answered.
+        assert request["seconds"] is not None and request["model"]
 
         # 2) When commission token budget is exhausted, side_ask rejects before calling the model.
         async def _low_limit() -> int:

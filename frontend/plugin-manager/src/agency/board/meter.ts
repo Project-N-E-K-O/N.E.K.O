@@ -8,6 +8,8 @@ import type { SessionRow, TurnEntry } from '../journal/types'
 
 /** Once a second at most, however fast its requests follow one another. */
 const APART_MS = 1000
+/** And now and then while it is looked at: what there is for a day goes by what all of them use, and comes back at midnight. */
+const EVERY_MS = 60_000
 
 /**
  * What changes it: a request more in a turn (the turn says how many it has), a turn's end, another thing in hand, and a
@@ -42,8 +44,13 @@ export function useMeter(session: string, journal: () => Journal | null, row: ()
     return [...turns, now?.commission?.id, now?.commission?.status, now?.subagents_running, now?.runtime].join('|')
   }
   watch(moved, soon, { immediate: true })
+  const again = () => { if (!document.hidden) soon() }
+  const timer = setInterval(again, EVERY_MS)
+  document.addEventListener('visibilitychange', again)
   onBeforeUnmount(() => {
     closed = true
+    clearInterval(timer)
+    document.removeEventListener('visibilitychange', again)
     if (waiting) clearTimeout(waiting)
   })
   return meter

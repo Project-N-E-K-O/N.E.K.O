@@ -312,6 +312,10 @@ const messages: AgencyMessages = {
       agreed: '당신이 동의한 계획',
       asked: '맡긴 일',
       noPatch: '볼 수 있는 변경 내용이 없어요',
+      unread: '이 파일의 변경 내용을 읽지 못했어요',
+      cut: '변경이 길어서 앞부분만 남아 있어요',
+      tooLarge: '변경이 너무 커서 내용이 남아 있지 않아요',
+      partly: '변경이 많아서 전부 남아 있지는 않아요',
     },
     usage: {
       title: '사용량',
