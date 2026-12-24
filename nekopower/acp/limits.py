@@ -28,11 +28,13 @@ sees:
 When either reaches what is allowed, the user is asked whether it is to go
 on, as when a commission has used its tokens; allowed, it gets as much
 again from there. The numbers are settings (``ACP_WORK_LIMIT_SECONDS``,
-``ACP_WORK_LIMIT_MESSAGES``), read when a commission begins.
+``ACP_WORK_LIMIT_MESSAGES``) and what the user set in their place, read
+when a commission begins.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
@@ -54,11 +56,20 @@ class WorkMeter:
     since: float | None = None
 
     @classmethod
-    def from_settings(cls) -> "WorkMeter":
-        """A meter for a commission that begins now, with what the settings allow; 0 sets no limit."""
+    def from_settings(cls, chosen: object = None) -> "WorkMeter":
+        """A meter for a commission that begins now, with what the settings allow; 0 sets no limit.
+
+        ``chosen`` is what the user set instead (``seconds``, ``messages``;
+        either may be missing), as the host says it when the commission begins.
+        """
         from config.nekopower_settings import ACP_WORK_LIMIT_MESSAGES, ACP_WORK_LIMIT_SECONDS
 
-        seconds, messages = max(0.0, float(ACP_WORK_LIMIT_SECONDS or 0)), max(0, int(ACP_WORK_LIMIT_MESSAGES or 0))
+        def allowed(name: str, usual: float) -> float:
+            given = chosen.get(name) if isinstance(chosen, Mapping) else None
+            return given if isinstance(given, (int, float)) and not isinstance(given, bool) and given > 0 else usual
+
+        seconds = max(0.0, float(allowed("seconds", ACP_WORK_LIMIT_SECONDS or 0)))
+        messages = max(0, int(allowed("messages", ACP_WORK_LIMIT_MESSAGES or 0)))
         return cls(seconds_allowed=seconds, messages_allowed=messages, seconds_step=seconds, messages_step=messages)
 
     def to_json(self, now: float) -> dict[str, float]:

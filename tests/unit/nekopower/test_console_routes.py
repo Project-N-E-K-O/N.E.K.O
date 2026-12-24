@@ -167,6 +167,7 @@ async def test_every_runtime_is_listed_with_what_it_can_do_and_the_default_is_se
     ]
     assert (builtin["name"], builtin["installed"], builtin["default"]) == ("builtin", True, True)
     assert (dsh["name"], dsh["installed"], dsh["default"], dsh["sessions"], dsh["last_error"]) == ("dsh", False, False, 0, None)
+    assert dsh["display"] == "DeepSeek Harness"
     # What a page goes by instead of the name: flags and codes, and none of the host's hooks.
     assert builtin["capabilities"]["redirect"] is True and dsh["capabilities"]["redirect"] is False
     assert (builtin["capabilities"]["per_session_model"], dsh["capabilities"]["per_session_model"]) == (True, False)

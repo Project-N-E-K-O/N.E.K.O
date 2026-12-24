@@ -35,6 +35,7 @@ from .types import (
     _QUOTA_RUN_REASON,
     _COPY_CHAIN_MAX,
     _LAST_REQUESTS_KEPT,
+    _REFUSED_REASON,
     _USAGE_REASON,
     _WORK_REASON,
     _work_text,
@@ -1881,7 +1882,11 @@ class BillingUsageMixin:
         or ``{"standing": True}`` before a commission's opening is sent and
         before the first turn of a session it is gone on with: one the user
         allowed no more is stopped there, and not given a fresh allowance by
-        being opened again or taken up in a session begun anew.
+        being opened again or taken up in a session begun anew. (The answer to
+        that says what the user set the two limits to, ``limits``, where they did.)
+        ``{"refused_turns": n, "inputs": the last text it was given}`` asks
+        for nothing: it is told that the task agent ended so many turns in a
+        row because something was not allowed (``_stuck_over_refusals``).
 
         The user is asked once, the same way. Allowed: the answer is ``{"allow": True}``,
         and the runtime allows as much again. Refused, or with nobody to
@@ -1906,7 +1911,11 @@ class BillingUsageMixin:
             return await self._wind_up_step(session, work=True)
         if work.get("standing") is True:
             # Opened, or gone on with in a session begun anew: nothing was refused of it.
-            return {"allow": True}
+            limits = await self._work_limits()
+            return {"allow": True, **({"limits": limits} if limits else {})}
+        turns = work.get("refused_turns")
+        if isinstance(turns, int) and not isinstance(turns, bool) and turns > 0:
+            return await self._stuck_over_refusals(session, turns, work.get("inputs"))
         measure = work.get("measure")
         if measure not in ("time", "messages"):
             return None
@@ -1942,6 +1951,98 @@ class BillingUsageMixin:
         if not self._is_live_session(commission_id, session):
             return {"stop": True}
         return {"notice": TASK_AGENT_WORK_WIND_UP}
+
+    async def _work_limits(self) -> dict[str, int]:
+        """Return the limits of time and messages the user set, by name; what is not among them is the default."""
+        if self.work_limits_of is None:
+            return {}
+        try:
+            return await self.work_limits_of()
+        except Exception:  # noqa: BLE001 - the defaults hold, as with nothing set
+            logger.warning("reading the limits of time and messages the user set failed", exc_info=True)
+            return {}
+
+    async def _stuck_over_refusals(self, session: _Session, turns: int, inputs: Any) -> dict[str, Any]:
+        """Put a commission down as stuck whose task agent ended ``turns`` turns in a row over something not allowed.
+
+        It would go on asking for much the same, on the user's account. The
+        user is told that it stopped and why, always: the HUD shows it at
+        once, and she says so when the commission's own ``delivery`` has her
+        speak of it (one that reports nothing, ``silent``, is on the HUD
+        alone). What it started is stopped, and its session closed; said
+        something to, it goes on.
+
+        ``inputs``: how many of the texts sent to the session it had. Where
+        one more is on its way (the user just said how to go on) it is not
+        stopped: the answer is ``{"allow": True}``. Where the user answered
+        what it asked, and the answer waits for the end of this run, the
+        session is closed and the commission not put down: closed, it hands
+        the answer on, and is taken up again with it.
+        """
+        from config.prompts.prompts_nekopower_brain import REFUSED_STOPPED_FALLBACK_EN, REFUSED_STOPPED_TEXT
+        from nekopower.host.task_brain import _texts
+
+        commission_id = session.commission_id
+
+        def told_more() -> bool:
+            return isinstance(inputs, int) and session.sent > inputs
+
+        commission = await self._ledger.get(commission_id)
+        active = commission is not None and commission.status in ("working", "waiting_user")
+        if active and told_more():
+            return {"allow": True}
+        if active:
+            # Before its run is stopped: what the run says as it stops
+            # must not turn it into a stopped one.
+            session.wound_up = True
+        if active and session.held_answer is None and session.untaken_answer is None:
+            values = {"title": commission.title, "turns": turns}
+            shown = REFUSED_STOPPED_FALLBACK_EN.format(**values)
+            text = _texts(REFUSED_STOPPED_TEXT, commission.lang or "en").format(**values)
+            ui_notice = {
+                "parts": [{"key": "agent.hudNotice.refusedStopped", "params": values, "fallback": shown}]
+            }
+            root = commission.parent_id is None
+
+            async def put_down() -> bool:
+                return await self._end(
+                    commission_id,
+                    "blocked",
+                    reason=_REFUSED_REASON,
+                    text=text,
+                    shown=shown,
+                    ui_notice=ui_notice,
+                    result_summary=self._summary(text),
+                    unless=told_more,
+                    hold=True,
+                    # With the change itself: of one that reports nothing, this is all the user hears.
+                    unreported=self._reporter.hud_note(
+                        commission.lanlan_name, about="refused_stopped", text=shown, ui_notice=ui_notice,
+                    ) if root else None,
+                )
+
+            # What it asked is taken back first, as in ``_takes_its_question_back``: an answer given while the
+            # ledger is written is turned away, and not kept for a run whose commission is over by then.
+            asked, session.question_id = session.question_id, ""
+            waiting, session.awaiting_prompt = session.awaiting_prompt, False
+            try:
+                # (One of another commission's is told on after the change is made, which is not to be made twice.)
+                ended = await (self._looked(put_down, what="to put a commission down as stuck") if root else put_down())
+            except BaseException:
+                session.awaiting_prompt, session.question_id, session.wound_up = waiting, asked, False
+                raise
+            if not ended and told_more():
+                session.awaiting_prompt, session.question_id, session.wound_up = waiting, asked, False
+                return {"allow": True}
+            try:
+                await self._end_what_it_started(commission_id)
+            except Exception:  # noqa: BLE001 - it is down as stuck, and the user is told: no fault makes it a failed one
+                logger.warning("stopping what commission %s started failed", commission_id, exc_info=True)
+        try:
+            await self._close_session(session)
+        except Exception:  # noqa: BLE001 - likewise; its run is stopped by the answer
+            logger.warning("closing the session of commission %s failed", commission_id, exc_info=True)
+        return {"stop": True}
 
     async def _wind_up_step(self, session: _Session, *, work: bool = False) -> dict[str, Any] | None:
         """Let a task agent that is handing over what it has make one more request, or end its commission.

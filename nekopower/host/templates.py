@@ -272,6 +272,10 @@ class Template:
         """
         return not {"write", "edit", "bash", "pwsh", "monitor"} <= self.withheld()
 
+    def that_reads(self) -> Template:
+        """Return this preset as a session has it that is to change nothing, whatever the preset allows: held to what the built-in ``scout`` is."""
+        return replace(self, read_only=True, writes="none")
+
     def under(self, starter: Template) -> Template:
         """Return this preset as a task agent has it that a session of ``starter`` started.
 

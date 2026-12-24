@@ -140,6 +140,11 @@ const messages: AgencyMessages = {
       runtime_busy: '它正在安裝，或者正在改設定',
       runtime_one_model: '它只能用統一的使魔模型，這一隻單獨設了一個',
       runtime_uncounted: '它不會數請求次數，而這種職能要限次數',
+      runtime_version_unknown: '它沒說自己是哪個版本',
+      runtime_node_too_old: '電腦上的 Node.js 太舊了，它跑不起來',
+      account_needs_login: '它的帳號要重新登入',
+      account_gone: '它的帳號已經刪了',
+      account_quota: '它的帳號額度用完了',
     },
   },
   notice: {

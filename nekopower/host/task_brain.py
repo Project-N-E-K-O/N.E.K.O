@@ -75,7 +75,7 @@ from nekopower.host.decision import (
     quote_data,
 )
 from nekopower.host.disk_space import DiskGate, DiskShortage
-from nekopower.host.ledger import ACTIVE_STATUSES, ENDED_STATUSES, UNDER_WAY_STATUSES, Commission, Ledger
+from nekopower.host.ledger import ACTIVE_STATUSES, ANOTHER_RUN_REFUSAL, ENDED_STATUSES, UNDER_WAY_STATUSES, Commission, Ledger
 from nekopower.host.permissions import has_github_pr_keyword
 from nekopower.host.permissions import DENIED_BY_USER, GrantScope, PermissionGate, PermissionStore
 from nekopower.host.plugin_runs import (
@@ -437,6 +437,10 @@ async def _turn_check_text(value: str, budget: int) -> str:
 
 class _CancelNotTaken(RuntimeError):
     """The plugin server did not take the cancel of every run of a stopped commission (the next stop asks again)."""
+
+
+class NotThisRun(RuntimeError):
+    """The run a stop was meant for is not the run of its commission any more: nothing was stopped (``TaskBrain.abort``)."""
 
 
 class TaskBrain:
@@ -1857,7 +1861,8 @@ class TaskBrain:
     # -- acting on an existing commission ---------------------------------
 
     async def abort(
-        self, commission_id: str, *, reason: str = "stopped", notify: bool = True, all_told: bool = False
+        self, commission_id: str, *, reason: str = "stopped", notify: bool = True, all_told: bool = False,
+        run: int | None = None,
     ) -> Commission | None:
         """Stop a commission. Returns it as it is afterwards, or None if unknown.
 
@@ -1876,8 +1881,13 @@ class TaskBrain:
         ``all_told``: a cancel the plugin server did not take is raised as
         well, for a caller that says whether the work was stopped (the
         agency); else it is passed over, as before.
+
+        ``run``: the run of the commission that is meant (``Ledger.run_of``).
+        Where that is not its run as the stop is written, one that ended and
+        was taken up again since, nothing is written or ended, and
+        ``NotThisRun`` is raised.
         """
-        after, _moved, failed = await self._stop(commission_id, reason=reason, notify=notify)
+        after, _moved, failed = await self._stop(commission_id, reason=reason, notify=notify, run=run)
         # (A cancel the plugin server did not take is asked again by the next
         # stop, as before; the board shows the status as it is.)
         if failed is not None and (all_told or not isinstance(failed, _CancelNotTaken)):
@@ -1885,17 +1895,17 @@ class TaskBrain:
         return after
 
     async def _stop(
-        self, commission_id: str, *, reason: str, notify: bool
+        self, commission_id: str, *, reason: str, notify: bool, run: int | None = None
     ) -> tuple[Commission | None, bool, Exception | None]:
         """``abort``, whether this call is what stopped it (not one that was over already), and what failed after its status was written."""
         caller = asyncio.current_task()
-        stopping = asyncio.ensure_future(self._abort(commission_id, reason=reason, notify=notify, caller=caller))
+        stopping = asyncio.ensure_future(self._abort(commission_id, reason=reason, notify=notify, caller=caller, run=run))
         self._stopping.add(stopping)
         stopping.add_done_callback(self._stopping.discard)
         return await asyncio.shield(stopping)
 
     async def _abort(
-        self, commission_id: str, *, reason: str, notify: bool, caller: asyncio.Task[Any] | None
+        self, commission_id: str, *, reason: str, notify: bool, caller: asyncio.Task[Any] | None, run: int | None
     ) -> tuple[Commission | None, bool, Exception | None]:
         commission = await self._ledger.get(commission_id)
         if commission is None:
@@ -1916,11 +1926,14 @@ class TaskBrain:
             )
         # The stop and its report are stored together.
         moved = await self._reporter.transition(
-            commission_id, "cancelled", reason=reason, report=report, deferred_until=None
+            commission_id, "cancelled", reason=reason, report=report, deferred_until=None, only_run=run
         )
         if not moved.applied:
             # As it is now, not as it was read before the stop was asked for.
             ended = moved.commission or commission
+            if moved.refusal == ANOTHER_RUN_REFUSAL:
+                # What may still be going is the later run's: none of it is touched.
+                return ended, False, NotThisRun(moved.refusal)
             return ended, False, await self._end_what_is_left(ended, reason)
         timer = self._deferred_timers.pop(commission_id, None)
         if timer is not None:

@@ -159,6 +159,9 @@ def _wording(question: dict[str, Any]) -> str:
     if category == "open_session" and detail.get("members"):
         # A team of several: said as that.
         return "open_session_team"
+    if category == "open_session" and detail.get("partner"):
+        # An agent of another kind the user registered: said by what it is, not by a role.
+        return "open_partner"
     return category
 
 
@@ -187,7 +190,7 @@ def permission_kind(question: dict[str, Any]) -> str:
     from config.prompts.prompts_nekopower_brain import ROLE_NAMES
 
     preset = str(detail.get("preset") or "")
-    names = {"by": "a task agent", "member": "a member", "into": "another", "role": ROLE_NAMES["en"].get(preset, "task agent")}
+    names = {"by": "a task agent", "member": "a member", "into": "another", "partner": "another kind of agent", "role": ROLE_NAMES["en"].get(preset, "task agent")}
     words = categories[wording].format(detail="", **amounts, **names)
     # No gap, empty brackets or bare colon where it stood.
     words = re.sub(r"\s*\(\s*\)", "", words)
@@ -231,7 +234,7 @@ def _permission_subject_cut(question: dict[str, Any], lang: str, max_tokens: int
     from config.prompts.prompts_nekopower_brain import ROLE_NAMES
 
     preset = str(detail.get("preset") or "")
-    names = {name: " ".join(str(detail.get(name) or "").split()) for name in ("by", "member", "into")}
+    names = {name: " ".join(str(detail.get(name) or "").split()) for name in ("by", "member", "into", "partner")}
     names["role"] = _loc(ROLE_NAMES, lang).get(preset, preset)
     action = categories.get(category, categories["other"]).format(detail=specific, **amounts, **names).strip()
     if detail.get("content_to"):
@@ -302,7 +305,7 @@ def page_question(question: dict[str, Any] | None, lang: str = "en") -> dict[str
     )
     amounts = {name: str(detail.get(name) or "") for name in ("used", "more", "count")}
     preset = str(detail.get("preset") or "")
-    names = {name: " ".join(str(detail.get(name) or "").split()) for name in ("by", "member", "into")}
+    names = {name: " ".join(str(detail.get(name) or "").split()) for name in ("by", "member", "into", "partner")}
     names["role"] = ROLE_NAMES["en"].get(preset, preset)
     line_en = categories.get(wording, categories["other"]).format(detail=subject_en, **amounts, **names).strip()
     content_to_raw = str(detail.get("content_to") or "")
@@ -742,6 +745,7 @@ class Reporter:
         *,
         reason: str = "",
         report: tuple[str, dict[str, Any]] | None = None,
+        unreported: tuple[str, dict[str, Any]] | None = None,
         archive_full_result: str | None = None,
         archive_artifacts: list[dict[str, Any]] | None = None,
         preserve_archive_full_result: bool = False,
@@ -750,18 +754,21 @@ class Reporter:
         """Change a commission's status and store ``report`` in the same transaction.
 
         Same as ``Ledger.transition`` otherwise. ``report`` is what
-        ``task_result_report`` built, or None to report nothing. When the
+        ``task_result_report`` built, or None to report nothing: then
+        ``unreported`` is stored, where there is one (what ``hud_note``
+        built, of something the user is to know in any case). When the
         change is refused nothing is stored, and the sender is nudged only
         when a row was stored. Where the change brought the commission's
         task agent to a level, the report says so (``with_level_up``).
         ``archive_full_result`` and ``archive_artifacts`` are written into
         ``commission_archives`` inside the same transaction.
         """
+        told = report if report is not None else unreported
         moved = await self._ledger.transition(
             commission_id,
             status,
             reason=reason,
-            outbox=[report] if report is not None else (),
+            outbox=[told] if told is not None else (),
             leveled=with_level_up,
             archive_full_result=archive_full_result,
             archive_artifacts=archive_artifacts,
@@ -863,7 +870,15 @@ class Reporter:
         Shown once, where a front end is connected then; what it says is
         on record wherever the host keeps it, for a screen to show later.
         """
-        payload = {
+        kind, payload = self.hud_note(lanlan_name, about=about, text=text, ui_notice=ui_notice)
+        return await self._add(commission, kind, payload)
+
+    @staticmethod
+    def hud_note(
+        lanlan_name: str, *, about: str, text: str, ui_notice: dict[str, Any] | None = None,
+    ) -> tuple[str, dict[str, Any]]:
+        """Build what ``note`` stores, to be stored with something else (``transition``)."""
+        payload: dict[str, Any] = {
             "lanlan_name": lanlan_name,
             "task_id": None,
             "receipt": about,
@@ -881,7 +896,7 @@ class Reporter:
                 summary_budget=TASK_SUMMARY_MAX_TOKENS,
                 detail_budget=TASK_ERROR_MAX_TOKENS,
             )
-        return await self._add(commission, KIND_RECEIPT, payload)
+        return KIND_RECEIPT, payload
 
     async def turn_notice(
         self,

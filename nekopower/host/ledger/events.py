@@ -1279,6 +1279,43 @@ class EventsMixin:
 
         return await self.run(work)
 
+    async def partners_told(self, commission_id: str, session_id: str) -> tuple[str, ...]:
+        """Return whom the opening message of a commission told a session it may ask in, by their runtimes."""
+
+        def work(conn: sqlite3.Connection) -> tuple[str, ...]:
+            row = conn.execute(
+                "SELECT events.payload FROM events JOIN commissions ON commissions.id = events.commission_id "
+                f"WHERE events.commission_id = ? AND events.type = 'opened' AND {_OPENED_IN} = ? "
+                "ORDER BY events.seq DESC LIMIT 1",
+                (commission_id, session_id),
+            ).fetchone()
+            told = _load(row["payload"]).get("partners") if row is not None else None
+            return tuple(item for item in told if isinstance(item, str)) if isinstance(told, list) else ()
+
+        return await self.run(work)
+
+    async def partner_ruling(self, commission: Any, runtime: str) -> tuple[bool, str] | None:
+        """Return what the user said last of asking a kind of agent in, where it covers a commission; None where nothing does.
+
+        Whether it may be, and why not. ``partner_allowed`` covers the work
+        of its whole project where it says so (``covers``), else the
+        commission it was said for; ``partner_declined`` that one alone.
+        """
+
+        def work(conn: sqlite3.Connection) -> tuple[bool, str] | None:
+            row = conn.execute(
+                "SELECT e.type, e.payload FROM events e JOIN commissions c ON c.id = e.commission_id "
+                "WHERE e.type IN ('partner_allowed', 'partner_declined') AND COALESCE(c.project, '') = ? "
+                "AND json_extract(e.payload, '$.runtime') = ? "
+                "AND (e.commission_id = ? OR json_extract(e.payload, '$.covers') = 'project') ORDER BY e.rowid DESC LIMIT 1",
+                (commission.project or "", runtime, commission.id),
+            ).fetchone()
+            if row is None:
+                return None
+            return row["type"] == "partner_allowed", str(_load(row["payload"]).get("reason") or "")
+
+        return await self.run(work)
+
     async def filed_order(self, commission_ids: list[str]) -> dict[str, int]:
         """Return, for each of these commissions on record, a number that says in which order they were filed.
 
@@ -1353,6 +1390,19 @@ class EventsMixin:
 
         return await self.run(work)
 
+    def _run_of(self, conn: sqlite3.Connection, commission_id: str) -> int | None:
+        """``run_of``, within a transaction."""
+        marks = ", ".join("?" for _ in ENDED_STATUSES)
+        row = conn.execute(
+            "SELECT MAX(rowid) FROM events WHERE commission_id = ? AND type = 'status' AND json_valid(payload) "
+            f"AND json_extract(payload, '$.from') IN ({marks})",
+            (commission_id, *sorted(ENDED_STATUSES)),
+        ).fetchone()
+        if row is not None and row[0] is not None:
+            return int(row[0])
+        first = conn.execute("SELECT MIN(rowid) FROM events WHERE commission_id = ?", (commission_id,)).fetchone()
+        return int(first[0]) if first is not None and first[0] is not None else None
+
     async def run_of(self, commission_id: str) -> int | None:
         """Return the number of the run of a commission under way, or of its last: None for a commission not on record.
 
@@ -1363,20 +1413,7 @@ class EventsMixin:
         Resting and waking again is the same run. Of the same series as
         every other number the journal hands out.
         """
-
-        def work(conn: sqlite3.Connection) -> int | None:
-            marks = ", ".join("?" for _ in ENDED_STATUSES)
-            row = conn.execute(
-                "SELECT MAX(rowid) FROM events WHERE commission_id = ? AND type = 'status' AND json_valid(payload) "
-                f"AND json_extract(payload, '$.from') IN ({marks})",
-                (commission_id, *sorted(ENDED_STATUSES)),
-            ).fetchone()
-            if row is not None and row[0] is not None:
-                return int(row[0])
-            first = conn.execute("SELECT MIN(rowid) FROM events WHERE commission_id = ?", (commission_id,)).fetchone()
-            return int(first[0]) if first is not None and first[0] is not None else None
-
-        return await self.run(work)
+        return await self.run(lambda conn: self._run_of(conn, commission_id))
 
     async def stuck_on_runtime(self, commission_id: str) -> dict[str, Any] | None:
         """Return what a commission is stuck on where the runtime it was asked to run in could not take it, or None.
@@ -1399,7 +1436,9 @@ class EventsMixin:
             if stuck is None:
                 return False
             conn.execute(
-                "UPDATE sessions SET wanted_runtime = ? WHERE id = (SELECT session_id FROM commissions WHERE id = ?)",
+                # The account it was to work with is one of the runtime it leaves.
+                "UPDATE sessions SET wanted_runtime = ?, account = '' "
+                "WHERE id = (SELECT session_id FROM commissions WHERE id = ?)",
                 (runtime, commission_id),
             )
             self._event(conn, commission_id, "runtime_changed", {"wanted": stuck["wanted"], "runtime": runtime})
@@ -1425,6 +1464,8 @@ class EventsMixin:
                     "wanted": str(payload.get("wanted") or ""),
                     "reason": str(payload.get("reason") or ""),
                     "code": code if isinstance(code, str) and code else None,
+                    # Which account it is about, and when that has something left again.
+                    **{name: payload[name] for name in ("account", "resets_at") if name in payload},
                 }
             if event["type"] == "runtime_changed" or payload.get("to") in ("working", "failed"):
                 return None

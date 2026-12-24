@@ -21,6 +21,11 @@ into entries, and calls paired and bounded; and the lengths a page counts
 
 from __future__ import annotations
 
+import asyncio
+import errno
+import os
+import threading
+from pathlib import Path
 from typing import Any
 
 from nekopower.host.journal import kinds
@@ -339,6 +344,27 @@ def test_those_a_team_call_starts_are_all_on_it_and_none_on_a_call_that_starts_n
     message, started = _by_type(normalize(_facts(), rows), "tool")
     assert "child" not in message
     assert started["child"]["name"] == "A" and [each["name"] for each in started["children"]] == ["A", "B"]
+
+
+def test_those_a_piece_of_code_starts_are_all_on_the_call_it_is():
+    """An agent of another maker calls the host's tools from code, as often as it likes in one call of its own."""
+    code = {"code": "for (const part of parts) await tools.host.hand_to_partner(part)"}
+    rows = _rows(
+        ("turn_start", {}),
+        ("tool_start", {"tool_call_id": "c", "tool_name": "execute", "args": code}),
+        ("subagent_started", {"name": "A", "commission_id": "k1", "tool_call_id": "c"}),
+        ("subagent_started", {"name": "B", "commission_id": "k2", "tool_call_id": "c"}),
+        ("tool_end", {"tool_call_id": "c", "tool_name": "execute", "is_error": False, "text": "done"}),
+        # Of the next call of that id, which is not written yet.
+        ("subagent_started", {"name": "C", "commission_id": "k3", "tool_call_id": "c"}),
+        # A tool that starts one: a second said of the same call is none of its.
+        ("tool_start", {"tool_call_id": "d", "tool_name": "subagent", "args": {"description": "count"}}),
+        ("subagent_started", {"name": "D", "commission_id": "k4", "tool_call_id": "d"}),
+        ("subagent_started", {"name": "E", "commission_id": "k5", "tool_call_id": "d"}),
+    )
+    started, one = _by_type(normalize(_facts(), rows), "tool")
+    assert started["child"]["name"] == "A" and [each["name"] for each in started["children"]] == ["A", "B"]
+    assert one["child"]["name"] == "D" and "children" not in one
 
 
 def test_a_task_agent_said_to_be_started_by_a_call_not_written_yet_is_on_that_call_once_it_is():
@@ -936,5 +962,186 @@ async def test_a_whole_written_at_once_is_never_there_in_part_under_its_name(tmp
         monkeypatch.undo()
         assert await texts.read(session, CID, 6, "result", 0) is None
         assert not (session / fulltext.JOURNAL_DIR_NAME / fulltext.name_of(CID, 6, "result")).exists()
+    finally:
+        texts.close()
+
+
+async def _moved(texts: Any, commission_id: str, was: Any, now: Any) -> None:
+    texts.move(commission_id, lambda: (was, now))
+    await texts.written_out()
+    # What each of the two holds is known to have changed on the event loop, once told so.
+    await asyncio.sleep(0)
+
+
+async def test_what_was_handed_over_before_a_commission_moved_goes_with_it_and_nothing_of_another(tmp_path):
+    from nekopower.host.journal import fulltext
+    from nekopower.host.journal.fulltext import FullTexts
+
+    texts = FullTexts()
+    held = threading.Event()
+    try:
+        was, now = tmp_path / "s1", tmp_path / "s2"
+        texts._pool().submit(held.wait)
+        # The writing thread is behind: all of it is handed over, and none of it written yet.
+        texts.put(was, CID, 3, "args", "its arguments")
+        texts.put(was, CID, 3, "output", "first ", append=True, opens=True)
+        # One whose id begins with the other's.
+        texts.put(was, f"{CID}-4", 5, "args", "another's")
+        texts.move(CID, lambda: (was, now))
+        texts.put(now, CID, 9, "result", "written in the other")
+        held.set()
+        assert (await texts.read(now, CID, 3, "args", 0))["text"] == "its arguments"
+        assert (await texts.read(now, CID, 3, "output", 0))["text"] == "first "
+        assert (await texts.read(now, CID, 9, "result", 0))["text"] == "written in the other"
+        assert [item.name for item in (was / fulltext.JOURNAL_DIR_NAME).iterdir()] == [fulltext.name_of(f"{CID}-4", 5, "args")]
+        # Nothing kept of it there: nothing is made of that here.
+        await _moved(texts, CID, was, tmp_path / "s3")
+        assert not (tmp_path / "s3").exists()
+    finally:
+        held.set()
+        texts.close()
+
+
+async def test_a_whole_goes_to_another_volume_whole_and_one_that_cannot_go_stays_where_it_is(tmp_path, monkeypatch):
+    from nekopower.host.journal import fulltext
+    from nekopower.host.journal.fulltext import FullTexts
+
+    texts = FullTexts()
+    replace = os.replace
+    try:
+        was, now = tmp_path / "s1", tmp_path / "s2"
+        texts.put(was, CID, 3, "args", "its arguments")
+        await texts.written_out()
+
+        def across(source: Any, target: Any) -> None:
+            if Path(source).parent != Path(target).parent:
+                raise OSError(errno.EXDEV, "another volume")
+            replace(source, target)
+
+        monkeypatch.setattr(fulltext.os, "replace", across)
+        await _moved(texts, CID, was, now)
+        assert (await texts.read(now, CID, 3, "args", 0))["text"] == "its arguments"
+        assert not list((was / fulltext.JOURNAL_DIR_NAME).iterdir())
+        assert [item.name for item in (now / fulltext.JOURNAL_DIR_NAME).iterdir()] == [fulltext.name_of(CID, 3, "args")]
+
+        def refused(source: Any, target: Any) -> None:
+            raise PermissionError("held open elsewhere")
+
+        monkeypatch.setattr(fulltext.os, "replace", refused)
+        await _moved(texts, CID, now, was)
+        assert await texts.read(was, CID, 3, "args", 0) is None
+        assert (await texts.read(now, CID, 3, "args", 0))["text"] == "its arguments"
+    finally:
+        monkeypatch.undo()
+        texts.close()
+
+
+async def test_a_whole_that_comes_back_to_where_one_of_it_was_left_behind_is_read_again(tmp_path, monkeypatch):
+    from nekopower.host.journal import fulltext
+    from nekopower.host.journal.fulltext import FullTexts
+
+    texts = FullTexts()
+    replace, unlink = os.replace, Path.unlink
+    try:
+        was, now = tmp_path / "s1", tmp_path / "s2"
+        texts.put(was, CID, 3, "args", "its arguments")
+        await texts.written_out()
+        left = was / fulltext.JOURNAL_DIR_NAME / fulltext.name_of(CID, 3, "args")
+
+        def across(source: Any, target: Any) -> None:
+            if Path(source).parent != Path(target).parent:
+                raise OSError(errno.EXDEV, "another volume")
+            replace(source, target)
+
+        def held_open(self: Path, *args: Any, **kwargs: Any) -> None:
+            if self == left:
+                raise PermissionError("held open elsewhere")
+            unlink(self, *args, **kwargs)
+
+        monkeypatch.setattr(fulltext.os, "replace", across)
+        monkeypatch.setattr(Path, "unlink", held_open)
+        await _moved(texts, CID, was, now)
+        # Copied to the other volume, and the one it was copied from could not be removed: known to be none.
+        assert (await texts.read(now, CID, 3, "args", 0))["text"] == "its arguments"
+        assert left.exists() and await texts.read(was, CID, 3, "args", 0) is None
+        monkeypatch.undo()
+        await _moved(texts, CID, now, was)
+        assert (await texts.read(was, CID, 3, "args", 0))["text"] == "its arguments"
+    finally:
+        monkeypatch.undo()
+        texts.close()
+
+
+async def test_what_came_with_a_commission_counts_in_what_its_session_holds(tmp_path, monkeypatch):
+    from config import nekopower_settings
+    from nekopower.host.journal.fulltext import FullTexts
+
+    monkeypatch.setattr(nekopower_settings, "JOURNAL_SESSION_MAX_BYTES", 100)
+    texts = FullTexts()
+    try:
+        was, now = tmp_path / "s1", tmp_path / "s2"
+        for place, seq in ((was, 3), (now, 4)):
+            assert await texts.keeps(place, "x" * 60)
+            texts.put(place, f"{CID}{seq}", seq, "args", "x" * 60)
+        await _moved(texts, f"{CID}3", was, now)
+        # 120 of 100 in the one: all that came stays, and nothing more is kept; the other is empty again.
+        assert (await texts.read(now, f"{CID}3", 3, "args", 0))["size"] == 60
+        assert not await texts.keeps(now, "y")
+        assert await texts.keeps(was, "z" * 100)
+    finally:
+        texts.close()
+
+
+async def test_what_is_on_its_way_with_a_commission_counts_in_what_its_session_holds_already(tmp_path, monkeypatch):
+    from config import nekopower_settings
+    from nekopower.host.journal.fulltext import FullTexts
+
+    monkeypatch.setattr(nekopower_settings, "JOURNAL_SESSION_MAX_BYTES", 100)
+    texts = FullTexts()
+    held = threading.Event()
+    try:
+        was, now = tmp_path / "s1", tmp_path / "s2"
+        for place, seq in ((was, 3), (now, 4)):
+            assert await texts.keeps(place, "x" * 60)
+            texts.put(place, f"{CID}{seq}", seq, "args", "x" * 60)
+        await texts.written_out()
+        texts._pool().submit(held.wait)
+        # The writing thread is behind: what comes is not there yet, and no room is given away that it takes.
+        texts.move(f"{CID}3", lambda: (was, now))
+        asked = asyncio.ensure_future(texts.keeps(now, "y" * 30))
+        await asyncio.sleep(0)
+        assert not asked.done()
+        held.set()
+        assert not await asked
+        # One that was being counted as the commission moved was counted without what came: not gone by either.
+        held.clear()
+        there = tmp_path / "s3"
+        texts.put(there, f"{CID}5", 5, "args", "x" * 30)
+        texts._pool().submit(held.wait)
+        asked = asyncio.ensure_future(texts.keeps(there, "y" * 5))
+        await asyncio.sleep(0)
+        texts.move(f"{CID}3", lambda: (now, there))
+        held.set()
+        assert await asked
+        await texts.written_out()
+        await asyncio.sleep(0)
+        assert not await texts.keeps(there, "y" * 10)
+    finally:
+        held.set()
+        texts.close()
+
+
+async def test_one_known_to_be_there_in_part_is_not_taken_for_a_whole_where_its_commission_goes(tmp_path):
+    from nekopower.host.journal import fulltext
+    from nekopower.host.journal.fulltext import FullTexts
+
+    texts = FullTexts()
+    try:
+        was, now = tmp_path / "s1", tmp_path / "s2"
+        texts.put(was, CID, 5, "output", "first ", append=True, opens=True)
+        await texts.written_out()
+        fulltext._broken_mark(was / fulltext.JOURNAL_DIR_NAME / fulltext.name_of(CID, 5, "output")).touch()
+        await _moved(texts, CID, was, now)
+        assert await texts.read(now, CID, 5, "output", 0) is None
     finally:
         texts.close()

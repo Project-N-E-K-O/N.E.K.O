@@ -117,6 +117,8 @@ class SessionsMixin:
         row["adhoc"] = 0
         row["wanted_runtime"] = ""
         row["read_cursor"] = 0
+        row["account"] = ""
+        row["partners"] = ""
         row.update(values)
         if row.get("forked_from"):
             if row.get("forked_event_rowid") is None:
@@ -810,6 +812,17 @@ class SessionsMixin:
             return _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone())
 
         return await self.run(work)
+
+    async def note_shown_changed(self, session_ids: Iterable[str], what: str) -> None:
+        """Put on record that sessions are shown otherwise by something that is not in their rows (the name of an account)."""
+        ids = list(session_ids)
+
+        def work(conn: sqlite3.Connection) -> None:
+            for session_id in ids:
+                self._session_changed(conn, session_id, what)
+
+        if ids:
+            await self.run(work)
 
     async def set_read_cursor(self, session_id: str, cursor: int) -> bool:
         """Put on record that the user read a session's journal as far as ``cursor``; False for a session not on record.
@@ -2488,9 +2501,12 @@ class SessionsMixin:
                     "preset": session.preset,
                     "agent_id": agent.id,
                     # Which model the user set it to goes with it, as its card does,
-                    # and which runtime it was asked to run in.
+                    # which runtime it was asked to run in and as whom, and whom it may ask.
+                    # (Where no runtime was asked for, nor was an account: both are settled anew.)
                     "model_set": session.model_set,
                     "wanted_runtime": session.wanted_runtime,
+                    "account": session.account if session.wanted_runtime else "",
+                    "partners": session.partners,
                     "created_at": at,
                     "last_active_at": at,
                     **{name: getattr(session, name) for name in sorted(_CARD_COLUMNS)},

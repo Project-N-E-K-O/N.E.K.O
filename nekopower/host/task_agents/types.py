@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from nekopower.host import call_audit
 from nekopower.host.ledger import ACTIVE_STATUSES, Commission, Ledger
-from nekopower.host.paths import DSH_SESSION_NAME, TRANSCRIPT_NAMES
+from nekopower.host.paths import ACP_SESSION_NAME, DSH_SESSION_NAME, TRANSCRIPT_NAMES
 from nekopower.host.permissions import DENIED_BY_SETTINGS
 from nekopower.runtime_drivers import BUILTIN_CAPABILITIES, legacy_transcript_reason, recorded_capabilities
 
@@ -42,6 +42,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger("nekopower.host.task_agents")
 
 LEAD_NAME = "lead"
+# The presets a partner is started with (``partner_work.py``): one that changes files, and one that reads.
+_PARTNER_WORKS = "worker"
+_PARTNER_READS = "scout"
+# The kinds of session that may have partners: not one another started, nor a copy, nor a dialogue.
+_MAY_HAVE_PARTNERS: frozenset[str] = frozenset({"project", "line", "single"})
 _VOICE_ASR_TOLERANCE_NOTE = (
     "[Voice-transcribed request: minor homophones or missing punctuation may come from "
     "speech recognition; infer intended local paths or commands carefully.]"
@@ -133,6 +138,8 @@ _LAST_REQUESTS_KEPT = 64
 _USAGE_REASON = "it used as many tokens as one commission may, and the user allowed no more"
 # The same, in a runtime that does not report its tokens (``nekopower/acp/limits.py``).
 _WORK_REASON = "it worked as long, or was sent as many messages, as one commission may, and the user allowed no more"
+# It ended turn after turn over something it was not allowed (``ACP_REFUSED_TURNS_LIMIT``).
+_REFUSED_REASON = "what it asked to do was not allowed, turn after turn, and it could not go on"
 
 
 def _work_text(measure: str, amount: float) -> str:
@@ -347,6 +354,14 @@ class _Session:
     # The message that opens the commission was sent to the session, and no
     # event has yet shown that the session took it.
     opening_sent: bool = False
+    # Whom its commission may ask in, by their runtimes (``partner_work.py``): those that message
+    # tells of, on record with it once the session took it.
+    partners_told: tuple[str, ...] = ()
+    # Held while the user is asked whether a kind of agent may be asked in: the next asks once that is on record.
+    partner_ask: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # The session that started this one, for a task agent it started; and whether it was asked in as a partner.
+    started_by: str = ""
+    asked_in: bool = False
     # The preset this start opened the session as, where the first message
     # tells the task agent that its preset was changed and no event has yet
     # shown that the session took it: on record as what it was started
@@ -915,11 +930,13 @@ def _may_be_a_record(path: str) -> bool:
     import os
     from pathlib import Path
 
+    from nekopower.runtime.precompact import PRECOMPACT_FILE
     from nekopower.runtime.snapshot import SYSTEM_FILE
+    from nekopower.runtime.transcript_io import TRANSCRIPT_PARTIAL_FILE
 
     from nekopower.host.journal.fulltext import JOURNAL_DIR_NAME
 
-    kept = (*TRANSCRIPT_NAMES, SYSTEM_FILE, DSH_SESSION_NAME)
+    kept = (*TRANSCRIPT_NAMES, TRANSCRIPT_PARTIAL_FILE, PRECOMPACT_FILE, SYSTEM_FILE, DSH_SESSION_NAME, ACP_SESSION_NAME)
     # And whatever lies in a session's journal directory (the whole of its long texts).
     if Path(path).name in kept or Path(path).parent.name == JOURNAL_DIR_NAME or _has_second_name(path):
         return True

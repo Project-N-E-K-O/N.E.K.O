@@ -310,7 +310,7 @@ class DshRuntime(AcpRuntime):
     def _build_services(self) -> None:
         from config.prompts.prompts_nekopower_dsh import HOST_TOOL_PREFIX
 
-        self._tools = HostTools(self._host)
+        self._tools = HostTools(self._host, in_flight=self.call_in_flight)
         self._forwarder = ModelForwarder(
             self._on_usage,
             report_tool=f"{HOST_TOOL_PREFIX}report",
@@ -568,14 +568,14 @@ class DshRuntime(AcpRuntime):
         capabilities = capabilities if isinstance(capabilities, dict) else {}
         sessions = capabilities.get("sessionCapabilities")
         if not isinstance(sessions, dict) or "resume" not in sessions or "close" not in sessions:
-            raise DshUnavailable("this dsh cannot resume or close sessions over ACP")
+            raise DshUnavailable("this DSH cannot resume or close sessions over ACP")
         if not (capabilities.get("mcpCapabilities") or {}).get("http"):
-            raise DshUnavailable("this dsh cannot reach the host's tools over HTTP")
+            raise DshUnavailable("this DSH cannot reach the host's tools over HTTP")
         try:
             await asyncio.wait_for(process.guard_ready.wait(), DSH_GUARD_READY_SECONDS)
         except asyncio.TimeoutError as exc:
             # Without it dsh's tools would act without asking: not used at all.
-            raise DshUnavailable("dsh did not load the permission guard") from exc
+            raise DshUnavailable("DSH did not load the permission guard") from exc
         from config.nekopower_settings import FIRST_TURN_DEVICE_TOOLS
 
         if FIRST_TURN_DEVICE_TOOLS or {"native_execution_action", "decide_permission"}.intersection(self._host.capabilities):
@@ -613,6 +613,10 @@ class DshRuntime(AcpRuntime):
             if name.startswith(prefix):
                 return name[len(prefix) :]
         return name
+
+    def _call_told(self, session: acp.AcpSession, call_id: str) -> tuple[str, Any]:
+        name, arguments = session.tool_calls[call_id]
+        return self._public_name(name), arguments
 
     def _on_update(self, session: acp.AcpSession, update: dict[str, Any]) -> None:
         from config.prompts.prompts_nekopower_dsh import DSH_AFTER_REPORT_REPLY
@@ -663,6 +667,7 @@ class DshRuntime(AcpRuntime):
             # Over: nothing is asked about it any more, and what it was
             # called with (a whole file, for a write) need not be kept.
             session.prompt_calls.discard(call_id)
+            session.carried_out.discard(call_id)
             name = session.tool_calls.pop(call_id, ("", None))[0]
             from nekopower.runtime.execution import JOB_TOOLS
 
@@ -1060,7 +1065,7 @@ class DshRuntime(AcpRuntime):
     def _seat(self, session: acp.AcpSession, process: acp.AcpProcess, known: dict[str, Any] | None) -> None:
         assert isinstance(session, _Session) and isinstance(process, _Process)
         if not process.free_slots:
-            raise DshUnavailable("the dsh process holds as many sessions as it can")
+            raise DshUnavailable("the DSH process holds as many sessions as it can")
         # A session that is resumed gets the slot it had, if no other session
         # has it now. dsh's record of a session names the model of its last
         # request, and should it sum the session up before the next one, it
@@ -1250,6 +1255,7 @@ class DshRuntime(AcpRuntime):
         offer = self._tools.offer(session.id) if self._sessions.get(session.id) is session else None
         for call_id in session.prompt_calls:
             session.tool_calls.pop(call_id, None)
+            session.carried_out.discard(call_id)
             session.execution_receipts.pop(call_id, None)
             session.finished_sources.pop(call_id, None)
             session.kept_calls.discard(call_id)
