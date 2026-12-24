@@ -553,12 +553,13 @@ def create_snapshot_sync(
 
     if clean_reason == SYNC_DELETE_REASON:
         # An identical state needs no second backup, however long a failed write keeps retrying.
-        recent = _recent_snapshot_meta(root, clean_reason, now, float("inf"))
-        if recent is not None and _snapshot_matches_live_files(char_dir, recent["snapshot_id"], managed):
-            return recent
-        holding = _snapshot_holding_entries(char_dir, root, now, reuse_if_holds)
-        if holding is not None:
-            return holding
+        reused = _recent_snapshot_meta(root, clean_reason, now, float("inf"))
+        if reused is None or not _snapshot_matches_live_files(char_dir, reused["snapshot_id"], managed):
+            reused = _snapshot_holding_entries(char_dir, root, now, reuse_if_holds)
+        if reused is not None:
+            if sync_for:
+                _drop_unused_sync_backups(root, sync_for, reused["snapshot_id"], protect)
+            return reused
 
     snap_id = f"snap_{now.strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(3)}"
     snap_dir = root / snap_id

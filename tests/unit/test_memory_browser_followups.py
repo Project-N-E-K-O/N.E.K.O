@@ -811,6 +811,31 @@ def test_backups_of_deletions_that_never_happened_cost_no_older_one(tmp_path):
         finish_sync_delete_rollout(NAME, latest, memory_dir=tmp_path)
 
 
+def test_sharing_an_older_backup_also_clears_a_deletion_that_never_happened(tmp_path):
+    import config
+    from memory.analytics.snapshots import create_snapshot_sync, finish_sync_delete_rollout, list_snapshots
+
+    char_dir = _seed_memory(tmp_path, "likes jazz", "drinks oolong")
+
+    def back_up(rows, base, **kwargs):
+        _write_json(char_dir / "facts.json", [{"id": row, "entity": "master", "text": row} for row in rows])
+        return create_snapshot_sync(
+            NAME, reason="pre_sync_delete", memory_dir=tmp_path, defer_rollout=True,
+            sync_for={"grant": ["d" * 32, 3], "base": base}, **kwargs)["snapshot_id"]
+
+    used = []
+    for revision in range(1, config.MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP + 1):
+        used.append(back_up(["shared", f"only {revision}"] if revision == 1 else [f"only {revision}"], [revision, revision]))
+        finish_sync_delete_rollout(NAME, used[-1], memory_dir=tmp_path)
+    given_up = back_up(["kept"], [9, 9])
+    # A small deletion the oldest backup already covers takes no new one.
+    shared = back_up(["shared", "kept", "new"], [9, 9], reuse_if_holds=[("fact", "master", "shared", "shared")])
+    assert shared == used[0] and given_up not in used
+    finish_sync_delete_rollout(NAME, shared, memory_dir=tmp_path)
+    kept = {snap["snapshot_id"] for snap in list_snapshots(NAME, memory_dir=tmp_path)}
+    assert kept == set(used)
+
+
 def test_a_sync_backup_never_rolls_out_a_restore_point_of_another_bucket(tmp_path):
     from memory.analytics.snapshots import create_snapshot_sync, list_snapshots
 

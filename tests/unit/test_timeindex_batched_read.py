@@ -981,7 +981,7 @@ def restored_index(timeindex_module, tmp_path, monkeypatch):
         engine.dispose()
 
 
-@pytest.mark.parametrize("problem", ["no database", "engine", "query"])
+@pytest.mark.parametrize("problem", ["no database", "no access", "engine", "query"])
 def test_a_strict_timeframe_read_tells_a_failure_from_an_empty_window(timeindex_module, tmp_path, monkeypatch, problem):
     path = tmp_path / "chat.db"
     manager = timeindex_module.TimeIndexedMemory(recent_history_manager=None)
@@ -992,7 +992,17 @@ def test_a_strict_timeframe_read_tells_a_failure_from_an_empty_window(timeindex_
         return
     path.write_bytes(b"")
     engine = create_engine(f"sqlite:///{path}")
-    if problem == "engine":
+    if problem == "no access":
+        stat = timeindex_module.os.stat
+
+        def denied(target, *args, **kwargs):
+            if str(target) == str(path):
+                raise PermissionError("denied")
+            return stat(target, *args, **kwargs)
+
+        monkeypatch.setattr(timeindex_module.os, "stat", denied)
+        manager._ensure_engine_exists = lambda *_a, **_kw: False
+    elif problem == "engine":
         manager._ensure_engine_exists = lambda *_a, **_kw: False
     else:
         # The table is missing, so the query itself fails.
@@ -1003,6 +1013,7 @@ def test_a_strict_timeframe_read_tells_a_failure_from_an_empty_window(timeindex_
         with pytest.raises(Exception) as failed:
             manager.retrieve_original_by_timeframe("cat", _START, _END, strict=True)
         assert (failed.type is timeindex_module.TimeIndexUnavailableError) == (problem == "engine")
+        assert (failed.type is PermissionError) == (problem == "no access")
     finally:
         engine.dispose()
 

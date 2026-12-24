@@ -1463,7 +1463,12 @@ class TimeIndexedMemory:
                     character_name, readonly=True, **({"strict": True} if strict else {}),
                 ):
                     path = self._resolve_expected_db_path(character_name, readonly=True) if strict else None
-                    if path and os.path.isfile(path):
+                    if path:
+                        try:
+                            # isfile() also says no when it may not look.
+                            os.stat(path)
+                        except FileNotFoundError:
+                            return []
                         raise TimeIndexUnavailableError(f"time index of {character_name!r} unavailable")
                     return []
             except MaintenanceModeError as exc:
