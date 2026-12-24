@@ -29,6 +29,22 @@ test('of the three cards over the small numbers one is open at a time, and Escap
   await expect(page.getByTestId('number-speed')).toBeFocused()
 })
 
+test('a kind that says only how much it remembers has that number, and what it does not say is not put as nothing', async ({ page }) => {
+  mock.state.sessions.find(({ id }) => id === 's-xiaodi')!.runtime = 'codex'
+  await open(page, session)
+  await expect(page.getByTestId('number-context')).toHaveText('34%')
+  await expect(page.getByTestId('number-speed')).toHaveText('—')
+  await expect(page.getByTestId('number-allowance')).toHaveText('—')
+  await page.getByTestId('number-context').click()
+  const card = page.getByTestId('context-card')
+  await expect(card).toContainText('8.7 万 / 25.8 万')
+  // One bar, without the parts it does not tell.
+  await expect(card.locator('.nk-gauge')).toBeVisible()
+  await expect(card.locator('.parts')).toHaveCount(0)
+  await page.getByTestId('number-speed').click()
+  await expect(page.getByTestId('speed-card')).toContainText('这种使魔不报这个数')
+})
+
 test('a step of the plan leads to where in the conversation it was done', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page, session)

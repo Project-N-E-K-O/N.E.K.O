@@ -29,13 +29,19 @@ When either reaches what is allowed, the user is asked whether it is to go
 on, as when a commission has used its tokens; allowed, it gets as much
 again from there. The numbers are settings (``ACP_WORK_LIMIT_SECONDS``,
 ``ACP_WORK_LIMIT_MESSAGES``) and what the user set in their place, read
-when a commission begins.
+when a session begins to work on a commission.
+
+Both are of the commission, whatever session it is worked on in and however
+often it is taken up again: what it took is told to the host after each turn
+(``told``), which keeps it with the commission, and hands it back when the
+commission is gone on with (``from_settings``).
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 Measure = Literal["time", "messages"]
@@ -54,52 +60,49 @@ class WorkMeter:
     messages: int = 0
     # When the stretch at work under way began (a monotonic time); None while not at work.
     since: float | None = None
+    # Up to where the user let it go on when asked, by what is measured; what it was given to hand over in is not that.
+    let: dict[Measure, float] = field(default_factory=dict)
 
     @classmethod
-    def from_settings(cls, chosen: object = None) -> "WorkMeter":
-        """A meter for a commission that begins now, with what the settings allow; 0 sets no limit.
+    def from_settings(cls, chosen: object = None, took: object = None) -> "WorkMeter":
+        """A meter for a commission that is worked on from now on, with what the settings allow; 0 sets no limit.
 
         ``chosen`` is what the user set instead (``seconds``, ``messages``;
-        either may be missing), as the host says it when the commission begins.
+        either may be missing). ``took`` is what the commission took before,
+        as ``told`` said it last: it goes on from there, and up to where the
+        user let it (or to what is set now, where that is more). The host
+        says both when a session begins to work on a commission.
         """
         from config.nekopower_settings import ACP_WORK_LIMIT_MESSAGES, ACP_WORK_LIMIT_SECONDS
 
-        def allowed(name: str, usual: float) -> float:
-            given = chosen.get(name) if isinstance(chosen, Mapping) else None
-            return given if isinstance(given, (int, float)) and not isinstance(given, bool) and given > 0 else usual
+        def given(told: object, name: str) -> float:
+            value = told.get(name) if isinstance(told, Mapping) else None
+            number = isinstance(value, (int, float)) and not isinstance(value, bool)
+            return float(value) if number and math.isfinite(value) and value > 0 else 0.0
 
-        seconds = max(0.0, float(allowed("seconds", ACP_WORK_LIMIT_SECONDS or 0)))
-        messages = max(0, int(allowed("messages", ACP_WORK_LIMIT_MESSAGES or 0)))
-        return cls(seconds_allowed=seconds, messages_allowed=messages, seconds_step=seconds, messages_step=messages)
+        seconds = given(chosen, "seconds") or max(0.0, float(ACP_WORK_LIMIT_SECONDS or 0))
+        messages = int(given(chosen, "messages") or max(0, int(ACP_WORK_LIMIT_MESSAGES or 0)))
+        meter = cls(
+            seconds_allowed=seconds, messages_allowed=messages, seconds_step=seconds, messages_step=messages,
+            seconds=given(took, "seconds"), messages=int(given(took, "messages")),
+        )
+        # Kept, and told on, also while that is not limited: it holds once it is again.
+        if upto := given(took, "seconds_allowed"):
+            meter.let["time"] = upto
+            meter.seconds_allowed = max(seconds, upto) if meter.limits_time else 0.0
+        if upto := given(took, "messages_allowed"):
+            meter.let["messages"] = upto
+            meter.messages_allowed = max(messages, int(upto)) if meter.limits_messages else 0
+        return meter
 
-    def to_json(self, now: float) -> dict[str, float]:
-        """What is kept of it in a session's note, for the commission to go on with in another process."""
+    def told(self, now: float) -> dict[str, float]:
+        """What the commission took so far, all of it, and up to where the user let it go on, where they were asked."""
         return {
             "seconds": round(self.worked(now), 3),
             "messages": self.messages,
-            "seconds_allowed": self.seconds_allowed,
-            "messages_allowed": self.messages_allowed,
-            "seconds_step": self.seconds_step,
-            "messages_step": self.messages_step,
+            **({"seconds_allowed": self.let["time"]} if "time" in self.let else {}),
+            **({"messages_allowed": int(self.let["messages"])} if "messages" in self.let else {}),
         }
-
-    @classmethod
-    def from_json(cls, kept: object) -> "WorkMeter":
-        """A meter as a note kept it; one as the settings allow where nothing readable was kept."""
-        fresh = cls.from_settings()
-        if not isinstance(kept, dict):
-            return fresh
-        try:
-            return cls(
-                seconds_allowed=float(kept["seconds_allowed"]),
-                messages_allowed=int(kept["messages_allowed"]),
-                seconds_step=float(kept["seconds_step"]),
-                messages_step=int(kept["messages_step"]),
-                seconds=max(0.0, float(kept["seconds"])),
-                messages=max(0, int(kept["messages"])),
-            )
-        except (KeyError, TypeError, ValueError):
-            return fresh
 
     @property
     def limits_time(self) -> bool:
@@ -149,9 +152,11 @@ class WorkMeter:
         return self.seconds_step if measure == "time" else float(self.messages_step)
 
     def allow_more(self, measure: Measure, now: float, more: float | None = None) -> None:
-        """Allow ``more`` (by default as much again as at first) from what was used when the user said so."""
-        more = self.step(measure) if more is None else more
+        """Allow ``more`` than was used by now; without it, as much again as at first, which is the user's word."""
+        upto = self.used(measure, now) + (self.step(measure) if more is None else more)
         if measure == "time":
-            self.seconds_allowed = self.worked(now) + more
+            self.seconds_allowed = upto
         else:
-            self.messages_allowed = self.messages + int(more)
+            self.messages_allowed = int(upto)
+        if more is None:
+            self.let[measure] = upto

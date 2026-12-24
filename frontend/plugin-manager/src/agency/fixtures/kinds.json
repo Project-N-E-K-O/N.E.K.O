@@ -16,7 +16,7 @@
         "host_compacts": false,
         "images": true,
         "resume": true,
-        "usage": "none",
+        "usage": "context",
         "asks_before": "writes_and_commands",
         "model_route": "own"
       },
@@ -45,7 +45,7 @@
         "host_compacts": false,
         "images": true,
         "resume": true,
-        "usage": "none",
+        "usage": "context",
         "asks_before": "writes_and_commands",
         "model_route": "own"
       },
@@ -119,7 +119,7 @@
         "host_compacts": false,
         "images": true,
         "resume": true,
-        "usage": "none",
+        "usage": "context",
         "asks_before": "writes_and_commands",
         "model_route": "own"
       },
@@ -148,7 +148,7 @@
         "host_compacts": false,
         "images": true,
         "resume": true,
-        "usage": "none",
+        "usage": "context",
         "asks_before": "writes_and_commands",
         "model_route": "own"
       },

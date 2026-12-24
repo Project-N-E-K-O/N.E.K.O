@@ -688,6 +688,32 @@ class UsageEvent(_SessionEvent):
     model: str | None = None
 
 
+class ContextEvent(_SessionEvent):
+    """How full the conversation is, from a runtime that does not tell of its requests one by one (``UsageEvent``).
+
+    0 where that is not known (any more): the conversation began anew, and nothing was said of it yet.
+    """
+
+    type: Literal["context"] = "context"
+    used: int
+    window: int
+
+
+class WorkEvent(_SessionEvent):
+    """How much work the commission took so far, from a runtime that measures that (``nekopower/acp/limits.py``): all of it, each time.
+
+    The host keeps the latest with the commission and hands it back where
+    that is gone on with (``budget`` with ``standing``, ``took``).
+    """
+
+    type: Literal["work"] = "work"
+    seconds: float
+    messages: int
+    # Up to where the user let it go on, of what they were asked about.
+    seconds_allowed: float | None = None
+    messages_allowed: int | None = None
+
+
 class EphemeralAnswerEvent(_SessionEvent):
     """Answer to one ``ask_ephemeral`` side question."""
 
@@ -946,6 +972,8 @@ SessionEvent = Union[
     ToolEndEvent,
     ReportEvent,
     UsageEvent,
+    ContextEvent,
+    WorkEvent,
     EphemeralAnswerEvent,
     ModelCapabilityEvent,
     ModelFallbackEvent,
@@ -969,6 +997,8 @@ RuntimeEvent = Annotated[
         ToolEndEvent,
         ReportEvent,
         UsageEvent,
+        ContextEvent,
+        WorkEvent,
         EphemeralAnswerEvent,
         ModelCapabilityEvent,
         ModelFallbackEvent,

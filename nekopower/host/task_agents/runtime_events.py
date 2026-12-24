@@ -37,6 +37,7 @@ from typing import Any
 from nekopower.host.ledger import (
     ACTIVE_STATUSES,
     ENDED_STATUSES,
+    SESSION_ROWS_PREFIX,
     Commission,
     Transition,
     extract_capability_target,
@@ -442,6 +443,23 @@ class RuntimeEventsMixin:
         session = self._sessions.get(self._held_by.get(spoken_of, ""))
         if session is None:
             # Process-level messages, and events of sessions already released.
+            return
+        if kind in ("context", "work"):
+            # For the board, and for what limits the work (``_work_so_far``). Put down before anything else
+            # looks at it: it is nothing the run says, and no sign that it is at work or took what it was sent.
+            # Each says how it stands in all: one that cannot be written is made up for by the next that comes.
+            told = {key: value for key, value in self._compact(event).items() if key != "seq" and value is not None}
+            # How full its context is is of the session, whichever commission it is at: among the rows of its own.
+            of = session.commission_id if kind == "work" else f"{SESSION_ROWS_PREFIX}{session.session_id}"
+            try:
+                # Tried again a few times: it is not told anew before it changes, and the session may be over with it.
+                await self._looked(
+                    lambda: self._ledger.append_event(of, str(kind), told), what=f"to put down what a runtime told of itself ({kind})",
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - what was told before stands; what comes next is acted on all the same
+                logger.warning("what a runtime told of commission %s (%s) could not be put down", session.commission_id, kind, exc_info=True)
             return
         if kind in ("text", "thinking", "tool_start", "usage", "ended", "error") and not (
             kind == "error" and event.get("command") == "start" and session.refused_runtime
