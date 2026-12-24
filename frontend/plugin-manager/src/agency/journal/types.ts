@@ -108,8 +108,7 @@ interface EntryBase {
   commission: string | null
 }
 
-/** `context`: how much it remembers by now, of a kind that says that and nothing of its requests. */
-export interface TurnUsage { requests: number; tokens: number; context?: number }
+export interface TurnUsage { requests: number; tokens: number }
 
 export interface TurnEntry extends EntryBase {
   type: 'turn'

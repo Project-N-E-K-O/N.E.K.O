@@ -12,8 +12,8 @@ const APART_MS = 1000
 const EVERY_MS = 60_000
 
 /**
- * What changes it: a request more in a turn (the turn says how many it has), or how much it remembers where the kind says
- * only that, a turn's end, another thing in hand, and a helper that begins or ends. What could not be read is left as it was,
+ * What changes it: a turn, which is newer (`rev`) with each request, with how full its context is where its kind says only
+ * that, and as it ends; another thing in hand; and a helper that begins or ends. What could not be read is left as it was,
  * and read with the next change.
  */
 export function useMeter(session: string, journal: () => Journal | null, row: () => SessionRow | null): ShallowRef<SessionMeter | null> {
@@ -39,7 +39,7 @@ export function useMeter(session: string, journal: () => Journal | null, row: ()
   const moved = () => {
     const turns = journal()?.turns.value.slice(-3).map((turn) => {
       const head = turn.entries.value.find((entry): entry is TurnEntry => entry.type === 'turn')
-      return `${turn.id}:${head?.usage?.requests ?? ''}:${head?.usage?.context ?? ''}:${head?.ended_at ?? ''}`
+      return `${turn.id}:${head?.rev ?? ''}`
     }) ?? []
     const now = row()
     return [...turns, now?.commission?.id, now?.commission?.status, now?.subagents_running, now?.runtime].join('|')

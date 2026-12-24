@@ -591,11 +591,9 @@ class _Builder:
         _bump(self.turn, row.rowid)
 
     def _on_context(self, row: Row, payload: Mapping[str, Any]) -> None:
-        used = payload.get("used")
-        if self.turn is None or not isinstance(used, int):
-            return
-        self.turn["usage"]["context"] = used
-        _bump(self.turn, row.rowid)
+        # No entry says it (the board reads it, ``usage_board``): the turn is newer by it, so that a page that looks on asks anew.
+        if self.turn is not None:
+            _bump(self.turn, row.rowid)
 
     def _on_reply_start(self, row: Row, payload: Mapping[str, Any]) -> None:
         self.reply = self._entry("reply", row, text="")

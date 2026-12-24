@@ -572,16 +572,16 @@ describe('how it stands', () => {
       vi.useRealTimers()
     }
   })
-  it('is read again as it remembers more, where that is all its kind says of what it uses', async () => {
+  it('is read again with whatever makes its turn newer, also where no request is known of', async () => {
     vi.useFakeTimers()
     try {
       vi.mocked(getMeter).mockReset().mockResolvedValue({} as SessionMeter)
-      const turn = ref({ type: 'turn', id: 't1', ended_at: null, usage: { requests: 0, tokens: 0, context: 5000 } })
+      const turn = ref({ type: 'turn', id: 't1', rev: 5, ended_at: null, usage: { requests: 0, tokens: 0 } })
       const journal = { turns: shallowRef([{ id: 't1', entries: computed(() => [turn.value]) }]) } as unknown as Journal
       show(defineComponent({ setup: () => { useMeter('s1', () => journal, () => null); return () => null } }), {})
       await vi.advanceTimersByTimeAsync(10)
       expect(getMeter).toHaveBeenCalledTimes(1)
-      turn.value = { ...turn.value, usage: { requests: 0, tokens: 0, context: 9000 } }
+      turn.value = { ...turn.value, rev: 9 }
       await vi.advanceTimersByTimeAsync(1100)
       expect(getMeter).toHaveBeenCalledTimes(2)
     } finally {
