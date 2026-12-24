@@ -80,7 +80,8 @@ CREATE TABLE IF NOT EXISTS outside_sessions (
     stamp TEXT NOT NULL DEFAULT '',
     opened_at REAL,
     continued_at REAL,
-    deleting_at REAL
+    deleting_at REAL,
+    card_title TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS outside_sessions_by_foreign ON outside_sessions (runtime, foreign_id);
 CREATE INDEX IF NOT EXISTS outside_sessions_by_time ON outside_sessions (updated_at);
@@ -121,6 +122,8 @@ class Outside:
     opened_at: float | None
     continued_at: float | None
     deleting_at: float | None
+    # The title that the card of the session of the host's got with a name: another there is one the user wrote.
+    card_title: str = ""
 
     @property
     def found_as(self) -> str:
@@ -221,6 +224,7 @@ class OutsideRecords:
     async def put(
         self, runtime: str, account: str, rows: Sequence[Listed], *, whole: bool, since: float | None, archived: bool,
         projects: Mapping[str, str], ours: frozenset[str] = frozenset(), asked_at: float | None = None,
+        asks: frozenset[str] | None = None,
     ) -> bool:
         """Take in what one place told; returns whether anything a page shows changed.
 
@@ -229,7 +233,8 @@ class OutsideRecords:
         this account alone and is not is gone there. ``projects``: which
         project of the host each folder is. ``ours``: the sessions of the
         host's own task agents. ``asked_at``: when the place was asked, for
-        what was done here meanwhile.
+        what was done here meanwhile. ``asks``: the accounts that are asked,
+        this one among them; None for any there is.
         """
         ledger = self._ledger
 
@@ -274,9 +279,11 @@ class OutsideRecords:
                 if self._touched.get(about, -1.0) >= before:
                     # Given another name, or put away, from here since it was asked.
                     del values["title"], values["archived"]
-                elif account != (known.account if known.account in accounts else accounts[0]) and known.title:
+                elif known.shown_title and account != next(
+                    (name for name in (known.account, *accounts) if name in accounts and (asks is None or name in asks)), account
+                ):
                     # In several accounts, each with a copy that may be called otherwise: it is what it is in the one it
-                    # is looked at in (``found_as``), whichever is asked last.
+                    # is looked at in (``found_as``), whichever is asked last. Where that is not asked, in the next.
                     del values["title"], values["first_words"], values["archived"]
                 if known.deleting_at is not None and known.deleting_at < self._begun_at:
                     # The host went away as it was being deleted, and it is there still: it was not.
@@ -375,10 +382,11 @@ class OutsideRecords:
         name = self._ledger._free_name(conn, row["lanlan_name"], named["name"])
         conn.execute("UPDATE sessions SET name = ? WHERE id = ?", (name, held.id))
         conn.execute("UPDATE agents SET name = ? WHERE id = ?", (name, row["agent_id"]))
-        if row["title_by"] != "user" or (by_user and row["title"] == _named(was, by_user=True).get("title")):
+        if row["title_by"] != "user" or (by_user and row["title"] == held.card_title):
             conn.execute(
                 "UPDATE sessions SET title = ?, title_by = ? WHERE id = ?", (named["title"], named["title_by"], held.id)
             )
+            self._write(conn, held.id, {"card_title": named["title"]})
         self._ledger._session_changed(conn, held.id, "name")
 
     async def name_taken(self, session_id: str, name: str) -> bool:
@@ -695,7 +703,7 @@ class OutsideRecords:
                 "wanted_runtime": held.runtime, "account": held.account,
             }
             session = ledger._insert_session(conn, values)
-            self._write(conn, held.id, {"continued_at": now, "hidden": 0})
+            self._write(conn, held.id, {"continued_at": now, "hidden": 0, "card_title": session.title})
             self._list_changed(conn)
             return session
 

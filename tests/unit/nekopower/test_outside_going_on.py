@@ -1185,6 +1185,9 @@ async def test_the_title_the_user_wrote_on_the_card_is_the_users_whatever_it_is_
         assert await card() == (name, name, "user")
     await called_there("Named again")
     assert await card() == ("Named again", "Mine too", "user")
+    # It came with a name and was not written for itself: it goes along with the next all the same.
+    await host.outside.rename(session, "Mine again")
+    assert await card() == ("Mine again", "Mine again", "user")
     await host.ledger.write_card(session, by="user", title="What I wrote")
     await called_there("And again")
     assert await card() == ("And again", "What I wrote", "user")
@@ -1223,3 +1226,106 @@ async def test_one_that_is_called_otherwise_in_another_account_keeps_its_name(th
     for _again in range(2):
         assert await told("own", "As it is here", False) == "As it is here"
         assert await told("acct-x", "As it is there", True) == "As it is here"
+
+
+async def test_one_without_a_title_keeps_its_name_and_one_whose_account_is_not_asked_has_that_of_the_next(there, tmp_path):  # noqa: F811
+    host, _client, _driver, theirs, session = await gone_on(there, tmp_path)
+    row, records = theirs.rows["theirs-1"], host.outside.records
+    await records.update(session, title="", first_words="Fix it")
+    # (What was changed from here just now is not taken from a list: that is not what this is about.)
+    records._touched.clear()
+
+    async def told(account: str, title: str, archived: bool, asks: frozenset[str] | None = None) -> tuple[str, bool]:
+        await records.put(
+            "fake", account, [replace(row, title=title, first_words="Fix it", archived=archived)], whole=False, since=None,
+            archived=True, projects={}, asks=asks,
+        )
+        held = await records.get(session)
+        assert held.shown_title == (await host.ledger.get_session(session)).name
+        return held.shown_title, held.archived
+
+    assert await told("acct-x", "Other", True) == ("Fix it", False)
+    # Nobody is signed in as the one it is looked at in: what is done in the others is seen, in the first of them.
+    asks = frozenset({"acct-x", "acct-y"})
+    assert await told("acct-x", "Other", True, asks) == ("Other", True)
+    assert await told("acct-y", "Yet another", False, asks) == ("Other", True)
+    assert await told("own", "Mine", False) == ("Mine", False)
+
+
+@pytest.mark.parametrize("on", [True, False])
+async def test_that_they_share_is_on_record_as_it_is_though_nobody_waits_for_it(there, tmp_path, monkeypatch, on):  # noqa: F811
+    from utils import file_utils
+
+    host, _driver, homes = await _two_accounts(there, tmp_path)
+    if not on:
+        await host.outside.share("fake", True)
+    real, writing, go_on = file_utils.atomic_write_json, threading.Event(), threading.Event()
+
+    def slow(path: Any, value: Any, **more: Any) -> None:
+        writing.set()
+        assert go_on.wait(20)
+        real(path, value, **more)
+
+    monkeypatch.setattr(file_utils, "atomic_write_json", slow)
+    changing = asyncio.ensure_future(host.outside.share("fake", on))
+    await asyncio.to_thread(writing.wait, 20)
+    changing.cancel()
+    await asyncio.sleep(0.05)
+    go_on.set()
+    with pytest.raises(asyncio.CancelledError):
+        await changing
+    assert ("fake" in host.outside._shared(), [sharing.is_link(home / "projects") for home in homes]) == (on, [on, on])
+
+
+async def test_what_is_said_there_as_it_was_read_is_not_passed_over(there, monkeypatch):  # noqa: F811
+    host, _client, _driver, theirs = there
+    theirs.abilities = replace(theirs.abilities, reads_quietly=False)
+    theirs.put("one", "a")
+    (row,) = (await listed(host))["sessions"]
+    assert await host.outside.follow(row["id"])
+    reads, bumps, read, says = [], 0, theirs.read, True
+
+    async def loud(place: Any, about: Any) -> Any:
+        nonlocal bumps
+        reads.append(await read(place, about))
+        bumps += 1
+        if says and len(reads) == 1:
+            theirs.say("one", "just then")
+        return reads[-1]
+
+    async def stamp(_place: Any, _about: Any) -> str:
+        return f"{len(theirs.turns['one'])}:{bumps}"
+
+    monkeypatch.setattr(theirs, "read", loud)
+    monkeypatch.setattr(theirs, "stamp", stamp)
+    # Nothing new was in what was read; what was said right after is there the next time.
+    assert not await host.outside.follow(row["id"])
+    assert await host.outside.follow(row["id"])
+    # That it looks changed whenever it is read is no reason to read it for ever.
+    assert not await host.outside.follow(row["id"])
+    many = len(reads)
+    assert not await host.outside.follow(row["id"]) and len(reads) == many
+
+
+async def test_what_is_changed_in_an_account_is_seen_where_nobody_is_signed_in_as_the_other(there, tmp_path, monkeypatch):  # noqa: F811
+    host, driver, first = await _only_one_has(there, tmp_path)
+    await host.outside.records.update((await _old_one(host)).id, title="As it was")
+    host.outside.records._touched.clear()
+    row = replace(there[3].rows["old"], title="As it is there", updated_at=time.time())
+    real = driver.accounts.environment
+
+    async def environment(runtime: str, account: str) -> Any:
+        if account == first:
+            raise AccountRefused("account_needs_login")
+        return await real(runtime, account)
+
+    async def told(account: str) -> list[Any]:
+        return [row] if account == "own" else []
+
+    _each_its_own(there[3], monkeypatch, asked=told)
+    monkeypatch.setattr(driver.accounts, "environment", environment)
+    # That nobody is signed in is found out as it is asked, which may be after the others were.
+    for _list in range(2):
+        await listed(host)
+    held = await _old_one(host)
+    assert (held.title, held.account) == ("As it is there", first)

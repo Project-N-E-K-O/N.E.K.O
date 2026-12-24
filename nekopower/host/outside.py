@@ -50,7 +50,7 @@ from nekopower.host.runtimes import RuntimeUnavailable
 from nekopower.outside import sharing
 from nekopower.outside.follow import UNTIMED, follow, latest
 from nekopower.outside.talk import Talks
-from nekopower.outside.types import Listing, OutsideRefused, Place, Turn, Way
+from nekopower.outside.types import Listed, Listing, OutsideRefused, Place, Turn, Way
 from nekopower.outside.ways import WAYS, way_of
 from nekopower.runtime_drivers import AccountRefused, accounts_of
 from utils.asyncio_executor import finish_through_cancellation, to_thread_through_cancellation
@@ -405,8 +405,12 @@ class OutsideSessions:
                 # Told of folders that were another's by then: one that is not among these may be there all the same.
                 asked.state = "waiting"
                 return False
+            # (Whether one that waits yet can be asked is as it was the last time.)
+            asks = frozenset(
+                name for (kind, name), each in self._asked.items() if kind == asked.kind and each.code != "not_signed_in"
+            )
             await self.records.put(
-                asked.kind, asked.account, told.rows, whole=told.whole, since=since, archived=told.archived_whole,
+                asked.kind, asked.account, told.rows, asks=asks, whole=told.whole, since=since, archived=told.archived_whole,
                 projects=_by_folder(projects, [row.workdir for row in told.rows]), ours=ours, asked_at=begun,
             )
             asked.state, asked.count, asked.at = "done", len(told.rows), self._ledger._clock()
@@ -494,9 +498,6 @@ class OutsideSessions:
                 if refused.code == "gone" and held.missing_since is None and self._is_as_it_was(held.runtime, moves):
                     await self.records.update(outside_id, missing_since=self._ledger._clock())
                 raise
-            if not way.abilities.reads_quietly:
-                # Reading it may have made it look changed: that is no reason to read it again.
-                stamp = await way.stamp(place, held.listed)
             reading = latest(whole, OUTSIDE_ROWS_MAX)
             late = bool(done.runs) and self._ledger._clock() - done.runs[-1][1] >= _PATIENCE_SECONDS
             ours = _Ours(done, behind=bool(held.mark.get("behind")), late=late)
@@ -519,8 +520,26 @@ class OutsideSessions:
             found.mark.pop("behind", None)
             # Something was new: more may have come as it was read, or after it within the same second, and be told apart
             # by nothing. Read once more the next time, until there is nothing new; only then is that how far it was read.
+            if not found.rows and not way.abilities.reads_quietly:
+                stamp = await self._stamp_after(way, place, held.listed, stamp, found.mark)
             await self.records.follow(outside_id, found.rows, found.mark, stamp="" if found.rows else stamp or "", anew=anew)
             return bool(found.rows)
+
+    @staticmethod
+    async def _stamp_after(way: Way, place: Place, listed: Listed, before: str | None, mark: dict[str, Any]) -> str | None:
+        """Return the stamp of a session as it was read, for a kind that reading may make look changed; empty where there is more to read.
+
+        That it looks changed is no reason to read it again by itself. But
+        the user may have said something there just then: so it is read
+        once more, after the stamp that is kept. (Of one that looks changed
+        each time it is read, that is told no better than up to there.)
+        """
+        from config.nekopower_settings import OUTSIDE_ROWS_MAX
+
+        if await way.stamp(place, listed) == before:
+            return before
+        again = follow(mark, latest(await way.read(place, listed), OUTSIDE_ROWS_MAX))
+        return "" if again.rows or again.broken else await way.stamp(place, listed)
 
     async def looked_at(self, session_ids: Sequence[str]) -> None:
         """Read on what is new of the sessions of other programs among these, now that a page follows them (one connects, or does again)."""
@@ -759,6 +778,8 @@ class OutsideSessions:
         way = self.way(kind)
         if way is None or way.abilities.shares != "links":
             raise OutsideRefused("unsupported")
+        saved: list[bool] = []
+
         def write() -> None:
             from utils.file_utils import atomic_write_json
 
@@ -769,6 +790,7 @@ class OutsideSessions:
                 path = self._state_dir() / _SHARED_FILE
                 path.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_json(path, sorted(kinds))
+            saved.append(on)
 
         told: dict[str, Any] = {"kept": [], "differing": [], "skipped": []}
         shared: list[sharing.Shared] = []
@@ -790,12 +812,15 @@ class OutsideSessions:
                             await to_thread_through_cancellation(lambda its=home, name=account, keeps=its_own: (
                                 sharing.part(its, way.shared_folders, keeps), parted.append(name),
                             ))
-                    await asyncio.to_thread(write)
+                    await to_thread_through_cancellation(write)
                 except BaseException:
+                    if saved:
+                        # Done, and it is on record: only that nobody waits for the answer any more.
+                        raise
                     # All of them, or none: a page says of the kind whether they are. (Parted half way it is on
                     # still, and those that were parted are linked again with the next list: ``_join_late``.)
                     for done in reversed(shared):
-                        await asyncio.shield(asyncio.to_thread(sharing.undo, done))
+                        await to_thread_through_cancellation(sharing.undo, done)
                     raise
                 finally:
                     # However it went: an account may be removed as soon as it is let go of.
