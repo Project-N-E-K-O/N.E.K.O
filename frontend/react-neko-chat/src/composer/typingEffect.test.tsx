@@ -664,6 +664,70 @@ describe('glow line trail', () => {
     expect(count('trail')).toBe(0);
   });
 
+  it('lights the same trail up again when typing resumes while it is fading, instead of butting a new one against it', () => {
+    useFakeTimers();
+    const { input, typeText } = setup();
+    typeText('ab');
+    const [trail] = liveTrails();
+    act(() => {
+      vi.advanceTimersByTime(GLOW_TRAIL_IDLE_MS + 200);
+    });
+    expect(liveTrails()).toHaveLength(0);
+    typeText('c');
+    expect(count('trail')).toBe(1);
+    expect(liveTrails()[0]).toBe(trail);
+    expect(px(trail, '--fx-w')).toBeCloseTo(3 * CHAR_PX, 0);
+    // 收的时候定的移除计时不能把续上的这道也带走。
+    act(() => {
+      vi.advanceTimersByTime(GLOW_TRAIL_IDLE_MS - 10);
+    });
+    expect(liveTrails()[0]).toBe(trail);
+    // 换了地方打：正在收的那道照常收完，另起一道。
+    act(() => {
+      vi.advanceTimersByTime(100);
+    });
+    input.selectionStart = input.selectionEnd = 0;
+    typeText('x');
+    expect(count('trail')).toBe(2);
+    expect(liveTrails()[0]).not.toBe(trail);
+  });
+
+  it('lights a fading trail up again as soon as an IME composition starts at its head', () => {
+    useFakeTimers();
+    const { input, typeText } = setup();
+    typeText('ab');
+    const [trail] = liveTrails();
+    act(() => {
+      vi.advanceTimersByTime(GLOW_TRAIL_IDLE_MS + 200);
+    });
+    fire(input, new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+    // 拼一个词常常比光收完还久。
+    act(() => {
+      vi.advanceTimersByTime(GLOW_TRAIL_IDLE_MS * 2);
+    });
+    input.value += '呀';
+    input.selectionStart = input.selectionEnd = input.value.length;
+    fire(input, new CompositionEvent('compositionend', { bubbles: true, data: '呀' }));
+    expect(count('trail')).toBe(1);
+    expect(liveTrails()[0]).toBe(trail);
+  });
+
+  it('leaves a fading trail alone when a composition starts somewhere else', () => {
+    useFakeTimers();
+    const { input, typeText } = setup();
+    typeText('abcdef');
+    act(() => {
+      vi.advanceTimersByTime(GLOW_TRAIL_IDLE_MS + 100);
+    });
+    input.selectionStart = input.selectionEnd = 1;
+    fire(input, new CompositionEvent('compositionstart', { bubbles: true, data: '' }));
+    expect(liveTrails()).toHaveLength(0);
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(count('trail')).toBe(0);
+  });
+
   it('starts a new trail when typing somewhere else', () => {
     const { input, typeText } = setup();
     typeText('abcdef');
@@ -1759,6 +1823,96 @@ describe('while the compact input is still sliding up to a new line', () => {
   });
 });
 
+describe('when something else pushes the input away', () => {
+  // 完整聊天窗里弹出回复选项：输入行被顶上去，大小不变，也没有人打字。
+  const moveTo = (input: HTMLTextAreaElement, left: number, top: number, height = 40) => {
+    input.getBoundingClientRect = () => ({
+      x: left, y: top, left, top, right: left + 200, bottom: top + height, width: 200, height, toJSON: () => ({}),
+    });
+  };
+  const spots = () => Array.from(document.querySelectorAll<HTMLElement>(`.${TYPING_EFFECT_ITEM_CLASS}`))
+    .map((item) => [px(item, '--fx-x'), px(item, '--fx-y')]);
+
+  it.each(['glow-line', 'starburst', 'combo', 'paw', 'notes'])('%s goes along with it', (style) => {
+    const { input, typeChar } = setupStyle(style);
+    'abcdefg '.split('').forEach((ch) => typeChar(ch));
+    const before = spots();
+    expect(before.length).toBeGreaterThan(0);
+    moveTo(input, 16, -80);
+    flushFrames();
+    const after = spots();
+    expect(after).toHaveLength(before.length);
+    after.forEach(([x, y], index) => {
+      expect(x - before[index][0]).toBeCloseTo(6, 0);
+      expect(y - before[index][1]).toBeCloseTo(-100, 0);
+    });
+    // 停在新位置上，不会一直挪。
+    flushFrames();
+    expect(spots()).toEqual(after);
+  });
+
+  it('keeps dragging the same glow from the new place', () => {
+    const { input, typeChar } = setupStyle('glow-line');
+    'abc'.split('').forEach((ch) => typeChar(ch));
+    const [trail] = liveTrails();
+    const width = px(trail, '--fx-w');
+    // 挪开和下一个字落在同一帧里。
+    moveTo(input, 10, -80);
+    typeChar('d');
+    expect(count('trail')).toBe(1);
+    expect(liveTrails()[0]).toBe(trail);
+    expect(px(trail, '--fx-w')).toBeCloseTo(width + CHAR_PX, 0);
+  });
+
+  it('keeps the paws where they are under their words when typing goes on', () => {
+    useFakeTimers();
+    const { input, typeChar } = setupStyle('paw');
+    'ab '.split('').forEach((ch) => typeChar(ch));
+    moveTo(input, 10, -80);
+    flushFrames();
+    vi.advanceTimersByTime(300);
+    'cd '.split('').forEach((ch) => typeChar(ch));
+    const paws = items('paw');
+    expect(paws).toHaveLength(2);
+    paws.forEach((paw) => expect(paw.classList.contains(TYPING_EFFECT_LEAVING_CLASS)).toBe(false));
+    // 走路接着上一步，不从头迈。
+    expect(px(paws[1], '--fx-y')).toBeGreaterThan(px(paws[0], '--fx-y'));
+  });
+
+  it('takes along a paw that only landed after typing paused', () => {
+    useFakeTimers();
+    const { input, typeChar } = setupStyle('paw');
+    'hello'.split('').forEach((ch) => typeChar(ch));
+    // 等停手的这一会儿屏幕上什么也没有，已经不在看了。
+    flushFrames();
+    expect(frames).toHaveLength(0);
+    vi.advanceTimersByTime(PAW_PAUSE_MS);
+    const [[x, y]] = spots();
+    flushFrames();
+    moveTo(input, 10, -80);
+    flushFrames();
+    expect(spots()).toEqual([[x, expect.closeTo(y - 100, 0)]]);
+  });
+
+  it('leaves a change of size to what already handles it', () => {
+    const { input, typeChar } = setupStyle('paw');
+    'ab '.split('').forEach((ch) => typeChar(ch));
+    const before = spots();
+    moveTo(input, 10, 0, 60);
+    flushFrames();
+    expect(spots()).toEqual(before);
+  });
+
+  it('stops looking once nothing is left on screen', () => {
+    const { typeChar } = setupStyle('paw');
+    'ab '.split('').forEach((ch) => typeChar(ch));
+    expect(frames).toHaveLength(1);
+    items('paw').forEach((paw) => paw.remove());
+    flushFrames();
+    expect(frames).toHaveLength(0);
+  });
+});
+
 describe('when the chat bar starts folding into the yarn ball', () => {
   // 一开始收，外层就标上 inert；输入框要等收完（约 1 秒）才拿掉。
   const fold = async (input: HTMLTextAreaElement) => {
@@ -1897,7 +2051,7 @@ describe('keeping clear of the text', () => {
     type('glow-line', 'ab', ' ');
     // 空格从 16px 到 24px，正中 20px；输入框左边在 10px。
     expect(px(last('tip'), '--fx-x')).toBe(30);
-    expect(px(last('tip'), '--fx-y')).toBe(20 + LINE_PX + 1);
+    expect(px(last('tip'), '--fx-y')).toBe(20 + LINE_PX + 3);
   });
 
   it('floats notes from above the first line, whichever line is being typed', () => {

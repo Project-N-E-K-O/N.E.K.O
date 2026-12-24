@@ -307,6 +307,23 @@ function placeItem(doc: Document, variant: string, x: number, y: number, vars: R
   return item;
 }
 
+/** 屏幕上的特效一起平移（输入框被别的东西顶开了）。 */
+function shiftItems(doc: Document, dx: number, dy: number): void {
+  const items = Array.from(doc.querySelectorAll<HTMLElement>(`.${TYPING_EFFECT_LAYER_CLASS} > .${TYPING_EFFECT_ITEM_CLASS}`));
+  // 输入框是一下子挪过去的，特效也一下子跟上，不走位置的过渡（正在淡出的除外：停掉过渡它就一下没了）。
+  const instant = items.filter((item) => !item.classList.contains(TYPING_EFFECT_LEAVING_CLASS));
+  instant.forEach((item) => { item.style.transition = 'none'; });
+  items.forEach((item) => {
+    const x = parseFloat(item.style.getPropertyValue('--fx-x')) || 0;
+    const y = parseFloat(item.style.getPropertyValue('--fx-y')) || 0;
+    item.style.setProperty('--fx-x', `${(x + dx).toFixed(1)}px`);
+    item.style.setProperty('--fx-y', `${(y + dy).toFixed(1)}px`);
+  });
+  // 让新位置先算进去，再把过渡还回来。
+  if (instant.length > 0) void instant[0].offsetWidth;
+  instant.forEach((item) => { item.style.transition = ''; });
+}
+
 /** 消息发出去了：还在播的这几种特效加快播完，不挂在空了的输入框上（快进而不是换动画，不会跳一下）。 */
 function hurryItems(doc: Document, variants: readonly string[]): void {
   const selector = variants.map((variant) => `.${TYPING_EFFECT_LAYER_CLASS} > .${TYPING_EFFECT_ITEM_CLASS}--${variant}`).join(',');
@@ -345,6 +362,8 @@ export interface TypingEffectInstance {
   onCompositionCancel?(): void;
   /** 输入框滚动了：钉在屏幕上的特效不会跟着走，挪了位的要收掉或挪过去。 */
   onScroll?(textarea: HTMLTextAreaElement): void;
+  /** 输入框整个挪了地方（大小没变）：屏幕上的特效已经跟着平移了，自己记着的坐标也要挪同样多。 */
+  onShift?(textarea: HTMLTextAreaElement, dx: number, dy: number): void;
   /** 正在发出去：onSend 要等到下一帧，这之间先别让计时器把要结算的东西收掉。 */
   onSendStart?(): void;
   /** 消息发出去了（回车或点发送）。 */
@@ -359,6 +378,8 @@ export interface TypingEffectInstance {
 // 打字时光标前拖着一道光，整条只有一个元素。（以前是每个字下面一段、各自亮起各自淡，
 // 连起来是一排明暗不一的碎光，在正看着的字底下一直闪，看久了晃眼。）
 // 光头跟着光标走（有过渡，不跳），尾巴最长 GLOW_TRAIL_MAX_PX、往左渐隐；停下来 GLOW_TRAIL_IDLE_MS 后尾巴往光头收、淡掉。
+// 还没淡完就在原处接着打（或开始组字）：同一道光重新亮起来。另起一道的话，新的头上又有一段渐隐，
+// 和旧的接在一起看得出缺口，像两张贴片拼的。
 // 换了行、光标跳到光尾前面、换了输入框：旧的那道收掉，从新位置重新拖。删字时光头跟着退。
 // 打完一个词，词后空隙的正下方落一颗小四芒星：在光带上原地亮一下，不往上飘，下一个词的首字母不会被它压住。
 // 消息发出去了，光和星马上收走。
@@ -368,6 +389,10 @@ export const GLOW_TRAIL_IDLE_MS = 700;
 const GLOW_TRAIL_COMPOSING_MS = 4000;
 // 两颗词尾星至少隔这么久：长按空格、连打标点时不一串星叠在一起。
 export const GLOW_TIP_MIN_GAP_MS = 180;
+// 停下来后多久淡完、拿掉（比样式里 --leaving 的过渡长一点点）。
+const GLOW_TRAIL_FADE_MS = 480;
+// 光在行的下沿再往下一点：不横穿字脚（手写体的字脚正好在行的下沿）。
+const GLOW_DROP_PX = 1;
 // 词尾星的中心在光带下面一点：星的上尖刚好够到字脚。
 const GLOW_TIP_DROP_PX = 2;
 
@@ -379,6 +404,8 @@ export function createGlowLineEffect(): TypingEffectInstance {
   let headX = 0;
   let lineTop = 0;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  // 停下来、正在淡的那道什么时候拿掉。不是 null 就是正在淡，还能重新亮起来。
+  let fadeTimer: ReturnType<typeof setTimeout> | null = null;
   let lastTipAt = -Infinity;
 
   const clearIdle = () => {
@@ -388,16 +415,38 @@ export function createGlowLineEffect(): TypingEffectInstance {
     }
   };
 
-  // 收掉这道光（尾巴往光头收、淡掉）。
-  const retire = () => {
+  // 停下来了：尾巴往光头收、淡掉。淡完之前还认得它，接着打能重新亮起来。
+  const rest = () => {
     clearIdle();
-    if (trail) fadeOutItem(trail);
+    if (!trail || fadeTimer !== null) return;
+    const fading = trail;
+    fading.classList.add(TYPING_EFFECT_LEAVING_CLASS);
+    fadeTimer = setTimeout(() => {
+      removeItem(fading);
+      // 这时可能已经另起了一道，别把新的那道的记号清掉。
+      if (trail === fading) {
+        trail = null;
+        fadeTimer = null;
+      }
+    }, GLOW_TRAIL_FADE_MS);
+  };
+
+  const wake = () => {
+    if (fadeTimer !== null) clearTimeout(fadeTimer);
+    fadeTimer = null;
+    trail?.classList.remove(TYPING_EFFECT_LEAVING_CLASS);
+  };
+
+  // 不要这道了：照样淡掉，但不再接它。
+  const retire = () => {
+    rest();
     trail = null;
+    fadeTimer = null;
   };
 
   const armIdle = (ms: number) => {
     clearIdle();
-    idleTimer = setTimeout(retire, ms);
+    idleTimer = setTimeout(rest, ms);
   };
 
   const onTrailLine = (textarea: HTMLTextAreaElement, caret: CaretBox) => (
@@ -411,6 +460,16 @@ export function createGlowLineEffect(): TypingEffectInstance {
     trail.style.setProperty('--fx-w', `${Math.max(4, head.x - tail).toFixed(1)}px`);
   };
 
+  const composing = () => {
+    // 光还在淡、又正好在光头上开始组字：现在就亮回来，等上屏时它早淡完了。
+    if (trail && target && fadeTimer !== null) {
+      const caret = getVisibleCaretBox(target, target.selectionEnd ?? target.value.length);
+      if (!caret || !onTrailLine(target, caret) || Math.abs(caret.x - headX) >= 2) return;
+      wake();
+    }
+    if (trail) armIdle(GLOW_TRAIL_COMPOSING_MS);
+  };
+
   return {
     onInsert: (textarea, insert) => {
       const endPosition = textarea.selectionEnd ?? textarea.value.length;
@@ -419,7 +478,7 @@ export function createGlowLineEffect(): TypingEffectInstance {
         retire();
         return;
       }
-      const baseline = head.top + head.lineHeight - 1;
+      const baseline = head.top + head.lineHeight + GLOW_DROP_PX;
       const doc = textarea.ownerDocument;
       // 这次插入的第一个字在哪。正好接在光头上（同一行、同一位置）才接着拖；
       // 光标被点到别处再打字，就重新起一道，不把中间的字也拖上。
@@ -428,6 +487,7 @@ export function createGlowLineEffect(): TypingEffectInstance {
         // 行尾挂着的空格不会让光标再往右：停在原处也算接着拖。
         && Math.abs(from.x - headX) < 2 && head.x >= headX;
       if (continues) {
+        wake();
         tail = Math.max(tail, head.x - GLOW_TRAIL_MAX_PX);
         setShape(head);
       } else {
@@ -453,7 +513,7 @@ export function createGlowLineEffect(): TypingEffectInstance {
       armIdle(GLOW_TRAIL_IDLE_MS);
     },
     onDelete: (textarea) => {
-      if (!trail || target !== textarea) return;
+      if (!trail || fadeTimer !== null || target !== textarea) return;
       const head = getVisibleCaretBox(textarea, textarea.selectionEnd ?? textarea.value.length);
       // 退到光尾前面、退回上一行了：这道光收掉。
       if (!head || !onTrailLine(textarea, head) || head.x > headX || head.x - tail < 4) {
@@ -468,14 +528,18 @@ export function createGlowLineEffect(): TypingEffectInstance {
       const head = getVisibleCaretBox(textarea, textarea.selectionEnd ?? textarea.value.length);
       if (!head || !onTrailLine(textarea, head)) retire();
     },
-    onCompositionStart: () => {
-      if (trail) armIdle(GLOW_TRAIL_COMPOSING_MS);
+    onShift: (textarea, dx, dy) => {
+      if (target !== textarea) return;
+      tail += dx;
+      headX += dx;
+      lineTop += dy;
     },
+    onCompositionStart: composing,
     onCompositionUpdate: () => {
-      if (trail) armIdle(GLOW_TRAIL_COMPOSING_MS);
+      if (trail && fadeTimer === null) armIdle(GLOW_TRAIL_COMPOSING_MS);
     },
     onCompositionCancel: () => {
-      if (trail) armIdle(GLOW_TRAIL_IDLE_MS);
+      if (trail && fadeTimer === null) armIdle(GLOW_TRAIL_IDLE_MS);
     },
     onSend: () => {
       retire();
@@ -483,6 +547,8 @@ export function createGlowLineEffect(): TypingEffectInstance {
     },
     dispose: () => {
       clearIdle();
+      if (fadeTimer !== null) clearTimeout(fadeTimer);
+      fadeTimer = null;
       if (trail) removeItem(trail);
       trail = null;
       target = null;
@@ -1133,6 +1199,8 @@ export function createComboEffect(): TypingEffectInstance {
       hit(textarea, hits, crit);
     },
     onCompositionUpdate: tap,
+    // 计数和光圈贴着输入框的边，重新对一次比平移准（输入框可能正往下沉着）。
+    onShift: anchorCounter,
     onSendStart: clearTimer,
     onSend: settle,
     onFold: breakCombo,
@@ -1160,7 +1228,7 @@ export function createComboEffect(): TypingEffectInstance {
 // 像猫走一走、停一下。停下之前光标挪了、换了行、删了字、开始组字或发出去了，这一只就不落。
 export const PAW_MIN_GAP_MS = 160;
 export const PAW_MIN_SPACING_PX = 14;
-export const PAW_PAUSE_MS = 500;
+export const PAW_PAUSE_MS = 260;
 // 爪印的基准点在行的下沿再往下 PAW_DROP_PX：整只落在字脚下面，不压字（字的底边大约在行下沿往上四五像素，
 // 爪印 13px，PAW_STEPS 里偏上的那一步顶上也要在这下面）。
 const PAW_DROP_PX = 4;
@@ -1330,6 +1398,15 @@ export function createPawEffect(canPlay: () => boolean = () => true): TypingEffe
       lastLineTop = null;
     },
     onScroll: liftMoved,
+    onShift: (textarea, dx, dy) => {
+      live().forEach((print) => {
+        if (print.textarea !== textarea) return;
+        print.x += dx;
+        print.anchorX += dx;
+        print.lineTop += dy;
+      });
+      if (lastLineTop !== null) lastLineTop += dy;
+    },
     onSend: () => {
       cancelPause();
       live().forEach(lift);
@@ -1480,7 +1557,12 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
     }
     // 到点才放的那些先问一句：问的时候才发现换了样式，这一个就已经被换下来了，不再放。
     const createEffect = (): TypingEffectInstance => {
-      const created: TypingEffectInstance = createTypingEffect(style, () => canPlay() && effect === created);
+      const created: TypingEffectInstance = createTypingEffect(style, () => {
+        if (!canPlay() || effect !== created) return false;
+        // 这就要放了：等着的时候屏幕上可能空过，那时已经不看输入框在哪了，重新看起来。
+        startWatch();
+        return true;
+      });
       return created;
     };
     let effect = createEffect();
@@ -1488,6 +1570,43 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
     const handleMotionPreference = () => {
       if (reducedMotion?.matches) restart();
     };
+    // 特效钉在屏幕上，输入框却可能被别的东西整个顶开（完整聊天窗里弹出回复选项、小窗被拖走）：没有事件会说这件事。
+    // 所以还有特效挂着的时候每一帧看一眼输入框在哪，挪了就让它们跟着平移；都播完了就不看了。
+    let lastInput: HTMLTextAreaElement | null = null;
+    let anchor: { textarea: HTMLTextAreaElement; box: Box } | null = null;
+    let watchFrame: number | null = null;
+    const follow = () => {
+      if (!anchor) return;
+      const { textarea, box } = anchor;
+      const now = inputBox(textarea);
+      anchor.box = now;
+      // 大小也变了的不是单纯挪开（折行、收成毛线球、输入框没了），各样式自己会处理。
+      if (Math.abs(now.width - box.width) >= 0.5 || Math.abs(now.height - box.height) >= 0.5) return;
+      const dx = now.left - box.left;
+      const dy = now.top - box.top;
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) {
+        // 还没算进去的零头留着，慢慢挪的也不会漏掉。
+        anchor.box = box;
+        return;
+      }
+      shiftItems(textarea.ownerDocument, dx, dy);
+      effect.onShift?.(textarea, dx, dy);
+    };
+    const watch = () => {
+      watchFrame = null;
+      if (!anchor?.textarea.ownerDocument.querySelector(`.${TYPING_EFFECT_LAYER_CLASS}`)?.childElementCount) {
+        anchor = null;
+        return;
+      }
+      follow();
+      watchFrame = window.requestAnimationFrame(watch);
+    };
+    function startWatch() {
+      if (!lastInput) return;
+      if (anchor?.textarea !== lastInput) anchor = { textarea: lastInput, box: inputBox(lastInput) };
+      if (watchFrame === null) watchFrame = window.requestAnimationFrame(watch);
+    }
+
     // 特效等到下一帧再放：这一下输入框可能要变高、滚动（React 在事件之后才重新排版），
     // 等它排好再量光标，特效才落在字上，不会先出现在旧位置。按事件的先后依次放。
     // 同一帧里连着的几次插入并成一次：到下一帧时光标已经在最后，分开放的话每次都量在同一个位置上。
@@ -1498,9 +1617,14 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
       const pending = queue;
       queue = [];
       if (!playable) return;
+      // 先让已经挂着的跟到现在的位置，再接着画：不然会当成换了行，光断掉、爪印抬走。
+      follow();
       pending.forEach((item) => {
-        if (item.kind === 'insert') effect.onInsert(item.textarea, item.insert);
-        else if (item.kind === 'send') effect.onSend?.();
+        if (item.kind === 'insert') {
+          effect.onInsert(item.textarea, item.insert);
+          lastInput = item.textarea;
+          startWatch();
+        } else if (item.kind === 'send') effect.onSend?.();
         else item.run(effect);
       });
     };
@@ -1643,6 +1767,7 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
       window.removeEventListener(TYPING_EFFECT_CHANGED_EVENT, refresh);
       foldObserver?.disconnect();
       if (frame !== null) window.cancelAnimationFrame(frame);
+      if (watchFrame !== null) window.cancelAnimationFrame(watchFrame);
       queue = [];
       effect.dispose();
     };
