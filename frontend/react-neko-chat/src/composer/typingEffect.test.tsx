@@ -1894,11 +1894,57 @@ describe('when something else pushes the input away', () => {
     expect(spots()).toEqual([[x, expect.closeTo(y - 100, 0)]]);
   });
 
-  it('leaves a change of size to what already handles it', () => {
-    const { input, typeChar } = setupStyle('paw');
-    'ab '.split('').forEach((ch) => typeChar(ch));
+  it.each([
+    ['starburst', 'burst', STARBURST_IDLE_MS],
+    ['paw', 'paw', PAW_PAUSE_MS],
+  ])('does not move a %s twice when it goes off right after the input moved', (style, variant, wait) => {
+    useFakeTimers();
+    const { input, typeChar } = setupStyle(style);
+    if (variant === 'paw') {
+      // 先留一只在屏幕上，输入框的旧位置才一直记着。
+      'ab '.split('').forEach((ch) => typeChar(ch));
+      vi.advanceTimersByTime(PAW_MIN_GAP_MS);
+    }
+    'cdef'.split('').forEach((ch) => typeChar(ch));
+    // 挪开之后，下一帧还没到，停顿的计时先到了。
+    moveTo(input, 10, -80);
+    vi.advanceTimersByTime(wait);
+    const landed = items(variant)[items(variant).length - 1];
+    const y = px(landed, '--fx-y');
+    expect(y).toBeLessThan(0);
+    flushFrames();
+    expect(px(landed, '--fx-y')).toBeCloseTo(y, 0);
+  });
+
+  it.each(['glow-line', 'starburst', 'combo', 'paw', 'notes'])('%s also goes along when the size changes without typing', (style) => {
+    const { input, typeChar } = setupStyle(style);
+    'abcdefg '.split('').forEach((ch) => typeChar(ch));
     const before = spots();
+    moveTo(input, 16, -80, 60);
+    flushFrames();
+    spots().forEach(([x, y], index) => {
+      expect(x - before[index][0]).toBeCloseTo(6, 0);
+      expect(y - before[index][1]).toBeCloseTo(-100, 0);
+    });
+  });
+
+  it('leaves a line wrapping while typing to what already handles it', () => {
+    const { input, typeChar } = setupStyle('notes');
+    typeChar('a');
+    const [before] = spots();
+    // 打的这个字把输入框撑高了一行。
     moveTo(input, 10, 0, 60);
+    typeChar('b');
+    expect(spots()[0]).toEqual(before);
+  });
+
+  it('does not chase the input into the yarn ball', async () => {
+    const { input, typeChar } = setupStyle('notes');
+    typeChar('a');
+    const before = spots();
+    input.parentElement?.setAttribute('inert', '');
+    await act(async () => { await Promise.resolve(); });
+    moveTo(input, 100, 90, 10);
     flushFrames();
     expect(spots()).toEqual(before);
   });

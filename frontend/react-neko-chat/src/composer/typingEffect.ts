@@ -1559,7 +1559,9 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
     const createEffect = (): TypingEffectInstance => {
       const created: TypingEffectInstance = createTypingEffect(style, () => {
         if (!canPlay() || effect !== created) return false;
-        // 这就要放了：等着的时候屏幕上可能空过，那时已经不看输入框在哪了，重新看起来。
+        // 这就要放了。先让挂着的跟到现在的位置：不然新放的量的是新位置，下一帧又跟着旧的多挪一次。
+        follow();
+        // 等着的时候屏幕上可能空过，那时已经不看输入框在哪了，重新看起来。
         startWatch();
         return true;
       });
@@ -1575,22 +1577,26 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
     let lastInput: HTMLTextAreaElement | null = null;
     let anchor: { textarea: HTMLTextAreaElement; box: Box } | null = null;
     let watchFrame: number | null = null;
-    const follow = () => {
+    // typed：这一帧里有新打的字。
+    const follow = (typed = false) => {
       if (!anchor) return;
       const { textarea, box } = anchor;
       const now = inputBox(textarea);
       anchor.box = now;
-      // 大小也变了的不是单纯挪开（折行、收成毛线球、输入框没了），各样式自己会处理。
-      if (Math.abs(now.width - box.width) >= 0.5 || Math.abs(now.height - box.height) >= 0.5) return;
+      const resized = Math.abs(now.width - box.width) >= 0.5 || Math.abs(now.height - box.height) >= 0.5;
+      // 打字折行，各样式放新的时候自己会处理；收成毛线球、输入框没了的，不跟过去。
+      if (resized && (typed || now.width <= 0 || now.height <= 0 || textarea.closest('[inert]'))) return;
       const dx = now.left - box.left;
       const dy = now.top - box.top;
       if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) {
         // 还没算进去的零头留着，慢慢挪的也不会漏掉。
-        anchor.box = box;
-        return;
+        anchor.box = { ...now, left: box.left, top: box.top };
+      } else {
+        shiftItems(textarea.ownerDocument, dx, dy);
+        effect.onShift?.(textarea, dx, dy);
       }
-      shiftItems(textarea.ownerDocument, dx, dy);
-      effect.onShift?.(textarea, dx, dy);
+      // 宽窄变了字可能重新折行：和滚动一样，字不在原处的收掉。
+      if (resized) effect.onScroll?.(textarea);
     };
     const watch = () => {
       watchFrame = null;
@@ -1598,7 +1604,8 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
         anchor = null;
         return;
       }
-      follow();
+      // 这一帧还有要放的：等 flush 去对，它知道是不是打字撑高的。
+      if (frame === null) follow();
       watchFrame = window.requestAnimationFrame(watch);
     };
     function startWatch() {
@@ -1618,7 +1625,7 @@ export function useTypingEffect(rootRef: RefObject<HTMLElement | null>): void {
       queue = [];
       if (!playable) return;
       // 先让已经挂着的跟到现在的位置，再接着画：不然会当成换了行，光断掉、爪印抬走。
-      follow();
+      follow(pending.some((item) => item.kind === 'insert'));
       pending.forEach((item) => {
         if (item.kind === 'insert') {
           effect.onInsert(item.textarea, item.insert);
