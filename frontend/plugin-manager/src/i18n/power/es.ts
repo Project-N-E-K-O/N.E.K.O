@@ -849,6 +849,7 @@ const messages: PowerMessages = {
         busy: 'El familiar al que le tocaría ya tiene varias cosas en espera.',
       },
     },
+    partner: 'Quiere pedir ayuda a {partner}',
     tools: { hand_over: 'Pasarlo a otro familiar', start_team: 'Formar un equipo', plugin_run: 'Iniciar o recargar el plugin', plugin_check: 'Comprobar el plugin', plugin_dev_mode: 'Cambiar el modo de desarrollo del plugin', plugin_try: 'Probar una entrada del plugin' },
     permissionsMore: '{n} más; consúltalos en el gestor de plugins',
     beside: {

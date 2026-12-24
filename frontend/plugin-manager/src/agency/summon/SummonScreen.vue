@@ -5,13 +5,13 @@
       <KindRoster v-if="step === 'who'" :rows="rows" :model-value="chosen" @update:model-value="choose" @take="take" />
       <FamiliarForm v-else-if="step === 'what'" :model-value="form" class="summon__form" :busy="busy" :presets="presets" @fill="fill" @pick="pick" />
       <BringIn v-else :key="row.name" :row="row" :looking="looking" class="summon__form" @look="look" />
-      <KindStage v-if="step === 'who'" :key="row.name" :row="row" :accounts="accounts" :account="account" @update:account="account = $event" @take="take" />
+      <KindStage v-if="step === 'who'" :key="row.name" :row="row" :accounts="accounts" :account="account" @update:account="account = $event" @take="take" @more="router.push({ name: 'AgencyKind', params: { kind: row.name }, query: hand ? { hand: hand.session } : {} })" />
       <section v-else class="summon__one">
         <KindFigure :kind="row.name" :state="state" />
         <h2 :class="{ 'is-latin': kind.full }">{{ kind.full ?? t('kind.house') }}</h2>
         <p v-if="step === 'what' && using">{{ t('kinds.what.using', { account: using }) }}</p>
         <p v-else>{{ t(`kinds.about.${aboutOf(row.name)}`) }}</p>
-        <button v-if="step === 'what'" type="button" class="nk-btn nk-btn--primary" :disabled="!form.name.trim() || !!busy" :aria-busy="busy === 'make'" data-testid="summon-make" @click="make"><span>{{ t('kinds.what.summon') }}</span></button>
+        <button v-if="step === 'what'" type="button" class="nk-btn nk-btn--primary" :disabled="!form.name.trim() || !!busy" :aria-busy="busy === 'make'" data-testid="summon-make" @click="make"><span>{{ t(hand ? 'kinds.what.summonFor' : 'kinds.what.summon') }}</span></button>
         <p v-if="trouble" class="summon__trouble" role="alert" data-testid="summon-trouble">{{ trouble }}</p>
       </section>
     </div>
@@ -25,15 +25,16 @@ import './catalog'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { consoleErrorCode, draftFamiliar, getTemplates, makeFamiliar, pickDirectory } from '@/api/console'
+import { draftFamiliar, getTemplates, makeFamiliar, pickDirectory } from '@/api/console'
 import type { FamiliarTemplate } from '@/api/console'
 import { describeConsoleError } from '@/components/power/powerFormat'
 import AgencyGuide from '../components/AgencyGuide.vue'
 import KindFigure from '../components/KindFigure.vue'
+import { startCommission } from '../journal/client'
 import { kindOf } from '../kinds'
 import { useAgencyStore } from '../store'
 import { useWords } from '../words'
-import { accountName, bestOf, useAccounts } from './accounts'
+import { accountName, bestOf, usable, useAccounts } from './accounts'
 import type { KindAccount } from './accounts'
 import BringIn from './BringIn.vue'
 import { aboutOf } from './catalog'
@@ -43,11 +44,12 @@ import KindRoster from './KindRoster.vue'
 import KindStage from './KindStage.vue'
 import { canCome, isBroken, saidOfBroken, stateOf } from './kindRow'
 import type { KindRow } from './kindRow'
+import { refusedWords } from './refused'
 import SummonHead from './SummonHead.vue'
 
 /** Who comes, what for, and, for one that was never here, how it gets here: one thing on the screen at a time. */
 const words = useWords()
-const { t, has } = words
+const { t } = words
 const { t: tt, te } = useI18n()
 const store = useAgencyStore()
 const route = useRoute()
@@ -56,12 +58,15 @@ const rows = ref<KindRow[]>([])
 const chosen = ref(String(route.query.kind ?? ''))
 const account = ref<string | null>(null)
 const step = ref<'who' | 'what' | 'bring'>((route.query.step as 'what') ?? 'who')
-const form = reactive({ about: '', name: '', title: '', preset: 'general', duty: '', description: '', rules: '', workdir: '' })
+/** Sent here for somebody to take over what another could not go on with: it is given to them as soon as they are here. */
+const hand = store.handing && store.handing.session === route.query.hand ? store.handing : null
+const form = reactive({ about: hand?.text ?? '', name: '', title: '', preset: 'general', duty: '', description: '', rules: '', workdir: hand?.workdir ?? '' })
 const row = computed(() => rows.value.find((each) => each.name === chosen.value) ?? rows.value[0])
 const kind = computed(() => kindOf(row.value?.name ?? 'builtin'))
 const state = computed(() => (row.value ? stateOf(row.value) : 'house'))
 const { accounts, last } = useAccounts(computed(() => (row.value?.accounts ? row.value.name : null)))
-watch(accounts, (now) => { account.value = bestOf(now, last.value)?.id ?? null })
+// Read again while one is signed in to: what was picked stays picked as long as it can be.
+watch(accounts, (now) => { if (!now.some((each) => each.id === account.value && usable(each))) account.value = bestOf(now, last.value)?.id ?? null })
 const using = computed(() => { const one = accounts.value.find((each) => each.id === account.value); return one && accounts.value.length > 1 ? accountName(one, words) : '' })
 const title = computed(() => (step.value === 'who' ? t('kinds.who.title') : step.value === 'what' ? t('kinds.what.title') : t(state.value === 'signin' ? 'kinds.bring.signinTitle' : 'kinds.bring.title')))
 const failure = ref<unknown>(null)
@@ -114,10 +119,14 @@ async function during<T>(what: 'fill' | 'pick' | 'make', does: () => Promise<T>)
   }
 }
 function whyNot(error: unknown): string {
-  const code = consoleErrorCode(error)
-  if (code && has(`trouble.why.${code}`)) return t(`trouble.why.${code}`)
+  const { code, said } = refusedWords(error, words, tt, te)
+  if (code === 'host_directory' && hand?.workdir && form.workdir === hand.workdir) {
+    // The one before had a folder of its own; that one is nobody else's.
+    form.workdir = ''
+    return t('kinds.what.ownFolder')
+  }
   const reason = code === 'draft_failed' ? (error as { response?: { data?: { detail?: { reason?: string } } } }).response?.data?.detail?.reason : null
-  return reason && te(`power.home.drafts.${reason}`) ? tt(`power.home.drafts.${reason}`) : describeConsoleError(error, tt, te)
+  return reason && te(`power.home.drafts.${reason}`) ? tt(`power.home.drafts.${reason}`) : said
 }
 async function pick() {
   const picked = await during('pick', () => pickDirectory(form.workdir.trim() || undefined))
@@ -132,9 +141,12 @@ const DUTY_MOST = 200
 async function make() {
   const { about, ...rest } = form
   // What it was said to be for is not lost where nobody had the rest filled in.
-  const asked = { ...rest, name: form.name.trim(), workdir: form.workdir.trim(), duty: form.duty.trim() || about.trim().slice(0, DUTY_MOST), runtime: row.value!.name, account: account.value ?? undefined }
+  const asked = { ...rest, name: form.name.trim(), workdir: form.workdir.trim(), duty: form.duty.trim() || (hand ? '' : about.trim().slice(0, DUTY_MOST)), runtime: row.value!.name, account: account.value ?? undefined }
   const made = await during('make', () => makeFamiliar(asked))
   if (!made) return
+  // It is here either way. What it did not get to hear waits in its input.
+  if (hand && about.trim()) await startCommission(made.session_id, about.trim()).catch(() => { store.drafts[made.session_id] = about.trim() })
+  store.handing = null
   await store.loadSessions()
   // Whoever left meanwhile is not fetched back; it is in the list on the left.
   if (!gone) void router.push({ name: 'AgencySession', params: { session: made.session_id } })

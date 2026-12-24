@@ -15,6 +15,7 @@ const messages: KindsMessages = {
     find: '找一種',
     none: '沒有叫這個的',
     go: { take: '就它了', bring: '請它來', signin: '去登入', look: '看看怎麼回事' },
+    more: '了解它',
   },
   account: {
     pick: '用哪個帳號', left: '這一週還剩', using: '{name}在用', usingMore: '{name}等 {count} 隻在用', out: '用完了，{when}回來', outNow: '用完了', signin: '要重新登入', signingIn: '在等你登入',
@@ -45,6 +46,7 @@ const messages: KindsMessages = {
     more: '更多',
     summon: '召喚',
     using: '用「{account}」這個帳號',
+    summonFor: '召喚並交給它', ownFolder: '原來那個資料夾是上一隻自己的，新的這隻另用一個',
   },
   bring: {
     title: '請它來', signinTitle: '去登入',
@@ -60,8 +62,9 @@ const messages: KindsMessages = {
     ownAccount: '這台電腦原來的登入', noName: '沒取名字的帳號', byKey: '用金鑰', same: '和「{name}」是同一個帳號', seen: '知道了',
     ownSignin: '在你自己的終端機裡登入',
     resets: '{when}回來', left: '還剩',
-    menu: { label: '更多', check: '查一下', signin: '重新登入', rename: '改備註名', remove: '刪除' },
+    menu: { label: '更多', check: '查一下', signin: '重新登入', key: '換金鑰', rename: '改備註名', remove: '刪除' },
     risk: '沒有任何辦法保證帳號不被封',
+    asking: '正在問它', unasked: '沒問出來，過一會兒再試', otherPerson: '登成了別的帳號，要重新登入',
     path: '位置', version: '版本', needs: '最低版本', inUse: '在用它的', familiars: '{count} 隻使魔', help: '官方安裝說明',
     can: { images: '看得懂圖片', resume: '停下以後還能接著辦', noImages: '看不了圖片', heed: '要留神' },
     makeDefault: '新活先交給它', isDefault: '新活先交給它',
@@ -75,7 +78,7 @@ const messages: KindsMessages = {
   partners: {
     title: '可以請誰幫忙', about: '勾上的這幾種，{name}辦事時可以自己叫來幫忙',
     outside: '它們不在我們的沙箱裡，用的是那一家帳號上的額度',
-    from: '勾了就算，從下一件事開始', resummon: '這一隻用不上，重新召喚一隻時帶上才算', note: '它負責什麼', noteHint: '例如：審程式碼', entry: '可以請誰幫忙',
+    from: '勾了就算，從下一件事開始', note: '它負責什麼', noteHint: '例如：審程式碼', entry: '可以請誰幫忙',
     ours: '我們帶的', outsideTitle: '外部程式',
   },
   runtime: {
@@ -88,6 +91,43 @@ const messages: KindsMessages = {
       messagesName: '一件事最多來回多少則', messagesHint: '它們不報用了多少，只能這樣替你數著', messagesUnit: '則',
     },
   },
+  /** Adding a sign-in, and whatever is done about one. */
+  desk: {
+    add: '加一個帳號',
+    ways: { subscription: '登入一個帳號', subscriptionAbout: '在它自己的視窗裡登入，密碼不經過這裡', key: '用金鑰', keyAbout: '填你在那一家申請的金鑰，存好以後不再顯示' },
+    name: '備註名', nameEmpty: '空著就用它的信箱', nameHint: '例如：公司的金鑰',
+    fields: { key: '金鑰', base_url: '位址', model: '模型', region: '站點' }, regions: { cn: '中國站', global: '國際站' },
+    optional: '可以不填', asItWas: '空著就不改',
+    keep: '加上', save: '儲存', cancel: '取消', later: '先放著', signedIn: '登好了',
+    notYet: '還沒看到登入，登完再按一次',
+    remove: '刪除「{name}」', removeAbout: '只刪這裡的登記，不會替你在那一家登出',
+    removeUsed: '{names}在用它，刪了以後接不上原來的對話，下一件事會卡住', between: '、',
+  },
+  /** Why the host would not, by its code. */
+  refused: {
+    no_account: '這個帳號已經不在了',
+    account_in_use: '有使魔正在用它幹活，等它辦完再試',
+    account_busy: '它正在登入或者查詢，等一會兒再試',
+    account_key_missing: '還有必填的沒填',
+    account_bad_url: '位址要以 http:// 或 https:// 開頭',
+    account_subscription_unsupported: '這一種只能用這台電腦原來的登入',
+    account_key_unsupported: '這一種不能用金鑰',
+    accounts_unreadable: '帳號的紀錄壞了，讀不出來',
+    account_needs_login: '這個帳號要重新登入',
+    account_gone: '這個帳號已經刪了',
+    account_quota: '這個帳號的額度用完了',
+    partner_unknown: '沒有這一種了',
+    partners_child: '它是別的使魔請來的，不能再請別人',
+    partners_archived: '它已經收起來了，不能請別人',
+  },
+  /** It stopped because of the sign-in it works with: what of it, on its line, and what can be done. */
+  stuck: {
+    login: { what: '它的帳號要重新登入', row: '帳號要重新登入', how: '登好以後，回來接著辦' },
+    gone: { what: '它的帳號已經刪了', row: '帳號已經刪了', how: '可以另請一隻，把這件事交給它' },
+    quota: { what: '它的帳號額度用完了', row: '帳號額度用完了', how: '可以等額度回來接著辦，也可以另請一隻，把這件事交給它' },
+    which: '用的是「{account}」', signin: '去登入', carry: '接著辦', another: '另請一隻',
+  },
+  asks: { title: '{name}想請 {partner} 來幫忙', line: '想請 {partner} 來幫忙' },
   came: { done: '{name}辦完了', failed: '{name}沒辦成', blocked: '{name}卡住了', cancelled: '{name}停下了' },
 }
 export default messages

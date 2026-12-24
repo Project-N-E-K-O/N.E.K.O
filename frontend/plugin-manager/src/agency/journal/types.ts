@@ -16,6 +16,8 @@ import type { BoardAsk } from '@/api/console'
 /** The host works it out; the page only picks which of several things to show (`sessions/status.ts`). */
 export type SessionState = 'waiting_user' | 'working' | 'compacting' | 'idle' | 'asleep'
 
+/** Where it is a sign-in that stands in the way (`code` begins with `account_`): which, and when there is something left of it again. */
+export interface AccountStop { account?: { id: string; name: string } | null; resets_at?: number | null }
 export interface SessionCommission {
   id: string
   title: string
@@ -23,7 +25,7 @@ export interface SessionCommission {
   status: string
   started_at: number | null
   /** It names a kind of familiar that cannot be started: the kind, and why. Null otherwise. */
-  stuck_on_runtime?: { wanted: string; code?: string | null; reason: string } | null
+  stuck_on_runtime?: ({ wanted: string; code?: string | null; reason: string } & AccountStop) | null
 }
 
 export interface SessionRow {
@@ -107,7 +109,7 @@ interface EntryBase {
 
 export interface TurnUsage { requests: number; tokens: number }
 
-export interface TurnEntry extends EntryBase {
+export interface TurnEntry extends EntryBase, AccountStop {
   type: 'turn'
   ended_at: number | null
   end: TurnEnd | null
@@ -326,4 +328,6 @@ export interface KindListing {
   default: boolean
   capabilities: KindAbilities
   last_error: string | null
+  /** How many sign-ins the user has in it; null for the kinds that go by the host's own models. */
+  accounts?: { count: number } | null
 }

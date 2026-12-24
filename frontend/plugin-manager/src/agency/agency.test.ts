@@ -5,10 +5,12 @@ import type { Component } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { answerCommission } from '@/api/console'
 import type { BoardAsk } from '@/api/console'
+import { askFacts } from '@/components/power/ask'
 import type { GivenAnswer } from '@/components/power/ask'
 import { sendAnswer } from '@/components/power/useAskAnswers'
 import { i18n } from '@/i18n'
 import { AGENCY_SIZE, AGENCY_WINDOW, openAgency } from '@/utils/openAgency'
+import { askLine, askTitle } from './asks'
 import AskCard from './components/AskCard.vue'
 import ComposerBox from './components/ComposerBox.vue'
 import ProcessGroup from './components/ProcessGroup.vue'
@@ -543,6 +545,52 @@ describe('what can be done about a turn that went wrong', () => {
     expect(acts(['排一下'], { archived: true })).toBe(false)
     expect(acts([])).toBe(false)
     expect(acts([' '])).toBe(false)
+  })
+})
+
+describe('a turn its sign-in stopped', () => {
+  const NOW = Date.now() / 1000
+  const stopped = (code: string, more: Record<string, unknown> = {}) => {
+    const base = { turn: 't', commission: 'c', at: 1 }
+    const entries = [{ ...base, type: 'turn', id: 't', cursor: 1, ended_at: 2, end: 'blocked', reason: 'usage limit reached', code, account: { id: 'acc_1', name: '公司那个号' }, ...more }, { ...base, type: 'brief', id: 'b', cursor: 2, from: 'user', human: true, text: '排一下' }]
+    return turnView('t', entries as unknown as JournalEntry[], [], null, true)
+  }
+  const told = (view: ReturnType<typeof stopped>, more: Partial<SessionRow> = {}) => {
+    const { host } = show(TurnTail, { view, row: { ...row, runtime: 'codex', ...more }, latest: true })
+    const said = { words: get(host, 'turn-trouble')!.textContent!, ways: [...host.querySelectorAll<HTMLElement>('.trouble__acts button')].map((one) => one.dataset.testid) }
+    unmount?.()
+    return said
+  }
+  it('says which and when it is back, and leaves it to the user what to do', () => {
+    const quota = told(stopped('account_quota', { resets_at: NOW + 3 * 3600 }))
+    expect(quota.words).toContain('用的是「公司那个号」 · 3 小时后回来')
+    expect(quota.words).not.toContain('usage limit')
+    expect(quota.ways).toEqual(['trouble-act', 'trouble-another'])
+    // When it was to be back is past, or was not said.
+    expect(told(stopped('account_quota', { resets_at: NOW - 60 })).words).not.toContain('小时后')
+    expect(told(stopped('account_needs_login')).ways).toEqual(['trouble-signin', 'trouble-act'])
+    // One that is gone cannot go on; and what another sent out is not the user's to give to somebody else.
+    expect(told(stopped('account_gone')).ways).toEqual(['trouble-another'])
+    expect(told(stopped('account_quota'), { parent_id: 's-boss' }).ways).toEqual(['trouble-act'])
+  })
+  it('says the same where it could not begin at all', () => {
+    const commission = { id: 'c', title: '', status: 'blocked', started_at: null, stuck_on_runtime: { wanted: 'codex', code: 'account_needs_login', reason: 'not signed in', account: { id: 'own', name: '' } } }
+    const said = told(stopped('', { reason: '' }), { commission })
+    expect(said.words).toContain('用的是「本机原来的登录」')
+    expect(said.words).not.toContain('家里的')
+    expect(said.ways).toEqual(['trouble-signin', 'trouble-act'])
+  })
+})
+
+describe('an agent of another maker that is to be called in', () => {
+  const ask = { category: 'open_session', options: ['always', 'session', 'once', 'deny'], detail: { runtime: 'claude-code', partner: 'Claude Code', by: '审稿猫', title: '补登录页的用例', tool: 'hand_to_partner', preset: 'worker' } } as unknown as BoardAsk
+  it('is named in what is asked, and what is known of it is not listed under names of ours', () => {
+    const tt = (key: string) => key
+    const of = (key: string) => key.split('.').reduce<unknown>((at, part) => (at as Record<string, unknown> | undefined)?.[part], AGENCY_WORDS['zh-CN'])
+    const words = { t: (key: string, values: Record<string, unknown> = {}) => String(of(key)).replace(/\{(\w+)\}/g, (_, name: string) => String(values[name])), has: (key: string) => of(key) !== undefined }
+    expect(askTitle(ask, '审稿猫', words, tt, () => false)).toBe('审稿猫想请 Claude Code 来帮忙')
+    expect(askLine(ask, words, tt, () => false)).toBe('想请 Claude Code 来帮忙')
+    expect(askFacts(ask, tt, () => false).map((fact) => fact.name)).toEqual(['by', 'title', 'preset'])
   })
 })
 

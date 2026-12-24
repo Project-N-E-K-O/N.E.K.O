@@ -849,6 +849,7 @@ const messages: PowerMessages = {
         busy: '担当する使い魔の手元に、すでにいくつも仕事が待っています。',
       },
     },
+    partner: '{partner} に手伝ってもらいたいそうです',
     tools: { hand_over: '別の使い魔に任せる', start_team: 'チームを組む', plugin_run: 'プラグインを起動・再読み込み', plugin_check: 'プラグインをチェック', plugin_dev_mode: 'プラグインの開発中を切り替え', plugin_try: 'プラグインのエントリを試す' },
     permissionsMore: 'ほか {n} 件。プラグイン管理で確認できます',
     beside: {

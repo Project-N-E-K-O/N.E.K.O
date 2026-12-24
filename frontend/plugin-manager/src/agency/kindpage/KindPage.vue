@@ -1,11 +1,11 @@
 <template>
   <div class="kpage" :class="`kpage--${place}`" data-testid="kind-page">
     <template v-if="row">
-      <slot name="crumb"><button type="button" class="kpage__back" @click="router.push({ name: 'AgencySummon', query: { kind: row.name } })"><NekoIcon :icon="iconChevLeft" :size="16" /><span>{{ t('kinds.who.title') }}</span></button></slot>
+      <slot name="crumb"><button type="button" class="kpage__back" @click="router.push({ name: 'AgencySummon', query: { ...route.query, kind: row.name } })"><NekoIcon :icon="iconChevLeft" :size="16" /><span>{{ t('kinds.who.title') }}</span></button></slot>
       <section class="kpage__hero" :data-kind="row.name">
         <KindFigure :kind="row.name" :state="state" class="kpage__figure" />
         <div class="kpage__intro">
-          <h1 :class="{ 'is-latin': kind.full, 'is-long': name.length > 12 }">{{ name }}</h1>
+          <h1 :class="{ 'is-latin': maker.full, 'is-long': name.length > 12 }">{{ name }}</h1>
           <p class="kpage__state" :class="`is-${toneOf(state)}`"><i class="nk-status-dot" />{{ stateWords(state, words) }}<span>{{ whyWords(row, words) || t(`kinds.about.${aboutOf(row.name)}`) }}</span></p>
           <div class="kpage__can">
             <section v-for="side in can" :key="side.title" :class="{ 'is-heed': side.heed }"><h2>{{ side.title }}</h2><ul><li v-for="one in side.lines" :key="one.words"><NekoIcon :icon="one.icon" :size="15" /><span>{{ one.words }}</span></li></ul></section>
@@ -30,7 +30,7 @@
       </section>
       <div class="kpage__low">
         <div>
-          <AccountList v-if="canCome(state) && accounts.length" :accounts="accounts" :ways="row.accounts!" @add="adding = true" />
+          <AccountList v-if="canCome(state) && accounts.length" :accounts="accounts" :ways="row.accounts!" :asking="asking" @add="desk!.start('add')" @act="act" />
           <template v-else-if="!canCome(state)">
             <h2 class="kpage__title">{{ t(state === 'signin' ? 'kinds.bring.signinTitle' : 'kinds.bring.title') }}</h2>
             <BringIn :key="row.name" :row="row" :looking="looking" @look="look" />
@@ -38,7 +38,7 @@
         </div>
         <AgencyGuide class="kpage__her" :say="say" small="(max-width: 1240px), (max-height: 700px)" />
       </div>
-      <AddAccountDialog v-model="adding" />
+      <AccountDesk v-if="row.accounts" ref="desk" :kind="row.name" :ways="row.accounts" :accounts="accounts" @changed="changed" />
     </template>
     <p v-else-if="failure" class="kpage__failed" role="status">{{ describeConsoleError(failure, tt, te) }}</p>
   </div>
@@ -46,10 +46,10 @@
 
 <script setup lang="ts">
 import '../summon/catalog'
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { iconChart, iconChat, iconChevLeft, iconExternal, iconImage, iconRepeat, iconShield } from 'virtual:neko-icons'
 import { setDefaultRuntime } from '@/api/console'
 import NekoIcon from '@/components/common/NekoIcon.vue'
@@ -58,14 +58,16 @@ import AgencyGuide from '../components/AgencyGuide.vue'
 import KindFigure from '../components/KindFigure.vue'
 import { kindOf } from '../kinds'
 import { useAccounts } from '../summon/accounts'
+import type { KindAccount } from '../summon/accounts'
 import BringIn from '../summon/BringIn.vue'
 import { aboutOf } from '../summon/catalog'
-import { listKinds, readKind } from '../summon/client'
+import { checkAccount, listKinds, readKind, removeAccount } from '../summon/client'
 import { canCome, isBroken, saidOfBroken, stateOf, stateWords, toneOf, whyWords } from '../summon/kindRow'
 import type { KindRow } from '../summon/kindRow'
+import { refusedWords } from '../summon/refused'
 import { useWords } from '../words'
+import AccountDesk from './AccountDesk.vue'
 import AccountList from './AccountList.vue'
-import AddAccountDialog from './AddAccountDialog.vue'
 import DshRemove from './DshRemove.vue'
 
 /**
@@ -73,13 +75,14 @@ import DshRemove from './DshRemove.vue'
  * It stands in two windows, the agency's and the console's (`place`): the same page, each with its own way back.
  */
 const props = withDefaults(defineProps<{ kind: string; place?: 'agency' | 'console' }>(), { place: 'agency' })
-const emit = defineEmits<{ summon: [kind: string] }>()
+/** `accounts`: how many sign-ins there are, or what they are called, changed here. */
+const emit = defineEmits<{ summon: [kind: string]; accounts: [] }>()
 const words = useWords()
 const { t, n } = words
 const { t: tt, te } = useI18n()
+const route = useRoute()
 const router = useRouter()
 const row = ref<KindRow | null>(null)
-const adding = ref(false)
 const failure = ref<unknown>(null)
 const looking = ref(false)
 /** The list has all of it but where its program is, which is asked for by its name; the one of the house has no program. */
@@ -111,10 +114,53 @@ async function makeDefault() {
     choosing.value = false
   }
 }
-const kind = computed(() => kindOf(row.value!.name))
-const name = computed(() => kind.value.full ?? t('kind.house'))
+const maker = computed(() => kindOf(row.value!.name))
+const name = computed(() => maker.value.full ?? t('kind.house'))
 const state = computed(() => stateOf(row.value!))
-const { accounts } = useAccounts(computed(() => (row.value?.accounts ? row.value.name : null)))
+const { accounts, take } = useAccounts(computed(() => (row.value?.accounts ? row.value.name : null)))
+const desk = ref<InstanceType<typeof AccountDesk> | null>(null)
+const asking = reactive(new Set<string>())
+const refused = (error: unknown) => ElMessage.error(refusedWords(error, words, tt, te).said)
+function changed(now: KindAccount[] | KindAccount) {
+  take(now)
+  emit('accounts')
+}
+/** Its program is asked who is signed in: seconds, and nothing is used up. `quiet`: nobody pressed anything, so nothing is said when it does not know. */
+async function check(id: string, quiet = false) {
+  const name = props.kind
+  if (asking.has(id)) return
+  asking.add(id)
+  try {
+    const { account } = await checkAccount(name, id)
+    if (name !== props.kind) return
+    changed(account)
+    if (!quiet && account.state === 'unknown') ElMessage.info(t('kinds.page.unasked'))
+  } catch (error) {
+    if (!quiet && name === props.kind) refused(error)
+  } finally {
+    asking.delete(id)
+  }
+}
+async function act(what: string, account: KindAccount) {
+  if (what === 'check') return check(account.id)
+  if (what === 'key' || what === 'rename') return desk.value!.start(what, account)
+  // One that was not taken has nothing left to lose.
+  if (what === 'remove' && account.state !== 'refused') return desk.value!.start('remove', account)
+  try {
+    if (what === 'remove') changed((await removeAccount(props.kind, account.id)).accounts)
+    else await desk.value!.signIn(account)
+  } catch (error) {
+    refused(error)
+  }
+}
+// The sign-in that was there before us is asked about once, as its page is opened: until then nobody knows whether it holds.
+const known = new Set<string>()
+watch(accounts, (now) => {
+  const own = now.find((each) => each.login === 'own')
+  if (!own || known.has(props.kind)) return
+  known.add(props.kind)
+  if (own.state === 'unknown' && own.can.check && canCome(state.value)) void check(own.id, true)
+})
 const facts = computed(() => {
   const { version, sessions, installation, problem } = row.value!
   const help = installation?.install_help

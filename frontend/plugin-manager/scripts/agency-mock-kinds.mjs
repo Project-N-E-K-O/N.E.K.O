@@ -14,6 +14,48 @@ export function kindsOf(read, by) {
   }
 }
 
+/**
+ * What is done about the sign-ins of a kind. `kinds.window` false: no window can be opened, as on a computer without one.
+ * One that is being signed in to stays so until `kinds.signedIn(id)` is called, as the user does it in another window.
+ */
+function changeAccounts(kinds, name, id, does, method, body, refuse) {
+  const accounts = (kinds.accounts[name] ??= [])
+  const ways = kinds.rows.find((row) => row.name === name)?.accounts
+  if (!ways) return refuse('accounts_none', 400)
+  const can = (rest) => ({ rename: true, sign_in: true, delete: true, check: true, ...rest })
+  const begun = (account) => {
+    const window = kinds.window !== false
+    Object.assign(account, { state: 'signing_in', code: null, can: window ? can({ sign_in: false, delete: false, check: false }) : can({}) })
+    return [{ success: true, account, window, command: `$env:CODEX_HOME = 'C:\\Users\\me\\AppData\\Local\\N.E.K.O\\state\\familiar_accounts\\${account.id}'; & 'C:\\Program Files\\nodejs\\node.exe' 'C:\\Users\\me\\AppData\\Roaming\\npm\\codex-acp.js' 'login'`, then: kinds.then ?? null }]
+  }
+  const given = () => ways.key_fields.find((field) => field.required && !body[field.name])
+  kinds.signedIn = (which) => { const account = Object.values(kinds.accounts).flat().find((each) => each.id === which); Object.assign(account, { state: 'ok', identity: { email: 'new@example.com', plan: 'Plus', organization: null, label: 'Plus' }, name: account.name || 'new@example.com', can: can({}) }) }
+  if (!id) {
+    const second = accounts.some((each) => (each.login === 'subscription' && each.state !== 'refused') || (each.login === 'own' && each.state === 'ok'))
+    if (body.login === 'subscription' && second && !body.understood) return refuse('account_confirm', 409)
+    if (body.login === 'key' && given()) return refuse('account_key_missing', 400)
+    const account = { id: `acc_${accounts.length}`, runtime: name, name: body.name ?? '', login: body.login, state: 'unknown', code: null, same_as: null, identity: null, quota: null, used_by: [], last_used_at: null, created_at: null, can: can({ check: body.login !== 'key' }) }
+    accounts.push(account)
+    ways.count = accounts.length
+    return body.login === 'key' ? [{ success: true, account }] : begun(account)
+  }
+  const account = accounts.find((each) => each.id === id)
+  if (!account) return refuse('no_account', 404)
+  if (method === 'DELETE' || does === 'login') {
+    if (account.login === 'own') return refuse('account_own', 409)
+    if (account.used_by.some((each) => each.state === 'working')) return refuse('account_in_use', 409)
+  }
+  if (method === 'DELETE') {
+    kinds.accounts[name] = accounts.filter((each) => each !== account)
+    ways.count = kinds.accounts[name].length
+    return [{ success: true, accounts: kinds.accounts[name], default: 'own' }]
+  }
+  if (method === 'PATCH') account.name = body.name || account.identity?.email || ''
+  else if (does === 'login' && account.login !== 'key') return begun(account)
+  else if (does === 'check' && account.state === 'unknown') Object.assign(account, kinds.answers === false ? {} : { state: 'ok', identity: { email: 'me@example.com', plan: 'Max', organization: null, label: 'Max' }, name: account.name || 'me@example.com' })
+  return [{ success: true, account }]
+}
+
 /** The answer to a request of theirs, `[body, status]`; undefined where it is none. */
 export function answerKinds(kinds, method, path, body) {
   const list = () => ({ success: true, default: kinds.default, runtimes: kinds.rows.map((row) => ({ ...row, default: row.name === kinds.default })) })
@@ -42,6 +84,8 @@ export function answerKinds(kinds, method, path, body) {
     }
     return [{ success: true, ...kinds.limit }]
   }
+  const [, ofKind, id, does] = /^\/console\/runtimes\/([^/]+)\/accounts(?:\/([^/]+)(?:\/(check|login))?)?$/.exec(path) ?? []
+  if (ofKind && method !== 'GET') return changeAccounts(kinds, ofKind, id, does, method, body, refuse)
   const [, name, what] = /^\/console\/runtimes\/([^/]+)(\/accounts)?$/.exec(path) ?? []
   if (name) {
     const row = list().runtimes.find((each) => each.name === name)

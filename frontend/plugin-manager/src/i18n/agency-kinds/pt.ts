@@ -15,6 +15,7 @@ const messages: KindsMessages = {
     find: 'Procurar um tipo',
     none: 'Nenhum com esse nome',
     go: { take: 'É este', bring: 'Trazer', signin: 'Fazer login', look: 'Ver o que houve' },
+    more: 'Saber mais',
   },
   account: {
     pick: 'Qual conta usar', left: 'Resta esta semana', using: 'em uso por {name}', usingMore: 'em uso por {name} | em uso por {count}', out: 'Esgotada, volta {when}', outNow: 'Esgotada', signin: 'Faça login de novo', signingIn: 'Esperando seu login',
@@ -45,6 +46,7 @@ const messages: KindsMessages = {
     more: 'Mais',
     summon: 'Invocar',
     using: 'Com a conta “{account}”',
+    summonFor: 'Invocar e passar para ele', ownFolder: 'Aquela pasta era do anterior. Este vai usar outra',
   },
   bring: {
     title: 'Trazer', signinTitle: 'Fazer login',
@@ -60,8 +62,9 @@ const messages: KindsMessages = {
     ownAccount: 'O login deste computador', noName: 'Conta sem nome', byKey: 'Com chave', same: 'É a mesma conta que “{name}”', seen: 'Entendi',
     ownSignin: 'Faça login no seu próprio terminal',
     resets: 'volta {when}', left: 'Resta',
-    menu: { label: 'Mais', check: 'Verificar', signin: 'Fazer login de novo', rename: 'Mudar nome', remove: 'Excluir' },
+    menu: { label: 'Mais', check: 'Verificar', signin: 'Fazer login de novo', key: 'Trocar a chave', rename: 'Mudar nome', remove: 'Excluir' },
     risk: 'Nada pode garantir que uma conta não seja banida',
+    asking: 'Perguntando', unasked: 'Não respondeu. Tente daqui a pouco', otherPerson: 'Era outra conta. Faça login de novo',
     path: 'Local', version: 'Versão', needs: 'Versão mínima', inUse: 'Em uso por', familiars: '1 familiar | {count} familiares', help: 'Instruções oficiais',
     can: { images: 'Entende imagens', resume: 'Pode continuar depois de parar', noImages: 'Não vê imagens', heed: 'Atenção' },
     makeDefault: 'Dar a ele o que é novo', isDefault: 'O que é novo vai primeiro para ele',
@@ -75,7 +78,7 @@ const messages: KindsMessages = {
   partners: {
     title: 'Quem pode ajudar', about: 'Enquanto trabalha, {name} pode chamar os tipos marcados',
     outside: 'Eles ficam fora do nosso sandbox e usam a cota da sua conta com esse fabricante',
-    from: 'Vale a partir da próxima tarefa', resummon: 'Para este não vale mais. Vale se for escolhido ao invocar outro', note: 'Cuida de', noteHint: 'Ex.: revisar código', entry: 'Quem pode ajudar',
+    from: 'Vale a partir da próxima tarefa', note: 'Cuida de', noteHint: 'Ex.: revisar código', entry: 'Quem pode ajudar',
     ours: 'Os nossos', outsideTitle: 'Programas externos',
   },
   runtime: {
@@ -88,6 +91,43 @@ const messages: KindsMessages = {
       messagesName: 'Máximo de mensagens por tarefa', messagesHint: 'Eles não dizem quanto gastam, então contamos por você', messagesUnit: 'mensagens',
     },
   },
+  /** Adding a sign-in, and whatever is done about one. */
+  desk: {
+    add: 'Adicionar uma conta',
+    ways: { subscription: 'Fazer login em uma conta', subscriptionAbout: 'Na janela dele. Sua senha não passa por aqui', key: 'Usar uma chave', keyAbout: 'A que você recebeu do fornecedor. Depois de salva, não aparece mais' },
+    name: 'Nome', nameEmpty: 'Vazio, usa o e-mail dela', nameHint: 'Ex.: chave do trabalho',
+    fields: { key: 'Chave', base_url: 'Endereço', model: 'Modelo', region: 'Região' }, regions: { cn: 'China', global: 'Internacional' },
+    optional: 'Opcional', asItWas: 'Vazio, fica como está',
+    keep: 'Adicionar', save: 'Salvar', cancel: 'Cancelar', later: 'Depois', signedIn: 'Já fiz login',
+    notYet: 'O login ainda não apareceu. Clique de novo quando terminar',
+    remove: 'Excluir “{name}”', removeAbout: 'Só sai desta lista. Não encerra sua sessão no fornecedor',
+    removeUsed: '{names} usa esta conta. Sem ela, a conversa não continua e a próxima tarefa vai travar | {names} usam esta conta. Sem ela, as conversas não continuam e a próxima tarefa vai travar', between: ', ',
+  },
+  /** Why the host would not, by its code. */
+  refused: {
+    no_account: 'Esta conta não está mais aqui',
+    account_in_use: 'Um familiar está trabalhando com ela. Tente quando ele terminar',
+    account_busy: 'O login ou a verificação está em andamento. Tente daqui a pouco',
+    account_key_missing: 'Falta algo obrigatório',
+    account_bad_url: 'O endereço precisa começar com http:// ou https://',
+    account_subscription_unsupported: 'Este tipo só usa o login deste computador',
+    account_key_unsupported: 'Este tipo não aceita chave',
+    accounts_unreadable: 'O registro das contas está danificado e não pode ser lido',
+    account_needs_login: 'É preciso fazer login de novo nesta conta',
+    account_gone: 'Esta conta foi excluída',
+    account_quota: 'Esta conta está esgotada',
+    partner_unknown: 'Este tipo não está mais aqui',
+    partners_child: 'Foi outro familiar que o chamou, ele não pode chamar mais ninguém',
+    partners_archived: 'Ele está guardado, não pode chamar ninguém',
+  },
+  /** It stopped because of the sign-in it works with: what of it, on its line, and what can be done. */
+  stuck: {
+    login: { what: 'É preciso fazer login de novo na conta dele', row: 'Falta login na conta', how: 'Faça login e volte para continuar' },
+    gone: { what: 'A conta dele foi excluída', row: 'Conta excluída', how: 'Você pode invocar outro e passar isto para ele' },
+    quota: { what: 'A conta dele está esgotada', row: 'Conta esgotada', how: 'Você pode esperar ela voltar e continuar, ou invocar outro e passar isto para ele' },
+    which: 'Usa “{account}”', signin: 'Fazer login', carry: 'Continuar', another: 'Invocar outro',
+  },
+  asks: { title: '{name} quer pedir ajuda a {partner}', line: 'Quer pedir ajuda a {partner}' },
   came: { done: '{name} terminou', failed: '{name} não conseguiu', blocked: '{name} travou', cancelled: '{name} parou' },
 }
 export default messages

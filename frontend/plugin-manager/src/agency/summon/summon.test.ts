@@ -18,6 +18,7 @@ import { provideWords } from '../words'
 import { bestOf, spentUntil } from './accounts'
 import type { KindAccount } from './accounts'
 import BringIn from './BringIn.vue'
+import { startCommission } from '../journal/client'
 import { listAccounts, listKinds, readKind, readPartners, writePartners } from './client'
 import { canCome, markFor, stateOf, toneOf } from './kindRow'
 import type { KindRow } from './kindRow'
@@ -25,8 +26,10 @@ import SummonScreen from './SummonScreen.vue'
 
 const router = vi.hoisted(() => ({ push: vi.fn(), query: {} as Record<string, string> }))
 const loadSessions = vi.hoisted(() => vi.fn(async () => true))
+const held = vi.hoisted(() => ({ handing: null as null | { session: string; text: string; workdir: string }, drafts: {} as Record<string, string> }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: router.push }), useRoute: () => ({ query: router.query }) }))
-vi.mock('../store', () => ({ useAgencyStore: () => ({ loadSessions }) }))
+vi.mock('../store', () => ({ useAgencyStore: () => Object.assign(held, { loadSessions }) }))
+vi.mock('../journal/client', () => ({ startCommission: vi.fn(async () => ({ commission_id: 'c' })) }))
 vi.mock('@/utils/openExternal', () => ({ openExternalUrl: vi.fn() }))
 vi.mock('./client', () => ({ listKinds: vi.fn(), readKind: vi.fn(), listAccounts: vi.fn(), readPartners: vi.fn(), writePartners: vi.fn() }))
 vi.mock('@/api/console', async (load) => ({
@@ -65,6 +68,7 @@ async function choose(kind: string) { document.querySelector<HTMLElement>(`.tile
 beforeEach(() => {
   vi.clearAllMocks()
   router.query = {}
+  Object.assign(held, { handing: null, drafts: {} })
   vi.mocked(listKinds).mockResolvedValue({ default: 'builtin', runtimes: ROWS })
   vi.mocked(readKind).mockImplementation(async (name) => rowOf(name))
   vi.mocked(listAccounts).mockImplementation(async (name) => ({ accounts: ACCOUNTS[name] ?? [], default: 'own' }))
@@ -212,6 +216,55 @@ describe('summoning one', () => {
   })
 })
 
+describe('summoning another to take something over', () => {
+  const handing = () => { router.query = { kind: 'codex', hand: 's-old' }; held.handing = { session: 's-old', text: '把总表按重量排一下', workdir: 'D:/搬家' } }
+  const filled = async () => { await press('summon-take'); await type('summon-name', '接手的') }
+  it('gives it what the other could not go on with, in the same folder', async () => {
+    handing()
+    show(SummonScreen)
+    await settle()
+    await filled()
+    expect(at('summon-make')!.textContent).toBe('召唤并交给它')
+    await press('summon-make')
+    // What it is to do once is not what it looks after.
+    expect(makeFamiliar).toHaveBeenCalledWith(expect.objectContaining({ runtime: 'codex', account: 'acc_work', workdir: 'D:/搬家', duty: '' }))
+    expect(startCommission).toHaveBeenCalledWith('s-new', '把总表按重量排一下')
+    expect(held.handing).toBeNull()
+    expect(router.push).toHaveBeenLastCalledWith({ name: 'AgencySession', params: { session: 's-new' } })
+  })
+  it('keeps it in the input of the new one where it could not be given', async () => {
+    handing()
+    vi.mocked(startCommission).mockRejectedValueOnce({ response: { status: 502 } })
+    show(SummonScreen)
+    await settle()
+    await filled()
+    await press('summon-make')
+    expect(held.drafts).toEqual({ 's-new': '把总表按重量排一下' })
+    expect(router.push).toHaveBeenLastCalledWith({ name: 'AgencySession', params: { session: 's-new' } })
+  })
+  it('goes without the folder that was the other’s own', async () => {
+    handing()
+    vi.mocked(makeFamiliar).mockRejectedValueOnce(refusal('host_directory'))
+    show(SummonScreen)
+    await settle()
+    await filled()
+    await press('summon-make')
+    expect(at('summon-trouble')!.textContent).toContain('是上一只自己的')
+    await press('summon-make')
+    expect(makeFamiliar).toHaveBeenLastCalledWith(expect.objectContaining({ workdir: '' }))
+  })
+  it('is not what somebody summoned otherwise comes for', async () => {
+    handing()
+    router.query = { kind: 'codex' }
+    show(SummonScreen)
+    await settle()
+    await filled()
+    expect(at('summon-make')!.textContent).toBe('召唤')
+    await press('summon-make')
+    expect(startCommission).not.toHaveBeenCalled()
+  })
+})
+
 describe('bringing one here', () => {
   it('hands over the command that signs in, with what is typed after it', async () => {
     const writeText = vi.fn(async () => {})
@@ -266,11 +319,11 @@ describe('the page of a kind', () => {
   })
   it('says once what cannot be had of it, and whose twin a refused sign-in is', () => {
     const ways = (name: string) => rowOf(name).accounts!
-    show(AccountList, { accounts: ACCOUNTS.codebuddy, ways: { ...ways('codebuddy'), key: false } })
+    show(AccountList, { accounts: ACCOUNTS.codebuddy, ways: { ...ways('codebuddy'), key: false }, asking: new Set() })
     expect(document.querySelector('.alist__head')!.textContent).toContain('这一种不报额度 · 它的登录是全机一份，分不开')
     expect(at('account-add')).toBeNull()
     unmount!()
-    show(AccountList, { accounts: ACCOUNTS['claude-code'], ways: ways('claude-code') })
+    show(AccountList, { accounts: ACCOUNTS['claude-code'], ways: ways('claude-code'), asking: new Set() })
     expect(at('account-add')).not.toBeNull()
     expect(document.querySelector('[data-state="refused"]')!.textContent).toContain('和「本机原来的登录」是同一个号')
   })
@@ -302,6 +355,16 @@ describe('whom a familiar may call in', () => {
     await settle()
     expect(ticks()).toEqual(['builtin', 'claude-code'])
     expect(document.querySelector('.mates__trouble')!.textContent).toBe(i18n.global.t('power.errors.agent_unreachable'))
+  })
+})
+
+describe('whom one that was called in itself may call in', () => {
+  it('is nobody, and why is said', async () => {
+    vi.mocked(readPartners).mockResolvedValue({ partners: [], always: [], may_have: false, why_not: 'partners_child', applies: 'next_commission' })
+    show(PartnerDrawer, { modelValue: true, session: 's-child', name: '帮手' })
+    await settle()
+    expect(document.querySelector('.mates__trouble')!.textContent).toContain('不能再请别人')
+    expect([...document.querySelectorAll<HTMLInputElement>('.mates input[type="checkbox"]')].every((box) => box.disabled)).toBe(true)
   })
 })
 

@@ -849,6 +849,7 @@ const messages: PowerMessages = {
         busy: '接手的那只使魔手上已经排了好几件事。',
       },
     },
+    partner: '想请 {partner} 来帮忙',
     tools: { hand_over: '交给另一只使魔', start_team: '组队', plugin_run: '启动或重载插件', plugin_check: '检查插件', plugin_dev_mode: '切换插件的开发中', plugin_try: '试跑插件的入口' },
     permissionsMore: '还有 {n} 项，详见插件管理',
     beside: {

@@ -1,10 +1,12 @@
 /** The user's sign-ins in one kind (`GET /console/runtimes/{name}/accounts`), and what is said of them. */
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import type { Ref } from 'vue'
 import type { Words } from '../words'
 import { listAccounts } from './client'
 
 export interface Meter { id: string; label: string; used_percent: number | null; window: string | null; resets_at: number | null; status: 'ok' | 'warning' | 'exceeded' | null }
+/** What a sign-in by key is given; which of them a kind takes, it says itself (`key_fields`). */
+export type AccountKey = Partial<Record<'key' | 'base_url' | 'model' | 'region', string>>
 export interface KindAccount {
   id: string
   name: string
@@ -43,6 +45,8 @@ export function bestOf(accounts: readonly KindAccount[], last?: string | null): 
 export function accountName(each: KindAccount, { t }: Pick<Words, 't'>): string {
   return each.name || t(each.login === 'own' ? 'kinds.page.ownAccount' : 'kinds.page.noName')
 }
+/** The same where all that is known of it is its number and what it is called, as on a session's line. */
+export const signInName = (each: { id: string; name: string }, { t }: Pick<Words, 't'>) => each.name || t(each.id === 'own' ? 'kinds.page.ownAccount' : 'kinds.page.noName')
 /** Who works with it now; of several, the one last moved and how many. */
 export function usingWords(each: KindAccount, { t, n }: Pick<Words, 't' | 'n'>): string {
   const [first, ...more] = each.used_by
@@ -57,17 +61,40 @@ export function windowWords(meter: Meter, { n }: Pick<Words, 'n'>): string {
   const hours = hoursOf(meter.window)
   return !hours ? meter.label : hours < 24 ? n('kinds.account.windowHours', hours) : n('kinds.account.windowDays', Math.round(hours / 24))
 }
-/** Read again with every other kind that is looked at. */
+const SIGNING_MS = 2000
+/** Read again with every other kind that is looked at, and every other moment while the user signs in to one: that is done in another window. */
 export function useAccounts(kind: Ref<string | null>) {
   const accounts = ref<KindAccount[]>([])
   const last = ref<string | null>(null)
-  watch(kind, async (name) => {
-    accounts.value = []
+  let later: ReturnType<typeof setTimeout> | undefined
+  let gone = false
+  // What was asked for before a change says nothing of it.
+  let changes = 0
+  async function read() {
+    clearTimeout(later)
+    const name = kind.value
+    const before = changes
     if (!name) return
-    const read = await listAccounts(name).catch(() => null)
-    if (kind.value !== name) return
-    last.value = read?.default ?? null
-    accounts.value = read?.accounts ?? []
-  }, { immediate: true })
-  return { accounts, last }
+    const answer = await listAccounts(name).catch(() => null)
+    if (gone || kind.value !== name) return
+    if (answer && before === changes) {
+      last.value = answer.default
+      accounts.value = answer.accounts
+    }
+    wait()
+  }
+  function wait() {
+    clearTimeout(later)
+    if (!gone && accounts.value.some((each) => each.state === 'signing_in')) later = setTimeout(() => void read(), SIGNING_MS)
+  }
+  /** As the host answered a change: the whole list, or the one that was changed. */
+  function take(now: KindAccount[] | KindAccount) {
+    changes += 1
+    if (Array.isArray(now)) accounts.value = now
+    else accounts.value = accounts.value.some((each) => each.id === now.id) ? accounts.value.map((each) => (each.id === now.id ? now : each)) : [...accounts.value, now]
+    wait()
+  }
+  watch(kind, () => { accounts.value = []; last.value = null; void read() }, { immediate: true })
+  onBeforeUnmount(() => { gone = true; clearTimeout(later) })
+  return { accounts, last, take, read }
 }

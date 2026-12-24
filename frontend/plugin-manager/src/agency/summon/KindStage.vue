@@ -3,7 +3,7 @@
   <section class="stage" :data-kind="row.name" :data-state="state">
     <KindFigure :kind="row.name" :state="state" />
     <h2 class="stage__name" :class="{ 'is-latin': kind.full }">{{ kind.full ?? t('kind.house') }}</h2>
-    <p class="stage__about">{{ t(`kinds.about.${aboutOf(row.name)}`) }}</p>
+    <p class="stage__about">{{ t(`kinds.about.${aboutOf(row.name)}`) }}<button type="button" class="stage__more" data-testid="summon-more-about" @click="emit('more')"><span>{{ t('kinds.who.more') }}</span><NekoIcon :icon="iconChevRight" :size="13" /></button></p>
     <ul class="stage__can"><li v-for="one in abilitiesOf(row.capabilities, words)" :key="one.words" :class="{ 'is-heed': one.heed }"><NekoIcon :icon="one.icon" :size="15" /><span>{{ one.words }}</span></li></ul>
     <AccountPick v-if="accounts.length > 1 && canCome(state)" class="stage__accounts" :accounts="accounts" :model-value="account" @update:model-value="emit('update:account', $event)" />
     <div class="stage__foot">
@@ -15,6 +15,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { iconChevRight } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import KindFigure from '../components/KindFigure.vue'
 import { kindOf } from '../kinds'
@@ -26,7 +27,7 @@ import type { KindAccount } from './accounts'
 import type { KindRow } from './kindRow'
 
 const props = defineProps<{ row: KindRow; accounts: readonly KindAccount[]; account: string | null }>()
-const emit = defineEmits<{ take: []; 'update:account': [id: string] }>()
+const emit = defineEmits<{ take: []; more: []; 'update:account': [id: string] }>()
 const words = useWords()
 const { t } = words
 const kind = computed(() => kindOf(props.row.name))
@@ -40,6 +41,8 @@ const go = computed(() => (canCome(state.value) ? 'take' : state.value === 'away
 .stage__name { margin: 14px 0 0; color: var(--nk-ink); font: var(--nk-fw-thin) var(--nk-fs-2xl)/1.2 var(--nk-font-display); letter-spacing: calc(var(--nk-ls) * .16em); text-indent: calc(var(--nk-ls) * .16em); text-align: center; }
 .stage__name.is-latin { letter-spacing: var(--nk-type-page-title-track); text-indent: 0; }
 .stage__about { margin: 6px 0 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .1em); }
+.stage__more { display: inline-flex; align-items: center; gap: 2px; margin-inline-start: 14px; padding: 0; border: 0; background: none; color: var(--nk-primary-ink); font: inherit; letter-spacing: inherit; cursor: pointer; }
+.stage__more:hover { text-decoration: underline; text-underline-offset: 3px; }
 .stage__can { display: grid; row-gap: 7px; justify-items: start; margin: 16px 0 0; padding: 0; list-style: none; }
 .stage__can li { display: flex; align-items: center; gap: 9px; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .stage__can li.is-heed { color: var(--nk-warn); }

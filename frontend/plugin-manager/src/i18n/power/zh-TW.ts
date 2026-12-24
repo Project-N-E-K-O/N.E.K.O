@@ -849,6 +849,7 @@ const messages: PowerMessages = {
         busy: '接手的那隻使魔手上已經排了好幾件事。',
       },
     },
+    partner: '想請 {partner} 來幫忙',
     tools: { hand_over: '交給另一隻使魔', start_team: '組隊', plugin_run: '啟動或重新載入外掛', plugin_check: '檢查外掛', plugin_dev_mode: '切換外掛的開發中', plugin_try: '試跑外掛的入口' },
     permissionsMore: '還有 {n} 項，詳見外掛管理',
     beside: {

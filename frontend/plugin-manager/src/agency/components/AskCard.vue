@@ -85,7 +85,7 @@ import { useI18n } from 'vue-i18n'
 import { iconArrowRight, iconChevDown, iconChevRight, iconEdit, iconWarning, iconX } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import type { BoardAsk } from '@/api/console'
-import { choiceLabel, describeAnswerError, formatSettingValue, settingConflictText, settingFieldLabel, settingKeyLabel } from '@/components/power/ask'
+import { partnerOf, choiceLabel, describeAnswerError, formatSettingValue, settingConflictText, settingFieldLabel, settingKeyLabel } from '@/components/power/ask'
 import type { GivenAnswer } from '@/components/power/ask'
 import { useAskForm } from '@/components/power/useAskForm'
 import { useEnterKey } from '@/utils/enterKey'
@@ -145,7 +145,7 @@ const where = computed(() => {
   return typeof dir === 'string' && dir ? t('ask.where', { path: dir }) : ''
 })
 /** The reason and the directory are said above, in their own places. */
-const factsLeft = computed(() => facts.value.filter((fact) => !['reason', 'description', 'cwd', 'workdir', 'irreversible'].includes(fact.name)))
+const factsLeft = computed(() => facts.value.filter((fact) => !['reason', 'description', 'cwd', 'workdir', 'irreversible', ...(partnerOf(props.ask) ? ['by'] : [])].includes(fact.name)))
 const cautions = computed(() => [
   ...(warning.value ? [warning.value] : []),
   ...(settingChange.value?.conflict_warnings ?? []).map((each) => settingConflictText(each, tt, te)),

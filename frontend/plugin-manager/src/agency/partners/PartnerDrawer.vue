@@ -16,7 +16,7 @@
         </li>
       </ul>
     </section>
-    <p v-if="groups.length" class="mates__from">{{ t(applies === 'resummon' ? 'kinds.partners.resummon' : 'kinds.partners.from') }}</p>
+    <p v-if="groups.length && mayHave" class="mates__from">{{ t('kinds.partners.from') }}</p>
   </ConsoleDrawer>
 </template>
 
@@ -26,7 +26,6 @@ import { useI18n } from 'vue-i18n'
 import { iconInfo } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import ConsoleDrawer from '@/components/console/ConsoleDrawer.vue'
-import { describeConsoleError } from '@/components/power/powerFormat'
 import KindHead from '../components/KindHead.vue'
 import { kindOf } from '../kinds'
 import { aboutOf } from '../summon/catalog'
@@ -34,6 +33,7 @@ import { listKinds, readPartners, writePartners } from '../summon/client'
 import type { Partners } from '../summon/client'
 import { canCome, isHere, isOurs, stateOf, stateWords } from '../summon/kindRow'
 import type { KindRow } from '../summon/kindRow'
+import { refusedWords } from '../summon/refused'
 import { useWords } from '../words'
 
 /** Which kinds one familiar may hand a part of its work to: only those the user ticked, and only from those that are here. A tick counts at once. */
@@ -52,13 +52,12 @@ const groups = computed(() => [
   { id: 'outside', title: t('kinds.partners.outsideTitle'), rows: rows.value.filter((row) => !isOurs(row)) },
 ].filter((group) => group.rows.length))
 const mayHave = ref(false)
-const applies = ref<Partners['applies']>('next_commission')
 const trouble = ref('')
-const failed = (error: unknown) => { trouble.value = describeConsoleError(error, tt, te) }
+const failed = (error: unknown) => { trouble.value = refusedWords(error, words, tt, te).said }
 function take(mates: Partners) {
   always.value = mates.always
   mayHave.value = mates.may_have
-  applies.value = mates.applies
+  if (!mates.may_have) trouble.value = t(`kinds.refused.${mates.why_not ?? 'partners_archived'}`)
   picked.clear()
   for (const each of mates.partners) picked.set(each.runtime, each.note)
 }

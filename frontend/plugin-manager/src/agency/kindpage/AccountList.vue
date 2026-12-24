@@ -12,7 +12,8 @@
           <span class="alist__name"><span :title="accountName(each, words)">{{ accountName(each, words) }}</span><small v-if="each.identity?.plan">{{ each.identity.plan }}</small></span>
           <span class="alist__about">{{ aboutWords(each) }}</span>
         </div>
-        <span v-if="stateWords(each)" class="alist__state" :class="{ 'is-warn': isAmiss(each) }"><i class="nk-status-dot" :class="{ 'nk-status-dot--warn': isAmiss(each) }" />{{ stateWords(each) }}</span>
+        <span v-if="asking.has(each.id)" class="alist__state" role="status">{{ t('kinds.page.asking') }}</span>
+        <span v-else-if="stateWords(each)" class="alist__state" :class="{ 'is-warn': isAmiss(each) }"><i class="nk-status-dot" :class="{ 'nk-status-dot--warn': isAmiss(each) }" />{{ stateWords(each) }}</span>
         <div v-else class="alist__meters">
           <span v-for="meter in metersOf(each)" :key="meter.id" class="alist__meter">
             <small>{{ windowWords(meter, words) }}</small><LeftBar :left="leftIn(meter)" :low="meter.status === 'warning' || meter.status === 'exceeded'" /><b class="nk-num">{{ leftIn(meter) }}%</b>
@@ -20,7 +21,7 @@
           </span>
         </div>
         <button v-if="each.state === 'refused'" type="button" class="nk-btn nk-btn--secondary nk-btn--sm" @click="emit('act', 'remove', each)"><span>{{ t('kinds.page.seen') }}</span></button>
-        <ActionMenu v-else :items="menuOf(each)" :label="t('kinds.page.menu.label')" size="sm" @select="emit('act', $event, each)" />
+        <ActionMenu v-else :class="{ alist__wait: asking.has(each.id) }" :items="menuOf(each)" :label="t('kinds.page.menu.label')" size="sm" @select="emit('act', $event, each)" />
       </li>
     </ul>
     </div>
@@ -40,7 +41,7 @@ import type { KindRow } from '../summon/kindRow'
 import { useWords } from '../words'
 
 /** The user's sign-ins in one kind: a line each. Signing in is done in its own program, never here. */
-const props = defineProps<{ accounts: readonly KindAccount[]; ways: NonNullable<KindRow['accounts']> }>()
+const props = defineProps<{ accounts: readonly KindAccount[]; ways: NonNullable<KindRow['accounts']>; /** Those whose program is being asked just now. */ asking: ReadonlySet<string> }>()
 const emit = defineEmits<{ add: []; act: [what: string, account: KindAccount] }>()
 const words = useWords()
 const { t } = words
@@ -54,16 +55,19 @@ function stateWords(each: KindAccount): string {
   const spent = spentUntil(each)
   if (spent && each.state === 'ok') return spent.at ? t('kinds.account.out', { when: backWords(spent.at, words) }) : t('kinds.account.outNow')
   if (each.state === 'signing_in') return t('kinds.account.signingIn')
+  if (each.state === 'needs_login' && each.code === 'account_other_person') return t('kinds.page.otherPerson')
   if (each.state === 'needs_login') return t(each.can.sign_in ? 'kinds.account.signin' : 'kinds.page.ownSignin')
   const twin = each.state === 'refused' ? props.accounts.find((one) => one.id === each.same_as) : null
   if (each.state === 'refused') return twin ? t('kinds.page.same', { name: accountName(twin, words) }) : t('kinds.account.signin')
+  // One with a key cannot be asked, so there is nothing to say of it.
+  if (each.login === 'key') return ''
   return metersOf(each).length || (each.state === 'ok' && props.ways.quota === 'none') ? '' : t('kinds.account.unknown')
 }
 /** Something for the user to do; not asked yet, or used up for now, is none. */
 const isAmiss = (each: KindAccount) => each.state !== 'unknown' && each.state !== 'ok'
 const menuOf = (each: KindAccount) => [
   ...(each.can.check ? [{ id: 'check', label: t('kinds.page.menu.check'), icon: iconRefresh }] : []),
-  ...(each.can.sign_in ? [{ id: 'signin', label: t('kinds.page.menu.signin'), icon: iconKey }] : []),
+  ...(each.can.sign_in ? [each.login === 'key' ? { id: 'key', label: t('kinds.page.menu.key'), icon: iconKey } : { id: 'signin', label: t('kinds.page.menu.signin'), icon: iconKey }] : []),
   ...(each.can.rename ? [{ id: 'rename', label: t('kinds.page.menu.rename'), icon: iconEdit }] : []),
   ...(each.can.delete ? [{ id: 'remove', label: t('kinds.page.menu.remove'), icon: iconTrash, danger: true, divided: true }] : []),
 ]
@@ -92,6 +96,7 @@ const menuOf = (each: KindAccount) => [
 .alist__meter small:first-child { text-align: end; }
 .alist__meter b { color: var(--nk-ink); font: var(--nk-type-value); text-align: end; }
 .alist__state { display: inline-flex; align-items: center; gap: 12px; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
+.alist__wait { visibility: hidden; }
 .alist__state.is-warn { color: var(--nk-warn); }
 .alist__state .nk-status-dot { width: 8px; height: 8px; }
 .alist__note { display: flex; align-items: center; gap: 9px; margin: 24px 6px 0; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); }

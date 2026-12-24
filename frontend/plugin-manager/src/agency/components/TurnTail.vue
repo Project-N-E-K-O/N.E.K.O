@@ -21,9 +21,9 @@
       <strong>{{ trouble.what }}</strong>
       <p v-if="trouble.why">{{ trouble.why }}</p>
       <p v-if="trouble.how">{{ trouble.how }}</p>
-      <div v-if="latest && !row.archived && trouble.act" class="trouble__acts">
-        <button type="button" class="nk-btn nk-btn--sm" :class="trouble.kind === 'stuck' ? 'nk-btn--primary' : 'nk-btn--secondary'" :disabled="busy" data-testid="trouble-act" @click="act">
-          <span>{{ trouble.act }}</span>
+      <div v-if="latest && !row.archived && trouble.acts.length" class="trouble__acts">
+        <button v-for="one in trouble.acts" :key="one.id" type="button" class="nk-btn nk-btn--sm" :class="one.main ? 'nk-btn--primary' : 'nk-btn--secondary'" :disabled="busy" :data-testid="`trouble-${one.id}`" @click="act(one.id)">
+          <span>{{ one.word }}</span>
         </button>
         <span v-if="said" class="trouble__said" role="status">{{ said }}</span>
       </div>
@@ -34,6 +34,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import { iconFile, iconGift } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import { getCommissionArtifactContentUrl } from '@/api/console'
@@ -43,14 +44,18 @@ import { useBuiltin } from '../journal/client'
 import type { TurnView } from '../journal/turns'
 import type { SessionRow } from '../journal/types'
 import { kindOf } from '../kinds'
+import { accountStop } from '../sessions/status'
 import { useAgencyStore } from '../store'
+import { backWords, signInName } from '../summon/accounts'
 import { useWords } from '../words'
 
 /** What came of a turn: the files it changed, what it handed over; and a word on one that did not get done. */
 const props = defineProps<{ view: TurnView; row: SessionRow; latest: boolean }>()
-const { t, n, has } = useWords()
+const words = useWords()
+const { t, n, has } = words
 const { t: tt, te } = useI18n()
 const store = useAgencyStore()
+const router = useRouter()
 const SHOWN = 6
 const all = ref(false)
 /** Pictures that cannot be fetched any more: a line like any other file. */
@@ -67,25 +72,52 @@ const stuck = computed(() => {
 })
 /** Why, in the page's own words where it has some; what the host wrote is for people who know its names. */
 const whyOf = (code: string | null | undefined, reason: string) => (code && has(`trouble.why.${code}`) ? t(`trouble.why.${code}`) : reason)
-const words = computed(() => props.view.briefs[props.view.briefs.length - 1]?.text.trim() ?? '')
-const trouble = computed(() => {
+const asked = computed(() => props.view.briefs[props.view.briefs.length - 1]?.text.trim() ?? '')
+interface Trouble { kind: string; what: string; why: string; how: string; acts: { id: 'act' | 'signin' | 'another'; word: string; main?: boolean }[] }
+/**
+ * Its sign-in stands in the way: what of it, and the ways on. All of them are the user's to take, and
+ * none stands out where another sign-in would do: we never change to one, nor say that it is what to do.
+ */
+function ofAccount(): Trouble | null {
+  const from = stuck.value ?? (props.view.end === 'blocked' ? props.view : null)
+  const stop = accountStop(from?.code)
+  if (!from || !stop) return null
+  const which = from.account && stop !== 'gone' ? t('kinds.stuck.which', { account: signInName(from.account, words) }) : ''
+  const back = stop === 'quota' && from.resets_at && from.resets_at > Date.now() / 1000 ? t('kinds.page.resets', { when: backWords(from.resets_at, words) }) : ''
+  const carry = asked.value && stop !== 'gone' ? [{ id: 'act' as const, word: t('kinds.stuck.carry') }] : []
+  // One that another sent out is that one's to give to somebody else.
+  const another = asked.value && !props.row.parent_id ? [{ id: 'another' as const, word: t('kinds.stuck.another') }] : []
+  return {
+    kind: 'account', what: t(`kinds.stuck.${stop}.what`), why: [which, back].filter(Boolean).join(' · '), how: t(`kinds.stuck.${stop}.how`),
+    acts: stop === 'login' ? [{ id: 'signin', word: t('kinds.stuck.signin'), main: true }, ...carry] : [...carry, ...another],
+  }
+}
+const trouble = computed((): Trouble | null => {
+  const account = ofAccount()
+  if (account) return account
   if (stuck.value) {
     const kind = kindOf(stuck.value.wanted).full ?? t('kind.house')
-    return { kind: 'stuck', what: t('trouble.stuck', { kind }), why: whyOf(stuck.value.code, stuck.value.reason), how: t('trouble.stuckHow', { kind }), act: t('trouble.useHouse') }
+    return { kind: 'stuck', what: t('trouble.stuck', { kind }), why: whyOf(stuck.value.code, stuck.value.reason), how: t('trouble.stuckHow', { kind }), acts: [{ id: 'act', word: t('trouble.useHouse'), main: true }] }
   }
   const { end } = props.view
   const why = whyOf(props.view.code, props.view.reason)
   // Without words it was told there is nothing to try again with.
-  const again = words.value ? t('trouble.again') : ''
-  if (end === 'failed') return { kind: 'failed', what: t('trouble.failed'), why, how: '', act: again }
-  if (end === 'blocked') return { kind: 'blocked', what: t('trouble.blocked'), why, how: '', act: again }
-  if (end === 'stopped') return { kind: 'stopped', what: t('trouble.stopped'), why: '', how: '', act: '' }
+  const again: Trouble['acts'] = asked.value ? [{ id: 'act', word: t('trouble.again') }] : []
+  if (end === 'failed') return { kind: 'failed', what: t('trouble.failed'), why, how: '', acts: again }
+  if (end === 'blocked') return { kind: 'blocked', what: t('trouble.blocked'), why, how: '', acts: again }
+  if (end === 'stopped') return { kind: 'stopped', what: t('trouble.stopped'), why: '', how: '', acts: [] }
   return null
 })
 const busy = ref(false)
 const said = ref('')
-async function act() {
+async function act(what: Trouble['acts'][number]['id']) {
   if (busy.value) return
+  const { row } = props
+  if (what === 'signin') return void router.push({ name: 'AgencyKind', params: { kind: stuck.value?.wanted ?? row.runtime } })
+  if (what === 'another') {
+    store.handing = { session: row.id, text: asked.value, workdir: row.workdir ?? '' }
+    return void router.push({ name: 'AgencySummon', query: { kind: row.runtime, hand: row.id } })
+  }
   busy.value = true
   said.value = ''
   try {
@@ -93,7 +125,7 @@ async function act() {
       await useBuiltin(props.view.commission ?? '')
       if (!store.live) await store.loadSessions()
     } else {
-      await store.say(props.row.id, words.value, 'start')
+      await store.say(row.id, asked.value, 'start')
     }
   } catch (failure) {
     said.value = describeConsoleError(failure, tt, te)

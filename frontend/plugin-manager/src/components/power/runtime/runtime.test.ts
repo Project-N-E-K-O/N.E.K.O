@@ -104,19 +104,15 @@ describe('the kinds in the console', () => {
     expect(text(document.querySelector('.kinds__who strong'))).toBe('Codex')
   })
   it('say who does it meanwhile, where the one it goes to cannot come', async () => {
-    vi.mocked(getRuntime).mockResolvedValue(view({ default: 'opencode' }))
-    show(RuntimeKinds)
-    await settle()
-    expect(text(document.querySelector('.kinds__who'))).toContain('还没请来')
-    expect(text(document.querySelector('.kinds__her'))).toContain('新活先给家里的')
-  })
-  it('promise nobody in its place where it is only not signed in to: that may come out with the work in hand', async () => {
-    vi.mocked(getRuntime).mockResolvedValue(view({ default: 'codebuddy' }))
-    show(RuntimeKinds)
-    await settle()
-    expect(text(document.querySelector('.kinds__who'))).toContain('要先登录')
-    expect(text(document.querySelector('.kinds__her'))).toContain('它来了，可还没登录')
-    expect(text(document.querySelector('.kinds__her'))).not.toContain('家里的')
+    // Not here, or here and not signed in to: the host has the built-in one stand in for both.
+    for (const [kind, state] of [['opencode', '还没请来'], ['codebuddy', '要先登录']] as const) {
+      vi.mocked(getRuntime).mockResolvedValue(view({ default: kind }))
+      show(RuntimeKinds)
+      await settle()
+      expect(text(document.querySelector('.kinds__who'))).toContain(state)
+      expect(text(document.querySelector('.kinds__her'))).toContain('新活先给家里的')
+      unmount!()
+    }
   })
   it('ask on while one is being fetched, and do not go back behind a change', async () => {
     vi.useFakeTimers()

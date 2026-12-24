@@ -1,0 +1,223 @@
+// @vitest-environment happy-dom
+import ElementPlus from 'element-plus'
+import { createPinia } from 'pinia'
+import { createApp, defineComponent, h, nextTick } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { i18n } from '@/i18n'
+import kinds from '../fixtures/kinds.json'
+import runtimes from '../fixtures/runtimes.json'
+import type { KindAccount } from '../summon/accounts'
+import { addKey, addSignIn, changeKey, checkAccount, listAccounts, listKinds, readKind, removeAccount, renameAccount, signInAgain } from '../summon/client'
+import type { KindRow } from '../summon/kindRow'
+import { provideWords } from '../words'
+import KindPage from './KindPage.vue'
+
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }), useRoute: () => ({ query: {} }) }))
+// The menu is Element Plus's own, with a layer and timers; what it offers, and what is done with what it says, is ours.
+vi.mock('@/components/console/ActionMenu.vue', () => ({
+  default: { props: ['items'], emits: ['select'], template: '<span><button v-for="item in items" type="button" :key="item.id" @click="$emit(\'select\', item.id)">{{ item.label }}</button></span>' },
+}))
+vi.mock('../summon/client', () => ({
+  listKinds: vi.fn(), readKind: vi.fn(), listAccounts: vi.fn(), addSignIn: vi.fn(), addKey: vi.fn(), checkAccount: vi.fn(), signInAgain: vi.fn(), changeKey: vi.fn(), renameAccount: vi.fn(), removeAccount: vi.fn(),
+}))
+
+const ROWS = [...runtimes.runtimes, ...kinds.runtimes] as unknown as KindRow[]
+const ACCOUNTS = kinds.accounts as unknown as Record<string, KindAccount[]>
+const made = (more: Partial<KindAccount> = {}): KindAccount => ({
+  id: 'acc_new', name: '新的', login: 'subscription', state: 'signing_in', code: null, same_as: null, identity: null, quota: null, used_by: [], can: { rename: true, sign_in: false, delete: false, check: false }, ...more,
+})
+const refusal = (code: string) => ({ response: { status: 409, data: { detail: { code } } } })
+
+let unmount: (() => void) | null = null
+const changed = vi.fn()
+async function show(kind: string) {
+  const host = document.createElement('div')
+  document.body.append(host)
+  const app = createApp(defineComponent({ setup: () => { provideWords(); return () => h(KindPage, { kind, onAccounts: changed }) } }))
+  app.use(i18n).use(createPinia()).use(ElementPlus).mount(host)
+  unmount = () => { app.unmount(); host.remove(); document.body.replaceChildren() }
+  await settle()
+}
+const at = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+const line = (id: string) => document.querySelector<HTMLElement>(`.alist__row[data-account="${id}"]`)
+const settle = async () => { for (let round = 0; round < 14; round += 1) await Promise.resolve(); await nextTick(); await nextTick() }
+async function press(id: string) { at(id)!.click(); await settle() }
+const go = async () => { document.querySelector<HTMLFormElement>('form.desk')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); await settle() }
+async function type(field: string, text: string) {
+  const input = document.querySelector<HTMLInputElement>(`.desk__field[data-field="${field}"] input`)!
+  input.value = text
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  await settle()
+}
+async function choose(id: string, what: string) {
+  [...line(id)!.querySelectorAll<HTMLElement>('button')].find((one) => one.textContent!.trim() === what)!.click()
+  await settle()
+}
+const closed = () => vi.waitFor(() => expect(dialog()).toBeNull())
+const dialog = () => [...document.querySelectorAll<HTMLElement>('.el-overlay')].find((one) => one.style.display !== 'none') ?? null
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  vi.mocked(listKinds).mockResolvedValue({ default: 'builtin', runtimes: ROWS })
+  vi.mocked(readKind).mockImplementation(async (name) => ROWS.find((row) => row.name === name)!)
+  vi.mocked(listAccounts).mockImplementation(async (name) => ({ accounts: structuredClone(ACCOUNTS[name] ?? []), default: 'own' }))
+  vi.mocked(checkAccount).mockImplementation(async (name, id) => ({ account: ACCOUNTS[name]!.find((each) => each.id === id)! }))
+})
+afterEach(() => { unmount?.(); unmount = null; vi.useRealTimers() })
+
+describe('adding a sign-in', () => {
+  it('says first what a second one does and does not do, and only then opens a window', async () => {
+    vi.mocked(addSignIn).mockResolvedValue({ account: made(), window: true, command: 'x', then: null })
+    await show('codex')
+    await press('account-add')
+    expect(at('account-second')!.textContent).toContain('没有任何办法保证账号不被封')
+    await type('name', ' 家里的 ')
+    await go()
+    expect(addSignIn).toHaveBeenCalledWith('codex', '家里的', true)
+    await closed()
+    expect(line('acc_new')!.textContent).toContain('在等你登录')
+    expect(changed).toHaveBeenCalled()
+  })
+  it('of the first says nothing of the kind, unless the host wants it said: then it is asked again', async () => {
+    vi.mocked(listAccounts).mockResolvedValue({ accounts: [structuredClone(ACCOUNTS['claude-code']![0]!)], default: 'own' })
+    vi.mocked(addSignIn).mockRejectedValueOnce(refusal('account_confirm')).mockResolvedValueOnce({ account: made(), window: true, command: 'x', then: null })
+    await show('claude-code')
+    await press('account-add')
+    expect(at('account-second')).toBeNull()
+    await go()
+    expect(addSignIn).toHaveBeenLastCalledWith('claude-code', '', false)
+    expect(at('account-second')).not.toBeNull()
+    expect(at('account-trouble')).toBeNull()
+    await go()
+    expect(addSignIn).toHaveBeenLastCalledWith('claude-code', '', true)
+  })
+  it('hands over the command where no window can be opened, and goes only once the sign-in is seen', async () => {
+    vi.mocked(addSignIn).mockResolvedValue({ account: made({ can: { rename: true, sign_in: true, delete: true, check: true } }), window: false, command: 'codex-acp login', then: '/login' })
+    await show('codex')
+    await press('account-add')
+    await go()
+    expect(document.querySelector('.desk__command')!.textContent).toBe('codex-acp login')
+    expect(dialog()!.textContent).toContain('打开以后输入 /login')
+    vi.mocked(checkAccount).mockResolvedValueOnce({ account: made({ state: 'needs_login' }) })
+    await go()
+    expect(checkAccount).toHaveBeenLastCalledWith('codex', 'acc_new')
+    expect(at('account-trouble')!.textContent).toContain('还没看到登录')
+    vi.mocked(checkAccount).mockResolvedValueOnce({ account: made({ state: 'ok' }) })
+    await go()
+    await closed()
+  })
+  it('by key asks for what the kind takes, and sends only what was filled in', async () => {
+    vi.mocked(addKey).mockResolvedValue({ account: made({ login: 'key', state: 'unknown', can: { rename: true, sign_in: true, delete: true, check: false } }) })
+    await show('claude-code')
+    await press('account-add')
+    document.querySelector<HTMLElement>('[data-way="key"]')!.click()
+    await settle()
+    expect([...document.querySelectorAll<HTMLElement>('.desk__field')].map((one) => one.dataset.field)).toEqual(['key', 'base_url', 'model', 'name'])
+    expect(at('account-second')).toBeNull()
+    expect((at('account-go') as HTMLButtonElement).disabled).toBe(true)
+    await type('key', ' sk-1 ')
+    vi.mocked(addKey).mockRejectedValueOnce(refusal('account_bad_url'))
+    await go()
+    expect(at('account-trouble')!.textContent).toBe('地址要以 http:// 或 https:// 开头')
+    await go()
+    expect(addKey).toHaveBeenLastCalledWith('claude-code', '', { key: 'sk-1' })
+    // It cannot be asked about, so nothing is said of it but that it has a key; and it can be given another.
+    expect(line('acc_new')!.textContent).toContain('用密钥')
+    expect(line('acc_new')!.querySelector('.alist__state')).toBeNull()
+    vi.mocked(changeKey).mockResolvedValue({ account: made({ login: 'key', state: 'unknown' }) })
+    await choose('acc_new', '换密钥')
+    expect(document.querySelector<HTMLInputElement>('.desk__field[data-field="key"] input')!.value).toBe('')
+    await type('model', 'm-2')
+    await go()
+    expect(changeKey).toHaveBeenCalledWith('claude-code', 'acc_new', { model: 'm-2' })
+  })
+  it('offers a key alone where the sign-in is the whole computer’s', async () => {
+    vi.mocked(listKinds).mockResolvedValue({ default: 'builtin', runtimes: ROWS.map((row) => (row.name === 'codebuddy' ? { ...row, accounts: { ...row.accounts!, signed_in: 'unknown' as const } } : row)) })
+    vi.mocked(readKind).mockResolvedValue({} as KindRow)
+    await show('codebuddy')
+    await press('account-add')
+    expect(document.querySelector('.desk__ways')).toBeNull()
+    expect(document.querySelector('.desk__field[data-field="region"] .el-select')).not.toBeNull()
+  })
+})
+
+describe('looking after one', () => {
+  it('asks once, as the page is opened, whether the sign-in that was there holds; not of others, nor again', async () => {
+    vi.mocked(listAccounts).mockResolvedValue({ accounts: [structuredClone(ACCOUNTS['claude-code']![0]!)], default: 'own' })
+    let answer: (read: { account: KindAccount }) => void = () => {}
+    vi.mocked(checkAccount).mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    await show('claude-code')
+    expect(vi.mocked(checkAccount).mock.calls).toEqual([['claude-code', 'own']])
+    expect(line('own')!.textContent).toContain('正在问它')
+    answer({ account: { ...ACCOUNTS['claude-code']![0]!, state: 'unknown' } })
+    await settle()
+    expect(line('own')!.textContent).toContain('没查过')
+    // Nobody pressed anything, so it is not said that nothing came of it.
+    expect(document.querySelector('.el-message')).toBeNull()
+    expect(checkAccount).toHaveBeenCalledTimes(1)
+    unmount!()
+    vi.mocked(listAccounts).mockImplementation(async (name) => ({ accounts: ACCOUNTS[name]!, default: 'own' }))
+    await show('codex')
+    expect(checkAccount).toHaveBeenCalledTimes(1)
+  })
+  it('reads the list again while one is signed in to elsewhere, and no longer', async () => {
+    vi.useFakeTimers()
+    vi.mocked(listAccounts).mockResolvedValueOnce({ accounts: [ACCOUNTS.codex![0]!, made()], default: 'own' }).mockResolvedValueOnce({ accounts: [ACCOUNTS.codex![0]!, made()], default: 'own' })
+      .mockResolvedValue({ accounts: [ACCOUNTS.codex![0]!, made({ state: 'ok' })], default: 'own' })
+    await show('codex')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(listAccounts).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(line('acc_new')!.dataset.state).toBe('ok')
+    await vi.advanceTimersByTimeAsync(9000)
+    expect(listAccounts).toHaveBeenCalledTimes(3)
+  })
+  it('does not go back behind a change that was made while the list was read', async () => {
+    vi.useFakeTimers()
+    let late: (read: { accounts: KindAccount[]; default: string }) => void = () => {}
+    vi.mocked(listAccounts).mockResolvedValueOnce({ accounts: [ACCOUNTS.codex![0]!, made({ can: { rename: true, sign_in: false, delete: false, check: false } })], default: 'own' }).mockReturnValueOnce(new Promise((resolve) => { late = resolve }))
+    await show('codex')
+    await vi.advanceTimersByTimeAsync(2000)
+    vi.mocked(renameAccount).mockResolvedValue({ account: made({ name: '改过的' }) })
+    await choose('acc_new', '改备注名')
+    await type('name', '改过的')
+    await go()
+    expect(renameAccount).toHaveBeenCalledWith('codex', 'acc_new', '改过的')
+    late({ accounts: [ACCOUNTS.codex![0]!, made({ name: '旧的' })], default: 'own' })
+    await settle()
+    expect(line('acc_new')!.textContent).toContain('改过的')
+  })
+  it('opens a window again, or says why not', async () => {
+    vi.mocked(signInAgain).mockRejectedValueOnce(refusal('account_in_use')).mockResolvedValueOnce({ account: { ...ACCOUNTS.codex![1]!, state: 'signing_in' }, window: true, command: 'x', then: null })
+    await show('codex')
+    await choose('acc_work', '重新登录')
+    expect(document.querySelector('.el-message')!.textContent).toContain('有使魔正在用它干活')
+    await choose('acc_work', '重新登录')
+    expect(line('acc_work')!.textContent).toContain('在等你登录')
+    expect(dialog()).toBeNull()
+  })
+  it('names who works with one before it is removed, and lets go of one that was not taken at once', async () => {
+    vi.mocked(listAccounts).mockResolvedValue({ accounts: ACCOUNTS.codex!.map((each) => (each.id === 'acc_work' ? { ...each, used_by: [{ session_id: 'a', name: '审稿猫', state: 'idle' }, { session_id: 'b', name: '军师猫', state: 'asleep' }] } : each)), default: 'own' })
+    vi.mocked(removeAccount).mockResolvedValue({ accounts: [ACCOUNTS.codex![0]!], default: 'own' })
+    await show('codex')
+    await choose('acc_work', '删除')
+    expect(removeAccount).not.toHaveBeenCalled()
+    expect(dialog()!.textContent).toContain('删除「公司那个号」')
+    expect(dialog()!.textContent).toContain('审稿猫、军师猫在用它')
+    await go()
+    expect(removeAccount).toHaveBeenCalledWith('codex', 'acc_work')
+    expect(line('acc_work')).toBeNull()
+    unmount!()
+    vi.mocked(listAccounts).mockResolvedValue({ accounts: structuredClone(ACCOUNTS['claude-code']!), default: 'own' })
+    await show('claude-code')
+    line('acc_twin')!.querySelector<HTMLElement>('button')!.click()
+    await settle()
+    expect(removeAccount).toHaveBeenLastCalledWith('claude-code', 'acc_twin')
+    expect(dialog()).toBeNull()
+  })
+  it('says that somebody else was signed in, and not merely that it lapsed', async () => {
+    vi.mocked(listAccounts).mockResolvedValue({ accounts: [ACCOUNTS.codex![0]!, made({ state: 'needs_login', code: 'account_other_person', can: { rename: true, sign_in: true, delete: true, check: true } })], default: 'own' })
+    await show('codex')
+    expect(line('acc_new')!.textContent).toContain('登成了别的账号')
+  })
+})

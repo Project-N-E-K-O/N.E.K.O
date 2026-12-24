@@ -1,7 +1,7 @@
 /** What the pages of the kinds ask of the host: the kinds there are, the sign-ins in one, whom a familiar may call in. */
 import request from '@/utils/request'
 import type { ErrorDisplayRequestConfig } from '@/utils/request'
-import type { KindAccount } from './accounts'
+import type { AccountKey, KindAccount } from './accounts'
 import type { KindRow } from './kindRow'
 
 const quiet: ErrorDisplayRequestConfig = { suppressErrorMessage: true }
@@ -14,13 +14,27 @@ export interface Partners {
   always: string[]
   may_have: boolean
   why_not: string | null
-  applies: 'next_commission' | 'resummon'
+  applies: 'next_commission'
 }
 
 export const listKinds = () => get<{ default: string; runtimes: KindRow[] }>('/console/runtimes')
 /** Looked at anew each time; the list may be half a minute old. */
 export const readKind = (name: string) => get<{ runtime: KindRow }>(kindAt(name)).then((answer) => answer.runtime)
 export const listAccounts = (name: string) => get<{ accounts: KindAccount[]; default: string | null }>(`${kindAt(name)}/accounts`)
+const accountAt = (name: string, id: string) => `${kindAt(name)}/accounts/${encodeURIComponent(id)}`
+const ask = <T>(method: 'post' | 'patch' | 'delete', url: string, data?: unknown) => request.request<T, T>({ ...quiet, method, url, data, timeout: 60_000 }) as Promise<T>
+/** `window`: one was opened for the user to sign in in. Where none could be, `command` is what they run themselves, and `then` what they type after it. */
+export interface SignIn { account: KindAccount; window: boolean; command: string; then: string | null }
+/** `understood`: the user was told what a second sign-in of the same kind does and does not do. */
+export const addSignIn = (kind: string, name: string, understood: boolean) => ask<SignIn>('post', `${kindAt(kind)}/accounts`, { login: 'subscription', name, understood })
+export const addKey = (kind: string, name: string, key: AccountKey) => ask<{ account: KindAccount }>('post', `${kindAt(kind)}/accounts`, { login: 'key', name, ...key })
+/** Has its program asked who is signed in and what is left. That takes seconds, and uses nothing up. */
+export const checkAccount = (kind: string, id: string) => ask<{ account: KindAccount }>('post', `${accountAt(kind, id)}/check`)
+export const signInAgain = (kind: string, id: string) => ask<SignIn>('post', `${accountAt(kind, id)}/login`, {})
+/** What is left out of `key` stays as it is. */
+export const changeKey = (kind: string, id: string, key: AccountKey) => ask<{ account: KindAccount }>('post', `${accountAt(kind, id)}/login`, key)
+export const renameAccount = (kind: string, id: string, name: string) => ask<{ account: KindAccount }>('patch', accountAt(kind, id), { name })
+export const removeAccount = (kind: string, id: string) => ask<{ accounts: KindAccount[]; default: string }>('delete', accountAt(kind, id))
 const partnersOf = (session: string) => `/console/familiars/${encodeURIComponent(session)}/partners`
 export const readPartners = (session: string) => get<Partners>(partnersOf(session))
 /** The whole list in the place of the one there was. */

@@ -3,7 +3,7 @@
     <template v-if="row">
       <template v-if="row.project"><span class="head__crumb">{{ row.project }}</span><NekoIcon :icon="iconChevRight" class="head__sep" /></template>
       <h1 class="head__title">{{ row.name }}</h1>
-      <span class="head__kind" :style="{ color: kind.tag ? kindColor(row.runtime) : undefined }">{{ kind.short ?? t('kind.house') }}<template v-if="row.account?.name"> · {{ row.account.name }}</template></span>
+      <span class="head__kind" :style="{ color: kind.tag ? kindColor(row.runtime) : undefined }">{{ kind.short ?? t('kind.house') }}<template v-if="account"> · {{ account }}</template></span>
       <span class="head__state"><span>{{ t(isStuck(row) ? 'status.stuck' : `status.${status}`) }}</span><span v-if="since" class="nk-num">{{ since }}</span></span>
     </template>
     <span class="head__tools">
@@ -24,6 +24,8 @@ import { spanWords } from '../format'
 import type { SessionRow } from '../journal/types'
 import { kindColor, kindOf } from '../kinds'
 import { isStuck, statusOf } from '../sessions/status'
+import { useAgencyStore } from '../store'
+import { signInName } from '../summon/accounts'
 import { useNow } from '../useNow'
 import { useWords } from '../words'
 
@@ -33,6 +35,9 @@ const emit = defineEmits<{ menu: [what: string] }>()
 const words = useWords()
 const { t } = words
 const now = useNow()
+const store = useAgencyStore()
+/** Which of the user's sign-ins it works with, where they have several of its kind. */
+const account = computed(() => (props.row?.account && !props.row.account.gone && store.several.has(props.row.runtime) ? signInName(props.row.account, words) : ''))
 const kind = computed(() => kindOf(props.row?.runtime ?? 'builtin'))
 const status = computed(() => (props.row ? statusOf(props.row) : 'idle'))
 const since = computed(() => {

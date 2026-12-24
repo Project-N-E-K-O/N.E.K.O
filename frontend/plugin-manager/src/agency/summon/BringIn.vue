@@ -15,11 +15,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { iconCheck, iconCopy, iconExternal, iconDownload } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import { openExternalUrl } from '@/utils/openExternal'
+import { useCopied } from '../useCopied'
 import { useWords } from '../words'
 import { isOurs, stateOf } from './kindRow'
 import type { KindRow } from './kindRow'
@@ -41,7 +42,7 @@ const need = computed(() => props.row.problem?.need)
 const stale = computed(() => ['old', 'unread', 'node', 'broken'].includes(state.value))
 const help = computed(() => props.row.installation?.install_help)
 const signIn = computed(() => props.row.installation?.sign_in)
-const copied = ref(false)
+const { copied, copy } = useCopied()
 const steps = computed(() => fetching ? [{
     id: 'fetch', title: t('kinds.bring.install'), about: fetching.about.value, icon: iconDownload, command: '',
     does: fetching.can.value ? tt(`power.runtime.dsh.${fetching.failed.value ? 'retry' : 'download'}`) : '',
@@ -58,21 +59,10 @@ const steps = computed(() => fetching ? [{
 ].filter((step) => !('skip' in step && step.skip)))
 const now = computed(() => (state.value === 'signin' ? 1 : 0))
 
-const COPIED_MS = 1600
-let wear: ReturnType<typeof setTimeout> | undefined
-onBeforeUnmount(() => clearTimeout(wear))
-async function go(step: string) {
+function go(step: string) {
   if (step === 'fetch') return fetching!.start()
   if (step === 'install') return openExternalUrl(help.value!)
-  try {
-    await navigator.clipboard.writeText(signIn.value!.command)
-  } catch {
-    // No clipboard here: the command stands above and can be marked by hand.
-    return
-  }
-  copied.value = true
-  clearTimeout(wear)
-  wear = setTimeout(() => { copied.value = false }, COPIED_MS)
+  return copy(signIn.value!.command)
 }
 </script>
 

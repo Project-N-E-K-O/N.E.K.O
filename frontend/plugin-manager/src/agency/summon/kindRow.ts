@@ -8,6 +8,8 @@ import type { KindAbilities } from '../journal/types'
 import type { Pose } from '../sessions/status'
 import type { Words } from '../words'
 
+/** One of the fields of a sign-in by key; with `choices` it is one of those. */
+export interface KeyField { name: 'key' | 'base_url' | 'model' | 'region'; required: boolean; choices?: string[] }
 export interface KindRow {
   name: string
   display?: string
@@ -25,7 +27,7 @@ export interface KindRow {
   problem?: { code: string; program: string; have: string | null; need: string | null } | null
   /** How its sign-ins work; null for the kinds that go by the host's own models. */
   accounts?: {
-    subscription: 'many' | 'own_only' | 'none'; key: boolean; quota: 'none' | 'before_session' | 'after_session'; count: number; default: string
+    subscription: 'many' | 'own_only' | 'none'; key: boolean; key_fields: KeyField[]; quota: 'none' | 'before_session' | 'after_session'; count: number; default: string
     /** `unknown` is not `no`: nobody has asked yet. */
     signed_in: 'yes' | 'no' | 'unknown'
   } | null

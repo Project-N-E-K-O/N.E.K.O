@@ -44,6 +44,10 @@ export const useAgencyStore = defineStore('agency', () => {
   const failure = shallowRef<unknown>(null)
   const live = ref(false)
   const abilities = shallowReactive(new Map<string, KindAbilities>())
+  /** Kinds in which the user has more than one sign-in: only there is it said with which one a familiar works. */
+  const several = shallowReactive(new Set<string>())
+  /** Something to do that another familiar is to take over, on its way to the page where that one is summoned. It stays in this window. */
+  const handing = shallowRef<{ session: string; text: string; workdir: string } | null>(null)
   const journal = shallowRef<Journal | null>(null)
   /** Those answered a moment ago, kept among the waiting for that moment. */
   const held = shallowReactive(new Set<string>())
@@ -140,7 +144,11 @@ export const useAgencyStore = defineStore('agency', () => {
   }
   async function loadKinds(): Promise<boolean> {
     try {
-      for (const kind of (await getKinds()).runtimes) abilities.set(kind.name, kind.capabilities)
+      for (const kind of (await getKinds()).runtimes) {
+        abilities.set(kind.name, kind.capabilities)
+        if ((kind.accounts?.count ?? 0) > 1) several.add(kind.name)
+        else several.delete(kind.name)
+      }
       return true
     } catch {
       return false
@@ -332,7 +340,7 @@ export const useAgencyStore = defineStore('agency', () => {
   }
 
   return {
-    rows, sessions, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, settled, abilitiesOf,
-    start, stop, show, loadSessions, say, takeBack, forget, seen,
+    rows, sessions, archived, rowOf, loadArchived, loaded, failure, shelfFailure, live, journal, held, drafts, sent, aside, settled, abilitiesOf, several, handing,
+    start, stop, show, loadSessions, loadKinds, say, takeBack, forget, seen,
   }
 })

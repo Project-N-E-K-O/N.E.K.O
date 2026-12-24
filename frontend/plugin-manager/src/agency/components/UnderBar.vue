@@ -54,7 +54,7 @@ const can = computed(() => {
 .plain { display: inline-flex; flex: none; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border: 0; border-radius: var(--nk-r-row); background: none; color: var(--nk-ink-2); font: var(--nk-type-hint); font-size: var(--nk-fs-xs); letter-spacing: calc(var(--nk-ls) * .06em); }
 button.plain { cursor: pointer; transition: background var(--nk-t-fast) var(--nk-ease); }
 button.plain:hover { background: var(--nk-primary-soft); }
-.plain__caret { width: 11px; height: 11px; stroke-width: 2.2; opacity: .75; }
+.plain__caret { width: 11px; height: 11px; stroke-width: 2.2; }
 .plain--path { flex: 0 1 auto; min-width: 0; }
 .plain__path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .is-code { font-family: var(--nk-font-mono); font-size: 11.5px; letter-spacing: 0; }

@@ -15,6 +15,7 @@ const messages: KindsMessages = {
     find: 'Find a kind',
     none: 'None of that name',
     go: { take: 'This one', bring: 'Bring it here', signin: 'Sign in', look: 'See what is wrong' },
+    more: 'More about it',
   },
   account: {
     pick: 'Which account', left: 'Left this week', using: 'used by {name}', usingMore: 'used by {name} | used by {count} familiars', out: 'Used up, back {when}', outNow: 'Used up', signin: 'Sign in again', signingIn: 'Waiting for you to sign in',
@@ -45,6 +46,7 @@ const messages: KindsMessages = {
     more: 'More',
     summon: 'Summon',
     using: 'With the account “{account}”',
+    summonFor: 'Summon and hand it over', ownFolder: 'That folder belonged to the one before. This one will use another',
   },
   bring: {
     title: 'Bring it here', signinTitle: 'Sign in',
@@ -60,8 +62,9 @@ const messages: KindsMessages = {
     ownAccount: 'This computer’s own sign-in', noName: 'Account without a name', byKey: 'With a key', same: 'Same account as “{name}”', seen: 'Got it',
     ownSignin: 'Sign in in your own terminal',
     resets: 'back {when}', left: 'Left',
-    menu: { label: 'More', check: 'Check', signin: 'Sign in again', rename: 'Rename', remove: 'Remove' },
+    menu: { label: 'More', check: 'Check', signin: 'Sign in again', key: 'Change the key', rename: 'Rename', remove: 'Remove' },
     risk: 'Nothing can guarantee that an account will not be banned',
+    asking: 'Asking it', unasked: 'No answer. Try again in a while', otherPerson: 'That was a different account. Sign in again',
     path: 'Location', version: 'Version', needs: 'Needs at least', inUse: 'In use by', familiars: '1 familiar | {count} familiars', help: 'Official instructions',
     can: { images: 'Can look at pictures', resume: 'Can go on after a stop', noImages: 'Cannot look at pictures', heed: 'Mind this' },
     makeDefault: 'Give it new work first', isDefault: 'New work goes to it first',
@@ -75,7 +78,7 @@ const messages: KindsMessages = {
   partners: {
     title: 'Who can help', about: 'While it works, {name} may call in the kinds ticked here',
     outside: 'They are outside our sandbox and use what your account with their maker allows',
-    from: 'A tick counts from the next task on', resummon: 'Too late for this one. It counts for a familiar summoned with it', note: 'Looks after', noteHint: 'Say, code review', entry: 'Who can help',
+    from: 'A tick counts from the next task on', note: 'Looks after', noteHint: 'Say, code review', entry: 'Who can help',
     ours: 'Ours', outsideTitle: 'Other programs',
   },
   runtime: {
@@ -88,6 +91,43 @@ const messages: KindsMessages = {
       messagesName: 'Most messages in a task', messagesHint: 'They do not say what they use, so this is counted for you', messagesUnit: 'messages',
     },
   },
+  /** Adding a sign-in, and whatever is done about one. */
+  desk: {
+    add: 'Add an account',
+    ways: { subscription: 'Sign in to an account', subscriptionAbout: 'In its own window. Your password never comes here', key: 'Use a key', keyAbout: 'One you got from its maker. It is not shown again once saved' },
+    name: 'Name', nameEmpty: 'Left empty, its email is used', nameHint: 'Say, the work key',
+    fields: { key: 'Key', base_url: 'Address', model: 'Model', region: 'Region' }, regions: { cn: 'China', global: 'International' },
+    optional: 'Optional', asItWas: 'Left empty, it stays as it is',
+    keep: 'Add', save: 'Save', cancel: 'Cancel', later: 'Later', signedIn: 'Signed in',
+    notYet: 'No sign-in seen yet. Press again when you are done',
+    remove: 'Remove “{name}”', removeAbout: 'Only takes it off this list. You stay signed in with its maker',
+    removeUsed: '{names} uses it. Without it, that conversation cannot go on and the next task will get stuck | {names} use it. Without it, those conversations cannot go on and their next task will get stuck', between: ', ',
+  },
+  /** Why the host would not, by its code. */
+  refused: {
+    no_account: 'This account is not here any more',
+    account_in_use: 'A familiar is working with it. Try again when that is done',
+    account_busy: 'It is being signed in to or checked. Try again in a moment',
+    account_key_missing: 'Something required is still empty',
+    account_bad_url: 'The address has to begin with http:// or https://',
+    account_subscription_unsupported: 'This kind can only use the sign-in on this computer',
+    account_key_unsupported: 'This kind does not take a key',
+    accounts_unreadable: 'The record of the accounts is damaged and cannot be read',
+    account_needs_login: 'This account has to be signed in to again',
+    account_gone: 'This account was removed',
+    account_quota: 'This account is used up',
+    partner_unknown: 'This kind is not here any more',
+    partners_child: 'Another familiar called it in, so it cannot call in others',
+    partners_archived: 'It is put away, so it cannot call in others',
+  },
+  /** It stopped because of the sign-in it works with: what of it, on its line, and what can be done. */
+  stuck: {
+    login: { what: 'Its account has to be signed in to again', row: 'Account needs sign-in', how: 'Sign in, then come back and carry on' },
+    gone: { what: 'Its account was removed', row: 'Account was removed', how: 'You can summon another one and hand this over' },
+    quota: { what: 'Its account is used up', row: 'Account is used up', how: 'You can wait until it is back and carry on, or summon another one and hand this over' },
+    which: 'It uses “{account}”', signin: 'Sign in', carry: 'Carry on', another: 'Summon another',
+  },
+  asks: { title: '{name} wants to call in {partner}', line: 'Wants to call in {partner}' },
   came: { done: '{name} is done', failed: '{name} did not manage it', blocked: '{name} is stuck', cancelled: '{name} was stopped' },
 }
 export default messages

@@ -15,6 +15,7 @@ const messages: KindsMessages = {
     find: '種類をさがす',
     none: 'その名前の種類はありません',
     go: { take: 'この子にする', bring: '来てもらう', signin: 'ログインする', look: '様子を見る' },
+    more: 'くわしく見る',
   },
   account: {
     pick: '使うアカウント', left: '今週の残り', using: '{name}が使用中', usingMore: '{name}など {count} 匹が使用中', out: '使い切りました。{when}に戻ります', outNow: '使い切りました', signin: '再ログインが必要', signingIn: 'ログイン待ち',
@@ -45,6 +46,7 @@ const messages: KindsMessages = {
     more: 'その他',
     summon: '召喚',
     using: 'アカウント「{account}」を使います',
+    summonFor: '召喚して任せる', ownFolder: 'そのフォルダーは前の子のものなので、この子には別のものを使います',
   },
   bring: {
     title: '来てもらう', signinTitle: 'ログインする',
@@ -60,8 +62,9 @@ const messages: KindsMessages = {
     ownAccount: 'このパソコンの元のログイン', noName: '名前なし', byKey: 'キーを使用', same: '「{name}」と同じアカウントです', seen: 'わかりました',
     ownSignin: '自分のターミナルでログインしてください',
     resets: '{when}に戻る', left: '残り',
-    menu: { label: 'その他', check: '確認する', signin: '再ログイン', rename: '名前を変える', remove: '削除' },
+    menu: { label: 'その他', check: '確認する', signin: '再ログイン', key: 'キーを変える', rename: '名前を変える', remove: '削除' },
     risk: 'アカウントが停止されないと保証する方法はありません',
+    asking: '確認中', unasked: '確認できませんでした。少し待ってからもう一度どうぞ', otherPerson: '別のアカウントでした。もう一度ログインしてください',
     path: '場所', version: 'バージョン', needs: '必要なバージョン', inUse: '使っている子', familiars: '使い魔 {count} 匹', help: '公式の説明',
     can: { images: '画像がわかります', resume: '止まっても続きができます', noImages: '画像は見られません', heed: '気をつけること' },
     makeDefault: '新しい仕事を先に任せる', isDefault: '新しい仕事はまずこの子へ',
@@ -75,7 +78,7 @@ const messages: KindsMessages = {
   partners: {
     title: '手伝いを頼める相手', about: '選んだ種類は、{name}が作業中に自分で呼べます',
     outside: 'この子たちはサンドボックスの外で動き、それぞれのアカウントの枠を使います',
-    from: '選ぶと、次の用事から有効になります', resummon: 'この子には使えません。新しく召喚するときに選ぶと有効です', note: '担当', noteHint: '例：コードレビュー', entry: '手伝いを頼める相手',
+    from: '選ぶと、次の用事から有効になります', note: '担当', noteHint: '例：コードレビュー', entry: '手伝いを頼める相手',
     ours: '付属の子', outsideTitle: '外部のプログラム',
   },
   runtime: {
@@ -88,6 +91,43 @@ const messages: KindsMessages = {
       messagesName: '1 つの用事でやり取りする上限', messagesHint: '使った量を知らせてくれないので、代わりに数えます', messagesUnit: '件',
     },
   },
+  /** Adding a sign-in, and whatever is done about one. */
+  desk: {
+    add: 'アカウントを追加',
+    ways: { subscription: 'アカウントにログイン', subscriptionAbout: '専用のウィンドウでログインします。パスワードはここを通りません', key: 'キーを使う', keyAbout: '提供元で取得したキーを入れます。保存後は表示されません' },
+    name: '名前', nameEmpty: '空欄ならメールアドレスになります', nameHint: '例：会社のキー',
+    fields: { key: 'キー', base_url: 'アドレス', model: 'モデル', region: '地域' }, regions: { cn: '中国版', global: '国際版' },
+    optional: '省略できます', asItWas: '空欄なら変わりません',
+    keep: '追加', save: '保存', cancel: 'キャンセル', later: 'あとで', signedIn: 'ログインしました',
+    notYet: 'まだログインが確認できません。終わったらもう一度押してください',
+    remove: '「{name}」を削除', removeAbout: 'ここの登録だけを消します。提供元からはログアウトしません',
+    removeUsed: '{names}が使っています。消すと元の会話を続けられず、次の用事で止まります', between: '、',
+  },
+  /** Why the host would not, by its code. */
+  refused: {
+    no_account: 'このアカウントはもうありません',
+    account_in_use: '使い魔が使って作業中です。終わってからどうぞ',
+    account_busy: 'ログイン中か確認中です。少し待ってからどうぞ',
+    account_key_missing: '必須の項目が空いています',
+    account_bad_url: 'アドレスは http:// か https:// で始めてください',
+    account_subscription_unsupported: 'この種類はこのパソコンの元のログインしか使えません',
+    account_key_unsupported: 'この種類ではキーを使えません',
+    accounts_unreadable: 'アカウントの記録が壊れていて読めません',
+    account_needs_login: 'このアカウントは再ログインが必要です',
+    account_gone: 'このアカウントは削除されました',
+    account_quota: 'このアカウントは使い切りました',
+    partner_unknown: 'この種類はもうありません',
+    partners_child: 'ほかの使い魔が呼んだ子なので、さらに呼ぶことはできません',
+    partners_archived: 'しまってあるので、ほかの子を呼べません',
+  },
+  /** It stopped because of the sign-in it works with: what of it, on its line, and what can be done. */
+  stuck: {
+    login: { what: 'アカウントの再ログインが必要です', row: '再ログインが必要', how: 'ログインしたら、戻って続けられます' },
+    gone: { what: '使っていたアカウントが削除されました', row: 'アカウントが削除済み', how: '別の子を呼んで、この用事を任せられます' },
+    quota: { what: 'アカウントを使い切りました', row: 'アカウントを使い切り', how: '戻るのを待って続けるか、別の子を呼んでこの用事を任せられます' },
+    which: '使っているのは「{account}」', signin: 'ログインする', carry: '続ける', another: '別の子を呼ぶ',
+  },
+  asks: { title: '{name}が {partner} に手伝ってもらいたいそうです', line: '{partner} に手伝ってもらいたいそうです' },
   came: { done: '{name}が終わりました', failed: '{name}はうまくいきませんでした', blocked: '{name}が止まっています', cancelled: '{name}は中止しました' },
 }
 export default messages

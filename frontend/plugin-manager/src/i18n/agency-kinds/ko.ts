@@ -15,6 +15,7 @@ const messages: KindsMessages = {
     find: '종류 찾기',
     none: '그런 이름은 없어요',
     go: { take: '이 아이로', bring: '데려오기', signin: '로그인하기', look: '무슨 일인지 보기' },
+    more: '자세히 보기',
   },
   account: {
     pick: '사용할 계정', left: '이번 주 남은 양', using: '{name} 사용 중', usingMore: '{name} 등 {count}마리 사용 중', out: '다 썼어요. {when} 돌아와요', outNow: '다 썼어요', signin: '다시 로그인 필요', signingIn: '로그인 기다리는 중',
@@ -45,6 +46,7 @@ const messages: KindsMessages = {
     more: '더 보기',
     summon: '소환',
     using: '“{account}” 계정으로',
+    summonFor: '소환해서 맡기기', ownFolder: '그 폴더는 앞선 아이의 것이라 이 아이는 다른 폴더를 써요',
   },
   bring: {
     title: '데려오기', signinTitle: '로그인하기',
@@ -60,8 +62,9 @@ const messages: KindsMessages = {
     ownAccount: '이 컴퓨터의 원래 로그인', noName: '이름 없는 계정', byKey: '키 사용', same: '“{name}” 계정과 같아요', seen: '알겠어요',
     ownSignin: '내 터미널에서 로그인해 주세요',
     resets: '{when} 채워짐', left: '남음',
-    menu: { label: '더 보기', check: '확인하기', signin: '다시 로그인', rename: '이름 바꾸기', remove: '삭제' },
+    menu: { label: '더 보기', check: '확인하기', signin: '다시 로그인', key: '키 바꾸기', rename: '이름 바꾸기', remove: '삭제' },
     risk: '계정이 정지되지 않는다고 보장할 방법은 없어요',
+    asking: '확인하는 중', unasked: '확인하지 못했어요. 잠시 뒤에 다시 해 보세요', otherPerson: '다른 계정이에요. 다시 로그인해 주세요',
     path: '위치', version: '버전', needs: '최소 버전', inUse: '사용 중', familiars: '사역마 {count}마리', help: '공식 설치 안내',
     can: { images: '그림을 볼 줄 알아요', resume: '멈춘 뒤에도 이어서 해요', noImages: '그림은 못 봐요', heed: '주의할 점' },
     makeDefault: '새 일을 먼저 맡기기', isDefault: '새 일은 먼저 이 아이에게',
@@ -75,7 +78,7 @@ const messages: KindsMessages = {
   partners: {
     title: '도움을 청할 상대', about: '{name}: 일하는 중에 선택한 종류를 직접 부를 수 있어요',
     outside: '우리 샌드박스 밖에서 일하고, 그 회사 계정의 한도를 써요',
-    from: '선택하면 다음 일부터 적용돼요', resummon: '이 아이에게는 적용되지 않아요. 새로 소환할 때 골라야 해요', note: '맡은 일', noteHint: '예: 코드 검토', entry: '도움을 청할 상대',
+    from: '선택하면 다음 일부터 적용돼요', note: '맡은 일', noteHint: '예: 코드 검토', entry: '도움을 청할 상대',
     ours: '함께 온 종류', outsideTitle: '외부 프로그램',
   },
   runtime: {
@@ -88,6 +91,43 @@ const messages: KindsMessages = {
       messagesName: '한 가지 일에 주고받는 최대 메시지', messagesHint: '얼마나 썼는지 알려 주지 않아서 대신 세어요', messagesUnit: '개',
     },
   },
+  /** Adding a sign-in, and whatever is done about one. */
+  desk: {
+    add: '계정 추가',
+    ways: { subscription: '계정에 로그인', subscriptionAbout: '전용 창에서 로그인해요. 비밀번호는 여기를 거치지 않아요', key: '키 사용', keyAbout: '제공사에서 받은 키를 넣어요. 저장한 뒤에는 보이지 않아요' },
+    name: '이름', nameEmpty: '비워 두면 이메일을 써요', nameHint: '예: 회사 키',
+    fields: { key: '키', base_url: '주소', model: '모델', region: '지역' }, regions: { cn: '중국', global: '국제' },
+    optional: '비워 둬도 돼요', asItWas: '비워 두면 그대로예요',
+    keep: '추가', save: '저장', cancel: '취소', later: '나중에', signedIn: '로그인했어요',
+    notYet: '아직 로그인이 안 보여요. 끝나면 다시 눌러 주세요',
+    remove: '“{name}” 삭제', removeAbout: '여기 등록만 지워요. 제공사에서 로그아웃하지는 않아요',
+    removeUsed: '{names} 사용 중이에요. 지우면 원래 대화를 이어 갈 수 없고 다음 일이 막혀요', between: ', ',
+  },
+  /** Why the host would not, by its code. */
+  refused: {
+    no_account: '이 계정은 이제 없어요',
+    account_in_use: '사역마가 쓰면서 일하는 중이에요. 끝나면 다시 해 보세요',
+    account_busy: '로그인 중이거나 확인 중이에요. 잠시 뒤에 다시 해 보세요',
+    account_key_missing: '꼭 채워야 할 칸이 비어 있어요',
+    account_bad_url: '주소는 http:// 또는 https://로 시작해야 해요',
+    account_subscription_unsupported: '이 종류는 이 컴퓨터의 원래 로그인만 쓸 수 있어요',
+    account_key_unsupported: '이 종류는 키를 쓸 수 없어요',
+    accounts_unreadable: '계정 기록이 망가져서 읽을 수 없어요',
+    account_needs_login: '이 계정은 다시 로그인해야 해요',
+    account_gone: '이 계정은 삭제됐어요',
+    account_quota: '이 계정은 다 썼어요',
+    partner_unknown: '이 종류는 이제 없어요',
+    partners_child: '다른 사역마가 부른 아이라 또 부를 수 없어요',
+    partners_archived: '넣어 둔 아이라 다른 아이를 부를 수 없어요',
+  },
+  /** It stopped because of the sign-in it works with: what of it, on its line, and what can be done. */
+  stuck: {
+    login: { what: '계정에 다시 로그인해야 해요', row: '계정 로그인 필요', how: '로그인한 뒤 돌아와서 이어 가면 돼요' },
+    gone: { what: '쓰던 계정이 삭제됐어요', row: '계정이 삭제됨', how: '다른 아이를 불러 이 일을 맡길 수 있어요' },
+    quota: { what: '계정을 다 썼어요', row: '계정을 다 씀', how: '돌아올 때까지 기다렸다 이어 가거나, 다른 아이를 불러 이 일을 맡길 수 있어요' },
+    which: '“{account}” 사용 중', signin: '로그인하기', carry: '이어서 하기', another: '다른 아이 부르기',
+  },
+  asks: { title: '{name}: {partner}에게 도움을 청하고 싶대요', line: '{partner}에게 도움을 청하고 싶대요' },
   came: { done: '{name}: 끝냈어요', failed: '{name}: 해내지 못했어요', blocked: '{name}: 막혔어요', cancelled: '{name}: 멈췄어요' },
 }
 export default messages

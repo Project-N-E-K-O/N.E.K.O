@@ -15,6 +15,7 @@ const messages = {
     find: '找一种',
     none: '没有叫这个的',
     go: { take: '就它了', bring: '请它来', signin: '去登录', look: '看看怎么回事' },
+    more: '了解它',
   },
   account: {
     pick: '用哪个账号', left: '这一周还剩', using: '{name}在用', usingMore: '{name}等 {count} 只在用', out: '用完了，{when}回来', outNow: '用完了', signin: '要重新登录', signingIn: '在等你登录',
@@ -45,6 +46,7 @@ const messages = {
     more: '更多',
     summon: '召唤',
     using: '用「{account}」这个账号',
+    summonFor: '召唤并交给它', ownFolder: '原来那个文件夹是上一只自己的，新的这只另用一个',
   },
   bring: {
     title: '请它来', signinTitle: '去登录',
@@ -60,8 +62,9 @@ const messages = {
     ownAccount: '本机原来的登录', noName: '没起名字的账号', byKey: '用密钥', same: '和「{name}」是同一个号', seen: '知道了',
     ownSignin: '在你自己的终端里登录',
     resets: '{when}回来', left: '还剩',
-    menu: { label: '更多', check: '查一下', signin: '重新登录', rename: '改备注名', remove: '删除' },
+    menu: { label: '更多', check: '查一下', signin: '重新登录', key: '换密钥', rename: '改备注名', remove: '删除' },
     risk: '没有任何办法保证账号不被封',
+    asking: '正在问它', unasked: '没问出来，过一会儿再试', otherPerson: '登成了别的账号，要重新登录',
     path: '位置', version: '版本', needs: '最低版本', inUse: '在用它的', familiars: '{count} 只使魔', help: '官方安装说明',
     can: { images: '看得懂图片', resume: '停下以后还能接着办', noImages: '看不了图片', heed: '要留神' },
     makeDefault: '新活先交给它', isDefault: '新活先交给它',
@@ -75,7 +78,7 @@ const messages = {
   partners: {
     title: '可以请谁帮忙', about: '勾上的这几种，{name}办事时可以自己叫来帮忙',
     outside: '它们不在我们的沙箱里，用的是那一家账号上的额度',
-    from: '勾了就算，从下一件事开始', resummon: '这一只用不上，重新召唤一只时带上才算', note: '它负责什么', noteHint: '比如：审代码', entry: '可以请谁帮忙',
+    from: '勾了就算，从下一件事开始', note: '它负责什么', noteHint: '比如：审代码', entry: '可以请谁帮忙',
     ours: '我们带的', outsideTitle: '外部程序',
   },
   /** The page of the kinds in the console: which one new work goes to first, and what there is. */
@@ -89,6 +92,43 @@ const messages = {
       messagesName: '一件事最多来回多少条', messagesHint: '它们不报用了多少，只能这样替你数着', messagesUnit: '条',
     },
   },
+  /** Adding a sign-in, and whatever is done about one. */
+  desk: {
+    add: '加一个账号',
+    ways: { subscription: '登录一个账号', subscriptionAbout: '在它自己的窗口里登录，密码不经过这里', key: '用密钥', keyAbout: '填你在那一家申请的密钥，存好以后不再显示' },
+    name: '备注名', nameEmpty: '空着就用它的邮箱', nameHint: '比如：公司的密钥',
+    fields: { key: '密钥', base_url: '地址', model: '模型', region: '站点' }, regions: { cn: '国内站', global: '国际站' },
+    optional: '可以不填', asItWas: '空着就不改',
+    keep: '加上', save: '保存', cancel: '取消', later: '先放着', signedIn: '登好了',
+    notYet: '还没看到登录，登完再按一次',
+    remove: '删除「{name}」', removeAbout: '只删这里的登记，不会替你在那一家退出登录',
+    removeUsed: '{names}在用它，删了以后接不上原来的对话，下一件事会卡住', between: '、',
+  },
+  /** Why the host would not, by its code. */
+  refused: {
+    no_account: '这个账号已经不在了',
+    account_in_use: '有使魔正在用它干活，等它办完再试',
+    account_busy: '它正在登录或者查询，等一会儿再试',
+    account_key_missing: '还有必填的没填',
+    account_bad_url: '地址要以 http:// 或 https:// 开头',
+    account_subscription_unsupported: '这一种只能用本机原来的登录',
+    account_key_unsupported: '这一种不能用密钥',
+    accounts_unreadable: '账号的记录坏了，读不出来',
+    account_needs_login: '这个账号要重新登录',
+    account_gone: '这个账号已经删了',
+    account_quota: '这个账号的额度用完了',
+    partner_unknown: '没有这一种了',
+    partners_child: '它是别的使魔请来的，不能再请别人',
+    partners_archived: '它已经收起来了，不能请别人',
+  },
+  /** It stopped because of the sign-in it works with: what of it, on its line, and what can be done. */
+  stuck: {
+    login: { what: '它的账号要重新登录', row: '账号要重新登录', how: '登好以后，回来接着办' },
+    gone: { what: '它的账号已经删了', row: '账号已经删了', how: '可以另请一只，把这件事交给它' },
+    quota: { what: '它的账号额度用完了', row: '账号额度用完了', how: '可以等额度回来接着办，也可以另请一只，把这件事交给它' },
+    which: '用的是「{account}」', signin: '去登录', carry: '接着办', another: '另请一只',
+  },
+  asks: { title: '{name}想请 {partner} 来帮忙', line: '想请 {partner} 来帮忙' },
   /** What one that was sent out came back with, by how it ended. */
   came: { done: '{name}办完了', failed: '{name}没办成', blocked: '{name}卡住了', cancelled: '{name}停下了' },
 }
