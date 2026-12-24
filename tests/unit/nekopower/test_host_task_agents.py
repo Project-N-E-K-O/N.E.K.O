@@ -4243,6 +4243,30 @@ async def test_what_a_run_refused_or_did_not_take_is_told_with_the_next_in_the_o
     assert said.endswith("one\n\nthree\n\nfour\n\ngo on") and "two" not in said.split("\n\n")
 
 
+@pytest.mark.parametrize("by", ["a child", "a note that waited", "a wake"])
+async def test_what_comes_to_a_session_some_other_way_is_told_again_where_it_was_not_taken(hosts, tmp_path, by):
+    host, runtimes = _recording_host(hosts, tmp_path)
+    commission, runtime = await _started(host, runtimes)
+    agents = host.task_agents
+    if by == "a child":
+        await agents._tell_parent(
+            SimpleNamespace(parent_id=commission.id, name="agent-9", id="child", source="task_agent"),
+            "completed", "drafts listed",
+        )
+    elif by == "a note that waited":
+        agents._notes[commission.id] = ["drafts listed"]
+        assert await agents._drain_steered_notes(commission.id, agents._sessions[commission.id])
+    else:
+        assert await agents._wake_working(commission.id, "drafts listed", reason="a result")
+    kind, _session, sent = runtime.sent[-1]
+    assert kind == "steer" and "drafts listed" in sent
+    runtime.say(commission.id, "taken", inputs=1)
+
+    said = await _fails_and_goes_on(host, runtime, commission.id, inputs=2)
+
+    assert said.endswith(f"{sent}\n\ngo on")
+
+
 async def test_what_a_run_was_at_work_on_as_it_failed_is_not_told_again(hosts, tmp_path):
     host, runtimes = _recording_host(hosts, tmp_path)
     commission, runtime = await _started(host, runtimes)
