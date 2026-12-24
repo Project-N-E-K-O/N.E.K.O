@@ -640,12 +640,17 @@ async def _reported_with_more_to_do(hosts, tmp_path: Path, monkeypatch) -> tuple
     def report(summary: str, **more: Any) -> None:
         driver._on_report(driver._sessions[session.session_id], {"status": "ready", "summary": summary, **more})
 
-    report("the footer is fixed", artifacts=["footer.png"])
+    report("the footer is fixed", artifacts=["footer.png"], delivery="passive")
     let_it.touch()
     await wait_until(lambda: len(_prompts(home)) == 2, what="the agent being sent what was added")
     await agents.settle()
     assert (await host.ledger.get(commission_id)).status == "working"
     return host, commission_id, report, go_on
+
+
+async def _told_how(host: Any, commission_id: str) -> str:
+    (told,) = [row.payload for row in await outbox(host, "task_result") if row.payload["task_id"] == commission_id]
+    return told["delivery_mode"]
 
 
 def _handed_over(host: Any, monkeypatch) -> list[list[str]]:
@@ -666,12 +671,21 @@ async def test_a_commission_is_done_once_what_the_user_added_is(hosts, tmp_path,
     """The user is told of both, once both are done, whether the agent reports that or only says so."""
     host, commission_id, report, go_on = await _reported_with_more_to_do(hosts, tmp_path, monkeypatch)
     handed_over = _handed_over(host, monkeypatch)
+    landed: list[tuple[Any, ...]] = []
+
+    async def lands(_session: Any, **how: Any) -> bool:
+        # Worked on in a git worktree it would be landed first, and told with this.
+        landed.append((list(how["artifacts"]), how["delivery"]))
+        return False
+
+    monkeypatch.setattr(host.task_agents, "_lands_first", lands)
     if reports:
         report("It is blue.")
     go_on.touch()
     done = await wait_status(host, commission_id, "done", timeout=30)
     assert "the footer is fixed" in done.result_summary and "It is blue." in done.result_summary
-    assert handed_over == [["footer.png"]]
+    assert handed_over == [["footer.png"]] and await _told_how(host, commission_id) == "passive"
+    assert landed == [(["footer.png"], "passive")]
     await let_go(host)
 
 
@@ -699,7 +713,8 @@ async def test_one_that_was_allowed_no_more_is_stuck_though_it_had_reported_a_pa
     stuck = await wait_status(host, commission_id, "blocked", timeout=30)
     assert stuck.status_reason == _WORK_REASON
     assert "the footer is fixed" in stuck.result_summary and "It is blue." in stuck.result_summary
-    assert handed_over == [["footer.png"]]
+    # That it stopped is told at once: quietly was wished for work that was done.
+    assert handed_over == [["footer.png"]] and await _told_how(host, commission_id) == "proactive"
     await let_go(host)
 
 

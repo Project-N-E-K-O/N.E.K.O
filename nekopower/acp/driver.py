@@ -236,6 +236,8 @@ def _together(before: dict[str, Any] | None, now: dict[str, Any]) -> dict[str, A
 
     Not that a pull request be opened: more was said since, that there be
     none maybe. Whether it is wanted, and allowed, is as the last one says.
+    Nor that it be told quietly, where it ends stuck: that was wished for
+    work that was done.
     """
     if before is None:
         return now
@@ -247,7 +249,7 @@ def _together(before: dict[str, Any] | None, now: dict[str, Any]) -> dict[str, A
         **now,
         "summary": joined("summary"),
         "details": joined("details"),
-        "delivery": now.get("delivery") or before.get("delivery"),
+        "delivery": now.get("delivery") or (before.get("delivery") if now.get("status") == "ready" else None),
         "artifacts": list(dict.fromkeys([*(before.get("artifacts") or ()), *(now.get("artifacts") or ())])) or None,
     }
 
@@ -1084,8 +1086,8 @@ class AcpRuntime:
         session.note_behind = True
 
     @staticmethod
-    def _last_words(session: AcpSession) -> tuple[str, list[str]]:
-        """Return what a run that is over said last, after what it reported done before and nothing told since; and what that handed over.
+    def _last_words(session: AcpSession) -> dict[str, Any]:
+        """Return what its end says of a run that is over (``EndedEvent``): its last reply, after what it reported done before that was not told since.
 
         Whether its commission is over with it is the host's to say, as of any
         run that ends without a report: task agents it started may be at work,
@@ -1093,9 +1095,12 @@ class AcpRuntime:
         """
         before = session.reported
         if before is None:
-            return session.last_text, []
+            return {"text": session.last_text}
         done = "\n".join(text for text in (before.get("summary"), before.get("details")) if text)
-        return "\n\n".join(text for text in (done, session.last_text.strip()) if text), list(before.get("artifacts") or ())
+        return {
+            "text": "\n\n".join(text for text in (done, session.last_text.strip()) if text),
+            "artifacts": list(before.get("artifacts") or ()), "delivery": before.get("delivery"),
+        }
 
     def _own_tools(self, session: AcpSession) -> dict[str, frozenset[str]]:
         """The host's own tools a session is offered: each name an agent may give a call of one, and what it may be given.
@@ -2624,7 +2629,7 @@ class AcpRuntime:
             # the host closes the session, and tells again what it is not
             # said to have taken.
             self._drop_queue(session)
-        text, artifacts = self._last_words(session) if reason == "completed" else ("", [])
+        said = self._last_words(session) if reason == "completed" else {}
         session.aborting = False
         self._emit(
             session,
@@ -2632,8 +2637,7 @@ class AcpRuntime:
                 session_id=session.id,
                 reason=reason,
                 stop_reason=stop_reason or None,
-                text=text,
-                artifacts=artifacts,
+                **said,
                 error=error,
                 code=code if reason == "error" else None,
                 params=params if reason == "error" else {},

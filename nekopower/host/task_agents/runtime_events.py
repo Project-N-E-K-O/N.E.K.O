@@ -1647,7 +1647,8 @@ class RuntimeEventsMixin:
                     return isinstance(inputs, int) and inputs < session.sent
 
                 if not went_on() and await self._lands_first(
-                    session, text=text, reason="the run completed", run_over=True, artifacts=artifacts
+                    session, text=text, reason="the run completed", run_over=True, artifacts=artifacts,
+                    delivery=event.get("delivery"),
                 ):
                     # Worked on in a git worktree: done once what it changed is landed.
                     session.idle = True
@@ -1663,6 +1664,7 @@ class RuntimeEventsMixin:
                     text=text,
                     result_summary=self._summary(text),
                     report_artifacts=artifacts,
+                    suggested_delivery=event.get("delivery"),
                     unless=went_on,
                     hold=True,
                 )

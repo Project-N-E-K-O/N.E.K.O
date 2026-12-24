@@ -1004,10 +1004,11 @@ _DREW = "drew it\non paper"
 ], ids=["says-so", "says-nothing", "blocked", "asks", "fails"])
 async def test_what_was_done_before_is_told_with_how_it_ends(tmp_path: Path, agent, then: str, told: list[dict[str, Any]], text: str) -> None:
     driver = agent(HostCallbacks(report=_reporting()[1]))
-    await _reported_with_more_waiting(tmp_path, driver, {"status": "ready", "summary": "drew it", "details": "on paper", "artifacts": ["a.png"]}, then)
+    first = {"status": "ready", "summary": "drew it", "details": "on paper", "artifacts": ["a.png"], "delivery": "passive"}
+    await _reported_with_more_waiting(tmp_path, driver, first, then)
     ended = await driver.events.wait_ended("s1", 20)
     assert _reports(driver) == [{"status": "progress", "summary": "drew it", "details": "on paper"}, *told]
-    assert (ended["text"], ended.get("artifacts")) == (text, ["a.png"] if text else None)
+    assert (ended["text"], ended.get("artifacts"), ended.get("delivery")) == (text, *((["a.png"], "passive") if text else (None, None)))
 
 
 async def test_what_was_done_before_the_agent_asked_goes_with_what_it_reports_after(tmp_path: Path, agent) -> None:
