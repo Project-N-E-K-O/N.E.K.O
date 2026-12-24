@@ -1214,9 +1214,29 @@ class _Recovery:
             targets.add(str(self.config_manager.card_face_meta_path(name)))
         return targets
 
+    def _pending_snapshot(self, target: Path, backup: Path | None) -> dict[str, int | str]:
+        from utils.storage.migration import metadata_fingerprint, snapshot_runtime_entry
+
+        snapshot = snapshot_runtime_entry(target)
+        if (
+            snapshot["kind"] == "missing" and backup is not None
+            and target.parent == self.theater_index.parent / "sessions"
+        ):
+            # A failed character delete may already have removed the session
+            # and its slot. A subsequent story deletion then changes only the
+            # package. Reinstalling identical bytes must not revive history.
+            from services.theater.numeric_v2_registry import NumericV2PackageRegistry
+            from services.theater.numeric_v2_store import _read_numeric_v2_session_summary
+
+            summary = _read_numeric_v2_session_summary(backup, raise_on_io_error=True)
+            registry = NumericV2PackageRegistry(self.theater_index.parent / "packages")
+            if summary and registry.package_file_exists(summary["story_id"]):
+                snapshot["story_package"] = metadata_fingerprint(registry.package_path(summary["story_id"]))
+        return snapshot
+
     def _record_pending_targets(self) -> None:
         """Either name may be live after a failed rollback. Record even missing entries."""
-        from utils.storage.migration import StorageMigrationError, snapshot_runtime_entry
+        from utils.storage.migration import StorageMigrationError
 
         # Only the shared index is merged by slot. The sessions it references
         # and the other character-owned files are restored as whole entries.
@@ -1224,23 +1244,38 @@ class _Recovery:
             target = self._decode_target(item["target"])
             if not item.get("published") and target != self.theater_index:
                 try:
-                    item["pending_snapshot"] = snapshot_runtime_entry(target)
-                except (OSError, StorageMigrationError):
-                    # No reliable comparison is possible if a lock blocked the read.
+                    backup = self._decode_backup(item.get("backup"))
+                    item["pending_snapshot"] = self._pending_snapshot(target, backup)
+                except (OSError, ValueError, StorageMigrationError):
+                    # A locked entry or unreadable session cannot establish a baseline.
                     item["pending_snapshot"] = None
 
     def _check_active_targets(self, records, name: str) -> list[Path]:
         """Do not replace new writes, even when the roster already has the original name."""
         from utils.character_memory import paths_refer_to_same_directory_entry
-        from utils.storage.migration import snapshot_runtime_entry
 
         targets = self._character_paths(name) if _is_plain_name(name) else set()
         # A fallback marker confirms the roster but carries no file hashes.
         # Restore missing originals, never assume a live copy is disposable.
         roster_only = (self.directory / _ROSTER_RESTORED_NOTE).is_file()
+        pending_index = any(target == self.theater_index and not item.get("done") for item, target, _ in records)
         initialized = []
         for item, target, backup in records:
             if target == self.theater_index:
+                continue
+            # A later story deletion removes both the file and its slot.
+            # Check before skipping published files: the index may still
+            # need a merge even when the session itself was already synced.
+            theater_file = self.theater_index.parent in target.parents
+            if not os.path.lexists(target):
+                if not theater_file or backup is None:
+                    continue
+                if item.get("done") and not (pending_index and target.parent == self.theater_index.parent / "sessions"):
+                    continue
+                if item.get("published") or roster_only or (
+                    "pending_snapshot" in item and item["pending_snapshot"] != self._pending_snapshot(target, backup)
+                ):
+                    raise _Unrecoverable("theater data was removed after the failed character operation")
                 continue
             exact = str(target) in targets
             if item.get("published"):
@@ -1250,11 +1285,6 @@ class _Recovery:
                     continue
             elif "pending_snapshot" not in item and not roster_only:
                 continue  # Legacy journal: keep the unverified entry aside.
-            if not os.path.lexists(target):
-                continue
-            # Theater files follow the character ID even when the roster
-            # changed spelling or the deleted entry has not yet returned.
-            theater_file = self.theater_index.parent in target.parents
             # A case-only rename can have one record under the old spelling.
             # A case-sensitive volume can instead have two distinct entries.
             if not theater_file and not exact and not any(
@@ -1276,7 +1306,7 @@ class _Recovery:
             if item.get("published") or "pending_snapshot" not in item:
                 unchanged = backup is not None and _same_snapshot_contents(target, backup)
             else:
-                unchanged = item["pending_snapshot"] == snapshot_runtime_entry(target)
+                unchanged = item["pending_snapshot"] == self._pending_snapshot(target, backup)
                 # A previous launch can die after publishing the backup but
                 # before recording progress. Recognize only an exact copy
                 # with its original spelling, then finish the pending sync.

@@ -692,11 +692,8 @@ def test_read_only_scratch_cleanup(tmp_path):
     assert not list(live.parent.glob(".neko_restore_*"))
 
 
-@pytest.mark.unit
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("operation", "active_name"), [("rename", "Old"), ("rename", "New"), ("delete", "Old")])
-@pytest.mark.parametrize("forget", [True, False])
-async def test_pending_rollback_protects_theater_session_progress(stage, operation, active_name, forget):
+async def _start_character_story(stage):
+    from services.theater.numeric_v2_registry import NumericV2PackageRegistry
     from services.theater.numeric_v2_runtime import NumericV2Engine, NumericV2Runtime
     from tests.unit.test_theater_numeric_v2_contract import numeric_v2_story
 
@@ -704,7 +701,10 @@ async def test_pending_rollback_protects_theater_session_progress(stage, operati
     _add_character(cm, "Keep")
     _add_character(cm, "Old")
     owner = cm.load_characters()["猫娘"]["Old"]["_reserved"]["character_id"]
-    runtime = NumericV2Runtime(NumericV2Engine.from_mapping(numeric_v2_story()), stage.root / "theater")
+    story = numeric_v2_story()
+    registry = NumericV2PackageRegistry(stage.root / "theater" / "numeric_v2" / "packages")
+    registry.import_package(story)
+    runtime = NumericV2Runtime(NumericV2Engine.from_mapping(story), stage.root / "theater")
     session_id = "pending_rollback"
     binding = {
         "character_id": owner, "catgirl_id": f"catgirl:{owner}", "catgirl_name": "Old",
@@ -715,6 +715,76 @@ async def test_pending_rollback_protects_theater_session_progress(stage, operati
         "suggested_inputs": [],
     }
     original = await runtime.start_session(session_id=session_id, catgirl_binding=binding, opening_performance=opening)
+    return registry, runtime, original, binding, opening
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["rename", "delete"])
+@pytest.mark.parametrize("reinstall", [False, True])
+async def test_story_deleted_after_failed_character_rollback_stays_deleted(stage, operation, reinstall):
+    from services.theater.numeric_v2_maintenance import delete_numeric_v2_story_transactionally
+    from services.theater.numeric_v2_store import _read_story_session_slots
+    from tests.unit.test_theater_numeric_v2_contract import numeric_v2_story
+
+    registry, runtime, original, _, _ = await _start_character_story(stage)
+    story_id = original.session.story_package_id
+    session_id = original.session.session_id
+    index = registry.root.parent / "story_sessions.json"
+    await _fail_file_rollback(stage, operation)
+    # A failed delete can already have removed the session before deferral.
+    deleted = await delete_numeric_v2_story_transactionally(stage.root / "theater", registry, story_id)
+    assert deleted == (1 if operation == "rename" else 0)
+    assert await runtime.restore_session(session_id) is None
+    assert story_id not in _read_story_session_slots(index)
+    if reinstall:
+        registry.import_package(numeric_v2_story())
+    result = recover_pending_character_operations(stage.cm)
+    assert await runtime.restore_session(session_id) is None
+    assert story_id not in _read_story_session_slots(index)
+    assert result[0]["outcome"] == "abandoned"
+    assert _journal_dirs(stage.cm)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_pending_index_does_not_recreate_deleted_slot_for_already_restored_session(stage):
+    from services.theater.numeric_v2_maintenance import delete_numeric_v2_story_transactionally
+    from services.theater.numeric_v2_store import _read_story_session_slots
+
+    registry, runtime, original, _, _ = await _start_character_story(stage)
+    story_id = original.session.story_package_id
+    session_id = original.session.session_id
+    index = registry.root.parent / "story_sessions.json"
+    restore = CharacterOperationJournal.restore_path
+
+    def stop_at_index(journal, target, backup):
+        if target == index:
+            raise OSError("index busy")
+        restore(journal, target, backup)
+
+    with (
+        patch.object(stage.crud, "notify_memory_server_reload", AsyncMock(return_value=False)),
+        patch.object(CharacterOperationJournal, "restore_path", stop_at_index),
+    ):
+        response = await stage.crud.delete_catgirl("Old")
+    assert "index busy" in json.loads(response.body)["error"]
+    assert await runtime.restore_session(session_id) == original
+    assert story_id not in _read_story_session_slots(index)
+    assert await delete_numeric_v2_story_transactionally(stage.root / "theater", registry, story_id) == 1
+    assert recover_pending_character_operations(stage.cm)[0]["outcome"] == "abandoned"
+    assert story_id not in _read_story_session_slots(index)
+    assert await runtime.restore_session(session_id) is None
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("operation", "active_name"), [("rename", "Old"), ("rename", "New"), ("delete", "Old")])
+@pytest.mark.parametrize("forget", [True, False])
+async def test_pending_rollback_protects_theater_session_progress(stage, operation, active_name, forget):
+    cm = stage.cm
+    _, runtime, original, binding, opening = await _start_character_story(stage)
+    session_id = original.session.session_id
     if active_name == "New":
         await _fail_rename_roster_rollback(stage, restore_files=False)
     else:
