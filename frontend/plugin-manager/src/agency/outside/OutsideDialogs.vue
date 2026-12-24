@@ -78,8 +78,12 @@ function said(reason: unknown): string {
 }
 /** Some accounts had their own again for a while, before all were put back: where that is, and how much of it is not with the others'. */
 function leftBy(reason: unknown): string[] {
-  const { kept = [], differing = [] } = (reason as { response?: { data?: { detail?: { kept?: string[]; differing?: string[] } } } }).response?.data?.detail ?? {}
-  return [kept.length ? t('outside.share.left', { where: kept.join('\n') }) : '', differing.length ? n('outside.share.differing', differing.length) : ''].filter(Boolean)
+  const { kept = [], partly = [], differing = [] } = (reason as { response?: { data?: { detail?: { kept?: string[]; partly?: string[]; differing?: string[] } } } }).response?.data?.detail ?? {}
+  return [
+    kept.length ? t('outside.share.left', { where: kept.join('\n') }) : '',
+    partly.length ? t('outside.share.partly') : '',
+    differing.length ? n('outside.share.differing', differing.length) : '',
+  ].filter(Boolean)
 }
 /** Which dialog is in front: one that was closed as something was under way says nothing in the next. */
 let front = 0

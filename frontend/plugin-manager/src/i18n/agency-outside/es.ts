@@ -72,6 +72,7 @@ const messages: OutsideMessages = {
     skipped: '{names} no se puede usar ahora. Se unirá cuando se pueda.',
     elsewhere: 'Aún sin separar: {names}. Las carpetas de conversaciones están enlazadas a otro lugar y no las hemos tocado. Elige «Juntar» otra vez para enlazarlas a las conversaciones que usa ahora la cuenta de este equipo; después se podrán separar. Las conversaciones del otro lugar se quedan donde están.',
     left: 'Lo que estuvo separado un momento queda como copia de seguridad en: {where}',
+    partly: 'No se pudo volver a juntar todo. Puede que algo esté solo en la copia de seguridad',
     done: 'Listo', close: 'OK',
   },
 }

@@ -347,9 +347,41 @@ def test_what_was_written_as_it_was_parted_is_not_lost_where_it_is_linked_again(
         part(own, home, ("projects", "todos"), ("s-1",), left)
     assert shares(own, home, ("projects", "todos"))
     # Where it is, is told, and how much of it is not with the others'.
-    assert (left.kept, left.differing) == ([str(home / "projects.parting")], ["s-1.jsonl"] if what == "another" else [])
+    assert (left.kept, left.partly) == ([str(home / "projects.parting")], [])
+    assert left.differing == (["s-1.jsonl"] if what == "another" else [])
     assert (home / "projects.parting" / name).read_text(encoding="utf-8") == text
     assert (own / "projects" / name).read_text(encoding="utf-8") == ("1\n" if what == "another" else text)
+
+
+def test_where_it_cannot_be_gone_through_as_it_is_linked_again_what_was_found_is_told_and_that_it_is_not_all(tmp_path, monkeypatch):
+    from nekopower.outside import sharing
+
+    own, home = tmp_path / "own", tmp_path / "acc"
+    write(own / "projects" / "s-1.jsonl", "1\n")
+    home.mkdir()
+    share(own, home, ("projects", "todos"))
+    real = sharing.os.rename
+
+    def full(*_what):
+        raise OSError(28, "No space left on device")
+
+    def held(one, other):
+        if str(one).endswith(".parting") and Path(other).name == "todos":
+            write(home / "projects" / "s-1.jsonl", "not that\n")
+            # (Folders are gone into after the files beside them.)
+            write(home / "projects" / "below" / "s-2.jsonl", "mine\n")
+            monkeypatch.setattr(sharing.shutil, "copyfileobj", full)
+            raise PermissionError(13, "in use")
+        real(one, other)
+
+    monkeypatch.setattr(sharing.os, "rename", held)
+    left = sharing.Shared()
+    with pytest.raises(PermissionError):
+        part(own, home, ("projects", "todos"), ("s-1",), left)
+    aside = home / "projects.parting"
+    assert (left.kept, left.partly, left.differing) == ([str(aside)], [str(aside)], ["s-1.jsonl"])
+    assert shares(own, home, ("projects", "todos")) and not (own / "projects" / "below" / "s-2.jsonl").exists()
+    assert (aside / "below" / "s-2.jsonl").read_text(encoding="utf-8") == "mine\n"
 
 
 @pytest.mark.parametrize("mine", ["", "2\n"])

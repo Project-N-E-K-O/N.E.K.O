@@ -261,8 +261,13 @@ describe('what is said of sharing them, or keeping them apart', () => {
   const nothing = { kept: [], differing: [], skipped: [], elsewhere: [] }
   const failed = (code: string, more: object = {}) => async () => { throw { response: { data: { detail: { code, message: 'in use', ...more } } } } }
   it('says where the part is that was split off for a moment, and how many of it are not the same', async () => {
-    const { text, done } = await asked(failed('outside_in_use', { kept: ['C:/one.parting', 'C:/two.parting'], differing: ['a', 'b'] }))
+    const { text, done } = await asked(failed('outside_in_use', { kept: ['C:/one.parting', 'C:/two.parting'], partly: [], differing: ['a', 'b'] }))
     expect(text).toContain('正在别处开着：in use\n中途分开过的那一份留作备份，在：C:/one.parting\nC:/two.parting\n2 个同名但内容不同')
+    done()
+  })
+  it('says so where not all of that could be put with the others again, and what is known of it all the same', async () => {
+    const { text, done } = await asked(failed('outside_in_use', { kept: ['C:/one.parting'], partly: ['C:/one.parting'], differing: ['a'] }))
+    expect(text).toContain('在：C:/one.parting\n没能全部合回去，备份里可能有只在那里的内容\n1 个同名但内容不同')
     done()
   })
   it('says no more than why where nothing was left behind', async () => {

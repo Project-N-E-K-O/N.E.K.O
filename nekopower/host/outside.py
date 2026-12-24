@@ -814,7 +814,8 @@ class OutsideSessions:
         ``no_links`` where the disk cannot, ``in_use`` while a task agent
         works in it or a program has one of its folders open. Where some
         were parted already as that was found, what they had for that while
-        is told with it, as the answer tells it: ``kept`` and ``differing``.
+        is told with it, as the answer tells it: ``kept`` and ``differing``;
+        and in ``partly`` which of these could not be gone through to the end.
         """
         way = self.way(kind)
         if way is None or way.abilities.shares != "links":
@@ -889,7 +890,7 @@ class OutsideSessions:
         except OSError as exc:
             # (Mostly a program has something open. Where the disk is full, or has no links, that is what to say.)
             code = "failed" if exc.errno == errno.ENOSPC else "no_links" if isinstance(exc, sharing.NoLinks) else "in_use"
-            raise OutsideRefused(code, str(exc), kept=left.kept, differing=left.differing) from exc
+            raise OutsideRefused(code, str(exc), kept=left.kept, partly=left.partly, differing=left.differing) from exc
         except AccountRefused as exc:
             raise OutsideRefused("in_use" if exc.code in ("account_in_use", "account_busy") else "failed", exc.code) from exc
         return told

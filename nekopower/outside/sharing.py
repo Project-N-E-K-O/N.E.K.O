@@ -69,6 +69,8 @@ class Shared:
     differing: list[str] = field(default_factory=list)
     # The folders that were put aside.
     kept: list[str] = field(default_factory=list)
+    # Those of them that were not gone through to the end (``_join_again``): there may be more in them that the others have not.
+    partly: list[str] = field(default_factory=list)
     # The links that were made, each with the folder that was put aside for it, or where a link that was there led.
     made: list[tuple[Path, Path | None, Path | None]] = field(default_factory=list)
 
@@ -235,14 +237,18 @@ def _brought_on(one: Path, other: Path) -> bool:
     return alone and not half
 
 
-def _copy_in(source: Path, target: Path, *, again: bool = False, unlike: Collection[str] = ()) -> list[str]:
+def _copy_in(
+    source: Path, target: Path, *, again: bool = False, unlike: Collection[str] = (), differing: list[str] | None = None,
+) -> list[str]:
     """Have what is below ``source`` below ``target`` too; returns what is something else there, by where it is below them.
 
     ``again``: this was done already, and most is as it was (a copy has the
     time of what it is a copy of). ``unlike``: what it returned then; of
     those it is not enough that they are of one size and one time.
+    ``differing``: what it returns is put in there as it is found, for
+    whoever is to know of it also where the rest cannot be gone through.
     """
-    differing: list[str] = []
+    differing = differing if differing is not None else []
     for here, _folders, files in _walk(source):
         there = target / here.relative_to(source)
         there.mkdir(parents=True, exist_ok=True)
@@ -455,7 +461,7 @@ def _join_again(link: Path, target: Path, left: Shared) -> None:
     and a program may have written to it, or have it open still: what is in
     it by now goes to the others', and it stays where it is.
     """
-    aside = _free(link, ".parting")
+    aside, whole = _free(link, ".parting"), False
     try:
         os.rename(link, aside)
         try:
@@ -464,11 +470,14 @@ def _join_again(link: Path, target: Path, left: Shared) -> None:
             _clear(link)
             os.rename(aside, link)
             raise
-        left.differing.extend(_copy_in(aside, target, again=True))
+        _copy_in(aside, target, again=True, differing=left.differing)
+        whole = True
     except OSError:
         logger.warning("a folder of sessions could not be linked again: %s", link, exc_info=True)
     if aside.exists():
         left.kept.append(str(aside))
+        if not whole:
+            left.partly.append(str(aside))
 
 
 def _leads_to(link: Path, target: Path) -> bool:

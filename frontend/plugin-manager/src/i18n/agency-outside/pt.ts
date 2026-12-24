@@ -72,6 +72,7 @@ const messages: OutsideMessages = {
     skipped: '{names} não pode ser usada agora. Ela entra sozinha quando puder.',
     elsewhere: 'Ainda sem separar: {names}. As pastas de conversas estão ligadas a outro lugar e não mexemos nelas. Escolha “Juntar” mais uma vez para ligá-las às conversas que a conta deste computador usa agora; depois disso, dá para separar. As conversas do outro lugar ficam onde estão.',
     left: 'O que ficou separado por um momento continua como backup em: {where}',
+    partly: 'Não deu para juntar tudo de novo. Pode ser que algo esteja só no backup',
     done: 'Pronto', close: 'OK',
   },
 }

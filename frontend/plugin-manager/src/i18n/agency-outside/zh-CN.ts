@@ -71,6 +71,7 @@ const messages: OutsideMessages = {
     skipped: '{names} 现在用不了，等它能用了会自动合进来。',
     elsewhere: '还没分开：{names}。会话文件夹连在别的地方，我们没有动。再点一次「共用」，就会改连到本机登录现在用的那一份，之后就能分开；原来那边的会话留在原处。',
     left: '中途分开过的那一份留作备份，在：{where}',
+    partly: '没能全部合回去，备份里可能有只在那里的内容',
     done: '好了', close: '知道了',
   },
 }

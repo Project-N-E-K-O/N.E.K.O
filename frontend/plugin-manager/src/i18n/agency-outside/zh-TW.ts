@@ -71,6 +71,7 @@ const messages: OutsideMessages = {
     skipped: '{names} 現在用不了，等它能用了會自動合進來。',
     elsewhere: '還沒分開：{names}。對話資料夾連在別的地方，我們沒有動。再點一次「共用」，就會改連到本機登入現在用的那一份，之後就能分開；原來那邊的對話留在原處。',
     left: '中途分開過的那一份留作備份，在：{where}',
+    partly: '沒能全部合回去，備份裡可能有只在那裡的內容',
     done: '好了', close: '知道了',
   },
 }

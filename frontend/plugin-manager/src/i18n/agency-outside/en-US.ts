@@ -71,6 +71,7 @@ const messages = {
     skipped: '{names} cannot be used just now. It joins by itself once it can.',
     elsewhere: 'Not apart yet: {names}. The session folders are linked to another place, and we left them as they are. Choose “Share them” once more to link them to the sessions the sign-in of this computer uses now. After that they can be kept apart. The sessions in the other place stay there.',
     left: 'What was split off for a moment is kept as a backup in: {where}',
+    partly: 'Not all of it could be merged again. Some of it may be in the backup only',
     done: 'Done', close: 'OK',
   },
 }

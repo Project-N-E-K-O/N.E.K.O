@@ -918,7 +918,7 @@ async def test_what_an_account_goes_on_with_is_looked_for_in_its_own_once_they_a
     assert (await _old_one(host)).found_as == ("own" if fails else first)
 
 
-@pytest.mark.parametrize("stuck", ["another account", "another folder"])
+@pytest.mark.parametrize("stuck", ["another account", "another folder", "another folder, and the disk is full"])
 async def test_where_they_cannot_be_parted_it_is_told_what_was_written_for_that_while_and_is_not_with_the_others(  # noqa: F811
     there, tmp_path, monkeypatch, stuck,
 ):
@@ -934,7 +934,14 @@ async def test_where_they_cannot_be_parted_it_is_told_what_was_written_for_that_
     def in_use() -> None:
         # A terminal the host knows nothing of: the first has its own by now.
         (mine / "old.jsonl").write_text("not what the others have\n", encoding="utf-8")
+        if stuck.endswith("full"):
+            (mine / "below").mkdir()
+            (mine / "below" / "new.jsonl").write_text("nowhere else\n", encoding="utf-8")
+            monkeypatch.setattr(sharing.shutil, "copyfileobj", full)
         raise PermissionError(13, "in use")
+
+    def full(*_what: Any) -> None:
+        raise OSError(28, "No space left on device")
 
     def part(own: Path, home: Path, *more: Any) -> Any:
         if done and stuck == "another account":
@@ -943,7 +950,7 @@ async def test_where_they_cannot_be_parted_it_is_told_what_was_written_for_that_
         return real(own, home, *more)
 
     def renamed(one: Any, other: Any) -> None:
-        if stuck == "another folder" and str(one).endswith(".parting") and Path(other).name == "todos":
+        if stuck.startswith("another folder") and str(one).endswith(".parting") and Path(other).name == "todos":
             in_use()
         rename(one, other)
 
@@ -952,7 +959,8 @@ async def test_where_they_cannot_be_parted_it_is_told_what_was_written_for_that_
     answer = await there[1].post("/console/outside/share", headers=HEADERS, json={"runtime": "fake", "on": False})
     told = answer.json()["detail"]
     assert (answer.status_code, told["code"], told["differing"]) == (409, "outside_in_use", ["old.jsonl"])
-    left = ["projects.parting"] if stuck == "another folder" else ["projects.parting", "todos.parting"]
+    left = ["projects.parting"] if stuck.startswith("another folder") else ["projects.parting", "todos.parting"]
+    assert told["partly"] == ([str(mine.with_name("projects.parting"))] if stuck.endswith("full") else [])
     assert sorted(told["kept"]) == [str(mine.with_name(name)) for name in left] and "parting" not in told["message"]
     assert shared.read_text(encoding="utf-8") == "as it was\n"
     assert (mine.with_name("projects.parting") / "old.jsonl").read_text(encoding="utf-8") == "not what the others have\n"
