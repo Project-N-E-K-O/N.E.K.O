@@ -19,7 +19,7 @@ const messages: KindsMessages = {
   },
   account: {
     pick: 'Какой аккаунт', left: 'Осталось на неделю', using: 'занят: {name}', usingMore: 'занят: {name} | заняли {count} | заняли {count}', out: 'Закончился, вернётся {when}', outNow: 'Закончился', signin: 'Войдите снова', signingIn: 'Ждёт вашего входа',
-    windowHours: '{count} ч', windowDays: '{count} д', noQuota: 'Этот вид не сообщает остаток', unknown: 'Не проверен',
+    windowHours: '{count} ч', windowDays: '{count} д', noQuota: 'Этот вид не сообщает остаток', unknown: 'Не проверен', signedIn: 'Вход выполнен',
     inHours: 'через {count} ч', inDays: 'через {count} д',
   },
   her: {

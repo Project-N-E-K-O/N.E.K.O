@@ -857,7 +857,7 @@ const messages = {
       },
     },
     partner: 'Wants to call in {partner}',
-    tools: { hand_over: 'Hand over to another familiar', start_team: 'Form a team', plugin_run: 'Start or reload the plugin', plugin_check: 'Check the plugin', plugin_dev_mode: 'Switch the plugin\'s development mode', plugin_try: 'Try an entry of the plugin' },
+    tools: { hand_over: 'Hand over to another familiar', hand_to_partner: 'Call in another program', start_team: 'Form a team', plugin_run: 'Start or reload the plugin', plugin_check: 'Check the plugin', plugin_dev_mode: 'Switch the plugin\'s development mode', plugin_try: 'Try an entry of the plugin' },
     permissionsMore: '{n} more; see the plugin manager',
     beside: {
       heading: 'NekoPower asks you',

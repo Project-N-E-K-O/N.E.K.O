@@ -19,7 +19,7 @@ const messages: KindsMessages = {
   },
   account: {
     pick: '用哪個帳號', left: '這一週還剩', using: '{name}在用', usingMore: '{name}等 {count} 隻在用', out: '用完了，{when}回來', outNow: '用完了', signin: '要重新登入', signingIn: '在等你登入',
-    windowHours: '{count} 小時', windowDays: '{count} 天', noQuota: '這一種不報額度', unknown: '沒查過',
+    windowHours: '{count} 小時', windowDays: '{count} 天', noQuota: '這一種不報額度', unknown: '沒查過', signedIn: '登入中',
     inHours: '{count} 小時後', inDays: '{count} 天後',
   },
   her: {

@@ -133,7 +133,7 @@ async function done(): Promise<boolean> {
   emit('changed', account)
   // Told that they are signed in, and they are not: the command stays where it is.
   if (task.value === 'command' && account.state !== 'ok' && account.state !== 'refused') {
-    trouble.value = t('kinds.desk.notYet')
+    trouble.value = t(account.code === 'account_other_person' ? 'kinds.page.otherPerson' : 'kinds.desk.notYet')
     return false
   }
   return true

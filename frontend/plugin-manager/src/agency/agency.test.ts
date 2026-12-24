@@ -634,6 +634,24 @@ describe('a turn its sign-in stopped', () => {
   })
 })
 
+describe('what one that was sent out came back with', () => {
+  it('stands in line with the steps it follows, and with what is said where it begins a turn', () => {
+    const base = { turn: 't', commission: 'c', at: 1 }
+    const came = { ...base, type: 'notice', id: 'n', cursor: 9, code: 'child_result', level: 'info', params: { name: '审稿猫/agent-1', status: 'done' }, detail: '改好了' }
+    const call = { ...base, type: 'tool', id: 'k', cursor: 5, call_id: 'k', tool: 'read', tool_kind: 'read', state: 'ok', ended_at: 2, args: '{}', args_full: null, result: '', result_full: null }
+    const placed = (more: unknown[]) => {
+      const view = turnView('t', [{ ...base, type: 'turn', id: 't', cursor: 1, ended_at: 9, end: 'done' }, ...more, came] as unknown as JournalEntry[], [], null, true)
+      const hold = markRaw({ id: 't', view: ref(view), entries: ref([]), failed: ref(false), loaded: ref(true) })
+      const { host } = show(TurnBlock, { hold, row, latest: false, fresh: false })
+      const under = host.querySelector('[data-notice="child_result"]')!.classList.contains('note--under')
+      unmount?.()
+      return under
+    }
+    expect(placed([call])).toBe(true)
+    expect(placed([])).toBe(false)
+  })
+})
+
 describe('an agent of another maker that is to be called in', () => {
   const ask = { category: 'open_session', options: ['always', 'session', 'once', 'deny'], detail: { runtime: 'claude-code', partner: 'Claude Code', by: '审稿猫', title: '补登录页的用例', tool: 'hand_to_partner', preset: 'worker' } } as unknown as BoardAsk
   it('is named in what is asked, and what is known of it is not listed under names of ours', () => {

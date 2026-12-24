@@ -234,6 +234,19 @@ describe('looking after one', () => {
     await show('codex')
     expect(line('acc_new')!.textContent).toContain('登成了别的账号')
   })
+  it('says of one that was asked and holds that it does, though nothing is known of what is left', async () => {
+    vi.mocked(listAccounts).mockResolvedValue({ accounts: [ACCOUNTS.codex![0]!, made({ state: 'ok' })], default: 'own' })
+    await show('codex')
+    expect(line('acc_new')!.querySelector('.alist__state')!.textContent).toBe('登录着')
+  })
+  it('says of a sign-in as somebody else what it was, and not that there was none', async () => {
+    vi.mocked(signInAgain).mockResolvedValue({ account: { ...ACCOUNTS.codex![1]!, state: 'signing_in' }, window: false, command: 'x', then: null })
+    vi.mocked(checkAccount).mockResolvedValue({ account: { ...ACCOUNTS.codex![1]!, state: 'needs_login', code: 'account_other_person' } })
+    await show('codex')
+    await choose('acc_work', '重新登录')
+    await go()
+    expect(at('account-trouble')!.textContent).toContain('登成了别的账号')
+  })
   it('does not ask for a sign-in that was just made, only to look who it was', async () => {
     vi.mocked(listAccounts).mockResolvedValue({ accounts: [ACCOUNTS.codex![0]!, made({ state: 'needs_login', code: 'account_unconfirmed', can: { rename: true, sign_in: true, delete: true, check: true } })], default: 'own' })
     vi.mocked(checkAccount).mockResolvedValue({ account: made({ state: 'ok' }) })

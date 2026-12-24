@@ -19,7 +19,7 @@ const messages: KindsMessages = {
   },
   account: {
     pick: '使うアカウント', left: '今週の残り', using: '{name}が使用中', usingMore: '{name}など {count} 匹が使用中', out: '使い切りました。{when}に戻ります', outNow: '使い切りました', signin: '再ログインが必要', signingIn: 'ログイン待ち',
-    windowHours: '{count} 時間', windowDays: '{count} 日', noQuota: 'この種類は残量を知らせません', unknown: '未確認',
+    windowHours: '{count} 時間', windowDays: '{count} 日', noQuota: 'この種類は残量を知らせません', unknown: '未確認', signedIn: 'ログイン中',
     inHours: '{count} 時間後', inDays: '{count} 日後',
   },
   her: {

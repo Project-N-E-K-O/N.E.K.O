@@ -13,7 +13,7 @@
           <span class="alist__about">{{ aboutWords(each) }}</span>
         </div>
         <span v-if="asking.has(each.id)" class="alist__state" role="status">{{ t('kinds.page.asking') }}</span>
-        <span v-else-if="stateWords(each)" class="alist__state" :class="{ 'is-warn': isAmiss(each) }"><i class="nk-status-dot" :class="{ 'nk-status-dot--warn': isAmiss(each) }" />{{ stateWords(each) }}<button v-if="each.code === 'account_unconfirmed' && each.can.check" type="button" class="nk-btn nk-btn--secondary nk-btn--sm" data-testid="account-check" @click="emit('act', 'check', each)"><span>{{ t('kinds.page.menu.check') }}</span></button></span>
+        <span v-else-if="stateWords(each)" class="alist__state" :class="{ 'is-warn': isAmiss(each) }"><i class="nk-status-dot" :class="{ 'nk-status-dot--warn': isAmiss(each), 'nk-status-dot--ok': each.state === 'ok' && !spentUntil(each) }" />{{ stateWords(each) }}<button v-if="each.code === 'account_unconfirmed' && each.can.check" type="button" class="nk-btn nk-btn--secondary nk-btn--sm" data-testid="account-check" @click="emit('act', 'check', each)"><span>{{ t('kinds.page.menu.check') }}</span></button></span>
         <div v-else class="alist__meters">
           <span v-for="meter in metersOf(each)" :key="meter.id" class="alist__meter">
             <small>{{ windowWords(meter, words) }}</small><LeftBar :left="leftIn(meter)" :low="meter.status === 'warning' || meter.status === 'exceeded'" /><b class="nk-num">{{ leftIn(meter) }}%</b>
@@ -62,8 +62,8 @@ function stateWords(each: KindAccount): string {
   const twin = each.state === 'refused' ? props.accounts.find((one) => one.id === each.same_as) : null
   if (each.state === 'refused') return twin ? t('kinds.page.same', { name: accountName(twin, words) }) : t('kinds.account.signin')
   // One with a key cannot be asked, so there is nothing to say of it.
-  if (each.login === 'key') return ''
-  return metersOf(each).length || (each.state === 'ok' && props.ways.quota === 'none') ? '' : t('kinds.account.unknown')
+  if (each.login === 'key' || metersOf(each).length) return ''
+  return t(each.state === 'ok' ? 'kinds.account.signedIn' : 'kinds.account.unknown')
 }
 /** Something for the user to do; not asked yet, or used up for now, is none. */
 const isAmiss = (each: KindAccount) => each.state !== 'unknown' && each.state !== 'ok'

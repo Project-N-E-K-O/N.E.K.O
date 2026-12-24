@@ -850,7 +850,7 @@ const messages: PowerMessages = {
       },
     },
     partner: 'Quer pedir ajuda a {partner}',
-    tools: { hand_over: 'Passar para outro familiar', start_team: 'Formar uma equipe', plugin_run: 'Iniciar ou recarregar o plugin', plugin_check: 'Verificar o plugin', plugin_dev_mode: 'Mudar o modo de desenvolvimento do plugin', plugin_try: 'Testar uma entrada do plugin' },
+    tools: { hand_over: 'Passar para outro familiar', hand_to_partner: 'Pedir ajuda a outro programa', start_team: 'Formar uma equipe', plugin_run: 'Iniciar ou recarregar o plugin', plugin_check: 'Verificar o plugin', plugin_dev_mode: 'Mudar o modo de desenvolvimento do plugin', plugin_try: 'Testar uma entrada do plugin' },
     permissionsMore: 'Mais {n}; veja no gerenciador de plugins',
     beside: {
       heading: 'O NekoPower pergunta',

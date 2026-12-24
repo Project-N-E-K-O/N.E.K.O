@@ -19,7 +19,7 @@ const messages: KindsMessages = {
   },
   account: {
     pick: '사용할 계정', left: '이번 주 남은 양', using: '{name} 사용 중', usingMore: '{name} 등 {count}마리 사용 중', out: '다 썼어요. {when} 돌아와요', outNow: '다 썼어요', signin: '다시 로그인 필요', signingIn: '로그인 기다리는 중',
-    windowHours: '{count}시간', windowDays: '{count}일', noQuota: '이 종류는 남은 양을 알려 주지 않아요', unknown: '확인 안 함',
+    windowHours: '{count}시간', windowDays: '{count}일', noQuota: '이 종류는 남은 양을 알려 주지 않아요', unknown: '확인 안 함', signedIn: '로그인됨',
     inHours: '{count}시간 뒤', inDays: '{count}일 뒤',
   },
   her: {

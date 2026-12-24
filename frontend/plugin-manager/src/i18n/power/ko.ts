@@ -850,7 +850,7 @@ const messages: PowerMessages = {
       },
     },
     partner: '{partner}에게 도움을 청하고 싶대요',
-    tools: { hand_over: '다른 사역마에게 넘기기', start_team: '팀 꾸리기', plugin_run: '플러그인 시작·다시 로드', plugin_check: '플러그인 검사', plugin_dev_mode: '플러그인 개발 중 전환', plugin_try: '플러그인 입구 시험' },
+    tools: { hand_over: '다른 사역마에게 넘기기', hand_to_partner: '다른 프로그램에 도움 청하기', start_team: '팀 꾸리기', plugin_run: '플러그인 시작·다시 로드', plugin_check: '플러그인 검사', plugin_dev_mode: '플러그인 개발 중 전환', plugin_try: '플러그인 입구 시험' },
     permissionsMore: '{n}개 더 있어요. 플러그인 관리에서 확인하세요',
     beside: {
       heading: '냥파워가 물어봐요',

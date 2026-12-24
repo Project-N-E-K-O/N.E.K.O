@@ -59,6 +59,8 @@ button.plain:hover { background: var(--nk-primary-soft); }
 .plain--path { flex: 0 1 auto; min-width: 0; }
 .plain__path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plain--said { flex: 0 1 auto; min-width: 0; }
+/* Where there is not room for both, the path gives way: what it asks before doing is read whole. */
+@container (min-width: 561px) { .plain--said:not(.plain--path) { flex-shrink: 0; } }
 .plain--said > .nk-icon { flex: none; }
 .plain--said > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* No room for a path that would only be its first letters. */

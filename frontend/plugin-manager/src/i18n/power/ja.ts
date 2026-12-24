@@ -850,7 +850,7 @@ const messages: PowerMessages = {
       },
     },
     partner: '{partner} に手伝ってもらいたいそうです',
-    tools: { hand_over: '別の使い魔に任せる', start_team: 'チームを組む', plugin_run: 'プラグインを起動・再読み込み', plugin_check: 'プラグインをチェック', plugin_dev_mode: 'プラグインの開発中を切り替え', plugin_try: 'プラグインのエントリを試す' },
+    tools: { hand_over: '別の使い魔に任せる', hand_to_partner: '別のプログラムに手伝ってもらう', start_team: 'チームを組む', plugin_run: 'プラグインを起動・再読み込み', plugin_check: 'プラグインをチェック', plugin_dev_mode: 'プラグインの開発中を切り替え', plugin_try: 'プラグインのエントリを試す' },
     permissionsMore: 'ほか {n} 件。プラグイン管理で確認できます',
     beside: {
       heading: 'にゃんパワーからの確認',

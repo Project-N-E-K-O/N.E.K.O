@@ -19,7 +19,7 @@ const messages = {
   },
   account: {
     pick: '用哪个账号', left: '这一周还剩', using: '{name}在用', usingMore: '{name}等 {count} 只在用', out: '用完了，{when}回来', outNow: '用完了', signin: '要重新登录', signingIn: '在等你登录',
-    windowHours: '{count} 小时', windowDays: '{count} 天', noQuota: '这一种不报额度', unknown: '没查过',
+    windowHours: '{count} 小时', windowDays: '{count} 天', noQuota: '这一种不报额度', unknown: '没查过', signedIn: '登录着',
     inHours: '{count} 小时后', inDays: '{count} 天后',
   },
   her: {

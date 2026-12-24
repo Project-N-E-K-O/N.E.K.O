@@ -114,3 +114,20 @@ test('an agent of another maker is not called in by an Enter: the keys stand on 
   await page.getByTestId('ask-main').click()
   await expect.poll(() => asked('POST', /answer$/).map((body) => body.choice)).toEqual(['once'])
 })
+
+test('a conversation is seen however it is come to: from the list, and right after somebody was summoned', async ({ page }) => {
+  // Playwright takes what is wholly transparent for visible, so that is asked about by itself.
+  const talk = page.locator('.stream__inner')
+  await page.goto(`${origin}/ui/agency`)
+  await page.locator('.line[data-session="s-xiaodi"]').click()
+  await expect(talk).toHaveCSS('opacity', '1')
+  await page.locator('.line[data-session="s-zhencha"]').click()
+  await expect(page).toHaveURL(/s-zhencha/)
+  await expect(talk).toHaveCSS('opacity', '1')
+  await page.goto(`${origin}/ui/agency/summon?kind=codex`)
+  await page.getByTestId('summon-take').click()
+  await page.locator('input[data-testid="summon-name"], [data-testid="summon-name"] input').fill('搬家')
+  await page.getByTestId('summon-make').click()
+  await expect(page).toHaveURL(/\/agency\/s\/s-new-/)
+  await expect(talk).toHaveCSS('opacity', '1')
+})
