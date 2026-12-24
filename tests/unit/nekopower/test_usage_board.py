@@ -415,6 +415,8 @@ async def test_a_kind_that_says_only_how_full_its_context_is_has_that_number_and
             (f"{SESSION_ROWS_PREFIX}s-c", NOW - 90, "context", {"used": 200_000, "window": 258_400}),
             (f"{SESSION_ROWS_PREFIX}s-c", NOW - 40, "context", {"used": 12_797, "window": 258_400}),
             (f"{SESSION_ROWS_PREFIX}s-e", NOW - 30, "context", {"used": 99, "window": 258_400}),
+            # Begun anew: what was so before is not so any more, and nothing is known yet.
+            (f"{SESSION_ROWS_PREFIX}s-e", NOW - 10, "context", {"used": 0, "window": 0}),
             (f"{SESSION_ROWS_PREFIX}s-c", NOW - 20, "session_changed", {"what": ["read"]}),
         ],
     )
@@ -423,6 +425,7 @@ async def test_a_kind_that_says_only_how_full_its_context_is_has_that_number_and
     found = await _board(ledger).meter("s-c")
     assert found["context"] == {"used": 12_797, "window": 258_400, "compact_at": None, "cached": None, "fresh": None}
     assert (found["reports"], found["speed"], found["allowance"]) == ("context", None, None)
+    assert (await _board(ledger).meter("s-e"))["context"] is None
     # What it is made of is not known, and it made no request that is known of.
     assert await _board(ledger).context_parts("s-c") == {"parts": None, "estimated": False}
     week = await _board(ledger).overview()

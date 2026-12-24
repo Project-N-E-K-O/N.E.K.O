@@ -689,7 +689,10 @@ class UsageEvent(_SessionEvent):
 
 
 class ContextEvent(_SessionEvent):
-    """How full the conversation is, from a runtime that does not tell of its requests one by one (``UsageEvent``)."""
+    """How full the conversation is, from a runtime that does not tell of its requests one by one (``UsageEvent``).
+
+    0 where that is not known (any more): the conversation began anew, and nothing was said of it yet.
+    """
 
     type: Literal["context"] = "context"
     used: int

@@ -1197,6 +1197,21 @@ async def test_a_turn_that_fails_without_a_reason_is_told_with_what_the_agent_sa
     assert (ended["reason"], ended["error"]) == ("error", told)
 
 
+@pytest.mark.parametrize(("sessions", "resumed"), [("resume", True), ("close", False)], ids=["taken-up", "begun-anew"])
+async def test_how_full_the_context_was_is_not_said_of_a_session_begun_anew(tmp_path: Path, agent, sessions: str, resumed: bool) -> None:
+    driver = agent(FAKE_ACP_SESSIONS=sessions)
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    # Of the first one nothing was said that would be wrong now.
+    assert driver.events.of("context") == []
+    await driver.run("s1", "!usage 9500 200000")
+    await driver.runtime.shutdown()
+    assert (await driver.started(spec))["resumed"] is resumed
+    assert [event["used"] for event in driver.events.of("context")] == ([9500] if resumed else [9500, 0])
+    await driver.run("s1", "!usage 1200 200000")
+    assert [event["used"] for event in driver.events.of("context")][-1] == 1200
+
+
 async def test_a_kind_that_reports_its_tokens_is_not_limited_by_time_or_messages(tmp_path: Path, agent, monkeypatch) -> None:
     monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 1)
     asked, budget = _budget([])
