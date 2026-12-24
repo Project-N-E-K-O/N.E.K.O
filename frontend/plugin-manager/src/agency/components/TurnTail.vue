@@ -128,17 +128,19 @@ const busy = ref(false)
 const said = ref('')
 /** What is being waited for, where carrying on now would only end as it did. */
 const wait = ref('')
+let pressed = false
 /** Its program is asked first, which uses nothing up: the user may have signed in meanwhile, or there may be something left again before its time. */
 async function stillStopped(): Promise<string> {
   const { stop, kind, account, back } = stopped.value!
   const read = account ? await checkAccount(kind, account.id).then((answer) => answer.account, () => null) : null
   if (stop === 'login') return read && read.state !== 'ok' && read.state !== 'unknown' ? t('kinds.stuck.notSignedIn') : ''
   const spent = read && spentUntil(read)
-  // What was read before it stopped says nothing of now.
-  if (read?.quota && !spent && read.quota.read_at > stoppedAt.value) return ''
-  const at = spent?.at ?? back
-  if (isAhead(at)) return t('kinds.stuck.notBackUntil', { when: backWords(at, words) })
-  return spent && at === null ? t('kinds.stuck.notBack') : ''
+  if (read?.quota && read.quota.read_at > stoppedAt.value) return !spent ? '' : isAhead(spent.at) ? t('kinds.stuck.notBackUntil', { when: backWords(spent.at, words) }) : t('kinds.stuck.notBack')
+  // What was read before it stopped says nothing of now, and many a program says what is left only while it is at work.
+  // Then all there is to go by is when it was to be back; whoever asks a second time may know better, and it is tried.
+  if (!isAhead(back) || pressed) return ''
+  pressed = true
+  return t('kinds.stuck.notDueYet', { when: backWords(back, words) })
 }
 async function act(what: Trouble['acts'][number]['id']) {
   if (busy.value) return

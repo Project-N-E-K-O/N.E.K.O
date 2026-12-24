@@ -15,7 +15,7 @@
         <p v-if="trouble" class="summon__trouble" role="alert" data-testid="summon-trouble">{{ trouble }}</p>
       </section>
     </div>
-    <p v-else-if="failure" class="summon__failed" role="status">{{ describeConsoleError(failure, tt, te) }}</p>
+    <p v-else-if="failure" class="summon__failed" role="status">{{ describeConsoleError(failure, tt, te) }}<button type="button" class="summon__again" data-testid="summon-again" @click="read">{{ t('turn.readAgain') }}</button></p>
     <AgencyGuide v-if="row" class="summon__her" :say="say" small="(max-width: 1380px), (max-height: 700px)" />
   </div>
 </template>
@@ -76,12 +76,13 @@ watch(accounts, (now) => { if (!now.some((each) => each.id === account.value && 
 const using = computed(() => { const one = accounts.value.find((each) => each.id === account.value); return one && accounts.value.length > 1 ? accountName(one, words) : '' })
 const title = computed(() => (step.value === 'who' ? t('kinds.who.title') : step.value === 'what' ? t('kinds.what.title') : t(state.value === 'signin' ? 'kinds.bring.signinTitle' : 'kinds.bring.title')))
 const failure = ref<unknown>(null)
-void listKinds().then((view) => {
+const read = () => listKinds().then((view) => {
   rows.value = view.runtimes
   if (!rows.value.some((each) => each.name === chosen.value)) choose(view.default)
   // Sent here for one that cannot come after all: how it gets here is asked first.
   if (step.value !== 'who') take()
 }, (error) => { failure.value = error })
+void read()
 const choose = (name: string) => { chosen.value = name }
 /** It had to be asked to come first: that was the second step then. */
 const brought = ref(false)
@@ -152,11 +153,16 @@ async function pick() {
   if (picked?.path) form.workdir = picked.path
 }
 async function fill() {
-  const read = await during('fill', () => draftFamiliar(form.about.trim(), form.workdir.trim()))
+  const about = form.about.trim()
+  const filled = await during('fill', () => draftFamiliar(about, form.workdir.trim()))
+  if (!filled) return
   // One that cannot be chosen here is left as it was.
-  if (read) Object.assign(form, { ...read.draft, preset: presets.value.some((each) => each.name === read.draft.preset) ? read.draft.preset : form.preset })
+  Object.assign(form, { ...filled.draft, preset: presets.value.some((each) => each.name === filled.draft.preset) ? filled.draft.preset : form.preset })
+  madeOf = about
 }
 const DUTY_MOST = 200
+/** What the rest was filled in out of: all of that is in it. */
+let madeOf = ''
 async function make() {
   if (busy.value) return
   if (unsettled.value) return void (step.value = 'who')
@@ -169,6 +175,9 @@ async function make() {
     // (What was refused may be on record all the same, as stopped or failed.)
     const text = hand ? about.trim() : ''
     const heard = !text || await startCommission(one.session_id, text).then(() => true, (error) => (consoleErrorCode(error) ? false : null))
+    // What found no room in what it is there for, or was said beside that, is not lost either: it waits there as well.
+    const rest = hand || about.trim() === madeOf ? '' : about.trim()
+    if (rest && rest !== asked.duty) store.drafts[one.session_id] = rest
     await store.loadSessions()
     const status = store.rowOf(one.session_id)?.commission?.status
     if (heard === false || (heard === null && (!status || ['cancelled', 'failed'].includes(status)))) store.drafts[one.session_id] = text
@@ -213,6 +222,8 @@ const say = computed(() => {
 .summon__one p { margin: 8px 0 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: calc(var(--nk-ls) * .06em); }
 .summon__one .nk-btn { margin-top: 26px; }
 .summon__one .summon__trouble { max-width: 280px; margin-top: 14px; color: var(--nk-danger); text-align: center; line-height: 1.6; }
+.summon__again { margin-inline-start: 14px; padding: 0; border: 0; background: none; color: var(--nk-primary-ink); font: inherit; letter-spacing: inherit; cursor: pointer; }
+.summon__again:hover { text-decoration: underline; text-underline-offset: 3px; }
 .summon__failed { margin: 56px 0 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .summon__her { position: absolute; right: 22px; bottom: 34px; --nk-guide-pet: 178px; --nk-guide-w: 240px; --nk-guide-font: var(--nk-fs-md); }
 .summon__her[data-nk-compact] { position: static; order: 1; max-width: 810px; margin-top: 20px; }

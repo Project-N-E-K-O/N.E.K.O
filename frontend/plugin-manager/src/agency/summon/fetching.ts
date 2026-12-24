@@ -45,11 +45,13 @@ export function useFetching(there: () => void) {
   void ask(getRuntime)
   onBeforeUnmount(() => { gone = true; clearTimeout(later) })
 
+  /** Nothing is known of it: that is to be asked for anew before anything can be fetched. */
+  const lost = computed(() => !!failure.value && !now.value)
   const failed = computed(() => !!now.value?.last_error_code && !now.value.downloading)
   const about = computed(() => {
     const dsh = now.value
     if (failure.value && !dsh?.downloading) return describeConsoleError(failure.value, t, te)
     return dsh ? wordsOfDsh(dsh, t, te) : ''
   })
-  return { about, failed, can: computed(() => !!now.value?.supported && !now.value.downloading && !now.value.installed), start: () => ask(installDsh) }
+  return { about, lost, failed, can: computed(() => !!now.value?.supported && !now.value.downloading && !now.value.installed), start: () => ask(lost.value ? getRuntime : installDsh) }
 }

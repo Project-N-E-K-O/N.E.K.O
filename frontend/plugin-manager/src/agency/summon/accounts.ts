@@ -39,7 +39,9 @@ export function spentUntil(each: KindAccount): { at: number | null } | null {
   if (!pools.length || !pools.every((pool) => pool.state === 'exhausted')) return null
   const full = pools.flatMap((pool) => pool.meters).filter((meter) => meter.status === 'exceeded' || (meter.used_percent ?? 0) >= 100).map((meter) => meter.resets_at)
   const at = full.length && full.every((each) => each !== null) ? Math.max(...(full as number[])) : null
-  return isOver(at) ? null : { at }
+  // Where that was not said: a whole window later it is full again, whenever that began; without one, it is not held against it for longer than a day.
+  const latest = at ?? each.quota!.read_at + (Math.max(0, ...pools.flatMap((pool) => pool.meters).map((meter) => hoursOf(meter.window))) || 24) * 3600
+  return isOver(latest) ? null : { at }
 }
 /** What stopped somebody a moment ago is used up, whatever was read of it before that; not every kind says so itself. */
 export function usedUp(each: KindAccount, { at, since }: { at: number | null; since: number }): KindAccount {

@@ -17,7 +17,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { iconCheck, iconCopy, iconExternal, iconDownload } from 'virtual:neko-icons'
+import { iconCheck, iconCopy, iconExternal, iconDownload, iconRefresh } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import { openExternalUrl } from '@/utils/openExternal'
 import { useCopied } from '../useCopied'
@@ -44,8 +44,8 @@ const help = computed(() => props.row.installation?.install_help)
 const signIn = computed(() => props.row.installation?.sign_in)
 const { copied, copy } = useCopied()
 const steps = computed(() => fetching ? [{
-    id: 'fetch', title: t('kinds.bring.install'), about: fetching.about.value, icon: iconDownload, command: '',
-    does: fetching.can.value ? tt(`power.runtime.dsh.${fetching.failed.value ? 'retry' : 'download'}`) : '',
+    id: 'fetch', title: t('kinds.bring.install'), about: fetching.about.value, icon: fetching.lost.value ? iconRefresh : iconDownload, command: '',
+    does: fetching.lost.value ? t('turn.readAgain') : fetching.can.value ? tt(`power.runtime.dsh.${fetching.failed.value ? 'retry' : 'download'}`) : '',
   }] : [
   {
     id: 'install', title: t(stale.value ? 'kinds.bring.update' : 'kinds.bring.install'), icon: iconExternal, does: help.value ? t('kinds.bring.open') : '', command: '',

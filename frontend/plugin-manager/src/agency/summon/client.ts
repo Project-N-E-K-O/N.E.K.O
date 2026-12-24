@@ -22,7 +22,9 @@ export const listKinds = () => get<{ default: string; runtimes: KindRow[] }>('/c
 export const readKind = (name: string) => get<{ runtime: KindRow }>(kindAt(name)).then((answer) => answer.runtime)
 export const listAccounts = (name: string) => get<{ accounts: KindAccount[]; default: string | null }>(`${kindAt(name)}/accounts`)
 const accountAt = (name: string, id: string) => `${kindAt(name)}/accounts/${encodeURIComponent(id)}`
-const ask = <T>(method: 'post' | 'patch' | 'delete', url: string, data?: unknown) => request.request<T, T>({ ...quiet, method, url, data, timeout: 60_000 }) as Promise<T>
+/** Its program may have to be started, twice over, and what is being read of an account's sessions is waited for: as long as the console's own server waits. */
+const CHANGE_MS = 330_000
+const ask = <T>(method: 'post' | 'patch' | 'delete', url: string, data?: unknown) => request.request<T, T>({ ...quiet, method, url, data, timeout: CHANGE_MS }) as Promise<T>
 /** `window`: one was opened for the user to sign in in. Where none could be, `command` is what they run themselves, and `then` what they type after it. */
 export interface SignIn { account: KindAccount; window: boolean; command: string; then: string | null }
 /** `understood`: the user was told what a second sign-in of the same kind does and does not do. */

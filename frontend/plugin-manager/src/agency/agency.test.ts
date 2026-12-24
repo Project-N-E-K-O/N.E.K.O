@@ -612,15 +612,28 @@ describe('a turn its sign-in stopped', () => {
   const pools = (state: string, resets_at: number | null) => [{ id: 'p', label: '', state, meters: [{ id: 'm', label: '', used_percent: state === 'exhausted' ? 100 : 4, window: 'PT5H', resets_at, status: state === 'exhausted' ? 'exceeded' : 'ok' }] }] as NonNullable<KindAccount['quota']>['pools']
   it('is not begun again before there is anything left: how long that takes is said where it stands', async () => {
     const quota = stopped('account_quota', { resets_at: NOW + 3 * 3600 })
-    expect(await carryOn(quota, null)).toEqual({ waits: '额度还没回来，3 小时后再来', begun: 0 })
+    expect(await carryOn(quota, null)).toEqual({ waits: '还没到时候，3 小时后额度才回来，想现在试就再点一次', begun: 0 })
     expect(await carryOn(quota, { quota: { read_at: NOW, pools: pools('exhausted', NOW + 2 * 3600) } })).toEqual({ waits: '额度还没回来，2 小时后再来', begun: 0 })
     // Something left again before its time; and what was read before it stopped says nothing of now.
     expect(await carryOn(quota, { quota: { read_at: NOW, pools: pools('available', NOW + 5 * 3600) } })).toEqual({ waits: '', begun: 1 })
-    expect(await carryOn(quota, { quota: { read_at: 0, pools: pools('available', NOW + 5 * 3600) } })).toEqual({ waits: '额度还没回来，3 小时后再来', begun: 0 })
+    expect(await carryOn(quota, { quota: { read_at: 0, pools: pools('available', NOW + 5 * 3600) } })).toEqual({ waits: '还没到时候，3 小时后额度才回来，想现在试就再点一次', begun: 0 })
     // Read while it was at work, before it stopped: neither.
-    expect(await carryOn(stopped('account_quota', { resets_at: NOW + 3 * 3600, at: NOW - 600, ended_at: NOW }), { quota: { read_at: NOW - 300, pools: pools('available', NOW + 5 * 3600) } })).toEqual({ waits: '额度还没回来，3 小时后再来', begun: 0 })
+    expect(await carryOn(stopped('account_quota', { resets_at: NOW + 3 * 3600, at: NOW - 600, ended_at: NOW }), { quota: { read_at: NOW - 300, pools: pools('available', NOW + 5 * 3600) } })).toEqual({ waits: '还没到时候，3 小时后额度才回来，想现在试就再点一次', begun: 0 })
     expect(await carryOn(stopped('account_quota', { resets_at: NOW - 60 }), null)).toEqual({ waits: '', begun: 1 })
     expect(await carryOn(stopped('account_quota'), { quota: { read_at: NOW, pools: pools('exhausted', null) } })).toEqual({ waits: '额度还没回来，过一会儿再来', begun: 0 })
+  })
+  it('is tried where the user asks for it a second time, and nobody could say whether there is anything left', async () => {
+    // As with one that says it only while it is at work: what is read of it is of before.
+    vi.mocked(checkAccount).mockResolvedValue({ account: { id: 'acc_1', state: 'ok', quota: { read_at: 1, pools: pools('exhausted', NOW + 3 * 3600) }, used_by: [] } as unknown as KindAccount })
+    const { host } = show(TurnTail, { view: stopped('account_quota', { resets_at: NOW + 3 * 3600 }), row: { ...row, runtime: 'claude-code' }, latest: true })
+    const { startCommission } = await import('./journal/client')
+    vi.mocked(startCommission).mockClear()
+    const pressed = async () => { get(host, 'trouble-act')!.click(); for (let round = 0; round < 12; round += 1) await Promise.resolve(); await nextTick() }
+    await pressed()
+    expect(startCommission).not.toHaveBeenCalled()
+    await pressed()
+    expect(startCommission).toHaveBeenCalledOnce()
+    unmount?.()
   })
   it('is not begun again before the user signed in', async () => {
     expect(await carryOn(stopped('account_needs_login'), { state: 'needs_login' })).toEqual({ waits: '还没登好，先去登录', begun: 0 })

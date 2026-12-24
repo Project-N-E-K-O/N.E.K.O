@@ -101,7 +101,7 @@ const messages = {
     keyNote: '密钥会交给这一家的程序，它跑的命令也看得到',
     urlHint: '用别家转发时才填', optional: '可以不填', asItWas: '空着就不改',
     keep: '加上', save: '保存', cancel: '取消', later: '先放着', signedIn: '登好了',
-    notYet: '还没看到登录，登完再按一次',
+    notYet: '还没看到登录，登完再按一次', unanswered: '没查出来登没登好，可以直接用着试试',
     remove: '删除「{name}」', removeAbout: '只删这里的登记，不会替你在那一家退出登录',
     removeUsed: '{names}在用它，删了以后接不上原来的对话，下一件事会卡住', between: '、',
   },
@@ -125,7 +125,7 @@ const messages = {
     gone: { what: '它的账号已经删了', row: '账号已经删了', how: '可以另请一只，把这件事交给它' },
     quota: { what: '它的账号额度用完了', row: '账号额度用完了', how: '可以等额度回来接着办，也可以另请一只，把这件事交给它' },
     which: '用的是「{account}」', back: '{when}回来', signin: '去登录', carry: '接着办', another: '另请一只',
-    notBackUntil: '额度还没回来，{when}再来', notBack: '额度还没回来，过一会儿再来', notSignedIn: '还没登好，先去登录',
+    notBackUntil: '额度还没回来，{when}再来', notDueYet: '还没到时候，{when}额度才回来，想现在试就再点一次', notBack: '额度还没回来，过一会儿再来', notSignedIn: '还没登好，先去登录',
   },
   asks: { title: '{name}想请 {partner} 来帮忙', line: '想请 {partner} 来帮忙', worker: '它会改文件，先改在自己的那一份里，办完再合回来', scout: '它只看，不改文件', outside: '它不在我们的沙箱里，花的是你 {partner} 账号上的额度' },
   /** What one that was sent out came back with, by how it ended. */

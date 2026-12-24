@@ -115,6 +115,46 @@ describe('adding a sign-in', () => {
     await go()
     await closed()
   })
+  it('goes as well where its program does not say who is signed in: it can be worked with', async () => {
+    vi.mocked(addSignIn).mockResolvedValue({ account: made({ can: { rename: true, sign_in: true, delete: true, check: true } }), window: false, command: 'codex-acp login', then: null })
+    await show('codex')
+    await press('account-add')
+    await go()
+    vi.mocked(checkAccount).mockResolvedValueOnce({ account: made({ state: 'unknown' }) })
+    await go()
+    await closed()
+    expect(document.body.textContent).toContain('没查出来登没登好')
+  })
+  it('that was put away leaves alone what was opened after it', async () => {
+    vi.mocked(addSignIn).mockResolvedValue({ account: made({ can: { rename: true, sign_in: true, delete: true, check: true } }), window: false, command: 'codex-acp login', then: null })
+    await show('codex')
+    await press('account-add')
+    await go()
+    let answer: (read: { account: KindAccount }) => void = () => {}
+    vi.mocked(checkAccount).mockReturnValueOnce(new Promise((resolve) => { answer = resolve }))
+    await go()
+    ;[...dialog()!.querySelectorAll<HTMLElement>('button')].find((each) => each.textContent!.trim() === '先放着')!.click()
+    await settle()
+    await choose('acc_work', '改备注名')
+    await type('name', '换个叫法')
+    expect(at('account-go')!.classList.contains('is-loading')).toBe(false)
+    answer({ account: made({ state: 'ok' }) })
+    await settle()
+    // One that closes is gone only a moment later.
+    await new Promise((passed) => setTimeout(passed, 120))
+    expect(dialog()).not.toBeNull()
+    expect(document.querySelector<HTMLInputElement>('.desk__field[data-field="name"] input')!.value).toBe('换个叫法')
+    // What came of it is on the page all the same.
+    expect(line('acc_new')!.dataset.state).toBe('ok')
+    // Neither does one that was to be signed in to and has no window turn into it.
+    let begun: (sign: Awaited<ReturnType<typeof signInAgain>>) => void = () => {}
+    vi.mocked(signInAgain).mockReturnValueOnce(new Promise((resolve) => { begun = resolve }))
+    await choose('acc_spare', '重新登录')
+    await choose('acc_work', '改备注名')
+    begun({ account: { ...ACCOUNTS.codex![2]!, state: 'signing_in' }, window: false, command: 'x', then: null })
+    await settle()
+    expect(document.querySelector('.desk__command')).toBeNull()
+  })
   it('by key asks for what the kind takes, and sends only what was filled in', async () => {
     vi.mocked(addKey).mockResolvedValue({ account: made({ login: 'key', state: 'unknown', can: { rename: true, sign_in: true, delete: true, check: false } }) })
     await show('claude-code')
@@ -337,5 +377,36 @@ describe('the menu above a conversation', () => {
     expect(menuOf({})).toContain('可以请谁帮忙')
     unmount!()
     expect(menuOf({ outside: true })).not.toContain('可以请谁帮忙')
+  })
+})
+
+describe('the page of a kind', () => {
+  const codex = ROWS.find((row) => row.name === 'codex')!
+  it('hands a link to the browser of the user, as in the desktop app there would be no way back from it', async () => {
+    const openExternal = vi.fn()
+    vi.stubGlobal('electronShell', { openExternal })
+    vi.mocked(readKind).mockResolvedValue({ ...codex, installation: { path: null, install_help: 'https://example.com/install', sign_in: null } })
+    await show('codex')
+    document.querySelector<HTMLElement>('[data-fact="help"] a')!.click()
+    expect(openExternal).toHaveBeenCalledWith('https://example.com/install')
+    vi.unstubAllGlobals()
+  })
+  it('asks about the sign-in that was there before us once its program is here, if it was not yet', async () => {
+    const away = { ...codex, installed: false, problem: { code: 'runtime_not_installed', program: 'codex', have: null, need: null } }
+    vi.mocked(listAccounts).mockResolvedValue({ accounts: [{ ...ACCOUNTS.codex![0]!, state: 'unknown' }], default: 'own' })
+    vi.mocked(listKinds).mockResolvedValue({ default: 'builtin', runtimes: [away] })
+    vi.mocked(readKind).mockResolvedValue(away)
+    await show('codex')
+    expect(checkAccount).not.toHaveBeenCalled()
+    vi.mocked(listKinds).mockResolvedValue({ default: 'builtin', runtimes: [codex] })
+    vi.mocked(readKind).mockResolvedValue(codex)
+    await press('bring-check')
+    expect(checkAccount).toHaveBeenCalledWith('codex', 'own')
+  })
+  it('can be read again where it could not be read', async () => {
+    vi.mocked(listKinds).mockRejectedValueOnce({ response: { status: 502 } })
+    await show('codex')
+    await press('kind-again')
+    expect(document.querySelector('.kpage__hero')).not.toBeNull()
   })
 })

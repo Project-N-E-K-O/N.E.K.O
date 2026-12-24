@@ -21,7 +21,7 @@
           <dl class="nk-card">
             <div v-for="fact in facts" :key="fact.id" :data-fact="fact.id">
               <dt>{{ fact.name }}</dt>
-              <dd v-if="fact.href"><a :href="fact.href" target="_blank" rel="noopener">{{ fact.value }}<NekoIcon :icon="iconExternal" :size="14" /></a></dd>
+              <dd v-if="fact.href"><a :href="fact.href" target="_blank" rel="noopener noreferrer" @click="handleExternalLinkClick($event, fact.href)">{{ fact.value }}<NekoIcon :icon="iconExternal" :size="14" /></a></dd>
               <dd v-else :title="fact.id === 'path' ? fact.value : undefined">{{ fact.value }}</dd>
             </div>
           </dl>
@@ -40,9 +40,9 @@
         </div>
         <AgencyGuide class="kpage__her" :say="say" small="(max-width: 1240px), (max-height: 700px)" />
       </div>
-      <AccountDesk v-if="row.accounts" ref="desk" :kind="row.name" :ways="row.accounts" :accounts="accounts" @changed="changed" />
+      <AccountDesk v-if="row.accounts" ref="desk" :key="row.name" :kind="row.name" :ways="row.accounts" :accounts="accounts" @changed="changed" />
     </template>
-    <p v-else-if="failure" class="kpage__failed" role="status">{{ describeConsoleError(failure, tt, te) }}</p>
+    <p v-else-if="failure" class="kpage__failed" role="status">{{ describeConsoleError(failure, tt, te) }}<button type="button" :disabled="looking" data-testid="kind-again" @click="look">{{ t('turn.readAgain') }}</button></p>
   </div>
 </template>
 
@@ -53,6 +53,7 @@ import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { iconChart, iconChat, iconChevLeft, iconExternal, iconImage, iconRepeat, iconShield } from 'virtual:neko-icons'
+import { handleExternalLinkClick } from '@/utils/openExternal'
 import { setDefaultRuntime } from '@/api/console'
 import NekoIcon from '@/components/common/NekoIcon.vue'
 import { describeConsoleError } from '@/components/power/powerFormat'
@@ -170,13 +171,13 @@ async function act(what: string, account: KindAccount) {
     refused(error)
   }
 }
-// The sign-in that was there before us is asked about once, as its page is opened: until then nobody knows whether it holds.
+// The sign-in that was there before us is asked about once, as its page is opened, or once its program is here: until then nobody knows whether it holds.
 const known = new Set<string>()
-watch(accounts, (now) => {
+watch([accounts, () => Boolean(row.value && canCome(stateOf(row.value)))], ([now, can]) => {
   const own = now.find((each) => each.login === 'own')
-  if (!own || known.has(props.kind)) return
+  if (!can || own?.state !== 'unknown' || !own.can.check || known.has(props.kind)) return
   known.add(props.kind)
-  if (own.state === 'unknown' && own.can.check && canCome(state.value)) void check(own.id, true)
+  void check(own.id, true)
 })
 const facts = computed(() => {
   const { version, sessions, installation, problem } = row.value!
@@ -248,8 +249,8 @@ const can = computed(() => {
 .bring + .kpage__accounts { margin-top: 36px; }
 .kpage__unread { margin: 0; color: var(--nk-ink-2); font: var(--nk-type-hint); letter-spacing: var(--nk-type-hint-track); }
 .kpage__accounts + .kpage__unread, .bring + .kpage__unread { margin-top: 18px; }
-.kpage__unread button { margin-inline-start: 14px; padding: 0; border: 0; background: none; color: var(--nk-primary-ink); font: inherit; letter-spacing: inherit; cursor: pointer; }
-.kpage__unread button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.kpage__unread button, .kpage__failed button { margin-inline-start: 14px; padding: 0; border: 0; background: none; color: var(--nk-primary-ink); font: inherit; letter-spacing: inherit; cursor: pointer; }
+.kpage__unread button:hover, .kpage__failed button:hover { text-decoration: underline; text-underline-offset: 3px; }
 /* In the corner she stands in on every page of the agency, whatever is scrolled. */
 .kpage__her { position: sticky; bottom: 34px; align-self: end; justify-self: end; margin-inline-end: -18px; --nk-guide-pet: 178px; --nk-guide-w: 240px; --nk-guide-font: var(--nk-fs-md); }
 .kpage--console .kpage__her { margin-inline-end: 0; }

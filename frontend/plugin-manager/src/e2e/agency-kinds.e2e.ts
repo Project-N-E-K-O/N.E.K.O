@@ -87,7 +87,7 @@ test('what one could not go on with for its account is given to another, with an
   await expect(trouble).toContainText('用的是「备用」 · 2 小时后回来')
   // Not before there is anything left: said where it stands, and nothing is begun.
   await trouble.getByTestId('trouble-act').click()
-  await expect(trouble.getByTestId('trouble-wait')).toContainText('2 小时后再来')
+  await expect(trouble.getByTestId('trouble-wait')).toContainText('2 小时后额度才回来')
   expect(asked('POST', /commissions$/)).toEqual([])
   await trouble.getByTestId('trouble-another').click()
   await expect(page.getByTestId('summon')).toContainText('让谁来')
@@ -130,4 +130,17 @@ test('a conversation is seen however it is come to: from the list, and right aft
   await page.getByTestId('summon-make').click()
   await expect(page).toHaveURL(/\/agency\/s\/s-new-/)
   await expect(talk).toHaveCSS('opacity', '1')
+})
+
+test('whom one may call in is asked of the familiar it was opened for, and of no other after it', async ({ page }) => {
+  await page.goto(`${origin}/ui/agency`)
+  await page.locator('.line[data-session="s-zhencha"]').click()
+  await page.getByTestId('session-more').click()
+  await page.getByRole('menuitem', { name: '可以请谁帮忙' }).click()
+  await expect(page.locator('.mates').first()).toBeVisible()
+  await page.goBack()
+  await expect(page.locator('.mates')).toHaveCount(0)
+  await page.locator('.line[data-session="s-xiaodi"]').click()
+  await expect(page.locator('.stream__inner')).toHaveCSS('opacity', '1')
+  await expect(page.locator('.mates')).toHaveCount(0)
 })

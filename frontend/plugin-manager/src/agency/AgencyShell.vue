@@ -56,7 +56,6 @@ const row = computed(() => {
   const theirs = others.rowOf(current.value)
   return store.rowOf(current.value) ?? (theirs ? sessionOf(theirs, t('outside.untitled')) : null)
 })
-watch(current, (session) => store.show(session), { immediate: true, flush: 'sync' })
 watchEffect(() => { document.title = `${row.value?.name ?? t(route.name === 'AgencyUsage' ? 'board.usage.title' : route.name === 'AgencyElsewhere' ? 'outside.title' : 'title')} - ${tt('app.titleSuffix')}` })
 
 const open = (session: string) => void router.push({ name: 'AgencySession', params: { session } })
@@ -69,6 +68,11 @@ function toConsole(of?: SessionRow | null) {
 const PartnerDrawer = defineAsyncComponent(() => import('./partners/PartnerDrawer.vue'))
 const partnersAsked = ref(false)
 const partners = ref(false)
+watch(current, (session) => {
+  // It was opened for the one before.
+  partners.value = false
+  store.show(session)
+}, { immediate: true, flush: 'sync' })
 function fromHead(what: string) {
   if (what !== 'partners') return toConsole(row.value)
   partnersAsked.value = true

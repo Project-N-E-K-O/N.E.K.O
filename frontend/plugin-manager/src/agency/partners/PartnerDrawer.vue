@@ -84,7 +84,8 @@ function keep() {
     if (!changes.size) return
     const mine = new Map(changes)
     try {
-      const list = new Map((await readPartners(props.session)).partners.map((each) => [each.runtime, each.note]))
+      // One of a kind there is no more cannot be seen here, and with it the host would take none of them.
+      const list = new Map((await readPartners(props.session)).partners.filter((each) => each.code !== 'runtime_unknown').map((each) => [each.runtime, each.note]))
       for (const [kind, to] of mine) if (to === null) list.delete(kind); else list.set(kind, to.trim())
       await writePartners(props.session, [...list].map(([runtime, note]) => ({ runtime, note })))
       for (const [kind, to] of mine) if (changes.get(kind) === to) changes.delete(kind)

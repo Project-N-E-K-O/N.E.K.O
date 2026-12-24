@@ -42,7 +42,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import { iconCheck, iconCopy, iconInfo } from 'virtual:neko-icons'
 import NekoIcon from '@/components/common/NekoIcon.vue'
@@ -100,7 +101,16 @@ const ready = computed(() => {
 })
 const usersOf = (each: KindAccount) => each.used_by.map((user) => strong(user.name)).join(t('kinds.desk.between'))
 
+/** Whichever was begun last has the dialog: what comes of an earlier one is told to the page, and changes nothing here. */
+let turn = 0
+function anew(): () => boolean {
+  busy.value = false
+  const mine = ++turn
+  return () => mine !== turn
+}
+watch(open, (is) => { if (!is) anew() }, { flush: 'sync' })
 function start(what: Task, account: KindAccount | null = null) {
+  anew()
   task.value = what
   one.value = account
   way.value = props.ways.subscription === 'many' ? 'subscription' : 'key'
@@ -111,18 +121,19 @@ function start(what: Task, account: KindAccount | null = null) {
   open.value = true
 }
 /** Where a window was opened there is no more to do here; where none could be, the user runs the command themselves. */
-function begun(sign: SignIn) {
+function begun(sign: SignIn, isOver: () => boolean) {
   emit('changed', sign.account)
+  if (sign.window || isOver()) return true
   one.value = sign.account
-  if (sign.window) return true
   command.value = sign
   task.value = 'command'
   return false
 }
 /** What the button does; true when nothing is left to do here. */
-async function done(): Promise<boolean> {
+async function done(isOver: () => boolean): Promise<boolean> {
   const id = one.value?.id ?? ''
-  if (task.value === 'add' && way.value === 'subscription') return begun(await addSignIn(props.kind, name.value.trim(), warned.value))
+  const what = task.value
+  if (task.value === 'add' && way.value === 'subscription') return begun(await addSignIn(props.kind, name.value.trim(), warned.value), isOver)
   if (task.value === 'remove') {
     emit('changed', (await removeAccount(props.kind, id)).accounts)
     return true
@@ -131,8 +142,11 @@ async function done(): Promise<boolean> {
     : task.value === 'key' ? changeKey(props.kind, id, given.value)
       : task.value === 'rename' ? renameAccount(props.kind, id, name.value.trim()) : checkAccount(props.kind, id))
   emit('changed', account)
+  if (what !== 'command' || isOver()) return true
+  // Many a program does not say who is signed in: it can be worked with all the same.
+  if (account.state === 'unknown') ElMessage.info(t('kinds.desk.unanswered'))
   // Told that they are signed in, and they are not: the command stays where it is.
-  if (task.value === 'command' && account.state !== 'ok' && account.state !== 'refused') {
+  if (account.state === 'needs_login' || account.state === 'signing_in') {
     trouble.value = t(account.code === 'account_other_person' ? 'kinds.page.otherPerson' : 'kinds.desk.notYet')
     return false
   }
@@ -140,16 +154,20 @@ async function done(): Promise<boolean> {
 }
 async function go() {
   if (busy.value || !ready.value) return
+  const what = task.value
+  const isOver = anew()
   busy.value = true
   trouble.value = ''
   try {
-    if (await done()) open.value = false
+    if (await done(isOver) && !isOver()) open.value = false
   } catch (error) {
     const { code, said } = refusedWords(error, words, tt, te)
+    // It was put away before that was known: what the user asked for was not done all the same.
+    if (isOver()) return void (what !== 'command' && code !== 'account_confirm' && ElMessage.error(said))
     if (code === 'account_confirm') wanted.value = true
     else trouble.value = said
   } finally {
-    busy.value = false
+    if (!isOver()) busy.value = false
   }
 }
 const desk = ref<HTMLFormElement | null>(null)
@@ -173,9 +191,11 @@ defineExpose({
   start,
   /** Signing in to one again: a window of its own, or the command for it here. */
   signIn: async (account: KindAccount) => {
+    const isOver = anew()
     const sign = await signInAgain(props.kind, account.id)
+    if (begun(sign, isOver)) return
     trouble.value = ''
-    if (!begun(sign)) open.value = true
+    open.value = true
   },
 })
 </script>

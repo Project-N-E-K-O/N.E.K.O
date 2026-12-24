@@ -232,6 +232,28 @@ describe('summoning one', () => {
     show(SummonScreen)
     await settle()
     expect(at('summon')!.textContent).toContain(i18n.global.t('power.errors.agent_unreachable'))
+    vi.mocked(listKinds).mockResolvedValue({ default: 'builtin', runtimes: ROWS })
+    await press('summon-again')
+    expect(document.querySelector('.roster')).not.toBeNull()
+  })
+  it('loses nothing of what it was said to be for: what does not fit waits in its input', async () => {
+    const summoned = async (about: string, duty = '') => {
+      held.drafts = {}
+      vi.mocked(makeFamiliar).mockClear()
+      show(SummonScreen)
+      await settle()
+      await press('summon-take')
+      await type('summon-about', about)
+      await type('summon-name', '搬家')
+      if (duty) await type('summon-duty', duty)
+      await press('summon-make')
+      unmount!()
+      return { duty: vi.mocked(makeFamiliar).mock.calls[0]![0].duty, draft: held.drafts['s-new'] }
+    }
+    const long = '把清单排好。'.repeat(60)
+    expect(await summoned(long)).toEqual({ duty: long.slice(0, 200), draft: long })
+    expect(await summoned('排清单')).toEqual({ duty: '排清单', draft: undefined })
+    expect(await summoned('排清单', '管搬家')).toEqual({ duty: '管搬家', draft: '排清单' })
   })
 })
 
@@ -243,6 +265,11 @@ describe('what was read of an account a while ago', () => {
     expect(usable(spent(now - 60))).toBe(true)
     // Nor is it said that nothing is left.
     expect(metersOf(spent(now - 60))).toEqual([])
+  })
+  it('is not held against it for good where nobody said when it is full again', () => {
+    const now = Date.now() / 1000
+    const read = (hours: number, window: string | null) => ({ ...spent(0), quota: { read_at: now - hours * 3600, pools: [{ id: 'p', label: '', state: 'exhausted', meters: [{ id: 'm', label: '', used_percent: 100, window, resets_at: null, status: 'exceeded' }] }] } }) as KindAccount
+    expect([read(4, 'PT5H'), read(6, 'PT5H'), read(100, 'P7D'), read(200, 'P7D'), read(20, null), read(30, null)].map(usable)).toEqual([false, true, false, true, false, true])
   })
   it('is let go of as that moment comes, though the page was open all the while', async () => {
     vi.useFakeTimers()
@@ -545,6 +572,16 @@ describe('bringing one here', () => {
     expect([...document.querySelectorAll<HTMLElement>('[data-step]')].map((step) => step.dataset.step)).toEqual(['install', 'check'])
     expect(document.querySelector('[data-step="install"]')!.textContent).toContain('1.2.0')
   })
+  it('that is ours is asked after anew where nothing could be read of it, before it can be fetched', async () => {
+    vi.mocked(getRuntime).mockRejectedValueOnce({ response: { status: 502 } })
+    show(BringIn, { row: rowOf('dsh', { installed: false }) })
+    await settle()
+    expect(at('bring-fetch')!.textContent).toBe('再读一次')
+    vi.mocked(getRuntime).mockResolvedValueOnce({ dsh: { supported: true, installed: false, downloading: false, download_bytes: 98_500_000, downloaded_bytes: null, last_error_code: null } } as never)
+    await press('bring-fetch')
+    expect(installDsh).not.toHaveBeenCalled()
+    expect(at('bring-fetch')!.textContent).not.toBe('再读一次')
+  })
   it('fetches the one that is ours, says how far it is, and goes on once it is there', async () => {
     vi.useFakeTimers()
     const dsh = (more: Record<string, unknown>) => ({ dsh: { supported: true, installed: false, downloading: false, download_bytes: 98_500_000, downloaded_bytes: null, last_error_code: null, ...more } }) as never
@@ -603,6 +640,18 @@ describe('whom a familiar may call in', () => {
     vi.mocked(writePartners).mockImplementation(async (_session, partners) => (kept = { ...kept, partners: partners.map((each) => ({ ...each, display: null, available: true, code: null })) as typeof kept.partners }))
     return { elsewhere: (without: string) => { kept = { ...kept, partners: kept.partners.filter((each) => each.runtime !== without) } }, list: () => kept.partners.map((each) => each.runtime) }
   }
+  it('gives back none of a kind there is no more: with it the host would take none of them', async () => {
+    hosted()
+    const kept = await readPartners('s-codex')
+    vi.mocked(readPartners).mockResolvedValue({ ...kept, partners: [...kept.partners, { runtime: 'long-gone', display: null, note: '', available: false, code: 'runtime_unknown' }] })
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    document.querySelector<HTMLElement>('.mates li[data-kind="builtin"] .el-checkbox')!.click()
+    await settle()
+    const given = vi.mocked(writePartners).mock.lastCall![1].map((each) => each.runtime)
+    expect(given).toContain('builtin')
+    expect(given).not.toContain('long-gone')
+  })
   it('changes what was ticked here and nothing else: a tick taken away in another window stays away', async () => {
     const host = hosted()
     show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
