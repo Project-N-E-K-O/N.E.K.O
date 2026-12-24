@@ -1025,6 +1025,10 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                 character_data = await runtime._config_manager.aload_characters()
                 catgirl_names = list(character_data.get('猫娘', {}).keys())
                 cursor_now = datetime.now()
+                # Strong memory can be turned on while the catch-up waits for the model. Turns
+                # recorded after this moment then belong to the ordinary rounds, as below.
+                turns = {name: int(_signal_check_state.get(name, {}).get('turns_since', 0) or 0)
+                         for name in catgirl_names}
                 for name in catgirl_names:
                     # A fenced name keeps its cursor. If the rename / delete rolls back
                     # and strong memory is turned on before the next round, the first
@@ -1038,7 +1042,7 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                         # Still waiting, or a storage failure: the start is kept for the next round.
                         logger.debug(f"[SignalLoop] {name}: 关态补读推迟: {e}")
                     try:
-                        _signal_check_mark_done(name, cursor_now)
+                        _signal_check_mark_done(name, cursor_now, processed_turns=turns[name])
                         # Neither may path B take this time for a backlog. What it owed from
                         # before is on disk and comes back with strong memory.
                         for key in ('last_b_check_ts', 'last_a_msg_ts', 'b_follows_backlog', 'b_owed', 'own_kept'):

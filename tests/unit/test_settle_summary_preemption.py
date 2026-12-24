@@ -1606,6 +1606,30 @@ async def test_turns_skipped_with_strong_memory_off_are_read_after_the_wait(back
 
 
 @pytest.mark.asyncio
+async def test_a_turn_during_the_catch_up_is_not_taken_for_one_it_read(backlog):
+    """Strong memory is turned on and the user talks once while the model is still busy."""
+    from datetime import datetime
+
+    w = backlog
+    w.powerful.return_value = False
+    w.rows[:] = w.rows[:3]
+    await w.kept.put_off(w.name, w.start)
+    w.signals._signal_check_state[w.name] = {"turns_since": 2, "last_check_ts": None}
+
+    async def read(*_args, **_kwargs):
+        w.powerful.return_value = True
+        w.signals._signal_check_state[w.name]["turns_since"] += 1
+        w.rows.append((datetime.now(), *w.rows[0][1:]))
+        return []
+
+    w.off_pass.side_effect = read
+    await w.tick()
+    assert await w.unread_since() is None
+    # Only the two turns from before the round are settled; the new one still starts a round.
+    assert w.signals._signal_check_state[w.name]["turns_since"] == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("unsaved", ["facts", "facts without sync", "start"])
 async def test_a_page_that_cannot_be_saved_is_not_sent_to_the_model_every_round(backlog, runtime, monkeypatch, unsaved):
     """A full disk with strong memory off: the page waits longer each time and is never given up."""
