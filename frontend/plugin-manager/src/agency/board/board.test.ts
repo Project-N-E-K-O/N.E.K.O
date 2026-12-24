@@ -136,7 +136,7 @@ describe('the plan, and what was done in each step of it', () => {
     expect(past.map(({ until, steps: was }) => [until, was.map(({ text, dropped }) => [text, dropped])])).toEqual([[3, [['read', false], ['CSV', true]]]])
   })
   it('leads from a step to where it was done', async () => {
-    const task = { told: 'x', ...planOf([turn('u1', 0, null), did('u1', 1), plan('u1', 2, ['read', 'in_progress'], ['write', 'pending']), did('u1', 3)]), acts: 2, from: 0, to: null, files: [], patches: new Map(), made: [] } as TaskView
+    const task = { told: 'x', ...planOf([turn('u1', 0, null), did('u1', 1), plan('u1', 2, ['read', 'in_progress'], ['write', 'pending']), did('u1', 3)]), acts: 2, from: 0, to: null, files: [], patches: new Map(), made: [], madeAt: 0 } as TaskView
     const seen = vi.fn()
     const host = show(TaskPanel, { task, plan: '', onShow: seen })
     host.querySelector<HTMLElement>('[data-step="in_progress"]')!.click()

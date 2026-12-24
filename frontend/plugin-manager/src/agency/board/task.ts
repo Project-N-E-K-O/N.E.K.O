@@ -44,6 +44,8 @@ export interface TaskView {
   /** What was changed in each file, piece by piece, the oldest first. */
   patches: Map<string, string[]>
   made: Artifact[]
+  /** The row the latest of that came with; 0 where there is none. */
+  madeAt: number
 }
 
 const turnsOf = (journal: Journal, commission: string) => journal.turns.value.filter((turn) => (turn.outline.value?.commission ?? turn.view.value.commission) === commission)
@@ -135,6 +137,7 @@ export function taskOf(journal: Journal, commission: string): TaskView | null {
     patches,
     // Also what it handed over along the way, which the end of a turn does not list.
     made: entries.flatMap((entry) => (entry.type === 'report' ? entry.artifacts : [])),
+    madeAt: Math.max(0, ...entries.flatMap((entry) => (entry.type === 'report' && entry.artifacts.length ? [entry.cursor] : []))),
   }
 }
 /** Lines added and taken away in all of them; null where that is not known of any. */

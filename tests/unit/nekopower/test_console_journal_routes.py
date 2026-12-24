@@ -447,7 +447,8 @@ def test_the_plugin_server_serves_the_stream_with_what_passes_it_on():
 
 
 async def test_what_was_used_is_read_through_the_routes(tmp_path):
-    llm = ScriptedLLM([[say("On it."), usage(100), finish()]])
+    # More than what every conversation begins with takes: while the session is open, what is left of it is the conversation.
+    llm = ScriptedLLM([[say("On it."), usage(50_000), finish()]])
     host = make_host(
         tmp_path, None, task_agent_model=a_model, runtime_factory=scripted_runtime(lambda spec: llm),
         dsh=Installation(installed=False),

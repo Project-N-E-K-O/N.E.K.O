@@ -2,7 +2,7 @@
  * Where the overview stands, for the whole window: beside the conversation where there is room (`side`), over its right
  * edge where there is not (`over`, only while it is asked for), or nowhere.
  */
-import { computed, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { useMediaQuery } from '@vueuse/core'
 
 export const OVERVIEW = { usual: 332, narrowest: 300, widest: 400 } as const
@@ -24,6 +24,8 @@ function kept(): { width: number; closed: boolean } {
 const width = ref(kept().width)
 const closed = ref(kept().closed)
 const over = ref(false)
+/** Which of the quiet lines are open: as the user left them, in every conversation, until the window is closed. */
+export const opened = reactive({ changes: false, helpers: false, made: false, usage: false })
 function keep() {
   try {
     localStorage.setItem(KEY, JSON.stringify({ width: width.value, closed: closed.value }))

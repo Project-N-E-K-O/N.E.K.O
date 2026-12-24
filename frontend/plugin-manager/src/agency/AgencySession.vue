@@ -45,7 +45,7 @@
           :aria-valuenow="overview.width.value" :aria-valuemin="OVERVIEW.narrowest" :aria-valuemax="OVERVIEW.widest"
           @pointerdown="grab" @keydown.left.prevent="overview.setWidth(overview.width.value + 12)" @keydown.right.prevent="overview.setWidth(overview.width.value - 12)" @dblclick="overview.setWidth(OVERVIEW.usual)"
         />
-        <OverviewBar v-model:panel="panel" :row="row" :task="task" :meter="meter" @go="go" @usage="toUsage" @leave="overview.leave" @show="show" />
+        <OverviewBar v-model:panel="panel" :row="row" :task="task" :meter="meter" :fresh="fresh" @go="go" @usage="toUsage" @leave="overview.leave" @show="show" />
       </div>
     </Transition>
   </div>
@@ -64,7 +64,7 @@ import { answerBody, describeAnswerError } from '@/components/power/ask'
 import type { GivenAnswer } from '@/components/power/ask'
 import { describeConsoleError } from '@/components/power/powerFormat'
 import { useMeter } from './board/meter'
-import { OVERVIEW, PANEL, useOverview } from './board/overview'
+import { OVERVIEW, PANEL, opened, useOverview } from './board/overview'
 import OverviewBar from './board/OverviewBar.vue'
 import SmallNumbers from './board/SmallNumbers.vue'
 import { readTask, taskOf } from './board/task'
@@ -228,6 +228,11 @@ const task = computed(() => (journal && commission.value ? taskOf(journal, commi
 /** Nothing was asked of it yet: there is nothing to show beside the conversation either. */
 const place = computed(() => (row.value?.commission && !row.value.archived ? overview.place.value : 'off'))
 watchEffect(() => { if (journal && commission.value && place.value !== 'off') readTask(journal, commission.value) })
+/** Up to where the user has seen what it handed over: as far as they had read when they came here, before being here moves that, and then all that was opened. */
+const lookedTo = ref<number | null>(null)
+watch(row, (now) => { if (now) lookedTo.value ??= now.read_cursor }, { immediate: true, flush: 'sync' })
+const fresh = computed(() => lookedTo.value !== null && (task.value?.madeAt ?? 0) > lookedTo.value)
+watchEffect(() => { if (fresh.value && place.value !== 'off' && (panel.value ? panel.value === 'made' : opened.made)) lookedTo.value = task.value!.madeAt })
 const toUsage = () => void router.push({ name: 'AgencyUsage' })
 const go = (to: string) => void router.push({ name: 'AgencySession', params: { session: to } })
 /** What a step of it did is shown where it was done. What lies over the conversation makes room for that. */

@@ -2,7 +2,7 @@
   <aside class="over" :data-panel="panel ?? undefined" :aria-label="t('board.overview.title')" data-testid="overview" @keydown.esc="back">
     <Transition name="over-swap">
       <div v-if="!panel" key="cards" class="over__layer over__scroll" data-page-scroll>
-        <OverviewCards :row="row" :task="task" :meter="meter" :planned="Boolean(plan)" @panel="open" @go="emit('go', $event)" @usage="emit('usage')" />
+        <OverviewCards :row="row" :task="task" :meter="meter" :planned="Boolean(plan)" :fresh="fresh" @panel="open" @go="emit('go', $event)" @usage="emit('usage')" />
       </div>
       <section v-else :key="panel" class="over__layer over__panel" :aria-label="t(`board.overview.${panel}`)">
         <header class="over__head">
@@ -36,7 +36,7 @@ import { useWords } from '../words'
 
 /** Beside the conversation: what came of the work. One of its parts can take all of the place. */
 type Panel = 'task' | 'changes' | 'made'
-const props = defineProps<{ row: SessionRow; task: TaskView | null; meter: SessionMeter | null }>()
+const props = defineProps<{ row: SessionRow; task: TaskView | null; meter: SessionMeter | null; fresh: boolean }>()
 const panel = defineModel<Panel | null>('panel', { default: null })
 const emit = defineEmits<{ go: [session: string]; usage: []; leave: []; show: [place: Place] }>()
 const { t } = useWords()
