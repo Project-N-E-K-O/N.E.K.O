@@ -74,6 +74,7 @@ Schema:
     'b_tick_counter': int,        # ticks since last path B trigger
     'b_follows_backlog': bool,    # path B still owes part of a backlog, so it runs with path A's next pass too
     'b_owed': dict,               # an older stretch path B still owes, with its own last_b_check_ts / last_a_msg_ts
+    'own_kept': tuple | None,     # path B's stretch on disk as this process last wrote it
     'unread': bool,               # messages from last_check_ts on are known to wait; kept on disk (extraction_backlog)
     'kept_since': datetime | None, # the start on disk as this pass found it; absent when the file could not be read
     'catch_up_failures': tuple,   # strong memory off: (page start, consecutive failures on that page)
@@ -528,9 +529,10 @@ async def _restore_unread_window(name: str) -> None:
     state.pop('kept_since', None)
     start, own = await extraction_backlog.positions(name)
     state['kept_since'] = start
-    if own is not None and state.get('last_b_check_ts') is None and 'b_owed' not in state:
-        # Kept apart from B's running position: strong memory may have been off since, and
-        # what was said meanwhile is not a backlog.
+    if own is not None and own != state.get('own_kept') and 'b_owed' not in state:
+        # Left by an earlier process, or from before strong memory was off. B can have a running
+        # position by now, if the file could not be read at first. The two are kept apart: what
+        # was said with strong memory off is not a backlog.
         state['b_owed'] = {'last_b_check_ts': own[0], 'last_a_msg_ts': own[1], 'b_follows_backlog': True}
         _keep_awake(state)
     last = state.get('last_check_ts')
@@ -571,6 +573,7 @@ async def _store_unread_window(name: str) -> None:
     await extraction_backlog.read_up_to(
         name, datetime.fromisoformat(last), more=bool(state.get('unread')), seen=state['kept_since'],
         own=own)
+    state['own_kept'] = own
 
 
 async def _read_path_a_page(name: str, start: datetime, now: datetime) -> tuple[list, datetime, bool]:
@@ -1017,7 +1020,7 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                         _signal_check_mark_done(name, cursor_now)
                         # Neither may path B take this time for a backlog. What it owed from
                         # before is on disk and comes back with strong memory.
-                        for key in ('last_b_check_ts', 'last_a_msg_ts', 'b_follows_backlog', 'b_owed'):
+                        for key in ('last_b_check_ts', 'last_a_msg_ts', 'b_follows_backlog', 'b_owed', 'own_kept'):
                             _signal_check_state.get(name, {}).pop(key, None)
                     except Exception as cursor_e:
                         # A single character's last_check_ts update failure is nonfatal: retry next round,

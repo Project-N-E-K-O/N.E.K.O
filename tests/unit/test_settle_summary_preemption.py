@@ -1470,6 +1470,40 @@ async def test_an_unreadable_cursor_file_is_neither_trusted_nor_overwritten(back
 
 
 @pytest.mark.asyncio
+async def test_her_own_lines_survive_a_first_read_that_fails(backlog, monkeypatch):
+    from datetime import datetime, timedelta
+
+    from app.memory_server import outbox_infra
+    from memory import cursors
+
+    w = backlog
+    w.signals._signal_check_state[w.name] = {
+        "turns_since": 1, "last_check_ts": (w.start - timedelta(minutes=1)).isoformat()}
+    w.own_pass.return_value = None
+    for _ in range(3):
+        await w.tick()
+    owed = await w.own_lines_owed()
+    assert owed is not None
+
+    # After the restart the file is in use and the chat index is not ready, so a new position is set first.
+    w.restart()
+    w.signals._signal_check_state[w.name] = {
+        "turns_since": 1, "last_check_ts": (datetime.now() - timedelta(minutes=6)).isoformat()}
+    with monkeypatch.context() as broken:
+        broken.setattr(cursors, "open", MagicMock(side_effect=PermissionError("in use")), raising=False)
+        broken.setattr(outbox_infra, "_cache_index_ready", AsyncMock(return_value=False))
+        await w.tick()
+    assert w.signals._signal_check_state[w.name]["last_b_check_ts"] > w.rows[-1][0]
+    assert await w.own_lines_owed() == owed
+
+    w.own_pass.reset_mock()
+    w.own_pass.return_value = []
+    await w.tick()
+    assert set(w.lines(w.own_pass)) == set(range(11))
+    assert await w.own_lines_owed() is None
+
+
+@pytest.mark.asyncio
 async def test_a_character_taking_over_the_name_inherits_no_position(backlog, monkeypatch):
     from app.memory_server import routes
 
