@@ -496,6 +496,38 @@ async def test_a_commission_whose_session_comes_free_while_it_is_copied_goes_on_
     )
 
 
+async def test_what_is_kept_whole_of_a_commission_comes_back_with_it_from_the_copy(hosts, tmp_path):
+    release, wait = _gate()
+    pattern = "chart" * 1200
+    scripts = {
+        EXPORT: ScriptedLLM([[wait, *_report("export added")]]),
+        RENAME: ScriptedLLM(
+            [
+                [call("grep", {"pattern": pattern}, "call-1"), finish("tool_calls")],
+                [call("write", {"file_path": "chart.py", "content": "in the copy"}, "call-2"), finish("tool_calls")],
+                [say("I was about to give it the new title."), finish()],
+                _report("renamed", "call-3"),
+            ]
+        ),
+    }
+    host = _host(hosts, tmp_path, scripts)
+    first = await _export_at_work(host, scripts)
+    second = await _dispatch(host, RENAME)
+    await wait_until(lambda: _handed_back(host, second.id), what="the hand-back")
+    events = await host.ledger.events(second.id)
+    copy_id = next(event.payload["session_id"] for event in events if event.type == "carried_on_in_copy")
+    seq = next(event.seq for event in events if event.type == "tool_start")
+    # Written while it was in the copy; read with the session it is in, and cleaned with that one alone.
+    whole = await host.journal.content(first.session_id, second.id, seq, "args", 0)
+    assert whole is not None and pattern in whole["text"]
+    copy = await host.ledger.get_session(copy_id)
+    assert not list((Path(host.task_agents.session_dir_of(copy)) / "journal").iterdir())
+    assert await host.space_keeper.clear_session(copy_id)
+    assert await host.journal.content(first.session_id, second.id, seq, "args", 0) == whole
+    release.set()
+    await wait_status(host, second.id, "done")
+
+
 def _copies_made(host: Any, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     """Note every copy the host makes of a session from here on."""
     manager = host.task_agents
