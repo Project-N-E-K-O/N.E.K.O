@@ -1529,6 +1529,45 @@ async def test_what_a_copy_that_failed_did_not_take_is_told_as_often_as_it_was_s
     assert [whole.count(text) for text in ("send Ann the invoice", "drafts listed", "go on")] == [2, 1, 1], whole
 
 
+async def test_what_is_said_again_as_it_goes_back_is_told_again_though_that_start_fails(hosts, tmp_path, monkeypatch):
+    """The same words said in the copy and once more as it is taken up: the ledger tells of the first time alone."""
+    release, wait = _gate()
+    copy_release, copy_wait = _gate()
+    gone = RuntimeError("the model went away")
+    scripts = {
+        EXPORT: ScriptedLLM([[wait, *_report("export added")]]),
+        RENAME: ScriptedLLM([[copy_wait, gone], *([[gone]] * 8)]),
+    }
+    host = _host(hosts, tmp_path, scripts)
+    agents = host.task_agents
+    first = await _export_at_work(host, scripts)
+    second = await _dispatch(host, RENAME)
+    await wait_until(lambda: scripts[RENAME].requests, what="the copy at work")
+    assert await agents.tell(second.id, "send another invoice")
+    copy_release.set()
+    await wait_status(host, second.id, "failed")
+    release.set()
+    await wait_status(host, first.id, "done")
+    await wait_until(lambda: agents.running == [], what="both sessions being released")
+    scripts[RENAME].turns[:] = [_report("renamed")]
+    asked = len(scripts[RENAME].requests)
+
+    async def cannot(*_args: Any, **_more: Any) -> None:
+        raise RuntimeError("the runtime went away")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(agents._runtimes.builtin(), "prompt", cannot)
+        await agents.tell(second.id, "send another invoice")
+        await wait_status(host, second.id, "failed")
+        await wait_until(lambda: agents.running == [], what="the session being released")
+    assert await _went_back(host, second.id) and len(scripts[RENAME].requests) == asked
+
+    assert await agents.tell(second.id, "go on")
+    await wait_status(host, second.id, "done")
+    whole = "\n".join(_said(scripts[RENAME].requests[asked]))
+    assert [whole.count(text) for text in ("send another invoice", "go on")] == [2, 1], whole
+
+
 async def _went_back(host: Any, commission_id: str) -> bool:
     return any(event.type == "back_from_copy" for event in await host.ledger.events(commission_id))
 
