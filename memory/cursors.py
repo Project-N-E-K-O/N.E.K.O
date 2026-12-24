@@ -71,12 +71,8 @@ class CursorStore:
     # ── path / lock ─────────────────────────────────────────────
 
     def _cursor_path(self, name: str) -> str:
-        # Defer imports to avoid the memory/__init__.py ↔ memory/cursors.py circular dependency
-        from memory import ensure_character_dir
-        return os.path.join(
-            ensure_character_dir(self._config_manager.memory_dir, name),
-            'cursors.json',
-        )
+        # Reading must not create the directory: the character can be gone by now.
+        return os.path.join(str(self._config_manager.memory_dir), name, 'cursors.json')
 
     def _get_lock(self, name: str) -> threading.Lock:
         key = os.path.normcase(os.path.abspath(self._cursor_path(name)))
@@ -144,6 +140,9 @@ class CursorStore:
             updated = dict(data)
             change(updated)
             if updated != data:
+                # Defer imports to avoid the memory/__init__.py ↔ memory/cursors.py circular dependency
+                from memory import ensure_character_dir
+                ensure_character_dir(self._config_manager.memory_dir, name)
                 atomic_write_json(self._cursor_path(name), {k: v.isoformat() for k, v in updated.items()})
 
     # ── public API (async) ──────────────────────────────────────

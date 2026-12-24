@@ -215,3 +215,12 @@ def test_two_stores_do_not_write_back_what_the_other_changed(tmp_path):
     new.set_cursor("小天", "rebuttal_checked_until", ts)
     assert new.read_cursors("小天") == {"extraction_unread_since": ts, "rebuttal_checked_until": ts}
     assert old._get_lock("小天") is new._get_lock("小天")
+
+
+def test_reading_does_not_create_the_directory_of_a_character_that_is_gone(tmp_path):
+    store = _fresh_store(str(tmp_path))
+    assert store.read_cursors("小天") == {} and store.get_cursor("小天", "rebuttal_checked_until") is None
+    store.update_cursors("小天", lambda cursors: None)
+    assert not (tmp_path / "小天").exists()
+    store.set_cursor("小天", "rebuttal_checked_until", datetime(2026, 4, 17, 5, 23, 0))
+    assert (tmp_path / "小天" / "cursors.json").is_file()

@@ -18,7 +18,7 @@ from memory.cursors import (
 )
 from memory.recent import _await_recent_mutation_to_completion
 
-from . import runtime
+from . import review, runtime
 
 # A turn's row can be stored just before its turn time is taken.
 _TURN_MARGIN = timedelta(minutes=1)
@@ -49,9 +49,12 @@ async def _update(name: str, change) -> None:
     store = runtime.cursor_store
     if store is None:
         return
-    # A rename or deletion must not find its directory written again.
+    # A rename or deletion must not find its directory written again. One that starts now waits
+    # for this write; one that finished while the model was busy only shows in the roster.
     with runtime.lifecycle_gate.periodic_write(name) as admitted:
         if admitted:
+            if not await review.ais_character_periodic_write_admitted(name):
+                raise RuntimeError("extraction_start_character_not_listed")
             await _await_recent_mutation_to_completion(store.update_cursors, name, change)
 
 

@@ -937,6 +937,11 @@ async def _run_path_b_after_a(name: str, rows: list, *, more: bool, extracted: b
     state['b_follows_backlog'] = more or (follows and _path_b_is_behind(state))
 
 
+# How long a page waits after its result could not be saved: doubled each time, up to the longest.
+_CATCH_UP_PAUSE = timedelta(minutes=1)
+_CATCH_UP_LONGEST_PAUSE = timedelta(minutes=15)
+
+
 async def _catch_up_with_strong_memory_off(name: str, now: datetime) -> None:
     """Read one page of what a waiting synced version kept from the per-turn extraction.
 
@@ -951,34 +956,46 @@ async def _catch_up_with_strong_memory_off(name: str, now: datetime) -> None:
     start, _own = await extraction_backlog.positions(name)
     if start is None or not await outbox_infra._cache_index_ready(name):
         return
+    state = _signal_check_state.setdefault(name, {'turns_since': 0, 'last_check_ts': None})
+    page, pause, paused_at = state.get('catch_up_pause') or (None, None, now)
+    if page != start:
+        pause = None
+    elif timedelta(0) <= now - paused_at < pause:
+        return
     store = runtime.fact_store
     handoff = await begin_extraction(store, name)
     rows, read_end, more = await _read_path_a_page(name, start, now)
     if handoff is not None:
         await handoff.check_current()
-    state = _signal_check_state.setdefault(name, {'turns_since': 0, 'last_check_ts': None})
     said = [row for row in _extract_role_tagged_messages_from_rows(rows) if row['type'] == 'human']
     messages = await _unread_messages(name, 'a', convert_to_messages(said)) if said else []
-    if messages:
-        try:
-            await store.extract_facts(
-                messages, name, conversation_at=_coerce_db_ts(rows[-1][0]), fail_closed=True,
-                **({'handoff': handoff} if handoff else {}),
-            )
-        except (FactExtractionFailed, FactEvidenceUnavailable) as e:
-            page, failures = state.get('catch_up_failures') or (None, 0)
-            failures = failures + 1 if page == start else 1
-            state['catch_up_failures'] = (start, failures)
-            if failures < MEMORY_LIVENESS_MAX_ATTEMPTS:
-                logger.debug(f"[SignalLoop] {name}: 关态补读失败，保留起点下轮重试: {e}")
-                return
-            # Same liveness rule as path A: one page the model cannot read must not block the rest.
-            logger.warning(f"[SignalLoop] {name}: 关态补读累计失败 {failures} 次，放弃这一页")
-        else:
-            if handoff is not None:
-                await handoff.schedule()
+    try:
+        if messages:
+            try:
+                await store.extract_facts(
+                    messages, name, conversation_at=_coerce_db_ts(rows[-1][0]), fail_closed=True,
+                    **({'handoff': handoff} if handoff else {}),
+                )
+            except (FactExtractionFailed, FactEvidenceUnavailable) as e:
+                page, failures = state.get('catch_up_failures') or (None, 0)
+                failures = failures + 1 if page == start else 1
+                state['catch_up_failures'] = (start, failures)
+                if failures < MEMORY_LIVENESS_MAX_ATTEMPTS:
+                    logger.debug(f"[SignalLoop] {name}: 关态补读失败，保留起点下轮重试: {e}")
+                    return
+                # Same liveness rule as path A: one page the model cannot read must not block the rest.
+                logger.warning(f"[SignalLoop] {name}: 关态补读累计失败 {failures} 次，放弃这一页")
+            else:
+                if handoff is not None:
+                    await handoff.schedule()
+        await extraction_backlog.read_up_to(name, read_end, more=more, seen=start)
+    except Exception:
+        # The model answered, but the result or the new start could not be saved. A full disk can
+        # stay full for days and must not cost a model call every round. The page is not given up.
+        state['catch_up_pause'] = (start, min(2 * pause, _CATCH_UP_LONGEST_PAUSE) if pause else _CATCH_UP_PAUSE, now)
+        raise
     state.pop('catch_up_failures', None)
-    await extraction_backlog.read_up_to(name, read_end, more=more, seen=start)
+    state.pop('catch_up_pause', None)
 
 
 async def _sleep(delay: float) -> None:
