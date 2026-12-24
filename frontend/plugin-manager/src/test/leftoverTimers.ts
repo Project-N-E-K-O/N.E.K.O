@@ -28,10 +28,8 @@ for (const name of ['setTimeout', 'setInterval'] as const) {
   timers[name] = Object.defineProperties(tracked, Object.getOwnPropertyDescriptors(arm))
 }
 
-export function dropLeftoverTimers() {
+// Registered before any hook of the test file, so it runs after all of them.
+afterAll(() => {
   armed.forEach((timer) => clear(timer))
   armed.clear()
-}
-
-// Registered before any hook of the test file, so it runs after all of them.
-afterAll(dropLeftoverTimers)
+})
