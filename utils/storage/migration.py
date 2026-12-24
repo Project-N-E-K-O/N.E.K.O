@@ -417,6 +417,24 @@ def has_retained_character_backups(root: Path) -> bool:
         return True
 
 
+def _character_backup_source_identity(root: Path) -> dict[str, int]:
+    try:
+        info = root.lstat()
+    except OSError:
+        return {}
+    if not stat.S_ISDIR(info.st_mode) or _stat_is_reparse(info) or not info.st_ino:
+        return {}
+    return {"dev": info.st_dev, "ino": info.st_ino}
+
+
+def character_backup_source_matches(checkpoint: dict[str, Any], source_root: Path | str) -> bool:
+    """An unmounted volume can leave an ordinary empty directory at the old path."""
+    if "character_backup_source_identity" not in checkpoint:
+        return True  # Legacy records and already verified transfers.
+    expected = checkpoint["character_backup_source_identity"]
+    return bool(expected) and expected == _character_backup_source_identity(Path(source_root))
+
+
 def _probe_character_backups(root: Path) -> bool | None:
     """An absent backup directory proves nothing if its volume disappeared."""
     try:
@@ -432,8 +450,8 @@ def _probe_character_backups(root: Path) -> bool | None:
         return True
 
 
-def _character_backup_handover_pending(checkpoint: dict[str, Any] | None, current_root: Path | str) -> bool | None:
-    """None means a legacy checkpoint whose source has not been seen online."""
+def _character_backup_handover_pending(checkpoint: dict[str, Any] | None, current_root: Path | str) -> bool:
+    """Keep the last handover source until its backups are confirmed clear."""
     if not isinstance(checkpoint, dict) or checkpoint.get("accepted_existing_target") is True:
         return False
     if str(checkpoint.get("status") or "").strip().lower() != STORAGE_MIGRATION_STATUS_COMPLETED:
@@ -445,9 +463,12 @@ def _character_backup_handover_pending(checkpoint: dict[str, Any] | None, curren
     if not source or not target or not paths_equal(target, current_root) or paths_equal(source, current_root):
         return False
     pending = _probe_character_backups(Path(source))
+    if not character_backup_source_matches(checkpoint, source):
+        return True
     if pending is None:
-        # A previously verified clean root may have been removed legitimately.
-        return checkpoint.get("character_backup_handover_pending")
+        # An offline legacy source has no receipt. Only a previously verified
+        # clean source can safely be forgotten while the disk is disconnected.
+        return checkpoint.get("character_backup_handover_pending") is not False
     return pending
 
 
@@ -456,8 +477,19 @@ def check_character_backup_handover(checkpoint: dict[str, Any] | None, current_r
     if _character_backup_handover_pending(checkpoint, current_root):
         raise StorageMigrationError(
             "migration_character_backup_pending",
-            "上次迁移的角色备份尚未确认移交，暂时无法再次迁移。请保留旧目录及其备份，重启应用后重试。",
+            "上次迁移的角色备份尚未确认移交，暂时无法再次迁移。请保留旧目录及其备份，确认原存储位置可访问后重启应用。若问题持续，请检查文件占用和权限，并寻求帮助以人工核对未识别的备份。",
         )
+
+
+def _with_character_backup_status(checkpoint: dict[str, Any], source: Path, pending: bool) -> dict[str, Any]:
+    updated = {**checkpoint, "character_backup_handover_pending": pending}
+    if not pending:
+        updated.pop("character_backup_source_identity", None)
+    elif "character_backup_source_identity" not in updated:
+        # Upgrade a legacy record on the first failed handover. An empty
+        # identity means no reliable comparison is possible, so keep it pending.
+        updated["character_backup_source_identity"] = _character_backup_source_identity(source)
+    return updated
 
 
 def record_character_backup_handover(
@@ -474,12 +506,11 @@ def record_character_backup_handover(
         if current is None or current != checkpoint:
             return  # Never overwrite a newer migration or a concurrent cleanup.
         pending = _probe_character_backups(Path(source))
-        if pending is None or current.get("character_backup_handover_pending") is pending:
+        if pending is None or not character_backup_source_matches(current, source):
             return
-        save_storage_migration(
-            config_manager, {**current, "character_backup_handover_pending": pending},
-            anchor_root=anchor_root, strict_dir_sync=True,
-        )
+        updated = _with_character_backup_status(current, Path(source), pending)
+        if updated != current:
+            save_storage_migration(config_manager, updated, anchor_root=anchor_root, strict_dir_sync=True)
 
 
 def _has_private_cleanup_leftover(root: Path) -> bool:
@@ -3068,6 +3099,9 @@ def create_pending_storage_migration(
         except FileNotFoundError:
             previous = None
         check_character_backup_handover(previous, source_root)
+        source_identity = _character_backup_source_identity(Path(payload["source_root"]))
+        if source_identity:
+            payload["character_backup_source_identity"] = source_identity
         _remember_transaction_leftover(config_manager, anchor_root=anchor_root)
         return save_storage_migration(config_manager, payload, anchor_root=anchor_root)
 
@@ -3112,6 +3146,7 @@ def record_retained_cleanup_completed(config_manager, *, anchor_root: Path, reta
         updated_payload["retained_source_root"] = ""
         updated_payload["retained_source_mode"] = "cleaned"
         updated_payload.pop("character_backup_handover_pending", None)
+        updated_payload.pop("character_backup_source_identity", None)
         updated_payload["updated_at"] = _utc_now_iso()
         updated_payload["cleanup_completed_at"] = _utc_now_iso()
         save_storage_migration(config_manager, updated_payload, anchor_root=anchor_root)
@@ -3199,6 +3234,8 @@ def reconcile_finished_retained_cleanup(config_manager, *, anchor_root: Path | s
         return ""
     current_root = str(getattr(config_manager, "app_docs_dir", "") or "").strip()
     if current_root and paths_equal(normalize_runtime_root(retained_root), normalize_runtime_root(current_root)):
+        return ""
+    if not character_backup_source_matches(payload, retained_root):
         return ""
     if not _retained_root_holds_no_migrated_entries(
         normalize_runtime_root(retained_root),
@@ -3864,15 +3901,20 @@ def run_pending_storage_migration(
 
         completed_at = _utc_now_iso()
         try:
+            # Keep the original source identity across retries, including a
+            # restart between committing the storage policy and this write.
+            pending = (
+                _probe_character_backups(source_root) is not False
+                or not character_backup_source_matches(payload, source_root)
+            )
             payload = _persist_migration_payload(
                 config_manager,
-                payload,
+                _with_character_backup_status(payload, source_root, pending),
                 anchor_root=normalized_anchor_root,
                 status=STORAGE_MIGRATION_STATUS_COMPLETED,
                 backup_root=str(source_root),
                 retained_source_root=str(source_root),
                 retained_source_mode="manual_retention",
-                character_backup_handover_pending=_probe_character_backups(source_root) is not False,
                 error_code="",
                 error_message="",
                 committed_at=str(payload.get("committed_at") or completed_at),
@@ -4906,10 +4948,7 @@ def delete_storage_migration(
             if keep_malformed_on_rebind:
                 return
             raise
-        if (
-            rebind_target_root is not None
-            and _character_backup_handover_pending(payload, rebind_target_root) is not False
-        ):
+        if rebind_target_root is not None and _character_backup_handover_pending(payload, rebind_target_root):
             # Rebind needs no new checkpoint. Keep even an unverified legacy
             # source so the launcher can retry when the old disk reconnects.
             return

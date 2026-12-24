@@ -88,6 +88,7 @@ from utils.storage_layout import (
     resolve_storage_layout,
 )
 from utils.storage_migration import (
+    character_backup_source_matches,
     load_storage_migration,
     record_character_backup_handover,
     run_pending_storage_migration,
@@ -442,6 +443,8 @@ def _carry_character_operation_journals(config_manager, migration_result: dict, 
         # Accepting an existing target did not copy the source's character
         # data. Its rollback journals belong with the original data only.
         if checkpoint.get("accepted_existing_target") is True or not source_root or not target_root:
+            return
+        if not character_backup_source_matches(checkpoint, source_root):
             return
         copied = checkpoint.get("copied_entries")
         theater = copied.get("theater") if isinstance(copied, dict) else None

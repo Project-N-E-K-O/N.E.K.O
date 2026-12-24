@@ -997,6 +997,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-24-character-backup-neko-wording",
         "2026-12-24-character-backup-handover",
         "2026-12-24-long-term-wipe-neko-wording-merge",
+        "2026-12-24-character-handover-long-term-wipe",
     }
 )
 

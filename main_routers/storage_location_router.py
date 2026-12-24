@@ -77,6 +77,7 @@ from utils.storage_migration import (
     StorageMigrationError,
     accept_paused_migration_target,
     can_accept_paused_migration_target,
+    character_backup_source_matches,
     check_character_backup_handover,
     classify_entry_no_follow,
     copy_evidence_entries,
@@ -2215,6 +2216,8 @@ async def _post_storage_location_retained_source_cleanup_locked(
         # lets the worker finish when the request is cancelled but then raises,
         # so a separate second job would never run and leave the checkpoint
         # pointing at a retained root that is already gone.
+        if not character_backup_source_matches(cleanup_checkpoint, retained_path):
+            return (CHARACTER_BACKUP_DIRNAME,), True
         remaining, kept = _cleanup_retained_runtime_root(
             retained_path,
             current_root=current_root,
@@ -2258,7 +2261,7 @@ async def _post_storage_location_retained_source_cleanup_locked(
         response.status_code = 409
         if CHARACTER_BACKUP_DIRNAME in remaining_entries:
             code = "retained_source_character_backup_pending"
-            message = "旧目录中可能还有恢复角色所需的文件，清理已暂停。请重启应用后重试，不要手动删除旧目录或其中的备份。"
+            message = "旧目录中可能还有恢复角色所需的文件，清理已暂停。请重启应用后重试，不要手动删除旧目录或其中的备份。若问题持续，请检查文件占用和权限，并寻求帮助以人工核对未识别的备份。"
         else:
             code = "retained_source_cleanup_incomplete"
             message = "旧数据目录仍含缺少复制证据的运行时条目，已保留供人工确认。"

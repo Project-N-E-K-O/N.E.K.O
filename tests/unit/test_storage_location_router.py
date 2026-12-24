@@ -2722,8 +2722,8 @@ def test_storage_location_select_same_path_stays_blocked_when_pending_migration_
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("offline", [False, True])
-def test_second_migration_waits_for_character_backup_handover(tmp_path, offline):
+@pytest.mark.parametrize("state", ["online", "offline", "legacy_offline"])
+def test_second_migration_waits_for_character_backup_handover(tmp_path, state):
     from launcher_core import runtime as launcher
     from services import character_operation_journal as journals
 
@@ -2744,7 +2744,13 @@ def test_second_migration_waits_for_character_backup_handover(tmp_path, offline)
         launcher._carry_character_operation_journals(manager, result)
     current_manager = _make_real_config_manager(tmp_path)
     checkpoint = get_storage_migration_path(current_manager)
+    if state == "legacy_offline":
+        previous = load_storage_migration(current_manager)
+        del previous["character_backup_handover_pending"]
+        previous.pop("character_backup_source_identity", None)
+        save_storage_migration(current_manager, previous)
     before = checkpoint.read_bytes()
+    offline = state != "online"
     if offline:
         disconnected = first.parent.rename(tmp_path / "disconnected")
         launcher._carry_character_operation_journals(current_manager, {})
@@ -2782,6 +2788,74 @@ def test_second_migration_waits_for_character_backup_handover(tmp_path, offline)
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("replacement_backup", [False, True])
+def test_character_backup_handover_waits_for_original_source(tmp_path, replacement_backup):
+    from launcher_core import runtime as launcher
+    from services import character_operation_journal as journals
+
+    manager = _make_real_config_manager(tmp_path)
+    source, current, target = [tmp_path / name / "N.E.K.O" for name in ("initial", "second", "third")]
+    (source / "config").mkdir(parents=True)
+    (source / "config" / "characters.json").write_text("{}", encoding="utf-8")
+    relative = Path(journals.BACKUP_ROOT_DIRNAME) / "neko-rename-character-legacy" / "YUI.png"
+    (source / relative).parent.mkdir(parents=True)
+    (source / relative).write_bytes(b"only copy")
+    create_pending_storage_migration(manager, source_root=source, target_root=current, selection_source="recommended")
+    assert run_pending_storage_migration(manager)["completed"]
+    reloaded = _make_real_config_manager(tmp_path)
+    checkpoint = get_storage_migration_path(reloaded)
+    before = checkpoint.read_bytes()
+    original = source.rename(tmp_path / "disconnected")
+    source.mkdir()
+    if replacement_backup:
+        (source / relative).parent.mkdir(parents=True)
+        (source / relative).write_bytes(b"another disk")
+
+    # Startup reconciles apparently empty sources before attempting handover.
+    launcher._carry_character_operation_journals(reloaded, run_pending_storage_migration(reloaded))
+    assert checkpoint.read_bytes() == before
+    assert not (current / relative).exists()
+    assert _cleanup_request(tmp_path, source).status_code == 409
+    with _build_client(reloaded) as client:
+        response = client.post("/api/storage/location/preflight", json={
+            "selected_root": str(target), "selection_source": "recommended",
+        })
+    assert response.status_code == 409, response.json()
+    assert response.json()["error_code"] == "migration_character_backup_pending"
+    assert checkpoint.read_bytes() == before
+    assert (original / relative).read_bytes() == b"only copy"
+    if replacement_backup:
+        assert (source / relative).read_bytes() == b"another disk"
+    source.rename(tmp_path / "replacement")
+    original.rename(source)
+    launcher._carry_character_operation_journals(reloaded, {})
+    assert (current / relative).read_bytes() == b"only copy"
+    assert load_storage_migration(reloaded)["character_backup_handover_pending"] is False
+
+
+@pytest.mark.unit
+def test_unrecognized_character_backup_needs_manual_review(tmp_path):
+    from launcher_core import runtime as launcher
+    from services import character_operation_journal as journals
+
+    source, _ = _migrate_config_and_memory(tmp_path)
+    backup = source / journals.BACKUP_ROOT_DIRNAME / "unknown.bin"
+    backup.parent.mkdir(parents=True)
+    backup.write_bytes(b"preserve")
+    manager = _make_real_config_manager(tmp_path)
+    launcher._carry_character_operation_journals(manager, {})
+    cleanup = _cleanup_request(tmp_path, source)
+    with _build_client(manager) as client:
+        migration = client.post("/api/storage/location/preflight", json={
+            "selected_root": str(tmp_path / "next" / "N.E.K.O"), "selection_source": "recommended",
+        })
+    for response in (cleanup, migration):
+        assert response.status_code == 409, response.json()
+        assert "人工核对" in response.json()["error"]
+    assert backup.read_bytes() == b"preserve"
+
+
+@pytest.mark.unit
 def test_character_backup_handover_updates_legacy_checkpoint_but_not_a_newer_migration(tmp_path):
     from launcher_core import runtime as launcher
     from services import character_operation_journal as journals
@@ -2809,7 +2883,7 @@ def test_character_backup_handover_updates_legacy_checkpoint_but_not_a_newer_mig
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("case", ["late", "accepted", "cleaned", "other_root", "empty"])
+@pytest.mark.parametrize("case", ["late", "legacy_disconnect", "accepted", "cleaned", "other_root", "empty"])
 def test_second_migration_rechecks_only_outstanding_backup_handover(tmp_path, monkeypatch, case):
     from utils.storage import CHARACTER_BACKUP_DIRNAME
 
@@ -2836,9 +2910,11 @@ def test_second_migration_rechecks_only_outstanding_backup_handover(tmp_path, mo
 
     def backup_during_scheduling(*args, **kwargs):
         write_backup()
+        if case == "legacy_disconnect":
+            first.parent.rename(tmp_path / "disconnected")
         return schedule(*args, **kwargs)
 
-    if case == "late":
+    if case in {"late", "legacy_disconnect"}:
         monkeypatch.setattr(storage_location_router_module, "create_pending_storage_migration", backup_during_scheduling)
     elif case != "empty":
         write_backup()
@@ -2846,10 +2922,12 @@ def test_second_migration_rechecks_only_outstanding_backup_handover(tmp_path, mo
         response = client.post("/api/storage/location/restart", json={
             "selected_root": str(target), "selection_source": "recommended",
         })
-    if case == "late":
+    if case in {"late", "legacy_disconnect"}:
         assert response.status_code == 409, response.json()
         assert response.json()["error_code"] == "migration_character_backup_pending"
         assert checkpoint.read_bytes() == before
+        if case == "legacy_disconnect":
+            (tmp_path / "disconnected").rename(first.parent)
         assert backup.read_bytes() == b"history"
         shutdown.assert_not_called()
     else:
@@ -2975,6 +3053,8 @@ def test_storage_location_restart_restores_previous_migration_when_shutdown_fail
             "backup_root": str(tmp_path / "old-source" / "N.E.K.O"),
             "retained_source_root": str(tmp_path / "old-source" / "N.E.K.O"),
             "retained_source_mode": "manual_retention",
+            # The launcher confirmed the handover before the old disk went offline.
+            "character_backup_handover_pending": False,
         },
     )
     previous_root_state = config_manager.load_root_state()

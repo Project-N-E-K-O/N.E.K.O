@@ -662,9 +662,9 @@ export function init(): void {
             case 'retained_source_cleanup_failed':
                 return translate('storage.retainedSourceCleanupFailed', '清理旧数据保留目录失败，请稍后重试。');
             case 'migration_character_backup_pending':
-                return translate('storage.migrationCharacterBackupPending', '上次迁移的角色备份尚未确认移交，暂时无法再次迁移。请保留旧目录及其备份，重启应用后重试。若问题持续，请检查文件占用和目录权限。');
+                return translate('storage.migrationCharacterBackupPending', '上次迁移的角色备份尚未确认移交，暂时无法再次迁移。请保留旧目录及其备份，确认原存储位置可访问后重启应用。若问题持续，请检查文件占用和权限，并寻求帮助以人工核对未识别的备份。');
             case 'retained_source_character_backup_pending':
-                return translate('storage.retainedSourceCharacterBackupPending', '旧目录中可能还有恢复角色所需的文件，清理已暂停。请重启应用后重试，不要手动删除旧目录或其中的备份。');
+                return translate('storage.retainedSourceCharacterBackupPending', '旧目录中可能还有恢复角色所需的文件，清理已暂停。请重启应用后重试，不要手动删除旧目录或其中的备份。若问题持续，请检查文件占用和权限，并寻求帮助以人工核对未识别的备份。');
             case 'retained_source_cleanup_incomplete':
                 return translate('storage.retainedSourceCleanupIncomplete', '已清理能确认复制完整的部分。以下条目与新目录不一致或缺少复制记录，已原样保留，请手动确认并删除后再点一次「清理旧数据」：');
             case 'retained_source_mismatch':
