@@ -38,3 +38,56 @@ test('one of another program is summoned with an account, given somebody to call
   await page.keyboard.press('Enter')
   await expect.poll(() => asked('POST', /commissions$/)).toEqual([{ text: '先排客厅的' }])
 })
+
+test('a second account is signed in to in its own window, and is there to pick once that is done', async ({ page }) => {
+  await page.goto(`${origin}/ui/agency/summon?kind=codex`)
+  await page.getByTestId('summon-more-about').click()
+  await expect(page).toHaveURL(/\/agency\/kinds\/codex/)
+  await page.getByTestId('account-add').click()
+  await expect(page.getByTestId('account-second')).toContainText('额度用完了，不会自动换到下一个')
+  await page.locator('.desk__field[data-field="name"] input').fill('家里的')
+  await page.getByTestId('account-go').click()
+  await expect(page.locator('.el-dialog')).toBeHidden()
+  const mine = page.locator('.alist__row').filter({ hasText: '家里的' })
+  await expect(mine).toContainText('在等你登录')
+  expect(asked('POST', /accounts$/)).toEqual([{ login: 'subscription', name: '家里的', understood: true }])
+  // Done over there; nobody presses anything here.
+  mock.state.kinds!.signedIn(await mine.getAttribute('data-account'))
+  await expect(mine).toHaveAttribute('data-state', 'ok')
+
+  await mine.locator('.action-menu__trigger').click()
+  await page.locator('[data-action="rename"]').click()
+  await page.locator('.desk__field[data-field="name"] input').fill('自己的')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.alist__row').filter({ hasText: '自己的' })).toHaveCount(1)
+
+  await page.locator('.alist__row').filter({ hasText: '自己的' }).locator('.action-menu__trigger').click()
+  await page.locator('[data-action="remove"]').click()
+  await expect(page.locator('.el-dialog')).toContainText('不会替你在那一家退出登录')
+  await page.getByTestId('account-go').click()
+  await expect(page.locator('.alist__row')).toHaveCount(3)
+})
+
+test('what one could not go on with for its account is given to another, with an account that is not used up', async ({ page }) => {
+  mock.set('stuck')
+  const row = mock.state.sessions.find((each) => each.id === 's-xiaodi')!
+  const account = { id: 'acc_spare', name: '备用' }
+  Object.assign(row, { runtime: 'codex', account })
+  row.commission.stuck_on_runtime = { wanted: 'codex', code: 'account_quota', reason: 'usage limit reached', account, resets_at: Date.now() / 1000 + 2 * 3600 }
+  await page.goto(`${origin}/ui/agency/s/s-xiaodi`)
+  // Of a kind with several it is said which it works with.
+  await expect(page.getByTestId('session-head')).toContainText('备用')
+  await expect(page.locator('.line[data-session="s-xiaodi"]')).toContainText('账号额度用完了')
+  const trouble = page.getByTestId('turn-trouble').last()
+  await expect(trouble).toContainText('用的是「备用」 · 2 小时后回来')
+  await trouble.getByTestId('trouble-another').click()
+  await expect(page.locator('[data-account="acc_spare"]')).toBeDisabled()
+  await page.getByTestId('summon-take').click()
+  const words = await page.getByTestId('summon-about').inputValue()
+  expect(words).not.toBe('')
+  await page.locator('input[data-testid="summon-name"], [data-testid="summon-name"] input').fill('接手的')
+  await page.getByTestId('summon-make').click()
+  await expect(page).toHaveURL(/\/agency\/s\/s-new-/)
+  expect(asked('POST', /familiars$/)).toEqual([expect.objectContaining({ name: '接手的', account: 'acc_work', duty: '' })])
+  expect(asked('POST', /commissions$/)).toEqual([{ text: words }])
+})

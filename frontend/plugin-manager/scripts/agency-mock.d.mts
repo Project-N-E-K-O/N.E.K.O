@@ -12,6 +12,7 @@ export interface AgencyMock {
     cursor: number
     listeners: Set<{ response: ServerResponse; sessions: string[] }>
     calls: { method: string; path: string; body: Loose }[]
+    kinds?: Loose
   }
   server: Server
   set: (scene: string) => void
