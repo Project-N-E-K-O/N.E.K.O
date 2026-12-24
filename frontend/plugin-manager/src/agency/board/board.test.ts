@@ -417,6 +417,19 @@ describe('what it left in a copy of its own', () => {
     window.dispatchEvent(new Event('focus'))
     expect(answers).toHaveLength(3)
   })
+  it('shows what became of one of two copies in another window, once the user comes back', async () => {
+    const copy = (id: string, state: string) => ({ id, state, path: `/${id}`, workdir: `/${id}`, project_dir: '/p', session_id: 's1', commission_id: null, title: id, reason: '', conflicts: [], rounds: 0, checks: 0 })
+    const list = (...copies: ReturnType<typeof copy>[]) => ({ worktrees: copies }) as unknown as Awaited<ReturnType<typeof listWorktrees>>
+    vi.mocked(getFamiliarPullRequest).mockReset().mockResolvedValue({ pull_request: null } as Awaited<ReturnType<typeof getFamiliarPullRequest>>)
+    vi.mocked(listWorktrees).mockResolvedValueOnce(list(copy('t1', 'held'), copy('t2', 'held'))).mockResolvedValueOnce(list(copy('t1', 'held'), copy('t2', 'kept')))
+    const host = show(SessionTrees, { row: { id: 's1', project: 'p', tree: 'held' } })
+    const canBeKept = () => [...host.querySelectorAll<HTMLElement>('[data-tree]')].map((each) => [each.dataset.tree, each.querySelector('[data-testid="tree-keep"]') !== null])
+    await settle()
+    expect(canBeKept()).toEqual([['t1', true], ['t2', true]])
+    window.dispatchEvent(new Event('focus'))
+    await settle()
+    expect(canBeKept()).toEqual([['t1', true], ['t2', false]])
+  })
   it('leads to the changes, though no file of it is known, and stays there while its pull request is open', async () => {
     const words = AGENCY_WORDS['zh-CN'].board.overview
     const task = { told: 'x', steps: [], before: [], past: [], acts: 1, from: 0, to: 60, files: [], patches: new Map(), made: [], madeAt: 0 } as TaskView
