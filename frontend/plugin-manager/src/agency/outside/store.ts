@@ -87,8 +87,12 @@ export const useOutsideStore = defineStore('agency-outside', () => {
   }
   /** The list is on the screen. */
   const showing = ref(false)
-  /** While nothing is pushed: asked for every few seconds only where it is looked at, and once the last answer is here. The host may have to start programs for it. */
-  function poll() {
+  /**
+   * While nothing is pushed, every few seconds: the one that was opened, for as long as it is shown (the host has it on record), and the
+   * list only where it is looked at, and once the last answer is here (the host may have to start programs for it).
+   */
+  function poll(shown: string | null) {
+    if (shown && shown === watched) void renew(shown)
     if (showing.value && !waiting) void load()
   }
   /** Something of the list changed, likely more than one thing in a row: read once for all of them. */
