@@ -79,3 +79,16 @@ async def test_one_it_has_no_more_is_told_from_what_else_goes_wrong():
         with pytest.raises(OutsideRefused) as refused:
             await way(Server(*(thread(name, created=1, used=1) for name in known))).stamp(PLACE, Listed("mine"))
         assert refused.value.code == expected
+
+
+async def test_a_list_that_leads_to_the_same_place_again_ends():
+    class Server:
+        asked = 0
+
+        async def ask(self, _method, _params, **_more):
+            self.asked += 1
+            assert self.asked < 5
+            return {"data": [], "nextCursor": "same"}
+
+    server = Server()
+    assert await CodexWay(None)._sorted_by("recency_at", server, [], None, 0, False) and server.asked == 2

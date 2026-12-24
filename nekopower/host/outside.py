@@ -62,6 +62,7 @@ _SHARED_FILE = "outside-shared.json"
 # How many places are asked at a time, and how long each may take, in seconds.
 _AT_A_TIME = 2
 _PLACE_SECONDS = 150.0
+_WHOLE_PLACE_SECONDS = 600.0
 # How long a session that is shown is left alone after its program could not be asked, in seconds.
 _AFTER_FAILURE_SECONDS = 60.0
 # How long one whose program does not only look at it as it reads it is left alone, in seconds.
@@ -259,6 +260,7 @@ class OutsideSessions:
     async def _changed_hands(self, kind: str, way: Way, *, parted: Collection[str] = ()) -> None:
         """Put on record whose sessions are whose, before anybody else gets at the folders that changed hands (``_holding``)."""
         self._moves[kind] = self._moves.get(kind, 0) + 1
+        self._asked_at = None
         await self._settled(kind, way, parted=parted)
 
     def _is_as_it_was(self, kind: str, moves: int) -> bool:
@@ -349,39 +351,51 @@ class OutsideSessions:
         ours = await self._ours()
         gate = asyncio.Semaphore(_AT_A_TIME)
 
+        void: set[tuple[str, str]] = set()
+
         async def ask(key: tuple[str, str]) -> None:
             async with gate:
-                await self._ask(self._asked[key], since, projects, ours.get(key[0], frozenset()))
+                if not await self._ask(self._asked[key], since, projects, ours.get(key[0], frozenset()), moves[key[0]]):
+                    void.add(key)
 
         try:
             await asyncio.gather(*(ask(key) for key in places))
         finally:
             # Where sessions came to be with another account meanwhile, the next look asks anew.
-            still = all(self._is_as_it_was(kind, count) for kind, count in moves.items())
+            still = not void and all(self._is_as_it_was(kind, count) for kind, count in moves.items())
             self._asked_at = self._ledger._clock() if still else None
             if not self._closed:
                 await self.records.told_anew()
                 await self.forget_unread()
 
     async def _ask(
-        self, asked: Asked, since: float | None, projects: Mapping[str, str], ours: frozenset[str],
-    ) -> None:
+        self, asked: Asked, since: float | None, projects: Mapping[str, str], ours: frozenset[str], moves: int,
+    ) -> bool:
+        """Ask one place for its sessions, and take them in; returns False where what it told is void.
+
+        ``moves``: as many ``_moves`` as there were when it was settled whom
+        to ask. An account that waited its turn may have been given the
+        sessions of the user's own since: they are not to be taken for its.
+        """
         from config.nekopower_settings import OUTSIDE_LIST_MAX
 
         way = self.way(asked.kind)
         assert way is not None
+        if not self._is_as_it_was(asked.kind, moves):
+            return False
         asked.state, asked.code, asked.detail = "asking", "", ""
-        moves = self._moves.get(asked.kind, 0)
         try:
             place = await self._place(asked.kind, asked.account)
             begun = self._ledger._clock()
+            # Where the user asked for all there is, it is all there is.
+            most, seconds = (OUTSIDE_LIST_MAX, _PLACE_SECONDS) if since is not None else (0, _WHOLE_PLACE_SECONDS)
             told = await asyncio.wait_for(
-                way.list(place, since=since, limit=OUTSIDE_LIST_MAX, folders=sorted(projects), archived=True), _PLACE_SECONDS,
+                way.list(place, since=since, limit=most, folders=sorted(projects), archived=True), seconds,
             )
             if not self._is_as_it_was(asked.kind, moves):
                 # Told of folders that were another's by then: one that is not among these may be there all the same.
                 asked.state = "waiting"
-                return
+                return False
             await self.records.put(
                 asked.kind, asked.account, told.rows, whole=told.whole, since=since, archived=told.archived_whole,
                 projects=_by_folder(projects, [row.workdir for row in told.rows]), ours=ours, asked_at=begun,
@@ -398,6 +412,7 @@ class OutsideSessions:
         except Exception as exc:  # noqa: BLE001 - one program that answers strangely does not keep the others from being asked
             logger.warning("listing the sessions of %s failed", asked.kind, exc_info=True)
             asked.state, asked.code, asked.detail = "failed", "failed", f"{type(exc).__name__}: {exc}"[:600]
+        return True
 
     async def _ours(self, *, account: str | None = None) -> dict[str, frozenset[str]]:
         """The sessions of each program that a task agent of the host's own began, by their ids there; of one account where it is named."""
@@ -779,7 +794,6 @@ class OutsideSessions:
             raise OutsideRefused("in_use", str(exc)) from exc
         except AccountRefused as exc:
             raise OutsideRefused("in_use" if exc.code == "account_in_use" else "failed", exc.code) from exc
-        self._asked_at = None
         return told
 
     @contextlib.asynccontextmanager

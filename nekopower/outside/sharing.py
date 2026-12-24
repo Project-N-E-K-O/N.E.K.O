@@ -248,26 +248,55 @@ def _copy_those(source: Path, target: Path, sessions: Collection[str]) -> None:
 
 
 def part(home: Path, folders: Sequence[str], sessions: Collection[str] = ()) -> None:
-    """Take the links of an account away again. Raises ``OSError``: what it did not come to is linked still.
+    """Take the links of an account away again. Raises ``OSError``: all of them are as they were then.
 
     It has a copy of ``sessions`` from then on (their ids: those that are
     gone on with as this account) and nothing else; what was shared stays
     where it is.
     """
-    for name in folders:
-        link = home / name
-        if not is_link(link):
-            continue
-        fresh = _free(link, ".parting")
-        fresh.mkdir()
+    parted: list[tuple[Path, Path]] = []
+    try:
+        for name in folders:
+            link = home / name
+            if not is_link(link):
+                continue
+            target, fresh = Path(os.path.realpath(link)), _free(link, ".parting")
+            fresh.mkdir()
+            try:
+                if sessions and link.exists():
+                    _copy_those(link, fresh, sessions)
+                _unlink(link)
+                try:
+                    os.rename(fresh, link)
+                except OSError:
+                    _link(target, link)
+                    raise
+            except OSError:
+                if is_link(link):
+                    # (Where it is not, what was copied is all the account has for now.)
+                    shutil.rmtree(fresh, ignore_errors=True)
+                raise
+            parted.append((link, target))
+    except OSError:
+        for link, target in reversed(parted):
+            _join_again(link, target)
+        raise
+
+
+def _join_again(link: Path, target: Path) -> None:
+    """Make a folder the link it just was; what is in it was copied from there."""
+    try:
+        aside = _free(link, ".parting")
+        os.rename(link, aside)
         try:
-            if sessions and link.exists():
-                _copy_those(link, fresh, sessions)
-            _unlink(link)
-            os.rename(fresh, link)
+            _link(target, link)
         except OSError:
-            shutil.rmtree(fresh, ignore_errors=True)
+            _clear(link)
+            os.rename(aside, link)
             raise
+        shutil.rmtree(aside, ignore_errors=True)
+    except OSError:
+        logger.warning("a folder of sessions could not be linked again: %s", link, exc_info=True)
 
 
 def shares(home: Path, folders: Sequence[str]) -> bool:

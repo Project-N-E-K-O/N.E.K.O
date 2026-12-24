@@ -38,6 +38,7 @@ sign-in is one for the whole computer, whatever that directory.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 import secrets
 import time
@@ -140,6 +141,10 @@ class CodeBuddyWay(Way):
     async def read(self, place: Place, listed: Listed) -> Reading:
         try:
             async with self._service(place) as service:
+                # Whether it is being written to is told by when it was last: as it is now, and not as it was listed.
+                with contextlib.suppress(OutsideRefused):
+                    now = _listed(await _found(service, listed))
+                    listed = replace(listed, updated_at=now.updated_at or listed.updated_at) if now is not None else listed
                 answer = await _asked(service, "GET", f"{_SESSIONS}/{checked_id(listed.foreign_id)}/replay", listed)
             sent = _list_in(answer, ("events", "updates"))
         except OutsideRefused as refused:

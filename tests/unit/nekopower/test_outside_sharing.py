@@ -189,3 +189,48 @@ def test_an_empty_folder_that_will_not_go_does_not_keep_the_link_from_being_know
     assert is_link(home / "projects") and len(done.made) == 1
     sharing.undo(done)
     assert not is_link(home / "projects") and (home / "projects").is_dir()
+
+
+@pytest.mark.parametrize("stuck", ["projects", "todos"])
+def test_where_one_folder_cannot_be_parted_all_are_linked_as_they_were(tmp_path, monkeypatch, stuck):
+    from nekopower.outside import sharing
+
+    own, home = tmp_path / "own", tmp_path / "acc"
+    write(own / "projects" / "s-1.jsonl", "1")
+    home.mkdir()
+    share(own, home, ("projects", "todos"))
+    real = sharing.os.rename
+
+    def held(one, other):
+        # A program has something in the copy open.
+        if str(one).endswith(".parting") and Path(other).name == stuck:
+            raise PermissionError(13, "in use")
+        real(one, other)
+
+    monkeypatch.setattr(sharing.os, "rename", held)
+    with pytest.raises(PermissionError):
+        part(home, ("projects", "todos"), ("s-1",))
+    assert shares(home, ("projects", "todos")) and (home / "projects" / "s-1.jsonl").read_text(encoding="utf-8") == "1"
+    assert sorted(path.name for path in home.iterdir()) == ["projects", "todos"]
+    monkeypatch.setattr(sharing.os, "rename", real)
+    part(home, ("projects", "todos"), ("s-1",))
+    assert not is_link(home / "projects") and (home / "projects" / "s-1.jsonl").read_text(encoding="utf-8") == "1"
+
+
+def test_what_was_copied_stays_where_neither_it_nor_the_link_can_be_put_there(tmp_path, monkeypatch):
+    from nekopower.outside import sharing
+
+    own, home = tmp_path / "own", tmp_path / "acc"
+    write(own / "projects" / "s-1.jsonl", "1")
+    home.mkdir()
+    share(own, home, ("projects",))
+
+    def refused(*_paths):
+        raise PermissionError(13, "in use")
+
+    monkeypatch.setattr(sharing.os, "rename", refused)
+    monkeypatch.setattr(sharing, "_link", refused)
+    with pytest.raises(PermissionError):
+        part(home, ("projects",), ("s-1",))
+    assert (home / "projects.parting" / "s-1.jsonl").read_text(encoding="utf-8") == "1"
+    assert (own / "projects" / "s-1.jsonl").read_text(encoding="utf-8") == "1"

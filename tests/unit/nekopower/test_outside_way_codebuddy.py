@@ -270,3 +270,13 @@ def test_each_account_has_its_own_sessions_as_they_go_with_its_directory():
 
     assert "CODEBUDDY_CONFIG_DIR" in _WAYS["codebuddy"].home
     assert (CodeBuddyWay.abilities.shares, CodeBuddyWay.shared_folders) == ("links", ("projects",))
+
+
+async def test_whether_it_is_being_written_to_is_told_by_the_service_and_not_by_the_list():
+    now = {**ROW, "updatedAt": time.time() * 1000}
+    way, _service = way_with({
+        "GET /api/v1/sessions": {"data": {"sessions": [now]}}, "GET /api/v1/sessions/s-1/replay": replay([*HISTORY, *MORE]),
+    })
+    # Listed a good while ago: a page that shows one asks for no list.
+    reading = await way.read(PLACE, Listed("s-1", workdir=ROW["cwd"], updated_at=LONG_AGO / 1000))
+    assert [turn.end for turn in reading.turns] == ["done", None]

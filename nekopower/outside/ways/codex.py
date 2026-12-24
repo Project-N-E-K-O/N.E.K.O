@@ -99,9 +99,9 @@ class CodexWay(Way):
                 told += 1
                 if limit and told >= limit:
                     return False
-            cursor = answer.get("nextCursor")
-            if not cursor or (page and not fresh):
-                # The rest are older than all of this page.
+            before, cursor = cursor, answer.get("nextCursor")
+            if not cursor or cursor == before or (page and not fresh):
+                # The rest are older than all of this page. (The same place again would go on for ever.)
                 return True
 
     async def _about(self, server: Any, method: str, listed: Listed, **what: Any) -> Any:

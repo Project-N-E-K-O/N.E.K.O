@@ -1005,3 +1005,73 @@ async def test_one_that_is_not_found_while_folders_change_hands_is_not_taken_for
             with pytest.raises(OutsideRefused):
                 await host.outside.follow(row["id"])
         assert ((await host.outside.records.get(row["id"])).missing_since is None) is changing
+
+
+async def test_an_account_that_waited_its_turn_as_they_shared_is_not_taken_for_whose_they_are(there, tmp_path, monkeypatch):  # noqa: F811
+    host, driver, _homes = await _two_accounts(there, tmp_path)
+    there[3].put("mine", "a")
+    asked, answer = [], asyncio.Event()
+
+    async def told(account: str) -> list[Any]:
+        asked.append(account)
+        if len(asked) <= 2:
+            await answer.wait()
+        # By the time the last of them is asked, all of them have the same.
+        return [there[3].rows["mine"]]
+
+    _each_its_own(there[3], monkeypatch, asked=told)
+    monkeypatch.setattr(driver.accounts, "held", _held_by_nobody)
+    host.outside.refresh(days=30)
+    await wait_until(lambda: len(asked) == 2, what="two of the three being asked")
+    await host.outside.share("fake", True)
+    answer.set()
+    await wait_until(lambda: host.outside._refreshing.done(), what="the places being asked")
+    assert (await host.outside.records.listing())["sessions"] == [] and host.outside._asked_at is None
+    await listed(host)
+    held = await _old_one(host)
+    assert (held.account, held.accounts) == ("own", ("own",))
+
+
+async def test_a_list_that_came_as_sharing_was_tried_in_vain_is_asked_for_again(there, tmp_path, monkeypatch):  # noqa: F811
+    host, driver, _homes = await _two_accounts(there, tmp_path)
+    looking, look_on = asyncio.Event(), asyncio.Event()
+    answers = {"own": asyncio.Event(), "rest": asyncio.Event()}
+
+    async def told(account: str) -> list[Any]:
+        await answers["own" if account == "own" else "rest"].wait()
+        return []
+
+    async def working(_kind: str) -> bool:
+        looking.set()
+        await look_on.wait()
+        return True
+
+    _each_its_own(there[3], monkeypatch, asked=told)
+    monkeypatch.setattr(driver.accounts, "held", _held_by_nobody)
+    monkeypatch.setattr(host.outside, "_working", working)
+    host.outside.refresh(days=30)
+    await wait_until(lambda: any(asked.state == "asking" for asked in host.outside._asked.values()), what="the first being asked")
+    sharing_now = asyncio.ensure_future(host.outside.share("fake", True))
+    await looking.wait()
+    answers["own"].set()
+    await wait_until(lambda: host.outside._asked["fake", "own"].state == "waiting", what="what came meanwhile being void")
+    look_on.set()
+    with pytest.raises(OutsideRefused):
+        await sharing_now
+    answers["rest"].set()
+    await wait_until(lambda: host.outside._refreshing.done(), what="the places being asked")
+    assert host.outside._asked_at is None
+
+
+async def test_all_there_is_is_asked_for_where_the_user_wants_all(there, monkeypatch):  # noqa: F811
+    host, _client, _driver, theirs = there
+    most = []
+
+    async def lists(_place: Any, *, limit: int, **_more: Any) -> Listing:
+        most.append(limit)
+        return Listing(())
+
+    monkeypatch.setattr(theirs, "list", lists)
+    await listed(host, days=30)
+    await listed(host, days=None)
+    assert most == [nekopower_settings.OUTSIDE_LIST_MAX, 0]
