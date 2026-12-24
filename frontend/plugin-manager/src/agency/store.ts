@@ -161,9 +161,10 @@ export const useAgencyStore = defineStore('agency', () => {
    * Everything anew: after something was missed, while nothing is pushed, and until it could be read.
    * It may run beside what is pushed, and beside itself: each row and each entry says how new it is.
    */
-  async function catchUp() {
+  async function catchUp(polled = false) {
     // Those of other programs as well, where a page has them.
-    outside.changed()
+    if (polled) outside.poll()
+    else outside.changed()
     const [list, entries, kinds] = await Promise.all([loadSessions(), journal.value?.load() ?? true, abilities.size ? true : loadKinds()])
     if (lost || !list || !entries || !kinds) poll()
   }
@@ -172,7 +173,7 @@ export const useAgencyStore = defineStore('agency', () => {
     if (started) polling ??= setTimeout(() => {
       polling = null
       if (document.hidden) poll()
-      else void catchUp()
+      else void catchUp(true)
     }, POLL_MS)
   }
   function connect() {

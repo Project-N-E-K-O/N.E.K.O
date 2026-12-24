@@ -88,7 +88,11 @@ watch(() => store.find, () => {
   if (typing) clearTimeout(typing)
   typing = setTimeout(() => void store.load(), 200)
 })
-onBeforeUnmount(() => { if (typing) clearTimeout(typing) })
+store.showing = true
+onBeforeUnmount(() => {
+  store.showing = false
+  if (typing) clearTimeout(typing)
+})
 const asking = computed(() => Boolean(store.list?.asking))
 const again = () => void store.refresh()
 

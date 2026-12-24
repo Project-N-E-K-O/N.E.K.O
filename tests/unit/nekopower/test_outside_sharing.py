@@ -738,7 +738,16 @@ def test_half_of_a_line_is_not_brought_on(tmp_path, monkeypatch, finished):
     if finished:
         assert (told, done.differing) == ('{"n": 1}\n{"n": 2}\n{"n": 3}\n', [])
     else:
-        assert (told, done.differing) == ('{"n": 1}\n', ["s.jsonl"])
+        # All that is whole is there, and the user is told that it is not all.
+        assert (told, done.differing) == ('{"n": 1}\n{"n": 2}\n', ["s.jsonl"])
+
+
+def test_a_file_that_does_not_go_by_lines_is_brought_on_whole(tmp_path):
+    own, home = tmp_path / "own", tmp_path / "acc"
+    write(own / "plans" / "p.md", "# Plan\n")
+    write(home / "plans" / "p.md", "# Plan\n- one\n- two")
+    assert share(own, home, ("plans",)).differing == []
+    assert (own / "plans" / "p.md").read_text(encoding="utf-8") == "# Plan\n- one\n- two"
 
 
 @pytest.mark.parametrize("left", ["1\n2\n", "1\n2\n3"])
@@ -790,10 +799,10 @@ def test_one_that_is_made_shorter_as_it_is_brought_on_is_let_be(tmp_path, monkey
     monkeypatch.setattr(sharing, "_to_append", opened)
     monkeypatch.setattr(sharing, "_goes_on", lambda *_two: added.append(None) or 2)
     monkeypatch.setattr(Path, "open", opens)
-    assert not sharing._brought_on(one, other)
+    # It has all there is by then, but for a line that is cut off.
+    assert sharing._brought_on(one, other) is left.endswith("\n")
     monkeypatch.undo()
-    # Whole lines at the most, and none that is cut off.
-    assert other.read_bytes() in (b"1\n", b"1\n2\n")
+    assert other.read_bytes() == b"1\n2\n"
 
 
 def test_what_is_left_of_one_backup_is_told_of_though_another_has_the_same(tmp_path):

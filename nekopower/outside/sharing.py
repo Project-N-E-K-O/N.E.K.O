@@ -174,28 +174,30 @@ def _add(file: BinaryIO, path: Path, lines: bytes) -> None:
 
 
 def _brought_on(one: Path, other: Path) -> bool:
-    """Write to the end of ``other`` what ``one`` has more; False where that does not go on from it, or did not any more."""
+    """Write to the end of ``other`` what ``one`` has more; False where that does not go on from it, or did not any more.
+
+    And where that is not all: a line its program is in the middle of (or
+    never got to the end of) is not written. What is said there next would
+    be on that same line, and neither could be read.
+    """
     much = _goes_on(one, other)
     if much is None:
         return False
     if shutil.disk_usage(other.parent).free <= one.stat().st_size - much:
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(other))
     with one.open("rb") as longer, _to_append(other) as at_the_end:
-        upto = longer.seek(-1, os.SEEK_END) + 1
-        if longer.read(1) != b"\n":
-            # Its program is in the middle of a line. Whatever is said there next would be on that same line.
-            return False
         if other.stat().st_size != much:
             # Something else was said there since it was compared.
             return False
         longer.seek(much)
         # Whole lines at a time: what another program writes meanwhile comes between two of them, and not into one.
-        while (left := upto - longer.tell()) > 0:
-            lines = longer.readlines(min(left, 1 << 20))
-            if not lines or not lines[-1].endswith(b"\n"):
-                # It is not as long as it was a moment ago: its program made it shorter.
+        while lines := longer.readlines(1 << 20):
+            # (Other files are whole without an end of the last line.)
+            half = one.suffix == ".jsonl" and not lines[-1].endswith(b"\n")
+            if whole := b"".join(lines[:-1] if half else lines):
+                _add(at_the_end, other, whole)
+            if half:
                 return False
-            _add(at_the_end, other, b"".join(lines))
         # Further on than that, there is something of another program's between: both are in it, and that is to be told.
         alone = at_the_end.tell() == longer.tell()
     told = one.stat()

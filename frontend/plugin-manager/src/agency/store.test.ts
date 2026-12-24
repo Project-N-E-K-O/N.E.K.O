@@ -413,3 +413,23 @@ it('asks for those of other programs as well after something was missed, where a
   await vi.advanceTimersByTimeAsync(1000)
   expect(getOutside).toHaveBeenCalledTimes(2)
 })
+
+it('asks for them again and again only while they are looked at, and not before the last answer', async () => {
+  const others = useOutsideStore()
+  const told = { sessions: [], abilities: [] } as never
+  vi.mocked(getOutside).mockResolvedValue(told)
+  await store.start()
+  await others.load()
+  // Nothing is pushed any more: once for what may have been missed.
+  pushed.lost()
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(getOutside).toHaveBeenCalledTimes(2)
+  const slow = later<never>()
+  vi.mocked(getOutside).mockReturnValueOnce(slow.answer)
+  others.showing = true
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(getOutside).toHaveBeenCalledTimes(3)
+  slow.give(told)
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(vi.mocked(getOutside).mock.calls.length).toBeGreaterThan(4)
+})

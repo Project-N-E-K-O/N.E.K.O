@@ -157,6 +157,13 @@ describe('what becomes of the list', () => {
     await vi.waitFor(() => expect(store.failure).toBeTruthy())
     expect([store.rowOf(id), store.list!.sessions.length]).toEqual([null, LIST.sessions.length - 1])
   })
+  it('is looked at for as long as its page is there', async () => {
+    const store = useOutsideStore()
+    const { done } = await page()
+    expect(store.showing).toBe(true)
+    done()
+    expect(store.showing).toBe(false)
+  })
   it('stays, and says so, where it could not be asked for anew', async () => {
     const store = useOutsideStore()
     const { host, done } = await page()

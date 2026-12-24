@@ -65,8 +65,11 @@ export const useOutsideStore = defineStore('agency-outside', () => {
   const accountName = (id: string) => list.value?.accounts?.[id] || id
 
   let asked = 0
+  /** How many times it is being asked for just now. */
+  let waiting = 0
   async function load(): Promise<void> {
     const mine = ++asked
+    waiting += 1
     try {
       const answer = await getOutside({
         days: choice.days, without: [...choice.off], account: choice.account, archived: choice.view === 'archived', hidden: choice.view === 'hidden', find: find.value.trim(), limit: MOST,
@@ -78,7 +81,15 @@ export const useOutsideStore = defineStore('agency-outside', () => {
       failure.value = null
     } catch (reason) {
       if (mine === asked) failure.value = reason
+    } finally {
+      waiting -= 1
     }
+  }
+  /** The list is on the screen. */
+  const showing = ref(false)
+  /** While nothing is pushed: asked for every few seconds only where it is looked at, and once the last answer is here. The host may have to start programs for it. */
+  function poll() {
+    if (showing.value && !waiting) void load()
   }
   /** Something of the list changed, likely more than one thing in a row: read once for all of them. */
   let soon: ReturnType<typeof setTimeout> | null = null
@@ -168,7 +179,7 @@ export const useOutsideStore = defineStore('agency-outside', () => {
     if (list.value) list.value = { ...list.value, sessions: list.value.sessions.filter((each) => each.id !== id) }
     void load()
   }
-  return { choice, find, at, accountName, list, failure, opened, reading, unread, untold, can, load, changed, refresh, rowOf, seek, open, change, remove }
+  return { choice, find, at, accountName, list, failure, opened, reading, unread, untold, can, showing, load, poll, changed, refresh, rowOf, seek, open, change, remove }
 })
 
 /** One of them as a line and a conversation of the agency's have it: nobody works in it, and nothing is in hand. */
