@@ -33,36 +33,72 @@ CONFIG_FILES = [
     'workshop_config.json',
 ]
 
-# Values shipped in config/characters/<locale>.json before the current ones, mapped to their
-# replacements. Save recovery uses this to still recognize an untouched profile seeded by an
-# earlier release; it never rewrites the profile. Add the old value here when changing a seed.
-RETIRED_DEFAULT_CARD_TEXT = {
-    "碳基生物": "宿主",
-    "喜欢待在碳基生物身边": "喜欢待在宿主身边",
-    "哼，盯着碳基生物别乱来的，当然只有本喵啦~": "哼，盯着宿主别乱来的，当然只有本喵啦~",
-    "喜歡待在碳基生物身邊": "喜歡待在宿主身邊",
-    "哼，盯著碳基生物別亂來的，當然只有本喵啦~": "哼，盯著宿主別亂來的，當然只有本喵啦~",
-    "Carbon-Based Lifeform": "Human",
-    "Loves staying close to Carbon-Based Lifeform": "Loves staying close to Human",
-    "Hmph, obviously this kitty has to keep an eye on Carbon-Based Lifeform, meow~": "Hmph, obviously this kitty has to keep an eye on Human, meow~",
-    "炭素生物": "マスター",
-    "猫娘": "ネコ",
-    "炭素生物のそばにいるのが好き": "マスターのそばにいるのが好き",
-    "猫娘の好奇心で、周りを観察するのが好き": "ネコの好奇心で、周りを観察するのが好き",
-    "ふん、炭素生物が変なことしないよう見てるのは本にゃんだけにゃん〜": "ふん、マスターが変なことしないよう見てるのは本にゃんだけにゃん〜",
-    "탄소 생물": "인간",
-    "탄소 생물 곁에 있는 걸 좋아함": "인간 곁에 있는 걸 좋아함",
-    "흥, 탄소 생물이 딴짓하지 않게 지켜보는 건 당연히 이 냥이다냥~": "흥, 인간이 딴짓하지 않게 지켜보는 건 당연히 이 냥이다냥~",
-    "Углеродная форма жизни": "Носитель",
-    "Не отходит от Углеродной формы жизни, хоть и делает вид, что это случайность": "Не отходит от Носителя, хоть и делает вид, что это случайность",
-    "Хмф, следить, чтобы эта Углеродная форма жизни не натворила глупостей, конечно, должна я, мяу~": "Хмф, следить, чтобы Носитель не натворил глупостей, конечно, должна я, мяу~",
-    "Forma de Vida Basada en Carbono": "Anfitrión",
-    "Le encanta estar cerca de la Forma de Vida Basada en Carbono": "Le encanta estar cerca del Anfitrión",
-    "Hmf, está claro que esta gatita tiene que vigilar a la Forma de Vida Basada en Carbono, miau~": "Hmf, está claro que esta gatita tiene que vigilar al Anfitrión, miau~",
-    "Forma de Vida Baseada em Carbono": "Anfitrião",
-    "Adora ficar perto da Forma de Vida Baseada em Carbono": "Adora ficar perto do Anfitrião",
-    "Hmf, é claro que esta gatinha precisa ficar de olho na Forma de Vida Baseada em Carbono, miau~": "Hmf, é claro que esta gatinha precisa ficar de olho no Anfitrião, miau~",
+# What config/characters/<locale>.json shipped before its current text, by position. Save recovery
+# rebuilds the earlier seed from this to recognize a profile nobody edited. When a seed changes,
+# record the replaced value here.
+_EARLIER_SEED_VALUES = {
+    "zh-CN": {
+        ("主人", "档案名"): "碳基生物",
+        ("猫娘", "YUI", "行为特点", 0): "喜欢待在碳基生物身边",
+        ("猫娘", "YUI", "一句话台词"): "哼，盯着碳基生物别乱来的，当然只有本喵啦~",
+    },
+    "zh-TW": {
+        ("主人", "档案名"): "碳基生物",
+        ("猫娘", "YUI", "行為特點", 0): "喜歡待在碳基生物身邊",
+        ("猫娘", "YUI", "一句話台詞"): "哼，盯著碳基生物別亂來的，當然只有本喵啦~",
+    },
+    "en": {
+        ("主人", "档案名"): "Carbon-Based Lifeform",
+        ("猫娘", "YUI", "Behavioral Traits", 0): "Loves staying close to Carbon-Based Lifeform",
+        ("猫娘", "YUI", "Signature Line"): "Hmph, obviously this kitty has to keep an eye on Carbon-Based Lifeform, meow~",
+    },
+    "ja": {
+        ("主人", "档案名"): "炭素生物",
+        ("猫娘", "YUI", "種族"): "猫娘",
+        ("猫娘", "YUI", "行動特徴", 0): "炭素生物のそばにいるのが好き",
+        ("猫娘", "YUI", "行動特徴", 2): "猫娘の好奇心で、周りを観察するのが好き",
+        ("猫娘", "YUI", "一言セリフ"): "ふん、炭素生物が変なことしないよう見てるのは本にゃんだけにゃん〜",
+    },
+    "ko": {
+        ("主人", "档案名"): "탄소 생물",
+        ("猫娘", "YUI", "행동 특징", 0): "탄소 생물 곁에 있는 걸 좋아함",
+        ("猫娘", "YUI", "대사 한마디"): "흥, 탄소 생물이 딴짓하지 않게 지켜보는 건 당연히 이 냥이다냥~",
+    },
+    "ru": {
+        ("主人", "档案名"): "Углеродная форма жизни",
+        ("猫娘", "YUI", "Особенности поведения", 0): "Не отходит от Углеродной формы жизни, хоть и делает вид, что это случайность",
+        ("猫娘", "YUI", "Коронная фраза"): "Хмф, следить, чтобы эта Углеродная форма жизни не натворила глупостей, конечно, должна я, мяу~",
+    },
+    "es": {
+        ("主人", "档案名"): "Forma de Vida Basada en Carbono",
+        ("猫娘", "YUI", "Rasgos de Comportamiento", 0): "Le encanta estar cerca de la Forma de Vida Basada en Carbono",
+        ("猫娘", "YUI", "Frase Característica"): "Hmf, está claro que esta gatita tiene que vigilar a la Forma de Vida Basada en Carbono, miau~",
+    },
+    "pt": {
+        ("主人", "档案名"): "Forma de Vida Baseada em Carbono",
+        ("猫娘", "YUI", "Traços de Comportamento", 0): "Adora ficar perto da Forma de Vida Baseada em Carbono",
+        ("猫娘", "YUI", "Frase Característica"): "Hmf, é claro que esta gatinha precisa ficar de olho na Forma de Vida Baseada em Carbono, miau~",
+    },
 }
+
+
+def get_earlier_seed_characters(locale: str, seed: dict) -> dict | None:
+    """Rebuild the seed an earlier release shipped for ``locale``, or None when there is none."""
+    values = _EARLIER_SEED_VALUES.get(locale)
+    if not values:
+        return None
+    earlier = deepcopy(seed)
+    try:
+        for path, value in values.items():
+            target = earlier
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = value
+    except (KeyError, IndexError, TypeError):
+        # Not the bundled seed this table describes.
+        return None
+    return earlier
+
 
 # Fallback for an existing profile with a missing or damaged user entry. New installs are seeded
 # from config/characters/<locale>.json, so changing the names here would rename existing users.

@@ -62,16 +62,14 @@ def preset_supports_v1_fallback(preset_id: str | None) -> bool:
     return normalized not in V2_ONLY_PRESET_IDS
 
 
-def current_neko_wording(text: str) -> str:
-    """Reword a stored English prompt that was shipped before "neko" replaced the old term.
+def previous_release_wording(text: str) -> str:
+    """Return a shipped female v2 prompt as the release before "neko" replaced the old term had it.
 
-    Stored copies keep the text of the release that wrote them. Without this,
-    an untouched default would look like one the user had edited. The shipped
-    texts used one term throughout, so a text mixing both was edited: leave it.
+    Pass only shipped text, never a stored one: compare the stored text with the
+    result, so that anything a user edited stays theirs. The male and v1 wordings
+    did not change.
     """
-    if "neko" in text.lower():
-        return text
-    return text.replace("Catgirl", "Neko").replace("catgirl", "neko")
+    return text.replace("Neko", "Catgirl").replace("neko", "catgirl")
 
 
 def infer_synced_persona_prompt_version(preset_id: object, prompt_guidance: object) -> str:

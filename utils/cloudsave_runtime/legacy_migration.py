@@ -30,7 +30,8 @@ from pathlib import Path
 from typing import Any
 
 from config import DEFAULT_CONFIG_DATA
-from config.character_defaults import RETIRED_DEFAULT_CARD_TEXT
+from config.character_defaults import get_earlier_seed_characters
+from config.prompts.prompts_persona_v2 import previous_release_wording
 from utils.file_utils import atomic_write_json, scrub_non_finite_numbers
 from utils.preferences_sanitize import sanitize_preferences_payload
 from utils.storage_path_rewrite import rebase_runtime_bound_workshop_config_paths
@@ -57,6 +58,21 @@ from .staging import (
 _LOCALIZED_DEFAULT_CHARACTER_LANGUAGES = ("zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
 
 
+def _earlier_seed_payload(source_path: Path, seed_payload: Any) -> dict[str, Any] | None:
+    if not isinstance(seed_payload, dict):
+        return None
+    return get_earlier_seed_characters(source_path.stem, seed_payload)
+
+
+def _with_previous_release_prompts(payload: dict[str, Any]) -> dict[str, Any]:
+    """Return the built-in fallback characters with the prompt text the previous release stored."""
+    previous = deepcopy(payload)
+    for character in previous["猫娘"].values():
+        reserved = character["_reserved"]
+        reserved["system_prompt"] = previous_release_wording(reserved["system_prompt"])
+    return previous
+
+
 def _iter_pristine_characters_payloads(config_manager):
     source_path = None
     localized_source = getattr(config_manager, "_get_localized_characters_source", lambda: None)()
@@ -70,6 +86,7 @@ def _iter_pristine_characters_payloads(config_manager):
         seed_payload = _load_json_if_exists(source_path)
         if seed_payload is not None:
             yield seed_payload
+            yield _earlier_seed_payload(source_path, seed_payload)
 
     # If characters.json is missing, first load_characters adds character_id to in-memory defaults and writes them back;
     # Steam/system language at writing may differ from now, so built-in defaults in any language count as unchanged.
@@ -80,7 +97,9 @@ def _iter_pristine_characters_payloads(config_manager):
         return
     for language in _LOCALIZED_DEFAULT_CHARACTER_LANGUAGES:
         try:
-            yield get_localized_default_characters(language)
+            payload = get_localized_default_characters(language)
+            yield payload
+            yield _with_previous_release_prompts(payload)
         except Exception:
             continue
 
@@ -325,15 +344,6 @@ def _normalize_catgirl_payload(payload: Any) -> dict[str, Any] | None:
     return normalized_payload
 
 
-def _with_current_default_text(value: Any) -> Any:
-    """Return a copy with retired default card values swapped for the current ones, for comparison only."""
-    if isinstance(value, dict):
-        return {key: _with_current_default_text(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_with_current_default_text(item) for item in value]
-    return RETIRED_DEFAULT_CARD_TEXT.get(value, value) if isinstance(value, str) else value
-
-
 def _characters_payload_for_content_comparison(payload: Any) -> Any:
     if not isinstance(payload, dict):
         return payload
@@ -344,27 +354,37 @@ def _characters_payload_for_content_comparison(payload: Any) -> Any:
             name: _catgirl_payload_without_character_id(catgirl_payload) if isinstance(catgirl_payload, dict) else catgirl_payload
             for name, catgirl_payload in catgirl_map.items()
         }
-    return _with_current_default_text(comparable_payload)
+    return comparable_payload
+
+
+def _iter_seed_characters_payloads(config_manager):
+    """Yield the current seed, then the one an earlier release shipped for the same language."""
+    current = _load_seed_characters_payload(config_manager)
+    yield current
+    try:
+        source = config_manager._get_localized_characters_source()
+    except Exception:
+        source = None
+    if source is not None:
+        earlier = _earlier_seed_payload(Path(source), current)
+        if earlier is not None:
+            yield earlier
 
 
 def _character_payload_looks_default(config_manager, name: str, payload: Any) -> bool:
     normalized_payload = _normalize_catgirl_payload(payload)
     if normalized_payload is None:
         return False
-    default_payload = _normalize_catgirl_payload((_load_seed_characters_payload(config_manager).get("猫娘") or {}).get(name))
-    # Map both sides: a value retired in one locale can still be current in another.
-    return default_payload is not None and (
-        _with_current_default_text(normalized_payload) == _with_current_default_text(default_payload)
+    return any(
+        normalized_payload == _normalize_catgirl_payload((seed.get("猫娘") or {}).get(name))
+        for seed in _iter_seed_characters_payloads(config_manager)
     )
 
 
 def _master_payload_looks_default(config_manager, payload: Any) -> bool:
     if not isinstance(payload, dict):
         return False
-    default_payload = _load_seed_characters_payload(config_manager).get("主人")
-    return default_payload is not None and (
-        _with_current_default_text(payload) == _with_current_default_text(default_payload)
-    )
+    return any(payload == seed.get("主人") for seed in _iter_seed_characters_payloads(config_manager))
 
 
 def _normalize_preferences_payload(payload: Any) -> list[Any]:
