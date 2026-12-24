@@ -27,6 +27,11 @@ import {
 
 const CATALOG_RECOVERY_TIMEOUT_MS = 10_000;
 
+function stickerForSend(item: UserStickerItem, partial: Map<string, UserStickerItem> | null) {
+  const current = partial && item.kind === 'custom' ? partial.get(item.id) : item;
+  return current && !current.hidden ? current : undefined;
+}
+
 function catalogEditIsCurrent(catalogTime: number, patchTime: number): boolean {
   // These responses overlap a single edit. A gap of more than half the safe
   // range (~142,000 years) indicates a corrupt counter reset to wall time.
@@ -96,6 +101,8 @@ export function useCompactToolbarStickers({
   onFlushBatch,
 }: UseCompactToolbarStickersOptions) {
   const [items, setItems] = useState<UserStickerItem[]>([]);
+  const [partialItems, setPartialItems] = useState<Map<string, UserStickerItem> | null>(null);
+  const partialItemsRef = useRef<typeof partialItems>(null);
   const [order, setOrder] = useState<string[]>([]);
   const [hiddenBuiltins, setHiddenBuiltins] = useState<string[]>([]);
   const [visionAvailable, setVisionAvailable] = useState(false);
@@ -130,6 +137,7 @@ export function useCompactToolbarStickers({
   const catalogRecoveryRef = useRef<{ done: Promise<void>; finish: () => void } | null>(null);
   const staleCatalogRef = useRef<StickerApiError | null>(null);
   const hasCompleteCatalogRef = useRef(false);
+  const requestedCatalogRevisionRef = useRef(0);
   const latestCatalogRevisionRef = useRef(0);
 
   const showNotice = useCallback((tone: CompactStickerNotice['tone'], text: string, editStickerId?: string) => {
@@ -139,7 +147,12 @@ export function useCompactToolbarStickers({
 
   const clearNotice = useCallback(() => setNotice(null), []);
 
-  const applyCatalog = useCallback((catalog: UserStickerCatalog) => {
+  const applyCatalog = useCallback((catalog: UserStickerCatalog, revision: number) => {
+    // Keep drafts against the last complete catalog, but only offer readable
+    // custom stickers for new messages. Also guard clicks from a prior render.
+    const partial = catalog.degraded ? new Map(catalog.items.map(item => [item.id, item])) : null;
+    partialItemsRef.current = partial;
+    setPartialItems(partial);
     if (catalog.degraded) {
       staleCatalogRef.current ??= new StickerApiError(
         'manifest_corrupted', formatStickerErrorMessage('manifest_corrupted'), 503,
@@ -154,8 +167,8 @@ export function useCompactToolbarStickers({
     setHiddenBuiltins(catalog.hiddenBuiltins);
     setVisionAvailable(catalog.visionAvailable);
     setLimits(catalog.limits);
-    latestCatalogRevisionRef.current += 1;
-    setCatalogRevision(latestCatalogRevisionRef.current);
+    latestCatalogRevisionRef.current = revision;
+    setCatalogRevision(revision);
     setLoadError(null);
   }, []);
 
@@ -167,12 +180,13 @@ export function useCompactToolbarStickers({
     if (!enabled) return;
     catalogAbortRef.current?.abort();
     const controller = new AbortController();
+    const revision = ++requestedCatalogRevisionRef.current;
     catalogAbortRef.current = controller;
     if (!opts?.silent) setLoading(true);
     try {
       const catalog = await fetchStickerCatalog(getCurrentUiLanguage(), controller.signal);
       if (catalogAbortRef.current !== controller || controller.signal.aborted) return;
-      applyCatalog(catalog);
+      applyCatalog(catalog, revision);
       if (!catalog.degraded) staleCatalogRef.current = null;
     } catch (err) {
       if (controller.signal.aborted) return;
@@ -333,8 +347,10 @@ export function useCompactToolbarStickers({
     }
   }, [clearBurstTimer]);
 
-  const queueStickerSend = useCallback((item: UserStickerItem): boolean => {
+  const queueStickerSend = useCallback((selected: UserStickerItem): boolean => {
     if (voiceActiveRef.current) return false;
+    const item = stickerForSend(selected, partialItemsRef.current);
+    if (!item) return false;
     const descriptor: StickerSendDescriptor = {
       id: item.id,
       url: item.url,
@@ -501,8 +517,11 @@ export function useCompactToolbarStickers({
 
   const savePreferences = useCallback((patch: { order?: string[]; hiddenBuiltins?: string[] }) => (
     runCatalogUpdate(async beforeSend => {
+      // An earlier silent GET can finish during the PUT. Only a read started
+      // after this write began can supersede its confirmed preference.
+      const priorRead = requestedCatalogRevisionRef.current;
       const saved = await updateUserStickerPreferences(patch, beforeSend);
-      if (saved.degraded || catalogRevision !== latestCatalogRevisionRef.current) return;
+      if (saved.degraded || latestCatalogRevisionRef.current > priorRead) return;
       // Show the confirmed preference even if the follow-up GET fails. The
       // response may contain older text, so keep the existing sticker records.
       if (patch.order) {
@@ -516,7 +535,7 @@ export function useCompactToolbarStickers({
           : item));
       }
     })
-  ), [catalogRevision, runCatalogUpdate]);
+  ), [runCatalogUpdate]);
 
   const moveSticker = useCallback(async (stickerId: string, delta: -1 | 1) => {
     const currentOrder = order.length > 0 ? [...order] : items.map(entry => entry.id);
@@ -538,8 +557,8 @@ export function useCompactToolbarStickers({
   }, [hiddenBuiltins, savePreferences]);
 
   const visibleItems = useMemo(
-    () => items.filter(item => !item.hidden),
-    [items],
+    () => items.map(item => stickerForSend(item, partialItems)).filter(item => item !== undefined),
+    [items, partialItems],
   );
   const customCount = useMemo(
     () => items.filter(item => item.kind === 'custom').length,

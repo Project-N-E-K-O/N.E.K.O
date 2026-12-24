@@ -341,16 +341,17 @@ describe('sticker catalog recovery', () => {
     const catalog = { ok: true, items: SAMPLE_ITEMS };
     const initial = scenario === 'degraded' ? { ok: true, items: [SAMPLE_ITEMS[0]], degraded: true } : catalog;
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(initial));
+    const onFlushBatch = vi.fn<(payload: StickerBatchFlushPayload) => void>();
     if (scenario === 'csrf') {
       fetchMock.mockResolvedValueOnce(Response.json({ error_code: 'csrf_validation_failed' }, { status: 403 }));
     }
     vi.stubGlobal('fetch', fetchMock);
     const { result } = renderHook(() => useCompactToolbarStickers({
       enabled: true, popoverOpen: false, assistantSpeaking: false, visitActive: false,
-      voiceActive: false, characterKey: 'Yui',
+      voiceActive: false, characterKey: 'Yui', onFlushBatch,
     }));
     await act(async () => { await result.current.refresh(); });
-    return { result, fetchMock, catalog };
+    return { result, fetchMock, catalog, onFlushBatch };
   }
 
   const pendingCatalog: typeof fetch = (_url, init) => new Promise<Response>((_resolve, reject) => {
@@ -387,6 +388,40 @@ describe('sticker catalog recovery', () => {
     });
     expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'GET']);
     expect(result.current.hiddenBuiltins).toEqual(['other']);
+  });
+
+  it('keeps drafts and earlier clicks but stops new sends of missing custom stickers during degraded reads', async () => {
+    const { result, fetchMock, catalog, onFlushBatch } = await setupRecovery('loaded');
+    const [builtin, custom] = result.current.items;
+    const send = result.current.queueStickerSend;
+    const changed = { ...custom, description: 'current meaning' };
+    fetchMock.mockResolvedValueOnce(Response.json({ ok: true, items: [builtin], degraded: true }))
+      .mockResolvedValueOnce(Response.json({ ok: true, items: [builtin, changed], degraded: true }))
+      .mockResolvedValueOnce(Response.json(catalog));
+    act(() => { expect(send(custom)).toBe(true); });
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.items).toEqual([builtin, custom]);
+    expect(result.current.visibleItems).toEqual([builtin]);
+    act(() => {
+      expect(send(custom)).toBe(false);
+      expect(result.current.queueStickerSend(builtin)).toBe(true);
+      result.current.flushPending({ force: true });
+    });
+    expect(onFlushBatch.mock.calls[0][0].items.map(item => item.id)).toEqual([custom.id, builtin.id]);
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.visibleItems[1].description).toBe(changed.description);
+    act(() => {
+      expect(send(custom)).toBe(true);
+      result.current.flushPending({ force: true });
+    });
+    expect(onFlushBatch.mock.calls[1][0].items[0].description).toBe(changed.description);
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.visibleItems).toEqual([builtin, custom]);
+    act(() => {
+      expect(send(custom)).toBe(true);
+      result.current.flushPending({ force: true });
+    });
+    expect(onFlushBatch.mock.calls[2][0].items[0].description).toBe(custom.description);
   });
 
   it('updates partial listings until a complete catalog has been applied', async () => {
@@ -577,6 +612,35 @@ describe('sticker catalog recovery', () => {
     });
     expect(result.current.items[1].label).toBe(expected);
     expect(result.current.loadError).toBeTruthy();
+  });
+
+  it.each(['order', 'visibility'])('shows confirmed %s after an earlier silent GET finishes during PUT', async field => {
+    vi.stubGlobal('BroadcastChannel', undefined);
+    const { result, fetchMock, catalog } = await setupRecovery('loaded');
+    const [builtin, custom] = SAMPLE_ITEMS;
+    const changed = { ...custom, label: 'edited' };
+    let finishRead!: (response: Response) => void;
+    let finishPut!: (response: Response) => void;
+    fetchMock.mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { finishPut = resolve; }))
+      .mockRejectedValueOnce(new TypeError('offline'));
+    let write!: Promise<void>;
+    await act(async () => {
+      void result.current.refresh({ silent: true });
+      write = field === 'order' ? result.current.moveSticker(builtin.id, 1)
+        : result.current.toggleBuiltinHidden(builtin.id);
+    });
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'GET', 'PUT']);
+    await act(async () => { finishRead(Response.json({ ...catalog, items: [builtin, changed] })); });
+    await act(async () => {
+      const preference = field === 'order' ? { order: [custom.id, builtin.id] } : { hiddenBuiltins: [builtin.id] };
+      finishPut(Response.json({ ...catalog, ...preference }));
+      await write;
+    });
+    expect(result.current.loadError).toBeTruthy();
+    expect(result.current.visibleItems[0]).toMatchObject({ id: custom.id, label: changed.label });
+    expect(result.current.hiddenBuiltins).toEqual(field === 'order' ? [] : [builtin.id]);
+    expect(result.current.mutating).toBe(false);
   });
 
   it('keeps the latest GET when an older preference response arrives during editing', async () => {
