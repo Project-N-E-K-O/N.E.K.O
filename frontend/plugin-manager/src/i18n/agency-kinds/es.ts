@@ -78,6 +78,16 @@ const messages: KindsMessages = {
     from: 'Cuenta desde la próxima tarea', resummon: 'A este ya no le sirve. Cuenta si lo eliges al invocar otro', note: 'Se encarga de', noteHint: 'Ej.: revisar código', entry: 'Quién puede ayudar',
     ours: 'Los nuestros', outsideTitle: 'Programas externos',
   },
+  runtime: {
+    first: 'Lo nuevo va primero a', swap: 'Cambiar', now: 'Lo que está en marcha no cambia', meanwhile: 'Aún no puede venir. Lo nuevo va al de casa',
+    outside: 'Los instalas tú y usan tu sesión', reads: 'Leen archivos sin preguntar y preguntan antes de cambiar algo',
+    comes: 'Viene con NekoPower', version: 'Versión {version}', using: 'Lo usa {count} familiar | Lo usan {count} familiares', fetched: 'Se descarga cuando hace falta', how: 'Instálalo con las instrucciones oficiales y aparecerá aquí', away: '{count} que aún no está | {count} que aún no están',
+    limits: {
+      title: 'Cuándo parar y preguntarte', hours: '{count} hora | {count} horas', messages: '{count} mensaje | {count} mensajes', from: 'Solo para programas externos, desde la próxima tarea',
+      hoursName: 'Máximo de tiempo por tarea', hoursHint: 'Después para y te pregunta si sigue', hoursUnit: 'horas',
+      messagesName: 'Máximo de mensajes por tarea', messagesHint: 'No dicen cuánto gastan, así que lo contamos por ti', messagesUnit: 'mensajes',
+    },
+  },
   came: { done: '{name} ha terminado', failed: '{name} no lo consiguió', blocked: '{name} se atascó', cancelled: '{name} se detuvo' },
 }
 export default messages

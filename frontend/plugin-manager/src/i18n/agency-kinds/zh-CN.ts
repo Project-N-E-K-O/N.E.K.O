@@ -78,6 +78,17 @@ const messages = {
     from: '勾了就算，从下一件事开始', resummon: '这一只用不上，重新召唤一只时带上才算', note: '它负责什么', noteHint: '比如：审代码', entry: '可以请谁帮忙',
     ours: '我们带的', outsideTitle: '外部程序',
   },
+  /** The page of the kinds in the console: which one new work goes to first, and what there is. */
+  runtime: {
+    first: '新活先交给', swap: '换一种', now: '正在办的活不会换', meanwhile: '它还来不了，新活先给家里的',
+    outside: '用的是你自己装、自己登录的那份', reads: '读文件不会先问你，改东西前才问',
+    comes: '随喵能力自带', version: '版本 {version}', using: '{count} 只使魔在用', fetched: '用到的时候再下载', how: '照官方的说明装好，再回来就能看见它', away: '还没请来的 {count} 种',
+    limits: {
+      title: '什么时候停下来问你', hours: '{count} 小时', messages: '{count} 条', from: '只管外部程序，改了从下一件事开始算',
+      hoursName: '一件事最多连着办多久', hoursHint: '到了就停下来，问你要不要接着办', hoursUnit: '小时',
+      messagesName: '一件事最多来回多少条', messagesHint: '它们不报用了多少，只能这样替你数着', messagesUnit: '条',
+    },
+  },
   /** What one that was sent out came back with, by how it ended. */
   came: { done: '{name}办完了', failed: '{name}没办成', blocked: '{name}卡住了', cancelled: '{name}停下了' },
 }

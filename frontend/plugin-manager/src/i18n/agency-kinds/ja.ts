@@ -78,6 +78,16 @@ const messages: KindsMessages = {
     from: '選ぶと、次の用事から有効になります', resummon: 'この子には使えません。新しく召喚するときに選ぶと有効です', note: '担当', noteHint: '例：コードレビュー', entry: '手伝いを頼める相手',
     ours: '付属の子', outsideTitle: '外部のプログラム',
   },
+  runtime: {
+    first: '新しい仕事を先に任せる子', swap: 'ほかの子にする', now: '進行中の仕事はそのままです', meanwhile: 'まだ来られないから、うちの子に任せるね',
+    outside: '自分で入れて、自分でログインしたものを使います', reads: 'ファイルを読むときはたずねず、変える前にだけたずねます',
+    comes: 'にゃんパワーに付属', version: 'バージョン {version}', using: '使い魔 {count} 匹が使用中', fetched: '必要になったらダウンロードします', how: '公式の説明どおりに入れると、ここに出てきます', away: 'まだ来ていない子 {count} 種類',
+    limits: {
+      title: '止まってたずねるタイミング', hours: '{count} 時間', messages: '{count} 件', from: '外部プログラムだけ。次の用事から変わります',
+      hoursName: '1 つの用事を続ける最長時間', hoursHint: '時間になったら止まって、続けるかたずねます', hoursUnit: '時間',
+      messagesName: '1 つの用事でやり取りする上限', messagesHint: '使った量を知らせてくれないので、代わりに数えます', messagesUnit: '件',
+    },
+  },
   came: { done: '{name}が終わりました', failed: '{name}はうまくいきませんでした', blocked: '{name}が止まっています', cancelled: '{name}は中止しました' },
 }
 export default messages

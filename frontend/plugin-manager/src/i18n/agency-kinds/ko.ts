@@ -78,6 +78,16 @@ const messages: KindsMessages = {
     from: '선택하면 다음 일부터 적용돼요', resummon: '이 아이에게는 적용되지 않아요. 새로 소환할 때 골라야 해요', note: '맡은 일', noteHint: '예: 코드 검토', entry: '도움을 청할 상대',
     ours: '함께 온 종류', outsideTitle: '외부 프로그램',
   },
+  runtime: {
+    first: '새 일을 먼저 맡길 곳', swap: '바꾸기', now: '하고 있는 일은 그대로예요', meanwhile: '아직 못 와요. 새 일은 우리 집 아이가 할게요',
+    outside: '직접 설치하고 직접 로그인한 것을 써요', reads: '파일은 묻지 않고 읽고, 바꾸기 전에만 물어봐요',
+    comes: '냥파워에 들어 있어요', version: '버전 {version}', using: '사역마 {count}마리가 쓰는 중', fetched: '필요할 때 내려받아요', how: '공식 안내대로 설치하면 여기에 나타나요', away: '아직 안 온 {count}종',
+    limits: {
+      title: '멈추고 물어볼 때', hours: '{count}시간', messages: '{count}개', from: '외부 프로그램에만, 다음 일부터 적용돼요',
+      hoursName: '한 가지 일을 이어서 하는 최대 시간', hoursHint: '시간이 되면 멈추고 계속할지 물어봐요', hoursUnit: '시간',
+      messagesName: '한 가지 일에 주고받는 최대 메시지', messagesHint: '얼마나 썼는지 알려 주지 않아서 대신 세어요', messagesUnit: '개',
+    },
+  },
   came: { done: '{name}: 끝냈어요', failed: '{name}: 해내지 못했어요', blocked: '{name}: 막혔어요', cancelled: '{name}: 멈췄어요' },
 }
 export default messages

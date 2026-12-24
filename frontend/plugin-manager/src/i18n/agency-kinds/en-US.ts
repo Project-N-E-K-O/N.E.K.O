@@ -78,6 +78,16 @@ const messages: KindsMessages = {
     from: 'A tick counts from the next task on', resummon: 'Too late for this one. It counts for a familiar summoned with it', note: 'Looks after', noteHint: 'Say, code review', entry: 'Who can help',
     ours: 'Ours', outsideTitle: 'Other programs',
   },
+  runtime: {
+    first: 'New work goes first to', swap: 'Change', now: 'Work in hand stays where it is', meanwhile: 'It cannot come yet. New work goes to the house one',
+    outside: 'You install them and sign in yourself', reads: 'They read files without asking, and ask before they change anything',
+    comes: 'Comes with NekoPower', version: 'Version {version}', using: '{count} familiar uses it | {count} familiars use it', fetched: 'Downloaded when it is needed', how: 'Install it as its maker says, and it shows up here', away: '{count} more kind not here yet | {count} more kinds not here yet',
+    limits: {
+      title: 'When to stop and ask you', hours: '{count} hour | {count} hours', messages: '{count} message | {count} messages', from: 'For other programs only, from the next task on',
+      hoursName: 'Longest a task may run on', hoursHint: 'Then it stops and asks whether to go on', hoursUnit: 'hours',
+      messagesName: 'Most messages in a task', messagesHint: 'They do not say what they use, so this is counted for you', messagesUnit: 'messages',
+    },
+  },
   came: { done: '{name} is done', failed: '{name} did not manage it', blocked: '{name} is stuck', cancelled: '{name} was stopped' },
 }
 export default messages

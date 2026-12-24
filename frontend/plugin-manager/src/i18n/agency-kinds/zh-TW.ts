@@ -78,6 +78,16 @@ const messages: KindsMessages = {
     from: '勾了就算，從下一件事開始', resummon: '這一隻用不上，重新召喚一隻時帶上才算', note: '它負責什麼', noteHint: '例如：審程式碼', entry: '可以請誰幫忙',
     ours: '我們帶的', outsideTitle: '外部程式',
   },
+  runtime: {
+    first: '新工作先交給', swap: '換一種', now: '正在辦的工作不會換', meanwhile: '它還來不了，新工作先給家裡的',
+    outside: '用的是你自己裝、自己登入的那份', reads: '讀檔案不會先問你，改東西前才問',
+    comes: '隨喵能力內建', version: '版本 {version}', using: '{count} 隻使魔在用', fetched: '用到的時候再下載', how: '照官方的說明裝好，再回來就能看見它', away: '還沒請來的 {count} 種',
+    limits: {
+      title: '什麼時候停下來問你', hours: '{count} 小時', messages: '{count} 則', from: '只管外部程式，改了從下一件事開始算',
+      hoursName: '一件事最多連著辦多久', hoursHint: '到了就停下來，問你要不要接著辦', hoursUnit: '小時',
+      messagesName: '一件事最多來回多少則', messagesHint: '它們不報用了多少，只能這樣替你數著', messagesUnit: '則',
+    },
+  },
   came: { done: '{name}辦完了', failed: '{name}沒辦成', blocked: '{name}卡住了', cancelled: '{name}停下了' },
 }
 export default messages

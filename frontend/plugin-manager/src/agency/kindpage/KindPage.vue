@@ -25,6 +25,7 @@
               <dd v-else :title="fact.id === 'path' ? fact.value : undefined">{{ fact.value }}</dd>
             </div>
           </dl>
+          <DshRemove v-if="row.name === 'dsh' && row.installed" :row="row" @gone="look" />
         </section>
       </section>
       <div class="kpage__low">
@@ -65,6 +66,7 @@ import type { KindRow } from '../summon/kindRow'
 import { useWords } from '../words'
 import AccountList from './AccountList.vue'
 import AddAccountDialog from './AddAccountDialog.vue'
+import DshRemove from './DshRemove.vue'
 
 /**
  * One kind: whether it is here, what it can and cannot do, the user's sign-ins in it, where its program is.

@@ -7,7 +7,11 @@ const MOMENTS = new Set(['read_at', 'resets_at', 'last_used_at', 'created_at'])
 export function kindsOf(read, by) {
   const kinds = JSON.parse(JSON.stringify(read('kinds')), (key, value) => (MOMENTS.has(key) && typeof value === 'number' ? value + by : value))
   const listed = read('runtimes')
-  return { default: listed.default, rows: [...listed.runtimes, ...kinds.runtimes], installation: kinds.installation, accounts: kinds.accounts, partners: kinds.partners }
+  return {
+    default: listed.default, rows: [...listed.runtimes, ...kinds.runtimes], installation: kinds.installation, accounts: kinds.accounts, partners: kinds.partners,
+    dsh: { version: '0.0.9', supported: true, downloading: false, download_bytes: 98_500_000, downloaded_bytes: null, last_error: null, last_error_code: null },
+    limit: { seconds: { value: 14_400, set: null, default: 14_400, min: 1800, max: 144_000 }, messages: { value: 60, set: null, default: 60, min: 10, max: 600 } },
+  }
 }
 
 /** The answer to a request of theirs, `[body, status]`; undefined where it is none. */
@@ -19,6 +23,24 @@ export function answerKinds(kinds, method, path, body) {
     if (!kinds.rows.some((row) => row.name === body.runtime)) return refuse('bad_preference', 400)
     kinds.default = body.runtime
     return [list()]
+  }
+  if (path.startsWith('/console/runtime/') || path === '/console/runtime') {
+    const row = kinds.rows.find((each) => each.name === 'dsh')
+    if (path.endsWith('/install')) kinds.dsh.downloading = true
+    if (path.endsWith('/uninstall')) {
+      if (row.sessions) return refuse('dsh_in_use', 409)
+      row.installed = false
+    }
+    row.installing = kinds.dsh.downloading
+    return [{ ...list(), dsh: { ...kinds.dsh, installed: row.installed, sessions: row.sessions, preference: kinds.default }, plugins: [] }]
+  }
+  if (path === '/console/work-limit') {
+    if (method === 'POST') for (const [what, to] of Object.entries(body)) {
+      const limit = kinds.limit[what]
+      if (to < limit.min || to > limit.max) return refuse('out_of_range', 400)
+      Object.assign(limit, { value: to ?? limit.default, set: to })
+    }
+    return [{ success: true, ...kinds.limit }]
   }
   const [, name, what] = /^\/console\/runtimes\/([^/]+)(\/accounts)?$/.exec(path) ?? []
   if (name) {

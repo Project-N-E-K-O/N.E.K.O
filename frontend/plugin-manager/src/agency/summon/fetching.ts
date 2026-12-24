@@ -9,6 +9,18 @@ const EVERY_MS = 1500
 /** What it takes on the disk once it is unpacked; the host does not say. */
 const UNPACKED = '270 MB'
 
+/** How far it is, or why it did not come; how large it is before it is fetched. */
+export function wordsOfDsh(dsh: RuntimeView['dsh'], t: (key: string, values?: Record<string, unknown>) => string, te: (key: string) => boolean): string {
+  if (!dsh.supported) return t('power.runtime.dsh.unsupported')
+  if (dsh.downloading) {
+    return dsh.downloaded_bytes && dsh.download_bytes
+      ? t('power.runtime.dsh.progress', { done: formatBytes(dsh.downloaded_bytes), total: formatBytes(dsh.download_bytes) })
+      : t('power.runtime.dsh.starting')
+  }
+  if (dsh.last_error_code) return t(te(`power.errors.${dsh.last_error_code}`) ? `power.errors.${dsh.last_error_code}` : 'power.errors.dsh_install')
+  return dsh.download_bytes ? t('power.runtime.dsh.size', { download: formatBytes(dsh.download_bytes), installed: UNPACKED }) : ''
+}
+
 export function useFetching(there: () => void) {
   const { t, te } = useI18n()
   const now = ref<RuntimeView['dsh'] | null>(null)
@@ -37,15 +49,7 @@ export function useFetching(there: () => void) {
   const about = computed(() => {
     const dsh = now.value
     if (failure.value && !dsh?.downloading) return describeConsoleError(failure.value, t, te)
-    if (!dsh) return ''
-    if (!dsh.supported) return t('power.runtime.dsh.unsupported')
-    if (dsh.downloading) {
-      return dsh.downloaded_bytes && dsh.download_bytes
-        ? t('power.runtime.dsh.progress', { done: formatBytes(dsh.downloaded_bytes), total: formatBytes(dsh.download_bytes) })
-        : t('power.runtime.dsh.starting')
-    }
-    if (failed.value) return t(te(`power.errors.${dsh.last_error_code}`) ? `power.errors.${dsh.last_error_code}` : 'power.errors.dsh_install')
-    return dsh.download_bytes ? t('power.runtime.dsh.size', { download: formatBytes(dsh.download_bytes), installed: UNPACKED }) : ''
+    return dsh ? wordsOfDsh(dsh, t, te) : ''
   })
   return { about, failed, can: computed(() => !!now.value?.supported && !now.value.downloading && !now.value.installed), start: () => ask(installDsh) }
 }

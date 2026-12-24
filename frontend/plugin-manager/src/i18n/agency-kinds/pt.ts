@@ -78,6 +78,16 @@ const messages: KindsMessages = {
     from: 'Vale a partir da próxima tarefa', resummon: 'Para este não vale mais. Vale se for escolhido ao invocar outro', note: 'Cuida de', noteHint: 'Ex.: revisar código', entry: 'Quem pode ajudar',
     ours: 'Os nossos', outsideTitle: 'Programas externos',
   },
+  runtime: {
+    first: 'O que é novo vai primeiro para', swap: 'Trocar', now: 'O que está em andamento não muda', meanwhile: 'Ainda não pode vir. O novo vai para o da casa',
+    outside: 'Você instala e eles usam o seu login', reads: 'Leem arquivos sem perguntar e perguntam antes de mudar algo',
+    comes: 'Vem com o NekoPower', version: 'Versão {version}', using: '{count} familiar usando | {count} familiares usando', fetched: 'É baixado quando for preciso', how: 'Instale pelas instruções oficiais e ele aparece aqui', away: '{count} que ainda não veio | {count} que ainda não vieram',
+    limits: {
+      title: 'Quando parar e perguntar', hours: '{count} hora | {count} horas', messages: '{count} mensagem | {count} mensagens', from: 'Só para programas externos, a partir da próxima tarefa',
+      hoursName: 'Tempo máximo por tarefa', hoursHint: 'Depois ele para e pergunta se continua', hoursUnit: 'horas',
+      messagesName: 'Máximo de mensagens por tarefa', messagesHint: 'Eles não dizem quanto gastam, então contamos por você', messagesUnit: 'mensagens',
+    },
+  },
   came: { done: '{name} terminou', failed: '{name} não conseguiu', blocked: '{name} travou', cancelled: '{name} parou' },
 }
 export default messages
