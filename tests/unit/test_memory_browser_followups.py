@@ -614,7 +614,207 @@ async def test_auto_snapshots_have_their_own_quota_and_merges_share_one(tmp_path
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reason", ["manual", "pre_merge", "pre_restore"])
+async def test_pre_sync_delete_snapshot_has_its_own_quota_and_reuses_only_when_live_files_match(tmp_path):
+    import config
+    from memory.analytics.snapshots import alist_snapshots
+
+    char_dir = _seed_memory(tmp_path, "likes jazz", "drinks oolong")
+    manual = [await _snapshot(tmp_path, label=f"m{i}") for i in range(4)]
+
+    first = await _snapshot(tmp_path, reason="pre_sync_delete")
+    same_state = await _snapshot(tmp_path, reason="pre_sync_delete")
+    assert same_state["snapshot_id"] == first["snapshot_id"]
+
+    # Any change on disk must produce a fresh pre_sync_delete snapshot even within the reuse window.
+    facts = _read_json(char_dir / "facts.json")
+    facts.append({"id": "f2", "entity": "master", "text": "reads sci-fi"})
+    _write_json(char_dir / "facts.json", facts)
+    changed_state = await _snapshot(tmp_path, reason="pre_sync_delete")
+    assert changed_state["snapshot_id"] != first["snapshot_id"]
+
+    # Neither bucket may roll out what the others hold.
+    restores = [await _snapshot(tmp_path, reason="pre_restore") for _ in range(config.MEMORY_BROWSER_AUTO_SNAPSHOT_MAX_KEEP)]
+    listed = await alist_snapshots(NAME, memory_dir=tmp_path)
+    assert {s["snapshot_id"] for s in listed if s["reason"] == "pre_sync_delete"} == {
+        first["snapshot_id"], changed_state["snapshot_id"],
+    }
+    for index in range(config.MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP):
+        facts.append({"id": f"extra{index}", "entity": "master", "text": f"extra {index}"})
+        _write_json(char_dir / "facts.json", facts)
+        await _snapshot(tmp_path, reason="pre_sync_delete")
+    listed = await alist_snapshots(NAME, memory_dir=tmp_path)
+    syncs = {s["snapshot_id"] for s in listed if s["reason"] == "pre_sync_delete"}
+    assert len(syncs) == config.MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP
+    assert first["snapshot_id"] not in syncs
+    assert {s["snapshot_id"] for s in listed if s["reason"] == "pre_restore"} == {r["snapshot_id"] for r in restores}
+    assert {s["snapshot_id"] for s in listed if s["reason"] == "manual"} == {m["snapshot_id"] for m in manual}
+
+
+def test_small_sync_deletions_share_the_backup_that_already_holds_them(tmp_path):
+    from memory.analytics.snapshots import create_snapshot_sync, list_snapshots
+
+    char_dir = _seed_memory(tmp_path, "likes jazz", "drinks oolong")
+    rows = [{"id": f"f{index}", "entity": "master", "text": f"fact {index}"} for index in range(6)]
+    _write_json(char_dir / "facts.json", rows)
+
+    def before_deleting(*gone):
+        entries = [("fact", row["entity"], row["id"], row["text"]) for row in gone]
+        return create_snapshot_sync(NAME, reason="pre_sync_delete", memory_dir=tmp_path, reuse_if_holds=entries)
+
+    large = before_deleting()
+    # Deleted one at a time afterwards: the first backup still holds every one of them.
+    for index in range(4):
+        rows = rows[1:]
+        _write_json(char_dir / "facts.json", rows)
+        assert before_deleting(rows[0])["snapshot_id"] == large["snapshot_id"]
+    # A fact learned since is in no earlier backup, even when another entry there
+    # reads the same: restoring that one would not bring this one back.
+    rows.append({"id": "late", "entity": "master", "text": "fact 0"})
+    _write_json(char_dir / "facts.json", rows)
+    assert before_deleting(rows[-1])["snapshot_id"] != large["snapshot_id"]
+
+    # An old backup is no longer shared, even though it holds the entry.
+    for snap in list_snapshots(NAME, memory_dir=tmp_path):
+        meta_path = char_dir / "browser_snapshots" / snap["snapshot_id"] / "meta.json"
+        meta = _read_json(meta_path)
+        # Shifted, not stamped anew: the order of the two must not change.
+        meta["created_at"] = (datetime.fromisoformat(meta["created_at"]) - timedelta(hours=25)).isoformat()
+        _write_json(meta_path, meta)
+    known = {snap["snapshot_id"] for snap in list_snapshots(NAME, memory_dir=tmp_path)}
+    # Unless nothing changed since: a write that keeps failing for days takes no second slot.
+    assert before_deleting(rows[0])["snapshot_id"] in known
+    _write_json(char_dir / "facts.json", rows[:1])
+    assert before_deleting(rows[0])["snapshot_id"] not in known
+
+
+def test_entries_without_an_id_share_a_backup_too(tmp_path):
+    from memory.analytics.snapshots import create_snapshot_sync
+    from memory.long_term_sync import _entry_id
+
+    char_dir = _seed_memory(tmp_path, "likes jazz", "drinks oolong")
+    rows = [{"entity": "master", "text": f"legacy {index}"} for index in range(3)]
+    _write_json(char_dir / "facts.json", rows)
+    _write_json(char_dir / "persona.json", {"master": {"facts": ["legacy trait"]}})
+    first = create_snapshot_sync(NAME, reason="pre_sync_delete", memory_dir=tmp_path)
+
+    _write_json(char_dir / "facts.json", rows[1:])
+    entries = [("fact", "master", _entry_id("master", rows[1]), "legacy 1"),
+               ("persona", "master", _entry_id("master", {"text": "legacy trait"}), "legacy trait")]
+    again = create_snapshot_sync(NAME, reason="pre_sync_delete", memory_dir=tmp_path, reuse_if_holds=entries)
+    assert again["snapshot_id"] == first["snapshot_id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("requested,used", [
+    ("manual", "manual"), ("pre_merge", "pre_merge"), ("pre_sync_delete", "manual"),
+])
+async def test_a_browser_request_cannot_take_a_sync_slot(monkeypatch, requested, used):
+    from app.memory_server import browser_routes
+
+    create = AsyncMock(return_value={"snapshot_id": "snap_x"})
+    monkeypatch.setattr("memory.analytics.acreate_snapshot", create)
+    body = browser_routes._BrowserSnapshotCreateRequest(label="mine", reason=requested)
+    assert (await browser_routes.browser_create_snapshot(NAME, body))["success"] is True
+    assert create.await_args.kwargs["reason"] == used
+
+
+def test_sync_rollout_keeps_what_an_unfinished_restore_still_needs(tmp_path):
+    import config
+    from memory.analytics.snapshots import create_snapshot_sync, list_snapshots
+    from memory.event_log import EVT_MEMORY_SNAPSHOT_RESTORED
+
+    char_dir = _seed_memory(tmp_path, "likes jazz", "drinks oolong")
+
+    def back_up(text):
+        _write_json(char_dir / "facts.json", [{"id": "f", "entity": "master", "text": text}])
+        return create_snapshot_sync(NAME, reason="pre_sync_delete", memory_dir=tmp_path)["snapshot_id"]
+
+    def kept():
+        return {snap["snapshot_id"] for snap in list_snapshots(NAME, memory_dir=tmp_path)}
+
+    source = back_up("restore source")
+    log = _event_log(tmp_path)
+    restore = log.append(NAME, EVT_MEMORY_SNAPSHOT_RESTORED, {
+        "snapshot_id": source, "pre_restore_snapshot_id": "snap_before_restore"})
+    # A later write can move the sentinel past a restore that never finished.
+    log.advance_sentinel(NAME, restore)
+    assert log.read_since(NAME, log.read_sentinel(NAME)) == []
+    for index in range(config.MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP):
+        back_up(f"state {index}")
+    assert source in kept()
+
+    # Settled restores need nothing any more, so the next rollout may take it.
+    _write_json(char_dir / "browser_snapshots" / "completed_restores.json", ["snap_before_restore"])
+    back_up("after the restore finished")
+    assert source not in kept()
+    assert len(kept()) == config.MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP
+
+
+def test_a_new_backup_survives_its_own_rollout_after_the_clock_is_set_back(tmp_path):
+    import config
+    from memory.analytics.snapshots import create_snapshot_sync, list_snapshots
+
+    char_dir = _seed_memory(tmp_path, "likes jazz", "drinks oolong")
+
+    def back_up(text):
+        _write_json(char_dir / "facts.json", [{"id": "f", "entity": "master", "text": text}])
+        return create_snapshot_sync(NAME, reason="pre_sync_delete", memory_dir=tmp_path)["snapshot_id"]
+
+    earlier = [back_up(f"state {index}") for index in range(config.MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP)]
+    for index, snapshot_id in enumerate(earlier):
+        meta_path = char_dir / "browser_snapshots" / snapshot_id / "meta.json"
+        meta = _read_json(meta_path)
+        meta["created_at"] = (datetime.now() + timedelta(hours=1, minutes=index)).isoformat()
+        _write_json(meta_path, meta)
+    latest = back_up("after the clock moved back")
+    kept = {snap["snapshot_id"] for snap in list_snapshots(NAME, memory_dir=tmp_path)}
+    assert kept == {latest, *earlier[1:]}
+
+
+def test_a_sync_backup_never_rolls_out_a_restore_point_of_another_bucket(tmp_path):
+    from memory.analytics.snapshots import create_snapshot_sync, list_snapshots
+
+    _seed_memory(tmp_path, "likes jazz", "drinks oolong")
+    oldest = create_snapshot_sync(NAME, reason="pre_restore", memory_dir=tmp_path, auto_max_keep=1)
+    # Restoring the oldest one protects it, so its bucket is one over the quota for now.
+    create_snapshot_sync(NAME, reason="pre_restore", memory_dir=tmp_path, auto_max_keep=1, protect=(oldest["snapshot_id"],))
+    create_snapshot_sync(NAME, reason="pre_sync_delete", memory_dir=tmp_path, auto_max_keep=1)
+    reasons = [snap["reason"] for snap in list_snapshots(NAME, memory_dir=tmp_path)]
+    assert sorted(reasons) == ["pre_restore", "pre_restore", "pre_sync_delete"]
+
+
+def test_failed_snapshot_leaves_no_directory_and_costs_no_manual_backup(tmp_path):
+    from memory.analytics import snapshots
+
+    char_dir = _seed_memory(tmp_path, "likes jazz", "drinks oolong")
+    root = char_dir / "browser_snapshots"
+    manual = {snapshots.create_snapshot_sync(NAME, label=f"m{index}", memory_dir=tmp_path)["snapshot_id"]
+              for index in range(3)}
+    write, written = snapshots.atomic_write_bytes, []
+
+    def disk_full_after_one_file(path, data):
+        if written:
+            raise OSError("disk full")
+        written.append(path)
+        write(path, data)
+
+    for _ in range(4):
+        written.clear()
+        with patch("memory.analytics.snapshots.atomic_write_bytes", disk_full_after_one_file), pytest.raises(OSError):
+            snapshots.create_snapshot_sync(NAME, reason="pre_sync_delete", memory_dir=tmp_path)
+        assert written
+        assert {child.name for child in root.iterdir()} == manual
+
+    # Directories left by a killed process sort after every date, yet take no manual slot.
+    for index in range(5):
+        (root / f"snap_leftover_{index}").mkdir()
+    newest = snapshots.create_snapshot_sync(NAME, memory_dir=tmp_path, max_keep=4)["snapshot_id"]
+    kept = {snap["snapshot_id"] for snap in snapshots.list_snapshots(NAME, memory_dir=tmp_path)}
+    assert kept == manual | {newest}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["manual", "pre_merge", "pre_restore", "pre_sync_delete"])
 async def test_snapshot_delete_only_removes_the_confirmed_backup(tmp_path, reason):
     from memory.analytics.snapshots import alist_snapshots
 
@@ -733,6 +933,7 @@ async def test_snapshot_delete_through_browser_proxy(tmp_path, monkeypatch):
         assert body["max_keep"] == {
             "manual": config.MEMORY_BROWSER_SNAPSHOT_MAX_KEEP,
             "auto": config.MEMORY_BROWSER_AUTO_SNAPSHOT_MAX_KEEP,
+            "sync": config.MEMORY_BROWSER_SYNC_SNAPSHOT_MAX_KEEP,
         }
 
     assert (char_dir / "persona.json").is_file()

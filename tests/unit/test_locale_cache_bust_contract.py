@@ -987,9 +987,16 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-23-acp-refused-stopped",
         "2026-12-24-sticker-save-acp-merge",
         "2026-12-24-partner-asked-in",
-        "2026-12-24-character-backup-pending",
+        "2026-12-23-long-term-sync-wipe-guard",
+        "2026-12-23-long-term-sync-wipe-guard-merge",
+        "2026-12-23-long-term-wipe-decision",
+        "2026-12-24-long-term-wipe-main-merge",
+        "2026-12-24-long-term-wipe-partner-asked-in-merge",
         "2026-12-24-neko-wording-after-partner",
+        "2026-12-24-character-backup-pending",
         "2026-12-24-character-backup-neko-wording",
+        "2026-12-24-character-backup-handover",
+        "2026-12-24-long-term-wipe-neko-wording-merge",
     }
 )
 
@@ -1002,7 +1009,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "df463f388f2439730e1d876423b9cd0a6214e3bda6c5b98a86ff6853475962fa"
+LOCALE_KEY_SIGNATURE = "6206bfa2df5068f870d353959148e2775b2cc39d78257cb42bfbf26e7b50c771"
 
 
 _BUMP_INSTRUCTIONS = (

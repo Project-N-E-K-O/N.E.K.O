@@ -219,6 +219,7 @@ const messages: PowerMessages = {
       optionalHint: '지금 쓸 수 없거나 이 작업의 모델을 쓸 수 없으면 내장 런타임으로 바꿔요.',
       missingHint: '아직 설치되지 않았어요. 선택해도 설치하기 전까지는 새 작업에 내장 런타임을 써요.',
       readsUnasked: '파일을 읽을 때는 먼저 묻지 않아요.',
+      untried: '아직 써 보지 않아서, 먼저 묻지 않고 움직일 수 있어요.',
       asksNothing: '무엇을 하든 먼저 묻지 않아요.',
       note: '런타임을 지정한 사역마와 진행 중인 작업에는 영향이 없어요.',
     },

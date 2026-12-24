@@ -72,6 +72,7 @@ Schema:
     'last_a_msg_ts': datetime,    # latest message timestamp actually processed by path A (path B's upstream boundary)
     'last_b_check_ts': datetime,  # ISO cursor for path B window start
     'b_tick_counter': int,        # ticks since last path B trigger
+    'b_follows_backlog': bool,    # path A's last pass was a full page, so path B runs with the next one too
     # Liveness counters (in-memory only): cursor key -> consecutive failure count.
     # Successful mark_done clears the corresponding path's counter. Resetting on restart is an intentional soft fallback:
     # retry MEMORY_LIVENESS_MAX_ATTEMPTS times after restart before dead-lettering, preventing memory
@@ -471,6 +472,46 @@ async def _judge_pending(name: str) -> None:
         logger.debug(f"[SignalLoop] {name}: 独立判分本轮跳过: {e}")
 
 
+def _path_b_cold_lookback() -> timedelta:
+    """How far before A's position B starts when it has no cursor yet.
+
+    A ticks need not follow the IDLE gate cadence: the turn-count gate
+    (accumulated EVIDENCE_SIGNAL_CHECK_EVERY_N_TURNS) can also trigger them, and
+    sparse turns (intermittent user speech, turn intervals >> IDLE_MIN) may
+    separate ticks by much more than IDLE_MIN. Estimating only N_TICKS x IDLE_MIN
+    could place the start inside A's already-processed range, making B permanently
+    skip earlier content, so the larger of the two cadences is used. LIMIT bounds
+    prompts and Stage-1 dedup hashes prevent duplicate writes, so overshooting is safe.
+    """
+    ticks = max(EVIDENCE_AI_AWARE_EVERY_N_A_TICKS, EVIDENCE_SIGNAL_CHECK_EVERY_N_TURNS)
+    return timedelta(minutes=ticks * EVIDENCE_SIGNAL_CHECK_IDLE_MINUTES)
+
+
+async def _read_path_a_page(name: str, start: datetime, now: datetime) -> tuple[list, datetime, bool]:
+    """One page of path A's window: ``(rows, next cursor, whether more rows follow)``.
+
+    Rows stored together share one timestamp, and the window includes its start.
+    A full page therefore leaves its last timestamp to the next page, which then
+    reads that group whole and nothing twice. A group too large for a page is
+    read in one go, or its overflow could never be reached.
+    """
+    read = runtime.time_manager.aretrieve_original_by_timeframe
+    rows = await read(name, start, now, limit_rows=MAX_AI_AWARE_WINDOW_MSGS)
+    if len(rows) < MAX_AI_AWARE_WINDOW_MSGS:
+        return rows, now, False
+    first, last = _coerce_db_ts(rows[0][0]), _coerce_db_ts(rows[-1][0])
+    if last is None:
+        return rows, now, False
+    if first != last:
+        return [row for row in rows if _coerce_db_ts(row[0]) != last], last, True
+    # The stored value itself, since the bounds are compared as stored.
+    group = await read(name, rows[0][0], rows[0][0])
+    if len(group) < len(rows):
+        # Failed reads come back empty; keep the cursor for the next round.
+        raise RuntimeError("signal_window_read_incomplete")
+    return group, last + timedelta(microseconds=1), True
+
+
 async def _run_path_b(name: str, state: dict) -> None:
     """Path B: AI-aware Stage-1 only (does not enter the Stage-2 evidence loop).
 
@@ -536,24 +577,9 @@ async def _run_path_b(name: str, state: dict) -> None:
         last_b = last_b.replace(tzinfo=None)
         state['last_b_check_ts'] = last_b
     if last_b is None:
-        # Cold-start lookback: last_b is unset on B's first trigger, so estimate a start.
-        # A ticks need not follow the IDLE gate cadence: the turn-count gate
-        # (accumulated EVIDENCE_SIGNAL_CHECK_EVERY_N_TURNS) can also trigger them, and sparse turns
-        # (intermittent user speech, turn intervals >> IDLE_MIN) may separate ticks
-        # by much more than IDLE_MIN. Estimating only N_TICKS x IDLE_MIN could place the cold-start
-        # boundary inside A's already-processed range, making B permanently skip earlier content.
-        # AI-only msg（Codex P2 round-6 on PR #1408）。
-        # Fix: use max(piggyback cadence, turn-count cadence) x IDLE_MIN as the estimate's
-        # upper bound: max(3, 10) x 10min = 100min by default. LIMIT bounds prompts;
-        # Stage-1 dedup hashes prevent duplicate writes, so overshooting is safe.
-        cold_start_ticks_estimate = max(
-            EVIDENCE_AI_AWARE_EVERY_N_A_TICKS,
-            EVIDENCE_SIGNAL_CHECK_EVERY_N_TURNS,
-        )
-        estimated_a_coverage = timedelta(
-            minutes=cold_start_ticks_estimate * EVIDENCE_SIGNAL_CHECK_IDLE_MINUTES
-        )
-        last_b = last_a_msg_ts - estimated_a_coverage
+        # Cold-start lookback: last_b is unset on B's first trigger, so estimate a start
+        # (Codex P2 round-6 on PR #1408).
+        last_b = last_a_msg_ts - _path_b_cold_lookback()
 
     if last_b >= last_a_msg_ts:
         # Empty window: B has caught up with A.
@@ -753,6 +779,49 @@ async def _run_path_b(name: str, state: dict) -> None:
     state['b_extract_failures'] = {}
 
 
+async def _run_path_b_after_a(name: str, rows: list, *, more: bool, extracted: bool) -> None:
+    """Run path B behind the page path A just finished, when it is B's turn.
+
+    Ordinarily B runs after every ``EVIDENCE_AI_AWARE_EVERY_N_A_TICKS`` windows A
+    extracted from. A backlog read in pages takes B along, its last page and pages
+    another device already read for A (``extracted=False``) included: once A is done
+    nothing would wake B until the user talks some more. A page without user speech
+    never gets here: what the user did not engage with is not B's business either.
+    """
+    state = _signal_check_state.setdefault(
+        name, {'turns_since': 0, 'last_check_ts': None},
+    )
+    follows = more or state.get('b_follows_backlog', False)
+    if not (extracted or follows):
+        return
+    state['b_follows_backlog'] = more
+
+    # Record A's latest actually processed message timestamp as path B's downstream boundary.
+    # Rows are already ORDER BY ts ASC, making the final row the latest within the window.
+    # Use actual message timestamps rather than wall-clock now so B sees only
+    # messages A already inspected, avoiding B processing messages inserted into
+    # SQLite after A's SQL scan finished.
+    last_msg_ts = _coerce_db_ts(rows[-1][0])
+    if last_msg_ts is not None:
+        state['last_a_msg_ts'] = last_msg_ts
+
+    if extracted:
+        state['b_tick_counter'] = state.get('b_tick_counter', 0) + 1
+    if not follows and state['b_tick_counter'] < EVIDENCE_AI_AWARE_EVERY_N_A_TICKS:
+        return
+    state['b_tick_counter'] = 0
+    try:
+        await _run_path_b(name, state)
+    except Exception as e:
+        # B failures must never affect A, already beyond mark_done;
+        # warn only. B retries when b_tick_counter next reaches N;
+        # last_b_check_ts advances its cursor only on success,
+        # so failures retry the same window next time.
+        logger.warning(
+            f"[PathB] {name}: AI-aware Stage-1 失败 (skip 本轮，下次 B trigger 重试): {e}"
+        )
+
+
 async def _sleep(delay: float) -> None:
     await asyncio.sleep(delay)
 
@@ -835,25 +904,42 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                 # permanent skips of messages older than 10 minutes in long chats (section 3.4.3 cursor advancement).
                 # Fall back to IDLE_MINUTES*2 on cold start / missing cursor.
                 start_time = _signal_check_window_start(name, now)
-                if not await outbox_infra._cache_index_ready(name):
+
+                def hold_window():
                     # Do not drain the turn counter or slide a cold-start
-                    # window forward while an older batch is missing.
+                    # window forward while this window cannot be read yet.
                     if review.is_character_periodic_write_admitted(name):
                         state = _signal_check_state.setdefault(name, {"turns_since": processed_turns})
                         if not state.get("last_check_ts"):
                             state["last_check_ts"] = start_time.isoformat()
+                        if state.get("last_b_check_ts") is None:
+                            # Only this device reads the character's own lines, so B
+                            # must not start from A's last message after the wait either.
+                            state["last_b_check_ts"] = start_time - _path_b_cold_lookback()
+
+                if not await outbox_infra._cache_index_ready(name):
+                    hold_window()
                     return
                 from .extraction_handoff import begin_extraction
                 store = runtime.fact_store
-                handoff = await begin_extraction(store, name)
-                rows = await runtime.time_manager.aretrieve_original_by_timeframe(
-                    name, start_time, now,
-                )
-                if handoff is not None:
-                    await handoff.check_current()
+                try:
+                    handoff = await begin_extraction(store, name)
+                    # A backlog of days in one prompt would trim every message to a few
+                    # characters and still mark them all as read. Read it page by page.
+                    rows, read_end, more = await _read_path_a_page(name, start_time, now)
+                    if handoff is not None:
+                        await handoff.check_current()
+                except Exception:
+                    # Deferred (a synced deletion can wait days for the user's
+                    # answer) or read incompletely: nothing here was processed.
+                    hold_window()
+                    raise
+                if more:
+                    # The turns still pending are what starts the next round.
+                    processed_turns = 0
                 if not rows:
                     _signal_check_mark_done(
-                        name, now, processed_turns=processed_turns,
+                        name, read_end, processed_turns=processed_turns,
                     )
                     await _judge_pending(name)
                     return
@@ -869,7 +955,7 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                     # Advance cursor and reset counters normally so the next window containing user messages
                     # enters the normal A+B flow directly.
                     _signal_check_mark_done(
-                        name, now, processed_turns=processed_turns,
+                        name, read_end, processed_turns=processed_turns,
                     )
                     await _judge_pending(name)
                     return
@@ -887,9 +973,10 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                     # Another device already read every message here: advance like a
                     # window without user speech, without a model call.
                     _signal_check_mark_done(
-                        name, now, processed_turns=processed_turns,
+                        name, read_end, processed_turns=processed_turns,
                     )
                     await _judge_pending(name)
+                    await _run_path_b_after_a(name, rows, more=more, extracted=False)
                     return
 
                 try:
@@ -930,7 +1017,7 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                         name,
                         state,
                         cursor_key,
-                        now,
+                        read_end,
                         processed_turns=processed_turns,
                     ):
                         logger.warning(
@@ -966,36 +1053,10 @@ async def _periodic_signal_extraction_loop(*, single_tick: bool = False):
                         logger.debug(f"[SignalLoop] {name}: auto_promote_stale 失败: {e}")
 
                 _signal_check_mark_done(
-                    name, now, processed_turns=processed_turns,
+                    name, read_end, processed_turns=processed_turns,
                 )
 
-                # Record A's latest actually processed message timestamp as path B's downstream boundary.
-                # Rows are already ORDER BY ts ASC, making the final row the latest within the window.
-                # Use actual message timestamps rather than wall-clock now so B sees only
-                # messages A already inspected, avoiding B processing messages inserted into
-                # SQLite after A's SQL scan finished.
-                state = _signal_check_state.setdefault(
-                    name, {'turns_since': 0, 'last_check_ts': None},
-                )
-                last_msg_ts = _coerce_db_ts(rows[-1][0])
-                if last_msg_ts is not None:
-                    state['last_a_msg_ts'] = last_msg_ts
-
-                # Path B trigger: increment counter after successful A; at N invoke
-                # _run_path_b, AI-aware Stage-1 only, documented in its docstring.
-                state['b_tick_counter'] = state.get('b_tick_counter', 0) + 1
-                if state['b_tick_counter'] >= EVIDENCE_AI_AWARE_EVERY_N_A_TICKS:
-                    state['b_tick_counter'] = 0
-                    try:
-                        await _run_path_b(name, state)
-                    except Exception as e:
-                        # B failures must never affect A, already beyond mark_done;
-                        # warn only. B retries when b_tick_counter next reaches N;
-                        # last_b_check_ts advances its cursor only on success,
-                        # so failures retry the same window next time.
-                        logger.warning(
-                            f"[PathB] {name}: AI-aware Stage-1 失败 (skip 本轮，下次 B trigger 重试): {e}"
-                        )
+                await _run_path_b_after_a(name, rows, more=more, extracted=True)
             except Exception as e:
                 logger.debug(f"[SignalLoop] {name}: 处理失败: {e}")
 

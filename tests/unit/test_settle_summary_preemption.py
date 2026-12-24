@@ -1014,10 +1014,11 @@ async def test_rebuttal_tick_repairs_index_even_when_powerful_memory_is_off(
 
 
 @pytest.mark.asyncio
-async def test_signal_window_and_turn_counter_survive_a_cache_index_gap(runtime, monkeypatch):
+@pytest.mark.parametrize("gap", ["cache_index", "sync_inbox", "inbox_while_reading", "partial_read"])
+async def test_signal_window_and_turn_counter_survive_a_gap(runtime, monkeypatch, gap):
     from datetime import datetime
 
-    from app.memory_server import gates, outbox_infra, review, signal_extraction as signals
+    from app.memory_server import extraction_handoff, gates, outbox_infra, review, signal_extraction as signals
 
     name = "Neko"
     state = {"turns_since": 2, "last_check_ts": None}
@@ -1027,10 +1028,25 @@ async def test_signal_window_and_turn_counter_survive_a_cache_index_gap(runtime,
     monkeypatch.setattr(signals, "_judge_pending", AsyncMock())
     monkeypatch.setattr(review, "is_character_periodic_write_admitted", lambda _: True)
     monkeypatch.setattr(gates, "_ais_powerful_memory_enabled", AsyncMock(return_value=True))
-    monkeypatch.setattr(outbox_infra, "_cache_index_ready", AsyncMock(side_effect=[False, True]))
+    ready, begin, read = AsyncMock(return_value=True), AsyncMock(return_value=None), AsyncMock(return_value=[])
+    waiting = extraction_handoff.ExtractionDeferred("extraction_view_changed")
+    if gap == "cache_index":
+        ready.side_effect = [False, False, True]
+    elif gap == "sync_inbox":
+        begin.side_effect = [waiting, waiting, None]
+    elif gap == "inbox_while_reading":
+        begin.return_value = SimpleNamespace(check_current=AsyncMock(side_effect=[waiting, waiting, None]))
+    else:
+        # A page full of one timestamp is read again whole; that second read comes back empty.
+        stored = datetime.now()
+        full = [(stored, "s", "{}"), (stored, "s", "{}")]
+        monkeypatch.setattr(signals, "MAX_AI_AWARE_WINDOW_MSGS", len(full))
+        read.side_effect = [full, [], full, [], []]
+    reads_early = gap in ("inbox_while_reading", "partial_read")
+    monkeypatch.setattr(outbox_infra, "_cache_index_ready", ready)
+    monkeypatch.setattr(extraction_handoff, "begin_extraction", begin)
     config = SimpleNamespace(aload_characters=AsyncMock(return_value={"猫娘": {name: {}}}))
     monkeypatch.setattr(runtime, "_config_manager", config)
-    read = AsyncMock(return_value=[])
     monkeypatch.setattr(runtime, "time_manager", SimpleNamespace(aretrieve_original_by_timeframe=read))
 
     async def tick():
@@ -1041,12 +1057,130 @@ async def test_signal_window_and_turn_counter_survive_a_cache_index_gap(runtime,
             await signals._periodic_signal_extraction_loop()
 
     await tick()
-    read.assert_not_awaited()
+    assert bool(read.await_count) == reads_early
     assert state["turns_since"] == 2
     anchor = datetime.fromisoformat(state["last_check_ts"])
+    # Another round of waiting must not slide the cold-start window forward.
+    await tick()
+    assert bool(read.await_count) == reads_early
+    assert state["turns_since"] == 2
+    assert datetime.fromisoformat(state["last_check_ts"]) == anchor
+    # The character's own lines are read only here, so that pass keeps its start too.
+    assert state["last_b_check_ts"] == anchor - signals._path_b_cold_lookback()
     await tick()
     assert read.await_args.args[1] == anchor
     assert state["turns_since"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backlog", ["spread", "one_timestamp"])
+async def test_a_backlog_is_extracted_page_by_page_without_skipping(runtime, monkeypatch, backlog):
+    from datetime import datetime, timedelta
+
+    from app.memory_server import extraction_handoff, gates, outbox_infra, review, signal_extraction as signals
+
+    name, page = "Neko", 4
+    start = datetime.now() - timedelta(days=2)
+    # Messages stored together share a timestamp, possibly more of them than a page holds.
+    minutes = range(10) if backlog == "spread" else [0] * 6 + [1, 2]
+    rows = [(start + timedelta(minutes=minute), "s", json.dumps(
+        {"type": "human", "data": {"content": f"message {index}"}})) for index, minute in enumerate(minutes)]
+
+    async def read(_name, begin, end, limit_rows=None):
+        return [row for row in rows if begin <= row[0] <= end][:limit_rows]
+
+    extract, own_lines = AsyncMock(return_value=([], [], [])), AsyncMock(return_value=[])
+    state = {"turns_since": 2, "last_check_ts": (start - timedelta(minutes=1)).isoformat()}
+    monkeypatch.setattr(signals, "MAX_AI_AWARE_WINDOW_MSGS", page)
+    monkeypatch.setattr(signals, "_signal_check_state", {name: state})
+    monkeypatch.setattr(signals, "_run_signal_check_with_character_locale", lambda n, fn: fn(n))
+    monkeypatch.setattr(signals, "_judge_pending", AsyncMock())
+    monkeypatch.setattr(signals, "_organizes", lambda _: True)
+    monkeypatch.setattr(review, "is_character_periodic_write_admitted", lambda _: True)
+    monkeypatch.setattr(gates, "_ais_powerful_memory_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(outbox_infra, "_cache_index_ready", AsyncMock(return_value=True))
+    monkeypatch.setattr(extraction_handoff, "begin_extraction", AsyncMock(return_value=None))
+    monkeypatch.setattr(runtime, "_config_manager",
+                        SimpleNamespace(aload_characters=AsyncMock(return_value={"猫娘": {name: {}}})))
+    monkeypatch.setattr(runtime, "time_manager", SimpleNamespace(aretrieve_original_by_timeframe=read))
+    monkeypatch.setattr(runtime, "fact_store", SimpleNamespace(
+        aextract_facts_and_detect_signals=extract, aextraction_progress=AsyncMock(return_value={"a": [], "b": []}),
+        aextract_facts_with_known_pool=own_lines, aload_facts=AsyncMock(return_value=[])))
+    monkeypatch.setattr(runtime, "reflection_engine", SimpleNamespace(aauto_promote_stale=AsyncMock()))
+
+    for _ in range(8):
+        await signals._periodic_signal_extraction_loop(single_tick=True)
+        if state["turns_since"] == 0:
+            break
+        assert datetime.fromisoformat(state["last_check_ts"]) <= rows[-1][0]
+    assert state["turns_since"] == 0
+
+    def pages(calls):
+        return [[int(message.content.split()[-1]) for message in call.args[1]] for call in calls.await_args_list]
+
+    read_pages = pages(extract)
+    assert len(read_pages) > 1
+    # Every message once, in order.
+    assert [number for numbers in read_pages for number in numbers] == list(range(len(rows)))
+    assert state["last_a_msg_ts"] == rows[-1][0]
+    if backlog == "spread":
+        assert all(len(numbers) <= page for numbers in read_pages)
+        # The pass over the character's own lines gets to the end as well, without another user turn.
+        assert {number for numbers in pages(own_lines) for number in numbers} == set(range(len(rows)))
+        assert state["last_b_check_ts"] == rows[-1][0]
+
+
+@pytest.mark.asyncio
+async def test_her_own_lines_are_read_even_if_another_device_read_the_users(runtime, monkeypatch):
+    """Path A skips the last page of a backlog; path B must still get there without another user turn."""
+    from datetime import datetime, timedelta
+
+    from app.memory_server import extraction_handoff, gates, outbox_infra, review, signal_extraction as signals
+
+    name, page = "Neko", 4
+    start = datetime.now() - timedelta(days=2)
+    # The first page leaves its last timestamp to the second one.
+    minutes, kinds = [0, 1, 2, 3, 3], ["human", "ai", "human", "ai", "human"]
+    rows = [(start + timedelta(minutes=minute), "s", json.dumps({"type": kind, "data": {"content": f"line {index}"}}))
+            for index, (minute, kind) in enumerate(zip(minutes, kinds))]
+
+    async def read(_name, begin, end, limit_rows=None):
+        return [row for row in rows if begin <= row[0] <= end][:limit_rows]
+
+    async def unread(_name, passage, messages):
+        # The phone's user pass already covered the last line; her own lines are nobody else's job.
+        return [m for m in messages if passage == "b" or m.content != f"line {len(rows) - 1}"]
+
+    extract, own_lines = AsyncMock(return_value=([], [], [])), AsyncMock(return_value=[])
+    state = {"turns_since": 2, "last_check_ts": (start - timedelta(minutes=1)).isoformat()}
+    monkeypatch.setattr(signals, "MAX_AI_AWARE_WINDOW_MSGS", page)
+    monkeypatch.setattr(signals, "_signal_check_state", {name: state})
+    monkeypatch.setattr(signals, "_run_signal_check_with_character_locale", lambda n, fn: fn(n))
+    monkeypatch.setattr(signals, "_judge_pending", AsyncMock())
+    monkeypatch.setattr(signals, "_organizes", lambda _: True)
+    monkeypatch.setattr(signals, "_unread_messages", unread)
+    monkeypatch.setattr(review, "is_character_periodic_write_admitted", lambda _: True)
+    monkeypatch.setattr(gates, "_ais_powerful_memory_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(outbox_infra, "_cache_index_ready", AsyncMock(return_value=True))
+    monkeypatch.setattr(extraction_handoff, "begin_extraction", AsyncMock(return_value=None))
+    monkeypatch.setattr(runtime, "_config_manager",
+                        SimpleNamespace(aload_characters=AsyncMock(return_value={"猫娘": {name: {}}})))
+    monkeypatch.setattr(runtime, "time_manager", SimpleNamespace(aretrieve_original_by_timeframe=read))
+    monkeypatch.setattr(runtime, "fact_store", SimpleNamespace(
+        aextract_facts_and_detect_signals=extract, aextract_facts_with_known_pool=own_lines,
+        aload_facts=AsyncMock(return_value=[])))
+    monkeypatch.setattr(runtime, "reflection_engine", SimpleNamespace(aauto_promote_stale=AsyncMock()))
+
+    for _ in range(2):
+        assert state["turns_since"] == 2
+        await signals._periodic_signal_extraction_loop(single_tick=True)
+    assert state["turns_since"] == 0
+    # The user pass had one page with something to read, and only that one.
+    extract.assert_awaited_once()
+    assert state["last_a_msg_ts"] == state["last_b_check_ts"] == rows[-1][0]
+    assert not state["b_follows_backlog"]
+    assert {m.content for call in own_lines.await_args_list for m in call.args[1]} == {
+        f"line {index}" for index in range(len(rows))}
 
 
 @pytest.mark.asyncio

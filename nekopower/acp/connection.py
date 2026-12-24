@@ -131,12 +131,30 @@ class AcpConnection:
         process = self._process
         return _poll(process) if process is not None else None
 
-    async def open(self, argv: Sequence[str], *, cwd: str, env: Mapping[str, str]) -> None:
-        """Start the agent process. Raises ``OSError`` when it cannot be started."""
+    async def open(
+        self, argv: Sequence[str], *, cwd: str, env: Mapping[str, str],
+        through: Callable[["subprocess.Popen[bytes]"], None] | None = None,
+    ) -> None:
+        """Start the agent process. Raises ``OSError`` when it cannot be started.
+
+        ``through`` is given the process before anything is said to it, and
+        may put something between its pipes and this (``zcode_bridge``).
+        """
         if self._process is not None:
             raise RuntimeError("the connection was opened before")
         self._loop = loop = asyncio.get_running_loop()
-        spawning = loop.run_in_executor(None, self._spawn, list(argv), cwd, dict(env))
+
+        def spawn() -> "subprocess.Popen[bytes]":
+            process = self._spawn(list(argv), cwd, dict(env))
+            if through is not None:
+                try:
+                    through(process)
+                except BaseException:
+                    _discard(process)
+                    raise
+            return process
+
+        spawning = loop.run_in_executor(None, spawn)
         try:
             self._process = await asyncio.shield(spawning)
         except asyncio.CancelledError:
