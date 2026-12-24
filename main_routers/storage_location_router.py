@@ -77,6 +77,7 @@ from utils.storage_migration import (
     StorageMigrationError,
     accept_paused_migration_target,
     can_accept_paused_migration_target,
+    check_character_backup_handover,
     classify_entry_no_follow,
     copy_evidence_entries,
     create_pending_storage_migration,
@@ -696,7 +697,9 @@ async def _apply_storage_mutation_writes_or_rollback(
         # reject inside the transaction. Only a successful rollback may report
         # that latter conflict as a retryable model-workshop error.
         if not snapshot_out or snapshot_out.get("_write_outcome") == "rolled_back":
-            if isinstance(exc, StorageMigrationError) and exc.error_code == "target_confirmation_required":
+            if isinstance(exc, StorageMigrationError) and exc.error_code in (
+                "target_confirmation_required", "migration_character_backup_pending",
+            ):
                 return None, {"ok": False, "error_code": exc.error_code, "error": exc.message}
             blocked = _model_workshop_migration_error(exc)
             if blocked is not None:
@@ -985,10 +988,19 @@ def _model_workshop_migration_error(exc) -> dict[str, Any] | None:
     return {"ok": False, "error_code": code, "error": messages[code]}
 
 
-async def _workshop_migration_preflight(current_root: Path, target_root: Path):
+async def _migration_preflight(config_manager, anchor_root: Path, current_root: Path, target_root: Path):
     """Read-only and off the event loop; actual scheduling must check again."""
+    def check_ready():
+        checkpoint = load_storage_migration(config_manager, anchor_root=anchor_root)
+        check_character_backup_handover(checkpoint, current_root)
+        model_workshop.check_migration_ready(current_root, target_root)
+
     try:
-        await _run_locked_storage_job(partial(model_workshop.check_migration_ready, current_root, target_root))
+        await _run_locked_storage_job(check_ready)
+    except StorageMigrationError as exc:
+        if exc.error_code != "migration_character_backup_pending":
+            raise
+        return {"ok": False, "error_code": exc.error_code, "error": exc.message}
     except model_workshop.WorkshopError as exc:
         return _model_workshop_migration_error(exc)
     return None
@@ -2449,10 +2461,10 @@ async def _post_storage_location_select_locked(
 
     # The existing storage overlay previews through /select, while desktop
     # consumers can call /preflight directly. Both must use the same check.
-    workshop_blocked = await _workshop_migration_preflight(current_root, normalized_selected_root)
-    if workshop_blocked is not None:
+    blocked = await _migration_preflight(config_manager, anchor_root, current_root, normalized_selected_root)
+    if blocked is not None:
         response.status_code = 409
-        return workshop_blocked
+        return blocked
 
     restart_preflight = await asyncio.to_thread(
         _build_restart_preflight,
@@ -2531,10 +2543,10 @@ async def post_storage_location_preflight(
             "selection_source": payload.selection_source,
         }
 
-    workshop_blocked = await _workshop_migration_preflight(current_root, normalized_selected_root)
-    if workshop_blocked is not None:
+    blocked = await _migration_preflight(config_manager, anchor_root, current_root, normalized_selected_root)
+    if blocked is not None:
         response.status_code = 409
-        return workshop_blocked
+        return blocked
 
     restart_preflight = await asyncio.to_thread(
         _build_restart_preflight,
@@ -2771,10 +2783,10 @@ async def _post_storage_location_restart_locked(
             **restart_preflight,
         }
 
-    workshop_blocked = await _workshop_migration_preflight(current_root, normalized_selected_root)
-    if workshop_blocked is not None:
+    blocked = await _migration_preflight(config_manager, anchor_root, current_root, normalized_selected_root)
+    if blocked is not None:
         response.status_code = 409
-        return workshop_blocked
+        return blocked
 
     restart_preflight = await asyncio.to_thread(
         _build_restart_preflight,
@@ -2835,7 +2847,10 @@ async def _post_storage_location_restart_locked(
     )
     if write_error is not None:
         reason = write_error.get("error_code", "")
-        response.status_code = 409 if reason.startswith("model_workshop_") or reason == "target_confirmation_required" else 500
+        conflict = reason.startswith("model_workshop_") or reason in (
+            "target_confirmation_required", "migration_character_backup_pending",
+        )
+        response.status_code = 409 if conflict else 500
         if reason == "target_confirmation_required":
             restart_preflight = await asyncio.to_thread(
                 _build_restart_preflight, current_root, normalized_selected_root, config_manager=config_manager,

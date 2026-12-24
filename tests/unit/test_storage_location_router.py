@@ -2722,6 +2722,101 @@ def test_storage_location_select_same_path_stays_blocked_when_pending_migration_
 
 
 @pytest.mark.unit
+def test_second_migration_waits_for_character_backup_handover(tmp_path):
+    from launcher_core import runtime as launcher
+    from services import character_operation_journal as journals
+
+    manager = _make_real_config_manager(tmp_path)
+    first, current, target = [tmp_path / name / "N.E.K.O" for name in ("initial", "second", "third")]
+    roster = first / "config" / "characters.json"
+    roster.parent.mkdir(parents=True)
+    roster.write_text('{"猫娘":{"YUI":{}}}', encoding="utf-8")
+    relative = Path(journals.BACKUP_ROOT_DIRNAME) / "neko-rename-character-legacy" / "YUI.png"
+    backup = first / relative
+    backup.parent.mkdir(parents=True)
+    backup.write_bytes(b"only copy")
+    create_pending_storage_migration(manager, source_root=first, target_root=current, selection_source="recommended")
+    result = run_pending_storage_migration(manager)
+    assert result["completed"]
+    with patch.object(journals, "_publish_rescue", side_effect=PermissionError("busy")):
+        launcher._carry_character_operation_journals(manager, result)
+    current_manager = _make_real_config_manager(tmp_path)
+    checkpoint = get_storage_migration_path(current_manager)
+    before = checkpoint.read_bytes()
+    shutdown = Mock(return_value=None)
+    request = {"selected_root": str(target), "selection_source": "recommended"}
+    with _build_client(current_manager, request_app_shutdown=shutdown) as client:
+        for action in ("select", "preflight", "restart"):
+            response = client.post(f"/api/storage/location/{action}", json=request)
+            assert response.status_code == 409, response.json()
+            assert response.json()["error_code"] == "migration_character_backup_pending"
+            assert checkpoint.read_bytes() == before
+            assert backup.read_bytes() == b"only copy"
+            assert current_manager.load_root_state()["mode"] != ROOT_MODE_MAINTENANCE_READONLY
+        shutdown.assert_not_called()
+        launcher._carry_character_operation_journals(current_manager, {})
+        assert (current / relative).read_bytes() == b"only copy"
+        assert not backup.exists()
+        response = client.post("/api/storage/location/restart", json=request)
+        assert response.status_code == 200, response.json()
+        shutdown.assert_called_once()
+        assert load_storage_migration(current_manager)["source_root"] == str(current)
+    next_result = run_pending_storage_migration(current_manager)
+    assert next_result["completed"]
+    launcher._carry_character_operation_journals(current_manager, next_result)
+    assert (target / relative).read_bytes() == b"only copy"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("case", ["late", "accepted", "cleaned", "other_root", "empty"])
+def test_second_migration_rechecks_only_outstanding_backup_handover(tmp_path, monkeypatch, case):
+    from utils.storage import CHARACTER_BACKUP_DIRNAME
+
+    manager = _DummyConfigManager(tmp_path)
+    first = tmp_path / "previous" / "N.E.K.O"
+    target = tmp_path / "next" / "N.E.K.O"
+    folder = first / CHARACTER_BACKUP_DIRNAME
+    folder.mkdir(parents=True)
+    backup = folder / "set-aside-legacy" / "facts.json"
+    save_storage_migration(manager, {
+        "status": "completed", "source_root": str(first),
+        "target_root": str(tmp_path / "other" if case == "other_root" else manager.app_docs_dir),
+        "accepted_existing_target": case == "accepted",
+        "retained_source_mode": "cleaned" if case == "cleaned" else "manual_retention",
+    })
+    checkpoint = get_storage_migration_path(manager)
+    before = checkpoint.read_bytes()
+    shutdown = Mock(return_value=None)
+    schedule = storage_location_router_module.create_pending_storage_migration
+
+    def write_backup():
+        backup.parent.mkdir()
+        backup.write_bytes(b"history")
+
+    def backup_during_scheduling(*args, **kwargs):
+        write_backup()
+        return schedule(*args, **kwargs)
+
+    if case == "late":
+        monkeypatch.setattr(storage_location_router_module, "create_pending_storage_migration", backup_during_scheduling)
+    elif case != "empty":
+        write_backup()
+    with _build_client(manager, request_app_shutdown=shutdown) as client:
+        response = client.post("/api/storage/location/restart", json={
+            "selected_root": str(target), "selection_source": "recommended",
+        })
+    if case == "late":
+        assert response.status_code == 409, response.json()
+        assert response.json()["error_code"] == "migration_character_backup_pending"
+        assert checkpoint.read_bytes() == before
+        assert backup.read_bytes() == b"history"
+        shutdown.assert_not_called()
+    else:
+        assert response.status_code == 200, response.json()
+        shutdown.assert_called_once()
+
+
+@pytest.mark.unit
 def test_storage_location_restart_persists_checkpoint_and_requests_shutdown(tmp_path):
     config_manager = _DummyConfigManager(tmp_path)
     target_root = tmp_path / "new-storage" / "N.E.K.O"

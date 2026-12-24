@@ -3956,6 +3956,7 @@
         "retainedRoot": "旧数据目录",
         "retainedSourceCleanupFailed": "清理旧数据保留目录失败，请稍后重试。",
         "retainedSourceCleanupIncomplete": "已清理能确认复制完整的部分。以下条目与新目录不一致或缺少复制记录，已原样保留，请手动确认并删除后再点一次「清理旧数据」：",
+        "migrationCharacterBackupPending": "上次迁移的角色备份尚未确认移交，暂时无法再次迁移。请保留旧目录及其备份，重启应用后重试。若问题持续，请检查文件占用和目录权限。",
         "retainedSourceCharacterBackupPending": "旧目录中可能还有恢复角色所需的文件，清理已暂停。请重启应用后重试，不要手动删除旧目录或其中的备份。",
         "retainedRootUnlistable": "旧数据目录的内容无法列出，里面可能还有清理到一半的条目，已暂停清理。请检查该目录的读取权限后再点一次「清理旧数据」。",
         "v1CatchUpSkipped": "旧数据目录里还有这些数据没有搬到当前路径（当前路径里已有同名数据，没有覆盖）。请确认后自行处理：",

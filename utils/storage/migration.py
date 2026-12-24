@@ -417,6 +417,25 @@ def has_retained_character_backups(root: Path) -> bool:
         return True
 
 
+def check_character_backup_handover(checkpoint: dict[str, Any] | None, current_root: Path | str) -> None:
+    """Keep the launcher's last source/target pair until its character backups have arrived."""
+    if not isinstance(checkpoint, dict) or checkpoint.get("accepted_existing_target") is True:
+        return
+    if str(checkpoint.get("status") or "").strip().lower() != STORAGE_MIGRATION_STATUS_COMPLETED:
+        return
+    if checkpoint.get("retained_source_mode") == "cleaned":
+        return
+    target = checkpoint.get("target_root")
+    source = checkpoint.get("retained_source_root") or checkpoint.get("source_root")
+    if not source or not target or not paths_equal(target, current_root) or paths_equal(source, current_root):
+        return
+    if has_retained_character_backups(normalize_runtime_root(source)):
+        raise StorageMigrationError(
+            "migration_character_backup_pending",
+            "上次迁移的角色备份尚未确认移交，暂时无法再次迁移。请保留旧目录及其备份，重启应用后重试。",
+        )
+
+
 def _has_private_cleanup_leftover(root: Path) -> bool:
     try:
         return any(private_cleanup_entry_name(child.name) for child in root.iterdir())
@@ -2996,6 +3015,13 @@ def create_pending_storage_migration(
             # No confirmation dialog is needed for an empty preview, but that
             # absence must still hold when a legacy target is selected later.
             payload["confirmed_target_work"] = receipts
+        # Recheck under the root lock. A new migration replaces the only
+        # checkpoint the launcher can use to resume a previous handover.
+        try:
+            previous = read_json(get_storage_migration_path(config_manager, anchor_root=anchor_root))
+        except FileNotFoundError:
+            previous = None
+        check_character_backup_handover(previous, source_root)
         _remember_transaction_leftover(config_manager, anchor_root=anchor_root)
         return save_storage_migration(config_manager, payload, anchor_root=anchor_root)
 

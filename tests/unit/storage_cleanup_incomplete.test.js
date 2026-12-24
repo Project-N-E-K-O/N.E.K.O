@@ -475,7 +475,7 @@ async function launchPreview(revision, requiresConfirmation) {
   button(messages.storage.useRecommended).listeners.click[0]();
   await new Promise(setImmediate);
   return {
-    window: env.window, posts,
+    window: env.window, created: env.created, posts,
     click: () => button(messages.storage.confirmRestart).listeners.click[0](),
     conflict: (options = {}) => replies.push({ ok: false, status: 409, json: async () => ({
       ...preview, ok: false, error_code: 'target_confirmation_required',
@@ -503,6 +503,18 @@ test('an empty legacy preview needs a new confirmation for work that arrived lat
   assert.ok(!('target_work_revision' in page.posts[0]));
   assert.equal(page.posts[1].target_work_revision, 'changed');
   assert.equal(page.posts[1].confirm_existing_target_content, true);
+});
+
+test('a pending character backup explains why migration cannot restart', async () => {
+  const page = await launchPreview('seen', false);
+  const conflict = { error_code: 'migration_character_backup_pending' };
+  const message = messages.storage.migrationCharacterBackupPending;
+  assert.ok(message);
+  assert.equal(page.window.appStorageLocation.formatError(conflict, 'fallback'), message);
+  page.conflict(conflict);
+  await page.click();
+  assert.equal(page.posts.length, 1);
+  assert.ok(page.created.some(el => !el.hidden && el.textContent === message));
 });
 
 test('a blocked refresh cannot lead to a second restart submission', async () => {

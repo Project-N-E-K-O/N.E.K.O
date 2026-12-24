@@ -989,6 +989,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-12-24-partner-asked-in",
         "2026-12-24-character-backup-pending",
         "2026-12-24-neko-wording-after-partner",
+        "2026-12-24-character-backup-neko-wording",
     }
 )
 
@@ -1001,7 +1002,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "0f617013bf7135896a8b13408ae1c943d7dd0358e156f61541291cac5e086eb9"
+LOCALE_KEY_SIGNATURE = "df463f388f2439730e1d876423b9cd0a6214e3bda6c5b98a86ff6853475962fa"
 
 
 _BUMP_INSTRUCTIONS = (

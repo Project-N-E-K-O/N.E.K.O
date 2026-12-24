@@ -3956,6 +3956,7 @@
         "retainedRoot": "Diretório de dados antigo",
         "retainedSourceCleanupFailed": "Não foi possível limpar o diretório de dados antigo. Tente novamente mais tarde.",
         "retainedSourceCleanupIncomplete": "Foi limpo tudo o que pôde ser confirmado como copiado por completo. Os itens abaixo diferem do novo diretório ou não têm registro de cópia, por isso foram mantidos. Verifique-os, exclua-os manualmente e clique novamente em “Limpar dados antigos”:",
+        "migrationCharacterBackupPending": "Não é possível mover os dados novamente até que a transferência dos backups dos personagens seja confirmada. Mantenha a pasta antiga e os backups. Reinicie o aplicativo e tente novamente. Se o problema persistir, verifique os arquivos em uso e as permissões da pasta.",
         "retainedSourceCharacterBackupPending": "A limpeza foi pausada porque a pasta antiga pode conter arquivos necessários para restaurar um personagem. Reinicie o aplicativo e tente novamente. Não exclua manualmente a pasta antiga nem os backups nela.",
         "retainedRootUnlistable": "Não é possível listar o conteúdo do diretório de dados antigos, por isso pode restar um item de uma limpeza interrompida. A limpeza está pausada. Verifique as permissões de leitura do diretório e clique novamente em “Limpar dados antigos”.",
         "v1CatchUpSkipped": "Há dados no diretório de dados antigos que não foram movidos para o local atual: ele já tem dados com o mesmo nome, que não foram substituídos. Verifique e resolva você mesmo:",
