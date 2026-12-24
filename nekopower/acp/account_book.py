@@ -690,7 +690,7 @@ class AccountBook:
             until = (account.sign_in_at or self._clock()) + SIGN_IN_SECONDS
             while window.poll() is None and self._clock() < until:
                 await asyncio.sleep(_WINDOW_POLL_SECONDS)
-            await self._asked(account.runtime, account.id)
+            await asyncio.shield(self._ask_now(account.runtime, account.id))
         except AccountRefused as exc:
             logger.info("who signed in to an account could not be asked (%s)", exc.code)
         except Exception:  # noqa: BLE001 - nobody waits for this task; the account says it is not signed in
@@ -777,15 +777,19 @@ class AccountBook:
 
     async def check(self, runtime: str, account_id: str) -> Account:
         """Ask an account's agent who is signed in and what is left; no model is asked, and nothing is used up."""
-        account = await self.account(runtime, account_id)
-        if account.login == LOGIN_KEY or account.state == STATE_REFUSED:
-            return account
-        if (runtime, account_id) in self._waiting:
-            raise AccountRefused("account_busy")
-        return await self._asked(runtime, account_id)
+        # Not begun while the account is being changed: who was signed in before says nothing of who is after.
+        # (Begun before that, it is in the way of the change: ``_free``.)
+        async with self._change_of(runtime, account_id):
+            account = await self.account(runtime, account_id)
+            if account.login == LOGIN_KEY or account.state == STATE_REFUSED:
+                return account
+            if (runtime, account_id) in self._waiting:
+                raise AccountRefused("account_busy")
+            asking = self._ask_now(runtime, account_id)
+        return await asyncio.shield(asking)
 
-    async def _asked(self, runtime: str, account_id: str) -> Account:
-        """Ask, or wait for the answer to the one who asked already. It goes on when nobody waits any more."""
+    def _ask_now(self, runtime: str, account_id: str) -> "asyncio.Task[Account]":
+        """Ask, or return the one that asks already. It goes on when nobody waits for it any more."""
         place = (runtime, account_id)
         asking = self._asking.get(place)
         if asking is None:
@@ -800,7 +804,7 @@ class AccountBook:
                     task.exception()
 
             asking.add_done_callback(over)
-        return await asyncio.shield(asking)
+        return asking
 
     async def _standing(self, account: Account, program: Found) -> Standing:
         kind, ways = self._kinds[account.runtime], self._ways(account.runtime)
