@@ -184,11 +184,17 @@ def _write_story_session_slots(
 
 def restore_missing_character_slots(
     index: Path, backup: Path, *, character_id: str, session_ids: set[str],
-) -> None:
-    """During startup rollback, keep later writes and restore only this character's missing slots."""
-    stories = _read_story_session_slots(index)
+) -> bool:
+    """Merge missing slots. Return False only for a corrupt live index with a readable backup."""
+    saved = _read_story_session_slots(backup)
+    try:
+        stories = _read_story_session_slots(index)
+    except NumericV2StoreError as exc:
+        if not _is_story_session_index_content_error(exc):
+            raise
+        return False
     changed = False
-    for story, slots in _read_story_session_slots(backup).items():
+    for story, slots in saved.items():
         for key, session in slots.items():
             # Legacy slots may use a name instead of the immutable ID.
             if key != character_id and session not in session_ids:
@@ -199,6 +205,7 @@ def restore_missing_character_slots(
                 changed = True
     if changed:
         _write_story_session_slots(index, stories)
+    return True
 
 
 def _atomic_write_json_payload(path: Path, payload: Mapping[str, Any]) -> None:

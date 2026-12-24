@@ -376,8 +376,202 @@ async def test_published_merge_target_checks_later_writes_before_roster_rollback
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["delete", "rename"])
+@pytest.mark.parametrize("persistent", [False, True])
+async def test_busy_rollback_journal_does_not_block_live_restore(stage, operation, persistent):
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Old")
+    _add_character(cm, "Keep")
+    write = journal_module._write_journal
+    failures = 0
+    busy = False
+
+    async def fail_reload(**_kwargs):
+        nonlocal busy
+        busy = True
+        return False
+
+    def fail_write(directory, payload):
+        nonlocal failures
+        if busy and (persistent or failures < 2):
+            failures += 1
+            raise PermissionError("journal busy")
+        write(directory, payload)
+
+    with (
+        patch.object(crud, "notify_memory_server_reload", fail_reload),
+        patch.object(journal_module, "_write_journal", fail_write),
+    ):
+        if operation == "rename":
+            response = await crud.rename_catgirl("Old", _DummyRequest({"new_name": "New"}))
+        else:
+            response = await crud.delete_catgirl("Old")
+    assert failures >= 2
+    assert "memory restore failed" not in json.loads(response.body)["error"]
+    assert "Old" in _roster_on_disk(cm)["猫娘"]
+    assert _facts(cm, "Old") == {"note": "history"}
+    assert (cm.card_faces_dir / "Old.png").read_bytes() == b"face-of-Old"
+    assert not (Path(cm.memory_dir) / "New").exists()
+    (Path(cm.memory_dir) / "Old" / "facts.json").write_bytes(b"later")
+    recover_pending_character_operations(cm)
+    assert (Path(cm.memory_dir) / "Old" / "facts.json").read_bytes() == b"later"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", ["empty", "persona", "learned", "invalid"])
+async def test_startup_only_memory_does_not_block_deferred_rename(stage, content):
+    from memory import ensure_character_dir
+    from memory.persona import PersonaManager
+
+    cm = stage.cm
+    _add_character(cm, "Old")
+    await _fail_rename_roster_rollback(stage, restore_files=True)
+    new = Path(ensure_character_dir(cm.memory_dir, "New"))
+    persona = new / "persona.json"
+    if content == "empty":
+        (new / "cache").mkdir()
+    elif content == "invalid":
+        persona.write_bytes(b"broken")
+    else:
+        data = await PersonaManager().aensure_persona("New")
+        if content == "learned":
+            data["neko"]["facts"].append({"text": "saved after rename"})
+            persona.write_text(json.dumps(data), encoding="utf-8")
+        before = persona.read_bytes()
+    report, = recover_pending_character_operations(cm)
+    if content in ("learned", "invalid"):
+        assert report["outcome"] == "abandoned"
+        assert "New" in _roster_on_disk(cm)["猫娘"] and persona.exists()
+        return
+    assert report["outcome"] == "rolled_back"
+    assert "Old" in _roster_on_disk(cm)["猫娘"]
+    assert _facts(cm, "Old") == {"note": "history"}
+    assert not new.exists()
+    if content == "persona":
+        kept, = (stage.root / BACKUP_ROOT_DIRNAME).glob("set-aside-*/memory/New/persona.json")
+        assert kept.read_bytes() == before
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asset", ["memory", "face"])
+async def test_unpublished_new_writes_stay_with_active_name(stage, asset):
+    cm = stage.cm
+    _add_character(cm, "Old")
+    await _fail_rename_roster_rollback(stage, restore_files=False)
+    target = Path(cm.memory_dir) / "New" / "facts.json" if asset == "memory" else cm.card_faces_dir / "New.png"
+    target.write_bytes(b"x" * len(target.read_bytes()))
+    later = target.read_bytes()
+    assert recover_pending_character_operations(cm)[0]["outcome"] == "abandoned"
+    assert "New" in _roster_on_disk(cm)["猫娘"]
+    assert target.read_bytes() == later
+    assert _journal_dirs(cm)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unreadable", [False, True])
+async def test_damaged_live_index_does_not_block_deferred_delete(stage, unreadable):
+    from services.theater.numeric_v2_store import _write_story_session_slots
+
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Old")
+    _add_character(cm, "Keep")
+    index = stage.root / "theater" / "numeric_v2" / "story_sessions.json"
+    index.parent.mkdir(parents=True, exist_ok=True)
+    owner = _roster_on_disk(cm)["猫娘"]["Old"]["_reserved"]["character_id"]
+    _write_story_session_slots(index, {"story": {owner: "original", "keep": "another"}})
+    before = index.read_bytes()
+    save = cm.save_characters
+
+    def fail_roster(data, **kwargs):
+        if kwargs.get("bypass_write_fence"):
+            raise OSError("roster busy")
+        return save(data, **kwargs)
+
+    with (
+        patch.object(crud, "notify_memory_server_reload", AsyncMock(return_value=False)),
+        patch.object(crud, "_restore_snapshot_paths", side_effect=OSError("memory busy")),
+        patch.object(cm, "save_characters", fail_roster),
+    ):
+        await crud.delete_catgirl("Old")
+    assert "Old" not in _roster_on_disk(cm)["猫娘"]
+    index.write_bytes(b"broken" if not unreadable else b"newer active data")
+    if unreadable:
+        read = Path.read_text
+
+        def busy(path, **kwargs):
+            if path == index:
+                raise PermissionError("index busy")
+            return read(path, **kwargs)
+
+        with patch.object(Path, "read_text", busy):
+            assert recover_pending_character_operations(cm)[0]["outcome"] == "failed"
+        assert index.read_bytes() == b"newer active data"
+        return
+    assert recover_pending_character_operations(cm)[0]["outcome"] == "rolled_back"
+    assert "Old" in _roster_on_disk(cm)["猫娘"]
+    assert index.read_bytes() == before
+    kept, = (stage.root / BACKUP_ROOT_DIRNAME).glob("set-aside-*/theater/numeric_v2/story_sessions.json")
+    assert kept.read_bytes() == b"broken"
+
+
+@pytest.mark.unit
+def test_failed_publish_and_put_back_keep_rescue_copy_after_retry(tmp_path):
+    cm, journal, root = _interrupted_rename(tmp_path)
+    live = root / "memory" / "Old"
+    live.mkdir()
+    (live / "facts.json").write_bytes(b"unique live copy")
+    rename = os.rename
+
+    def fail_both(src, dst):
+        if Path(dst) == live:
+            raise PermissionError("busy")
+        rename(src, dst)
+
+    with patch.object(os, "rename", fail_both):
+        assert recover_pending_character_operations(cm)[0]["outcome"] == "failed"
+    assert not live.exists()
+    assert recover_pending_character_operations(cm)[0]["outcome"] == "rolled_back"
+    assert (live / "facts.json").read_bytes() == b"old"
+    saved, = journal.path.parent.glob("set-aside-*/memory/Old/facts.json")
+    assert saved.read_bytes() == b"unique live copy"
+
+
+@pytest.mark.unit
+def test_cross_device_discard_does_not_delay_launch(tmp_path):
+    cm, journal, root = _interrupted_rename(tmp_path)
+    rename = os.rename
+
+    def cross_device(src, dst):
+        if Path(src) == root / "memory" / "New" and journal.path in Path(dst).parents:
+            raise OSError(errno.EXDEV, "cross volume")
+        rename(src, dst)
+
+    with patch.object(os, "rename", cross_device):
+        assert recover_pending_character_operations(cm)[0]["outcome"] == "rolled_back"
+    assert not (root / "memory" / "New").exists()
+    assert (root / "memory" / "Old" / "facts.json").read_bytes() == b"old"
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(os.name != "nt", reason="Windows read-only attribute prevents unlink")
+def test_read_only_scratch_cleanup(tmp_path):
+    cm, journal, root = _interrupted_rename(tmp_path)
+    live = root / "memory" / "Old"
+    live.mkdir()
+    (live / "old.txt").write_bytes(b"old")
+    (live / "old.txt").chmod(stat.S_IREAD)
+    assert recover_pending_character_operations(cm)[0]["outcome"] == "rolled_back"
+    assert not journal.path.exists()
+    assert not list(live.parent.glob(".neko_restore_*"))
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 @pytest.mark.parametrize("published", [False, True])
-async def test_deferred_rename_keeps_shared_index_and_rescues_unpublished_memory(stage, published):
+async def test_deferred_rename_keeps_shared_index_and_rescues_unchanged_memory(stage, published):
     from services.theater.numeric_v2_store import _write_story_session_slots
 
     cm = stage.cm
@@ -386,8 +580,6 @@ async def test_deferred_rename_keeps_shared_index_and_rescues_unpublished_memory
     assert not index.exists()
     await _fail_rename_roster_rollback(stage, restore_files=published)
     new = Path(cm.memory_dir) / "New"
-    if not published:
-        (new / "later.txt").write_bytes(b"later")
     index.parent.mkdir(parents=True, exist_ok=True)
     _write_story_session_slots(index, {"story": {"other": "another-session"}})
     active = index.read_bytes()
@@ -397,8 +589,8 @@ async def test_deferred_rename_keeps_shared_index_and_rescues_unpublished_memory
     assert not new.exists()
     assert index.read_bytes() == active
     if not published:
-        kept, = (stage.root / BACKUP_ROOT_DIRNAME).glob("set-aside-*/memory/New/later.txt")
-        assert kept.read_bytes() == b"later"
+        kept, = (stage.root / BACKUP_ROOT_DIRNAME).glob("set-aside-*/memory/New/facts.json")
+        assert json.loads(kept.read_text(encoding="utf-8")) == {"note": "history"}
 
 
 @pytest.mark.unit
@@ -1217,6 +1409,33 @@ async def test_no_tombstone_and_failed_defer_write_preserve_roster_progress(stag
         assert recover_pending_character_operations(cm)[0]["outcome"] == "rolled_back"
         assert _facts(cm, "Old") == {"note": "history"}
         assert (cm.card_faces_dir / "Old.png").read_bytes() == b"face-of-Old"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delete_again", [False, True])
+async def test_unknown_roster_without_tombstones_keeps_a_guarded_retry(stage, monkeypatch, delete_again):
+    cm, crud = stage.cm, stage.crud
+    _add_character(cm, "Keep")
+    _add_character(cm, "Old")
+    monkeypatch.setattr(crud, "is_cloudsave_disabled_due_to_local_state_unavailable", lambda: True)
+    with (
+        patch.object(cm, "save_characters", side_effect=OSError("roster busy")),
+        patch.object(crud, "_restore_snapshot_paths", side_effect=OSError("files busy")),
+        patch.object(journal_module._Recovery, "_read_characters", side_effect=journal_module._Undecidable()),
+    ):
+        response = await crud.delete_catgirl("Old")
+    assert "characters restore failed" in json.loads(response.body)["error"]
+    assert _journal(cm)["roster_unknown"]
+    assert "Old" in _roster_on_disk(cm)["猫娘"]
+    if delete_again:
+        assert (await crud.delete_catgirl("Old"))["success"]
+        assert recover_pending_character_operations(cm)[0]["outcome"] == "abandoned"
+        assert "Old" not in _roster_on_disk(cm)["猫娘"]
+        assert not (Path(cm.memory_dir) / "Old").exists()
+    else:
+        assert recover_pending_character_operations(cm)[0]["outcome"] == "rolled_back"
+        assert _facts(cm, "Old") == {"note": "history"}
 
 
 @pytest.mark.unit

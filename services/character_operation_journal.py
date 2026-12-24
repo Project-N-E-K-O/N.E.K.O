@@ -216,6 +216,12 @@ def restore_character_path(
         keep_previous = False
     finally:
         if keep_previous:
+            if recovery is not None:
+                # The original was moved out but neither replacement worked.
+                # It may contain data that is absent from the snapshot.
+                for entry in recovery.payload["restore_scratch"]:
+                    if entry["scratch"] == scratch.name:
+                        entry["rescue"] = True
             logger.error("Could not put back the original entry, kept in %s/old", scratch.name)
         else:
             shutil.rmtree(scratch, ignore_errors=True)
@@ -320,6 +326,39 @@ def _same_snapshot_contents(live: Path, backup: Path) -> bool:
             if chunk != right.read(len(chunk)):
                 return False
         return not right.read(1)
+
+
+def _only_initial_memory(directory: Path) -> bool:
+    """Reading a character creates directories and may sync a card-only persona."""
+    from utils.storage.migration import classify_entry_no_follow
+
+    if classify_entry_no_follow(directory) != "dir":
+        return False
+    pending = [directory]
+    while pending:
+        for path in pending.pop().iterdir():
+            kind = classify_entry_no_follow(path)
+            if kind == "dir":
+                pending.append(path)
+                continue
+            if kind != "file" or path != directory / "persona.json":
+                return False
+            try:
+                persona = json.loads(path.read_text(encoding="utf-8"))
+            except (UnicodeError, ValueError):
+                return False
+            if not isinstance(persona, dict) or set(persona) != {"neko", "master", "relationship"}:
+                return False
+            for section in persona.values():
+                if not isinstance(section, dict) or set(section) != {"facts"} or not isinstance(section["facts"], list):
+                    return False
+                for fact in section["facts"]:
+                    if not (
+                        isinstance(fact, dict) and fact.get("source") == "character_card"
+                        and fact.get("protected") is True and str(fact.get("id")).startswith("card_")
+                    ):
+                        return False
+    return True
 
 
 def _already_restored(record: dict[str, Any]) -> bool:
@@ -749,7 +788,12 @@ class CharacterOperationJournal:
                     # no tombstone file, remember whether the old entry is
                     # actually still live before handing control back.
                     recovery = _Recovery(self._config_manager, self.path, payload)
-                    payload["roster_restored"] = payload["old_name"] in recovery._read_characters()["猫娘"]
+                    try:
+                        payload["roster_restored"] = payload["old_name"] in recovery._read_characters()["猫娘"]
+                    except _Undecidable:
+                        # No marker distinguishes a later delete from this
+                        # one. Retry files only if the character is still live.
+                        payload["roster_unknown"] = True
                 # Publish which paths are back in use in the first write.
                 # "done" is stronger: the new directory entries are durable.
                 restored = {
@@ -761,6 +805,8 @@ class CharacterOperationJournal:
                     if target is not None:
                         item["published"] = True
                         published.append((item, target))
+                if not roster_restored and payload["operation"] == OPERATION_RENAME:
+                    _Recovery(self._config_manager, self.path, payload)._record_pending_rename_targets()
                 _write_journal(self.path, payload)
                 self._payload = payload
             except Exception:
@@ -800,7 +846,7 @@ class CharacterOperationJournal:
         """Register staging with the same journal the launcher will use."""
         if self._payload is None:
             raise RuntimeError("character operation journal was not begun")
-        recovery = _Recovery(self._config_manager, self.path, self._payload)
+        recovery = _Recovery(self._config_manager, self.path, self._payload, in_process=True)
         restore_character_path(target, backup, recovery=recovery)
 
     def settle(self) -> None:
@@ -867,13 +913,17 @@ def _is_plain_name(name: Any) -> bool:
 
 
 class _Recovery:
-    def __init__(self, config_manager, directory: Path, payload: dict[str, Any], *, deferred: bool = False):
+    def __init__(
+        self, config_manager, directory: Path, payload: dict[str, Any], *,
+        deferred: bool = False, in_process: bool = False,
+    ):
         self.config_manager = config_manager
         self.directory = directory
         self.payload = payload
         # An earlier launch already started on this journal, so the application
         # may have run since: nothing found at a target is deleted (see _set_aside).
         self.deferred = deferred
+        self.in_process = in_process
         self.data_root = Path(config_manager.app_docs_dir)
         self.operation = str(payload.get("operation") or "")
         self.old_name = payload.get("old_name")
@@ -886,7 +936,7 @@ class _Recovery:
             raise _Unrecoverable("journal names no character")
         characters = self._read_characters()
         names = characters["猫娘"]
-        if self.payload.get("roster_restored") and self.old_name not in names:
+        if (self.payload.get("roster_restored") or self.payload.get("roster_unknown")) and self.old_name not in names:
             raise _Unrecoverable("character changed after the failed rollback")
         # Once the in-process rollback had started, characters.json may hold
         # either state while the files are already partly restored: finish
@@ -956,7 +1006,12 @@ class _Recovery:
         self.payload.setdefault("restore_scratch", []).append({"target": encoded, "scratch": scratch.name})
         try:
             _write_journal(self.directory, self.payload)
-        except BaseException:
+        except OSError:
+            if self.in_process:
+                # The live transaction still owns this scratch in memory.
+                # A busy journal must not block restoring the character.
+                logger.warning("Could not persist restore scratch for %s; continuing live rollback", self.directory.name)
+                return scratch
             scratch.rmdir()
             raise
         return scratch
@@ -969,16 +1024,27 @@ class _Recovery:
             shutil.rmtree(scratch, ignore_errors=True)
 
     def _clean_scratch(self) -> None:
+        from utils.storage.migration import classify_entry_no_follow, remove_runtime_entry
+
         for entry in self.payload.get("restore_scratch", []):
             name = entry["scratch"]
             if not _is_plain_name(name) or not name.startswith(f".neko_restore_{self.directory.name}_"):
                 raise _Unrecoverable("invalid restore scratch location")
-            scratch = self._decode_target(entry["target"]).parent / name
+            target = self._decode_target(entry["target"])
+            scratch = target.parent / name
             try:
                 scratch.lstat()
             except FileNotFoundError:
                 continue
-            shutil.rmtree(scratch)
+            if classify_entry_no_follow(scratch) != "dir":
+                raise _Unrecoverable("invalid restore scratch directory")
+            # Both entries also survive a crash between the two renames,
+            # before the exception handler can record the rescue flag.
+            remaining = os.listdir(scratch)
+            if "old" in remaining and (entry.get("rescue") or "new" in remaining):
+                if self._set_aside(scratch / "old", original=target) is None:
+                    raise OSError("could not preserve the displaced original")
+            remove_runtime_entry(scratch)
 
         detached = self.payload.get("detached")
         if detached is None:
@@ -994,8 +1060,7 @@ class _Recovery:
         ):
             raise _Unrecoverable("invalid detached memory location")
         scratch = target.parent / name
-        if os.path.lexists(scratch):
-            shutil.rmtree(scratch)
+        remove_runtime_entry(scratch)
 
     def _renamed_memory_is_missing(self) -> bool:
         memory_dir = getattr(self.config_manager, "memory_dir", None)
@@ -1085,7 +1150,7 @@ class _Recovery:
         item["done"] = True
         _write_journal(self.directory, self.payload)
 
-    def _set_aside(self, target: Path) -> Path | None:
+    def _set_aside(self, target: Path, *, original: Path | None = None) -> Path | None:
         """Move what stands at ``target`` out of the way and keep it.
 
         An earlier launch left this journal in place and the application ran
@@ -1094,10 +1159,11 @@ class _Recovery:
         """
         if not os.path.lexists(target):
             return
-        relative = _relative_under(self.data_root, target)
+        original = original or target
+        relative = _relative_under(self.data_root, original)
         suffix = self.directory.name.split(JOURNALED_DIR_TAG, 1)[-1]
         kept_root = self.directory.parent / f"{SET_ASIDE_DIR_PREFIX}{suffix}"
-        destination = kept_root.joinpath(*(relative.parts if relative is not None else (target.name,)))
+        destination = kept_root.joinpath(*(relative.parts if relative is not None else (original.name,)))
         candidate, number = destination, 1
         while os.path.lexists(candidate):
             number += 1
@@ -1135,24 +1201,58 @@ class _Recovery:
         )
         return candidate
 
-    def _check_published_rename_targets(self, records) -> None:
-        """Switching the roster back must not orphan writes made under the new name."""
+    def _new_name_paths(self) -> set[str]:
         from utils.character_memory import list_character_memory_paths
 
         # Compare the recorded spelling: a case-only rename may have just
         # one snapshot, under the old name, which remains live after rollback.
         targets = {str(path) for path in list_character_memory_paths(self.config_manager, self.new_name)}
+        memory = getattr(self.config_manager, "memory_dir", None)
+        if memory:
+            targets.add(str(Path(memory) / self.new_name))
         faces = getattr(self.config_manager, "card_faces_dir", None)
         if faces:
             targets.add(str(Path(faces) / f"{self.new_name}.png"))
             targets.add(str(self.config_manager.card_face_meta_path(self.new_name)))
+        return targets
+
+    def _record_pending_rename_targets(self) -> None:
+        """Distinguish the move's own files from later writes while the new name stays live."""
+        from utils.storage.migration import StorageMigrationError, snapshot_runtime_entry
+
+        targets = self._new_name_paths()
+        for item in self.payload["records"]:
+            target = self._decode_target(item["target"])
+            if not item.get("published") and str(target) in targets:
+                try:
+                    item["pending_snapshot"] = snapshot_runtime_entry(target)
+                except (OSError, StorageMigrationError):
+                    # No reliable comparison is possible if a lock blocked the read.
+                    item["pending_snapshot"] = None
+
+    def _check_rename_targets(self, records) -> list[Path]:
+        """Switching the roster back must not orphan writes made under the new name."""
+        from utils.storage.migration import snapshot_runtime_entry
+
+        targets = self._new_name_paths()
+        initialized = []
         for item, target, backup in records:
-            if not item.get("published") or not os.path.lexists(target):
+            if str(target) not in targets or not os.path.lexists(target):
+                continue
+            if not item.get("published") and "pending_snapshot" not in item:
+                continue  # Legacy journal: keep the unverified entry aside.
+            if backup is None and target.name == self.new_name and _only_initial_memory(target):
+                initialized.append(target)
                 continue
             # An unregistered destination could already contain mergeable
             # memory. A published copy is safe only while it still matches.
-            if backup is None or (str(target) in targets and not _same_snapshot_contents(target, backup)):
+            if item.get("published"):
+                unchanged = backup is not None and _same_snapshot_contents(target, backup)
+            else:
+                unchanged = item["pending_snapshot"] == snapshot_runtime_entry(target)
+            if not unchanged:
                 raise _Unrecoverable("new data appeared under the renamed character")
+        return initialized
 
     def _roll_back(self, characters_to_restore: dict[str, Any] | None) -> None:
         """Put every recorded target back; ``characters_to_restore`` is characters.json when it needs its entry back."""
@@ -1172,12 +1272,13 @@ class _Recovery:
         records.sort(key=lambda record: len(record[1].parts), reverse=True)
 
         index = theater_root(self.config_manager) / "numeric_v2" / "story_sessions.json"
+        initialized = []
         if self.deferred:
             # A different character may have created this shared index since
             # rollback. It is neither evidence of new chats nor ours to move.
             records = [row for row in records if row[1] != index or row[2] is not None]
             if self.operation == OPERATION_RENAME and characters_to_restore is not None:
-                self._check_published_rename_targets(records)
+                initialized = self._check_rename_targets(records)
 
         # A backup taken before the first destructive step has to be there.
         # When one is missing nothing at all is removed: what the operation
@@ -1210,15 +1311,16 @@ class _Recovery:
                     # losing its final sync. Retry the sync, keeping new writes
                     # active. If publication did not survive, restore normally.
                     if not item.get("published") or not os.path.lexists(target):
+                        merged = False
                         if deferred and target == index and target.is_file():
                             from services.theater.numeric_v2_store import restore_missing_character_slots
 
-                            restore_missing_character_slots(
+                            merged = restore_missing_character_slots(
                                 target, backup,
                                 character_id=str(self.payload.get("character_id") or ""),
                                 session_ids={p.stem for _, p, _ in records if p.parent == index.parent / "sessions"},
                             )
-                        else:
+                        if not merged:
                             restore_character_path(
                                 target, backup, set_aside=self._set_aside if deferred else None, recovery=self,
                             )
@@ -1231,6 +1333,10 @@ class _Recovery:
             # Entries the operation created are only removed once everything
             # it took away is back.
             raise failures[0]
+        # Already-published records can be marked done. Preserve even the
+        # generated files before switching away from their name.
+        for target in initialized:
+            self._set_aside(target)
         if characters_to_restore is not None:
             self._restore_roster(characters_to_restore)
         # A following cleanup or tombstone write can still fail. Once the
@@ -1246,7 +1352,12 @@ class _Recovery:
                     if deferred:
                         self._set_aside(target)
                     else:
-                        _remove_path(target, scratch_root=self.directory)
+                        try:
+                            _remove_path(target, scratch_root=self.directory)
+                        except OSError as exc:
+                            if exc.errno != errno.EXDEV:
+                                raise
+                            self._discard_directory(target)
                     item["published"] = True
                 flush_restored_parent(target)
                 self._mark_done(item)
