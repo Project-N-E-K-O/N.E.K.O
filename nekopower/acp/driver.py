@@ -2127,8 +2127,9 @@ class AcpRuntime:
                 # been idle before this session came.
                 session.process.idle_since = None
             self._emit(session, protocol.StartedEvent(session_id=session_id, resumed=resumed, tools=tools))
-            if self._kind is not None and session.previous and not resumed:
+            if self._kind is not None and session.previous and not resumed and session.context is None:
                 # What was told of its context was of the session it had before: not known of this one yet.
+                # (It may have said so already, as it began.)
                 self._emit(session, protocol.ContextEvent(session_id=session_id, used=0, window=0))
         finally:
             self._starting = [other for other in self._starting if other is not session]

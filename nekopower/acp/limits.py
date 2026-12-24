@@ -86,12 +86,13 @@ class WorkMeter:
             seconds_allowed=seconds, messages_allowed=messages, seconds_step=seconds, messages_step=messages,
             seconds=given(took, "seconds"), messages=int(given(took, "messages")),
         )
-        if meter.limits_time and (upto := given(took, "seconds_allowed")):
+        # Kept, and told on, also while that is not limited: it holds once it is again.
+        if upto := given(took, "seconds_allowed"):
             meter.let["time"] = upto
-            meter.seconds_allowed = max(seconds, upto)
-        if meter.limits_messages and (upto := given(took, "messages_allowed")):
+            meter.seconds_allowed = max(seconds, upto) if meter.limits_time else 0.0
+        if upto := given(took, "messages_allowed"):
             meter.let["messages"] = upto
-            meter.messages_allowed = max(messages, int(upto))
+            meter.messages_allowed = max(messages, int(upto)) if meter.limits_messages else 0
         return meter
 
     def told(self, now: float) -> dict[str, float]:

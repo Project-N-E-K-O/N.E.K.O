@@ -1212,6 +1212,24 @@ async def test_how_full_the_context_was_is_not_said_of_a_session_begun_anew(tmp_
     assert [event["used"] for event in driver.events.of("context")][-1] == 1200
 
 
+async def test_what_a_session_begun_anew_said_of_its_context_as_it_began_stands(tmp_path: Path, agent, monkeypatch) -> None:
+    driver = agent(FAKE_ACP_SESSIONS="close")
+    spec = make_spec(tmp_path)
+    await driver.started(spec)
+    await driver.run("s1", "!usage 9500 200000")
+    await driver.runtime.shutdown()
+    opened = driver.runtime._session_opened
+
+    async def says_so_at_once(session: Any, answer: Any) -> None:
+        # As some do, before anything is asked of them.
+        driver.runtime._on_update(session, {"sessionUpdate": "usage_update", "used": 700, "size": 200_000})
+        await opened(session, answer)
+
+    monkeypatch.setattr(driver.runtime, "_session_opened", says_so_at_once)
+    assert (await driver.started(spec))["resumed"] is False
+    assert [event["used"] for event in driver.events.of("context")] == [9500, 700]
+
+
 async def test_a_kind_that_reports_its_tokens_is_not_limited_by_time_or_messages(tmp_path: Path, agent, monkeypatch) -> None:
     monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_MESSAGES", 1)
     asked, budget = _budget([])

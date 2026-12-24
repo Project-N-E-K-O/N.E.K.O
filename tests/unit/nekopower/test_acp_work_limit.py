@@ -127,7 +127,9 @@ def test_a_commission_goes_on_from_what_it_took_and_up_to_where_the_user_let_it(
     assert WorkMeter.from_settings({"seconds": 500}, told).seconds_allowed == 500.0
     assert WorkMeter.from_settings({"seconds": 50}, told).seconds_allowed == 200.0
     monkeypatch.setattr(nekopower_settings, "ACP_WORK_LIMIT_SECONDS", 0)
-    assert not WorkMeter.from_settings(None, told).limits_time
+    unlimited = WorkMeter.from_settings(None, told)
+    # What they allowed before is not forgotten by it, for when there is a limit again.
+    assert not unlimited.limits_time and unlimited.told(0.0) == told
     # Nothing readable is nothing taken.
     for unread in (None, {}, {"text": "?"}, {"seconds": "4", "messages": True}, {"seconds": float("nan"), "messages": -3}):
         assert WorkMeter.from_settings(None, unread).told(0.0) == {"seconds": 0.0, "messages": 0}
