@@ -11,6 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from typing import Any
 
 from nekopower.acp import catalog
 from nekopower.acp.catalog import CATALOG, KINDS, Detect, Kind, Requires, Verified, command_for, find, new_enough, version_of
