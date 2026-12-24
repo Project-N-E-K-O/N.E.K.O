@@ -149,16 +149,20 @@ async function fill() {
 }
 const DUTY_MOST = 200
 async function make() {
+  if (busy.value) return
   if (unsettled.value) return void (step.value = 'who')
   const { about, ...rest } = form
   // What it was said to be for is not lost where nobody had the rest filled in.
   const asked = { ...rest, name: form.name.trim(), workdir: form.workdir.trim(), duty: form.duty.trim() || (hand ? '' : about.trim().slice(0, DUTY_MOST)), runtime: row.value!.name, account: account.value ?? undefined }
-  const made = await during('make', () => makeFamiliar(asked))
+  const made = await during('make', async () => {
+    const one = await makeFamiliar(asked)
+    // It is here either way. What it did not get to hear waits in its input.
+    if (hand && about.trim()) await startCommission(one.session_id, about.trim()).catch(() => { store.drafts[one.session_id] = about.trim() })
+    await store.loadSessions()
+    return one
+  })
   if (!made) return
-  // It is here either way. What it did not get to hear waits in its input.
-  if (hand && about.trim()) await startCommission(made.session_id, about.trim()).catch(() => { store.drafts[made.session_id] = about.trim() })
   store.handing = null
-  await store.loadSessions()
   // Whoever left meanwhile is not fetched back; it is in the list on the left.
   if (!gone) void router.push({ name: 'AgencySession', params: { session: made.session_id } })
 }

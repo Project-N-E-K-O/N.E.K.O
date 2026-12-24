@@ -27,6 +27,7 @@ const words = useWords()
 const { t } = words
 function outWords(each: KindAccount) {
   const spent = spentUntil(each)
+  if (!spent && each.login === 'key') return t('kinds.page.badKey')
   if (!spent) return t(`kinds.account.${each.state === 'signing_in' ? 'signingIn' : 'signin'}`)
   return spent.at ? t('kinds.account.out', { when: backWords(spent.at, words) }) : t('kinds.account.outNow')
 }

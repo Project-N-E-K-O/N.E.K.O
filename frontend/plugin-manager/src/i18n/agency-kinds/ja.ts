@@ -65,7 +65,7 @@ const messages: KindsMessages = {
     resets: '{when}に戻る', left: '残り',
     menu: { label: 'その他', check: '確認する', signin: '再ログイン', key: 'キーを変える', rename: '名前を変える', remove: '削除' },
     risk: 'アカウントが停止されないと保証する方法はありません',
-    asking: '確認中', unasked: '確認できませんでした。少し待ってからもう一度どうぞ', otherPerson: '別のアカウントでした。もう一度ログインしてください', unconfirmed: '誰がログインしたか未確認',
+    asking: '確認中', unasked: '確認できませんでした。少し待ってからもう一度どうぞ', otherPerson: '別のアカウントでした。もう一度ログインしてください', unconfirmed: '誰がログインしたか未確認', badKey: 'キーが使えません',
     path: '場所', version: 'バージョン', needs: '必要なバージョン', inUse: '使っている子', familiars: '使い魔 {count} 匹', help: '公式の説明',
     can: { images: '画像がわかります', resume: '止まっても続きができます', noImages: '画像は見られません', heed: '気をつけること' },
     makeDefault: '新しい仕事を先に任せる', isDefault: '新しい仕事はまずこの子へ',
@@ -126,7 +126,7 @@ const messages: KindsMessages = {
     which: '使っているのは「{account}」', back: '{when}に戻ります', signin: 'ログインする', carry: '続ける', another: '別の子を呼ぶ',
     notBackUntil: '利用枠はまだ戻っていません。{when}にどうぞ', notBack: '利用枠はまだ戻っていません。少し待ってからどうぞ', notSignedIn: 'まだログインしていません。先にログインしてください',
   },
-  asks: { title: '{name}が {partner} に手伝ってもらいたいそうです', line: '{partner} に手伝ってもらいたいそうです', worker: 'ファイルを変更します。まず自分用のコピーで作業し、終わったら元に戻します', scout: '見るだけで、ファイルは変更しません', outside: 'サンドボックスの外で動き、あなたの {partner} アカウントの利用枠を使います' },
+  asks: { title: '{name}が {partner} に手伝ってもらいたいそうです', line: '{partner} に手伝ってもらいたいそうです', worker: 'ファイルを変更します。まず自分用のコピーで作業し、終わったら変更を元のフォルダーに取り込みます', scout: '見るだけで、ファイルは変更しません', outside: 'サンドボックスの外で動き、あなたの {partner} アカウントの利用枠を使います' },
   came: { done: '{name}が終わりました', failed: '{name}はうまくいきませんでした', blocked: '{name}が止まっています', cancelled: '{name}は中止しました' },
 }
 export default messages

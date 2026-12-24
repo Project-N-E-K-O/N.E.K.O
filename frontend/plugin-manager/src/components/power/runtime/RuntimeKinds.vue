@@ -166,7 +166,7 @@ const say = computed(() => t(!first.value || canCome(stateOf(first.value)) ? 'ki
 const choosing = ref(false)
 const swap = ref<HTMLElement | null>(null)
 const picks = ref<HTMLElement | null>(null)
-const focusChosen = () => picks.value?.querySelector<HTMLElement>('[aria-checked="true"], button')?.focus()
+const focusChosen = () => (picks.value?.querySelector<HTMLElement>('[aria-checked="true"]') ?? picks.value?.querySelector<HTMLElement>('button'))?.focus()
 // The popover itself does not hear Escape once something in it has the focus.
 useEventListener(window, 'keydown', (event) => {
   if (event.key !== 'Escape' || !choosing.value) return

@@ -65,7 +65,7 @@ const messages: KindsMessages = {
     resets: 'vuelve {when}', left: 'Queda',
     menu: { label: 'Más', check: 'Comprobar', signin: 'Iniciar sesión otra vez', key: 'Cambiar la clave', rename: 'Cambiar nombre', remove: 'Eliminar' },
     risk: 'Nada puede garantizar que no bloqueen una cuenta',
-    asking: 'Preguntándole', unasked: 'No respondió. Prueba dentro de un rato', otherPerson: 'Era otra cuenta. Inicia sesión otra vez', unconfirmed: 'Aún no se sabe quién inició sesión',
+    asking: 'Preguntándole', unasked: 'No respondió. Prueba dentro de un rato', otherPerson: 'Era otra cuenta. Inicia sesión otra vez', unconfirmed: 'Aún no se sabe quién inició sesión', badKey: 'La clave no sirve',
     path: 'Ubicación', version: 'Versión', needs: 'Versión mínima', inUse: 'Lo usan', familiars: '1 familiar | {count} familiares', help: 'Instrucciones oficiales',
     can: { images: 'Entiende imágenes', resume: 'Puede seguir tras una pausa', noImages: 'No ve imágenes', heed: 'Ten en cuenta' },
     makeDefault: 'Darle antes lo nuevo', isDefault: 'Lo nuevo va primero a él',

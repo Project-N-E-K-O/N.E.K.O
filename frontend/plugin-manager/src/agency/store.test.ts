@@ -49,6 +49,23 @@ beforeEach(() => {
 })
 afterEach(() => { store.stop(); vi.useRealTimers(); vi.clearAllMocks() })
 
+describe('of how many sign-ins there are', () => {
+  it('is asked again as the window is come back to, and once the connection stands again: accounts are looked after elsewhere too', async () => {
+    const count = (many: number) => vi.mocked(getKinds).mockResolvedValue({ default: 'builtin', runtimes: [{ name: 'codex', installed: true, default: false, capabilities: {} as never, last_error: null, accounts: { count: many } }] })
+    count(1)
+    await store.start()
+    expect(store.several.has('codex')).toBe(false)
+    count(2)
+    window.dispatchEvent(new Event('focus'))
+    await settle()
+    expect(store.several.has('codex')).toBe(true)
+    store.stop()
+    vi.mocked(getKinds).mockClear()
+    window.dispatchEvent(new Event('focus'))
+    expect(getKinds).not.toHaveBeenCalled()
+  })
+})
+
 describe('the list', () => {
   it('goes by how new each row is, whatever comes first: a question, a new one, one that was put away', async () => {
     await store.start()

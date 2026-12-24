@@ -337,7 +337,7 @@
         "runtime": "codebuddy",
         "name": "国内站的",
         "login": "key",
-        "state": "unknown",
+        "state": "needs_login",
         "code": null,
         "same_as": null,
         "identity": null,

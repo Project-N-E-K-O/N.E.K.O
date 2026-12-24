@@ -34,7 +34,7 @@ function changeAccounts(kinds, name, id, does, method, body, refuse) {
     const second = accounts.some((each) => (each.login === 'subscription' && each.state !== 'refused') || (each.login === 'own' && each.state === 'ok'))
     if (body.login === 'subscription' && second && !body.understood) return refuse('account_confirm', 409)
     if (body.login === 'key' && given()) return refuse('account_key_missing', 400)
-    const account = { id: `acc_${accounts.length}`, runtime: name, name: body.name ?? '', login: body.login, state: 'unknown', code: null, same_as: null, identity: null, quota: null, used_by: [], last_used_at: null, created_at: null, can: can({ check: body.login !== 'key' }) }
+    const account = { id: `acc_new_${(kinds.made = (kinds.made ?? 0) + 1)}`, runtime: name, name: body.name ?? '', login: body.login, state: 'unknown', code: null, same_as: null, identity: null, quota: null, used_by: [], last_used_at: null, created_at: null, can: can({ check: body.login !== 'key' }) }
     accounts.push(account)
     ways.count = accounts.length
     return body.login === 'key' ? [{ success: true, account }] : begun(account)

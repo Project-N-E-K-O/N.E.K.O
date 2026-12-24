@@ -65,7 +65,7 @@ const messages = {
     resets: '{when}回来', left: '还剩',
     menu: { label: '更多', check: '查一下', signin: '重新登录', key: '换密钥', rename: '改备注名', remove: '删除' },
     risk: '没有任何办法保证账号不被封',
-    asking: '正在问它', unasked: '没问出来，过一会儿再试', otherPerson: '登成了别的账号，要重新登录', unconfirmed: '还没认出登的是谁',
+    asking: '正在问它', unasked: '没问出来，过一会儿再试', otherPerson: '登成了别的账号，要重新登录', unconfirmed: '还没认出登的是谁', badKey: '密钥用不了，换一个',
     path: '位置', version: '版本', needs: '最低版本', inUse: '在用它的', familiars: '{count} 只使魔', help: '官方安装说明',
     can: { images: '看得懂图片', resume: '停下以后还能接着办', noImages: '看不了图片', heed: '要留神' },
     makeDefault: '新活先交给它', isDefault: '新活先交给它',

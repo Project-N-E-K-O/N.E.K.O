@@ -58,6 +58,7 @@ function stateWords(each: KindAccount): string {
   if (each.state === 'needs_login' && each.code === 'account_other_person') return t('kinds.page.otherPerson')
   // Signed in to again a moment ago: to say that it has to be would be wrong.
   if (each.state === 'needs_login' && each.code === 'account_unconfirmed') return t('kinds.page.unconfirmed')
+  if (each.state === 'needs_login' && each.login === 'key') return t('kinds.page.badKey')
   if (each.state === 'needs_login') return t(each.can.sign_in ? 'kinds.account.signin' : 'kinds.page.ownSignin')
   const twin = each.state === 'refused' ? props.accounts.find((one) => one.id === each.same_as) : null
   if (each.state === 'refused') return twin ? t('kinds.page.same', { name: accountName(twin, words) }) : t('kinds.account.signin')

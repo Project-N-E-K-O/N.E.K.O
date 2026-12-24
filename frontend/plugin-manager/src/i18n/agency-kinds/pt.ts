@@ -65,7 +65,7 @@ const messages: KindsMessages = {
     resets: 'volta {when}', left: 'Resta',
     menu: { label: 'Mais', check: 'Verificar', signin: 'Fazer login de novo', key: 'Trocar a chave', rename: 'Mudar nome', remove: 'Excluir' },
     risk: 'Nada pode garantir que uma conta não seja banida',
-    asking: 'Perguntando', unasked: 'Não respondeu. Tente daqui a pouco', otherPerson: 'Era outra conta. Faça login de novo', unconfirmed: 'Ainda não se sabe quem fez login',
+    asking: 'Perguntando', unasked: 'Não respondeu. Tente daqui a pouco', otherPerson: 'Era outra conta. Faça login de novo', unconfirmed: 'Ainda não se sabe quem fez login', badKey: 'A chave não funciona',
     path: 'Local', version: 'Versão', needs: 'Versão mínima', inUse: 'Em uso por', familiars: '1 familiar | {count} familiares', help: 'Instruções oficiais',
     can: { images: 'Entende imagens', resume: 'Pode continuar depois de parar', noImages: 'Não vê imagens', heed: 'Atenção' },
     makeDefault: 'Dar a ele o que é novo', isDefault: 'O que é novo vai primeiro para ele',

@@ -58,9 +58,12 @@ const groups = computed(() => {
 /** The arrows go to the nearest tile that way, whatever the number of columns; Enter takes the one that is shown. */
 function onKey(event: KeyboardEvent) {
   const way = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key]
-  if (event.key === 'Enter' && (event.target as HTMLElement).closest('.tile')) {
+  const at = (event.target as HTMLElement).closest<HTMLElement>('.tile')
+  if (event.key === 'Enter' && at) {
     event.preventDefault()
-    emit('take')
+    // Gone to with Tab, it is not the one that is shown yet: the first Enter shows it, the next takes it.
+    if (at.dataset.kind === props.modelValue) emit('take')
+    else emit('update:modelValue', at.dataset.kind!)
   }
   if (!way || event.target === field.value) return
   const tiles = [...root.value?.querySelectorAll<HTMLElement>('.tile') ?? []]

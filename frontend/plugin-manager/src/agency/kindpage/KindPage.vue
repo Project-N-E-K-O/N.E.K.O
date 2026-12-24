@@ -133,7 +133,7 @@ watch(accounts, async (now) => {
   const name = props.kind
   if (!row.value || !now.length) return
   const lost = now.every((each) => each.state === 'needs_login' || each.state === 'refused')
-  if (state.value === 'signin' ? !now.some((each) => each.state === 'ok' || each.login === 'key') : !lost) return
+  if (state.value === 'signin' ? !now.some((each) => each.state === 'ok' || (each.login === 'key' && each.state !== 'needs_login')) : !lost) return
   const one = await readKind(name).catch(() => null)
   if (one && name === props.kind && row.value) row.value = { ...row.value, ...one }
 })

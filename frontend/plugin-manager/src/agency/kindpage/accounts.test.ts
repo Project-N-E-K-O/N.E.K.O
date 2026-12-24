@@ -22,7 +22,9 @@ vi.mock('../summon/client', () => ({
 }))
 
 const ROWS = [...runtimes.runtimes, ...kinds.runtimes] as unknown as KindRow[]
-const ACCOUNTS = kinds.accounts as unknown as Record<string, KindAccount[]>
+/** As of now: what was to be full again a year ago is full again. */
+const BY = Date.now() / 1000 - 1_766_300_000
+const ACCOUNTS = JSON.parse(JSON.stringify(kinds.accounts), (key, value) => (['read_at', 'resets_at'].includes(key) && typeof value === 'number' ? value + BY : value)) as Record<string, KindAccount[]>
 const made = (more: Partial<KindAccount> = {}): KindAccount => ({
   id: 'acc_new', name: '新的', login: 'subscription', state: 'signing_in', code: null, same_as: null, identity: null, quota: null, used_by: [], can: { rename: true, sign_in: false, delete: false, check: false }, ...more,
 })

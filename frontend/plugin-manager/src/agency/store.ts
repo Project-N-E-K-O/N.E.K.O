@@ -191,6 +191,8 @@ export const useAgencyStore = defineStore('agency', () => {
         if (!lost) return
         lost = false
         void catchUp()
+        // How many sign-ins there are may have changed meanwhile.
+        void loadKinds()
       },
       lost: () => {
         // Every try that fails says so: asking for it instead has begun already.
@@ -220,9 +222,12 @@ export const useAgencyStore = defineStore('agency', () => {
     }, line?.last() || (listedTo ? String(listedTo) : ''))
   }
 
+  /** Accounts are looked after in the console as well: back from there, it may be another number. */
+  const back = () => void loadKinds()
   async function start() {
     if (started) return
     started = true
+    window.addEventListener('focus', back)
     // The list first: the connection goes on from where it ends, and the journal is read after that. Nothing falls between.
     const [list, kinds] = await Promise.all([loadSessions(), loadKinds()])
     if (!started || line) return
@@ -232,6 +237,7 @@ export const useAgencyStore = defineStore('agency', () => {
   }
   function stop() {
     started = false
+    window.removeEventListener('focus', back)
     line?.close()
     line = null
     if (polling) clearTimeout(polling)

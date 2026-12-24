@@ -65,7 +65,7 @@ const messages: KindsMessages = {
     resets: '{when}回來', left: '還剩',
     menu: { label: '更多', check: '查一下', signin: '重新登入', key: '換金鑰', rename: '改備註名', remove: '刪除' },
     risk: '沒有任何辦法保證帳號不被封',
-    asking: '正在問它', unasked: '沒問出來，過一會兒再試', otherPerson: '登成了別的帳號，要重新登入', unconfirmed: '還沒認出登的是誰',
+    asking: '正在問它', unasked: '沒問出來，過一會兒再試', otherPerson: '登成了別的帳號，要重新登入', unconfirmed: '還沒認出登的是誰', badKey: '金鑰用不了，換一個',
     path: '位置', version: '版本', needs: '最低版本', inUse: '在用它的', familiars: '{count} 隻使魔', help: '官方安裝說明',
     can: { images: '看得懂圖片', resume: '停下以後還能接著辦', noImages: '看不了圖片', heed: '要留神' },
     makeDefault: '新活先交給它', isDefault: '新活先交給它',

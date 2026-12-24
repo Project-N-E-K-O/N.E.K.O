@@ -21,7 +21,9 @@ export interface KindAccount {
   can: { rename: boolean; sign_in: boolean; delete: boolean; check: boolean }
 }
 
-export const metersOf = (each: KindAccount): Meter[] => (each.quota?.pools ?? []).flatMap((pool) => pool.meters).filter((meter) => meter.used_percent !== null)
+/** It was full again since it was read: what was read then is no longer so. */
+const isOver = (at: number | null) => at !== null && at <= Date.now() / 1000
+export const metersOf = (each: KindAccount): Meter[] => (each.quota?.pools ?? []).flatMap((pool) => pool.meters).filter((meter) => meter.used_percent !== null && !isOver(meter.resets_at))
 export const leftIn = (meter: Meter) => Math.max(0, Math.round(100 - meter.used_percent!))
 /** How long a window is, in hours: the longest one is what an account is compared by. */
 function hoursOf(window: string | null): number {
@@ -34,11 +36,12 @@ export function spentUntil(each: KindAccount): { at: number | null } | null {
   const pools = each.quota?.pools ?? []
   if (!pools.length || !pools.every((pool) => pool.state === 'exhausted')) return null
   const full = pools.flatMap((pool) => pool.meters).filter((meter) => meter.status === 'exceeded' || (meter.used_percent ?? 0) >= 100).map((meter) => meter.resets_at)
-  return { at: full.length && full.every((at) => at !== null) ? Math.max(...(full as number[])) : null }
+  const at = full.length && full.every((each) => each !== null) ? Math.max(...(full as number[])) : null
+  return isOver(at) ? null : { at }
 }
 /** What stopped somebody a moment ago is used up, whatever was read of it before that; not every kind says so itself. */
 export function usedUp(each: KindAccount, { at, since }: { at: number | null; since: number }): KindAccount {
-  if ((each.quota && each.quota.read_at > since) || (at !== null && at <= Date.now() / 1000)) return each
+  if ((each.quota && each.quota.read_at > since) || isOver(at)) return each
   const meters: Meter[] = [{ id: 'stopped', label: '', used_percent: 100, window: null, resets_at: at, status: 'exceeded' }]
   return { ...each, quota: { read_at: since, pools: [{ id: 'stopped', label: '', state: 'exhausted', meters }] } }
 }
@@ -76,15 +79,17 @@ export function useAccounts(kind: Ref<string | null>) {
   const standing = ref<'reading' | 'there' | 'failed'>('reading')
   let later: ReturnType<typeof setTimeout> | undefined
   let gone = false
-  // What was asked for before a change says nothing of it.
+  // What was asked for before a change says nothing of it; nor does an answer that comes after a later one, as when one kind is looked at, another, and the first again.
   let changes = 0
+  let asked = 0
   async function read() {
     clearTimeout(later)
     const name = kind.value
     const before = changes
+    const mine = ++asked
     if (!name) return
     const answer = await listAccounts(name).catch(() => null)
-    if (gone || kind.value !== name) return
+    if (gone || mine !== asked) return
     if (answer && before === changes) {
       last.value = answer.default
       accounts.value = answer.accounts

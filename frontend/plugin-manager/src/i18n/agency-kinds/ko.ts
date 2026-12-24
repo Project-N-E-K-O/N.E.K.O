@@ -65,7 +65,7 @@ const messages: KindsMessages = {
     resets: '{when} 채워짐', left: '남음',
     menu: { label: '더 보기', check: '확인하기', signin: '다시 로그인', key: '키 바꾸기', rename: '이름 바꾸기', remove: '삭제' },
     risk: '계정이 정지되지 않는다고 보장할 방법은 없어요',
-    asking: '확인하는 중', unasked: '확인하지 못했어요. 잠시 뒤에 다시 해 보세요', otherPerson: '다른 계정이에요. 다시 로그인해 주세요', unconfirmed: '누가 로그인했는지 아직 몰라요',
+    asking: '확인하는 중', unasked: '확인하지 못했어요. 잠시 뒤에 다시 해 보세요', otherPerson: '다른 계정이에요. 다시 로그인해 주세요', unconfirmed: '누가 로그인했는지 아직 몰라요', badKey: '키를 쓸 수 없어요',
     path: '위치', version: '버전', needs: '최소 버전', inUse: '사용 중', familiars: '사역마 {count}마리', help: '공식 설치 안내',
     can: { images: '그림을 볼 줄 알아요', resume: '멈춘 뒤에도 이어서 해요', noImages: '그림은 못 봐요', heed: '주의할 점' },
     makeDefault: '새 일을 먼저 맡기기', isDefault: '새 일은 먼저 이 아이에게',

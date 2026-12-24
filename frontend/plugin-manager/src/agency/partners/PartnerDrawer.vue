@@ -12,7 +12,7 @@
             <KindHead :kind="each.name" :state="stateOf(each)" />
             <span class="mates__text"><strong>{{ kindOf(each.name).full ?? t('kind.house') }}</strong><small>{{ canCome(stateOf(each)) ? t(`kinds.about.${aboutOf(each.name)}`) : stateWords(stateOf(each), words) }}</small></span>
           </label>
-          <label v-if="picked.has(each.name)" class="mates__note"><span>{{ t('kinds.partners.note') }}</span><el-input :model-value="picked.get(each.name)" :placeholder="t('kinds.partners.noteHint')" maxlength="120" @update:model-value="picked.set(each.name, $event)" @change="keep" /></label>
+          <label v-if="picked.has(each.name)" class="mates__note"><span>{{ t('kinds.partners.note') }}</span><el-input :model-value="picked.get(each.name)" :placeholder="t('kinds.partners.noteHint')" maxlength="120" @update:model-value="picked.set(each.name, $event)" @change="change(each.name, $event)" /></label>
         </li>
       </ul>
     </section>
@@ -35,6 +35,7 @@ import { canCome, isHere, isOurs, stateOf, stateWords } from '../summon/kindRow'
 import type { KindRow } from '../summon/kindRow'
 import { refusedWords } from '../summon/refused'
 import { useWords } from '../words'
+import { inTurn } from './inTurn'
 
 /** Which kinds one familiar may hand a part of its work to: only those the user ticked, and only from those that are here. A tick counts at once. */
 const props = defineProps<{ modelValue: boolean; session: string; name: string }>()
@@ -61,34 +62,46 @@ function take(mates: Partners) {
   picked.clear()
   for (const each of mates.partners) picked.set(each.runtime, each.note)
 }
-function toggle(kind: string) {
-  if (!picked.delete(kind)) picked.set(kind, '')
-  void keep()
+/** What the user changed here and is not kept yet: its note, or null where the tick was taken away. */
+const changes = new Map<string, string | null>()
+function change(kind: string, to: string | null) {
+  if (to === null) picked.delete(kind)
+  else picked.set(kind, to)
+  changes.set(kind, to)
+  keep()
 }
-let writing: Promise<void> = Promise.resolve()
-let wanted = 0
-/** One after another, as the whole list goes over each time. What could not be kept is taken back, so that no tick stands for nothing. */
-function keep(): Promise<void> {
-  const mine = ++wanted
-  writing = writing.then(async () => {
-    if (mine !== wanted) return
+const toggle = (kind: string) => change(kind, picked.has(kind) ? null : '')
+/**
+ * The host takes the whole list each time. So it is read first, and only what was changed here is changed in it: another
+ * window may have taken a tick away since, and that is not to be undone by a list from before. What could not be kept
+ * is taken back, so that no tick stands for nothing.
+ */
+function keep() {
+  void inTurn(props.session, async () => {
+    if (!changes.size) return
+    const mine = new Map(changes)
     try {
-      await writePartners(props.session, [...picked].map(([runtime, note]) => ({ runtime, note: note.trim() })))
+      const list = new Map((await readPartners(props.session)).partners.map((each) => [each.runtime, each.note]))
+      for (const [kind, to] of mine) if (to === null) list.delete(kind); else list.set(kind, to.trim())
+      await writePartners(props.session, [...list].map(([runtime, note]) => ({ runtime, note })))
+      for (const [kind, to] of mine) if (changes.get(kind) === to) changes.delete(kind)
+      // What became of the others elsewhere; a note that is being typed stays as it is.
+      for (const kind of [...picked.keys()]) if (!list.has(kind) && !changes.has(kind)) picked.delete(kind)
+      for (const [kind, note] of list) if (!picked.has(kind) && !changes.has(kind)) picked.set(kind, note)
       trouble.value = ''
     } catch (error) {
+      for (const [kind, to] of mine) if (changes.get(kind) === to) changes.delete(kind)
       failed(error)
-      await readPartners(props.session).then((mates) => { if (mine === wanted) take(mates) }, () => {})
+      await readPartners(props.session).then((mates) => { if (!changes.size) take(mates) }, () => {})
     }
   })
-  return writing
 }
 let readings = 0
 /** Each time it is opened: another kind may have come since, or the last try came to nothing. After what is still being kept, and never over a tick made meanwhile. */
 async function read() {
   const mine = ++readings
-  await writing
-  const before = wanted
-  const stale = () => mine !== readings || before !== wanted
+  await inTurn(props.session, async () => {})
+  const stale = () => mine !== readings || changes.size > 0
   try {
     const [kinds, mates] = await Promise.all([listKinds(), readPartners(props.session)])
     if (stale()) return

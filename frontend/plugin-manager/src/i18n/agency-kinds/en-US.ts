@@ -65,7 +65,7 @@ const messages: KindsMessages = {
     resets: 'back {when}', left: 'Left',
     menu: { label: 'More', check: 'Check', signin: 'Sign in again', key: 'Change the key', rename: 'Rename', remove: 'Remove' },
     risk: 'Nothing can guarantee that an account will not be banned',
-    asking: 'Asking it', unasked: 'No answer. Try again in a while', otherPerson: 'That was a different account. Sign in again', unconfirmed: 'Not sure yet who signed in',
+    asking: 'Asking it', unasked: 'No answer. Try again in a while', otherPerson: 'That was a different account. Sign in again', unconfirmed: 'Not sure yet who signed in', badKey: 'The key does not work',
     path: 'Location', version: 'Version', needs: 'Needs at least', inUse: 'In use by', familiars: '1 familiar | {count} familiars', help: 'Official instructions',
     can: { images: 'Can look at pictures', resume: 'Can go on after a stop', noImages: 'Cannot look at pictures', heed: 'Mind this' },
     makeDefault: 'Give it new work first', isDefault: 'New work goes to it first',

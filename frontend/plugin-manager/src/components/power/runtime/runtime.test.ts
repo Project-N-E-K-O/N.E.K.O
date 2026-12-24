@@ -103,6 +103,13 @@ describe('the kinds in the console', () => {
     expect(setDefaultRuntime).toHaveBeenCalledWith('codex')
     expect(text(document.querySelector('.kinds__who strong'))).toBe('Codex')
   })
+  it('begin at the one that is chosen as another is looked for: an Enter changes nothing', async () => {
+    vi.mocked(getRuntime).mockResolvedValue(view({ default: 'codex' }))
+    show(RuntimeKinds)
+    await settle()
+    at('runtime-swap')!.click()
+    await vi.waitFor(() => expect((document.activeElement as HTMLElement).dataset.kind).toBe('codex'))
+  })
   it('say who does it meanwhile, where the one it goes to cannot come', async () => {
     // Not here, or here and not signed in to: the host has the built-in one stand in for both.
     for (const [kind, state] of [['opencode', '还没请来'], ['codebuddy', '要先登录']] as const) {

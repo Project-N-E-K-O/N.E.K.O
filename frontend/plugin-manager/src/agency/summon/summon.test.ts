@@ -16,7 +16,7 @@ import KindPage from '../kindpage/KindPage.vue'
 import PartnerDrawer from '../partners/PartnerDrawer.vue'
 import type { Handing } from '../store'
 import { provideWords } from '../words'
-import { bestOf, spentUntil } from './accounts'
+import { bestOf, metersOf, spentUntil, usable } from './accounts'
 import type { KindAccount } from './accounts'
 import BringIn from './BringIn.vue'
 import { startCommission } from '../journal/client'
@@ -39,7 +39,9 @@ vi.mock('@/api/console', async (load) => ({
 }))
 
 const ROWS = [...runtimes.runtimes, ...kinds.runtimes] as unknown as KindRow[]
-const ACCOUNTS = kinds.accounts as unknown as Record<string, KindAccount[]>
+/** As of now: what was to be full again a year ago is full again. */
+const BY = Date.now() / 1000 - 1_766_300_000
+const ACCOUNTS = JSON.parse(JSON.stringify(kinds.accounts), (key, value) => (['read_at', 'resets_at'].includes(key) && typeof value === 'number' ? value + BY : value)) as Record<string, KindAccount[]>
 const INSTALLATION = kinds.installation as unknown as Record<string, NonNullable<KindRow['installation']>>
 const rowOf = (name: string, more: Partial<KindRow> = {}): KindRow => ({ ...ROWS.find((row) => row.name === name)!, installation: INSTALLATION[name] ?? null, ...more })
 const refusal = (code: string, more: Record<string, unknown> = {}) => ({ response: { status: 400, data: { detail: { code, ...more } } } })
@@ -217,6 +219,44 @@ describe('summoning one', () => {
   })
 })
 
+describe('what was read of an account a while ago', () => {
+  const spent = (resets_at: number): KindAccount => ({ ...ACCOUNTS.codex![2]!, quota: { read_at: 1, pools: [{ id: 'p', label: '', state: 'exhausted', meters: [{ id: 'm', label: '', used_percent: 100, window: 'PT5H', resets_at, status: 'exceeded' }] }] } })
+  it('holds until it was to be full again, and no longer', () => {
+    const now = Date.now() / 1000
+    expect(usable(spent(now + 60))).toBe(false)
+    expect(usable(spent(now - 60))).toBe(true)
+    // Nor is it said that nothing is left.
+    expect(metersOf(spent(now - 60))).toEqual([])
+  })
+  it('is not put in the place of what was read later, when one kind is looked at, another, and the first again', async () => {
+    const slow: ((read: { accounts: KindAccount[]; default: string }) => void)[] = []
+    vi.mocked(listAccounts).mockImplementation((name) => (name === 'codex' ? new Promise((resolve) => { slow.push(resolve) }) : Promise.resolve({ accounts: ACCOUNTS[name]!, default: 'own' })))
+    router.query = { kind: 'codex' }
+    show(SummonScreen)
+    await settle()
+    await choose('claude-code')
+    await choose('codex')
+    slow[1]!({ accounts: ACCOUNTS.codex!, default: 'own' })
+    await settle()
+    slow[0]!({ accounts: [], default: 'own' })
+    await settle()
+    expect(document.querySelectorAll('.accounts__row')).toHaveLength(3)
+  })
+})
+
+describe('going through the kinds by the keys', () => {
+  it('an Enter on one gone to with Tab shows that one, and the next takes it: never the one that was shown before', async () => {
+    show(SummonScreen)
+    await settle()
+    const enter = async () => { document.querySelector<HTMLElement>('.tile[data-kind="codex"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await settle() }
+    await enter()
+    expect(document.querySelector('.stage')!.getAttribute('data-kind')).toBe('codex')
+    await enter()
+    expect(document.querySelector('.summon--what')).not.toBeNull()
+    expect(document.querySelector('.summon__one')!.textContent).toContain('Codex')
+  })
+})
+
 describe('what she says of the accounts', () => {
   it('has the names stand out', async () => {
     router.query = { kind: 'codex' }
@@ -286,6 +326,21 @@ describe('summoning another to take something over', () => {
     expect(makeFamiliar).toHaveBeenCalledWith(expect.objectContaining({ runtime: 'codex', account: 'acc_work', workdir: 'D:/搬家', duty: '' }))
     expect(startCommission).toHaveBeenCalledWith('s-new', '把总表按重量排一下')
     expect(held.handing).toBeNull()
+    expect(router.push).toHaveBeenLastCalledWith({ name: 'AgencySession', params: { session: 's-new' } })
+  })
+  it('is under way until it is handed over: pressed again it asks for nobody else', async () => {
+    handing()
+    let go: () => void = () => {}
+    vi.mocked(startCommission).mockImplementationOnce(() => new Promise((done) => { go = () => done({ commission_id: 'c' }) }))
+    show(SummonScreen)
+    await settle()
+    await filled()
+    await press('summon-make')
+    expect((at('summon-make') as HTMLButtonElement).disabled).toBe(true)
+    await press('summon-make')
+    expect(makeFamiliar).toHaveBeenCalledTimes(1)
+    go()
+    await settle()
     expect(router.push).toHaveBeenLastCalledWith({ name: 'AgencySession', params: { session: 's-new' } })
   })
   it('leaves the sign-in to the user, and never takes the one that was just used up', async () => {
@@ -418,10 +473,44 @@ describe('the page of a kind', () => {
 describe('whom a familiar may call in', () => {
   const mates = () => ({ ...structuredClone(kinds.partners['s-codex']), applies: 'next_commission' as const })
   const ticks = () => [...document.querySelectorAll<HTMLElement>('.mates li')].filter((line) => line.classList.contains('is-in')).map((line) => line.dataset.kind)
+  /** A host that keeps what it is given. */
+  function hosted() {
+    let kept = mates()
+    vi.mocked(readPartners).mockImplementation(async () => structuredClone(kept))
+    vi.mocked(writePartners).mockImplementation(async (_session, partners) => (kept = { ...kept, partners: partners.map((each) => ({ ...each, display: null, available: true, code: null })) as typeof kept.partners }))
+    return { elsewhere: (without: string) => { kept = { ...kept, partners: kept.partners.filter((each) => each.runtime !== without) } }, list: () => kept.partners.map((each) => each.runtime) }
+  }
+  it('changes what was ticked here and nothing else: a tick taken away in another window stays away', async () => {
+    const host = hosted()
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    host.elsewhere('claude-code')
+    await tick('codex')
+    expect(host.list()).toEqual(['builtin', 'codex'])
+    expect(ticks()).toEqual(['builtin', 'codex'])
+  })
+  it('is through with what one drawer had still to keep before the next one for the same familiar reads', async () => {
+    const host = hosted()
+    let go: () => void = () => {}
+    const write = vi.mocked(writePartners).getMockImplementation()!
+    vi.mocked(writePartners).mockImplementationOnce(async (session, partners) => { await new Promise<void>((done) => { go = done }); return write(session, partners) })
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    await tick('codex')
+    await tick('builtin')
+    unmount!()
+    show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
+    await settle()
+    expect(ticks()).toEqual([])
+    go()
+    await settle()
+    await settle()
+    expect(host.list()).toEqual(['claude-code', 'codex'])
+    expect(ticks()).toEqual(['codex', 'claude-code'])
+  })
   async function tick(kind: string) { document.querySelector<HTMLInputElement>(`.mates li[data-kind="${kind}"] input[type="checkbox"]`)!.click(); await settle() }
   it('is kept at each tick, the whole list at a time', async () => {
-    vi.mocked(readPartners).mockResolvedValue(mates())
-    vi.mocked(writePartners).mockResolvedValue(mates())
+    hosted()
     show(PartnerDrawer, { modelValue: true, session: 's-codex', name: '审稿猫' })
     await settle()
     expect(ticks()).toEqual(['builtin', 'claude-code'])
